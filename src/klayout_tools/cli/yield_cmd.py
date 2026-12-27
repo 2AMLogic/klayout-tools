@@ -7,14 +7,17 @@ every other ``klt`` subcommand -- see ``docs/json-contract.md``.
 Exit codes (see ``docs/cli/yield.md`` for the full table):
     0 - analysis ran; every declared criterion (target_yield, target_sigma,
         min_converged_samples, and each count criterion of an operating
-        point) was met (or none was declared)
+        point) was met (or none was declared). With ``--check``: every input
+        the report names re-hashes to the digest it recorded
     1 - failed to run (bad/missing input, no spec limits, a sample set too
         small to carry a confidence interval, an invalid count pair, native
         extension not built) --
-        returned by ``emit_error`` as ``output.ERROR_EXIT_CODE``
+        returned by ``emit_error`` as ``output.ERROR_EXIT_CODE``. With
+        ``--check``: the report itself is missing or unreadable
     3 - analysis ran; at least one measurement's yield or sigma claim, or at
         least one operating point's count criterion, was not met at the
-        stated confidence (status "fail")
+        stated confidence (status "fail"). With ``--check``: an input was
+        edited, cannot be located, or has no recorded digest (``drifted``)
     4 - analysis ran; nothing failed but the evidence is insufficient to
         decide (status "insufficient_evidence": fewer converged samples than
         min_converged_samples, or a target_sigma that is not evaluable)
@@ -22,20 +25,50 @@ Exit codes (see ``docs/cli/yield.md`` for the full table):
 subcommand.)
 
 Exit code 3 matches ``klt sim``'s "ran successfully, a limit was missed"
-precedent rather than inventing a new number.
+precedent rather than inventing a new number, and ``--check``'s 0/3/1 match
+``klt sim --check``'s match/drifted/unreadable.
 """
 
 import argparse
 
 from ..yield_analysis import YieldError, run_yield
-from .output import emit_error, emit_success
+from ..yield_report_check import check_yield_report
+from ._stdout_encoding import escaped
+from .output import (
+    EXIT_USAGE_ERROR,
+    emit_error,
+    emit_success,
+    render_check_text,
+)
 
 EXIT_PASS = 0
 EXIT_TARGET_MISSED = 3
 EXIT_INSUFFICIENT_EVIDENCE = 4
+EXIT_DRIFTED = 3
+
+#: The analysis options ``--check`` refuses by name: it re-hashes a finished
+#: report and runs none of the analysis they shape.
+_ANALYSIS_OPTIONS = (
+    ("--limits", "limits"),
+    ("--confidence", "confidence"),
+    ("--target-ci-halfwidth", "target_ci_halfwidth"),
+    ("--min-samples", "min_samples"),
+    ("--measurement", "measurement"),
+)
 
 
 def run(args: argparse.Namespace) -> int:
+    if args.samples is None and args.check is None:
+        return emit_error(
+            "yield",
+            "a samples document is required, or --check REPORT to re-verify a "
+            "finished report",
+            args.format,
+            exit_code=EXIT_USAGE_ERROR,
+        )
+    if args.check is not None:
+        return _check(args)
+
     measurements = None
     if args.measurement:
         measurements = [name for spec in args.measurement for name in spec.split(",")]
@@ -62,6 +95,38 @@ def run(args: argparse.Namespace) -> int:
     if report["status"] == "insufficient_evidence":
         return EXIT_INSUFFICIENT_EVIDENCE
     return EXIT_PASS
+
+
+def _check(args: argparse.Namespace) -> int:
+    """``klt yield --check REPORT``. The samples positional is already
+    refused by argparse (the two are one mutually exclusive input slot); the
+    analysis options are refused here, by name."""
+    given = [
+        flag for flag, dest in _ANALYSIS_OPTIONS if getattr(args, dest) is not None
+    ]
+    if given:
+        return emit_error(
+            "yield",
+            "--check re-hashes a finished report's recorded inputs and cannot "
+            "be combined with " + ", ".join(given),
+            args.format,
+            exit_code=EXIT_USAGE_ERROR,
+        )
+    try:
+        result = check_yield_report(args.check)
+    except YieldError as exc:
+        return emit_error("yield", str(exc), args.format)
+    emit_success(result, args.format, _render_check)
+    return EXIT_PASS if result["status"] == "match" else EXIT_DRIFTED
+
+
+def _render_check(result: dict) -> None:
+    render_check_text(result)
+    for check in result["checks"]:
+        if check.get("error"):
+            print(f"      error: {escaped(check['error'])}")
+    if result.get("note"):
+        print(f"note: {escaped(result['note'])}")
 
 
 def _fmt(value, spec: str = ".6g") -> str:

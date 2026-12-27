@@ -34,10 +34,10 @@ import copy
 import json
 import os
 import re
-import sys
 from collections.abc import Iterator
 from typing import IO, TYPE_CHECKING, Any
 
+from ._broken_pipe import print_best_effort
 from .decks import deck_content_hash
 
 if TYPE_CHECKING:
@@ -178,10 +178,7 @@ def begin(rules: list[Any], setup: _DrcSetup) -> Checkpoint:
 
 
 def _note(message: str) -> None:
-    try:
-        print(message, file=sys.stderr, flush=True)
-    except (OSError, ValueError):
-        pass  # a closed stderr must never fail a DRC run
+    print_best_effort(message)  # a closed stderr must never fail a DRC run
 
 
 def _tile_restricted(

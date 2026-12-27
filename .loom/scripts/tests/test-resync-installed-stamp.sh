@@ -33,7 +33,12 @@ SCRIPT="$HELPERS_DIR/resync-installed.sh"
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/assert.sh"
 
-WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/test-resync-stamp.XXXXXX")"
+WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/test-resync-stamp.XXXXXX")" || exit 1
+# Physical path (#17641): resync-installed.sh resolves the source root with
+# `pwd -P` (#17583) and prints that spelling. On macOS $TMPDIR is
+# /var/folders/.../T/ -- a symlinked /var and a trailing slash -- so an
+# unresolved WORKDIR would never equal what the script reports.
+WORKDIR="$(cd -- "$WORKDIR" && pwd -P)" || exit 1
 # shellcheck disable=SC2329  # invoked indirectly via the EXIT trap below
 cleanup() { rm -rf "$WORKDIR" 2>/dev/null || true; }
 trap cleanup EXIT
@@ -474,6 +479,19 @@ if grep -qF "update the clone with: git -C \"$SRC14\" remote set-url origin http
     pass "(#14222) the stale-remote warning's fix-it hint names the resolved clone"
 else
     fail "(#14222) stale-remote hint does not name \"$SRC14\"; out=$OUT14"
+fi
+# The clone it names is the PHYSICAL source root (#17583), however the sidecar
+# spells it: here through a symlink, with a trailing slash (#17641).
+C14L="$(make_consumer_fixture remote-linked yes yes)"
+git -C "$WORKDIR/remote-linked-src" remote add origin "git@github.com:OldOrg/loom.git"
+ln -s "$WORKDIR/remote-linked-src" "$WORKDIR/remote-linked-alias"
+printf '%s\n' "$WORKDIR/remote-linked-alias/" > "$C14L/.loom/loom-source-path"
+make_gh_stub "$WORKDIR/gh-remote-linked" "NewOrg/loom" 0
+OUT14L="$(cd "$C14L" && PATH="$WORKDIR/gh-remote-linked:$PATH" bash "$SCRIPT" 2>&1)"
+if grep -qF "update the clone with: git -C \"$WORKDIR/remote-linked-src\" remote set-url origin https://github.com/NewOrg/loom.git" <<<"$OUT14L"; then
+    pass "(#17641) a source reached through a symlink is named by its physical path"
+else
+    fail "(#17641) stale-remote hint does not name \"$WORKDIR/remote-linked-src\"; out=$OUT14L"
 fi
 
 # Keep the synchronized surface and valid stamp from the real-write control,

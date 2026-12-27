@@ -7,7 +7,7 @@ from pathlib import Path
 from textwrap import TextWrapper
 from typing import Any
 
-from .._broken_pipe import ignore_closed_stderr
+from .._broken_pipe import ignore_closed_stderr, ignore_closed_stdout
 
 _DOC_DIR = Path(__file__).resolve().parents[1] / "data" / "cli"
 _DOC_POINTER = re.compile(
@@ -81,6 +81,10 @@ class DocArgumentParser(argparse.ArgumentParser):
             # argparse can swallow EPIPE with usage text still buffered.
             # Flush here so interpreter shutdown preserves SystemExit(2).
             with ignore_closed_stderr():
+                super()._print_message(message, file)
+                file.flush()
+        elif file is not None and file is sys.stdout:
+            with ignore_closed_stdout():
                 super()._print_message(message, file)
                 file.flush()
         else:

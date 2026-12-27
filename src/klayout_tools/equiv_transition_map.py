@@ -32,6 +32,15 @@ _UNSUPPORTED_RE = re.compile(
 #: different mapping renumbers.
 _AUTO_COMPONENT_RE = re.compile(r"^_\d+_$")
 
+#: Appended to the incomplete-map reason when the gate holds more registers
+#: than gold (issue #11130): state was added, so naming alone cannot fix it.
+_EXTRA_GATE_REGISTERS_HINT = (
+    "; the gate has more registers than gold -- possible causes include "
+    "synthesis merging an address register into an inferred ROM's read port "
+    "(klt synthesize's request.synthesis.memory_nordff prevents this) and "
+    "FSM re-encoding"
+)
+
 
 def _stable_keys(module: dict[str, Any]) -> dict[int, set[tuple[str, int]]]:
     """``{bit id: {(public stable name, bit index)}}`` for one module. A
@@ -151,42 +160,50 @@ def _map_registers(
         pairs.append((gold[left[0]], gate[right[0]], f"{shared[0][0]}[{shared[0][1]}]"))
     if len(pairs) != len(gold) or len(pairs) != len(gate):
         nameless = sum(1 for register in gold + gate if not register.keys)
+        hint = _EXTRA_GATE_REGISTERS_HINT if len(gate) > len(gold) else ""
         return (
             f"incomplete register map: {len(pairs)} of {len(gold)} gold and "
             f"{len(gate)} gate registers are paired by a shared stable RTL "
-            f"name ({nameless} carry no stable name at all)"
+            f"name ({nameless} carry no stable name at all){hint}"
         )
     pairs.sort(key=lambda pair: pair[2])
     return pairs
 
 
-def _init_values(module: dict[str, Any], bit: int) -> set[str]:
-    """Every ``init`` attribute value recorded for ``bit`` on any of its
-    alias names."""
+#: What a Q net with no ``init`` attribute on any of its names reads as.
+_NO_INIT: frozenset[str] = frozenset()
 
-    values: set[str] = set()
+
+def _init_index(module: dict[str, Any]) -> dict[Any, set[str]]:
+    """``{bit id: init values}``: every ``init`` attribute value recorded for
+    a bit over all of its alias names. Built once per module (#10996): the
+    pairing consults it for every register pair, and rescanning ``netnames``
+    per pair made :func:`plan` quadratic in the register count."""
+
+    index: dict[Any, set[str]] = {}
     for info in module["netnames"].values():
         init = info.get("attributes", {}).get("init")
         if isinstance(init, str):
-            for index, member in enumerate(info["bits"]):
-                if member == bit and index < len(init):
-                    values.add(init[len(init) - 1 - index])
-    return values
+            for position, bit in enumerate(info["bits"]):
+                if position < len(init):
+                    index.setdefault(bit, set()).add(init[len(init) - 1 - position])
+    return index
 
 
 def _pair_problem(
-    gold: dict[str, Any],
-    gate: dict[str, Any],
     label: str,
     left: Register,
     right: Register,
+    gold_init: dict[Any, set[str]],
+    gate_init: dict[Any, set[str]],
 ) -> str | None:
     """Why ``left``/``right`` cannot be paired: a different flip-flop type or
     input-port set, or incompatible initial values."""
 
     if left.type != right.type or set(left.inputs) != set(right.inputs):
         return f"register {label} is {left.type} in gold but {right.type} in gate"
-    before, after = _init_values(gold, left.q), _init_values(gate, right.q)
+    before = gold_init.get(left.q, _NO_INIT)
+    after = gate_init.get(right.q, _NO_INIT)
     if len(before) > 1 or len(after) > 1 or before != after:
         return (
             f"register {label} has initial value {sorted(before) or 'none'} in "
@@ -222,6 +239,7 @@ def plan(document: dict[str, Any]) -> Plan | str:
         problem = _ports_problem(gold, gate)
         left, problem_left = _registers(gold)
         right, problem_right = _registers(gate)
+        inits = _init_index(gold), _init_index(gate)
     except (KeyError, TypeError, AttributeError) as exc:
         return f"the analysis export is not a Yosys design ({exc!r})"
     problem = problem or problem_left or problem_right
@@ -231,7 +249,7 @@ def plan(document: dict[str, Any]) -> Plan | str:
     if isinstance(pairs, str):
         return pairs
     for left_reg, right_reg, label in pairs:
-        problem = _pair_problem(gold, gate, label, left_reg, right_reg)
+        problem = _pair_problem(label, left_reg, right_reg, *inits)
         if problem:
             return problem
     return gold, gate, pairs

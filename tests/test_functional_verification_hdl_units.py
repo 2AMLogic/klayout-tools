@@ -58,8 +58,6 @@ def test_matching_sdf_inherits_compilation_unit(tmp_path):
         ["-gno-assertions"],
         ["-gstrict-expr-width"],
         ["-gno-strict-expr-width"],
-        ["-Ttyp"],
-        ["-T", "typ"],
     ],
 )
 def test_matching_sdf_with_unit_neutral_build_arg(tmp_path, flags, monkeypatch):

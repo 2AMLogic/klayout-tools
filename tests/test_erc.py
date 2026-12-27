@@ -2593,10 +2593,7 @@ def test_extractor_global_spec_errors(tmp_path, entry, fragment):
     gds = tmp_path / "bad.gds"
     layout.write(str(gds))
     spec = tmp_path / "bad.erc.json"
-    _write_spec(
-        spec,
-        _nets_spec(nets=[{"name": "SUB", **entry}, {"name": "OTHER"}]),
-    )
+    _write_spec(spec, _nets_spec(nets=[{"name": "SUB", **entry}, {"name": "OTHER"}]))
 
     with pytest.raises(ErcError, match=re.escape(fragment)):
         run_erc(str(gds), str(spec))
@@ -5793,6 +5790,7 @@ def test_cli_json_contract(tmp_path, capsys):
         "gate_population",
         "gates",
         "nets",
+        "same_net_groups",
         "erc_findings",
         "erc_finding_count",
         "erc_status",

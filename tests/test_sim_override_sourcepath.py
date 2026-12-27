@@ -54,7 +54,31 @@ def _lib_symlink(root, *, shadow):
     )
 
 
+def _parent_of_split_dir(root):
+    """``b b/../a`` is split as written, so ``a`` is never searched."""
+    _write(root, "b b/n.cir", ".include ../a/x.cir\n.include params.cir\n")
+    _write(root, "a/x.cir", "* beside the other parameters\n")
+    _write(root, "a/params.cir", ".param RVAL=3k\n")
+    _write(root, "b b/params.cir", layout.NEAR)
+    return layout.body(root, '.include "b b/n.cir"', layout.DUT.rstrip())
+
+
+#: Directory names ngspice splits or transforms beyond space, ``,`` and ``;``,
+#: each reached by one path and by two.
+_ODD_DIRS = {"ampersand": "b&b", "quote": "b'b", "brace": "b{b", "backslash": "b\\b"}
+
 CASES = [
+    *(
+        (
+            f"{name}-{'alias' if alias else 'one-path'}",
+            lambda r, d=directory, a=alias: _split_dir(r, d, alias=a),
+            "c/y.cir",
+            2000,
+        )
+        for name, directory in _ODD_DIRS.items()
+        for alias in (False, True)
+    ),
+    ("parent-of-split", _parent_of_split_dir, "b b/n.cir", 1000),
     ("space", lambda r: _split_dir(r, "b b"), "c/y.cir", 2000),
     ("semicolon", lambda r: _split_dir(r, "b;b"), "c/y.cir", 2000),
     ("comma", lambda r: _split_dir(r, "b,b"), "c/y.cir", 2000),
@@ -160,6 +184,22 @@ def test_missing_after_another_include_cannot_be_supplied_by_the_override(tmp_pa
         ni.absolutize_closure(
             str(deck), deck.read_text(), str(tmp_path), top_name="gate.cir"
         )
+
+
+def test_a_search_that_cannot_be_reproduced_is_an_override_error(tmp_path, monkeypatch):
+    """A nested ``$NAME`` leads into a directory whose search words are not
+    known; a later include that reaches it cannot be pinned."""
+    root = tmp_path / "design"
+    monkeypatch.setenv("KLT_TEST_MODELS", str(root / "m {x"))
+    _write(root, "m {x/m.cir", "* models\n")
+    _write(root, "sub/f.cir", ".include $KLT_TEST_MODELS/m.cir\n")
+    _write(root, "other/g.cir", ".include late.cir\n")
+    _write(root, "other/late.cir", "* late\n")
+    cards = (".include sub/f.cir", ".include other/g.cir", layout.DUT.rstrip())
+    deck = layout.body(root, *cards)
+    with pytest.raises(ovr.OverrideError, match="cannot reproduce"):
+        _copies(root, deck)
+    assert not list((tmp_path / "copies").iterdir())
 
 
 def test_stager_uses_the_last_completed_include_only_for_includes(tmp_path):

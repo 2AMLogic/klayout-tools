@@ -9,8 +9,13 @@ ratchet, issue #5464).
 from __future__ import annotations
 
 import shlex
+from collections.abc import Mapping
+from typing import Any
 
+from .. import pex_sim_evidence
 from ..env_provenance import render_path_field
+from ..pex import _error_stage
+from ..pex_boundary_paths import format_coverage
 from ._stdout_encoding import escaped
 
 # Issue #2686: the same one-line `label_layers:` text rendering `klt extract`
@@ -38,6 +43,72 @@ def _errored_rows_summary(report: dict) -> str | None:
         f"first cause ({first['side']} side, stage {first['stage']}"
         + (f", {first['code']}" if first.get("code") else "")
         + f"): {' '.join(str(first['message']).split())}"
+    )
+
+
+def _stage_and_code(code: str | None, text: str) -> str:
+    """``stage <stage>[, <code>]`` for one failure whose message ``text`` is
+    already on one line."""
+    return f"stage {_error_stage(code, text)}" + (f", {code}" if code else "")
+
+
+def _first_device_only_diagnostic(
+    report: dict,
+) -> tuple[str, str, Mapping[str, Any]] | None:
+    """``(testbench, corner_id, diagnostic)`` for the first device-only corner
+    that produced no value and carries a diagnostic (issue #10787), else
+    ``None``. The diagnostic is chosen as an errored row's own is."""
+    for entry in report.get("testbenches") or ():
+        side = (entry.get("sides") or {}).get("device_only") or {}
+        for corner in side.get("corners") or ():
+            if corner.get("status") == "error" or not corner.get("produced_value"):
+                chosen = pex_sim_evidence.explaining_diagnostic(
+                    corner.get("diagnostics") or [], None
+                )
+                if chosen is not None:
+                    return (
+                        render_path_field(entry["request"]),
+                        corner["corner_id"],
+                        chosen,
+                    )
+    return None
+
+
+def _device_only_failure_summary(report: dict) -> str | None:
+    """One stderr line for a run that exits 4 because ``delta[]`` rows have no
+    trustworthy device-only value (issue #10787), so the cause is visible
+    without opening the JSON: the count, then the cause -- the
+    ``backend_failure`` record when the leg raised, else the first diagnostic
+    of an errored corner in ``testbenches[].sides.device_only``. ``None`` when
+    no row's ``device_only_status`` is ``"error"`` (every row without the leg,
+    and a leg that produced its values), so those runs print nothing extra."""
+    rows = [
+        row
+        for row in report.get("delta") or ()
+        if row.get("device_only_status") == "error"
+    ]
+    if not rows:
+        return None
+    head = (
+        f"klt pex: no trustworthy device-only value for {len(rows)} of "
+        f"{len(report['delta'])} delta rows"
+    )
+    failure = report.get("backend_failure")
+    if failure is not None and failure.get("side") == "device-only":
+        text = " ".join(str(failure["message"]).split())
+        return (
+            f"{head}; the device-only leg of testbench '{failure['testbench']}' "
+            f"raised ({_stage_and_code(failure.get('code'), text)}): {text}"
+        )
+    found = _first_device_only_diagnostic(report)
+    if found is None:
+        return f"{head}; no diagnostic was recorded for the device-only leg"
+    testbench, corner_id, diagnostic = found
+    text = " ".join(str(diagnostic.get("message") or diagnostic.get("code")).split())
+    return (
+        f"{head}; first cause (device-only side, "
+        f"{_stage_and_code(diagnostic.get('code'), text)}) at corner {corner_id} "
+        f"of testbench {testbench}: {text}"
     )
 
 
@@ -129,7 +200,9 @@ def _print_digital_in_place(block: dict | None) -> None:
     The second line names each boundary path as modelled or not, with how far
     the lateral and distributed-RC passes reached, so the courtesy output
     cannot be read as the coupled claim while the shared-supply and substrate
-    paths -- never modelled by this extraction -- stay out of sight."""
+    paths -- never modelled by this extraction -- stay out of sight. A merged
+    runset leg's coupling entry also states its coverage (issue #11089):
+    which nets and couplings the correspondence left out."""
     if block is None:
         return
     stimulus = block["stimulus"]
@@ -148,6 +221,11 @@ def _print_digital_in_place(block: dict | None) -> None:
                 f"({key}={'critical_nets_only' if entry[key] else 'off'})"
                 for key in ("lateral", "distributed_rc")
                 if key in entry
+            )
+            + (
+                f"(coverage={format_coverage(entry['coverage'])})"
+                if "coverage" in entry
+                else ""
             )
             for name, entry in block["boundary_paths"].items()
         )
@@ -304,7 +382,7 @@ def _print_text(report: dict) -> None:
     # Additive (issue #976): only printed when --critical-net was given.
     critical_nets = extraction.get("critical_nets")
     if critical_nets:
-        print(f"critical_nets: {', '.join(critical_nets)}")
+        print(f"critical_nets: {', '.join(map(escaped, critical_nets))}")
     # Additive (issue #977): only printed when --distributed-rc was given.
     if extraction.get("distributed_rc"):
         print("distributed_rc: on")

@@ -184,6 +184,51 @@ def _read_runset_netlist(lvsdb_path: str) -> tuple[Any, Any]:
     return owner, netlist
 
 
+_DEVICE_CLASS_KINDS = (
+    ("DeviceClassMOS4Transistor", "mos4"),
+    ("DeviceClassBJT4Transistor", "bjt4"),
+    ("DeviceClassResistorWithBulk", "resistor_with_bulk"),
+    ("DeviceClassCapacitorWithBulk", "capacitor_with_bulk"),
+    ("DeviceClassMOS3Transistor", "mos3"),
+    ("DeviceClassBJT3Transistor", "bjt3"),
+    ("DeviceClassResistor", "resistor"),
+    ("DeviceClassCapacitor", "capacitor"),
+    ("DeviceClassDiode", "diode"),
+    ("DeviceClassInductor", "inductor"),
+)
+
+
+def _device_class_kinds(netlist: Any) -> dict[str, str]:
+    """``{class name: kind}`` for every device class the runset extracted.
+
+    The runset's class names are the PDK's own, so only KLayout's device-class
+    *type* says what a device is. It survives the ``.lvsdb`` round trip
+    (``class(ntap1 RES ...)``), which is what lets a reader of the report tell
+    a well tap from a junction diode without a per-PDK table: IHP's
+    ``CustomTap`` derives from ``DeviceClassResistor``, its ``EnDiode`` from
+    ``DeviceClassDiode``. ``klt pex`` follows a body net through the
+    resistor-class ones when it assesses device-body bias
+    (:mod:`klayout_tools.pex_body_bias`).
+
+    :data:`_DEVICE_CLASS_KINDS` is ordered most specific first: KLayout types
+    the bulk variants as subclasses of the plain ones (a
+    ``DeviceClassResistorWithBulk`` *is* a ``DeviceClassResistor``), so the
+    bulk or four-terminal kind has to be asked before its parent. A class
+    matching none of them is a plain ``DeviceClass`` and reports ``"other"``."""
+    import klayout.db as kdb
+
+    kinds: dict[str, str] = {}
+    for device_class in netlist.each_device_class():
+        kind = "other"
+        for attribute, candidate in _DEVICE_CLASS_KINDS:
+            base = getattr(kdb, attribute, None)
+            if base is not None and isinstance(device_class, base):
+                kind = candidate
+                break
+        kinds[device_class.name] = kind
+    return dict(sorted(kinds.items()))
+
+
 def _select_circuit(netlist: Any, top: str) -> Any:
     """The circuit the netlist was extracted for: ``top`` by name, else the
     netlist's sole top circuit."""
@@ -236,9 +281,11 @@ def run_extract_klayout_runset(
     base_dir = request_dir or os.getcwd()
     resolved_deck = runset_launch.resolve_path(deck_file, base_dir)
     if not os.path.isfile(resolved_deck):
-        raise ExtractError(f"--deck-file not found: {resolved_deck}")
+        raise ExtractError(
+            f"--deck-file not found: {resolved_deck}", carried=(resolved_deck,)
+        )
     if not os.path.isfile(path):
-        raise ExtractError(f"file not found: {path}")
+        raise ExtractError(f"file not found: {path}", carried=(path,))
 
     vars_ = parse_deck_vars(dict(deck_vars) if deck_vars else {})
     models = dict(device_models) if device_models else {}
@@ -294,6 +341,7 @@ def run_extract_klayout_runset(
             extra_circuits = sorted(
                 c.name for c in netlist.each_circuit() if c.name != circuit_name
             )
+            kinds = _device_class_kinds(netlist)
 
         # Checked before anything is written: an unknown `--device-param`
         # parameter is an error, never a device silently left at its default.
@@ -391,6 +439,7 @@ def run_extract_klayout_runset(
         "pin_count": sum(1 for net in nets if net["pin"]),
         "device_counts": dict(sorted(device_counts.items())),
         "device_classes": sorted(device_counts),
+        "device_class_kinds": kinds,
         "devices": devices,
         "nets": nets,
         **({"runset_node_renames": aliases} if aliases else {}),
@@ -422,9 +471,21 @@ def run_extract_klayout_runset(
 
 
 def _layout_identity(path: str, top: str | None) -> tuple[str, float, NumberedLabels]:
-    """Resolve the top, units and labels which can resemble serialized net numbers."""
-    from ._layout import load_layout, resolve_top_cell
+    """Resolve the top, units and labels which can resemble serialized net numbers.
 
-    layout = load_layout(path, ExtractError)
-    cell = resolve_top_cell(layout, top, ExtractError, path=path)
+    A layout ``load_layout`` cannot read raises the same ``ExtractError``,
+    with ``carried`` naming ``path`` and KLayout's own message, which repeats
+    it (issue #10778): ``load_layout`` raises whatever class each verb passes,
+    so it cannot hand those strings to a class that may not read them.
+    """
+    from ._layout import load_layout
+    from .extract_preflight import resolve_extract_top
+
+    try:
+        layout = load_layout(path, ExtractError)
+    except ExtractError as exc:
+        read_error = exc.__cause__
+        exc.carried = (path, str(read_error)) if read_error is not None else (path,)
+        raise
+    cell = resolve_extract_top(layout, top, path)
     return cell.name, layout.dbu, numbered_labels(layout, cell)

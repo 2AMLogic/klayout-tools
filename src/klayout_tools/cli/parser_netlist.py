@@ -99,8 +99,10 @@ def add_netlist_parser(
         default=None,
         metavar="DIR",
         help=(
-            "extra xschem symbol directory (repeatable), exported to xschem "
-            "as XSCHEM_USER_LIBRARY_PATH ahead of any value already in the "
+            "extra xschem symbol directory (repeatable), added to xschem's "
+            "search path with or without an rc file; a directory an rc file "
+            "already places keeps its position. Also exported as "
+            "XSCHEM_USER_LIBRARY_PATH ahead of any value already in the "
             "environment. DIR must exist. With --backend batch each DIR must "
             "be under the batch root and hold git-tracked files, and is "
             "forwarded root-relative; the batch runner needs a klt that "
@@ -126,6 +128,22 @@ def add_netlist_parser(
             "without a duplicate .end terminating it early (issue #2680, "
             "edge 1). Off by default -- xschem's unmodified export is "
             "correct for a testbench top sheet"
+        ),
+    )
+    netlist_parser.add_argument(
+        "--subckt",
+        metavar="NAME",
+        default=None,
+        help=(
+            "with --block --check: compare only the top-level '.subckt NAME' "
+            "definition (whole tokens, case-insensitive) of the committed "
+            "--output deck against the regenerated block, for a deck that "
+            "concatenates several independently exported cells. Nothing "
+            "else in the deck is compared -- other blocks, deck-level cards "
+            "and comments -- so check each cell with its own invocation and "
+            "keep the deck complete yourself. A missing, duplicate or "
+            "unterminated definition on either side is 'drifted' (exit 3). "
+            "Local backend only (issue #10851)"
         ),
     )
     netlist_parser.add_argument(

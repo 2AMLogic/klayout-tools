@@ -364,15 +364,20 @@ def _has_include_card(netlist_text: str) -> bool:
     )
 
 
-def _expand_reference_includes(netlist_text: str, netlist_path: str) -> str:
+def _expand_reference_includes(
+    netlist_text: str, netlist_path: str, included: dict[str, str] | None = None
+) -> str:
     """``netlist_text`` with each resolvable ``.include``/``.inc`` card
     replaced by the included file's lines (issue #4630), so a thin
     ``.subckt`` wrapper around an included device file is tallied by its
-    real devices. Unresolvable includes are dropped, never raised."""
+    real devices. Unresolvable includes are dropped, never raised.
+    ``included`` collects the files read, ``{real path: path as included}``."""
     base_dir = os.path.dirname(os.path.abspath(netlist_path))
-    return "\n".join(
-        expand_includes(_logical_lines(netlist_text), base_dir, IncludeState(base_dir))
-    )
+    state = IncludeState(base_dir)
+    lines = expand_includes(_logical_lines(netlist_text), base_dir, state)
+    if included is not None:
+        included.update(state.seen)
+    return "\n".join(lines)
 
 
 def _leaf_params_of(netlist_text: str, top: str | None) -> _ParamSets:

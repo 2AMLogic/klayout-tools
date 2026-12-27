@@ -13,7 +13,12 @@ names the subcircuit and the file holding its replacement; this module
    its place, everything else byte-identical, and
 4. re-points the ``.include`` chain from the netlist down to that file at the
    copies, so that every file loads what it loads in the run without the
-   override (:func:`write_closure_copies`, issue #10288).
+   override (:func:`~klayout_tools.sim_closure_copies.write_closure_copies`,
+   issue #10288).
+
+A netlist's ``.lib`` sections are not searched for the definition to replace,
+but an override that one of them, or a corner's own model cards, would defeat
+is refused (issues #10626, #10631).
 
 The caller's own files are never edited. Matching is lexical (``.subckt`` /
 ``.ends`` with nesting depth), not a SPICE parse. Includes left to the
@@ -28,31 +33,17 @@ import re
 import shutil
 import tempfile
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
-from difflib import SequenceMatcher
+from dataclasses import dataclass
 from typing import Any
 
-from . import sim_staging
+from . import sim_staging, sim_subckt_precedence
 from ._provenance import sha256_file
-from ._spice_text import spice_lib_tokens
+from .sim_closure_copies import OverrideError, write_closure_copies
 from .sim_echo_checks import OFFHOST_BACKENDS
 from .sim_errors import SimError
-from .sim_include_env import engine_env
-from .sim_netlist_includes import (
-    _LIB_DIRECTIVE,
-    _NETLIST_INCLUDE_RE,
-    _Reference,
-    _Source,
-)
-from .sim_netlist_includes import _read as _read_any
-from .sim_pdk_include_search import PdkClosureWalk
 
 _SUBCKT_RE = re.compile(r"^\s*\.subckt\s+(?P<name>\S+)", re.IGNORECASE)
 _ENDS_RE = re.compile(r"^\s*\.ends\b", re.IGNORECASE)
-
-
-class OverrideError(ValueError):
-    """Invalid or unresolvable ``netlist_overrides`` request."""
 
 
 @dataclass(frozen=True)
@@ -221,99 +212,6 @@ def _collect_edits(
     return {path: current[path] for path in blocks}, blocks, report
 
 
-def _walk(path: str, pdk_root: str | None) -> PdkClosureWalk:
-    """Every file ngspice reads from ``path``, in its own read order. A target
-    that resolves nowhere is left for the engine to report."""
-    walk = PdkClosureWalk(path, pdk_root, engine_env(pdk_root))
-    walk.resolve_libs(walk.read(path, _read_any(path), strict=False), strict=False)
-    return walk
-
-
-def _original_rows(
-    original: list[str], edited: list[str], blocks: Sequence[tuple[int, int]]
-) -> dict[int, int]:
-    """Edited row -> original row for directives whose spelling is ambiguous."""
-    if blocks:
-        # Replay the exact block splices. An inserted replacement has no original.
-        rows: list[int | None] = list(range(len(original)))
-        for first, last in blocks:
-            rows[first : last + 1] = [None]
-        return {new: old for new, old in enumerate(rows) if old is not None}
-    # Sensitivity edits keep include cards but can shift them with generated lines.
-    return {
-        new + offset: old + offset
-        for old, new, count in SequenceMatcher(
-            None, original, edited
-        ).get_matching_blocks()
-        for offset in range(count)
-    }
-
-
-def _index_refs(source: _Source) -> dict[tuple[bool, str], _Reference | None]:
-    """Each spelling's original target, or None if its meaning changed mid-read."""
-    known: dict[tuple[bool, str], _Reference | None] = {}
-    for ref in source.refs:
-        key = (_LIB_DIRECTIVE.match(source.lines[ref.card_index]) is None, ref.spelling)
-        previous = known.get(key, ref)
-        known[key] = ref if previous is not None and previous.hit == ref.hit else None
-    return known
-
-
-def _edited(source: _Source, text: str, blocks: Sequence[tuple[int, int]]) -> _Source:
-    """Keep the original target of each surviving directive after an edit."""
-    lines = text.split("\n")
-    known = _index_refs(source)
-    originals = (
-        _original_rows(source.lines, lines, blocks) if None in known.values() else {}
-    )
-    by_row = {ref.index: ref for ref in source.refs}
-    refs = []
-    for index, line in enumerate(lines):
-        include = _NETLIST_INCLUDE_RE.match(line)
-        row = index
-        if include is not None:
-            span = include.span("target")
-        elif _LIB_DIRECTIVE.match(line):
-            tokens = spice_lib_tokens(lines, index)
-            if len(tokens) != 2:
-                continue  # a section definition names no file
-            row, span = tokens[0][0], tokens[0][1].span()
-        else:
-            continue
-        key = (include is not None, lines[row][slice(*span)])
-        ref = known.get(key)
-        if ref is None and key in known:
-            ref = by_row.get(originals.get(row, -1))
-            if ref is None:
-                raise OverrideError(
-                    f"cannot identify original directive in '{source.path}': {line}"
-                )
-        if ref is not None:
-            refs.append(
-                replace(
-                    ref,
-                    index=row,
-                    card_index=index,
-                    line=lines[row],
-                    span=span,
-                    quote=ref.quote or '"',
-                )
-            )
-    return _Source(source.path, lines, refs, edited=True)
-
-
-def _read_from(walk: PdkClosureWalk, top: str) -> set[str]:
-    """Keys of the files the walked netlist still reads once it is edited."""
-    found = {top}
-    pending = [top]
-    while pending:
-        hits = {os.path.realpath(ref.hit) for ref in walk.sources[pending.pop()].refs}
-        fresh = (hits & walk.sources.keys()) - found
-        found |= fresh
-        pending.extend(fresh)
-    return found
-
-
 def apply_overrides(
     netlist_path: str,
     overrides: list[SubcktOverride],
@@ -322,11 +220,14 @@ def apply_overrides(
     roots: tuple[str, ...] = (),
     repo_root: str | None = None,
     pdk_root: str | None = None,
+    leading: Sequence[tuple[str, str | None]] = (),
 ) -> tuple[str, list[dict[str, Any]]]:
     """Return ``(netlist_to_dispatch, report_entries)``; raises
     :class:`OverrideError` before anything is written for an unknown or
     ambiguous name, a replacement that does not define the subcircuit, or a
-    definition in a file the rewritten netlist would not read."""
+    definition in a file the rewritten netlist would not read, and after
+    writing the copies for a replacement ngspice would not use, whether the
+    netlist or the ``leading`` deck cards hold the earlier definition."""
     files, texts = read_closure(netlist_path, roots)
     edits, blocks, report = _collect_edits(files, texts, overrides, repo_root=repo_root)
     copy_of = write_closure_copies(
@@ -340,7 +241,76 @@ def apply_overrides(
     )
     for entry in report:
         entry["stripped_sha256"] = sha256_file(copy_of[entry.pop("_path")])
-    return copy_of[netlist_path], report
+    dispatched = copy_of[netlist_path]
+    _check_in_effect(dispatched, overrides, report, pdk_root, leading)
+    return dispatched, report
+
+
+def _check_in_effect(
+    dispatched: str,
+    overrides: list[SubcktOverride],
+    report: list[dict[str, Any]],
+    pdk_root: str | None,
+    leading: Sequence[tuple[str, str | None]],
+) -> None:
+    """Refuse a replacement that is not the definition ngspice uses, whether
+    the netlist reads the earlier one (#10626) or the deck's ``leading`` cards
+    do (#10631). A file that could hold an earlier one but cannot be read here
+    is listed in the report entry's ``not_scanned``."""
+    cards, deck = sim_subckt_precedence.read_definitions(
+        dispatched, pdk_root, leading=leading
+    )
+    for item, entry in zip(overrides, report, strict=True):
+        used = min(  # the outermost, should the file also nest one of that name
+            (
+                card
+                for card in cards
+                if isinstance(card, sim_subckt_precedence.Definition)
+                and card.name == item.name.lower()
+                and os.path.realpath(card.path) == os.path.realpath(item.replacement)
+            ),
+            key=lambda card: len(card.scope),
+            default=None,
+        )
+        if used is None:
+            raise OverrideError(
+                f"replacement '{item.replacement}' for .subckt {item.name} is not "
+                "read by the rewritten netlist (the definition it replaces is "
+                "inside another replaced .subckt, or ngspice's include search "
+                "finds another file first)"
+            )
+        winner = sim_subckt_precedence.shadowing(cards, used)
+        if winner is not None:
+            raise OverrideError(_shadowed(item, winner, deck=winner in deck))
+        not_scanned = sim_subckt_precedence.unread_before(cards, used)
+        if not_scanned:
+            entry["not_scanned"] = not_scanned
+
+
+def _shadowed(
+    item: SubcktOverride, winner: sim_subckt_precedence.Definition, *, deck: bool
+) -> str:
+    """The refusal for a definition ngspice keeps ahead of ``item``'s
+    replacement: one the netlist reads itself, or one among the cards ``klt
+    sim`` writes ahead of the netlist, which no line of it can precede."""
+    section = f" (.lib section {winner.section})" if winner.section else ""
+    refused = (
+        f".subckt {item.name} is ambiguous: ngspice keeps the first "
+        f"definition it reads, and .subckt {winner.name} in "
+        f"'{winner.path}' line {winner.line}{section} comes before the "
+        f"replacement '{item.replacement}', which would have no effect. "
+    )
+    if deck:
+        return refused + (
+            "klt sim reads that file ahead of the netlist (models.param_file, "
+            "models.lib or corners.process[].sections[].lib), so nothing in the "
+            f"netlist can come first: remove .subckt {winner.name} from that "
+            "file, or select a section that does not define it"
+        )
+    return refused + (
+        "Move that .lib or .include below the definition being replaced, "
+        "or remove one of the two definitions"
+    )
 
 
 def read_closure(
@@ -362,56 +332,6 @@ def read_closure(
     return files, {path: _read(path) for path in files}
 
 
-def write_closure_copies(
-    netlist_path: str,
-    edits: dict[str, str],
-    *,
-    work_dir: str,
-    top_name: str,
-    pdk_root: str | None = None,
-    added: Sequence[str] = (),
-    replaced_blocks: dict[str, list[tuple[int, int]]] | None = None,
-) -> dict[str, str]:
-    """Write a copy of the netlist, of every file in ``edits`` (path -> new
-    text) and of every other file the move would change into ``work_dir``;
-    returns ``original -> copy`` for the netlist and the edited files. The
-    caller's files are never written. Shared with ``sim_mismatch_sensitivity``
-    (issue #10179).
-
-    Each copy loads what its original loads (issue #10288). The targets come
-    from one walk of the *unedited* files, because the run of the copy
-    searches other directories: the netlist's own is gone, and those of the
-    ``added`` files (the replacements the edits ``.include``) are new. A file
-    that is not edited is copied too when that would change what it reads.
-
-    Raises :class:`OverrideError`, writing nothing, for an edited file the
-    copy would not read: its edit would be silently dropped."""
-    netlist = os.path.abspath(netlist_path)
-    top = os.path.realpath(netlist)
-    walk = _walk(netlist, pdk_root)
-    for path, text in edits.items():
-        source = walk.sources.get(os.path.realpath(path))
-        if source is not None:
-            walk.sources[os.path.realpath(path)] = _edited(
-                source, text, (replaced_blocks or {}).get(path, ())
-            )
-    read = _read_from(walk, top)
-    for path in edits:
-        if os.path.realpath(path) not in read:
-            raise OverrideError(
-                f"cannot apply the edit of '{path}': the rewritten netlist "
-                f"'{netlist_path}' would not read it (ngspice's include search "
-                "finds another file of that name first, or the .include naming "
-                "it is inside another replaced .subckt)"
-            )
-    for path in added:
-        walk.search.dirs += _walk(path, pdk_root).search.dirs
-    copies = walk.write_dependencies(work_dir, top_name)
-    with open(copies[top], "wb") as handle:
-        handle.write(walk.sources[top].render(copies))
-    return {path: copies[os.path.realpath(path)] for path in (netlist_path, *edits)}
-
-
 def scratch_dir() -> str:
     """A fresh scratch directory for a rewritten closure, removed at exit."""
     path = tempfile.mkdtemp(prefix="klt-sim-")
@@ -428,11 +348,14 @@ def maybe_apply(
     explicit_points: bool,
     repo_root: str | None,
     pdk_root: str | None = None,
+    library_context: tuple[Any, ...],
 ) -> tuple[str, dict[str, Any] | None]:
     """Apply ``request.netlist_overrides`` (issue #3919): returns
     ``(netlist_to_dispatch, environment_entry)``; unchanged and ``None`` when
     absent. ``pdk_root`` is what the corners expand a body ``$PDK_ROOT``
-    include with. Raises :class:`SimError` before any corner is dispatched."""
+    include with, ``library_context`` what the deck reads ahead of it
+    (:func:`sim_subckt_precedence.deck_cards`, issue #10631). Raises
+    :class:`SimError` before any corner is dispatched."""
     if "netlist_overrides" not in request:
         return netlist_path, None
     if backend in OFFHOST_BACKENDS or explicit_points:
@@ -450,6 +373,9 @@ def maybe_apply(
             roots=sim_staging.host_resolved_roots(request),
             repo_root=repo_root,
             pdk_root=pdk_root or sim_staging.client_pdk_root(),
+            leading=sim_subckt_precedence.deck_cards(
+                request.get("models") or {}, library_context
+            ),
         )
     except OverrideError as exc:
         raise SimError(str(exc)) from exc

@@ -24,8 +24,18 @@ import json
 from functools import partial
 from typing import Any
 
-from . import remote_transport, sim_batch, sim_batch_plan, sim_decks, sim_decks_collect
-from .sim_errors import SimError
+from . import (
+    remote_transport,
+    sim_batch,
+    sim_batch_observer,
+    sim_batch_plan,
+    sim_decks,
+    sim_decks_collect,
+)
+from .sim_batch_cancel import terminal_or_cancelled
+from .sim_decks_batch import ClientTimestamps
+from .sim_decks_shard_map import DeckShardManifest
+from .sim_errors import SimError, request_options
 
 ATTACH_MISMATCH_CODE = "attach_request_mismatch"
 
@@ -40,10 +50,10 @@ def _require_matching_ids(job_id: str, ran: list[str], expected: list[str]) -> N
         )
 
 
-def _submitted_deck_ids(config: sim_batch.BatchConfig, job_id: str) -> list[str]:
-    """The deck ids ``job_id`` was submitted with, read from the job's own
+def _submitted_request(config: sim_batch.BatchConfig, job_id: str) -> dict[str, Any]:
+    """The request ``job_id`` was submitted with: the job's own
     ``inputs/request.json``. Raises :class:`~klayout_tools.sim_batch.BatchError`
-    when that request cannot be read or is not a deck-list request."""
+    when it cannot be read or is not a deck-list request."""
     inputs = f"{sim_batch.job_uri(config, job_id)}/inputs"
     result = sim_batch._run_checked(
         sim_batch._run_subprocess,
@@ -72,19 +82,36 @@ def _submitted_deck_ids(config: sim_batch.BatchConfig, job_id: str) -> list[str]
         raise sim_batch.BatchError(
             f"batch job {job_id!r} was not submitted from a deck-list request"
         )
-    return [deck["id"] for deck in decks]
+    return document
 
 
 def refuse_mismatched_job(
     config: sim_batch.BatchConfig, job_id: str, expected: list[str]
-) -> None:
+) -> dict[str, Any]:
     """Refuse ``job_id`` unless it was submitted with exactly the decks
     ``expected``, in order, before it is polled. A job whose request cannot
     be read, or is not a deck-list request, raises
     :class:`~klayout_tools.sim_batch.BatchError` (the caller's ``batch
     backend failed``): a job that cannot say which decks it was submitted
-    with is not attached either."""
-    _require_matching_ids(job_id, _submitted_deck_ids(config, job_id), expected)
+    with is not attached either. Returns the job's own request."""
+    document = _submitted_request(config, job_id)
+    ran = [deck["id"] for deck in document[sim_decks.DECKS_FIELD]]
+    _require_matching_ids(job_id, ran, expected)
+    return document
+
+
+def _with_submitted_init(
+    worker_request: dict[str, Any], submitted: dict[str, Any]
+) -> dict[str, Any]:
+    """``worker_request`` declaring ``options.ngspice_init`` as the job was
+    submitted with it. The local request may have been edited since, and the
+    collected report's runner evidence describes the job (issue #11353)."""
+    options = {**request_options(worker_request)}
+    options.pop("ngspice_init", None)
+    ran = request_options(submitted)
+    if "ngspice_init" in ran:
+        options["ngspice_init"] = ran["ngspice_init"]
+    return {**worker_request, "options": options}
 
 
 def read_attached_report(
@@ -111,13 +138,17 @@ def attach_single_job(
     submitted from another deck list is refused before it is polled
     (issue #9140), and its collected report is checked again. The request's
     own PDK policy grades the collected report (issue #9399): repeat
-    ``--require-pdk-match`` at attach for a flag-only policy."""
+    ``--require-pdk-match`` at attach for a flag-only policy. Its init lines
+    are not used: the job's own are (:func:`_with_submitted_init`)."""
     units = worker_request[sim_decks.DECKS_FIELD]
     expected = [unit["id"] for unit in units]
     serial_worst_s = sim_batch_plan.deck_serial_worst_s(units)
     try:
         config = sim_batch.resolve_batch_config(
-            request, corner_count=1, timeout_s=serial_worst_s
+            request,
+            corner_count=1,
+            timeout_s=serial_worst_s,
+            check_budget_ceiling=False,
         )
         if not sim_batch.job_exists(config, job_id):
             raise sim_batch.BatchError(
@@ -127,14 +158,45 @@ def attach_single_job(
                 code=sim_batch.BATCH_UNKNOWN_JOB_CODE,
             )
         submitted = sim_batch._submitted_job_config(config, job_id)
-        refuse_mismatched_job(submitted, job_id, expected)
+        job_request = refuse_mismatched_job(submitted, job_id, expected)
         return sim_decks_collect.collect(
             submitted,
             job_id,
-            worker_request,
+            _with_submitted_init(worker_request, job_request),
             outdir=outdir,
             read_report=partial(read_attached_report, job_id, expected),
             policy=request,
         )
     except sim_batch.BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+
+
+def partial_state(
+    config: sim_batch.BatchConfig,
+    manifest: DeckShardManifest,
+    entry: dict[str, Any],
+    timestamps: ClientTimestamps,
+) -> tuple[str, dict[str, Any] | None]:
+    """Read one shard status for partial attach and record any terminal observation."""
+    job_id = str(entry["job_id"])
+    try:
+        status = sim_batch._read_status(config, job_id, sim_batch._run_subprocess)
+    except Exception:  # An unreadable status is "unknown".
+        status = None
+    # Record terminal IDs even when cancellation ends collection before polling.
+    state = str((status or {}).get("state") or "unknown")
+    on_state = sim_batch_observer.observed_state_hook(job_id)
+    if state in sim_batch.BATCH_TERMINAL_STATES:
+        timestamps.observe_terminal()
+        if on_state is not None:
+            on_state(state)
+    terminal_or_cancelled(job_id, status or {})
+    if (
+        state in sim_batch.BATCH_WAITING_STATES
+        or state in sim_batch.BATCH_TERMINAL_STATES
+    ):
+        # The worker ran. Even if collection fails, a submit retry must skip it.
+        manifest.mark(entry["index"], "launched")
+    elif entry.get("state") == "submitted":
+        return "unlaunched", status
+    return state, status

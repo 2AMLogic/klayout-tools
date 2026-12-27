@@ -11,7 +11,8 @@
   change what it loads. An override whose definition the rewritten netlist
   would not read is refused before any corner runs.
   Relative `.lib` references of the netlist now work under `netlist_overrides`.
-  The walk also follows a nested target that starts with `$NAME`, which ngspice
-  expands from its environment, and searches the directory of a second path
-  (a symlink) to a file already read. The first also applies to the
-  include-expanded copy, the second to every copy `klt sim` runs.
+  The walk is the include search `klt sim` shares with staging (#10634). It also
+  follows a nested target that starts with `$NAME`, which ngspice expands from
+  its environment, as the include-expanded copy now does too. A relative include
+  that resolves nowhere, or a directory whose search cannot be reproduced,
+  refuses either feature's request.

@@ -194,10 +194,9 @@ def write_spef_block(
     declared_pins: Any,
     warnings: Any,
 ) -> str | None:
-    import os
-
     from ._provenance import klt_version
-    from .extract_spef import ExtractError, _write_spef
+    from .extract_netlist_target import create_output_directory
+    from .extract_spef import _write_spef
 
     # `--spef` (issue #948): translate the just-built `parasitics_report`
     # into a SPEF file at `spef_output` -- see `_write_spef`'s docstring for
@@ -209,13 +208,7 @@ def write_spef_block(
     if spef_output is not None:
         assert parasitics_report is not None
         spef_path = spef_output
-        spef_out_dir = os.path.dirname(os.path.abspath(spef_path))
-        try:
-            os.makedirs(spef_out_dir, exist_ok=True)
-        except OSError as exc:
-            raise ExtractError(
-                f"cannot create output directory {spef_out_dir}: {exc}"
-            ) from exc
+        create_output_directory(spef_path)
         renames = dotted_renames or _observed_def_renames(circuit, def_net_connections)
         spef_conn_map = _remap_def_net_connections(def_net_connections, renames)
         spef_skipped_nets = _write_spef(

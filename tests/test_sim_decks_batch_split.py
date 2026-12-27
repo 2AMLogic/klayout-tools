@@ -13,6 +13,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from helpers.batch_memory_fakes import CLIENT_TIMESTAMP_FIELDS, assert_reattached_shards
 from klayout_tools import sim, sim_decks, sim_decks_split
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_shards as sbs
@@ -211,6 +212,7 @@ def test_only_confirmed_runner_mismatch_holds_back_queued_shards(
         diagnostics[expected_jobs:],
         strict=True,
     ):
+        assert set(CLIENT_TIMESTAMP_FIELDS).isdisjoint(shard["remote"])
         assert entry["job_id"] == shard["job_id"] and entry["state"] == "failed"
         assert entry["submitted_at"] is None and entry["launched_at"] is None
         assert diagnostic["code"] == sb.BATCH_RUNNER_MISMATCH_CODE
@@ -218,8 +220,7 @@ def test_only_confirmed_runner_mismatch_holds_back_queued_shards(
         assert remedy in diagnostic["message"]
 
     if expected_jobs < len(shards):
-        # A held shard has no remote job. Reattaching should recover the same
-        # explanation from the map, even when only collecting finished work.
+        # A partial attach recovers the held shards from the map without polling them.
         def read_status(config, job_id, runner):
             assert job_id in submitted
             return fleet.status
@@ -229,7 +230,7 @@ def test_only_confirmed_runner_mismatch_holds_back_queued_shards(
             tmp_path, request, attach_job_id=str(map_path), collect_partial=True
         )
         assert attached["units"] == report["units"]
-        assert attached["environment"]["remote"]["shards"] == shards
+        assert_reattached_shards(shards, attached["environment"]["remote"]["shards"])
 
 
 def _probe_split_request(tmp_path) -> dict:

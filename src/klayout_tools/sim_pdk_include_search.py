@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 from .sim_netlist_includes import (
     _PDK_ROOT_VAR,
@@ -24,8 +24,10 @@ class PdkClosureWalk(_ClosureWalk):
         netlist_path: str,
         pdk_root: str | None,
         env: Mapping[str, str] | None = None,
+        *,
+        skip: Callable[[str], bool] | None = None,
     ) -> None:
-        super().__init__(netlist_path, env=env)
+        super().__init__(netlist_path, skip=skip, env=env)
         self.pdk_root = pdk_root
 
     def _expand_target(self, source: _Source, target: str) -> str:
@@ -39,12 +41,16 @@ class _PdkSearchCheck(PdkClosureWalk):
     def __init__(
         self, netlist_path: str, roots: tuple[str, ...], pdk_root: str
     ) -> None:
-        super().__init__(netlist_path, pdk_root)
+        super().__init__(netlist_path, pdk_root, skip=self._under_pdk)
         self.roots = roots
 
     def _under_pdk(self, path: str) -> bool:
         absolute = os.path.abspath(path)
         return any(os.path.commonpath((absolute, root)) == root for root in self.roots)
+
+    def _leaves(self, source: _Source, ref: _Reference) -> bool:
+        super()._leaves(source, ref)
+        return False  # read the worker's files too: their includes are checked
 
     def _reference(
         self, source: _Source, index: int, card_index: int, span: tuple[int, int]
@@ -53,6 +59,7 @@ class _PdkSearchCheck(PdkClosureWalk):
         if (
             ref is not None
             and ref.relative
+            and source.path in self.search.left
             and self._under_pdk(source.path)
             and not self._under_pdk(ref.hit)
             and os.path.isfile(ref.hit)

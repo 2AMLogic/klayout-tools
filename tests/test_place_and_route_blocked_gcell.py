@@ -80,7 +80,9 @@ _GRT_0116 = (
     _GRT_OVERFLOW + "[ERROR GRT-0116] Global routing finished with congestion.\n"
 )
 
-_EMPTY_BLOCK = {"edge_count": 0, "overflow_sum": 0, "net_count": 0, "nets": []}
+_ZERO = {"edge_count": 0, "overflow_sum": 0, "net_count": 0}
+#: The stubbed engine writes no macro pin net record (issue #10486).
+_EMPTY_BLOCK = {**_ZERO, "nets": [], "by_macro_edge": None}
 
 _EXPECTED_BLOCK = {
     "edge_count": 2,
@@ -92,14 +94,17 @@ _EXPECTED_BLOCK = {
             "edge_count": 2,
             "edge_overflow_sum": 3,
             "macros": {"inside_footprint": ["u_blk"], "keepout_band": []},
+            "macro_pins": None,
         },
         {
             "net": "n2",
             "edge_count": 1,
             "edge_overflow_sum": 2,
             "macros": {"inside_footprint": ["u_blk"], "keepout_band": []},
+            "macro_pins": None,
         },
     ],
+    "by_macro_edge": None,
 }
 
 

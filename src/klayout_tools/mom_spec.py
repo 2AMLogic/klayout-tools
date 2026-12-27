@@ -35,6 +35,7 @@ _SPEC_KEYS = (
     "compute_inductance",
     "filament_size_um",
     "frequencies_hz",
+    "shunt_only",
     "segment_size_um",
     "ports",
 )

@@ -26,6 +26,18 @@ SCRIPT="$HELPERS_DIR/check-main-freshness.sh"
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/assert.sh"
 
+# Matching idiom (#17642): every content check below hands the captured text to
+# grep on a here-string -- `grep -q RE <<<"$var"` -- never through
+# `printf '%s' "$var" | grep -q RE`. This file runs under `set -o pipefail`,
+# and `grep -q` exits on its first match. bash line-buffers stdout, so a
+# multi-line capture leaves the `printf` subshell in many write()s; when grep
+# is gone before the last one, printf takes SIGPIPE and the pipeline reports
+# 141 although grep matched. A positive check then FAILs with the needle
+# present -- the shape a loaded CI shard showed on Test 8 ("Usage") and, on
+# its retry, Test 3 ("3770") -- and a negated check would PASS with the needle
+# present. A here-string is written out before grep starts, so there is no
+# producer left to signal.
+
 # Scratch area for fixtures — cleaned on exit.
 WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/test-freshness.XXXXXX")"
 # shellcheck disable=SC2329  # invoked indirectly via the EXIT trap below
@@ -113,13 +125,13 @@ if [[ "$rc" -eq 0 ]]; then
 else
     fail "up-to-date expected exit 0, got $rc"
 fi
-if ! printf '%s' "$stderr_out" | grep -qi "behind"; then
+if ! grep -qi "behind" <<<"$stderr_out"; then
     pass "up-to-date prints no 'behind' warning"
 else
     fail "up-to-date unexpectedly warned: $stderr_out"
 fi
 stdout_out="$(cd "$WORKDIR/clone" && "$SCRIPT" 2>/dev/null)"
-if printf '%s' "$stdout_out" | grep -qi "up to date"; then
+if grep -qi "up to date" <<<"$stdout_out"; then
     pass "up-to-date prints an up-to-date one-liner"
 else
     fail "up-to-date missing one-liner. Got: $stdout_out"
@@ -136,17 +148,17 @@ if [[ "$rc" -eq 0 ]]; then
 else
     fail "behind expected exit 0, got $rc"
 fi
-if printf '%s' "$stderr_out" | grep -qi "behind"; then
+if grep -qi "behind" <<<"$stderr_out"; then
     pass "behind prints the 'behind' warning to stderr"
 else
     fail "behind did not warn. Got: $stderr_out"
 fi
-if printf '%s' "$stderr_out" | grep -q "3770"; then
+if grep -q "3770" <<<"$stderr_out"; then
     pass "behind warning references issue #3770"
 else
     fail "behind warning missing #3770 reference"
 fi
-if printf '%s' "$stderr_out" | grep -q -- "--ff-only"; then
+if grep -q -- "--ff-only" <<<"$stderr_out"; then
     pass "behind warning suggests git merge --ff-only remediation"
 else
     fail "behind warning missing --ff-only remediation"
@@ -163,33 +175,33 @@ if [[ "$rc" -eq 0 ]]; then
 else
     fail "ahead expected exit 0, got $rc"
 fi
-if printf '%s' "$stderr_out" | grep -qi "ahead"; then
+if grep -qi "ahead" <<<"$stderr_out"; then
     pass "ahead prints the 'ahead' warning to stderr"
 else
     fail "ahead did not warn. Got: $stderr_out"
 fi
-if printf '%s' "$stderr_out" | grep -q "5182"; then
+if grep -q "5182" <<<"$stderr_out"; then
     pass "ahead warning references issue #5182"
 else
     fail "ahead warning missing #5182 reference"
 fi
-if printf '%s' "$stderr_out" | grep -q "BASE_REF"; then
+if grep -q "BASE_REF" <<<"$stderr_out"; then
     pass "ahead warning names worktree.sh's BASE_REF consequence"
 else
     fail "ahead warning missing BASE_REF consequence explanation"
 fi
-if printf '%s' "$stderr_out" | grep -q -- "git push origin"; then
+if grep -q -- "git push origin" <<<"$stderr_out"; then
     pass "ahead warning suggests git push origin remediation"
 else
     fail "ahead warning missing git push origin remediation"
 fi
-if ! printf '%s' "$stderr_out" | grep -qi "behind"; then
+if ! grep -qi "behind" <<<"$stderr_out"; then
     pass "ahead-only case does not also print a 'behind' warning"
 else
     fail "ahead-only case unexpectedly warned about being behind: $stderr_out"
 fi
 stdout_out="$(cd "$WORKDIR/clone" && "$SCRIPT" 2>/dev/null)"
-if printf '%s' "$stdout_out" | grep -qi "ahead"; then
+if grep -qi "ahead" <<<"$stdout_out"; then
     pass "ahead prints an ahead one-liner to stdout"
 else
     fail "ahead missing stdout one-liner. Got: $stdout_out"
@@ -207,18 +219,18 @@ if [[ "$rc" -eq 0 ]]; then
 else
     fail "diverged expected exit 0, got $rc"
 fi
-if printf '%s' "$stderr_out" | grep -qi "behind"; then
+if grep -qi "behind" <<<"$stderr_out"; then
     pass "diverged prints the 'behind' warning to stderr"
 else
     fail "diverged did not warn about behind. Got: $stderr_out"
 fi
-if printf '%s' "$stderr_out" | grep -qi "ahead"; then
+if grep -qi "ahead" <<<"$stderr_out"; then
     pass "diverged prints the 'ahead' warning to stderr"
 else
     fail "diverged did not warn about ahead. Got: $stderr_out"
 fi
 stdout_out="$(cd "$WORKDIR/clone" && "$SCRIPT" 2>/dev/null)"
-if printf '%s' "$stdout_out" | grep -qi "diverged"; then
+if grep -qi "diverged" <<<"$stdout_out"; then
     pass "diverged prints a diverged one-liner to stdout"
 else
     fail "diverged missing stdout one-liner. Got: $stdout_out"
@@ -265,7 +277,7 @@ if [[ "$rc" -eq 0 ]]; then
 else
     fail "--help exit expected 0, got $rc"
 fi
-if printf '%s' "$help_out" | grep -qi "Usage"; then
+if grep -qi "Usage" <<<"$help_out"; then
     pass "--help mentions Usage"
 else
     fail "--help did not mention Usage. Got: $help_out"
@@ -318,23 +330,23 @@ if [[ "$rc" -eq 0 ]]; then
 else
     fail "drifted-but-up-to-date expected exit 0, got $rc"
 fi
-if printf '%s' "$stderr_out" | grep -q "5874"; then
+if grep -q "5874" <<<"$stderr_out"; then
     pass "drifted-but-up-to-date warning references issue #5874"
 else
     fail "drifted-but-up-to-date warning missing #5874 reference. Got: $stderr_out"
 fi
-if printf '%s' "$stderr_out" | grep -q "installed roles/builder.md differs from defaults/roles/builder.md"; then
+if grep -q "installed roles/builder.md differs from defaults/roles/builder.md" <<<"$stderr_out"; then
     pass "drifted-but-up-to-date warning names the differing role-prompt file"
 else
     fail "drifted-but-up-to-date warning missing the differing file. Got: $stderr_out"
 fi
-if printf '%s' "$stderr_out" | grep -q -- "resync-installed.sh"; then
+if grep -q -- "resync-installed.sh" <<<"$stderr_out"; then
     pass "drifted-but-up-to-date warning suggests resync-installed.sh remediation"
 else
     fail "drifted-but-up-to-date warning missing resync-installed.sh remediation"
 fi
 stdout_out="$(cd "$clone" && "$SCRIPT" 2>/dev/null)"
-if printf '%s' "$stdout_out" | grep -qi "installed surfaces differ"; then
+if grep -qi "installed surfaces differ" <<<"$stdout_out"; then
     pass "drifted-but-up-to-date prints a distinct one-liner to stdout"
 else
     fail "drifted-but-up-to-date missing stdout one-liner. Got: $stdout_out"
@@ -364,12 +376,12 @@ advance_origin
 clone="$WORKDIR/clone"
 rm -rf "$clone/defaults" "$clone/.loom"   # ensure no source tree is resolvable
 stderr_out="$(cd "$clone" && "$SCRIPT" 2>&1 >/dev/null)"
-if printf '%s' "$stderr_out" | grep -q "6202"; then
+if grep -q "6202" <<<"$stderr_out"; then
     pass "behind-with-no-source-tree warning references issue #6202"
 else
     fail "behind-with-no-source-tree warning missing #6202 reference. Got: $stderr_out"
 fi
-if printf '%s' "$stderr_out" | grep -q "loom-source-path"; then
+if grep -q "loom-source-path" <<<"$stderr_out"; then
     pass "behind-with-no-source-tree warning names the loom-source-path sidecar fix"
 else
     fail "behind-with-no-source-tree warning missing the loom-source-path fix. Got: $stderr_out"
@@ -386,12 +398,12 @@ src_clone="$WORKDIR/loom-source"
 mkdir -p "$src_clone/defaults/scripts" "$clone/.loom"
 printf '%s' "$src_clone" > "$clone/.loom/loom-source-path"
 stderr_out="$(cd "$clone" && "$SCRIPT" 2>&1 >/dev/null)"
-if printf '%s' "$stderr_out" | grep -qi "behind"; then
+if grep -qi "behind" <<<"$stderr_out"; then
     pass "behind-with-resolvable-source still prints the behind warning"
 else
     fail "behind-with-resolvable-source lost the behind warning. Got: $stderr_out"
 fi
-if ! printf '%s' "$stderr_out" | grep -q "6202"; then
+if ! grep -q "6202" <<<"$stderr_out"; then
     pass "behind-with-resolvable-source prints no missing-precondition note"
 else
     fail "behind-with-resolvable-source unexpectedly warned about a missing precondition. Got: $stderr_out"
@@ -407,7 +419,7 @@ rm -rf "$clone/defaults"
 mkdir -p "$clone/.loom"
 printf '%s/does-not-exist\n' "$WORKDIR" > "$clone/.loom/loom-source-path"
 stderr_out="$(cd "$clone" && "$SCRIPT" 2>&1 >/dev/null)"
-if printf '%s' "$stderr_out" | grep -q "6202"; then
+if grep -q "6202" <<<"$stderr_out"; then
     pass "(#6780) nonexistent loom-source-path target still warns about the missing precondition"
 else
     fail "(#6780) nonexistent loom-source-path target lost the missing-precondition warning. Got: $stderr_out"
@@ -431,7 +443,7 @@ rm -rf "$stale_src"
 mkdir -p "$stale_src/defaults" "$clone/.loom"   # defaults/ exists, but empty
 printf '%s\n' "$stale_src" > "$clone/.loom/loom-source-path"
 stderr_out="$(cd "$clone" && "$SCRIPT" 2>&1 >/dev/null)"
-if printf '%s' "$stderr_out" | grep -q "6202"; then
+if grep -q "6202" <<<"$stderr_out"; then
     pass "(#6780) stale/empty source tree still warns about the missing precondition"
 else
     fail "(#6780) stale/empty source tree lost the missing-precondition warning. Got: $stderr_out"

@@ -11,6 +11,8 @@ resolves for callers exactly as before.
 
 from __future__ import annotations
 
+import os
+import re
 from typing import Any
 
 from ._text import read_text as _read_text
@@ -29,6 +31,13 @@ from .pex_netlist_text import (
     _subckt_interfaces,
 )
 
+#: Where an open_pdks install keeps its device models: the simulator libraries
+#: and the primitive-device library (``sky130_fd_pr``). The other ``libs.ref``
+#: libraries (standard cells, IO, SRAM) hold circuits, not devices.
+_PDK_DEVICE_LIBRARY_RE = re.compile(
+    r"/(?:libs\.tech/(?:combined|ngspice|xyce)|libs\.ref/[^/]+_pr)/"
+)
+
 
 def _device_subckts(deck: str | None) -> set[str]:
     """Names the binding tables recognise as leaf devices, folded as in SPICE."""
@@ -41,6 +50,26 @@ def _device_subckts(deck: str | None) -> set[str]:
         return set()
 
 
+def _pdk_library_subckts(text: str, included: dict[str, str]) -> set[str]:
+    """Names only a PDK device library defines, among the ``included`` files
+    (:func:`_expand_reference_includes`) of the reference ``text``.
+
+    The binding tables list the devices an extraction can produce, not every
+    device the PDK ships (issue #10493). The location is read from both
+    spellings of a path, so a symlink into or out of the install still counts.
+    """
+    library: set[str] = set()
+    elsewhere = set(_subckt_interfaces(text))
+    for real, path in included.items():
+        in_library = any(
+            _PDK_DEVICE_LIBRARY_RE.search(spelling)
+            for spelling in (real, os.path.abspath(path))
+        )
+        names = _subckt_interfaces(_read_text(real) or "")
+        (library if in_library else elsewhere).update(names)
+    return library - elsewhere
+
+
 def _reference_devices(
     text: str, path: str, leaves: set[str], extracted_tops: set[str]
 ) -> tuple[_Counts, list[str], list[str]]:
@@ -51,19 +80,25 @@ def _reference_devices(
     the DUT also keeps unused library cells and private PDK helpers out of both
     the counts and the flattening advice.
     """
-    expanded = _expand_reference_includes(text, path)
+    included_files: dict[str, str] = {}
+    expanded = _expand_reference_includes(text, path, included_files)
     definitions = _subckt_interfaces(expanded)
     cards = _subckt_cards(expanded, lambda _: 1)
     # A selected top is the circuit being compared, even when its name is
     # also a device model. Its own cards still belong to the reference.
     design = definitions.keys() - (leaves - extracted_tops)
+    include_only = not cards[""] and not _dut_declares_a_circuit(text)
+    library = _pdk_library_subckts(text, included_files) - extracted_tops
+    # An include-only DUT with no other definition is a library device itself.
+    if design - library or not include_only:
+        design -= library
     calls = {
         scope: {model.lower() for prefix, model, _ in body if prefix == "X"} & design
         for scope, body in cards.items()
     }
     dut_definitions = _subckt_interfaces(text, file_scope_only=True)
     roots = (dut_definitions.keys() | extracted_tops) & design
-    if not roots and not cards[""] and not _dut_declares_a_circuit(text):
+    if not roots and include_only:
         # An include-only DUT can use different top names from the extraction.
         roots = design.difference(*calls.values())
     pending = ["", *roots]

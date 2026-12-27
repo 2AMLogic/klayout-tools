@@ -34,9 +34,12 @@ def add_pex_digital_in_place_args(pex_parser: argparse.ArgumentParser) -> None:
             "on, and a modelled / not-modelled entry per boundary path "
             "(inter-block coupling, shared supply and ground, substrate). "
             "Requires --digital-switch-source; refused with two or more "
-            "--top, --measure-command, --extract-only and --engine "
-            "klayout-runset. Absent, `digital_in_place` is null and the "
-            "report is byte-identical to before this option existed."
+            "--top, --measure-command, --extract-only, and --engine "
+            "klayout-runset without --deck (the merged route, --deck "
+            "<curated>, carries it; a merged leg that attaches no parasitic "
+            "card is refused after extraction). Absent, `digital_in_place` "
+            "is null and the report is byte-identical to before this option "
+            "existed."
         ),
     )
     pex_parser.add_argument(
@@ -55,7 +58,11 @@ def add_pex_digital_in_place_args(pex_parser: argparse.ArgumentParser) -> None:
             "during the run (issue #10301): equal PULSE levels, all-equal "
             "PWL values, or a first edge at or past the request's transient "
             "stop time. A level or time written as an expression is not "
-            "evaluated. The same testbench runs on both legs, so "
+            "evaluated. Every testbench's request must also be a scalar "
+            "tran analysis with a readable stop time (issue #10445): an ac, "
+            "dc or op bench, or a step sequence, is refused -- run it in a "
+            "separate klt pex without the declaration. The same testbench "
+            "runs on both legs, so "
             "the digital inputs switch on the schematic leg too -- the "
             "report's `digital_in_place.stimulus.legs` says so. This is a "
             "static check of the source cards, not a measurement that the "

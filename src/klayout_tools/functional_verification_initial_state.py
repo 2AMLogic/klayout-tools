@@ -40,6 +40,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from ._artifact_envelope import hashed_path_envelope as _hashed_path_envelope
 from ._verilog_top import plusargs
 
 INITIAL_STATE_MODULE = "klt_initial_state"
@@ -66,6 +67,25 @@ def resolve_module_plusargs(
 
 
 _SIMPLE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*$")
+
+
+def initial_state_runs(
+    run_specs: list[dict[str, Any]], tests: list[dict[str, Any]], repo_root: str | None
+) -> list[dict[str, Any]]:
+    """``environment.initial_state.runs``: one ``{seed, status, results_xml}``
+    per seeded run in request order, as on the cocotb path -- except that no
+    JUnit file exists on this backend, so the envelope is the absent one and
+    each seed's transcript (``test_<engine>_init_seed<n>.log``) is its
+    evidence."""
+    return [
+        {
+            "seed": spec["seed"],
+            "status": "pass" if entry["status"] == "passed" else "fail",
+            "results_xml": _hashed_path_envelope(None, repo_root=repo_root),
+        }
+        for spec, entry in zip(run_specs, tests, strict=True)
+        if spec["seed"] is not None
+    ]
 
 
 def _component(name: str) -> str:

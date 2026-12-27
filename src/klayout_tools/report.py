@@ -160,7 +160,7 @@ def _read_envelope(source: str) -> Any:
     if source == "-":
         try:
             return json.load(sys.stdin)
-        except json.JSONDecodeError as exc:
+        except (ValueError, RecursionError) as exc:
             raise ReportError(f"stdin envelope is not valid JSON: {exc}") from exc
 
     if not os.path.exists(source):
@@ -173,7 +173,7 @@ def _read_envelope(source: str) -> Any:
             return json.load(handle)
     except (OSError, UnicodeDecodeError) as exc:
         raise ReportError(f"could not read envelope file '{source}': {exc}") from exc
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         raise ReportError(f"envelope file '{source}' is not valid JSON: {exc}") from exc
 
 

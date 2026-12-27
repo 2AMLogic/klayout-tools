@@ -11,7 +11,8 @@ that also runs standalone so chip repos can vendor it (issue #5958). This
 module imports the shared broker machinery from there and adds everything
 ``put``/``get``/``delete`` need around it; the upload of one object to a
 presigned URL, with its retry on a refused URL, is :mod:`.artifact_put`, and
-the download of one into a verified local file is :mod:`.artifact_fetch`.
+the download of one into a verified local file is :mod:`.artifact_fetch`, and
+the write of the merged manifest is :mod:`.artifact_manifest_write`.
 ``klt artifact put|get|verify|delete`` (:mod:`.cli.artifact_cmd`) is a thin
 adapter over them.
 
@@ -55,16 +56,15 @@ Manifest validation and verification live in :mod:`.artifact_verify`.
 from __future__ import annotations
 
 import hashlib
-import json
 import mimetypes
 import os
 import re
 import subprocess
-import tempfile
 from typing import Any
 
 from . import build_identity
 from .artifact_fetch import fetch_to as fetch_to  # re-exported: `store.fetch_to`
+from .artifact_manifest_write import write_manifest
 from .artifact_put import upload
 from .artifact_verify import (
     _CHUNK,
@@ -267,17 +267,7 @@ def add_entries(
             merged["restamped"] += current[index]["producer"] != new["producer"]
             current[index] = new
         merged["entries"].append(current[index])
-    directory = os.path.dirname(os.path.abspath(path))
-    fd, tmp = tempfile.mkstemp(prefix=".manifest-", suffix=".tmp", dir=directory)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
-            json.dump(manifest, handle, indent=2)
-            handle.write("\n")
-        os.replace(tmp, path)
-    except BaseException:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-        raise
+    write_manifest(path, manifest)
     return merged
 
 

@@ -41,6 +41,16 @@ MANIFEST_INCOMPLETE_CODE = "pex_manifest_incomplete"
 ASYNC_UNSUPPORTED_CODE = "pex_async_unsupported"
 MANIFEST_NO_REQUEST_CODE = "pex_manifest_no_request"
 
+#: Diagnostic codes of a corner whose collected results a required PDK
+#: revision check withheld (``options.require_pdk_match``, issue #3462): its
+#: shard job ran and was collected, but the corner came back unrun-style,
+#: coded ``pdk_stamp_mismatch`` (a proven different revision) or
+#: ``pdk_stamp_not_comparable`` (missing or unusable evidence). Such a leg
+#: leaves its shard jobs to collect again (issue #10812). Deliberately not in
+#: ``sim_batch_resume.UNRUN_BATCH_CODES``, which also decides what a
+#: checkpoint records and which units ``--resume`` submits again.
+WITHHELD_BATCH_CODES = frozenset({"pdk_stamp_mismatch", "pdk_stamp_not_comparable"})
+
 
 def validate_async_flags(
     *,
@@ -101,6 +111,29 @@ def _leg_names(legs: Iterable[tuple[str, str]]) -> str:
     return ", ".join(f"{testbench}/{side}" for testbench, side in sorted(legs))
 
 
+def _unfinished(testbench: str, side: str, report: Mapping[str, Any]) -> bool:
+    """Whether an attach leg's report leaves work to collect (issue #10804): it
+    yields an ``unfinished[]`` entry, by the rule the report itself is built
+    with, or has a corner that never ran. The latter covers a poll timeout or a
+    Spot-interrupted job, which return such corners instead of raising and may
+    still be running. So does a corner whose collected results a required PDK
+    revision check withheld (issue #10812): the jobs ran, and a repeated
+    ``--attach`` that reads a matching stamp collects them.
+    ``pex_sim_evidence`` is imported lazily: it may import this module back
+    (#10797), which a module-level import here would turn into a cycle."""
+    from . import pex_sim_evidence
+    from .sim_batch_resume import UNRUN_BATCH_CODES
+
+    if pex_sim_evidence.unfinished_leg(testbench, side, report) is not None:
+        return True
+    uncollected = UNRUN_BATCH_CODES | WITHHELD_BATCH_CODES
+    return any(
+        diagnostic.get("code") in uncollected
+        for corner in report.get("corners") or []
+        for diagnostic in corner.get("diagnostics") or []
+    )
+
+
 def load_request(manifest_path: str) -> dict[str, Any]:
     """The ``klt pex`` request a ``--submit-only`` run recorded in its
     manifest, for a bare ``--attach`` (issue #4692). A manifest without one
@@ -148,8 +181,10 @@ class AsyncLegs:
         self._recorded: dict[tuple[str, str], dict[str, Any]] = {}
         self._manifest: dict[str, Any] = {}
         self._schematic_top: str | None = None
+        self._bind_pins_by_name = False
         self._extracted_netlist_sha256: str | None = None
         self._request_sha256: dict[str, str] = {}
+        self._collected: set[tuple[str, str]] = set()
         # Issue #4686: a re-run of an interrupted --submit-only replays the
         # legs the earlier run recorded instead of submitting them again.
         if self.mode == "attach" or (
@@ -178,6 +213,7 @@ class AsyncLegs:
             raise PexError(
                 f"{flag}: cannot read pex submit manifest '{path}': {exc!r}",
                 code=MANIFEST_INVALID_CODE,
+                carried=(path,) if path else (),
             ) from exc
         return manifest
 
@@ -187,6 +223,7 @@ class AsyncLegs:
         extracted_netlist_sha256: str | None,
         request_sha256: Mapping[str, str],
         schematic_top: str | None = None,
+        bind_pins_by_name: bool = False,
     ) -> None:
         """Refuse a manifest recorded for different inputs than this
         invocation extracted/loaded (the sim ``--attach`` precedent), one
@@ -195,6 +232,7 @@ class AsyncLegs:
         self._schematic_top = (
             schematic_top.lower() if schematic_top is not None else None
         )
+        self._bind_pins_by_name = bind_pins_by_name
         self._extracted_netlist_sha256 = extracted_netlist_sha256
         self._request_sha256 = dict(request_sha256)
         if not self._manifest:
@@ -202,6 +240,11 @@ class AsyncLegs:
         if self._manifest.get("schematic_top") != self._schematic_top:
             raise PexError(
                 f"{self._flag()}: schematic DUT selection differs from the manifest",
+                code=FINGERPRINT_MISMATCH_CODE,
+            )
+        if self._manifest.get("bind_pins_by_name", False) != bind_pins_by_name:
+            raise PexError(
+                f"{self._flag()}: --bind-pins-by-name differs from the manifest",
                 code=FINGERPRINT_MISMATCH_CODE,
             )
         recorded = {
@@ -292,12 +335,15 @@ class AsyncLegs:
             # `sim` refuses the flag with --attach, but "re-run the same
             # command" must stay true (issue #5683). Validation already ran.
             kwargs.pop("capacity_wait_s", None)
-            return run_sim(
+            report = run_sim(
                 request_path,
                 artifacts_dir=artifacts_dir,
                 attach_job_id=leg["attach"],
                 **kwargs,
             )
+            if not _unfinished(testbench, side, report):
+                self._collected.add((testbench, side))
+            return report
         replayed = self._recorded.get((testbench, side))
         if replayed is not None:
             # Already submitted by an earlier, interrupted run: no new job.
@@ -332,14 +378,29 @@ class AsyncLegs:
         """After a fully successful ``--attach`` (issue #4721): drop every
         sharded leg's ``batch-shards.json``. ``run_sim`` keeps the map of a
         sharded attach so an interrupted multi-leg attach can be re-run;
-        only now is nothing left to re-attach to. A no-op outside attach."""
-        if self.mode != "attach":
+        only now is nothing left to re-attach to.
+
+        All or nothing (issue #10804): unless every leg of the manifest was
+        collected clean during this attach, every map is kept -- a leg that
+        raised, lost shards, left corners unrun or had its collected results
+        withheld by a required PDK revision check (issue #10812), or was never
+        attempted (a device-only leg behind a failed extracted leg) leaves its
+        shard jobs to be collected by a repeated ``--attach``, which runs every
+        leg again and refuses a map it cannot read. A no-op outside attach."""
+        if self.mode != "attach" or not self._every_leg_collected():
             return
         for leg in self._legs_to_clean():
             try:
                 os.remove(leg)
             except OSError:
                 pass
+
+    def _every_leg_collected(self) -> bool:
+        """Issue #10804: whether every leg the manifest records returned a
+        report with no unfinished shards or unrun corners during this attach.
+        A leg whose ``run_sim`` call raised, or that was never attempted, is
+        not among ``_collected``."""
+        return set(self._recorded) <= self._collected
 
     def _legs_to_clean(self) -> list[str]:
         return [
@@ -356,6 +417,7 @@ class AsyncLegs:
                 if self._schematic_top is not None
                 else {}
             ),
+            **({"bind_pins_by_name": True} if self._bind_pins_by_name else {}),
             "complete": complete,
             "extracted_netlist_sha256": self._extracted_netlist_sha256,
             "testbenches": [
