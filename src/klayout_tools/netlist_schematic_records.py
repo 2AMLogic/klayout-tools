@@ -1,21 +1,21 @@
 """Read xschem schematic records for the netlist integrity checks.
 
 The field order and record boundaries follow read_xschem_file() and the
-load_* functions in xschem 3.4.7's save.c. Both checks need the same cursor:
-a missing number or brace can consume part of a subsequent record.
+load_* functions in xschem 3.4.7's save.c. Every check needs the same cursor:
+a missing number or brace can consume part of a subsequent record. So each
+gate of ``klt netlist`` that reads the schematics takes the files from
+:mod:`klayout_tools.netlist_sources`, walks them with :func:`records`, and
+keeps only its own selection of records, warning handling and reporting.
 """
 
 from __future__ import annotations
 
-import os
 import platform
 import re
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator
 from ctypes import c_int, c_long, sizeof
 from itertools import chain, repeat
 from typing import NamedTuple
-
-from .netlist_search_path import symbol_file
 
 #: The white space C's ``isspace()`` knows, which is what xschem's reads skip.
 _WS = rb"[ \t\n\r\f\v]*"
@@ -112,13 +112,8 @@ RECORD_SHAPES: dict[bytes, str] = {
 # glibc scans %d with strtol, then assigns the result to a C int.
 _LONG_MAX = (1 << (8 * sizeof(c_long) - 1)) - 1
 
-#: The schematic xschem expanded for a subcircuit (``** sch_path: /abs/x.sch``).
-_SCH_PATH_RE = re.compile(rb"^\*\*[ \t]*sch_path:[ \t]*(.*?)[ \t]*\r?$", re.MULTILINE)
-#: A file whose first record is xschem's version record.
-_VERSION_RECORD_RE = re.compile(_WS + rb"v" + _WS + rb"\{")
 
-
-def _string_end(data: bytes, brace: int) -> int | None:
+def string_end(data: bytes, brace: int) -> int | None:
     """Offset just past the ``{...}`` string that opens at ``brace``, or
     ``None`` when it never closes.
 
@@ -142,7 +137,7 @@ def _unknown_record_end(data: bytes, pos: int) -> int:
     while (found := _UNKNOWN_BREAK_RE.search(data, pos)) is not None:
         if found.group() == b"\n":
             return found.start()
-        closed = _string_end(data, found.start())
+        closed = string_end(data, found.start())
         if closed is None:
             break
         pos = closed
@@ -187,13 +182,17 @@ class RecordReader:
         #: The record's first string, when xschem stores one: for ``C``, the
         #: symbol reference.
         self.name: bytes | None = None
+        #: For ``C``, where the symbol reference closes, and whether xschem
+        #: stores it as empty, which ends the record.
+        self.reference_end: int | None = None
+        self.empty_reference = False
 
     def string(self, *, ends_record_if_empty: bool) -> bool:
         """Read the next braced string. Return whether more fields follow."""
         brace = self.data.find(b"{", self.pos)
         if brace < 0:
             brace = len(self.data)
-        closed = _string_end(self.data, brace)
+        closed = string_end(self.data, brace)
         if self.consumed is None:
             self.consumed = _consumed_from(self.data, self.pos, brace, closed)
         if closed is None:
@@ -203,6 +202,9 @@ class RecordReader:
         empty = _EMPTY_STRING_RE.match(self.data, brace) is not None
         if self.name is None and not empty:
             self.name = self.data[brace:closed]
+        if ends_record_if_empty:
+            self.reference_end = closed
+            self.empty_reference = empty
         return not (ends_record_if_empty and empty)
 
     def number(self, step: str) -> re.Match[bytes] | None:
@@ -283,77 +285,114 @@ def read_record(
     return reader
 
 
-def schematics(
-    schematic: str, work_dir: str, decks: Iterable[str]
-) -> Iterator[tuple[str, bytes]]:
-    """``(path, content)`` of each distinct schematic xschem read as a file.
+class Record(NamedTuple):
+    """One record as :func:`records` yields it: its ``tag``, whose start is
+    the record's; the ``reader``, with where xschem stopped and what the
+    record took from later lines; whether it is ``embedded`` in a symbol's
+    definition; and ``resume``, where the next record is read."""
 
-    ``schematic``, and each one the exported ``decks`` name in a
-    ``** sch_path:`` comment. For a generated subcircuit that comment names
-    the generator program, whose text is not a schematic, and nothing in the
-    deck says so when the symbol itself names the generator. A file that
-    starts with ``#!`` is a generator to xschem wherever it is named. One
-    without that line has to be executable for xschem to run it, so a named
-    file that is executable is read only when it starts with xschem's version
-    record, which every schematic xschem saves does. A path that cannot be
-    read here is skipped.
+    tag: re.Match[bytes]
+    reader: RecordReader
+    embedded: bool
+    resume: int
+
+
+def _skip_embedded(data: bytes, pos: int) -> int:
+    """Where xschem resumes when it skips an embedded definition a line at a
+    time: just past the first ``]`` that starts a line, inside a string or
+    not, or the end of the file.
     """
-    named = [schematic]
-    for name in decks:
-        with open(os.path.join(work_dir, name), "rb") as handle:
-            named += [os.fsdecode(raw) for raw in _SCH_PATH_RE.findall(handle.read())]
-    seen: set[str] = set()
-    for index, path in enumerate(named):
-        try:
-            real = os.path.realpath(path)
-            if real in seen:
-                continue
-            with open(real, "rb") as handle:
-                data = handle.read()
-        except (OSError, ValueError):  # ValueError: a NUL byte in the path
-            continue
-        seen.add(real)
-        if data.startswith(b"#!"):
-            continue
-        may_be_program = index > 0 and os.access(real, os.X_OK)
-        if not may_be_program or _VERSION_RECORD_RE.match(data):
-            yield path, data
+    while (tag := TAG_RE.search(data, pos)) is not None:
+        if tag.group() == b"]":
+            return tag.end()
+        pos = line_end(data, tag.end())
+    return len(data)
 
 
-def symbols(
-    references: Iterable[bytes | None], directories: Sequence[str] | None
-) -> Iterator[tuple[str, bytes]]:
-    """``(path, content)`` of each distinct symbol file xschem loaded from
-    disk for the instances' ``{...}`` ``references`` (issue #10619).
-
-    Each reference is looked up on ``directories``, xschem's symbol search
-    path in order (:func:`klayout_tools.netlist_search_path.symbol_file`).
-    ``None`` means klt could not read that path, and nothing is yielded: a
-    file of the same name elsewhere is not the one xschem read. Callers leave
-    out a symbol whose definition a sheet embeds, since that definition is
-    the symbol whatever its file says. A reference that names no file, such
-    as ``tcleval(...)``, a file that cannot be read here, and a generator
-    program, whose output is what xschem read, are skipped. Yielded in path
-    order, so a report is stable.
+def _bracket(
+    data: bytes,
+    tag: re.Match[bytes],
+    embedded: bool,
+    instance: bytes | None,
+    loaded: set[bytes | None],
+    defined: set[bytes | None] | None,
+) -> tuple[int, bool] | None:
+    """For a ``[``, or the ``]`` that closes a definition being read: where
+    xschem resumes, and whether it is then reading a definition. ``None`` for
+    any other tag. A definition read here gains its symbol in ``defined``.
     """
-    if directories is None:
-        return
-    located: dict[str, str] = {}
-    for reference in references:
-        if reference is None:
+    if tag.group() == b"]" and embedded:
+        return line_end(data, tag.end()), False
+    if tag.group() != b"[":
+        return None
+    # load_inst() loads no symbol while the sheet is read, so only an earlier
+    # sheet or definition can have loaded this one.
+    if embedded or instance in loaded:
+        end = _skip_embedded(data, line_end(data, tag.end()))
+        return line_end(data, end), embedded
+    loaded.add(instance)
+    if defined is not None:
+        defined.add(instance)
+    return line_end(data, tag.end()), True
+
+
+def records(
+    data: bytes,
+    layer_count: int | None = None,
+    *,
+    loaded: set[bytes | None] | None = None,
+    defined: set[bytes | None] | None = None,
+    embedded: bool = False,
+    resume: Callable[[Record], int] | None = None,
+) -> Iterator[Record]:
+    """Follow xschem's reader record by record through schematic ``data``.
+
+    A symbol embedded in a sheet (``[`` ... ``]``) is read one of two ways.
+    The first time xschem meets the symbol, ``load_sym_def()`` reads the
+    definition record by record, so each of its records is yielded with
+    ``embedded`` set; a ``]`` inside a string does not close it. A definition
+    of a symbol already loaded is skipped a line at a time to the first line
+    that starts with ``]``, and yields nothing. ``loaded`` holds the symbol
+    references loaded before this sheet, and gains this sheet's; ``defined``
+    gains each reference whose embedded definition is read here. A symbol file
+    starts inside its definition: read it with ``embedded=True``, as xschem's
+    ``load_sym_def()`` does.
+
+    ``resume`` may move the cursor after a record, for a gate that knows where
+    xschem stopped: called with the record, it returns where the next one is
+    read, the reader's own position unless it says otherwise.
+    """
+    loaded = set() if loaded is None else loaded
+    instances: set[bytes | None] = set()
+    instance: bytes | None = None
+    pos = 0
+    while (tag := TAG_RE.search(data, pos)) is not None:
+        bracket = _bracket(data, tag, embedded, instance, loaded, defined)
+        if bracket is not None:
+            pos, embedded = bracket
             continue
-        path = symbol_file(os.fsdecode(reference[1:-1]), directories)
-        if path is None:
-            continue
-        located.setdefault(os.path.realpath(path), path)
-    for real, path in sorted(located.items()):
-        try:
-            with open(real, "rb") as handle:
-                data = handle.read()
-        except OSError:
-            continue
-        if not data.startswith(b"#!"):
-            yield path, data
+        reader = read_record(data, tag, layer_count, embedded=embedded)
+        record = Record(tag, reader, embedded, reader.pos)
+        if resume is not None:
+            record = record._replace(resume=resume(record))
+        if record.resume == reader.pos and tag.group() == b"C" and not embedded:
+            if reader.failure is None and reader.name is not None:
+                instance = reader.name
+                instances.add(instance)
+        yield record
+        pos = record.resume
+    loaded |= instances
+
+
+def attributes_end(data: bytes, pos: int) -> int:
+    """Where an instance record's text ends for display: through the
+    attribute string that opens before the next line break, and the rest of
+    the line it closes on; at that line break when no string opens."""
+    opening = data.find(b"{", pos)
+    if opening < 0 or LINE_BREAK_RE.search(data, pos, opening):
+        return line_end(data, pos)
+    closed = string_end(data, opening)
+    return len(data) if closed is None else line_end(data, closed)
 
 
 def shown(data: bytes, begin: int, end: int) -> str:

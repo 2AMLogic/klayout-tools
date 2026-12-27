@@ -211,7 +211,9 @@ def test_a_floorplan_only_run_reports_the_pins_and_the_opt_in_fails(
     )
     # Both the preflight and the floorplan probe can warn in the same run.
     monkeypatch.setattr(
-        place_and_route, "preflight_tap_gap", lambda *args: ["tap-gap warning"]
+        place_and_route,
+        "preflight_tap_gap",
+        lambda *args: (["tap-gap warning"], None),
     )
     _stub_openroad_success(monkeypatch)
     inner = place_and_route.subprocess.run

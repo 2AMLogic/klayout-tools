@@ -11,14 +11,15 @@ where fscanf stopped. An instance on that line never reaches the export.
 The same warning can occur without any loss. For example, xschem stops on
 the closing attributes of ``T {note} 0 0 0 0 0.4 {}`` and keeps the next
 instance. Match the warning to the failed field and check its location
-using the same record reader as the missing-braces gate.
-
-A symbol embedded in a sheet (``[`` ... ``]``) is read one of two ways. The
-first time xschem meets the symbol, ``load_sym_def()`` reads the definition
-record by record, so a ``]`` inside a string does not close it, and a short
-record there can discard the ``]`` line, after which the sheet's instances
-are read as part of the symbol. Once the symbol is loaded, xschem skips a
-definition a line at a time to the first line that starts with ``]``.
+using the record reader every gate of ``klt netlist`` shares,
+:mod:`klayout_tools.netlist_schematic_records`. A symbol embedded in a sheet
+(``[`` ... ``]``) is read one of two ways. The first time xschem meets the
+symbol, ``load_sym_def()`` reads the definition record by record, so a ``]``
+inside a string does not close it, and a short record there can discard the
+``]`` line, after which the sheet's instances are read as part of the symbol.
+Once the symbol is loaded, xschem skips a definition a line at a time to the
+first line that starts with ``]``. The reports inside a definition differ
+from a sheet's, which is this gate's own concern.
 
 A symbol file (``.sym``) on disk is read by the same ``load_sym_def()``, so a
 short record before a pin discards the pin with it (issue #10619): the
@@ -34,22 +35,21 @@ export or xschem's output alone.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable, Iterator, Sequence
+from functools import partial
 from typing import Any
 
 from .netlist_export import NetlistError
 from .netlist_schematic_records import (
     LINE_BREAK_RE,
-    TAG_RE,
+    Record,
     RecordReader,
     line_end,
     line_number,
-    read_record,
-    schematics,
+    records,
     shown,
-    symbols,
 )
+from .netlist_sources import schematics, symbols
 
 #: ``error.code`` of the gate (:func:`check_no_short_record`).
 SHORT_DRAWING_RECORD_CODE = "short_drawing_record"
@@ -139,22 +139,12 @@ _KNOWN_WARNINGS = _ALL_REPORTS.union(
 _MAX_REPORTED_RECORDS = 20
 
 
-def _skip_embedded(data: bytes, pos: int) -> int:
-    """Where xschem resumes when it skips an embedded definition a line at a
-    time: just past the first ``]`` that starts a line, inside a string or
-    not, or the end of the file.
-    """
-    while (tag := TAG_RE.search(data, pos)) is not None:
-        if tag.group() == b"]":
-            return tag.end()
-        pos = line_end(data, tag.end())
-    return len(data)
-
-
-def _resume_without_layer_count(
-    reader: RecordReader, kind: bytes, reports: set[str], *, embedded: bool
-) -> int:
-    """Resolve a missing layer-count report if the drawing warnings suffice."""
+def _resume_without_layer_count(record: Record, reports: set[str] | None) -> int:
+    """Resolve a missing layer-count report if the drawing warnings suffice.
+    Without the reports xschem printed, the reader's own position stands."""
+    reader, kind, embedded = record.reader, record.tag.group(), record.embedded
+    if not reports:
+        return reader.pos
     layer_reports = _EMBEDDED_LAYER_REPORTS if embedded else _LAYER_REPORTS
     failures = _EMBEDDED_REPORTS if embedded else _REPORTS
     if reader.layer_end is None or layer_reports[kind] not in reports:
@@ -193,33 +183,6 @@ def _discarded_from(reader: RecordReader, kind: bytes, *, embedded: bool) -> int
     return None
 
 
-def _bracket(
-    data: bytes,
-    tag: re.Match[bytes],
-    embedded: bool,
-    instance: bytes | None,
-    loaded: set[bytes | None],
-    defined: set[bytes | None] | None = None,
-) -> tuple[int, bool] | None:
-    """For a ``[``, or the ``]`` that closes a definition being read: where
-    xschem resumes, and whether it is then reading a definition. ``None`` for
-    any other tag. A definition read here gains its symbol in ``defined``.
-    """
-    if tag.group() == b"]" and embedded:
-        return line_end(data, tag.end()), False
-    if tag.group() != b"[":
-        return None
-    # load_inst() loads no symbol while the sheet is read, so only an earlier
-    # sheet or definition can have loaded this one.
-    if embedded or instance in loaded:
-        end = _skip_embedded(data, line_end(data, tag.end()))
-        return line_end(data, end), embedded
-    loaded.add(instance)
-    if defined is not None:
-        defined.add(instance)
-    return line_end(data, tag.end()), True
-
-
 def _short_records(
     data: bytes,
     layer_count: int | None = None,
@@ -237,6 +200,9 @@ def _short_records(
     xschem discarded with it runs from ``discarded`` to ``resume``, where the
     next record is read, and ``report`` is what xschem prints for it.
 
+    ``layer_reports`` is the set of layer reports on stderr when xschem did
+    not report its layer count; it decides where a record with a rejected
+    layer ends, and when it is empty the reader's own position stands.
     ``loaded`` holds the symbol references xschem has loaded before this
     sheet, and gains this sheet's; ``defined`` gains each reference whose
     embedded definition is read here. A symbol file starts inside its
@@ -244,36 +210,27 @@ def _short_records(
     does, for its reports and its polygon rule.
     """
     found: list[tuple[int, int, int, int, str]] = []
-    loaded = set() if loaded is None else loaded
-    instances: set[bytes | None] = set()
-    instance: bytes | None = None
-    pos = 0
-    while (tag := TAG_RE.search(data, pos)) is not None:
-        kind = tag.group()
-        bracket = _bracket(data, tag, embedded, instance, loaded, defined)
-        if bracket is not None:
-            pos, embedded = bracket
+    resume = partial(_resume_without_layer_count, reports=layer_reports)
+    for record in records(
+        data,
+        layer_count,
+        loaded=loaded,
+        defined=defined,
+        embedded=embedded,
+        resume=resume,
+    ):
+        reader, kind, embedded = record.reader, record.tag.group(), record.embedded
+        if record.resume != reader.pos:
             continue
-        reader = read_record(data, tag, layer_count, embedded=embedded)
-        pos = reader.pos
-        if layer_reports:
-            pos = _resume_without_layer_count(
-                reader, kind, layer_reports, embedded=embedded
-            )
-            if pos != reader.pos:
-                continue
-        if kind == b"C" and not embedded and reader.failure is None:
-            if reader.name is not None:
-                instance = reader.name
-                instances.add(instance)
         table = _EMBEDDED_REPORTS if embedded else _REPORTS
         if kind not in table or reader.failure is None:
             continue
         discarded = _discarded_from(reader, kind, embedded=embedded)
         if discarded is not None:
             after, _, step = reader.failure
-            found.append((tag.start(), after, discarded, pos, table[kind][step]))
-    loaded |= instances
+            found.append(
+                (record.tag.start(), after, discarded, record.resume, table[kind][step])
+            )
     return found
 
 

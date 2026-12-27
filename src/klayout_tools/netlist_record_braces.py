@@ -13,7 +13,10 @@ and a consumed wire leaves nothing.
 
 So :func:`check_no_record_without_braces` reads the schematics, following
 xschem's reader one record at a time, and fails the run when a record's
-string is found past text on a later line.
+string is found past text on a later line. The schematics come from
+:mod:`klayout_tools.netlist_sources` and the walk from
+:mod:`klayout_tools.netlist_schematic_records`, both shared with the other
+gates of ``klt netlist`` that read the schematics.
 """
 
 from __future__ import annotations
@@ -22,21 +25,14 @@ from collections.abc import Iterable
 from typing import Any
 
 from .netlist_export import NetlistError
-from .netlist_schematic_records import (
-    TAG_RE,
-    line_end,
-    line_number,
-    read_record,
-    schematics,
-    shown,
-)
+from .netlist_schematic_records import line_number, records, shown
+from .netlist_sources import schematics
 
 #: ``error.code`` of the gate (:func:`check_no_record_without_braces`).
 RECORD_WITHOUT_BRACES_CODE = "record_without_braces"
 
 #: How many records the message and ``error.records_without_braces`` carry.
 _MAX_REPORTED_RECORDS = 20
-_EMBEDDED_DEPTH = {b"[": 1, b"]": -1}
 
 
 def _records_without_braces(
@@ -52,18 +48,10 @@ def _records_without_braces(
     and not reported.
     """
     found: list[tuple[int, int, int, int]] = []
-    pos = depth = 0
-    while (tag := TAG_RE.search(data, pos)) is not None:
-        kind = tag.group()
-        if kind in _EMBEDDED_DEPTH:
-            depth = max(0, depth + _EMBEDDED_DEPTH[kind])
-            pos = line_end(data, tag.end())
-            continue
-        reader = read_record(data, tag, layer_count)
-        pos = reader.pos
-        consumed = reader.consumed
-        if consumed is not None and not depth:
-            found.append((tag.start(), consumed[0], consumed[1], pos))
+    for record in records(data, layer_count):
+        consumed = record.reader.consumed
+        if consumed is not None and not record.embedded:
+            found.append((record.tag.start(), *consumed, record.resume))
     return found
 
 

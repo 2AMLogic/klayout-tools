@@ -15,6 +15,7 @@ from typing import Any
 
 from ._broken_pipe import ignore_closed_stderr
 from ._magic_input import MagicInputError, magic_input_message, refuse_magic_input
+from ._oasis_span import require_oasis_span
 from ._process_output import process_streams_lock
 from ._stream_dbu import stream_dbu_problem
 
@@ -346,6 +347,13 @@ def write_stream(layout: Any, path: str, options: Any) -> None:
     before the file is opened (issue #10381). KLayout's writers take one, and
     leave a stream that cannot be read back or that reads back at a zero unit.
 
+    For OASIS output, a cell whose coordinate span OASIS cannot carry raises
+    ``ValueError`` at the same point, before the file is opened (issue
+    #10539). KLayout's OASIS writer writes such a cell as a rectangle with
+    the wrong corners, or as a stream it cannot read back, and reports
+    neither. Every cell of ``layout`` is held to the rule ``klt draw`` and
+    ``klt rescale`` apply (:func:`~klayout_tools._oasis_span.require_oasis_span`).
+
     A write that raises leaves an existing ``path`` as it was and a new one
     absent (issue #10725), and so does a write the operating system cuts
     short, which KLayout does not always report: that raises ``RuntimeError``
@@ -356,9 +364,11 @@ def write_stream(layout: Any, path: str, options: Any) -> None:
     """
     # An explicit save unit replaces the layout's own in the stream.
     dbu_um = options.dbu or layout.dbu
-    problem = stream_dbu_problem(dbu_um, stream_format(path, options))
+    output_format = stream_format(path, options)
+    problem = stream_dbu_problem(dbu_um, output_format)
     if problem:
         raise ValueError(f"the database unit ({dbu_um!r} um) {problem}")
+    require_oasis_span(layout, output_format, ValueError)
     with native_stdout_to_stderr():
         _write_replacing(layout, path, options)
 

@@ -15,11 +15,11 @@ from unittest import mock
 
 import pytest
 
-from klayout_tools import netlist_schematic_records as schematic_records
+from klayout_tools import netlist_sources
 from klayout_tools.netlist import NetlistError
-from klayout_tools.netlist_schematic_records import symbols
 from klayout_tools.netlist_search_path import SEARCH_SOURCE_RC_OR_DEFAULT
 from klayout_tools.netlist_short_records import check_no_short_record
+from klayout_tools.netlist_sources import symbols
 from test_netlist_short_records import (
     CONTROL,
     HEADER,
@@ -167,7 +167,7 @@ def test_without_the_search_path_no_symbol_is_read(tmp_path, monkeypatch):
     _symbol(tmp_path, LINE)
     schematic = _schematic(tmp_path, HEADER + f"{X1}\n")
     monkeypatch.setattr(
-        schematic_records, "symbol_file", lambda *args: pytest.fail("looked up")
+        netlist_sources, "symbol_file", lambda *args: pytest.fail("looked up")
     )
 
     check_no_short_record(SYMBOL_LINE_WARNING, schematic, str(tmp_path), [])
