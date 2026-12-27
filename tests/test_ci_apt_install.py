@@ -593,8 +593,7 @@ _APT_STEP_NAMES = (
 #
 # A step name may legitimately appear more than once in a file (each of
 # `design-agent-benchmark.yml`'s three jobs has its own `Install ngspice`);
-# every occurrence is asserted. Re-derive this table with:
-#   git grep -l ci-apt-install.sh -- .github/workflows/
+# every occurrence is asserted. Source: git grep -l ci-apt-install.sh .github/workflows
 _APT_WORKFLOWS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("ci.yml", _APT_STEP_NAMES),
     ("design-agent-benchmark.yml", ("Install ngspice",)),
