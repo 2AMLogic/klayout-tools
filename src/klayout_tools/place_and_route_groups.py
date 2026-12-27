@@ -14,8 +14,40 @@ from ._jsonnum import is_finite_number as _is_finite_number
 from ._tcl import tcl_literal
 
 _GROUP_KEYS = frozenset(
-    {"name", "instances", "max_extent_um", "region_um", "enforce_region", "order"}
+    {
+        "name",
+        "instances",
+        "max_extent_um",
+        "region_um",
+        "enforce_region",
+        "region_type",
+        "order",
+    }
 )
+
+#: The two kinds an enforced ``region_um`` can take (issue #11289). Only the
+#: non-default ``"guide"`` is kept on the validated group, so a request that
+#: says nothing (or ``"fence"``) validates exactly as it did before.
+REGION_TYPES = ("fence", "guide")
+FENCE, GUIDE = REGION_TYPES
+
+
+def is_glob(name: str) -> bool:
+    """Whether *name* is a glob pattern rather than an exact instance name."""
+    return "*" in name or "?" in name
+
+
+def region_kind(group: dict[str, Any]) -> str | None:
+    """``FENCE``/``GUIDE`` when the group's ``region_um`` is enforced, else
+    ``None`` (no region, or a measurement-only one)."""
+    if not group.get("enforce_region"):
+        return None
+    return group.get("region_type", FENCE)
+
+
+def has_glob(group: dict[str, Any]) -> bool:
+    """Whether any pattern of a validated *group* is a glob."""
+    return any(is_glob(name) for name in group["instances"])
 
 
 def _check_region_um(region: Any, where: str, error: type[Exception]) -> None:
@@ -89,7 +121,7 @@ def _check_group_order(
         result["pitch_um"] = pitch
     if "fixed_origin_um" in order:
         result["fixed_origin_um"] = _fixed_origin(order, where, error)
-    if any(ch in name for name in instances for ch in "*?"):
+    if any(is_glob(name) for name in instances):
         raise error(f"{where}.order requires exact instance names (no glob patterns)")
     return result
 
@@ -97,7 +129,8 @@ def _check_group_order(
 def validate_group_geometry(
     entry: dict[str, Any], instances: list[str], where: str, error: type[Exception]
 ) -> dict[str, Any]:
-    """Return the validated ``region_um`` / ``order`` items present in *entry*."""
+    """Return the validated ``region_um`` / ``enforce_region`` / ``region_type``
+    / ``order`` items present in *entry*."""
     item: dict[str, Any] = {}
     region = entry.get("region_um")
     if region is not None:
@@ -109,11 +142,15 @@ def validate_group_geometry(
             raise error(f"{where}.enforce_region must be a boolean")
         if enforce and region is None:
             raise error(f"group {entry['name']!r}: enforce_region requires region_um")
-        if enforce and any(ch in name for name in instances for ch in "*?"):
-            raise error(
-                f"group {entry['name']!r}: a placement fence requires exact names"
-            )
         item["enforce_region"] = enforce
+    region_type = entry.get("region_type")
+    if region_type is not None:
+        if region_type not in REGION_TYPES:
+            raise error(f"{where}.region_type must be 'fence' or 'guide'")
+        if entry.get("enforce_region") is not True:
+            raise error(f"{where}.region_type requires enforce_region: true")
+        if region_type != FENCE:
+            item["region_type"] = region_type
     order = entry.get("order")
     if order is not None:
         item["order"] = _check_group_order(order, instances, where, error)

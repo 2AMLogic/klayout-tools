@@ -7,7 +7,10 @@ another -- an upgrade, a rebuild, a changed ``options.ngspice_binary``,
 while the report named the second. A local ngspice checkpoint therefore also
 records its executable (:func:`local_engine_identity`), and
 :func:`open_resume_checkpoint` reuses a recorded corner only under the same
-one. Off-host workers and ``xyce`` are judged by the fingerprint alone.
+one. Off-host workers and ``xyce`` have no local executable to compare.
+
+A ``batch`` checkpoint must also name this request (issue #10546): its corners
+end up in a completion record that vouches for the whole sweep.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import _warn
 from .ngspice_build import engine_version, probe_engine_build
+from .sim_batch_shards import resume_request_sha256
 from .sim_checkpoint import _Checkpoint, restore_checkpoint
 from .sim_echo_checks import OFFHOST_BACKENDS
 
@@ -60,11 +64,21 @@ def open_resume_checkpoint(
     if run.backend not in OFFHOST_BACKENDS and run.engine == "ngspice":
         identity = local_engine_identity(run.ngspice_binary)
     completed, engine_version, checkpoint = restore_checkpoint(
-        checkpoint_path, fingerprint(), engine_identity=identity
+        checkpoint_path,
+        fingerprint(),
+        engine_identity=identity,
+        request_sha256=resume_request_sha256(run.request),
+        match_request=run.backend == "batch",
     )
     if checkpoint.discarded_corners:
         _notice_discarded(
             checkpoint.discarded_corners, checkpoint.recorded_engine_identity, identity
+        )
+    if checkpoint.superseded_corners:
+        _warn.warn(
+            f"klt sim: notice: --resume discarded {checkpoint.superseded_corners} "
+            "checkpointed corner(s) recorded for a different request "
+            "(request_sha256) -- re-running every corner"
         )
     return completed, engine_version, checkpoint
 
