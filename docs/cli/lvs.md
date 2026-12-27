@@ -6033,13 +6033,14 @@ the circuit the flat path produces: same devices, nets, pin names and verdict.
 and interconnect layers (`diff`, `poly`, `nwell`, `tap`, `licon1`, the
 `li1`/`met*`/via stack and their label purposes), with `layout.top`,
 `layout.deck_options`, `layout.label_layers` and the name-based pin options
-(`declared_pins`, `label_scope`, `rename_declared_pins`, `tie_declared_pins`).
+(`declared_pins`, `label_scope`, `rename_declared_pins`).
 Everything else is refused with an error naming the field or the layer, before
 any extraction runs:
 
 - another deck, or a FinFET deck;
+- an instance with a magnification other than 1 anywhere under the selected top;
 - `layout.def_net_names`, `layout.def_pins`, `layout.pin_source_cells`,
-  `layout.top_cell_pins_only`, `layout.abstract_cells`/`abstract_cell_lef`/
+  `layout.top_cell_pins`, `layout.abstract_cells`/`abstract_cell_lef`/
   `abstract_cell_pins`, `layout.ignore_devices_in_cells`,
   `layout.join_same_named_nets`, `layout.hierarchical_cells` (which is
   `klt extract`'s separate output-format option and keeps its meaning);

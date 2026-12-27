@@ -124,11 +124,11 @@ class OccurrenceResolver:
             pin = net.circuit().create_pin(f"{LIFT_PIN_PREFIX}{net.cluster_id}")
             net.circuit().connect_pin(pin, net)
             pin_id = pin.id()
-            bind_unbound_pins(netlist_of(net), pin_id)
+            for reference in net.circuit().each_ref():
+                _bind_private_net(reference, pin_id)
         parent_net = subcircuit.net_for_pin(pin_id)
         if parent_net is None:
-            parent_net = subcircuit.circuit().create_net()
-            subcircuit.connect_pin(pin_id, parent_net)
+            parent_net = _bind_private_net(subcircuit, pin_id)
         return self._number(parent_net)
 
     def _number(self, net: kdb.Net) -> kdb.Net:
@@ -150,7 +150,13 @@ class OccurrenceResolver:
         return None
 
 
-def bind_unbound_pins(netlist: kdb.Netlist, only_pin: int | None = None) -> int:
+def _bind_private_net(subcircuit: kdb.SubCircuit, pin_id: int) -> kdb.Net:
+    parent_net = subcircuit.circuit().create_net()
+    subcircuit.connect_pin(pin_id, parent_net)
+    return parent_net
+
+
+def bind_unbound_pins(netlist: kdb.Netlist) -> int:
     """Give every unbound subcircuit pin a private net of its parent circuit.
 
     ``Netlist.flatten`` maps a subcircuit's pinned net onto the parent net
@@ -159,26 +165,16 @@ def bind_unbound_pins(netlist: kdb.Netlist, only_pin: int | None = None) -> int:
     nothing in the parent, which flat extraction records as a private net of
     that instance, not as no net. Binding each such pin to a fresh parent
     net first makes the flattened netlist the flat one; returns how many
-    were bound. ``only_pin`` restricts the pass to one pin id of every
-    circuit, for the pin a lift has just created."""
+    were bound."""
     bound = 0
     for circuit in netlist.each_circuit():
-        for parent in netlist.each_circuit():
-            for subcircuit in parent.each_subcircuit():
-                if subcircuit.circuit_ref() != circuit:
-                    continue
-                for pin in circuit.each_pin():
-                    pin_id = pin.id()
-                    if only_pin is not None and pin_id != only_pin:
-                        continue
-                    if subcircuit.net_for_pin(pin_id) is None:
-                        subcircuit.connect_pin(pin_id, parent.create_net())
-                        bound += 1
+        pin_ids = [pin.id() for pin in circuit.each_pin()]
+        for reference in circuit.each_ref():
+            for pin_id in pin_ids:
+                if reference.net_for_pin(pin_id) is None:
+                    _bind_private_net(reference, pin_id)
+                    bound += 1
     return bound
-
-
-def netlist_of(net: kdb.Net) -> kdb.Netlist:
-    return net.circuit().netlist()
 
 
 def _drawn_at(top_cell: kdb.Cell, index: int, point: kdb.Point) -> bool:
@@ -256,8 +252,9 @@ def _reconcile_occurrence_names(
     strings: dict[int, set[str]] = {}
     nets: dict[int, kdb.Net] = {}
     for net, text, _, _ in records:
-        nets[net.cluster_id] = net
-        strings.setdefault(net.cluster_id, set()).add(text)
+        if text:
+            nets[net.cluster_id] = net
+            strings.setdefault(net.cluster_id, set()).add(text)
     for cluster_id, names in strings.items():
         joined = ",".join(sorted(names))
         net = nets[cluster_id]

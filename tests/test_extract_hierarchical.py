@@ -23,6 +23,7 @@ from klayout_tools.extract import ExtractError, extract_netlist_from_layout
 from klayout_tools.extract_hierarchical import (
     HIERARCHY_PROPERTY,
     OccurrenceResolver,
+    bind_unbound_pins,
     extract_hierarchical_netlist,
 )
 from klayout_tools.extract_hierarchical_preflight import HIERARCHICAL_DECKS
@@ -275,6 +276,7 @@ def test_production_path_matches_flat_on_labelled_repeats(tmp_path: Path):
     leaf.shapes(layer((66, 44))).insert(kdb.Box(550, 500, 650, 600))
     leaf.shapes(layer((67, 20))).insert(kdb.Box(500, 500, 1500, 600))
     leaf.shapes(layer((67, 5))).insert(kdb.Text("zz_leaf", 550, 550))
+    leaf.shapes(layer((67, 5))).insert(kdb.Text("", 560, 550))
     top = layout.create_cell("array")
     top.insert(
         kdb.CellInstArray(
@@ -314,6 +316,7 @@ def test_production_path_matches_flat_on_labelled_repeats(tmp_path: Path):
         sorted(e["text"] for e in entries) for entries in deep[12].values()
     )
     assert flat_labels == deep_labels
+    assert any("" in entries for entries in deep_labels)
 
 
 def test_declared_pins_are_supported(side4):
@@ -436,3 +439,28 @@ def test_shared_label_layer_names_every_connected_conductor(tmp_path: Path):
     flat, deep = _both_modes(path, label_layers={"poly": (67, 5)})
     assert flat == deep
     assert deep[0] == ["both", "both", "gate", "pad", "vsubs"]
+
+
+def test_lifting_a_pin_binds_only_its_own_instances(side4):
+    layout = kdb.Layout()
+    layout.read(side4)
+    l2n, sd = _hierarchical_extractor(layout, layout.top_cell())
+    netlist = l2n.netlist()
+    top = netlist.circuit_by_name("array")
+    pmos = netlist.circuit_by_name("pmos")
+    # Pin IDs are local to each circuit. Give an unrelated instance an
+    # unbound pin with the same ID that the next lift will allocate.
+    other = kdb.Circuit()
+    other.name = "other"
+    netlist.add(other)
+    pin_id = pmos.pin_count()
+    for i in range(pin_id + 1):
+        other.create_pin(f"p{i}")
+    unrelated = top.create_subcircuit(other)
+
+    resolver = OccurrenceResolver(l2n, top)
+    assert resolver.probe(sd, kdb.Point(*LEFT)) is not None
+    assert all(ref.net_for_pin(pin_id) is not None for ref in pmos.each_ref())
+    assert unrelated.net_for_pin(pin_id) is None
+    bind_unbound_pins(netlist)
+    assert unrelated.net_for_pin(pin_id) is not None

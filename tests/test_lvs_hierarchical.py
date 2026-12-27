@@ -273,3 +273,65 @@ def test_contacted_substrate_rail_is_the_nmos_bulk(tmp_path: Path):
         assert report["status"] == "match", (hierarchical, report)
     flat, deep = (_extract(gds, mode)[0] for mode in (False, True))
     assert _summary(flat) == _summary(deep)
+
+
+def _chain_verdict(gds: Path, reference: Path, top: str, **options) -> str:
+    request = {
+        "layout": {"file": str(gds), "deck": "sky130", "top": top, **options},
+        "reference": {"netlist": str(reference), "top": top},
+    }
+    return run_lvs(json.dumps(request))["status"]
+
+
+@pytest.mark.parametrize("scaled_reference", [False, True])
+def test_nested_scaled_placement_refused(tmp_path: Path, scaled_reference: bool):
+    gds = tmp_path / "scaled.gds"
+    write_chain(gds, broken=False)
+    layout = kdb.Layout()
+    layout.read(str(gds))
+    scaled = layout.create_cell("scaled")
+    scaled.insert(
+        kdb.CellInstArray(
+            layout.cell(TOP).cell_index(), kdb.ICplxTrans(2, 0, False, 0, 0)
+        )
+    )
+    wrapper = layout.create_cell("wrapper")
+    wrapper.insert(kdb.CellInstArray(scaled.cell_index(), kdb.Trans()))
+    layout.write(str(gds))
+    reference = tmp_path / "wrapper.spice"
+    spice = REFERENCE.replace(TOP, "wrapper")
+    if scaled_reference:
+        spice = spice.replace("W=0.4U L=0.15U", "W=0.8U L=0.30U")
+    reference.write_text(spice)
+
+    assert _chain_verdict(gds, reference, "wrapper") == (
+        "match" if scaled_reference else "mismatch"
+    )
+    with pytest.raises(LvsError, match=r"layout\.hierarchical.*magnification"):
+        _chain_verdict(gds, reference, "wrapper", hierarchical=True)
+
+    # Selecting the unscaled subtree of the same file remains valid.
+    reference.write_text(REFERENCE)
+    assert _chain_verdict(gds, reference, TOP, hierarchical=True) == "match"
+
+
+def test_label_override_on_dummy_marker(tmp_path: Path):
+    gds = tmp_path / "chain.gds"
+    write_chain(gds, broken=False)
+    layout = kdb.Layout()
+    layout.read(str(gds))
+    top = layout.cell(TOP)
+    dummy = layout.layer(83, 20)
+    # A text-only label purpose is supported, including on a marker layer.
+    top.shapes(dummy).insert(kdb.Text("label", 0, 0))
+    layout.write(str(gds))
+    reference = tmp_path / "chain.spice"
+    reference.write_text(REFERENCE)
+    options = {"label_layers": {"metal1": [83, 20]}}
+    assert _chain_verdict(gds, reference, TOP, hierarchical=True, **options) == "match"
+
+    top.shapes(dummy).insert(kdb.Box(700, 575, 900, 1030))
+    layout.write(str(gds))
+    assert _chain_verdict(gds, reference, TOP, **options) == "mismatch"
+    with pytest.raises(LvsError, match="83/20"):
+        _chain_verdict(gds, reference, TOP, hierarchical=True, **options)

@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 from ._annotation import is_reserved_annotation_layer
+from ._layout import cells_in_hierarchy
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -20,23 +21,6 @@ if TYPE_CHECKING:
 #: MOS and interconnect derivation this module transcribes. Everything else
 #: is refused by name.
 HIERARCHICAL_DECKS: frozenset[str] = frozenset({"sky130"})
-
-
-def _core_layers(deck: ExtractionDeck) -> frozenset[tuple[int, int]]:
-    """The layers this path derives and connects, from ``deck``."""
-    layers = (
-        deck.active,
-        deck.poly,
-        deck.nwell,
-        deck.tap,
-        deck.contact,
-        *deck.metals,
-        *deck.vias,
-        deck.well_label,
-        deck.poly_label,
-        *deck.metal_labels,
-    )
-    return frozenset(layer for layer in layers if layer is not None)
 
 
 def _unmodelled_markers(deck: ExtractionDeck) -> frozenset[tuple[int, int]]:
@@ -64,14 +48,43 @@ def _unmodelled_markers(deck: ExtractionDeck) -> frozenset[tuple[int, int]]:
     return frozenset(markers)
 
 
-def _drawn_layers(layout: kdb.Layout, top_cell: kdb.Cell) -> set[tuple[int, int]]:
-    """The ``(layer, datatype)`` pairs with any shape under ``top_cell``."""
-    drawn: set[tuple[int, int]] = set()
+def _unsupported_layers(
+    layout: kdb.Layout, top_cell: kdb.Cell, deck: ExtractionDeck
+) -> list[tuple[int, int]]:
+    """Find marker geometry and reserved annotations under the selected top."""
+    import klayout.db as kdb
+
+    markers = _unmodelled_markers(deck)
+    labels = {deck.well_label, deck.poly_label, *deck.metal_labels}
+    hit = []
     for index in layout.layer_indexes():
-        if not top_cell.begin_shapes_rec(index).at_end():
-            info = layout.get_info(index)
-            drawn.add((info.layer, info.datatype))
-    return drawn
+        info = layout.get_info(index)
+        pair = (info.layer, info.datatype)
+        reserved = is_reserved_annotation_layer(*pair)
+        if not reserved and pair not in markers:
+            continue
+        shapes = top_cell.begin_shapes_rec(index)
+        if not reserved and pair in labels:
+            # A label override permits text alongside a marker, not the marker itself.
+            shapes.shape_flags = kdb.Shapes.SAll - kdb.Shapes.STexts
+        if not shapes.at_end():
+            hit.append(pair)
+    return sorted(hit)
+
+
+def _validate_instance_scales(layout: kdb.Layout, top_cell: kdb.Cell) -> None:
+    """Deep extraction measures devices in their defining cell's coordinates."""
+    from .extract import ExtractError
+
+    for cell in cells_in_hierarchy(layout, top_cell):
+        for instance in cell.each_inst():
+            scale = instance.cplx_trans.mag
+            if scale != 1.0:
+                raise ExtractError(
+                    f"layout.hierarchical does not support instance magnification "
+                    f"{scale:g} on '{instance.cell.name}' in '{cell.name}'; "
+                    "omit layout.hierarchical to extract flat"
+                )
 
 
 def _validate_hierarchical_request(
@@ -106,10 +119,8 @@ def _validate_hierarchical_request(
                 f"layout.hierarchical does not support {field}; omit it, or "
                 "omit layout.hierarchical to extract flat"
             )
-    refused = _unmodelled_markers(deck) - _core_layers(deck)
-    drawn = _drawn_layers(layout, top_cell)
-    reserved = {pair for pair in drawn if is_reserved_annotation_layer(*pair)}
-    hit = sorted((refused & drawn) | reserved)
+    _validate_instance_scales(layout, top_cell)
+    hit = _unsupported_layers(layout, top_cell, deck)
     if hit:
         joined = ", ".join(f"{layer}/{datatype}" for layer, datatype in hit)
         raise ExtractError(
