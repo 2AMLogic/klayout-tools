@@ -17,6 +17,7 @@ from . import (
 )
 from ._broken_pipe import print_diagnostic
 from .sim_batch_launch_seen import observed_state, record_observed_launch
+from .sim_batch_shard_fingerprint import mismatch_error
 from .sim_errors import SimError
 
 #: ``request.batch`` fields that steer submission only (how long to wait for
@@ -259,76 +260,6 @@ def shard_scoped_points(resolved: Any, attach_job_id: str | None) -> list[Any]:
         return points
     shard = shard_points_for_job(resolved.artifacts_dir, attach_job_id, points)
     return points if shard is None else shard
-
-
-def _occupied_map_message(path: str, difference: str) -> str:
-    return (
-        f"--submit-only: shard map {path} belongs to a different request "
-        f"({difference}); use a distinct -o directory for this request, or "
-        "finish/attach the first one (deleting the map would lose its "
-        "--attach path)"
-    )
-
-
-def refuse_resubmitted_request(path: str, request: dict[str, Any]) -> None:
-    """Refuse a ``--submit-only`` that would replace the request identity of
-    the shard map at ``path`` with another request's (issue #10900): the
-    fingerprint leaves out request fields, among them a ``models.pdk_expect``
-    pin equal to the host's stamp. A map that is not there, lists no shard or
-    records no digest passes, as does a repeat that differs only in ``batch``
-    fields, which say how the client submits and waits."""
-    from . import sim_batch_receipt
-
-    if not os.path.isfile(path):
-        return
-    with open(path, encoding="utf-8") as handle:
-        document = json.load(handle)
-    mismatch = shard_map_mismatch(document, request)
-    if mismatch is None or not document["shards"]:
-        return
-    if document["request_sha256"] in sim_batch_receipt._accepted_digests(
-        document, request
-    ):
-        return
-    sections = document.get("request_sections")
-    if isinstance(sections, dict):
-        differing = differing_request_fields(sections, request)
-        if differing and all(f.split(".")[0] == "batch" for f in differing):
-            return
-    raise SimError(
-        _occupied_map_message(path, mismatch),
-        code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
-    )
-
-
-def mismatch_error(
-    path: str,
-    stored: dict[str, Any],
-    fingerprint: str,
-    submit_only: bool,
-    *,
-    attach: bool = False,
-    request: dict[str, Any] | None = None,
-) -> Exception:
-    """Refusal for a shard map written for a different request. Issue #4979:
-    a ``--submit-only`` caller passed no ``--resume``, so name what they ran
-    and keep the first request's map (and its ``--attach`` path) intact. So
-    does ``--attach <shard map>`` (issue #10900), worded by
-    :func:`sim_batch_shard_fingerprint.attach_message`: it never says
-    ``--resume`` nor advises deleting the map."""
-    difference = sim_batch._manifest_difference(stored["fingerprint"], fingerprint)
-    if submit_only:
-        message = _occupied_map_message(path, difference)
-    elif attach:
-        message = sim_batch_shard_fingerprint.attach_message(
-            path, stored, difference, request=request
-        )
-    else:
-        message = (
-            f"--resume: shard map {path} was written for a different request "
-            f"({difference}); delete it or drop --resume"
-        )
-    return SimError(message, code=sim_batch.BATCH_SHARD_MANIFEST_CODE)
 
 
 def check_shard_map_filename(manifest_path: str) -> None:

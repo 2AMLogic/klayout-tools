@@ -12,8 +12,9 @@ from pathlib import Path
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim, sim_batch_shards
+from klayout_tools import sim, sim_batch_shard_fingerprint, sim_batch_shards
 from klayout_tools import sim_batch as sb
+from test_sim_batch import _config
 from test_sim_batch_pdk_attach import (
     _MATCHING_TREE,
     _OTHER_TREE,
@@ -200,14 +201,61 @@ def test_a_repeated_submit_may_add_or_drop_a_capacity_wait(tmp_path, monkeypatch
     ],
     ids=["wait-added", "wait-dropped"],
 )
-def test_an_emptied_batch_block_is_the_same_request(tmp_path, submitted, repeated):
+def test_an_emptied_batch_block_is_the_same_request(submitted, repeated):
     """A request with no ``batch`` block of its own gains one from
     ``--wait-for-capacity``; either form repeats the other."""
-    path = str(tmp_path / "batch-shards.json")
+    path = sb.BATCH_SHARDS_FILENAME
     digest = sim_batch_shards.request_sha256({"a": 1, **submitted})
-    _write_map(path, {"request_sha256": digest, "shards": [{}]})
+    document = {"request_sha256": digest, "shards": [{}]}
 
-    sim_batch_shards.refuse_resubmitted_request(path, {"a": 1, **repeated})
+    sim_batch_shard_fingerprint.check_submit_request(
+        path, document, {"a": 1, **repeated}
+    )
 
     with pytest.raises(sim.SimError, match="different request"):
-        sim_batch_shards.refuse_resubmitted_request(path, {"a": 2, **repeated})
+        sim_batch_shard_fingerprint.check_submit_request(
+            path, document, {"a": 2, **repeated}
+        )
+
+
+def test_repeated_submit_checks_the_request_that_owns_the_loaded_jobs(
+    tmp_path, monkeypatch
+):
+    """A concurrent map replacement cannot vouch for the first map's jobs."""
+    path = tmp_path / sb.BATCH_SHARDS_FILENAME
+    replacement = tmp_path / "replacement.json"
+    request = {"options": {"require_pdk_match": True}}
+    pinned = {**request, "models": {"pdk_expect": {"stamp_sha256": _HOST_PIN}}}
+    document = {
+        "schema_version": 1,
+        "fingerprint": "same",
+        "hosts": 1,
+        "shards": [{"index": 0, "job_id": "old-job", "units_sha256": "aa"}],
+        "request_sha256": sim_batch_shards.request_sha256(pinned),
+    }
+    _write_map(str(path), document)
+    _write_map(
+        str(replacement),
+        {
+            **document,
+            "shards": [{"index": 0, "job_id": "new-job", "units_sha256": "aa"}],
+            "request_sha256": sim_batch_shards.request_sha256(request),
+        },
+    )
+
+    def open_then_replace(*args, **kwargs):
+        handle = open(*args, **kwargs)
+        replacement.replace(path)
+        return handle
+
+    monkeypatch.setattr(sb, "open", open_then_replace, raising=False)
+    with pytest.raises(sim.SimError, match="different request"):
+        sim_batch_shard_fingerprint.open_manifest(
+            str(tmp_path),
+            "same",
+            1,
+            resume=True,
+            config=_config(tmp_path),
+            submit_only=True,
+            request=request,
+        )

@@ -2201,6 +2201,7 @@ class _ShardManifest:
         location: dict[str, Any] | None = None,
         submit_only: bool = False,
         attach: bool = False,
+        request: dict[str, Any] | None = None,
     ) -> _ShardManifest:
         """Open the manifest for this run. Without ``resume`` any existing
         file is ignored (and overwritten by the first write). With ``resume``
@@ -2209,9 +2210,8 @@ class _ShardManifest:
         never a silent restart that would re-bill every shard (the shard
         count is not compared, issue #4821: resume re-splits under the new
         count). The recorded request identity is kept through this run's
-        rewrites (issue #9983). ``attach`` (``--attach <shard map>``) words
-        a refusal for that, which never advises deleting the map (issue
-        #10900)."""
+        rewrites (issue #9983). A repeated submit verifies the stored request
+        before reusing jobs. Attach refusals keep the map (issue #10900)."""
         from . import sim_batch_shard_fingerprint, sim_batch_shard_map
 
         path = os.path.join(artifacts_dir, BATCH_SHARDS_FILENAME)
@@ -2240,11 +2240,11 @@ class _ShardManifest:
             ) from exc
         # Issue #4821: ``hosts`` is not identity; resume re-splits remaining units.
         if stored_fingerprint != fingerprint:
-            from . import sim_batch_shards
-
-            raise sim_batch_shards.mismatch_error(
+            raise sim_batch_shard_fingerprint.mismatch_error(
                 path, data, fingerprint, submit_only, attach=attach
             )
+        if submit_only and request is not None:
+            sim_batch_shard_fingerprint.check_submit_request(path, data, request)
         location = sim_batch_shard_map.retained_identity(data, location)
         probed = data.get(sim_batch_shard_map.PROBED_KEY)
         return cls(

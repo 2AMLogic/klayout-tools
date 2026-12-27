@@ -46,7 +46,7 @@ def open_manifest(
     is recorded by a sharded ``--submit-only`` only (issue #4620), which is
     refused a map another request's identity is recorded on. ``attach`` words
     a refusal for ``--attach <shard map>``."""
-    from .sim_batch_shards import refuse_resubmitted_request, resolve_fingerprint
+    from .sim_batch_shards import resolve_fingerprint
 
     fingerprint = resolve_fingerprint(shard_fingerprint)
     if fingerprint is None:
@@ -68,9 +68,8 @@ def open_manifest(
         submit_only=submit_only,
         attach=attach,
         location=location,
+        request=request,
     )
-    if submit_only and request is not None:
-        refuse_resubmitted_request(manifest.path, request)
     manifest.pinned_launches = request is not None and not from_host
     return manifest
 
@@ -282,6 +281,69 @@ def attach_fingerprint(
         ),
         code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
     )
+
+
+def _occupied_map_message(path: str, difference: str) -> str:
+    return (
+        f"--submit-only: shard map {path} belongs to a different request "
+        f"({difference}); use a distinct -o directory for this request, or "
+        "finish/attach the first one (deleting the map would lose its "
+        "--attach path)"
+    )
+
+
+def check_submit_request(
+    path: str, document: dict[str, Any], request: dict[str, Any]
+) -> None:
+    """Check the request against the same map snapshot as the retained jobs.
+
+    The fingerprint can match after a pin is dropped. Reuse jobs only when the
+    request digest matches or the difference is confined to batch settings.
+    Older maps without a digest still use the fingerprint alone.
+    """
+    from . import sim_batch_receipt, sim_batch_shards
+
+    if not document["shards"]:
+        return
+    mismatch = sim_batch_shards.shard_map_mismatch(document, request)
+    if mismatch is None:
+        return
+    if document["request_sha256"] in sim_batch_receipt._accepted_digests(
+        document, request
+    ):
+        return
+    sections = document.get("request_sections")
+    if isinstance(sections, dict):
+        differing = sim_batch_shards.differing_request_fields(sections, request)
+        if differing and all(field.split(".", 1)[0] == "batch" for field in differing):
+            return
+    raise SimError(
+        _occupied_map_message(path, mismatch),
+        code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+    )
+
+
+def mismatch_error(
+    path: str,
+    stored: dict[str, Any],
+    fingerprint: str,
+    submit_only: bool,
+    *,
+    attach: bool = False,
+    request: dict[str, Any] | None = None,
+) -> SimError:
+    """Explain the fingerprint mismatch for the operation the caller requested."""
+    difference = sim_batch._manifest_difference(stored["fingerprint"], fingerprint)
+    if submit_only:
+        message = _occupied_map_message(path, difference)
+    elif attach:
+        message = attach_message(path, stored, difference, request=request)
+    else:
+        message = (
+            f"--resume: shard map {path} was written for a different request "
+            f"({difference}); delete it or drop --resume"
+        )
+    return SimError(message, code=sim_batch.BATCH_SHARD_MANIFEST_CODE)
 
 
 def unreadable_message(path: str, exc: Exception, *, attach: bool) -> str:
