@@ -1622,8 +1622,15 @@ failed job that left a usable one too. A split report keeps each shard's own
 neither at the top level: one shard pins where another does not. Missing
 evidence stays `null` -- an older runner, a job whose units are reported from
 their completion records, a shard that collected nothing -- and the client's
-own request is never the fallback. The fields describe the launch
-configuration; a caller init line or a netlist `.control` command can override
+own request is never the fallback. An explicit `options.threads_per_worker`
+on a deck list is a required runner feature (issue #11400,
+`decks[] options.threads_per_worker`, runner `0.10.8` or newer): a runner
+that predates it drops the pin, so the submit is refused before launch under
+`runner_version_check: "enforce"`, and under `warn` the report's
+`environment.remote.runner_request_features` reads `status: "unsupported"`
+with the row in `missing` while `worker_environment.threads_per_worker` stays
+`null`. The fields describe the launch configuration; a caller init line or a
+netlist `.control` command can override
 the pin afterwards. Additive fields only; no `schema_version` bump.
 
 **Deck-list pool width (issue #10710).** A `mode: "decks"` report's

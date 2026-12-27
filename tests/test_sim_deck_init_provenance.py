@@ -148,11 +148,13 @@ class TestTheGap:
         row = gap.FEATURE
         assert sb.REQUEST_FEATURE_MIN_RUNNER_VERSION[row] == "0.10.0"
         assert gap.RECORDING_MIN_RUNNER_VERSION == "0.10.8"
-        # A registry row would refuse under `enforce`; the gap must not.
+        # A registry row would refuse under `enforce`; the gap must not: the
+        # lines alone clear the registry on a gap runner. (The explicit thread
+        # pin has its own row at the recording floor, #11400: a gap runner
+        # drops that pin, where it applies the lines.)
         assert row not in sb._MANDATORY_RUNNER_FEATURES
-        assert gap.RECORDING_MIN_RUNNER_VERSION not in (
-            sb.REQUEST_FEATURE_MIN_RUNNER_VERSION.values()
-        )
+        lines = {"decks": [{"id": "u"}], "options": {"ngspice_init": ["set x=1"]}}
+        assert sb._missing_runner_features(sb._request_features(lines), "0.10.5") == []
 
     def test_code_is_a_selectable_no_op_like_its_report_level_siblings(self):
         # Report-level: it never sits on a corner, so fail_on_diagnostic can
