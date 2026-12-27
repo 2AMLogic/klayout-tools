@@ -231,9 +231,9 @@ def test_rewritten_sources_are_staged_apart_each_read_with_its_own_include_dir(
         ]
         assert variant["source_path"] == variant["source_paths"][0]
         script = (trial / "synth_top.ys").read_text()
-        assert f"read_verilog -I{tmp_path}/a {trial}/leaf.v\n" in script
-        assert f"read_verilog -I{tmp_path}/b {trial}/1_leaf.v\n" in script
-        assert f"read_verilog {tmp_path}/rtl/top.v\n" in script
+        assert f"read_verilog -nowb -I{tmp_path}/a {trial}/leaf.v\n" in script
+        assert f"read_verilog -nowb -I{tmp_path}/b {trial}/1_leaf.v\n" in script
+        assert f"read_verilog -nowb {tmp_path}/rtl/top.v\n" in script
 
 
 def test_a_parameterized_module_is_permuted_once_however_it_is_instantiated(

@@ -230,6 +230,36 @@ def _refuse_corner_only_deck_flags(
         )
 
 
+def refuse_unsupported_submit_only(
+    backend: str, resume: bool | None, plot_dir: str | None
+) -> None:
+    """``--submit-only`` is one batch job: refuse everything else by name,
+    before the first S3 write (issue #3073)."""
+    from .sim_batch_async import SUBMIT_ONLY_UNSUPPORTED_CODE
+
+    reason = None
+    if backend != "batch":
+        reason = f"requires backend 'batch' (resolved backend: '{backend}')"
+    elif resume:
+        reason = "cannot be combined with --resume"
+    elif plot_dir is not None:
+        reason = "cannot be combined with --plot (nothing is collected)"
+    if reason is not None:
+        raise SimError(f"--submit-only {reason}", code=SUBMIT_ONLY_UNSUPPORTED_CODE)
+
+
+def refuse_sharded_deck_submit(hosts: int | None) -> None:
+    """Deck lists stay one job; only corner requests shard (#5281)."""
+    from .sim_batch_async import SUBMIT_ONLY_UNSUPPORTED_CODE
+
+    if hosts not in (None, 1):
+        raise SimError(
+            "--submit-only submits one job; --hosts sharding is not "
+            "supported for deck-list requests",
+            code=SUBMIT_ONLY_UNSUPPORTED_CODE,
+        )
+
+
 def _check_capacity_wait_applies(
     capacity_wait_s: Any, backend: str, attach_job_id: Any
 ) -> None:

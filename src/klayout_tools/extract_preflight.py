@@ -25,6 +25,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ._c_stdout import read_layout
+from ._deck_refusal import RegistryRefusal
 from ._layout import resolve_top_cell
 from .decks import (
     ExtractionDeck,
@@ -87,8 +88,13 @@ def require_declared_set_for_rename(
 
 
 def extraction_deck_error(exc: Exception, deck_name: str) -> ExtractError:
-    """Wrap a registry refusal whose cause retains any positional fields."""
-    if isinstance(exc, InvalidDeckOptionError) and exc.fields:
+    """Wrap a registry refusal whose cause retains any positional fields.
+
+    A refusal built with fields -- a rejected deck option, an unknown
+    label-layer role (issues #10859, #10875) -- names the deck among them, so
+    the deck name is not ``carried`` too; any other refusal is.
+    """
+    if isinstance(exc, RegistryRefusal) and exc.fields:
         return ExtractError(str(exc))
     return ExtractError(str(exc), carried=(deck_name,))
 
@@ -147,7 +153,8 @@ def preflight_layout(
     Raises :class:`ExtractError` for a missing/unreadable file, an unknown
     deck, an invalid ``deck_options``/``label_layers`` entry, or a
     missing/ambiguous top cell. Errors identify the layout path, deck name,
-    top cell or rejected deck option for text rendering (issues #10766, #10859).
+    top cell, rejected deck option or unknown label-layer role for text
+    rendering (issues #10766, #10859, #10875).
     """
     if not os.path.exists(path):
         raise ExtractError(f"file not found: {path}", carried=(path,))

@@ -8,8 +8,8 @@ its own distance further away when it carries one (a plain marker: fill may
 touch). ``spacing_to`` is from a neighbouring layer's shapes: its drawn
 shapes, the fill on its fill layers when the file has an entry for it, and
 the fill an earlier entry of the same run added. That distance holds both
-ways between two entries, the larger where both name each other, whichever is
-listed first. None of those shapes count towards the entry's own density.
+ways between two entries, taking the larger when both name each other.
+Neighbour geometry does not contribute to the entry's density.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ def free_area(
     drawn: Any,
     area: Any,
     file_rules: Sequence[FillRule],
-    placed: dict[tuple[int, int], Any],
+    placed: dict[tuple[int, int], list[Any]],
     dbu: float,
 ) -> Any:
     """What of ``area`` (the boundary minus the exclusion boxes) ``rule``'s
@@ -40,7 +40,7 @@ def free_area(
     that marker, and each neighbour distance (:func:`_neighbours`) from the
     neighbour's shapes (:func:`_neighbour_shapes`). ``file_rules`` is every
     entry of the file and ``placed`` the new fill of the entries filled
-    before this one, by drawing layer."""
+    before this one, by fill layer."""
     blocked = kdb.Region()
     for marker, spacing in zip(
         rule.exclude_layers, rule.exclude_spacing_um, strict=True
@@ -60,6 +60,22 @@ def free_area(
     return free
 
 
+def spacing_report(rule: FillRule) -> dict[str, dict[str, float]]:
+    """The rule's marker and neighbour distances keyed by layer name."""
+    return {
+        "exclude_spacing_um": {
+            f"{layer}/{datatype}": spacing
+            for (layer, datatype), spacing in zip(
+                rule.exclude_layers, rule.exclude_spacing_um, strict=True
+            )
+        },
+        "spacing_to": {
+            f"{layer}/{datatype}": spacing
+            for (layer, datatype), spacing in rule.spacing_to.items()
+        },
+    }
+
+
 def _sized(region: Any, spacing_um: float, dbu: float) -> Any:
     """``region`` grown by ``spacing_um`` on every side (square corners):
     what fill keeps out of. A spacing of zero leaves it as it is, so fill
@@ -77,10 +93,9 @@ def _neighbours(
     the larger distance applies."""
     distances = dict(rule.spacing_to)
     for other in rules:
-        if other.layer != rule.layer:
-            back = other.spacing_to.get(rule.layer, 0.0)
-            if back > distances.get(other.layer, 0.0):
-                distances[other.layer] = back
+        back = other.spacing_to.get(rule.layer)
+        if back is not None:
+            distances[other.layer] = max(back, distances.get(other.layer, 0.0))
     return distances
 
 
@@ -90,7 +105,7 @@ def _neighbour_shapes(
     top_cell: Any,
     lay: tuple[int, int],
     fill_layers: dict[tuple[int, int], tuple[tuple[int, int], ...]],
-    placed: dict[tuple[int, int], Any],
+    placed: dict[tuple[int, int], list[Any]],
 ) -> Any:
     """A neighbour's shapes: its drawn shapes, the fill on each of its
     entry's fill layers when the file has an entry for it, and the fill this
@@ -99,8 +114,7 @@ def _neighbour_shapes(
     shapes = _layer_region(kdb, layout, top_cell, lay)
     for fill_layer in fill_layers.get(lay, ()):
         shapes = shapes + _layer_region(kdb, layout, top_cell, fill_layer)
-    new = placed.get(lay)
-    if new is not None:
-        shapes = shapes + new
+        for box in placed.get(fill_layer, []):
+            shapes.insert(box)
     shapes.merge()
     return shapes

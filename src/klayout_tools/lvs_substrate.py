@@ -22,13 +22,17 @@ island's bodies would be blamed on (or vouch for) the pin. Every attributable
 body must reach the net ``expected_nets`` declares, and never the deck's
 synthesized identity even when the declared name differs from it only in
 case; otherwise the pin gets one ``power.unexpected_pin_net`` finding naming
-the net(s) reached. No device-to-instance mapping is reported (a repeated
-placement's index is ambiguous in a flat netlist), so a finding's
-``nets[].instances`` stays empty and its counts are NMOS devices. When the
-evidence cannot be attributed or had -- a pre-extracted ``layout.netlist``, a
-failed extraction, no NMOS, no NMOS inside the declaring cells -- the pin
-stays in ``excluded_pins`` with a reason naming the cause: indeterminate is
-never reported as a match.
+the net(s) reached. Bulk nets are told apart by net, not by label text
+(issue #11233): two disjoint nets of one circuit that share a name -- one
+label text per island -- are spelled ``VSS`` and ``VSS$1``, and only the
+first satisfies an expectation of ``VSS``, so a tap network fragmented into
+same-labelled islands no longer reads as one. No device-to-instance mapping
+is reported (a repeated placement's index is ambiguous in a flat netlist),
+so a finding's ``nets[].instances`` stays empty and its counts are NMOS
+devices. When the evidence cannot be attributed or had -- a pre-extracted
+``layout.netlist``, a failed extraction, no NMOS, no NMOS inside the
+declaring cells -- the pin stays in ``excluded_pins`` with a reason naming
+the cause: indeterminate is never reported as a match.
 """
 
 from __future__ import annotations
@@ -51,6 +55,7 @@ from .lvs_power_pins import (
     _EXCLUDED_SUBSTRATE_UNATTRIBUTED_REASON,
     SUBSTRATE_PIN_METHOD_FLAT_DEVICE_BULK,
     _observed_substrate_pin_cells,
+    _respelled_nets,
 )
 
 if TYPE_CHECKING:
@@ -65,9 +70,11 @@ _DEVICE_INSTANCE_PATHS: Final = 13
 @dataclass(frozen=True)
 class NmosBody:
     """One NMOS device of the flat extraction: the net its body reached
-    (``None`` is a body on no net) and the upper-cased names of the GDS cells
-    on its instance path, outermost first -- empty when the device is drawn
-    directly in the top cell or its placement could not be resolved."""
+    (``None`` is a body on no net; a net another net of its circuit shares a
+    name with is spelled ``VSS$1``, issue #11233) and the upper-cased names of
+    the GDS cells on its instance path, outermost first -- empty when the
+    device is drawn directly in the top cell or its placement could not be
+    resolved."""
 
     net: str | None
     cells: tuple[str, ...] = ()
@@ -96,13 +103,22 @@ def nmos_bodies(
     ``B`` terminal (every circuit; a flat extraction has one). Read straight
     off the ``kdb.Device`` the way ``klt extract``'s own
     ``devices[].nets["b"]`` is, so a deck-global body reads ``vsubs`` and a
-    tapped one reads the rail's own name. ``instance_paths`` is the
-    extraction's ``device_instance_paths`` (keyed by ``Device.id()`` of the
-    ``top_cell_name`` circuit); a device with no entry has an empty path."""
+    tapped one reads the rail's own name -- except that a net whose name an
+    earlier net of its circuit already holds is spelled ``VSS$1``, as the
+    power rows spell it (:func:`~klayout_tools.lvs_power_pins._respelled_nets`,
+    issue #11233), so disjoint same-labelled islands stay distinct.
+    ``instance_paths`` is the extraction's ``device_instance_paths`` (keyed by
+    ``Device.id()`` of the ``top_cell_name`` circuit); a device with no entry
+    has an empty path."""
     paths = instance_paths or {}
     bodies: list[NmosBody] = []
     for circuit in netlist.each_circuit():
         circuit_paths = paths if circuit.name == top_cell_name else {}
+        respelled = {
+            (ref.device().id(), ref.terminal_id()): spelling
+            for net, spelling in _respelled_nets(circuit)
+            for ref in net.each_terminal()
+        }
         for device in circuit.each_device():
             device_class = device.device_class()
             if device_class.name != nfet_class:
@@ -115,8 +131,18 @@ def nmos_bodies(
                     continue
                 net = device.net_for_terminal(terminal.id())
                 name = net.expanded_name() if net is not None else None
+                name = respelled.get((device.id(), terminal.id()), name)
                 bodies.append(NmosBody(name, cells))
     return bodies
+
+
+def _unsuffixed(name: str) -> str:
+    """``name`` without the ``$<k>`` a respelled net carries (issue #11233), so
+    a bulk net is judged by its own name: the deck's synthesized substrate
+    identity stays itself when a drawn net of that name makes it
+    ``vsubs$1``. An anonymous ``$<cluster id>`` is a name of its own."""
+    base, dollar, digits = name.rpartition("$")
+    return base if dollar and digits.isdigit() and base else name
 
 
 def _bulk_hint(offending: list[str | None], expected: str, substrate_net: str) -> str:
@@ -124,11 +150,14 @@ def _bulk_hint(offending: list[str | None], expected: str, substrate_net: str) -
     synthesized substrate identities (``vsubs`` or a ``vsubs_iso<n>`` island,
     issue #1128): no drawn tap connects those bodies to a rail. When the
     declared net differs from the synthesized one only in case, says that a
-    drawn net of that name is a different conductor no body reaches."""
+    drawn net of that name is a different conductor no body reaches. Both are
+    read off the net's own name, whatever ``$<k>`` a same-named drawn net
+    made it carry."""
     synthesized = [
         net
         for net in offending
-        if net is not None and is_synthesized_substrate_net_name(net, substrate_net)
+        if net is not None
+        and is_synthesized_substrate_net_name(_unsuffixed(net), substrate_net)
     ]
     if not synthesized:
         return ""
@@ -137,7 +166,7 @@ def _bulk_hint(offending: list[str | None], expected: str, substrate_net: str) -
         "synthesized substrate global, reached when no drawn substrate tap "
         "connects those bodies to a rail. "
     )
-    if any(net.upper() == expected for net in synthesized):
+    if any(_unsuffixed(net).upper() == expected for net in synthesized):
         hint += (
             f"The expected net {expected!r} differs from it only in case: a "
             "drawn net of that name is a different conductor, which no "
@@ -155,16 +184,19 @@ def substrate_pin_findings(
     per pin name, like every other power finding. A body on the deck's
     synthesized substrate identity (``substrate_net`` or one of its
     ``_iso<n>`` islands) is never a match, whatever ``expected`` is called: a
-    drawn net that case-folds to the same name is a different conductor.
-    ``nets[]`` groups the offending bulk nets with their NMOS counts and an
-    empty ``instances`` sample (``instances_truncated`` true: no placement
-    mapping is reported, so none can be listed); the finding's
-    ``instance_count`` is the number of ``devices`` the answer rests on."""
+    drawn net that case-folds to the same name is a different conductor. The
+    same goes for a later net of one name (issue #11233): a body on ``VSS$1``
+    does not reach ``VSS``, so two same-labelled islands tie to two nets and
+    the second is named. ``nets[]`` groups the offending bulk nets with their
+    NMOS counts and an empty ``instances`` sample (``instances_truncated``
+    true: no placement mapping is reported, so none can be listed); the
+    finding's ``instance_count`` is the number of ``devices`` the answer rests
+    on."""
     offending = Counter(
         device.net
         for device in devices
         if device.net is None
-        or is_synthesized_substrate_net_name(device.net, substrate_net)
+        or is_synthesized_substrate_net_name(_unsuffixed(device.net), substrate_net)
         or device.net.upper() != expected
     )
     if not offending:

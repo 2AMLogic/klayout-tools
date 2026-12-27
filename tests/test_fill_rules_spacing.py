@@ -14,6 +14,8 @@ from helpers.fill_rules_fixture import (
     GATE,
     GATE_FILL,
     NO_FILL,
+    VIA_FILL,
+    corners,
     entry,
     fill_in,
     gate_entry,
@@ -21,6 +23,7 @@ from helpers.fill_rules_fixture import (
     rules,
     run,
     split_entry,
+    via_entry,
     write,
 )
 
@@ -218,3 +221,28 @@ def test_the_same_run_distance_covers_both_destinations(tmp_path, split_first):
     )
     assert not (fin.is_empty() or fin2.is_empty() or other.is_empty())
     assert ((fin + fin2).sized(2000) & other).is_empty()
+
+
+@pytest.mark.parametrize(("spacing", "columns"), [(0, (5, 6, 8, 9)), (1, (5, 9))])
+def test_enclosure_order_also_applies_to_reverse_neighbour_spacing(
+    tmp_path, spacing, columns
+):
+    """The gate waits for the fin's second destination, so it must also
+    keep the distance requested by the via entry that filled in the meantime.
+    """
+    src = write(tmp_path / "in.gds")
+    path = rules(
+        tmp_path,
+        gate_entry(enclosed_by=[{"fill_layer": list(FIN_FILL2), "margin_um": 0}]),
+        via_entry(fill_size_um=[1, 10], grid_um=[7, 10], spacing_to={"20/0": spacing}),
+        split_entry(fill_size_um=5),
+    )
+    out = tmp_path / "out.gds"
+
+    report = run(src, path, out, extent_um=(0, 0, 10, 10))
+
+    assert [row["layer"] for row in report["layers"]] == ["20/0", "30/0", "10/0"]
+    assert corners(out, VIA_FILL) == [(0, 0, 1, 10), (7, 0, 8, 10)]
+    assert corners(out, GATE_FILL) == [
+        (x, y, x + 1, y + 1) for x in columns for y in range(10)
+    ]
