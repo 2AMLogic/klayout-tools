@@ -2278,6 +2278,13 @@ when every recorded job matches its slice of the original balanced split.
 On a resumed map, each receipt range refers to the original request order.
 If a single job spans disjoint ranges, use `--attach` on the map or
 `--resume`. A submit-only refusal leaves the map untouched.
+A recorded job that was uploaded but never launched keeps the
+`timeout_seconds` in its `job.json`; the retry's settings cannot change it. If
+it exceeds the retry's `job_ceiling.job_bound_s`, the retry is refused with
+`error.code: "batch_job_ceiling_exceeded"` before anything is uploaded or
+launched; restore the timeout and ceiling settings it was submitted with, or
+use a distinct `-o` directory. A `job.json` whose bound cannot be read is
+refused with `error.code: "resume_fingerprint_mismatch"`.
 `--attach <manifest_path>` accepts a cap below the recorded shard count and
 uses it to limit how many jobs it collects concurrently.
 
@@ -2293,16 +2300,18 @@ digest. A blocking resume keeps it when the execution settings still match, so
 an unchanged retry can return the original job IDs. If a map has no verifiable digest, collect it with
 `--attach`, finish it with `--resume`, or give the new submission its own
 `-o` directory. With `options.stage_model_inputs: true`, a submit-only retry
-also checks each recorded shard's staged inputs, including model dependencies.
-Restore the original inputs if they changed. For older maps that lack this
+also checks each recorded job's staged inputs, including model dependencies.
+A pending shard whose `job.json` was never uploaded has no job to check and is
+staged like a new one. Restore the original inputs if they changed. For older maps that lack this
 evidence, collect the existing jobs with `--attach` or submit into a distinct
 `-o` directory. Submit, attach and resume all check the resolved jobs prefix,
 region, profile and bucket before using recorded jobs. An older map
 without `bucket_sha256` needs `batch.bucket` in a request that matches its
 recorded digest, or one of its jobs must be found at the resolved location.
 A map with a recorded job ID that is not a non-empty string of
-`[A-Za-z0-9._-]` is refused with `error.code: "resume_fingerprint_mismatch"`, before
-anything is launched or the map rewritten.
+`[A-Za-z0-9._-]`, or with two rows sharing a shard index or job ID, is refused
+with `error.code: "resume_fingerprint_mismatch"`, before anything is collected
+or launched or the map rewritten.
 
 `klt sim request.json --backend batch --attach <manifest_path>` waits for all
 shards and merges them exactly as the blocking sharded run does. The shard

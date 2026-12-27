@@ -141,10 +141,6 @@ def read_shard_map(
         stored_hosts = int(data["hosts"])
         entries = sim_batch_shard_map.active_entries(data, stored_hosts)
         shards = {str(int(entry["index"])): entry for entry in entries}
-        if len(shards) != len(entries):
-            raise ValueError("duplicate shard index")
-        if len({entry["job_id"] for entry in entries}) != len(entries):
-            raise ValueError("duplicate shard job id")
         stored_fingerprint = data["fingerprint"]
         if data.get("schema_version") != 1:
             raise ValueError("unsupported schema_version")

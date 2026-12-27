@@ -1,22 +1,27 @@
 """A refused ``--submit-only`` leaves a finished run's completion record, and a
-shard map with a damaged job ID never reaches the launcher (issue #11253)."""
+shard map with a damaged job ID never reaches the launcher (issue #11253). A
+retry also never launches an uploaded job over its assessed bound, and a map
+with ambiguous rows is refused before ``--resume`` can rewrite it."""
 
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
+from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_async as sba
 from klayout_tools.cli import main
 from klayout_tools.sim import SimError
 from klayout_tools.sim_batch_complete import COMPLETE_FILENAME
-from test_sim_batch import _split_runner
+from test_sim_batch import _split_runner, job_id_of
 from test_sim_batch_async import _launch_dies_on
 from test_sim_batch_async_hosts import _cli_error, _cli_request
 from test_sim_batch_complete_resume import _complete_run
+from test_sim_batch_resume_attach_map import _fleet
 
 pytestmark = pytest.mark.usefixtures("bare_name_ngspice_resolution")
 
@@ -112,3 +117,95 @@ def test_cli_refuses_a_damaged_recorded_job_id(
     assert "invalid recorded job ID" in error["message"]
     assert path.read_bytes() == before
     assert all("get-object" in argv for argv in runner.calls[calls:])
+
+
+def _serve_uploaded_contracts(monkeypatch):
+    """Answer each ``job.json`` read with what that job uploaded, as S3 does."""
+    transport = sb._run_subprocess
+    uploaded: dict[str, str] = {}
+
+    def serve(argv, timeout_s):
+        joined = " ".join(argv)
+        if joined.endswith("/job.json --only-show-errors"):
+            uploaded[job_id_of(argv[-2])] = Path(argv[-3]).read_text()
+        result = transport(argv, timeout_s)
+        if joined.endswith("/job.json -") and job_id_of(argv[-2]) in uploaded:
+            return fake_completed(uploaded[job_id_of(argv[-2])])
+        return result
+
+    monkeypatch.setattr(sb, "_run_subprocess", serve)
+    return uploaded
+
+
+@pytest.mark.parametrize("state", ["submitted", "pending"])
+def test_a_retry_never_launches_an_uploaded_job_over_its_assessed_bound(
+    tmp_path, capsys, monkeypatch, state
+):
+    runner, _ = _split_runner(monkeypatch)
+    uploaded = _serve_uploaded_contracts(monkeypatch)
+    request, cli = _cli_request(tmp_path)
+    original = {"job_timeout_s": 900, "job_ceiling_check": "enforce"}
+    request["batch"].update(original)
+    Path(cli[1]).write_text(json.dumps(request))
+    submit = [*cli, "--submit-only", "--hosts", "2", "--max-concurrent-jobs", "2"]
+    monkeypatch.setenv(sb.MAX_JOB_SECONDS_ENV, "1800")
+    with monkeypatch.context() as interrupted:
+        _launch_dies_on(interrupted, nth=2)
+        assert main(submit) == 1
+    capsys.readouterr()
+    path = tmp_path / "out" / sb.BATCH_SHARDS_FILENAME
+    document = json.loads(path.read_text())
+    assert [s["state"] for s in document["shards"]] == ["launched", "submitted"]
+    # ``pending``: killed between the job.json upload and the map update.
+    document["shards"][1]["state"] = state
+    path.write_text(json.dumps(document))
+    job_id = document["shards"][1]["job_id"]
+    before, calls = path.read_bytes(), len(runner.calls)
+
+    def refused():
+        assert main(submit) == 1
+        assert path.read_bytes() == before
+        assert not [
+            argv
+            for argv in runner.calls[calls:]
+            if "--apply" in argv or argv[-1] == "--only-show-errors"
+        ]
+        return _cli_error(capsys)
+
+    request["batch"]["job_timeout_s"] = 120
+    Path(cli[1]).write_text(json.dumps(request))
+    monkeypatch.setenv(sb.MAX_JOB_SECONDS_ENV, "240")
+    error = refused()
+    assert error["code"] == sb.BATCH_JOB_CEILING_CODE
+    assert "900s job bound" in error["message"]
+    assert "at most 120s" in error["message"]
+
+    request["batch"].update(original)
+    Path(cli[1]).write_text(json.dumps(request))
+    monkeypatch.setenv(sb.MAX_JOB_SECONDS_ENV, "1800")
+    contract, uploaded[job_id] = uploaded[job_id], '{"cmd": "true"}'
+    error = refused()
+    assert error["code"] == sb.BATCH_SHARD_MANIFEST_CODE
+    assert "cannot verify the uploaded job bound" in error["message"]
+
+    uploaded[job_id] = contract
+    assert main(submit) == 0
+    assert json.loads(capsys.readouterr().out)["shards"][1]["job_id"] == job_id
+    launched = runner.argvs_matching("launch", "--apply")[-1]
+    assert launched[launched.index("--job") + 1] == job_id
+
+
+@pytest.mark.parametrize("field", ["index", "job_id"])
+def test_resume_refuses_ambiguous_rows_before_it_harvests(tmp_path, monkeypatch, field):
+    world = _fleet(tmp_path, monkeypatch)
+    world.run(submit_only=True)
+    document = world.read_map()
+    document["shards"][1][field] = document["shards"][0][field]
+    world.map_path.write_text(json.dumps(document))
+    before = world.map_path.read_bytes()
+
+    with pytest.raises(SimError, match="duplicate shard") as exc:
+        world.run(resume=True)
+
+    assert exc.value.code == sb.BATCH_SHARD_MANIFEST_CODE
+    assert world.map_path.read_bytes() == before

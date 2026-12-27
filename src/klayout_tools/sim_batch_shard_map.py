@@ -2,13 +2,12 @@
 and how ``--attach`` reads them back (issue #8440).
 
 A plain run's map lists ``hosts`` contiguous slices of the request. A map a
-``--resume`` writes also lists the shards it harvested, beside the replacement
-shards it dispatched for the outstanding units, so its shards need not be
-slices of the request at all; each entry's recorded ``units`` (checked against
-its ``units_sha256``) say what its job ran. A resumed dispatch keeps the
-group of every shard whose job may still be running and splits only the units
-left (issue #10613). Split out of :mod:`sim_batch_shards` to keep both under
-the per-file size ratchet."""
+``--resume`` writes also lists the shards it harvested beside the replacements
+it dispatched, so its shards need not be slices at all; each entry's recorded
+``units`` (checked against its ``units_sha256``) say what its job ran. A resumed
+dispatch keeps the group of every shard whose job may still be running and
+splits only the units left (issue #10613). Split out of
+:mod:`sim_batch_shards` to keep both under the per-file size ratchet."""
 
 from __future__ import annotations
 
@@ -21,10 +20,9 @@ from typing import Any
 from . import sim_batch
 from ._batch_common import is_job_id
 
-#: Top-level key the ``--resume`` harvest writes (issue #10613): what its
-#: probe read of each launched shard's ``status.json`` -- the state, or
-#: ``None`` when it could not be read -- by job id. An entry's ``state`` says
-#: ``launched`` for a running job and a failed one alike, and only the
+#: Top-level key the ``--resume`` harvest writes (issue #10613): each launched
+#: shard's ``status.json`` state (``None`` if unreadable) by job id. An entry's
+#: ``state`` says ``launched`` for a running and a failed job alike, and only the
 #: dispatch that follows needs the difference; the next manifest write drops it.
 PROBED_KEY = "probed"
 
@@ -35,8 +33,7 @@ PROBED_KEY = "probed"
 #: one that reads any state clears the stamp.
 UNSTARTED_WAITED_FIELD = "unstarted_waited_at"
 
-#: Map states of a shard whose job is not running: never launched, or its
-#: outputs already taken. Nothing it recorded needs to be kept.
+#: States of a shard with no running job: never launched, or already collected.
 _NOT_RUNNING = frozenset({"pending", "submitted", "collected"})
 
 #: Stands, in a probe record's place, for a shard the harvest did not read.
@@ -44,10 +41,9 @@ _UNPROBED = object()
 
 
 def given_up(entry: dict[str, Any], probed: dict[str, Any]) -> bool:
-    """Whether a resume already waited out a ``launching`` shard and this
-    one's harvest (``probed``) could not read it either (issue #10613): its
-    units take a new job. Never a ``launched`` shard, whose job was paid for,
-    nor one no harvest read."""
+    """Whether a resume already waited out a ``launching`` shard and this one's
+    harvest (``probed``) could not read it either (issue #10613): its units take
+    a new job. Never a ``launched`` (paid-for) shard, nor one no harvest read."""
     if entry.get("state") != "launching" or not entry.get(UNSTARTED_WAITED_FIELD):
         return False
     return probed.get(str(entry["job_id"]), _UNPROBED) is None
@@ -55,12 +51,11 @@ def given_up(entry: dict[str, Any], probed: dict[str, Any]) -> bool:
 
 def attached(entry: dict[str, Any], probed: dict[str, Any]) -> bool:
     """Whether a recorded shard's job may still be running, so a resumed
-    dispatch keeps its job id and unit list and polls it instead of launching
-    its units again (issue #10613). ``False`` for a shard that never launched
-    or was collected, one the harvest did not read (it ran no probe, so
-    nothing says the job is alive), one whose job the harvest read terminal,
-    and one a resume gave up. One the harvest could not read counts:
-    re-attaching is what tells a slow job from a missing one."""
+    dispatch keeps its job id and units and polls it instead of launching them
+    again (issue #10613). ``False`` for a shard that never launched or was
+    collected, one the harvest did not probe (nothing says the job is alive),
+    one it read terminal, and one a resume gave up. One it could not read
+    counts: re-attaching is what tells a slow job from a missing one."""
     if entry.get("state") in _NOT_RUNNING or given_up(entry, probed):
         return False
     observed = probed.get(str(entry["job_id"]), _UNPROBED)
@@ -70,10 +65,10 @@ def attached(entry: dict[str, Any], probed: dict[str, Any]) -> bool:
 def kept_groups(
     prior: dict[str, dict[str, Any]], probed: dict[str, Any], corner_points: list[Any]
 ) -> tuple[list[list[Any]], list[Any]]:
-    """``(kept, rest)``: each attached entry's recorded points, in index
-    order, and the outstanding units no entry claims (issue #10613). An entry
-    whose units cannot be recovered, name a unit that is not outstanding, or
-    repeat an earlier entry's is passed over."""
+    """``(kept, rest)``: each attached entry's recorded points, in index order,
+    and the outstanding units no entry claims (issue #10613). An entry whose
+    units cannot be recovered, are not outstanding, or repeat an earlier
+    entry's is passed over."""
     kept: list[list[Any]] = []
     taken: set[str] = set()
     by_id = {point.corner_id: point for point in corner_points}
@@ -94,11 +89,11 @@ def kept_groups(
 def resumed_shards(
     manifest: sim_batch._ShardManifest, corner_points: list[Any], hosts: int
 ) -> list[list[Any]]:
-    """The shards a resumed dispatch runs (issue #10613): each attached
-    entry's recorded group, in index order, then the units left split under
-    the hosts those entries leave free -- at least one job. A kept group is
-    neither split nor merged, so its job is polled, never launched twice; the
-    manifest then counts this plan, so a lower ``--hosts`` drops no shard."""
+    """The shards a resumed dispatch runs (issue #10613): each attached entry's
+    recorded group, in index order, then the units left split under the hosts
+    those leave free (at least one job). A kept group is never split or merged,
+    so its job is polled, not launched twice; the manifest then counts this
+    plan, so a lower ``--hosts`` drops no shard."""
     kept, rest = kept_groups(manifest.prior, manifest.probed, corner_points)
     if not kept:
         return sim_batch._shard_corner_points(corner_points, hosts)
@@ -109,14 +104,19 @@ def resumed_shards(
 
 
 def active_entries(document: dict[str, Any], hosts: int) -> list[dict[str, Any]]:
-    """Ignore the stale tail older clients left beyond the stored host count,
-    and refuse a row within it whose job ID cannot name a job."""
+    """Drop the stale tail older clients left beyond the stored host count, and
+    refuse an unusable or repeated job ID or index before any reader acts."""
     from .sim_batch_observer import is_retired_job
 
     entries = [e for e in document["shards"] if 0 <= int(e["index"]) < hosts]
     if not all(is_job_id(e["job_id"]) for e in entries):
         raise ValueError("invalid recorded job ID")
-    return [e for e in entries if not is_retired_job(e["job_id"])]
+    active = [e for e in entries if not is_retired_job(e["job_id"])]
+    if len({int(e["index"]) for e in active}) != len(active):
+        raise ValueError("duplicate shard index")
+    if len({e["job_id"] for e in active}) != len(active):
+        raise ValueError("duplicate shard job id")
+    return active
 
 
 DISPATCH_DIGEST_FIELD = "dispatch_request_sha256"

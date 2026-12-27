@@ -6,8 +6,9 @@ submitted to; the location check is shared with the split deck-list retry."""
 from __future__ import annotations
 
 import json
+import math
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import replace
 from functools import partial
 from typing import Any
@@ -30,6 +31,7 @@ from .sim_batch_shards import (
     resolve_fingerprint,
     shard_map_mismatch,
 )
+from .sim_batch_stale import _read_job_spec, _submitted_timeout_s
 from .sim_batch_verified_input import VerifiedBatchInput
 from .sim_corner_point import CornerPoint
 from .sim_decks_shard_map import job_location
@@ -63,21 +65,78 @@ def seal_shard_inputs(spec: BatchJobSpec) -> tuple[BatchJobSpec, str]:
     return replace(spec, inputs=tuple(inputs)), _canonical_sha256(hashes)
 
 
+def uploaded_unlaunched(
+    entries: dict[str, dict[str, Any]],
+    config: sim_batch.BatchConfig,
+    *,
+    runner: remote_transport.CommandRunner | None = None,
+) -> dict[str, str]:
+    """The recorded jobs a retry would launch from an earlier upload, as shard
+    key to job ID: ``submitted`` rows, and ``pending`` rows whose ``job.json``
+    a probe finds."""
+    return {
+        key: str(entry["job_id"])
+        for key, entry in entries.items()
+        if entry.get("state") == "submitted"
+        or (
+            entry.get("state") == "pending"
+            and sim_batch.job_exists(config, entry["job_id"], runner=runner)
+        )
+    }
+
+
+def verify_uploaded_bounds(
+    path: str,
+    uploaded: dict[str, str],
+    config: sim_batch.BatchConfig,
+    job_bound_s: float,
+    *,
+    runner: remote_transport.CommandRunner | None = None,
+) -> None:
+    """Refuse to launch an uploaded job that this retry's assessment does not
+    cover. The fleet enforces the ``timeout_seconds`` in the job's ``job.json``,
+    which a retry's timeout or ceiling settings cannot change."""
+    allowed = math.ceil(job_bound_s)
+    run = runner if runner is not None else sim_batch._run_subprocess
+    for key, job_id in uploaded.items():
+        bound = _submitted_timeout_s(_read_job_spec(config, job_id, run))
+        shard = f"--submit-only: shard map {path}: shard {key} (job {job_id})"
+        if bound is None:
+            raise SimError(
+                f"{shard}: cannot verify the uploaded job bound from its "
+                "job.json; retry once it can be read, or use a distinct -o "
+                "directory",
+                code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+            )
+        if bound > allowed:
+            raise SimError(
+                f"{shard} was uploaded with a {bound:g}s job bound, but this "
+                f"request admits at most {allowed}s and a retry cannot change an "
+                "uploaded job; restore the timeout and ceiling settings it was "
+                "submitted with, or use a distinct -o directory",
+                code=sim_batch.BATCH_JOB_CEILING_CODE,
+            )
+
+
 def prepare_model_uploads(
     path: str,
     reusable: dict[str, dict[str, Any]],
     pending: dict[str, dict[str, Any]],
     prepare: Callable[[int, str], BatchJobSpec],
+    never_uploaded: Collection[str] = (),
 ) -> dict[int, BatchJobSpec]:
-    """Seal new shards and verify every reused shard before publishing the plan.
+    """Seal new shards and verify every reused job before publishing the plan.
 
-    Each pending spec verifies its actual upload copies against this check.
+    A ``never_uploaded`` row has no job whose inputs could differ, so it is
+    sealed like a new one. Each pending spec verifies its actual upload copies
+    against this check.
     """
     uploads = {}
     for key, entry in {**reusable, **pending}.items():
         index = int(key)
         spec, digest = seal_shard_inputs(prepare(index, entry["job_id"]))
-        if key in reusable and entry.get("inputs_sha256") != digest:
+        has_job = key in reusable and key not in never_uploaded
+        if has_job and entry.get("inputs_sha256") != digest:
             raise SimError(
                 f"--submit-only: shard map {path}: cannot verify the staged inputs "
                 f"for shard {index}; restore the original inputs, collect the "
@@ -275,6 +334,7 @@ def submit_batch_shards(
     want_waveforms: bool,
     manifest: sim_batch._ShardManifest,
     staged: sim_staging.StagedNetlist,
+    job_bound_s: float,
     request_dir: str | None = None,
     runner: remote_transport.CommandRunner | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
@@ -305,13 +365,25 @@ def submit_batch_shards(
         )
 
     model_uploads: dict[int, BatchJobSpec] = {}
+    uploaded: dict[str, str] = {}
 
     def admit(
         reusable: sim_batch._ShardEntries, pending: sim_batch._ShardEntries
     ) -> None:
+        uploaded.update(uploaded_unlaunched(reusable, config, runner=runner))
+        verify_uploaded_bounds(
+            manifest.path, uploaded, config, job_bound_s, runner=runner
+        )
         if sim_staging.stage_model_inputs_requested(request):
+            never_uploaded = {
+                key
+                for key, entry in reusable.items()
+                if entry.get("state") == "pending" and key not in uploaded
+            }
             model_uploads.update(
-                prepare_model_uploads(manifest.path, reusable, pending, prepare)
+                prepare_model_uploads(
+                    manifest.path, reusable, pending, prepare, never_uploaded
+                )
             )
         discard_record(os.path.dirname(manifest.path))
 
@@ -326,9 +398,7 @@ def submit_batch_shards(
                 prior = manifest.prior[str(index)]
                 job_id = str(prior["job_id"])
                 state = str(prior.get("state") or "launched")
-                if state == "pending" and sim_batch.job_exists(
-                    config, job_id, runner=runner
-                ):
+                if state == "pending" and str(index) in uploaded:
                     state = "submitted"
                     manifest.mark(index, "submitted")
             if state == "pending":

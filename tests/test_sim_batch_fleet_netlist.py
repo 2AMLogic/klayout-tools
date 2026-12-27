@@ -370,3 +370,65 @@ def test_submit_retry_reuses_blocking_shards_with_verified_model_inputs(
 
     assert [e["job_id"] for e in retry["shards"]] == [e["job_id"] for e in blocking]
     assert all("get-object" in argv for argv in runner.calls[calls:])
+
+
+@pytest.mark.parametrize("edit_model", [False, True], ids=["unchanged", "edited"])
+def test_submit_retry_uploads_a_staged_shard_that_never_uploaded(
+    tmp_path, monkeypatch, edit_model
+):
+    """A pending row with no job needs no recorded input digest; the job that
+    does exist still pins the model files."""
+    runner, uploads = _shard_transport(monkeypatch)
+    netlist = _write_body(tmp_path)
+    _write_staged_models(tmp_path)
+    request = _request(tmp_path, "blocking")
+    request["batch"]["max_concurrent_jobs"] = 1
+    request["models"] = {"lib": "models/top.lib"}
+    request["options"] = {"stage_model_inputs": True}
+    fields = dict(
+        request=request,
+        request_dir=str(tmp_path),
+        shard_fingerprint="fp-never-uploaded",
+    )
+    monkeypatch.setattr(sb, "job_exists", lambda config, job, **kwargs: job in uploads)
+    prepare, prepared = sb._prepare_batch_job_spec, []
+
+    def fail_second(*args, **kwargs):
+        prepared.append(kwargs["job_id"])
+        if len(prepared) == 2:
+            raise sb.BatchError("interrupted while preparing the second shard")
+        return prepare(*args, **kwargs)
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(sb, "_prepare_batch_job_spec", fail_second)
+        _submit(tmp_path, monkeypatch, "blocking", netlist, **fields)
+    path = tmp_path / "artifacts" / sb.BATCH_SHARDS_FILENAME
+    before = path.read_bytes()
+    first, second = json.loads(before)["shards"]
+    assert [first["state"], second["state"]] == ["collected", "pending"]
+    assert "inputs_sha256" not in second and second["job_id"] not in uploads
+    if edit_model:
+        (tmp_path / "models" / "shared.spice").write_bytes(b".param shared=2\n")
+    request["batch"]["max_concurrent_jobs"] = 2
+    calls = len(runner.calls)
+
+    def retry():
+        return sba.submit_only(
+            corner_points=_corner_points(3),
+            netlist_path=str(netlist),
+            timeout_s=30.0,
+            keep_artifacts=False,
+            want_waveforms=False,
+            artifacts_dir=str(tmp_path / "artifacts"),
+            **fields,
+        )
+
+    if edit_model:
+        with pytest.raises(sim.SimError, match="staged inputs for shard 0"):
+            retry()
+        assert path.read_bytes() == before and len(runner.calls) == calls
+        return
+    shards = retry()["shards"]
+    assert [s["job_id"] for s in shards] == [first["job_id"], second["job_id"]]
+    assert second["job_id"] in uploads
+    assert json.loads(path.read_text())["shards"][1]["inputs_sha256"]

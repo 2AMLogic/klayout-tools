@@ -267,6 +267,7 @@ def _submit_sharded(
             request_dir=request_dir,
             runner=runner,
             staged=staged,
+            job_bound_s=job_ceiling["job_bound_s"],
         )
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
