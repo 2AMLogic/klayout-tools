@@ -6,7 +6,7 @@ Exit codes (see ``docs/cli/fill.md``):
     0 - fill written (``target_reached`` may still be false; see the report)
     1 - failed to run (bad file/pdk/layers/boundary, unmapped layer, a
         malformed or incomplete --rules file, --pdk flags mixed with
-        --rules, ...)
+        --rules, an --output whose name selects Magic output, ...)
 (2 is reserved for argparse usage errors.)
 """
 
@@ -39,7 +39,7 @@ def run(args: argparse.Namespace) -> int:
     try:
         report = _run_rules(args) if args.rules is not None else _run_pdk(args)
     except FillError as exc:
-        return emit_error("fill", str(exc), args.format)
+        return emit_error("fill", str(exc), args.format, carried=(args.output,))
 
     emit_success(report, args.format, _print_text)
     return EXIT_OK
