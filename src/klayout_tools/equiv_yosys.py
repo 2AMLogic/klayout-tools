@@ -23,7 +23,7 @@ from typing import Any
 
 from ._engine_proc import run_in_group
 from ._paths import resolve_tool_binary
-from ._verilog_params import chparam_lines, read_verilog_line
+from ._verilog_params import chparam_lines, equiv_source_lines, equiv_stub_lines
 from .equiv_errors import EquivError
 
 #: Environment-variable overrides for this module's three wrapped engine
@@ -75,7 +75,7 @@ def _resolve_yosys_binary(request_doc: dict[str, Any], request_dir: str) -> str:
 
 #: RTLIL cell-type prefixes that mean "this module has state" -- flip-flops
 #: (``$dff``/``$adff``/``$sdff`` and their enable/async-reset/set-reset
-#: variants, all sharing these prefixes), latches, memories, and Yosys's
+#: variants, all sharing these prefixes), latches, writable memories, Yosys's
 #: internal set/reset cell. Detected *before* the SAT run via a
 #: ``select -assert-none`` guard (see :func:`_write_script`) -- this MVP is
 #: combinational-only (see module docstring).
@@ -258,10 +258,7 @@ def _side_prep_lines(
         # `hierarchy` error if the netlist actually instantiates it.
         liberty = _engine_liberty_path(side["liberty"])
         lines.append(f"read_liberty -ignore_miss_func {liberty}")
-    for path in side["sources"]:
-        lines.append(
-            read_verilog_line(path, side.get("defines") or {}, side.get("parameters"))
-        )
+    lines += equiv_source_lines(side)
     # Issue #9652: modules the sources leave undefined, loaded after them and
     # before `hierarchy` -- the position `klt synthesize`'s own script uses, so
     # its `--verify-equivalence` gate elaborates the design it just synthesized.
@@ -272,7 +269,7 @@ def _side_prep_lines(
     if side.get("liberty_fallback"):
         fallback = _engine_liberty_path(side["liberty_fallback"])
         lines.append(f"read_liberty -ignore_miss_func -ignore_redef {fallback}")
-    lines += [f"read_verilog -lib {path}" for path in side.get("blackbox_verilog", ())]
+    lines += equiv_stub_lines(side)
     lines += [
         f"read_liberty -lib {_engine_liberty_path(path)}"
         for path in side.get("blackbox_liberty", ())
@@ -292,7 +289,9 @@ def _side_prep_lines(
         # contains processes"), and `miter -equiv` emits a constant-`1`
         # assertion -- a vacuous "equivalent" that also hides every `$dff`
         # from the sequential-scope guard in `_write_script`.
-        lines += [hierarchy, "proc", "opt_clean"]
+        # Issue #11164: lower ROMs (a `proc_rom` table, an `initial`-only array)
+        # before the `$mem*` guard; a memory with a write port stays and is rejected.
+        lines += [hierarchy, "proc", "memory_map -rom-only", "opt_clean"]
     # Issue #10919: `flatten` keeps a `(* keep_hierarchy *)` module or
     # instance intact, and `equiv_make` then pairs it as a shared free
     # source whose inputs and body are never compared. Clear the attribute

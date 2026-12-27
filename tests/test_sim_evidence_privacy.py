@@ -26,6 +26,7 @@ from pathlib import Path
 import pytest
 
 from helpers.fake_s3_batch import FakeS3BatchRunner
+from helpers.subprocess_fakes import pointer_from_manifest
 from klayout_tools import remote_launcher as rl
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
@@ -167,8 +168,8 @@ def _publish_manifest(tmp_path: Path, monkeypatch, klt_version: str) -> None:
     monkeypatch.setenv(rl.AMI_MANIFEST_ENV_VAR, str(manifest))
     monkeypatch.setattr(
         sb.sim_batch_image,
-        "read_batch_runner_images",
-        lambda pdk, region, *_: rl.published_runner_identities(pdk, region, manifest),
+        "read_batch_runner_pointer",
+        pointer_from_manifest(manifest),
     )
     monkeypatch.setattr(sb._provenance, "klt_version", lambda: _CLIENT_VERSION)
 

@@ -19,7 +19,7 @@
 # re-review event (triggered by PR #7269 landing a fix to
 # `has_superseding_block()`) that happened to fall in the gap between
 # WORK_PLAN.md's last render and the issue being filed — a normal, expected
-# artifact of the up-to-`LOOM_WORK_PLAN_DEBOUNCE_SECS` (1h) staleness window
+# artifact of the up-to-`LOOM_WORK_PLAN_DEBOUNCE_SECS` (24h) staleness window
 # documented in guide.md's "WORK_PLAN debounce (#5890)" section, not a code
 # defect. The very next Guide tick (PR #7273) already produced a fully
 # corrected render, exactly as `update_work_plan()`'s debounce design intends.

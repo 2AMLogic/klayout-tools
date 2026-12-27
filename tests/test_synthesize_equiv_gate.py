@@ -202,6 +202,11 @@ def test_verify_equivalence_gate_passes_on_real_synthesis(tmp_path, monkeypatch)
     assert report["equivalence"]["status"] == "equivalent"
     assert report["equivalence"]["engine"] == "yosys"
     assert report["equivalence"]["artifacts"]["script_path"]
+    # The equivalence run's own directory differs on every run (#11349), so it
+    # must not count as drift.
+    assert report["equivalence"]["artifacts"]["attempt_dir"]
+    view = synthesize._canonicalize_synthesize_report_for_rerun_diff(report)
+    assert "attempt_dir" not in view["equivalence"]["artifacts"]
 
 
 def test_verify_equivalence_gate_fails_hard_on_seeded_mismatch(tmp_path, monkeypatch):
@@ -431,3 +436,10 @@ def test_equiv_engine_cli_rejects_unknown_value(capsys):
     with pytest.raises(SystemExit) as exc_info:
         main(["synthesize", "req.json", "--equiv-engine", "bogus"])
     assert exc_info.value.code == 2
+
+
+def test_rerun_diff_ignores_the_equivalence_attempt_directory():
+    """``klt equiv`` names a new directory on every run (#11349)."""
+    report = {"equivalence": {"artifacts": {"attempt_dir": "/r/runs/run-1"}}}
+    view = synthesize._canonicalize_synthesize_report_for_rerun_diff(report)
+    assert view["equivalence"]["artifacts"] == {}
