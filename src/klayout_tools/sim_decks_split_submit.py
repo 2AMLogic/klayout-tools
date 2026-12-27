@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from functools import partial
 from typing import Any
@@ -210,7 +210,7 @@ def _prepare(
 ) -> list[_Slice]:
     """Stage, validate and assess every slice -- the blocking run's own
     preflight -- so a bad one refuses before the map is written."""
-    prepared = []
+    prepared: list[_Slice] = []
     for index, ids in enumerate(slices):
         sub = sim_decks_split._slice_request(request, ids)
         files, worker = sim_decks.stage_deck_job(sub, request_dir=request_dir)
@@ -220,6 +220,8 @@ def _prepare(
             )
         except sim_batch.BatchError as exc:
             raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+        if prepared and (held := prepared[0].config.held_warning):  # #11264
+            config = replace(config, held_warning=held)  # one line per run
         prepared.append(_Slice(index, ids, config, spec, ceiling))
     return prepared
 

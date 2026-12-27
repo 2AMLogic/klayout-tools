@@ -11,11 +11,13 @@ import pytest
 
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
+from klayout_tools import sim_batch_async as sba
 from klayout_tools.sim_batch_contract import BATCH_RUNNER_LACKS_DECKS_CODE
 from test_sim_batch import _FakeRunner, _install_fake_batch_transport
 from test_sim_batch_prelaunch import LACKS, _entries
 from test_sim_batch_prelaunch_submit import _deck, _grid, _older_manifest
-from test_sim_decks import write_request
+from test_sim_decks import TestBatchAsync, write_request
+from test_sim_decks_batch_split import _MultiFleet, _request, _run
 from test_sim_decks_engine_pin_async import _cli
 
 
@@ -138,3 +140,32 @@ def test_shards_of_one_run_print_the_line_once(tmp_path, monkeypatch, capsys):
     assert _entries(receipt, LACKS)
     assert runner.at_transport[0].count("is a minimum") == 1
     assert (runner.heard + capsys.readouterr().err).count("is a minimum") == 1
+
+
+@pytest.mark.parametrize("submit_only", [True, False], ids=["submit_only", "blocking"])
+def test_a_split_deck_list_prints_the_line_once(
+    tmp_path, monkeypatch, capsys, submit_only
+):
+    """Every split job resolves its own config, unlike ``--hosts`` shards,
+    which share one; the run still announces the risk a single time."""
+    _older_manifest(tmp_path, monkeypatch)
+    real_submit = sb.submit_job
+    TestBatchAsync.install(monkeypatch, _MultiFleet())
+    fleet_submit = sb.submit_job
+
+    def submit(config, job_id, spec, **kwargs):
+        real_submit(config, job_id, spec, runner=_FakeRunner(), progress=False)
+        return fleet_submit(config, job_id, spec, **kwargs)
+
+    monkeypatch.setattr(sb, "submit_job", submit)
+    monkeypatch.setattr(sba, "submit_job", submit)
+
+    report = _run(
+        tmp_path,
+        _request(tmp_path) | {"engine_version": ">=46"},
+        max_units_per_job=2,
+        submit_only=submit_only,
+    )
+
+    assert _entries(report, LACKS)
+    assert capsys.readouterr().err.count("is a minimum") == 1

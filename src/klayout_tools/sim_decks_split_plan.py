@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from . import (
@@ -202,13 +202,15 @@ def _stage_jobs(
 ) -> list[DeckJob]:
     from . import sim_decks
 
-    prepared = []
+    prepared: list[DeckJob] = []
     for index, ids in enumerate(groups):
         sub = _slice_request(pending_request, ids)
         files, worker = sim_decks.stage_deck_job(sub, request_dir=request_dir)
         config, spec, ceiling = sim_decks_batch._prepare_decks_batch(
             sub, files, worker, capacity_wait_flag=wait
         )
+        if prepared and (held := prepared[0].config.held_warning):  # #11264
+            config = replace(config, held_warning=held)  # one line per run
         root, digest = sim_decks_shard_map.stage_inputs(spec, index, staging)
         prepared.append(
             DeckJob(index, ids, config, spec, worker, ceiling, digest, upload_root=root)
