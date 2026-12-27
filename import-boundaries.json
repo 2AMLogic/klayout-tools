@@ -2656,6 +2656,11 @@
     },
     {
       "consumer": "rescale",
+      "exporter": "draw",
+      "reason": "Issue #10534: `klt rescale` holds every cell of an OASIS copy to the same coordinate-span rule `klt draw` applies (`draw_validation._OasisBounds` / `_oasis_cell_extent`), instead of a second measure that could drift from it."
+    },
+    {
+      "consumer": "rescale",
       "exporter": "gen_compose",
       "reason": "Issue #10340: `klt rescale` runs the same exact refuse-don't-round dbu measurement and rescale `klt gen-compose` applies per block (`gen_compose_dbu.rescale_stream`), over a whole existing stream."
     },
@@ -2962,6 +2967,18 @@
       "exporter": "klayout_tools.drc_deck_includes",
       "symbol": "_deck_script_files",
       "reason": "Issue #9438: the runset engine's text-layer disclosure must follow the same deck include closure (Ruby require/load and KLayout `# %include`, breadth-first, bounded) the DRC engine and its preflight already resolve; a second walker would drift from it. Retire this entry if the walker is promoted to a public or shared name."
+    },
+    {
+      "consumer": "klayout_tools.rescale",
+      "exporter": "klayout_tools.draw_validation",
+      "symbol": "_OasisBounds",
+      "reason": "Issue #10534: an OASIS copy of a cell spanning more than 2**31 - 1 database units reads back wrong or not at all, so `klt rescale` refuses it by `klt draw`'s own coordinate-span accumulator. Retire this entry if the rule is promoted to a public or shared name."
+    },
+    {
+      "consumer": "klayout_tools.rescale",
+      "exporter": "klayout_tools.draw_validation",
+      "symbol": "_oasis_cell_extent",
+      "reason": "Issue #10534: `klt rescale` measures each cell's shapes, path points and placement origins with `klt draw`'s per-cell walk, so the two verbs refuse the same streams. Retire this entry if the rule is promoted to a public or shared name."
     }
   ]
 }
