@@ -84,10 +84,22 @@ def _print_dry_run_text(report: dict[str, Any]) -> None:
         )
         print(f"  {escaped(unit.get('corner_id') or unit['id'])}{seeds}")
     for staged in report["staged_files"]:
-        print(f"  stage: {escaped(staged['name'])} ({escaped(staged['kind'])})")
+        print(_stage_row(staged, staged["kind"]))
+    for item in report.get("staged_includes", ()):
+        print(_stage_row(item, "include"))
     print_dry_run_plan_line(report)
     for warning in report["warnings"]:
         print(f"  warning: {escaped(warning)}")
+
+
+def _stage_row(staged: dict[str, Any], kind: str) -> str:
+    """One ``stage:`` row: the staged name and what the file is, plus -- where
+    the dry run reports them (issue #11335) -- the client path it ships from
+    and the sha256 of those bytes."""
+    detail = kind
+    if "source_path" in staged:
+        detail += f" from {staged['source_path']}, sha256 {staged['sha256']}"
+    return f"  stage: {escaped(staged['name'])} ({escaped(detail)})"
 
 
 def _reject_single_request_misuse(args: argparse.Namespace) -> int | None:

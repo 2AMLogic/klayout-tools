@@ -269,7 +269,12 @@ def add_tap_distance_parser(
         "--max-distance-um",
         required=True,
         type=float,
-        help="maximum allowed Euclidean subject-to-tap distance in micrometres",
+        help=(
+            "maximum allowed Euclidean subject-to-tap distance in micrometres. "
+            "One limit covers the subject remaining after any --region and --island "
+            "filters, including geometry in sky130 areaid.ld (81/14). "
+            "No marker layer overrides it automatically"
+        ),
     )
     tap_parser.add_argument(
         "--island",

@@ -118,3 +118,27 @@ def portable_response(
         return node
 
     return walk(response)
+
+
+def finish_response(
+    response: dict[str, Any],
+    *,
+    portable: bool,
+    request_dir: str,
+    pdk_root: str | None = None,
+    output_dir: str | None = None,
+) -> dict[str, Any]:
+    """Apply the opt-in ``portable_paths`` rewrite; a no-op when not requested.
+
+    The one exit every ``klt place-and-route`` report shape goes through --
+    the single run, the ``pdk.rebuild_corners`` aggregate, the
+    ``utilization_search`` report and ``--rerun`` -- so ``portable_response``
+    is called under the same arguments everywhere. Moved here from
+    ``place_and_route.py`` (issue #11291, that file's size ratchet) and still
+    importable as ``klayout_tools.place_and_route._finish_response``.
+    """
+    if portable:
+        return portable_response(
+            response, request_dir=request_dir, pdk_root=pdk_root, output_dir=output_dir
+        )
+    return response

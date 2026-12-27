@@ -99,7 +99,7 @@ from . import (
     sim_staging,
     sim_xspice_bridge,
 )
-from ._jsonnum import is_int, is_number
+from ._jsonnum import is_int
 from .remote_launcher import RemoteLauncher
 from .sim_decks_closure import (
     _classify_include_target,
@@ -113,7 +113,7 @@ from .sim_decks_record import (
     UNIT_RECORD_FILENAME,
 )
 from .sim_decks_record import UNIT_RECORD_VERSION as UNIT_RECORD_VERSION
-from .sim_errors import SimError, ensure_outdir, request_options
+from .sim_errors import SimError, ensure_outdir, positive_seconds, request_options
 from .sim_remote_common import (
     build_remote_environment,
     build_remote_launcher,
@@ -219,12 +219,6 @@ def _resolve_local_path(ref: str, *, request_dir: str, where: str) -> str:
     return path
 
 
-def _validated_timeout(value: Any, where: str) -> float:
-    if not is_number(value) or value <= 0:
-        raise _deck_error(f"{where} must be a positive number of seconds")
-    return float(value)
-
-
 def _deck_error(message: str):
     return SimError(message)
 
@@ -281,7 +275,7 @@ def plan_deck_units(
     options = request_options(request)  # issue #7720
     default_timeout = DEFAULT_TIMEOUT_S
     if options.get("timeout_s") is not None:
-        default_timeout = _validated_timeout(
+        default_timeout = positive_seconds(
             options.get("timeout_s"), "request.options.timeout_s"
         )
     # Issue #5738: the deck path honours options.ngspice_init exactly as the
@@ -347,7 +341,7 @@ def _plan_one_unit(
     form-specific file planning."""
     timeout_s = entry.get("timeout_s")
     if timeout_s is not None:
-        timeout_s = _validated_timeout(timeout_s, f"{where}.timeout_s")
+        timeout_s = positive_seconds(timeout_s, f"{where}.timeout_s")
     else:
         timeout_s = default_timeout
     if _is_worker_form(entry.get("deck")):
@@ -824,13 +818,13 @@ def run_deck_unit(
     )
     duration_s = round(time.monotonic() - started, 3)
 
-    # `ngspice -b <deck>` prints no version banner, so the stdout extraction
-    # finds nothing; ask the binary itself (issue #4543). A unit whose engine
-    # never spawned has no engine to attribute and keeps `null`.
+    # `ngspice -b <deck>` prints no version banner, so the stdout extraction finds
+    # nothing; ask the binary itself (issue #4543), of a unit killed at its timeout
+    # too (issue #10833); a unit whose engine never spawned keeps `null`.
     engine_version = ngspice_build.engine_version(
         spawn.stdout.decode("utf-8", errors="replace")
     )
-    if engine_version is None and spawn.exit_code is not None:
+    if engine_version is None and (spawn.exit_code is not None or spawn.timed_out):
         engine_version = _probe_engine_version("ngspice", ngspice_binary)
     status = _unit_status(spawn, diagnostics)
     if status == "error" and spawn.exit_code is not None:
@@ -1483,8 +1477,10 @@ def _deck_dry_run_report(
     backend: str,
 ) -> dict[str, Any]:
     """Report planned deck units after the off-host staging and batch preflight,
-    its ceiling assessment (#10488) and its ``warn`` diagnostic, if any (#9040)."""
-    from . import sim_decks_batch
+    its ceiling assessment (#10488) and its ``warn`` diagnostic, if any (#9040);
+    each ``staged_files[]`` entry also names its client source and sha256
+    (#11335)."""
+    from . import sim_decks_batch, sim_provenance
     from .sim import SCHEMA_VERSION
 
     staged: list[sim_staging.StagedFile] = []
@@ -1515,9 +1511,7 @@ def _deck_dry_run_report(
             }
             for unit in units
         ],
-        "staged_files": [
-            {"name": item.staged_name, "kind": item.label} for item in staged
-        ],
+        "staged_files": [sim_provenance.deck_staged_entry(item) for item in staged],
         "warnings": [],
     }
     return report | batch_fields
