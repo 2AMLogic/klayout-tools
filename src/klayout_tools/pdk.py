@@ -340,7 +340,7 @@ def find_pdk(
             )
         return report
 
-    tried = [(path, root_label or via) for path, via in candidates]
+    tried = [(p, via if root is None else root_label or via) for p, via in candidates]
     raise PdkNotFoundError(_not_found_message(tried, effective_variant))
 
 

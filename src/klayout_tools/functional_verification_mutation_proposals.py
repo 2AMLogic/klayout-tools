@@ -121,8 +121,8 @@ def _raise_collected(errors: list[str], *, carried: tuple[str, ...] = ()) -> Non
     one run, not one field per run). A single failure raises its message
     unchanged; several are joined with ``"; "``, each message's text kept
     intact so substring matchers still find it. ``carried`` names the strings
-    read from a document that the messages interpolate, for the ``--format
-    text`` line to show each of their control characters as an escape (issue
+    whose control characters the ``--format text`` line shows as escapes: a
+    path, or a whole message that lists strings read from a document (issue
     #11086). No-op when ``errors`` is empty."""
     if errors:
         _raise_all_collected(errors, carried=carried)
@@ -308,22 +308,16 @@ def _scope_errors(scope: list[str], request_sources: list[str]) -> list[str]:
     ]
 
 
-def _scope_carried(scope: list[str], request_sources: list[Any]) -> tuple[str, ...]:
-    """The strings a scope-subset failure interpolates: the ``scope`` entries
-    and the ``request.sources`` strings, as the two documents hold them."""
-    return (*scope, *(entry for entry in request_sources if isinstance(entry, str)))
-
-
 def _validate_mutation_scope(scope: list[str], request_sources: list[str]) -> None:
     """``<proposals>.scope`` must be a subset of `<request>.sources` (spike
     §3b) -- a proposal targeting a file the baseline build never compiles
     cannot be meaningfully tested. Whole-document exit 1, checked before the
-    (expensive) baseline ever runs.
+    (expensive) baseline ever runs. The one message lists every string, so it
+    is carried whole: carrying each source would search the message once per
+    source, quadratic in their number (issue #11086).
     """
-    _raise_collected(
-        _scope_errors(scope, request_sources),
-        carried=_scope_carried(scope, request_sources),
-    )
+    errors = _scope_errors(scope, request_sources)
+    _raise_collected(errors, carried=tuple(errors))
 
 
 def _load_request_and_proposals(
@@ -360,8 +354,9 @@ def _load_request_and_proposals(
     raw_sources = request_doc.get("sources")
     sources = raw_sources if isinstance(raw_sources, list) else []
     errors.extend(_index_errors(indices))
-    errors.extend(_scope_errors(scope, sources))
-    _raise_collected(errors, carried=_scope_carried(scope, sources))
+    scope_errors = _scope_errors(scope, sources)
+    errors.extend(scope_errors)
+    _raise_collected(errors, carried=tuple(scope_errors))
     return request_doc, request_dir, scope, proposal_records
 
 

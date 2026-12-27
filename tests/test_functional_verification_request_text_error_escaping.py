@@ -34,6 +34,7 @@ import json
 import pytest
 
 from klayout_tools import functional_verification as fv
+from klayout_tools import pdk
 from klayout_tools.cli import main
 from klayout_tools.cli._stdout_encoding import escaped_within
 from test_functional_verification_text_error_escaping import _PDK_HINT
@@ -290,18 +291,57 @@ def test_request_root_label_leaves_the_request_values_verbatim(
 
 
 @pytest.mark.parametrize("name", sorted(_MUTATIONS))
-def test_scope_error_names_the_scope_and_sources_strings(name, tmp_path):
-    """A ``scope`` error names the ``scope`` entry and every
-    ``request.sources`` string; the error carries both documents' strings for
-    the ``--format text`` line to fit, and its message is as composed."""
-    sources, document = _MUTATIONS[name]
-    [request, _, proposals] = _case(tmp_path, name)[0]
+def test_scope_error_carries_its_one_diagnostic(name, tmp_path):
+    """A ``scope`` error lists the ``scope`` entry and every
+    ``request.sources`` string; the error carries that one diagnostic, alone
+    or inside the aggregate, and its message is as composed."""
+    argv, message, shown = _case(tmp_path, name)
+    [request, _, proposals] = argv
 
     with pytest.raises(fv.FunctionalVerificationError) as raised:
         fv.run_functional_verification_with_mutations(request, proposals)
 
-    assert raised.value.carried == (*document["scope"], *sources)
-    assert str(raised.value) == _case(tmp_path, name)[1]
+    assert str(raised.value) == message
+    assert raised.value.carried == (message[message.index(_SCOPE) :],)
+    assert escaped_within(message, raised.value.carried) == shown
+
+
+@pytest.mark.parametrize("count", [2, 2000])
+@pytest.mark.parametrize("entry_point", ["whole run", "scope check"])
+def test_scope_error_carry_does_not_grow_with_the_sources(entry_point, count, tmp_path):
+    """The error line searches its message once for each carried string, so a
+    ``scope`` error carries one string however many sources it lists."""
+    name = "scope entry outside request.sources"
+    [request, _, proposals] = _case(tmp_path, name)[0]
+    sources = [f"rtl_{index}.v" for index in range(count)]
+    document = json.loads((tmp_path / "request.json").read_text())
+    (tmp_path / "request.json").write_text(json.dumps({**document, "sources": sources}))
+
+    with pytest.raises(fv.FunctionalVerificationError) as raised:
+        if entry_point == "whole run":
+            fv.run_functional_verification_with_mutations(request, proposals)
+        else:
+            fv._validate_mutation_scope([_RAW], sources)
+
+    assert raised.value.carried == (str(raised.value),)
+    assert str(raised.value).endswith(f", rtl_{count - 1}.v)")
+
+
+def test_lookup_without_a_pinned_root_keeps_the_search_labels(tmp_path, monkeypatch):
+    """``root_label`` names a pinned ``root`` only: a search of the
+    environment and the store keeps each candidate's own origin."""
+    monkeypatch.setenv("PDK_ROOT", str(tmp_path / "env"))
+    monkeypatch.setattr(pdk, "STORE_DIRS", [str(tmp_path / "store")])
+    monkeypatch.setattr(pdk, "SHARED_ROOTS", [])
+    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
+
+    with pytest.raises(pdk.PdkNotFoundError) as raised:
+        pdk.find_pdk(root=None, root_label="request.pdk.root")
+
+    message = str(raised.value)
+    assert f"PDK_ROOT environment variable ({tmp_path / 'env'})" in message
+    assert f"search root: {tmp_path / 'store'} ({tmp_path / 'store'})" in message
+    assert "request.pdk.root" not in message
 
 
 def test_failed_pdk_lookup_labels_the_flag_root_as_the_flag(tmp_path):
