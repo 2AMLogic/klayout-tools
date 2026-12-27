@@ -133,7 +133,9 @@ M1 d p n n nmosmod W=10u L=1u
 _UNRESOLVED = "save_vector_unresolved"
 
 
-def _run_probe(tmp_path: Path, save_vectors: list[str], vdrive: str = "1") -> dict:
+def _run_probe(
+    tmp_path: Path, save_vectors: list[str], vdrive: str = "1", **options
+) -> dict:
     (tmp_path / "probe.spice").write_text(_PROBE.format(vdrive=vdrive))
     request = {
         "netlist": "probe.spice",
@@ -143,6 +145,7 @@ def _run_probe(tmp_path: Path, save_vectors: list[str], vdrive: str = "1") -> di
             "waveforms": True,
             "keep_artifacts": True,
             "save_vectors": save_vectors,
+            **options,
         },
     }
     path = tmp_path / "probe.json"
@@ -187,6 +190,78 @@ def test_transient_diagnoses_absent_and_placeholder_save_vectors(tmp_path):
     for column in ("i(@m.x1.m1[id])", "i(v.x1.vsense)"):
         assert max(_column(corner, column)) == pytest.approx(180e-6, rel=1e-3)
     assert _column(corner, "v(a)")[-1] == pytest.approx(1.0)
+
+
+_ISSUE_SAVE = ["v(a)", "@x1.m1[id]", "i(x1.vsense)", "@m.x1.m1[id]", "i(v.x1.vsense)"]
+
+
+def _labels(corner: dict) -> set[str]:
+    waveform = json.loads(Path(corner["artifacts"]["waveform"]).read_text())
+    return {v["name"] for v in waveform["variables"]}
+
+
+@pytest.mark.parametrize("keyword", ["all", "alli"])
+def test_class_export_that_ships_the_placeholder_is_diagnosed(tmp_path, keyword):
+    corner = _run_probe(tmp_path, _ISSUE_SAVE, waveform_vectors=[keyword])
+    assert "i(@x1.m1[id])" in _labels(corner)
+    absent, empty = _unresolved(corner)
+    assert absent.startswith("options.save_vectors names i(x1.vsense),")
+    assert empty.startswith("options.save_vectors names @x1.m1[id],")
+
+
+def test_named_subset_export_is_not_diagnosed(tmp_path):
+    corner = _run_probe(tmp_path, _ISSUE_SAVE, waveform_vectors=["v(a)"])
+    assert _labels(corner) == {"time", "v(a)"}
+    assert _unresolved(corner) == []
+
+
+def test_save_all_keyword_is_not_diagnosed(tmp_path):
+    corner = _run_probe(tmp_path, ["all"])
+    assert {"v(a)", "i(vdrive)", "i(v.x1.vsense)"} <= _labels(corner)
+    assert _unresolved(corner) == []
+
+
+def test_native_operands_are_captured_and_not_diagnosed(tmp_path):
+    """Operands `save` accepts under another spelling than the column label."""
+    corner = _run_probe(tmp_path, ["a", "vdrive#branch", "v(@m.x1.m1[gm])"])
+    assert _unresolved(corner) == []
+    assert _column(corner, "v(a)")[-1] == pytest.approx(1.0)
+    assert _column(corner, "i(vdrive)")[-1] == pytest.approx(-180e-6, rel=1e-3)
+    assert _column(corner, "@m.x1.m1[gm]")[-1] == pytest.approx(600e-6, rel=1e-3)
+
+
+@pytest.mark.parametrize("selector", ["vdb(a)", "vp(a)"])
+def test_derivative_operand_saves_the_node_itself(tmp_path, selector):
+    corner = _run_probe(tmp_path, [selector])
+    assert _unresolved(corner) == []
+    assert _column(corner, "v(a)")[-1] == pytest.approx(1.0)
+
+
+def test_current_wrapper_on_a_device_parameter_is_dropped(tmp_path):
+    corner = _run_probe(tmp_path, ["v(a)", "i(@m.x1.m1[id])"])
+    assert _labels(corner) == {"time", "v(a)"}
+    (message,) = _unresolved(corner)
+    assert message.startswith("options.save_vectors names i(@m.x1.m1[id]),")
+
+
+def test_inductor_branch_current_is_saved_by_name(tmp_path):
+    (tmp_path / "rl.spice").write_text("Vdrive a 0 1\nL1 a q 1n\nR1 q 0 1k\n")
+    request = {
+        "netlist": "rl.spice",
+        "analysis": {"kind": "tran", "args": "1n 10n"},
+        "options": {
+            "waveforms": True,
+            "keep_artifacts": True,
+            "save_vectors": ["i(l1)"],
+        },
+    }
+    path = tmp_path / "rl.json"
+    path.write_text(json.dumps(request))
+    corner = sim.run_sim(
+        str(path), artifacts_dir=str(tmp_path / "rl"), backend="local"
+    )["corners"][0]
+    assert _unresolved(corner) == []
+    assert _column(corner, "i(l1)")[-1] == pytest.approx(1e-3, rel=1e-3)
 
 
 def test_transient_genuine_zero_current_is_not_flagged(tmp_path):

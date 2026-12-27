@@ -112,10 +112,22 @@ def test_variable_table_genuine_zero_current_is_not_empty(tmp_path):
     assert empty == set()
 
 
-def test_variable_table_of_a_non_rawfile_is_empty(tmp_path):
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ngspice-47 done\n",
+        _RAW.split("Values:")[0],
+        _RAW.split("\t2\t")[0] + "Values:\n",
+    ],
+    ids=["not-a-rawfile", "cut-off-before-values", "short-of-declared-count"],
+)
+def test_incomplete_table_is_unknown_not_empty(tmp_path, text):
+    """A damaged artifact must not read as "every entry is misspelt"."""
     raw = tmp_path / "waveform.raw"
-    raw.write_text("ngspice-47 done\n")
-    assert sim_raw.read_rawfile_variable_table(str(raw)) == (set(), set())
+    raw.write_text(text)
+    with pytest.raises(sim.SimError, match="incomplete rawfile"):
+        sim_raw.read_rawfile_variable_table(str(raw))
+    assert _find(("v(a)", "i(x1.vsense)"), str(raw)) == []
 
 
 def test_variable_table_skips_a_short_variables_row(tmp_path):

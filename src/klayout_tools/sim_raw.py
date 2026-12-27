@@ -298,26 +298,22 @@ def read_rawfile_variable_table(raw_path: str) -> tuple[set[str], set[str]]:
     Reads the header only, so the cost does not scale with the ``Values:``
     section. ``names`` holds every variable name as ngspice wrote it, and
     ``empty`` the subset it flagged as a zero-filled placeholder
-    (:data:`_EMPTY_VECTOR_RE`). Both are empty when the file is not a
-    recognisable rawfile; the caller decides what that means.
+    (:data:`_EMPTY_VECTOR_RE`). Raises :class:`SimError` when the table
+    cannot be read whole -- not a rawfile, cut off before ``Values:``, or
+    short of its declared count -- since a partial table is no evidence that
+    a vector is missing.
     """
     try:
         handle = open(raw_path, encoding="utf-8", errors="replace")
     except OSError as exc:
         raise SimError(f"could not read rawfile: {exc}") from exc
     with handle:
-        _, in_variables, saw_values, variable_lines = _scan_rawfile_header(handle)
-    if not (in_variables and saw_values):
-        return set(), set()
-    names: set[str] = set()
-    empty: set[str] = set()
-    for line in variable_lines:
-        parts = line.split(None, 2)
-        if len(parts) < 3:
-            continue
-        names.add(parts[1])
-        if _EMPTY_VECTOR_RE.search(parts[2]):
-            empty.add(parts[1])
+        meta, _, saw_values, variable_lines = _scan_rawfile_header(handle)
+    rows = [p for line in variable_lines if len(p := line.split(None, 2)) == 3]
+    if not saw_values or len(rows) != meta["var_count"]:
+        raise SimError(f"incomplete rawfile variable table: {raw_path}")
+    names = {name for _, name, _ in rows}
+    empty = {name for _, name, kind in rows if _EMPTY_VECTOR_RE.search(kind)}
     return names, empty
 
 

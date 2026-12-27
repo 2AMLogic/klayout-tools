@@ -8779,45 +8779,67 @@ ordinary-looking zero column, or a silently absent signal. With
 the corner is graded and emits one `severity: "warning"`, `code:
 "save_vector_unresolved"` diagnostic per form, naming the entries:
 
-- **absent** — no spelling ngspice gives the entry is in the table, so
-  nothing was captured for it;
-- **empty** — every spelling listed is a `dims=0` placeholder, so the column
-  is not a signal;
+- **absent** — no column in the table holds the entry's vector, so nothing
+  was captured for it;
+- **empty** — every column that holds it is a `dims=0` placeholder, so the
+  column is not a signal;
 - **no `waveform.raw` at all** — ngspice named the entry in a `checkvalid`
   line and its `write` then refused the whole plot (`no writable vector
   found`); the warning quotes that.
 
 A vector that is genuinely zero-valued carries no `dims=0` and is never
-reported. Only the entries you listed are checked — a vector klt added for a
-measurement is that measurement's own report — and under
-`options.waveform_vectors` only the entries the selection also exports are
-(the rawfile then holds just the selection, so a saved vector that is merely
-unexported is not unresolved; a selected write that produced no rawfile is
-`waveform_vectors_missing`). Measurements and `status` are unaffected, and
-the warning is attached whether or not `options.keep_artifacts` is set.
+reported, and a table klt cannot read whole (cut off before `Values:`, or
+short of its declared count) reports nothing. Only the entries you listed are
+checked — a vector klt added for a measurement is that measurement's own
+report — and the class keywords `all`, `allv` and `alli` are not names, so
+they are never reported. Measurements and `status` are unaffected, and the
+warning is attached whether or not `options.keep_artifacts` is set.
 
-The names ngspice keeps, verified against ngspice 47 on a PDK-free deck:
+Under `options.waveform_vectors` the rawfile holds only the selection, so a
+missing column is reported only when the selection covers the entry: by name,
+through `all` or `ally` (the whole plot), through `allv` (node voltages) or
+through `alli` (branch currents). A placeholder column that the selection did
+export is reported however it was selected. A selected write that produced no
+rawfile is `waveform_vectors_missing`.
 
-| To save                 | Inside a subcircuit instance `x1`  | At the top level |
-| ----------------------- | ---------------------------------- | ---------------- |
-| A voltage-source current | `i(v.x1.vsense)`                   | `i(vdrive)`      |
-| A device parameter      | `@m.x1.m1[id]`, `@r.x1.rleg[i]`    | `@m1[id]`, `@r1[i]` |
+##### Spelling a vector: `save` operand, column label, `write` operand
+
+The same vector is spelled three ways, verified against ngspice 42 and 47:
+
+| Vector                       | `save_vectors` takes                    | `waveform.raw` column label     |
+| ---------------------------- | --------------------------------------- | ------------------------------- |
+| Node voltage                 | `v(a)` or `a`                           | `v(a)`                          |
+| Branch current (source, inductor) | `i(vdrive)` or `vdrive#branch`     | `i(vdrive)`                     |
+| Device parameter             | `@m1[id]` or `v(@m1[id])`, never `i(@m1[id])` | `i(@m1[id])` (a current), `v(@m1[id])` (a voltage), `@m1[gm]` (other types) |
+
+- **`save`** strips one wrapper: `i(x)` asks for the branch current
+  `x#branch`, and `v(x)` asks for `x`. `vdb(a)` and `vp(a)` therefore save
+  node `a` itself, not the derived quantity. `i(...)` names only a branch
+  current, so `i(@m1[id])` is dropped even though that is the column's label,
+  and `i(r1)` is dropped because a resistor has no branch current (save
+  `@r1[i]`).
+- **The column label** is what the rawfile and `waveform.raw.json` show.
+- **`write`**, the command behind `options.waveform_vectors`, takes the
+  column label. The one exception: ngspice's `write` refuses `i(@dev[param])`,
+  so klt rewrites it to the bare `@dev[param]` for you. That rewrite applies
+  to `waveform_vectors` only, never to `save_vectors`.
+
+Inside a subcircuit the native name carries the hierarchy:
+
+| To save                  | Inside a subcircuit instance `x1` | At the top level    |
+| ------------------------ | --------------------------------- | ------------------- |
+| A voltage-source current | `i(v.x1.vsense)`                  | `i(vdrive)`         |
+| A device parameter       | `@m.x1.m1[id]`, `@r.x1.rleg[i]`   | `@m1[id]`, `@r1[i]` |
 
 A device is `@<type letter>.<instance path>.<element>[<param>]` inside a
 subcircuit — the `m.`/`r.` prefix belongs to the subcircuit's expansion —
 and `@<element>[<param>]` at the top level, so `@x1.m1[id]` and `@m.m1[id]`
 resolve to nothing. A source current is `i(v.<instance path>.<source>)`;
-the `v.` is part of the source's own name, so `i(x1.vsense)` is dropped. In
-the rawfile ngspice lists a saved device parameter as `i(@dev[param])` when
-it is a current, as `v(@dev[param])` when it is a voltage, and bare (for
-example `@m1[gm]`) for other types; `save_vectors` takes the bare or the
-wrapped spelling alike. `i(<device>)` for anything but a voltage source, a
-bare node name and the derivative forms (`vdb(a)`, `vp(a)`) are not saved by
-name at all — list `v(<node>)` and let a measurement's `vdb(...)` derive
-from it. A list that leaves nothing ngspice can keep for the analysis — every
-entry dropped, as a list of node voltages is on a `noise` corner, whose plot
-holds only the noise totals — stops the analysis before it runs: `Error: no
-data saved ...; analysis not run`, an `analysis_aborted` error.
+the `v.` is part of the source's own name, so `i(x1.vsense)` is dropped. A
+list that leaves nothing ngspice can keep for the analysis — every entry
+dropped, as a list of node voltages is on a `noise` corner, whose plot holds
+only the noise totals — stops the analysis before it runs: `Error: no data
+saved ...; analysis not run`, an `analysis_aborted` error.
 
 #### Measure a device current inside a subcircuit
 
@@ -15820,7 +15842,7 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `save_all_supersedes` | Issue #5622. The generated `save all` supersedes a restricting `.save` card in the netlist body while `options.waveforms` is on, so `waveform.raw` holds every node rather than the body's restricted set; a card whose only argument is `all`, or a bare `.save`, restricted nothing and does not warn. Request-level (not per-corner), always `severity: "warning"`; emitted in `--dry-run` too. See "Warning when `save all` supersedes a body `.save`" above. |
 | `supply_v_near_miss` | Issue [#9463](https://github.com/2AMLogic/klayout-tools/issues/9463). Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"`: a `corners.supply_v` key names no element among the netlist declarations this host could read while a readable voltage source is a near-miss of it (`clkhi` against `Vclkhi`, whose key is `vclkhi`), and an `.include`/`.lib` reference could not be resolved — so absence could not be proven and the key was not refused as an unknown key (#2894). `key` is the request's own spelling and `candidates` the lower-cased source names, the key-without-its-type-letter match first. Emitted in `--dry-run` too; never changes a status or the exit code. Fix the key (it is the source's full element name) or make the include resolvable so the full check runs. |
 | `waveform_vectors_missing` | **Emitted, never selectable.** Issues #8317, #10026. The selected `options.waveform_vectors` write produced no `waveform.raw`, and the ngspice log reports an unavailable vector that matches a selector or contains `no writable vector found`. The warning lists the matching selectors when available and the whole selection otherwise. Always `severity: "warning"`. Measurements and `status` are unaffected. See "Exporting a subset" above. |
-| `save_vector_unresolved` | **Emitted, never selectable.** Issue #11331. An explicit `options.save_vectors` entry resolved to no usable samples when the corner's waveform was captured: absent from `waveform.raw`'s variable table, present only as a zero-filled `dims=0` placeholder, or named by a `write` that then refused the whole plot (`no writable vector found`, no rawfile). Always `severity: "warning"`, one diagnostic per form naming its entries, with the native ngspice spellings to check against; attached after the corner is graded and regardless of `options.keep_artifacts`, so measurements and `status` are unaffected. Under `options.waveform_vectors` only the exported entries are checked. See "Restricting the saved set" above. |
+| `save_vector_unresolved` | **Emitted, never selectable.** Issue #11331. An explicit `options.save_vectors` entry resolved to no usable samples when the corner's waveform was captured: absent from `waveform.raw`'s variable table, present only as a zero-filled `dims=0` placeholder, or named by a `write` that then refused the whole plot (`no writable vector found`, no rawfile). Always `severity: "warning"`, one diagnostic per form naming its entries, with the native ngspice spellings to check against; attached after the corner is graded and regardless of `options.keep_artifacts`, so measurements and `status` are unaffected. Under `options.waveform_vectors` a missing column is reported only when the selection covers the entry. See "Restricting the saved set" above. |
 | `waveform_vectors_unsupported_worker` | **Emitted, never selectable.** Issue #8317. An off-host corner report did not echo `options.waveform_vectors`: the worker predates the option and exported every vector. Always `severity: "warning"`; measurements and `status` are unaffected. |
 | `waveform_too_large` | **Emitted, never selectable.** `waveform.raw` exceeded `options.waveform_max_bytes`, so the `waveform.raw.json` conversion was skipped (issue #3211). On a `noise` corner the same code also fires, naming `waveform_spectrum.raw`, when the spectrum rawfile alone is over the cap (issue #7866; `artifacts.waveform_spectrum` is then `null`). Always `severity: "warning"`; measurements and `status` are unaffected. Attached after the corner is graded (and only under `keep_artifacts: true`), so it cannot disqualify a corner: naming it in `options.fail_on_diagnostic` is an application error (exit 1), not an accepted no-op (issue #8552). See "Waveform size guard" above. |
 | `pass_failed` | An `analysis.passes` pass left no AC-analysis rawfile (the solve failed or never ran); the corner grades `error` (issue #3159). See "Multi-pass AC acquisition" above. A `tian` measurement naming that pass reports `[tian_pass_missing]` (issue #3160). |

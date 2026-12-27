@@ -20,6 +20,7 @@ from typing import Any
 from .sim_errors import SimError
 from .sim_noise import noise_representation
 from .sim_raw import persist_waveform_with_header, read_rawfile_variable_table
+from .sim_waveform_opts import write_operand
 
 #: ``sim.WAVEFORM_TOO_LARGE_CODE``: the main rawfile was over
 #: ``options.waveform_max_bytes``, so the JSON conversion was skipped.
@@ -198,19 +199,75 @@ _NATIVE_NAMES_HINT = (
     "current is i(v.<instance>.<source>) inside a subcircuit and i(<source>) "
     "at the top level; a device parameter is "
     "@<type>.<instance>.<device>[<param>] inside a subcircuit and "
-    "@<device>[<param>] at the top level; a node is v(<node>)"
+    "@<device>[<param>] at the top level, without an i(...) wrapper; a node "
+    "is v(<node>)"
 )
 
+#: ``save`` operands ngspice reads as a class of vectors, not as one name.
+_SAVE_KEYWORDS = frozenset({"all", "allv", "alli"})
 
-def _plot_names(selector: str) -> set[str]:
-    """The names a ``save`` selector may take in the plot: itself, and for a
-    device parameter ``@dev[param]`` the type-prefixed spelling ngspice
-    gives it -- ``i(...)`` for a current, ``v(...)`` for a voltage (verified
-    against ngspice 47)."""
-    names = {selector}
-    if selector.startswith("@"):
-        names.update((f"i({selector})", f"v({selector})"))
-    return names
+#: ``write`` operands that export every vector of the plot.
+_WHOLE_PLOT_WRITES = frozenset({"all", "ally"})
+
+_WRAPPED_RE = re.compile(r"([a-z]*)\((.+)\)")
+
+
+def _save_key(selector: str) -> str:
+    """The resident vector ngspice's ``save`` reads out of ``selector``: it
+    strips one wrapper, taking ``i(x)`` (or any function ending in ``i``) as
+    ``x#branch`` and ``v(x)``, ``vdb(x)``, ``vp(x)`` as ``x``. So
+    ``i(@dev[param])`` names no vector at all."""
+    match = _WRAPPED_RE.fullmatch(selector)
+    if match is None:
+        return selector
+    function, name = match.groups()
+    return f"{name}#branch" if function.endswith("i") else name
+
+
+def _column_key(column: str) -> str:
+    """The resident vector a rawfile column holds. ngspice writes
+    ``x#branch`` as ``i(x)``, a node as ``v(x)`` and a device parameter as
+    ``i(@..)``, ``v(@..)`` or bare; a wrapped ``write`` operand can be
+    wrapped once more (``i(v(@..))``)."""
+    match = _WRAPPED_RE.fullmatch(column.lower())
+    if match is None:
+        return column.lower()
+    function, name = match.groups()
+    if "(" in name:
+        return _column_key(name)
+    if function == "i" and not name.startswith("@"):
+        return f"{name}#branch"
+    return name
+
+
+def _export_key(selector: str) -> str | None:
+    """The resident vector a ``write`` operand copies out unchanged, or
+    ``None`` for a derived expression such as ``vdb(a)``, whose column is not
+    that vector."""
+    operand = write_operand(selector)
+    match = _WRAPPED_RE.fullmatch(operand)
+    if match is not None and match.group(1) not in ("v", "i"):
+        return None
+    return _save_key(operand)
+
+
+def _exported(selector: str, waveform_vectors: tuple[str, ...]) -> bool:
+    """Whether the ``write`` should have put ``save_vectors`` entry
+    ``selector`` in ``waveform.raw``: always without a selection, else when
+    the selection covers the whole plot, its class (``allv`` node voltages,
+    ``alli`` branch currents) or the vector by name. An absent device
+    parameter has no knowable class, so only the whole plot or its name
+    covers it."""
+    if not waveform_vectors or _WHOLE_PLOT_WRITES.intersection(waveform_vectors):
+        return True
+    key = _save_key(selector)
+    if key.endswith("#branch"):
+        if "alli" in waveform_vectors:
+            return True
+    elif not key.startswith("@") and "allv" in waveform_vectors:
+        return True
+    wanted = _save_key(write_operand(selector))
+    return selector in waveform_vectors or wanted in map(_export_key, waveform_vectors)
 
 
 def _unresolved_warning(selectors: list[str], outcome: str) -> dict[str, str]:
@@ -235,46 +292,30 @@ _EMPTY_OUTCOME = (
 )
 
 
-def _checked_save_vectors(
-    save_vectors: tuple[str, ...],
-    waveform_vectors: tuple[str, ...],
-    raw_path: str,
-) -> list[str]:
-    """The explicit ``save_vectors`` entries whose presence the rawfile must
-    show; empty when there is nothing to check.
-
-    Under ``options.waveform_vectors`` the selected ``write`` puts only that
-    list (plus the scale) in ``waveform.raw``, so a saved vector that is
-    merely unexported is absent by design and only the entries the selection
-    also exports remain. A selected write that produced no rawfile is
-    :func:`missing_vector_diagnostics`' to report.
-    """
-    if not waveform_vectors:
-        return list(save_vectors)
-    exported: set[str] = set()
-    for vector in waveform_vectors:
-        exported |= _plot_names(vector)
-    checked = [s for s in save_vectors if _plot_names(s) & exported]
-    return checked if os.path.isfile(raw_path) else []
-
-
 def _absent_and_empty(
-    candidates: list[str], raw_path: str
+    save_vectors: list[str], waveform_vectors: tuple[str, ...], raw_path: str
 ) -> tuple[list[str], list[str]] | None:
     """``(absent, empty)`` read from the rawfile's ``Variables:`` table, or
-    ``None`` when the file could not be read (which is no evidence)."""
+    ``None`` when the table is unreadable or incomplete (which is no
+    evidence).
+
+    A placeholder column is reported whatever selected it; a missing column
+    only when the ``write`` should have exported it (:func:`_exported`).
+    """
     try:
         names, placeholders = read_rawfile_variable_table(raw_path)
     except SimError:
         return None
     absent: list[str] = []
     empty: list[str] = []
-    for selector in candidates:
-        listed = _plot_names(selector) & names
-        if not listed:
+    for selector in save_vectors:
+        key = _save_key(selector)
+        listed = {n for n in names if n == selector or _column_key(n) == key}
+        if listed:
+            if listed <= placeholders:
+                empty.append(selector)
+        elif _exported(selector, waveform_vectors):
             absent.append(selector)
-        elif listed <= placeholders:
-            empty.append(selector)
     return absent, empty
 
 
@@ -299,23 +340,25 @@ def unresolved_save_vector_diagnostics(
     a device parameter, when another one resolved -- kept as a ``dims=0``
     column of zeros; either way the corner passes with an ordinary-looking
     zero column or a silently absent signal. The rawfile's ``Variables:``
-    table is the evidence: an entry is *absent* when none of its
-    :func:`_plot_names` is listed, and *empty* when every listed name is a
-    ``dims=0`` placeholder. A vector that is genuinely zero-valued carries
-    no ``dims`` field, so it is never mistaken for one.
+    table is the evidence: an entry is *absent* when no column holds its
+    vector (:func:`_save_key`, :func:`_column_key`), and *empty* when every
+    column that does is a ``dims=0`` placeholder. A vector that is genuinely
+    zero-valued carries no ``dims`` field, so it is never mistaken for one.
+    The class keywords (``all``, ``allv``, ``alli``) name no single vector
+    and are not checked.
 
     With no rawfile, ngspice refused the whole plot and its log names the
-    entry (:func:`_log_refused`). The result is at most two warnings, one
-    per form, each naming its selectors. Measurements and grading are
-    unaffected -- the caller attaches it after the corner is graded.
+    entry (:func:`_log_refused`); under ``options.waveform_vectors`` that is
+    :func:`missing_vector_diagnostics`' to report. The result is at most two
+    warnings, one per form, each naming its selectors. Measurements and
+    grading are unaffected -- the caller attaches it after the corner is
+    graded.
     """
-    if not save_vectors or raw_path is None:
-        return []
-    candidates = _checked_save_vectors(save_vectors, waveform_vectors, raw_path)
-    if not candidates:
+    checked = [s for s in save_vectors if _save_key(s) not in _SAVE_KEYWORDS]
+    if not checked or raw_path is None:
         return []
     if not os.path.isfile(raw_path):
-        refused = _log_refused(candidates, log_text)
+        refused = [] if waveform_vectors else _log_refused(checked, log_text)
         if not refused:
             return []
         return [
@@ -325,7 +368,7 @@ def unresolved_save_vector_diagnostics(
                 "then wrote no waveform.raw",
             )
         ]
-    found = _absent_and_empty(candidates, raw_path)
+    found = _absent_and_empty(checked, waveform_vectors, raw_path)
     if found is None:
         return []
     absent, empty = found

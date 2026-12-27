@@ -14,8 +14,10 @@
   beside makes ngspice refuse the whole-plot `write` instead; the log's own
   `checkvalid` operand is named then. A genuinely zero-valued vector carries
   no `dims=0` and is never reported; only the caller's explicit entries are
-  checked, and under `options.waveform_vectors` only those the selection also
-  exports. Measurements, `status` and the `waveform.raw.json` shape are
+  checked (not the class keywords `all`/`allv`/`alli`), and under
+  `options.waveform_vectors` a missing column is reported only when the
+  selection covers the entry. The `docs/cli/sim.md` guide now separates the
+  operand `save` takes from the rawfile column label and the `write` operand. Measurements, `status` and the `waveform.raw.json` shape are
   unchanged, and the warning is attached with or without
   `options.keep_artifacts`. Naming the code in `options.fail_on_diagnostic`
   is an application error, like the other emitted-only records.
