@@ -110,6 +110,7 @@ def run_fill_rules(
                  "sum_min_density": {"layers": ["l/d", ...], "min": f} | None,
                  "misses": [{"window_um": {"left","bottom","right","top",
                                             "width","height"},
+                             "applied_window_um": f, "applied_step_um": f,
                              "missed": "min" | "sum_min" | "max",
                              "density_after": f}]},
             ],
@@ -120,7 +121,9 @@ def run_fill_rules(
     the ``fill_shape_count`` new shapes went there, zero included.
     The densities are measured over the ``--window`` tiling, whatever windows
     the limits use; each limit's window and step are the entry's own, else
-    ``--window`` stepping by its own size. ``missed`` is ``sum_min`` for a
+    ``--window`` stepping by its own size. Those are the values as requested;
+    a miss's ``applied_window_um`` / ``applied_step_um`` are the ones checked,
+    rounded to the database unit. ``missed`` is ``sum_min`` for a
     window whose summed density is below ``sum_min_density``, whose
     ``density_after`` is then that sum. ``target_reached`` is ``None`` for a
     layer with no density limit, else ``False`` when it has a miss. The output
@@ -275,8 +278,9 @@ def _minimums(
         minimums.append(Limit(tiling, start, rule.min_density, exempt, "min"))
     if rule.sum_min is not None:
         summed = _summed_areas(tiling, start, rule.sum_min.layers, coverage)
+        others = [total - own for total, own in zip(summed, start, strict=True)]
         minimums.append(
-            Limit(tiling, summed, rule.sum_min.min_density, exempt, "sum_min")
+            Limit(tiling, summed, rule.sum_min.min_density, exempt, "sum_min", others)
         )
     return minimums
 

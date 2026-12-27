@@ -153,12 +153,11 @@ def _print_text(report: dict) -> None:
     for e in report["layers"]:
         for miss in e.get("misses", ()):
             window = miss["window_um"]
-            limit = "max" if miss["missed"] == "max" else "min"
             print(
                 f"miss: {e['layer']} [{window['left']}, {window['bottom']}, "
                 f"{window['right']}, {window['top']}] {miss['missed']} "
                 f"density_after={miss['density_after']} "
-                f"window={e[f'{limit}_window_um']} step={e[f'{limit}_step_um']}"
+                f"window={miss['applied_window_um']} step={miss['applied_step_um']}"
             )
 
 

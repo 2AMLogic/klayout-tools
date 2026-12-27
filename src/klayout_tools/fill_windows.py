@@ -7,8 +7,9 @@ overhang it. :class:`Tilings` builds them once per (window, step) of a run,
 the ``--window`` one that measures the densities included. :class:`Limit` is
 one density limit over one tiling: the area each window must reach or may
 not pass, the windows an entry exempts, and the coverage before adding fill.
-:func:`choose_fill` checks the merged geometry before committing a batch of tiles.
-:mod:`fill_rules` reports the final misses.
+:func:`choose_fill` checks the merged geometry before committing a batch of tiles
+and before leaving a minimum unmet. :mod:`fill_rules` reports the final misses.
+Areas are exact to half a dbu^2 (:func:`_exact_area`).
 
 Headless invariant: only ``klayout.db`` (``Region`` booleans) is used.
 """
@@ -20,11 +21,18 @@ from decimal import Decimal
 from typing import Any
 
 from ._layout import bbox_um_dict
-from .fill import FillError, _area
+from .fill import FillError
 from .fill_rules_file import FillRule
 
 #: Tolerance for a minimum expressed as a fraction of the window area.
 DENSITY_EPS = 1e-9
+
+
+def _exact_area(region: Any) -> float:
+    """``region``'s merged area in dbu^2, halves included: a polygon with
+    integer vertices can cover an odd number of half dbu^2, and
+    ``Polygon.area`` drops the half."""
+    return sum(polygon.area2() for polygon in region.each_merged()) / 2
 
 
 class Tiling:
@@ -55,7 +63,7 @@ class Tiling:
             kdb.Region(win) & bounds if not bounds.is_box() else kdb.Region(win)
             for win in self.windows
         ]
-        self.areas: list[int] = [_area(region) for region in self.regions]
+        self.areas = [_exact_area(region) for region in self.regions]
 
     def covered(self, region: Any) -> list[float]:
         """``region``'s area inside each window, in dbu^2.
@@ -84,7 +92,7 @@ class Tiling:
             for col in range(self.columns):
                 index = row * self.columns + col
                 if self.areas[index] > 0 and self.windows[index].touches(box):
-                    out[index] = _area(strip & self.regions[index])
+                    out[index] = _exact_area(strip & self.regions[index])
         return out
 
     def overlapped(self, tile: Any) -> list[tuple[int, float]]:
@@ -200,7 +208,8 @@ class Limit:
     """One density limit over one tiling. ``level`` is the covered area each
     window must reach (``missed`` ``min`` or ``sum_min``) or may not pass
     (``max``), ``None`` where the window is exempt. ``before`` is the coverage
-    before adding any tiles."""
+    before adding any tiles, ``others`` the part of it on other layers (a
+    summed minimum's), which the entry's tiles do not change."""
 
     def __init__(
         self,
@@ -209,17 +218,21 @@ class Limit:
         density: float,
         exempt: Sequence[bool],
         missed: str,
+        others: Sequence[float] | None = None,
     ) -> None:
         self.tiling = tiling
         self.missed = missed
         self.is_max = missed == "max"
         self.before = before
+        self.others = [0.0] * len(before) if others is None else others
         budgets: Sequence[float]
         if self.is_max:
-            # The inclusive cap is a whole number of dbu². A density epsilon
-            # here would permit extra tiles in a sufficiently large window.
+            # The inclusive cap is a whole number of half dbu². A density
+            # epsilon here would permit extra tiles in a large enough window.
             numerator, denominator = Decimal(str(density)).as_integer_ratio()
-            budgets = [area * numerator // denominator for area in tiling.areas]
+            budgets = [
+                int(2 * area) * numerator // denominator / 2 for area in tiling.areas
+            ]
         else:
             budgets = [(density - DENSITY_EPS) * area for area in tiling.areas]
         self.level = [
@@ -246,6 +259,18 @@ class Limit:
         """A minimum: a held window the tile lies in that still lacks it."""
         return any(have[i] < level for i, _, level in self._held(overlaps))
 
+    def measure(self, covered: Sequence[float]) -> list[float]:
+        """The limit's coverage, given ``covered``: that of the entry's merged
+        geometry over this tiling."""
+        return [a + other for a, other in zip(covered, self.others, strict=True)]
+
+    def unmet(self, have: Sequence[float]) -> bool:
+        """A minimum: a held window that still lacks it."""
+        return any(
+            level is not None and area < level
+            for area, level in zip(have, self.level, strict=True)
+        )
+
     def exceeds_maximum(self, covered: Sequence[float]) -> bool:
         """Does the merged geometry exceed a held cap or worsen an input excess?"""
         return any(
@@ -258,6 +283,9 @@ class Limit:
     ) -> list[tuple[int, dict[str, Any]]]:
         """The held windows still past the limit, as ``(window index, report
         ``misses`` entry)`` in tiling order."""
+        # The window and step checked: the requested um rounded to the dbu.
+        window_um = round(self.tiling.window_dbu * dbu, 9)
+        step_um = round(self.tiling.step_dbu * dbu, 9)
         out: list[tuple[int, dict[str, Any]]] = []
         for index, (area, window_area) in enumerate(
             zip(covered, self.tiling.areas, strict=True)
@@ -271,6 +299,8 @@ class Limit:
                         index,
                         {
                             "window_um": bbox_um_dict(self.tiling.windows[index], dbu),
+                            "applied_window_um": window_um,
+                            "applied_step_um": step_um,
                             "missed": self.missed,
                             "density_after": round(area / window_area, 6),
                         },
@@ -307,7 +337,45 @@ def _select(cands: list[Any], areas: dict[Limit, list[float]]) -> list[Any]:
 def choose_fill(
     source: Any, drawn: Any, candidates: list[Any], limits: list[Limit]
 ) -> tuple[list[Any], Any]:
-    """Select in lattice order and verify the maximum on the union to be written.
+    """Select in lattice order and verify the limits on the union to be written.
+
+    The maximum is checked batch by batch (:func:`_take`). The running total
+    that ends the search for a minimum can overstate the union, where a merge
+    loses area along a sloped edge, so after each pass the minimums are
+    measured on the merged geometry. While one is unmet and the last pass added
+    a tile, the sites not yet taken are offered again.
+    """
+    cap = next((limit for limit in limits if limit.is_max), None)
+    floors = [limit for limit in limits if not limit.is_max]
+    have: dict[Limit, Sequence[float]] = {limit: limit.before for limit in limits}
+    selected: list[Any] = []
+    while True:
+        added, source, drawn = _take(source, drawn, candidates, cap, have)
+        selected.extend(added)
+        if not added or not floors:
+            break
+        # ``have[cap]`` is already measured on ``drawn``.
+        measured = {} if cap is None else {cap.tiling: have[cap]}
+        for floor in floors:
+            if floor.tiling not in measured:
+                measured[floor.tiling] = floor.tiling.covered(drawn)
+            have[floor] = floor.measure(measured[floor.tiling])
+        if not any(floor.unmet(have[floor]) for floor in floors):
+            break
+        taken = {(box.left, box.bottom) for box in added}
+        candidates = [b for b in candidates if (b.left, b.bottom) not in taken]
+    return selected, drawn
+
+
+def _take(
+    source: Any,
+    drawn: Any,
+    candidates: list[Any],
+    cap: Limit | None,
+    have: dict[Limit, Sequence[float]],
+) -> tuple[list[Any], Any, Any]:
+    """One pass over ``candidates``: the tiles added, and the level geometry
+    with them, unmerged and merged. ``have`` is brought up to date.
 
     Usually the additive estimate admits a whole batch. At a rounded slope the
     union can cover more than estimated, even in an adjacent window. Retry a
@@ -315,8 +383,6 @@ def choose_fill(
     unsafe site is skipped and the remaining candidates can still serve a
     minimum. Always merge the original shapes and accepted boxes in one pass.
     """
-    cap = next((limit for limit in limits if limit.is_max), None)
-    have: dict[Limit, Sequence[float]] = {limit: limit.before for limit in limits}
     selected: list[Any] = []
     pending = [candidates]
     while pending:
@@ -339,4 +405,4 @@ def choose_fill(
         selected.extend(boxes)
         source, drawn = trial, merged
         have.update(projected)
-    return selected, drawn
+    return selected, source, drawn

@@ -16,12 +16,12 @@ from helpers.fill_rules_fixture import (
     density,
     entry,
     fill_in,
+    miss,
     region,
     rules,
     run,
     split_entry,
     stepped,
-    window,
     write,
 )
 from klayout_tools import fill_windows
@@ -68,9 +68,7 @@ def test_a_miss_names_the_limit_and_its_window(tmp_path):
     e = run(src, path, out, extent_um=(0, 0, 10, 10), window_um=10)["layers"][0]
 
     assert e["fill_shape_count"] == 3 * 15
-    assert e["misses"] == [
-        {"window_um": window(0, 0, 10, 10), "missed": "min", "density_after": 0.45}
-    ]
+    assert e["misses"] == [miss((0, 0, 10, 10), "min", 0.45, 10)]
     assert e["target_reached"] is False
 
 
@@ -141,9 +139,7 @@ def test_stepped_windows_start_at_the_boundary_corner_and_are_clipped(tmp_path):
 
     e = run(src, path, out, extent_um=(5, 5, 11, 11), window_um=6)["layers"][0]
 
-    assert e["misses"] == [
-        {"window_um": window(9, 9, 11, 11), "missed": "max", "density_after": 0.25}
-    ]
+    assert e["misses"] == [miss((9, 9, 11, 11), "max", 0.25, 4, 2)]
     assert e["target_reached"] is False
 
 
@@ -229,13 +225,7 @@ def test_a_window_touching_an_exempt_layer_is_held_to_no_limit(
     assert e["exempt_layers"] == ["91/0"]
     assert density(fill, 5, 5, 10, 10) == (16 / 25 if exempt else 0.0)
     assert e["fill_shape_count"] == (21 + 16 if exempt else 21)
-    assert e["misses"] == (
-        []
-        if exempt
-        else [
-            {"window_um": window(5, 5, 10, 10), "missed": "max", "density_after": 0.36}
-        ]
-    )
+    assert e["misses"] == ([] if exempt else [miss((5, 5, 10, 10), "max", 0.36, 5)])
     assert e["target_reached"] is exempt
 
 
@@ -319,8 +309,8 @@ def test_a_minimum_and_a_maximum_with_different_windows_list_their_own(tmp_path)
 
     assert e["fill_shape_count"] == 2 * 15
     assert e["misses"] == [
-        {"window_um": window(0, 0, 10, 10), "missed": "min", "density_after": 0.55},
-        {"window_um": window(5, 5, 10, 10), "missed": "max", "density_after": 1.0},
+        miss((0, 0, 10, 10), "min", 0.55, 10),
+        miss((5, 5, 10, 10), "max", 1.0, 5),
     ]
     assert e["target_reached"] is False
 
@@ -337,6 +327,11 @@ def _triangles(path, *shapes):
     return path
 
 
+def _area2(region):
+    """Twice ``region``'s area: an integer, half dbu^2 included."""
+    return sum(polygon.area2() for polygon in region.each_merged())
+
+
 def _written_densities(path, size, step):
     """By ``(left, bottom)``, the coverage of drawing plus fill in every
     window of a 30 x 30 dbu output, one intersection per window."""
@@ -351,7 +346,7 @@ def _written_densities(path, size, step):
     for y in range(0, 30, step):
         for x in range(0, 30, step):
             square = kdb.Box(x, y, min(x + size, 30), min(y + size, 30))
-            out[x, y] = (level & kdb.Region(square)).area() / square.area()
+            out[x, y] = _area2(level & kdb.Region(square)) / (2 * square.area())
     return out
 
 
@@ -462,7 +457,7 @@ def test_a_sloped_shapes_area_is_one_intersection_per_window(window_dbu, step_db
     shapes.merge()
 
     assert tiling.covered(shapes) == [
-        float((shapes & window_).area()) for window_ in tiling.regions
+        _area2(shapes & window_) / 2 for window_ in tiling.regions
     ]
 
 
@@ -479,9 +474,7 @@ def test_an_exemption_is_read_from_the_input(tmp_path):
     e = run(src, path, once, extent_um=(0, 0, 4, 4), window_um=4)["layers"][0]
 
     assert e["fill_shape_count"] == 1
-    assert e["misses"] == [
-        {"window_um": window(0, 0, 4, 4), "missed": "min", "density_after": 0.0625}
-    ]
+    assert e["misses"] == [miss((0, 0, 4, 4), "min", 0.0625, 4)]
     assert e["target_reached"] is False
 
     e = run(once, path, twice, extent_um=(0, 0, 4, 4), window_um=4)["layers"][0]

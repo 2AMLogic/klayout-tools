@@ -197,8 +197,10 @@ With `min_density`, fill stops when the minimum is reached. With
 overlaps. A window already above the cap gets no additional fill. With no
 limits, every free tile is used.
 
-The cap applies to the merged drawing and fill, including along sloped edges
-where rounding to the database unit can change the covered area. After
+The limits apply to the merged drawing and fill, including along sloped edges
+where rounding to the database unit can change the covered area: a window
+still short of a minimum on the merged geometry takes further sites while any
+are eligible. Areas are exact to half a square database unit. After
 placement, `misses` lists each window still below its minimum or above its
 maximum, with the limit it missed and its density on the final geometry.
 
@@ -249,7 +251,8 @@ moved in steps. `min_window_um` / `max_window_um` set each limit's window and
   limits share their windows it follows the windows, a window's minimum
   before its maximum; a maximum with windows of its own follows, over those.
   In the text output every `miss:` line ends with the `window` size and
-  `step` it was judged in. `window_um:` is still `--window`, the windows
+  `step` it was judged in, as applied: rounded to the layout's database
+  unit. `window_um:` is still `--window`, the windows
   `density_before` / `density_after` are measured over: every window of that
   tiling, whatever windows the limits use.
 
@@ -327,7 +330,8 @@ shapes per fill layer, keyed by `"l/d"`), `spacing_um`,
 unset), the window and step of each limit (`min_window_um`, `min_step_um`,
 `max_window_um`, `max_step_um`: the entry's own, else `--window` stepping by
 its own size), `exempt_layers`, `sum_min_density` (`null` when unset) and
-`misses`:
+`misses`. The window and step keys hold the values as requested; each miss
+carries the ones that were checked:
 
 ```json
 {
@@ -354,9 +358,11 @@ its own size), `exempt_layers`, `sum_min_density` (`null` when unset) and
   "misses": [
     {"window_um": {"left": 0.0, "bottom": 0.0, "right": 5.0, "top": 5.0,
                    "width": 5.0, "height": 5.0},
+     "applied_window_um": 5.0, "applied_step_um": 5.0,
      "missed": "min", "density_after": 0.0},
     {"window_um": {"left": 5.0, "bottom": 5.0, "right": 10.0, "top": 10.0,
                    "width": 5.0, "height": 5.0},
+     "applied_window_um": 5.0, "applied_step_um": 5.0,
      "missed": "max", "density_after": 0.36}
   ]
 }
@@ -366,7 +372,9 @@ its own size), `exempt_layers`, `sum_min_density` (`null` when unset) and
 where limits share their windows they follow the windows, a window's
 minimums (`min`, then `sum_min`) before its maximum (`max`); a maximum with
 windows of its own follows, over those. Each entry has `window_um` (the
-window, in micrometres, clipped where it overhangs the boundary), `missed`
+window, in micrometres, clipped where it overhangs the boundary),
+`applied_window_um` and `applied_step_um` (the window size and step of the
+check, rounded to the database unit), `missed`
 and the window's `density_after`, which is the summed density for `sum_min`.
 Windows that touch an `exempt_layers` shape are never listed.
 `target_reached` is `null` for a layer with no limit, else `false` when it

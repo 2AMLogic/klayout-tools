@@ -7,7 +7,9 @@
   it moves between checks: squares that start at the boundary's lower-left
   corner, clipped where they overhang it, so a rule such as 20 % in any
   50 um window stepped by 10 um can be stated. The cap is checked on the merged
-  drawing and fill in each held window, including at sloped edges.
+  drawing and fill in each held window, including at sloped edges, and a
+  minimum still short there takes further eligible sites. Areas are exact to
+  half a square database unit.
   `exempt_layers` names marker layers whose shapes excuse every window that
   touches them at an area, edge or corner. An exempt window has no miss, and
   fill may still go there. `sum_min_density` is
@@ -20,7 +22,9 @@
   its drawing and the fill already in the input. Each layer's report adds
   `min_window_um`, `min_step_um`, `max_window_um`, `max_step_um` (the entry's
   own, else `--window` stepping by its own size), `exempt_layers` and
-  `sum_min_density`, and a miss may read `"missed": "sum_min"`. A window key
+  `sum_min_density`, and a miss may read `"missed": "sum_min"`. Each miss
+  carries `applied_window_um` / `applied_step_um`, the window and step checked
+  after rounding to the database unit. A window key
   without its limit, a step above its window, `exempt_layers` without a
   density limit, and a sum that names the entry's own layer or another
   entry's fill layer exit `1`. `density_before` / `density_after` stay over

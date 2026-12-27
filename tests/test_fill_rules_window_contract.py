@@ -20,11 +20,11 @@ from helpers.fill_rules_fixture import (
     entry,
     fill_in,
     gate_entry,
+    miss,
     reference_json,
     rules,
     run,
     stepped,
-    window,
     write,
 )
 from klayout_tools import fill_windows
@@ -409,6 +409,4 @@ def test_cli_text_names_the_window_of_each_miss(tmp_path, capsys):
         5.0,
         5.0,
     )
-    assert e["misses"] == [
-        {"window_um": window(0, 0, 10, 10), "missed": "min", "density_after": 0.45}
-    ]
+    assert e["misses"] == [miss((0, 0, 10, 10), "min", 0.45, 10, 5)]

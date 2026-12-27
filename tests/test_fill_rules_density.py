@@ -18,11 +18,11 @@ from helpers.fill_rules_fixture import (
     entry,
     fill_in,
     gate_entry,
+    miss,
     region,
     rules,
     run,
     split_entry,
-    window,
     write,
 )
 
@@ -71,9 +71,7 @@ def test_a_window_already_above_the_maximum_is_a_miss_and_gets_no_fill(tmp_path)
     e, out = _square(tmp_path, [(FIN, (6, 6, 9, 9))], max_density=0.3)
 
     fill, _ = fill_in(out, FIN_FILL)
-    assert e["misses"] == [
-        {"window_um": window(5, 5, 10, 10), "missed": "max", "density_after": 0.36}
-    ]
+    assert e["misses"] == [miss((5, 5, 10, 10), "max", 0.36, 5)]
     assert e["target_reached"] is False
     assert (fill & region(5, 5, 10, 10)).is_empty()
     assert e["fill_shape_count"] == 3 * 7
@@ -92,9 +90,7 @@ def test_a_window_that_cannot_reach_the_minimum_is_a_miss(tmp_path):
     e, out = _square(tmp_path, size=4, min_density=0.5)
 
     assert e["fill_shape_count"] == 4
-    assert e["misses"] == [
-        {"window_um": window(5, 5, 10, 10), "missed": "min", "density_after": 0.36}
-    ]
+    assert e["misses"] == [miss((5, 5, 10, 10), "min", 0.36, 5)]
     assert e["target_reached"] is False
 
 
@@ -183,9 +179,7 @@ def test_a_window_already_above_the_maximum_on_the_second_destination_is_a_miss(
 ):
     e, out = _split_square(tmp_path, [(FIN_FILL2, (6, 6, 9, 9))], max_density=0.3)
 
-    assert e["misses"] == [
-        {"window_um": window(5, 5, 10, 10), "missed": "max", "density_after": 0.36}
-    ]
+    assert e["misses"] == [miss((5, 5, 10, 10), "max", 0.36, 5)]
     assert e["target_reached"] is False
     assert ((_both(out) - region(6, 6, 9, 9)) & region(5, 5, 10, 10)).is_empty()
     assert e["fill_shape_count"] == 21 == sum(e["fill_counts"].values())

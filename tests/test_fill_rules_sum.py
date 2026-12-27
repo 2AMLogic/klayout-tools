@@ -16,10 +16,10 @@ from helpers.fill_rules_fixture import (
     entry,
     fill_in,
     gate_entry,
+    miss,
     rules,
     run,
     split_entry,
-    window,
     write,
 )
 
@@ -105,9 +105,7 @@ def test_a_window_below_the_summed_minimum_is_a_sum_miss(tmp_path):
 
     e = run(src, path, out, extent_um=(0, 0, 10, 10), window_um=5)["layers"][0]
 
-    assert e["misses"] == [
-        {"window_um": window(5, 5, 10, 10), "missed": "sum_min", "density_after": 0.0}
-    ]
+    assert e["misses"] == [miss((5, 5, 10, 10), "sum_min", 0.0, 5)]
     assert e["target_reached"] is False
     assert e["fill_shape_count"] == 3 * 13
 
@@ -190,13 +188,7 @@ def test_sum_counts_both_fill_destinations_with_and_without_their_rule(tmp_path)
         (
             0.5,
             4,
-            [
-                {
-                    "window_um": window(0, 0, 4, 4),
-                    "missed": "sum_min",
-                    "density_after": 0.5,
-                }
-            ],
+            [miss((0, 0, 4, 4), "sum_min", 0.5, 4)],
         ),
     ],
 )

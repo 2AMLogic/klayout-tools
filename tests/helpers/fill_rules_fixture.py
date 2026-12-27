@@ -53,6 +53,18 @@ def window(x0, y0, x1, y1):
     }
 
 
+def miss(corners, missed, density_after, size, step=None):
+    """A ``misses`` entry: the window's ``corners`` and the ``size`` / ``step``
+    checked (the step defaults to the size), all in micrometres."""
+    return {
+        "window_um": window(*corners),
+        "applied_window_um": size,
+        "applied_step_um": step or size,
+        "missed": missed,
+        "density_after": density_after,
+    }
+
+
 def write(path, shapes=(), *, sub=(), cells=()):
     """A layout: ``shapes`` on the top cell ``TOP``, ``sub`` on a child
     ``CHILD`` placed there, ``cells`` as ``(name, shapes)`` extra top cells."""
