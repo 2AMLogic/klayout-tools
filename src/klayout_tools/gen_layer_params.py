@@ -172,9 +172,9 @@ def _gate_pad_clearance_um(family: str) -> float:
 #: takes the ``max`` of the two, so whichever one asks for more wins).
 #:
 #: ``gf180mcu`` only (issue #1577): 0.08um, closing the gap gf180mcu's real
-#: signoff deck's ``CO.7`` ("Space from COMP contact to Poly2 on COMP",
-#: 0.15um -- not transcribed by this repo's curated ``gf180mcu`` deck) finds
-#: on every S/D contact. Without this floor, a contact's nearest edge sits
+#: signoff deck's ``CO.7`` ("Space from COMP contact to Poly2 on COMP", 0.15um
+#: -- checked by the curated deck since #11308) finds on every S/D contact.
+#: Without this floor, a contact's nearest edge sits
 #: exactly :data:`ENCLOSURE_MARGIN_UM` (0.1um) from the gate poly's own edge
 #: -- the enclosure budget the contact's *own* pad sizing already spends, not
 #: a contact-to-*gate* spacing budget, and short of CO.7's 0.15um by 0.05um.

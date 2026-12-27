@@ -42,6 +42,7 @@ from collections.abc import Callable, Iterator
 from typing import Any
 
 from .drc_check_kinds import _GRID_CHECKS
+from .drc_layer_selection import derived_inputs
 
 #: ``(source_cell, source_path)`` -- both ``None`` when unattributed.
 Attribution = tuple[str | None, list[str] | None]
@@ -233,6 +234,9 @@ def _source_layers(rule: Any) -> tuple[tuple[int, int], ...]:
             layers.add(derived.intersect_with)
     if rule.other_layer is not None:
         layers.add(rule.other_layer)
+    other = rule.other_derived_layer
+    if other is not None:  # the second operand's own source shapes (#11308)
+        layers.update(derived_inputs(other))
     return tuple(layers)
 
 

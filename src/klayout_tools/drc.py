@@ -92,6 +92,7 @@ from .drc_check_kinds import (
     _SINGLE_LAYER_CHECKS,
     _TAP_DISTANCE_CHECKS,
     _TWO_LAYER_CHECKS,
+    derived_layer_fields,
     rule_threshold_fields,
 )
 from .drc_coverage_fields import approximated_rule_coverage, drm_rule_id_coverage
@@ -99,11 +100,17 @@ from .drc_edge_band import edge_band_fields, run_edge_band_check, validate_edge_
 from .drc_enclosing_reduction import two_layer_edge_pairs
 from .drc_implant_extension import run_implant_extension, validate_implant_extension
 from .drc_layer_selection import (
+    carve,
     cell_other_region,
     cell_primary_region,
+    derived_inputs,
+    derived_other_region,
+    other_derived_absent,
     scope_other,
     select_other_region,
     selection_is_empty,
+    validate_other_derived_layer,
+    voltage_warning_layers,
 )
 from .drc_plate_spacing import separate_peer_plates
 from .drc_report_check import report_checks, resolve_report_deck
@@ -387,7 +394,7 @@ def _rule_skipped_before_evaluation(rule: DrcRule, layout: Any) -> bool:
     """Whether ``rule`` is skipped by a gate that applies *before*
     :func:`run_drc` resolves its input layers at all.
 
-    Two gates, both of which land the rule in ``coverage.rules_skipped``
+    Three gates, each of which lands the rule in ``coverage.rules_skipped``
     exactly as a missing ``layer``/``other_layer`` does (the reason code each
     reports is :func:`_classify_skipped_rules`' decision, not this
     function's):
@@ -403,7 +410,12 @@ def _rule_skipped_before_evaluation(rule: DrcRule, layout: Any) -> bool:
       checked geometry.
     - an ``"ongrid"`` rule whose grid this stream's database unit cannot
       express exactly (issue #2642) -- see :func:`_grid_is_representable`.
+    - an ``other_derived_layer`` whose own inputs are absent (issue #11308):
+      the missing-input skip the checked side's ``derived_layer`` gets in
+      :func:`_evaluate_rule`, asked here because it needs only ``find_layer``.
     """
+    if other_derived_absent(rule, layout):
+        return True
     if rule.requires_any_layer is not None and not any(
         layout.find_layer(*context_layer) is not None
         for context_layer in rule.requires_any_layer
@@ -452,7 +464,9 @@ def _vacuity_layers(rule: DrcRule) -> set[tuple[int, int]]:
     ``base`` alone and are never skipped for an absent marker in the first
     place (see :class:`~klayout_tools.decks.DerivedLayer`). ``"union"`` (#2688)
     contributes *neither* input: its region is empty only when **both** are
-    absent, which :func:`_union_inputs_all_absent` answers instead.
+    absent, which :func:`_union_inputs_all_absent` answers instead. An
+    ``other_derived_layer`` (#11308) contributes the inputs of its own
+    derivation the same way, through :func:`derived_inputs`.
 
     A new check kind must decide its own entry here deliberately: the
     fallthrough treats ``other_layer`` as vacuity-forcing, matching every
@@ -478,6 +492,8 @@ def _vacuity_layers(rule: DrcRule) -> set[tuple[int, int]]:
             layers.add(rule.layer)
     else:
         layers = {rule.layer}
+    if rule.other_derived_layer is not None:
+        layers.update(derived_inputs(rule.other_derived_layer))
     if rule.other_layer is not None and rule.check not in _ANTENNA_CHECKS:
         layers.add(rule.other_layer)
     return layers
@@ -712,13 +728,14 @@ def _rule_outside_voltage_gate(
             return True
     # A `"union"` derivation (issue #2688) *adds* its inputs to the checked
     # region rather than scoping it, so reading the marker as one of them
-    # does not mean the rule applied the marker's column.
-    return (
-        rule.derived_layer is not None and rule.derived_layer.mode != "union"
-    ) and marker in (
-        rule.derived_layer.base,
-        rule.derived_layer.intersect_with,
-    )
+    # does not mean the rule applied the marker's column. The other operand
+    # (`other_derived_layer`, #11308) scopes the rule the same way.
+    scoped = [
+        d
+        for d in (rule.derived_layer, rule.other_derived_layer)
+        if d is not None and d.mode != "union"
+    ]
+    return any(marker in (d.base, d.intersect_with) for d in scoped)
 
 
 def _classify_skipped_rules(
@@ -1019,7 +1036,6 @@ def list_deck_rules(deck_name: str) -> dict[str, Any]:
     scope_counts: dict[str, int] = {}
     check_counts: dict[str, int] = {}
     for rule in deck:
-        derived = rule.derived_layer
         rules.append(
             {
                 "id": rule.id,
@@ -1029,36 +1045,10 @@ def list_deck_rules(deck_name: str) -> dict[str, Any]:
                 "layer_name": _name(rule.layer),
                 "other_layer": _fmt_layer(rule.other_layer),
                 "other_layer_name": _name(rule.other_layer),
-                "derived_layer": None
-                if derived is None
-                else {
-                    "mode": derived.mode,
-                    "base": _fmt_layer(derived.base),
-                    "intersect_with": _fmt_layer(derived.intersect_with),
-                    "sized_by_um": derived.sized_by_um,
-                    **(
-                        {}
-                        if derived.context is None
-                        else {
-                            "context": derived.context,
-                            "context_layers": [
-                                _fmt_layer(c) for c in derived.context_layers
-                            ],
-                            "context_sized_by_um": derived.context_sized_by_um,
-                        }
-                    ),
-                    **(
-                        {}
-                        if derived.context2 is None
-                        else {
-                            "context2": derived.context2,
-                            "context2_layers": [
-                                _fmt_layer(c) for c in derived.context2_layers
-                            ],
-                            "context2_sized_by_um": derived.context2_sized_by_um,
-                        }
-                    ),
-                },
+                "derived_layer": derived_layer_fields(rule.derived_layer, _fmt_layer),
+                "other_derived_layer": derived_layer_fields(
+                    rule.other_derived_layer, _fmt_layer
+                ),
                 "scope": rule.scope or None,
                 **rule_threshold_fields(rule, nominal_dbu_um),
                 **edge_band_fields(rule, nominal_dbu_um),
@@ -1379,6 +1369,10 @@ def _deck_layer_tuples(deck: Any) -> set[tuple[int, int]]:
             deck_layer_tuples.add(rule.derived_layer.base)
             if rule.derived_layer.intersect_with is not None:
                 deck_layer_tuples.add(rule.derived_layer.intersect_with)
+            deck_layer_tuples.update(rule.derived_layer.subtract)
+        if rule.other_derived_layer is not None:
+            other = rule.other_derived_layer
+            deck_layer_tuples.update(derived_inputs(other) | set(other.subtract))
     return deck_layer_tuples
 
 
@@ -1526,11 +1520,18 @@ def _cell_check_regions(
         )
     else:
         region = cell_primary_region(rule, cell, layer_index)
-    other_region = (
-        select_other_region(rule, cell_other_region(rule, cell, layout, other_index))
-        if other_index is not None
-        else (kdb.Region() if rule.require_containment else None)
-    )
+    if rule.derived_layer is not None:
+        region = carve(region, cell, layout, rule.derived_layer.subtract)
+    if rule.other_derived_layer is not None:
+        other_region = derived_other_region(rule, cell, layout)
+    else:
+        other_region = (
+            select_other_region(
+                rule, cell_other_region(rule, cell, layout, other_index)
+            )
+            if other_index is not None
+            else (kdb.Region() if rule.require_containment else None)
+        )
     if rule.other_layer_selection == "not_butted":
         other_region = select_not_butted(rule, cell, layout, other_region, base_region)
     region, other_region = scope_other(rule, cell, layer_index, region, other_region)
@@ -1738,6 +1739,7 @@ def _evaluate_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> None:
     _validate_other_layer_selection(rule)
     _validate_layer_selection(rule)
     _validate_derived_layer(rule)
+    validate_other_derived_layer(rule)
     validate_edge_band(rule)
     validate_implant_extension(rule)
     validate_via_side_overlap(rule)
@@ -1857,7 +1859,7 @@ def _voltage_domain_warnings(
         for rule in setup.deck:
             if _rule_outside_voltage_gate(rule, marker, skipped_rule_ids):
                 continue
-            unscoped_layers |= _voltage_warning_layers(rule)
+            unscoped_layers |= voltage_warning_layers(rule)
         unscoped_layers &= stream_layer_tuples
         unscoped_layers.discard(marker)
         if any(
@@ -1919,7 +1921,7 @@ def _build_coverage(setup: _DrcSetup, state: _DrcState) -> dict[str, Any]:
             layer
             for rule in deck
             if rule.id in checked_ids
-            for layer in _voltage_warning_layers(rule)
+            for layer in voltage_warning_layers(rule)
         },
     )
     return {
@@ -2766,25 +2768,6 @@ def _run_net_space_check(
         False,
         kdb.Region.DifferentPropertiesConstraint,
     )
-
-
-def _voltage_warning_layers(rule: DrcRule) -> set[tuple[int, int]]:
-    """Layers whose overlap with a voltage marker can trigger a warning (#1110).
-
-    A derived rule contributes its source layers. Subtraction masks only
-    select geometry on the other operand, so their shapes alone cannot
-    trigger the warning.
-    """
-    layers = set()
-    if rule.derived_layer is not None:
-        layers.add(rule.derived_layer.base)
-        if rule.derived_layer.intersect_with is not None:
-            layers.add(rule.derived_layer.intersect_with)
-    else:
-        layers.add(rule.layer)
-    if rule.other_layer is not None:
-        layers.add(rule.other_layer)
-    return layers
 
 
 def _validate_require_containment(rule: DrcRule) -> None:

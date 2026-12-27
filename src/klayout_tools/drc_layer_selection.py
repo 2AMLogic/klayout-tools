@@ -19,13 +19,19 @@ layers out of that region before anything measures it.
 :func:`scope_other` (issue #11285) narrows the ``other_layer`` side to the
 polygons overlapping a rule's ``DerivedLayer`` zone, which then encloses
 nothing itself: the threshold is measured against the raw ``layer``.
+
+``DrcRule.other_derived_layer`` (issue #11308) is a second operand that is
+itself a ``DerivedLayer`` (with no ``other_layer``), for a foundry rule whose
+two operands are both boolean combinations of drawn layers;
+:func:`derived_other_region` builds it and :func:`carve` applies
+``DerivedLayer.subtract`` to either side.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from .decks import DrcRule, sky130_cuts
+from .decks import DerivedLayer, DrcRule, sky130_cuts
 from .drc_check_kinds import (
     _ANTENNA_CHECKS,
     _AREA_CHECKS,
@@ -33,6 +39,16 @@ from .drc_check_kinds import (
     _DENSITY_CHECKS,
     _SINGLE_LAYER_CHECKS,
     _TWO_LAYER_CHECKS,
+)
+
+# `DrcRule.other_derived_layer` (#11308) modes whose derivation is a plain
+# region of its own, so it can stand as the second operand of a two-layer
+# check: `sized_intersection` (a 0 um sizing is a plain AND, gf180mcu's CO.7
+# `poly2.and(comp).not(res_mk)`), `overlapping` and `not_interacting`.
+# `union` needs a both-absent skip rule, `holes` reads one layer, and
+# `scope_other`/`gate_endcap` are checked-side-only zones.
+_OTHER_DERIVED_MODES = frozenset(
+    {"sized_intersection", "overlapping", "not_interacting"}
 )
 
 # Check kinds for which an *empty primary region* -- the rule's own `layer`
@@ -148,12 +164,86 @@ def cell_other_region(rule: DrcRule, cell: Any, layout: Any, other_index: int) -
     """
     import klayout.db as kdb
 
-    region = kdb.Region(cell.begin_shapes_rec(other_index))
-    for marker in rule.other_layer_subtract:
-        subtract_index = layout.find_layer(*marker)
-        if subtract_index is not None:
-            region -= kdb.Region(cell.begin_shapes_rec(subtract_index))
+    return carve(
+        kdb.Region(cell.begin_shapes_rec(other_index)),
+        cell,
+        layout,
+        rule.other_layer_subtract,
+    )
+
+
+def carve(
+    region: Any, cell: Any, layout: Any, layers: tuple[tuple[int, int], ...]
+) -> Any:
+    """``region`` minus every layer in ``layers`` drawn under ``cell``, each
+    read recursively; an absent layer is an empty region and carves nothing."""
+    import klayout.db as kdb
+
+    for layer in layers:
+        index = layout.find_layer(*layer)
+        if index is not None:
+            region -= kdb.Region(cell.begin_shapes_rec(index))
     return region
+
+
+def derived_inputs(derived: DerivedLayer) -> set[tuple[int, int]]:
+    """Drawn layers whose absence empties a :data:`_OTHER_DERIVED_MODES`
+    derivation: ``base`` always, ``intersect_with`` unless the mode selects
+    whole ``base`` polygons that touch no marker (``not_interacting``).
+    ``subtract`` layers are not inputs: absent, they carve nothing."""
+    layers = {derived.base}
+    if derived.intersect_with is not None and derived.mode != "not_interacting":
+        layers.add(derived.intersect_with)
+    return layers
+
+
+def other_derived_absent(rule: DrcRule, layout: Any) -> bool:
+    """Whether ``rule.other_derived_layer``'s inputs are absent from
+    ``layout``, so the rule is skipped like any other missing-layer rule;
+    ``False`` for a rule without one."""
+    derived = rule.other_derived_layer
+    if derived is None:
+        return False
+    return any(layout.find_layer(*layer) is None for layer in derived_inputs(derived))
+
+
+def derived_other_region(rule: DrcRule, cell: Any, layout: Any) -> Any:
+    """The second operand of a rule with ``other_derived_layer`` (#11308).
+
+    gf180mcu's CO.7 is ``contact.and(comp).not(otp_mk).separation(tgate.not(
+    otp_mk), 0.15.um)`` with ``tgate = poly2.and(comp).not(res_mk)``: both
+    operands are boolean combinations of drawn layers, and measuring the
+    contact against drawn ``poly2 - res_mk`` instead would also reach field
+    poly. ``DrcRule.derived_layer`` already builds the checked side; this
+    builds the other side by the same derivation (:func:`carve` applying
+    ``subtract`` after it). ``DerivedLayer.subtract`` carves the checked
+    side the same way in ``drc._cell_check_regions``.
+    """
+    from dataclasses import replace
+
+    from .drc import (  # local: `drc` imports this module
+        _cell_region_or_empty,
+        _context_region,
+        _derived_region,
+    )
+
+    derived = rule.other_derived_layer
+    assert derived is not None, "derived_other_region requires other_derived_layer"
+    scoped = replace(rule, derived_layer=derived)
+    region = _derived_region(
+        scoped,
+        _cell_region_or_empty(cell, layout.find_layer(*derived.base)),
+        _cell_region_or_empty(
+            cell,
+            layout.find_layer(*derived.intersect_with)
+            if derived.intersect_with is not None
+            else None,
+        ),
+        layout.dbu,
+        _context_region(cell, layout, scoped),
+        _context_region(cell, layout, scoped, stage=2),
+    )
+    return carve(region, cell, layout, derived.subtract)
 
 
 def select_primary_region(rule: DrcRule, region: Any) -> Any:
@@ -217,3 +307,49 @@ def selection_is_empty(rule: DrcRule, region: Any, other_region: Any) -> bool:
         and not (rule.require_containment and rule.check == "enclosing")
         and region.is_empty()
     )
+
+
+def voltage_warning_layers(rule: DrcRule) -> set[tuple[int, int]]:
+    """Layers whose overlap with a voltage marker can trigger a warning
+    (#1110), moved here from :mod:`klayout_tools.drc` for its size ratchet
+    (#11308).
+
+    A derived rule contributes its source layers, on either operand. Subtraction
+    masks only select geometry on the other operand, so their shapes alone
+    cannot trigger the warning.
+    """
+    layers = set()
+    if rule.derived_layer is not None:
+        layers.add(rule.derived_layer.base)
+        if rule.derived_layer.intersect_with is not None:
+            layers.add(rule.derived_layer.intersect_with)
+    else:
+        layers.add(rule.layer)
+    if rule.other_derived_layer is not None:
+        layers.update(derived_inputs(rule.other_derived_layer))
+    if rule.other_layer is not None:
+        layers.add(rule.other_layer)
+    return layers
+
+
+def validate_other_derived_layer(rule: DrcRule) -> None:
+    """Reject an :attr:`DrcRule.other_derived_layer` (#11308) that is not a
+    plain region, or that sits beside an ``other_layer`` or on a check kind
+    that measures one region. Same fail-loudly contract as
+    ``drc._validate_derived_layer``; runs whether or not the rule also has a
+    ``derived_layer``."""
+    from .drc import DrcError  # local: `drc` imports this module
+
+    other = rule.other_derived_layer
+    if other is None:
+        return
+    if other.mode not in _OTHER_DERIVED_MODES:
+        raise DrcError(
+            f"rule '{rule.id}': other_derived_layer mode '{other.mode}' is not a "
+            f"plain region (known: {', '.join(sorted(_OTHER_DERIVED_MODES))})"
+        )
+    if rule.other_layer is not None or rule.check not in _TWO_LAYER_CHECKS:
+        raise DrcError(
+            f"rule '{rule.id}': other_derived_layer replaces other_layer on a "
+            "two-layer check"
+        )
