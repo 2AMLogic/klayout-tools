@@ -50,9 +50,9 @@ from collections.abc import Iterable
 from fractions import Fraction
 from typing import Any
 
+from ._artifact_envelope import RepoRoot
 from ._artifact_envelope import hashed_path_envelope as _hashed_path_envelope
 from ._text import read_text
-from .env_provenance_repo import output_root
 from .functional_verification_base import (
     SDF_ANNOTATE_MODULE,
     SDF_CORNERS,
@@ -324,7 +324,7 @@ def _check_sdf_time_units(
 
 def _sdf_annotation_report(
     sdf: dict[str, Any],
-    repo_root: str | None,
+    repo_root: RepoRoot,
     dropped_counts: dict[str, int],
     dropped_arcs: dict[str, list[dict[str, str]]],
     renamed: list[dict[str, str]],
@@ -366,11 +366,8 @@ def _sdf_annotation_report(
         "partial": bool(dropped_counts),
         "dropped": _sdf_dropped_report(dropped_counts, dropped_arcs),
         **_sdf_renamed_report(renamed),
-        # The rewritten sources are outputs: they follow the request's directory.
-        **_sdf_output_concat_report(output_concat or [], output_root(repo_root)),
-        **_sdf_cond_wrapper_report(
-            sdf.get("cond_wrappers") or [], output_root(repo_root)
-        ),
+        **_sdf_output_concat_report(output_concat or [], repo_root),
+        **_sdf_cond_wrapper_report(sdf.get("cond_wrappers") or [], repo_root),
         "interconnect_delays": sdf.get("interconnect_delays"),
         "model_path_delays_in_force": sdf.get("model_path_delays_in_force"),
         "timescale": sdf.get("timescale"),

@@ -2,15 +2,19 @@
 
 A flow that keeps its constraints in a committed ``.sdc`` must duplicate them
 into the ``klt sta`` request, and nothing noticed the two diverging. With
-``request.sdc_check = {"path": "<file>.sdc"}`` this module reads the file with a
-small **pure-Python** reader -- no Tcl is executed, nothing reaches OpenSTA, the
-SDC is never a constraint source -- and compares the supported commands
-(``create_clock``, ``set_input_delay``, ``set_output_delay``,
-``set_clock_uncertainty`` and ``set_multicycle_path``) with the request. Other commands
-and unsupported forms appear by name in ``unchecked``. The response counts
-unchecked lines from supported commands in ``unchecked_supported_count``.
-An unchecked command suppresses inferred absences for that command alone.
-After this filtering, an empty mismatch list gives ``status`` of ``match``.
+``request.sdc_check = {"path": "<file>.sdc"}`` the file is read with a small
+**pure-Python** reader (:mod:`klayout_tools._sta_sdc_reader`) -- no Tcl is
+executed, nothing reaches OpenSTA, the SDC is never a constraint source -- and
+the supported commands (``create_clock``, ``set_input_delay``,
+``set_output_delay``, ``set_clock_uncertainty`` and ``set_multicycle_path``)
+are compared with the request. Other commands and unsupported forms
+appear by name in ``unchecked``. The response counts unchecked lines from
+supported commands in ``unchecked_supported_count``. An unchecked command
+suppresses inferred absences for that command alone. After this filtering, an
+empty mismatch list gives ``status`` of ``match`` -- unless something the
+request asked for could not be compared at all, which is named under
+``not_compared`` and reads ``drift`` (issue #11037: an I/O-delay line whose
+``-reference_pin`` form the reader cannot read).
 
 Drift is data, not a gate: the response block is informational and the exit
 code is unaffected. Split out of ``post_route_sta.py`` (per-file size ratchet,
@@ -24,35 +28,27 @@ Validation raises the shared ``PostRouteStaError``.
 from __future__ import annotations
 
 import hashlib
-import math
 import os
-import re
+from collections.abc import Mapping
 from typing import Any
 
 from . import _sta_io_delay_clock as _io_delay_clock
 from . import env_provenance
 from ._sta_clock_uncertainty import uncertainty_clock_names
 from ._sta_io_delay_clock import IoDelayMap
+from ._sta_reference_pin import ECHO_KEY, reference_entries
 from ._sta_sdc_compare import (
     _compare_clocks,
     _compare_delays,
     _compare_uncertainty,
 )
-from ._sta_sdc_multicycle import compare_multicycle, parse_multicycle
+from ._sta_sdc_multicycle import compare_multicycle
+from ._sta_sdc_reader import (
+    _SUPPORTED,
+    REFERENCE_PIN_NOT_COMPARED,
+    parse_sdc,
+)
 from .post_route_sta_errors import PostRouteStaError
-
-# A bracket inside a literal name must index preceding text, e.g. mem[1][0].
-_LITERAL_NAME = re.compile(r'(?!\[)(?:[^\s\[\]{}$;"\\]|\[-?[0-9]+\])+')
-_TOKEN = re.compile(
-    rf"\[\s*(?:get_ports|get_clocks)\s+{_LITERAL_NAME.pattern}\s*\](?=\s|$)|\S+"
-)
-_SUPPORTED = (
-    "create_clock",
-    "set_input_delay",
-    "set_output_delay",
-    "set_clock_uncertainty",
-    "set_multicycle_path",
-)
 
 
 def resolve_sdc_check(field: Any, request_dir: str) -> str | None:
@@ -73,190 +69,6 @@ def resolve_sdc_check(field: Any, request_dir: str) -> str | None:
     return os.path.abspath(path)
 
 
-def _logical_lines(text: str) -> list[tuple[int, str]]:
-    """``(first line number, text)`` per command, joining ``\\`` continuations
-    and dropping blank lines and comments."""
-    out: list[tuple[int, str]] = []
-    pending, start = "", 0
-    for number, raw in enumerate(text.splitlines(), 1):
-        line = raw.rstrip()
-        if not pending:
-            start = number
-        if line.endswith("\\"):
-            pending += line[:-1] + " "
-            continue
-        full = (pending + line).strip()
-        pending = ""
-        if full and not full.startswith("#"):
-            out.append((start, full))
-    if pending.strip() and not pending.strip().startswith("#"):
-        out.append((start, pending.strip()))
-    return out
-
-
-def _num(token: str) -> float | None:
-    try:
-        value = float(token)
-    except ValueError:
-        return None
-    return value if math.isfinite(value) else None
-
-
-def _names(token: str, getter: str) -> str | None:
-    """A single port/clock name from ``[getter X]`` or a bare word."""
-    if token.startswith("["):
-        words = token[1:-1].split()
-        return words[1] if len(words) == 2 and words[0] == getter else None
-    return token if _LITERAL_NAME.fullmatch(token) else None
-
-
-_VALUED = {
-    "create_clock": {"-name", "-period"},
-    "set_input_delay": {"-clock"},
-    "set_output_delay": {"-clock"},
-    "set_clock_uncertainty": set(),
-}
-# Each command reads only its own flag pair (the delays -min/-max, the clock
-# uncertainty -setup/-hold). A flag of the other pair is outside the subset: it
-# is rejected here, not accepted and then ignored by the command's parser.
-_BOOLEAN = {
-    "create_clock": frozenset[str](),
-    "set_input_delay": frozenset({"-min", "-max"}),
-    "set_output_delay": frozenset({"-min", "-max"}),
-    "set_clock_uncertainty": frozenset({"-setup", "-hold"}),
-}
-
-
-def _scan_args(
-    cmd: str, args: list[str]
-) -> tuple[dict[str, str | bool], list[str]] | None:
-    """Split ``args`` into option flags and positionals, or ``None`` when an
-    option is outside the understood subset."""
-    flags: dict[str, str | bool] = {}
-    positional: list[str] = []
-    valued = _VALUED[cmd]
-    boolean = _BOOLEAN[cmd]
-    i = 0
-    while i < len(args):
-        arg = args[i]
-        if arg in valued:
-            if i + 1 >= len(args) or not _LITERAL_NAME.fullmatch(args[i + 1]):
-                return None
-            flags[arg] = args[i + 1]
-            i += 2
-        elif arg in boolean:
-            flags[arg] = True
-            i += 1
-        elif arg.startswith("-") and _num(arg) is None:
-            return None  # -add_delay, -waveform, -rise, ... : not checked
-        else:
-            positional.append(arg)
-            i += 1
-    return flags, positional
-
-
-def _parse_create_clock(
-    flags: dict[str, str | bool], positional: list[str]
-) -> dict[str, Any] | None:
-    period = _num(str(flags.get("-period", "")))
-    if period is None or len(positional) != 1:
-        return None
-    port = _names(positional[0], "get_ports")
-    name = flags.get("-name", port)
-    if port is None or not isinstance(name, str):
-        return None
-    return {"cmd": "create_clock", "subject": name, "value": period}
-
-
-def _parse_uncertainty(
-    flags: dict[str, str | bool], positional: list[str]
-) -> dict[str, Any] | None:
-    if len(positional) not in (1, 2) or ("-setup" in flags and "-hold" in flags):
-        return None
-    value = _num(positional[0])
-    clock = _names(positional[1], "get_clocks") if len(positional) == 2 else None
-    if value is None or (len(positional) == 2 and clock is None):
-        return None
-    sides = (
-        ["setup"]
-        if "-setup" in flags
-        else ["hold"]
-        if "-hold" in flags
-        else ["setup", "hold"]
-    )
-    return {
-        "cmd": "set_clock_uncertainty",
-        "subject": clock,
-        "value": value,
-        "sides": sides,
-    }
-
-
-def _parse_delay(
-    cmd: str, flags: dict[str, str | bool], positional: list[str]
-) -> dict[str, Any] | None:
-    if (
-        len(positional) != 2
-        or not isinstance(flags.get("-clock"), str)
-        or ("-min" in flags and "-max" in flags)
-    ):
-        return None
-    value = _num(positional[0])
-    target = positional[1]
-    all_token = "[all_inputs]" if cmd == "set_input_delay" else "[all_outputs]"
-    port = None if target == all_token else _names(target, "get_ports")
-    if value is None or (port is None and target != all_token):
-        return None
-    sides = (
-        ["min"] if "-min" in flags else ["max"] if "-max" in flags else ["min", "max"]
-    )
-    return {
-        "cmd": cmd,
-        "subject": port,  # None == every port of that direction
-        "clock": flags["-clock"],
-        "value": value,
-        "sides": sides,
-    }
-
-
-def _parse_command(words: list[str]) -> dict[str, Any] | None:
-    """One supported command as a record, or ``None`` if its form is not
-    understood (the caller then lists it as unchecked)."""
-    cmd = words[0]
-    scanned = _scan_args(cmd, words[1:])
-    if scanned is None:
-        return None
-    flags, positional = scanned
-    if cmd == "create_clock":
-        return _parse_create_clock(flags, positional)
-    if cmd == "set_clock_uncertainty":
-        return _parse_uncertainty(flags, positional)
-    return _parse_delay(cmd, flags, positional)
-
-
-def parse_sdc(text: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """``(supported commands, unchecked entries)`` for the SDC text."""
-    commands: list[dict[str, Any]] = []
-    unchecked: list[dict[str, Any]] = []
-    for line_no, line in _logical_lines(text):
-        words = _TOKEN.findall(line)
-        parsed = None
-        reason = "command not in the checked subset"
-        if words[0] in _SUPPORTED:
-            reason = "unsupported option or argument form"
-            if ";" not in line and "{" not in line and "$" not in line:
-                if words[0] == "set_multicycle_path":
-                    parsed = parse_multicycle(line)
-                else:
-                    parsed = _parse_command(words)
-        if parsed is None:
-            unchecked.append({"command": words[0], "line": line_no, "reason": reason})
-        else:
-            parsed["line"] = line_no
-            commands.append(parsed)
-    return commands, unchecked
-
-
 def sdc_drift_block(
     sdc_path: str,
     *,
@@ -270,10 +82,13 @@ def sdc_drift_block(
     clock_uncertainty: dict[str, float | None] | None,
     clock_extras: dict[str, Any] | None = None,
     multicycle: list[dict[str, Any]] | None = None,
+    reference_objects: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Compare an SDC file against the request, including uncertainty for
-    each clock in ``clock_extras``. Derived input delays set the status to
-    ``drift`` and are listed under ``not_compared`` (issue #10952)."""
+    each clock in ``clock_extras``. Derived input delays (issue #10952) and an
+    unreadable I/O-delay ``-reference_pin`` (issue #11037) are listed under
+    ``not_compared`` and set the status to ``drift``. ``reference_objects``
+    maps each reference pin to the kind of object the session resolved."""
     try:
         with open(sdc_path, "rb") as handle:
             raw = handle.read()
@@ -282,7 +97,11 @@ def sdc_drift_block(
         raise PostRouteStaError(
             f"could not read sdc_check file '{os.path.basename(sdc_path)}': {exc}"
         ) from exc
-    commands, unchecked = parse_sdc(text)
+    objects = {
+        entry.reference_pin: (reference_objects or {}).get(entry.reference_pin)
+        for entry in reference_entries(input_delays, output_delays, clock_port)
+    }
+    commands, unchecked = parse_sdc(text, objects)
     mismatches: list[dict[str, Any]] = []
     # Declared clock ports, the primary first: the session applies the scalar
     # input delay to none of them (issue #10494), which the input comparison
@@ -311,14 +130,21 @@ def sdc_drift_block(
     mismatches.extend(compare_multicycle(commands, multicycle))
     # An unreadable command may supply a requested constraint. Only a
     # missing SDC value relies on inferring absence from the parsed commands.
+    # A requested reference pin is kept: no readable line established it, so
+    # dropping it would read as a comparison that never happened (#11037).
     unchecked_commands = {entry["command"] for entry in unchecked}
     mismatches = [
         mismatch
         for mismatch in mismatches
         if mismatch["sdc_value"] is not None
+        or mismatch.get("request_reference_pin") is not None
         or mismatch["command"] not in unchecked_commands
     ]
-    not_compared = _io_delay_clock.derived_not_compared(input_delays)
+    not_compared = _io_delay_clock.derived_not_compared(input_delays) + [
+        {"command": e["command"], "line": e["line"], "reason": e["reason"]}
+        for e in unchecked
+        if e["reason"] == REFERENCE_PIN_NOT_COMPARED
+    ]
     envelope = env_provenance.repo_relative_path(
         sdc_path, repo_root=env_provenance.find_checkout_root(request_dir)
     )
@@ -342,4 +168,11 @@ def attach_sdc_drift(
 ) -> None:
     """Add ``response["sdc_drift"]`` when ``sdc_path`` is set (no-op otherwise)."""
     if sdc_path is not None:
-        response["sdc_drift"] = sdc_drift_block(sdc_path, **kwargs)
+        rows = response.get(ECHO_KEY, [])
+        response["sdc_drift"] = sdc_drift_block(
+            sdc_path,
+            reference_objects={
+                row["reference_pin"]: row["object"] for row in rows if "object" in row
+            },
+            **kwargs,
+        )
