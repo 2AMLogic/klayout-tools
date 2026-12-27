@@ -432,7 +432,7 @@ and `run_id` still identifies the retained directory next to that request.
 | `<top>_memory_evidence.ys` / `.log` | The side memory-evidence script (`memory_mapping.script_path`) and its captured log (issue #2745). Never the production script; see "`memory_mapping`" below. **Commit-safe** when its sources and `outputs.dir` sit inside the repo: those paths are written repo-relative (anything outside the repo stays absolute). |
 | `<top>_blackboxes.txt` | The evidence script's `select -list =A:blackbox =A:whitebox` output, read for `blackbox_modules`. |
 | `<top>_memory_elaborated.json` / `<top>_memory_pre_lowering.json` | The evidence script's two `stat -json` captures — the `elaborated` and `pre_lowering` stages `memory_mapping` is derived from. |
-| `<top>_elaborated.json` | The design as elaborated, before any mapping — Yosys `write_json` after `hierarchy -check -top` and `proc` (`elaborated_design_path`). Present only when the request sets `outputs.elaborated_design`; see "[`elaborated_design`](#elaborated_design-the-design-before-mapping)". |
+| `<top>_elaborated.json` | The design as elaborated, before any mapping — Yosys `write_json` after `hierarchy -check -top -purge_lib` and `proc` (`elaborated_design_path`): the design and only the blackboxes it instantiates. Present only when the request sets `outputs.elaborated_design`; see "[`elaborated_design`](#elaborated_design-the-design-before-mapping)". |
 | `<top>_elaborated.ys` / `.run.ys` / `.log` | The elaborated side invocation's script (`elaborated_design_script_path`), its rehydrated runnable sibling and captured log (`<top>_elaborated.run.log`; `<top>_elaborated.log` when no rehydrated sibling was needed). The `.ys` is **commit-safe** like `synth_<top>.ys`. Present only with `outputs.elaborated_design`. |
 
 ### ABC mapping effort
@@ -2213,7 +2213,7 @@ see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-ab
 | `script_path` | object | The generated `.ys` script, the same `{path, scope}` shape as `netlist_path` — kept as a debuggable artifact. This is the **commit-safe** form: every embedded path is either repo-relative or `$PDK_ROOT`-relative (issue #1870), so `klt env-provenance scan` on it is clean. Because Yosys does not expand environment variables, it is not the file Yosys was run on — see `run_script_path`. With `synthesis.abc_timeout_s` set it is the third (Liberty-mapping) stage only — see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-abc-checkpoint). |
 | `run_script_path` | object | The `.ys` script Yosys was actually handed (issue #1870), same `{path, scope}` shape — the rehydrated `synth_<top>.run.ys` sibling with the real absolute liberty path substituted for `$PDK_ROOT`, or exactly `script_path` when no token was written (a liberty resolving outside the PDK install root). Additive field, no `schema_version` bump. Machine-specific by construction: commit `script_path`, not this. With `synthesis.abc_timeout_s` set it is the runnable form of the third (Liberty-mapping) stage only — see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-abc-checkpoint). |
 | `elaborated_design_path` | object | **Present only when `outputs.elaborated_design` is `true`** (issue #11250) — the design as elaborated, before any mapping, in the same `{path, scope}` shape as `netlist_path`: `<top>_elaborated.json` in the run directory, next to the netlist. Yosys `write_json` output, verbatim. See "[`elaborated_design`](#elaborated_design-the-design-before-mapping)". Additive field; no `schema_version` bump. |
-| `elaborated_design_sha256` | string | Lowercase 64-character SHA-256 of the exact bytes of the file `elaborated_design_path` refers to (issue #11250). A function of the sources, `defines`, `parameters`, library cells and macro declarations, of their locations relative to the repository, and of the **Yosys build** — never of the checkout, the host or the `run_id`, for sources inside the repository. See "Reproducibility" below. Additive field; no `schema_version` bump. |
+| `elaborated_design_sha256` | string | Lowercase 64-character SHA-256 of the exact bytes of the file `elaborated_design_path` refers to (issue #11250). A function of the sources, `defines`, `parameters`, the library cells and macro declarations the design instantiates, of their locations relative to the repository, and of the **Yosys build** — never of the checkout, the host or the `run_id`, for sources inside the repository. See "Reproducibility" below. Additive field; no `schema_version` bump. |
 | `elaborated_design_script_path` | object | The side invocation's script `<top>_elaborated.ys` (issue #11250), the same `{path, scope}` shape as `script_path`, and like it the **commit-safe** form: the rehydrated `<top>_elaborated.run.ys` sibling is what Yosys ran when the liberty was written as `$PDK_ROOT/…`. Additive field; no `schema_version` bump. |
 | `provenance` | object | The shared envelope block (`docs/json-contract.md`). `deck` names the resolved liberty file (`<cell_library>__<corner>`); `pdk` is `find_pdk()`'s resolved triple; `input` is the pre-execution content hash of declared `sources` (a combined, order-independent hash when more than one source file is given — the digest `klt functional-verification`, `klt formal` and `klt equiv` record for HDL too, which `klt signoff` compares per role), with `input.role: "source"` (issue #2027 — RTL source, not a layout stream or a netlist). For several sources `input` also carries `ordered_content_hash` (issue #10945): the same per-file digests in **request order**, hashed under their own label — equal across equivalent checkouts, different for the same files in another order. Mutation of declared inputs before return is an error. Transitive includes are not snapshotted. |
 | `equivalence` | object \| null | `null` unless `--verify-equivalence` was given. When given and the gate passed: `{status: "equivalent", engine, engine_version, timeout_s, elapsed_s, artifacts}` — `artifacts` is `klt equiv`'s own `{script_path, netlist_path, log_path, attempt_dir}` (see [`docs/cli/equiv.md`](equiv.md)). A non-equivalent or inconclusive verdict never reaches this field — it is a `SynthesizeError` instead (see "Equivalence gate" above). |
@@ -2829,7 +2829,7 @@ read_liberty -lib <liberty>            # as synth_<top>.ys writes it
 read_verilog … <each source>           # the same -sv / -defer / -D flags
 read_liberty -lib | read_verilog -lib <each declared macro's blackbox>
 chparam …                              # the request's `parameters`
-hierarchy -check -top <top>
+hierarchy -check -top <top> -purge_lib
 proc
 write_json <top>_elaborated.json
 ```
@@ -2843,12 +2843,14 @@ Yosys's `write_json` writes, verbatim: modules with their `ports`, `cells`,
 `netnames` and attributes, each object carrying the `src` location it came
 from. Two properties matter to a rule that walks it:
 
-- `hierarchy` keeps the library cells `read_liberty -lib` declared, even the
-  ones the design never instantiates, so `modules` also holds one empty
-  module with a `blackbox` attribute per cell of the standard-cell library. A
-  rule over the design skips every module carrying that attribute; an
-  instantiated hard macro or library cell is such a module too, which is
-  what makes it recognisable.
+- `hierarchy -purge_lib` drops every blackbox the design does not
+  instantiate, so `modules` holds the design and only the blackboxes it
+  instantiates (issue #11304): an instantiated library cell or hard macro is
+  one module with a `blackbox` attribute, its ports and no cells, which is
+  what makes it recognisable to a rule over the design, while an unused
+  library cell, declared macro or `(* blackbox *)` module is absent. Without
+  the flag `hierarchy` keeps every blackbox it was given — with a sky130
+  liberty, over 400 empty modules, almost all of the file.
 - `creator` names the Yosys build, so **`elaborated_design_sha256` depends
   on the Yosys build**: the same design on another build hashes differently,
   as `netlist_sha256` does. Compare hashes across runs of one build only.
@@ -2876,9 +2878,11 @@ run directory. The hash stays a function of the inputs.
 What the hash still follows, beyond the inputs and the build: the source
 locations *relative to the repository root* (`src` is `rtl/top.v`, so moving
 a file within the repository changes it), and the liberty and macro files'
-content, unused library cells included. A source outside the repository
-keeps its absolute path in `src`, so such a design's hash follows its
-location.
+content *through the blackboxes the design instantiates* — their ports and
+attributes. An unused library cell reaches neither the file nor the hash
+(issue #11304), and a library cell's blackbox records no path, so the
+liberty's location does not either. A source outside the repository keeps
+its absolute path in `src`, so such a design's hash follows its location.
 
 **Failure behaviour.** The field asks for a file, so a run that cannot
 produce it fails: a Yosys error or timeout in the side invocation, or a

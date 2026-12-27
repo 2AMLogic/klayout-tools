@@ -2,9 +2,12 @@
 
 Optional real-Yosys tests over small self-contained fixtures (inline RTL
 below): a parameterised two-module design with an adder, the same design
-with a LEF-only hard macro, and an `sv2v` conversion. Each runs from two
-checkouts and checks that `$add` and the modules survive and that the
-reported hash matches -- skipped explicitly when `yosys`, `sv2v` or a real
+with a LEF-only hard macro, an `sv2v` conversion, a design instantiating a
+library cell, and a copy of the real liberty gaining unused cells. Each
+checks the design's exact module set including blackboxes -- the design
+and only the blackboxes it instantiates (issue #11304) -- and, where it
+runs from two checkouts, that `$add` and the modules survive and the
+reported hash matches. Skipped explicitly when `yosys`, `sv2v` or a real
 `sky130_fd_sc_hd` liberty is unavailable.
 """
 
@@ -17,11 +20,14 @@ from pathlib import Path
 
 import pytest
 
+from klayout_tools import synthesize
 from klayout_tools.synthesize import run_synthesize
 from test_synthesize import (
     _MACRO_LEF,
     _REAL_SKY130_VARIANT,
+    _append_to_library,
     _base_request,
+    _make_pdk_install,
     _write_request,
 )
 from test_synthesize_elaborated import _checkout
@@ -34,6 +40,12 @@ _needs_real_toolchain = [
     ),
 ]
 
+_LIBERTY = Path("libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib")
+
+_LIBRARY_CELL = "sky130_fd_sc_hd__inv_1"
+
+_UNUSED_CELL = "sky130_fd_sc_hd__probe_unused"
+
 
 def _run_real(request: str, monkeypatch) -> dict:
     pdk_root, variant = _REAL_SKY130_VARIANT
@@ -42,17 +54,24 @@ def _run_real(request: str, monkeypatch) -> dict:
     return run_synthesize(request)
 
 
-def _elaborated(report: dict, root: Path) -> tuple[str, dict]:
-    """The design file's text and its non-blackbox modules, after checking
-    the text names neither the checkout nor the run."""
+def _elaborated(report: dict, root: Path) -> tuple[str, dict, set[str]]:
+    """The design file's text, its non-blackbox modules and its blackbox
+    module names, after checking the text names neither the checkout nor
+    the run. The two module groups partition ``modules``, so together they
+    are the exact module set, blackboxes included."""
     text = (root / report["elaborated_design_path"]["path"]).read_text()
     assert str(root) not in text and report["run_id"] not in text
     modules = json.loads(text)["modules"]
-    return text, {
-        name: module
+    blackboxes = {
+        name
         for name, module in modules.items()
-        if "blackbox" not in module.get("attributes", {})
+        if "blackbox" in module.get("attributes", {})
     }
+    return (
+        text,
+        {name: module for name, module in modules.items() if name not in blackboxes},
+        blackboxes,
+    )
 
 
 def _cell_types(design: dict, module: str) -> list[str]:
@@ -73,14 +92,18 @@ def test_adder_and_modules_survive_with_one_hash_across_checkouts(
 
     for report, root in zip(reports, (first, second), strict=True):
         assert report["status"] == "ok"
-        _, design = _elaborated(report, root)
+        text, design, blackboxes = _elaborated(report, root)
         adder = next(name for name in design if "adder" in name)
         assert set(design) == {adder, "top"}
+        assert blackboxes == set()
+        assert len(text) < 64 * 1024
         assert _cell_types(design, adder) == ["$add"]
         assert _cell_types(design, "top") == [adder]
         assert design["top"]["attributes"]["src"].startswith("rtl/top.v:")
         script = (root / report["elaborated_design_script_path"]["path"]).read_text()
-        assert script.count("hierarchy -check -top top\nproc\nwrite_json ") == 1
+        assert (
+            script.count("hierarchy -check -top top -purge_lib\nproc\nwrite_json ") == 1
+        )
         assert not re.search(r"^(techmap|synth|abc|dfflibmap|opt) ", script, re.M)
     digests = {report["elaborated_design_sha256"] for report in reports}
     assert len(digests) == 1
@@ -106,7 +129,9 @@ def test_lef_stub_is_named_without_its_run_id(tmp_path_factory, monkeypatch):
 
     for report, root in zip(reports, (first, second), strict=True):
         assert report["status"] == "ok"
-        text, design = _elaborated(report, root)
+        text, design, blackboxes = _elaborated(report, root)
+        assert set(design) == {"top"}
+        assert blackboxes == {"sram_8x8"}
         stub = json.loads(text)["modules"]["sram_8x8"]["attributes"]["src"]
         assert stub.startswith("sram_8x8_blackbox.v:")
         assert design["top"]["attributes"]["src"].startswith("../../../rtl/top.v:")
@@ -143,8 +168,81 @@ def test_sv2v_conversion_is_named_bare(tmp_path_factory, monkeypatch):
 
     for report, root in zip(reports, (first, second), strict=True):
         assert report["status"] == "ok"
-        _, design = _elaborated(report, root)
+        _, design, blackboxes = _elaborated(report, root)
+        assert set(design) == {"top"}
+        assert blackboxes == set()
         assert _cell_types(design, "top") == ["$add"]
         assert design["top"]["attributes"]["src"].startswith("top_sv2v.v:")
     digests = {report["elaborated_design_sha256"] for report in reports}
+    assert len(digests) == 1
+
+
+@_needs_real_toolchain[0]
+@_needs_real_toolchain[1]
+def test_instantiated_library_cell_stays_as_its_blackbox(tmp_path, monkeypatch):
+    request = _checkout(tmp_path, outputs={"elaborated_design": True})
+    (tmp_path / "rtl" / "top.v").write_text(
+        "module top #(parameter WIDTH = 8) (\n"
+        "    input  wire [WIDTH-1:0] a,\n"
+        "    input  wire [WIDTH-1:0] b,\n"
+        "    output wire [WIDTH-1:0] sum,\n"
+        "    output wire inv_a0\n"
+        ");\n"
+        "    adder #(.WIDTH(WIDTH)) u_adder (.a(a), .b(b), .sum(sum));\n"
+        f"    {_LIBRARY_CELL} u_inv (.A(a[0]), .Y(inv_a0));\n"
+        "endmodule\n"
+    )
+
+    report = _run_real(request, monkeypatch)
+
+    assert report["status"] == "ok"
+    text, design, blackboxes = _elaborated(report, tmp_path)
+    adder = next(name for name in design if "adder" in name)
+    assert set(design) == {adder, "top"}
+    assert blackboxes == {_LIBRARY_CELL}
+    assert set(_cell_types(design, "top")) == {adder, _LIBRARY_CELL}
+    assert json.loads(text)["modules"][_LIBRARY_CELL]["cells"] == {}
+    assert _REAL_SKY130_VARIANT[0] not in text
+
+
+@_needs_real_toolchain[0]
+@_needs_real_toolchain[1]
+def test_unused_liberty_cells_leave_the_digest_unchanged(tmp_path, monkeypatch):
+    pdk_root, variant = _REAL_SKY130_VARIANT
+    install = tmp_path / "install"
+    _make_pdk_install(install, variant)
+    liberty = install / variant / _LIBERTY
+    shipped = (Path(pdk_root) / variant / _LIBERTY).read_text()
+    monkeypatch.setenv("PDK_ROOT", str(install))
+    monkeypatch.setenv("PDK", variant)
+    request = _checkout(tmp_path, outputs={"elaborated_design": True})
+
+    digests = set()
+    for probe in (
+        "",
+        f"    cell ({_UNUSED_CELL}) {{\n"
+        "        pin (A) { direction : input; }\n"
+        "        pin (Y) { direction : output; }\n"
+        "    }\n",
+        f"    cell ({_UNUSED_CELL}) {{\n"
+        "        area : 1.0;\n"
+        "        pin (A) { direction : input; }\n"
+        "        pin (B) { direction : input; }\n"
+        "        pin (Y) { direction : output; }\n"
+        "    }\n",
+    ):
+        liberty.write_text(shipped)
+        _append_to_library(liberty, probe)
+        assert (
+            _UNUSED_CELL in (synthesize._liberty_cell_names(str(liberty)) or ())
+        ) == bool(probe)
+
+        report = run_synthesize(request)
+
+        assert report["status"] == "ok"
+        _, design, blackboxes = _elaborated(report, tmp_path)
+        adder = next(name for name in design if "adder" in name)
+        assert set(design) == {adder, "top"}
+        assert blackboxes == set()
+        digests.add(report["elaborated_design_sha256"])
     assert len(digests) == 1

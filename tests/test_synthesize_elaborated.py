@@ -208,7 +208,7 @@ def test_field_writes_design_next_to_netlist_with_path_and_digest(
         "read_verilog -D EXTRA rtl/adder.v",
         "read_verilog -D EXTRA rtl/top.v",
         "chparam -set WIDTH 8 top",
-        "hierarchy -check -top top",
+        "hierarchy -check -top top -purge_lib",
         "proc",
         f"write_json .klt/synthesize/{run_id}/top_elaborated.json",
     ]
@@ -283,7 +283,7 @@ def test_script_mirrors_production_front_end_and_stops_before_mapping():
         "chparam -set WIDTH 8 top",
         "select -assert-any $abstract\\rom",
         'chparam -set INIT "init.hex" rom',
-        "hierarchy -check -top top",
+        "hierarchy -check -top top -purge_lib",
         "proc",
         "write_json .klt/run/top_elaborated.json",
     ]
@@ -300,7 +300,7 @@ def test_script_without_repository_keeps_every_path_absolute():
     assert lines == [
         "read_liberty -lib $PDK_ROOT/cells.lib",
         "read_verilog /repo/rtl/top.v",
-        "hierarchy -check -top top",
+        "hierarchy -check -top top -purge_lib",
         "proc",
         "write_json /repo/.klt/run/top_elaborated.json",
     ]
@@ -324,7 +324,7 @@ def test_script_run_from_the_run_directory_names_generated_inputs_bare():
         "read_verilog top_sv2v.v",
         "read_verilog /ext/other.v",
         "read_verilog -lib s_blackbox.v",
-        "hierarchy -check -top top",
+        "hierarchy -check -top top -purge_lib",
         "proc",
         "write_json top_elaborated.json",
     ]

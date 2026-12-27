@@ -12,12 +12,16 @@ production run has succeeded, a **separate** Yosys invocation repeats the
 production script's own front end -- ``read_liberty -lib``, the same
 ``read_verilog`` lines with the same ``defines``/``parameters``/``-sv`` flags,
 each declared macro's blackbox declaration, ``chparam`` and ``hierarchy
--check -top`` -- then ``proc`` and ``write_json``. It stops there: no
+-check -top -purge_lib`` -- then ``proc`` and ``write_json``. It stops there: no
 ``techmap``, ``synth``, ``abc``, arithmetic substitution or ``latch_map``
 touches the design, so word-level cells such as ``$add`` are present and the
-module hierarchy is not flattened. The production script, netlist, stats and
-every other response field are untouched, and without the field there is no
-extra invocation.
+module hierarchy is not flattened. ``-purge_lib`` makes the file the design
+and only the blackboxes it instantiates (library cells, declared macros):
+without it ``hierarchy`` keeps every blackbox it was given, so a sky130
+liberty adds one empty module per library cell -- almost all of the file --
+and the hash follows cells the design never uses (issue #11304). The
+production script, netlist, stats and every other response field are
+untouched, and without the field there is no extra invocation.
 
 Unlike ``synthesize_memory``'s evidence pass this one **raises**: the caller
 asked for the file, so a run that cannot produce it fails with the usual
@@ -160,6 +164,13 @@ def elaborated_script_lines(
     is what elaboration sees (issue #3466). ``proc`` turns always blocks into
     cells, which is where a structural rule finds ``$add``.
 
+    ``hierarchy`` takes ``-purge_lib``, which removes every blackbox module
+    nothing under the top instantiates -- a library cell ``read_liberty -lib``
+    declared, a declared macro, an RTL ``(* blackbox *)`` module -- so the
+    written design is the design and only the blackboxes it instantiates;
+    an instantiated library cell or hard macro stays, as a module with a
+    ``blackbox`` attribute (issue #11304).
+
     Paths are spelled by :func:`_speller` for ``cwd``, the directory the
     caller must then run the script from; the liberty follows
     :func:`klayout_tools.synthesize_script._script_liberty_text` (a
@@ -190,7 +201,7 @@ def elaborated_script_lines(
         )
         lines.append(f"{reader} {input_text(macro_input['path'])}")
     lines += chparam_lines(parameters or {}, hdl_toplevel)
-    lines.append(f"hierarchy -check -top {hdl_toplevel}")
+    lines.append(f"hierarchy -check -top {hdl_toplevel} -purge_lib")
     lines.append("proc")
     lines.append(f"write_json {spell(elaborated_path)}")
     return lines
