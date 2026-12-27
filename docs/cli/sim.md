@@ -3573,8 +3573,8 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   collected results from a completed sibling, the next pass reuses those
   results and submits only the unfinished units. A deck resume with one batch
   job left retries that job on its own. Before reusing a partial result, the
-  worker checks the request document, including options the fingerprint omits
-  such as `options.ngspice_init`, together with the corner checkpoint
+  worker checks the request document, including options the fingerprint omits,
+  together with the corner checkpoint
   fingerprint or, for decks, the contents of the decks, declared inputs and
   staged includes. A change during backoff ends the retry with
   `resume_fingerprint_mismatch` before a replacement is submitted or a corner
@@ -4678,11 +4678,14 @@ provenance: `remote` (the `environment.remote` it reported), `history`
 [#10653](https://github.com/2AMLogic/klayout-tools/issues/10653),
 `worker_models_lib_sha256`, the model library each corner's worker reported
 ([rule](#resume-models-lib-reuse)). The `request_sha256`
-includes `options.ngspice_init`, which the fingerprint omits, and leaves out
+covers fields the fingerprint omits, such as
+`options.retry_on_convergence_error`, and leaves out
 `backend`, `batch`, `remote` and options that only affect execution, such as
 `options.timeout_s` and `options.max_workers`. It is omitted when the reused
 corners cannot be tied to a request (only a `--submit-only` shard map names
-one), and a record without it is matched on the other fields. It leaves out
+one), and a record without it is matched on the other fields (one written
+before [#11270](https://github.com/2AMLogic/klayout-tools/issues/11270) is
+refused instead). It leaves out
 `options.keep_artifacts` too, so turning that on after the record is written
 re-reports the sweep without new artifacts; drop `--resume` to produce them.
 Replay validates request fields such as `batch.image_profile` and
@@ -7850,13 +7853,33 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   — never silently reused against a since-modified request. A `batch`
   checkpoint also records the digest described under "Completion records for
   multi-job sweeps". If a field outside the fingerprint that can change a
-  result differs, such as `options.ngspice_init`, `--resume` prints a notice
-  and runs every corner again. For Monte Carlo
+  result differs, such as `options.retry_on_convergence_error`, `--resume`
+  prints a notice and runs every corner again. For Monte Carlo
   the fingerprint also covers each sample's drawn seeds
   ([#8390](https://github.com/2AMLogic/klayout-tools/issues/8390)). Changing
   `monte_carlo.seed` starts the local run fresh and makes a retained batch
   shard map fail with `resume_fingerprint_mismatch`. Monte Carlo samples
   checkpointed before #8390 run again once.
+
+  The ordered `options.ngspice_init` lines are part of the fingerprint too
+  ([#11270](https://github.com/2AMLogic/klayout-tools/issues/11270)). A
+  checkpoint or shard map written before that for a request that declares them
+  no longer matches; a request without them keeps its fingerprint. Such an
+  older checkpoint does not show whether its corners ran under init lines, so
+  `--resume` reuses it, on any backend, only if it records the digest of this
+  same request (execution-only fields aside). Otherwise, including when it
+  records no digest, `--resume` prints a notice and runs every corner again.
+
+  An older batch shard map or completion record has the same gap. It is used
+  only if its `request_sha256` names this same request. Otherwise
+  `--resume`, and for a shard map also `--attach` and `--submit-only`, refuse it
+  with `resume_fingerprint_mismatch` before any result is reused or job
+  submitted, and leave the file as written. This includes requests that never
+  declared init lines: a blocking run's shard map records no digest, so finish
+  outstanding blocking batch runs before upgrading. For an older map, keep it
+  and use `--attach <job id>` for each shard, or submit again in another
+  output directory. New maps and records carry
+  `fingerprint_keys_ngspice_init` and need no digest for this.
 
   When the deck uses `.include` or selects a section with `.lib <file> <section>`,
   the fingerprint covers the library and the files it loads, including nested
@@ -13254,9 +13277,11 @@ To tolerate a changed fingerprint, the map must record the submit-time PDK
 requirement and both requests must be gated and unpinned. The requested PDK
 variant and `options.stage_model_inputs` must still match. A sharded
 `--submit-only` map also checks the request digest, so editing or removing a
-pin changes its identity. A blocking run's map checks only the fingerprint.
-Dropping a pin whose requirement already equals the host's leaves that
-fingerprint valid.
+pin changes its identity. A blocking run's map written since #11270 checks
+only the fingerprint. Dropping a pin whose requirement already equals the
+host's leaves that fingerprint valid. An older blocking map lacks both the
+init-line marker and the request digest, so a corrected stamp cannot make it
+attachable.
 
 `pdk_requirement` describes how the map's jobs were submitted, so a retry that
 carries those jobs forward never adds or changes it. A repeated `--submit-only`
