@@ -126,6 +126,7 @@ from . import (
     sim_noise_mechanism,
     sim_noise_spectrum,
     sim_op_args,
+    sim_outdir,
     sim_passes,
     sim_plot,
     sim_portable,
@@ -195,9 +196,7 @@ from ._provenance import sha256_file as sha256_file
 from ._spice_number import parse_plain as _parse_plain_number
 from ._text import line_containing as _line_containing
 from .ngspice_build import ENGINE_BANNER_MAX
-from .ngspice_build import (
-    probe_engine_build as _probe_engine_build,
-)
+from .ngspice_build import probe_engine_build as _probe_engine_build
 from .pdk import PdkNotFoundError, find_pdk
 from .remote_launcher import RemoteLauncher as RemoteLauncher
 from .remote_launcher import RemoteLaunchError as RemoteLaunchError
@@ -301,6 +300,9 @@ from .sim_echo_checks import (  # noqa: F401 -- codes stay public on ``sim``
     check_ngspice_options_echo,
 )
 from .sim_engine_version import ENGINE_VERSION_UNMET_CODE as ENGINE_VERSION_UNMET_CODE
+from .sim_engine_version import (
+    ENGINE_VERSION_UNREPORTED_CODE as ENGINE_VERSION_UNREPORTED_CODE,
+)
 from .sim_engine_version import check_engine_version_pin as _check_engine_version_pin  # noqa: F401
 from .sim_engine_version import (
     validate_engine_version_pin as _validate_engine_version_pin,
@@ -413,9 +415,7 @@ from .sim_meas_lint import (  # noqa: F401 -- keep lint imports working
     _meas_at_lint,
 )
 from .sim_measurement_grading import _ABSENT_STATUS as _ABSENT_STATUS
-from .sim_measurement_grading import (
-    _INCONCLUSIVE_STATUS as _INCONCLUSIVE_STATUS,
-)
+from .sim_measurement_grading import _INCONCLUSIVE_STATUS as _INCONCLUSIVE_STATUS
 from .sim_measurement_grading import (
     _RECOGNISED_LIMIT_KEYS as _RECOGNISED_LIMIT_KEYS,
 )
@@ -1285,31 +1285,6 @@ def _ngspice_options_card(ngspice_options: dict[str, Any] | None) -> str | None:
     return ".options " + " ".join(terms) if terms else None
 
 
-def _own_persistent_roots(
-    ownership: contextlib.ExitStack,
-    artifacts_dir: str,
-    plot_dir: str | None,
-    *,
-    persistent: bool,
-    dry_run: bool = False,
-) -> None:
-    """Enter the output-directory lock for each persistent root (#2770).
-
-    A dry run (#3064) writes nothing, so it owns nothing.
-
-    Roots are taken outermost first (shortest canonical path), so a
-    ``plot_dir`` that contains ``artifacts_dir`` (or vice versa) is owned
-    once and the inner one re-enters for free instead of self-contending.
-    """
-    if dry_run:
-        return
-    roots = ([artifacts_dir] if persistent else []) + (
-        [plot_dir] if plot_dir is not None else []
-    )
-    for root in sorted(map(output_lock.canonical_dir, roots), key=len):
-        ownership.enter_context(output_lock.hold_output_dir(root))
-
-
 @output_lock.owns_run
 def run_sim(
     request_path: str,
@@ -1455,13 +1430,17 @@ def run_sim(
     ``artifacts_dir`` when keeping artifacts, resuming, plotting or using
     an off-host backend. They also lock ``plot_dir`` when set. Dry runs
     take no lock. Command-list runs lock their outdir. Deck-list runs lock
-    theirs except for dry runs and unsplit submits. A competing run that uses
+    theirs except for dry runs. A competing run that uses
     :func:`klayout_tools.output_lock.hold_output_dir` raises
-    :class:`~klayout_tools.output_lock.OutputDirLockedError`. A nested run
+    :class:`~klayout_tools.output_lock.OutputDirLockedError`; new work refused
+    on the default ``artifacts_dir``, which every request in its directory
+    shares, is offered a distinct ``-o`` as the remedy (issue #11323,
+    :mod:`~klayout_tools.sim_outdir`). A nested run
     inherits its ancestor's lock. The internal ``_ownership`` exit stack
     releases locks acquired by this run when it ends.
     See the guide's "Output-directory ownership".
     """
+    assert _ownership is not None  # supplied by `owns_run`
     request = sim_batch_pdk.apply_request_gate(
         load_request(request_path), require_pdk_match
     )
@@ -1598,7 +1577,13 @@ def _dispatch_command_request(
     request_dir = os.path.dirname(os.path.abspath(request_path))
     outdir = sim_commands.resolve_outdir(artifacts_dir, request_dir)
     if _ownership is not None:
-        _own_persistent_roots(_ownership, outdir, None, persistent=True)
+        sim_outdir.own_persistent_roots(
+            _ownership,
+            outdir,
+            None,
+            persistent=True,
+            hint=sim_outdir.shared_default_hint(artifacts_dir, attach=False),
+        )
     report = sim_commands.run_command_request(
         request,
         request_dir=request_dir,
@@ -1707,7 +1692,15 @@ def _dispatch_deck_request(
         map_dir = None
         if attach_job_id and attach_job_id.endswith(".json"):
             map_dir = os.path.dirname(os.path.realpath(attach_job_id))
-        _own_persistent_roots(_ownership, outdir, map_dir, persistent=True)
+        sim_outdir.own_persistent_roots(
+            _ownership,
+            outdir,
+            map_dir,
+            persistent=True,
+            hint=sim_outdir.shared_default_hint(
+                artifacts_dir, continuing=bool(resume) or attach_job_id is not None
+            ),
+        )
     report = run_deck_request(
         request,
         request_dir=request_dir,
@@ -2575,7 +2568,7 @@ def _run_sim_corners(
     pdk_root: str | None = None,
     collect_partial: bool = False,
     timeout_s: float | None = None,
-    _ownership: contextlib.ExitStack | None = None,
+    _ownership: contextlib.ExitStack,
 ) -> dict[str, Any]:
     """The corner-sweep body of :func:`run_sim` -- every parameter, the
     request/response contract, and the deck-list dispatch alternative
@@ -2603,6 +2596,11 @@ def _run_sim_corners(
         timeout_s=timeout_s,
     )
     analysis = resolved.analysis
+    # Issue #11323: `-o` unset means the shared default; read before it is resolved.
+    continuing = resolved.resume or attach_job_id is not None
+    lock_hint = sim_outdir.shared_default_hint(
+        artifacts_dir, continuing=continuing, plot_dir=plot_dir
+    )
     artifacts_dir = resolved.artifacts_dir
     backend = resolved.backend
     backend_from_host_default = resolved.backend_from_host_default
@@ -2671,12 +2669,13 @@ def _run_sim_corners(
     # Issue #2770: own every persistent artifact root before the first write
     # to it. Temporary-only runs (no keep_artifacts/resume/plots, local
     # backends) never touch `artifacts_dir`, so they take no lock.
-    _own_persistent_roots(
+    sim_outdir.own_persistent_roots(
         _ownership,
         artifacts_dir,
         plot_dir,
         persistent=bool(keep_artifacts or resume or backend in OFFHOST_BACKENDS),
         dry_run=dry_run,
+        hint=lock_hint,
     )
     checkpoint_path = _checkpoint_path(artifacts_dir)
     fingerprint_inputs: dict[str, Any] = {
@@ -3163,7 +3162,7 @@ def _run_sim_corners(
         harvested_env, remote_environment
     )
     check_offhost_engine_version_pin(
-        engine_version_pin, backend, engine, engine_version
+        engine_version_pin, backend, engine, engine_version, corners
     )
 
     # Issue #2491: a top-level rollup of every `corners[].diagnostics[]`

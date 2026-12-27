@@ -212,7 +212,7 @@ def test_blocking_run_reports_finished_decks_from_their_records(tmp_path, monkey
     assert (cut["status"], cut["duration_s"]) == ("error", None)
     assert cut["diagnostics"][0]["code"] == _FALLBACK
     message = cut["diagnostics"][0]["message"]
-    assert "finished 'timeout' (job exceeded 3600s)" in message
+    assert "finished 'timeout' (job exceeded 3600s; job command exited 124)" in message
     # The cut-off deck keeps the fallback verdict over its cut transcript,
     # flagged partial and named in the diagnostic; nothing else is installed.
     assert (cut["stdout_partial"], cut["stderr_partial"]) == (True, True)
