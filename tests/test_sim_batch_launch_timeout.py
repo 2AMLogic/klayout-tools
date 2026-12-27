@@ -125,7 +125,7 @@ def test_inventory_confirms_only_the_requested_job(tmp_path):
         _config(tmp_path), "job-a", runner=runner, on_phase=phases.append
     )
     assert observed.allocated and observed.attempts == 0
-    assert phases == ["launching", "allocated"]
+    assert phases == ["launching", "launch_unknown", "allocated"]
     assert len(runner.calls) == 3
 
 
