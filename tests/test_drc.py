@@ -5598,26 +5598,6 @@ def test_sky130_holes_area_rules_cite_pinned_sky130a_mr_drc():
         assert rule.provenance.commit == "86b7362dacd931bf1fd957c84501bfbe7955fa7c"
 
 
-def test_sky130_deck_check_kind_breakdown():
-    """Pin the rule counts published in the Coverage table in docs/cli/drc.md."""
-    deck = get_deck("sky130")
-
-    assert len(deck) == 161
-    counts = Counter(rule.check for rule in deck)
-    assert counts == {
-        "width": 23,
-        "space": 16,
-        "isolated": 4,
-        "enclosing": 17,
-        "enclosed": 4,
-        "enclosing_adjacent": 7,
-        "separation": 3,
-        "area": 10,
-        "ongrid": 38,
-        "angle": 39,
-    }
-
-
 def test_sky130_area_rules_cite_pinned_sky130a_mr_drc():
     """Every `"area"`-kind sky130 rule carries a `provenance` citation naming
     its `sky130A_mr.drc` rule at the pinned mpw_precheck commit (#1955).

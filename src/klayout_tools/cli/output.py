@@ -58,6 +58,7 @@ from uuid import uuid4
 
 from .. import _warn
 from .._broken_pipe import ignore_closed_stdout
+from .._process_output import process_streams_lock
 from ._check_row_text import print_check_heading
 from ._error_envelope import write_error
 from ._stdout_encoding import encodable_on_stdout, escaped
@@ -115,43 +116,47 @@ def emit_success(
     # Issue #6935: this invocation produced a report, so any warning deferred
     # for it is delivered now -- to stderr, ahead of the payload, leaving
     # both streams exactly as documented (advisory visible, no envelope).
-    _warn.flush()
-    if sys.stdout is None:
-        return
-    with ignore_closed_stdout():
-        if format == "json":
-            json.dump(payload, sys.stdout, indent=2)
-            print()
-        else:
-            with _printable_stdout():
-                text_renderer(payload)
-        # Block-buffered on a pipe: a reader that left is only heard from here.
-        sys.stdout.flush()
+    with process_streams_lock:
+        _warn.flush()
+        if sys.stdout is None:
+            return
+        with ignore_closed_stdout():
+            if format == "json":
+                json.dump(payload, sys.stdout, indent=2)
+                print()
+            else:
+                with _printable_stdout():
+                    text_renderer(payload)
+            # Block-buffered on a pipe: a reader that left is only heard from here.
+            sys.stdout.flush()
 
 
 @contextlib.contextmanager
-def _report_destination(path: str) -> Iterator[BinaryIO]:
+def report_destination(path: str, *, regular_only: bool = False) -> Iterator[BinaryIO]:
     """Stage regular files next to their target. Keep symlinks and streams usable.
+    ``regular_only`` refuses a FIFO or device instead of streaming into it.
 
     A failed write re-raises :class:`OSError` carrying the errno text but not
     the ``.klt-<uuid>.tmp`` staging name, which never existed for the caller:
     every verb's error message already names the destination (issue #7658).
     """
     try:
-        yield from _stage_report(path)
+        yield from _stage_report(path, regular_only)
     except OSError as exc:
         if exc.filename is None:
             raise
         raise OSError(exc.errno, exc.strerror) from exc
 
 
-def _stage_report(path: str) -> Iterator[BinaryIO]:
+def _stage_report(path: str, regular_only: bool) -> Iterator[BinaryIO]:
     target = os.path.realpath(path) if os.path.islink(path) else path
     try:
         mode = os.stat(target).st_mode
     except FileNotFoundError:
         mode = None
     if mode is not None and not stat.S_ISREG(mode):
+        if regular_only:
+            raise OSError(f"cannot replace non-regular output: {path}")
         with open(target, "wb") as handle:
             yield handle
         return
@@ -183,7 +188,7 @@ def write_json_file(payload: dict, path: str) -> None:
     ``json.dump`` rather than building a second in-memory copy. Raises
     :class:`OSError` if ``path`` cannot be written.
     """
-    with _report_destination(path) as raw:
+    with report_destination(path) as raw:
         stream = (
             gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0)
             if path.endswith(".gz")
@@ -423,6 +428,9 @@ def render_check_text(result: dict) -> None:
             _print_failed_check(check)
     for skipped in result.get("skipped", ()):
         print(f"  [SKIPPED] {escaped(skipped['field'])}: {escaped(skipped['reason'])}")
+    if result.get("deck_only_drift"):
+        print("  note: only the curated deck differs among the checks that ran")
+        print("        (this does not show the verdict holds under the new deck)")
     # Issue #1373: engine-version drift is a non-fatal advisory, never folded
     # into the `[OK]`/`[DRIFTED]` hash-integrity list above -- it does not
     # affect `status`/exit code, so a scripted gate parsing that list alone
@@ -466,7 +474,8 @@ def emit_error(
     write and documents each, and the stderr whose reader has gone (issue
     #10317): ``exit_code`` is returned whatever becomes of the write.
     """
-    write_error(command, message, format, code, details, carried)
+    with process_streams_lock:
+        write_error(command, message, format, code, details, carried)
     return exit_code
 
 

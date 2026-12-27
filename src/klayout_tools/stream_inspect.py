@@ -31,7 +31,8 @@ from typing import Any
 
 from ._c_stdout import native_stdout_to_stderr
 from ._jsonnum import is_finite_number, is_int
-from ._layout import clip_box, load_layout, resolve_top_cell
+from ._layout import load_layout, resolve_top_cell
+from ._region_box import region_box
 
 #: Default cap on the entries returned per array. ``max_items=0`` lifts it.
 DEFAULT_MAX_ITEMS = 10_000
@@ -178,7 +179,7 @@ def _window_box(
     """
     if window_um is None:
         return None
-    box = clip_box(kdb, window_um, dbu)
+    box = region_box(kdb, window_um, dbu, InspectError, "--window")
     if box.width() <= 0 or box.height() <= 0:
         left, bottom, right, top = window_um
         raise InspectError(
