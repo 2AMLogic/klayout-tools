@@ -191,6 +191,23 @@ found (that is `status: "no_paths"`). See
 [`docs/cli/sta.md`](cli/sta.md#selected-path-queries-constraintsreport_paths-issue-10679)'s
 "Selected path queries".
 
+`klt sta`'s register-to-register report is another such case (issue
+#10955): the additive request key `constraints.report_reg_to_reg` (a
+boolean, `false` when omitted; an explicit `null` is a request error) and
+the additive response key `reg_to_reg`, of the same `{status, reason, setup, hold}`
+shape and the same row fields as `worst_paths_by_group`, on the single-corner
+response and on every `corners[]` entry. There is no `schema_version` bump.
+Omitting the key and setting it to `false` give identical Tcl and timing
+results. The request digest in `provenance.request_sha256` includes the
+explicit `false` (issue #11143). An older `klt` silently ignores the key.
+When the query runs and finds no paths, `reg_to_reg` has `status: "ok"` and
+empty lists. A missing `reg_to_reg` means the query did not run.
+Empty lists do not prove that no register launches a timed path. The report
+excludes paths into a macro with only setup/hold arcs or into a clock gate.
+See
+[`docs/cli/sta.md`](cli/sta.md#register-to-register-paths-constraintsreport_reg_to_reg-issue-10955)'s
+"Register-to-register paths".
+
 `klt lvs` rejects unknown request fields at the top level and directly
 inside `layout`, `reference`, `options`, and `hints` (issue #9675). A request
 using a field introduced in a newer release receives an application error
@@ -2931,7 +2948,9 @@ and the two coexist deliberately rather than by oversight:
   root instead; `"external"`/`"absent"` carry no usable path at all. One
   field can carry a fourth value, and only on request: `"repo-ignored"` in
   `klt sim`'s `environment.netlist_closure[]` (#10246; see "`scope:
-  "repo-ignored"`" below).
+  "repo-ignored"`" below). `klt synthesize`'s `sources_unused[]` carries
+  `"request"` for a source the request spelled relatively (#10945): the path
+  is that spelling, joined to the request file's directory.
 - **Plain string** — a bare absolute filesystem path (or `null` before the
   artifact exists), with no `scope` alongside it. The historical shape every
   path field used before the envelope existed.

@@ -568,18 +568,18 @@ def render_path_field(entry: Mapping[str, Any] | str | None) -> str:
     """Human-readable rendering of one :func:`repo_relative_path` entry.
 
     Shared by :func:`render_text_lines` and any ``--format text`` renderer
-    of a normalised ``{path, scope}`` field (issue #1261): ``"repo"`` renders
-    the repo-relative path, ``"external"`` ``<outside repo>`` (never the
-    absolute path), anything else ``<unresolved>``; a bare ``str`` (a
-    request's own string echo) renders verbatim (issue #5666) so a schema
-    slip degrades to a less-informative line, never a traceback.
+    of a normalised ``{path, scope}`` field (issue #1261): ``"repo"`` and
+    ``"request"`` (issue #10945) render their relative path, ``"external"``
+    ``<outside repo>`` (never the absolute path), anything else ``<unresolved>``;
+    a bare ``str`` (a request's own string echo) renders verbatim (issue #5666)
+    so a schema slip degrades to a less-informative line, never a traceback.
     """
     if isinstance(entry, str):
         return entry
     if not entry:
         return "<unresolved>"
     scope = entry.get("scope")
-    if scope == "repo":
+    if scope in ("repo", "request"):
         return str(entry.get("path"))
     if scope == "external":
         return "<outside repo>"
