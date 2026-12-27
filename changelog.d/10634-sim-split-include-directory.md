@@ -4,4 +4,7 @@
   symlinked `.lib` file are searched beside the real file, and ship with it
   when the link leads into the PDK. Unsupported search-path syntax is
   reported before upload, and so is a file included twice whose own includes
-  name different files on each read (#10634).
+  name different files on each read. A second path to an already read file,
+  for example through a symlink, adds its directory to the search too, so an
+  off-host job no longer ships a different file or refuses a netlist that
+  runs locally (#10634, #10625).
