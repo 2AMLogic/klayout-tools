@@ -4,7 +4,10 @@ ngspice searches a ``.lib`` from its real path, which lies under the PDK root
 here. The files it needs belong to the shipped library all the same: a worker
 may have no PDK, or not that path in it."""
 
+import hashlib
 import json
+import os
+from pathlib import Path
 
 import pytest
 
@@ -238,3 +241,65 @@ def test_a_linked_neighbour_does_not_make_a_worker_library_ship(tmp_path, monkey
     request = _request(tmp_path, monkeypatch, "environment")
     with pytest.raises(sim.SimError, match=r"PDK file '.*/corners/z.spice' line 1"):
         _job(body, request)
+
+
+@_ROOTS
+def test_off_host_resume_identity_and_report_hash_the_shipped_files(
+    tmp_path, monkeypatch, root
+):
+    body = _project(tmp_path, _install(tmp_path)[0])
+    request = _request(tmp_path, monkeypatch, root)
+    shipped = [f.source_path for f in _job(body, request).includes]
+    roots = sim_staging.host_resolved_roots(request)
+    closure = local_closure(str(body), roots=roots)
+    assert closure.host_resolved == ()
+    report = sim_staging.netlist_closure(request, str(body))
+    expected = {hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in shipped}
+    assert expected <= {entry["sha256"] for entry in report}
+
+
+@_ROOTS
+def test_linked_library_reached_from_an_included_fragment_ships_the_same_files(
+    tmp_path, monkeypatch, root
+):
+    installed, real = _install(tmp_path)
+    body = _project(tmp_path, installed, cards=".include sub/frag.cir\n")
+    fragment = _write(body.parent, "sub/frag.cir", ".lib ../models/pdk.lib.spice tt\n")
+    staged = _job(body, _request(tmp_path, monkeypatch, root))
+    library = body.parent / "models/pdk.lib.spice"
+    assert {os.path.normpath(f.source_path) for f in staged.includes} == {
+        str(fragment),
+        str(library),
+        *(str(real / name) for name in _NESTED),
+    }
+    assert staged.host_resolved == ()
+
+
+@_ROOTS
+def test_linked_library_with_a_missing_nested_file_is_refused_at_submit(
+    tmp_path, monkeypatch, root
+):
+    """Before a job is dispatched and paid for, not on the worker."""
+    installed, real = _install(tmp_path)
+    (real / "corners/tt.spice").unlink()
+    body = _project(tmp_path, installed)
+    request = _request(tmp_path, monkeypatch, root)
+    with pytest.raises(sim.SimError, match=r"pdk\.lib\.spice.*'corners/tt\.spice'"):
+        _job(body, request)
+
+
+@pytest.mark.parametrize("root", ["environment", "request"])
+def test_a_fragments_relative_path_into_the_pdk_stays_with_the_worker(
+    tmp_path, monkeypatch, root
+):
+    """The job ships the fragment, but it lies in the design: its path leads
+    from there into the PDK, so the file is the worker's."""
+    installed, real = _install(tmp_path)
+    _write(real, "other.spice", "* other\n")
+    target = "../../pdk/sky130A/ngspice/other.spice"
+    body = _project(tmp_path, installed, cards=".include sub/frag.cir\n")
+    fragment = _write(body.parent, "sub/frag.cir", f".include {target}\n")
+    staged = _job(body, _request(tmp_path, monkeypatch, root))
+    assert [f.source_path for f in staged.includes] == [str(fragment)]
+    spelled = "$PDK_ROOT/sky130A/ngspice/other.spice"
+    assert staged.host_resolved == (spelled if root == "environment" else target,)

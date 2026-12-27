@@ -233,6 +233,21 @@ def _probe(module: str, target: str) -> str:
     )
 
 
+def test_expanding_netlist_includes_keeps_sim_unloaded(tmp_path: Path) -> None:
+    (tmp_path / "load.inc").write_text("R1 out 0 1k\n")
+    state = _run_child(
+        "import sys\n"
+        "from klayout_tools.op_sanity import IncludeState, expand_includes\n"
+        "base = sys.argv[1]\n"
+        "lines = expand_includes(['.include load.inc'], base, IncludeState(base))\n"
+        "assert lines == ['R1 out 0 1k'], lines\n"
+        "print('LOADED' if 'klayout_tools.sim' in sys.modules else 'ABSENT')",
+        [str(tmp_path)],
+        "expanding a structural netlist include",
+    )
+    assert state == "ABSENT"
+
+
 _VERDICTS: dict[tuple[str, str], dict[str, str]] = {}
 
 

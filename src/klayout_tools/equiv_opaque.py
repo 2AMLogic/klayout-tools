@@ -19,6 +19,7 @@ from typing import Any
 from ._report_verify import get_path
 from ._yosys_error_messages import yosys_error_message
 from .equiv_errors import EquivError
+from .equiv_flatten import flatten_command
 from .equiv_opaque_interface import (
     PROBE_MODULE,
     Interface,
@@ -35,8 +36,10 @@ from .equiv_opaque_sources import (
     capture_declarations,
     check_declarations,
     frontend_error,
+    isolated_cwd,
     probe_reads,
 )
+from .equiv_opaque_types import refuse_two_state
 from .equiv_yosys import (
     OPAQUE_CUT_READY,
     _port_rename_lines,
@@ -53,12 +56,12 @@ _NO_SAT_MODEL_RE = re.compile(r"No SAT model available for cell (\S+) \((\S+)\)"
 _BLACKBOX_KEYS = ("blackbox_verilog", "blackbox_liberty")
 
 #: A ``request.opaque_cut`` value, matched with :meth:`fullmatch`: a
-#: *flattened* instance name -- simple Verilog identifiers joined by ``.``
-#: (``u_sram``, ``u_a.u_sram``) -- so the value can carry neither a selection
-#: wildcard nor a separator into the ``expose -evert c:<name>`` line it is
-#: written to.
+#: *flattened* instance name -- simple Verilog identifiers joined by ``.`` or
+#: ``/``, the two ``flatten_separator`` values (``u_sram``, ``u_a/u_sram``) --
+#: so the value can carry neither a selection wildcard nor a command separator
+#: into the ``expose -evert c:<name>`` line it is written to.
 _INSTANCE_NAME_RE = re.compile(
-    r"^[A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*)*$"
+    r"^[A-Za-z_][A-Za-z0-9_$]*(?:[./][A-Za-z_][A-Za-z0-9_$]*)*$"
 )
 
 _CUT_ENGINE = "yosys-sequential"
@@ -204,7 +207,7 @@ def plan_opaque_cut(
         raise EquivError(
             f"{CUT_FIELD} must be the flattened instance name of one declared "
             "blackbox instance -- simple Verilog identifiers joined by '.' "
-            '(for example "u_sram" or "u_a.u_sram")'
+            'or \'/\' (for example "u_sram" or "u_a.u_sram")'
         )
     if request_doc.get("engine") != _CUT_ENGINE:
         given = request_doc.get("engine") or 'the default "yosys"'
@@ -256,7 +259,7 @@ def _plan_in(
             # Keep assignments directional until the cut is validated.
             "insbuf",
             "proc -noopt -norom",  # Keep each 'case' recognisable as one.
-            "flatten",
+            flatten_command(side),
             "opt_expr -keepdc t:$meminit*",  # Resolve constant memory init enables.
             "memory_collect",
             "insbuf",  # Include assignments introduced by lowering and flattening.
@@ -273,6 +276,8 @@ def _plan_in(
             lines, _PLAN_NAME, work_dir, timeout_s - elapsed, yosys_binary
         )
         revision.verify(_PLAN_NAME)
+    for label, side in sides.items():
+        refuse_two_state(_side_read_lines(side), logs[label], label)
     if port_map:
         _check_port_map(port_map, originals, sides)
     interfaces = {
@@ -469,7 +474,8 @@ def _run_plan(
     if deps:
         # A verified reread must produce its own dependency evidence.
         _write_script(deps, "")
-    run = _run_yosys_subprocess(script_path, timeout_s, yosys_binary, deps)
+    cwd = isolated_cwd(output_dir)
+    run = _run_yosys_subprocess(script_path, timeout_s, yosys_binary, deps, cwd)
     _write_yosys_log(os.path.join(output_dir, f"{name}.log"), run)
     if run.timed_out:
         raise EquivError(

@@ -14,7 +14,8 @@
   status. The selection is validated against both elaborated
   sides before any proof is built: a missing instance, a different module, a
   module whose `blackbox` attribute is false, a port one side lacks, a
-  direction or elaborated width mismatch, a differing elaborated parameter
+  direction, signedness or elaborated width mismatch, a SystemVerilog
+  two-state type (`bit`, `int`, a plain `enum`), a differing elaborated parameter
   value, an input open on one side only, an instance port wider than its
   declaration, differently numbered port bits, a net with conflicting
   drivers, logic that can feed a macro input or a design output `x` or `z`,
@@ -26,7 +27,10 @@
   Every proof stage uses the same flattened design with the selected pins
   checked after optimization. The run pins its source and auxiliary hashes
   to the validated revision before starting the proof, and records included
-  files in `provenance.input.opaque_cut_inputs`. An output-directory lock protects
+  files in `provenance.input.opaque_cut_inputs`. With a cut, a relative
+  `` `include `` or `$readmem` path resolves from the source's directory, never
+  from the invocation directory, and a nested instance is named with the
+  side's `flatten_separator`. An output-directory lock protects
   proof artifacts and resume records from overlapping runs. The CLI reports
   `outdir_locked` or `outdir_lock_unavailable` for lock failures. Verilog macro ports
   must use a scalar or a directly declared single packed range. Parameter validation uses the

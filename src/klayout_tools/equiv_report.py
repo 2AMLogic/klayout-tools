@@ -9,8 +9,8 @@ facade, which is what broke the ``equiv`` <-> ``equiv_sequential`` import
 cycle. Behaviour and JSON output are unchanged; ``equiv.py`` re-exports every
 name moved here.
 
-The public verification wrappers supply the request loader and proof runner
-to keep this module independent of the equiv facade.
+No ``equiv`` module it imports imports it back: the public verification
+wrappers supply the request loader and proof runner.
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ from ._report_verify import (
 from ._verilog_params import validate_defines, validate_parameters
 from .equiv_aux import _equiv_aux_check, _equiv_aux_provenance
 from .equiv_errors import EquivError
+from .equiv_flatten import flatten_option, separator_checks
 from .equiv_opaque import opaque_cut_checks
 from .equiv_opaque_sources import recorded_input_checks
 from .equiv_pdk import _pdk_provenance_kwargs, _PdkLiberty, _resolve_request_sides
@@ -157,7 +158,7 @@ def _resolve_declarations(
     """The resolved ``liberty_fallback`` / ``blackbox_verilog`` /
     ``blackbox_liberty`` of a side (see :func:`_resolve_side`) -- only the
     ones the request gave, so ``{}`` for a side that declares none."""
-    declared: dict[str, Any] = {}
+    declared = flatten_option(spec, label)
     fallback = spec.get("liberty_fallback")
     if fallback is not None:
         declared["liberty_fallback"] = _resolve_declared_file(
@@ -445,7 +446,7 @@ def check_equiv_report_with(
         for label, side in (("gold", gold), ("gate", gate)):
             checks.append(_side_value_check(committed, label, field, side[field]))
     aux_checks, skipped = _equiv_aux_check(committed, gold, gate)
-    checks.extend(aux_checks)
+    checks.extend(aux_checks + separator_checks(committed, gold, gate))
     checks.extend(
         recorded_input_checks(committed, {"gold": gold, "gate": gate}, request_dir)
     )

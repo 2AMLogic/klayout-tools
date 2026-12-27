@@ -24,6 +24,14 @@ from .equiv_opaque_pins import (
     match_pins,
     pin_states,
 )
+from .equiv_opaque_ports import (
+    match_indices,
+    match_ports,
+    match_signedness,
+    port_indices,
+    port_shapes,
+    signed_ports,
+)
 from .equiv_opaque_sources import VERILOG_ATTRIBUTE
 
 #: The one-cell module the planning pass derives the macro under.
@@ -65,6 +73,7 @@ class Interface:
     #: at the instance's parameter values.
     declared_indices: tuple[tuple[str, int, bool], ...] = ()
     indices: tuple[tuple[str, int, bool], ...] = ()
+    signed_ports: frozenset[str] = frozenset()
 
 
 def probe_source(cell: tuple[str, ...]) -> str:
@@ -136,16 +145,17 @@ def read_side(
     return Interface(
         module=module,
         declared=declared,
-        ports=_port_shapes(ports),
-        top_ports=_port_shapes(top_ports),
+        ports=port_shapes(ports),
+        top_ports=port_shapes(top_ports),
         parameters=parameters,
         pins=pin_states(top_module, connections, declared, opaque),
         outputs=pin_states(top_module, outputs, _widths(outputs), opaque),
         feedback=feedback,
         probe=block if len(block) > 1 or parameters else (),
         from_verilog=VERILOG_ATTRIBUTE in modules[module]["attributes"],
-        declared_indices=_port_indices(ports),
-        indices=_port_indices(ports),
+        declared_indices=port_indices(ports),
+        indices=port_indices(ports),
+        signed_ports=signed_ports(ports),
     )
 
 
@@ -163,7 +173,7 @@ def read_elaboration(
             f"{CUT_FIELD} '{instance}': {label}'s '{side.module}' could not be "
             "elaborated at the instance's parameter values"
         )
-    shapes = _port_shapes(ports)
+    shapes = port_shapes(ports)
     widths = {name: width for name, (_, width) in shapes.items()}
     _refuse_wider(instance, label, side.module, side.declared, widths)
     rtlil = _load_text(rtlil_path, label)
@@ -192,7 +202,8 @@ def read_elaboration(
         ports=shapes,
         parameters=parameters,
         signed=frozenset(signed),
-        indices=_port_indices(ports),
+        indices=port_indices(ports),
+        signed_ports=signed_ports(ports),
     )
 
 
@@ -239,32 +250,21 @@ def matching_interface(
                     f"{label} ('{gold.module}') -- the cut supports input and "
                     "output ports only"
                 )
-    _match_ports(where, gold.ports, gate.ports)
-    _match_ports(f"{where}: top-level interface", gold.top_ports, gate.top_ports)
+    match_ports(where, gold.ports, gate.ports)
+    match_signedness(where, gold.signed_ports, gate.signed_ports)
+    match_ports(f"{where}: top-level interface", gold.top_ports, gate.top_ports)
     if gold.declared != gate.declared:
         raise EquivError(f"{where}: the default widths exposed on gold and gate differ")
     _match_parameters(instance, gold, gate)
-    _match_indices(instance, gold, gate)
+    match_indices(
+        instance,
+        (gold.declared_indices, gate.declared_indices),
+        (gold.indices, gate.indices),
+    )
     match_feedback(instance, gold.feedback, gate.feedback)
     match_pins(instance, gold.ports, gold.pins, gate.pins)
     match_outputs(instance, gold.outputs, gate.outputs)
     return gold.ports
-
-
-def _match_ports(
-    where: str,
-    gold: dict[str, tuple[str, int]],
-    gate: dict[str, tuple[str, int]],
-) -> None:
-    for name in sorted(gold.keys() | gate.keys()):
-        if name not in gold or name not in gate:
-            present, absent = ("gate", "gold") if name in gate else ("gold", "gate")
-            raise EquivError(
-                f"{where}: {present} declares port '{name}', which {absent} does not"
-            )
-        difference = _port_difference(name, gold[name], gate[name])
-        if difference:
-            raise EquivError(f"{where}: {difference}")
 
 
 def _match_parameters(instance: str, gold: Interface, gate: Interface) -> None:
@@ -285,53 +285,6 @@ def _match_parameters(instance: str, gold: Interface, gate: Interface) -> None:
                 f"{CUT_FIELD} '{instance}': parameter '{name}' of '{gold.module}' "
                 "differs in signedness"
             )
-
-
-def _match_indices(instance: str, gold: Interface, gate: Interface) -> None:
-    """Refuse equal-width ports whose bits are numbered differently: pins are
-    paired by position, and a macro names them by index."""
-    for gold_layout, gate_layout in (
-        (gold.declared_indices, gate.declared_indices),
-        (gold.indices, gate.indices),
-    ):
-        for gold_port, gate_port in zip(gold_layout, gate_layout, strict=True):
-            if gold_port != gate_port:
-                raise EquivError(
-                    f"{CUT_FIELD} '{instance}': port '{gold_port[0]}' numbers its "
-                    f"bits differently -- {_shown_index(gold_port)} on gold but "
-                    f"{_shown_index(gate_port)} on gate. Declare the same range "
-                    "on both sides"
-                )
-
-
-def _shown_index(port: tuple[str, int, bool]) -> str:
-    _, offset, ascending = port
-    return f"{'ascending' if ascending else 'descending'} from offset {offset}"
-
-
-def _port_difference(
-    name: str, gold: tuple[str, int], gate: tuple[str, int]
-) -> str | None:
-    """Why the two sides' port ``name`` disagrees -- direction or width -- or
-    ``None`` when they match."""
-    (gold_direction, gold_width), (gate_direction, gate_width) = gold, gate
-    if gold_direction != gate_direction:
-        return (
-            f"port '{name}' is {_article(gold_direction)} on gold but "
-            f"{_article(gate_direction)} on gate"
-        )
-    if gold_width != gate_width:
-        plural = "" if gold_width == 1 else "s"
-        return (
-            f"port '{name}' is {gold_width} bit{plural} wide on gold but "
-            f"{gate_width} on gate"
-        )
-    return None
-
-
-def _article(direction: str) -> str:
-    """``"an input"`` / ``"an output"`` for the direction-mismatch message."""
-    return f"an {direction}" if direction[0] in "aeiou" else f"a {direction}"
 
 
 def _shown_parameter(value: str | None) -> str:
@@ -367,19 +320,6 @@ def _refuse_wider(
 
 def _widths(connections: dict[str, list[Any]]) -> dict[str, int]:
     return {name: len(bits) for name, bits in connections.items()}
-
-
-def _port_shapes(ports: dict[str, Any]) -> dict[str, tuple[str, int]]:
-    return {
-        name: (port["direction"], len(port["bits"])) for name, port in ports.items()
-    }
-
-
-def _port_indices(ports: dict[str, Any]) -> tuple[tuple[str, int, bool], ...]:
-    return tuple(
-        (name, int(port.get("offset", 0)), bool(port.get("upto", 0)))
-        for name, port in sorted(ports.items())
-    )
 
 
 def _opaque_instances(modules: dict[str, Any], top_module: Any) -> str:
@@ -479,7 +419,7 @@ def verify_cut_ports(
     module = _load_modules(path, label).get(top, {})
     if instance in module.get("cells", {}):
         raise EquivError(f"{CUT_FIELD} '{instance}': the cell remains on {label}")
-    exposed = _port_shapes(module.get("ports", {}))
+    exposed = port_shapes(module.get("ports", {}))
     for name, (direction, _) in iface.ports.items():
         pin = f"{instance}.{name}"
         expected = ("output" if direction == "input" else "input", iface.declared[name])

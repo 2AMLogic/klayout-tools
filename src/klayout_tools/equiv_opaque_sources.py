@@ -7,6 +7,7 @@ consume the same preprocessed Verilog compilation units as the flattened design.
 
 from __future__ import annotations
 
+import io
 import os
 import re
 from collections.abc import Iterator
@@ -86,6 +87,34 @@ def check_declarations(
             ) from exc
     if not found:
         raise EquivError(f"{CUT_FIELD}: cannot establish the port layout of '{module}'")
+
+
+def preprocessed_source(log: Path) -> str:
+    """The preprocessed compilation unit recorded in one frontend log."""
+    unit = io.StringIO()
+    try:
+        with log.open(encoding="utf-8") as handle:
+            _capture_unit(handle, unit)
+    except (OSError, UnicodeError) as exc:
+        raise EquivError(f"{CUT_FIELD}: cannot read frontend evidence: {exc}") from exc
+    return unit.getvalue()
+
+
+def isolated_cwd(work_dir: str) -> str:
+    """An empty directory for the planning Yosys runs to start in.
+
+    Yosys looks for a relative `` `include `` or ``$readmem`` file in its
+    working directory before the source's own, so a file in the invocation
+    directory could replace a recorded one without changing anything cheap
+    ``--check`` can see. It is nested so that ``../`` stays inside the private
+    work dir too.
+    """
+    path = os.path.join(work_dir, *["cwd"] * 8)
+    try:
+        os.makedirs(path, exist_ok=True)
+    except OSError as exc:
+        raise EquivError(f"{CUT_FIELD} could not create a work dir: {exc}") from exc
+    return path
 
 
 def _capture_unit(lines: TextIO, out: TextIO | None) -> None:

@@ -243,3 +243,43 @@ def test_merged_leg_reads_body_bias_off_its_own_devices(tmp_path, fake_klayout):
         )
         for net in device["nets"].values():
             assert net in card.split()
+
+
+def test_only_this_subcircuits_instance_names_force_a_card_suffix(tmp_path):
+    """A card is renamed for a clash with another card of the selected
+    subcircuit, not for a node, a comment or another circuit's card."""
+    leg = tmp_path / "leg.spice"
+    leg.write_text(
+        ".SUBCKT CHILD a b\nCa_plc a b 1e-15\n.ENDS CHILD\n"
+        ".SUBCKT TOP a Rbody_dctie body\n"
+        "* Ca_plc is only mentioned here\n"
+        "ra_PLR a body 1\n"
+        ".ENDS TOP\n"
+    )
+    merge_parasitics(
+        str(leg),
+        top="TOP",
+        all_runset_nets=["a", "body"],
+        curated_nets=[{"name": "A", "net_id": 1}, {"name": "vsubs", "net_id": 2}],
+        substrate="vsubs",
+        deck_name="fixture",
+        report_block={
+            "matched": [
+                {"runset": "a", "curated": "A", "cluster_id": 1},
+                {"runset": "body", "curated": "vsubs", "cluster_id": 2},
+            ],
+            "unmatched_runset_nets": [],
+            "disagreements": [],
+        },
+        parasitics={
+            "nets": [
+                {"net": "A", "net_id": 1, "resistance_ohm": 2, "capacitance_ff": 3}
+            ],
+            "substrate_dc_tie": {"nets": [{"net": "vsubs"}], "resistance_ohm": 1e12},
+        },
+    )
+
+    text = leg.read_text()
+    assert "Ra_plr_1 a a__kltph 2\n" in text
+    assert "Ca_plc a__kltph body 3e-15\n" in text
+    assert "Rbody_dctie body 0 1e+12\n" in text
