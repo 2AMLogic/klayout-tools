@@ -436,7 +436,10 @@ def test_cli_text_output_shows_each_count_criterion(tmp_path, capsys):
 @requires_native
 def test_count_example_matches_the_documented_numbers():
     """The exact figures docs/cli/yield.md's count example quotes."""
+    import klt_yield_native
+
     report = run_yield(os.path.join(EXAMPLES, "count-criteria.json"))
+    assert report["source"]["native"]["version"] == klt_yield_native.__version__
     assert report["status"] == "fail"
     (point,) = report["operating_points"]
     assert point["seed"] == 20261219

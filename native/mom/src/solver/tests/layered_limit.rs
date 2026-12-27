@@ -41,7 +41,8 @@ fn fill_with_correction(
     let mut p = DMatrix::<f64>::zeros(n, n);
     for i in 0..n {
         let a = &panels[i];
-        p[(i, i)] = self_term_ln1p_sqrt2() / (std::f64::consts::PI * eps(a) * a.area_um2.sqrt())
+        let (u, v) = rectangle::half_sides(a);
+        p[(i, i)] = greens(a) * rectangle::kernel_average(u, v, 0.0)
             + polar_average(a, &|rho| {
                 correction([a.center[0] + rho, a.center[1], a.center[2]], a.center)
             });
@@ -92,23 +93,27 @@ pub(super) fn square_arc(half: f64, rho: f64) -> f64 {
 
 /// Average of a radial kernel `f(rho)` over the panel in polar
 /// coordinates, `Int f(rho) l(rho) d rho / area`, with `l` the arc of the
-/// circle of radius `rho` inside the equivalent square (a kink at half a
-/// side, so two Gauss-Legendre pieces).
+/// circle of radius `rho` inside the panel's rectangle (a corner at each
+/// half side, so one Gauss-Legendre piece between consecutive breakpoints).
 fn polar_average(panel: &Panel, f: &impl Fn(f64) -> f64) -> f64 {
-    let side = panel.area_um2.sqrt();
-    let piece = |a: f64, b: f64| {
-        let half = 0.5 * (b - a);
+    let (a, b) = rectangle::half_sides(panel);
+    let piece = |lo: f64, hi: f64| {
+        let half = 0.5 * (hi - lo);
         GL8_NODES
             .iter()
             .zip(&GL8_WEIGHTS)
             .map(|(x, w)| {
-                let rho = a + half * (x + 1.0);
-                w * f(rho) * square_arc(0.5 * side, rho)
+                let rho = lo + half * (x + 1.0);
+                w * f(rho) * rectangle::arc(a, b, rho)
             })
             .sum::<f64>()
             * half
     };
-    (piece(0.0, 0.5 * side) + piece(0.5 * side, panel_circumradius_um(panel))) / panel.area_um2
+    [(0.0, a), (a, b), (b, a.hypot(b))]
+        .into_iter()
+        .map(|(lo, hi)| piece(lo, hi))
+        .sum::<f64>()
+        / panel.area_um2
 }
 
 fn worst_relative(a: &[Vec<f64>], b: &[Vec<f64>]) -> f64 {

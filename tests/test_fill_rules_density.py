@@ -1,0 +1,129 @@
+"""``klt fill --rules``: the per-layer minimum and maximum density (issue
+#10983). Every tile counts its clipped area in each window it overlaps, so
+the edge-crossing tests use 4 x 4 um tiles over 5 um windows. The process is
+invented (``tests/helpers/fill_rules_fixture.py``).
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from helpers.fill_rules_fixture import (
+    FIN,
+    FIN_FILL,
+    NO_FILL,
+    corners,
+    density,
+    entry,
+    fill_in,
+    gate_entry,
+    region,
+    rules,
+    run,
+    window,
+    write,
+)
+
+
+def _square(tmp_path, shapes=(), size=1, **limits):
+    """Fill a 10 x 10 um extent of four 5 um windows with ``size`` um tiles;
+    ``(the layer's report entry, the output path)``."""
+    src = write(tmp_path / "in.gds", shapes)
+    path = rules(tmp_path, entry(fill_size_um=size, **limits))
+    out = tmp_path / "out.gds"
+    report = run(src, path, out, extent_um=(0, 0, 10, 10), window_um=5)
+    return report["layers"][0], out
+
+
+def test_a_tile_crossing_window_edges_counts_in_each_and_respects_the_maximum(
+    tmp_path,
+):
+    e, out = _square(tmp_path, size=4, max_density=0.7)
+
+    fill, _ = fill_in(out, FIN_FILL)
+    assert e["fill_shape_count"] == 2
+    assert corners(out, FIN_FILL) == [(0, 0, 4, 4), (4, 4, 8, 8)]
+    densities = [density(fill, x, y, x + 5, y + 5) for y in (0, 5) for x in (0, 5)]
+    assert densities == pytest.approx([0.68, 0.12, 0.12, 0.36])
+    assert max(densities) <= 0.7
+    assert e["density_after"] == {"min": 0.12, "max": 0.68, "mean": 0.32}
+    assert (e["misses"], e["target_reached"]) == ([], True)
+
+
+def test_a_window_already_above_the_maximum_is_a_miss_and_gets_no_fill(tmp_path):
+    e, out = _square(tmp_path, [(FIN, (6, 6, 9, 9))], max_density=0.3)
+
+    fill, _ = fill_in(out, FIN_FILL)
+    assert e["misses"] == [
+        {"window_um": window(5, 5, 10, 10), "missed": "max", "density_after": 0.36}
+    ]
+    assert e["target_reached"] is False
+    assert (fill & region(5, 5, 10, 10)).is_empty()
+    assert e["fill_shape_count"] == 3 * 7
+    assert e["density_after"] == {"min": 0.28, "max": 0.36, "mean": 0.3}
+
+
+def test_drawn_area_counts_toward_the_maximum(tmp_path):
+    e, out = _square(tmp_path, [(FIN, (0, 0, 2, 2))], max_density=0.3)
+
+    assert e["fill_shape_count"] == 3 + 3 * 7
+    assert e["density_after"] == {"min": 0.28, "max": 0.28, "mean": 0.28}
+    assert (e["misses"], e["target_reached"]) == ([], True)
+
+
+def test_a_window_that_cannot_reach_the_minimum_is_a_miss(tmp_path):
+    e, out = _square(tmp_path, size=4, min_density=0.5)
+
+    assert e["fill_shape_count"] == 4
+    assert e["misses"] == [
+        {"window_um": window(5, 5, 10, 10), "missed": "min", "density_after": 0.36}
+    ]
+    assert e["target_reached"] is False
+
+
+def test_fill_stops_once_each_window_reaches_the_minimum(tmp_path):
+    e, out = _square(tmp_path, min_density=0.2)
+
+    assert e["fill_shape_count"] == 4 * 5
+    assert e["density_after"] == {"min": 0.2, "max": 0.2, "mean": 0.2}
+    assert (e["misses"], e["target_reached"]) == ([], True)
+
+
+def test_without_density_limits_every_free_tile_is_used(tmp_path):
+    e, out = _square(tmp_path)
+
+    assert e["fill_shape_count"] == 100
+    assert e["density_after"] == {"min": 1.0, "max": 1.0, "mean": 1.0}
+    assert (e["min_density"], e["max_density"], e["target_reached"]) == (
+        None,
+        None,
+        None,
+    )
+    assert e["misses"] == []
+
+
+def test_misses_are_listed_per_layer_by_window_and_limit(tmp_path):
+    src = write(tmp_path / "in.gds", [(FIN, (6, 6, 9, 9)), (NO_FILL, (0, 20, 10, 30))])
+    path = rules(
+        tmp_path,
+        entry(min_density=0.2, max_density=0.3, exclude_layers=[[90, 5]]),
+        gate_entry(min_density=0.2),
+    )
+    out = tmp_path / "out.gds"
+
+    report = run(src, path, out, extent_um=(0, 0, 10, 30), window_um=5)
+
+    fin, gate = report["layers"]
+    located = [
+        (m["missed"], m["window_um"]["left"], m["window_um"]["bottom"])
+        for m in fin["misses"]
+    ]
+    assert located == [
+        ("max", 5, 5),
+        ("min", 0, 20),
+        ("min", 5, 20),
+        ("min", 0, 25),
+        ("min", 5, 25),
+    ]
+    assert fin["target_reached"] is False
+    assert (gate["misses"], gate["target_reached"]) == ([], True)

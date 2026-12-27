@@ -25,9 +25,8 @@ Semantics, per named drawing layer:
   added window by window (deterministic lower-left order) until the window
   reaches the target or runs out of candidates.
 
-GDSII and OASIS are the recommended output formats. Magic output is
-refused because KLayout writes one file per cell and can overwrite
-existing cell files beside the output path (issue #10748).
+A process without a table is served by ``klt fill --rules``
+(:mod:`fill_rules`), which shares the helpers here.
 """
 
 from __future__ import annotations
@@ -142,13 +141,11 @@ def _area(region: Any) -> int:
 def _density_stats(
     kdb: Any, bounds: Any, covered: Any, windows: list[Any]
 ) -> dict[str, Any]:
-    values: list[float] = []
-    for win in windows:
-        win_region = kdb.Region(win) & bounds
-        denom = _area(win_region)
-        if denom == 0:
-            continue
-        values.append(_area(covered & win_region) / denom)
+    return _density_stats_of(_per_window(kdb, bounds, covered, windows))
+
+
+def _density_stats_of(values: list[float]) -> dict[str, Any]:
+    """``min``/``max``/``mean`` of a list of window densities."""
     if not values:
         return {"min": 0.0, "max": 0.0, "mean": 0.0}
     return {
@@ -329,6 +326,61 @@ def _fill_layer(
     return report, fill_lay, chosen
 
 
+def _require_safe_output(layout_path: str, output_path: str) -> None:
+    """Refuse a Magic (issue #10748) or input-naming (#10764) ``output_path``."""
+    if problem := magic_output_problem(output_path):
+        raise FillError(problem)
+    require_distinct_output(
+        layout_path,
+        output_path,
+        FillError,
+        "--output must differ from the input: klt fill writes a new layout, "
+        "it never modifies the input",
+    )
+
+
+def _load_scene(
+    layout_path: str,
+    top: str | None,
+    boundary: str | None,
+    extent_um: tuple[float, float, float, float] | None,
+) -> tuple[Any, Any, float, Any, Any]:
+    """``(layout, kdb, dbu, top_cell, bounds)``: the layout read, its top cell
+    and the merged fill boundary region."""
+    layout = load_layout(layout_path, FillError)
+    import klayout.db as kdb
+
+    dbu = layout.dbu
+    top_cell = resolve_top_cell(layout, top, FillError, path=layout_path)
+    bounds = _boundary_region(kdb, layout, top_cell, boundary, extent_um, dbu)
+    bounds.merge()
+    return layout, kdb, dbu, top_cell, bounds
+
+
+def _exclusion_region(kdb: Any, exclude_um: Any, dbu: float) -> Any:
+    """The caller's exclusion boxes (um) as a merged region."""
+    blocked = kdb.Region()
+    for box in exclude_um or []:
+        blocked.insert(clip_box(kdb, box, dbu))
+    blocked.merge()
+    return blocked
+
+
+def _write_fill(
+    layout: Any,
+    top_cell: Any,
+    new_shapes: list[tuple[Any, list[Any]]],
+    output_path: str,
+) -> None:
+    """Insert each layer's fill boxes into ``top_cell`` and write the layout."""
+    for fill_lay, chosen in new_shapes:
+        index = layout.layer(*fill_lay)
+        shapes = top_cell.shapes(index)
+        for box in chosen:
+            shapes.insert(box)
+    write_layout(layout, output_path, FillError)
+
+
 def run_fill(
     layout_path: str,
     pdk: str,
@@ -361,13 +413,15 @@ def run_fill(
             ],
         }
 
-    The name of ``output_path`` selects the stream format. Use ``.gds`` for
-    GDSII or ``.oas`` for OASIS. A name that selects KLayout's Magic writer
-    (such as ``.mag``, ``.MAG`` or ``.mag.gz``) raises :class:`FillError` before
-    the input is read.
+    The name of ``output_path`` selects the format; ``.gds`` (GDSII) and
+    ``.oas`` (OASIS) are recommended. A Magic name (``.mag``, ``.mag.gz``) is
+    refused before the input is read, since its cell files can overwrite others.
 
     ``spacing_um`` is required: no PDK fill-to-drawing spacing is encoded in
     this repo with a citable source.
+
+    This is the built-in ``--pdk`` path; a process without a table goes
+    through :func:`fill_rules.run_fill_rules`.
 
     Raises :class:`FillError` before the input is read when ``output_path``
     names the file of ``layout_path``: the same path, another spelling or a
@@ -378,24 +432,11 @@ def run_fill(
     table, spacing, window, size, gap = _validate_params(
         pdk, layers, spacing_um, window_um, fill_size_um, fill_gap_um, target_density
     )
-    problem = magic_output_problem(output_path)
-    if problem:
-        raise FillError(problem)
-    require_distinct_output(
-        layout_path,
-        output_path,
-        FillError,
-        "--output must differ from the input: klt fill writes a new layout, "
-        "it never modifies the input",
+    _require_safe_output(layout_path, output_path)
+
+    layout, kdb, dbu, top_cell, bounds = _load_scene(
+        layout_path, top, boundary, extent_um
     )
-
-    layout = load_layout(layout_path, FillError)
-    import klayout.db as kdb
-
-    dbu = layout.dbu
-    top_cell = resolve_top_cell(layout, top, FillError, path=layout_path)
-    bounds = _boundary_region(kdb, layout, top_cell, boundary, extent_um, dbu)
-    bounds.merge()
 
     size_dbu = round(size / dbu)
     pitch_dbu = size_dbu + round(gap / dbu)
@@ -404,9 +445,7 @@ def run_fill(
     if size_dbu <= 0 or window_dbu <= 0:
         raise FillError("--fill-size/--window too small to represent at this dbu")
 
-    blocked = kdb.Region()
-    for box in exclude_um or []:
-        blocked.insert(clip_box(kdb, box, dbu))
+    blocked = _exclusion_region(kdb, exclude_um, dbu)
     for marker in _EXCLUDE_MARKERS[pdk]:
         blocked += _layer_region(kdb, layout, top_cell, marker)
     blocked.merge()
@@ -430,13 +469,7 @@ def run_fill(
         reports.append(report)
         new_shapes.append((fill_lay, chosen))
 
-    for fill_lay, chosen in new_shapes:
-        index = layout.layer(*fill_lay)
-        shapes = top_cell.shapes(index)
-        for box in chosen:
-            shapes.insert(box)
-
-    write_layout(layout, output_path, FillError)
+    _write_fill(layout, top_cell, new_shapes, output_path)
 
     return {
         "schema_version": 1,

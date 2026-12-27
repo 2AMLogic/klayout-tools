@@ -1,14 +1,16 @@
-"""Presence-only ``hygiene`` entries (issue #5615).
+"""Presence-only inventory entries (issues #5615, #11189).
 
 A ``{"path", "attest": "presence"}`` entry omits ``content_hash`` from its
 ``present`` check, so editing the file is neither ``--check`` drift nor a
-``stale_evidence`` manifest row. The option is item 10 ``hygiene`` only.
+``stale_evidence`` manifest row. The option is accepted on item 10
+``hygiene`` and on item 9 ``documentation``.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -21,6 +23,7 @@ from klayout_tools.signoff_attest import (
     check_attestation,
     render_envelope,
 )
+from klayout_tools.signoff_bound_by import bound_by
 
 _OK = [sys.executable, "-c", "import sys; sys.exit(0)"]
 
@@ -113,9 +116,9 @@ def test_presence_entry_still_fails_on_a_missing_file(tmp_path):
     assert envelope["status"] == "fail"
 
 
-def _committed(repo: Path, inventory: str) -> str:
-    path = repo / "evidence" / "item10.json"
-    path.write_text(render_envelope(build_attestation(10, inventory)))
+def _committed(repo: Path, inventory: str, item: int = 10) -> str:
+    path = repo / "evidence" / f"item{item}.json"
+    path.write_text(render_envelope(build_attestation(item, inventory)))
     return str(path)
 
 
@@ -203,7 +206,8 @@ def test_presence_refused_on_item1_sources(tmp_path):
         sources=[{"path": "tb.spice", "attest": "presence"}],
         derived=[],
     )
-    with pytest.raises(AttestationError, match="item 10 'hygiene'"):
+    needle = "item 10 'hygiene' or item 9 'documentation'"
+    with pytest.raises(AttestationError, match=needle):
         build_attestation(1, inventory)
 
 
@@ -254,3 +258,175 @@ def test_escape_and_symlink_refused_through_the_mapping_form(tmp_path):
         build_attestation(
             10, _hygiene_inv(repo, [{"path": "link.md", "attest": "presence"}])
         )
+
+
+# --- item 9 documentation (issue #11189) ------------------------------------ #
+
+_PINS = {"pdk": {"name": "sky130A", "revision": "abc"}, "tools": {"ngspice": "42"}}
+_PRESENT_README = {"path": "README.md", "attest": "presence"}
+
+
+def _doc_inv(repo: Path, documentation=None, **fields) -> str:
+    """An item-9 inventory; ``documentation=None`` omits the field."""
+    if documentation is not None:
+        fields["documentation"] = documentation
+    return _inv(
+        repo,
+        item=9,
+        testbenches=["tb.spice"],
+        cold_start={"argv": _OK},
+        pins=_PINS,
+        **fields,
+    )
+
+
+def test_presence_documentation_binds_existence_only(tmp_path):
+    repo = _repo(tmp_path)
+
+    envelope = build_attestation(9, _doc_inv(repo, [_PRESENT_README]))
+
+    assert envelope["status"] == "pass"
+    assert _checks(envelope)["README.md"] == {
+        "check": "present",
+        "role": "documentation",
+        "path": "README.md",
+        "passed": True,
+        "attest": "presence",
+    }
+    assert "content_hash" in _checks(envelope)["tb.spice"]
+
+
+def test_presence_documentation_survives_an_edit_but_not_a_deletion(tmp_path):
+    repo = _repo(tmp_path)
+    inventory = _doc_inv(repo, [_PRESENT_README])
+    committed = _committed(repo, inventory, item=9)
+
+    (repo / "README.md").write_text("# readme, edited\n")
+    edited = check_attestation(9, inventory, committed)
+    assert edited["status"] == "match", edited.get("drift")
+
+    (repo / "README.md").unlink()
+    deleted = check_attestation(9, inventory, committed)
+    assert deleted["status"] != "match"
+    assert deleted["fresh_status"] == "fail"
+
+
+def test_bare_string_documentation_is_content_hashed(tmp_path):
+    repo = _repo(tmp_path)
+    inventory = _doc_inv(repo, ["README.md"])
+    committed = _committed(repo, inventory, item=9)
+    digest = hashlib.sha256(b"# readme\n").hexdigest()
+
+    assert _checks(build_attestation(9, inventory))["README.md"] == {
+        "check": "present",
+        "role": "documentation",
+        "path": "README.md",
+        "passed": True,
+        "content_hash": f"sha256:{digest}",
+    }
+    (repo / "README.md").write_text("# readme, edited\n")
+    result = check_attestation(9, inventory, committed)
+    assert result["status"] != "match"
+    assert any(e["field"].endswith(".content_hash") for e in result["drift"])
+
+
+def test_item9_without_documentation_adds_no_check(tmp_path):
+    repo = _repo(tmp_path)
+
+    envelope = build_attestation(9, _doc_inv(repo))
+
+    checks = envelope["attestation"]["checks"]
+    assert [(c["check"], c["role"]) for c in checks] == [
+        ("present", "testbench"),
+        ("command", "cold_start"),
+        ("dependency_binding", "testbench"),
+        ("pin", "pdk"),
+        ("pin", "tools"),
+    ]
+    assert envelope["attestation"]["check_count"] == 5
+
+
+@pytest.mark.parametrize(
+    ("entry", "status"), [("README.md", "unmet"), (_PRESENT_README, "met")]
+)
+def test_manifest_row_after_editing_the_documentation(tmp_path, entry, status):
+    repo = _repo(tmp_path)
+    inventory = _doc_inv(repo, [entry])
+    envelope_path = _committed(repo, inventory, item=9)
+    digest = hashlib.sha256(Path(inventory).read_bytes()).hexdigest()
+    manifest = {
+        "block": "demo",
+        "kind": "analog",
+        "evidence": {"9": {"file": envelope_path, "content_hash": f"sha256:{digest}"}},
+    }
+
+    def row() -> dict:
+        report = build_tier_report(manifest, repo_root=str(repo))
+        return next(i for i in report["items"] if i["id"] == 9)
+
+    assert row()["status"] == "met"
+    (repo / "README.md").write_text("# readme, edited\n")
+    assert row()["status"] == status
+
+
+def test_documentation_takes_a_glob_entry(tmp_path):
+    repo = _repo(tmp_path)
+    for args in (["init", "-q"], ["add", "-A"]):
+        subprocess.run(["git", "-C", str(repo), *args], check=True)
+
+    envelope = build_attestation(
+        9, _doc_inv(repo, [{"glob": "*.md"}], schema_version=2)
+    )
+
+    roles = {path: c["role"] for path, c in _checks(envelope).items()}
+    assert roles == {
+        "tb.spice": "testbench",
+        "CLAUDE.md": "documentation",
+        "README.md": "documentation",
+    }
+
+
+@pytest.mark.parametrize(
+    ("documentation", "needle"),
+    [
+        (
+            [{"path": "README.md", "attest": "yaml"}],
+            "only accepted on an item 10 'hygiene' entry --",
+        ),
+        ([], "is empty"),
+        ("README.md", "must be a list"),
+        (["tb.spice"], "more than once"),
+    ],
+)
+def test_malformed_documentation_is_refused(tmp_path, documentation, needle):
+    repo = _repo(tmp_path)
+    with pytest.raises(AttestationError, match=needle):
+        build_attestation(9, _doc_inv(repo, documentation))
+
+
+def test_documentation_is_an_item9_field_only(tmp_path):
+    repo = _repo(tmp_path)
+    inventory = _inv(repo, hygiene=["CLAUDE.md"], documentation=["README.md"])
+    with pytest.raises(AttestationError, match="unknown field"):
+        build_attestation(10, inventory)
+
+
+def test_bound_by_reports_documentation_entries_with_their_mode(tmp_path):
+    repo = _repo(tmp_path)
+    _doc_inv(
+        repo,
+        [_PRESENT_README, "CLAUDE.md", {"path": "bad.yml", "attest": "yaml"}],
+    )
+
+    result = bound_by(
+        ["README.md", "CLAUDE.md", "bad.yml"], root=str(repo), tracked=["inv.json"]
+    )
+
+    assert [
+        (r["path"], r["t1_item"], r["lists"], r["mode"]) for r in result["bound_by"]
+    ] == [
+        ("README.md", 9, ["documentation"], "presence"),
+        ("CLAUDE.md", 9, ["documentation"], "content"),
+        # --attest refuses 'yaml' here, so an edit is reported as drift.
+        ("bad.yml", 9, ["documentation"], "content"),
+    ]

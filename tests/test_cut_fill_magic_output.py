@@ -24,6 +24,7 @@ from klayout_tools._c_stdout import magic_output_problem
 from klayout_tools.cli import main
 from klayout_tools.cut import CutError, run_cut
 from klayout_tools.fill import FillError, run_fill
+from klayout_tools.fill_rules import run_fill_rules
 
 #: The issue's layers: `run_cut` removes `1/0` from `TOP`, and `run_fill`
 #: fills the sky130 `met1` drawing layer `68/20` onto `36/28`.
@@ -238,6 +239,41 @@ def test_a_name_klayout_does_not_resolve_to_magic_is_written(tmp_path, verb, nam
     run(source, output)
 
     assert output.read_bytes().startswith(_GDS2_HEADER)
+
+
+@pytest.mark.parametrize("source_kind", ["gds_input", "missing_input"])
+@pytest.mark.parametrize("name", _MAGIC_NAMES)
+def test_fill_rules_refuses_magic_output_and_nothing_changes(
+    tmp_path, capfd, name, source_kind
+):
+    """`klt fill --rules` writes the layout through its own path, which refuses
+    the same names before it reads the input."""
+    source, output = _place(tmp_path, source_kind, name, "beside_input", True)
+    rules = tmp_path / "rules.json"
+    rule = {
+        "layer": list(_DRAWN),
+        "fill_layer": list(_FILL),
+        "spacing_um": 0.5,
+        "fill_size_um": 1.0,
+    }
+    rules.write_text(json.dumps({"layers": [rule]}), encoding="utf-8")
+    before = _tree(tmp_path)
+
+    with pytest.raises(FillError) as excinfo:
+        run_fill_rules(str(source), str(rules), str(output), extent_um=(0, 0, 60, 60))
+
+    message = str(excinfo.value)
+    assert str(output) in message
+    _assert_names_the_alternatives(message)
+    assert _tree(tmp_path) == before
+
+    argv = ["fill", str(source), "--rules", str(rules), "--extent", "0,0,60,60"]
+    assert main([*argv, "-o", str(output), "--format", "json"]) == 1
+
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    assert json.loads(captured.err)["error"] == {"command": "fill", "message": message}
+    assert _tree(tmp_path) == before
 
 
 # --- Library: the shared check ------------------------------------------------
