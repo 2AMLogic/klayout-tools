@@ -1,19 +1,9 @@
 """Pre-composed deck transport for ``klt sim`` (issue #2804).
 
-`klt sim`'s ``remote`` and ``batch`` backends only accept a `klt sim`
-*request* -- klt composes the corner wrapper itself from ``corners.*``,
-``analysis`` and ``measurements[]``. This module is the other half of the
-contract: a caller whose own harness has **already composed** its per-corner
-decks (PDK ``.lib`` section selection, derived ``.meas`` expressions,
-per-point ``.param`` s, ``.save`` retention lists) hands klt the deck list
-and gets back each deck's raw stdout/stderr and declared output files from
-the same off-host capacity. klt supplies the *transport*, never the corner
-engine: decks are executed verbatim -- no corner expansion, no deck
-composition, no measurement parsing, no pass/fail grading of the circuit.
-
-A request carrying a ``decks`` list is a **deck-list request**; every other
-`klt sim` request keeps its corner meaning unchanged (see ``sim.py``'s
-detection in ``run_sim``). The same four backends accept it:
+A request with a ``decks`` list supplies complete decks for execution. klt
+runs them verbatim and returns the raw streams and declared output files.
+Corner requests instead use the wrapper composed by :mod:`sim`. Deck lists
+support the same four backends:
 
 - ``local`` runs the units sequentially in this process;
 - ``local-parallel`` runs them across a bounded worker pool (the same
@@ -21,7 +11,7 @@ detection in ``run_sim``). The same four backends accept it:
   ``$KLT_SIM_MAX_WORKERS`` cap);
 - ``remote`` provisions one EC2 instance (``models.pdk`` selects the AMI,
   exactly as for corners) and pushes the deck closure over SSH/SCP;
-- ``batch`` submits one S3 job contract to 2am's EDA fleet.
+- ``batch`` submits one or more jobs to 2am's EDA fleet.
 
 The off-host dispatch is the same "the worker runs a plain ``klt sim
 ... --backend local-parallel`` invocation" shape the corner backends use --
@@ -1475,6 +1465,13 @@ def _run_decks_offhost(
     """The ``remote`` / ``batch`` leg of :func:`run_deck_request`."""
     from .sim import apply_engine_host
 
+    if backend == "batch":
+        from . import sim_decks_jobs
+
+        submitted = [] if attach_job_id else units
+        sim_decks_jobs.refuse_record_collisions(
+            outdir, submitted, report_out, submit_only
+        )
     if backend == "remote":
         files, worker_request = stage_deck_job(request, request_dir=request_dir)
         report = _run_decks_remote(request, files, worker_request, outdir=outdir)
@@ -1508,13 +1505,13 @@ def _run_decks_offhost(
         report = run_pending(
             request,
             pending,
-            resume=resume,
             capacity_retries=capacity_retries,
             request_dir=request_dir,
             backend=backend,
             outdir=outdir,
             ngspice_binary=ngspice_binary,
             capacity_wait_flag=capacity_wait_flag,
+            resume=resume,
         )
     # An older worker can return a complete report with paths alone.
     for result in report.get("units", []):
@@ -1560,7 +1557,9 @@ def run_deck_request(
     ``resume`` (``local``/``local-parallel``/``batch``; issue #3957) skips
     every unit whose ``<outdir>/<id>/unit.json`` completion record matches
     the unit's current key and still verifies on disk, and reports it with
-    ``resumed: true``; the rest run as usual.
+    ``resumed: true``; the rest run as usual. On ``batch`` a unit that a
+    recorded job may still be running is collected from that job instead of
+    submitted again (:mod:`sim_decks_reattach`, issue #10669).
 
     Batch ``submit_only`` returns a receipt for later ``attach_job_id``
     collection (#3958, #9978). ``report_out`` is the caller's receipt path,

@@ -213,7 +213,8 @@ def advance_entry(entry: dict[str, Any], phase: str) -> dict[str, Any] | None:
         return {**entry, **evidence} if evidence else None
     updated = {**entry, "state": state, **evidence}
     field = stamps[state]
-    if entry.get(field) is None:
+    # The latest paid attempt: --resume measures its grace from it (#10669).
+    if state == "launching" or entry.get(field) is None:
         updated[field] = datetime.now(timezone.utc).isoformat()
     return updated
 
