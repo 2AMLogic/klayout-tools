@@ -2410,7 +2410,9 @@ from the command's identity line. So a retry cannot change `capacity`,
 `job_timeout_s` once a job is uploaded
 (`error.code: "resume_fingerprint_mismatch"`, naming the differing fields).
 Scheduling settings such as the cap, the capacity wait and the split size may
-change.
+change. After a compatible change, `--attach` and `--resume` use each reused
+job's original submission identity to verify any corner results it wrote
+before timing out. Jobs uploaded by the retry use their own identity.
 `--attach <manifest_path>` accepts a cap below the recorded shard count and
 uses it to limit how many jobs it collects concurrently.
 
@@ -2430,8 +2432,11 @@ also checks each recorded job's staged inputs, including model dependencies.
 While any job of the plan exists, a digest recorded for a pending shard whose
 `job.json` was never uploaded binds too; such a shard without a digest is staged
 like a new one. A submit that has shards to upload reads every shard's inputs
-twice, so an edit between two reads is refused and one receipt never combines
-revisions. Restore the original inputs if they changed. For older maps that lack this
+twice when staging models, so one receipt cannot combine different revisions.
+All new upload copies are prepared locally before the submit replaces run
+state or sends any inputs. If a checked file changes during staging, the
+submit refuses and leaves the previous map and completion record available.
+Restore the original inputs if they changed. For older maps that lack this
 evidence, collect the existing jobs with `--attach` or submit into a distinct
 `-o` directory. Submit, attach and resume all check the resolved jobs prefix,
 region, profile and bucket before using recorded jobs. An older map

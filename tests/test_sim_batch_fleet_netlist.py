@@ -293,18 +293,23 @@ def test_submit_retry_verifies_the_staged_model_closure(
         if not edit_during_submit and uploads:
             raise sb.BatchError("interrupted before second upload")
         submit_job(*args, **kwargs)
-        if edit_during_submit:
+        if edit_during_submit and len(uploads) == 1:
             model.write_bytes(b".param shared=2\n")
 
     with monkeypatch.context() as interrupted:
         interrupted.setattr(sb, "submit_job", first_upload)
+        if edit_during_submit:
+            assert main(submit) == 0
+            receipt = json.loads(capsys.readouterr().out)
+            jobs = [shard["job_id"] for shard in receipt["shards"]]
+            assert [uploads[job][1]["shared.spice"] for job in jobs] == [
+                model_bytes
+            ] * 2
+            assert len(runner.argvs_matching("launch", "--apply")) == 2
+            return
         assert main(submit) == 1
     error = _cli_error(capsys)
-    if edit_during_submit:
-        assert error["code"] == sb.BATCH_SHARD_MANIFEST_CODE
-        assert "changed after it was checked" in error["message"]
-    else:
-        assert "interrupted before second upload" in error["message"]
+    assert "interrupted before second upload" in error["message"]
     path = tmp_path / "out" / sb.BATCH_SHARDS_FILENAME
     before = path.read_bytes()
     entries = json.loads(before)["shards"]

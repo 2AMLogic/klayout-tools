@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Callable, Collection
+import tempfile
+from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
 from typing import Any
@@ -15,6 +16,7 @@ from typing import Any
 from . import (
     remote_transport,
     sim_batch,
+    sim_batch_corner_recovery,
     sim_batch_shard_map,
     sim_batch_transport,
     sim_staging,
@@ -86,10 +88,9 @@ def uploaded_unlaunched(
 
 def prepare_model_uploads(
     path: str,
-    reusable: dict[str, dict[str, Any]],
-    pending: dict[str, dict[str, Any]],
+    entries: sim_batch._ShardEntries,
+    new_uploads: set[str],
     prepare: Callable[[int, str], BatchJobSpec],
-    never_uploaded: Collection[str] = (),
 ) -> dict[int, BatchJobSpec]:
     """Seal every shard and verify its inputs before publishing the plan.
 
@@ -101,8 +102,7 @@ def prepare_model_uploads(
     copies against this check.
     """
     uploads: dict[int, BatchJobSpec] = {}
-    entries = {**reusable, **pending}
-    jobs = set(reusable) - set(never_uploaded)
+    jobs = entries.keys() - new_uploads
 
     def refusal(index: int, remedy: str) -> SimError:
         return SimError(
@@ -121,7 +121,7 @@ def prepare_model_uploads(
                 "restore the original inputs, collect the recorded jobs with "
                 "--attach, or use a distinct -o directory",
             )
-        if entry.get("state") == "pending":
+        if key in new_uploads:
             uploads[index] = spec
         entry["inputs_sha256"] = digest
     if uploads and len(entries) > 1:
@@ -352,11 +352,13 @@ def submit_batch_shards(
             request_dir=request_dir,
         )
 
-    model_uploads: dict[int, BatchJobSpec] = {}
+    upload_copies: dict[int, tuple[BatchJobSpec, str]] = {}
     uploaded: dict[str, str] = {}
 
     def admit(
-        reusable: sim_batch._ShardEntries, pending: sim_batch._ShardEntries
+        staging: str,
+        reusable: sim_batch._ShardEntries,
+        pending: sim_batch._ShardEntries,
     ) -> None:
         uploaded.update(uploaded_unlaunched(reusable, config, runner=runner))
         verify_uploaded_contracts(
@@ -368,36 +370,60 @@ def submit_batch_shards(
             prepare=prepare if manifest.request_changed else None,
             runner=runner,
         )
-        if sim_staging.stage_model_inputs_requested(request):
-            never_uploaded = {
-                key
-                for key, entry in reusable.items()
-                if entry.get("state") == "pending" and key not in uploaded
+        entries = {**reusable, **pending}
+        new_uploads = {
+            key
+            for key, entry in entries.items()
+            if entry.get("state") == "pending" and key not in uploaded
+        }
+        specs = (
+            prepare_model_uploads(manifest.path, entries, new_uploads, prepare)
+            if sim_staging.stage_model_inputs_requested(request)
+            else {
+                int(key): prepare(int(key), entries[key]["job_id"])
+                for key in new_uploads
             }
-            model_uploads.update(
-                prepare_model_uploads(
-                    manifest.path, reusable, pending, prepare, never_uploaded
-                )
+        )
+        # Verify the private copies that S3 will actually receive for every
+        # new upload. A local failure must leave the completed run recoverable.
+        for index, spec in sorted(specs.items()):
+            root = sim_batch_transport.stage_job_inputs(
+                spec, os.path.join(staging, str(index))
             )
+            upload_copies[index] = (spec, root)
+            entries[str(index)].pop(sim_batch_corner_recovery.SUBMISSION_FIELD, None)
         discard_record(os.path.dirname(manifest.path))
 
-    sim_batch._prerecord_shards(manifest, shards, before_publish=admit)
+    with tempfile.TemporaryDirectory(prefix="klt-batch-shards-") as staging:
+        sim_batch._prerecord_shards(
+            manifest, shards, before_publish=partial(admit, staging)
+        )
+        return _dispatch_shards(
+            config, manifest, shards, unit_starts, upload_copies, runner
+        ), manifest.path
+
+
+def _dispatch_shards(
+    config: sim_batch.BatchConfig,
+    manifest: sim_batch._ShardManifest,
+    shards: list[list[CornerPoint]],
+    unit_starts: list[int],
+    upload_copies: dict[int, tuple[BatchJobSpec, str]],
+    runner: remote_transport.CommandRunner | None,
+) -> list[dict[str, Any]]:
+    """Dispatch a published plan with every new upload already staged locally."""
     identities: list[dict[str, Any]] = []
     with sim_batch_transport.scope_sharded_metadata_env():
-        for index, points in enumerate(shards):
-            job_id = manifest.planned_job_id(index)
-            if job_id is not None:
-                state = "pending"
-            else:
-                prior = manifest.prior[str(index)]
-                job_id = str(prior["job_id"])
-                state = str(prior.get("state") or "launched")
-                if state == "pending" and str(index) in uploaded:
-                    state = "submitted"
-                    manifest.mark(index, "submitted")
+        for entry in manifest._merged_entries():
+            index = int(entry["index"])
+            job_id = str(entry["job_id"])
+            state = str(entry.get("state") or "launched")
             if state == "pending":
-                spec = model_uploads.pop(index, None) or prepare(index, job_id)
-                sim_batch.submit_job(config, job_id, spec, runner=runner)
+                if index in upload_copies:
+                    spec, root = upload_copies[index]
+                    sim_batch.submit_job(
+                        config, job_id, spec, runner=runner, staged_inputs_root=root
+                    )
                 manifest.mark(index, "submitted")
                 state = "submitted"
             if state == "submitted":
@@ -420,7 +446,7 @@ def submit_batch_shards(
                     "job_id": job_id,
                     "job_uri": sim_batch.job_uri(config, job_id),
                     "unit_start": unit_starts[index],
-                    "unit_count": len(points),
+                    "unit_count": len(shards[index]),
                 }
             )
-    return identities, manifest.path
+    return identities

@@ -32,13 +32,15 @@
   uploaded job's `job.json` (capacity, image profile, runner version check,
   launch limit or job bound) differs from what it would upload. A failed
   `job.json` read is retried for transient credential failures and keeps its
-  own error code.
+  own error code. When scheduling settings change, each reused job keeps the
+  identity needed to recover its completed corners after a job timeout.
   Submit, attach and resume verify the jobs prefix, region, profile and
   bucket before using recorded jobs. The map stores the bucket as
   `bucket_sha256`.
   A refused `--submit-only` leaves the finished run's `batch-complete.json` in
-  place, so the next `--resume` still submits nothing; the record is dropped
-  only once the new jobs are about to be uploaded. A shard map whose recorded
+  place, so the next `--resume` still submits nothing. A corner split prepares
+  and verifies all local upload copies before publishing its map or dropping
+  the record. A shard map whose recorded
   job ID is not a non-empty string of `[A-Za-z0-9._-]`, or that repeats a
   shard index or job ID, is refused as unreadable, before anything is collected
   or launched or the map rewritten.

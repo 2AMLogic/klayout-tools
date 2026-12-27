@@ -1901,6 +1901,7 @@ def _recover_failed_job_corners(
     artifacts_dir: str | None,
     client_netlist: str,
     include_sources: Callable[[], dict[str, str]],
+    recorded_submission: object,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Collect outputs once. Recover verified corners on a ceiling kill and
     describe the remaining units using the job failure and its log evidence."""
@@ -1936,7 +1937,10 @@ def _recover_failed_job_corners(
                     measurements_spec,
                     cache(
                         lambda: corner_recovery.job_identity(
-                            job_id, request, expected_inputs()
+                            job_id,
+                            request,
+                            expected_inputs(),
+                            recorded=recorded_submission,
                         )
                     ),
                     artifacts_dir=artifacts_dir,
@@ -2459,6 +2463,7 @@ def _run_batch_job(
     launch_kwargs: dict[str, Any] | None = None,
     on_state: Callable[[str], None] | None = None,
     admit_dispatch: Callable[[], None] | None = None,
+    recorded_submission: object = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """Submit and collect one corner job, either standalone or part of a fleet run.
 
@@ -2547,6 +2552,7 @@ def _run_batch_job(
             attach=True,
             on_state=on_state,
             capacity_wait=observed,
+            recorded_submission=recorded_submission,
         )
     spec = _prepare_batch_job_spec(
         request,
@@ -2653,6 +2659,7 @@ def _poll_and_collect(
     attach: bool = False,
     on_state: Callable[[str], None] | None = None,
     capacity_wait: CapacityWaitObserved | None = None,
+    recorded_submission: object = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """The wait-and-collect tail shared by a fresh submit and ``--attach``.
 
@@ -2729,6 +2736,7 @@ def _poll_and_collect(
             artifacts_dir=artifacts_dir if keep_artifacts else None,
             client_netlist=client_netlist,
             include_sources=include_sources,
+            recorded_submission=recorded_submission,
         )
         return (
             failed_corners,
@@ -3206,6 +3214,11 @@ class _BatchFleetRun:
                 shard_config, _RESUME_INTERRUPTED_GRACE_S
             )
         try:
+            recorded = (
+                self.manifest.prior.get(str(index), {})
+                if self.manifest is not None
+                else {}
+            )
             result = _run_batch_job(
                 config=shard_config,
                 job_id=job_id,
@@ -3231,6 +3244,11 @@ class _BatchFleetRun:
                 launch_kwargs=self._launch_kwargs(shard_config, index),
                 admit_dispatch=self.version_refusal.admit,
                 captured_netlist=None if attach else self.captured_netlist,
+                recorded_submission=(
+                    recorded.get(corner_recovery.SUBMISSION_FIELD)
+                    if recorded.get("job_id") == job_id
+                    else None
+                ),
             )
             return _require_shard_environment(result)
         except BatchError as exc:

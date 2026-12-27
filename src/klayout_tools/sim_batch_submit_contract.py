@@ -8,9 +8,10 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 
-from . import remote_transport, sim_batch
+from . import remote_transport, sim_batch, sim_batch_corner_recovery, sim_batch_receipt
 from .sim_batch_contract_spec import BatchJobSpec
 from .sim_batch_corner_recovery import IDENTITY_ENV
 from .sim_batch_knobs import DEFAULT_BATCH_CAPACITY
@@ -102,8 +103,9 @@ def verify_uploaded_contracts(
             )
         if prepare is None:
             continue
+        spec = prepare(int(key), job_id)
         old = _settings(contract)
-        new = _settings(config.job_document(prepare(int(key), job_id)))
+        new = _settings(config.job_document(spec))
         changed = sorted(k for k in {*old, *new} if old.get(k) != new.get(k))
         if changed:
             raise SimError(
@@ -113,3 +115,8 @@ def verify_uploaded_contracts(
                 "distinct -o directory",
                 code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
             )
+        sim_batch_corner_recovery.retain_submission(
+            reusable[key],
+            contract.get("cmd"),
+            partial(sim_batch_receipt.submitted_digests, spec),
+        )

@@ -11,13 +11,13 @@ from pathlib import Path
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim
+from klayout_tools import sim, sim_batch_transport
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_async as sba
 from klayout_tools.cli import main
 from klayout_tools.sim import SimError
 from klayout_tools.sim_batch_complete import COMPLETE_FILENAME
-from test_sim_batch import _split_runner, job_id_of
+from test_sim_batch import _split_runner, _write_staged_models, job_id_of
 from test_sim_batch_async import _launch_dies_on
 from test_sim_batch_async_hosts import _cli_error, _cli_request
 from test_sim_batch_complete_resume import _complete_run
@@ -57,6 +57,59 @@ def test_a_refused_submit_keeps_the_record_and_the_free_resume(
 
     resumed = sim.run_sim(path, artifacts_dir=str(artifacts), resume=True)
     assert resumed["status"] == "pass"
+    assert fleet.uploads == [] and fleet.launches() == launches
+
+
+@pytest.mark.parametrize("edit_at", [1, 2], ids=["first-copy", "later-copy"])
+def test_changed_upload_copy_keeps_the_record_and_the_free_resume(
+    tmp_path, monkeypatch, edit_at
+):
+    def with_staged_models():
+        _write_staged_models(tmp_path)
+        path = tmp_path / "req.json"
+        request = json.loads(path.read_text())
+        request["models"] = {"lib": "models/top.lib"}
+        request["corners"] = {"process": ["tt"]}
+        request["options"] = {"stage_model_inputs": True}
+        path.write_text(json.dumps(request))
+
+    fleet, path, artifacts, _ = _complete_run(
+        tmp_path, monkeypatch, prepare=with_staged_models
+    )
+    record = artifacts / COMPLETE_FILENAME
+    before, launches = record.read_bytes(), fleet.launches()
+    fleet.uploads.clear()
+    model = tmp_path / "models" / "shared.spice"
+    original_model = model.read_bytes()
+    materialize = sim_batch_transport.stage_job_inputs
+    copies = 0
+
+    def edit_before_copy(spec, staging):
+        nonlocal copies
+        copies += 1
+        if copies == edit_at:
+            model.write_text(".param shared=2\n")
+        return materialize(spec, staging)
+
+    with monkeypatch.context() as edited:
+        edited.setattr(sim_batch_transport, "stage_job_inputs", edit_before_copy)
+        with pytest.raises(SimError, match="changed after it was checked") as error:
+            sim.run_sim(
+                path,
+                artifacts_dir=str(artifacts),
+                submit_only=True,
+                max_concurrent_jobs=6,
+            )
+
+    assert error.value.code == sb.BATCH_SHARD_MANIFEST_CODE
+    assert record.read_bytes() == before
+    assert not (artifacts / sb.BATCH_SHARDS_FILENAME).exists()
+    assert fleet.uploads == [] and fleet.launches() == launches
+
+    model.write_bytes(original_model)
+    resumed = sim.run_sim(path, artifacts_dir=str(artifacts), resume=True)
+    assert resumed["status"] == "pass"
+    assert resumed["environment"]["resume"]["resumed_corners"] == 30
     assert fleet.uploads == [] and fleet.launches() == launches
 
 

@@ -20,6 +20,7 @@ from typing import Any
 
 from . import sim_batch, sim_batch_resume_status, sim_batch_reuse, sim_batch_shard_map
 from ._broken_pipe import print_diagnostic
+from .sim_batch_corner_recovery import SUBMISSION_FIELD
 from .sim_batch_launch_fields import set_shared_selection
 from .sim_batch_launch_seen import observed_state, publish_shard_map
 from .sim_batch_resume_map import _entry_index, _mark_map_collected
@@ -208,6 +209,7 @@ def _collect_resume_entry(
             request_dir=request_dir,
             attach=True,
             runner=sim_batch_resume_status.reusing_status(status, job_id),
+            recorded_submission=entry.get(SUBMISSION_FIELD),
         )
         corners, engine_version, environment = sim_batch._require_shard_environment(
             result
