@@ -1497,7 +1497,8 @@ above it `R=289.2 L=6.0 W=1.0 A=6.0 P=14.0`.
 - **Out of scope.** The `.lvsdb` and the runset's other side files are
   still removed, and `--backend batch` still refuses the option.
 
-Regression tests: `tests/test_lvs_runset_keep_extracted.py` (hermetic, on a
+Regression tests: `tests/test_lvs_runset_keep_extracted.py` and
+`tests/test_lvs_runset_keep_extracted_guards.py` (hermetic, on a
 real `.lvsdb`).
 
 #### sky130 runset recipe: xschem-exported netlists

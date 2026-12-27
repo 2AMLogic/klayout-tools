@@ -71,6 +71,7 @@ _DEVICE_COMMENT_PREFIX = "klt layout device"
 #: the ``%`` that escapes them (so two names never share one file).
 _NOT_IN_FILENAME = re.compile(r"[%/\\\0]")
 
+
 def keep_extracted_requested(options: Mapping[str, Any]) -> bool:
     """``options.keep_extracted``: ``true`` or ``false``, else ``LvsError``."""
     enabled = options.get(KEEP_EXTRACTED_OPTION, False)

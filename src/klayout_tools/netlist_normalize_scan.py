@@ -280,9 +280,7 @@ def active_spice_files(path: str) -> list[str]:
     opened: list[str] = []
     text = _read_include(os.path.realpath(path))
     if text is not None:
-        cards = _iter_active_spice_lines(
-            text, path, unique_sources=True, opened=opened
-        )
+        cards = _iter_active_spice_lines(text, path, unique_sources=True, opened=opened)
         for _ in cards:
             pass
     return [path, *(f for f in opened if not f.startswith(_DATA_URI_PREFIX))]
