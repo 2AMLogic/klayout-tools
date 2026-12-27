@@ -196,6 +196,7 @@ def write_inputs(
     *,
     spice: str = SPICE,
     verilog: str = VERILOG,
+    library: str = LIBRARY,
     **layout_options,
 ) -> dict:
     """Write the layout, the two references and the pin-order library under
@@ -204,7 +205,7 @@ def write_inputs(
     mixed_layout(**layout_options).write(str(root / "mixed.gds"))
     (root / "top.spice").write_text(spice)
     (root / "buf2.v").write_text(verilog)
-    (root / "mylib.spice").write_text(LIBRARY)
+    (root / "mylib.spice").write_text(library)
     return {
         "layout": {
             "file": str(root / "mixed.gds"),

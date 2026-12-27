@@ -7,6 +7,7 @@ The mixed-signal fixture is `tests/lvs_composite_support.py`.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import jsonschema
@@ -190,6 +191,46 @@ def test_an_analog_block_with_only_supply_pins_is_compared_not_pruned(
         for m in report["mismatches"]
         if m["category"] == "topology.power_only_pruned"
     )
+
+
+_DECAP_LIBRARY = ".subckt mylib__decap_1 VPWR VGND\n.ends\n"
+
+
+@pytest.mark.parametrize("cell", ["decap", "mylib__decap_1"])
+@pytest.mark.parametrize(
+    "supply, status", [("VGND", "match"), ("AGND", "mismatch")], ids=["right", "wrong"]
+)
+def test_a_supply_only_spice_side_cell_is_compared_not_pruned(
+    tmp_path, cell, supply, status
+):
+    """Unlike ``analog_ls`` above, whose ``AGND`` is not a power pin at all,
+    every pin here is one, so only the prune's scope keeps it: ``decap`` is
+    not a library cell, which the layout-side filter honours;
+    ``mylib__decap_1`` is one the Verilog never instantiates, which the
+    reference-side filter does. The layout stays wired to ``VGND``; only the
+    SPICE call varies (issue #11260)."""
+    stub = f".subckt {cell} VPWR VGND\n.ends\n"
+    (tmp_path / "layout.spice").write_text(
+        _PRE_EXTRACTED.replace(".subckt analog_ls VPWR AGND", stub[:-1]).replace(
+            "X2 VPWR AGND analog_ls", f"Xd VPWR VGND {cell}"
+        )
+    )
+    request = write_inputs(
+        tmp_path,
+        spice=stub + SPICE.replace("Xdig", f"Xd VPWR {supply} {cell}\nXdig"),
+        library=LIBRARY + _DECAP_LIBRARY,
+    )
+    request["layout"] = {"netlist": str(tmp_path / "layout.spice"), "top": "mixed_top"}
+
+    report = _lvs(tmp_path, request)
+
+    assert report["status"] == status, report["mismatches"]
+    masters = report["power_connectivity"]["power_pins_derivation"]["masters"]
+    assert masters == _MASTERS
+    [pruned] = [
+        m for m in report["mismatches"] if m["category"] == "topology.power_only_pruned"
+    ]
+    assert not re.search(rf"\b{cell.upper()}\b", pruned["description"]), pruned
 
 
 _HIERARCHICAL = (
