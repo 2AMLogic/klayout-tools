@@ -188,6 +188,38 @@ def test_cli_output_naming_the_input_is_an_error_in_text_too(tmp_path, capsys):
     assert fixture.read_bytes() == before
 
 
+@pytest.mark.parametrize(
+    ("output_name", "error"),
+    [("in.gds", MESSAGE), ("out.gds", "exceeds the layout grid range")],
+)
+def test_cli_off_grid_region_preserves_existing_files(
+    tmp_path, capsys, output_name, error
+):
+    fixture = tmp_path / "in.gds"
+    _build_fixture(fixture)
+    (tmp_path / "out.gds").write_bytes(b"previous output")
+    before = tree(tmp_path)
+
+    code = main(
+        [
+            "clip",
+            str(fixture),
+            "--region",
+            "[0,0,1e7,1]",
+            "-o",
+            str(tmp_path / output_name),
+            "--format",
+            "json",
+        ]
+    )
+
+    assert code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert error in json.loads(captured.err)["error"]["message"]
+    assert tree(tmp_path) == before
+
+
 @pytest.mark.parametrize("mode", MODES)
 def test_cli_output_in_other_letter_case_is_one_error_envelope(
     case_insensitive_fs, capsys, mode

@@ -1473,7 +1473,7 @@
     "pdk": null,
     "deck": {
       "name": "sky130",
-      "content_hash": "sha256:07e66ee9438e3ac0f43bf231b6a54e5df55bd6681143e585cc8aecd2d99bbcfb",
+      "content_hash": "sha256:8c4ab05074e371839a6da2cf27cd78ab43511638f1451c0c3862630f4cdeea1f",
       "released": null
     },
     "input": {

@@ -45,6 +45,7 @@ from .place_and_route_io_delays import io_delay_port_error
 from .place_and_route_multicycle import MulticycleConstraintError
 from .place_and_route_pins import slot_shortage_hint
 from .place_and_route_reports import parse_placement_routability
+from .place_and_route_tap_gap import TapGapRisk, tap_gap_details
 from .post_route_sta_multicycle import multicycle_request_error
 
 #: Matches `check_antennas`'s own stdout summary line, e.g.
@@ -92,8 +93,17 @@ def _check_request_errors(completed: OpenRoadResult) -> None:
                 raise RequestRejectedError(message)
 
 
-def _check_detailed_placement(stage: str, completed: OpenRoadResult) -> None:
-    """Reject the legalizer's final nonconvergence verdict on either stream."""
+def _check_detailed_placement(
+    stage: str, completed: OpenRoadResult, tap_gap_risk: TapGapRisk | None = None
+) -> None:
+    """Reject the legalizer's final nonconvergence verdict on either stream.
+
+    ``tap_gap_risk`` is the run's tap-gap pre-flight finding (issue #11402),
+    ``None`` when it flagged nothing: a nonconvergence then also carries
+    :func:`~klayout_tools.place_and_route_tap_gap.tap_gap_details` of it, so
+    the ``--format json`` envelope names the risk a ``--format text`` run
+    has already printed. Reported as detected, never as the cause.
+    """
     if stage not in DETAILED_PLACEMENT_STAGES:
         return
     for stream in (completed.stdout, completed.stderr):
@@ -103,6 +113,7 @@ def _check_detailed_placement(stage: str, completed: OpenRoadResult) -> None:
                 details={
                     "stage": stage,
                     "placement": {"remaining_violation_count": int(match[1])},
+                    **tap_gap_details(tap_gap_risk),
                 },
             )
 
