@@ -198,10 +198,7 @@ def test_missing_include_is_never_answered_from_recorded_measurements(
     ],
 )
 def test_pre_change_checkpoints(tmp_path, fixture, load_ohms, resumed_corners):
-    """A pre-#10329 record names no executable, and one from before #11270 no
-    proof of its init lines, so it would be rerun for either alone; each
-    fixture is stamped with this run's executable and request to leave the
-    fingerprint as the only thing under test."""
+    """Stamp this run's executable and request, so only the fingerprint decides."""
     _write_divider(tmp_path, load_ohms or 1000)
     if load_ohms is None:
         (tmp_path / "body.spice").write_text(

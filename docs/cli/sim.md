@@ -4234,7 +4234,9 @@ covers fields the fingerprint omits, such as
 `backend`, `batch`, `remote` and options that only affect execution, such as
 `options.timeout_s` and `options.max_workers`. It is omitted when the reused
 corners cannot be tied to a request (only a `--submit-only` shard map names
-one), and a record without it is matched on the other fields. It leaves out
+one), and a record without it is matched on the other fields (one written
+before [#11270](https://github.com/2AMLogic/klayout-tools/issues/11270) is
+refused instead). It leaves out
 `options.keep_artifacts` too, so turning that on after the record is written
 re-reports the sweep without new artifacts; drop `--resume` to produce them.
 Replay validates request fields such as `batch.image_profile` and
@@ -7233,6 +7235,16 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   `--resume` reuses it, on any backend, only if it records the digest of this
   same request (execution-only fields aside). Otherwise, including when it
   records no digest, `--resume` prints a notice and runs every corner again.
+
+  An older batch shard map or completion record has the same gap. It is used
+  only if its `request_sha256` names this same request. Otherwise
+  `--resume`, and for a shard map also `--attach` and `--submit-only`, refuse it
+  with `resume_fingerprint_mismatch` before any result is reused or job
+  submitted, and leave the file as written. This includes requests that never
+  declared init lines: a blocking run's shard map records no digest, so finish
+  outstanding blocking batch runs before upgrading, or delete the map and pay
+  for those shards again. Maps and records written now carry
+  `fingerprint_keys_ngspice_init` and need no digest for this.
 
   When the deck uses `.include` or selects a section with `.lib <file> <section>`,
   the fingerprint covers the library and the files it loads, including nested

@@ -9,7 +9,7 @@ import os
 from collections.abc import Callable
 from typing import Any
 
-from . import _batch_common, sim_batch, sim_batch_shard_map
+from . import _batch_common, sim_batch, sim_batch_init_lines, sim_batch_shard_map
 from ._broken_pipe import print_diagnostic
 from .sim_batch_launch_seen import observed_state, record_observed_launch
 from .sim_errors import SimError
@@ -335,6 +335,7 @@ def load_resume_shard_map(
             "shards were submitted from",
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         )
+    sim_batch_init_lines.refuse_map("--resume", path, document, request)
     document["shards"] = entries
     return document, entries, hosts
 
@@ -473,6 +474,7 @@ def attach_batch_shards(
             "were submitted from",
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         )
+    sim_batch_init_lines.refuse_map("--attach", manifest_path, document, request)
     try:
         return sim_batch._run_batch_fleet(
             corner_points=corner_points,

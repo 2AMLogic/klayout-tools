@@ -29,6 +29,9 @@
   keeps its fingerprint. A checkpoint or shard map written earlier for a
   request that declares them no longer matches: a checkpoint's corners run
   again, and a retained batch shard map is refused with
-  `resume_fingerprint_mismatch`. An earlier checkpoint is otherwise reused
-  only if it records the digest of this same request, since its corners may
-  have run under lines that have since been removed.
+  `resume_fingerprint_mismatch`. Any other earlier checkpoint, batch shard map
+  or completion record is used only if it records the digest of this same
+  request, since its corners may have run under lines that have since been
+  removed: otherwise a checkpoint's corners run again, and a map or record is
+  refused. **Before upgrading, finish outstanding blocking batch runs:** their
+  shard maps record no digest, with or without init lines.

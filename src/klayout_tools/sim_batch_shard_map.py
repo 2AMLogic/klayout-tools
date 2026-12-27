@@ -18,7 +18,7 @@ from collections.abc import Collection, Sequence
 from datetime import datetime, timezone
 from typing import Any
 
-from . import sim_batch
+from . import sim_batch, sim_batch_init_lines
 
 #: Top-level key the ``--resume`` harvest writes (issue #10613): what its
 #: probe read of each launched shard's ``status.json`` -- the state, or
@@ -131,11 +131,11 @@ def retained_identity(
     rewrites of an ``--attach`` or ``--resume`` collect keep it (issue #9983:
     a rewrite that dropped ``request_sha256`` left a collected map no later
     ``--attach`` could refuse). Each recorded field goes forward verbatim, a
-    legacy digest included. A map recording none stays without one -- its
-    identity is never inferred from the attaching request -- and a submit
-    that supplies its own keeps that."""
+    legacy digest included. One recording none stays without -- never inferred
+    from the attaching request -- and a submit's own identity wins."""
     kept = {key: stored[key] for key in IDENTITY_FIELDS if key in stored}
-    return {**kept, **(location or {})}
+    marked = stored.get(sim_batch_init_lines.INIT_KEYED) is True
+    return {sim_batch_init_lines.INIT_KEYED: marked, **kept, **(location or {})}
 
 
 def recorded_units(entry: dict[str, Any]) -> list[str] | None:
@@ -381,16 +381,18 @@ def written_map(
 def map_document(
     manifest: sim_batch._ShardManifest, entries: dict[str, dict[str, Any]] | None = None
 ) -> dict[str, Any]:
-    """The shard map a manifest writes: its schema version and resume
-    fingerprint, the recorded job location and request identity, and the
-    shards (:func:`written_map`). A writer can supply the entries it intends to
-    commit while the manifest still holds the last published state."""
+    """The shard map a manifest writes: schema version, resume fingerprint, job
+    location, request identity and shards (:func:`written_map`, from ``entries``
+    when not yet committed). A rewrite never marks an older map (#11270)."""
     if entries is None:
         entries = manifest._entries
+    location = dict(manifest._location)
+    marked = location.pop(sim_batch_init_lines.INIT_KEYED, True)
     return {
         "schema_version": 1,
         "fingerprint": manifest._fingerprint,
-        **manifest._location,
+        **(sim_batch_init_lines.MARKER if marked else {}),
+        **location,
         **written_map(
             in_place_entries(manifest.prior, entries, manifest.hosts),
             manifest.hosts,

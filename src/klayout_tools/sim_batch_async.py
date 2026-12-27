@@ -31,7 +31,7 @@ import subprocess
 from datetime import datetime, timezone
 from typing import Any
 
-from . import remote_transport, sim_batch, sim_batch_receipt
+from . import remote_transport, sim_batch, sim_batch_init_lines, sim_batch_receipt
 from .sim_batch import (
     BATCH_RECEIPT_FILENAME,
     BATCH_TERMINAL_STATES,
@@ -256,6 +256,7 @@ def _submit_sharded(
             code=SUBMIT_ONLY_UNSUPPORTED_CODE,
         )
     digest = request_sha256(request)
+    sim_batch_init_lines.refuse_submit_over(artifacts_dir, shard_fingerprint, request)
     try:
         shards, manifest_path = _submit_batch_shards(
             config=config,
