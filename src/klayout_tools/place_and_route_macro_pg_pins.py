@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from ._tcl import tcl_literal
-from .extract_spef_def import def_tokens
+from .lef_blocks import lef_statements
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_macro_pg_contact import contact_report
 
@@ -66,12 +66,14 @@ def _lef_supply_pins(lef_path: str, cell: str) -> dict[str, list[str]]:
     """``{pin: [PORT layer, ...]}`` for the ``USE POWER``/``USE GROUND`` pins
     of ``MACRO cell``, in LEF declaration order.
 
-    Read token by token. The header reader needs ``PIN`` and ``END`` on their
-    own lines, and a pin it skips would be missing from both the stubs and the
-    contact report.
+    Read token by token, without comments or ``PROPERTY`` statements
+    (:func:`~.lef_blocks.lef_statements`). The header reader needs ``PIN`` and
+    ``END`` on their own lines, and a pin it skips would be missing from both
+    the stubs and the contact report.
     """
     with open(lef_path, encoding="utf-8", errors="replace") as handle:
-        tokens = def_tokens(handle.read())
+        statements = lef_statements(handle.read())
+    tokens = iter(statements.replace(";", " ; ").split())
     uses: dict[str, str] = {}
     #: ``{pin: {layer: None}}``, an ordered set.
     layers: dict[str, dict[str, None]] = {}

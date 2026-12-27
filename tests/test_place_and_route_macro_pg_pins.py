@@ -134,6 +134,20 @@ def test_a_pin_declared_on_one_line_is_a_supply_pin(tmp_path, stubs):
     assert calls == (["klt_pg_stubs [list u_blk VDD u_blk VSS]"] if stubs else [])
 
 
+def test_a_pin_property_does_not_hide_a_supply_pin(tmp_path):
+    """A ``#`` inside a bare property value is not a comment: the ``;`` behind
+    it still ends the statement, so the ``USE`` that follows is read."""
+    lef = macro_lef().replace(
+        "USE POWER ;", "PROPERTY revision rev#2 ;\n    USE POWER ;"
+    )
+
+    (macro,) = _macros(tmp_path, {"pg_pin_stubs": True}, lef=lef)
+
+    assert macro["power_ground_pins"] == ["VDD", "VSS"]
+    calls = [line for line in _script([macro]) if line.startswith("klt_pg_stubs [")]
+    assert calls == ["klt_pg_stubs [list u_blk VDD u_blk VSS]"]
+
+
 def test_stubs_on_a_macro_without_supply_pins_are_rejected(tmp_path):
     with pytest.raises(PlaceAndRouteError, match="needs a USE POWER/GROUND pin"):
         _macros(tmp_path, {"pg_pin_stubs": True}, lef=macro_lef(supplies=False))
