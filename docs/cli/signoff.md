@@ -9165,6 +9165,12 @@ issue #1987 closed for `klt extract` on items 3 and 4. In particular it can
 never satisfy item 5: the corner set that response sweeps is the PDK's full
 shipped list, not a declared one — `klt sta` is item 5's timing evidence.
 
+When OpenROAD skips a technology-LEF rule, the route reports `ok_partial`.
+In an otherwise passing item 11 evidence set, that route leaves the item
+`unmet` with reason `check_failed`. For example, when OpenROAD skips
+`LEF58_EOLENCLOSURE` on gf180mcu's `Via1`–`Via4`, the route lists all four
+layers in `lef_rule_coverage.skipped_rules`.
+
 ### Item 11 port accessibility: edge power ports + LEF abstract (issue #2839, provisional)
 
 **Status: provisional.** The operator ruled (2AMLogic/product#134) that an
