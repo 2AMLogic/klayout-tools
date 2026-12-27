@@ -4891,6 +4891,8 @@ for tens of minutes with no output, which looks identical to a hang.
   `region_preparation`, `netlist_postprocess` and, inside it,
   `abstract_cell_wiring`, whose heartbeat and `finished` line carry
   `-- done/total instances` across every matched cell type (issue #10075).
+  For measured sky130 stage times on repeated cells, see the
+  [hierarchical extraction benchmark](extract.md#hierarchical-sky130-extraction-benchmark).
 - **Deadline.** Set `options.compare_timeout_s` to bound the compare. On
   expiry the report is `status: "inconclusive"` with a `compare.timeout`
   entry, and the exit code is 4 (the same as `klt equiv` timeouts). Treat it
