@@ -182,7 +182,7 @@ from . import sim_stepping_narration as sim_stepping_narration
 from . import sim_supply_targets as sim_supply_targets
 from . import sim_transient_noise as sim_tn
 from . import sim_transient_startup as sim_transient_startup
-from ._jsonnum import is_int, is_number, require_finite_number
+from ._jsonnum import is_int, require_finite_number
 from ._paths import (
     load_request_json,
     resolve_relative,
@@ -404,6 +404,7 @@ from .sim_analysis_overrides import (  # isort: skip
 
 #: Moved to `sim_validate.py` / `sim_errors.py` (issue #3689); re-exported self-aliased.
 from . import sim_errors, sim_population_limits, sim_regrade, sim_xspice_bridge
+from .sim_errors import DEFAULT_TIMEOUT_S as DEFAULT_TIMEOUT_S
 from .sim_errors import SimError as SimError
 from .sim_meas_lint import (  # noqa: F401 -- keep lint imports working
     _attach_meas_lint,
@@ -554,11 +555,6 @@ from .sim_window import parse_tran_window as _parse_tran_window
 #: request -- the absolute client artifacts directory it used to carry
 #: leaked into every committed copy of those reports.
 SCHEMA_VERSION = 4
-
-#: Per-corner wall-clock budget applied when the request omits
-#: ``options.timeout_s``.
-DEFAULT_TIMEOUT_S = 120
-
 
 #: The selectable vocabulary for ``options.fail_on_diagnostic`` (issue #2492).
 #: The "Failure classification" table in ``docs/cli/sim.md`` documents these
@@ -1472,6 +1468,7 @@ def run_sim(
         os.path.abspath(artifacts_dir) if artifacts_dir is not None else None
     )
     refuse_corner_only_flags(request, pdk_root, timeout_s, collect_partial)
+    sim_errors.refuse_non_finite_remote(request)  # issue #10405, every mode
     if sim_commands.COMMANDS_FIELD in request:
         return _dispatch_command_request(
             request,
@@ -2055,6 +2052,7 @@ def _prepare_sim_request(
     # the last yield, so a host default cannot refuse a valid local run.
     check_pdk_version_pin_early(models, backend, backend_from_host_default)
     timeout_s = options.get("timeout_s", DEFAULT_TIMEOUT_S)
+    sim_errors.refuse_non_finite(timeout_s, "options.timeout_s")  # issue #10405
     # Issue #3337: the complex-vector sidecar is the result, so declared
     # vectors force artifacts on (validated in full below).
     keep_artifacts = sim_complex_vectors.forces_artifacts(
@@ -2110,10 +2108,7 @@ def _prepare_sim_request(
 
     budget_s = budget_s if budget_s is not None else options.get("wall_clock_budget_s")
     if budget_s is not None:
-        if not is_number(budget_s) or budget_s <= 0:
-            raise SimError(
-                "options.wall_clock_budget_s must be a positive number of seconds"
-            )
+        sim_errors.positive_seconds(budget_s, "options.wall_clock_budget_s")
         request = _with_forwarded_budget(request, options, backend, budget_s)
     request = with_forwarded_max_workers(request, backend, max_workers)  # #8348
 
