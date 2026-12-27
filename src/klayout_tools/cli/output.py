@@ -132,28 +132,31 @@ def emit_success(
 
 
 @contextlib.contextmanager
-def _report_destination(path: str) -> Iterator[BinaryIO]:
+def report_destination(path: str, *, regular_only: bool = False) -> Iterator[BinaryIO]:
     """Stage regular files next to their target. Keep symlinks and streams usable.
+    ``regular_only`` refuses a FIFO or device instead of streaming into it.
 
     A failed write re-raises :class:`OSError` carrying the errno text but not
     the ``.klt-<uuid>.tmp`` staging name, which never existed for the caller:
     every verb's error message already names the destination (issue #7658).
     """
     try:
-        yield from _stage_report(path)
+        yield from _stage_report(path, regular_only)
     except OSError as exc:
         if exc.filename is None:
             raise
         raise OSError(exc.errno, exc.strerror) from exc
 
 
-def _stage_report(path: str) -> Iterator[BinaryIO]:
+def _stage_report(path: str, regular_only: bool) -> Iterator[BinaryIO]:
     target = os.path.realpath(path) if os.path.islink(path) else path
     try:
         mode = os.stat(target).st_mode
     except FileNotFoundError:
         mode = None
     if mode is not None and not stat.S_ISREG(mode):
+        if regular_only:
+            raise OSError(f"cannot replace non-regular output: {path}")
         with open(target, "wb") as handle:
             yield handle
         return
@@ -185,7 +188,7 @@ def write_json_file(payload: dict, path: str) -> None:
     ``json.dump`` rather than building a second in-memory copy. Raises
     :class:`OSError` if ``path`` cannot be written.
     """
-    with _report_destination(path) as raw:
+    with report_destination(path) as raw:
         stream = (
             gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0)
             if path.endswith(".gz")
