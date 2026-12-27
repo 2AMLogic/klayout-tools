@@ -9,6 +9,7 @@ Phase 1a of [Epic #709](https://github.com/2AMLogic/klayout-tools/issues/709)
 
 ```
 klt pex <layout> <testbench>... --deck sky130|gf180mcu|sg13g2 [-o|--output <netlist.spice>] [--top <cell>]... [--pdk <variant>] [--pdk-root <root>] [--outdir <dir>] [--backend <backend>] [--max-units-per-job <n>] [--max-concurrent-jobs <n>] [--hosts <n>] [--resume] [--wait-for-capacity <seconds>] [--submit-only | --attach <pex-submit.json>] [--envelope-out <envelope.json>] [--deck-option <key>=<value>]... [--pins <a,b,...>] [--rename-declared-pins] [--tie-declared-pins] [--top-cell-pins] [--def-pins <routed.def>] [--pin-source-cells <cell>[,<cell>...]] [--label-layer <role>=<layer>/<datatype>]... [--device-model <class>=<subckt>]... [--tie-net <extracted-net>=<schematic-net>]... [--critical-net <net>]... [--critical-net-pattern <glob>]... [--critical-net-all] [--critical-net-exclude <glob>]... [--distributed-rc] [--resistance-graph [--resistance-graph-r-cut <ohms>] [--resistance-network] [--resistance-graph-max-terminals <n>] [--resistance-graph-max-cells <n>] [--resistance-graph-max-nodes <n>] [--resistance-graph-max-edges <n>]] [--parasitic-variant <variant>]... [--substrate-tie-ohms <ohms>] [--mom-rlc-net <net>] [--mom-rlc-resistance-ohm <r>] [--mom-rlc-capacitance-ff <c>] [--mom-rlc-inductance-nh <l>] [--bind-pins-by-name] [--flatten-schematic] [--device-equivalence <model>:<expr>]... [--device-only-leg] [--extract-only] [--dry-run] [--format text|json]
+klt pex --check <report.json> [--format text|json]
 klt pex <layout> --deck <deck> --measure-command <command> --reference-netlist <schematic.spice> [--measure-timeout-s <seconds>] [<every flag above>]
 klt pex <layout> --deck <deck> --extract-only [--reference-netlist <schematic.spice>] [<every flag above>]
 klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs> [--deck-var <name>=<value>]... [--device-param <class>:<param>=<name>[:<suffix>]]... [--runset-timeout <seconds>] [--device-model <class>=<subckt>]... [--measure-command ... | --extract-only] [--flatten-schematic] [--reference-netlist <schematic.spice>] [--device-equivalence <model>:<expr>]...
@@ -143,12 +144,13 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   ([#10812](https://github.com/2AMLogic/klayout-tools/issues/10812)). Such a
   leg shows as `error` `delta[]` rows too and `unfinished[]` does not list it,
   and a repeated `--attach` collects every leg once it reads a matching stamp.
-  A stamp corrected on the attaching host is not enough on its own: the shard
-  map's fingerprint includes the run's PDK requirement (the `models.pdk_expect`
-  pin, else the submitting host's own stamp), so the repeated `--attach` then
-  refuses the map (`resume_fingerprint_mismatch`) and each shard is collected
-  instead with `klt sim --attach <job id>` on the leg's request; the kept maps
-  are what record those job ids.
+  For a gated run without a `models.pdk_expect` pin, correct the host stamp
+  and repeat `klt pex --attach` with the same manifest. When the host stamp
+  is the only change, each leg whose map recorded the submit-time PDK
+  requirement collects its existing jobs and grades them against the current
+  stamp. If an older map lacks that requirement, the changed fingerprint
+  still produces `resume_fingerprint_mismatch`. Use the job IDs in the kept
+  map with `klt sim --attach <job id>` on that leg's request and output directory.
   For a run that must not block its
   caller use `--submit-only` / `--attach MANIFEST` below instead; a bare job id
   cannot address a pex run, which has at least two jobs per testbench. Shard-job re-attach is recorded only for sharded legs, so rely on it with
@@ -482,7 +484,16 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   the re-simulated extracted-side testbench (and the resulting `delta[]`
   rows) reflect it. Off by default -- byte-identical to before this feature
   existed. See [`extract.md`](extract.md)'s "Lateral (same-layer, sidewall)
-  coupling capacitance for critical nets" section.
+  coupling capacitance for critical nets" section. Under `--engine
+  klayout-runset` it is honoured by the merged route only (`--deck
+  <curated>`, issue #11075): the lateral pass runs on the curated leg, and
+  each pair it finds is carried onto the runset nodes through the net
+  correspondence. The selectors resolve against **curated** net names -- a
+  matched named runset net keeps its own name, which may differ -- and
+  `extraction.lateral_coupling` says whether the deck can model the pass at
+  all. Without `--deck` the plain runset leg refuses it; see the ["Runset
+  engine"](#runset-engine-a-device-family-only-the-pdk-runset-recognises---engine-klayout-runset)
+  section.
 - `--critical-net-pattern GLOB` / `--critical-net-all` /
   `--critical-net-exclude GLOB` — glob and all-nets forms of
   `--critical-net`, passed through to `klt extract` (issue #2974; see
@@ -702,6 +713,15 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   written (`--dry-run` is never recorded in a manifest and never taken from
   one; see "Bare `--attach`" above). See "Validating an invocation
   without running it (`--dry-run`)" below.
+- `--check <report.json>` — **re-verify a finished report's recorded inputs
+  without running anything** (issue #10806): re-hash the layout, each
+  testbench's request, netlist and schematic netlist, and the reference
+  netlist against the working tree and compare each with the digest the
+  report recorded (no engine, PDK or network). Takes the report as its own
+  argument: no `<layout>`, `<testbench>` or `--deck`. Exits `0` match, `3`
+  drifted, `1` unreadable report, and writes nothing. The `klt pex`
+  counterpart of [`sim.md`](sim.md)'s `klt sim --check` (issue #5821). See
+  "Re-verifying a committed report (`--check`)" below.
 - `--format` — `text` (default, a human-readable pass/fail summary) or
   `json` (this command's own JSON envelope, see below).
 
@@ -2346,27 +2366,58 @@ node name produces `merged_pin_unresolved` before simulation. Omitting
 **Refused by name, never silently ignored.** Every option that only makes sense
 with a richer curated parasitic model is refused with the flag spelled out
 (`engine 'klayout-runset' cannot honour --critical-net, --distributed-rc …`),
-exit 1 — under the merged route too, which serves the curated deck's default
-lumped model only: `--critical-net*`, `--distributed-rc`, `--resistance-graph*`,
-`--resistance-network` (both runset shapes re-emit lumped per-net networks;
-issue #6899), `--mom-rlc-*`, `--parasitic-variant`, `--substrate-tie-ohms`, `--deck-option`,
-`--tie-declared-pins`, `--top-cell-pins`, `--def-pins`, `--pin-source-cells`
-(issue #9556: a plain runset leg has no curated pin promotion to steer, and
-a merged leg's ports are fixed by "Top ports on a merged leg" above — a
-control applied to its curated side could not reach them), `--pdk`,
-`--pdk-root` (the same table `klt extract` refuses them from), plus
-`--label-layer`, `--pins` and `--rename-declared-pins` *without* `--deck`,
-`--device-only-leg` (the runset leg *is* already the parasitic-free one),
-`--tie-net` (it ties nets the curated deck reports as unbiased PMOS bodies,
-which this engine never computes) and `--digital-in-place` *without* `--deck`
-(a plain leg has no boundary path to disclose; the merged route carries the
-declaration). `--dry-run` is refused too: its preflight
+exit 1. A **plain** runset leg refuses all of them, `--critical-net*`
+included: it has no parasitics for the lateral pass to add to. The **merged**
+route, which serves the curated deck's default lumped model, refuses
+`--distributed-rc` (it needs `--critical-net` to name its nets, and both
+runset shapes re-emit a lumped per-net network, never a ladder),
+`--resistance-graph*`, `--resistance-network` (both runset shapes re-emit
+lumped per-net networks; issue #6899), `--mom-rlc-*`, `--parasitic-variant`,
+`--substrate-tie-ohms`, `--deck-option`, `--tie-declared-pins`,
+`--top-cell-pins`, `--def-pins`, `--pin-source-cells` (issue #9556: a plain
+runset leg has no curated pin promotion to steer, and a merged leg's ports
+are fixed by "Top ports on a merged leg" above — a control applied to its
+curated side could not reach them), `--pdk`, `--pdk-root` (the same table
+`klt extract` refuses them from), plus `--label-layer`, `--pins` and
+`--rename-declared-pins` *without* `--deck`, `--device-only-leg` (the runset
+leg *is* already the parasitic-free one) and `--tie-net` (it ties nets the
+curated deck reports as unbiased PMOS bodies, which this engine never
+computes). `--digital-in-place` is refused *without* `--deck` (a plain leg
+has no boundary path to disclose; the merged route carries the declaration).
+`--dry-run` is refused too: its preflight
 models the curated deck and parasitics; use `--extract-only` to exercise the
 extraction without a measurement leg. `--backend batch` is **not** refused:
 `klt extract` refuses it because that verb would ship the extraction off-host,
 where the standalone `klayout` binary is not, but `klt pex --backend` only
 reaches the `klt sim` legs — the extraction always runs here (both legs of
 the merged route included).
+
+**`--critical-net*` on the merged route** (issue #11075). The merged route is
+the one runset shape that honours `--critical-net`, `--critical-net-pattern`,
+`--critical-net-all` and `--critical-net-exclude`. The lateral (same-layer,
+sidewall) pass runs on the **curated** leg, so a pair of parallel wires on one
+level gets the lateral term in its coupling capacitor on the runset nodes:
+
+```
+klt pex route.gds --engine klayout-runset --deck-file pdk.lvs \
+    --deck sg13g2 --critical-net VIC --extract-only --format json
+```
+
+The selectors resolve against **curated** net names, never runset ones: a
+matched named runset net keeps its own name in the leg
+([`../design/runset-pex-net-correspondence.md`](../design/runset-pex-net-correspondence.md)),
+which can differ from the curated label the pass was scoped by. Each pair the
+pass finds is carried like any vertical pair, so one whose endpoint the
+correspondence cannot place is listed in
+`extraction.net_correspondence.omitted_couplings` (`unmatched_endpoint` or
+`ambiguous_label`) and gets no card. A selector that matches no net is
+reported in `warnings`, in `klt extract`'s own words, and adds nothing.
+
+`--critical-net probe:<name>` is refused on this route before extraction:
+`klt pex` takes no `--probe`, and the probes the correspondence generates
+internally are not selectable. `literal:<name>` names a net whose own label
+starts with `probe:`. This route takes one `--top` (see ["Flags refused with
+two or more `--top`"](#flags-refused-with-two-or-more---top)).
 
 **What the envelope says.** Additive `extraction` fields, present **only** under
 this engine (a default-engine envelope is byte-identical to one produced before
@@ -2381,6 +2432,8 @@ the route existed; `schema_version` stays `2`):
 | `extraction.device_counts` | `{class: count}` — what the runset recognised, so a reader sees a family is present (or absent) without the extract JSON. Counted over the **instantiated hierarchy**, not the selected circuit alone: a hierarchical runset's top often holds no device itself (its devices sit in called cells), and the selected circuit's own count would read `{}` for a design full of them. Equal to `klt extract`'s `device_counts` for a flat runset, and to its `instantiated_device_counts` always. |
 | `extraction.device_count` | The total of `extraction.device_counts` — under this engine it replaces the echo of `klt extract`'s selected-circuit `device_count`, so the two never disagree. |
 | `extraction.extra_circuits` | `[circuit, …]` — the circuits the runset wrote besides the selected one; `[]` for a flat runset. A non-empty list is how a reader knows the extraction is hierarchical and that `extraction.net_count` still describes the selected circuit alone (nets inside a called cell are not summed: a net is not a per-instance quantity). |
+| `extraction.critical_nets` | Merged leg only, and only under a `--critical-net*` selector (issue #11075): the request echoed back, or the resolved **curated** names for the pattern/all forms — the same echo the default engine reports. `[]` otherwise, as on a plain runset leg. There is no union across tops here: `--engine klayout-runset` refuses two or more `--top` values. |
+| `extraction.lateral_coupling` | Merged leg only, and only under a `--critical-net*` selector (issue #11075): `klt extract`'s own capability signal for the lateral pass — `"computed"` when the curated deck has a `metal_sidewalls` coefficient, `"unmodelled"` when it has none (`sg13cmos5l`), so a zero coupling capacitor is distinguishable from a deck that cannot model one. Requested-ness, not matched-ness. Absent otherwise, so an envelope without a selector is unchanged. |
 
 `extraction.deck` is `null` and `extraction.model` is `null` on a plain
 runset leg (no curated deck ran); on a merged leg `extraction.deck` is the
@@ -3464,6 +3517,202 @@ the planned legs and the per-leg unit count), then one `  not checked: <code>`
 line per entry. As everywhere else, the text form is a courtesy; the JSON is
 the contract.
 
+## Re-verifying a committed report (`--check`)
+
+A `klt pex` report is committed as evidence, and evidence goes stale: the
+layout is re-routed, a testbench request is edited, and the committed
+`delta[]` rows never move. The report already records what it was computed
+from -- the layout hash and the schematic-side content identities of issue
+#2875 -- but nothing re-read them: the digests were write-only here, and the
+only reader sat inside `klt signoff`'s item-7 citation grading. `klt pex
+--check` (issue #10806) is the reader half, and the `klt pex` counterpart of
+[`sim.md`](sim.md)'s `klt sim --check` (issue #5821):
+
+```console
+$ klt pex --check evidence/pex.json
+report: evidence/pex.json
+status: match
+  [OK] provenance.input.content_hash
+  [OK] testbenches[0].request
+  [OK] testbenches[0].netlist
+  [OK] testbenches[0].schematic_netlist
+  [OK] reference_netlist
+  not checked: nested_includes
+  not checked: deck
+  not checked: def_pins
+  not checked: extracted_netlist
+  not checked: request_files
+```
+
+**No engine, PDK or network** -- only hashing over files the report already
+names. `<report.json>` is the check's own argument: no `<layout>`,
+`<testbench>` or `--deck` is needed or read, and nothing is written (no
+netlist at `-o`, no `--outdir` tree, no output-directory lock; `--envelope-out`
+is refused rather than left unwritten). A `.json.gz` report is read
+gzip-transparent.
+
+### What is compared
+
+One `checks[]` row per recorded identity, in this order, each the recorded
+`sha256:` digest against the file re-hashed now:
+
+| `checks[].field` | Recorded under | File |
+| --- | --- | --- |
+| `provenance.input.content_hash` | the extraction's own input hash | `layout` |
+| `testbenches[i].request` | `request_sha256` | `testbenches[i].request` -- the request JSON |
+| `testbenches[i].netlist` | `netlist_sha256` | `testbenches[i].netlist` -- the simulation body |
+| `testbenches[i].schematic_netlist` | `schematic_netlist_sha256` | `testbenches[i].schematic_netlist` -- the DUT, the original file (also under `--flatten-schematic`) |
+| `reference_netlist` | `reference_netlist_sha256` | `reference_netlist` |
+
+The netlist side is the same enumeration `klt signoff` item 7 re-hashes
+(`pex_inputs` on a `met` citation), so the two never disagree about which
+inputs a report names. Each path resolves the way every `--check` reads a
+committed echo: a `{path, scope: "repo"}` field against the checkout
+containing **the report** (evidence committed beside its inputs verifies
+from any clone), a bare path string (a report from before issue #1261) from
+the working directory.
+
+### Never a silent pass
+
+`status` is `match` -- exit `0` -- only when **every** row matches. A row is
+a non-match when:
+
+- **the file hashes differently now.** `actual` is the new digest, and the
+  row's `field` names the input (`testbenches[0].request`), so an edited
+  layout, request, body or DUT is drift with the input named;
+- **the input cannot be located.** A deleted file is `actual: null` with an
+  `input_not_found` block naming where it was looked for (and the file
+  itself, when it still sits beside the report). A path the run redacted as
+  `{path: null, scope: "external"}`, or recorded as `absent`, keeps its
+  digest but names nothing to re-hash: that row is a non-match whose `error`
+  says so. Nothing is accepted on a name or a claim;
+- **the file is there but cannot be read** (no read permission, say). The row
+  is `actual: null` and its `error` carries the operating system's message;
+- **`testbenches` cannot be read.** Only an `--extract-only` or
+  `--measure-command` report may have no testbench. In any other mode, a
+  missing or unknown one included, an absent or empty list is a non-matching
+  row with `field: "testbenches"`. In every mode, a value that is not a list
+  is that same row, and an entry that is not an object is
+  `testbenches[i]`;
+- **`testbenches` has lost an entry.** `coverage.testbenches` records how
+  many entries the run wrote, one without a `delta[]` row included, so in
+  every mode a list shorter than that count adds that same non-matching
+  `testbenches` row, as does a recorded value that is not a count.
+  `delta[].testbench` rows naming more distinct testbenches than the list
+  holds add it too. Those names are all there is for a report without the
+  count: there, a removed entry that no `delta[]` row names, or one whose
+  request shares a file stem with another's, leaves no trace;
+- **the report records no digest for an input its mode should carry.** A
+  report with no `provenance.input.content_hash`, or a pre-#2875 envelope
+  with no `*_sha256`, is `drifted` with `expected: null` on each owed row and
+  an `error` saying what is missing -- "nothing recorded" is "cannot confirm
+  this reproduces", never "assume it does". Which inputs are owed is read
+  from the report itself: every `testbenches[]` entry owes all three, and
+  `reference_netlist` is owed unless the run had none.
+
+An *input* digest the report does record (the rows of the table above) is
+always compared, whatever its mode. Digests of the run's own output netlists
+(`extraction.netlist_sha256`, `device_only_netlist_sha256`,
+`schematic_flatten.netlist_sha256`) are not compared; `not_checked` names
+those files.
+
+### `--extract-only` and `--measure-command` reports
+
+Both record `testbenches: []`, so both are checked on the identities they do
+record:
+
+- an `--extract-only` run given no `--reference-netlist` records
+  `reference_netlist` as `{path: null, scope: "absent"}` with a `null`
+  digest -- legitimately, since nothing was compared -- so only the layout is
+  checked, and an unchanged layout is a `match`. Given one, the reference is
+  an input like any other and is checked;
+- a `--measure-command` run must be given `--reference-netlist`, so a `null`
+  or absent `reference_netlist_sha256` there is a non-match.
+
+### What a `match` does not cover: `not_checked[]`
+
+`match` means every input identity listed above still re-hashes to its recorded
+value. It is not a statement that the run would reproduce. The payload's additive `not_checked`
+list names what was not compared, as fixed codes:
+
+| Code | When | Why |
+| --- | --- | --- |
+| `nested_includes` | always | A file reached only through a netlist's own `.include`/`.inc`/`.lib` lines -- a model file the DUT includes, a corner library the body `.lib`s -- is **not recorded** by `klt pex`, and so is not checked: editing one leaves `status: match`. `klt sim` records its whole include closure for exactly this reason; `klt pex` hashes the three files per testbench above and no deeper. |
+| `deck` | always | `provenance.deck` (and `provenance.runset`) pin the extraction method. They are properties of the installed `klt` and PDK rather than working-tree inputs, and are not re-hashed here -- unlike `klt extract --check`, which does compare its deck ([`extract.md`](extract.md)). A `--deck-file` runset is not re-hashed either, even one kept in the working tree. |
+| `def_pins` | always | The `--def-pins` file decides which pins the extracted netlist declares. The report echoes the names derived from it (`extraction.def_pins`) but records neither the file nor its digest, so an edit to it leaves `status: match`. |
+| `extracted_netlist` | always | The netlist the report names in `netlist` is the run's output, not one of its inputs, and is not re-hashed, although `extraction.netlist_sha256` records its digest; nor are the per-top netlists under `tops[]`. Editing, replacing or deleting it leaves `status: match`. |
+| `request_files` | `measurement.mode` is neither `"command"` nor `"extract-only"` | The request JSON is hashed, and so is the body its `netlist` names, but no other file the request names is recorded -- the model library of `models.lib`, `models.param_file` or an `options.osdi_preload` library, for example. With `options.stage_model_inputs`, `testbenches[].sides.<side>.environment.staged_model_inputs[]` does record a `source_sha256` per staged model file, but no path to re-hash it from, so those digests are not compared either. |
+| `device_only_netlist` | the report names a `device_only_netlist` (`--device-only-leg`) | The parasitic-free netlist is an output of the run; neither it nor `device_only_netlist_sha256` is compared. |
+| `flattened_schematic` | the report records a `schematic_flatten` (`--flatten-schematic`) | The flattened DUT is an output of the run; neither `schematic_flatten.netlist` nor its `netlist_sha256` is compared. The original DUT it was made from is checked. |
+| `measure_command` | `measurement.mode` is `"command"` | The command is echoed in `measurement.command` and never hashed or run. Its *inputs* (the layout and the reference netlist) are checked; the command's own code, and anything it reads beyond those two files, is not. |
+
+The list covers files. The installed `klt`, KLayout and simulator versions
+are not compared either: `match` does not say that the tools installed now
+would reproduce the report's numbers.
+
+`--format text` prints one `  not checked: <code>` line per entry.
+
+### The payload
+
+```json
+{
+  "schema_version": 1,
+  "mode": "check",
+  "report": "evidence/pex.json",
+  "status": "match",
+  "checks": [
+    {
+      "field": "provenance.input.content_hash",
+      "expected": "sha256:<hex, as the report recorded it>",
+      "actual": "sha256:<hex, re-hashed now>",
+      "match": true
+    },
+    { "field": "testbenches[0].request", "...": "..." },
+    { "field": "testbenches[0].netlist", "...": "..." },
+    { "field": "testbenches[0].schematic_netlist", "...": "..." },
+    { "field": "reference_netlist", "...": "..." }
+  ],
+  "not_checked": ["nested_includes", "deck", "def_pins", "extracted_netlist", "request_files"]
+}
+```
+
+The shared `--check` payload ([`drc.md`](drc.md), [`lvs.md`](lvs.md),
+[`extract.md`](extract.md), [`sim.md`](sim.md)): `schema_version` `1`,
+`mode: "check"`, `report` as given, `status` `match` or `drifted`, and
+`checks[]` -- the layout row first, then `testbenches[]` in order, then
+`reference_netlist`. `not_checked` is additive to that shape and belongs to
+this verb alone. A non-matching row carries the same
+`expected`/`actual`/`match` triple plus, where they apply, the shared
+`input_not_found` diagnostic (`path`, `resolved`, `hint`) and an `error`
+string for a digest that cannot be confirmed: the file cannot be read, or the
+report names no file, records no digest or has no readable `testbenches`.
+`--format text` prints each as `error: <field>: <message>`.
+
+### Exit codes
+
+`0` is `status: "match"` and `3` is `status: "drifted"` -- the same two codes
+a run's `pass`/`fail` use, read under the `--check` vocabulary. `1` is a
+report that cannot be read (missing, a directory, or not a JSON object) and
+rides the normal error envelope; `4` never occurs. Giving `<layout>`,
+`<testbench>`, `-o`, `--envelope-out`, `--attach`, `--submit-only`, `--resume`
+or `--dry-run` alongside `--check` is a usage error (`2`) naming the flag.
+
+### As an item-8 `envelope_checks` command
+
+`klt signoff --attest 8` requires a freshness command per cited envelope,
+and recognition alone is not one: for a cited `klt pex` report, this is it.
+
+```json
+"envelope_checks": {
+  "evidence/pex-gain.json": {"argv": ["klt", "pex", "--check", "evidence/pex-gain.json"]},
+  "evidence/sim-gain.json": {"argv": ["klt", "sim", "--check", "evidence/sim-gain.json"]}
+}
+```
+
+An input `--check` cannot locate is `drifted` (exit `3`), never a pass: a
+freshness command must fail closed, so a redacted or missing input never
+reads as fresh.
+
 ## JSON schema (the contract)
 
 **JSON is the API.** Human-readable text output is a courtesy; the schema
@@ -3491,7 +3740,9 @@ Digests stay present when the matching path is redacted as `scope:
 extracted side ran (diagnostic/partial runs included). Paths resolve as
 before (request-dir-relative body, body-dir-relative DUT include). Legacy
 envelopes lack these fields and remain readable; `klt signoff` item 7
-verifies them when present ([`signoff.md`](signoff.md)).
+verifies them when present ([`signoff.md`](signoff.md)), and `klt pex
+--check <report>` re-hashes every one of them, naming the field that moved
+(see "Re-verifying a committed report (`--check`)").
 
 **Per-side execution evidence (issue #2872 / #2876, additive; `schema_version`
 stays `2`).** `delta[]` keeps only values, so a row with `null` on both sides
@@ -3706,7 +3957,7 @@ checkout.
 | `netlist`            | object            | `{path, scope}` — the extracted (parasitic-annotated) netlist `klt extract` wrote, normalised the same way as `layout`, except that as an *output* it follows the layout's directory rather than its own ignore status (issue #9457; see "Which repository, and when a field is `external`" above). Under `--extract-only` with no `-o` it is the PEX artifact `<outdir>/<layout-stem>_pex.spice`, never the conventional `<layout>.spice` (issue #10369); `extraction.netlist_sha256` is its hash. |
 | `reference_netlist`  | object            | `{path, scope}` — the schematic DUT file every testbench `.include`d (see "The DUT `.include` swap" above), normalised the same way as `layout`. `{path: null, scope: "absent"}` for a bare `--extract-only` (issue #3739), which has no schematic side — or the caller's own `--reference-netlist` when `--extract-only` is given one (issue #5477), which still measures nothing and is used only to compute `model_mismatch` and `instance_params_not_carried`. |
 | `simulation_timeout_s` | number | Present when `--timeout-s SECONDS` overrides each testbench corner's simulator timeout. Applies to schematic, extracted and optional device-only legs, including batch submit and attach. The source testbench is unchanged. |
-| `extraction` | object | `deck`, `netlist_adaptation` (issue #5128 — the simulator adaptation applied to the extracted and `--device-only-leg` legs' DUT netlist: `"asap7_bsimcmg.adapt_extracted_netlist"` for `--deck asap7`, `null` otherwise; the schematic DUT's own `M`-card rewrite, issue #11157, is not named here; see the asap7 section above), `device_count`, `net_count`, `netlist_sha256` (echoed from `klt extract`'s own report — on a multi-top run, issue #5494, the counts are sums over every `--top` and the hash identifies the combined netlist), `model` (`extract_base.py`'s `PARASITIC_MODEL_SCOPE`, verbatim — what the extracted side's R/C model does and does not account for; additively gains a `resistance_network` key when `--resistance-network` was given, issue #6899), `critical_nets` (issue #976 — the `--critical-net` request echoed back, `[]` when the flag was never given; on a multi-top run, issue #5523, a plain echo passes through verbatim while a `--critical-net-pattern`/`--critical-net-all` resolution is the union of every top's in `--top` order), `distributed_rc` (issue #977 — `true` only when `--distributed-rc` was given, `false` otherwise), `parasitic_variant` (issue #3056 — the `--parasitic-variant` request echoed back; present only when the flag was given), `mom_rlc_override` (issue #988 — `null` unless `--mom-rlc-net` was given, in which case `klt extract`'s own substitution report; see [`extract.md`](extract.md)'s "Substitute a caller-supplied `klt mom` R/L/C for a critical net" section for the field list), `label_layers` (issue #2686 — `null` unless `--label-layer` was given, in which case `klt extract`'s own `label_layers` echo: `{"<role>": [layer, datatype] \| null}`, sorted by role, `null` for a role cleared with `none`), `device_models` (issue #4234 — `null` unless `--device-model` was given, in which case the applied `{"<class>": "<subckt>"}` mapping), `top_cell_pins` / `def_pins` / `pin_source_cells` (issue #9556 — the echo of the three pin-promotion controls, **one key per control given and none otherwise**: `true` for `--top-cell-pins`; the sorted DEF `PINS` names `--def-pins` derived; the sorted `--pin-source-cells` cell names. Every top is extracted with the same flags, so the top-level block and each `tops[]` entry carry the same values), `device_classes` and `unsupported_devices` (issue #5477 — `klt extract`'s own device-coverage disclosure, forwarded verbatim in every mode: the device classes the resolved deck can recognise at all (issue #221), and the deck-declared `UnsupportedDeviceMarker` geometry the layout draws on (issue #2919, `[]` when there is none; computed per extracted cell, so on a multi-top run, issue #5523, every top's entries are concatenated in `--top` order rather than the first top's standing for the combined netlist). Neither can see a family the deck declares no class for **and** whose recognition region the PDK derives rather than drawing a marker for — for that, see `model_mismatch` and `--extract-only --reference-netlist` above), `substrate_dc_tie` (issue #7066 — comparison and `--extract-only` reports from the curated engine only, never a runset leg: `klt extract`'s own `parasitics.substrate_dc_tie` block forwarded plus `reference_node`, the SPICE ground node `"0"`, i.e. `{resistance_ohm, mode, nets[], node_scope, reference_node}`; `resistance_ohm` is the value written on every tie card (`1e12` by default), `mode` is `"shunt"` for a positive `--substrate-tie-ohms` (the default included) or `"hard"` for `0` (then `resistance_ohm` is the 0.001 Ω floor), each `nets[]` entry is `{net, device}` — the substrate node name and the emitted resistor card's instance name — and `node_scope` is always `"global"`. `nets: []` records zero written ties, whereas an absent key means the engine supplied no tie metadata; see "The extracted side carries its own substrate DC reference" above and the `substrate_dc_tie` sub-field table in [`extract.md`](extract.md)), `resistance_graph` (issue #4037 — present only with `--resistance-graph`: `{r_cut_ohm, resistance_network, caps, graph_derived_nets, legacy_nets, nets[]}` — `resistance_network` (issue #6899) is present and `true` only with `--resistance-network`, `caps` records all four effective build limits when any `--resistance-graph-max-*` option was given, and each `nets[]` entry is `{net, net_id, resistance_source, selected_resistance_ohm, legacy_resistance_ohm, fallback_reason, terminals, pair_resistance_ohm, diagnostics}` and, additively under `--resistance-network`, a `network` block `{written, resistor_count, fallback_reason}` (plus `pin_labels` on a net with two or more pin labels, issue #10720) naming which network the netlist actually carries for that net (`reduced` — the Kron-reduced terminal network, `resistor_count` pair resistors; `scalar` — the two-terminal `selected_resistance_ohm`; `legacy` — with the #5747 vocabulary plus `terminal_mismatch`, `mom_rlc_override`, `parasitic_variant`) and `legacy_star_comparison`, copied from the extract report. For a written `legacy` net with every graph pair solved, it gives `{terminal_pair, max_pair_resistance_ohm, legacy_resistance_ohm}` (the two terminal names, their effective resistance, and the whole-net series sum). It is `null` for a skipped, unsupported or partially solved graph, and for a written `scalar` or `reduced` network. `diagnostics` (issue #10135) is `klt extract`'s per-net `resistance_graph.diagnostics` verbatim, `[{code, message, detail}]` with the structured `detail` (`[]` for a graph that produced none), so a `graph_too_large` net names the cap it hit and, for the terminal cap, `raw_terminals` and `adjusted_terminals` (`null` when ownership or connectivity cannot be verified), and a `terminals_disconnected` net says so; `resistance_source` says which value the extracted netlist's lumped R used, and `fallback_reason` (issue #5747, additive) says why it was not the graph value: `null` when `resistance_source` is `graph`, otherwise the first diagnostic `code` of an `unsupported` graph (e.g. `via_resistance_unknown`, `graph_too_large`, `unsupported_geometry`) or else `klt extract`'s `resistance_source_reason` (`terminal_count_not_two`, `graph_status_skipped`, `pair_resistance_unavailable`, `terminal_mismatch`) — never `null` for a `legacy` net), and `parasitic_integrity` (issue #2764 — the extraction's own per-net parasitic RC network integrity diagnostics; see below — on a multi-top run its counters are summed and its `nets[]` concatenated in `--top` order). The `terminals` list and full `pair_resistance_ohm` matrix come directly from the extraction graph (#5894), so the resistance between two named terminals is available on nets with three or more terminals. Pins the extraction method alongside `provenance.deck`'s content-hash version pin. **Runset engine only** (issue #6559, additive): `engine`, `parasitics_carried` (whether cards were attached), `params_not_carried`, `device_counts` and `extra_circuits` — see "Runset engine" above; `deck` and `model` are `null` on a plain runset leg, and `device_count`/`device_counts` there count the instantiated hierarchy rather than the selected circuit alone. |
+| `extraction` | object | `deck`, `netlist_adaptation` (issue #5128 — the simulator adaptation applied to the extracted and `--device-only-leg` legs' DUT netlist: `"asap7_bsimcmg.adapt_extracted_netlist"` for `--deck asap7`, `null` otherwise; the schematic DUT's own `M`-card rewrite, issue #11157, is not named here; see the asap7 section above), `device_count`, `net_count`, `netlist_sha256` (echoed from `klt extract`'s own report — on a multi-top run, issue #5494, the counts are sums over every `--top` and the hash identifies the combined netlist), `model` (`extract_base.py`'s `PARASITIC_MODEL_SCOPE`, verbatim — what the extracted side's R/C model does and does not account for; additively gains a `resistance_network` key when `--resistance-network` was given, issue #6899), `critical_nets` (issue #976 — the `--critical-net` request echoed back, `[]` when the flag was never given; on a multi-top run, issue #5523, a plain echo passes through verbatim while a `--critical-net-pattern`/`--critical-net-all` resolution is the union of every top's in `--top` order), `distributed_rc` (issue #977 — `true` only when `--distributed-rc` was given, `false` otherwise), `parasitic_variant` (issue #3056 — the `--parasitic-variant` request echoed back; present only when the flag was given), `mom_rlc_override` (issue #988 — `null` unless `--mom-rlc-net` was given, in which case `klt extract`'s own substitution report; see [`extract.md`](extract.md)'s "Substitute a caller-supplied `klt mom` R/L/C for a critical net" section for the field list), `label_layers` (issue #2686 — `null` unless `--label-layer` was given, in which case `klt extract`'s own `label_layers` echo: `{"<role>": [layer, datatype] \| null}`, sorted by role, `null` for a role cleared with `none`), `device_models` (issue #4234 — `null` unless `--device-model` was given, in which case the applied `{"<class>": "<subckt>"}` mapping), `top_cell_pins` / `def_pins` / `pin_source_cells` (issue #9556 — the echo of the three pin-promotion controls, **one key per control given and none otherwise**: `true` for `--top-cell-pins`; the sorted DEF `PINS` names `--def-pins` derived; the sorted `--pin-source-cells` cell names. Every top is extracted with the same flags, so the top-level block and each `tops[]` entry carry the same values), `device_classes` and `unsupported_devices` (issue #5477 — `klt extract`'s own device-coverage disclosure, forwarded verbatim in every mode: the device classes the resolved deck can recognise at all (issue #221), and the deck-declared `UnsupportedDeviceMarker` geometry the layout draws on (issue #2919, `[]` when there is none; computed per extracted cell, so on a multi-top run, issue #5523, every top's entries are concatenated in `--top` order rather than the first top's standing for the combined netlist). Neither can see a family the deck declares no class for **and** whose recognition region the PDK derives rather than drawing a marker for — for that, see `model_mismatch` and `--extract-only --reference-netlist` above), `substrate_dc_tie` (issue #7066 — comparison and `--extract-only` reports from the curated engine only, never a runset leg: `klt extract`'s own `parasitics.substrate_dc_tie` block forwarded plus `reference_node`, the SPICE ground node `"0"`, i.e. `{resistance_ohm, mode, nets[], node_scope, reference_node}`; `resistance_ohm` is the value written on every tie card (`1e12` by default), `mode` is `"shunt"` for a positive `--substrate-tie-ohms` (the default included) or `"hard"` for `0` (then `resistance_ohm` is the 0.001 Ω floor), each `nets[]` entry is `{net, device}` — the substrate node name and the emitted resistor card's instance name — and `node_scope` is always `"global"`. `nets: []` records zero written ties, whereas an absent key means the engine supplied no tie metadata; see "The extracted side carries its own substrate DC reference" above and the `substrate_dc_tie` sub-field table in [`extract.md`](extract.md)), `resistance_graph` (issue #4037 — present only with `--resistance-graph`: `{r_cut_ohm, resistance_network, caps, graph_derived_nets, legacy_nets, nets[]}` — `resistance_network` (issue #6899) is present and `true` only with `--resistance-network`, `caps` records all four effective build limits when any `--resistance-graph-max-*` option was given, and each `nets[]` entry is `{net, net_id, resistance_source, selected_resistance_ohm, legacy_resistance_ohm, fallback_reason, terminals, pair_resistance_ohm, diagnostics}` and, additively under `--resistance-network`, a `network` block `{written, resistor_count, fallback_reason}` (plus `pin_labels` on a net with two or more pin labels, issue #10720) naming which network the netlist actually carries for that net (`reduced` — the Kron-reduced terminal network, `resistor_count` pair resistors; `scalar` — the two-terminal `selected_resistance_ohm`; `legacy` — with the #5747 vocabulary plus `terminal_mismatch`, `mom_rlc_override`, `parasitic_variant`) and `legacy_star_comparison`, copied from the extract report. For a written `legacy` net with every graph pair solved, it gives `{terminal_pair, max_pair_resistance_ohm, legacy_resistance_ohm}` (the two terminal names, their effective resistance, and the whole-net series sum). It is `null` for a skipped, unsupported or partially solved graph, and for a written `scalar` or `reduced` network. `diagnostics` (issue #10135) is `klt extract`'s per-net `resistance_graph.diagnostics` verbatim, `[{code, message, detail}]` with the structured `detail` (`[]` for a graph that produced none), so a `graph_too_large` net names the cap it hit and, for the terminal cap, `raw_terminals` and `adjusted_terminals` (`null` when ownership or connectivity cannot be verified), and a `terminals_disconnected` net says so; `resistance_source` says which value the extracted netlist's lumped R used, and `fallback_reason` (issue #5747, additive) says why it was not the graph value: `null` when `resistance_source` is `graph`, otherwise the first diagnostic `code` of an `unsupported` graph (e.g. `via_resistance_unknown`, `graph_too_large`, `unsupported_geometry`) or else `klt extract`'s `resistance_source_reason` (`terminal_count_not_two`, `graph_status_skipped`, `pair_resistance_unavailable`, `terminal_mismatch`) — never `null` for a `legacy` net), and `parasitic_integrity` (issue #2764 — the extraction's own per-net parasitic RC network integrity diagnostics; see below — on a multi-top run its counters are summed and its `nets[]` concatenated in `--top` order). The `terminals` list and full `pair_resistance_ohm` matrix come directly from the extraction graph (#5894), so the resistance between two named terminals is available on nets with three or more terminals. Pins the extraction method alongside `provenance.deck`'s content-hash version pin. **Runset engine only** (issue #6559, additive): `engine`, `parasitics_carried` (whether cards were attached), `params_not_carried`, `device_counts` and `extra_circuits`, plus `lateral_coupling` on a merged leg given a `--critical-net*` selector (issue #11075) — see "Runset engine" above; `deck` and `model` are `null` on a plain runset leg, and `device_count`/`device_counts` there count the instantiated hierarchy rather than the selected circuit alone. |
 | `tops`               | array\<object\> \| null | Issue #5494 (additive). `null` on a zero- or one-`--top` run — every other field is then unchanged. On a multi-top run (`--top A --top B`), one block per `--top` **in `--top` order**: `top`, `netlist` (`{path, scope}` of that top's own staged extraction, not the combined file), `extraction`, `body_bias`, `pin_count_mismatch`, `flat_dut_mismatch`, `pin_order_mismatch` and `provenance` — each in the same shape as the top-level field of that name. The singular fields above and below then describe the *combined* netlist the extracted leg simulated, reduced so they never read cleaner than the worst top (summed counts, `body_bias.status: "unbiased"` if any top's is, the first firing top's mismatch block). See "Several drawn tops in one run" above. |
 | `body_bias` | object | Issue #1983 (additive field). Whether the extracted netlist this run re-simulated actually had a **DC bias path for every device body**: `status` (`"biased"`/`"unbiased"`, or `"tied"` when every unbiased net was declared tied with `--tie-net`, or `"not_assessed"` when the leg's netlist could not decide every body — a `--engine klayout-runset` leg, issues #6559/#11088 — with `null` counts and an additive `reason` naming the limit), `unbiased_device_count`, `unbiased_nets` (the distinct synthesized net names, sorted), and `unbiased_pmos_body_nets` (`klt extract`'s own `{"device", "net"}` entries, verbatim; on a runset leg every unbiased MOS body of either polarity, read off the runset's own `devices[]` by the DC-path rule), and — only with `--tie-net` (issue #4245) — `tied[]` (`{extracted_net, schematic_net, source: "declared"}`). See "Unbiased device bodies invalidate the comparison" above. Reduced from the extraction this command drove itself; it never changes `status`. On a multi-top run (issue #5494) `status` is `"unbiased"` if **any** `--top`'s is, with every top's `unbiased_*` entries concatenated in `--top` order; per-top verdicts are in `tops[]`. A runset leg's combined verdict is reduced from the per-top ones the same way (issue #11088), so a `not_assessed` top never disappears into a `biased` total. |
 | `digital_in_place` | object \| null | Issue #10244 (additive field). `null` unless `--digital-in-place CELL` with `--digital-switch-source NAME` declared a placed, switching digital block under the single `--top`. Otherwise `{top, cell, instance_count, stimulus: {sources, cards[], legs, verification}, boundary_paths: {inter_block_coupling, shared_supply_ground, substrate}}` — that the digital cell was in the extracted layout (counted off the hierarchy), the switching source cards verbatim (each beside `tran_stop_s`, the transient stop time its first edge was checked against — issue #10301), the legs they ran on (requested legs in `planned_legs` for a failed or incomplete run), and a modelled / not-modelled entry per boundary path as the parasitic model has it (`shared_supply_ground` and `substrate` are never modelled; on a merged runset leg the entries describe the cards the merge wrote and the coupling entry carries `coverage` — issue #11089). A declared run also adds `extraction.top`. `stimulus.verification` is always `"source_cards_only"`: the cards were checked, the logic was not observed to toggle. Reported beside `status`, never folded into it. See "A switching digital block beside the analog cell" above. |
@@ -3732,7 +3983,7 @@ checkout.
 | `device_only_netlist_sha256` | string \| null | Issue #3298 (additive, `--device-only-leg` only). `sha256:<hex>` of its exact bytes. |
 | `device_card_count`  | integer           | Issue #3298 (additive, `--device-only-leg` only). Device cards (non-`R`/`C`) in the device-only netlist. |
 | `device_cards_match` | boolean           | Issue #3298 (additive, `--device-only-leg` only). `true` when those cards equal the parasitic extraction's with star nodes mapped back to their nets — a label drawn on several nets included, since each star node is named after its own net's deck node (issue #9557); `false` means the leg is not purely device-only. |
-| `warnings`           | array\<string\>   | Run-level warnings (additive; **present only when non-empty**, so a report with nothing to warn about is unchanged). Issue #5203: `--deck asap7` adds one run-level entry stating the measured coupled-wiring fidelity gap: covered range (ASAP7 M2/M4, pitch 1x-4x LEF, same-level parallel neighbours, 0.36 um run, 10 kohm driver, 1 ps edge), delay error -87.8% to -97.8%, energy error -92.6% to -99.0%, "lower bound", and a pointer to `docs/design/asap7-parallel-line-fidelity.md`. It is a statement about the deck, not a per-net classification; it never changes `status` or the exit code. Issue #9443: a measured report whose `model_mismatch.kind` is `"model_set"` appends one entry after it, naming the models only one side instantiates, why `delta[]` is not established as a parasitic comparison, what `status` reports as a result, and — for a hierarchical reference — the rerun that takes the hierarchy out of the comparison: `--flatten-schematic` for a single-`--top` run whose design cell is defined in the schematic DUT file, moving the definition into that file first when the DUT only `.include`s it, and, on a run with two or more `--top` values (which refuse that flag), a schematic DUT whose tops instantiate leaf devices directly or one single-`--top` run per hierarchical top. That entry accompanies the `not_checked` qualification described under `model_mismatch`; `--format text` prints every entry as a `warning:` line under `status:`. |
+| `warnings`           | array\<string\>   | Run-level warnings (additive; **present only when non-empty**, so a report with nothing to warn about is unchanged). Issue #5203: `--deck asap7` adds one run-level entry stating the measured coupled-wiring fidelity gap: covered range (ASAP7 M2/M4, pitch 1x-4x LEF, same-level parallel neighbours, 0.36 um run, 10 kohm driver, 1 ps edge), delay error -87.8% to -97.8%, energy error -92.6% to -99.0%, "lower bound", and a pointer to `docs/design/asap7-parallel-line-fidelity.md`. It is a statement about the deck, not a per-net classification; it never changes `status` or the exit code. Issue #9443: a measured report whose `model_mismatch.kind` is `"model_set"` appends one entry after it, naming the models only one side instantiates, why `delta[]` is not established as a parasitic comparison, what `status` reports as a result, and — for a hierarchical reference — the rerun that takes the hierarchy out of the comparison: `--flatten-schematic` for a single-`--top` run whose design cell is defined in the schematic DUT file, moving the definition into that file first when the DUT only `.include`s it, and, on a run with two or more `--top` values (which refuse that flag), a schematic DUT whose tops instantiate leaf devices directly or one single-`--top` run per hierarchical top. That entry accompanies the `not_checked` qualification described under `model_mismatch`. Issue #11075: a merged runset leg (`--engine klayout-runset --deck <curated>`) given a `--critical-net*` selector appends the curated leg's warnings about that selection -- a selector matching no net, or a deck with no lateral coupling coefficient -- in `klt extract`'s own words; no other extraction warning is carried, so every other envelope is unchanged. `--format text` prints every entry as a `warning:` line under `status:`. |
 | `provenance`         | object            | The extraction's own shared reproducibility block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input`) — see [`json-contract.md`](../json-contract.md#shared-provenance-block). `deck` pins the extraction deck (name + `sha256:` content hash — the "deck version" this report pins); `input` pins `<layout>`. Under the runset engine the block also carries `runset`, and `deck` is the **runset's** block; a merged leg (`--deck`) adds `curated_deck`, the curated deck's `{name, content_hash, released}` pin (issue #9391) — see ["Runset engine"](#runset-engine-a-device-family-only-the-pdk-runset-recognises---engine-klayout-runset). |
 
 For a hierarchical curated FinFET extraction, `extraction.device_count_scope`
@@ -3888,6 +4139,11 @@ shortcut derived from the payload's own `status` field, which is
 authoritative. See [`docs/json-contract.md`](../json-contract.md#exit-codes)'s
 "Exit codes" section.
 
+Under `--check` the table does not apply: no run happened. `0` is
+`status: "match"`, `3` is `status: "drifted"` (an edited, unlocatable or
+unrecorded input), `1` a report that cannot be read, and `2` a run argument
+given alongside `--check`. See "Re-verifying a committed report (`--check`)".
+
 ## Relationship to `klt signoff`'s post-layout item
 
 `klt signoff`'s tier-verdict mode (`--manifest`, Epic #706) grades T1 item 7
@@ -3918,6 +4174,17 @@ Every testbench of such a run is a transient one (issue #10445), so a mixed
 suite is a declared run over its transient benches beside an ordinary run
 for the rest, cited together with the opt-in on the declared report alone.
 See [`signoff.md`](signoff.md#item-7-a-coupled-run-grades-the-digital-in-place-claim-issue-10244).
+
+**An item-8 `envelope_checks` command has a `klt pex` form** (issue #10806).
+`klt signoff --attest 8` refuses an inventory until every cited envelope
+names a command that fails when it is stale. For a `klt pex` report that
+command is `klt pex --check <report>` (see "Re-verifying a committed report
+(`--check`)" above), as `klt sim --check` is for a simulation report. Item 7
+and `--check` read a report's schematic-side digests through one enumeration,
+so they cannot disagree about which inputs a report names. Where an input
+cannot be located, `--check` reports `drifted` and exits `3`: a freshness
+command must fail closed, so a redacted or missing input never reads as
+fresh.
 
 ## Relationship to Epic #709's later phases
 

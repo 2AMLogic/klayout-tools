@@ -6,7 +6,9 @@ every other ``klt`` subcommand -- see ``docs/json-contract.md``.
 
 Exit codes (see ``docs/cli/place-and-route.md`` for the full table):
     0 - place-and-route reached (at least) the requested target_stage
-        (for a `pdk.rebuild_corners` request: in every corner)
+        (for a `pdk.rebuild_corners` request: in every corner); `status` is
+        `"ok"`, or `"ok_partial"` when OpenROAD skipped a technology-LEF
+        rule (issue #10982)
     1 - confirmed open routing (emits full report), or failed to run
         (bad request, unresolvable netlist/PDK/LEF, a
         floorplan spec with more than one method set, or an OpenROAD engine
@@ -42,10 +44,12 @@ from ..place_and_route import (
     run_place_and_route,
 )
 from ..place_and_route_base import format_warning_line
+from ..place_and_route_lef_warnings import SUCCESS_STATUSES
 from ..place_and_route_merge_only import run_merge_from_def
 from ._batch_parser_args import add_wait_for_capacity_arg
 from .output import emit_error, emit_success, render_check_text, render_rerun_drift
 from .place_and_route_async_cmd import add_async_arguments, handle_async_flags
+from .place_and_route_search_cmd import print_search_text
 from .sta_cmd import FMAX_CAVEAT
 
 #: Aliases for the --check/--rerun outcome (issue #2224) -- the same 0/3
@@ -220,7 +224,7 @@ def _emit_fresh_run_report(
             if line not in announced:
                 print_diagnostic(line)
 
-    return 0 if report["status"] == "ok" else 1
+    return 0 if report["status"] in SUCCESS_STATUSES else 1
 
 
 def _emit_flow_error(exc: PlaceAndRouteError, fmt: str) -> int:
@@ -318,7 +322,7 @@ def _print_corner_runs_text(report: dict) -> None:
     print("corner_runs:")
     for run in report["corner_runs"]:
         line = f"  {run['corner']}: {run['status']}"
-        if run["status"] == "ok":
+        if run["status"] in SUCCESS_STATUSES:
             line += f", worst_slack_ns={run['worst_slack_ns']}"
         else:
             line += f", error={run['error']}"
@@ -328,6 +332,10 @@ def _print_corner_runs_text(report: dict) -> None:
 def _print_text(report: dict) -> None:
     if "corner_runs" in report:
         _print_corner_runs_text(report)
+        return
+    if "utilization_search" in report:
+        # Issue #11291: a `request.utilization_search` report.
+        print_search_text(report)
         return
     print(f"engine: {report['engine']} {report['engine_version'] or ''}".rstrip())
     print(f"hdl_toplevel: {report['hdl_toplevel']}")
