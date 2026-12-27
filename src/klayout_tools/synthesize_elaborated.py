@@ -8,7 +8,7 @@ had no output, so a consumer had to run ``yosys`` by hand with its own script
 request used.
 
 ``outputs.elaborated_design: true`` asks this run for it. After the
-production run has succeeded, a **separate** Yosys invocation repeats the
+production run has succeeded, **separate** Yosys invocations repeat the
 production script's own front end -- ``read_liberty -lib``, the same
 ``read_verilog`` lines with the same ``defines``/``parameters``/``-sv`` flags,
 each declared macro's blackbox declaration, ``chparam`` and ``hierarchy
@@ -18,10 +18,19 @@ touches the design, so word-level cells such as ``$add`` are present and the
 module hierarchy is not flattened. ``-purge_lib`` makes the file the design
 and only the blackboxes it instantiates (library cells, declared macros):
 without it ``hierarchy`` keeps every blackbox it was given, so a sky130
-liberty adds one empty module per library cell -- almost all of the file --
-and the hash follows cells the design never uses (issue #11304). The
-production script, netlist, stats and every other response field are
-untouched, and without the field there is no extra invocation.
+liberty adds one empty module per library cell -- almost all of the file
+(issue #11304). The production script, netlist, stats and every other
+response field are untouched, and without the field there is no extra
+invocation.
+
+There are **two** side invocations because purging a module afterwards does
+not undo having read it. Yosys orders signals by when it first saw their
+names, so an unused liberty cell whose pins share names with design signals
+changes which register ``proc`` numbers first, and with it the file's bytes.
+The first run (``<top>_elaborated_cells.ys``) reads every liberty, lets
+``hierarchy`` purge, and writes only the surviving liberty cells to
+``<top>_elaborated_cells.il``; the second (``<top>_elaborated.ys``), a fresh
+process, reads that file in place of the liberties and writes the design.
 
 Unlike ``synthesize_memory``'s evidence pass this one **raises**: the caller
 asked for the file, so a run that cannot produce it fails with the usual
@@ -68,10 +77,17 @@ from .synthesize_script import (
 #: The ``request.outputs`` key that opts in.
 REQUEST_KEY = "elaborated_design"
 
-#: File names, inside the run directory, of the side invocation's design and
-#: script (``<top>_elaborated.json``, ``<top>_elaborated.ys``).
+#: File names, inside the run directory, of the side invocations' design and
+#: script (``<top>_elaborated.json``, ``<top>_elaborated.ys``), and of the
+#: instantiated liberty cells and the script that extracts them.
 ELABORATED_SUFFIX = "_elaborated"
 SCRIPT_SUFFIX = "_elaborated.ys"
+CELLS_SUFFIX = "_elaborated_cells.il"
+CELLS_SCRIPT_SUFFIX = "_elaborated_cells.ys"
+
+#: Temporary module attribute marking the cells read from a liberty, so the
+#: first run can write out the ones ``hierarchy`` kept.
+_LIBERTY_CELL_ATTRIBUTE = "klt_liberty_cell"
 
 #: The ``macro_inputs`` disposition (:func:`klayout_tools.synthesize.
 #: _macro_blackbox_inputs`) whose blackbox stub this run generated into the
@@ -140,6 +156,7 @@ def elaborated_script_lines(
     sources: list[str],
     hdl_toplevel: str,
     liberty_path: str,
+    cells_path: str,
     elaborated_path: str,
     macro_inputs: tuple[dict[str, str], ...] = (),
     parameters: dict[str, int | str] | None = None,
@@ -148,10 +165,12 @@ def elaborated_script_lines(
     repo_root: Any = None,
     pdk_root: str | None = None,
     cwd: str | None = None,
-) -> list[str]:
-    """The side invocation's ``.ys`` lines: the production script's front
-    end (``synthesize_script._write_script_lines``), then ``proc`` and
-    ``write_json``.
+) -> tuple[list[str], list[str]]:
+    """The two side invocations' ``.ys`` lines: ``(cells script, design
+    script)``. Both are the production script's front end
+    (``synthesize_script._write_script_lines``); the first ends by writing
+    the instantiated liberty cells to ``cells_path``, the second reads that
+    file instead of any liberty and ends with ``proc`` and ``write_json``.
 
     The reads are the production ones -- the liberty ``-lib`` (so RTL that
     instantiates a library cell elaborates, issue #4205), each source through
@@ -171,8 +190,13 @@ def elaborated_script_lines(
     an instantiated library cell or hard macro stays, as a module with a
     ``blackbox`` attribute (issue #11304).
 
+    Every liberty, the standard-cell library's and a liberty-declared
+    macro's, is read by the first run only, so no unused cell in one can
+    reach the design's bytes. A Verilog or LEF-derived macro declaration is
+    read by both.
+
     Paths are spelled by :func:`_speller` for ``cwd``, the directory the
-    caller must then run the script from; the liberty follows
+    caller must then run the scripts from; the liberty follows
     :func:`klayout_tools.synthesize_script._script_liberty_text` (a
     ``$PDK_ROOT`` token inside the PDK install root, absolute otherwise) and
     a macro input outside the repository does the same, as the production
@@ -184,27 +208,43 @@ def elaborated_script_lines(
         text = spell(path)
         return text if text != path else _script_liberty_text(path, pdk_root=pdk_root)
 
-    lines = [
-        f"read_liberty -lib {_script_liberty_text(liberty_path, pdk_root=pdk_root)}"
-    ]
-    lines += [
+    read_cells = f"read_liberty -lib -setattr {_LIBERTY_CELL_ATTRIBUTE}"
+    rtl = [
         read_verilog_line(
             spell(path), defines, parameters, (include_dirs or {}).get(path, ())
         )
         for path in sources
     ]
+    liberty_macros: list[str] = []
+    verilog_macros: list[str] = []
     for macro_input in macro_inputs:
-        reader = (
-            "read_liberty -lib"
-            if macro_input["source"] == "liberty"
-            else "read_verilog -lib"
-        )
-        lines.append(f"{reader} {input_text(macro_input['path'])}")
-    lines += chparam_lines(parameters or {}, hdl_toplevel)
-    lines.append(f"hierarchy -check -top {hdl_toplevel} -purge_lib")
-    lines.append("proc")
-    lines.append(f"write_json {spell(elaborated_path)}")
-    return lines
+        text = input_text(macro_input["path"])
+        if macro_input["source"] == "liberty":
+            liberty_macros.append(f"{read_cells} {text}")
+        else:
+            verilog_macros.append(f"read_verilog -lib {text}")
+    elaborate = chparam_lines(parameters or {}, hdl_toplevel)
+    elaborate.append(f"hierarchy -check -top {hdl_toplevel} -purge_lib")
+
+    cells_script = [
+        f"{read_cells} {_script_liberty_text(liberty_path, pdk_root=pdk_root)}",
+        *rtl,
+        *liberty_macros,
+        *verilog_macros,
+        *elaborate,
+        f"select =A:{_LIBERTY_CELL_ATTRIBUTE}",
+        f"setattr -mod -unset {_LIBERTY_CELL_ATTRIBUTE}",
+        f"write_rtlil -selected {spell(cells_path)}",
+    ]
+    design_script = [
+        f"read_rtlil {spell(cells_path)}",
+        *rtl,
+        *verilog_macros,
+        *elaborate,
+        "proc",
+        f"write_json {spell(elaborated_path)}",
+    ]
+    return cells_script, design_script
 
 
 def _verified_sha256(path: str) -> str:
@@ -243,15 +283,16 @@ def capture_elaborated_design(
     repo_root: Any,
     out_root: Any,
 ) -> dict[str, Any]:
-    """Run the side invocation and return the response's three
+    """Run the side invocations and return the response's three
     ``elaborated_design_*`` fields -- ``{}``, and no Yosys run, unless
     ``request.outputs.elaborated_design`` is ``true``.
 
-    Writes ``<top>_elaborated.ys`` (commit-safe, through the production
-    script's own :func:`klayout_tools.synthesize_script._publish_script`,
-    which also emits the rehydrated ``.run.ys`` sibling the liberty token
-    needs and names the script to execute) into ``output_dir`` and runs it
-    from ``cwd``: the run directory when the design has an input this run
+    Writes ``<top>_elaborated_cells.ys`` and ``<top>_elaborated.ys``
+    (commit-safe, through the production script's own
+    :func:`klayout_tools.synthesize_script._publish_script`, which also
+    emits the rehydrated ``.run.ys`` sibling a ``$PDK_ROOT`` token needs and
+    names the script to execute) into ``output_dir`` and runs them in that
+    order from ``cwd``: the run directory when the design has an input this run
     generated there (``converted_source``, the ``sv2v`` conversion, or a LEF
     stub in ``macro_inputs``), otherwise ``repo_root`` -- the production
     run's own ``cwd``. ``out_root`` normalises the two reported paths, as
@@ -268,27 +309,29 @@ def capture_elaborated_design(
     elaborated_path = os.path.join(
         output_dir, f"{hdl_toplevel}{ELABORATED_SUFFIX}.json"
     )
+    cells_script_path = os.path.join(output_dir, f"{hdl_toplevel}{CELLS_SCRIPT_SUFFIX}")
     generated = converted_source is not None or any(
         macro_input["source"] == _GENERATED_MACRO_SOURCE for macro_input in macro_inputs
     )
     cwd = output_dir if generated else repo_root
-    executed = _publish_script(
-        script_path,
-        elaborated_script_lines(
-            sources=sources,
-            hdl_toplevel=hdl_toplevel,
-            liberty_path=liberty_path,
-            elaborated_path=elaborated_path,
-            macro_inputs=macro_inputs,
-            parameters=parameters,
-            defines=defines,
-            repo_root=repo_root,
-            pdk_root=pdk_root,
-            cwd=cwd,
-        ),
-        pdk_root,
+    cells_script, design_script = elaborated_script_lines(
+        sources=sources,
+        hdl_toplevel=hdl_toplevel,
+        liberty_path=liberty_path,
+        cells_path=os.path.join(output_dir, f"{hdl_toplevel}{CELLS_SUFFIX}"),
+        elaborated_path=elaborated_path,
+        macro_inputs=macro_inputs,
+        parameters=parameters,
+        defines=defines,
+        repo_root=repo_root,
+        pdk_root=pdk_root,
+        cwd=cwd,
     )
-    _run_yosys(executed, cwd=cwd)
+    for path, lines in (
+        (cells_script_path, cells_script),
+        (script_path, design_script),
+    ):
+        _run_yosys(_publish_script(path, lines, pdk_root), cwd=cwd)
     return {
         "elaborated_design_path": env_provenance.repo_relative_path(
             elaborated_path, repo_root=out_root

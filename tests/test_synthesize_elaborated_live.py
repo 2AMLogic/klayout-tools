@@ -3,7 +3,7 @@
 Optional real-Yosys tests over small self-contained fixtures (inline RTL
 below): a parameterised two-module design with an adder, the same design
 with a LEF-only hard macro, an `sv2v` conversion, a design instantiating a
-library cell, and a copy of the real liberty gaining unused cells. Each
+library cell, and copies of the real liberty gaining unused cells. Each
 checks the design's exact module set including blackboxes -- the design
 and only the blackboxes it instantiates (issue #11304) -- and, where it
 runs from two checkouts, that `$add` and the modules survive and the
@@ -24,6 +24,7 @@ from klayout_tools import synthesize
 from klayout_tools.synthesize import run_synthesize
 from test_synthesize import (
     _MACRO_LEF,
+    _MACRO_LIB,
     _REAL_SKY130_VARIANT,
     _append_to_library,
     _base_request,
@@ -100,11 +101,15 @@ def test_adder_and_modules_survive_with_one_hash_across_checkouts(
         assert _cell_types(design, adder) == ["$add"]
         assert _cell_types(design, "top") == [adder]
         assert design["top"]["attributes"]["src"].startswith("rtl/top.v:")
-        script = (root / report["elaborated_design_script_path"]["path"]).read_text()
+        script_path = root / report["elaborated_design_script_path"]["path"]
+        script = script_path.read_text()
         assert (
             script.count("hierarchy -check -top top -purge_lib\nproc\nwrite_json ") == 1
         )
-        assert not re.search(r"^(techmap|synth|abc|dfflibmap|opt) ", script, re.M)
+        cells_script = script_path.with_name("top_elaborated_cells.ys").read_text()
+        for side in (script, cells_script):
+            assert not re.search(r"^(techmap|synth|abc|dfflibmap|opt) ", side, re.M)
+        assert not re.search(r"^read_liberty ", script, re.M)
     digests = {report["elaborated_design_sha256"] for report in reports}
     assert len(digests) == 1
 
@@ -246,3 +251,109 @@ def test_unused_liberty_cells_leave_the_digest_unchanged(tmp_path, monkeypatch):
         assert blackboxes == set()
         digests.add(report["elaborated_design_sha256"])
     assert len(digests) == 1
+
+
+# Pin names that collide with the design's registers, in the opposite order,
+# on cells the design never instantiates: a combinational, a flip-flop and a
+# latch. Yosys orders signals by when it first saw their names, so reading
+# any of these before the design swaps which register ``proc`` numbers first.
+_SHADOWING_CELLS = f"""\
+    cell ({_UNUSED_CELL}) {{
+        area : 10.0;
+        pin (saved_b) {{ direction : input; }}
+        pin (saved_a) {{ direction : input; }}
+        pin (Y) {{ direction : output; function : "saved_a & saved_b"; }}
+    }}
+    cell ({_UNUSED_CELL}_ff) {{
+        ff (IQ, IQN) {{ clocked_on : "clk"; next_state : "saved_b"; }}
+        pin (saved_b) {{ direction : input; }}
+        pin (clk) {{ direction : input; }}
+        pin (saved_a) {{ direction : output; function : "IQ"; }}
+    }}
+    cell ({_UNUSED_CELL}_latch) {{
+        latch (IQ, IQN) {{ enable : "clk"; data_in : "saved_b"; }}
+        pin (saved_b) {{ direction : input; }}
+        pin (clk) {{ direction : input; }}
+        pin (saved_a) {{ direction : output; function : "IQ"; }}
+    }}
+"""
+
+
+@_needs_real_toolchain[0]
+@_needs_real_toolchain[1]
+@pytest.mark.parametrize(
+    "parameters", [None, {"WIDTH": 1}], ids=["read-eagerly", "deferred"]
+)
+def test_unused_liberty_pin_names_leave_a_sequential_digest_unchanged(
+    tmp_path, monkeypatch, parameters
+):
+    pdk_root, variant = _REAL_SKY130_VARIANT
+    install = tmp_path / "install"
+    _make_pdk_install(install, variant)
+    liberty = install / variant / _LIBERTY
+    shipped = (Path(pdk_root) / variant / _LIBERTY).read_text()
+    monkeypatch.setenv("PDK_ROOT", str(install))
+    monkeypatch.setenv("PDK", variant)
+    extra = {"parameters": parameters} if parameters else {}
+    request = _checkout(tmp_path, outputs={"elaborated_design": True}, **extra)
+    (tmp_path / "rtl" / "top.v").write_text(
+        "module top #(parameter WIDTH = 1) "
+        "(input clk, a, b, output reg saved_a, saved_b, output y);\n"
+        "  always @(posedge clk) begin saved_a <= a; saved_b <= b; end\n"
+        f"  {_LIBRARY_CELL} u_inv (.A(a), .Y(y));\n"
+        "endmodule\n"
+    )
+
+    digests = []
+    for probe in ("", _SHADOWING_CELLS, ""):
+        liberty.write_text(shipped)
+        _append_to_library(liberty, probe)
+
+        report = run_synthesize(request)
+
+        assert report["status"] == "ok"
+        _, design, blackboxes = _elaborated(report, tmp_path)
+        assert set(design) == {"top"}
+        assert blackboxes == {_LIBRARY_CELL}
+        digests.append(report["elaborated_design_sha256"])
+    assert len(set(digests)) == 1, digests
+
+
+@_needs_real_toolchain[0]
+@_needs_real_toolchain[1]
+def test_liberty_macro_stays_and_its_unused_cells_leave_the_digest_unchanged(
+    tmp_path, monkeypatch
+):
+    request = _checkout(
+        tmp_path,
+        outputs={"elaborated_design": True},
+        macros=[
+            {
+                "cell": "sram_8x8",
+                "lef": "sram_8x8.lef",
+                "lib": {"tt_025C_1v80": "sram_8x8_tt.lib"},
+            }
+        ],
+    )
+    (tmp_path / "sram_8x8.lef").write_text(_MACRO_LEF)
+    macro_liberty = tmp_path / "sram_8x8_tt.lib"
+    (tmp_path / "rtl" / "top.v").write_text(
+        "module top(input clk, a, b, output reg saved_a, saved_b, output q);\n"
+        "  always @(posedge clk) begin saved_a <= a; saved_b <= b; end\n"
+        "  sram_8x8 u_sram (.D(a), .Q(q));\n"
+        "endmodule\n"
+    )
+
+    digests = []
+    for probe in ("", _SHADOWING_CELLS):
+        macro_liberty.write_text(_MACRO_LIB)
+        _append_to_library(macro_liberty, probe)
+
+        report = _run_real(request, monkeypatch)
+
+        assert report["status"] == "ok"
+        _, design, blackboxes = _elaborated(report, tmp_path)
+        assert set(design) == {"top"}
+        assert blackboxes == {"sram_8x8"}
+        digests.append(report["elaborated_design_sha256"])
+    assert len(set(digests)) == 1, digests

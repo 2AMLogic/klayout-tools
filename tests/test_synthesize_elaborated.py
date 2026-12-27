@@ -91,13 +91,17 @@ def _stubbed_env(tmp_path: Path, monkeypatch, **request) -> str:
 
 
 def _write_design(script: str, document, cwd: str | None) -> None:
-    """What a real Yosys does with the side script: write ``document`` (a
+    """What a real Yosys does with the design script: write ``document`` (a
     string verbatim, anything else as JSON) to its ``write_json`` path,
-    resolved against the ``cwd`` it ran in."""
+    resolved against the ``cwd`` it ran in. The cells script has no such
+    line and writes nothing here."""
     with open(script, encoding="utf-8") as handle:
         target = next(
-            line.split()[1] for line in handle if line.startswith("write_json ")
+            (line.split()[1] for line in handle if line.startswith("write_json ")),
+            None,
         )
+    if target is None:
+        return
     if not os.path.isabs(target):
         target = os.path.join(cwd or os.getcwd(), target)
     text = document if isinstance(document, str) else json.dumps(document)
@@ -105,7 +109,7 @@ def _write_design(script: str, document, cwd: str | None) -> None:
 
 
 def _stub_elaborated(monkeypatch, document=_DOCUMENT) -> list:
-    """Answer the side ``<top>_elaborated[.run].ys`` invocation and record
+    """Answer the side ``<top>_elaborated*.ys`` invocations and record
     every ``(script, cwd)`` Yosys is invoked with. Install after
     ``_stub_yosys_success``; ``document=None`` leaves the file unwritten."""
     scripts: list[tuple[str, str | None]] = []
@@ -201,22 +205,39 @@ def test_field_writes_design_next_to_netlist_with_path_and_digest(
         == hashlib.sha256(design.read_bytes()).hexdigest()
     )
     assert (run_dir / "top_synth.v").is_file()  # next to the netlist
-    # The commit-safe script repeats the production front end and stops.
-    lines = _lines(run_dir / "top_elaborated.ys")
-    assert lines[0].startswith("read_liberty -lib $PDK_ROOT/")
-    assert lines[1:] == [
+    # The commit-safe scripts repeat the production front end and stop. Only
+    # the first reads a liberty; the second reads the cells it wrote out.
+    cells = f".klt/synthesize/{run_id}/top_elaborated_cells.il"
+    front_end = [
         "read_verilog -D EXTRA rtl/adder.v",
         "read_verilog -D EXTRA rtl/top.v",
         "chparam -set WIDTH 8 top",
         "hierarchy -check -top top -purge_lib",
+    ]
+    lines = _lines(run_dir / "top_elaborated_cells.ys")
+    assert lines[0].startswith("read_liberty -lib -setattr klt_liberty_cell $PDK_ROOT/")
+    assert lines[1:] == front_end + [
+        "select =A:klt_liberty_cell",
+        "setattr -mod -unset klt_liberty_cell",
+        f"write_rtlil -selected {cells}",
+    ]
+    assert _lines(run_dir / "top_elaborated.ys") == [
+        f"read_rtlil {cells}",
+        *front_end,
         "proc",
         f"write_json .klt/synthesize/{run_id}/top_elaborated.json",
     ]
-    # Yosys ran the rehydrated sibling, from the repository root as production does.
+    # Yosys ran the rehydrated sibling where one was needed, in order, from
+    # the repository root as production does.
     side = [(script, cwd) for script, cwd in scripts if "top_elaborated" in script]
-    assert [os.path.basename(script) for script, _ in side] == ["top_elaborated.run.ys"]
-    assert side[0][1] == str(tmp_path)
-    assert _lines(side[0][0])[0].startswith(f"read_liberty -lib {tmp_path}/install/")
+    assert [os.path.basename(script) for script, _ in side] == [
+        "top_elaborated_cells.run.ys",
+        "top_elaborated.ys",
+    ]
+    assert {cwd for _, cwd in side} == {str(tmp_path)}
+    assert _lines(side[0][0])[0].startswith(
+        f"read_liberty -lib -setattr klt_liberty_cell {tmp_path}/install/"
+    )
 
 
 @pytest.mark.parametrize(
@@ -255,11 +276,12 @@ def test_side_invocation_engine_error_fails_the_run(tmp_path, monkeypatch):
         run_synthesize(request)
 
 
-def test_script_mirrors_production_front_end_and_stops_before_mapping():
-    lines = se.elaborated_script_lines(
+def test_scripts_mirror_production_front_end_and_stop_before_mapping():
+    cells_script, design_script = se.elaborated_script_lines(
         sources=["/repo/rtl/top.sv", "/ext/other.v"],
         hdl_toplevel="top",
         liberty_path="/pdk/cells.lib",
+        cells_path="/repo/.klt/run/top_elaborated_cells.il",
         elaborated_path="/repo/.klt/run/top_elaborated.json",
         macro_inputs=(
             {"cell": "sram", "source": "liberty", "path": "/pdk/sram.lib"},
@@ -273,32 +295,58 @@ def test_script_mirrors_production_front_end_and_stops_before_mapping():
         pdk_root="/pdk",
         cwd="/repo",
     )
-    assert lines == [
-        "read_liberty -lib $PDK_ROOT/cells.lib",
+    rtl = [
         "read_verilog -sv -defer -D A -D B=2 -I/inc rtl/top.sv",
         "read_verilog -defer -D A -D B=2 /ext/other.v",
-        "read_liberty -lib $PDK_ROOT/sram.lib",
+    ]
+    verilog_macros = [
         "read_verilog -lib rom.v",
         "read_verilog -lib .klt/run/pll_blackbox.v",
+    ]
+    elaborate = [
         "chparam -set WIDTH 8 top",
         "select -assert-any $abstract\\rom",
         'chparam -set INIT "init.hex" rom',
         "hierarchy -check -top top -purge_lib",
+    ]
+    assert cells_script == [
+        "read_liberty -lib -setattr klt_liberty_cell $PDK_ROOT/cells.lib",
+        *rtl,
+        "read_liberty -lib -setattr klt_liberty_cell $PDK_ROOT/sram.lib",
+        *verilog_macros,
+        *elaborate,
+        "select =A:klt_liberty_cell",
+        "setattr -mod -unset klt_liberty_cell",
+        "write_rtlil -selected .klt/run/top_elaborated_cells.il",
+    ]
+    assert design_script == [
+        "read_rtlil .klt/run/top_elaborated_cells.il",
+        *rtl,
+        *verilog_macros,
+        *elaborate,
         "proc",
         "write_json .klt/run/top_elaborated.json",
     ]
 
 
-def test_script_without_repository_keeps_every_path_absolute():
-    lines = se.elaborated_script_lines(
+def test_scripts_without_repository_keep_every_path_absolute():
+    cells_script, design_script = se.elaborated_script_lines(
         sources=["/repo/rtl/top.v"],
         hdl_toplevel="top",
         liberty_path="/pdk/cells.lib",
+        cells_path="/repo/.klt/run/top_elaborated_cells.il",
         elaborated_path="/repo/.klt/run/top_elaborated.json",
         pdk_root="/pdk",
     )
-    assert lines == [
-        "read_liberty -lib $PDK_ROOT/cells.lib",
+    assert cells_script[:2] == [
+        "read_liberty -lib -setattr klt_liberty_cell $PDK_ROOT/cells.lib",
+        "read_verilog /repo/rtl/top.v",
+    ]
+    assert cells_script[-1] == (
+        "write_rtlil -selected /repo/.klt/run/top_elaborated_cells.il"
+    )
+    assert design_script == [
+        "read_rtlil /repo/.klt/run/top_elaborated_cells.il",
         "read_verilog /repo/rtl/top.v",
         "hierarchy -check -top top -purge_lib",
         "proc",
@@ -306,11 +354,12 @@ def test_script_without_repository_keeps_every_path_absolute():
     ]
 
 
-def test_script_run_from_the_run_directory_names_generated_inputs_bare():
-    lines = se.elaborated_script_lines(
+def test_scripts_run_from_the_run_directory_name_generated_inputs_bare():
+    cells_script, design_script = se.elaborated_script_lines(
         sources=["/repo/.klt/run/top_sv2v.v", "/ext/other.v"],
         hdl_toplevel="top",
         liberty_path="/pdk/cells.lib",
+        cells_path="/repo/.klt/run/top_elaborated_cells.il",
         elaborated_path="/repo/.klt/run/top_elaborated.json",
         macro_inputs=(
             {"cell": "sram", "source": "lef", "path": "/repo/.klt/run/s_blackbox.v"},
@@ -319,12 +368,17 @@ def test_script_run_from_the_run_directory_names_generated_inputs_bare():
         pdk_root="/pdk",
         cwd="/repo/.klt/run",
     )
-    assert lines == [
-        "read_liberty -lib $PDK_ROOT/cells.lib",
+    front_end = [
         "read_verilog top_sv2v.v",
         "read_verilog /ext/other.v",
         "read_verilog -lib s_blackbox.v",
         "hierarchy -check -top top -purge_lib",
+    ]
+    assert cells_script[1:4] == front_end[:3]
+    assert cells_script[-1] == "write_rtlil -selected top_elaborated_cells.il"
+    assert design_script == [
+        "read_rtlil top_elaborated_cells.il",
+        *front_end,
         "proc",
         "write_json top_elaborated.json",
     ]
@@ -351,8 +405,9 @@ def test_side_run_cwd_is_the_run_directory_only_for_generated_inputs(
     seen = {}
 
     def spy(script_path, *, cwd=None, **_):
-        seen.update(script=script_path, cwd=cwd)
-        Path(script_path).with_suffix(".json").write_text(json.dumps(_DOCUMENT))
+        seen.setdefault("scripts", []).append(Path(script_path))
+        seen.setdefault("cwds", set()).add(cwd)
+        _write_design(script_path, _DOCUMENT, cwd)
         return ""
 
     monkeypatch.setattr(synthesize, "_run_yosys", spy)
@@ -372,8 +427,11 @@ def test_side_run_cwd_is_the_run_directory_only_for_generated_inputs(
     )
     fields = se.capture_elaborated_design(**{**arguments, **generated.get(kind, {})})
 
-    assert seen["cwd"] == (str(run_dir) if kind in generated else str(tmp_path))
-    assert Path(seen["script"]) == run_dir / "top_elaborated.ys"
+    assert seen["cwds"] == {str(run_dir) if kind in generated else str(tmp_path)}
+    assert seen["scripts"] == [
+        run_dir / "top_elaborated_cells.ys",
+        run_dir / "top_elaborated.ys",
+    ]
     assert fields["elaborated_design_path"] == {
         "path": ".klt/run/top_elaborated.json",
         "scope": "repo",
