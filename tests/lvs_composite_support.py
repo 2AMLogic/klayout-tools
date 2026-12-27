@@ -51,6 +51,21 @@ Xdig din dout buf2
 .ends
 """
 
+# The same top as an already-extracted netlist, with a supply-only analog block.
+PRE_EXTRACTED = """\
+.subckt mylib__inv_1 A VGND VPB VPWR Y
+.ends
+.subckt analog_ls VPWR AGND
+.ends
+.subckt mixed_top din bias aout VPWR VGND AGND
+X0 din VGND VPWR VPWR mid mylib__inv_1
+X1 mid VGND VPWR VPWR dout mylib__inv_1
+X2 VPWR AGND analog_ls
+M1 aout dout AGND AGND nfet L=0.4U W=1U
+M2 aout bias VPWR VPWR pfet L=0.4U W=1U
+.ends
+"""
+
 _LI, _LI_LABEL = (67, 20), (67, 5)
 _MCON, _MET1, _MET1_LABEL = (67, 44), (68, 20), (68, 5)
 _DIFF, _TAP, _POLY, _LICON = (65, 20), (65, 44), (66, 20), (66, 44)
