@@ -75,7 +75,9 @@ def run_paid_launch(
                     launch_profile=config.image_profile,
                     redact=config.bucket,
                 )
-            except BaseException as exc:
+            except (BatchError, KeyboardInterrupt) as exc:
+                # Anything else stopped the command before it started, and the
+                # phase that follows settles the doubt.
                 if not (_timed_out(exc) or is_refusal(exc)):
                     # A failed write keeps the outcome unknown, the safe side.
                     with contextlib.suppress(SimError, OSError):
