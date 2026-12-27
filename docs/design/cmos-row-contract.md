@@ -27,6 +27,10 @@ row = normalize_spice_row(
 from klayout_tools.cmos_row_plan import plan_row
 
 plan = plan_row(row)
+
+from klayout_tools.cmos_row_schedule import schedule_row
+
+geometry = schedule_row(row, plan)
 ```
 
 The required keyword arguments select the subcircuit, PDK family, scale and
@@ -97,7 +101,7 @@ selected PDK. Device and port references use the normalized IDs and names.
 | Document | Fields exchanged |
 | --- | --- |
 | `klt.cmos_row.plan/1` (`RowPlan`) | `rows.n` and `rows.p` are left-to-right arrays of `{id, left, right}`. Each device occurs once. The two sides are opposite terminal labels (`S` and `D`), so looking up those labels gives the facing nets even for a flipped device. `breaks_before.n` and `breaks_before.p` list the IDs that start a new diffusion segment after a gap. The first device starts the strip implicitly. `gate_pairs` lists `{n, p, net}`, one N ID and one P ID per shared gate column. Each ID may appear in at most one pair and both G terminals must reference that net. |
-| `klt.cmos_row.geometry/1` | `bounds_dbu` is the cell box. `access` lists `{net, layer, box_dbu, device_id, terminal}` for device contacts and `{net, layer, box_dbu, role}` for rail or body contacts (`role` is `vdd`, `vss`, `n_body` or `p_body`). Access to shared diffusion can associate the same box with both occurrences. `obstacles` lists `{layer, box_dbu, net}` with a net name for a conductor or null for an unowned obstruction. |
+| `klt.cmos_row.geometry/1` | `bounds_dbu` is the cell box. `strips.n` and `strips.p` carry the sized diffusion (see [Sizing](#sizing)). `access` lists `{net, layer, box_dbu, device_id, terminal}` for device contacts and `{net, layer, box_dbu, role}` for rail or body contacts (`role` is `vdd`, `vss`, `n_body` or `p_body`). Access to shared diffusion can associate the same box with both occurrences. `obstacles` lists `{layer, box_dbu, net}` with a net name for a conductor or null for an unowned obstruction. |
 | `klt.cmos_row.routing/1` | `wires` lists rectilinear segments `{net, layer, start_dbu, end_dbu, width_dbu}`. `vias` lists `{net, lower_layer, cut_layer, upper_layer, cut_box_dbu, lower_box_dbu, upper_box_dbu}`. `ports` lists achieved `{name, layer, edge, x_dbu, y_dbu}` in input port order. |
 | `klt.cmos_row.report/1` | `ports` copies the achieved locations from routing. `width_dbu` is the geometry box's X span. `break_counts` gives the lengths of the two break lists keyed by polarity. `orientations` carries the plan's ordered `rows`. `gate_pairs` reports the aligned device occurrences and their nets, and `aligned_pair_count` is its length. |
 
@@ -113,8 +117,8 @@ would use this contract behind `klt.layout_plan.request/1`. An adapter would
 select `netlist.path`, `netlist.top` and the PDK, resolve group references to
 full occurrence IDs, and pass the row's net roles and options. A proposed
 `ports[].x_um` must convert exactly to an integer DBU to express an exact X.
-Both library entry points are independent of CLI and GDS execution. Geometry,
-routing, physical feasibility and integration are tracked in #11296–#11302.
+All three library entry points are independent of CLI and GDS execution.
+Routing, physical feasibility and integration are tracked in #11297–#11302.
 
 ## Planning
 
@@ -184,11 +188,68 @@ Every pinned strip is checked for a consistent orientation before any unpinned
 strip is searched, so `pinned_adjacency_conflict` is reported whatever
 `max_nodes` allows.
 
+## Sizing
+
+`cmos_row_schedule.schedule_row(row, plan)` is a pure library call from a
+`RowInput` and its `RowPlan` to the strip geometry and terminal access of a
+`klt.cmos_row.geometry/1` document. The plan is fixed input: the device order,
+orientation, breaks and pairs are used as supplied, and a document that
+disagrees with the input or with itself is `invalid_plan`. Wells, implants,
+continuous poly, contact stacks, rails, taps and obstacles belong to #11297 and
+#11298; routing is a later stage.
+
+Each gate sits on a **column reference**, an integer DBU X. A gate of `l_dbu`
+occupies `[ref - l_dbu // 2, ref - l_dbu // 2 + l_dbu)`: even lengths are
+centred and an odd length puts its extra DBU on the right, so two paired gates
+of different parity have no common integer centre yet share `column_dbu`. Each
+pair places both of its gates on one reference; an unpaired gate owns its own.
+Between consecutive gates of a strip the schedule reserves the pad-to-gate
+clearance of each gate (the rule of `gen._sd_pad_gate_offset_um`: the S/D pads
+stay `SD_PAD_GATE_GAP_MIN_UM` apart and the family's contact-to-gate floor
+applies) and a contact region of `CONTACT_SIZE_UM + 2 * ENCLOSURE_MARGIN_UM`
+on each strip end; a planned break adds a second contact region and the deck's
+diffusion spacing (`diff.space.1`; gf180mcu `comp.space.1`, or
+`comp.space.mv.1` when both devices are Dualgate models). Rule minimums are
+rounded up to whole DBU so they hold at any `dbu_um`. A device whose `w_dbu`
+is below the deck's diffusion width rule for its voltage column is
+`narrow_width`; below the contact region the channel keeps `w_dbu` and the S/D
+regions grow heads, as `dogbone_terminals` does.
+
+The **width** of a schedule is the X span from the leftmost to the rightmost
+edge of the two strips, terminal contact regions and isolation gaps included.
+`schedule_row` returns the narrowest schedule; among those of equal width it
+returns the unique one in which every column sits as far left as its
+constraints allow, so identical input gives identical geometry. Break and
+alignment priorities are the planner's and are never traded for width: a pair
+that opposes the row order (`alignment_conflict`) has no schedule at all and
+returns no geometry.
+
+A shared S/D region is one pad. Its `boundary_dbu` is the pad's centre rounded
+down, and each adjoining device's `x_dbu` ends or starts on exactly that DBU
+with the region's net on its facing terminal. A planned break leaves two
+terminal regions at least the isolation gap apart, so the active regions stay
+electrically separate.
+
+| Field | Meaning |
+| --- | --- |
+| `bounds_dbu` | The cell box `[xmin, ymin, xmax, ymax]`: X from 0 to the schedule width, Y over both strips. |
+| `strips.n`, `strips.p` | `x_dbu` is the strip's X extent, `y_dbu` the bottom of its diffusion and `height_dbu` its tallest region. The n strip sits at `y_dbu = 0`; the p strip sits the n strip's height plus the family's gate pad clearance, a contact region and its gate bottom endcap above it, which #11297 may restack. An empty polarity has no segments and zero extent. |
+| `segments[]` | One per continuous diffusion region, left to right, with its `x_dbu` extent. |
+| `segments[].devices[]` | `{id, net, w_dbu, l_dbu, x_dbu, column_dbu, channel_dbu}`: the placed occurrence, its gate net and size, the `[left, right]` boundaries it presents, its column reference and the `[xmin, ymin, xmax, ymax]` box of the channel under its gate, `w_dbu` tall and `l_dbu` wide. |
+| `segments[].regions[]` | One more than the devices: `{net, box_dbu, boundary_dbu, terminals}` for each S/D contact region, left to right. `box_dbu` spans the pad from the strip's `y_dbu` to the taller of the contact region and the adjoining devices' widths. `boundary_dbu` is the shared pad centre, or null at a segment end. `terminals` lists `{device_id, terminal}` and has two entries for a shared region. |
+| `access` | One `{net, layer, box_dbu, device_id, terminal}` per device S and D terminal, n strip first, with its region's net, its pad box and the family's local-metal layer name (`li1.drawing`, `Metal1`). A shared region repeats its box for both occurrences. Gate access arrives with the poly contact stack in #11297. |
+
+For the sky130 `pair` planned without pins, `schedule_row(row, plan_row(row))`
+is 1760 DBU wide: XN1 and XP share column 545 and the shared `MID` pad spans
+670 to 1090. The whole document is kept as
+[JSON](../../tests/data/cmos_row/sky130-pair.geometry.json).
+
 ## Errors and reusable fixtures
 
-Catch `RowError` and inspect `exc.code`. The planner raises `RowPlanError`, a
-`RowError` subclass, and repeats `duplicate_device` and `invalid_order` for
-hand-built documents that fail the same checks. The exception message gives the
+Catch `RowError` and inspect `exc.code`. The planner raises `RowPlanError` and
+the scheduler `RowScheduleError`, both `RowError` subclasses, and repeat
+`duplicate_device` and the input codes for hand-built documents that fail the
+same checks. The exception message gives the
 offending card, option or reference where available. File I/O errors propagate
 as ordinary Python exceptions.
 
@@ -198,15 +259,18 @@ as ordinary Python exceptions.
 | `unsupported_pdk` | Family outside the two supported tables. |
 | `ambiguous_model` | An M model has no polarity binding for this PDK, or an X primitive name also names a local subcircuit. |
 | `unsupported_device` | Non-MOS card, X call outside the curated MOS table, or unrepresented instance parameter or multiplicity. |
-| `invalid_dimension` | Absent W/L, invalid literal, non-finite or non-positive size or DBU scale, or size that underflows or rounds to zero DBU. |
+| `invalid_dimension` | Absent W/L, invalid literal, non-finite or non-positive size or DBU scale, or size that underflows or rounds to zero DBU. Scheduler: a `dbu_um` that is not a positive finite number, or a `w_dbu` / `l_dbu` that is not a positive integer. |
 | `unsupported_connectivity` | Unsupported directive or terminal count, invalid or repeated port, unresolved rail/body role, coincident rails, missing polarity, or explicit B inconsistent with its assigned body. |
 | `duplicate_device` | Two occurrences have the same case-insensitive full ID. |
 | `invalid_order` | A supplied order fails to enumerate one polarity's devices exactly once. |
 | `invalid_port_constraint` | Port reference, edge, constraint keys or integer X is invalid. |
-| `invalid_input` | Planner: the document is not a `klt.cmos_row.input/1` input with well-formed devices and `n` / `p` pinned orders. |
+| `invalid_input` | Planner: the document is not a `klt.cmos_row.input/1` input with well-formed devices and `n` / `p` pinned orders. Scheduler: not a `klt.cmos_row.input/1` input with a device list of well-formed devices. |
 | `pinned_adjacency_conflict` | Two pinned neighbors cannot share a common net without a break. The message names the polarity and the pair. |
 | `search_limit` | The `max_nodes` budget ran out before the optimum was proven. No plan is returned. |
 | `invalid_limit` | `max_nodes` is not a non-negative `int`. |
+| `narrow_width` | Scheduler: a device's `w_dbu` is below the deck's diffusion width rule for its voltage column. The message gives the deficit in DBU. |
+| `invalid_plan` | Scheduler: not a `klt.cmos_row.plan/1` consistent with the input. Rows must list each device once with opposite S and D labels, breaks must name later devices once, neighbors that share diffusion must present one net, and each pair must name one n and one p device of its net that no other pair uses. |
+| `alignment_conflict` | Scheduler: two gate pairs cross, so the n order of their devices opposes the p order and no schedule aligns both. The message names both pairs. No geometry is returned. |
 
 The reusable [sky130 fixture](../../tests/data/cmos_row/sky130.spice) and
 [gf180mcu fixture](../../tests/data/cmos_row/gf180mcu.spice) both declare
@@ -217,4 +281,8 @@ IDs, terminal maps and dimensions for consumers of either fixture. They
 also compare both cells with the existing KLayout-backed netlist digest. The
 [planner tests](../../tests/test_cmos_row_plan.py) pin the witness scores and
 tie-breaks, and the [oracle tests](../../tests/test_cmos_row_plan_oracle.py)
-compare the planner with an exhaustive enumeration over small graphs.
+compare the planner with an exhaustive enumeration over small graphs. The
+[schedule tests](../../tests/test_cmos_row_schedule.py) pin both fixtures'
+geometry, the [error tests](../../tests/test_cmos_row_schedule_errors.py) pin
+its diagnostics, and the [schedule oracle](../../tests/test_cmos_row_schedule_oracle.py)
+compares each small schedule with every legal one at a coarse DBU.
