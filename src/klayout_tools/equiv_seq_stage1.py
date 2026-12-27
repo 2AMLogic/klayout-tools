@@ -347,6 +347,8 @@ def _finish_stage1(
     active_blacklist_path: str | None,
     total_elapsed_s: float,
     refinement_diagnostics: list[dict[str, str]],
+    *,
+    evidence_dir: str,
 ) -> dict[str, Any] | None:
     """Commit a completed stage for resume and report a terminal outcome."""
     if stage1.returncode != 0:
@@ -384,6 +386,7 @@ def _finish_stage1(
             ),
             "blacklist": sorted(blacklisted),
             "refinements": refinements,
+            "evidence_dir": evidence_dir,
         },
     )
 

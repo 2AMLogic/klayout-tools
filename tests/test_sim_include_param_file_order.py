@@ -337,3 +337,61 @@ def test_engine_loads_the_param_file_copy_of_a_netlist_include(tmp_path):
     request, _ = _param_job(body, captured=False)
     raw = _param_deck(tmp_path, "raw", request, body.parent, body)
     assert _op_current(raw, tmp_path / "raw-op", 1) == pytest.approx(-2.001e-3)
+
+
+@requires_ngspice(min_major=47)
+@pytest.mark.parametrize("captured", [False, True])
+def test_param_library_include_supplies_recent_directory_to_next_model(
+    tmp_path, captured
+):
+    body = _param_tree(
+        tmp_path,
+        {
+            "pf/p.cir": ".lib inner.lib tt\n",
+            "pf/inner.lib": '.lib tt\n.include "late l/leaf.inc"\n.endl tt\n',
+            "pf/late l/leaf.inc": "* empty\n",
+            "pf/late l/i.cir": "R1 d 0 500\n",
+            "models/top.lib": PARAM_TOP,
+        },
+    )
+    request, stage = _param_job(body, captured=captured)
+    _assert_param_decks(tmp_path, body, request, stage(), -2.001e-3)
+
+
+@pytest.mark.parametrize("captured", [False, True])
+def test_param_file_library_has_no_carrier_fallback(tmp_path, captured):
+    body = _param_tree(
+        tmp_path,
+        {
+            "p p/p.cir": ".lib inner.lib tt\n",
+            "p p/inner.lib": PARAM_NO_DEPS,
+            "models/top.lib": PARAM_NO_DEPS,
+        },
+    )
+    _, stage = _param_job(body, captured=captured, param_file="p p/p.cir")
+    with pytest.raises(sim.SimError) as error:
+        stage()
+    assert "p p/p.cir' line 1" in str(error.value)
+    assert "inner.lib" in str(error.value)
+
+
+@pytest.mark.parametrize("param_dir, word", [("p {b}", "p"), ("it's m", "its m")])
+def test_param_search_cannot_drop_a_directory_with_a_competing_file(
+    tmp_path, param_dir, word
+):
+    body = _param_tree(
+        tmp_path,
+        {
+            f"{param_dir}/p.cir": "* empty\n",
+            "body.cir": ".include i.cir\n" + PARAM_DIVIDER,
+            "i.cir": "R1 d 0 1k\n",
+            f"{word}/i.cir": "R1 d 0 500\n",
+            "models/top.lib": PARAM_NO_DEPS,
+        },
+    )
+    _, stage = _param_job(body, captured=False, param_file=f"{param_dir}/p.cir")
+    with pytest.raises(sim.SimError) as error:
+        stage()
+    assert "models.param_file" in str(error.value)
+    assert param_dir in str(error.value)
+    assert "i.cir" in str(error.value)

@@ -84,10 +84,16 @@ pub struct CriterionRequest {
 }
 
 /// A simulation seed, echoed back verbatim.
+///
+/// The variants are tried in order, so `Unsigned` only ever holds what
+/// `Integer` cannot: the half of the unsigned 64-bit range above `i64::MAX`,
+/// where a hash-derived seed often lands (issue #11110). A larger value is
+/// still rejected as an integer and must be passed as a string.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum Seed {
     Integer(i64),
+    Unsigned(u64),
     Text(String),
 }
 

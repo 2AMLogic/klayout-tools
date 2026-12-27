@@ -159,6 +159,35 @@ def test_resume_reuses_stage_one_but_still_proves_the_base_case(tmp_path, gate):
     assert resumed["elapsed_s"] >= resumed["reset_check"]["elapsed_s"]
 
 
+def test_mapped_stage_one_commits_its_private_evidence_before_reset_proof(
+    gate, monkeypatch
+):
+    request = gate(_RING_RTL)
+    run_reset_check = equiv_seq_stage1.run_reset_check
+
+    def check_checkpoint(context, blacklist_path):
+        checkpoint = Path(context.resume["record_path"])
+        record = json.loads(checkpoint.read_text())
+        attempt_dir = checkpoint.parent / record["evidence_dir"]
+        assert Path(context.stage1_log_path).parent == attempt_dir
+        assert (
+            "Equivalence successfully proven!"
+            in Path(context.stage1_log_path).read_text()
+        )
+        snapshot = Path(context.encfile)
+        assert snapshot.parent == attempt_dir
+        assert snapshot.read_text() == _COUNTER_MAP
+        return run_reset_check(context, blacklist_path)
+
+    monkeypatch.setattr(equiv_seq_stage1, "run_reset_check", check_checkpoint)
+    first = run_equiv(request, resume=True)
+    assert first["status"] == "equivalent"
+    resumed = run_equiv(request, resume=True)
+    assert resumed["resume"]["resumed_stage"] == 1
+    assert resumed["reset_check"]["status"] == "proven"
+    assert first["artifacts"]["attempt_dir"] != resumed["artifacts"]["attempt_dir"]
+
+
 def test_an_edited_map_invalidates_the_cached_stage_one_proof(tmp_path, gate):
     request = gate(_RING_RTL)
     run_equiv(request, resume=True)

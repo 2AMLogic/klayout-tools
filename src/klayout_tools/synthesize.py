@@ -212,6 +212,7 @@ re-run on ``N`` seeded permutations of the eligible lines and their
 ``min``/``median``/``max`` reported beside the as-written control. The
 top-level figures always stay the as-written run's. Absent without the
 flag. See :mod:`klayout_tools.synthesize_order_sensitivity`.
+
 """
 
 from __future__ import annotations
@@ -230,6 +231,10 @@ from typing import Any, NamedTuple
 from . import env_provenance, env_provenance_repo, synthesize_abc
 from . import macros as macro_spec
 from . import synthesize_abc_stages as abc_stages
+
+# Issue #11250: `synthesize_elaborated.py` imports this module's helpers at
+# call time only, like `synthesize_memory.py`.
+from . import synthesize_elaborated as elab
 from . import synthesize_order_sensitivity as decl_order
 from . import synthesize_preplacement as preplacement
 from . import synthesize_timeout as ytimeout
@@ -246,15 +251,13 @@ from ._provenance import (
     build_provenance,
     combined_content_hash,
     content_hash,
-    sha256_file,
     yosys_version,
 )
 from ._report_verify import (
-    build_check_result,
+    build_input_check_result,
     get_path,
     hash_check,
     load_committed_report,
-    resolve_committed_path,
     strip_keys,
 )
 from ._sv2v import convert_sources, validate_sv_frontend
@@ -361,7 +364,11 @@ from .synthesize_modules import (
     _submodule_key as _submodule_key,
 )
 from .synthesize_modules import adopt_top_rollup, module_rows
+from .synthesize_netlist_check import netlist_sha256_check
 from .synthesize_netlist_normalize import rewrite_netlist
+from .synthesize_netlist_normalize import (
+    strip_signed_qualifiers as _strip_signed_qualifiers,
+)
 from .synthesize_script import RUN_SCRIPT_SUFFIX as RUN_SCRIPT_SUFFIX
 
 # `synthesize_script` (issue #7010's split) owns the `.ys` rendering; the
@@ -660,46 +667,6 @@ _TIE_CELLS: dict[str, tuple[tuple[str, str], tuple[str, str]]] = {
     ),
 }
 
-#: Matches a Verilog ``signed`` qualifier immediately following a
-#: declaration keyword (``input``/``output``/``inout``/``wire``/``reg``/
-#: ``logic``) -- ``output signed [15:0] sample;``, ``wire signed [7:0]
-#: mid;``, ``input wire signed [3:0] a;`` -- issue #1973's Failure 1.
-#:
-#: Yosys's own ``write_verilog`` (:func:`_write_script`'s final line)
-#: preserves every port/wire's ``signed`` attribute verbatim and has no flag
-#: to suppress it, but OpenSTA's Verilog reader (used by ``klt
-#: place-and-route`` at the floorplan stage) rejects the keyword outright
-#: with a bare syntax error. :func:`_strip_signed_qualifiers` runs a
-#: post-write text rewrite -- the cleanest option Yosys's own pass set
-#: offers (there is no ``nosigned``-style ``write_verilog`` flag, and no
-#: separate pass clears a wire's ``is_signed`` attribute) -- so the emitted
-#: netlist never carries the keyword at all.
-#:
-#: Anchored to a declaration keyword (never a bare ``\bsigned\b``) so a
-#: ``$signed(...)`` cast used in an expression -- fully supported by every
-#: downstream reader, and RTL's own recommended replacement for a ``signed``
-#: port/wire (see ``docs/guides/digital-review/rtl-style-guide.md``) -- is
-#: never touched: `$signed(` is never immediately preceded by one of these
-#: keywords plus whitespace.
-_SIGNED_DECL_RE = re.compile(r"\b(input|output|inout|wire|reg|logic)(\s+)signed(\s+)")
-
-
-def _strip_signed_qualifiers(netlist_text: str) -> str:
-    """Rewrite every ``<decl-keyword> signed`` in ``netlist_text`` to just
-    ``<decl-keyword>``, dropping the ``signed`` qualifier and the single run
-    of whitespace that followed it while keeping the whitespace that
-    preceded it -- ``"output signed [15:0] sample;"`` becomes ``"output
-    [15:0] sample;"`` (issue #1973's Failure 1; see :data:`_SIGNED_DECL_RE`).
-
-    A pure text transform (no dependency on the writing Yosys version) so it
-    is safe to run over anything :func:`_run_yosys` produced -- and cheap
-    enough to always run, matching :func:`run_synthesize`'s existing
-    unconditional netlist-normalization posture (``-noattr`` itself is
-    unconditional).
-    """
-    return _SIGNED_DECL_RE.sub(r"\1\2", netlist_text)
-
-
 #: ``(category, pattern)`` taxonomy :func:`_summarize_warnings` groups every
 #: ``Warning: `` line in the captured Yosys run log into -- a small,
 #: hand-picked set of the messages this module's own docstring already
@@ -802,8 +769,9 @@ _ALLOWED_REQUEST_KEYS = frozenset(
     }
 )
 
-#: Keys allowed inside the optional request ``outputs`` object (issue #3795).
-_ALLOWED_OUTPUTS_KEYS = frozenset({"dir"})
+#: Keys allowed inside the optional request ``outputs`` object: ``dir``
+#: (issue #3795) and ``elaborated_design`` (issue #11250).
+_ALLOWED_OUTPUTS_KEYS = frozenset({"dir", "elaborated_design"})
 
 
 def load_request(request_path: str) -> dict[str, Any]:
@@ -852,6 +820,7 @@ def _validate_outputs(request: dict[str, Any], request_path: str) -> None:
                 "request.outputs.dir and request.run_id both name the run "
                 "directory; give only one"
             )
+    elab.validate_elaborated_design(outputs)  # issue #11250
 
 
 @ytimeout.scoped_yosys_timeout
@@ -932,6 +901,13 @@ def run_synthesize(
     every module the design uses, each within its own module, and adds a
     ``sensitivity`` block with the band of both figures beside the as-written
     run; ``order_seed`` (``--seed``) picks them, and ``None`` adds no key.
+
+    ``outputs.elaborated_design`` (issue #11250) adds, after the production
+    run succeeds, a separate Yosys invocation that writes the design as
+    elaborated -- ``<top>_elaborated.json`` next to the netlist -- and the
+    response's ``elaborated_design_path``/``elaborated_design_sha256``/
+    ``elaborated_design_script_path``. A run that cannot produce the file is
+    a :class:`SynthesizeError`; without the field there is no extra run.
 
     Returns a dict matching the documented JSON schema (see
     ``docs/cli/synthesize.md`` / ``docs/design/digital-flow-contracts-spike.md``
@@ -1095,6 +1071,7 @@ def run_synthesize(
     # that reads sources below gets the converted path, while the provenance
     # hashes above stay over the user's original sources.
     elab_sources = resolved_sources
+    converted_source: str | None = None
     if sv_frontend == "sv2v":
         converted_path, sv2v_version_text = convert_sources(
             resolved_sources,
@@ -1103,6 +1080,7 @@ def run_synthesize(
             defines,
         )
         elab_sources = [converted_path]
+        converted_source = converted_path
         provenance["sv_frontend"] = {
             "route": "sv2v",
             "sv2v_version": sv2v_version_text,
@@ -1328,6 +1306,23 @@ def run_synthesize(
         memory_nordff=engine_options.memory_nordff,
     )
 
+    # Issue #11250: the opt-in elaborated (pre-mapping) design from its own
+    # Yosys run: `{}` unless `outputs.elaborated_design` is set, then required.
+    elaborated = elab.capture_elaborated_design(
+        request=request,
+        output_dir=output_dir,
+        sources=elab_sources,
+        converted_source=converted_source,
+        hdl_toplevel=hdl_toplevel,
+        liberty_path=liberty_path,
+        pdk_root=pdk_info["root"],
+        parameters=parameters,
+        defines=defines,
+        macro_inputs=tuple(macro_inputs),
+        repo_root=repo_root,
+        out_root=out_root,
+    )
+
     equivalence = None
     if verify_equivalence:
         equivalence = _verify_synthesis_equivalence(
@@ -1516,6 +1511,7 @@ def run_synthesize(
         "restructuring": restructuring,
         "arithmetic": arithmetic,
         "baseline": None,
+        **elaborated,
     }
     synthesize_abc.record_mapping(mapping, response, provenance)
     synthesize_abc.record_fsm_encoding(response, netlist_path, repo_root=out_root)
@@ -3755,9 +3751,10 @@ RERUN_BOOKKEEPING_KEYS: frozenset[str] = frozenset(
         *synthesize_abc.FSM_ENCODING_RERUN_KEYS,  # issue #10176, same run dir
         # Issue #10226: `--rerun` never replays `--order-sensitivity`.
         "sensitivity",
+        *elab.RERUN_BOOKKEEPING_KEYS,  # issue #11250: run-directory paths
         *ytimeout.RERUN_BOOKKEEPING_KEYS,  # host-level budget (#5773), not minted
     }
-)
+) | {"attempt_dir"}  # `equivalence.artifacts`: `klt equiv`'s per-run directory
 
 
 def _canonicalize_synthesize_report_for_rerun_diff(
@@ -3849,31 +3846,6 @@ def _parameters_check(recorded: Any, current: dict[str, int | str]) -> dict[str,
     }
 
 
-def _netlist_sha256_check(
-    committed: dict[str, Any], report_path: str, netlist_override: str | None
-) -> dict[str, Any]:
-    """Cheap-mode ``netlist_sha256`` entry (issue #4313): does the committed
-    gate-level netlist re-hash to the ``netlist_sha256`` the report recorded?
-
-    The file is ``netlist_override`` when given (it always wins), otherwise
-    the report's own ``netlist_path`` resolved from this checkout
-    (``scope: "repo"`` only). A netlist that cannot be located here, or a file
-    that does not exist, yields ``actual: null`` -- ``match: false``, never a
-    silent skip. The hash is :func:`sha256_file` of the file as it sits on
-    disk; the report hashed it after signed-qualifier stripping, which is what
-    was written, so no re-stripping is applied.
-    """
-    path = resolve_committed_path(
-        get_path(committed, ("netlist_path",)),
-        report_path=report_path,
-        override=netlist_override,
-    )
-    actual = sha256_file(path) if path and os.path.isfile(path) else None
-    return hash_check(
-        "netlist_sha256", get_path(committed, ("netlist_sha256",)), actual
-    )
-
-
 def check_synthesize_report(
     report_path: str,
     request_path: str,
@@ -3893,9 +3865,10 @@ def check_synthesize_report(
     ``sha256:``-prefixed digest the committed report already recorded in
     ``provenance.input.content_hash``/``provenance.deck.content_hash``. Returns the
     shared ``--check`` payload built by
-    :func:`klayout_tools._report_verify.build_check_result` -- ``status: "match"``
-    when both agree, ``"drifted"`` (naming which one moved) otherwise -- exactly the
-    contract ``klt drc --check`` established (issue #1106). For several sources the
+    :func:`klayout_tools._report_verify.build_input_check_result` --
+    ``status: "match"`` when every check agrees, ``"drifted"`` (naming which
+    one moved) otherwise -- exactly the contract ``klt drc --check``
+    established (issue #1106). For several sources the
     recorded input hash may instead be the pre-#9036 digest (paths sorted, as
     releases through 0.10.0 recorded): same bytes, so still a match (issue #9738).
 
@@ -3909,9 +3882,14 @@ def check_synthesize_report(
 
     A fifth check, ``netlist_sha256`` (issue #4313), re-hashes the committed
     gate-level netlist against the report's recorded ``netlist_sha256`` (see
-    :func:`_netlist_sha256_check`); ``netlist_override`` is the ``--netlist``
-    path. It proves the committed bytes are the ones the report recorded, not
-    that Yosys would still produce them -- that is ``--rerun``.
+    :func:`klayout_tools.synthesize_netlist_check.netlist_sha256_check`);
+    ``netlist_override`` is the ``--netlist`` path. It proves the committed
+    bytes are the ones the report recorded, not that Yosys would still
+    produce them -- that is ``--rerun``. A recorded digest whose netlist is
+    not on disk -- a fresh clone, an ``external`` or ``absent`` path, a
+    ``--netlist`` naming no file -- is neither match nor drift: that entry is
+    ``unverifiable`` with a ``reason``, and so is ``status`` (exit 4) when
+    nothing else moved (issue #10946). Drift anywhere still wins.
 
     ``skip_deck`` (``--skip-deck``, issue #4315) never resolves the liberty,
     so the check runs on a host with no PDK install. The
@@ -3957,20 +3935,19 @@ def check_synthesize_report(
             committed,
             synthesize_abc.resolve_mapping(request, request_path, SynthesizeError),
         ),
-        _netlist_sha256_check(committed, report_path, netlist_override),
+        netlist_sha256_check(committed, report_path, netlist_override),
     ]
-    if not skip_deck:
-        return build_check_result(report_path=report_path, checks=checks)
-    checks = [c for c in checks if c["field"] != "provenance.deck.content_hash"]
-    return build_check_result(
-        report_path=report_path,
-        checks=checks,
-        skipped=[
+    skipped = None
+    if skip_deck:
+        checks = [c for c in checks if c["field"] != "provenance.deck.content_hash"]
+        skipped = [
             {
                 "field": "provenance.deck.content_hash",
                 "reason": "--skip-deck: liberty not resolved",
             }
-        ],
+        ]
+    return build_input_check_result(
+        report_path=report_path, checks=checks, skipped=skipped
     )
 
 

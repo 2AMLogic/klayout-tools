@@ -24,10 +24,10 @@ runner-version preflight and the fleet-config / job-ceiling resolution are all
    the repo-relative forms a local run does.
 2. **What runs.** ``klt drc request.json`` on the runner under ``timeout``
    (``--batch-timeout-s``), with ``KLT_DRC_BACKEND=local`` so it cannot
-   recurse. The deck pin (``expect_deck_hash``) travels in the request, so a
-   runner whose deck hashes differently fails with the deck-pin error itself.
-   A verdict exit (3 violations, 4 no verdict) is a finished job: the verdict
-   is in the report, and the exit code is recomputed from it here.
+   recurse. A deck pin (``expect_deck_hash``) is checked before it starts
+   (:mod:`._drc_batch_deck_pin`) and again on its report. Verdict exits (3
+   violations, 4 no verdict) finish the job; the report carries them. The
+   job command and :class:`DrcBatchError` live in :mod:`._drc_batch_job`.
 3. **What comes back.** The runner's report becomes this run's report, with
    runner scratch paths rewritten to the caller's root and
    ``environment.remote`` added; a ``portable_paths`` request is then applied
@@ -49,7 +49,6 @@ from __future__ import annotations
 import dataclasses
 import functools
 import json
-import math
 import os
 import tempfile
 import time
@@ -66,21 +65,20 @@ from . import (
     sim_batch_job_timeout,
 )
 from ._broken_pipe import print_diagnostic
-from .drc import DrcError
+from ._drc_batch_job import (
+    BACKEND_ENV,
+    BATCH_REQUEST_FILENAME,
+    BATCH_TREE_FILENAME,
+    DrcBatchError,
+    build_job_spec,
+)
 from .sim_errors import SimError
 
-#: ``--backend`` > ``$KLT_DRC_BACKEND`` > ``local``. A dedicated variable, as
-#: for ``klt extract``: a host's blanket sim default must not reroute DRC.
-BACKEND_ENV = "KLT_DRC_BACKEND"
 SUPPORTED_BACKENDS = ("local", "batch")
 
 #: Default ``--batch-timeout-s``: 50 minutes, so the default job (timeout plus
 #: the batch overhead) fits the fleet's default 3600 s whole-job ceiling.
 DEFAULT_TIMEOUT_S = 3000.0
-
-BATCH_TREE_FILENAME = "tree.tar.gz"
-BATCH_REQUEST_FILENAME = "request.json"
-BATCH_JOB_TOOL = "klayout"
 
 #: Request fields naming an input file: must be git-tracked under the root.
 INPUT_FILE_FIELDS = (
@@ -99,23 +97,6 @@ REFUSED_PATH_FIELDS = ("keep_deck_artifacts", "klayout_binary", "pdk_root")
 CALLER_SIDE_FIELDS = ("output", "portable_paths", "omit_deck_output")
 
 _NO_FALLBACK = "(no local fallback: DRC was not run on this host)"
-
-
-class DrcBatchError(DrcError):
-    """A :class:`~klayout_tools.drc.DrcError` that also carries the batch
-    job id and the transport's ``details``, as :class:`ExtractError` does on
-    the extract batch path. ``code`` becomes the envelope's ``error.code``."""
-
-    def __init__(
-        self,
-        message: str = "",
-        code: str | None = None,
-        job_id: str | None = None,
-        details: dict[str, Any] | None = None,
-    ) -> None:
-        super().__init__(message, code=code)
-        self.job_id = job_id
-        self.details = {**(details or {}), **({"job_id": job_id} if job_id else {})}
 
 
 def resolve_backend(flag: str | None) -> str:
@@ -219,46 +200,6 @@ def build_tarball(
     """The tracked files plus the generated ``request.json`` member."""
     _batch_tree.write_request_tarball(
         tree, runner_request, path, filename=BATCH_REQUEST_FILENAME
-    )
-
-
-def build_job_spec(
-    *,
-    tarball_path: str,
-    pdk: str,
-    timeout_s: float,
-    client_version: str | None = None,
-    version_check: str = "enforce",
-) -> sim_batch.BatchJobSpec:
-    """The DRC job: runner-version preflight, extract the tree, run ``klt drc
-    request.json`` there under ``timeout`` (report to ``report.json``, stderr
-    teed to ``stderr.log``, per-rule checkpoint to ``drc-checkpoint.ndjson``).
-    Exit 3/4 are verdicts carried by the report, so they finish the job
-    ``done``; any other non-zero exit fails it."""
-    command = _batch_common.build_job_command(
-        tree_member=BATCH_TREE_FILENAME,
-        run=(
-            f'{drc_checkpoint.CHECKPOINT_ENV}="$EDA_OUTPUT_DIR/'
-            f'{drc_checkpoint.CHECKPOINT_FILENAME}" '
-            f"{BACKEND_ENV}=local timeout --kill-after=30 "
-            f"{int(math.ceil(timeout_s))} "
-            f"klt drc {BATCH_REQUEST_FILENAME} --format json"
-        ),
-        err_cls=DrcBatchError,
-        stdout_target=sim_batch.BATCH_REPORT_FILENAME,
-        client_version=client_version,
-        version_check=version_check,
-        tree_root_subdir="",
-        extra_tail="case $rc in 3|4) rc=0;; esac",
-    )
-    return _batch_common.build_job_spec(
-        cmd=command,
-        tool=BATCH_JOB_TOOL,
-        pdk_variant=pdk,
-        tree_member=BATCH_TREE_FILENAME,
-        tree_label="layout tree",
-        tarball_path=tarball_path,
-        timeout_s=timeout_s,
     )
 
 
@@ -440,6 +381,7 @@ def run_drc_batch(
             pdk=pdk,
             timeout_s=timeout_s,
             version_check=config.runner_version_check,
+            request=runner_request,
         )
         try:
             sim_batch.submit_job(config, job_id, spec, runner=runner, progress=False)

@@ -25,7 +25,7 @@ import pytest
 
 from klayout_tools import equiv_sequential
 from klayout_tools._digest import content_hash_bytes
-from klayout_tools.equiv import EquivError, check_equiv_report, run_equiv
+from klayout_tools.equiv import check_equiv_report, run_equiv
 from klayout_tools.equiv_verdict import require_equivalence
 from test_equiv_fsm_encoding import (
     _COUNTER_MAP,
@@ -170,23 +170,28 @@ def test_concurrent_proof_cannot_replace_the_running_script(tmp_path, monkeypatc
     entered, proceed = Event(), Event()
 
     def pause_stage_one(script, timeout, binary):
-        if Path(script).name == "equiv_seq_stage1.ys":
+        if Path(script).name == "equiv_seq_stage1.ys" and not entered.is_set():
             entered.set()
             assert proceed.wait(15)
         return launch(script, timeout, binary)
 
     monkeypatch.setattr(equiv_sequential, "_run_yosys_subprocess", pause_stage_one)
-    with ThreadPoolExecutor(max_workers=1) as worker:
+    with ThreadPoolExecutor(max_workers=2) as worker:
         first = worker.submit(_report, tmp_path, _COUNTER_RTL, _RING_RTL)
         try:
             assert entered.wait(15)
             _replace_file(tmp_path / "map.enc", _WILDCARD_MAP)
-            request = str(tmp_path / "request.json")
-            with pytest.raises(EquivError, match="owned by another run"):
-                run_equiv(request)
+            second = worker.submit(run_equiv, str(tmp_path / "request.json"))
+            with pytest.raises(TimeoutError):
+                second.result(timeout=0.3)
         finally:
             proceed.set()
-        assert first.result(timeout=15)["status"] == "equivalent"
+        original = first.result(timeout=15)
+        changed = second.result(timeout=15)
+
+    assert original["status"] == "equivalent"
+    _assert_refused(changed, "fsm_map_unfaithful")
+    assert original["artifacts"]["attempt_dir"] != changed["artifacts"]["attempt_dir"]
 
 
 def test_an_unfaithful_map_is_refused_even_beside_a_correct_gate(tmp_path):

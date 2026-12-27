@@ -12,7 +12,7 @@ import io
 import math
 from typing import Any
 
-from . import _warn
+from . import _warn, sim_decks_pool_width
 from .remote_transport import CommandRunner
 from .sim_batch import (
     BatchConfig,
@@ -233,6 +233,7 @@ def plan_deck_job(
     quiet: bool = False,
     request: dict[str, Any] | None = None,
     advisory_units: list[dict[str, Any]] | None = None,
+    advisory_slices: list[list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """Assess a deck list's **one** batch job against the fleet's whole-job
     ceiling (issue #5337): :func:`plan_batch_job` with the job as a single
@@ -250,11 +251,17 @@ def plan_deck_job(
     :func:`deck_unit_over_bound_warning`) unless ``quiet``. Advisory under
     every ``job_ceiling_check`` mode: it never refuses, and never reaches
     the ``job_ceiling`` assessment. A dry run counts these units across the
-    whole list (``advisory_units``), even when the ceiling is per slice."""
+    whole list (``advisory_units``), even when the ceiling is per slice. An
+    omitted ``options.max_workers`` then adds the pool-width estimate for one
+    job's own ``units`` (issue #10710), under the same rule; a dry run of a
+    split list names every planned job (``advisory_slices``)."""
     if not quiet:
         warning = deck_unit_over_bound_warning(advisory_units or units, config)
         if warning is not None:
             _warn.warn(f"klt sim: warning: {warning}")
+        sim_decks_pool_width.announce_pool_width_warnings(
+            advisory_slices or [units], config, request
+        )
     job_ceiling, _hosts = plan_batch_job(
         config,
         unit_count=1,
@@ -418,7 +425,11 @@ def preflight_batch_request(
         )
         request = _with_max_units_override(request, overrides.get("max_units_per_job"))
         return preflight_deck_member(
-            request, request_path, for_launch=for_launch, plan_out=plan_out
+            request,
+            request_path,
+            for_launch=for_launch,
+            check_budget_ceiling=attach_job_id is None,
+            plan_out=plan_out,
         )
     if sim_commands.COMMANDS_FIELD in request:
         # A command list occupies one job, with no ceiling assessment (#5317).
@@ -454,6 +465,7 @@ def preflight_batch_request(
         timeout_s=resolved.timeout_s,
         check_runner=False,
         for_launch=for_launch,
+        check_budget_ceiling=attach_job_id is None,
     )
     job_ceiling, hosts = plan_batch_job(
         config,

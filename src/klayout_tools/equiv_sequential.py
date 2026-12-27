@@ -14,11 +14,10 @@ and Yosys helpers at their historical import paths.
 from __future__ import annotations
 
 import os
-from contextlib import ExitStack
 from typing import Any
 
-from . import output_lock
 from ._provenance import yosys_version
+from .equiv_artifacts import ProofWorkspace
 from .equiv_counterexample import (  # noqa: F401  (re-exported)
     _write_sequential_stage2_script,
     run_stage2,
@@ -184,13 +183,12 @@ def _run_stage1_refinement(
     return stage1, blacklisted, refinements, active_blacklist_path, total_elapsed_s
 
 
-@output_lock.owns_run
 def _run_sequential(
     *,
     gold: dict[str, Any],
     gate: dict[str, Any],
     port_map: dict[str, str],
-    output_dir: str,
+    workspace: ProofWorkspace,
     effective_timeout_s: float,
     induction_depth: int,
     engine: str,
@@ -201,10 +199,9 @@ def _run_sequential(
     request_doc: dict[str, Any],
     request_dir: str,
     fsm_encoding: FsmEncodingInput | None = None,
-    _ownership: ExitStack | None = None,
 ) -> dict[str, Any]:
     """The ``"yosys-sequential"`` engine's own top-level driver, called from
-    ``run_equiv`` once ``gold``/``gate``/``port_map``/``output_dir`` are
+    ``run_equiv`` once ``gold``/``gate``/``port_map``/``workspace`` are
     already resolved -- see this module's docstring, "Engine:
     yosys-sequential" section, for the two-stage rationale, and
     "Resumable runs" (issue #2280) for the ``resume`` contract: a
@@ -219,18 +216,12 @@ def _run_sequential(
     and the stage fingerprint, and -- through the report context -- the
     reset base case every ``"equivalent"`` verdict of a map-based run
     passes."""
-    assert _ownership is not None
-    # The scripts and resume record share stable paths. Own them until the
-    # report is built so another run cannot make a script read its snapshot.
-    try:
-        _ownership.enter_context(output_lock.hold_output_dir(output_dir))
-    except output_lock.OutputLockError as exc:
-        raise EquivError(str(exc)) from exc
+    output_dir = str(workspace.path)
     script1_path = os.path.join(output_dir, "equiv_seq_stage1.ys")
     netlist_path = os.path.join(output_dir, "equiv_seq_netlist.v")
     log1_path = os.path.join(output_dir, "equiv_seq_stage1.log")
     blacklist_path = os.path.join(output_dir, "equiv_seq_blacklist.txt")
-    record_path = stage_record_path(output_dir, 1)
+    record_path = stage_record_path(str(workspace.root), 1)
     encfile = fsm_encoding.stage(output_dir) if fsm_encoding is not None else None
 
     int_timeout = max(1, round(effective_timeout_s))
@@ -272,18 +263,12 @@ def _run_sequential(
         elaboration_hash=(report_ctx.input_hashes or {}).get(ELABORATION_HASH),
     )
 
-    # `resumed_stage` is upgraded to 1 inside
-    # `_resume_report_from_committed_stage1` iff a committed record was
-    # actually adopted; a discarded record keeps it at 0, with the
-    # `resume_stage_record_discarded` warning explaining why. The loader
-    # only runs when `resume_block` is not None, so a default run neither
-    # reads nor writes stage records.
     stage1_record, resume_diagnostics = load_stage1_for_resume(
         resume_block,
         record_path,
         fingerprint,
-        log_path=log1_path,
-        netlist_path=netlist_path,
+        log_path=str(workspace.checkpoint / "equiv_seq_stage1.log"),
+        netlist_path=str(workspace.checkpoint / "equiv_seq_netlist.v"),
     )
 
     # Stage 1, run as a bounded cut-point refinement loop: each pass drops
@@ -301,6 +286,7 @@ def _run_sequential(
         # from the committed record. An `all_proven` record yields the
         # final envelope directly; an `unproven_cells` record falls
         # through to stage 2 with the reconstructed state.
+        workspace.adopt(stage1_record)
         (
             resumed_report,
             blacklisted,
@@ -397,6 +383,7 @@ def _run_sequential(
             active_blacklist_path,
             total_elapsed_s,
             refinement_diagnostics,
+            evidence_dir=workspace.reference,
         )
         if finished is not None:
             return finished
