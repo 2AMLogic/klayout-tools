@@ -37,7 +37,6 @@ a first ``--resume`` sends a multi-unit grid to the fleet. ``=remote``: local.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from collections.abc import Callable, Sequence
@@ -51,9 +50,13 @@ from . import (
     sim_batch_resume,
     sim_batch_reuse,
     sim_batch_shards,
-    sim_closure_paths,
+    sim_batch_worker_library,
 )
 from ._broken_pipe import print_diagnostic
+from .sim_batch_complete_identity import (  # noqa: F401 -- ``sim`` calls it here
+    netlist_identity,
+    units_sha256,
+)
 from .sim_checkpoint import _checkpoint_path
 from .sim_errors import SimError
 
@@ -72,43 +75,6 @@ _RETAINED_BATCH_FILES = (
 
 def record_path(artifacts_dir: str) -> str:
     return os.path.join(artifacts_dir, COMPLETE_FILENAME)
-
-
-def units_sha256(corner_points: Sequence[Any]) -> str:
-    """Digest of each unit's identity, in request order: its corner id plus
-    the Monte Carlo sample index and seeds it draws. The record's own seed
-    check: corner ids carry no seeds and the fingerprint carries the drawn
-    ones only via #8390, so this is what tells a seed-42 record from a
-    seed-43 request wherever the fingerprint alone does not."""
-    units = [
-        [point.corner_id, point.sample_index, point.mc_seed] for point in corner_points
-    ]
-    blob = json.dumps(units, sort_keys=True, default=str).encode("utf-8")
-    return hashlib.sha256(blob).hexdigest()
-
-
-def netlist_identity(digests: Any) -> str | None:
-    """Digest of the resolved circuit: the top netlist's bytes plus the
-    ``.include`` closure (every transitive file's path and bytes). ``None``
-    when either is unavailable, or when a closure entry is unhashed (a
-    directive left to the executing host: ``sha256`` ``None``) -- only that
-    host holds the file's bytes, so its descriptor reads the same whatever
-    the file holds now and an identity over it would match an edited file.
-    The identity then cannot prove a record still describes this circuit, so
-    :func:`load` refuses rather than guess."""
-    closure = getattr(digests, "closure", {}).get("netlist_closure")
-    top = getattr(digests, "sha256", None)
-    if top is None or closure is None:
-        return None
-    if any(
-        not isinstance(entry, dict) or not isinstance(entry.get("sha256"), str)
-        for entry in closure
-    ):
-        return None
-    # Naming an ignored include (#10246) must not change which run this is.
-    entries = sim_closure_paths.default_shape(closure)
-    blob = json.dumps([top, entries], sort_keys=True, default=str).encode("utf-8")
-    return hashlib.sha256(blob).hexdigest()
 
 
 def _refuse(path: str, reason: str) -> SimError:
@@ -332,13 +298,16 @@ def reuse_or_harvest(
     corner_points: list[Any],
     pre_completed: dict[str, dict[str, Any]],
     netlist_sha: str | None,
+    batch_netlist: Any = None,
     **harvest_kwargs: Any,
 ) -> tuple[str | None, dict[str, Any] | None, dict[str, Any] | None]:
     """Return the engine version, remote environment and history on resume.
 
     A completion record supplies all three offline. Otherwise a retained
-    shard map can supply the first two. A fresh batch run must discard the
-    old record before dispatch. Attach and dry-run leave it alone."""
+    shard map can supply the first two. A record or shard map of a deck whose
+    ``batch_netlist`` loads a library only the worker reads is refused first
+    (#10632). A fresh batch run must discard the old record before dispatch.
+    Attach and dry-run leave it alone."""
     if resume and backend == "batch":
         batch = harvest_kwargs["request"].get("batch") or {}
         sim_batch._validate_batch_request_knobs(batch)
@@ -347,6 +316,16 @@ def reuse_or_harvest(
             sim_batch.resolve_poll_interval_s(batch)
             sim_batch.resolve_poll_timeout_s(batch, default=0.0)
     if backend == "batch" and attach_job_id is None and not dry_run:
+        path = record_path(artifacts_dir)
+        read_records = resume and checkpoint is not None and not submit_only
+        if read_records:
+            sim_batch_worker_library.refuse_retained_results(
+                batch_netlist,
+                path,
+                artifacts_dir,
+                checkpoint.fingerprint,
+                harvest_kwargs["request"],
+            )
         previous = sim_batch_observer.capacity_retry_report()
         if previous is not None and checkpoint is not None:
             # The previous attempt already collected these results under the
@@ -371,8 +350,7 @@ def reuse_or_harvest(
                 checkpoint, backend, units, version, harvested
             )
             return version, harvested, None
-        path = record_path(artifacts_dir)
-        if resume and checkpoint is not None and not submit_only:
+        if read_records:
             loaded = load(
                 path,
                 checkpoint.fingerprint,
