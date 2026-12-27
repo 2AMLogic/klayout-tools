@@ -23,6 +23,9 @@ from ._broken_pipe import print_diagnostic
 from .sim_batch_launch_fields import set_shared_selection
 from .sim_batch_launch_seen import observed_state, publish_shard_map
 from .sim_batch_resume_map import _entry_index, _mark_map_collected
+from .sim_batch_resume_map import (
+    merge_resume_environment as merge_resume_environment,
+)
 from .sim_batch_shards import load_resume_shard_map, map_records_request
 
 #: Diagnostic codes of a ``batch`` corner that never ran: a lost Spot shard,
@@ -442,46 +445,12 @@ def resume_hosts(
     return hosts
 
 
-def merge_resume_environment(
-    harvested: dict[str, Any] | None,
-    dispatched: dict[str, Any] | None,
-) -> dict[str, Any] | None:
-    """Combine provenance for harvested and dispatched shards (issue #6423).
-
-    Keep harvested map order, then dispatch order, preserving unknown shard
-    entries and dispatch-level signals. A job observed in both phases uses
-    the newer dispatch observation once. Single-job dispatch metadata belongs
-    inside ``fleet[]``, never at the fleet level. Neither input is mutated.
-    """
-    if harvested is None:
-        return dispatched
-    if dispatched is None:
-        return harvested
-    if isinstance(dispatched.get("fleet"), list):
-        result = dict(dispatched)
-        dispatched_fleet = dispatched["fleet"]
-    else:
-        result = {}
-        dispatched_fleet = [dispatched]
-    dispatched_jobs = {
-        entry["job_id"]
-        for entry in dispatched_fleet
-        if isinstance(entry, dict) and entry.get("job_id") is not None
-    }
-    result["fleet"] = [
-        entry
-        for entry in harvested["fleet"]
-        if not (isinstance(entry, dict) and entry.get("job_id") in dispatched_jobs)
-    ] + dispatched_fleet
-    set_shared_selection(result, result["fleet"])
-    return result
-
-
 def reassemble_corners(
     resume: bool,
     points: Sequence[Any],
     fresh: list[dict[str, Any]],
     completed: dict[str, dict[str, Any]],
+    remote_environment: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """On resume, merge fresh and checkpointed reports in request order.
 
@@ -492,4 +461,16 @@ def reassemble_corners(
     if not resume:
         return fresh
     by_id = {**completed, **{corner["corner_id"]: corner for corner in fresh}}
+    # With a complete report under distinct older worker IDs there are no
+    # checkpoint rows to merge. Keep the worker's labels and reported order.
+    remote = remote_environment or {}
+    if (
+        remote.get("provider") == "aws-batch-fleet"
+        and remote.get("job_id")
+        and remote.get("state") == "done"
+        and not completed
+        and len(by_id) == len(fresh) == len(points)
+        and by_id.keys().isdisjoint(point.corner_id for point in points)
+    ):
+        return fresh
     return [by_id[point.corner_id] for point in points]
