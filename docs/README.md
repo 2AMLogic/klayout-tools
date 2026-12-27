@@ -81,6 +81,7 @@ docs/
     seam-check.md
     signoff.md
     sim.md
+    sim-replay.md
     size.md
     interface-check.md
     socket-check.md

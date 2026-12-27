@@ -32,15 +32,13 @@ class DerivedLayer:
     expression rather than a single drawn ``(layer, datatype)`` (issue #345).
 
     Some DRM rules are defined against a derived geometry rather than a
-    literal drawn layer -- e.g. gf180mcu's ``MIMTM.2`` ("min. MiM bottom-plate
-    overlap of ``Via4``") scopes to the MiM stack's "virtual bottom plate":
+    literal drawn layer -- e.g. gf180mcu's MiM stack's "virtual bottom plate":
     the purpose-drawn top-plate layer (``FuseTop``) oversized by a fixed
     margin, restricted to wherever the bottom-plate conductor (``Metal4``)
-    already comes near it. Checking this rule against raw ``Metal4`` (the way
-    ``mim.space.1`` approximates ``MIMTM.1``) would be actively wrong, not
-    merely conservative: ordinary ``Metal4``-``Via4``-``Metal5`` routing anywhere in the
-    layout would falsely trip it, since an unscoped "``Metal4`` must enclose every
-    ``Via4`` by the MiM margin" check has nothing to do with routing vias at all.
+    already comes near it. ``MIMTM.1`` (``mim.space.1``) measures *to* that
+    plate; a blanket raw-``Metal4`` spacing check would trip on ordinary
+    routing, MiM or not. ``MIMTM.2`` (``mim.enclosing.via4.1``) only *selects*
+    the vias it checks with it -- see ``"scope_other"`` below.
 
     ``mode`` selects *which* derivation is applied (see the values below).
     The default, ``"sized_intersection"``, is the original (issue #345) one:
@@ -48,27 +46,23 @@ class DerivedLayer:
     -- i.e. only shapes of ``intersect_with`` that already touch the *unsized*
     ``base`` region somewhere, clipped to ``base``'s oversized outline. This
     mirrors :class:`CapacitorDevice`'s own ``bottom_plate_oversize_um``
-    "virtual bottom plate" derivation in ``extract.py`` (issue #314) --
-    the DRC-deck analogue of that same official two-step PDK derivation,
-    reused here as a general escape hatch for any future rule (in this or
-    another deck) whose official scope needs a sized/derived layer that the
-    plain single-/two-layer :class:`DrcRule` check primitives can't express
-    on their own.
+    "virtual bottom plate" derivation in ``extract.py`` (issue #314) -- the
+    DRC-deck analogue of that official two-step PDK derivation, reused here as
+    a general escape hatch for any future rule (in this or another deck) whose
+    official scope needs a sized/derived layer the plain single-/two-layer
+    :class:`DrcRule` check primitives can't express on their own.
 
     ``base`` is sized (oversized) by ``sized_by_um`` micrometres (a real
     physical distance, rescaled against the *layout's own* ``dbu`` at run
     time -- unlike ``DrcRule.threshold_dbu``, which is expressed in the
     deck's nominal dbu and rescaled by :func:`~klayout_tools.drc.run_drc`'s
     ``dbu_scale`` instead). ``intersect_with`` is the second drawn layer
-    restricted against it. Both fields are independent of
-    :attr:`DrcRule.layer`, which continues to serve only as the rule's
-    reporting identity (the layer name shown in ``violations[].layer`` and
-    tracked in ``coverage.deck_layers``) -- typically set to whichever of the
-    two derived-layer inputs best matches the sibling non-derived rules that
-    check the same physical structure (e.g. gf180mcu's ``mim.space.1``/
-    ``mim.enclosing.fusetop.1`` both report ``"Metal4"``, so
-    ``mim.enclosing.via4.1``'s ``DrcRule.layer`` does too, even though its
-    ``base`` is ``FuseTop``).
+    restricted against it. Both are independent of :attr:`DrcRule.layer`,
+    which in every mode but ``"scope_other"`` only lends the rule its reporting
+    identity (``violations[].layer``, ``coverage.deck_layers``) -- typically the
+    derived-layer input that best matches the sibling non-derived rules on the
+    same structure (gf180mcu's ``mim.space.1``/``mim.enclosing.fusetop.1`` both
+    report ``"Metal4"``, so ``mim.enclosing.via4.1``'s ``DrcRule.layer`` does too).
 
     **Marker-scoped modes (issue #1110).** A second, different need the
     ``"sized_intersection"`` derivation above cannot express: a DRM rule
@@ -123,13 +117,11 @@ class DerivedLayer:
     source DSL) require a minimum area on the holes enclosed by a slotted
     metal plate or fill pattern, not on the metal polygons themselves.
     ``"holes"`` derives ``base_region.merged().holes()`` --
-    ``klayout.db.Region.holes()``, which returns each enclosed void as its
-    own filled polygon (merged first, since a hole formed by several
-    abutting drawn rectangles -- the common GDS idiom for a slotted plate --
-    is only visible once those fragments are merged into one polygon with a
-    void; ``Region.holes()`` already applies this "merged semantics"
-    internally, but the explicit ``.merged()`` here documents the
-    requirement rather than relying on the default silently). ``base`` is
+    ``klayout.db.Region.holes()``, each enclosed void as its own filled
+    polygon (merged first: a hole formed by several abutting drawn
+    rectangles, the common GDS idiom for a slotted plate, only shows once
+    they are merged; ``Region.holes()`` applies this "merged semantics"
+    internally already, the explicit ``.merged()`` just documents it). ``base`` is
     the only input this mode reads; ``intersect_with`` is unused (leave it
     ``None``, the default) and ``sized_by_um`` is unused (conventionally
     ``0.0``) -- there is no second layer or sizing margin in this
@@ -188,6 +180,13 @@ class DerivedLayer:
     exactly the part of each zone poly fails to cover, including a flush
     (zero-extension) end. Orientation-free (a rotated gate works the same),
     and poly that merely abuts a diffusion from outside is not a gate.
+
+    **``"scope_other"`` mode (issue #11285).** On a two-layer check, ``intersect_with``
+    supplies the metal for the sized-intersection zone. The rule measures
+    whole ``other_layer`` polygons sharing area with that zone against raw
+    ``layer`` shapes. Both operands are required. In gf180mcu ``MIMTM.2``,
+    the zone selects ``Via4`` and ``Metal4`` supplies the 0.4um enclosure.
+    A zone selecting no polygons in any evaluated top cell is inapplicable.
 
     **Well-context partition (issue #3484).** Any mode above can be followed
     by a second, optional stage that keeps only the part of the derived

@@ -29,6 +29,15 @@
 #      not turn the daemon locator's home-relative lookup into exit 1, which
 #      is the verb's "primary checkout" answer.
 #
+# Layout (#17775): this suite ships into an installing repo as
+# .loom/scripts/tests/, where $REPO_ROOT is the CONSUMER's root. Five of the
+# nine entry points ship beside the suite and are checked in every layout. The
+# four daemon launchers live at the Loom repo root's scripts/, which is never
+# installed, and a consumer's own scripts/ may hold unrelated files of the
+# same names, so their checks (and the launcher sections, coverage 5 and 6 on
+# dev-daemon.sh / daemon-headless.sh) run only where this suite is Loom's own
+# defaults/scripts/tests/ copy and are SKIPped with a notice everywhere else.
+#
 # Usage:
 #   ./.loom/scripts/tests/test-strict-mode-entry-points.sh
 
@@ -40,17 +49,30 @@ REPO_ROOT="$(cd "$SCRIPTS_DIR/../.." && pwd)"
 
 source "$SCRIPT_DIR/lib/assert.sh"
 
+# Shipped into an installing repo as .loom/scripts/: checked in every layout.
 ENTRY_POINTS=(
     "$SCRIPTS_DIR/worktree.sh"
     "$SCRIPTS_DIR/pr-worktree.sh"
     "$SCRIPTS_DIR/docs-worktree.sh"
     "$SCRIPTS_DIR/cleanup-branches.sh"
     "$SCRIPTS_DIR/check-shutdown.sh"
+)
+
+# Loom's own repo-root launchers, which never ship. They are checked only
+# where this suite is Loom's own defaults/scripts/tests/ copy -- `-ef`, so the
+# repo's `.loom/scripts -> ../defaults/scripts` link counts as that too -- and
+# never because a consumer's scripts/ happens to hold files of these names.
+REPO_ROOT_ENTRY_POINTS=(
     "$REPO_ROOT/scripts/dev-daemon.sh"
     "$REPO_ROOT/scripts/daemon-headless.sh"
     "$REPO_ROOT/scripts/start-daemon.sh"
     "$REPO_ROOT/scripts/stop-daemon.sh"
 )
+SOURCE_TREE=0
+if [[ "$SCRIPTS_DIR" -ef "$REPO_ROOT/defaults/scripts" ]]; then
+    SOURCE_TREE=1
+    ENTRY_POINTS+=("${REPO_ROOT_ENTRY_POINTS[@]}")
+fi
 
 # Optional-flag arrays in worktree.sh that are EMPTY without --json, and the
 # call sites that expand them.
@@ -124,6 +146,18 @@ check_without_home "$scratch/linked"
 assert_eq "2" "$rc" "worktree.sh --check, HOME unset: no implementation is exit 2, never an answer"
 assert_contains "$output" "loom-daemon not found" \
     "worktree.sh --check, HOME unset: the missing implementation is named"
+
+# Everything below reads the repo-root launchers, which an installed copy of
+# this suite does not have (see Layout, above).
+if [[ "$SOURCE_TREE" -eq 0 ]]; then
+    echo ""
+    echo "SKIP: the repo-root launcher checks are source-tree-only (scripts/dev-daemon.sh, scripts/daemon-headless.sh, scripts/start-daemon.sh and scripts/stop-daemon.sh are not shipped into an installed repo); the installed entry point checks ran"
+    echo ""
+    echo "────────────────────────────────"
+    echo "Results: $TESTS_PASSED/$TESTS_RUN passed, $TESTS_FAILED failed"
+    [[ $TESTS_FAILED -gt 0 ]] && exit 1
+    exit 0
+fi
 
 # Both daemon launchers only REPORT the socket path; the daemon resolves its
 # own. Building that path from an unguarded $HOME ended both launchers under

@@ -21,11 +21,8 @@ from klayout_tools.signoff import (
     build_tier_report,
     check_tier_report,
 )
-from klayout_tools.signoff_coverage_disclosure import (
-    drc_citation_lines,
-    drc_waiver_disclosure,
-    format_waived,
-)
+from klayout_tools.signoff_coverage_disclosure import drc_citation_lines
+from klayout_tools.signoff_drc_waiver import drc_waiver_disclosure, format_waived
 from test_signoff import (
     DRC_CLEAN_ENVELOPE,
     DRC_CLEAN_NO_COVERAGE_ENVELOPE,

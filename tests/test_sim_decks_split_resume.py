@@ -207,8 +207,56 @@ def test_retry_refuses_before_touching_any_job_or_the_map(
     assert path.read_bytes() == before
 
 
+@pytest.mark.parametrize(
+    "state", ["pending", "submitted", "launching", "launched", "collected"]
+)
+@pytest.mark.parametrize("change", ["input", "missing digest"])
+def test_retry_checks_every_shard_before_dispatch(tmp_path, monkeypatch, state, change):
+    # Only the last shard needs this input. Earlier jobs would otherwise launch.
+    request = _request(tmp_path)
+    request["decks"][-1]["inputs"] = ["extra.spice"]
+    request, path, doc, _, calls = _interrupted(
+        tmp_path, monkeypatch, ["pending", "submitted", state], request=request
+    )
+    if change == "input":
+        (tmp_path / "extra.spice").write_text("* revised input\n")
+    else:
+        del doc["shards"][-1]["inputs_sha256"]
+        path.write_text(json.dumps(doc))
+    before = path.read_bytes()
+    exists = Mock(return_value=True)
+    monkeypatch.setattr(sb, "job_exists", exists)
+
+    with pytest.raises(sim.SimError) as err:
+        _submit(tmp_path, request)
+
+    assert err.value.code == sb.BATCH_SHARD_MANIFEST_CODE
+    assert "shard 2" in str(err.value) and str(path) in str(err.value)
+    assert "distinct -o" in str(err.value)
+    exists.assert_not_called()
+    assert calls == [] and path.read_bytes() == before
+
+
+def test_submit_refuses_a_blocking_split_map(tmp_path, monkeypatch):
+    _, calls = _install(monkeypatch)
+    request = _request(tmp_path)
+    _run(tmp_path, request, max_units_per_job=2)
+    path = tmp_path / "out" / _MAP
+    before = path.read_bytes()
+    calls.clear()
+
+    with pytest.raises(sim.SimError, match="missing inputs_sha256") as err:
+        _submit(tmp_path, request)
+
+    assert err.value.code == sb.BATCH_SHARD_MANIFEST_CODE
+    assert str(path) in str(err.value) and "distinct -o" in str(err.value)
+    assert calls == [] and path.read_bytes() == before
+
+
 @pytest.mark.parametrize("pinned_bucket", [True, False])
-def test_legacy_map_can_launch_uploaded_jobs(tmp_path, monkeypatch, pinned_bucket):
+def test_map_without_bucket_digest_can_launch_verified_jobs(
+    tmp_path, monkeypatch, pinned_bucket
+):
     request = _request(tmp_path)
     if not pinned_bucket:
         monkeypatch.setenv(sb.BUCKET_ENV, request["batch"].pop("bucket"))
@@ -216,8 +264,6 @@ def test_legacy_map_can_launch_uploaded_jobs(tmp_path, monkeypatch, pinned_bucke
         tmp_path, monkeypatch, ["collected", "submitted", "pending"], request=request
     )
     del doc["bucket_sha256"]
-    for entry in doc["shards"]:
-        del entry["inputs_sha256"]
     path.write_text(json.dumps(doc))
     exists = Mock(side_effect=lambda config, job: job in fleet.specs)
     monkeypatch.setattr(sb, "job_exists", exists)
@@ -237,8 +283,8 @@ def test_legacy_missing_evidence_stops_all_launches(tmp_path, monkeypatch, missi
         tmp_path, monkeypatch, ["launched", "submitted", "pending"], request=request
     )
     del doc["bucket_sha256"]
-    for entry in doc["shards"]:
-        del entry["inputs_sha256"]
+    if missing == "original inputs":
+        del doc["shards"][-1]["inputs_sha256"]
     path.write_text(json.dumps(doc))
     monkeypatch.setattr(sb, "job_exists", lambda config, job: False)
     if missing == "original bucket":
