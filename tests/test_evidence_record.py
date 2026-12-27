@@ -169,3 +169,46 @@ def test_cli_json_envelope_and_exists_error(repo, capsys):
 def test_validate_record_shape_flags_problems():
     assert er.validate_record_shape([]) == ["record must be a JSON object"]
     assert any("missing field" in p for p in er.validate_record_shape({}))
+
+
+def _portable_report(repo, *, outdir):
+    """A ``klt sim --portable-paths`` report (#10968): artifact paths
+    relative to the ``outdir`` the report names, beside the files themselves
+    under ``<repo>/.klt/sim``."""
+    corner_dir = repo / ".klt" / "sim" / "tt_1v8_27"
+    corner_dir.mkdir(parents=True)
+    (corner_dir / "corner.cir").write_text("* deck\n")
+    (corner_dir / "log").write_text("log\n")
+    path, report = _report(repo)
+    report["outdir"] = outdir
+    report["corners"][0]["artifacts"] = {
+        "deck": "tt_1v8_27/corner.cir",
+        "log": "tt_1v8_27/log",
+    }
+    path.write_text(json.dumps(report))
+    return path
+
+
+def test_record_snapshots_a_portable_report_by_its_outdir(repo):
+    report_path = _portable_report(repo, outdir={"path": ".klt/sim", "scope": "repo"})
+
+    summary = _write(repo, report_path)
+
+    assert summary["netlist_snapshot"] == "present"
+    sidecar = repo / "evidence/sim/b/s" / f"{summary['record_id']}.d/tt_1v8_27"
+    assert (sidecar / "corner.cir").read_text() == "* deck\n"
+    assert (sidecar / "log").read_text() == "log\n"
+
+
+def test_record_says_why_a_portable_report_with_an_unnamed_outdir_cannot_be_snapshotted(
+    repo,
+):
+    report_path = _portable_report(repo, outdir={"path": None, "scope": "external"})
+
+    summary = _write(repo, report_path)
+
+    assert summary["netlist_snapshot"] == "unavailable"
+    record = json.loads((repo / summary["record_path"]).read_text())
+    reason = record["artifacts"]["netlist_snapshot"]["reason"]
+    assert "external" in reason and "inside the checkout" in reason
+    assert record["artifacts"]["logs"]["status"] == "unavailable"

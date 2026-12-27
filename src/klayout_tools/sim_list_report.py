@@ -1,4 +1,4 @@
-"""The committable ``outdir`` of a ``klt sim`` deck-list / command-list report.
+"""The committable ``outdir`` of a ``klt sim`` report.
 
 Split out of :mod:`klayout_tools.sim` to keep that module within its
 per-file size ceiling (the same move issue #4746 made with ``sim_slug.py``).
@@ -11,6 +11,27 @@ from typing import Any
 from . import env_provenance, env_provenance_repo
 
 
+def scoped_outdir(outdir: str, request_dir: str) -> dict[str, Any]:
+    """The artifacts directory ``outdir`` as the committable ``{path, scope}``
+    object, normalised against the checkout containing the request
+    (``request_dir``) -- the one form every ``klt sim`` report names its
+    artifacts directory by (issues #9226, #10968).
+
+    It is the *client's* directory, resolved the way the run itself resolved
+    it -- never the string a collected worker report carries, which names a
+    directory on the worker. ``scope`` is ``"repo"`` inside that checkout and
+    ``"external"`` outside it (the absolute path is never emitted); an output
+    follows the request's directory rather than its own ignore status, so the
+    default, git-ignored ``.klt/sim`` keeps its handle.
+    """
+    return env_provenance.repo_relative_path(
+        outdir,
+        repo_root=env_provenance_repo.output_root(
+            env_provenance.find_checkout_root(request_dir)
+        ),
+    )
+
+
 def scope_list_outdir(
     report: dict[str, Any], outdir: str, request_dir: str
 ) -> dict[str, Any]:
@@ -19,22 +40,14 @@ def scope_list_outdir(
     the report with this client's ``sim.SCHEMA_VERSION``.
 
     ``outdir`` is the *client's* artifacts directory, resolved the way the
-    run itself resolved it -- never the string a collected worker report
-    carries, which names a directory on the worker. It is normalised against
-    the checkout containing the request (``request_dir``), exactly as the
-    corner path normalises its own path fields, so a report collected from
-    an older worker is emitted in the version this client speaks. A response
-    that has no ``outdir`` (a deck dry run, a submit-only receipt) passes
-    through untouched."""
+    run itself resolved it (:func:`scoped_outdir`), so a report collected
+    from an older worker is emitted in the version this client speaks. A
+    response that has no ``outdir`` (a deck dry run, a submit-only receipt)
+    passes through untouched."""
     from .sim import SCHEMA_VERSION
 
     if "outdir" not in report:
         return report
-    report["outdir"] = env_provenance.repo_relative_path(
-        outdir,
-        repo_root=env_provenance_repo.output_root(
-            env_provenance.find_checkout_root(request_dir)
-        ),
-    )
+    report["outdir"] = scoped_outdir(outdir, request_dir)
     report["schema_version"] = SCHEMA_VERSION
     return report

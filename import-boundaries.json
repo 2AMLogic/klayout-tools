@@ -1587,6 +1587,7 @@
       "modules": [
         "klayout_tools.asap7_bsimcmg",
         "klayout_tools.device_multiplier_lint",
+        "klayout_tools.cli._sim_portable",
         "klayout_tools.cli.parsers.sim",
         "klayout_tools.cli.parsers.sim_check",
         "klayout_tools.cli.parsers.sim_shards",

@@ -1,0 +1,145 @@
+"""``klt sim --portable-paths``: the rewrite itself, on reports no run
+produced (issue #10968).
+
+The end-to-end half -- a flagged report's ``outdir``, kept-artifact and plot
+paths through the CLI, on every backend -- is
+``test_sim_portable_report.py``; these pin the remaining rules directly on
+``sim_portable.portable_report``: the unflagged report is returned as is,
+the free-text and whole-value rewrites, and what the flag leaves alone.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+
+from klayout_tools import env_provenance, sim_portable
+from test_sim_portable_report import _HOME_CHECKOUT
+from test_sim_report_out import _report
+
+
+def _home_report() -> dict:
+    return {
+        **_report(n=1),
+        "environment": {
+            "netlist_identity_error": (
+                f"netlist '{_HOME_CHECKOUT}/tb.spice' line 6: `.include` target "
+                "'/home/someone/pdk/x.lib' does not resolve (looked for "
+                f"'{_HOME_CHECKOUT}/x.lib')"
+            ),
+            "remote": {"worker_environment": {"pdk": {"root": "/opt/fleet/pdk"}}},
+        },
+        "corners": [
+            {
+                "corner_id": "tt/1.8/27",
+                "diagnostics": [
+                    {
+                        "code": "netlist_title_line",
+                        "message": (
+                            f"rejected it -- {_HOME_CHECKOUT}/tb.spice:1 reads `x`"
+                        ),
+                    }
+                ],
+                "artifacts": {
+                    "deck": f"{_HOME_CHECKOUT}/.klt/sim/tt_1v8_27/corner.cir",
+                    "log": None,
+                    "raw_bytes": 7,
+                },
+            }
+        ],
+    }
+
+
+def test_unflagged_report_is_returned_untouched():
+    report = _home_report()
+    original = copy.deepcopy(report)
+
+    assert (
+        sim_portable.portable_report(
+            report, enabled=False, request=f"{_HOME_CHECKOUT}/tb.request.json"
+        )
+        == original
+    )
+
+
+def test_report_from_a_home_checkout_names_no_home_path():
+    report = _home_report()
+    remote = copy.deepcopy(report["environment"]["remote"])
+
+    portable = sim_portable.portable_report(
+        report, enabled=True, request=f"{_HOME_CHECKOUT}/tb.request.json"
+    )
+
+    # No checkout is reachable from a path that is not on this machine, so
+    # nothing can be relative to one: the directory is withheld and every
+    # path that is not an artifact is a basename.
+    assert portable["outdir"] == {"path": None, "scope": "external"}
+    assert portable["corners"][0]["artifacts"] == {
+        "deck": "tt_1v8_27/corner.cir",
+        "log": None,
+        "raw_bytes": 7,
+    }
+    assert portable["environment"]["netlist_identity_error"] == (
+        "netlist 'tb.spice' line 6: `.include` target 'x.lib' does not resolve "
+        "(looked for 'x.lib')"
+    )
+    assert portable["corners"][0]["diagnostics"][0]["message"] == (
+        "rejected it -- tb.spice:1 reads `x`"
+    )
+    assert portable["environment"]["remote"] == remote
+    assert env_provenance.find_leaks(json.dumps(portable)) == []
+    assert env_provenance.find_absolute_path_fields(portable) == []
+
+
+def test_flagged_dry_run_rewrites_its_whole_value_paths(tmp_path):
+    (tmp_path / ".git").mkdir()
+    pdk = tmp_path.parent / "pdk"
+    report = {
+        "dry_run": True,
+        "netlist": str(tmp_path / "tb.spice"),
+        "models_lib": str(pdk / "sky130.lib.spice"),
+        "staged_includes": [
+            {
+                "name": "dut.spice",
+                "source_path": str(tmp_path / "dut.spice"),
+                "sha256": "a",
+            }
+        ],
+        "staged_files": [
+            {"name": "m.lib", "source_path": str(pdk / "m.lib"), "sha256": "b"}
+        ],
+        "warnings": [f"staged include {pdk / 'older.lib'} comes from another PDK tree"],
+        "units": [],
+    }
+
+    portable = sim_portable.portable_report(
+        report, enabled=True, request=str(tmp_path / "tb.request.json")
+    )
+
+    assert portable["netlist"] == "tb.spice"
+    assert portable["models_lib"] == "sky130.lib.spice"
+    assert [e["source_path"] for e in portable["staged_includes"]] == ["dut.spice"]
+    assert [e["source_path"] for e in portable["staged_files"]] == ["m.lib"]
+    assert portable["warnings"] == [
+        "staged include older.lib comes from another PDK tree"
+    ]
+    assert env_provenance.find_absolute_path_fields(portable) == []
+
+
+def test_flagged_list_report_keeps_its_own_outdir_and_unit_paths(tmp_path):
+    (tmp_path / ".git").mkdir()
+    report = {
+        "mode": "decks",
+        "outdir": {"path": ".klt/sim/decks/x", "scope": "repo"},
+        "units": [{"id": "u", "stdout": "u/stdout.bin"}],
+        "environment": {},
+    }
+
+    portable = sim_portable.portable_report(
+        report,
+        enabled=True,
+        request=str(tmp_path / "d.json"),
+        outdir=str(tmp_path / "elsewhere"),
+    )
+
+    assert portable == report

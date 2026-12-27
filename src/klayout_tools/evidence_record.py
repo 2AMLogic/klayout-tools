@@ -191,24 +191,50 @@ def derive_pins(result: Mapping[str, Any]) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 
 
+def _artifact_base(result: Mapping[str, Any], root: str) -> str | None:
+    """Where a ``--portable-paths`` report's relative artifact paths resolve
+    (issue #10968): ``<root>/<outdir.path>`` when the report names its
+    artifacts directory inside the checkout, else ``None`` -- with
+    ``scope: "external"`` the report deliberately does not say where it is."""
+    outdir = result.get("outdir")
+    if (
+        not isinstance(outdir, Mapping)
+        or outdir.get("scope") != "repo"
+        or not outdir.get("path")
+    ):
+        return None
+    return os.path.join(root, str(outdir["path"]))
+
+
 def _snapshot_artifacts(
-    result: Mapping[str, Any], sidecar: str, sidecar_name: str
+    result: Mapping[str, Any], sidecar: str, sidecar_name: str, root: str
 ) -> dict[str, Any]:
     """Copy each corner's deck and log beside the record.
 
     The deck comes from ``corners[].artifacts.deck`` (#356) only: a report
     produced without ``options.keep_artifacts`` has none, and the record says
     so rather than snapshotting the source netlist as if it were equivalent.
+    A path the report wrote relative to its ``outdir`` (``--portable-paths``,
+    issue #10968) resolves against ``--root``; one the report cannot place
+    is reported as missing, with the reason.
     """
     corners = result.get("corners")
     entries: list[dict[str, Any]] = []
     missing_deck = missing_log = False
+    unplaced = False
+    base = _artifact_base(result, root)
     for corner in corners if isinstance(corners, list) else []:
         corner_id = str(corner.get("corner_id"))
         artifacts = corner.get("artifacts") or {}
         entry: dict[str, Any] = {"corner_id": corner_id, "deck": None, "log": None}
         for key, filename in (("deck", "corner.cir"), ("log", "log")):
             source = artifacts.get(key)
+            if isinstance(source, str) and not os.path.isabs(source):
+                if base is None:
+                    unplaced = True
+                    source = None
+                else:
+                    source = os.path.join(base, source)
             if source and os.path.isfile(source):
                 dest_dir = os.path.join(sidecar, _sanitize(corner_id))
                 os.makedirs(dest_dir, exist_ok=True)
@@ -229,6 +255,12 @@ def _snapshot_artifacts(
             "one or more corners lack artifacts.deck; re-run with "
             "options.keep_artifacts to snapshot the per-corner deck"
         )
+        if unplaced:
+            reason += (
+                "; this report's artifact paths are relative to an outdir it "
+                'does not name (scope "external"): re-run with the artifacts '
+                "directory inside the checkout"
+            )
     else:
         deck_status = "present"
         reason = None
@@ -339,7 +371,7 @@ def write_record(
     os.makedirs(evidence_dir, exist_ok=True)
     os.mkdir(sidecar)
     try:
-        artifacts = _snapshot_artifacts(result, sidecar, sidecar_name)
+        artifacts = _snapshot_artifacts(result, sidecar, sidecar_name, root)
         if not os.listdir(sidecar):
             os.rmdir(sidecar)
 

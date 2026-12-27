@@ -1,9 +1,9 @@
 """Runtime pieces of ``klt sim --batch-set``: the incremental manifest, the
-recovery advice for a job that never launched and the worker-thread scheduler
-(split out of :mod:`klayout_tools.sim_set` to keep that module under the
-file-size ceiling; issues #3520, #5014, #5324, #5849). The per-member shard
-tracker lives in :mod:`klayout_tools.sim_set_tracker` and is re-exported
-here."""
+recovery advice for a job that never launched, the member report write and
+the worker-thread scheduler (split out of :mod:`klayout_tools.sim_set` to
+keep that module under the file-size ceiling; issues #3520, #5014, #5324,
+#5849). The per-member shard tracker lives in
+:mod:`klayout_tools.sim_set_tracker` and is re-exported here."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from typing import Any
 from .sim_batch_contract import _BATCH_LAUNCH_TIMEOUT_S
 from .sim_batch_failure import BATCH_JOB_FAILED_CODE
 from .sim_batch_observer import FleetAllocations
+from .sim_portable import portable_report
 from .sim_set_tracker import _ShardTracker  # (re-exported for sim_set)
 
 #: Report written in each member's assigned directory once collection succeeds.
@@ -63,6 +64,23 @@ def not_launched_message(job_id: str, budget_s: float) -> str:
         f"batch job {job_id} was accepted but did not launch "
         f"within {budget_s:g}s (still pending) -- {_pending_job_advice(job_id)}"
     )
+
+
+def write_member_report(
+    directory: str, report: dict[str, Any], *, request: str, portable: bool
+) -> str:
+    """Write a member's ``report.json`` into ``directory`` and return its
+    path: the ``--portable-paths`` view of ``report`` when ``portable`` is
+    set (issue #10968), else ``report`` as ``run`` returned it."""
+    os.makedirs(directory, exist_ok=True)
+    path = os.path.join(directory, REPORT_FILENAME)
+    payload = portable_report(
+        report, enabled=portable, request=request, backend="batch", outdir=directory
+    )
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, indent=2)
+        handle.write("\n")
+    return path
 
 
 class _Manifest:

@@ -18,6 +18,12 @@ the portable file is the persisted record, not a re-runnable input.
 The substitution map (token -> what it stood for) is echoed in
 ``environment.portable_artifacts``; the inputs themselves stay identified by
 ``environment.models_lib_sha256`` and ``environment.netlist_closure``.
+
+The CLI flag ``--portable-paths`` (issues #10937, #10968) is the report's own
+counterpart, applied once the run has returned (:func:`portable_report`): the
+kept-artifact paths are written relative to an ``outdir`` the report names,
+and the free-text fields that quote a host path -- include errors, diagnostic
+messages, a dry run's paths -- are made checkout-relative.
 """
 
 from __future__ import annotations
@@ -28,7 +34,8 @@ import re
 from collections.abc import Iterable
 from typing import Any
 
-from . import env_provenance
+from . import env_provenance, sim_list_report
+from .sim_batch_worker_engine_build import portable_batch_report
 from .sim_errors import SimError
 
 #: Token for the per-corner scratch directory (varies per corner, so it is
@@ -273,3 +280,183 @@ def _portable_substitutions(
             entry["models_lib_sha256"] = models_lib_sha256
         out.append(entry)
     return out
+
+
+# --------------------------------------------------------------------------- #
+# ``--portable-paths``: the paths of the report itself (issues #10937, #10968)
+# --------------------------------------------------------------------------- #
+
+#: The two strings an unresolved ``.include`` leaves in ``environment``
+#: (issue #2799 / #3074); both quote the netlist and the path looked for.
+_INCLUDE_ERROR_KEYS = ("netlist_closure_error", "netlist_identity_error")
+
+
+def portable_report(
+    report: dict[str, Any],
+    *,
+    enabled: bool,
+    request: str,
+    backend: str | None = None,
+    outdir: str | None = None,
+) -> dict[str, Any]:
+    """The ``--portable-paths`` report, rewritten in place; ``report`` itself
+    without the flag (issue #10968).
+
+    First the engine-path rewrite of :func:`portable_batch_report` (issue
+    #10937). Then, measured against the checkout containing ``request``:
+
+    - every absolute path in the include-error strings and in each
+      ``diagnostics[].message`` (the report's, its corners' and its units')
+      is made checkout-relative, or a basename outside the checkout
+      (:func:`_portable_text`);
+    - a dry run's ``netlist``, ``models_lib``, staged ``source_path`` and
+      ``warnings[]`` the same way, so a plan that would not stage reads
+      clean too (:func:`_portable_dry_run`);
+    - a corner report gains the top-level ``outdir`` the list reports carry
+      (:func:`klayout_tools.sim_list_report.scoped_outdir`), and every kept
+      artifact path -- ``corners[].artifacts.*``, the plot paths
+      (``corners[].artifacts.plots[].path``, top-level ``plots[].path`` and
+      ``measurements[].plot``) -- is written relative to it as a POSIX path
+      (:func:`_portable_artifact_paths`).
+
+    ``outdir`` is the artifacts directory the run resolved (``--outdir``,
+    else ``.klt/sim`` beside the request); an off-host run's kept artifacts
+    are installed under that same directory before its report returns, so
+    one rule covers every backend. ``environment.remote`` (worker
+    observations, which the envelope lint skips) is left alone, as is a
+    deck- or command-list report's own ``outdir`` and unit paths, which are
+    already committable.
+    """
+    report = portable_batch_report(report, enabled=enabled, backend=backend)
+    if not enabled:
+        return report
+    request_dir = os.path.dirname(os.path.abspath(request))
+    checkout = env_provenance.find_checkout_root(request_dir)
+    _portable_messages(report, checkout)
+    if report.get("dry_run"):
+        _portable_dry_run(report, checkout)
+    elif isinstance(report.get("corners"), list):
+        _portable_artifact_paths(report, request_dir=request_dir, outdir=outdir)
+    return report
+
+
+def _checkout_relative(path: str, checkout: Any) -> str:
+    """``path`` as a string that names no host directory: relative to
+    ``checkout`` when it lies inside one and git does not exclude it (the
+    ``netlist`` field's own rule), else its basename."""
+    if checkout is not None:
+        scoped = env_provenance.repo_relative_path(path, repo_root=checkout)
+        if scoped["path"] is not None:
+            return scoped["path"]
+    return os.path.basename(path.rstrip("/")) or path
+
+
+def _portable_text(text: str, checkout: Any) -> str:
+    """``text`` with every absolute host path the envelope lint would report
+    (:func:`klayout_tools.env_provenance.absolute_paths_in`) passed through
+    :func:`_checkout_relative`.
+
+    One pass over the text: a replacement is never rescanned, and a path
+    that extends another (``/a/b``, ``/a/b/c``) is rewritten whole.
+    """
+    matches = sorted(
+        set(env_provenance.absolute_paths_in(text, ())), key=len, reverse=True
+    )
+    if not matches:
+        return text
+    replaced = {match: _checkout_relative(match, checkout) for match in matches}
+    pattern = re.compile(
+        r"(?<![\w~$.-])(?:" + "|".join(re.escape(match) for match in matches) + ")"
+    )
+    return pattern.sub(lambda match: replaced[match.group(0)], text)
+
+
+def _portable_messages(report: dict[str, Any], checkout: Any) -> None:
+    """The free text a report's own code authors: the include errors, every
+    ``diagnostics[].message`` (the report's, each corner's and each deck or
+    command unit's) and the ``warnings[]`` of a dry run."""
+    environment = report.get("environment")
+    if isinstance(environment, dict):
+        for key in _INCLUDE_ERROR_KEYS:
+            if isinstance(environment.get(key), str):
+                environment[key] = _portable_text(environment[key], checkout)
+    holders = [
+        entry
+        for key in ("corners", "units")
+        if isinstance(report.get(key), list)
+        for entry in report[key]
+    ]
+    for diagnostics in (
+        report.get("diagnostics"),
+        *(holder.get("diagnostics") for holder in holders if isinstance(holder, dict)),
+    ):
+        for diagnostic in diagnostics or ():
+            if isinstance(diagnostic, dict) and isinstance(
+                diagnostic.get("message"), str
+            ):
+                diagnostic["message"] = _portable_text(diagnostic["message"], checkout)
+    if isinstance(report.get("warnings"), list):
+        report["warnings"] = [
+            _portable_text(warning, checkout) if isinstance(warning, str) else warning
+            for warning in report["warnings"]
+        ]
+
+
+def _portable_dry_run(report: dict[str, Any], checkout: Any) -> None:
+    """A dry run's whole-value path strings, which it carries by contract
+    (``docs/cli/sim.md``, "Previewing what a job would ship"): ``netlist``,
+    ``models_lib`` and each staged file's ``source_path``."""
+    for key in ("netlist", "models_lib"):
+        if isinstance(report.get(key), str):
+            report[key] = _checkout_relative(report[key], checkout)
+    for key in ("staged_files", "staged_includes"):
+        for entry in report.get(key) or ():
+            if isinstance(entry, dict) and isinstance(entry.get("source_path"), str):
+                entry["source_path"] = _checkout_relative(
+                    entry["source_path"], checkout
+                )
+
+
+def _relative_to_outdir(path: str, artifacts_dir: str) -> str:
+    """``path`` as a POSIX path relative to the artifacts directory, resolved
+    the way the run resolved it (a relative ``--plot`` against the cwd)."""
+    try:
+        relative = os.path.relpath(os.path.abspath(path), artifacts_dir)
+    except ValueError:  # another drive on Windows: no relative form exists
+        return os.path.basename(path)
+    return relative.replace(os.sep, "/")
+
+
+def _portable_plot_paths(entries: Any, artifacts_dir: str) -> None:
+    for entry in entries if isinstance(entries, list) else ():
+        if isinstance(entry, dict) and isinstance(entry.get("path"), str):
+            entry["path"] = _relative_to_outdir(entry["path"], artifacts_dir)
+
+
+def _portable_artifact_paths(
+    report: dict[str, Any], *, request_dir: str, outdir: str | None
+) -> None:
+    """Name the corner report's artifacts directory in its ``outdir`` and
+    write every kept-artifact and plot path relative to it. The directory is
+    resolved as ``run_sim`` resolves ``--outdir`` (the default `.klt/sim`
+    beside the request); plots written elsewhere by ``--plot`` read
+    ``../<plot dir>/...``, and with ``scope: "external"`` the report does
+    not say where the directory is -- the caller supplies it."""
+    artifacts_dir = os.path.abspath(
+        outdir if outdir is not None else os.path.join(request_dir, ".klt", "sim")
+    )
+    report["outdir"] = sim_list_report.scoped_outdir(artifacts_dir, request_dir)
+    for corner in report["corners"]:
+        if not isinstance(corner, dict):
+            continue
+        artifacts = corner.get("artifacts")
+        if not isinstance(artifacts, dict):
+            continue
+        for key, value in artifacts.items():
+            if isinstance(value, str):
+                artifacts[key] = _relative_to_outdir(value, artifacts_dir)
+        _portable_plot_paths(artifacts.get("plots"), artifacts_dir)
+    _portable_plot_paths(report.get("plots"), artifacts_dir)
+    for entry in report.get("measurements") or ():
+        if isinstance(entry, dict) and isinstance(entry.get("plot"), str):
+            entry["plot"] = _relative_to_outdir(entry["plot"], artifacts_dir)

@@ -44,9 +44,9 @@ from ..output_lock import OutputLockError
 from ..sim import SimError, run_sim
 from ..sim_batch_plan import print_dry_run_plan_line
 from ..sim_batch_refusal import refusal_fields
-from ..sim_batch_worker_engine_build import portable_batch_report
 from ..sim_errors import keeping_request_strings
 from ..sim_set import DEFAULT_MAX_IN_FLIGHT, print_set_text, run_sim_set
+from . import _sim_portable
 from ._stdout_encoding import escaped
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 from .sim_error import emit_sim_error
@@ -205,9 +205,7 @@ def _run_sweep(args: argparse.Namespace) -> int:
             exc, args.format, details=refusal_fields(exc), requests=(args.request,)
         )
 
-    report = portable_batch_report(
-        report, enabled=getattr(args, "portable_paths", False), backend=args.backend
-    )
+    report = _sim_portable.apply(report, args)
     if (
         write_failure := _write_report_out(report, args, implicit_outdir=True)
     ) is not None:

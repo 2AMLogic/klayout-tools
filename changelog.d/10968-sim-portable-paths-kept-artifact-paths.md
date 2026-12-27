@@ -1,0 +1,24 @@
+- **`klt sim --portable-paths` writes a corner report's kept-artifact paths
+  relative to an `outdir` the report names** (#10968, opt-in — the default
+  report is unchanged and there is no `schema_version` bump). The flag
+  (#10937) reduced a `local` report's `environment.ngspice_binary` and
+  nothing else, so a harness that kept the deck and log still could not
+  commit the `--report-out` copy unmodified: `klt env-provenance scan` and
+  `lint-envelope` exited 3 on every `options.keep_artifacts` or `--plot`
+  report. Under the flag a corner report now carries the top-level
+  `{path, scope}` `outdir` the deck- and command-list reports already have
+  (the default `.klt/sim` beside the request, or `-o`), and every kept
+  artifact path — `corners[].artifacts.*`, `corners[].artifacts.plots[].path`,
+  top-level `plots[].path`, `measurements[].plot` — is written relative to
+  it as a POSIX path; an artifacts directory outside the checkout is
+  `{"path": null, "scope": "external"}` and the caller supplies it. A
+  `batch` report and each `--batch-set` member report follow the same rule.
+  The free text that quoted a host path is rewritten too: the include-error
+  strings (`environment.netlist_closure_error` /
+  `netlist_identity_error`), every `diagnostics[].message`
+  (`netlist_title_line` names the netlist by path) and a `--dry-run`
+  report's `netlist`, `models_lib`, staged `source_path` entries and
+  `warnings[]` — checkout-relative inside the checkout, a basename outside.
+  `klt evidence record` resolves a flagged report's `deck`/`log` from
+  `outdir.path` under `--root`, and says why it cannot when the report
+  withheld the directory.
