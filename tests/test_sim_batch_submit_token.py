@@ -22,7 +22,7 @@ from helpers.batch_submit_fakes import (
     submit_prepared,
 )
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim, sim_decks
+from klayout_tools import sim, sim_decks, sim_decks_shard_map
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_async as sba
 from klayout_tools import sim_batch_submit_record as sbr
@@ -335,7 +335,7 @@ def _save_one_job_deck_map(path, out):
         request,
         prepared,
         str(out / sb.BATCH_SHARDS_FILENAME),
-        split_submit._location(prepared[0].config),
+        sim_decks_shard_map.job_location(prepared[0].config),
         str(out.parent / "staging"),
     )
 

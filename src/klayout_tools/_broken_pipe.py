@@ -18,15 +18,24 @@ from __future__ import annotations
 import errno
 import os
 import select
+import socket
+import stat
 import sys
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
+from functools import partial
 from typing import TextIO
 
+#: ``(st_dev, st_ino)`` of each pipe or socket whose last line was cut short.
+_cut_short: set[tuple[int, int]] = set()
 
-def silence(stream: TextIO) -> None:
+
+def silence(stream: TextIO, *, restore: bool = False) -> None:
     """Point a stream whose reader has gone at the null device, as the Python
     docs advise for ``SIGPIPE``, so its buffered remainder flushes harmlessly.
+
+    ``restore`` puts the descriptor back afterwards, so only that remainder is
+    lost: for a failure that may pass, such as a full disk.
 
     A stream without a descriptor (a test's capture, an in-memory sink, a
     stand-in with no ``fileno``) is left alone: it has no reader to lose."""
@@ -35,32 +44,147 @@ def silence(stream: TextIO) -> None:
         devnull = os.open(os.devnull, os.O_WRONLY)
     except (AttributeError, OSError, ValueError):
         return
+    saved = None
     try:
+        if restore:
+            saved = os.dup(fd)
         os.dup2(devnull, fd)
         stream.flush()
     except (OSError, ValueError):
         pass
     finally:
         os.close(devnull)
+        if saved is not None:
+            os.dup2(saved, fd)
+            os.close(saved)
 
 
 def print_best_effort(message: str, stream: TextIO | None = None) -> None:
-    """Write a line that must never fail the run to ``stream`` (stderr when
-    omitted), flushed.
+    """Write a line that must never fail or hold up the run to ``stream``
+    (stderr when omitted).
 
-    For progress a run can do without: whatever the write raises -- a closed
-    stream object, a full disk -- is dropped. A reader that has gone is
-    dropped the same way, and the stream is silenced as well: catching the
-    error alone leaves the line buffered for the shutdown flush to fail on."""
+    For progress and advisories a run can do without (issues #10747, #10881):
+    a line a full, unread pipe cannot take is skipped rather than waited for,
+    and whatever the write raises -- a closed stream object, a full disk -- is
+    dropped, along with anything it left buffered for the shutdown flush to
+    fail on. A reader that has gone also has its stream silenced, as for every
+    other writer.
+
+    A file or a terminal is written through ``stream`` itself; a pipe or a
+    socket by :func:`_write_now`, which never waits for the reader."""
     if stream is None:
         stream = sys.stderr
     try:
-        print(message, file=stream, flush=True)
+        reader = _reader_of(stream)
+        if reader is None:
+            print(message, file=stream, flush=True)
+        else:
+            _write_now(stream, *reader, message)
     except OSError as exc:
-        if exc.errno == errno.EPIPE:
-            silence(stream)
+        silence(stream, restore=exc.errno != errno.EPIPE)
     except ValueError:
         pass
+
+
+def _reader_of(stream: TextIO) -> tuple[int, os.stat_result] | None:
+    """``stream``'s descriptor and its status when a write there can wait for
+    whoever reads it: a pipe or a socket."""
+    if sys.platform == "win32":
+        return None  # `select` takes only sockets there
+    try:
+        fd = stream.fileno()
+        info = os.fstat(fd)
+    except (AttributeError, OSError, ValueError):
+        return None
+    if stat.S_ISFIFO(info.st_mode) or stat.S_ISSOCK(info.st_mode):
+        return fd, info
+    return None
+
+
+def _write_now(stream: TextIO, fd: int, info: os.stat_result, message: str) -> None:
+    """Write as much of ``message`` as ``fd``'s pipe or socket takes without a
+    wait for its reader.
+
+    A line there is no room for is dropped, or cut between two characters; the
+    next one then starts on a line of its own."""
+    is_pipe = stat.S_ISFIFO(info.st_mode)
+    key = (info.st_dev, info.st_ino)
+    if key in _cut_short:
+        message = "\n" + message
+    # A unix socket takes a write of 1 KiB whole, as a pipe does PIPE_BUF.
+    pieces = _pieces(f"{message}\n", stream, select.PIPE_BUF if is_pipe else 1024)
+    begun = sent = 0
+    with _sender(stream, fd, is_pipe) as send, suppress(BlockingIOError):
+        for piece in pieces:
+            # More than there is room for goes on only while the reader keeps
+            # making it.
+            if not select.select([], [fd], [], 0.1 if sent else 0)[1]:
+                break
+            begun += 1
+            send(piece)
+            sent += 1
+    if sent == len(pieces):
+        _cut_short.discard(key)
+    elif begun:
+        _cut_short.add(key)
+
+
+def _pieces(text: str, stream: TextIO, limit: int) -> list[str]:
+    """``text`` cut between characters into writes of at most ``limit`` bytes
+    as ``stream`` encodes them, so what a reader gets of a cut line decodes."""
+    encoding = getattr(stream, "encoding", None) or "utf-8"
+    if len(text.encode(encoding, "backslashreplace")) <= limit:
+        return [text]
+    step = limit // 10  # `backslashreplace` takes at most 10 bytes a character
+    return [text[start : start + step] for start in range(0, len(text), step)]
+
+
+@contextmanager
+def _sender(stream: TextIO, fd: int, is_pipe: bool) -> Iterator[Callable[[str], None]]:
+    """How to write a piece of a line to ``stream``'s pipe or socket.
+
+    Where it can, the write goes to the descriptor and never waits, even if
+    another writer takes the room first. That needs the interpreter's own
+    stderr, the one stream known to add nothing on the way there (unlike one
+    that compresses), and an encoding with no byte-order mark, whose pieces
+    need no memory of what came before. Otherwise it goes through ``stream``,
+    safe only for as long as the room :func:`_write_now` saw is still there.
+
+    Non-blocking mode belongs to the open file description, which other
+    descriptors and processes share, so it is never switched. A socket takes a
+    per-call flag. Linux reopens a pipe through procfs, which gives this write
+    a description of its own."""
+
+    def through_stream(piece: str) -> None:
+        stream.write(piece)
+        stream.flush()
+
+    def to_descriptor(write: Callable[[memoryview], int]) -> Callable[[str], None]:
+        def send(piece: str) -> None:
+            rest = memoryview(piece.encode(stream.encoding, stream.errors or "strict"))
+            while rest:
+                rest = rest[write(rest) :]
+
+        return send
+
+    if stream is not sys.__stderr__ or "".encode(stream.encoding):
+        yield through_stream
+    elif not is_pipe:
+        if socket.getdefaulttimeout() is not None:
+            yield through_stream  # a socket object would switch the shared mode
+            return
+        with socket.socket(fileno=os.dup(fd)) as sock:
+            yield to_descriptor(lambda data: sock.send(data, socket.MSG_DONTWAIT))
+    else:
+        try:
+            own = os.open(f"/proc/self/fd/{fd}", os.O_WRONLY | os.O_NONBLOCK)
+        except OSError:
+            yield through_stream  # no procfs, or no reader left to open for
+            return
+        try:
+            yield to_descriptor(partial(os.write, own))
+        finally:
+            os.close(own)
 
 
 @contextmanager

@@ -126,6 +126,7 @@ from . import (
     sim_noise_mechanism,
     sim_noise_spectrum,
     sim_op_args,
+    sim_outdir,
     sim_passes,
     sim_plot,
     sim_portable,
@@ -195,9 +196,7 @@ from ._provenance import sha256_file as sha256_file
 from ._spice_number import parse_plain as _parse_plain_number
 from ._text import line_containing as _line_containing
 from .ngspice_build import ENGINE_BANNER_MAX
-from .ngspice_build import (
-    probe_engine_build as _probe_engine_build,
-)
+from .ngspice_build import probe_engine_build as _probe_engine_build
 from .pdk import PdkNotFoundError, find_pdk
 from .remote_launcher import RemoteLauncher as RemoteLauncher
 from .remote_launcher import RemoteLaunchError as RemoteLaunchError
@@ -297,6 +296,9 @@ from .sim_echo_checks import (  # noqa: F401 -- codes stay public on ``sim``
     check_ngspice_options_echo,
 )
 from .sim_engine_version import ENGINE_VERSION_UNMET_CODE as ENGINE_VERSION_UNMET_CODE
+from .sim_engine_version import (
+    ENGINE_VERSION_UNREPORTED_CODE as ENGINE_VERSION_UNREPORTED_CODE,
+)
 from .sim_engine_version import check_engine_version_pin as _check_engine_version_pin  # noqa: F401
 from .sim_engine_version import (
     validate_engine_version_pin as _validate_engine_version_pin,
@@ -409,9 +411,7 @@ from .sim_meas_lint import (  # noqa: F401 -- keep lint imports working
     _meas_at_lint,
 )
 from .sim_measurement_grading import _ABSENT_STATUS as _ABSENT_STATUS
-from .sim_measurement_grading import (
-    _INCONCLUSIVE_STATUS as _INCONCLUSIVE_STATUS,
-)
+from .sim_measurement_grading import _INCONCLUSIVE_STATUS as _INCONCLUSIVE_STATUS
 from .sim_measurement_grading import (
     _RECOGNISED_LIMIT_KEYS as _RECOGNISED_LIMIT_KEYS,
 )
@@ -1283,31 +1283,6 @@ def _ngspice_options_card(ngspice_options: dict[str, Any] | None) -> str | None:
     return ".options " + " ".join(terms) if terms else None
 
 
-def _own_persistent_roots(
-    ownership: contextlib.ExitStack,
-    artifacts_dir: str,
-    plot_dir: str | None,
-    *,
-    persistent: bool,
-    dry_run: bool = False,
-) -> None:
-    """Enter the output-directory lock for each persistent root (#2770).
-
-    A dry run (#3064) writes nothing, so it owns nothing.
-
-    Roots are taken outermost first (shortest canonical path), so a
-    ``plot_dir`` that contains ``artifacts_dir`` (or vice versa) is owned
-    once and the inner one re-enters for free instead of self-contending.
-    """
-    if dry_run:
-        return
-    roots = ([artifacts_dir] if persistent else []) + (
-        [plot_dir] if plot_dir is not None else []
-    )
-    for root in sorted(map(output_lock.canonical_dir, roots), key=len):
-        ownership.enter_context(output_lock.hold_output_dir(root))
-
-
 @output_lock.owns_run
 def run_sim(
     request_path: str,
@@ -1426,9 +1401,8 @@ def run_sim(
       checked against the shard map before launch. The caller writes it.
     - ``capacity_wait_s`` (``--wait-for-capacity``) /
       ``capacity_retries`` (``--capacity-retries``): ``batch`` capacity
-      refusals -- how long to keep re-launching, and how many passes to
-      recover lost shards of a sharded corner run. See the guide's
-      "Capacity refusal and `batch_no_capacity`".
+      refusals: launch wait budget and extra passes on sharded corner or
+      deck runs. See the guide's "Capacity refusal and `batch_no_capacity`".
     - ``command_approvals`` (``--command-approvals``): command lists only
       -- the trusted approvals file, else ``$KLT_SIM_COMMAND_APPROVALS``;
       refused on any other form.
@@ -1457,13 +1431,17 @@ def run_sim(
     ``artifacts_dir`` when keeping artifacts, resuming, plotting or using
     an off-host backend. They also lock ``plot_dir`` when set. Dry runs
     take no lock. Command-list runs lock their outdir. Deck-list runs lock
-    theirs except for dry runs and unsplit submits. A competing run that uses
+    theirs except for dry runs. A competing run that uses
     :func:`klayout_tools.output_lock.hold_output_dir` raises
-    :class:`~klayout_tools.output_lock.OutputDirLockedError`. A nested run
+    :class:`~klayout_tools.output_lock.OutputDirLockedError`; new work refused
+    on the default ``artifacts_dir``, which every request in its directory
+    shares, is offered a distinct ``-o`` as the remedy (issue #11323,
+    :mod:`~klayout_tools.sim_outdir`). A nested run
     inherits its ancestor's lock. The internal ``_ownership`` exit stack
     releases locks acquired by this run when it ends.
     See the guide's "Output-directory ownership".
     """
+    assert _ownership is not None  # supplied by `owns_run`
     check_submit_token(submit_token, submit_only=submit_only, dry_run=dry_run)
     request = sim_batch_pdk.apply_request_gate(
         load_request(request_path), require_pdk_match
@@ -1519,6 +1497,7 @@ def run_sim(
             submit_only=submit_only,
             attach_job_id=attach_job_id,
             capacity_wait_s=capacity_wait_s,
+            capacity_retries=capacity_retries,
             report_out=report_out,
             submit_token=submit_token,
             _ownership=_ownership,
@@ -1602,7 +1581,13 @@ def _dispatch_command_request(
     request_dir = os.path.dirname(os.path.abspath(request_path))
     outdir = sim_commands.resolve_outdir(artifacts_dir, request_dir)
     if _ownership is not None:
-        _own_persistent_roots(_ownership, outdir, None, persistent=True)
+        sim_outdir.own_persistent_roots(
+            _ownership,
+            outdir,
+            None,
+            persistent=True,
+            hint=sim_outdir.shared_default_hint(artifacts_dir, attach=False),
+        )
     report = sim_commands.run_command_request(
         request,
         request_dir=request_dir,
@@ -1631,6 +1616,7 @@ def _dispatch_deck_request(
     submit_only: bool = False,
     attach_job_id: str | None = None,
     capacity_wait_s: float | None = None,
+    capacity_retries: int | None = None,
     max_units_per_job: int | None = None,
     max_concurrent_jobs: int | None = None,
     collect_partial: bool = False,
@@ -1639,11 +1625,8 @@ def _dispatch_deck_request(
     _ownership: contextlib.ExitStack | None = None,
 ) -> dict[str, Any]:
     """Route a deck-list request to :mod:`klayout_tools.sim_decks`,
-    resolving the backend exactly as the corner path does (flag >
-    request field > ``$KLT_SIM_BACKEND``, host defaults stepping
-    aside) and refusing the corner-only flags by name: a deck request
-    has no corner machinery for them to act on, so silently ignoring
-    one would mislead the caller about what ran."""
+    resolving the backend as for corners (flag > request > host default)
+    and refusing corner-only flags by name."""
     resolved_backend, from_host_default = resolve_backend(backend, request)
     if resolved_backend not in SUPPORTED_BACKENDS:
         source = f" (from ${BACKEND_ENV})" if from_host_default else ""
@@ -1714,7 +1697,15 @@ def _dispatch_deck_request(
         map_dir = None
         if attach_job_id and attach_job_id.endswith(".json"):
             map_dir = os.path.dirname(os.path.realpath(attach_job_id))
-        _own_persistent_roots(_ownership, outdir, map_dir, persistent=True)
+        sim_outdir.own_persistent_roots(
+            _ownership,
+            outdir,
+            map_dir,
+            persistent=True,
+            hint=sim_outdir.shared_default_hint(
+                artifacts_dir, continuing=bool(resume) or attach_job_id is not None
+            ),
+        )
     report = run_deck_request(
         request,
         request_dir=request_dir,
@@ -1727,6 +1718,7 @@ def _dispatch_deck_request(
         dry_run=dry_run,
         collect_partial=collect_partial,
         capacity_wait_flag=capacity_wait_s,
+        capacity_retries=capacity_retries,
         report_out=report_out,
         submit_token=submit_token,
     )
@@ -2534,13 +2526,13 @@ def _prepare_sim_request(
 
 def _open_resume_checkpoint(
     checkpoint_path: str,
-    *,
     resume: bool | None,
     fingerprint: Callable[[], str],
     run: _ResolvedSimRequest,
+    netlist: Any,
 ) -> tuple[dict[str, dict[str, Any]], str | None, _Checkpoint | None]:
     """Hash the request inputs and open a checkpoint only when resuming."""
-    return open_resume_checkpoint(checkpoint_path, resume, fingerprint, run)
+    return open_resume_checkpoint(checkpoint_path, resume, fingerprint, run, netlist)
 
 
 def _run_sim_corners(
@@ -2567,7 +2559,7 @@ def _run_sim_corners(
     collect_partial: bool = False,
     timeout_s: float | None = None,
     submit_token: str | None = None,
-    _ownership: contextlib.ExitStack | None = None,
+    _ownership: contextlib.ExitStack,
 ) -> dict[str, Any]:
     """The corner-sweep body of :func:`run_sim` -- every parameter, the
     request/response contract, and the deck-list dispatch alternative
@@ -2595,6 +2587,11 @@ def _run_sim_corners(
         timeout_s=timeout_s,
     )
     analysis = resolved.analysis
+    # Issue #11323: `-o` unset means the shared default; read before it is resolved.
+    continuing = resolved.resume or attach_job_id is not None
+    lock_hint = sim_outdir.shared_default_hint(
+        artifacts_dir, continuing=continuing, plot_dir=plot_dir
+    )
     artifacts_dir = resolved.artifacts_dir
     backend = resolved.backend
     backend_from_host_default = resolved.backend_from_host_default
@@ -2655,21 +2652,21 @@ def _run_sim_corners(
     waveform_decimate = resolved.waveform_decimate
     waveform_vectors = resolved.waveform_vectors
 
-    # `pre_completed` holds corner reports already recorded by a prior,
-    # interrupted run of this *same* request (fingerprint-matched, and for a
-    # local ngspice sweep under the same executable, #10329); those units are
-    # never re-dispatched. `checkpoint` (when not None) is handed to the
-    # backend to persist each newly-completed corner, so an interrupted run
-    # loses only the corners completed here, not the whole sweep.
+    # `pre_completed` holds corner reports a prior, interrupted run of this
+    # *same* request recorded (fingerprint-matched; same executable for local
+    # ngspice, #10329; no `.lib` only a batch worker reads, #10632), which are
+    # never re-dispatched. The backend persists each newly-completed corner to
+    # `checkpoint`, so an interrupted run loses only the corners completed here.
     # Issue #2770: own every persistent artifact root before the first write
     # to it. Temporary-only runs (no keep_artifacts/resume/plots, local
     # backends) never touch `artifacts_dir`, so they take no lock.
-    _own_persistent_roots(
+    sim_outdir.own_persistent_roots(
         _ownership,
         artifacts_dir,
         plot_dir,
         persistent=bool(keep_artifacts or resume or backend in OFFHOST_BACKENDS),
         dry_run=dry_run,
+        hint=lock_hint,
     )
     checkpoint_path = _checkpoint_path(artifacts_dir)
     fingerprint_inputs: dict[str, Any] = {
@@ -2706,11 +2703,12 @@ def _run_sim_corners(
         pdk_root=(pdk_pin := sim_provenance.deck_pdk_root(provenance_pdk, engine)),
     )
     pre_completed, loaded_engine_version, checkpoint = _open_resume_checkpoint(
-        checkpoint_path, resume=resume, fingerprint=shard_fingerprint, run=resolved
+        checkpoint_path, resume, shard_fingerprint, resolved, netlist_digests
     )
 
     harvested_version, harvested_env, carried = sim_batch_complete.reuse_or_harvest(
         netlist_sha=sim_batch_complete.netlist_identity(report_netlist_digests),
+        batch_netlist=netlist_digests,
         resume=resume,
         backend=backend,
         checkpoint=checkpoint,
@@ -3048,7 +3046,7 @@ def _run_sim_corners(
             )
             shard_kwargs = {
                 "config": config,
-                "shard_fingerprint": shard_fingerprint(),
+                "shard_fingerprint": shard_fingerprint,
                 "resume": bool(resume),
                 "batch_netlist": netlist_digests,
             }
@@ -3156,7 +3154,7 @@ def _run_sim_corners(
         harvested_env, remote_environment
     )
     check_offhost_engine_version_pin(
-        engine_version_pin, backend, engine, engine_version
+        engine_version_pin, backend, engine, engine_version, corners
     )
 
     # Issue #2491: a top-level rollup of every `corners[].diagnostics[]`

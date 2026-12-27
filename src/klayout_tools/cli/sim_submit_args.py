@@ -33,10 +33,11 @@ def add_submit_only_args(sim_parser: argparse.ArgumentParser) -> None:
             "with --backend batch, upload and launch the job, print its "
             "identity (job_id, bucket, region, launched_at, request_sha256) "
             "and exit 0 immediately -- no polling, no collection (issue "
-            "#3073). Read the job later with --job-status. --hosts N submits "
-            "one job per shard (issue #5281). Refused with --batch-set, "
-            "--resume, --plot, or a non-batch backend. See docs/cli/sim.md "
-            "'Asynchronous submit'."
+            "#3073). Read the job later with --job-status. Requests submitted "
+            "from one directory each need their own -o (issue #11323). --hosts "
+            "N submits one job per shard (issue #5281). Refused with "
+            "--batch-set, --resume, --plot, or a non-batch backend. See "
+            "docs/cli/sim.md 'Asynchronous submit'."
         ),
     )
     sim_parser.add_argument(

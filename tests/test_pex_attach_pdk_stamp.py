@@ -139,3 +139,32 @@ def test_attach_keeps_shard_maps_when_a_required_pdk_stamp_withholds_results(
     assert all(row["status"] != "error" for row in report["delta"])
     assert len(runner.argvs_matching("launch", "--apply")) == launches
     assert not any(os.path.exists(path) for path in maps)
+
+
+def test_correcting_the_host_stamp_collects_both_pex_legs(
+    tmp_path, resistor_layout, monkeypatch
+):
+    _matching_host(monkeypatch, tmp_path)
+    sources = tmp_path / "pdkroot" / "sky130A" / "SOURCES"
+    sources.write_text("older revision")
+    runner, _ = _fake_fleet(
+        monkeypatch, {}, worker_environment=_worker_capture(_tree_sha(_MATCHING_TREE))
+    )
+    request = _gated_request(tmp_path)
+    common = dict(artifacts_dir=str(tmp_path / "art"), backend="batch", hosts=2)
+    submitted = run_pex(
+        resistor_layout, [request], "sky130", submit_only=True, **common
+    )
+    common["attach"] = submitted["manifest_path"]
+    maps = [leg["attach"] for leg in submitted["legs"]]
+    assert len(maps) == 2
+
+    withheld = run_pex(resistor_layout, [request], "sky130", **common)
+    assert {row["status"] for row in withheld["delta"]} == {"error"}
+    assert all(os.path.exists(path) for path in maps)
+
+    sources.write_text(_MATCHING_TREE)
+    collected = run_pex(resistor_layout, [request], "sky130", **common)
+    assert {row["status"] for row in collected["delta"]} == {"pass"}
+    assert not any(os.path.exists(path) for path in maps)
+    assert len(runner.argvs_matching("launch", "--apply")) == 4

@@ -43,15 +43,14 @@ def add_sim_parser(
         metavar="REQUEST",
         default=None,
         help=(
-            "submit several independent request files to the batch fleet in "
-            "one invocation (issue #2869) instead of the single positional "
-            "request: at most --max-in-flight run at once, the rest queue, "
-            "and one aggregate JSON envelope reports every request. Each "
-            "member gets its own directory under -o named after the request "
-            "stem (a trailing `.request.json` is stripped); read "
-            "`requests[].report` from the envelope to locate a member's "
-            "report. Always backend `batch`; never falls back to local "
-            "ngspice. See docs/cli/sim.md 'Submitting a set of requests'."
+            "submit several independent request files to the batch fleet in one "
+            "invocation (issue #2869) instead of the single positional request: at "
+            "most --max-in-flight run at once, the rest queue, and one aggregate JSON "
+            "envelope reports every request. Each member gets its own directory under "
+            "-o named after the request stem (a trailing `.request.json` is stripped); "
+            "read `requests[].report` from the envelope to locate a member's report. "
+            "Always backend `batch`; never falls back to local ngspice. See "
+            "docs/cli/sim.md 'Submitting a set of requests'."
         ),
     )
     sim_parser.add_argument(
@@ -144,17 +143,18 @@ def add_sim_parser(
         "--outdir",
         default=None,
         help=(
-            "override where per-corner logs/rawfiles are written when the "
-            "request sets options.keep_artifacts "
-            "(default: a `.klt/sim/` directory next to the request file). "
-            "Without --report-out, a completed run also writes its report "
-            "envelope to <dir>/report.json (issue #5776); --report-out "
-            "chooses another path instead and wins when given. "
-            "With --batch-set, -o is instead the parent of one directory "
-            "per member, each named after its request's stem (a trailing "
-            "`.request.json` is stripped); `requests[].report` in the "
-            "aggregate envelope is the authoritative path to each member's "
-            "report. See docs/cli/sim.md 'Submitting a set of requests'."
+            "override where per-corner logs/rawfiles are written when the request sets "
+            "options.keep_artifacts (default: a `.klt/sim/` directory next to the "
+            "request file, shared by every request in that directory: one run owns "
+            "<dir> at a time and one batch receipt lives there, so give requests run "
+            "from one directory a distinct -o each and attach each job with the same "
+            "-o, issue #11323). Without --report-out, a completed run also writes its "
+            "report envelope to <dir>/report.json (issue #5776); --report-out chooses "
+            "another path instead and wins when given. With --batch-set, -o is instead "
+            "the parent of one directory per member, named after its request's stem (a "
+            "trailing `.request.json` is stripped); `requests[].report` in the "
+            "aggregate envelope is the authoritative path to each member's report. See "
+            "docs/cli/sim.md 'Submitting a set of requests'."
         ),
     )
     sim_parser.add_argument(
@@ -232,12 +232,12 @@ def add_sim_parser(
         type=int,
         default=None,
         help=(
-            "shard the expanded corner/Monte-Carlo unit list across this "
-            "many hosts and merge the per-shard reports (default: 1, or "
-            "the request's `remote.hosts` field); overrides the request "
-            "field when given. `local`/`local-parallel` shard in-process, "
-            "`remote` provisions this many instances, `batch` submits one "
-            "fleet job per shard -- see docs/cli/sim.md 'Fleet sharding'."
+            "shard the expanded corner/Monte-Carlo unit list across this many hosts "
+            "and merge the per-shard reports (default: 1, or the request's "
+            "`remote.hosts` field); overrides the request field when given. "
+            "`local`/`local-parallel` shard in-process, `remote` provisions this many "
+            "instances, `batch` submits one fleet job per shard -- see docs/cli/sim.md "
+            "'Fleet sharding'."
         ),
     )
     sim_parser.add_argument(
