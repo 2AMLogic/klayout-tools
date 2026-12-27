@@ -749,7 +749,9 @@ script re-issues `read_liberty`/`create_clock` (OpenSTA's linked-library/SDC
 state is not carried across a process boundary by `write_db`/`read_db`).
 This is what makes `target_stage` a simple "how many processes to run"
 decision, and what gives each `stages[]` entry its own clean
-`-metrics <file>.json` snapshot.
+`-metrics <file>.json` snapshot. A request whose macro signal pins sit on a
+footprint edge runs one more process after `floorplan`, for
+`macro_pin_gaps`.
 
 `-metrics <file>.json` is the primary structured-output channel — confirmed
 working end-to-end for issue #425's own worked example (a real
@@ -1704,11 +1706,14 @@ exists once it has a location):
    geometry is actually on — read from the LEF, never asked for in the
    request) up to the next strap layer above it in `power.straps`. A pin
    layer that is not itself a strap layer (e.g. `met3` with straps
-   `met1`/`met4`/`met5`) connects to the lowest strap above it, ordering
-   layers by their trailing number (`met3` < `met4`; `Metal3` < `Metal4`),
-   so no core strap is needed on the pin layer; a pin layer above every
-   strap, or a name with no trailing number, is a named request error
-   (issue #4703). This is
+   `met1`/`met4`/`met5`) connects to the lowest strap above it, so no core
+   strap is needed on the pin layer (issue #4703). "Above" is the order of
+   the tech LEF's `TYPE ROUTING` layers, not the number in the layer name:
+   on sg13g2, `TopMetal1` is above `Metal5`, so a `Metal2` pin layer with
+   the `sg13g2` preset connects to `TopMetal1` (issue #11123). A pin layer
+   with no strap above it in that order (including one the tech LEF does not
+   declare as a routing layer, or a tech LEF no order can be read from) is a
+   named request error. This is
    the `v1` exclusion `request.power`'s own docstring has flagged since
    issue #1091 ("a design with hard macros needs a caller-supplied macro
    halo/grid spec"), closed by this field.
@@ -3194,7 +3199,7 @@ face the die boundary, are left out here):
 
 | Field | Meaning |
 |---|---|
-| `status`, `reason` | `"measured"` when the engine reported every gap. `"unmeasured"` names why in `reason`; the gaps keep their edges and `pin_count`, and every engine-measured field is `null`. |
+| `status`, `reason` | `"measured"` when the probe's run finished and the engine reported every gap. `"unmeasured"` names why in `reason`; every gap keeps its edges and `pin_count`. A gap whose measurement the engine completed before the failure keeps its measured fields. The engine-measured fields of a gap it never completed are `null`. |
 | `undersized_count` | Gaps whose `pins_exceed_tracks` is `true`. |
 | `gaps[].kind` | `"macro"`: two macro edges face each other. Both are in `edges`, the lower or left one first, and their pins are summed. `"die"`: one edge faces the die boundary. |
 | `gaps[].direction` | `"horizontal"` for a gap between north and south edges: nets leave along it on the horizontal layers and `gcell_count` counts GCell rows. `"vertical"` for east and west edges, vertical layers and GCell columns. |
@@ -3209,7 +3214,8 @@ The whole block is `null` when no macro signal pin sits on a footprint edge,
 which includes every macro-free request.
 
 The track count is FastRoute's own, not a pitch estimate. After the
-floorplan checkpoint is written, klt builds the router's capacity grid on the
+floorplan stage succeeds, klt reloads its checkpoint in a second OpenROAD
+process (below) and builds the router's capacity grid on the
 fixed geometry alone (macros, power grid, tap cells) under the request's own
 `library.route_layers`, `route_clock_layers` and `route_layer_adjustments`,
 and reads capacity minus blocked usage per GCell. That is what removes the
@@ -3266,9 +3272,36 @@ Limits:
   (`ORIGIN 0 0`).
 - A run without `request.power` draws its `met1` row rails at the route
   stage, after this measurement, so their tracks are not subtracted.
-- The measurement runs inside a Tcl `catch`. If the engine rejects it, or
-  the cell library has no verified signal routing range, the stage still
-  succeeds, `status` is `"unmeasured"` and one `warnings` entry says so.
+- The measurement can fail. The stage still succeeds, `status` is
+  `"unmeasured"`, `reason` says why and one `warnings` entry says so. See
+  "The measurement runs in its own process" below.
+
+##### The measurement runs in its own process (issue #11124)
+
+The measurement empties the design it works on, and some designs end
+OpenROAD while it runs (`[CRITICAL ORD-2008] unknown master term type`). A
+`CRITICAL` exits the process, which a Tcl `catch` cannot intercept. The
+measurement runs after the floorplan stage succeeds. Its separate invocation,
+`pnr_<top>_floorplan_macro_gaps.tcl`, reads the floorplan checkpoint with
+`read_db`. Later stages read the same, unchanged checkpoint.
+
+| What happens to the measurement | `reason` |
+|---|---|
+| The process exits nonzero, including a `CRITICAL` or a crash part-way | `the probe's OpenROAD run exited with code <N>`, followed by the engine's first `[CRITICAL`/`[ERROR` line, or failing that its last bare `Error:` line. With neither, the last three lines of stderr follow, or of stdout when stderr has none (at most 500 characters, without a crash stack trace or the measurement's own records) |
+| Its script cannot be prepared or written, it cannot launch, or it runs past `stage_timeout_s` (which bounds it separately from the stage) | `the probe's OpenROAD run failed: <cause>` |
+| A command raises an ordinary Tcl error | The Tcl error message; the script catches it and exits 0 |
+| The cell library has no verified signal routing range | `no verified signal routing range for cell_library '<name>'`; no process is launched |
+
+A gap counts as measured only when the process printed its whole record,
+newline included. A line cut short by a crash is ignored. Records printed
+before a nonzero exit or a timeout are kept.
+
+The gap records come from the LEF and the placement, not from that process,
+so every gap keeps its edges and `pin_count` however it ends. Its output is
+retained with the other invocations (see "Retained OpenROAD logs") and listed
+in `engine_logs`, where its `returncode` can be nonzero while `status` is
+`"ok"`. A request with no macro signal pin on a footprint edge launches no
+extra process.
 
 When the route does fail with `route_blocked_gcell_overflow`, the envelope
 names the pin edges behind the nets. Just before `global_route` the route
@@ -3435,9 +3468,9 @@ Limits:
   `off_track_pins` still lists proven failures on the other checked pins.
 - Which terminals are checked is read at the floorplan stage, after the power
   grid exists. It is not read again at the route stage.
-- The probe runs inside a Tcl `catch` and only reads. It precedes the macro
-  pin gap probe, which empties the design. If the engine rejects it, the
-  stage still succeeds and `status` is `"unmeasured"`.
+- The read-only probe runs inside a Tcl `catch` in the floorplan process.
+  If it catches a Tcl error, the stage still succeeds and the report's
+  `status` is `"unmeasured"`.
 
 #### Library-only counterpart (`max_transition_violation_count_vs_library`, `max_capacitance_violation_count_vs_library`, issue #2357)
 
@@ -7851,8 +7884,9 @@ successful response always equals or exceeds the request's own
 Every script invocation retains separate `stdout.log`, `stderr.log`, and
 `invocation.json` files under
 `.klt/place-and-route/openroad-logs/<invocation_id>/`, beside the generated
-scripts. This includes main stages, the combined and individual corner
-sweeps, and the optional SPEF timing session. Retries allocate new IDs and
+scripts. This includes main stages, the macro pin gap probe (see "Macro pin
+gaps"), the combined and individual corner sweeps, and the optional SPEF
+timing session. Retries allocate new IDs and
 never overwrite earlier transcripts. Other P&R artifacts keep their existing
 names; log retention does not isolate all outputs between retries.
 

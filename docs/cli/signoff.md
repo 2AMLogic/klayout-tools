@@ -692,8 +692,9 @@ A report capped by `--max-violations` (`violations_truncated: true`;
 serialized, so the dropped ones cannot be checked against the excepted
 cells — and lapses as `violations_truncated`; cite an uncapped report (or
 one capped at `N >= violation_count`) instead.
-A `bare_cell_report` that cannot be read as that report — not valid JSON,
-not a `violations` report, or one whose `provenance` block is malformed (a
+A `bare_cell_report` that cannot be read as that report — invalid JSON,
+a status other than `violations`, a supplied `violations` value other than
+an array of marker objects, or a malformed `provenance` block (a
 non-object `provenance` or `provenance.input`, or a non-string
 `input.content_hash`; issue #9569) — lapses as `bare_cell_report_unreadable`
 instead of being graded.
@@ -718,12 +719,32 @@ non-integer, boolean or `null`) makes the item `invalid_evidence`. The same
 cell may still be listed as N identical records without the field; that form
 grades as before.
 
-**Attribution.** Violations that carry a `source_cell` -- the curated
-engine, and (since the `klayout` engine's per-instance attribution) RDB
-markers that fall inside a placed instance (`drc.md`) -- must be an excepted
-cell or lie beneath one (an excepted cell appears in its `source_path`).
-Markers with `source_cell: null` (e.g. top-level geometry) are graded by
-per-rule counts alone. A clean report grades as before and ignores the list.
+**Attribution.** A violation is covered when its `source_cell` names an
+excepted cell or its `source_path` contains one. Markers with
+`source_cell: null` (e.g. top-level geometry) are graded by per-rule counts
+alone. A clean report ignores the exception list.
+
+On `--engine klayout`, `source_cell` identifies the innermost placed
+instance whose bounding box contains the marker
+([Per-instance attribution](drc.md#per-instance-attribution-source_cell--source_path)).
+A via over a pin can therefore receive a stock cell's marker even when the
+via contributes no geometry to the rule. For
+markers filed outside the excepted cells, signoff looks for a **bare-cell
+match** in a bare report that names the excepted cell as the marker's frame
+(issue #11092). It applies the cell's placement transform to the bare
+marker, including for magnified, mirrored, arrayed and nested placements. The rule and bounding
+box must match exactly in the block marker's coordinate frame. If either
+report supplies a polygon, both must describe the same transformed polygon.
+For markers such as lines with no reported polygon, the rule and bounding
+box provide the match.
+
+Signoff takes the placement from the exception's `layout`, or from the
+block report's `file` when the exception omits `layout`. Its bytes must
+match the block DRC report's `provenance.input.content_hash`, so a relocated
+copy qualifies. An unreadable layout or missing or mismatched hash supplies
+no placement evidence. Each bare marker covers at most one block marker per
+placement, even when several records name the cell or copies of the layout.
+An outside marker without a match lapses as `violation_outside_excepted_cell`.
 
 Applied exceptions appear in item 3's `citation.foundry_cell_exceptions`
 (JSON; each with `cell`, `cell_hash`, `rules`, `bare_cell_report`, and
@@ -4724,7 +4745,10 @@ and a `... ok|FAILED|skipped in N.Ns` line to **stderr**, regardless of
 `--format`. The `<name>` segment appears only for a member of a `cold_start`
 list. Each launched command also reports its wall time as `duration_s` in
 live JSON and on its text check line (issue #5817). The envelope written by
-`--output` omits timing, keeping the `--check` comparison reproducible.
+`--output` omits timing, keeping the `--check` comparison reproducible. The
+lines are never waited for (issue #10881): while stderr is a pipe that is
+full and not being read they are skipped, and the attestation keeps the
+envelope and the exit code it has when stderr is read.
 
 **Several cold starts over one file: `cold_start` as a list (issue #5641).**
 When several testbenches are implemented by one shared module — invoked with

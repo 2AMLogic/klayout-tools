@@ -1,12 +1,8 @@
 """One ``.SUBCKT`` pin per labelled position on a routed net (issue #10720).
 
-KLayout promotes labels on the same conductor to one pin such as ``AIN|PAD``.
-With ``--resistance-network``, :meth:`PinLabelScope.attach` solves a graph
-with ports for the admitted labels. A point attachment is checked against
-a finer mesh with finite probes (issue #10739). :func:`split_pin_plan` maps
-and reduces the verified graph, and :func:`retie_split_pins` drops the ties
-that the emitted route replaces. Refusals retain the ordinary network and
-:meth:`SplitPins.report` records the reason.
+KLayout promotes labels on one conductor to a joined pin. With
+``--resistance-network``, split verified routes into separate pins and replace
+their ties. Check point contacts against a finite probe first (#10739).
 """
 
 from __future__ import annotations
@@ -14,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import combinations
+from math import inf
 from typing import TYPE_CHECKING, Any
 
 from .extract_base import SPICE_HIERARCHY_SEPARATOR, spice_safe_net_name
@@ -24,6 +21,7 @@ from .extract_network_mapping import (
     TerminalMapping,
     _map_extracted_terminals,
     distinct_ports,
+    leave_out_isolated_faces,
 )
 
 if TYPE_CHECKING:
@@ -260,8 +258,7 @@ def _usable_sites(
 
 
 def _is_point(port: PortInput) -> bool:
-    """Whether the label got a 2 x 2 dbu point instead of a cross section,
-    because its metal is exactly as wide as it is tall there (a square pad)."""
+    """Equal conductor spans give the label a 2 x 2 DBU point contact."""
     return all(max(box.width(), box.height()) <= 2 for _role, box in port.patches)
 
 
@@ -332,17 +329,22 @@ def _point_graph_refusal(graph: Mapping[str, Any]) -> str | None:
 def _point_pair_reason(
     graph: Mapping[str, Any], probe: Mapping[str, Any]
 ) -> str | None:
-    from .extract_resistance_network import _pair_matrix_unavailable
-
     terminals = graph["terminals"]
     if terminals != probe["terminals"]:
         return "terminal_mismatch"
-    point_pairs = graph["pair_resistance_ohm"]
-    probe_pairs = probe["pair_resistance_ohm"]
-    if _pair_matrix_unavailable(point_pairs) or _pair_matrix_unavailable(probe_pairs):
-        return "pair_resistance_unavailable"
     for i, j in combinations(range(len(terminals)), 2):
-        point, reference = point_pairs[i][j], probe_pairs[i][j]
+        point = graph["pair_resistance_ohm"][i][j]
+        reference = probe["pair_resistance_ohm"][i][j]
+        if point is None and reference is None:
+            # Both solves agree the path is open. Reduction decides whether
+            # the disconnected port is an isolated face of a connected device.
+            continue
+        if (
+            point is None
+            or reference is None
+            or not (0 <= point < inf and 0 <= reference < inf)
+        ):
+            return "pair_resistance_unavailable"
         if abs(point - reference) > POINT_TOLERANCE * reference:
             return "point_label_spreading"
     return None
@@ -397,9 +399,8 @@ def split_pin_names(entries: Iterable[Mapping[str, Any]]) -> set[str]:
 def split_pin_plan(
     entry: dict[str, Any], terminal_refs: list[Any]
 ) -> tuple[ReducedNetwork | None, TerminalMapping | None]:
-    """The reduced network with one node per pin, or ``(None, None)`` for a
-    net without one. On success the solved graph with the pin ports becomes
-    the net's ``resistance_graph``; a refusal leaves ``entry`` as it was."""
+    """Reduce the split graph and install it on success. An isolated device
+    face can be omitted (#10576). A disconnected pin refuses the split."""
     from .extract_resistance_network import (
         _legacy_fallback_reason,
         _reduce_mapped_network,
@@ -415,33 +416,34 @@ def split_pin_plan(
     if graph["status"] != "ok" or reason == "terminal_mismatch":
         split.reason = _legacy_fallback_reason(graph)
         return None, None
-    network = None
+    terminals = graph["terminals"]
     mapping, split.reason = _map_extracted_terminals(
-        graph["terminals"],
+        terminals,
         terminal_refs,
         split.owners,
         len(split.pins),
         max_pins=len(split.pins),
     )
-    if mapping is not None:
-        pairs = graph["pair_resistance_ohm"]
-        if split.pointed and any(
-            len(distinct_ports(pairs, (group,))) > 1
-            for group in mapping.connected_groups
-        ):
-            # Reduction shorts each card's ports together. The verified pair
-            # resistances only apply if it adds no new conducting paths.
-            split.reason = "point_probe_unavailable"
-            return None, None
-        hub, *others = (graph["terminals"].index(pin.terminal) for pin in split.pins)
-        mapping = replace(
-            mapping,
-            pin_index=hub,
-            other_pins=tuple(others),
-            pin_names=tuple(pin.name for pin in split.pins),
-        )
-        network, split.reason = _reduce_mapped_network(pairs, mapping)
+    if mapping is None:
+        return None, None
+    pairs = graph["pair_resistance_ohm"]
+    mapping = leave_out_isolated_faces(mapping, terminals, pairs)
+    hub, *others = (terminals.index(pin.terminal) for pin in split.pins)
+    mapping = replace(
+        mapping,
+        pin_index=hub,
+        other_pins=tuple(others),
+        pin_names=tuple(pin.name for pin in split.pins),
+    )
+    network, split.reason = _reduce_mapped_network(pairs, mapping)
     if network is None:
+        return None, None
+    if split.pointed and any(
+        len(distinct_ports(pairs, (group,))) > 1 for group in mapping.connected_groups
+    ):
+        # Reduction shorts each card's ports together. The verified pair
+        # resistances only apply if it adds no new conducting paths.
+        split.reason = "point_probe_unavailable"
         return None, None
     entry["resistance_graph"] = graph
     split.written = True
