@@ -110,8 +110,9 @@ def _submit_request(args: argparse.Namespace) -> dict:
     request = {k: v for k, v in vars(args).items() if k not in _REQUEST_EXCLUDED}
     if isinstance(request.get("top"), list) and len(request["top"]) == 1:
         request["top"] = request["top"][0]
-    if request.get("timeout_s") is None:
-        request.pop("timeout_s", None)
+    for key in ("timeout_s", "resistance_graph_max_net_seconds"):
+        if request.get(key) is None:
+            request.pop(key, None)
     for key in _REQUEST_PATH_FIELDS:
         if request.get(key):
             request[key] = os.path.abspath(request[key])

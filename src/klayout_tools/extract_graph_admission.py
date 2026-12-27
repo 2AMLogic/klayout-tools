@@ -26,10 +26,10 @@ from typing import TYPE_CHECKING
 
 from ._unionfind import UnionFind
 from .extract_graph_budget import note_graph_size
-from .extract_resistance_graph_caps import size_caps
+from .extract_resistance_graph_caps import ResistanceGraphCaps, size_caps
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Sequence
 
     from .extract_network_mapping import PortOwner
     from .extract_resistance_graph import (
@@ -220,7 +220,7 @@ def build_admitted_graph(
     landings: Sequence[LandingInput],
     dbu: float,
     owners: Sequence[PortOwner],
-    caps: Mapping[str, int] | None,
+    caps: ResistanceGraphCaps | None,
 ) -> tuple[ResistanceGraph, PortGrouping | None]:
     """One net's graph, built from the ownership-grouped ports when the raw
     port count is over the terminal cap and a card owns a contact or face.

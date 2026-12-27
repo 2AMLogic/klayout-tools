@@ -14,8 +14,10 @@ import json
 import klayout.db as kdb
 import pytest
 
+import test_pex
 from klayout_tools import (
     _time_budget,
+    extract_graph_mos,
     extract_graph_ports,
     extract_progress,
     extract_resistance_graph,
@@ -28,7 +30,10 @@ from klayout_tools.extract_resistance_graph_caps import (
     validate_resistance_graph_caps,
 )
 from klayout_tools.extract_runset_flags import refused_flags
-from test_extract_pin_split import AIN, PAD, _nmos, _Run
+from test_extract_pin_split import AIN, PAD, _label, _nmos, _Run
+from test_extract_resistance_network_plates import _bottom_plate_bus
+
+resistor_layout = test_pex.resistor_layout
 
 UM = 1000
 LI1, LI1_LABEL, LICON1 = (67, 20), (67, 5), (66, 44)  # sky130 layers
@@ -383,6 +388,59 @@ def test_budget_expiry_keeps_admitted_labels(tmp_path, monkeypatch, clock, port_
     }
     assert run.ports == ["AIN|PAD", "G", "S", "vsubs"]
     assert "pin_labels" not in run.net("G")["network"]
+
+
+def test_plate_decomposition_timeout_keeps_admitted_labels(
+    tmp_path, monkeypatch, clock
+):
+    layout = _bottom_plate_bus()
+    _label(layout.top_cell(), "AIN", 1000, 1650)
+    baseline = _Run(tmp_path, layout)
+    assert baseline.labels("AIN|G")["separate_pins"]
+    patches = extract_graph_mos._plate_patches
+
+    def slow_patches(region, metal):
+        clock.now += 11.0
+        return patches(region, metal)
+
+    monkeypatch.setattr(extract_graph_mos, "_plate_patches", slow_patches)
+    run = _Run(tmp_path, layout, resistance_graph_caps={"max_net_seconds": 10})
+    net = run.net("AIN|G")
+    assert net["network"]["written"] == "legacy"
+    assert net["network"]["fallback_reason"] == CODE
+    assert net["selected_resistance_ohm"] == net["legacy_resistance_ohm"]
+    assert run.labels("AIN|G") == {
+        "labels": ["AIN", "G"],
+        "separate_pins": False,
+        "reason": CODE,
+        "pins": [],
+    }
+    assert "AIN|G" in run.ports
+    assert "AIN" not in run.ports and "G" not in run.ports
+
+
+@pytest.mark.parametrize("budget", [None, 2.5])
+def test_batch_submit_and_bare_attach_preserve_budget(
+    tmp_path, monkeypatch, resistor_layout, capsys, budget
+):
+    test_pex._fake_async_sim(monkeypatch, [])
+    request = test_pex._async_inputs(tmp_path)
+    flags = [] if budget is None else ["--resistance-graph", FLAG, str(budget)]
+    assert test_pex._cli_submit(tmp_path, resistor_layout, request, *flags) == 0
+    capsys.readouterr()
+    manifest = tmp_path / "art" / "pex-submit.json"
+    saved = json.loads(manifest.read_text())["request"]
+    if budget is None:
+        assert "resistance_graph_max_net_seconds" not in saved
+    else:
+        assert saved["resistance_graph_max_net_seconds"] == budget
+
+    assert main(["pex", "--attach", str(manifest), "--format", "json"]) == 0
+    extraction = json.loads(capsys.readouterr().out)["extraction"]
+    if budget is None:
+        assert "resistance_graph" not in extraction
+    else:
+        assert extraction["resistance_graph"]["caps"]["max_net_seconds"] == budget
 
 
 def test_pex_heartbeat_and_over_budget_fallback_reason(

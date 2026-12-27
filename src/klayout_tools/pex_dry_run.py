@@ -28,6 +28,7 @@ from .extract_preflight import (
     require_declared_set_for_rename,
     resolve_parasitics_deck,
 )
+from .extract_resistance_graph_caps import ResistanceGraphCaps
 from .extract_validate import validate_run_extract_args
 from .pex import (
     SCHEMA_VERSION,
@@ -233,7 +234,7 @@ def run_pex_dry_run(
     resistance_graph: bool = False,
     resistance_graph_r_cut_ohm: float | None = None,
     resistance_network: bool = False,
-    resistance_graph_caps: Mapping[str, int] | None = None,
+    resistance_graph_caps: ResistanceGraphCaps | None = None,
     parasitic_variants: Sequence[str] | None = None,
     substrate_tie_ohms: float | None = None,
     mom_rlc_net: str | None = None,

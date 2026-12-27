@@ -42,6 +42,7 @@ from .coverage import (
     work_id,
 )
 from .extract import ExtractError, run_extract
+from .extract_resistance_graph_caps import ResistanceGraphCaps
 from .pex_artifact_root import _netlist_output, _own_pex_root
 from .pex_asap7 import (
     adapt_leg_netlists,
@@ -1671,7 +1672,7 @@ def run_pex(
     resistance_graph: bool = False,
     resistance_graph_r_cut_ohm: float | None = None,
     resistance_network: bool = False,
-    resistance_graph_caps: Mapping[str, int] | None = None,
+    resistance_graph_caps: ResistanceGraphCaps | None = None,
     parasitic_variants: Sequence[str] | None = None,
     substrate_tie_ohms: float | None = None,
     mom_rlc_net: str | None = None,
@@ -1697,9 +1698,8 @@ def run_pex(
 ) -> dict[str, Any]:
     """Extract ``layout_path`` with lumped-RC parasitics, measure schematic
     against extracted, and return a per-corner, per-spec-row delta report as
-    a JSON-serializable dict. The full contract -- every option and report field
-    -- is ``docs/cli/pex.md``; where this docstring and that guide disagree, the
-    guide (and the code) win.
+    a JSON-serializable dict. See ``docs/cli/pex.md`` for the full contract,
+    including integer graph size caps and the fractional per-net time budget.
 
     **Exactly one of three input modes** (``measurement.mode`` names which):
 

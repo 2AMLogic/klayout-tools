@@ -151,6 +151,8 @@ if TYPE_CHECKING:
 
     import klayout.db as kdb
 
+    from .extract_resistance_graph_caps import ResistanceGraphCaps
+
 
 #: Integer revision of the ``--parasitics`` R/C extraction model (issue #2957).
 #: Emitted as ``parasitics.model_revision``. Bump it whenever a change alters
@@ -614,7 +616,7 @@ def _measure_ground_roles(
     non_metal_roles: list[tuple[str, Any, list[int], list[int]]],
     resistance_graph: bool,
     resistance_graph_r_cut_ohm: float | None,
-    resistance_graph_caps: Mapping[str, int] | None,
+    resistance_graph_caps: ResistanceGraphCaps | None,
     pin_labels: PinLabelScope | None,
     parasitics_top_cell_only: bool,
 ) -> tuple[_GroundMeasurements, ResistanceGraphCollector, dict[str, kdb.Region]]:
@@ -720,7 +722,7 @@ def _compute_parasitics(
     capacitor_top_regions: dict[str, kdb.Region] | None = None,
     resistance_graph: bool = False,
     resistance_graph_r_cut_ohm: float | None = None,
-    resistance_graph_caps: Mapping[str, int] | None = None,
+    resistance_graph_caps: ResistanceGraphCaps | None = None,
     pin_labels: PinLabelScope | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     """Compute one first-order lumped ``(R, C)`` per net, plus net-to-net
@@ -852,15 +854,13 @@ def _compute_parasitics(
     ``resistance_graph=True`` (``klt extract --resistance-graph``) attaches a
     ``resistance_graph`` object to every ground entry, built by
     :func:`~klayout_tools.extract_graph_ports.resistance_graph_report` from the
-    per-net geometry Pass 1 already holds. It is purely additive:
-    ``resistance_ohm`` and every other field keep their legacy value, and with
-    ``False`` (the default) no key is added and no graph work runs. Each
+    per-net geometry Pass 1 already holds. Existing fields keep their values.
+    With the graph disabled (the default), this pass is skipped. Each
     landing's per-cut resistance resolves from the deck (issue #6917; see
     :func:`~klayout_tools.extract_cut_resistance.cut_resistance_resolver`), so
     a net whose landing types are curated solves without
-    ``--resistance-graph-r-cut``. ``pin_labels`` (``klt pex
-    --resistance-network`` only, issue #10720) also solves each net with two or
-    more pin labels with one port per label position.
+    ``--resistance-graph-r-cut``. With ``klt pex --resistance-network``, nets with
+    multiple admitted pin labels also get a solve with a port per position (#10720).
 
     Returns a 3-tuple:
 

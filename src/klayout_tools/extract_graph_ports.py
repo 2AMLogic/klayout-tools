@@ -48,6 +48,7 @@ if TYPE_CHECKING:
     from .extract_network_mapping import PortOwner
     from .extract_pin_split import PinLabelScope
     from .extract_resistance_graph import LandingInput, PortInput, RoleInput
+    from .extract_resistance_graph_caps import ResistanceGraphCaps
 
 
 class PinSite(NamedTuple):
@@ -275,7 +276,7 @@ class ResistanceGraphCollector:
         deck: ParasiticsDeck | None = None,
         *,
         extraction_deck: ExtractionDeck,
-        caps: Mapping[str, int] | None = None,
+        caps: ResistanceGraphCaps | None = None,
         pin_labels: PinLabelScope | None = None,
     ) -> None:
         self._l2n = l2n
@@ -319,6 +320,11 @@ class ResistanceGraphCollector:
     def attach(self, entry: dict[str, Any], net: Any, dbu: float) -> None:
         """Add the additive ``resistance_graph`` key to a finished ground entry."""
         if self._enabled:
+            # Even preparing device ports can exhaust the budget. Capture the
+            # admitted labels first so a legacy fallback can explain the join.
+            labels = (self._l2n, net, self._label_layers)
+            scope = self._pin_labels
+            plan = scope.record_labels(entry, *labels) if scope is not None else None
             contacts, vias = self._landings[net]
             mos_roles, mos_ports = mos_graph_inputs(
                 self._l2n, net, self._sd_layers, contacts, dbu
@@ -344,9 +350,6 @@ class ResistanceGraphCollector:
                 caps=self._caps,
                 unattached_plates=unattached,
             )
-            labels = (self._l2n, net, self._label_layers)
-            scope = self._pin_labels
-            plan = scope.record_labels(entry, *labels) if scope is not None else None
             graph, port_owners = build(pin_site=promoted_pin_site(*labels))
             entry["resistance_graph"] = graph
             entry["_network_external_pins"] = external_pins
@@ -374,7 +377,7 @@ def resistance_graph_report(
     *,
     gates: Sequence[kdb.Region] = (),
     mos_ports: Sequence[PortInput] = (),
-    caps: Mapping[str, int] | None = None,
+    caps: ResistanceGraphCaps | None = None,
 ) -> dict[str, Any]:
     """Build a per-net resistance graph and render its terminal-pair matrix.
 
@@ -412,7 +415,7 @@ def _resistance_graph_and_owners(
     device_count: int = 1,
     external_pins: int = 0,
     contact_owners: Callable[[kdb.Region], list[PortOwner]] | None = None,
-    caps: Mapping[str, int] | None = None,
+    caps: ResistanceGraphCaps | None = None,
     add_pins: Callable[[list[PortInput], list[RoleInput]], None] | None = None,
     unattached_plates: int = 0,
 ) -> tuple[dict[str, Any], list[PortOwner]]:
