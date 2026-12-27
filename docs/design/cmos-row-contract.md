@@ -1,7 +1,8 @@
 # Complementary CMOS row contract, version 1
 
 `klayout_tools.cmos_row.normalize_spice_row` reads one named leaf cell into a
-JSON-serializable `RowInput`. A device occurrence keeps its own ID throughout
+JSON-serializable `RowInput`, and `klayout_tools.cmos_row_plan.plan_row` turns
+that input into a `RowPlan`. A device occurrence keeps its own ID throughout
 planning, drawing, routing and reporting. A gate net can occur on many devices.
 
 ## Library interface
@@ -22,6 +23,10 @@ row = normalize_spice_row(
     pinned_order={"n": ["Xn2", "Xn1"]},
     port_constraints={"Bias": {"edge": "top", "x_dbu": 17}},
 )
+
+from klayout_tools.cmos_row_plan import plan_row
+
+plan = plan_row(row)
 ```
 
 The required keyword arguments select the subcircuit, PDK family, scale and
@@ -108,15 +113,72 @@ would use this contract behind `klt.layout_plan.request/1`. An adapter would
 select `netlist.path`, `netlist.top` and the PDK, resolve group references to
 full occurrence IDs, and pass the row's net roles and options. A proposed
 `ports[].x_um` must convert exactly to an integer DBU to express an exact X.
-The current library entry point is independent of CLI and GDS execution.
-Planning, geometry, routing, physical feasibility and integration are tracked
-in #11295–#11302.
+Both library entry points are independent of CLI and GDS execution. Geometry,
+routing, physical feasibility and integration are tracked in #11296–#11302.
+
+## Planning
+
+`plan_row(row, *, max_nodes=DEFAULT_MAX_NODES)` is a pure library call from a
+`RowInput` to a `klt.cmos_row.plan/1` document. Each device is a distinct edge
+between its S and D nets: two devices can be parallel edges, and a device with
+S and D on one net is a loop on that net. A strip layout is a left-to-right
+sequence of oriented edges. Adjacent devices share diffusion exactly when the
+right terminal of the left device and the left terminal of the right device
+reference the same net. Every other boundary is a break, so each diffusion
+segment is a trail of the S/D graph. The planner chooses both layouts together:
+
+1. Minimize the sum of the two break counts. For an unpinned strip the minimum
+   is `sum(max(1, odd_vertices / 2)) - 1` over the connected components that
+   contain edges, where `odd_vertices` counts vertices of odd degree and a loop
+   adds two. A pinned strip must have no breaks.
+2. Among the layouts with that minimum, maximize the same-net gate pairs: an
+   order-preserving matching between the two rows in which each device appears
+   at most once. The score is logical. It crosses breaks and unequal row
+   lengths, and ignores gap widths and column feasibility, which #11296
+   schedules.
+
+A pinned strip keeps its supplied order and needs one consistent orientation
+that shares diffusion at every adjacency. When none exists, planning stops with
+`pinned_adjacency_conflict` before any drawing. The message names the polarity
+and the first neighboring pair, scanning left to right, whose second device
+cannot face any net the first device can present. An unpinned strip may use
+breaks. A strip of either kind may be empty, including a pinned empty order.
+
+### Tie-breaking
+
+Identical input and limits give the same plan or the same error. Among the
+optimal layouts:
+
+- The N layout is chosen first, then the P layout. A layout compares by its
+  sequence of `(id, left)` keys from left to right, with `S` before `D`.
+- A pinned strip takes the first consistent orientation sequence under the same
+  per-device preference. A device whose S and D share a net records `S` on the
+  left.
+- The pairing scans the N row left to right and pairs each device with the
+  leftmost P device that still permits a maximum pairing. It is the
+  lexicographically smallest maximum pairing by N position, then P position,
+  and `gate_pairs` follow N row order.
+
+### Search limits
+
+The search is exact and its cost grows with the number of minimum-break
+layouts. `max_nodes` bounds it with one node per state of an unpinned strip's
+search and one per compared pair of N and P states. The default
+`DEFAULT_MAX_NODES` is `100000`. Small cells take a few states each; an 11-input
+NAND, whose P strip has thousands of Euler layouts, needs about 98000 nodes and
+plans in roughly 0.2 s, while a 12-input NAND or a strip with eight or more
+devices fanning out from one net exceeds the default. Reaching the limit raises
+`search_limit` and returns no plan, because the optimum is no longer proven;
+raise `max_nodes` to continue. Any `max_nodes` that is not a non-negative `int`
+raises `invalid_limit`.
 
 ## Errors and reusable fixtures
 
-Catch `RowError` and inspect `exc.code`. The exception message gives the
-offending card, option or reference where available. File I/O errors
-propagate as ordinary Python exceptions.
+Catch `RowError` and inspect `exc.code`. The planner raises `RowPlanError`, a
+`RowError` subclass, and repeats `duplicate_device` and `invalid_order` for
+hand-built documents that fail the same checks. The exception message gives the
+offending card, option or reference where available. File I/O errors propagate
+as ordinary Python exceptions.
 
 | Code | Condition |
 | --- | --- |
@@ -129,6 +191,10 @@ propagate as ordinary Python exceptions.
 | `duplicate_device` | Two occurrences have the same case-insensitive full ID. |
 | `invalid_order` | A supplied order fails to enumerate one polarity's devices exactly once. |
 | `invalid_port_constraint` | Port reference, edge, constraint keys or integer X is invalid. |
+| `invalid_input` | Planner: the document is not a `klt.cmos_row.input/1` input with well-formed devices and `n` / `p` pinned orders. |
+| `pinned_adjacency_conflict` | Two pinned neighbors cannot share a common net without a break. The message names the polarity and the pair. |
+| `search_limit` | The `max_nodes` budget ran out before the optimum was proven. No plan is returned. |
+| `invalid_limit` | `max_nodes` is not a non-negative `int`. |
 
 The reusable [sky130 fixture](../../tests/data/cmos_row/sky130.spice) and
 [gf180mcu fixture](../../tests/data/cmos_row/gf180mcu.spice) both declare
@@ -136,4 +202,7 @@ The reusable [sky130 fixture](../../tests/data/cmos_row/sky130.spice) and
 diffusion net, repeated gates and independently named body contacts. The
 [contract tests](../../tests/test_cmos_row.py) give the expected occurrence
 IDs, terminal maps and dimensions for consumers of either fixture. They
-also compare both cells with the existing KLayout-backed netlist digest.
+also compare both cells with the existing KLayout-backed netlist digest. The
+[planner tests](../../tests/test_cmos_row_plan.py) pin the witness scores and
+tie-breaks, and the [oracle tests](../../tests/test_cmos_row_plan_oracle.py)
+compare the planner with an exhaustive enumeration over small graphs.
