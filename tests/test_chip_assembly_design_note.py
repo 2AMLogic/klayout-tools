@@ -1,12 +1,13 @@
 """The chip-assembly design note's embedded JSON Schemas are a contract, so
 they are checked, not just read (docs/design/chip-assembly.md, issue #11382).
 
-Every fenced json block in the note must parse, the three input-document
+Every fenced json block in the note must parse, the input-document and result
 schemas must be valid Draft 2020-12, and the note's claims about what each
 document refuses must hold against the schemas themselves: a request that
-carries slot geometry, a die file that stores a derived pin count, an I/O
-library description that carries die geometry, a curated current or an ESD
-rating without a citation, and a pad-bearing cell without a pad terminal.
+carries slot geometry or an unhashed finished block, a die file that stores a
+derived pin count, an I/O library description that carries die geometry, a
+curated current or an ESD rating without a citation, a pad-bearing cell without
+a pad terminal, and a result envelope whose verdict and contents disagree.
 """
 
 from __future__ import annotations
@@ -76,6 +77,7 @@ def _io_library() -> dict:
             "VDD": "power",
             "VSS": "ground",
         },
+        "bond_landing": {"layer": "Metal5", "min_side_um": 40},
         "pad_label": [81, 10],
         "core_label": [36, 10],
         "unused_cell": "gf180mcu_fd_io__asig_5p0",
@@ -93,6 +95,12 @@ def _io_library() -> dict:
                 "role": "signal_bidir",
                 "pad_terminal": "PAD",
                 "core_terminals": ["A", "Y", "CS", "SL", "IE", "OE", "PU", "PD"],
+                "modes": {
+                    "signal_out": {
+                        "data_terminal": "A",
+                        "ties": {"OE": "1", "IE": "0"},
+                    }
+                },
                 "pad_current": {
                     "value": 24.0,
                     "source": "liberty",
@@ -115,6 +123,7 @@ def _io_library() -> dict:
                 "role": "power",
                 "pad_terminal": "DVDD",
                 "feeds": "DVDD",
+                "joins": ["DVDD", "VDD"],
                 "esd": {"structures": ["comp018green_esd_clamp_v5p0_DVDD"]},
             },
             {
@@ -153,8 +162,12 @@ def _request() -> dict:
                 "domain": "core",
                 "layout": {"path": "bandgap_top.gds", "content_hash": _hash()},
                 "top": "bandgap_top",
-                "socket": {"path": "bandgap_top.socket.json"},
-                "reference": {"path": "bandgap_top.ref.spice", "top": "BANDGAP_TOP"},
+                "socket": {"path": "bandgap_top.socket.json", "content_hash": _hash()},
+                "reference": {
+                    "path": "bandgap_top.ref.spice",
+                    "content_hash": _hash(),
+                    "top": "BANDGAP_TOP",
+                },
                 "supplies": {"vdd": "VDD", "vss": "VSS"},
             }
         ],
@@ -186,11 +199,12 @@ def test_every_json_block_parses_without_duplicate_keys():
         json.loads(m.group(1), object_pairs_hook=_no_duplicate_keys)
         for m in _FENCE.finditer(DESIGN_NOTE.read_text())
     ]
-    assert len(blocks) == 4
+    assert len(blocks) == 5
     assert sorted(_schemas()) == [
         "klt I/O library description",
         "klt chip die description",
         "klt chip request",
+        "klt chip result",
     ]
 
 
@@ -277,6 +291,179 @@ def test_power_pads_live_in_power_domains_not_pads():
     request = _request()
     request["pads"][0]["current"] = {"value_ma": 1}
     assert _error_paths("klt chip request", request) == {"pads/0/current"}
+
+
+def test_request_serves_a_pre_layout_handoff():
+    request = _request()
+    for key in ("layout", "socket", "reference", "top"):
+        del request["blocks"][0][key]
+    assert _error_paths("klt chip request", request) == set()
+
+
+@pytest.mark.parametrize("key", ["layout", "socket", "reference"])
+def test_finished_block_inputs_need_a_digest(key):
+    request = _request()
+    del request["blocks"][0][key]["content_hash"]
+    assert _error_paths("klt chip request", request) == {f"blocks/0/{key}"}
+
+
+def test_a_block_layout_needs_its_socket():
+    request = _request()
+    del request["blocks"][0]["socket"]
+    assert _error_paths("klt chip request", request) == {"blocks/0"}
+
+
+def test_a_block_output_can_be_bound_to_an_output_capable_cell():
+    request = _request()
+    request["pads"][0].update(
+        io_type="signal_out",
+        cell="gf180mcu_fd_io__bi_t",
+        connects={"block": "bandgap", "pin": "RESETn"},
+    )
+    assert _error_paths("klt chip request", request) == set()
+
+
+def test_io_library_needs_a_bond_landing_and_well_formed_modes():
+    title = "klt I/O library description"
+    library = _io_library()
+    del library["bond_landing"]
+    assert _error_paths(title, library) == {""}
+    library = _io_library()
+    del library["cells"][0]["modes"]["signal_out"]["data_terminal"]
+    assert _error_paths(title, library) == {"cells/0/modes/signal_out"}
+    library = _io_library()
+    library["cells"][0]["modes"]["signal_out"]["ties"]["OE"] = "high"
+    assert _error_paths(title, library) == {"cells/0/modes/signal_out/ties/OE"}
+
+
+def _finding() -> dict:
+    return {
+        "code": "chip.feed_role_mismatch",
+        "severity": "error",
+        "message": "VDD (power) is fed by DVSS (ground)",
+        "location_um": None,
+        "subjects": [{"kind": "domain", "name": "core"}],
+    }
+
+
+def _envelope(stage: str, status: str, stage_result: dict) -> dict:
+    return {
+        "schema_version": 1,
+        "stage": stage,
+        "status": status,
+        "chip": "two_block_demo",
+        "inputs": [{"role": "die", "path": "die.json", "content_hash": _hash()}],
+        "outputs": [],
+        "findings": [_finding()] if status == "fail" else [],
+        "stage_result": stage_result,
+        "provenance": {
+            "klt_version": "0",
+            "klayout_version": "0",
+            "pdk": {},
+            "deck": {},
+        },
+    }
+
+
+def _passing_results() -> dict[str, dict]:
+    paths = {"def_path": "a.def", "gds_path": "a.gds", "netlist_path": "a.spice"}
+    return {
+        "check": {
+            "checks": [],
+            "assignments": [],
+            "unassigned_slots": [],
+            "block_pins": [],
+        },
+        "ring": {
+            "pads": [],
+            "corners": [],
+            "fillers": [],
+            "breaks": [],
+            "rail_segments": [],
+            **paths,
+        },
+        "interface": {"slots": []},
+        "assemble": {
+            "placement": [],
+            "renames": [],
+            "nets": [],
+            "rail_ties": [],
+            "early_checks": [],
+            "fill": {"verb": "klt fill", "layers": [], "report": "fill.json"},
+            **paths,
+        },
+        "signoff": {
+            "layout_sha256": _hash(),
+            "drc": {
+                "report": "drc.json",
+                "status": "clean",
+                "violation_count": 0,
+                "foundry_cell_exceptions": [],
+            },
+            "lvs": {
+                "report": "lvs.json",
+                "status": "match",
+                "engine": "klayout",
+                "ports_expected": ["RET"],
+                "ports_found": ["RET"],
+                "ports_missing": [],
+                "abstracted_cells": [],
+                "pad_interiors_verified": False,
+            },
+            "electrical": {"domains": [], "pad_current": [], "esd": []},
+            "verdict": "pass",
+            "workarounds": [],
+        },
+    }
+
+
+def _valid(envelope: dict) -> bool:
+    return _validator("klt chip result").is_valid(envelope)
+
+
+def test_the_example_envelope_validates():
+    (example,) = [b for b in _json_blocks() if "stage" in b]
+    example["inputs"][0]["content_hash"] = _hash()
+    example["outputs"][0]["content_hash"] = _hash()
+    assert _error_paths("klt chip result", example) == set()
+
+
+@pytest.mark.parametrize("stage", sorted(_passing_results()))
+def test_stage_envelopes_pass_and_fail(stage):
+    result = _passing_results()[stage]
+    assert _valid(_envelope(stage, "pass", result))
+    assert _valid(_envelope(stage, "fail", {}))
+    for field in result:
+        partial = {k: v for k, v in result.items() if k != field}
+        assert not _valid(_envelope(stage, "pass", partial)), field
+    assert not _valid(_envelope(stage, "pass", {**result, "extra": 1}))
+    unexplained = _envelope(stage, "fail", {})
+    unexplained["findings"] = []
+    assert not _valid(unexplained)
+
+
+def test_signoff_cannot_pass_with_a_missing_port():
+    result = _passing_results()["signoff"]
+    result["lvs"]["ports_missing"] = [{"port": "PAD", "merged_into": "PAD|RET"}]
+    assert not _valid(_envelope("signoff", "pass", result))
+    assert _valid(_envelope("signoff", "fail", result))
+
+
+def test_run_stops_after_the_failed_stage():
+    results = _passing_results()
+    order = ["check", "ring", "interface", "assemble", "signoff"]
+    passed = [_envelope(s, "pass", results[s]) for s in order]
+    assert _valid(_envelope("run", "pass", {"stages": passed, "stopped_after": None}))
+    assert not _valid(
+        _envelope("run", "pass", {"stages": passed[:4], "stopped_after": None})
+    )
+    for index, stage in enumerate(order):
+        stages = passed[:index] + [_envelope(stage, "fail", {})]
+        stopped = {"stages": stages, "stopped_after": stage}
+        assert _valid(_envelope("run", "fail", stopped)), stage
+        if index + 1 < len(order):
+            stopped["stages"] = stages + [passed[index + 1]]
+            assert not _valid(_envelope("run", "fail", stopped)), stage
 
 
 def test_design_note_names_the_pinned_reuse_and_the_two_blocks():

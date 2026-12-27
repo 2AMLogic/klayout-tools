@@ -38,8 +38,13 @@ that repository.
 Measured on this host for this note, not read from a document:
 
 - The installed `gf180mcu_fd_io` library (open_pdks `f6eeac7d`, `gf180mcuD`):
-  14 LEF macros, 14 top cells in the GDS, Liberty `drive_current` on two
-  pad terminals, ESD sub-cells by cell (section 5).
+  14 LEF macros, 14 top cells in the GDS, a positive Liberty `drive_current`
+  on two pad terminals, ESD sub-cells by cell (section 5).
+- `klt extract --deck gf180mcu` per cell: `cor` 358 devices on 33 nets,
+  `fill10` 32 devices, `fill5` 70; `fill1`, `fillnc`, `brk5`, `brk2` none.
+  Small test rings through `klt lvs` with cells abstracted (section 7).
+- Rails in abutted test rings, metal and vias only: `dvdd` joins `VDD` to
+  `DVDD`, `dvss` joins `VSS` to `DVSS`, fillers alone join nothing (section 5).
 - `klt drc --deck gf180mcu` on the stock `gf180mcu_fd_io.gds` alone
   (klayout 0.30.14, 2026-12-27): 81 violations, all inside
   `gf180mcu_fd_io__fillnc` (`metal3.width.1` 26, `metal4.width.1` 26,
@@ -124,7 +129,7 @@ advertise a capability that does not exist.
     "grid_um": {"type": "number", "exclusiveMinimum": 0, "description": "Every coordinate in this file is an exact multiple; a value that is not is rejected, never rounded."},
     "pad_slots": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pad_slot"}},
     "corner_slots": {"type": "array", "maxItems": 4, "items": {"$ref": "#/$defs/corner_slot"}},
-    "block_slots": {"type": "array", "items": {"$ref": "#/$defs/block_slot"}},
+    "block_slots": {"type": "array", "items": {"$ref": "#/$defs/block_slot"}, "description": "Every placement the die offers. Alternatives may overlap or share pad slots (EH and CH do); a request selects a compatible set by name."},
     "notes": {"type": "array", "items": {"type": "string"}}
   },
   "$defs": {
@@ -137,7 +142,7 @@ advertise a capability that does not exist.
       "properties": {
         "name": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*$", "description": "Fixed physical slot name (N01..W22 on the Chipathon die). The I/O cell instance in the ring, DEF and netlist is named after it, whatever cell occupies it."},
         "side": {"enum": ["N", "E", "S", "W"]},
-        "center_um": {"$ref": "#/$defs/point", "description": "Bond-pad centre of this slot, x y. Not a cell origin: the ring stage derives the cell origin from the I/O cell's pad-terminal port so that the port centre lands here."},
+        "center_um": {"$ref": "#/$defs/point", "description": "Bond-pad centre of this slot, x y. Not a cell origin: the ring stage derives the cell origin from the I/O cell's bond landing so that its centre lands here."},
         "mirror": {"type": "boolean", "default": false, "description": "Reflect the cell about its placed bounding box (the prior art's per-quadrant FLIP), for multi-project dies that want a slot's core terminals to face a particular block. Changes orientation only; the occupied slot is unchanged."}
       }},
     "corner_slot": {"type": "object", "additionalProperties": false, "required": ["name", "origin_um", "orientation"],
@@ -159,7 +164,8 @@ advertise a capability that does not exist.
 
 Derived, never stored: a slot's pin count (`len(pad_slots)`), pad
 orientation (section 6.2), filler decomposition of each gap (section 5),
-and which pad slots are unassigned (every `pad_slots` name in no block slot).
+and which pad slots are unassigned (every `pad_slots` name the request's
+`pads[]` and `power_domains[].pads` do not name).
 
 ### 3.2 I/O library description, `klt.io_library/1`
 
@@ -169,7 +175,7 @@ and which pad slots are unassigned (every `pad_slots` name in no block slot).
   "$id": "https://klayout-tools.org/docs/schemas/io-library.schema.json",
   "title": "klt I/O library description",
   "type": "object", "additionalProperties": false,
-  "required": ["schema", "name", "source", "rail_roles", "cells"],
+  "required": ["schema", "name", "source", "rail_roles", "bond_landing", "cells"],
   "properties": {
     "schema": {"const": "klt.io_library/1"},
     "name": {"type": "string", "minLength": 1},
@@ -185,6 +191,7 @@ and which pad slots are unassigned (every `pad_slots` name in no block slot).
          "spice_paths": {"type": "array", "items": {"type": "string"}},
          "content_hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}}}]},
     "rail_roles": {"type": "object", "additionalProperties": {"enum": ["power", "ground"]}, "description": "Every rail the cells carry, by LEF pin name."},
+    "bond_landing": {"$ref": "#/$defs/landing", "description": "Which of a pad terminal's LEF rectangles is the bond pad. A cell may override it."},
     "pad_label": {"$ref": "#/$defs/layer", "description": "Text layer carrying the pad-terminal label in each cell's GDS."},
     "core_label": {"$ref": "#/$defs/layer", "description": "Text layer carrying the core-terminal labels."},
     "unused_cell": {"type": "string", "description": "Cell placed in every pad slot the request does not assign. Reports as unassigned; carries no chip port."},
@@ -193,6 +200,11 @@ and which pad slots are unassigned (every `pad_slots` name in no block slot).
     "cells": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/cell"}}
   },
   "$defs": {
+    "landing": {"type": "object", "additionalProperties": false, "required": ["layer", "min_side_um"],
+      "properties": {"layer": {"type": "string", "description": "LEF layer name."}, "min_side_um": {"type": "number", "exclusiveMinimum": 0, "description": "Both sides of the rectangle are at least this."}}},
+    "mode": {"type": "object", "additionalProperties": false, "required": ["data_terminal"],
+      "properties": {"data_terminal": {"type": "string", "description": "Core terminal the request's connects is wired to."},
+        "ties": {"type": "object", "additionalProperties": {"enum": ["0", "1"]}, "description": "Constant on each control terminal in this mode; the request's cell_overrides win."}}},
     "layer": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "integer", "minimum": 0}},
     "current": {"type": "object", "additionalProperties": false, "required": ["value", "source"],
       "properties": {"value": {"type": "number", "exclusiveMinimum": 0, "description": "Limit in mA; the loader converts the Liberty current_unit."},
@@ -203,9 +215,12 @@ and which pad slots are unassigned (every `pad_slots` name in no block slot).
       "properties": {
         "name": {"type": "string", "minLength": 1},
         "role": {"enum": ["signal_in", "signal_out", "signal_bidir", "analog", "power", "ground", "filler", "breaker", "corner"]},
-        "pad_terminal": {"type": "string", "description": "LEF pin that is the bond pad. The ring stage centres this port on the slot's center_um. Required for every role except filler, breaker, corner."},
+        "pad_terminal": {"type": "string", "description": "LEF pin that is the bond pad. The ring stage centres its bond_landing rectangle on the slot's center_um. Required for every role except filler, breaker, corner."},
+        "bond_landing": {"$ref": "#/$defs/landing"},
+        "modes": {"type": "object", "additionalProperties": false, "description": "The request io_types this cell serves, and how. A cell serves no io_type that is not a key here.", "properties": {"signal_in": {"$ref": "#/$defs/mode"}, "signal_out": {"$ref": "#/$defs/mode"}, "signal_bidir": {"$ref": "#/$defs/mode"}, "analog": {"$ref": "#/$defs/mode"}}},
         "core_terminals": {"type": "array", "items": {"type": "string"}, "description": "LEF SIGNAL pins the chip wires to a block (A, Y, OE, PU, ASIG5V...). Every entry must be a SIGNAL pin of the LEF macro or the load fails naming it."},
         "feeds": {"type": "string", "description": "Rail a power/ground pad's pad_terminal feeds inside the cell (dvdd feeds DVDD)."},
+        "joins": {"type": "array", "minItems": 2, "items": {"type": "string"}, "description": "Rails this cell's own metal ties together. Verified at load against the stream."},
         "pad_current": {"$ref": "#/$defs/current"},
         "esd": {"type": "object", "additionalProperties": false, "required": ["structures"],
           "properties": {"structures": {"type": "array", "items": {"type": "string"}, "description": "Names of ESD sub-cells instantiated under this cell in its GDS, verified at load against the stream. Empty for a cell with no ESD structure."},
@@ -223,13 +238,25 @@ What the loader does with a description (all of it new code, Phase 2a):
 resolve `source` through `find_pdk` and `list_hard_macro_libraries`'s view
 convention (`pdk.py` already knows the `_fd_io`/`_io` suffixes); read each
 cell's LEF with `parse_lef_header` (size, site, symmetry, pin
-`DIRECTION`/`USE`) and `parse_lef_macro_pin_ports` (pad-terminal port
-rectangles); read the Liberty corner for `drive_current` and the
+`DIRECTION`/`USE`) and `parse_lef_macro_pin_ports` (one box per `RECT`);
+select the bond landing (below); read the Liberty corner for `drive_current` and the
 `power_supply` rails; walk the GDS for the ESD sub-cell names; and verify
 every claim the description makes. A cell name with no LEF macro, a
 `core_terminals` entry that is not a `SIGNAL` pin, an ESD structure not
 under the cell, or a `source: "liberty"` current the Liberty does not carry
-each fail the load naming the cell.
+as a positive number each fail the load naming the cell. So does a mode whose
+`data_terminal` or tie is not one of the cell's `core_terminals`.
+
+**Physical access.** A LEF pin is many rectangles, so the pin's bounding box
+anchors nothing. Three selections, all from LEF geometry:
+
+| Access | Rule |
+| --- | --- |
+| Bond landing | the `pad_terminal` rectangles on `bond_landing.layer` with both sides ≥ `min_side_um`. Exactly one must match; none or several is `chip.pad_access_ambiguous` |
+| Core access | a core terminal's rectangles that touch the core-facing edge (`y1` equals the LEF `SIZE` height) |
+| Rail access (a `fed_by` strap) | the pad cell's rail-pin rectangles that touch the same edge |
+
+A core or rail selection with no rectangle fails the load the same way.
 
 ### 3.3 Chip request, `klt.chip.request/1`
 
@@ -254,21 +281,22 @@ each fail the load naming the cell.
         "supplies": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": false, "required": ["rail", "net"],
           "properties": {"rail": {"type": "string", "description": "Rail name from the library's rail_roles."},
             "net": {"type": "string", "description": "Chip-level net name for this rail in this domain."},
-            "fed_by": {"type": "string", "description": "Rail whose pad feeds this supply when the library has no pad cell for this rail (gf180mcu_fd_io has none for VDD or VSS). The assemble stage ties the two rails with one labelled strap at the domain's pad and reports it in rail_ties[]. Required then; a supply left unfed is chip.supply_unfed."}}}},
+            "fed_by": {"type": "string", "description": "Rail whose pad feeds this supply when the library has no pad cell for this rail (gf180mcu_fd_io has none for VDD or VSS). It must have the same rail_roles value as rail, and the domain must have a physical pad that feeds it (section 6.1). The two rails are then one net, named net. A supply left unfed is chip.supply_unfed."}}}},
         "pads": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["slot", "cell", "rail"],
           "properties": {"slot": {"type": "string"}, "cell": {"type": "string", "description": "The library's power or ground cell for this pad."}, "rail": {"type": "string", "description": "The rail it feeds: the cell's feeds value."}}}}
       }}},
     "blocks": {"type": "array", "minItems": 1, "items": {
-      "type": "object", "additionalProperties": false, "required": ["id", "slot", "domain", "layout", "supplies"],
+      "type": "object", "additionalProperties": false, "required": ["id", "slot", "domain", "supplies"],
+      "dependentRequired": {"layout": ["socket"]},
       "properties": {
         "id": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
         "slot": {"type": "string", "description": "A block_slots[].name in the die file. The block's position is the slot's outline; the request carries no origin or size."},
         "domain": {"type": "string"},
-        "layout": {"$ref": "#/$defs/pinned", "description": "The block's committed stream, with its content hash. A hash that no longer matches is the review gate: the request is updated, or the build stops."},
+        "layout": {"$ref": "#/$defs/pinned_hashed", "description": "The block's committed stream. Absent before the block is laid out. A hash that no longer matches is the review gate: the request is updated, or the build stops."},
         "top": {"type": "string", "description": "Top cell; required when the stream has more than one."},
-        "socket": {"$ref": "#/$defs/pinned", "description": "The block's klt.socket/1 descriptor. Its outline is the block's footprint; its pins are the names supplies and pads refer to."},
-        "reference": {"type": "object", "additionalProperties": false, "required": ["path"],
-          "properties": {"path": {"type": "string"}, "top": {"type": "string"}, "form": {"enum": ["plain-element", "subckt-call"], "default": "plain-element"}},
+        "socket": {"$ref": "#/$defs/pinned_hashed", "description": "The finished block's klt.socket/1 descriptor. Its outline is the footprint; its pins (with direction) are the names supplies and pads refer to."},
+        "reference": {"type": "object", "additionalProperties": false, "required": ["path", "content_hash"],
+          "properties": {"path": {"type": "string"}, "content_hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}, "top": {"type": "string"}, "form": {"enum": ["plain-element", "subckt-call"], "default": "plain-element"}},
           "description": "The block's own netlist, included verbatim in the chip reference. Optional: a block without one is compared as a pin-only black box."},
         "supplies": {"type": "object", "minProperties": 1, "additionalProperties": {"type": "string"}, "description": "Block supply pin name -> domain net. Pin names are the block's own (vdd or VDD); nothing is inferred from case."},
         "no_connect": {"type": "array", "items": {"type": "string"}, "description": "Block pins deliberately left unconnected. A pin neither connected nor listed here is chip.pin_unconnected."}
@@ -282,8 +310,8 @@ each fail the load naming the cell.
         "net": {"type": "string", "description": "Chip-level port net. Defaults to the slot name."},
         "connects": {"type": "object", "additionalProperties": false, "required": ["block", "pin"],
           "properties": {"block": {"type": "string"}, "pin": {"type": "string"}},
-          "description": "The block pin this pad's core terminal is wired to. Exactly one per signal pad; a signal pad without one is chip.pad_unconnected unless io_type is unused."},
-        "cell_overrides": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Core-terminal tie-offs: terminal -> constant 0 or 1 or a net (e.g. PU: \"0\"). The request owns them; nothing is synthesised for the block."},
+          "description": "The block pin wired to the data_terminal of the cell's mode for io_type. Exactly one per signal pad; a signal pad without one is chip.pad_unconnected unless io_type is unused."},
+        "cell_overrides": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Core-terminal overrides: terminal -> constant 0 or 1, a net, or <block>.<pin> (a bidirectional pad's Y and OE), e.g. PU: \"1\". Wins over the mode's ties; nothing is synthesised for the block."},
         "current": {"type": "object", "additionalProperties": false, "required": ["value_ma", "citation"],
           "properties": {"value_ma": {"type": "number", "minimum": 0}, "citation": {"type": "string"}},
           "description": "Peak current this pad carries, with where the number comes from. Checked against the cell's pad_current (section 8)."}
@@ -292,10 +320,25 @@ each fail the load naming the cell.
   "$defs": {
     "pinned": {"type": "object", "additionalProperties": false, "required": ["path"], "properties": {
       "path": {"type": "string", "minLength": 1, "description": "Relative to the request file's directory, like every klt request document."},
+      "content_hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}}},
+    "pinned_hashed": {"type": "object", "additionalProperties": false, "required": ["path", "content_hash"], "properties": {
+      "path": {"type": "string", "minLength": 1},
       "content_hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}}}
   }
 }
 ```
+
+One request serves before and after layout; each stage states what it needs
+beyond the schema:
+
+| Stage | Needs per block | Without it |
+| --- | --- | --- |
+| `ring`, `interface` | `id`, `slot`, `domain`, `supplies`, and the `pads[]` that connect to it | schema failure |
+| `check` | the same; `layout` and `socket` when present | block-stream checks report `skipped` |
+| `assemble`, `signoff`, `run` | `layout` and `socket`, both hash-pinned; `reference` optional, hash-pinned | `chip.block_layout_missing` |
+
+So the interface DEF can be handed out before layout starts, and a finished
+block cannot enter assembly without an expected digest.
 
 ### 3.4 How a second copy of slot geometry is rejected
 
@@ -311,10 +354,13 @@ rejection of a second copy is mechanical at four points:
    `chip.request_geometry_not_allowed` naming the key, before any file is
    opened.
 2. **The die file stores no derived value.** `pin_count` is not a property;
-   the loader computes it from `pad_slots`. An internal consistency pass
-   rejects a die whose block-slot outlines overlap, lie outside the outline,
-   or name a pad slot twice (`chip.die_slot_overlap`,
-   `chip.die_pad_double_assigned`).
+   the loader computes it from `pad_slots`. A consistency pass rejects a slot
+   that lies outside the die outline, names a pad slot the die lacks, or names
+   one twice. Slots are **alternatives**, so overlap between two of them is
+   legal in the die file; it is checked only between the slots a request
+   selects: outlines that violate the gap rule are `chip.block_overlap`, a
+   shared pad slot is `chip.pad_double_assigned`. EH alone or CH alone passes,
+   both fail, and no second list of compatible sets is stored.
 3. **The I/O library description stores no die-level fact**, and the loader
    cross-checks the two files where they meet: adjacent pad centres on a
    side must be at least the I/O cell's LEF width apart, or the die is
@@ -357,7 +403,7 @@ codes that carry the epic's planted faults:
 
 | Planted fault | Stage that fails | Code | Location and subjects |
 | --- | --- | --- | --- |
-| Two overlapping blocks | `check` when both name one slot; `assemble` for geometry | `chip.block_overlap` | intersection box; both block ids |
+| Two overlapping blocks | `check` for selected slots; `assemble` for geometry | `chip.block_overlap` | intersection box; both block ids |
 | A swapped pin pair (planted in the assembled DEF) | `assemble`, `signoff` | `chip.pin_reaches_wrong_pad`, then an LVS `net` mismatch | both pad slots; both block pins |
 | A missing ground pad | `check` | `chip.domain_missing_ground` | the domain; its supply nets |
 | Two blocks share a cell name | `assemble` (warning) | `chip.cell_rename` | each renamed cell, from and to; both blocks |
@@ -367,19 +413,114 @@ Exit codes follow `docs/json-contract.md`: `0` pass, `1` application error
 (no report), `2` usage, `3` the stage ran and `status` is `fail` (the
 envelope is on stdout). `status` is the verdict of record.
 
-### 4.1 `stage_result` per stage
+### 4.1 Result schema and `stage_result`
 
-| Stage | `stage_result` fields |
-| --- | --- |
-| `check` | `checks[]` `{name, status: pass\|fail\|skipped, finding_count}`; `assignments[]` `{slot, cell, io_type, net, connects}`; `unassigned_slots[]`; `block_pins[]` `{block, pin, pad\|supply\|no_connect\|unconnected}` |
-| `ring` | `pads[]` `{slot, cell, orientation, origin_um, pad_center_um, core_terminals[]` `{name, layer, x, y}`}`; `corners[]`; `fillers[]` `{cell, count}`; `breaks[]` `{after_slot, cell}`; `rail_segments[]` `{rail, from_slot, to_slot, domain\|null}`; `def_path`, `gds_path`, `netlist_path` |
-| `interface` | `slots[]` `{slot, outline_um, socket_path, def_path, pins[]` `{name, direction, use, layer, x, y}`, blockages[]`}` |
-| `assemble` | `placement[]` `{block, slot, origin_um, orientation, cell}`; `renames[]` `{block, from, to, reason: collision\|shared_pdk}`; `nets[]` `{name, from, to, routed: true\|false}`; `rail_ties[]` `{domain, rail, fed_by, slot}`; `early_checks` (the `check` shape); `fill` `{verb: "klt fill", layers[], report}`; `def_path`, `gds_path`, `netlist_path` |
-| `signoff` | `drc` `{report, status, violation_count, foundry_cell_exceptions[]}`; `lvs` `{report, status, engine, ports_expected, ports_found, ports_missing[]}`; `electrical` `{domains[]` `{name, supply_ok, ground_ok, islands}``, `pad_current[]` `{slot, cell, declared_ma, limit_ma, limit_kind}`, `esd[]` `{slot, cell, structures[], rating}`}`; `verdict: pass\|fail`; `workarounds: []` |
+The envelope above is an instance of this schema. A passing stage carries
+every `stage_result` field; a failing one may stop early, so its fields are
+optional but keep their types, and at least one finding is an `error`. `run`
+holds the stage envelopes in order, ends at the first `fail`, names it in
+`stopped_after`, and repeats its findings. An application error (exit 1) uses
+the shared error envelope instead.
 
-`workarounds` exists so that it can be seen to be empty. If a later phase
-adds any step that touches evidence between extraction and compare, it must
-appear there, and the verdict must say so.
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://klayout-tools.org/docs/schemas/chip-result.schema.json",
+  "title": "klt chip result",
+  "type": "object", "additionalProperties": false,
+  "required": ["schema_version", "stage", "status", "chip", "inputs", "outputs", "findings", "stage_result", "provenance"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "stage": {"enum": ["check", "ring", "interface", "assemble", "signoff", "run"]},
+    "status": {"enum": ["pass", "fail"]},
+    "chip": {"type": "string"},
+    "inputs": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["role", "path", "content_hash"], "properties": {"role": {"type": "string"}, "path": {"type": "string"}, "content_hash": {"$ref": "#/$defs/hash"}}}},
+    "outputs": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["kind", "path", "content_hash"], "properties": {"kind": {"type": "string"}, "path": {"type": "string"}, "content_hash": {"$ref": "#/$defs/hash"}}}},
+    "findings": {"type": "array", "items": {"$ref": "#/$defs/finding"}},
+    "stage_result": {"type": "object"},
+    "provenance": {"type": "object", "required": ["klt_version", "klayout_version", "pdk", "deck"]}
+  },
+  "allOf": [
+    {"if": {"properties": {"status": {"const": "fail"}}}, "then": {"properties": {"findings": {"contains": {"$ref": "#/$defs/error"}}}}, "else": {"properties": {"findings": {"not": {"contains": {"$ref": "#/$defs/error"}}}}}},
+    {"if": {"properties": {"stage": {"const": "check"}}}, "then": {"properties": {"stage_result": {"$ref": "#/$defs/check"}},
+      "if": {"properties": {"status": {"const": "pass"}}}, "then": {"properties": {"stage_result": {"required": ["checks", "assignments", "unassigned_slots", "block_pins"]}}}}},
+    {"if": {"properties": {"stage": {"const": "ring"}}}, "then": {"properties": {"stage_result": {"$ref": "#/$defs/ring"}},
+      "if": {"properties": {"status": {"const": "pass"}}}, "then": {"properties": {"stage_result": {"required": ["pads", "corners", "fillers", "breaks", "rail_segments", "def_path", "gds_path", "netlist_path"]}}}}},
+    {"if": {"properties": {"stage": {"const": "interface"}}}, "then": {"properties": {"stage_result": {"$ref": "#/$defs/interface"}},
+      "if": {"properties": {"status": {"const": "pass"}}}, "then": {"properties": {"stage_result": {"required": ["slots"]}}}}},
+    {"if": {"properties": {"stage": {"const": "assemble"}}}, "then": {"properties": {"stage_result": {"$ref": "#/$defs/assemble"}},
+      "if": {"properties": {"status": {"const": "pass"}}}, "then": {"properties": {"stage_result": {"required": ["placement", "renames", "nets", "rail_ties", "early_checks", "fill", "def_path", "gds_path", "netlist_path"]}}}}},
+    {"if": {"properties": {"stage": {"const": "signoff"}}}, "then": {"properties": {"stage_result": {"$ref": "#/$defs/signoff"}},
+      "if": {"properties": {"status": {"const": "pass"}}}, "then": {"properties": {"stage_result": {"required": ["layout_sha256", "drc", "lvs", "electrical", "verdict", "workarounds"], "properties": {"verdict": {"const": "pass"}, "lvs": {"properties": {"ports_missing": {"maxItems": 0}}}}}}}}},
+    {"if": {"properties": {"stage": {"const": "run"}}}, "then": {"properties": {"stage_result": {"$ref": "#/$defs/run"}},
+      "if": {"properties": {"status": {"const": "pass"}}},
+      "then": {"properties": {"stage_result": {"properties": {"stopped_after": {"type": "null"}, "stages": {"minItems": 5, "items": {"properties": {"status": {"const": "pass"}}}}}}}},
+      "else": {"properties": {"stage_result": {"properties": {"stopped_after": {"type": "string"}, "stages": {"contains": {"required": ["status"], "properties": {"status": {"const": "fail"}}}}}}}}}}
+  ],
+  "$defs": {
+    "hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "str": {"type": "string"},
+    "strs": {"type": "array", "items": {"type": "string"}},
+    "num": {"type": "number"},
+    "count": {"type": "integer", "minimum": 0},
+    "point": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number"}},
+    "box": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "number"}},
+    "error": {"required": ["severity"], "properties": {"severity": {"const": "error"}}},
+    "finding": {"type": "object", "additionalProperties": false, "required": ["code", "severity", "message", "location_um", "subjects"], "properties": {
+      "code": {"type": "string", "pattern": "^chip\\."}, "severity": {"enum": ["error", "warning"]}, "message": {"type": "string"},
+      "location_um": {"anyOf": [{"$ref": "#/$defs/box"}, {"type": "null"}]},
+      "subjects": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["kind", "name"], "properties": {"kind": {"enum": ["block", "pad", "slot", "cell", "pin", "net", "domain"]}, "name": {"type": "string"}}}}}},
+    "checks": {"type": "array", "items": {"type": "object", "required": ["name", "status", "finding_count"], "properties": {"name": {"$ref": "#/$defs/str"}, "status": {"enum": ["pass", "fail", "skipped"]}, "finding_count": {"$ref": "#/$defs/count"}}}},
+    "check": {"type": "object", "additionalProperties": false, "properties": {
+      "checks": {"$ref": "#/$defs/checks"},
+      "assignments": {"type": "array", "items": {"type": "object", "required": ["slot", "cell", "io_type", "net", "connects"], "properties": {"slot": {"$ref": "#/$defs/str"}, "cell": {"$ref": "#/$defs/str"}, "io_type": {"$ref": "#/$defs/str"}, "net": {"$ref": "#/$defs/str"}, "connects": {"type": ["object", "null"]}}}},
+      "unassigned_slots": {"$ref": "#/$defs/strs"},
+      "block_pins": {"type": "array", "items": {"type": "object", "required": ["block", "pin", "binding"], "properties": {"block": {"$ref": "#/$defs/str"}, "pin": {"$ref": "#/$defs/str"}, "binding": {"enum": ["pad", "supply", "no_connect", "unconnected"]}}}}}},
+    "ring": {"type": "object", "additionalProperties": false, "properties": {
+      "pads": {"type": "array", "items": {"type": "object", "required": ["slot", "cell", "orientation", "origin_um", "pad_center_um", "core_terminals"], "properties": {"slot": {"$ref": "#/$defs/str"}, "cell": {"$ref": "#/$defs/str"}, "orientation": {"$ref": "#/$defs/str"}, "origin_um": {"$ref": "#/$defs/point"}, "pad_center_um": {"$ref": "#/$defs/point"},
+        "core_terminals": {"type": "array", "items": {"type": "object", "required": ["name", "layer", "x", "y"], "properties": {"name": {"$ref": "#/$defs/str"}, "layer": {"$ref": "#/$defs/str"}, "x": {"$ref": "#/$defs/num"}, "y": {"$ref": "#/$defs/num"}}}}}}},
+      "corners": {"type": "array", "items": {"type": "object", "required": ["slot", "cell", "orientation", "origin_um"]}},
+      "fillers": {"type": "array", "items": {"type": "object", "required": ["cell", "count"], "properties": {"cell": {"$ref": "#/$defs/str"}, "count": {"$ref": "#/$defs/count"}}}},
+      "breaks": {"type": "array", "items": {"type": "object", "required": ["after_slot", "cell"]}},
+      "rail_segments": {"type": "array", "items": {"type": "object", "required": ["rail", "from_slot", "to_slot", "domain"], "properties": {"domain": {"type": ["string", "null"]}}}},
+      "def_path": {"$ref": "#/$defs/str"}, "gds_path": {"$ref": "#/$defs/str"}, "netlist_path": {"$ref": "#/$defs/str"}}},
+    "interface": {"type": "object", "additionalProperties": false, "properties": {
+      "slots": {"type": "array", "items": {"type": "object", "required": ["slot", "outline_um", "socket_path", "def_path", "pins", "blockages"], "properties": {"slot": {"$ref": "#/$defs/str"}, "outline_um": {"$ref": "#/$defs/box"}, "socket_path": {"$ref": "#/$defs/str"}, "def_path": {"$ref": "#/$defs/str"},
+        "pins": {"type": "array", "items": {"type": "object", "required": ["name", "direction", "use", "layer", "x", "y"], "properties": {"direction": {"enum": ["INPUT", "OUTPUT", "INOUT"]}, "x": {"$ref": "#/$defs/num"}, "y": {"$ref": "#/$defs/num"}}}},
+        "blockages": {"type": "array", "items": {"$ref": "#/$defs/box"}}}}}}},
+    "assemble": {"type": "object", "additionalProperties": false, "properties": {
+      "placement": {"type": "array", "items": {"type": "object", "required": ["block", "slot", "origin_um", "orientation", "cell"], "properties": {"origin_um": {"$ref": "#/$defs/point"}}}},
+      "renames": {"type": "array", "items": {"type": "object", "required": ["block", "from", "to", "reason"], "properties": {"reason": {"enum": ["collision", "shared_pdk"]}}}},
+      "nets": {"type": "array", "items": {"type": "object", "required": ["name", "from", "to", "routed"], "properties": {"routed": {"type": "boolean"}}}},
+      "rail_ties": {"type": "array", "items": {"type": "object", "required": ["domain", "rail", "fed_by", "slot"]}},
+      "early_checks": {"$ref": "#/$defs/checks"},
+      "fill": {"type": "object", "required": ["verb", "layers", "report"], "properties": {"verb": {"const": "klt fill"}, "layers": {"type": "array"}, "report": {"$ref": "#/$defs/str"}}},
+      "def_path": {"$ref": "#/$defs/str"}, "gds_path": {"$ref": "#/$defs/str"}, "netlist_path": {"$ref": "#/$defs/str"}}},
+    "signoff": {"type": "object", "additionalProperties": false, "properties": {
+      "layout_sha256": {"$ref": "#/$defs/hash"},
+      "drc": {"type": "object", "required": ["report", "status", "violation_count", "foundry_cell_exceptions"], "properties": {"violation_count": {"$ref": "#/$defs/count"}, "foundry_cell_exceptions": {"type": "array"}}},
+      "lvs": {"type": "object", "required": ["report", "status", "engine", "ports_expected", "ports_found", "ports_missing", "abstracted_cells", "pad_interiors_verified"], "properties": {"engine": {"const": "klayout"}, "ports_expected": {"$ref": "#/$defs/strs"}, "ports_found": {"$ref": "#/$defs/strs"},
+        "ports_missing": {"type": "array", "items": {"type": "object", "required": ["port", "merged_into"], "properties": {"port": {"$ref": "#/$defs/str"}, "merged_into": {"type": ["string", "null"]}}}},
+        "abstracted_cells": {"type": "array"}, "pad_interiors_verified": {"const": false}}},
+      "electrical": {"type": "object", "required": ["domains", "pad_current", "esd"], "properties": {"domains": {"type": "array"}, "pad_current": {"type": "array"}, "esd": {"type": "array"}}},
+      "verdict": {"enum": ["pass", "fail"]},
+      "workarounds": {"$ref": "#/$defs/strs"}}},
+    "run": {"type": "object", "additionalProperties": false, "required": ["stages", "stopped_after"], "properties": {
+      "stopped_after": {"type": ["string", "null"]},
+      "stages": {"type": "array", "items": false, "prefixItems": [
+          {"allOf": [{"$ref": "#"}, {"properties": {"stage": {"const": "check"}}}]},
+          {"allOf": [{"$ref": "#"}, {"properties": {"stage": {"const": "ring"}}}]},
+          {"allOf": [{"$ref": "#"}, {"properties": {"stage": {"const": "interface"}}}]},
+          {"allOf": [{"$ref": "#"}, {"properties": {"stage": {"const": "assemble"}}}]},
+          {"allOf": [{"$ref": "#"}, {"properties": {"stage": {"const": "signoff"}}}]}],
+        "allOf": [
+          {"if": {"prefixItems": [{"required": ["status"], "properties": {"status": {"const": "fail"}}}]}, "then": {"maxItems": 1}},
+          {"if": {"prefixItems": [true, {"required": ["status"], "properties": {"status": {"const": "fail"}}}]}, "then": {"maxItems": 2}},
+          {"if": {"prefixItems": [true, true, {"required": ["status"], "properties": {"status": {"const": "fail"}}}]}, "then": {"maxItems": 3}},
+          {"if": {"prefixItems": [true, true, true, {"required": ["status"], "properties": {"status": {"const": "fail"}}}]}, "then": {"maxItems": 4}}]}}}
+  }
+}
+```
 
 ## 5. The I/O library description, filled in for `gf180mcu_fd_io`
 
@@ -401,8 +542,8 @@ Liberty `power_supply` block names the same four). `pad_label` `[81, 10]`
 | `gf180mcu_fd_io__bi_t` | signal_bidir | `PAD` | `A`, `Y`, `CS`, `SL`, `IE`, `OE`, `PU`, `PD`, `PDRV0`, `PDRV1` | | same |
 | `gf180mcu_fd_io__bi_24t` | signal_bidir | `PAD` | `A`, `Y`, `CS`, `SL`, `IE`, `OE`, `PU`, `PD` | | `comp018green_esd_cdm`, `pmos_6p0_esd` |
 | `gf180mcu_fd_io__asig_5p0` | analog | `ASIG5V` | `ASIG5V` | | `comp018green_esd_hbm` |
-| `gf180mcu_fd_io__dvdd` | power | `DVDD` | none | feeds `DVDD` | `comp018green_esd_clamp_v5p0_DVDD`, `comp018green_esd_rc_v5p0` |
-| `gf180mcu_fd_io__dvss` | ground | `DVSS` | none | feeds `DVSS` | `comp018green_esd_clamp_v5p0_DVSS`, `comp018green_esd_rc_v5p0` |
+| `gf180mcu_fd_io__dvdd` | power | `DVDD` | none | feeds `DVDD`; `joins` `DVDD`, `VDD` | `comp018green_esd_clamp_v5p0_DVDD`, `comp018green_esd_rc_v5p0` |
+| `gf180mcu_fd_io__dvss` | ground | `DVSS` | none | feeds `DVSS`; `joins` `DVSS`, `VSS` | `comp018green_esd_clamp_v5p0_DVSS`, `comp018green_esd_rc_v5p0` |
 | `gf180mcu_fd_io__cor` | corner | | | | `ESD_CLAMP_COR`, `comp018green_esd_clamp_v5p0_1`, `_2`, `comp018green_esd_rc_v5p0`, `_1` |
 | `gf180mcu_fd_io__fill10` / `fill5` / `fill1` | filler | | | carry all four rails | none |
 | `gf180mcu_fd_io__fillnc` | filler | | | carries all four rails; see DRC below | none |
@@ -416,28 +557,51 @@ LEF frame: DVSS y 70–117, DVDD 118–229, VSS 246–253 and 318–325, VDD
 254–261 and 310–317), labelled on `[42, 10]`. The breaker's stripes were
 measured: only the two VSS stripes cross it, which is what `breaks`/`keeps`
 record. A multi-project die therefore gets a chip-wide VSS and one
-DVDD/DVSS/VDD segment per break-delimited group, and each group needs its own
-`dvdd` and `dvss` pad (the prior art's rule, now data).
+segment of the other rails per break-delimited group, and each group needs its
+own `dvdd` and `dvss` pad (the prior art's rule, now data).
 
-**No pad for the core rails.** `dvdd`'s ports are `DVDD`, `DVSS`, `VSS` and
-`dvss`'s are `DVDD`, `DVSS`, `VDD` (LEF and the `_pp` Verilog agree), so the
-one bond pad feeds `DVDD` and the other `DVSS`; neither connects to the core
-rails `VDD` or `VSS`, and no other cell in the library has a power or ground
-pad. A block's `VDD` is fed only if the request says how: `supplies[].fed_by` ties it to a pad rail
-(the usual 3.3 V choice, `VDD` fed by `DVDD` and `VSS` by `DVSS`), or a
-stream cell such as the canary's `core_pad` supplies it. The tool never
-assumes the tie; it draws the one the request names, labels it, reports it in
-`rail_ties[]`, and `klt erc` then sees one island per fed rail.
+**Bond landing.** `bond_landing` is `{"layer": "Metal5", "min_side_um": 40}`.
+It selects exactly one rectangle, (7.5, 2)–(67.5, 62), centre (37.5, 32), on
+all six pad-bearing cells checked (`in_c`, `bi_t`, `bi_24t`, `asig_5p0`,
+`dvdd`, `dvss`). `dvdd`'s `DVDD` pin has 91 rectangles whose common box
+centres at (37.5, 176), 144 µm from the pad.
 
-**Pad current.** LEF carries none. The Liberty files carry `drive_current`
-on the pad terminal of exactly two cells, read at load and reported with
-`limit_kind: "liberty_drive_current"`: `bi_24t` 24 000 µA, `bi_t` 16 000 µA
-(`gf180mcu_fd_io__tt_025C_3v30.lib`, `current_unit: "1uA"`). Every other
-cell has no machine-readable current: `in_c`, `in_s` and `asig_5p0` report
-`pad_current: null`. That figure is a drive strength, not the DRM's absolute
-maximum; the description's `curated` form with a citation is how a project
-that holds the DRM states a different limit. A declared pad current on a
-cell whose limit is null is `chip.pad_current_unknown`, a failure, never a
+**Modes** (control polarity from the library Verilog: `bufif1(PAD, A, OE)`,
+`and(Y, PAD, IE)`, pulls active only with `OE` low):
+
+| Cells | `io_type` | `data_terminal` | `ties` |
+| --- | --- | --- | --- |
+| `in_c`, `in_s` | `signal_in` | `Y` | `PU` 0, `PD` 0 |
+| `bi_t`, `bi_24t` | `signal_out` | `A` | `OE` 1, `IE` 0, `CS` 0, `SL` 0, `PU` 0, `PD` 0; `bi_t` also `PDRV0` 0, `PDRV1` 0 |
+| `bi_t`, `bi_24t` | `signal_bidir` | `A` | `IE` 1, `CS` 0, `SL` 0, `PU` 0, `PD` 0 (and `PDRV*` on `bi_t`); `OE` and `Y` come from `cell_overrides` |
+| `asig_5p0` | `analog` | `ASIG5V` | none |
+
+The tie values are defaults, not electrical recommendations.
+
+**No pad for the core rails, and they are not separate.** `dvdd`'s LEF ports
+are `DVDD`, `DVSS`, `VSS` and `dvss`'s are `DVDD`, `DVSS`, `VDD`, and no other
+cell has a power or ground pad. The missing port is not an unconnected rail:
+with a `dvdd` abutted to fillers, metal and vias alone join the `VDD` stripes
+to `DVDD`; with a `dvss`, `VSS` to `DVSS`. Each cell records this as `joins`.
+So on this library a `VDD` supply is `fed_by` `DVDD` and `VSS` by `DVSS`
+(power from power and ground from ground only) and no strap is needed. The
+request still has to say so, because the tie decides net names: a request that
+keeps a joined pair apart is `chip.rails_not_separable`. Since breakers keep
+`VSS` common and every `dvss` joins it to its `DVSS`, all domains share one
+ground net. A library whose core rails are separate (the canary's `core_pad`)
+declares no such `joins`. `klt erc` sees one island per tied net.
+
+**Pad current.** LEF carries none. The Liberty files carry a positive
+`drive_current` on the pad terminal of exactly two cells, read at load and
+reported with `limit_kind: "liberty_drive_current"`: `bi_24t` 24 000 µA,
+`bi_t` 16 000 µA (`gf180mcu_fd_io__tt_025C_3v30.lib`, `current_unit: "1uA"`).
+`ASIG5V`, `DVDD` and `DVSS` carry an explicit `drive_current : 0` (lines 119,
+2821, 2849). The loader treats a value that is zero or negative as absent: it
+is no usable limit, so those cells, `in_c` and `in_s` all report
+`pad_current: null`. The positive figure is a drive strength, not the DRM's
+absolute maximum; the description's `curated` form with a citation is how a
+project that holds the DRM states a different limit. A declared pad current on
+a cell whose limit is null is `chip.pad_current_unknown`, a failure, never a
 pass.
 
 **ESD.** No file in the library's `lef/`, `lib/`, `spice/`, `cdl/` or
@@ -477,25 +641,46 @@ the canary's cells through the same loader is Phase 6's second check.
 ### 6.1 `check` (new: `chip_check.py`)
 
 Resolves the three documents and every block; verifies hashes; assigns
-cells to pad slots from `io_type` (`cell` where a role has two candidates,
-`chip.io_type_ambiguous` otherwise; `chip.io_type_unknown` for a role the
-library has no cell for, as `signal_out` on `gf180mcu_fd_io`); checks each
-block against its slot's
-outline through `klt socket-check` (the slot's `outline_um` and pad-core
-positions become a socket descriptor, so a block 1 µm too large fails
-`outline` with its own numbers); runs `klt precheck --deck gf180mcu` on each
-input stream for grid and layer hygiene; checks every `connects` against the
-block's socket pins and every supply pin against `supplies`; and checks each
-domain has at least one pad on a power rail and one on a ground rail
-(`chip.domain_missing_supply`, `chip.domain_missing_ground`), and that every
-supply is either fed by a pad cell for its own rail or names `fed_by`
-(`chip.supply_unfed`). Output: the envelope, and the socket descriptor per
-block slot that `interface` also writes.
+cells to pad slots from `io_type`: the candidates are the cells with that key
+in `modes`, `cell` names one where there are several (`chip.io_type_ambiguous`
+otherwise), and none is `chip.io_type_unknown`. Among the **selected** block
+slots it applies the overlap and pad-ownership checks of section 3.4. For a
+block with a `layout` it checks the slot's outline through `klt socket-check`
+(the slot's `outline_um` and pad-core positions become a socket descriptor, so
+a block 1 µm too large fails `outline` with its own numbers) and runs `klt
+precheck --deck gf180mcu` on the stream.
+
+Pins: every `connects` and supply pin is checked against the block's socket
+when it has one. A pad's data terminal must oppose the block pin: a socket
+`OUTPUT` goes to a cell `INPUT` (`A`), a socket `INPUT` from a cell `OUTPUT`
+(`Y`), else `chip.direction_conflict`; a signal pin with no direction is
+`chip.pin_direction_unknown`. Every `INPUT` core terminal is driven by
+`connects`, a tie or `cell_overrides`, else `chip.core_terminal_floating`.
+
+Power, before any strap or ERC alias exists:
+
+- each `pads[]` entry of a domain has `rail` equal to its cell's `feeds`, and
+  the cell's role equal to `rail_roles[rail]`;
+- each domain has a pad on a power rail and one on a ground rail
+  (`chip.domain_missing_supply`, `chip.domain_missing_ground`);
+- each `supplies[]` entry is fed by a pad of this domain for its own rail, or
+  names a `fed_by` rail of the **same role** that such a pad feeds. A role
+  mismatch (`VDD` fed by `DVSS`) is `chip.feed_role_mismatch`; no such pad is
+  `chip.supply_unfed`;
+- no `net` name serves rails of both roles (`chip.feed_role_mismatch`), and a
+  fed rail and its feeder do not carry two names
+  (`chip.supply_net_conflict`);
+- every `joins` pair of a domain's pad cells is declared as that `fed_by` tie
+  (`chip.rails_not_separable`); domains whose ground rails are common across
+  breakers name one ground net (`chip.supply_net_conflict`).
+
+Output: the envelope, and the socket descriptor per block slot that
+`interface` also writes.
 
 ### 6.2 `ring` (new: `chip_ring.py`, `chip_def.py`, `chip_netlist.py`)
 
-Places each assigned cell so that its pad-terminal port centre lands on the
-slot's `center_um`, with the pad facing the die edge and the core terminals
+Places each assigned cell so that its bond-landing centre (section 3.2) lands
+on the slot's `center_um`, with the pad facing the die edge and the core terminals
 facing the core; orientation is derived from the LEF port rectangle, not
 stored (the four tokens per side are confirmed against YosysHQ `padring` in
 Phase 2, which is the oracle for this stage). Fills each gap between
@@ -527,23 +712,27 @@ its output is round-tripped through `read_routed_def` in the stage's tests.
 For each occupied block slot writes the socket descriptor (`klt.socket/1`:
 `outline` = the slot's `outline_um`, `pins[]` = the block's pins at their
 positions in the slot frame, each with `direction`/`use` from the pad or
-supply it lands on) and `<slot>.def` (`DIEAREA` = the outline, the block's
+supply it lands on) and `<slot>.def`. The pin names come from the request's
+`connects` and `supplies` and the direction from the pad cell's data terminal,
+so this stage reads no block layout or socket. `<slot>.def` holds `DIEAREA` (the outline), the block's
 pins as `PINS` with the geometry the ring stage gave the matching core
-terminal, the slot's `blockages_um` as `BLOCKAGES`). `klt lef-abstract`
+terminal and the slot's `blockages_um` as `BLOCKAGES`. `klt lef-abstract`
 then produces the block LEF the assembly reads beside the I/O LEFs. The
 block's own stream is not touched; a block is drawn to fit the DEF, and
 `klt socket-check` is what says whether it does.
 
 ### 6.4 `assemble` (new: `chip_assemble.py`; wraps the DEF merge, `klt fill`)
 
-Writes one integrated `<name>.def`: the padring as a component, one
+Requires every block's hash-pinned `layout` and `socket`, and a passing
+`check` (no strap is drawn for an unvalidated feed). Writes one integrated
+`<name>.def`: the padring as a component, one
 component per block, unrotated, at its slot's outline lower left (the block's
 socket outline lower left lands there, so a stream whose own bbox starts
 off-origin, as both gallery blocks' do, is placed by its contract and not by
 its bounding box); the nets that join each pad's core terminals to the block
-pins and tie-offs; the supply nets; and, per `fed_by`, one strap joining the
-two rails at the domain's pad, labelled with the supply net and reported in
-`rail_ties[]`. The GDS is produced only by reading that DEF back
+pins and tie-offs; the supply nets; and, per `fed_by`, the tie, reported in
+`rail_ties[]`: a strap at the domain's pad, labelled with the supply net, only
+where no pad cell already `joins` the pair. The GDS is produced only by reading that DEF back
 with `read_routed_def` and the LEFs (`klt lef-abstract` for the padring and
 each block, the foundry LEFs for the I/O cells) and copying each hierarchy in
 with `copy_tree`, exactly the `klt place-and-route --from-def` path. Each
@@ -573,14 +762,16 @@ touching is not); every block pin on its pad's net, traced through the
 top-level metal by the same extraction LVS uses (`chip.pin_reaches_wrong_pad`
 names both ends); the padring seams and ring again; `klt interface-check`
 between each block and the padring at the placement. Then `klt fill` on the
-core area writes `<name>.gds`; LVS reads the unfilled assembly, DRC the
-filled one, so fill is kept out of the compare by construction rather than by
-flattening the padring as the prior art does.
+core area writes `<name>.gds`, the delivered stream. `klt fill` draws on the
+`<Layer>_Dummy` datatype (4), which the extraction deck does not read as a
+conductor, so signoff compares that file and needs no unfilled stand-in.
 
 ### 6.5 `signoff` (wraps `klt drc`, `klt lvs`, `klt erc`, `klt power`, `klt signoff`)
 
 Section 7 has the LVS; section 8 the electrical checks. DRC: `klt drc
---deck gf180mcu` on the filled `<name>.gds`; violations whose `source_path`
+--deck gf180mcu` on the delivered `<name>.gds`, the same file LVS and ERC
+read: the stage records its `layout_sha256`, and a report whose input hash
+differs is `chip.input_hash_mismatch`. Violations whose `source_path`
 lies inside an I/O library cell are graded by the `foundry_cell_exceptions`
 records the stage writes for any cell that failed alone, never waived
 silently; every other violation is a finding with its box. The stage writes
@@ -588,67 +779,88 @@ a `klt signoff` manifest for the chip and the verdict is that manifest's.
 
 ## 7. Chip-level LVS with no netlist repair
 
-**Reference.** `assemble` writes `<name>.spice` from the request alone:
-`.SUBCKT <name> <ports>`; one `X` card per pad slot instantiating its I/O
-cell's stub, one per block instantiating the block's own reference top with
-its pins on the nets the request names, the supply nets per domain. The I/O
-stubs are pin-only sub-circuits generated from the description's terminal
-lists (`PU PD PAD Y DVDD DVSS VDD VSS` for `in_c`, in the library Verilog's
-order) and written to `<name>_io_stubs.spice`; the foundry device-level
-`gf180mcu_fd_io.spice` is deliberately not in the compare (below). A block
-without a `reference` is a pin-only stub too. Net names are the request's,
-so a mismatch report names the pad slot and the block pin, not `$17`.
+**Reference.** `assemble` writes `<name>.spice` from the request and the ring
+result: `.SUBCKT <name> <ports>`; one `X` card per pad slot instantiating its
+I/O cell's stub, one per placed `cor`, `fill10` and `fill5`, and one per block
+instantiating the block's own reference top with its pins on the nets the
+request names. A `fed_by` rail and its feeder are one net. The stubs are
+pin-only sub-circuits generated from the description's terminal lists
+(`PU PD PAD Y DVDD DVSS VDD VSS` for `in_c`, in the library Verilog's order;
+`DVDD DVSS VDD VSS` for the corner and fillers) and written to
+`<name>_io_stubs.spice`; the foundry device-level `gf180mcu_fd_io.spice` is
+deliberately not in the compare (below). A block without a `reference` is a
+pin-only stub too. Net names are the request's, so a mismatch report names the
+pad slot and the block pin, not `$17`.
 
-**Layout.** `klt lvs` with `layout.file` = the unfilled assembly,
-`layout.abstract_cells` = the explicit list of I/O cell names instantiated
-(`gf180mcu_fd_io__in_c`, …, never `gf180mcu_fd_io__*`), and
-`layout.abstract_cell_lef` = the library's LEF paths. Each I/O cell is
-therefore a black box on both sides, compared on its pins by name; a block
-with a `reference` is compared at device level; one without is a black box
-too. The default engine is the curated `klayout` deck, which is what both
-gallery blocks were verified with; `klayout-runset` is an option.
+**Layout.** `klt lvs` with `layout.file` = the delivered `<name>.gds`,
+`layout.abstract_cells` = the explicit list of cells given a stub
+(`gf180mcu_fd_io__in_c`, `…__cor`, `…__fill10`, `…__fill5`, …, never
+`gf180mcu_fd_io__*`), `layout.abstract_cell_lef` = their LEF paths,
+`layout.top_cell_pins: true`, `options.keep_extracted: true` and
+`options.strict_top_level_pin_count: true`. Each listed cell is a black box on
+both sides, compared on its pins by name; a block with a `reference` is
+compared at device level; one without is a black box too.
+
+**Engine.** Signoff uses the curated `klayout` engine only, which both gallery
+blocks were verified with. `klayout-runset` retains no extracted netlist and
+its `net_correspondence` rows name no circuit, so it cannot show port identity;
+it may be run as a non-gating cross-check. The request has no engine field.
 
 **Why the foundry I/O netlist stays out.** The foundry `.spice` describes
 the pad's transistors. Comparing device-level pads against pin-only layout
 boxes cannot match, and the alternative, extracting the pads to devices,
 compares pad interiors the chip did not draw. The report discloses the
-boundary: `abstracted_cells[]` lists every I/O cell type with its instance
-count and expected ports, and the verdict carries `pad_interiors_verified:
-false`. The same limit is documented for `layout.abstract_cells` today
-("Pad interiors are unverified"). On the runset engine a swap between
-topologically equivalent parent nets can still match unless
-`options.abstract_cell_name_binding` binds the labelled nets, so the stage
-sets it there; on the curated engine an abstracted cell's pins are already
-compared by name, and every chip-level net carries its request name.
+boundary: `abstracted_cells[]` lists every abstracted cell type with its
+instance count and expected ports, and the verdict carries
+`pad_interiors_verified: false`. The same limit is documented for
+`layout.abstract_cells` today ("Pad interiors are unverified").
 
-**Limits carried from the existing verb, and how the stage stays inside
-them.** `klt lvs` documents that a wildcard over this library catches
-`fill1`, whose 36 `DVDD` labels span 12 disconnected conductors, and stops
-the compare; hence the explicit list. Fillers, breakers and the corner are
-not abstracted and not compared; they carry no chip net.
+**Which cells, measured.** The corner, `fill10` and `fill5` extract devices
+(358, 32, 70), so leaving them flattened against a reference without them
+cannot match. A test ring of `cor`, two `fill10` and one `fill5`, all
+abstracted, is `match`; so is one of `cor`, `fill10` and `in_c` with a top-cell
+label on the pad landing, which exports that port. `fill1`, `fillnc` and the
+breakers extract no device and stay flattened. `klt lvs` documents that a
+wildcard over this library catches `fill1`, whose 36 `DVDD` labels span 12
+disconnected conductors, and stops the compare; hence the explicit list.
 
-**A missing port.** Three cases, each a failure with a location, and no
-code path that edits an extracted netlist:
+**Supply pads tie the core rails.** A test ring with `dvdd` and `dvss`
+extracts `VDD` with `DVDD`, and `VSS` with `DVSS`, as one net each, abstracted
+or flat. That is the metal of section 5, not an extraction error: the
+reference names each tied pair as one net, which the `check` rules guarantee
+the request has declared.
+
+**Port identity.** `assemble` labels each port (every pad net and supply net)
+once, in the top cell: pad nets on the bond landing, supplies on their rail.
+The stage reads the pins of the `.SUBCKT <name>` line in the netlist `klt lvs`
+retained (`environment.extracted_netlist`): the top circuit, and nothing else.
+`net_correspondence` is not used for this, because its `pin: true` rows include
+child circuits' pins (a `LEAF.PAD` row would hide a missing top `PAD`). A port
+is found only when a top pin is named exactly it. Two labels on one conductor
+extract as a single pin with a joined name (`.SUBCKT TOP PAD|RET`), so both
+ports are missing, each with `merged_into`. This check is independent of the
+compare's `status`, which can be `match` with a top port short.
 
 | Case | Where it shows | What the stage reports |
 | --- | --- | --- |
-| A chip-level port (a pad net) has no pin on the extracted top circuit: its label is absent, or extraction merged it into another net | `net_correspondence` has no `pin: true` row for it; `mismatches[]` has a `net` entry | `chip.lvs.missing_port` `{port, slot, cell, instance, expected_net, merged_into: null\|net}` |
-| An abstracted I/O cell lacks a port the stub names, or has one the stub does not | runset engine: `abstract_cell.missing_port` / `abstract_cell.unexpected_port`, which name the cell and port in `details`; curated engine: a compare mismatch on that cell's circuit | passed through with the slot added; `status: fail` |
+| A chip-level port has no top pin of its own name: label absent, or merged into another net | the extracted top circuit's pin list | `chip.lvs.missing_port` `{port, slot, cell, instance, expected_net, merged_into: null\|net}` |
+| An abstracted cell lacks a port the stub names, or has one the stub does not | a compare mismatch on that cell's circuit | passed through with the slot added; `status: fail` |
 | A block's pin is not a top-level pin of the block's extracted circuit | the block's own `klt lvs` mismatch (its reference and layout disagree) | `chip.block_lvs` naming the block and pin; the block is not signoff-clean and the chip cannot be either |
 
-`ports_expected` is the request's pad nets plus supply nets; `ports_found`
-is the `pin: true` rows; `ports_missing` is the difference, and any entry
+`ports_expected` is the request's pad nets plus supply nets; `ports_found` is
+the top circuit's pin names; `ports_missing` is the difference, and any entry
 fails the stage. The prior art's runner restores ports Magic dropped with
 zero-ohm resistors before Netgen compares; documented and practical, but it
-compares a netlist that is not what was extracted. Here the extracted
-netlist is the only layout-side input, and `verdict.workarounds` is `[]`.
+compares a netlist that is not what was extracted. Here the extracted netlist
+is the only layout-side input, and `stage_result.workarounds` is `[]`.
 
 ## 8. Electrical checks at chip level
 
 | Check | How | Failure |
 | --- | --- | --- |
 | Every domain has a supply and a ground pad | request-level in `check`: each domain's `pads[]` has one pad on a power rail and one on a ground rail | `chip.domain_missing_ground` / `chip.domain_missing_supply` |
-| Every supply rail is one island per domain, and reaches its pad | `klt erc` on the unfilled assembly with a generated supply spec: one `nets[]` entry per domain net (`kind: supply`, `same_net_as` for a block pin name that differs from the domain net and for each `fed_by` tie), stackup from the PDK; `erc.unconnected_net` and `erc.supply_short` become findings with the rail and the slot | `chip.supply_unfed`, `chip.supply_island_unconnected` |
+| A rail is fed only from a pad of its own polarity | the power rules of section 6.1, in `check` | `chip.feed_role_mismatch` |
+| Every supply rail is one island per domain, and reaches its pad | `klt erc` on the delivered `<name>.gds` with a generated supply spec: one `nets[]` entry per domain net (`kind: supply`, `same_net_as` for a block pin name that differs from the domain net and for each `fed_by` tie that passed `check`), stackup from the PDK; `erc.unconnected_net` and `erc.supply_short` become findings with the rail and the slot | `chip.supply_unfed`, `chip.supply_island_unconnected` |
 | Every pad reaches its block pin | from the extracted netlist (section 7): the net of each `connects` pin also holds that pad's core terminal | `chip.pin_reaches_wrong_pad` / `chip.pad_unconnected` |
 | ESD paths exist | each signal and analog pad instantiates a cell whose description lists ESD structures, and that cell's `klt cell-hash` in the assembly equals the library's bare-cell hash | `chip.esd_structure_missing` / `chip.esd_cell_modified` |
 | Pad current within the cell's limit | each `pads[].current` against the cell's `pad_current`; then, optionally, `klt power` with `current_a` per pad net on the pad-to-core wiring for the metal's own `current_limit_a_per_um` | `chip.pad_current_exceeded` `{slot, cell, declared_ma, limit_ma, limit_kind}` / `chip.pad_current_unknown` |
@@ -675,6 +887,9 @@ which value their flow uses. The example file records the `blocks.data`
 values and lists the four in `notes`; Phase 3's acceptance is that the
 table passes our consistency pass or the differences are listed, which it
 does by construction.
+
+The 18 slots are alternatives, not one simultaneous floorplan: EH and CH both
+start at (350, 1475) and own W12–W16, and a request picks one (section 3.4).
 
 A single-project chip is the simplest request: one block slot with every
 pad slot it needs, one domain, no breakers beyond the first and last pad.
@@ -711,24 +926,26 @@ under the 0.10.10 deck), `gf180-sar-adc` and `gf180-rcosc` (not DRC clean),
 `gf180-riscv-soc`, whose `soc_top` is 2940 × 1960 µm in a 49 MB stream with
 341,065 instances: it nearly fills the Chipathon die and is named here as the
 scale case, not the committed example. The end-to-end request puts both
-blocks in one domain, `vref`, `CTAT` and `PTAT` on analog pads, `RESETn` on
-a signal_in pad.
+blocks in one domain, with `vref`, `CTAT` and `PTAT` on analog pads. `RESETn`
+is the block's push-pull output, so it goes on a `signal_out` pad with `cell:
+gf180mcu_fd_io__bi_t`: the block pin drives `A`, `OE` is 1 and `IE` 0 (the
+mode's ties), and the pad drives the package pin.
 
 ## 11. Reuse plan
 
 | Missing piece (epic) | Decision | Wraps or extends | Limits carried |
 | --- | --- | --- | --- |
-| I/O library description and loader | **new** `io_library.py` | `pdk.find_pdk`, `list_hard_macro_libraries` (view dirs), `lef_header.parse_lef_header` / `parse_lef_macro_pin_ports`, `liberty_parse` | LEF has no current or ESD; Liberty `drive_current` is a drive strength on two cells; no rating in the open PDK; pad geometry from LEF is the port bounding box, one point per port |
+| I/O library description and loader | **new** `io_library.py` | `pdk.find_pdk`, `list_hard_macro_libraries` (view dirs), `lef_header.parse_lef_header` / `parse_lef_macro_pin_ports`, `liberty_parse` | LEF has no current or ESD; Liberty `drive_current` is a drive strength on two cells; no rating in the open PDK; pad geometry from LEF is one box per `RECT`, selected by the access rules of section 3.2 |
 | Pad-ring generator | **new** `chip_ring.py`, `chip_def.py`, `chip_netlist.py` | `klt seam-check` (rails continuous across abutments), `klt ring-check` (closed) | pad positions must equal `padring`'s on the same die (Phase 2 oracle); DEF writer round-tripped through `read_routed_def` |
 | Chip description format | **new** schemas in section 3 | `docs/json-contract.md` envelope, exit codes, `--check`/`--rerun` provenance | published to `docs/schemas/` only when the verb ships |
 | Assignment of pins to pads | **new**, in `check` | | explicit `connects`; nothing inferred from order; `cell_overrides` for tie-offs, nothing synthesised |
 | Interface DEF per block | **new** DEF writer + socket writer | `docs/schemas/socket.schema.json`, `klt socket-check` (JSON descriptor only, no DEF input today), `klt lef-abstract` | `socket-check` never emits LEF and reads no DEF; both are added beside it, not to it |
 | Assembly of several finished layouts with renaming | **new** `chip_assemble.py`; one integrated DEF | `place_and_route_gds_merge.read_routed_def` (the `klt place-and-route --from-def` engine) for DEF to GDS; `copy_tree` across layouts for dbu conversion | `klt gen-compose` not used for chip wiring: it composes generated cells and routes two-pin nets (bundles as trees) between request-declared ports; its pre-existing-cell form `{gds_path, cell_name, ports, bbox_um}` is the port shape reused |
-| Chip-level netlist | **new** writer in `assemble` | `klt lvs`' request conventions (`reference.pin_order_files` order, `layout.abstract_cells`, `layout.abstract_cell_lef`, `options.abstract_cell_name_binding`) | pad interiors unverified; explicit cell list, never a wildcard (`fill1`'s split DVDD conductor) |
+| Chip-level netlist | **new** writer in `assemble` | `klt lvs`' request conventions (`reference.pin_order_files` order, `layout.abstract_cells`, `layout.abstract_cell_lef`, `layout.top_cell_pins`) | pad interiors unverified; explicit cell list, never a wildcard (`fill1`'s split DVDD conductor) |
 | Early checks | **new** `chip_check.py` | `klt socket-check`, `klt precheck`, `klt interface-check`, `klt seam-check`, `klt ring-check` | seconds, before assembly, each finding with a box |
-| Fill | **reuse** `klt fill --pdk gf180mcu --extent <core>` | `fill.py` | chip-level fill is what the canary ring still lacks under the PDK deck; LVS reads the unfilled view |
+| Fill | **reuse** `klt fill --pdk gf180mcu --extent <core>` | `fill.py` | chip-level fill is what the canary ring still lacks under the PDK deck; LVS reads the filled stream |
 | DRC | **reuse** `klt drc --deck gf180mcu` | `klt cell-hash`, `klt signoff` `foundry_cell_exceptions` | stock `fillnc` fails alone (81); graded by hash-pinned exception or not used |
-| LVS | **reuse** `klt lvs` (section 7) | `lvs_abstract_cells.py` (curated), `lvs_runset_abstract.py` (runset) | no repair exists; `workarounds: []` |
+| LVS | **reuse** `klt lvs` (section 7) | `lvs_abstract_cells.py` (curated engine) | curated engine only for signoff; supply pads tie the core rails; no repair exists |
 | Electrical | **reuse** `klt erc`, `klt power` | generated supply spec; per-pad `current_a` | `klt erc` is supply-island continuity, not current; `klt power` EM needs a routed grid spec and is optional in Phase 5 |
 | Determinism | **reuse** `klt diff` between two rebuilds | | |
 
@@ -739,12 +956,12 @@ Each phase is falsifiable on its own. Sizes are the epic's and may move.
 | Phase | Depends on | Acceptance |
 | --- | --- | --- |
 | 1 design note (this) | none | this document answers the seven items of #11382; `ROADMAP.md` lists chip assembly under **Later** and **Not planned** is unchanged |
-| 2a I/O library description and loader | 1 | `klt chip check` on the shipped `gf180mcu_fd_io` description reports 14 cells with LEF-derived sizes and pins; `pad_current` 24 mA and 16 mA read from Liberty with `limit_kind: "liberty_drive_current"` and `null` for `asig_5p0`; ESD sub-cells per cell as in section 5; a description naming a cell with no LEF macro fails naming it; a `core_terminals` entry that is not a `SIGNAL` pin fails naming cell and pin |
-| 2b ring generator | 2a | from the Chipathon die file and a five-pin request, `klt chip ring` writes GDS, DEF and netlist; every pad centre equals the `padring` DEF's for that slot within 0.005 µm; `klt seam-check` passes on all four sides; `klt ring-check` finds one closed annulus; breakers appear only at domain boundaries; each gap equals its fillers' widths exactly; a gap with a remainder fails naming side and width; the DEF re-read through `read_routed_def` reproduces every component origin |
-| 3 block interface | 1 (2a for the LEF) | `klt chip interface` writes socket and DEF for each occupied slot; `klt socket-check` passes `bandgap_top` and `temp_por_top` against their sockets and fails a block enlarged by 1 µm with `outline`; DEF pin positions equal the ring result's core terminals; the Chipathon die file passes the consistency pass or lists the four slot differences |
-| 4a placement, renaming, wiring | 2b, 3 | two blocks sharing a cell name assemble: a shared subtree is kept, a differing one is renamed in both and reported, and each block's µm bounding box is unchanged; two blocks in one slot fail `chip.block_overlap` with the intersection box and both ids; `klt diff` of two rebuilds is equal |
-| 4b early checks with planted faults | 4a | each fault of section 4 fails with a location: overlapping blocks, swapped pin pair, missing ground pad, duplicate cell name (reported rename), pad wired to nothing; all of `check` and the assembly's early checks run in under 10 s on the demo chip with no DRC or LVS |
-| 5a chip-level LVS and electrical checks | 4a | `klt lvs` on the assembled demo chip matches with no file written between extraction and compare (the stage's own outputs prove it); deleting one pad label yields `chip.lvs.missing_port` naming slot and port; a current above `drive_current` yields `chip.pad_current_exceeded`; a signal pad on a cell with no ESD structure yields `chip.esd_structure_missing`; a severed VSS stripe yields `chip.supply_island_unconnected` naming the rail |
+| 2a I/O library description and loader | 1 | `klt chip check` on the shipped `gf180mcu_fd_io` description reports 14 cells with LEF-derived sizes and pins; `pad_current` 24 mA and 16 mA read from Liberty with `limit_kind: "liberty_drive_current"` and `null` for `asig_5p0`, `dvdd`, `dvss` (their `drive_current` is 0); each pad-bearing cell yields one bond landing centred at (37.5, 32), and a landing rule matching none or two fails naming the cell; `dvdd` and `dvss` report their `joins`, and a `joins` the stream does not show fails; ESD sub-cells per cell as in section 5; a description naming a cell with no LEF macro fails naming it; a `core_terminals` entry that is not a `SIGNAL` pin fails naming cell and pin |
+| 2b ring generator | 2a | from the Chipathon die file and a five-pin request, `klt chip ring` writes GDS, DEF and netlist; selecting slot EH succeeds, selecting CH succeeds, selecting both fails; every pad centre equals the `padring` DEF's for that slot within 0.005 µm; `klt seam-check` passes on all four sides; `klt ring-check` finds one closed annulus; breakers appear only at domain boundaries; each gap equals its fillers' widths exactly; a gap with a remainder fails naming side and width; the DEF re-read through `read_routed_def` reproduces every component origin |
+| 3 block interface | 1 (2a for the LEF) | `klt chip interface` writes socket and DEF for each occupied slot from a request with no `layout` or `socket`; `klt socket-check` passes `bandgap_top` and `temp_por_top` against their sockets and fails a block enlarged by 1 µm with `outline`; DEF pin positions equal the ring result's core terminals; the Chipathon die file passes the consistency pass or lists the four slot differences |
+| 4a placement, renaming, wiring | 2b, 3 | two blocks sharing a cell name assemble: a shared subtree is kept, a differing one is renamed in both and reported, and each block's µm bounding box is unchanged; two blocks in one slot fail `chip.block_overlap` with the intersection box and both ids; a `layout` with no hash, or a replaced GDS, is refused; `klt diff` of two rebuilds is equal |
+| 4b early checks with planted faults | 4a | `VDD.fed_by = DVSS` fails `chip.feed_role_mismatch` with no strap written, `VDD` kept apart from `DVDD` on stock pads fails `chip.rails_not_separable`, and a block output on a `signal_in` pad fails `chip.direction_conflict`; each fault of section 4 fails with a location: overlapping blocks, swapped pin pair, missing ground pad, duplicate cell name (reported rename), pad wired to nothing; all of `check` and the assembly's early checks run in under 10 s on the demo chip with no DRC or LVS |
+| 5a chip-level LVS and electrical checks | 4a | `klt lvs` on the assembled demo chip matches with no file written between extraction and compare (the stage's own outputs prove it); a ring containing the corner and both device-bearing fillers is compared; deleting one pad label yields `chip.lvs.missing_port` naming slot and port; a reference top exporting `PAD RET` against a layout whose top exports only `RET` while a child has a pin `PAD` yields `ports_missing: [PAD]`, and two labels on one net yield it with `merged_into`; a conductor removed from the delivered GDS fails, and `layout_sha256` equals the DRC input's; a current above `drive_current` yields `chip.pad_current_exceeded`; a signal pad on a cell with no ESD structure yields `chip.esd_structure_missing`; a severed VSS stripe yields `chip.supply_island_unconnected` naming the rail |
 | 5b end-to-end example | 2b, 3, 4a, 5a | `examples/chip/` builds the bandgap + temp-por chip from one committed request on a clean checkout; `klt drc` and `klt lvs` are clean on it; two rebuilds are `klt diff`-equal |
 | 6 second PDK | 2a for the ring; 5b for a chip | a sky130 ring builds from a new `sky130_fd_io` description and die file with no change under `src/`; the `gf180-io-ring` canary's cells load through `source.kind: "stream"` |
 
