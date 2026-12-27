@@ -15923,7 +15923,7 @@ warning per excluded model the netlist instantiates:
 | `model` | The excluded model, as the variant's LVS deck names it. |
 | `instances` | The netlist's instance names (its own spelling) that instantiate it, in file order. |
 | `option` / `selected` / `required` | The deck option that decides the model (`poly_res`), the value the variant selects (`1k`) and the value(s) that build the model (`["2k"]`). |
-| `evidence` | The variant-owned artifacts the judgement rests on, relative to the variant directory (never a host path): the file that selects the option value, then each rule deck that declares the model's `extract_devices` entry. |
+| `evidence` | The variant-owned artifacts the judgement rests on, relative to the variant directory (never a host path): the file that selects the option value, then each rule deck that declares the model's `extract_devices` entry. A deck outside the variant directory reads `$PDK_ROOT/...`; one outside the PDK root has no reportable path and reads `<outside $PDK_ROOT>/<file name>`. |
 | `source` | Always `pdk_lvs_runset`: the evidence is the variant's LVS runset, not a table in `klt`. |
 
 The warning rides the request's resolved form into **`--dry-run`** (JSON
@@ -15997,10 +15997,15 @@ both statically — parsed or matched, never imported, executed or evaluated:
    constant it writes beyond binding it (`option_value_rewritten`): the value
    reaching the `case` is then not the one selected.
 
-   With a runner present, the deck read must be the one it launches, or the
-   capability is `unknown` (`runset_not_paired`): every runset file its strings
-   name must be that deck. A runner that names none, or computes a name, is
-   paired only when the deck is the one `.lvs` file in its directory.
+   With a runner present, the deck read must be the one it launches, by path,
+   or the capability is `unknown` (`runset_not_paired`): every `-r` argument of
+   the runner must resolve to that file. It is read after a `-r` in a command
+   string or f-string, or as the element after `"-r"` in an argument list, and
+   followed through literals, `os.path` and `pathlib` joins anchored on
+   `__file__`, a name assigned once and a parameter at each call. A relative
+   path is taken as beside the runner. A same-named deck in another directory,
+   an argument built any other way, or a runner with no `-r` to read is not
+   paired.
 
 Every `extract_devices` in the closure must have the
 `extract_devices(constructor('<model>', ...` shape; any other may declare any
@@ -16063,8 +16068,11 @@ identifier is left unjudged when a visible `.model` shares the parameter's
 name, when the parameter is declared only inside `.if`, or when no value
 precedes it and the netlist has an `.include`/`.lib` that could declare it (a
 visible `.model` does not settle that: ngspice takes the parameter). In a
-request, the same holds when no value precedes it and a top-level `.param` of
-`models.param_file` or of a selected `models.lib` section declares it. The
+request, the same holds when no value precedes it and every corner's deck
+declares it as a top-level `.param`, in `models.param_file` or in a `models.lib`
+section that corner selects; one corner that leaves it undeclared instantiates
+the model, and the finding stands. A `.csparam` is a control-language constant
+that no card reads, so it never makes an identifier a value. The
 parentheses and commas around a primitive card's nodes are not part of them
 (`R1 (in 0) model`).
 A card inside `.if` … `.endif` is never called

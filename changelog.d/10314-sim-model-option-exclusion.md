@@ -11,7 +11,8 @@
   statically, never a table in `klt` — scans the request's netlist for the
   models it instantiates, and emits one report-level `model_option_excluded`
   warning per excluded model (`variant`, `model`, `instances`, `option`,
-  `selected`, `required`, variant-relative `evidence`). The warning is in
+  `selected`, `required`, variant-relative `evidence`; `$PDK_ROOT/...` for a
+  deck the variants share). The warning is in
   `--dry-run` (JSON `diagnostics[]` and a text `diagnostic:` line) and in the
   real report's top-level `diagnostics[]` on every backend, and never changes
   a corner's status. `options.fail_on_diagnostic` / `--fail-on-diagnostic`
@@ -28,4 +29,5 @@
   mapping not shown to become the runner's `-rd` flags, an unattributed
   `extract_devices`, a class declared only behind a guard, a deck include
   behind a condition, conflicting deck defaults, a deck that overwrites its own
-  option and a runset the runner is not shown to launch are likewise unknown.
+  option and a runset the runner is not shown to launch by path are likewise
+  unknown.

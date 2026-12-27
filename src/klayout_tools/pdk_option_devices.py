@@ -38,7 +38,8 @@ only for a variant with no runner, or a runner whose ``-rd`` flags are traced
 and that never names the option. A
 runset with an included file that is missing or unreadable is unknown as a
 whole (:mod:`klayout_tools.pdk_option_closure`), as is one the runner is not
-shown to launch: its switches say nothing about another file's branches. A
+shown to launch by path (:mod:`klayout_tools.pdk_option_launch`): its switches
+say nothing about another file's branches. A
 variant nobody named -- :func:`~klayout_tools.pdk.find_pdk` picking the first of
 several installed ones by sort order -- is evidence of nothing, so it is unknown
 too.
@@ -102,7 +103,8 @@ def option_device_families(pdk: dict[str, Any] | None) -> dict[str, Any]:
     ``excluded`` is filled only for a ``known`` option, whose selected value
     the deck lists; ``undecided`` only for an ``unknown`` one -- the models it
     controls, which the variant may or may not build. Paths are relative to
-    the variant directory, so the payload never carries a host path.
+    the variant directory (``$PDK_ROOT/...`` for a deck outside it), so the
+    payload never carries a host path.
     """
     pdk = pdk or {}
     variant = pdk.get("variant")
@@ -120,8 +122,8 @@ def option_device_families(pdk: dict[str, Any] | None) -> dict[str, Any]:
     runner_file = _runner_file(klayout_dir)
     deck_file = lvs_deck_file(variant=variant, root=root)
     sources = {
-        "runner": _relative(runner_file, variant_dir),
-        "deck": _relative(deck_file, variant_dir),
+        "runner": _relative(runner_file, variant_dir, root),
+        "deck": _relative(deck_file, variant_dir, root),
     }
     if deck_file is None:
         return _unknown("no_lvs_deck", variant, sources)
@@ -129,16 +131,13 @@ def option_device_families(pdk: dict[str, Any] | None) -> dict[str, Any]:
     runner = (
         Runner() if runner_file is None else read_runner(_read(runner_file), variant)
     )
-    # The runner's switches are evidence only about the runset it launches.
-    if runner_file is not None and not _launches(runner, deck_file):
-        return _unknown("runset_not_paired", variant, sources)
     decks, complete = runset_closure(deck_file)
     # A file that was not read may declare any class anywhere, so neither
     # "excluded" nor "built" can be shown from the rest.
     if not complete:
         return _unknown("incomplete_lvs_deck", variant, sources)
     families = deck_families(
-        [(code, _relative(path, variant_dir) or "") for path, code in decks]
+        [(code, _relative(path, variant_dir, root) or "") for path, code in decks]
     )
     if not families:
         return _unknown("no_option_families", variant, sources)
@@ -148,6 +147,9 @@ def option_device_families(pdk: dict[str, Any] | None) -> dict[str, Any]:
     options = [_option_entry(key, families[key], runner) for key in sorted(families)]
     if all(entry["status"] == STATUS_UNKNOWN for entry in options):
         return _unknown("no_resolved_option", variant, sources, options)
+    # The runner's switches are evidence only about the runset it launches.
+    if runner_file is not None and not _launches(runner, runner_file, deck_file):
+        return _unknown("runset_not_paired", variant, sources)
     return {
         "status": STATUS_KNOWN,
         "reason": None,
@@ -205,27 +207,24 @@ def _runner_file(klayout_dir: str) -> str | None:
     return None
 
 
-def _launches(runner: Runner, deck_file: str) -> bool:
-    """Whether the runner is shown to launch ``deck_file``: it names that
-    runset and no other, or it names none or computes one and the directory
-    holds no other it could mean."""
-    deck = os.path.basename(deck_file)
-    if runner.runsets and "" not in runner.runsets:
-        return runner.runsets == {deck}
-    beside = {
-        name for name in os.listdir(os.path.dirname(deck_file)) if name.endswith(".lvs")
-    }
-    return runner.runsets <= {"", deck} and beside == {deck}
+def _launches(runner: Runner, runner_file: str, deck_file: str) -> bool:
+    """Whether every ``-r`` the runner is read to pass is ``deck_file``, by
+    path: a runset of the same name in another directory is another runset."""
+    deck = os.path.relpath(deck_file, os.path.dirname(runner_file))
+    return runner.launches == {deck.replace(os.sep, "/")}
 
 
-def _relative(path: str | None, variant_dir: str) -> str | None:
-    """``path`` relative to the variant directory, POSIX separators."""
+def _relative(path: str | None, variant_dir: str, root: str) -> str | None:
+    """``path`` relative to the variant directory, POSIX separators. A file
+    the variants share is named from ``$PDK_ROOT``; one outside the PDK root
+    has no name a report may carry and is marked as such."""
     if path is None:
         return None
-    relative = os.path.relpath(path, variant_dir)
-    if relative.startswith(os.pardir):
-        return os.path.basename(path)
-    return relative.replace(os.sep, "/")
+    for base, prefix in ((variant_dir, ""), (root, "$PDK_ROOT/")):
+        relative = os.path.relpath(path, base)
+        if relative.split(os.sep, 1)[0] != os.pardir:
+            return prefix + relative.replace(os.sep, "/")
+    return f"<outside $PDK_ROOT>/{os.path.basename(path)}"
 
 
 def _read(path: str | None) -> str | None:

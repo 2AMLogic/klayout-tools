@@ -395,13 +395,21 @@ def test_a_comment_line_before_the_first_when_branch_is_skipped(tmp_path):
     assert _option(families, "poly_res")["excluded"]["ppolyf_u_2k_6p0"] == ["2k"]
 
 
-def test_a_rule_deck_outside_the_variant_directory_is_named_by_its_basename(
-    tmp_path,
+@pytest.mark.parametrize(
+    "directory, up, name",
+    [
+        # Shared by the variants: resolvable from the PDK root.
+        ("pdks/common/qualified", 5, "$PDK_ROOT/common/qualified/common_res.lvs"),
+        ("shared", 6, "<outside $PDK_ROOT>/common_res.lvs"),
+    ],
+)
+def test_a_rule_deck_outside_the_variant_directory_is_not_named_inside_it(
+    tmp_path, directory, up, name
 ):
-    """The payload never carries a host path: a file the deck includes from
-    outside the variant directory is reported by its basename alone."""
-    shared = tmp_path / "shared" / "common_res.lvs"
-    shared.parent.mkdir()
+    """The payload never carries a host path, and never names a file in the
+    variant directory that is not there."""
+    shared = tmp_path / directory / "common_res.lvs"
+    shared.parent.mkdir(parents=True)
     shared.write_text(
         "case POLY_RES\n"
         "when '1k'\n"
@@ -413,7 +421,7 @@ def test_a_rule_deck_outside_the_variant_directory_is_named_by_its_basename(
     )
     deck = deck_with().replace(
         "# %include rule_decks/res_extraction.lvs\n",
-        "# %include ../../../../../../shared/common_res.lvs\n",
+        f"# %include {'../' * up}{directory.removeprefix('pdks/')}/common_res.lvs\n",
     )
 
     families = option_device_families(
@@ -424,7 +432,7 @@ def test_a_rule_deck_outside_the_variant_directory_is_named_by_its_basename(
 
     poly = _option(families, "poly_res")
     assert poly["excluded"]["shared_2k"] == ["2k"]
-    assert poly["rule_decks"] == ["common_res.lvs"]
+    assert poly["rule_decks"] == [name]
     assert str(tmp_path) not in str(families)
 
 

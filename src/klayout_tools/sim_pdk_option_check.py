@@ -35,8 +35,8 @@ call, the fixed slot after the nodes of an ``M``/``D``/``Q``/``J``/``Z``
 card, and a bare passive's first non-value token after its two nodes. A
 passive's identifier that names a parameter in scope is a value; one that may
 be either (a visible ``.model`` shares the parameter's name, or no value
-precedes it beside an unfollowed ``.include``, or the request's parameter
-file or model-library sections declare it) is not judged. A card
+precedes it beside an unfollowed ``.include``, or every corner's parameter
+file or model-library sections declare it as a ``.param``) is not judged. A card
 inside ``.if`` is not established as active (conditions are not evaluated), so
 it is never called excluded. Not followed: the
 netlist's ``.include``/``.lib`` closure (a model library is never the design), a model
@@ -68,30 +68,47 @@ CHECK_MODELS_MODE = "check_models"
 
 
 def composed_params(points: Sequence[Any], models_lib: str | None) -> set[str]:
-    """The lower-cased top-level parameters the decks of ``points`` declare
-    around the netlist: ``models.param_file`` and the ``.lib`` sections, with
-    what they include. A subcircuit's own are not visible to the netlist."""
+    """The lower-cased top-level parameters that *every* deck of ``points``
+    declares around the netlist: ``models.param_file`` and the ``.lib``
+    sections, with what they include. A name one corner's deck leaves
+    undeclared names a model there, so it is not a parameter of the request.
+    A ``.csparam`` is a control-language constant, which no card reads, and a
+    subcircuit's own parameters are not visible to the netlist."""
+    contexts = {
+        (point.param_file, tuple(library_sections([point], models_lib, lambda r: r))): 0
+        for point in points
+    }
+    declared: dict[tuple[str, str | None], set[str]] = {}
+    common: set[str] | None = None
+    for param_file, sections in contexts:
+        sources: list[tuple[str, str | None]] = [*sections]
+        if param_file:
+            sources.append((param_file, None))
+        names: set[str] = set()
+        for source in sources:
+            if source not in declared:
+                declared[source] = _top_level_params(*source)
+            names |= declared[source]
+        common = names if common is None else common & names
+    return common or set()
+
+
+def _top_level_params(path: str, section: str | None) -> set[str]:
+    """The ``.param`` names ``path`` (its ``section``) declares outside any
+    ``.subckt``, with what it includes."""
     names: set[str] = set()
     depth = 0
 
-    def visit(path: str, raw: Any, first: int, last: int, joined: str) -> None:
+    def visit(_path: str, raw: Any, first: int, last: int, joined: str) -> None:
         nonlocal depth
         card = joined.strip()
         head = card.split(None, 1)[0].lower() if card else ""
         if head in (".subckt", ".ends"):
             depth += 1 if head == ".subckt" else -1
-        elif head in (".param", ".csparam") and depth == 0:
+        elif head == ".param" and depth == 0:
             names.update(declared_names(card))
 
-    sources: list[tuple[str, str | None]] = [
-        (path, None)
-        for path in dict.fromkeys(point.param_file for point in points)
-        if path
-    ]
-    sources += library_sections(list(points), models_lib, lambda ref: ref)
-    for path, section in sources:
-        depth = 0
-        scan_library_declared_params(path, section, {}, visit)
+    scan_library_declared_params(path, section, {}, visit)
     return names
 
 
@@ -135,13 +152,16 @@ def exclusion_diagnostics(
     excluded model the netlist instantiates, in netlist order. ``overrides``
     is the run's ``netlist_overrides`` report, naming the ``.subckt`` blocks
     removed before simulation; ``outer`` yields :func:`composed_params`.
-    A netlist that names no model costs no read of the variant's runset, and
-    ``outer`` is called only to confirm a finding.
+    A netlist that names no model costs no read of the variant's runset, no
+    variant at all costs no read of the netlist, and ``outer`` is called only
+    to confirm a finding.
 
     Advisory: ``[]`` when the variant's capability is unknown, when no
     variant resolved (``None``) or when the netlist cannot be read -- an
     unreadable input never becomes a claim, and never a failure.
     """
+    if not pdk:
+        return []
     replaced = [entry["name"] for entry in (overrides or {}).get("subckt", ())]
     try:
         scan = _load_instances(netlist_path, replaced)

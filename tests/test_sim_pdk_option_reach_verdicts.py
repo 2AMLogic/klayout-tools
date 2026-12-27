@@ -199,16 +199,23 @@ _DISCARDING = {
 
 _KEEPING = {
     "stored": _launching(
-        f'cmd = f"klayout -b {{{_FLAGS}}}"', "check_call(cmd, shell=True)"
+        f'cmd = f"klayout -b -r {{lvs_file}} {{{_FLAGS}}}"',
+        "check_call(cmd, shell=True)",
     ),
     "shlex": _launching(
-        f'cmd = "klayout -b " + {_FLAGS}', "check_call(shlex.split(cmd))"
+        f'cmd = "klayout -b -r gf180mcu.lvs " + {_FLAGS}',
+        "check_call(shlex.split(cmd))",
     ),
-    "list": _launching(f'check_call(["klayout", "-b"] + {_FLAGS}.split())'),
-    "joined": _launching(f'check_call(" ".join(["klayout", {_FLAGS}]), shell=True)'),
+    "list": _launching(
+        f'check_call(["klayout", "-b", "-r", lvs_file] + {_FLAGS}.split())'
+    ),
+    "joined": _launching(
+        f'check_call(" ".join(["klayout", "-r", lvs_file, {_FLAGS}]), shell=True)'
+    ),
     "either_arm": _launching(
         f"flags = {_FLAGS}",
-        'check_call(f"a {flags}" if CUSTOM else f"b {flags}", shell=True)',
+        'check_call(f"a -r {lvs_file} {flags}" if CUSTOM else f"b {flags}", '
+        "shell=True)",
     ),
 }
 

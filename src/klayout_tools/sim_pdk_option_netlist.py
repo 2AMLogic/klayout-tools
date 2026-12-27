@@ -147,7 +147,7 @@ def _scoped_cards(text: str, names: _Names) -> list[tuple[list[str], _Scope, int
             _declare(scope, card, depth)
         elif head == ".ends":
             scope = scope.parent or scope
-        elif head in (".param", ".csparam"):
+        elif head == ".param":  # not `.csparam`, which no card reads
             _declare(scope, card, depth)
         elif head == ".model" and len(tokens) > 1:
             model = tokens[1].lower()

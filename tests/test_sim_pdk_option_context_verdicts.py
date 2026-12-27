@@ -10,7 +10,7 @@ from __future__ import annotations
 import pytest
 
 from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
-from helpers.pdk_option_fixtures import DECK, RUNNER, deck_with, runner_with
+from helpers.pdk_option_fixtures import DECK, deck_with, runner_with
 from helpers.pdk_option_sim_fixtures import body, request, store
 from klayout_tools import sim
 from klayout_tools.pdk_option_devices import option_device_families
@@ -56,7 +56,7 @@ def _dry_run(tmp_path, *, library, param_file=None, netlist=_PASSIVE):
     "library, param_file",
     [
         (f".lib nom\n.param {_MODEL}=1k\n.endl nom\n", None),
-        (f".lib nom\n.csparam {_MODEL.upper()} = 1k\n.endl\n", None),
+        (f".lib nom\n.param {_MODEL.upper()} = 1k\n.endl\n", None),
         (".lib nom\n.include values.inc\n.endl\n", None),
         (".lib nom\n.endl\n", f".param {_MODEL}=1k\n"),
     ],
@@ -80,6 +80,8 @@ def test_a_parameter_the_composed_deck_declares_does_not_trip_the_gate(
         # visible to a top-level card.
         f".lib hot\n.param {_MODEL}=1k\n.endl\n.lib nom\n.endl\n",
         f".lib nom\n.subckt s a b\n.param {_MODEL}=1k\n.ends\n.endl\n",
+        # A control-language constant gives no card a value.
+        f".lib nom\n.csparam {_MODEL}=1k\n.endl\n",
     ],
 )
 def test_a_library_that_does_not_declare_the_name_keeps_the_finding(
@@ -149,7 +151,7 @@ def _sibling(tmp_path, monkeypatch, runner):
     "runner",
     [
         runner_with(),
-        RUNNER.replace(
+        runner_with().replace(
             'run_check("gf180mcu.lvs", switches)', "run_check(DECK, switches)"
         ),
         runner_with().replace('"gf180mcu.lvs"', 'f"{arguments}.lvs"'),

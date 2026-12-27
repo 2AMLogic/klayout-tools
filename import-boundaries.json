@@ -1137,6 +1137,7 @@
         "klayout_tools.pdk_option_deck",
         "klayout_tools.pdk_option_devices",
         "klayout_tools.pdk_option_flow",
+        "klayout_tools.pdk_option_launch",
         "klayout_tools.pdk_option_ruby",
         "klayout_tools.pdk_option_runner",
         "klayout_tools.pdk_option_trace",

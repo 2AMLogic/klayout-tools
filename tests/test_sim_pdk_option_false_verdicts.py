@@ -166,7 +166,7 @@ def test_instances_the_override_keeps_are_still_reported(tmp_path, monkeypatch):
 #: Module-level code passing the mapping ``s`` to KLayout.
 _FLAGS = (
     'flags = " ".join(f"-rd {k}={v}" for k, v in s.items())\n'
-    'check_call(f"klayout -b {flags}", shell=True)\n'
+    'check_call(f"klayout -b -r gf180mcu.lvs {flags}", shell=True)\n'
 )
 _D_BINDING = '        switches["poly_res"] = "1k"\n        switches["mim_cap"] = "2"\n'
 
