@@ -47,6 +47,14 @@ PROBE_SELECTOR_PREFIX = "probe:"
 LITERAL_SELECTOR_PREFIX = "literal:"
 
 
+class SelectorWarning(str):
+    """A warning about a net selection itself, marked where it is raised.
+
+    A consumer that carries only these (``klt pex``'s merged runset leg,
+    issue #11075) cannot go by the wording: other diagnostics quote layout
+    labels, which may spell a flag. Serializes as a plain string."""
+
+
 @dataclass(frozen=True)
 class ExactNetSelectors:
     """An exact-name list (``--critical-net`` / ``--parasitics-net``) with
@@ -451,7 +459,7 @@ def _report_net_selectors(
 ) -> None:
     if net_selectors is not None:
         parasitics_report.update(net_selectors.echo())
-        warnings.extend(net_selectors.warnings)
+        warnings.extend(map(SelectorWarning, net_selectors.warnings))
 
 
 def _adopt_resolved_net_selectors(
