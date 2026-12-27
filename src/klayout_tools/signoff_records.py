@@ -15,14 +15,13 @@ committed evidence in two:
   recompute the same digest: ``{"attest": "yaml", "select"?}`` binds the
   canonical parse of a YAML document (issue #5862) and ``{"attest":
   "presence"}`` binds existence alone (issue #5615) and pins nothing. A PR
-  that changes a covered file changes exactly that file's line, so PRs on
-  disjoint files merge with plain ``git merge``.
+  that edits the content of an existing member renews that member's line.
+  Edits to distinct members merge when the membership and judgments stay fixed.
 * the **judgment envelope** -- the ordinary ``generic`` envelope with the
   aggregates removed and every per-file ``present`` check moved to the
   records file. What remains (commands, pins, metric and citation checks) is
-  keyed by a stable ``id`` and sorted by it, so entries two PRs each add
-  occupy their own hunks. ``attestation.covered`` lists the members attested
-  (paths only, so it moves only with the inventory), the manifest pin
+  keyed by a stable ``id`` and sorted by it. ``attestation.covered`` lists the
+  member paths after glob expansion. The manifest pin
   ``provenance.input.content_hash`` is the inventory's own hash, and
   ``provenance.input.records`` names the records file.
 
@@ -58,7 +57,6 @@ RECORD_FORMAT = 2
 
 #: Keys a records line may carry.
 _LINE_KEYS = frozenset({"path", "role", "sha256", "attest", "select"})
-_ATTEST_MODES = ("presence", "yaml")
 _HEX = re.compile(r"[0-9a-f]{64}")
 _COUNTS = re.compile(r": \d+/\d+ attestation checks")
 #: The identity keys a judgment check is keyed by, after its kind and role.
@@ -171,19 +169,19 @@ def check_id(check: Mapping[str, Any]) -> str:
 def key_judgment_checks(checks: list[dict[str, Any]]) -> None:
     """Give every non-``present`` check of ``checks`` its ``id``, in place
     and first, so a committed entry reads as ``id`` then what it judged."""
+    seen: set[str] = set()
     for check in checks:
-        if check.get("check") != "present":
-            body = dict(check)
-            check.clear()
-            check["id"] = check_id(body)
-            check.update(body)
-
-
-def _check_order(check: Mapping[str, Any]) -> tuple[bytes, str]:
-    return (
-        str(check.get("id", "")).encode("utf-8"),
-        json.dumps(check, sort_keys=True, default=str),
-    )
+        if check.get("check") == "present":
+            continue
+        judgment_id = check_id(check)
+        if judgment_id in seen:
+            raise AttestationError(f"duplicate judgment id '{judgment_id}'")
+        seen.add(judgment_id)
+        body = dict(check)
+        body.pop("id", None)
+        check.clear()
+        check["id"] = judgment_id
+        check.update(body)
 
 
 # --------------------------------------------------------------------------- #
@@ -284,14 +282,15 @@ def _valid_rule(line: Mapping[str, Any]) -> bool:
     """A presence line pins nothing (no digest, no select); a yaml line may
     name a ``select``; every other line is a raw-byte digest and names
     neither."""
-    mode, select, digest = line.get("attest"), line.get("select"), line.get("sha256")
+    mode = line.get("attest")
     if mode == "presence":
-        return digest is None and select is None
+        return "sha256" not in line and "select" not in line
+    digest = line.get("sha256")
     if not (isinstance(digest, str) and _HEX.fullmatch(digest)):
         return False
     if mode == "yaml":
-        return select is None or _valid_select(select)
-    return mode is None and select is None
+        return "select" not in line or _valid_select(line["select"])
+    return "attest" not in line and "select" not in line
 
 
 def _valid_role(role: Any) -> bool:
@@ -312,7 +311,7 @@ def _valid_line(line: Any) -> bool:
         return False
     if not (_valid_local_path(path) or _valid_git_path(path)):
         return False
-    return line.get("attest") in (None, *_ATTEST_MODES) and _valid_rule(line)
+    return _valid_rule(line)
 
 
 def parse_records(text: str) -> list[dict[str, Any]] | None:
@@ -387,7 +386,7 @@ def _judgment_block(attestation: Mapping[str, Any]) -> dict[str, Any]:
         if key == "checks":
             block["checks"] = sorted(
                 (check for check in value if check.get("check") != "present"),
-                key=_check_order,
+                key=lambda check: check["id"],
             )
             block["covered"] = [
                 member_label(line["path"]) for line in lines_from_checks(value)

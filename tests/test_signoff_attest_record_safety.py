@@ -226,6 +226,37 @@ def test_the_grader_refuses_an_incomplete_or_unsupported_envelope(
     )
 
 
+@pytest.mark.parametrize(
+    "rule,field",
+    [
+        ("presence", "sha256"),
+        ("presence", "select"),
+        ("yaml", "select"),
+        (None, "attest"),
+        (None, "select"),
+    ],
+)
+def test_null_record_fields_are_malformed_for_check_and_grader(
+    tmp_path, capsys, rule, field
+):
+    repo = _attest_repo(tmp_path)
+    (repo / "data.yml").write_text("value: 1\n")
+    member = {"path": "data.yml", "attest": rule} if rule else "data.yml"
+    inventory = _write_inventory(repo, 10, hygiene=[member])
+    code, envelope = _attest(repo, 10, inventory, capsys)
+    assert code == 0
+    [line] = _lines(repo, 10)
+    assert field not in line
+    line[field] = None
+    _records_path(repo, 10).write_text(rec.render_records([line]))
+
+    code, result = _check(10, inventory, envelope, capsys)
+
+    assert (code, result["status"]) == (3, "drifted")
+    assert result["drift"][0]["committed"] == "malformed"
+    assert _verdict(_graded(repo, envelope, 10)) == ("unmet", "unverifiable_provenance")
+
+
 def _as_presence(line):
     del line["sha256"]
     line["attest"] = "presence"

@@ -60,8 +60,8 @@ def add_records_argument(parser: Any) -> None:
             "record format. Write one line per covered file (path, role, "
             "sha256) to FILE, sorted by path, and commit only a judgment "
             "envelope -- no counts and no per-file hashes -- that pins the "
-            "inventory and names FILE, so PRs touching different covered "
-            "files merge cleanly. The gate is unchanged: a covered file whose "
+            "inventory and names FILE. Content edits to distinct existing members "
+            "merge when judgments stay fixed. A covered file whose "
             "line is not renewed fails --check and grades stale_evidence. "
             "--check reads the format off the committed envelope."
         ),

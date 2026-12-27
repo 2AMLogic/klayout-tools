@@ -23,6 +23,7 @@ from test_signoff_attest_record_format import (
     _git,
     _item1_inventory,
     _lines,
+    _records_path,
 )
 from test_signoff_attest_record_grading import _graded, _renew, _verdict
 
@@ -259,6 +260,41 @@ def test_judgment_ids_keep_field_boundaries():
     ]
 
     assert len({rec.check_id(check) for check in checks}) == len(checks)
+
+
+def test_a_carried_judgment_gets_its_id_from_its_identity(tmp_path, capsys):
+    repo = _attest_repo(tmp_path)
+    checks = [
+        {"name": name, "argv": _OK, "local_only": True} for name in ("first", "second")
+    ]
+    inventory = _write_inventory(repo, 10, checks=checks)
+    code, envelope = _attest(repo, 10, inventory, capsys)
+    assert code == 0
+    original = envelope.read_bytes()
+    doc = json.loads(original)
+    first, second = doc["attestation"]["checks"]
+    second["id"] = first["id"]
+    envelope.write_text(json.dumps(doc, indent=2) + "\n")
+
+    code, result = _check(10, inventory, envelope, capsys)
+
+    assert (code, result["status"]) == (3, "drifted")
+    [change] = result["drift"]
+    assert change["field"] == "attestation.checks.1.id"
+    assert change["fresh"] == "command:audit:name=second"
+    argv = ["signoff", "--attest", "10", "--inventory", inventory, "-o", str(envelope)]
+    assert (
+        main([*argv, "--records", str(_records_path(repo, 10)), "--skip-local-only"])
+        == 0
+    )
+    assert envelope.read_bytes() == original
+
+
+def test_duplicate_judgment_identity_is_refused():
+    check = {"check": "command", "role": "audit", "name": "first"}
+
+    with pytest.raises(rec.AttestationError, match="duplicate judgment id"):
+        rec.key_judgment_checks([check.copy(), {**check, "id": "different"}])
 
 
 # --- inventory drift is named ----------------------------------------------- #

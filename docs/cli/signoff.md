@@ -2982,10 +2982,16 @@ klt signoff --attest 1 --inventory attest/item1.json \
   per-file `present` checks. Every remaining check -- commands, pins, metric
   and citation checks -- carries an `id` (its kind, role and `key=value`
   identity fields, `%` and `:` percent-encoded inside a value, e.g.
-  `command:audit:name=ci-run`) and the list is sorted by `id`, so a check
-  one PR adds is its own hunk. `attestation.record_format` is `2`, and
-  `attestation.covered` lists the members attested -- paths only, so it
-  changes only with the inventory, never with a file's content.
+  `command:audit:name=ci-run`) and the list is sorted by `id`.
+  `attestation.record_format` is `2`, and `attestation.covered` lists
+  the paths covered after glob expansion.
+
+Edits to the contents of different existing members merge when the covered
+paths and judgments stay the same. Adding, deleting or renaming a file that
+matches an inventory glob changes both the records and `attestation.covered`,
+even when the inventory file is unchanged. For example, two branches adding
+paths at the same sorted position can conflict in both artifacts. The planned
+`--resolve` work in #5946 needs to handle these membership conflicts.
 
 A content entry is `{"path", "role", "sha256"}`. A member attested under
 more than one role (an item-9 dependency that is also an inventoried bench)

@@ -3914,10 +3914,10 @@ no `schema_version` bump, and the classic envelope is unchanged:
 - The envelope carries `attestation.record_format: 2` and no `check_count`,
   `passed_count` or per-file `present` check; `summary` states no count.
   Every remaining `attestation.checks[]` entry carries an `id` (its kind,
-  role and identity keys, e.g. `command:audit:ci-run`) and the list is
-  sorted by `id`. `attestation.covered` lists the attested members -- paths
-  only, no digests, so it moves only with the inventory; the grader refuses
-  (`unverifiable_provenance`) a records file that does not match it exactly.
+  role and identity keys, e.g. `command:audit:name=ci-run`) and the list is
+  sorted by `id`. `attestation.covered` lists the member paths after glob
+  expansion. A records file with a different set of paths grades
+  `unverifiable_provenance`.
   It refuses the same way, naming the `reason` in
   `detail.artifact_binding.members[]`: `record_format_unsupported` (an unread
   `record_format`, no records reference, or records-format keys without a
@@ -3937,9 +3937,9 @@ no `schema_version` bump, and the classic envelope is unchanged:
   the `sha256-canonical-yaml-v1` digest of that subtree),
   `"attest": "presence"` (no `sha256`: the entry pins nothing), or a Git
   locator as `path` (`{"scope": "git", "repo", "commit", "path"}`). Closed,
-  like the inventory: an unknown key, a non-hex digest, a `select` outside
-  a yaml line or a member listed twice makes the file malformed, which
-  grades `unverifiable_provenance` -- never a pass.
+  like the inventory: an unknown key, a null field, a non-hex digest, a
+  `select` outside a yaml line or a member listed twice makes the file
+  malformed, which grades `unverifiable_provenance`.
 - Each committed judgment check carries `id`:
   `<check>:<role>[:<key>=<value>]...`, with `%` and `:` inside a value
   percent-encoded (`%25`, `%3A`), so distinct checks have distinct ids.
