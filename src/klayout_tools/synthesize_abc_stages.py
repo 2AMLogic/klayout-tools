@@ -13,6 +13,7 @@ from .synthesize_abc import (
     FastMode,
     generic_abc,
     record_mapping,
+    synth_flags,
     synth_lines,
 )
 
@@ -128,6 +129,7 @@ def write_mapping(
     run_frontend: list[str] | None = None,
     run_tail: list[str] | None = None,
     encfile_path: str | None = None,
+    memory_nordff: bool = False,
 ) -> str | StagedMapping:
     """Write the mapping scripts. ``encfile_path`` (issue #10176) is the
     absolute FSM encoding map path ``synth -encfile`` writes; it takes the
@@ -141,14 +143,16 @@ def write_mapping(
         return _script_path_text(encfile_path, repo_root=repo)
 
     if timeout_s is None:
+        synth = synth_lines(top, fast, encfile(repo_root), memory_nordff=memory_nordff)
         run_lines = None
         if run_frontend is not None:
-            run_lines = (
-                run_frontend + synth_lines(top, fast, encfile(None)) + (run_tail or [])
+            run_synth = synth_lines(
+                top, fast, encfile(None), memory_nordff=memory_nordff
             )
+            run_lines = run_frontend + run_synth + (run_tail or [])
         return _publish_script(
             script_path,
-            frontend + synth_lines(top, fast, encfile(repo_root)) + tail,
+            frontend + synth + tail,
             pdk_root,
             run_lines=run_lines,
         )
@@ -172,7 +176,7 @@ def write_mapping(
         )
         pre = [
             *active_frontend,
-            f"synth -noabc -top {top}{enc}",
+            f"synth -noabc -top {top}{synth_flags(memory_nordff)}{enc}",
             f"write_rtlil {before}",
             f"write_verilog -noattr {path_text(netlist, repo)}",
             f"tee -q -o {path_text(stats, repo)} stat -json -top {top}",
