@@ -40,6 +40,7 @@ CASES = {
     "_sta_macro_inputs": None,
     "_sta_multicycle": ("validate_multicycle_paths", [{"multicycle_paths": False}]),
     "_sta_path_selectors": None,
+    "_sta_register_ends": None,
     "_sta_period_maps": ("validate_period", [0, "clock"]),
     "_sta_power_report": None,
     "_sta_request_diag": (
@@ -85,7 +86,9 @@ CASES = {
         "validate_report_paths",
         [{"report_paths": False}],
     ),
+    "post_route_sta_stage_fields": None,
     "post_route_sta_stages": None,
+    "post_route_sta_worst_paths": None,
     "post_route_sta_violating_endpoints": (
         "_validate_max_violating_endpoints",
         [{"max_violating_endpoints": 0}],
