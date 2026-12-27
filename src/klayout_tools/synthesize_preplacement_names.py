@@ -31,7 +31,14 @@ _DECLARATION = re.compile(
     r"(?:\[\s*(-?\d+)\s*:\s*(-?\d+)\s*\])?(.*)",
     re.S,
 )
-_ATTRIBUTE = re.compile(r"\(\*.*?\*\)", re.S)
+# The tokens whose text may look like punctuation. They are scanned left to
+# right, so a comment or attribute marker inside an escaped identifier stays
+# part of the name, as does `=`, `;` or a parenthesis.
+_TOKEN = re.compile(
+    r'(?P<name>\\\S+)|(?P<string>"(?:\\.|[^"\\])*")'
+    r"|//[^\n]*|/\*.*?\*/|\(\*.*?\*\)",
+    re.S,
+)
 _NOT_AN_OBJECT = re.compile(r"(?:assign|defparam)\b")
 # `cell name (...)` or `cell #(...) name (...)`; the parameter list is skipped
 # by taking the last name before the connection list's opening parenthesis.
@@ -43,8 +50,23 @@ _INSTANCE = re.compile(
 _Module = tuple[dict[str, list[str]], list[tuple[str, str]]]
 
 
-def _plain(name: str) -> str:
-    return name.strip().removeprefix("\\")
+def _mask(text: str) -> tuple[str, list[str]]:
+    """``text`` without comments, attributes or string contents and with each
+    escaped identifier replaced by ``\\<index>`` into the returned names."""
+    names: list[str] = []
+
+    def replace(token: re.Match[str]) -> str:
+        if token["name"]:
+            names.append(token["name"][1:])
+            return f"\\{len(names) - 1} "
+        return '""' if token["string"] else " "
+
+    return _TOKEN.sub(replace, text), names
+
+
+def _plain(name: str, escaped: list[str]) -> str:
+    name = name.strip()
+    return escaped[int(name[1:])] if name.startswith("\\") else name
 
 
 def _bits(name: str, msb: str | None, lsb: str | None) -> list[str]:
@@ -54,8 +76,8 @@ def _bits(name: str, msb: str | None, lsb: str | None) -> list[str]:
     return [f"{name}[{index}]" for index in range(low, high + 1)]
 
 
-def _read_module(chunk: str) -> tuple[str, _Module]:
-    statements = split_top_level(_ATTRIBUTE.sub(" ", chunk), seps=";")
+def _read_module(chunk: str, escaped: list[str]) -> tuple[str, _Module]:
+    statements = split_top_level(chunk, seps=";")
     header = _MODULE.match(statements[0]) if statements else None
     if header is None:
         raise SynthesizeError("cannot read a module header of the mapped netlist")
@@ -65,18 +87,19 @@ def _read_module(chunk: str) -> tuple[str, _Module]:
         if declaration := _DECLARATION.fullmatch(statement):
             msb, lsb, names = declaration.groups()
             for raw in split_top_level(names):
-                name = _plain(raw.partition("=")[0])
+                name = _plain(raw.partition("=")[0], escaped)
                 # `input a; wire a;` declares one net twice.
                 nets[name] = nets.get(name) or _bits(name, msb, lsb)
         elif _NOT_AN_OBJECT.match(statement):
             continue
         elif instance := _INSTANCE.fullmatch(statement):
-            instances.append((_plain(instance[2]), _plain(instance[1])))
+            name, cell = (_plain(instance[part], escaped) for part in (2, 1))
+            instances.append((name, cell))
         else:
             raise SynthesizeError(
                 f"cannot read a statement of the mapped netlist: {statement[:80]!r}"
             )
-    return _plain(header[1]), (nets, instances)
+    return _plain(header[1], escaped), (nets, instances)
 
 
 def _objects(
@@ -109,10 +132,11 @@ def hierarchy_separator(mapped: Path, top: str, *, strict: bool) -> str | None:
     bit and an escaped scalar spelled alike), which only a proof can tell apart.
     """
     try:
-        chunks = split_verilog_modules(mapped.read_text(encoding="utf-8"))
+        text, escaped = _mask(mapped.read_text(encoding="utf-8"))
     except (OSError, UnicodeError) as exc:
         raise SynthesizeError(f"cannot read netlist '{mapped}': {exc}") from exc
-    modules = dict(_read_module(chunk) for chunk in chunks[:-1])
+    chunks = split_verilog_modules(text)[:-1]
+    modules = dict(_read_module(chunk, escaped) for chunk in chunks)
     if top not in modules:
         raise SynthesizeError(f"netlist '{mapped}' has no module '{top}'")
 

@@ -42,7 +42,7 @@ from ._report_verify import (
 from ._verilog_params import validate_defines, validate_parameters
 from .equiv_aux import _equiv_aux_check, _equiv_aux_provenance
 from .equiv_errors import EquivError
-from .equiv_flatten import flatten_option
+from .equiv_flatten import flatten_option, separator_checks
 from .equiv_pdk import _pdk_provenance_kwargs, _PdkLiberty, _resolve_request_sides
 from .equiv_stage import stage_record_path
 from .evidence_canonicalize import rerun_result_for
@@ -450,7 +450,7 @@ def check_equiv_report_with(
         for label, side in (("gold", gold), ("gate", gate)):
             checks.append(_side_value_check(committed, label, field, side[field]))
     aux_checks, skipped = _equiv_aux_check(committed, gold, gate)
-    checks.extend(aux_checks)
+    checks.extend(aux_checks + separator_checks(committed, gold, gate))
     return build_check_result(report_path=report_path, checks=checks, skipped=skipped)
 
 

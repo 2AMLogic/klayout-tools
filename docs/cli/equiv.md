@@ -1046,7 +1046,9 @@ reproduce *from this request*".
   define flips the verdict. A dropped, added or changed value reports
   `drifted` naming `<side>.<field>`; a recorded value that is absent (a
   report predating the echo) counts as `{}`, so such a report matches only
-  a request with no override. Because the hash is content-derived and
+  a request with no override. A side whose report or request gives a
+  `flatten_separator` adds a `<side>.flatten_separator` entry after the
+  file checks, comparing the effective values (an absent one is `.`). Because the hash is content-derived and
   path-independent, this is the verification
   step for a **retrieved remote-run envelope** — the report may carry the
   remote host's absolute paths and `--check` still verifies it against

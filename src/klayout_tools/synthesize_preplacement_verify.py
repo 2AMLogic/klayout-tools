@@ -138,6 +138,7 @@ def _prove_equivalent(
     timeout_s: float | None,
     separator: str | None = None,
     structural_fallback: bool = False,
+    opaque_resizes: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Prove the export equals the mapped netlist; both are gate-level.
 
@@ -170,7 +171,7 @@ def _prove_equivalent(
             f"preplacement equivalence check could not be completed: {exc}"
         ) from exc
     if structural_fallback and report["status"] == "inconclusive":
-        return _accepted_on_structure(report)
+        return _accepted_on_structure(report, opaque_resizes or [])
     return require_equivalence(
         report,
         error_cls=SynthesizeError,
@@ -181,7 +182,9 @@ def _prove_equivalent(
     )
 
 
-def _accepted_on_structure(report: dict[str, Any]) -> dict[str, Any]:
+def _accepted_on_structure(
+    report: dict[str, Any], opaque_resizes: list[dict[str, str]]
+) -> dict[str, Any]:
     """The ``equivalence`` record of an export published without a proof.
 
     ``status`` stays the proof's own ``inconclusive``; ``accepted_on`` names
@@ -197,6 +200,14 @@ def _accepted_on_structure(report: dict[str, Any]) -> dict[str, Any]:
             "simulation did not reproduce, which structural_fallback does not "
             "accept -- see "
             f"{artifacts.get('stage2_log_path') or artifacts.get('log_path')}"
+        )
+    # Only the proof could show that a different opaque master behaves alike.
+    if opaque_resizes:
+        swap = opaque_resizes[0]
+        raise SynthesizeError(
+            "structural_fallback cannot accept a changed master without a "
+            f"Liberty output function: '{swap['instance']}' went from "
+            f"{swap['from']} to {swap['to']}"
         )
     diagnostics = report.get("diagnostics") or []
     causes = [d for d in diagnostics if d.get("severity") != "info"]
@@ -293,6 +304,7 @@ def verify_repair(
         timeout_s=equiv_timeout_s,
         separator=separator,
         structural_fallback=structural_fallback,
+        opaque_resizes=diff.opaque_resizes,
     )
     sinks = directory / "preplacement_sinks.txt"
     original_sinks = sinks

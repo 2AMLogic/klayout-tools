@@ -1446,7 +1446,7 @@ is nothing to verify and `verification` is absent, like `reload_violations`.
 
 | Field | What it checks or reports |
 | --- | --- |
-| `connectivity` | The check compares the pins and ports each net joins and preserves the value of every constant tie-off. Every original instance must survive. Each added instance must be a Liberty buffer with one input and one output whose function is the input. Merging the nets joined by added buffers must reproduce the original connectivity, with every sink below its original driver. `repaired_nets` counts violating nets that were buffered, had their driver resized, or both. `sinks` counts their input pins, including Liberty bus bits. `unchanged_endpoints` counts pins and ports outside those nets. |
+| `connectivity` | The check compares the pins and ports each net joins and preserves the value of every constant tie-off. Every original instance must survive. Each added instance must be a Liberty buffer with one input and one output whose function is the input. Merging the nets joined by added buffers must reproduce the original connectivity, with every sink below its original driver (an instance output, or an input or `inout` port; an output port is a load). Port directions must not change. `repaired_nets` counts violating nets that were buffered, had their driver resized, or both. `sinks` counts their input pins, including Liberty bus bits. `unchanged_endpoints` counts pins and ports outside those nets. |
 | `scope` | The diff is confined to the violating nets' trees and their drivers. Each buffered net must contain a pin the first check reported as violating, and each instance whose cell changed must drive such a net and be a drive-strength variant of its old cell (same pins, directions and output functions). |
 | `equivalence` | `klt equiv` with the `yosys-sequential` engine proves the mapped netlist and the export equivalent, each read with the mapping Liberty and the request's macro declarations. Anything but `equivalent`, a timeout included, fails synthesis unless the request opts into the [structural fallback](#structural-fallback-for-an-inconclusive-proof); `--equiv-timeout-s` bounds the proof. Its evidence is under `preplacement_equiv/.klt/equiv/` beside the mapped netlist, apart from synthesis's own RTL proof. |
 | `deltas` | `instances.by_type` counts cells in the two flat netlists and lists only the types whose count changed; `driver_resizes` names each resized driver. `area_um2` and `timing` are measured by OpenROAD sessions that give both netlists the same Liberty, LEF and clocks; `area_um2` is OpenROAD's design area. `worst_arrival_ns` is the latest arrival at the sink pins of the repaired nets; `setup_slack_ns` and `hold_slack_ns` are the design's worst slacks under `constraints.clocks`. A figure OpenSTA reports as infinity is unconstrained and is `null`, with no `delta`; a design without input and output delays on its paths usually has none. These compare the two netlists with pin capacitances only. They do not predict post-placement timing. |
@@ -1506,6 +1506,10 @@ with OpenROAD's **own** flat export of the mapped netlist, so they trust
 OpenROAD's reading of it. They compare a resized cell's pins, directions and
 output functions, not its sequential state tables, so for a flip-flop or latch
 driver they trust the resizer's choice of an equivalent cell.
+
+Where an output has no Liberty `function` (a hard macro, or a cell described
+only by `state_function`) there is nothing to compare, so the fallback fails an
+export that changes that instance's master.
 
 ## Timing-driven restructuring
 

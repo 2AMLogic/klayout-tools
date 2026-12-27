@@ -7,6 +7,7 @@ flatten with ``/``. Plumbing first, then live-Yosys runs with no PDK.
 
 from __future__ import annotations
 
+import json
 import shutil
 
 import pytest
@@ -95,6 +96,50 @@ def test_a_stage_record_does_not_resume_across_a_separator_change(tmp_path):
         )
 
     assert fingerprint() != fingerprint(flatten_separator="/")
+
+
+def _cheap_separator_checks(tmp_path, recorded, requested):
+    source = _write(tmp_path / "top.v", _FLAT)
+    echo, fields = (
+        {} if value is None else {"flatten_separator": value}
+        for value in (recorded, requested)
+    )
+    side = {"sources": [source], "top": "top", **fields}
+    report = tmp_path / "report.json"
+    report.write_text(json.dumps({"gold": echo, "gate": echo}))
+    result = equiv.check_equiv_report(
+        str(report),
+        _write_request(tmp_path / "request.json", {"gold": side, "gate": side}),
+    )
+    return {
+        check["field"]: check["match"]
+        for check in result["checks"]
+        if check["field"].endswith(".flatten_separator")
+    }
+
+
+@pytest.mark.parametrize(
+    ("recorded", "requested", "match"),
+    [
+        ("/", "/", True),
+        ("/", None, False),
+        (None, "/", False),
+        ("/", ".", False),
+        (".", None, True),
+        (None, ".", True),
+    ],
+)
+def test_check_compares_each_sides_effective_separator(
+    tmp_path, recorded, requested, match
+):
+    assert _cheap_separator_checks(tmp_path, recorded, requested) == {
+        "gold.flatten_separator": match,
+        "gate.flatten_separator": match,
+    }
+
+
+def test_check_adds_no_entry_when_neither_side_gives_a_separator(tmp_path):
+    assert _cheap_separator_checks(tmp_path, None, None) == {}
 
 
 def _run(tmp_path, gate_text, **fields):

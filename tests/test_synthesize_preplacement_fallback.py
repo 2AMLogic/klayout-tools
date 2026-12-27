@@ -12,7 +12,7 @@ import pytest
 from klayout_tools import synthesize_preplacement as preplacement
 from klayout_tools.equiv_errors import EquivError
 from klayout_tools.synthesize_abc_stages import SynthesizeError
-from test_synthesize_preplacement_verify import _AFTER, _BEFORE, _edit
+from test_synthesize_preplacement_verify import _AFTER, _BEFORE, _LIBERTY, _edit
 from test_synthesize_preplacement_verify_flow import _EQUIVALENT, _Flow, _verilog
 
 _REASON = "cell 'u_mem_gate' instantiates 'sram', a declared blackbox"
@@ -177,6 +177,51 @@ def test_the_fallback_does_not_excuse_a_failed_structural_check(flow):
     flow.candidate.write_text(_verilog(damaged))
     with pytest.raises(SynthesizeError, match="changed connections beyond inserting"):
         flow.run(structural_fallback=True)
+
+
+# Two hard macros with the same pins and no output function.
+_MACRO = "cell (%s) { pin (D) { direction : input; } pin (Q) { direction : output; } }"
+_ROMS = "\n".join(_MACRO % name for name in ("rom_zero", "rom_one"))
+
+
+class _Macro(_Flow):
+    """A macro drives a flip-flop; repair buffers that net."""
+
+    def __init__(self, directory, monkeypatch, master):
+        super().__init__(directory, monkeypatch)
+        liberty = _LIBERTY.rstrip().removesuffix("}") + _ROMS + "\n}\n"
+        Path(self.liberty).write_text(liberty)
+        self.original.write_text(
+            _verilog(
+                ["rom_zero mem (.D(a), .Q(q));", "dff_1 ff0 (.CLK(clk), .D(q), .Q());"]
+            )
+        )
+        export = _verilog(
+            [
+                f"{master} mem (.D(a), .Q(q));",
+                "buf_2 fanout1 (.A(q), .X(q1));",
+                "dff_1 ff0 (.CLK(clk), .D(q1), .Q());",
+            ]
+        )
+        self.candidate.write_text(export)
+        self.repeats = dict.fromkeys((1, 2), export)
+        self.violators.write_text(self.violators.read_text().replace("u0/X", "mem/Q"))
+        self.verdict = _INCONCLUSIVE
+
+
+def test_the_fallback_accepts_a_macro_that_keeps_its_master(tmp_path, monkeypatch):
+    report = _Macro(tmp_path, monkeypatch, "rom_zero").run(structural_fallback=True)
+
+    assert report["equivalence"]["accepted_on"] == ["connectivity", "scope"]
+    assert report["deltas"]["driver_resizes"] == []
+
+
+def test_the_fallback_rejects_a_swapped_macro(tmp_path, monkeypatch):
+    flow = _Macro(tmp_path, monkeypatch, "rom_one")
+
+    with pytest.raises(SynthesizeError, match="'mem' went from rom_zero to rom_one"):
+        flow.run(structural_fallback=True)
+    assert flow.events == ["original", "proof"]
 
 
 @pytest.mark.parametrize(

@@ -81,6 +81,24 @@ def test_a_name_that_collides_across_the_hierarchy_fails(tmp_path, body):
         _separator(tmp_path, text)
 
 
+@pytest.mark.parametrize("strict", [False, True])
+def test_punctuation_in_an_escaped_identifier_does_not_hide_a_clash(tmp_path, strict):
+    text = (
+        _LEAF
+        + "module top(a, \\u=x/r0 , y);\n input a;\n input \\u=x/r0 ;\n"
+        + " output y;\n leaf \\u=x (.a(a), .y(y));\nendmodule\n"
+    )
+    with pytest.raises(SynthesizeError, match="are both 'u=x/r0'"):
+        _separator(tmp_path, text, strict=strict)
+
+
+@pytest.mark.parametrize("tail", ["(*tag*)", "//tag", "/*tag*/", ";tag", "=tag"])
+def test_punctuation_in_an_escaped_identifier_stays_in_the_name(tmp_path, tail):
+    """``u/r0<tail>`` is not ``u/r0``, the net inside instance ``u``."""
+    text = _design(f"  wire \\u/r0{tail} ;\n  leaf u (.a(a), .y(y));")
+    assert _separator(tmp_path, text, strict=True) == "/"
+
+
 def test_a_top_level_port_colliding_with_an_inner_net_fails(tmp_path):
     text = (
         _LEAF
