@@ -1128,6 +1128,12 @@ for case_ in "0 PR_LEASE_STATE=free" "4 PR_LEASE_STATE=held-peer" "5 PR_LEASE_ST
   assert_contains "$OUTPUT" "does not hold a live Judge lease" "lease '$case_': stderr names the refusal"
 done
 reset_state
+echo "0 PR_LEASE_STATE=deferred" > "$STUB_DIR/lease-state"
+run_pv 3401 approved abc1234 --body "ok"
+assert_eq "10" "$EXIT_CODE" "deferred -> approval refused with exit 10"
+no_comment "deferred"
+assert_contains "$OUTPUT" "#17576" "deferred: stderr says the daemon writes the comment"
+reset_state
 echo "0 PR_LEASE_STATE=free" > "$STUB_DIR/lease-state"
 run_pv 341 changes-requested abc1234 --body "please fix"
 assert_eq "0" "$EXIT_CODE" "changes-requested is not gated on the lease"

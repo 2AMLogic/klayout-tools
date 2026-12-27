@@ -314,9 +314,12 @@ def _native_failure_state(exc: DrcError) -> str:
     tools); ``engine_failed`` for any other native-side error."""
     if exc.code == CODE_KLAYOUT_UNAVAILABLE:
         return STATE_NATIVE_UNAVAILABLE
-    message = str(exc)
-    if "host command" in message or "host tool" in message:
-        return STATE_NATIVE_UNAVAILABLE
+    if exc.code is None:
+        # Keep the legacy fallback for uncoded errors. A coded failure's
+        # message can quote deck output that happens to mention host tools.
+        message = str(exc)
+        if "host command" in message or "host tool" in message:
+            return STATE_NATIVE_UNAVAILABLE
     return STATE_ENGINE_FAILED
 
 
