@@ -172,11 +172,16 @@ def add_lvs_parser(
         default=None,
         metavar="PATH",
         help=(
-            "path to the PDK's KLayout LVS runset for request.engine "
-            "'klayout-runset' (issue #3206); fills request.deck_file, and "
-            "is a clean error (exit 1) if the request already sets it or "
-            "uses another engine. A relative PATH resolves against the "
-            "current directory"
+            "a deck file, read per request.engine. Under 'klayout' (the "
+            "default) it is a deck module (issue #11060): a Python file "
+            "defining EXTRACTION_DECK in the built-in decks' own form, run "
+            "on the pip engine as the layout-side deck in place of "
+            "layout.deck/--deck; a clean error (exit 1) if the request "
+            "already sets layout.deck or deck_file. Under "
+            "'klayout-runset' it is the PDK's KLayout LVS runset (issue "
+            "#3206); a clean error (exit 1) if the request already sets it "
+            "or uses 'netgen'. A relative PATH resolves against the current "
+            "directory. Loading a deck module runs its Python code"
         ),
     )
     lvs_parser.add_argument(

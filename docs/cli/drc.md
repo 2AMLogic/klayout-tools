@@ -100,7 +100,8 @@ klt drc --check <report.json> [<file>] [--rerun] [--format text|json]
   variant the token's path names. Quote it so the shell leaves the token
   alone. The request field `deck_file` and the `--check --deck-file` override
   take the same token (see "Request document" → "Relative paths" and
-  "`--check` / `--rerun`").
+  "`--check` / `--rerun`"); the request field also expands the `$VAR`s after
+  the token (issue #11043); the flag leaves that to the shell.
 - `--pdk` / `--pdk-root` — PDK variant/install-root (same resolution
   semantics as `klt lef-abstract`'s `--pdk`/`--pdk-root`, see
   [`klt pdk`](pdk.md)). For `--engine klayout`, also resolves the native deck
@@ -260,7 +261,7 @@ A `--engine klayout` run, with the native deck's own script globals:
 | `deck` | string | `--deck` |
 | `top` | string | `--top` |
 | `engine` | string | `--engine` (`"curated"` or `"klayout"`) |
-| `deck_file` | string | `--deck-file`. A leading `$PDK_ROOT/` or `${PDK_ROOT}/` is a token placed as the flag's is — against this request's `pdk_root` when given, else by the host order — and never joined onto the document's directory; any other value is a path resolved like every other field (see [Relative paths](#relative-paths)). |
+| `deck_file` | string | `--deck-file`. A leading `$PDK_ROOT/` or `${PDK_ROOT}/` is a token placed as the flag's is — against this request's `pdk_root` when given, else by the host order — and never joined onto the document's directory; the `$VAR`s after the token are expanded first (issue #11043) and what they produce is a path under the selected root, in which `~` is a literal directory name (see [Relative paths](#relative-paths)); any other value is a path resolved like every other field. |
 | `deck_vars` | object\<string, string\|number\|bool\> | repeatable `--deck-var NAME=VALUE`. JSON `true`/`3` are rendered as the strings `"true"`/`"3"`, so a deck flag can be written as a natural JSON boolean. A key containing `=` is rejected (the flag encoding cannot represent it). |
 | `timeout_s` | number | `--timeout-s` |
 | `allow_deck_errors` | boolean | `--allow-deck-errors` |
@@ -370,7 +371,21 @@ path names). A committed request can therefore name a PDK-shipped deck the way
 the report records it, without one machine's install path, and `--deck-file`
 takes the same token. A token that names no file is the usual `deck file not
 found: <expanded path>` error (exit `1`), naming the token itself when no root
-is available. Only a leading token gets this treatment: `$DECKS/rules.drc` is
+is available.
+
+Only the token itself is held back from the ordinary rule. The `$VAR`s after
+it are expanded like any other request text (issue #11043), so with
+`PDK=sky130A` a `deck_file` of
+`$PDK_ROOT/$PDK/libs.tech/klayout/tech/drc/sky130A_mr.drc` (either spelling)
+names that variant's deck under the selected root. What the variables produce
+is read *under* that root, never in place of it: a value that begins with `/`
+is joined beneath the root, and a `~` is a literal directory named `~`, never
+`$HOME` — only a leading `~` is a home reference, and the token leads. An
+unset variable stays as written, for the not-found error to name. The flag
+form does not expand them itself: unquoted, the shell already has; single
+quoted, `$PDK` reaches `--deck-file` as literal text.
+
+Only a *leading* token gets this treatment at all: `$DECKS/rules.drc` is
 expanded like any other `$VAR`, and `decks/$PDK_ROOT/x.drc` is an ordinary
 relative path.
 
@@ -412,7 +427,7 @@ also the order a `--rules` subset executes in.
   "deck": "sky130",
   "engine": "curated",
   "nominal_dbu_um": 0.001,
-  "rule_count": 161,
+  "rule_count": 167,
   "groups": {
     "check": { "angle": 39, "area": 10, "enclosing": 17, "...": 0 },
     "scope": { "m1": 6, "poly": 3, "...": 0 }
@@ -442,7 +457,7 @@ also the order a `--rules` subset executes in.
 | `nominal_dbu_um` | The deck's nominal database unit in um; `threshold_dbu = threshold_um / nominal_dbu_um`. |
 | `rule_count` | Total registered rules in the deck. |
 | `groups.check` / `groups.scope` | Rule counts per check kind and per non-empty `scope` (the existing `DrcRule.scope` metadata `coverage.deck_scope` is built from), sorted by key. |
-| `rules[]` | One entry per registered rule: `id`, `description`, `check`, `layer` (`"<layer>/<datatype>"`), `layer_name`, `other_layer`/`other_layer_name` (two-layer checks), `derived_layer` (`{mode, base, intersect_with, sized_by_um}` or `null`), `edge_band` (`{context_layers, exclude_layers, band_width_um, inner_threshold_um}`, plus `strict_layers` and `mask_layers` when the spec declares any; present only on a rule that declares `DrcRule.band_spec` — gf180mcu's `nplus.enclosing.comp.1` and `pplus.space.ncomp.1`, whose `threshold_um` is the band's limit and whose interior allows `inner_threshold_um`; see "Well-band split of `nplus.enclosing.comp.1`" and "Butted-diffusion exclusions" in the gf180mcu section below), `butted_edges` (`{side, mask_layers, mask_intersect, metrics}`, present only on a rule that declares `DrcRule.butted_spec` — gf180mcu's `nplus.enclosing.comp.1` and `pplus.enclosing.comp.far.1`), `via_side_overlap` (`{trigger_um}`, present only on a rule that declares `DrcRule.via_side_overlap_spec` — gf180mcu's eight `*.via_side_overlap.*` rules, whose `threshold_um` is the adjacent-side minimum; see `"via_side_overlap"` below), `scope` (`null` when unset), `threshold_um` / `threshold_max_um` (the rule's distance threshold and optional upper bound in um; `null` for check kinds without a single distance threshold — `area`, `density`, `antenna`, `ongrid`, `angle`, `comp_coverage`, `tap_distance` — and `threshold_max_um` is `null` unless the rule has an upper bound). Pin a threshold to a deck via `provenance.deck.content_hash`. |
+| `rules[]` | One entry per registered rule: `id`, `description`, `check`, `layer` (`"<layer>/<datatype>"`), `layer_name`, `other_layer`/`other_layer_name` (two-layer checks), `derived_layer` (`{mode, base, intersect_with, sized_by_um}` or `null`), `edge_band` (`{context_layers, exclude_layers, band_width_um, inner_threshold_um}`, plus `strict_layers` and `mask_layers` when the spec declares any; present only on a rule that declares `DrcRule.band_spec` — gf180mcu's `nplus.enclosing.comp.1` and `pplus.space.ncomp.1`, whose `threshold_um` is the band's limit and whose interior allows `inner_threshold_um`; see "Well-band split of `nplus.enclosing.comp.1`" and "Butted-diffusion exclusions" in the gf180mcu section below), `butted_edges` (`{side, mask_layers, mask_intersect, metrics}`, present only on a rule that declares `DrcRule.butted_spec` — gf180mcu's `nplus.enclosing.comp.1` and `pplus.enclosing.comp.far.1`), `via_side_overlap` (`{trigger_um}`, present only on a rule that declares `DrcRule.via_side_overlap_spec` — gf180mcu's eight `*.via_side_overlap.*` rules, whose `threshold_um` is the adjacent-side minimum; see `"via_side_overlap"` below), `operand` (`{clip, select, edge_length_um, slot_length_um}`, present only on a rule that declares `DrcRule.region_spec` as an `OperandSpec` — sky130's five clipped-operand resistor rules of issue #11358, `select`/`edge_length_um`/`slot_length_um` only when set; see `"operand_enclosed"` below), `scope` (`null` when unset), `threshold_um` / `threshold_max_um` (the rule's distance threshold and optional upper bound in um; `null` for check kinds without a single distance threshold — `area`, `density`, `antenna`, `ongrid`, `angle`, `edge_straddle`, `comp_coverage`, `tap_distance` — and `threshold_max_um` is `null` unless the rule has an upper bound). Pin a threshold to a deck via `provenance.deck.content_hash`. |
 | `provenance` | The shared block, pinning the deck's content hash; no `input`, since no layout was read. |
 
 A listing **is not a DRC verdict**: it carries no `status`, `violations` or
@@ -606,7 +621,7 @@ A `--rules` run adds one top-level block, `rule_selection`, relative to the
   "selectors": ["met1.*"],
   "selected": ["met1.width.1", "met1.space.1", "met1.enclosing.mcon.1", "..."],
   "omitted": ["poly.width.1", "diff.width.1", "..."],
-  "deck_rule_count": 161,
+  "deck_rule_count": 167,
   "subset": true
 }
 ```
@@ -646,7 +661,7 @@ in either envelope aggregation or numbered-citation grading — see
 Before signoff, re-run without `--rules`.
 
 The text form adds one line, e.g.
-`rule selection: 10 of 161 rules (151 omitted; partial run) -- selectors: met1.*`,
+`rule selection: 10 of 167 rules (157 omitted; partial run) -- selectors: met1.*`,
 and does not list `not_selected` rules one per line under "skipped requested
 rules".
 
@@ -2817,6 +2832,49 @@ rule they check — a future golden-pair author authoring a real `"antenna"`
 rule against this primitive must not assume more precision (in particular,
 no per-net isolation) than it actually has.
 
+### `"operand_enclosed"` / `"edge_straddle"` / `"edge_length_space"` / `"operand_separation"` check kinds (issue #11358)
+
+Four checks over an *operand* that is a boolean clip of two or three drawn
+layers, declared with `DrcRule(region_spec=OperandSpec(clip=...,
+select=..., edge_length_um=..., slot_length_um=...))` on
+`check="operand_enclosed"`, `"edge_length_space"` or `"operand_separation"`;
+`"edge_straddle"` takes no spec. sky130's precision-poly-resistor rules are
+the first users (see "Poly resistor checks" above). Each reports through the ordinary `violations[]`
+shape — edge pairs with a `polygon` hull, escapes as whole polygons — with
+`check` set to the kind and `threshold_dbu` rescaled to the stream's dbu like
+every other distance.
+
+- **Operand**: `clip` layers plain-intersected; with `select=(a, b)`, further
+  intersected with the whole `a` polygons that touch `b` (`poly.interacting
+  (poly_rs)`). Every operand layer must be in the stream or the rule is
+  *inapplicable* (`coverage.inapplicable`, `no_applicable_geometry`).
+  If the layers exist but their clip is empty in every selected top cell,
+  the reason is `inapplicable_empty_checked_region`.
+- **`"operand_enclosed"`**: `other_layer` encloses the operand by
+  `threshold_dbu` (`Region.enclosed_check`), plus one polygon per part of the
+  operand that escapes the cover. Unlike `"enclosed"`, an `other_layer`
+  absent from the stream is an empty cover and the rule still runs: every
+  operand polygon is reported, which is the defect (a marked resistor with no
+  `psdm`). `other_layer` is therefore not a vacuity layer for this kind.
+- **`"edge_straddle"`**: each edge of `layer & other_layer` that is not an
+  edge of `other_layer` itself is one violation, a two-point segment where
+  `other_layer` crosses the boundary of `layer`. `threshold_dbu` is unused
+  (`threshold_um: null` in `--list-rules`).
+- **`"edge_length_space"`**: the operand's edges of length
+  `edge_length_um` keep `threshold_dbu` from each other. KLayout applies
+  the exact length selector after conversion to stream database units.
+  Applicability is graded on those edges: if no selected top cell has one,
+  the rule is `inapplicable_empty_checked_region` even when the operand
+  itself is non-empty.
+- **`"operand_separation"`**: the operand keeps `threshold_dbu` from
+  `other_layer` minus the operand, or from its other polygons when
+  `other_layer` is unset. With `edge_length_um` set, a pair whose two complete
+  operand edges both have that length is left to `"edge_length_space"`. With
+  `slot_length_um` set (this kind only), the slots are the operand polygons
+  with an edge of that length: without `other_layer` only slots are spaced
+  from each other (no slot: `inapplicable_empty_checked_region`); with it,
+  each slot is also spaced from the operand's non-slot polygons.
+
 ### `"comp_coverage"` check kind (issue #3587)
 
 A region rule rather than a distance check, declared with
@@ -3267,10 +3325,11 @@ live run is required for merge.
 ## Coverage
 
 The `sky130` deck is a **curated starter subset**, not the full sky130
-design rule manual (which spans hundreds of rules). It currently covers 161
+design rule manual (which spans hundreds of rules). It currently covers 167
 rules — width, spacing, area, and enclosure checks across the `poly`, `diff`,
-`tap` (issue #2321), `rpm`/`urpm` marker width (issue #3030) and the
-`rpm.3`/`rpm.7` resistor rules (issue #10367),
+`tap` (issue #2321), `rpm`/`urpm` marker width (issue #3030), the
+`rpm.3`/`rpm.7` resistor rules (issue #10367) and the marked-body and slot
+resistor rules `rpm.4`/`.5`/`.8` and `licon.2b`/`.2c`/`.2d` (issue #11358),
 `li1`, `met1`, `licon1`, `mcon`, `met2`, `via` (met1&lt;-&gt;met2 via1),
 `met3`-`met5`, `via2`-`via4`, `capm`/`capm2` (MiM-cap top plates), and
 `nwell` (issue #1420; `nwell.enclosed.hvi.1`, issue #3031; `tap.enclosed.nwell.1`, the n+ tap's `difftap.10` enclosure, issue #9037), and `npc`/`nsdm`/`psdm` (issue #2934) layers, plus the source deck's entire
@@ -3302,7 +3361,11 @@ Broken down by check kind:
 | `area`       |    10 |
 | `ongrid`     |    38 |
 | `angle`      |    39 |
-| **total**    |**161**|
+| `operand_enclosed` | 2 |
+| `operand_separation` | 2 |
+| `edge_length_space` | 1 |
+| `edge_straddle` | 1 |
+| **total**    |**167**|
 
 (`enclosed` includes `nwell.enclosed.hvi.1`, issue #3031 — `sky130A_mr.drc`'s
 `nwell.9`, "HVnwell must be enclosed by hv marker": a well that touches `hvi`
@@ -3318,7 +3381,9 @@ five `met{1..5}.area.1` minimum-area rules, issue #1955, plus the five
 paragraph. `ongrid`/`angle` are the `OFFGRID` group, issue #2642 — the
 angle count is one short of the grid count because one layer,
 `areaid.rfdiode`, is grid-checked but not angle-checked by the source deck.
-`enclosed` also includes `poly.endcap.diff.1`, issue #2936, `tap.enclosed.nwell.1`, issue #9037, and `poly_rs.enclosed.rpm.1`, issue #10367 — see below. `separation` is `capm.5`, `cap2m.5` and, since issue #10367, `rpm.7`.)
+`enclosed` also includes `poly.endcap.diff.1`, issue #2936, `tap.enclosed.nwell.1`, issue #9037, and `poly_rs.enclosed.rpm.1`, issue #10367 — see below. `separation` is `capm.5`, `cap2m.5` and, since issue #10367, `rpm.7`. The four
+`operand_*`/`edge_*` kinds are the six clipped-operand resistor rules of issue #11358 — see
+"`operand_enclosed` / `edge_straddle` / `edge_length_space` / `operand_separation`" below.)
 
 `poly.endcap.diff.1` (issue #2936) transcribes `poly.8` ("min. poly extention
 gate (endcap)", 0.13 µm): gate poly must extend at least 0.13 µm past the
@@ -3376,10 +3441,12 @@ left `rpm.1` unchanged while head length alone cleared it. For
 arbitrary layout a `klt drc --deck sky130` pass still is not evidence the
 heads meet `licon.1b/c` — the deck has no such rule;
 `klt drc --engine klayout` (the PDK's own `sky130A_mr.drc`) is the
-independent check. This gap is documentation-only: no field of the JSON
+independent check. The published licon count per terminal (`rpm.1h`/`rpm.1i`)
+is not checked either — see "Poly resistor checks" below. This gap is
+documentation-only: no field of the JSON
 `coverage` object changes.
 
-**Poly resistor checks (issue #10367).** The curated deck checks `rpm.7`
+**Poly resistor checks (issues #10367, #11358).** The curated deck checks `rpm.7`
 (`rpm.separation.poly.1`, 0.2 µm) and `rpm.3` (`poly_rs.enclosed.rpm.1`,
 0.2 µm) from `sky130A.lydrc`. The spacing check measures facing edges on
 `rpm` and `poly`. The enclosure check measures whole polygons of
@@ -3389,7 +3456,61 @@ reaching past its `poly` is measured whole: strict, and declared in
 `coverage.approximated_rules` as `whole_polygon_selection`. The `psdm` term
 is load-bearing — the n+ ESD resistors of `sky130_fd_io` draw `poly_rs`
 without it and are outside the operand — and the rule reads `rpm` only, so
-an `xhigh` resistor under `urpm` is not checked. `poly.9`, `licon.1b/c` and
+an `xhigh` resistor under `urpm` is not checked.
+
+Since issue #11358 the same source's `rpm.4`, `rpm.5`, `rpm.8`, `licon.2b`,
+`licon.2c` and `licon.2d` are checked too, each on a boolean clip of two or
+three layers (an `OperandSpec`, see the check kinds below):
+
+- `rpm.4` (`poly_rs.enclosed.psdm.1`, 0.11 µm) and `rpm.5`
+  (`poly_rs.enclosed.npc.1`, 0.095 µm) enclose `poly & poly_rs & rpm`, the
+  legacy operand, in `psdm` and `npc`. The published `prec_resistor` also
+  intersects `psdm` (and takes whole `poly` polygons overlapping `poly.rs`),
+  which would leave `rpm.4` asking `psdm` to enclose part of itself and a
+  resistor drawn without `psdm` with nothing to check; the deck measures the
+  legacy clip and reports a missing `psdm` or `npc` as the escape it is
+  (`source_operand`). The approximation cuts both ways: where `poly_rs` or
+  `rpm` covers only part of a resistor, the rest of the published
+  `prec_resistor` is **not** measured, so a clean report does not establish
+  published `rpm.4`/`rpm.5` there.
+- `rpm.8` (`rpm.straddle.poly.1`) is `rpm.and(poly).edges.not(poly.edges)`:
+  each edge of the clip that is not a drawn `poly` edge is where `poly`
+  crosses the `rpm` boundary. Interior, flush and disjoint `poly` are clean.
+- `licon.2b` (`licon.slot_edge.space.1`, 0.35 µm) spaces the 0.19 µm edges of
+  the resistor licon `licon & poly.interacting(poly_rs) & rpm` (the legacy
+  predicate; `sky130A_mr.drc`'s `prec_resistor` adds `urpm` and `psdm` to
+  its own exemption operand, these lines do not). A **slot** is a resistor
+  licon with a 2.0 µm edge (the legacy selector; an off-width slot is still
+  spaced, its width being `licon.1b`'s). The published `licon.2b` applies to
+  two `slotted_licon` (0.19 µm × 2.0 µm); like the legacy line, the deck
+  selects every 0.19 µm edge of a resistor licon whatever the contact's
+  length, so it also reports, for example, two 0.19 µm × 1.0 µm contacts
+  (`source_operand`, stricter). `licon.2c`
+  (`licon.slot.separation.1`, 0.51 µm) spaces two slots on every edge pair
+  but the two 0.19 µm edges `licon.2b` allows, which is the published rule
+  ("except for rule licon.2b") rather than the legacy line. That line carries
+  no such exemption and names every resistor licon, squares included, as its
+  second operand; the slots are in that operand too, so under KLayout's
+  default edge shielding the pinned predicate **can miss** pairs inside the
+  marked `poly`: two slots side by side, or a slot and a square, 0.505 µm
+  apart report nothing there (KLayout 0.30.12, open_pdks `f6eeac7d`). A clean
+  native `licon.2c` therefore does not establish those spacings. `licon.2d`
+  (`licon.slot.separation.licon.1`, 0.51 µm) is the legacy line (resistor
+  licon against every licon outside it) plus the published slot-to-square
+  pairs inside the marked `poly`. The `licon.2c` and `licon.2d` splits are
+  declared `published_semantics`.
+
+NOT ENFORCED, from the same two source tables:
+
+| case | why |
+| ---- | --- |
+| `rpm.1h`, `rpm.1i` | one licon per `xhrpoly_0p69` terminal, two per `xhrpoly_1p41`. The terminal is `prec_resistor & li`, but the limit needs the device's width class, a per-device classification no `DrcRule` primitive makes. Published only: neither pinned runset checks it. Listed in `coverage.unmodeled_rules`. |
+| `urpm` forms of `rpm.3` / `rpm.7` | the proposed 0.2 µm body enclosure and 0.2 µm spacing to exterior poly for `xhigh`. No published rule or runset id names them: `p029-rpm_dotdash.csv` scopes both to `rpm`, and `sky130A_mr.drc` line 748 uses `urpm` only to exempt a licon. An `xhigh` resistor under `urpm` alone is checked by none of the `rpm.*` rules, so there is no id to list in `coverage.unmodeled_rules`. |
+| `licon.15` | `npc` enclosing `licon & poly` by 0.1 µm (`sky130A.lydrc` line 392). `"operand_enclosed"` can express it, but the poly contacts of a plain-flavour `klt gen res_array` and of contacts landed on `mos_array`/`diff_pair` gate ports carry no `npc` yet, so enforcing it waits on that generator fix (#11397). Listed in `coverage.unmodeled_rules`. |
+| `licon.18` | "Npc must enclose poly_licon" is the zero-margin form of `licon.15`, so a poly licon with no `npc` is **not** reported today. The legacy line 397 instead reports every `npc` polygon touching no `licon & poly` — every transistor gate — which contradicts the text. Listed in `coverage.unmodeled_rules`. |
+| `licon.1b` / `licon.1c` | the 0.19 µm × 2.0 µm slot size itself: see "Precision-poly-resistor head rules are not checked" above. |
+
+`poly.9`, `licon.1b/c` and
 `hvnwell.8` remain in `coverage.unmodeled_rules`: `poly.9` needs an AND with
 a three-layer union on one side and a three-layer union on the other,
 `licon.1b/c` a whole-polygon selection by the polygon's own edge lengths plus
@@ -5495,11 +5616,9 @@ additionally mapped back to the originating placed instance.
 
 For a hierarchical, machine-generated layout — an OpenROAD place-and-route
 run with hundreds of placed standard cells, say — knowing only that a
-violation is "somewhere under the top cell" is rarely actionable. So, after
-each violation's `bbox` is computed on the flattened geometry, `klt drc`
-maps that bbox back to the **innermost placed instance that owns the
-violation** (via `Cell.begin_instances_rec_touching`, spatially restricted
-so it stays cheap even for very large macros):
+violation is "somewhere under the top cell" is rarely actionable. After
+checking the flattened geometry, `klt drc` looks for the **innermost placed
+instance that owns the violation** and reports:
 
 - `source_cell` — the cell-definition name of that instance (e.g.
   `"sky130_fd_sc_hd__inv_2"`).
@@ -5510,8 +5629,10 @@ so it stays cheap even for very large macros):
 **A placement owns a violation when it drew part of it** (issue #9548): a
 shape on one of the layers the rule measures — the checked layer, a derived
 layer's inputs, the `other_layer` of a two-layer rule — touches the
-violation's `bbox`. Containment alone only says where the marker *landed*,
-so it is applied to owners only:
+violation's `bbox`. For a clipped-operand enclosure, each `clip` layer and
+the polygons from `select[0]` contribute geometry. The marker in `select[1]`
+selects those polygons. The instance search is limited to placements whose
+bounding boxes touch the marker, and containment is applied to owners only:
 
 - Among the instances whose own bounding box fully contains the `bbox`, the
   innermost one (deepest instance path; smallest bbox, then lexicographic
@@ -5548,6 +5669,13 @@ placement's violations fall inside only that placement's world bounding box,
 so they attribute to the correct occurrence — the shared
 `source_cell`/`source_path` name the reused definition, while the distinct
 `bbox` locates the specific placement.
+
+**Clipped-operand spacing (`edge_length_space`, `operand_separation`) follows
+both measured edges.** Each edge must be traceable to the drawn layer
+boundaries that form it, including boundaries created by clipping. The
+engine names the deepest placement containing the sources of both edges.
+Both fields are `null` when the sources cannot be established or their
+placements share no ancestor below the checked cell.
 
 **Grid markers (`check: "ongrid"`) are attributed by geometry, not by
 bounding box** (issue #6447). `ongrid` runs on the *merged* layer, so when a
@@ -5587,9 +5715,8 @@ the bare marker in the checked block and compares the rule, bounding box
 and polygon when reported
 ([signoff.md](signoff.md), "Foundry-cell DRC exceptions").
 
-Detection is unchanged — the same markers are reported at the same
-coordinates; only who they are filed under differs. Spacing, enclosure and
-other rule kinds, and derived-layer rules, use the ownership rule above.
+Attribution determines the owner of a detected marker at its reported
+coordinates.
 
 These two fields are **purely additive** to the JSON contract — the existing
 `cell` field keeps its meaning (the top cell) and the sort key is unchanged
@@ -6117,15 +6244,19 @@ A rule whose layer *is* drawn can still be inapplicable, and that case is also
 decided directly rather than through the absent-layer question: when the
 rule's own checked region comes out empty anyway, it reports `reason:
 "inapplicable_empty_checked_region"` under `inapplicable`, with the same "no
-effect on the rollup" consequence as `no_applicable_geometry`. This applies
-to the following selections across the evaluated top cells.
+effect on the rollup" consequence as `no_applicable_geometry`. The following
+checks grade coverage on the region they measure, across the evaluated top
+cells.
 
 - a `"comp_coverage"` rule whose marker exemption exempts every checked
   polygon (issue #3587 — see that check kind's section above), and the
-  equivalent empty voltage-selected region for `"tap_distance"` (#3607);
+  equivalent empty voltage-selected region for `"tap_distance"` (#3607).
 - a rule whose `layer_selection` selects away all of its layer's geometry in
-  every top cell (#5435), or whose `scope_other` zone selects no secondary
-  polygon in any evaluated top cell (#11285).
+  every top cell (issue #5435 — see "`layer_selection` decides coverage"
+  above), or whose `scope_other` zone selects no secondary polygon in any
+  evaluated top cell (#11285).
+- a clipped-operand rule whose input layers are present but whose intersection
+  is empty in every selected top cell (issue #11358).
 
 The distinction from `no_applicable_geometry` is the actionable part: the
 layer is present, so the geometry this stream *does* draw on it may be the
@@ -6882,7 +7013,8 @@ and issue #5251's six enclosure rules cite `licon.5`/`licon.8`/`via.4a`/`via2.4`
 and #9037's `tap.enclosed.nwell.1` cites `difftap.10`,
 and #10366's three `enclosing_adjacent` rules cite `li.5`/`licon.7`/`m1.5`,
 and #10367's resistor rules cite `rpm.3` and `rpm.7`,
-so 148 of its 161 rules are covered.
+and #11358's six resistor rules cite `rpm.4`/`.5`/`.8` and `licon.2b`/`.2c`/`.2d`,
+so 154 of its 167 rules are covered.
 
 ### The golden-pair manifest (`tests/golden_deck/`)
 

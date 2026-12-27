@@ -73,7 +73,10 @@ _SITE_REF_RE = Statement(r"SITE\s+(\S+)\s*;")
 
 _TYPE_RE = Statement(r"TYPE\s+(\S+)\s*;")
 _DIRECTION_RE = Statement(r"DIRECTION\s+(\S+)\s*;")
-_WIDTH_RE = Statement(r"WIDTH\s+([0-9.eE+-]+)\s*;")
+# A well-formed number only: ``.`` or ``1e+`` must not reach ``float()``.
+_SCALAR = r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)"
+_WIDTH_RE = Statement(rf"WIDTH\s+{_SCALAR}\s*;")
+_SPACING_RE = Statement(rf"SPACING\s+{_SCALAR}\s*;")
 # PITCH/OFFSET take either one value (x == y) or two (x, then y) -- LEF 5.7
 # section 5.4 ("Routing Layer Rules").
 _PITCH_RE = Statement(r"PITCH\s+([0-9.eE+-]+)(?:\s+([0-9.eE+-]+))?\s*;")
@@ -81,13 +84,14 @@ _OFFSET_RE = Statement(r"OFFSET\s+([0-9.eE+-]+)(?:\s+([0-9.eE+-]+))?\s*;")
 
 # Electromigration-adjacent LAYER attributes (issue #1215's `klt pdk
 # em-limits`). Real gf180mcu/sky130 tech LEFs state these as a single scalar
-# statement -- ``DCCURRENTDENSITY AVERAGE <value> ;`` -- rather than LEF's
-# more elaborate ``WIDTH``-indexed current-density table form; only that
-# scalar ``AVERAGE`` form is parsed here (matching this module's "declarative
-# header attributes only" scope -- a table would need its own multi-row
-# reader, which no shipped install this repo has seen actually uses). A
-# layer that declares the table form instead is simply not extracted, same
-# as any other statement shape this best-effort reader does not recognise.
+# statement -- ``DCCURRENTDENSITY AVERAGE <value> ;`` -- and only that form is
+# parsed. LEF's table form is not extracted; it is dropped before the width is
+# read, since its ``WIDTH <w> ;`` axis looks like the layer's own.
+_CURRENT_DENSITY_TABLE_RE = re.compile(
+    r"\b(?:AC|DC)CURRENTDENSITY\s+(?:PEAK|AVERAGE|RMS)\s+"
+    r"(?:FREQUENCY|WIDTH|CUTAREA)\b[\s\S]*?\bTABLEENTRIES\b[^;]*;",
+    re.IGNORECASE,
+)
 _THICKNESS_RE = Statement(r"THICKNESS\s+([0-9.eE+-]+)\s*;")
 _DCCURRENTDENSITY_RE = Statement(r"DCCURRENTDENSITY\s+AVERAGE\s+([0-9.eE+-]+)\s*;")
 _ACCURRENTDENSITY_RE = Statement(r"ACCURRENTDENSITY\s+AVERAGE\s+([0-9.eE+-]+)\s*;")
@@ -175,7 +179,9 @@ def _parse_site(name: str, body: str) -> dict[str, Any]:
 
 
 def _parse_layer(name: str, body: str) -> dict[str, Any]:
-    width_match = _WIDTH_RE.search(body)
+    scalar_rules = _CURRENT_DENSITY_TABLE_RE.sub("", body)
+    width_match = _WIDTH_RE.search(scalar_rules)
+    spacing_match = _SPACING_RE.search(scalar_rules)
     pitch_match = _PITCH_RE.search(body)
     offset_match = _OFFSET_RE.search(body)
     thickness_match = _THICKNESS_RE.search(body)
@@ -202,6 +208,7 @@ def _parse_layer(name: str, body: str) -> dict[str, Any]:
         "type": _keyword(_TYPE_RE.search(body)),
         "direction": _keyword(_DIRECTION_RE.search(body)),
         "width_um": _float(width_match.group(1)) if width_match else None,
+        "spacing_um": _float(spacing_match.group(1)) if spacing_match else None,
         "pitch_x_um": pitch_x,
         "pitch_y_um": pitch_y,
         "offset_x_um": offset_x,
@@ -286,7 +293,7 @@ def parse_lef_header(text: str, *, sort_layers: bool = True) -> dict[str, Any]:
                 {"name", "class", "symmetry": [...], "width_um", "height_um"}, ...
             ],
             "layers": [
-                {"name", "type", "direction", "width_um",
+                {"name", "type", "direction", "width_um", "spacing_um",
                  "pitch_x_um", "pitch_y_um", "offset_x_um", "offset_y_um",
                  "thickness_um", "dc_current_density", "ac_current_density",
                  "resistance_rpersq", "resistance_ohms"},

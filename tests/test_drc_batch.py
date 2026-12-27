@@ -53,10 +53,12 @@ CORPUS = (
 #: disclosures were added, on issue #10385 when the latch-up and ESD
 #: disclosures and five area markers joined the deck, and on issue #10417
 #: when the edge-direction disclosures extended to poly and met1 to met5.
-#: Issue #10366 adds li.5 / licon.7 / m1.5 and the diff/tap angle split.
-#: Issue #10997 adds the published hvntm.6b and hvntm.10 disclosures.
+#: Issue #10366 adds li.5 / licon.7 / m1.5 and the diff/tap angle split,
+#: issue #11358 the clipped-operand resistor rules of
+#: `decks/sky130_resistor.py`, and issue #10997 the published hvntm.6b and
+#: hvntm.10 disclosures.
 SKY130_DECK_HASH = (
-    "sha256:c25979918b7edf18236670a20a163afbd05116f1365a45bca9b4ce2a71590cbf"
+    "sha256:736fba7727c0e81d76c99a3907927a793ebefb25eeeacbd2ca0de59b18b2c529"
 )
 WRONG_HASH = "sha256:" + "0" * 64
 

@@ -167,6 +167,7 @@ from ._report_verify import (
 )
 from ._report_verify import load_committed_report as _load_committed_report
 from .build_identity import require_supported_klayout
+from .deck_module_replay import deck_drift_result
 from .decks import (
     DiodeDevice,
     ExtractionDeck,
@@ -177,6 +178,7 @@ from .decks import (
 )
 from .decks import get_parasitics_deck as get_parasitics_deck
 from .decks.parasitics import device_deck_options
+from .decks.user_deck import DeckChanged
 from .erc_islands import partition_region_by_islands, sorted_islands
 from .evidence_canonicalize import rerun_result_for
 
@@ -458,6 +460,7 @@ from .extract_top_cell_pins import _label_layer_strings as _label_layer_strings
 from .extract_top_cell_pins import _label_probe_targets as _label_probe_targets
 from .extract_top_cell_pins import _reconcile_below_top_pins
 from .extract_top_cell_pins import _reconcile_top_pins as _reconcile_top_pins
+from .extract_user_deck import user_deck_run
 from .extract_validate import validate_run_extract_args
 
 # The SPEF-export subsystem lives in its own module (issue #1195). Two of its
@@ -635,6 +638,7 @@ def _adopt_resolved_net_selectors(
 
 
 @_timed
+@user_deck_run
 def run_extract(
     path: str,
     deck_name: str,
@@ -706,13 +710,13 @@ def run_extract(
 ) -> dict[str, Any]:
     """Extract a schematic-equivalent netlist from the layout at ``path``.
 
-    ``engine`` (``klt extract --engine``, issue #5481) selects which extractor
-    runs. ``"klayout"`` (the default) is the curated-deck engine every
-    paragraph below describes, byte-identical to this function before the
-    parameter existed. ``"klayout-runset"`` runs a PDK's **own** KLayout LVS
-    runset (``deck_file``, ``deck_vars``, ``device_params``) instead -- devices
-    and connectivity only, with every curated-engine-specific parameter refused
-    by name. See :mod:`klayout_tools.extract_runset` and docs/cli/extract.md, "Engine".
+    Under the default ``klayout`` engine, ``deck_file`` supplies an extraction
+    deck from a Python module in place of ``deck_name``. Its stem names the
+    deck and the report records the hash of the imported source. Deck modules
+    support device and connectivity extraction. See docs/cli/extract.md,
+    "Deck modules", for the file contract and supported options.
+    Under ``klayout-runset``, ``deck_file`` selects the PDK's own LVS runset
+    (:mod:`klayout_tools.extract_runset`).
 
     The report carries an additive ``timing`` object (issue #3181):
     ``stages`` (wall seconds per named stage), ``total_seconds`` and
@@ -2936,6 +2940,11 @@ def rerun_extract_report(
     (issue #3061: the committed ``netlist_path`` file is never modified;
     ``netlist_sha256`` is still computed, and ``fresh.netlist_path`` reports
     the committed path so that field is not an incidental path difference).
+    A report made with a deck module (issue #11060) replays it from the
+    recorded ``deck_file`` only once the file has hashed to the recorded
+    ``provenance.deck.content_hash``: an edited module is never imported, and
+    the response is ``status: "drifted"`` on that field with an additive
+    ``not_rerun`` reason and no ``fresh`` report.
     The top-level ``declared_pins``/``def_pins`` echoes (issue #3061) replay
     ``--pins``/``--def-pins`` independent of ``--rename-declared-pins``, and
     win over the ``pin_renames`` echoes, which stay the fallback for an older
@@ -2998,16 +3007,7 @@ def rerun_extract_report(
         raise ExtractError(
             f"committed report has no 'file' field to rerun: {report_path}"
         )
-    # Issue #11236: a recorded coefficient file is replayed, and stands in
-    # for `deck` on a deck-less report.
-    coefficient_args = extract_rerun_replay._replay_coefficient_file(
-        committed, report_path
-    )
-    deck_name = committed.get("deck")
-    if not deck_name and not coefficient_args:
-        raise ExtractError(
-            f"committed report has no 'deck' field to rerun: {report_path}"
-        )
+    deck_args = extract_rerun_replay._replay_deck_args(committed, report_path)
 
     # Issue #2394: replay only the options the *caller* pinned. Since
     # `provenance.deck.options` became the fully *resolved* set (defaults
@@ -3018,12 +3018,7 @@ def rerun_extract_report(
     # `explicit_deck_options`).
     deck_options = explicit_deck_options(get_path(committed, ("provenance", "deck")))
 
-    # Issue #2656: replay the label-layer override the committed run read its
-    # net/pin names through. Without it, rerunning a report produced with
-    # `--label-layer` would extract against the deck's own purpose instead and
-    # drift on *every* net name at once (and on `pin_count`), reporting the
-    # override itself as drift rather than any real change to the deck/layout
-    # -- the drift this mode exists to surface.
+    # Replay label overrides so pin names are read from the recorded layers.
     label_layers = extract_rerun_replay._label_layers_from_report(committed)
 
     # Issue #2854: replay `--rename-declared-pins` with the separate `--pins`/
@@ -3059,7 +3054,7 @@ def rerun_extract_report(
     try:
         fresh = run_extract(
             file_path,
-            deck_name,
+            **deck_args,
             output=(
                 None
                 if scratch_dir is None
@@ -3083,8 +3078,9 @@ def rerun_extract_report(
             pdk_variant=pdk_variant,
             pdk_root=pdk_root,
             device_models=extract_rerun_replay._replay_device_models(committed),
-            **coefficient_args,
         )
+    except DeckChanged as exc:
+        return deck_drift_result(report_path, exc)
     finally:
         if scratch_dir is not None:
             shutil.rmtree(scratch_dir, ignore_errors=True)

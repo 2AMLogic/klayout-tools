@@ -85,6 +85,11 @@ _CORE_UNMODELED_RULES: tuple[str, ...] = (
     # - rpm.3 and rpm.7 are transcribed (decks/sky130_resistor.py,
     #   issue #10367); poly.9, licon.1b/c and hvnwell.8 stay here for the
     #   operand, edge-length and net capabilities that module records.
+    # - rpm.4/.5/.8 and licon.2b/c/d are transcribed on clipped operands
+    #   (same module, issue #11358). licon.15 stays here until the generators
+    #   draw npc over every poly contact; licon.18's legacy line contradicts
+    #   the published text. The urpm forms of rpm.3/.7 have no published rule
+    #   or runset id to list (docs/cli/drc.md).
     "MR_li.WID.4",
     "MR_licon.SP.1",
     "MR_lvtn.OVL.2",
@@ -159,9 +164,6 @@ _CORE_UNMODELED_RULES: tuple[str, ...] = (
     "licon.1_c",
     "licon.1b/c",
     "licon.2",
-    "licon.2b",
-    "licon.2c",
-    "licon.2d",
     "licon.4",
     "licon.6",
     "licon.8a",
@@ -269,11 +271,13 @@ _CORE_UNMODELED_RULES: tuple[str, ...] = (
     "rfdiode.1",
     "rfdiode.2",
     "rpm.10",
+    # Published (p029-rpm_dotdash.csv) but in neither pinned runset: the
+    # licon count per terminal needs the device's width class (decks/
+    # sky130_resistor.py, issue #11358).
+    "rpm.1h",
+    "rpm.1i",
     "rpm.2",
-    "rpm.4",
-    "rpm.5",
     "rpm.6",
-    "rpm.8",
     "rpm.9",
     "thkox.1",
     "thkox.2",

@@ -286,6 +286,9 @@
       "hvtp.ongrid.1",
       "hvtr.angle.1",
       "hvtr.ongrid.1",
+      "licon.slot.separation.1",
+      "licon.slot.separation.licon.1",
+      "licon.slot_edge.space.1",
       "lvtn.angle.1",
       "lvtn.ongrid.1",
       "mcon.angle.1",
@@ -353,6 +356,8 @@
       "nwell.width.1",
       "pad.angle.1",
       "pad.ongrid.1",
+      "poly_rs.enclosed.npc.1",
+      "poly_rs.enclosed.psdm.1",
       "poly_rs.enclosed.rpm.1",
       "psdm.angle.1",
       "psdm.ongrid.1",
@@ -367,6 +372,7 @@
       "rpm.angle.1",
       "rpm.ongrid.1",
       "rpm.separation.poly.1",
+      "rpm.straddle.poly.1",
       "rpm.width.1",
       "tap.angle.1",
       "tap.angle.2",
@@ -429,6 +435,9 @@
       "li1.ongrid.1": "x.1b",
       "li1.space.1": "li.3",
       "li1.width.1": "li.1",
+      "licon.slot.separation.1": "licon.2c",
+      "licon.slot.separation.licon.1": "licon.2d",
+      "licon.slot_edge.space.1": "licon.2b",
       "licon1.angle.1": "x.2",
       "licon1.ongrid.1": "x.1b",
       "licon1.width.1": "licon.1",
@@ -504,6 +513,8 @@
       "poly.ongrid.1": "x.1b",
       "poly.space.1": "poly.2",
       "poly.width.1": "poly.1a",
+      "poly_rs.enclosed.npc.1": "rpm.5",
+      "poly_rs.enclosed.psdm.1": "rpm.4",
       "poly_rs.enclosed.rpm.1": "rpm.3",
       "psdm.angle.1": "x.3a",
       "psdm.ongrid.1": "x.1b",
@@ -518,6 +529,7 @@
       "rpm.angle.1": "x.3a",
       "rpm.ongrid.1": "x.1b",
       "rpm.separation.poly.1": "rpm.7",
+      "rpm.straddle.poly.1": "rpm.8",
       "rpm.width.1": "rpm.1a",
       "tap.angle.1": "x.2",
       "tap.angle.2": "x.2c",
@@ -724,9 +736,6 @@
       "licon.1_c",
       "licon.1b/c",
       "licon.2",
-      "licon.2b",
-      "licon.2c",
-      "licon.2d",
       "licon.4",
       "licon.6",
       "licon.8a",
@@ -845,11 +854,10 @@
       "rfdiode.1",
       "rfdiode.2",
       "rpm.10",
+      "rpm.1h",
+      "rpm.1i",
       "rpm.2",
-      "rpm.4",
-      "rpm.5",
       "rpm.6",
-      "rpm.8",
       "rpm.9",
       "thkox.1",
       "thkox.2",
@@ -1093,6 +1101,18 @@
       },
       {
         "id": "hvtr.ongrid.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "licon.slot.separation.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "licon.slot.separation.licon.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "licon.slot_edge.space.1",
         "reason": "no_applicable_geometry"
       },
       {
@@ -1364,6 +1384,14 @@
         "reason": "no_applicable_geometry"
       },
       {
+        "id": "poly_rs.enclosed.npc.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "poly_rs.enclosed.psdm.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
         "id": "poly_rs.enclosed.rpm.1",
         "reason": "no_applicable_geometry"
       },
@@ -1417,6 +1445,10 @@
       },
       {
         "id": "rpm.separation.poly.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "rpm.straddle.poly.1",
         "reason": "no_applicable_geometry"
       },
       {
