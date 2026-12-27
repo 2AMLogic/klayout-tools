@@ -31,6 +31,7 @@ from pathlib import Path
 import klayout.db as kdb
 import pytest
 
+from helpers.lef_rule_skips import GF180MCU_SKIPPED_LEF_RULES, assert_lef_rule_skips
 from klayout_tools import drc
 from klayout_tools.place_and_route import run_place_and_route
 from klayout_tools.place_and_route_cell_libraries import (
@@ -265,7 +266,8 @@ def _widths_dbu() -> dict[str, int]:
 
 def test_run_is_ok_and_the_blockage_is_still_in_the_def(routed):
     report = routed
-    assert report["status"] == "ok" and report["stage_reached"] == "route"
+    assert report["stage_reached"] == "route"
+    assert_lef_rule_skips(report, GF180MCU_SKIPPED_LEF_RULES, check_warnings=False)
     assert report["route_drc_violation_count"] == 0
     assert report["macros"][0]["keepout"] == {
         "left": 10.0,
