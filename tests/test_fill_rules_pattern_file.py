@@ -152,6 +152,69 @@ def test_an_empty_array_is_refused(tmp_path, text, message):
         load_fill_rules(rules(tmp_path, text=text))
 
 
+@pytest.mark.parametrize(
+    ("data", "key"),
+    [
+        ({"layers": None, "patterns": [pattern(_A)]}, "layers"),
+        ({"layers": [entry(fill_layer=[12, 4])], "patterns": None}, "patterns"),
+        ({"layers": None}, "layers"),
+        ({"patterns": None}, "patterns"),
+    ],
+)
+def test_a_null_array_is_refused_beside_a_valid_one_or_alone(tmp_path, data, key):
+    src = write(tmp_path / "in.gds")
+    out = tmp_path / "out.gds"
+    path = rules(tmp_path, text=json.dumps(data))
+
+    with pytest.raises(FillError, match=f"--rules needs a non-empty '{key}' array"):
+        run(src, path, out)
+    assert not out.exists()
+
+
+def _nm(*values):
+    return tuple(value / 1000 for value in values)
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "pitch", "message"),
+    [
+        # Clear in um (10.6-31.2, 31.3-41.3 nm); written as 11-32 and 31-41.
+        (
+            (10.6, 20.6),
+            (31.3, 10),
+            50,
+            "members[0] overlaps members[1] on fill layer 10/4",
+        ),
+        # Clear in um across tiles (35.6-50.3, next 50.4-60.4 nm); written as
+        # 36-51 on a 50 nm pitch, where the next tile starts at 50.
+        (
+            (0, 10),
+            (35.6, 14.7),
+            50.4,
+            "pitch_um [0.05, 0.03] is too small: members[0] overlaps members[1] "
+            "on fill layer 10/4 at lattice offset [-1, 0]",
+        ),
+    ],
+)
+def test_an_overlap_made_by_rounding_to_the_dbu_is_refused(
+    tmp_path, first, second, pitch, message
+):
+    """Each member is ``(x offset, width)`` in nm on a 1 nm database unit."""
+    members = [
+        member(FIN_FILL, offset_um=_nm(x, 0), size_um=_nm(width, 30))
+        for x, width in (first, second)
+    ]
+    path = rules(tmp_path, patterns=[pattern(*members, pitch_um=_nm(pitch, 30))])
+    src = write(tmp_path / "in.gds")
+    out = tmp_path / "out.gds"
+
+    assert load_fill_rules(path).patterns  # legal as written, in um
+    expected = f"patterns[0] (snapped to the 0.001 um database grid): {message}"
+    with pytest.raises(FillError, match=re.escape(expected)):
+        run(src, path, out)
+    assert not out.exists()
+
+
 def test_touching_members_and_replicas_are_legal_and_layers_may_overlap(tmp_path):
     """Members of one layer may touch each other and their own replicas, and
     members on different layers may overlap: only same-layer replicas with
@@ -285,6 +348,20 @@ def test_a_pattern_too_small_for_the_dbu_is_refused(tmp_path, bad, message):
 
     with pytest.raises(FillError, match=re.escape(message)):
         run(src, rules(tmp_path, patterns=[bad]), out)
+    assert not out.exists()
+
+
+def test_an_error_after_a_layers_filter_names_the_pattern_by_its_file_index(
+    tmp_path,
+):
+    skipped = pattern(_A)
+    chosen = pattern(member(GATE_FILL, size_um=(0.0001, 1)), pitch_um=(2, 2))
+    path = rules(tmp_path, patterns=[skipped, chosen])
+    out = tmp_path / "out.gds"
+
+    message = "--rules patterns[1].members[0]: size_um too small"
+    with pytest.raises(FillError, match=re.escape(message)):
+        run(write(tmp_path / "in.gds"), path, out, layers=[GATE])
     assert not out.exists()
 
 

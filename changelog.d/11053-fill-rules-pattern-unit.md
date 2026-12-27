@@ -16,7 +16,8 @@
   it; without minimums every eligible site is filled. `--layers` never splits
   a tile: a pattern runs when the filter names every drawing layer of its
   levels. A pattern that cannot repeat (a nonpositive pitch or size, a
-  member outside its levels, a pitch at which same-layer replicas overlap) and
+  member outside its levels, a pitch at which same-layer replicas overlap,
+  in micrometres or after rounding to the database grid) and
   a fill layer shared between a pattern and any other entry or level are
   refused before anything is written. The report gains a `patterns` list with
   the pitch, the placement count, the members and a density entry per level.

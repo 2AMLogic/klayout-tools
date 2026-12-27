@@ -221,6 +221,11 @@ own. Each `members` entry takes:
   members of one tile on one layer) are refused, naming the pattern, the
   member and the lattice offset at fault. Members may touch, and members on
   different fill layers may overlap.
+- **Database grid.** Each pitch, offset and size rounds to the layout's
+  database unit on its own, so rectangles that are clear of each other in
+  micrometres can round into each other. A pattern that is about to run is
+  checked again on the rounded rectangles and pitch, and refused if two on one
+  fill layer overlap, within a tile or between tiles.
 
 ## JSON
 
@@ -332,6 +337,9 @@ Exit `1` with the shared error envelope on stderr, nothing written:
   or `members`, a member on a fill layer that is not one of its levels, a
   level without a member, or a pitch at which same-layer replicas overlap.
   This is checked over the whole file, even when `--layers` narrows the run.
+  A `layers` or `patterns` key that is present must hold a non-empty array
+  (`null` is refused). The [database-grid check](#patterns) covers the
+  patterns that run.
   The message names the entry, the pattern or the level: `--rules layers[0]:
   missing fill_size_um`, `--rules patterns[0]: pitch_um [0.4, 4.2] is too
   small: members[0] overlaps itself on fill layer 10/4 at lattice offset

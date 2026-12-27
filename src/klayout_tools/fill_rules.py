@@ -31,6 +31,7 @@ only ``klayout.db`` (``Region`` booleans) is used.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any, NamedTuple
 
 from ._layout import bbox_um_dict
@@ -48,6 +49,7 @@ from .fill_rules_file import (
     FillRule,
     FillRules,
     PatternLevel,
+    _check_replicas,
     load_fill_rules,
 )
 from .fill_rules_layer import DENSITY_EPS as DENSITY_EPS
@@ -141,7 +143,7 @@ def run_fill_rules(
         new_shapes.append((rule.fill_layer, chosen))
 
     pattern_reports: list[dict[str, Any]] = []
-    for index, pattern in enumerate(patterns):
+    for index, pattern in patterns:
         report, added = _fill_pattern(
             kdb,
             layout,
@@ -180,13 +182,13 @@ def run_fill_rules(
 
 def _chosen(
     rules: FillRules, layers: list[tuple[int, int]] | None
-) -> tuple[list[FillRule], list[FillPattern]]:
+) -> tuple[list[FillRule], list[tuple[int, FillPattern]]]:
     """The file's entries and patterns narrowed to ``layers`` (``None``: all
-    of them), in file order. An entry runs when its drawing layer is named;
-    a pattern only when every drawing layer of its levels is, since a tile
-    is never split."""
+    of them), in file order, each pattern with its index in the file. An entry
+    runs when its drawing layer is named; a pattern only when every drawing
+    layer of its levels is, since a tile is never split."""
     if layers is None:
-        return rules.layers, rules.patterns
+        return rules.layers, list(enumerate(rules.patterns))
     if not layers:
         raise FillError("layer set is empty: at least one layer required")
     mapped = {rule.layer for rule in rules.layers}
@@ -197,7 +199,9 @@ def _chosen(
     wanted = {tuple(lay) for lay in layers}
     entries = [rule for rule in rules.layers if rule.layer in wanted]
     patterns = [
-        p for p in rules.patterns if all(level.layer in wanted for level in p.levels)
+        (index, p)
+        for index, p in enumerate(rules.patterns)
+        if all(level.layer in wanted for level in p.levels)
     ]
     return entries, patterns
 
@@ -392,7 +396,34 @@ def _pattern_dims(
             if own.fill_layer == member.fill_layer
         )
         members.append(_Member(dx, dy, width, height, level))
+    _check_snapped(pattern, pitch_x, pitch_y, members, where, dbu)
     return pitch_x, pitch_y, members
+
+
+def _check_snapped(
+    pattern: FillPattern,
+    pitch_x: int,
+    pitch_y: int,
+    members: Sequence[_Member],
+    where: str,
+    dbu: float,
+) -> None:
+    """Repeat the file's overlap check on the geometry that will be written.
+    Pitch, offsets and sizes round to the database grid one by one, which can
+    push rectangles that are clear of each other in micrometres into each
+    other."""
+
+    def um(x: int, y: int) -> tuple[float, float]:
+        return round(x * dbu, 9), round(y * dbu, 9)
+
+    _check_replicas(
+        um(pitch_x, pitch_y),
+        [
+            replace(own, offset_um=um(m.dx, m.dy), size_um=um(m.width, m.height))
+            for own, m in zip(pattern.members, members, strict=True)
+        ],
+        f"{where} (snapped to the {dbu} um database grid)",
+    )
 
 
 def _sites(

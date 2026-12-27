@@ -166,21 +166,18 @@ def parse_fill_rules(data: Any) -> FillRules:
     if not isinstance(data, dict):
         raise FillError(f"--rules must decode to a JSON object, got {_kind(data)}")
     _refuse_unknown(data, "--rules", {"layers", "patterns"})
-    entries = data.get("layers")
-    patterns = data.get("patterns")
-    if entries is None and patterns is None:
+    if "layers" not in data and "patterns" not in data:
         raise FillError("--rules needs a non-empty 'layers' or 'patterns' array")
-    if entries is not None and (not isinstance(entries, list) or not entries):
-        raise FillError("--rules needs a non-empty 'layers' array")
-    if patterns is not None and (not isinstance(patterns, list) or not patterns):
-        raise FillError("--rules needs a non-empty 'patterns' array")
+    for key in ("layers", "patterns"):
+        if key in data and (not isinstance(data[key], list) or not data[key]):
+            raise FillError(f"--rules needs a non-empty '{key}' array")
     rules = [
         _parse_rule(entry, f"layers[{index}]")
-        for index, entry in enumerate(entries or [])
+        for index, entry in enumerate(data.get("layers", []))
     ]
     tiles = [
         _parse_pattern(entry, f"patterns[{index}]")
-        for index, entry in enumerate(patterns or [])
+        for index, entry in enumerate(data.get("patterns", []))
     ]
     seen: set[tuple[int, int]] = set()
     for rule in rules:
