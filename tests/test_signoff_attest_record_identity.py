@@ -159,7 +159,9 @@ def test_classic_and_records_graders_refuse_narrowed_item1(tmp_path, capsys, mem
 
 
 @pytest.mark.parametrize(
-    "sources", [[], [None], ["../outside.sch"]], ids=["empty", "null", "outside"]
+    "sources",
+    [[], [None], ["../outside.sch"], [{"glob": "design/*.sch"}]],
+    ids=["empty", "null", "outside", "glob-under-schema-1"],
 )
 def test_item1_records_require_readable_inventory_declarations(
     tmp_path, capsys, sources
