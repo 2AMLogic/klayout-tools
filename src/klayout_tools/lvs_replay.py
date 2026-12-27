@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ._provenance import INPUT_ROLE_LAYOUT
 from ._report_verify import get_path, strip_path_patterns
@@ -23,6 +23,9 @@ from .lvs_reference_replay import (
 from .lvs_reference_replay import (
     rerun_with_conversion_paths as rerun_with_conversion_paths,
 )
+
+if TYPE_CHECKING:
+    from .decks.user_deck import DeckPin
 
 
 def _validate_omit_mismatches(value: Any) -> bool:
@@ -205,7 +208,9 @@ def _omit_net_correspondence_replay(committed: dict[str, Any]) -> dict[str, Any]
     )
 
 
-def _run_reconstructed_lvs(request: dict[str, Any]) -> dict[str, Any]:
+def _run_reconstructed_lvs(
+    request: dict[str, Any], *, deck_pin: DeckPin | None = None
+) -> dict[str, Any]:
     """:func:`run_lvs` on a :func:`~klayout_tools.lvs._reconstruct_lvs_request`
     result, adding ``--rerun`` context to a reference-netlist parse failure
     (issue #2250).
@@ -230,7 +235,7 @@ def _run_reconstructed_lvs(request: dict[str, Any]) -> dict[str, Any]:
     from .lvs import _ReferenceNetlistParseError, run_lvs
 
     try:
-        return run_lvs(json.dumps(request), supervise=True)
+        return run_lvs(json.dumps(request), supervise=True, _deck_pin=deck_pin)
     except _ReferenceNetlistParseError as exc:
         raise LvsError(
             f"{exc}. Note: --rerun reconstructs the request from the committed "

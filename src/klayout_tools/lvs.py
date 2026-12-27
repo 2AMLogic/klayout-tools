@@ -121,6 +121,8 @@ import contextlib
 import os
 from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from contextlib import ExitStack
+from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ._jsonnum import is_int
@@ -136,11 +138,13 @@ from ._report_verify import (
 from ._report_verify import load_committed_report as _load_committed_report
 from ._report_verify_hints import input_hash_check
 from .build_identity import require_supported_klayout
+from .deck_module_replay import deck_drift_result, recorded_deck_pin
 from .decks import (
     InvalidDeckOptionError,
     UnknownExtractionDeckError,
     get_extraction_deck,
 )
+from .decks.user_deck import DeckChanged, DeckPin
 from .evidence_canonicalize import rerun_result_for
 from .extract import ExtractError, extract_netlist_from_layout
 from .extract_net_locations import LayoutNetLocations
@@ -237,6 +241,15 @@ from .lvs_compare_parameters import apply_compare_parameters  # noqa: F401
 from .lvs_composite_reference import read_netlist
 from .lvs_coverage import _coverage_kind, _geometry_disclosure_kind
 from .lvs_deck_defaults import apply_deck_ignored_parameters  # noqa: F401
+from .lvs_deck_module import _DECK_FILE_GIVEN_KEY as _DECK_FILE_GIVEN_KEY
+from .lvs_deck_module import (
+    layout_deck_hash_checks,
+    merge_deck_flags,
+    merge_layout_deck,
+    register_deck_module,
+    replay_deck_module,
+    user_deck_scope,
+)
 from .lvs_deck_x_cards import _reject_bare_deck_x_cards, deck_missing_x_card_findings
 from .lvs_device_bulk_replay import _require_echoed_device_bulk
 from .lvs_device_class_pairs import device_class_pairs_option
@@ -365,13 +378,13 @@ from .lvs_replay import (
     _validate_omit_net_correspondence,
     rerun_with_conversion_paths,
 )
-from .lvs_report import assemble_lvs_report, runset_lvs_response
+from .lvs_report import assemble_lvs_report
 from .lvs_resistor_offset import (
     apply_layout_resistor_offset,
     apply_resistor_fixed_offset_option,
     post_combine_resistor_offset,
 )
-from .lvs_runset import RUNSET_ENGINE
+from .lvs_runset import RUNSET_ENGINE, runset_lvs_response
 from .lvs_runset_name_binding import legacy_stock_mode_excludes
 from .lvs_runset_passthrough import passthrough_rerun_excludes
 from .lvs_same_nets import declare_same_nets_hints
@@ -575,67 +588,6 @@ def load_request_arg(value: str) -> tuple[dict[str, Any], str]:
         required_fields=_REQUIRED_REQUEST_FIELDS,
         load_request_fn=load_request,
     )
-
-
-#: Issue #5795: the caller-given relative ``--deck-file`` string, so the
-#: runset report echoes the caller's own form like ``layout``/``reference``
-#: already do; popped by ``run_lvs_klayout_runset`` before any echo.
-_DECK_FILE_GIVEN_KEY = "_deck_file_given"
-
-
-def _merge_deck_flags(
-    request: dict[str, Any],
-    engine: str,
-    deck_file: str | None,
-    deck_vars: dict[str, str] | None,
-) -> None:
-    """Fold ``--deck-file``/``--deck-var`` CLI values into ``request`` in
-    place (issue #3206). A relative ``deck_file`` is made absolute against the
-    current directory first -- the request's own relative paths resolve
-    against the request file's directory, which is not what a flag means."""
-    if deck_file is None and not deck_vars:
-        return
-    flags = "/".join(
-        f
-        for f, given in (("--deck-file", deck_file), ("--deck-var", deck_vars))
-        if given
-    )
-    if engine != RUNSET_ENGINE:
-        raise LvsError(
-            f"{flags} only applies to engine '{RUNSET_ENGINE}' (this request "
-            f"uses engine '{engine}')"
-        )
-    if deck_file is not None:
-        if request.get("deck_file") is not None:
-            raise LvsError(
-                "--deck-file conflicts with request.deck_file: set one, not "
-                "both (a flag never silently overrides the request document)"
-            )
-        request["deck_file"] = os.path.abspath(deck_file)
-        if not os.path.isabs(deck_file):
-            request[_DECK_FILE_GIVEN_KEY] = deck_file
-    if deck_vars:
-        if request.get("deck_vars") is not None:
-            raise LvsError(
-                "--deck-var conflicts with request.deck_vars: set one, not "
-                "both (a flag never silently overrides the request document)"
-            )
-        request["deck_vars"] = dict(deck_vars)
-
-
-def _merge_layout_deck(request: dict[str, Any], deck: str | None) -> None:
-    """Fold ``--deck`` (issue #5733) into ``request["layout"]["deck"]`` in place."""
-    if deck is None:
-        return
-    layout = request.get("layout")
-    if not isinstance(layout, dict):
-        raise LvsError("request.layout must be a JSON object")
-    if layout.get("deck") is not None:
-        raise LvsError(
-            "--deck conflicts with request.layout.deck: set one, not "
-            "both (a flag never silently overrides the request document)"
-        )
-    layout["deck"] = deck
 
 
 def _aggregate_lvs_findings(
@@ -965,6 +917,7 @@ def run_lvs(
     omit_mismatches: bool = False,
     omit_net_correspondence: bool = False,
     supervise: bool = False,
+    _deck_pin: DeckPin | None = None,
 ) -> dict[str, Any]:
     """Run the netlist compare declared by ``request``.
 
@@ -982,6 +935,13 @@ def run_lvs(
     both a flag and its request field is a clean :class:`LvsError`.
 
     ``deck`` (issue #5733): the ``klt lvs --deck`` spelling of ``layout.deck``.
+
+    ``deck_file`` under ``engine: klayout`` is a **deck module** (issue
+    #11060): a Python file defining ``EXTRACTION_DECK``, imported and
+    registered as the layout-side deck in ``layout.deck``'s place -- the two
+    are a conflict -- so ``klt lvs`` runs it exactly as a built-in deck, with
+    ``M`` cards, pin anchoring and every hint. See
+    :mod:`klayout_tools.lvs_deck_module` and docs/cli/lvs.md, "Deck modules".
 
     ``omit_mismatches`` (issue #5610) is the ``klt lvs --omit-mismatches``
     CLI value for the compaction knob every verb with a verdict-bearing list
@@ -1294,8 +1254,10 @@ def run_lvs(
         raise LvsError(
             f"unsupported engine '{engine}' (supported: {', '.join(SUPPORTED_ENGINES)})"
         )
-    _merge_deck_flags(loaded, engine, deck_file, deck_vars)
-    _merge_layout_deck(loaded, deck)
+    merge_deck_flags(loaded, engine, deck_file, deck_vars)
+    merge_layout_deck(loaded, deck)
+    if _deck_pin is not None:
+        loaded["_deck_pin"] = _deck_pin
 
     if supervise and engine == "klayout":
         from .lvs_supervisor import supervised_report
@@ -1312,11 +1274,13 @@ def run_lvs(
     )
 
 
+@user_deck_scope
 @narrated
 def _run_loaded_lvs(
     request: dict[str, Any],
     request_dir: str,
     *,
+    deck_scope: ExitStack,
     progress: bool | str,
     omit_mismatches: bool,
     omit_net_correspondence: bool,
@@ -1345,6 +1309,7 @@ def _run_loaded_lvs(
     if not isinstance(reference_spec, dict):
         raise LvsError("request.reference must be a JSON object")
 
+    register_deck_module(deck_scope, request, layout_spec, engine, request_dir)
     require_supported_klayout(LvsError)
     if engine == RUNSET_ENGINE:
         return runset_lvs_response(
@@ -1698,15 +1663,15 @@ def check_lvs_report(
         *pin_checks,
     ]
     runset = committed.get("engine") == RUNSET_ENGINE
-    checks.extend(deck_hash_checks(committed, ("provenance", "deck"), skip=runset))
+    if not runset:
+        checks.extend(layout_deck_hash_checks(committed, report_path))
     checks.extend(deck_hash_checks(committed, ("provenance", "extraction_deck")))
-    runset_hash = get_path(committed, ("provenance", "runset", "content_hash"))
     if runset:
         # Issues #2849/#6840: the runset is an input with no --check override.
         checks.append(
             input_hash_check(
                 "provenance.runset.content_hash",
-                runset_hash,
+                get_path(committed, ("provenance", "runset", "content_hash")),
                 committed.get("deck_file"),
                 report_path,
                 hasher=content_hash,
@@ -1886,6 +1851,7 @@ def _reconstruct_lvs_request(
         "layout": layout_spec,
         "reference": reference_spec,
     }
+    replay_deck_module(committed, layout_spec, request, report_path)
 
     echoed = committed.get("options")
     echoed = echoed if isinstance(echoed, dict) else {}
@@ -2076,6 +2042,10 @@ def rerun_lvs_report(
 
     ``layout_path`` (#2699, ``--layout``) / ``reference_path`` (#5845, ``--reference``)
     override the recorded inputs unconditionally -- for an external or mis-anchored one.
+    A report made with a deck module (issue #11060) replays it from the recorded
+    ``deck_file`` only once the file has hashed to the recorded
+    ``provenance.deck.content_hash``: an edited module is never imported, and the
+    response is ``status: "drifted"`` on that field with a ``not_rerun`` reason.
 
     Raises :class:`LvsError` for a missing/unparseable committed report, a
     report with no layout/reference to rerun (both sides tested
@@ -2106,9 +2076,13 @@ def rerun_lvs_report(
             reference_path=reference_path,
         )
     )
-    fresh = rerun_with_conversion_paths(
-        request, committed, report_path, _run_reconstructed_lvs
-    )
+    run = _run_reconstructed_lvs
+    if "deck_file" in request and committed.get("engine") != RUNSET_ENGINE:
+        run = partial(_run_reconstructed_lvs, deck_pin=recorded_deck_pin(committed))
+    try:
+        fresh = rerun_with_conversion_paths(request, committed, report_path, run)
+    except DeckChanged as exc:
+        return deck_drift_result(report_path, exc)
     exclude = (
         passthrough_rerun_excludes(committed)
         | netlist_closures_rerun_excludes(committed)

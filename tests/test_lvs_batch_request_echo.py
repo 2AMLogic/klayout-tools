@@ -20,7 +20,7 @@ from __future__ import annotations
 import pytest
 
 from klayout_tools import lvs_batch as lb
-from test_lvs_batch import _batch, _run, _without_remote
+from test_lvs_batch import _batch, _matches_local, _run
 from test_lvs_batch import fake as fake
 from test_lvs_batch import repo as repo
 from test_lvs_batch_binding import _answer_with
@@ -117,7 +117,7 @@ def test_genuine_report_of_a_several_option_request_collects(
     rc, batch = _run(capsys, _batch_inline(doc, "-o", str(out)))
 
     assert rc == local_rc, batch
-    assert _without_remote(batch) == local
+    assert _matches_local(batch, local)
     assert _run(capsys, ["lvs", "--check", str(out), "--format", "json"])[0] == 0
 
 

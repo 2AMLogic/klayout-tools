@@ -18,7 +18,11 @@ from collections.abc import Callable, Mapping
 from functools import cache
 from typing import Any, NoReturn, get_args, get_origin, get_type_hints
 
-from .signoff_base import EnvelopeVersionSkewError, SignoffError
+from .signoff_base import (
+    RECORDS_ENVELOPE_KIND,
+    EnvelopeVersionSkewError,
+    SignoffError,
+)
 from .signoff_envelopes import _ENVELOPE_SHAPES, _SCALAR_CHECKS, _UNION_ORIGINS
 from .signoff_sta_geometry import sta_timing_shape
 from .signoff_unmet_reasons import (
@@ -415,6 +419,8 @@ def _self_declared_kind(envelope: Mapping[str, Any]) -> str | None:
         return "error"
     if envelope.get("kind") in ("generic", "model-run"):
         return envelope["kind"]
+    if envelope.get("kind") == RECORDS_ENVELOPE_KIND:
+        return "generic"  # record format (issue #5945)
     return None
 
 

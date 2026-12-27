@@ -12,39 +12,9 @@ from .lvs_netgen_sources import portable_pin_order_files, portable_pin_order_sou
 from .lvs_options_echo import options_echo
 from .lvs_reference_parameters import coverage_block
 from .lvs_replay import _same_nets_echo
-from .lvs_runset import run_lvs_klayout_runset
 
 if TYPE_CHECKING:
     from .lvs_gate_level_preparation import _GateLevelPreparation
-
-
-def runset_lvs_response(
-    request: dict[str, Any],
-    request_dir: str,
-    portable_paths: bool,
-    omit_mismatches: bool,
-    omit_net_correspondence: bool,
-) -> dict[str, Any]:
-    """The ``klayout-runset`` engine's finished report: the runset's own
-    report (:func:`klayout_tools.lvs_runset.run_lvs_klayout_runset`) with
-    both compaction knobs applied, then the ``portable_paths`` rewrite. Lives
-    here rather than in ``lvs`` so that module stays under its size ratchet
-    (issue #11147). Each knob blanks its own list only, after the runset has
-    tallied its findings, so every summary field keeps its full-run value."""
-    # Deferred: `_finish_response` lives in ``lvs`` (which imports this module).
-    from .lvs import _finish_response
-
-    report = run_lvs_klayout_runset(request, request_dir)
-    report["mismatches_omitted"] = omit_mismatches
-    if omit_mismatches:
-        report["mismatches"] = []
-    # Issue #11147: the runset's own `net_correspondence[]` (issue #2870)
-    # compacts the same way -- the count is read off the full list first.
-    report["net_correspondence_omitted"] = omit_net_correspondence
-    report["net_correspondence_count"] = len(report["net_correspondence"])
-    if omit_net_correspondence:
-        report["net_correspondence"] = []
-    return _finish_response(report, portable=portable_paths, request_dir=request_dir)
 
 
 def _implicit_connect_disclosure(
@@ -65,6 +35,21 @@ def _implicit_connect_disclosure(
         )
     )
     return {"join_same_named_nets": True}
+
+
+def _deck_module_echo(user_deck: Any, repo_root: str | None) -> dict[str, Any]:
+    """The report echo of a deck module (issue #11060): ``deck_file`` as the
+    committable `{path, scope}` input, the shape ``klt extract`` records a
+    deck module under. ``{}`` for a built-in deck."""
+    if user_deck is None:
+        return {}
+    from . import env_provenance
+
+    return {
+        "deck_file": env_provenance.repo_relative_path(
+            user_deck.path, repo_root=repo_root
+        )
+    }
 
 
 def assemble_lvs_report(
@@ -140,7 +125,12 @@ def assemble_lvs_report(
     # Deferred: these helpers live in ``lvs`` (which imports this module).
     from . import env_provenance
     from ._provenance import build_provenance, sha256_file
-    from .decks import deck_source_path
+    from .decks.user_deck import (
+        deck_provenance_fixup,
+        deck_provenance_overrides,
+        registered_deck,
+        resolved_deck_source,
+    )
     from .env_provenance_walk import common_repo_root
     from .lvs import (
         SCHEMA_VERSION,
@@ -179,7 +169,7 @@ def assemble_lvs_report(
 
     provenance = build_provenance(
         deck_name=layout_deck_name,
-        deck_path=(deck_source_path(layout_deck_name) if layout_deck_name else None),
+        deck_path=resolved_deck_source(layout_deck_name),
         # Issue #1901: populated only for a `gate-level-verilog`
         # reference whose `reference.pdk`/`reference.pdk_root` resolved
         # a PDK (see `reference_pdk_info` above) -- `None` for a plain
@@ -224,7 +214,9 @@ def assemble_lvs_report(
         # returns `None` and this has no effect.
         resolve_deck_options=True,
         include_klayout_version_mismatch=True,
+        **deck_provenance_overrides(layout_deck_name),
     )
+    provenance = deck_provenance_fixup(provenance, layout_deck_name)
     # Issue #9457: the checkout-aware finder also judges each `{path, scope}`
     # field by git's verdict on that path (a `.git`-less copy of a checkout
     # under an unrelated repository reports `external`); `common_repo_root`
@@ -293,6 +285,10 @@ def assemble_lvs_report(
         # with "top cell/subcircuit not found in reference netlist" -- see
         # `_reconstruct_lvs_request`.
         "reference_top": reference_circuit.name,
+        # Issue #11060: the deck module the layout-side deck was loaded from,
+        # as the committable `{path, scope}` input, so `--check` can find
+        # it. Absent for a built-in deck (byte-identical reports).
+        **_deck_module_echo(registered_deck(layout_deck_name), repo_root),
         # Issue #2673: the reference-conversion context `--rerun` needs to
         # replay a `reference.form: "subckt-call"` reference -- see
         # `_reference_conversion_echo`. Absent for every other form, so those
