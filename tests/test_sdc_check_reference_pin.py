@@ -269,3 +269,18 @@ def test_a_getter_naming_another_object_is_a_mismatch(tmp_path, getter):
     out = _drift(tmp_path, _BASE_SDC + _PIN_LINES % (form, form))
     assert out["status"] == "drift"
     assert {row.get("sdc_reference_pin") for row in out["mismatches"]} >= {"ff2/CLK"}
+
+
+@pytest.mark.parametrize(
+    ("flag", "status"), [("-reference_pin ff1/CLK ", "match"), ("", "drift")]
+)
+def test_per_corner_bound_is_still_held_to_the_reference_pin(tmp_path, flag, status):
+    """Issue #11280 with #11037: a value equal to one corner's bound matches
+    only on the entry's reference pin."""
+    line = f"set_input_delay -max 0.9 -clock clk {flag}[get_ports d0]\n"
+    entry = {"max_ns": {"tt": 0.5, "ss": 0.9}, "reference_pin": "ff1/CLK"}
+    out = _drift(tmp_path, _BASE_SDC + line, input_delays={"d0": entry})
+    assert out["status"] == status
+    if status == "drift":
+        assert out["mismatches"][0]["sdc_reference_pin"] is None
+        assert out["mismatches"][0]["request_reference_pin"] == "ff1/CLK"

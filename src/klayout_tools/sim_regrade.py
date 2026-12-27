@@ -131,7 +131,7 @@ def validate_tightened_rerun(
     """
     if value is None:
         return None
-    from .sim_corner_axes import NGSPICE_SOLVER_OPTIONS, _validate_ngspice_options
+    from .sim_corner_axes import NGSPICE_SOLVER_OPTIONS, validate_ngspice_options
 
     if not isinstance(value, dict) or not value:
         raise SimError(
@@ -154,7 +154,7 @@ def validate_tightened_rerun(
         if "tmax" in value
         else None
     )
-    solver = _validate_ngspice_options({k: v for k, v in value.items() if k != "tmax"})
+    solver = validate_ngspice_options({k: v for k, v in value.items() if k != "tmax"})
     if solver and engine == "xyce":
         raise SimError(
             f"options.{TIGHTENED_RERUN_OPTION} solver options are not supported "

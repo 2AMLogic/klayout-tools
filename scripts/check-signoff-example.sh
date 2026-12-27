@@ -36,11 +36,12 @@
 #
 # Determinism
 # -----------
-# `generate.py` writes `block.gds` with GDS timestamps suppressed and nulls
-# the two host-identity `provenance` fields (see its
-# `_NORMALIZED_PROVENANCE_PATHS`), so regeneration is byte-identical from any
-# checkout for a given `klt`/KLayout build -- there is no "regenerated on a
-# different machine" flake for this check to absorb. A `uv.lock` KLayout bump
+# `generate.py` writes `block.gds` with GDS timestamps suppressed, nulls the
+# host-identity `provenance` fields (see its `_NORMALIZED_PROVENANCE_PATHS`)
+# and drops the per-run `timing` object (`_DROPPED_MEASUREMENT_KEYS`), so
+# regeneration is byte-identical from any checkout for a given `klt`/KLayout
+# build -- there is no "regenerated on a different machine" flake for this
+# check to absorb. A `uv.lock` KLayout bump
 # does legitimately move `provenance.klayout_version`; that is a real diff
 # belonging to the bumping PR, and this check correctly demands it.
 set -euo pipefail

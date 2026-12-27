@@ -324,6 +324,7 @@ from ._sta_io_delay_clock import IoDelayMap
 from ._sta_io_delay_clock import (
     check_port_delay_key as _check_port_delay_key,
 )
+from ._sta_io_delay_clock import delays_for_corner as _delays_for_corner
 from ._sta_io_delay_clock import (
     validate_sta_port_delay_maps as _validate_port_delay_maps,
 )
@@ -668,7 +669,7 @@ def run_sta(
     )
     declared_clocks = _domains.declared_clock_names(clock_port, clock_extras)
     input_delays, output_delays = _validate_port_delay_maps(
-        request["constraints"], clock_port, declared_clocks
+        request["constraints"], clock_port, declared_clocks, requested_corners
     )
     input_transition_ns, input_transitions = _validate_input_transitions(
         request["constraints"], clock_port
@@ -980,13 +981,7 @@ class _ReportPaths:
 
 @dataclass(frozen=True)
 class _StaConstraints:
-    """Issue #7023: the validated port/path constraint values carried
-    unchanged, inside :class:`_StaRunConfig`, from :func:`run_sta` into every
-    corner session, where the Tcl script and the response are assembled.
-
-    The clock-period resolution and the SPEF choice are resolved per corner,
-    so they stay explicit arguments.
-    """
+    """Validated run constraints. Each session resolves its own I/O delay bounds."""
 
     input_delay_ns: float | None
     output_delay_ns: float | None
@@ -1353,6 +1348,9 @@ def _run_corner_session(
             wire_load_model=run.wire_load_model,
             wire_load_mode=run.wire_load_mode,
         )
+    input_delays, output_delays = _delays_for_corner(
+        constraints.input_delays, constraints.output_delays, corner_name
+    )
     lines = _build_sta_session_lines(
         design,
         tech_lef=tech_lef,
@@ -1365,8 +1363,8 @@ def _run_corner_session(
         output_delay_ns=constraints.output_delay_ns,
         macro_lefs=macro_files.lefs,
         macro_liberty_paths=macro_files.liberty_paths,
-        input_delays=constraints.input_delays,
-        output_delays=constraints.output_delays,
+        input_delays=input_delays,
+        output_delays=output_delays,
         input_transition_ns=constraints.input_transition_ns,
         input_transitions=constraints.input_transitions,
         boundary=constraints.boundary,

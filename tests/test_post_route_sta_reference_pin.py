@@ -362,3 +362,35 @@ def test_derived_entry_refuses_a_reference_pin():
         post_route_sta._validate_port_delay_maps(
             {"input_delays": {"d_in": entry}}, "clk"
         )
+
+
+def test_per_corner_bounds_keep_the_reference_pin_in_every_session(
+    tmp_path, monkeypatch
+):
+    """Issue #11280 with #11037: each corner's session emits its own number on
+    the ``-reference_pin`` line and restores a followed output with that number;
+    the echo keeps the map."""
+    by_corner = {"tt_025C_1v80": 0.5, "ss_100C_1v60": 0.9}
+    outputs = {"q1": {"max_ns": by_corner, "reference_pin": "ff1/CLK"}}
+    request_path = _setup_multi_corner_env(
+        tmp_path,
+        monkeypatch,
+        constraints={
+            **_PROPAGATED,
+            "input_delays": {"d1": {"after_port": "q1", "delay_ns": 0.25}},
+            "output_delays": outputs,
+        },
+    )
+    _stub_openroad_multi_corner(monkeypatch)
+    report = run_sta(request_path)
+    assert report["io_constraints"]["output_delays"] == outputs
+    pin = "-reference_pin [dict get $klt_ref_pins ff1/CLK]"
+    for corner, value in by_corner.items():
+        lines = _script_lines(tmp_path, f"sta_top__{corner}.tcl")
+        assert (
+            f"set_output_delay -max {value} -clock clk {pin} "
+            "[dict get $klt_ports_by_name q1]"
+        ) in lines, corner
+        assert (
+            f"set klt_derived_outputs [list [list q1 [list -max {pin}] {value} clk]]"
+        ) in lines, corner
