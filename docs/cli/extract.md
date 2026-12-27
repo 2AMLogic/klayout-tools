@@ -1931,9 +1931,10 @@ every occurrence of that type):
    `abstracted_cells[].nwell_body_pins`). A pin resolved from a label on
    metal gets no line — even when the LEF also declares it on an n-well,
    the label wins and the cross-layer fallback applies — and a listed
-   master never vouches for another one. A substrate-layer `PORT`
-   (`pwell`/`psub`/`subs`) is never probed, on either step: see
-   "Substrate-layer LEF pins" below.
+   master never vouches for another one. Neither step probes a LEF pin
+   whose every `PORT` box is on a substrate layer (`pwell`/`psub`/`subs`);
+   a pin that also declares a routing box is probed as usual, its substrate
+   boxes included: see "Substrate-layer LEF pins" below.
 
    Passing `--pdk` matters for a **hard macro** here. Its ports sit on an
    upper metal, while a routed parent's power grid runs on a lower one
