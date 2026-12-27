@@ -120,6 +120,8 @@ struct Args {
     depth_growth: f64,
     depth_max_step_um: f64,
     iterative: bool,
+    /// Report the mesh and exit without solving.
+    mesh_only: bool,
     out: Option<PathBuf>,
 }
 
@@ -147,6 +149,7 @@ impl Args {
             depth_growth: 1.5,
             depth_max_step_um: 60.0,
             iterative: false,
+            mesh_only: false,
             out: None,
         };
         let argv: Vec<String> = env::args().collect();
@@ -159,10 +162,18 @@ impl Args {
                     .unwrap_or_else(|| panic!("{flag} needs a value"))
                     .clone()
             };
-            let mut f = || next().parse::<f64>().unwrap_or_else(|_| panic!("bad {flag}"));
+            let mut f = || {
+                next()
+                    .parse::<f64>()
+                    .unwrap_or_else(|_| panic!("bad {flag}"))
+            };
             let list = |s: &str| -> Vec<f64> {
                 s.split(',')
-                    .map(|p| p.trim().parse().unwrap_or_else(|_| panic!("bad number {p:?}")))
+                    .map(|p| {
+                        p.trim()
+                            .parse()
+                            .unwrap_or_else(|_| panic!("bad number {p:?}"))
+                    })
                     .collect()
             };
             match flag {
@@ -187,12 +198,16 @@ impl Args {
                 "--depth-growth" => a.depth_growth = f(),
                 "--depth-max-step-um" => a.depth_max_step_um = f(),
                 "--iterative" => a.iterative = true,
+                "--mesh-only" => a.mesh_only = true,
                 "--out" => a.out = Some(PathBuf::from(next())),
                 other => panic!("unknown flag {other}"),
             }
             i += 1;
         }
-        assert!(a.growth > 1.0 && a.depth_growth > 1.0, "growth ratios must exceed 1");
+        assert!(
+            a.growth > 1.0 && a.depth_growth > 1.0,
+            "growth ratios must exceed 1"
+        );
         assert!(a.bar_cells >= 1, "--bar-cells must be at least 1");
         assert!(
             a.box_half_um > a.half_um && a.box_top_um > a.bar_height_um + a.bar_thickness_um,
@@ -308,7 +323,11 @@ fn points_from(start: f64, sizes: &[f64], sign: f64) -> Vec<f64> {
     let mut axis = vec![start];
     let mut x = start;
     for (i, &s) in sizes.iter().enumerate() {
-        x = if i + 1 == sizes.len() { start + sign * total } else { x + sign * s };
+        x = if i + 1 == sizes.len() {
+            start + sign * total
+        } else {
+            x + sign * s
+        };
         axis.push(x);
     }
     axis
@@ -340,7 +359,10 @@ fn lateral_axis(
 ) -> Vec<f64> {
     let inner = half - bar_width;
     let bar = vec![bar_width];
-    let coarse_first: Vec<f64> = cell_sizes(inner, step, growth, max_step).into_iter().rev().collect();
+    let coarse_first: Vec<f64> = cell_sizes(inner, step, growth, max_step)
+        .into_iter()
+        .rev()
+        .collect();
     let outside = cell_sizes(box_half - half, step, growth, max_step);
     let right_interior = points_from(0.0, &coarse_first, 1.0);
     let left_interior: Vec<f64> = right_interior.iter().rev().skip(1).map(|v| -v).collect();
@@ -362,7 +384,12 @@ fn lateral_axis(
 /// uniform through the epi, the gap and the bar, graded fine at the bar top
 /// and coarse at the ceiling.
 fn vertical_axis(a: &Args) -> Vec<f64> {
-    let depth = cell_sizes(a.wafer_um, a.depth_step_um, a.depth_growth, a.depth_max_step_um);
+    let depth = cell_sizes(
+        a.wafer_um,
+        a.depth_step_um,
+        a.depth_growth,
+        a.depth_max_step_um,
+    );
     let (bottom, top) = (a.bar_height_um, a.bar_height_um + a.bar_thickness_um);
     let above = cell_sizes(a.box_top_um - top, a.step_um, a.growth, a.max_step_um);
     let mut parts = vec![points_from(0.0, &depth, -1.0)];
@@ -427,8 +454,22 @@ fn main() {
     let args = Args::parse();
     let t0 = Instant::now();
 
-    let x = lateral_axis(args.half_um, args.bar_width_um, args.box_half_um, args.step_um, args.growth, args.max_step_um);
-    let y = lateral_axis(args.half_um, args.bar_width_um, args.box_half_um, args.step_um, args.growth, args.max_step_um);
+    let x = lateral_axis(
+        args.half_um,
+        args.bar_width_um,
+        args.box_half_um,
+        args.step_um,
+        args.growth,
+        args.max_step_um,
+    );
+    let y = lateral_axis(
+        args.half_um,
+        args.bar_width_um,
+        args.box_half_um,
+        args.step_um,
+        args.growth,
+        args.max_step_um,
+    );
     let z = vertical_axis(&args);
     let (n_x, n_y, n_z) = (x.len() - 1, y.len() - 1, z.len() - 1);
 
@@ -475,9 +516,14 @@ fn main() {
     let pec_2d: Vec<bool> = ex
         .face_edges
         .iter()
-        .map(|e| match (side(tri.nodes[e[0] as usize]), side(tri.nodes[e[1] as usize])) {
-            (Some(s), Some(t)) => s == t,
-            _ => false,
+        .map(|e| {
+            match (
+                side(tri.nodes[e[0] as usize]),
+                side(tri.nodes[e[1] as usize]),
+            ) {
+                (Some(s), Some(t)) => s == t,
+                _ => false,
+            }
         })
         .collect();
     let mut pec_node = vec![false; ex.n_face_nodes];
@@ -488,9 +534,7 @@ fn main() {
         }
     }
     let mask = ex.pec_interior_mask_by(|k| match k {
-        ExtrudedEdge::Horizontal { edge, layer } => {
-            layer == 0 || layer == n_slabs || pec_2d[edge]
-        }
+        ExtrudedEdge::Horizontal { edge, layer } => layer == 0 || layer == n_slabs || pec_2d[edge],
         ExtrudedEdge::Diagonal { edge, .. } => pec_2d[edge],
         ExtrudedEdge::Vertical { node, .. } => pec_node[node],
     });
@@ -509,8 +553,14 @@ fn main() {
             args.background_eps
         }
     };
-    let eps: Vec<c64> = centroids.iter().map(|c| c64::new(layer_eps(*c), 0.0)).collect();
-    let (bar_bottom, bar_top) = (args.bar_height_um, args.bar_height_um + args.bar_thickness_um);
+    let eps: Vec<c64> = centroids
+        .iter()
+        .map(|c| c64::new(layer_eps(*c), 0.0))
+        .collect();
+    let (bar_bottom, bar_top) = (
+        args.bar_height_um,
+        args.bar_height_um + args.bar_thickness_um,
+    );
     let j0 = 1.0 / (args.bar_width_um * args.bar_thickness_um);
     let bars = bars(&args);
 
@@ -537,15 +587,22 @@ fn main() {
             })
             .map(|(_, d)| *d)
     };
-    let source_tets: Vec<usize> =
-        (0..mesh.n_tets()).filter(|&t| current(centroids[t]).is_some()).collect();
+    let source_tets: Vec<usize> = (0..mesh.n_tets())
+        .filter(|&t| current(centroids[t]).is_some())
+        .collect();
     assert!(!source_tets.is_empty(), "no tet carries the loop current");
-    let source_volume: f64 =
-        source_tets.iter().map(|&t| tet_volume(&mesh.nodes, &mesh.tets[t])).sum();
+    let source_volume: f64 = source_tets
+        .iter()
+        .map(|&t| tet_volume(&mesh.nodes, &mesh.tets[t]))
+        .sum();
     let mut j_tet = vec![[c64::new(0.0, 0.0); 3]; mesh.n_tets()];
     for &t in &source_tets {
         let d = current(centroids[t]).unwrap();
-        j_tet[t] = [c64::new(d[0] * j0, 0.0), c64::new(d[1] * j0, 0.0), c64::new(0.0, 0.0)];
+        j_tet[t] = [
+            c64::new(d[0] * j0, 0.0),
+            c64::new(d[1] * j0, 0.0),
+            c64::new(0.0, 0.0),
+        ];
     }
     let source = CurrentSource { j_tet };
 
@@ -553,8 +610,11 @@ fn main() {
     // `N_ab = λ_a ∇λ_b − λ_b ∇λ_a` (`a < b`, the mesh edge order):
     // `∫_tet N_ab dV = (V/4)(∇λ_b − ∇λ_a)`.
     let edges = mesh.edges();
-    let edge_index: HashMap<(u32, u32), usize> =
-        edges.iter().enumerate().map(|(i, e)| ((e[0], e[1]), i)).collect();
+    let edge_index: HashMap<(u32, u32), usize> = edges
+        .iter()
+        .enumerate()
+        .map(|(i, e)| ((e[0], e[1]), i))
+        .collect();
     let mut moments = vec![c64::new(0.0, 0.0); edges.len()];
     const TET_EDGES: [[usize; 2]; 6] = [[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]];
     for &t in &source_tets {
@@ -577,7 +637,9 @@ fn main() {
         .chain(y.windows(2))
         .chain(z.windows(2))
         .map(|w| w[1] - w[0])
-        .fold([f64::INFINITY, 0.0_f64], |[lo, hi], s| [lo.min(s), hi.max(s)]);
+        .fold([f64::INFINITY, 0.0_f64], |[lo, hi], s| {
+            [lo.min(s), hi.max(s)]
+        });
     if env::var_os("SUBSTRATE_EDDY_AXES").is_some() {
         eprintln!("x: {:?}", x);
         eprintln!("z: {:?}", z);
@@ -598,13 +660,32 @@ fn main() {
         t0.elapsed().as_secs_f64()
     );
 
-    let bcs = DrivenBcs { pec_interior_mask: &mask };
+    if args.mesh_only {
+        println!(
+            "{{\"n_nodes\":{},\"n_tets\":{},\"n_edges\":{},\"n_interior\":{},\"n_x\":{},\"n_y\":{},\"n_z\":{},\"min_step_um\":{},\"max_step_um\":{}}}",
+            mesh.n_nodes(),
+            mesh.n_tets(),
+            edges.len(),
+            n_interior,
+            n_x,
+            n_y,
+            n_z,
+            steps[0],
+            steps[1]
+        );
+        return;
+    }
+    let bcs = DrivenBcs {
+        pec_interior_mask: &mask,
+    };
     let device = test_device();
     let mut solves = Vec::new();
     for &sigma in &args.sigma_s_per_m {
         let sigma_nat = sigma * Z0_OHM * 1e-6;
-        let sigma_tet: Vec<f64> =
-            centroids.iter().map(|c| if c[2] < 0.0 { sigma_nat } else { 0.0 }).collect();
+        let sigma_tet: Vec<f64> = centroids
+            .iter()
+            .map(|c| if c[2] < 0.0 { sigma_nat } else { 0.0 })
+            .collect();
         let t1 = Instant::now();
         let op = DrivenOperator::assemble::<TestBackend>(
             mesh,
@@ -656,18 +737,16 @@ fn main() {
             }
             let energy: c64 = x_int.iter().zip(&ax).map(|(v, w)| *v * *w).sum();
             let z = Z0_OHM * energy / (c64::new(0.0, 1.0) * omega);
-            let zm = Z0_OHM * moments.iter().zip(&sol.e_edges).map(|(m, v)| *m * *v).sum::<c64>();
+            let zm = Z0_OHM
+                * moments
+                    .iter()
+                    .zip(&sol.e_edges)
+                    .map(|(m, v)| *m * *v)
+                    .sum::<c64>();
             eprintln!(
                 "  f = {:.3e} Hz: Z_loop = {:.6} {:+.6}j ohm (moments {:.6} {:+.6}j), \
                  residual {:.1e}, {} iters, {:.1}s",
-                f,
-                z.re,
-                z.im,
-                zm.re,
-                zm.im,
-                sol.residual_rel,
-                iterations,
-                seconds
+                f, z.re, z.im, zm.re, zm.im, sol.residual_rel, iterations, seconds
             );
             points.push(Point {
                 frequency_hz: f,
@@ -678,7 +757,11 @@ fn main() {
                 seconds,
             });
         }
-        solves.push(SigmaSolve { sigma_s_per_m: sigma, sigma_nat, points });
+        solves.push(SigmaSolve {
+            sigma_s_per_m: sigma,
+            sigma_nat,
+            points,
+        });
     }
 
     let out = Output {
@@ -761,7 +844,11 @@ fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 }
 
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {

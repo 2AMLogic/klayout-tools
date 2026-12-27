@@ -1,0 +1,527 @@
+{
+ "geode_fem": {
+  "commit": "5ef7b05cf5139813aefa822c802340ef565c4f6f",
+  "version": "0.10.0",
+  "driver": "examples/em/substrate_eddy/geode_driver"
+ },
+ "fem": {
+  "small": {
+   "args": "--box-half-um 100 --box-top-um 100 --wafer-um 200 --growth 1.8 --max-step-um 40 --depth-max-step-um 60",
+   "params": {
+    "half_um": 50.0,
+    "bar_width_um": 2.0,
+    "bar_thickness_um": 2.0,
+    "bar_height_um": 5.0,
+    "epi_um": 3.0,
+    "epi_eps": 3.9,
+    "background_eps": 3.9,
+    "wafer_eps": 11.9,
+    "wafer_um": 200.0,
+    "box_half_um": 100.0,
+    "box_top_um": 100.0,
+    "step_um": 2.0,
+    "bar_cells": 1,
+    "growth": 1.8,
+    "max_step_um": 40.0,
+    "depth_step_um": 2.0,
+    "depth_growth": 1.5,
+    "depth_max_step_um": 60.0,
+    "iterative": false,
+    "z0_ohm": 376.730313668
+   },
+   "mesh": {
+    "n_nodes": 16038,
+    "n_tets": 85176,
+    "n_edges": 104749,
+    "n_interior": 94305,
+    "n_x": 26,
+    "n_y": 26,
+    "n_z": 21,
+    "min_step_um": 1.1632054841261166,
+    "max_step_um": 57.20457338646605,
+    "n_source_tets": 300,
+    "source_volume_um3": 1552.0000000000025
+   },
+   "solves": [
+    {
+     "sigma_s_per_m": 0.0,
+     "sigma_nat": 0.0,
+     "points": [
+      {
+       "frequency_hz": 1000000000.0,
+       "z_loop_ohm": [
+        0.0,
+        1.718034818396104
+       ],
+       "z_loop_moments_ohm": [
+        0.0,
+        1.7180348183960454
+       ],
+       "residual_rel": 4.089918266307149e-13,
+       "iterations": 0,
+       "seconds": 96.556445072
+      },
+      {
+       "frequency_hz": 10000000000.0,
+       "z_loop_ohm": [
+        0.0,
+        17.18220418505398
+       ],
+       "z_loop_moments_ohm": [
+        0.0,
+        17.18220418505422
+       ],
+       "residual_rel": 4.020629119330221e-13,
+       "iterations": 0,
+       "seconds": 100.353361744
+      }
+     ]
+    },
+    {
+     "sigma_s_per_m": 10000.0,
+     "sigma_nat": 3.76730313668,
+     "points": [
+      {
+       "frequency_hz": 1000000000.0,
+       "z_loop_ohm": [
+        0.018388689532765998,
+        1.7142662601686618
+       ],
+       "z_loop_moments_ohm": [
+        0.018388689532762483,
+        1.714266260168559
+       ],
+       "residual_rel": 4.953372540772422e-13,
+       "iterations": 0,
+       "seconds": 119.048197463
+      },
+      {
+       "frequency_hz": 10000000000.0,
+       "z_loop_ohm": [
+        0.8344089074413779,
+        16.64223580935471
+       ],
+       "z_loop_moments_ohm": [
+        0.8344089074412424,
+        16.642235809354588
+       ],
+       "residual_rel": 4.671921873280988e-13,
+       "iterations": 0,
+       "seconds": 103.41185733
+      }
+     ]
+    }
+   ]
+  },
+  "box_350": {
+   "args": "--box-half-um 350 --box-top-um 300 --wafer-um 750 --growth 1.9 --max-step-um 70 --depth-max-step-um 80",
+   "params": {
+    "half_um": 50.0,
+    "bar_width_um": 2.0,
+    "bar_thickness_um": 2.0,
+    "bar_height_um": 5.0,
+    "epi_um": 3.0,
+    "epi_eps": 3.9,
+    "background_eps": 3.9,
+    "wafer_eps": 11.9,
+    "wafer_um": 750.0,
+    "box_half_um": 350.0,
+    "box_top_um": 300.0,
+    "step_um": 2.0,
+    "bar_cells": 1,
+    "growth": 1.9,
+    "max_step_um": 70.0,
+    "depth_step_um": 2.0,
+    "depth_growth": 1.5,
+    "depth_max_step_um": 80.0,
+    "iterative": true,
+    "z0_ohm": 376.730313668
+   },
+   "mesh": {
+    "n_nodes": 29791,
+    "n_tets": 162000,
+    "n_edges": 197190,
+    "n_interior": 181226,
+    "n_x": 30,
+    "n_y": 30,
+    "n_z": 30,
+    "min_step_um": 1.5,
+    "max_step_um": 76.27181766268592,
+    "n_source_tets": 252,
+    "source_volume_um3": 1551.9999999999986
+   },
+   "solves": [
+    {
+     "sigma_s_per_m": 0.0,
+     "sigma_nat": 0.0,
+     "points": [
+      {
+       "frequency_hz": 1000000000.0,
+       "z_loop_ohm": [
+        0.0,
+        1.7363301501971018
+       ],
+       "z_loop_moments_ohm": [
+        0.0,
+        1.7363301502004502
+       ],
+       "residual_rel": 9.920536779547728e-11,
+       "iterations": 616,
+       "seconds": 304.856394137
+      },
+      {
+       "frequency_hz": 10000000000.0,
+       "z_loop_ohm": [
+        0.0,
+        17.365725837634642
+       ],
+       "z_loop_moments_ohm": [
+        0.0,
+        17.365725837629014
+       ],
+       "residual_rel": 9.234108667639216e-11,
+       "iterations": 652,
+       "seconds": 384.799886653
+      }
+     ]
+    },
+    {
+     "sigma_s_per_m": 10000.0,
+     "sigma_nat": 3.76730313668,
+     "points": [
+      {
+       "frequency_hz": 1000000000.0,
+       "z_loop_ohm": [
+        0.0202154853854919,
+        1.7321730716168893
+       ],
+       "z_loop_moments_ohm": [
+        0.020215485386789595,
+        1.7321730716171369
+       ],
+       "residual_rel": 5.2284562900826806e-11,
+       "iterations": 1097,
+       "seconds": 520.678876578
+      },
+      {
+       "frequency_hz": 10000000000.0,
+       "z_loop_ohm": [
+        1.0439891467362565,
+        16.674169583270793
+       ],
+       "z_loop_moments_ohm": [
+        1.043989146737066,
+        16.674169583272043
+       ],
+       "residual_rel": 6.27580378452335e-11,
+       "iterations": 1349,
+       "seconds": 401.291739363
+      }
+     ]
+    }
+   ]
+  },
+  "box_500": {
+   "args": "--box-half-um 500 --box-top-um 400 --wafer-um 750 --growth 2.0 --max-step-um 80 --depth-max-step-um 90",
+   "params": {
+    "half_um": 50.0,
+    "bar_width_um": 2.0,
+    "bar_thickness_um": 2.0,
+    "bar_height_um": 5.0,
+    "epi_um": 3.0,
+    "epi_eps": 3.9,
+    "background_eps": 3.9,
+    "wafer_eps": 11.9,
+    "wafer_um": 750.0,
+    "box_half_um": 500.0,
+    "box_top_um": 400.0,
+    "step_um": 2.0,
+    "bar_cells": 1,
+    "growth": 2.0,
+    "max_step_um": 80.0,
+    "depth_step_um": 2.0,
+    "depth_growth": 1.5,
+    "depth_max_step_um": 90.0,
+    "iterative": true,
+    "z0_ohm": 376.730313668
+   },
+   "mesh": {
+    "n_nodes": 37975,
+    "n_tets": 208080,
+    "n_edges": 252446,
+    "n_interior": 233506,
+    "n_x": 34,
+    "n_y": 34,
+    "n_z": 30,
+    "min_step_um": 1.5,
+    "max_step_um": 88.04422591903804,
+    "n_source_tets": 252,
+    "source_volume_um3": 1552.0000000000007
+   },
+   "solves": [
+    {
+     "sigma_s_per_m": 0.0,
+     "sigma_nat": 0.0,
+     "points": [
+      {
+       "frequency_hz": 1000000000.0,
+       "z_loop_ohm": [
+        0.0,
+        1.7375363548422562
+       ],
+       "z_loop_moments_ohm": [
+        0.0,
+        1.7375363548440868
+       ],
+       "residual_rel": 6.885121079223568e-11,
+       "iterations": 741,
+       "seconds": 517.694319032
+      },
+      {
+       "frequency_hz": 10000000000.0,
+       "z_loop_ohm": [
+        0.0,
+        17.377815606201775
+       ],
+       "z_loop_moments_ohm": [
+        0.0,
+        17.377815606193558
+       ],
+       "residual_rel": 9.930155996700284e-11,
+       "iterations": 755,
+       "seconds": 499.057115291
+      }
+     ]
+    },
+    {
+     "sigma_s_per_m": 10000.0,
+     "sigma_nat": 3.76730313668,
+     "points": [
+      {
+       "frequency_hz": 1000000000.0,
+       "z_loop_ohm": [
+        0.02066654611959458,
+        1.7329743436263616
+       ],
+       "z_loop_moments_ohm": [
+        0.02066654612015163,
+        1.7329743436259675
+       ],
+       "residual_rel": 9.524479798499557e-11,
+       "iterations": 1437,
+       "seconds": 632.460542693
+      },
+      {
+       "frequency_hz": 10000000000.0,
+       "z_loop_ohm": [
+        1.0447025502113816,
+        16.679640079622583
+       ],
+       "z_loop_moments_ohm": [
+        1.0447025502127867,
+        16.67964007962206
+       ],
+       "residual_rel": 8.492784324008748e-11,
+       "iterations": 1419,
+       "seconds": 437.158970341
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "mom": {
+  "runs": {
+   "sigma_10000_gp_1_seg_5": {
+    "sigma_s_per_m": 10000.0,
+    "ground_plane": true,
+    "segment_size_um": 5.0,
+    "points": [
+     {
+      "frequency_hz": 1000000000.0,
+      "z_loop_ohm": [
+       0.020671482573867368,
+       -0.004961772759750627
+      ]
+     },
+     {
+      "frequency_hz": 10000000000.0,
+      "z_loop_ohm": [
+       1.038811480079572,
+       -0.7034522222417496
+      ]
+     }
+    ]
+   },
+   "sigma_0_gp_1_seg_5": {
+    "sigma_s_per_m": 0.0,
+    "ground_plane": true,
+    "segment_size_um": 5.0,
+    "points": [
+     {
+      "frequency_hz": 1000000000.0,
+      "z_loop_ohm": [
+       0.0,
+       -3.340563466526633e-05
+      ]
+     },
+     {
+      "frequency_hz": 10000000000.0,
+      "z_loop_ohm": [
+       0.0,
+       -0.00033405634665265027
+      ]
+     }
+    ]
+   },
+   "sigma_10000_gp_0_seg_5": {
+    "sigma_s_per_m": 10000.0,
+    "ground_plane": false,
+    "segment_size_um": 5.0,
+    "points": [
+     {
+      "frequency_hz": 1000000000.0,
+      "z_loop_ohm": [
+       0.020671538403729164,
+       -0.004961816701939119
+      ]
+     },
+     {
+      "frequency_hz": 10000000000.0,
+      "z_loop_ohm": [
+       1.0388114800795665,
+       -0.7034522222417516
+      ]
+     }
+    ]
+   },
+   "sigma_10000_gp_1_seg_1": {
+    "sigma_s_per_m": 10000.0,
+    "ground_plane": true,
+    "segment_size_um": 1.0,
+    "points": [
+     {
+      "frequency_hz": 1000000000.0,
+      "z_loop_ohm": [
+       0.020665217204983377,
+       -0.004961378500366029
+      ]
+     },
+     {
+      "frequency_hz": 10000000000.0,
+      "z_loop_ohm": [
+       1.038315744147367,
+       -0.7032790280856285
+      ]
+     }
+    ]
+   },
+   "sigma_0_gp_1_seg_1": {
+    "sigma_s_per_m": 0.0,
+    "ground_plane": true,
+    "segment_size_um": 1.0,
+    "points": [
+     {
+      "frequency_hz": 1000000000.0,
+      "z_loop_ohm": [
+       0.0,
+       -3.3405546619897156e-05
+      ]
+     },
+     {
+      "frequency_hz": 10000000000.0,
+      "z_loop_ohm": [
+       0.0,
+       -0.0003340554661989542
+      ]
+     }
+    ]
+   },
+   "sigma_10000_gp_0_seg_1": {
+    "sigma_s_per_m": 10000.0,
+    "ground_plane": false,
+    "segment_size_um": 1.0,
+    "points": [
+     {
+      "frequency_hz": 1000000000.0,
+      "z_loop_ohm": [
+       0.020665273034050288,
+       -0.004961422442572722
+      ]
+     },
+     {
+      "frequency_hz": 10000000000.0,
+      "z_loop_ohm": [
+       1.0383157441473472,
+       -0.70327902808563
+      ]
+     }
+    ]
+   }
+  },
+  "frequencies_hz": [
+   1000000000.0,
+   10000000000.0
+  ],
+  "segment_size_um": 1.0
+ },
+ "cross_check": {
+  "fem_run": "box_500",
+  "previous_run": "box_350",
+  "runs": [
+   "small",
+   "box_350",
+   "box_500"
+  ],
+  "refinement_step_relative": 0.08876186763225209,
+  "tolerance_relative": 0.08876186763225209,
+  "points": [
+   {
+    "frequency_hz": 1000000000.0,
+    "fem_delta_ohm": [
+     0.02066654611959458,
+     -0.0045620112158946124
+    ],
+    "previous_run_delta_ohm": [
+     0.0202154853854919,
+     -0.004157078580212525
+    ],
+    "klt_mom_delta_ohm": [
+     0.020665217204983377,
+     -0.004927972953746132
+    ],
+    "error_relative": [
+     6.430683007213243e-05,
+     -0.07426212385628526
+    ],
+    "refinement_step_relative": [
+     -0.021825646699378407,
+     -0.08876186763225209
+    ]
+   },
+   {
+    "frequency_hz": 10000000000.0,
+    "fem_delta_ohm": [
+     1.0447025502113816,
+     -0.6981755265791918
+    ],
+    "previous_run_delta_ohm": [
+     1.0439891467362565,
+     -0.6915562543638494
+    ],
+    "klt_mom_delta_ohm": [
+     1.038315744147367,
+     -0.7029449726194296
+    ],
+    "error_relative": [
+     0.0061511212750215,
+     -0.006784949357365871
+    ],
+    "refinement_step_relative": [
+     -0.0006828771261070475,
+     -0.009480813868934172
+    ]
+   }
+  ]
+ }
+}

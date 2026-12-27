@@ -2,6 +2,7 @@
 
 import json
 import math
+from pathlib import Path
 
 import klayout.db as kdb
 import pytest
@@ -28,6 +29,25 @@ WAFER = [
     {"z0_um": -750.0, "z1_um": 0.0, "permittivity": 11.9, "resistivity_ohm_cm": 0.01},
 ]
 PEC = [{"z0_um": 0.0, "z1_um": 3.0, "permittivity": 3.9, "ground_plane": True}]
+#: The cross-check fixture of `examples/em/substrate_eddy`: the 0.01 ohm cm
+#: wafer with a ground plane at its back, on and off.
+GROUNDED_WAFER = [
+    {"z0_um": 0.0, "z1_um": 3.0, "permittivity": 3.9},
+    {
+        "z0_um": -750.0,
+        "z1_um": 0.0,
+        "permittivity": 11.9,
+        "resistivity_ohm_cm": 0.01,
+        "ground_plane": True,
+    },
+]
+GROUNDED_DIELECTRIC = [
+    {**GROUNDED_WAFER[0]},
+    {k: v for k, v in GROUNDED_WAFER[1].items() if k != "resistivity_ohm_cm"},
+]
+_RESULTS = (
+    Path(__file__).resolve().parents[1] / "examples/em/substrate_eddy/results.json"
+)
 
 
 def _um(v):
@@ -185,3 +205,33 @@ def test_vertical_bars_and_buried_conductors_are_refused(tmp_path, layers, messa
     path.write_text(json.dumps(spec))
     with pytest.raises(MomError, match=message):
         mom.run_mom(str(tmp_path / "bar.gds"), str(path))
+
+
+def test_the_loop_correction_stays_within_the_recorded_fem_tolerance(loop, tmp_path):
+    """The independent solver cross-check of `examples/em/substrate_eddy`:
+    the loop's conductivity-on minus conductivity-off correction, with the
+    wafer's ground plane, against the geode-fem values recorded in its
+    `results.json`, within the tolerance recorded there (twice the spread
+    of the FEM runs over mesh and box)."""
+    check = json.loads(_RESULTS.read_text())["cross_check"]
+    frequencies = [point["frequency_hz"] for point in check["points"]]
+    with_wafer = _spec(
+        tmp_path / "on.json", GROUNDED_WAFER, frequencies, segment_size_um=1.0
+    )
+    without = _spec(
+        tmp_path / "off.json", GROUNDED_DIELECTRIC, frequencies, segment_size_um=1.0
+    )
+    on = [
+        _loop_impedance(_correction(p))
+        for p in mom.run_mom(str(loop), with_wafer)["full_wave_sweep"]
+    ]
+    off = [
+        _loop_impedance(_correction(p))
+        for p in mom.run_mom(str(loop), without)["full_wave_sweep"]
+    ]
+    for point, z_on, z_off in zip(check["points"], on, off, strict=True):
+        delta = z_on - z_off
+        fem_re, fem_im = point["fem_delta_ohm"]
+        assert delta.real == pytest.approx(fem_re, rel=check["tolerance_relative"])
+        assert delta.imag == pytest.approx(fem_im, rel=check["tolerance_relative"])
+        assert delta.real > 0 and delta.imag < 0
