@@ -548,7 +548,7 @@ before `equiv_make` runs.
 | `resume` | object \| null | **Present only when `--resume` was given** (issue #2280) — the same present-only-when-requested convention `klt sim`'s `environment.resume` block uses; omitted entirely otherwise, so a run without the flag is byte-identical to pre-#2280 output. `{"resumed_stage": 0 \| 1, "record_path": string \| null}`: `resumed_stage` is `1` when a committed stage-1 record was adopted (stage 1 did not re-run) and `0` when the run started from scratch (including when a record existed but was discarded — in which case `diagnostics` carries the `resume_stage_record_discarded` warning naming why). `record_path` is the stage record's path for the sequential engine; `null` for the combinational engine (it commits no stage records). See "Resumable runs" below. |
 | `counterexample` | object \| null | Present when `status == "counterexample"`, and also (issue #1349) when a solver-reported counterexample was downgraded to `status: "inconclusive"` because `counterexample.confirmed_by_simulation` came back `false` — the object itself is unchanged either way, it is only the top-level `status` that reflects whether the divergence was actually demonstrated. `null` for every other `"inconclusive"` cause (timeout, unproven-by-induction) and for `"equivalent"`. See "Counterexample shape" below. |
 | `diagnostics` | array\<object\> | `{severity, code, message}` entries — a timeout's own explanation, a degraded (but non-fatal) counterexample-confirmation outcome (e.g. `iverilog` unavailable), or a replay-backend cross-check outcome (`sim_backend_disagreement`, severity `error`; `sim_backend_cross_check_unavailable`, `warning`; `sim_backend_output_difference`, `info`). an opaque-instance stop (`opaque_cell_unprovable`, severity `error`, issue #9652 — see "Opaque instances" below). Empty on a clean `"equivalent"`/`"counterexample"` run. |
-| `artifacts` | object | `{script_path, netlist_path, log_path}` — the generated `.ys` script, the flattened combined `gold`/`gate` Verilog netlist, and the raw Yosys log, all absolute paths under `.klt/equiv/` next to the request file. `netlist_path`/`log_path` are `null` when the run timed out before they were written. Never deleted — kept as debuggable artifacts, the same convention `klt synthesize`'s `.klt/synthesize/` uses. |
+| `artifacts` | object | `{script_path, netlist_path, log_path, attempt_dir}` — the generated `.ys` script, the flattened combined `gold`/`gate` Verilog netlist, and the raw Yosys log, all absolute paths under `.klt/equiv/` next to the request file. `netlist_path`/`log_path` are `null` when the run timed out before they were written. Never deleted — kept as debuggable artifacts, the same convention `klt synthesize`'s `.klt/synthesize/` uses. The run owns that directory while it runs (see "Concurrent runs" below). A later run replaces the files at these paths; `attempt_dir` (issue #11349) is this run's own directory, which no later run rewrites. |
 | `provenance` | object | The shared envelope block (`docs/json-contract.md`). `pdk`/`deck` are `null` for an explicit-only request — a liberty file named by path is a plain input file, not a "deck". **When the request's `pdk` selector supplies a side (issue #10194)** they are filled as `klt synthesize` fills them: `pdk` is the resolved install (`{name, source, version}` and whatever else `find_pdk` reports) and `deck` is the selected view — `name` `"<cell_library>__<corner>"` with the *resolved* corner, its `content_hash`, and `released: false` (a vendor Liberty is not a deck `klt` ships). A selector both sides override with their own `liberty` records neither. `input` is the content hash of every `sources` file across both sides (a combined, order-independent hash when more than one file is given), with `input.role: "source"` (issue #2027 — these are HDL sources, not a layout stream or a netlist). **Present only when a side declares a `liberty` (its own or the selector's), `liberty_fallback`, `blackbox_verilog` or `blackbox_liberty`:** `input.aux_content_hash` (issue #9665) pins those files the same way — one file is its own content hash, several (gold's and gate's, and every `blackbox_*` entry) a combined, order-independent one — because `content_hash` does not see them, and a verdict depends on them as much as on the sources: a liberty's `function` strings become real logic, and a blackbox file decides which modules are opaque. `content_hash` itself is unchanged by any of them. Additive; no `schema_version` bump. |
 
 ### Counterexample shape
@@ -809,12 +809,23 @@ by `tests/test_equiv_resume.py`):
   The only code path from a stage record to an envelope `status` runs the
   full validation above.
 
+**Checkpoint ownership.** A sequential run reads and validates the checkpoint
+while holding the writer lock. A completed run leaves the record beside the
+evidence files that authorize it. Before a later run can replace those files,
+it copies them into its attempt directory and points the record there
+(`evidence_dir`). A newly committed stage 1 points at its own attempt until
+the run finishes. A failed or killed retry therefore leaves the last committed
+checkpoint resumable, and killing a run after stage 1 commits still permits
+stage-2 re-entry. A record without `evidence_dir`, as older releases wrote
+it, is adopted as before.
+
 **Byte-identity and its declared exceptions.** A resumed run's envelope is
 byte-identical to an uninterrupted run's except in:
 
 - `elapsed_s` — the envelope's and the `transition_check` block's alike
   (issue #8204): wall-clock bookkeeping, never evidence;
 - the `resume` block itself — present only under `--resume`;
+- `artifacts.attempt_dir` — a new directory for every run;
 - when the resume happens on a different host: `provenance.klt_version`
   and `engine_version` (install/build identity, the same fields
   `--check`/`--rerun` already exclude as volatile).
@@ -905,7 +916,8 @@ reproduce *from this request*".
   resolving the identical tool at a different path is not a change in what
   was proved/replayed, the same reasoning `klt lvs`'s
   `environment.netgen_binary` exclusion documents), plus this verb's
-  run-scoped bookkeeping: `elapsed_s` and the `resume` block. Its known
+  run-scoped bookkeeping: `elapsed_s`, `artifacts.attempt_dir` and the
+  `resume` block. Its known
   limitation is the mirror
   image of cheap mode's strength: the echoed `gold`/`gate` paths are
   absolute, so a full-mode re-run on a different host legitimately drifts
@@ -1004,12 +1016,42 @@ Proving equivalence *around* a macro — comparing the logic on its pins while
 treating the macro as the same black box on both sides — is not done: the
 verdict stays `"inconclusive"`.
 
+## Concurrent runs and artifact locations (issue #11349)
+
+Invocations whose requests share a directory serialize on `.klt/equiv/`.
+This also applies to sibling proofs launched by one PEX measurement command.
+Each engine and replay process writes only under a fresh
+`.klt/equiv/runs/run-*/` directory. If a CLI is killed during a proof, a
+surviving engine still has only its own output paths.
+
+- **Report paths.** The flat names in `artifacts` and `resume.record_path`
+  are regular files under `.klt/equiv/`, copied out of the attempt directory
+  when the run finishes. They are not modified while engines run, so a
+  previous report's netlist can be the next request's input. A later run of
+  the same engine replaces them. A timeout before netlist creation leaves
+  `artifacts.netlist_path` null, even when a previous netlist is still on
+  disk.
+- **Keeping evidence.** `artifacts.attempt_dir` names this run's own
+  directory, captured under the lock. It holds the same file names as the
+  flat paths, plus replay build directories, and no later run rewrites it.
+  Attempt directories are retained and consume space with each run.
+- **Retrieval.** The tree contains no links, so `pull_artifacts` or `scp -r`
+  can copy it into a new or a used `.klt/equiv/`. Retrieved flat files and
+  the record replace local ones; local attempt directories are kept.
+- **Contention.** A writer waits up to ten minutes and then exits `1` with
+  `error.code: "outdir_locked"`. A host that cannot provide locking returns
+  `outdir_lock_unavailable`. The advisory lock covers cooperating writers
+  on one host that share a lock registry.
+- **Verification.** Input-only `--check` can run during a proof.
+  `--check --rerun` launches a proof and acquires the writer lock.
+  `--resume` validates the checkpoint under the same lock.
+
 ## Exit codes
 
 | Code | Meaning |
 | ---- | ------- |
 | `0` | Proven equivalent (`status: "equivalent"`). |
-| `1` | Failed to run at all — bad request (including an unusable `pdk` selector, issue #10194), unresolvable/unreadable RTL or liberty source, unsupported engine, a sequential design given to the `"yosys"` engine (out of its combinational-only scope), a Yosys elaboration/miter-construction error, or a missing `yosys` binary. |
+| `1` | Failed to run at all — bad request (including an unusable `pdk` selector, issue #10194), unresolvable/unreadable RTL or liberty source, unsupported engine, a sequential design given to the `"yosys"` engine (out of its combinational-only scope), a Yosys elaboration/miter-construction error, a missing `yosys` binary, or an artifact directory still owned by another run once the bounded wait ran out (`error.code: "outdir_locked"` — see "Concurrent runs"). |
 | `2` | Usage error (missing argument, bad `--format`/`--timeout-s` value) — from argparse. |
 | `3` | Ran successfully, proven non-equivalent (`status: "counterexample"`). |
 | `4` | Ran, but the proof is inconclusive — solver/process timeout, an induction-bound proof with no confirming or refuting counterexample, a solver-reported counterexample that simulation did not reproduce (issue #1349), a `sim_backend: "both"` run whose two replay backends disagreed (issue #2223), or a proof that stopped at a declared opaque instance (issue #9652, "Opaque instances"). `status: "inconclusive"`. Never `0`. |
