@@ -9,7 +9,7 @@ retry in ``lvs_pin_anchors``) import ``_setup_comparer`` from here.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .lvs_timeout import CompareBudget, CompareTimeout
@@ -49,6 +49,7 @@ def _setup_comparer(
     derive_net_anchors: bool = False,
     compare_timeout_s: float | None = None,
     device_class_pairs: Sequence[tuple[Any, Any]] = (),
+    label_positions: Mapping[int, list[dict[str, Any]]] | None = None,
 ) -> _ComparerSetup:
     """Build one pass's fresh ``NetlistComparer`` and apply the request's
     explicit pairings to it in the one order every pass of the ``klayout``
@@ -71,6 +72,10 @@ def _setup_comparer(
     ``match`` the anchored first pass had already refused (#2692, #3014).
     ``device_class_pairs`` is comparer state the same way
     (:func:`~klayout_tools.lvs_device_class_pairs.apply_device_class_pairs`).
+
+    ``label_positions`` (issue #11197) is inline extraction's drawn labels,
+    which ``hints.same_nets`` position selectors resolve against; every pass
+    needs it, since each one resolves the hints again.
 
     ``compare_timeout_s`` (issue #9163) starts the pass's budget right
     before the derivation; a derivation that outlives it leaves that budget
@@ -98,7 +103,7 @@ def _setup_comparer(
     # the net pairings below so every one of them seeds this pass's compare.
     apply_device_class_pairs(comparer, device_class_pairs)
     same_nets_hints, equivalent_pins_applied = lvs._apply_hints(
-        comparer, hints, layout_circuit, reference_circuit
+        comparer, hints, layout_circuit, reference_circuit, label_positions
     )
     # Issue #2692: applied *after* `_apply_hints` so a hand-written
     # `hints.same_nets` pair stays the authority on the nets it names (see

@@ -29,7 +29,11 @@ from __future__ import annotations
 
 import re
 
-from ._spice_text import fold_spice_continuations
+from ._spice_text import (
+    fold_spice_continuations,
+    numbered_spice_cards,
+    strip_spice_inline_comment,
+)
 
 #: Verilog-A module name the OSDI binary exposes (``module bsimcmg_va`` in
 #: the pinned CMC source); the model card's second token must equal it.
@@ -50,6 +54,11 @@ _M_CARD_RE = re.compile(r"^M(?P<name>\S+)\s+(?P<body>.*)$", re.IGNORECASE)
 
 #: Model-card parameters per continuation line in the emitted cards.
 _PARAMS_PER_LINE = 6
+
+#: Starts of the lines that do not end a card. ngspice-47 joins a ``+`` line
+#: across all of these but ``;``, which klt's shared comment rule drops too;
+#: skipping it here can only refuse more, never less.
+_SKIPPED_LINE_STARTS = ("*", "$", "#", "//", ";")
 
 
 def _logical_lines(text: str) -> list[str]:
@@ -109,6 +118,33 @@ def _sanitize_names(line: str) -> str:
     return line.replace("\\", "").replace("$", "_")
 
 
+def _fold_m_cards(lines: list[str]) -> list[str]:
+    """Join each wrapped ``M`` card onto its first line (issue #11203).
+
+    Single-line cards and every line outside an ``M`` card come back untouched
+    and in order. Comment and blank lines do not end a card; the ones inside a
+    wrapped card follow the joined line. The element letter is read off the
+    joined card because KLayout's writer can wrap straight after the name.
+    """
+    code = [
+        i
+        for i, line in enumerate(lines)
+        if line.strip() and not line.lstrip().startswith(_SKIPPED_LINE_STARTS)
+    ]
+    cards = list(
+        numbered_spice_cards([lines[i] for i in code], strip_continued_comment=True)
+    )
+    bounds = [number - 1 for number, _ in cards] + [len(code)]
+    folded: list[str | None] = list(lines)
+    for (number, card), end in zip(cards, bounds[1:], strict=True):
+        first, *rest = code[number - 1 : end]
+        if rest and card.lstrip()[:1] in ("M", "m"):
+            folded[first] = strip_spice_inline_comment(card)
+            for i in rest:
+                folded[i] = None
+    return [line for line in folded if line is not None]
+
+
 def corner_library(sections: dict[str, str]) -> str:
     """Wrap adapted model text as a ``klt sim`` corner library.
 
@@ -132,10 +168,13 @@ def adapt_extracted_netlist(spice_text: str) -> str:
     OSDI device, ``W`` is dropped (BSIM-CMG has no ``W``) and ``NFIN`` is
     passed through unchanged as the total fin count. A card without ``NFIN``
     is refused -- it is not a FinFET card and defaulting to one fin would
-    silently simulate the wrong device. A ``PARAMS:`` separator before the
-    assignments (any case, issue #8284) is accepted and dropped: input
-    compatibility this adapter provides, since ngspice itself rejects the
-    marker on a native ``M`` instance.
+    silently simulate the wrong device. Every other assignment (``m=``, the
+    instance multiplier, among them) is kept as written and in order (issue
+    #11182): ngspice stops on an ``N``-card parameter the module does not
+    have, so keeping one cannot be silently wrong, while dropping one can. A
+    ``PARAMS:`` separator before the assignments (any case, issue #8284) is
+    accepted and dropped: input compatibility this adapter provides, since
+    ngspice itself rejects the marker on a native ``M`` instance.
 
     ``*`` comment lines are copied through verbatim: only ``M`` cards are
     rewritten, and names are sanitized on non-comment lines alone. A
@@ -143,9 +182,13 @@ def adapt_extracted_netlist(spice_text: str) -> str:
     therefore lands unchanged in the adapted text, so the adapted netlist
     inherits the source's authorship claims -- its bytes are not a
     provenance claim of this adapter.
+
+    An ``M`` card wrapped onto ``+`` lines (KLayout's writer does this to a
+    long card) is one card: the checks above apply to all of it and it is
+    written as one ``N`` line (issue #11203).
     """
     out: list[str] = []
-    for raw in spice_text.splitlines():
+    for raw in _fold_m_cards(spice_text.splitlines()):
         if not raw.strip().startswith("*"):
             raw = _sanitize_names(raw)
         match = _M_CARD_RE.match(raw.strip())
@@ -167,8 +210,6 @@ def adapt_extracted_netlist(spice_text: str) -> str:
                     f"FinFET card carries {forbidden}= which would be "
                     f"mis-scaled by BSIM-CMG: {raw.strip()!r}"
                 )
-        geometry = f"L={params['L']} " if "L" in params else ""
-        out.append(
-            f"N{match['name']} {' '.join(nodes)} {geometry}NFIN={params['NFIN']}"
-        )
+        kept = [t for t in tokens if "=" in t and not t.upper().startswith("W=")]
+        out.append(" ".join([f"N{match['name']}", *nodes, *kept]))
     return "\n".join(out) + ("\n" if spice_text.endswith("\n") else "")
