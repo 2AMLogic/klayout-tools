@@ -581,6 +581,7 @@ _APT_STEP_NAMES = (
     "Install SymbiYosys (sby) + Bitwuzla runtime dependencies",
     "Install Icarus Verilog + Verilator build dependencies",
     "Install the klayout binary",
+    "Add the hosted-image packages this runner lacks",
 )
 
 # Every workflow that invokes `scripts/ci-apt-install.sh`, with the apt steps
