@@ -263,8 +263,9 @@ def test_closure_stages_the_files_ngspice_loads_where_the_deck_lies(tmp_path, fi
 def test_directory_name_above_the_deck_does_not_change_the_search(
     tmp_path, fixture, above
 ):
-    # ngspice splits such a name when it searches it, but a unit runs in its
-    # own directory and searches relative ones: the name is never searched.
+    # ngspice splits such a name when it searches it, but include directories
+    # are relative ones: the name is never searched. A library's is absolute;
+    # test_sim_decks_include_context.py covers that.
     (tmp_path / above).mkdir()
     root = _tree(tmp_path / above, fixture)
     assert _staged(_planned(root), root) == _expected(*_FIXTURES[fixture][1])

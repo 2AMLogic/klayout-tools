@@ -112,6 +112,7 @@ from .sim_decks_record import (
 )
 from .sim_decks_record import UNIT_RECORD_VERSION as UNIT_RECORD_VERSION
 from .sim_errors import SimError, ensure_outdir, request_options
+from .sim_include_search import searched_whole
 from .sim_remote_common import (
     build_remote_environment,
     build_remote_launcher,
@@ -450,7 +451,7 @@ def _plan_caller_unit(
         sim_decks_closure.claim_destination(occupied, name, path, where=input_where)
         inputs.append({"staged": path, "name": name})
 
-    includes, host_resolved, host_paths = _scan_deck_closure(
+    includes, host_resolved, host_paths, unsplit = _scan_deck_closure(
         deck_path,
         deck_name,
         roots=roots,
@@ -463,6 +464,7 @@ def _plan_caller_unit(
         "includes": includes,
         "host_resolved": host_resolved,
         "host_resolved_paths": host_paths,
+        "needs_unsplit_location": unsplit,
     }
 
 
@@ -543,7 +545,7 @@ def _scan_deck_closure(
     roots: tuple[str, ...],
     occupied: dict[str, str],
     where: str,
-) -> tuple[list[dict[str, Any]], list[str], list[str | None]]:
+) -> tuple[list[dict[str, Any]], list[str], list[str | None], str | None]:
     """Resolve the deck's ``.include``/``.inc``, ``.lib <file> <section>``
     and ``pre_osdi`` closure *without modifying the deck*: every stageable
     file ships at the path it has relative to the deck's directory inside
@@ -1064,6 +1066,14 @@ def _run_decks_local(
     each unit's fresh directory is its isolation, so pool width changes
     nothing about the evidence). ``ngspice_init`` (issue #5738) is
     materialized per unit by :func:`run_deck_unit`."""
+    for unit in units:
+        unit_dir = os.path.realpath(os.path.join(outdir, unit["id"]))
+        reason = unit.get("needs_unsplit_location")
+        if reason and not searched_whole(unit_dir):
+            raise SimError(
+                f"{reason}, and the unit would run in {unit_dir!r} -- choose an "
+                "output directory without spaces or `,;&<>'\"{\\`"
+            )
     ensure_outdir(outdir)
     results: list[dict[str, Any] | None] = [None] * len(units)
     if max_workers <= 1 or len(units) <= 1:

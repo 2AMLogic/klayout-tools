@@ -5881,7 +5881,13 @@ cannot be combined with `--resume`.
   in the source tree, planning stops and names both paths. The
   unit runs in its own directory, so a directory below the deck's whose name
   ngspice splits (a space, `;`, `,`, `&` or `'`) is searched as the words it
-  splits into, and names above the deck's directory have no effect. A
+  splits into. Names above the deck's directory matter only for library
+  files: ngspice takes their directory, and that of a file opened through it,
+  as an absolute path and splits all of it. Planning follows that for the
+  deck where it lies. A local run whose unit needs such a directory is
+  refused, before any unit starts, when the output directory's own path would
+  be split; an off-host worker's unit directory is not checked. A library is
+  read once, so selecting a second section of it searches nothing anew. A
   target that cannot be staged that way — an absolute path outside the PDK
   roots, a file the engine loads from above the deck's directory, a file
   that resolves nowhere on the submitting host — is a named error before

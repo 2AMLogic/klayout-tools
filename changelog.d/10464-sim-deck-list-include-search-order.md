@@ -22,7 +22,10 @@
   missing target's error names the carrier and every directory searched.
   `includes` and `host_resolved` are listed in the deck's own order. A
   directory below the deck's whose name ngspice splits is searched as ngspice
-  splits it, and the directory names above the deck's have no effect.
+  splits it. A library's directory is absolute to ngspice, so the names above
+  the deck's matter there too: planning follows that, and a local run whose
+  unit needs such a directory is refused when the output directory's path
+  would be split. A library is read once, however many sections are selected.
   Repeated includes follow their dependencies in each search context, and
   library sections can span included files. Planning rejects a declared
   input that would shadow the selected file and names both paths.

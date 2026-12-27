@@ -6,12 +6,14 @@ import pytest
 
 from helpers.tool_probes import requires_ngspice
 from klayout_tools import sim_decks as sd
+from klayout_tools import sim_staging
 from klayout_tools.sim import SimError
 from test_sim_decks_include_search import (
     _DECK,
     LOAD_1K,
     LOAD_2K,
     _expected,
+    _fixture_k,
     _ngspice_in,
     _planned,
     _request,
@@ -70,6 +72,45 @@ def _nested_library(
     return ".lib models.lib tt\n", files
 
 
+def _repeated_library_reference(root):
+    """The same ``.lib`` card, included before and after ``q/`` joins."""
+    section = (
+        ".include warm.inc\n.include refs.inc\n.lib q/add.lib ss\n.include refs.inc\n"
+    )
+    _write(root, "p p/models.lib", f".lib tt\n{section}.endl tt\n")
+    _write(root, "warm.inc", "* warm\n")
+    _write(root, "refs.inc", ".lib child.lib ff\n")
+    _write(root, "p p/child.lib", ".lib ff\n.param rload=2000\n.endl ff\n")
+    _write(root, "q/child.lib", ".lib ff\n.param rload=1000\n.endl ff\n")
+    _write(root, "q/add.lib", ".lib ss\n.endl ss\n")
+    files = ["p p/models.lib", "warm.inc", "refs.inc", "q/add.lib"]
+    files += ["p p/child.lib", "q/child.lib"]
+    cards = '.lib "p p/models.lib" tt\nR2 out 0 {rload}\n'
+    return cards, files
+
+
+def _second_section(root):
+    """ngspice reads a library once: a second section of it brings no
+    ``q/deep/``."""
+    _write(
+        root,
+        "p p/two.lib",
+        ".include deep/init.inc\n.lib aa\n.endl aa\n.lib bb\n.endl bb\n",
+    )
+    _write(root, "p p/deep/init.inc", "* init\n")
+    _write(root, "q/add.lib", ".lib ss\n.endl ss\n")
+    _write(root, "q/deep/init.inc", "* other init\n")
+    _write(root, "q/deep/leaf.inc", LOAD_2K)
+    _write(root, "z/end.lib", ".lib ee\n.include leaf.inc\n.endl ee\n")
+    _write(root, "z/leaf.inc", LOAD_1K)
+    cards = (
+        '.lib "p p/two.lib" aa\n.lib q/add.lib ss\n'
+        '.lib "p p/two.lib" bb\n.lib z/end.lib ee\n'
+    )
+    files = ["p p/two.lib", "p p/deep/init.inc", "q/add.lib"]
+    return cards, [*files, "z/end.lib", "z/leaf.inc"]
+
+
 @pytest.fixture(
     params=[
         pytest.param(_repeated_include, id="alias"),
@@ -90,6 +131,12 @@ def _nested_library(
             id="reference-dollar",
         ),
         pytest.param(partial(_nested_library, included=True), id="included"),
+        pytest.param(
+            partial(_nested_library, included=True, header=".lib tt $corner"),
+            id="included-header-dollar",
+        ),
+        pytest.param(_repeated_library_reference, id="repeated-reference"),
+        pytest.param(_second_section, id="second-section"),
     ]
 )
 def deck(tmp_path, request):
@@ -162,4 +209,54 @@ def test_included_section_boundaries_apply_to_the_rest_of_the_library(tmp_path):
     _write(tmp_path, "leaf.lib", ".lib ff\n.endl ff\n")
     assert _staged(_planned(tmp_path), tmp_path) == _expected(
         "models.lib", "open.inc", "leaf.lib", "close.inc"
+    )
+
+
+def _library_order(root):
+    """``p/x.lib`` then ``q/y.lib``, whose ``leaf.inc`` both directories hold."""
+    root.mkdir(parents=True)
+    _write(root, "deck.spice", _DECK.format(includes=_fixture_k(root)))
+
+
+@requires_ngspice(min_major=47)
+def test_library_directory_below_a_split_name_is_not_searched(tmp_path):
+    # ngspice splits a library's absolute directory, so `p/` is never searched.
+    root = tmp_path / "my proj" / "deck"
+    _library_order(root)
+    assert _staged(_planned(root), root) == _expected(
+        "p/x.lib", "q/y.lib", "q/leaf.inc"
+    )
+    assert _ngspice_in(root) == pytest.approx(2 / 3)
+    assert _run(root, tmp_path / "out")["status"] == "pass"
+    assert _vout(tmp_path / "out/u0/out.txt") == pytest.approx(2 / 3)
+
+
+def test_output_below_a_split_name_is_refused_when_it_changes_the_search(tmp_path):
+    root = tmp_path / "deck"
+    _library_order(root)
+    with pytest.raises(SimError, match=r"'p/leaf.inc'.*does not search.*my out"):
+        _run(root, tmp_path / "my out")
+    assert not (tmp_path / "my out" / "u0").exists()
+
+
+def test_every_copy_of_an_aliased_include_counts_against_the_byte_cap(
+    tmp_path, monkeypatch
+):
+    _write(tmp_path, "a.inc", "*" * 600 + "\n")
+    (tmp_path / "b.inc").symlink_to("a.inc")
+    monkeypatch.setattr(sim_staging, "MAX_STAGED_BYTES", 1000)
+    _write(tmp_path, "deck.spice", "* deck\n.include a.inc\n.include a.inc\n")
+    assert len(_planned(tmp_path)["includes"]) == 1
+    _write(tmp_path, "deck.spice", "* deck\n.include a.inc\n.include b.inc\n")
+    with pytest.raises(SimError, match="include closure exceeds"):
+        _planned(tmp_path)
+
+
+def test_quoted_library_directory_below_the_deck_is_still_planned(tmp_path):
+    # ngspice drops the quote. Only a split location could not be reproduced.
+    _write(tmp_path, "deck.spice", '* deck\n.lib "b\'b/x.lib" tt\n')
+    _write(tmp_path, "b'b/x.lib", ".lib tt\n.include leaf.inc\n.endl tt\n")
+    _write(tmp_path, "b'b/leaf.inc", "* leaf\n")
+    assert _staged(_planned(tmp_path), tmp_path) == _expected(
+        "b'b/x.lib", "b'b/leaf.inc"
     )
