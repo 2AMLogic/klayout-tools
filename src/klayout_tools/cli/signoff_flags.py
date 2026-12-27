@@ -100,14 +100,16 @@ def describe_grader_problem(
 def reproducible_problem(
     args: argparse.Namespace, manifest_source: str | None, fleet_source: str | None
 ) -> str | None:
-    """Issue #10106: ``--reproducible`` changes how the report modes render a
-    cited runset's re-hash, so it is refused wherever it would be silently
-    ignored -- the same "only applies to" guard ``--repo-root`` uses."""
+    """Issue #10106 (runset re-hash) and #11337 (``deck_drift``):
+    ``--reproducible`` changes how the report modes render a cited deck's
+    live comparison against this host, so it is refused wherever it would be
+    silently ignored -- the same "only applies to" guard ``--repo-root``
+    uses."""
     if getattr(args, "reproducible", False) and not (manifest_source or fleet_source):
         return (
             "--reproducible only applies to --manifest/--fleet (only a "
-            "tier or fleet report cites a runset whose re-hash it could "
-            "render without)"
+            "tier or fleet report cites a deck whose live comparison it "
+            "could render without)"
         )
     return None
 
@@ -132,8 +134,8 @@ def pre_dispatch_problem(
 def grading_scopes(args: argparse.Namespace) -> Iterator[None]:
     """The context the ``--manifest``/``--fleet`` report modes grade in, as
     their flags ask for it: artifact resolution for ``--artifact-manifest``
-    (issue #4063), and the host-independent runset rendering for
-    ``--reproducible`` (issue #10106), off unless asked for."""
+    (issue #4063), and the host-independent deck disclosures for
+    ``--reproducible`` (issues #10106 and #11337), off unless asked for."""
     with (
         artifact_resolution(getattr(args, "artifact_manifest", None)),
         reproducible_rendering(getattr(args, "reproducible", False)),

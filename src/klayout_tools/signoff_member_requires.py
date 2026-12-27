@@ -36,14 +36,15 @@ is already there::
     so an absent echo is unmet, never credited.
 
     The request echo is not what every corner solved with: a
-    ``corners.options`` axis writes its own ``.options`` card ahead of the
-    body's and the request's (ngspice honors the first card that sets a
-    name -- measured in ``tests/test_sim_options.py``), and each such corner
-    reports it as ``corners[].options``. So every corner is checked too: one
-    whose ``options`` sets a *required* option to another value fails the
-    assertion, however the request echo reads. An override that agrees with
-    the requirement, or one of an option the member does not require, is
-    fine.
+    ``corners.options`` axis writes its own ``.options`` card, and for a
+    numeric tolerance the solver runs with the LAST card that sets the name,
+    so ``klt sim`` writes that card after the body's and the request's
+    (measured in ``tests/test_sim_options.py``, issue #11398), and each
+    such corner reports it as ``corners[].options``. So every corner is
+    checked too: one whose ``options`` sets a *required* option to another
+    value fails the assertion, however the request echo reads. An override
+    that agrees with the requirement, or one of an option the member does
+    not require, is fine.
 
 The assertion is an *additional* refusal: the member's own verdict, the
 ``rows`` it credits and every other check are unchanged. A shortfall grades
