@@ -14104,16 +14104,25 @@ Put `exclude` at the top level of the request, alongside `corners`.
     the run stays on its default, unseeded stream, so the corner would echo
     a seed it did not run with. **`corners.options.seed` cannot be combined
     with `monte_carlo`**: the Monte Carlo deck writes its own
-    `.options seed=` first and ngspice honors the first card that sets a
-    name, so the swept value would be ignored — the request is refused with
-    a `SimError` naming both fields. Put the samples on the seed axis
-    *instead of* `monte_carlo`. `remote`/`batch` need a runner image that
+    `.options seed=` first and ngspice seeds the random stream from the
+    **first** `.options seed=` card (a later one is ignored), so the swept
+    value would be ignored — the request is refused with a `SimError`
+    naming both fields. Put the samples on the seed axis *instead of*
+    `monte_carlo`. `remote`/`batch` need a runner image that
     carries #9014: an older one refuses the name with the allow-list error
     above before any simulation, so nothing is silently dropped.
-  - **Deck.** One `.options name=value ...` card per point, written *ahead of*
-    the `.include`d body. ngspice honors the **first** `.options` card that
-    sets a name (measured on ngspice-46), so the corner's value wins over a
-    body-level `.options reltol=` and over `options.ngspice_options`.
+  - **Deck.** One `.options name=value ...` card per point with the numeric
+    solver options, written *after* the `.include`d body, `.temp` and
+    `options.ngspice_options`, and ahead of any convergence-retry card.
+    ngspice runs a numeric tolerance from the **last** `.options` card that
+    sets the name (measured on ngspice-47,
+    [#11398](https://github.com/2AMLogic/klayout-tools/issues/11398): the
+    `option` listing reports it, while `$reltol` misleadingly echoes the
+    first), so the corner's value wins over a body-level `.options reltol=`
+    and over `options.ngspice_options`, and a convergence retry still wins
+    over the sweep on its own attempt. A swept `seed` follows the opposite
+    rule: it is written as its own card *ahead of* the body, so it remains
+    the first `seed` card and keeps the corner's random stream.
   - **Identity.** Each corner report echoes `options` and its `corner_id`
     gains `/options:<pairs>` after any `/params:` segment and before `/mc<N>`
     (e.g. `default/novdd/27C/options:reltol=0.0001`); the artifact directory is
@@ -15184,7 +15193,10 @@ a bad value is refused with an application error before any unit runs.
   `nonconvergence` ngspice recovered from by itself (a `pass`) is not either.
 - **Same draw.** The retry re-runs the same unit, so `sample_index` and
   `monte_carlo.{seed,process_seed,mismatch_seed}` are unchanged; only an extra
-  `.options reltol=<reltol> method=<method>` card is added to the deck.
+  `.options reltol=<reltol> method=<method>` card is added to the deck. It is the
+  deck's last `.options` card, so it is the setting in force on that attempt even
+  when `corners.options` sweeps the same key
+  ([#11398](https://github.com/2AMLogic/klayout-tools/issues/11398)).
 - **Recorded.** The returned `corners[]` entry carries a `convergence_retry`
   diagnostic naming the card and whether the retry recovered; its `runtime_s` is
   the total across attempts. A recovered unit contributes to the Monte Carlo
@@ -16971,7 +16983,7 @@ the *response* echoes back.
 | `corners.variants`       | array\<object\> | Issue #3252. Named correlated source arrangements `{name, sources: {src: number \| expr}}`; each is its own corner unit (`corner_id` suffix `/@<name>`, report field `variant`). See "Corner axes" above. |
 | `corners.temperature_c`  | array\<number\>   | Temperature axis, degrees Celsius. Defaults to `[27]`. Each entry must be finite.                                                                                                                 |
 | `corners.params`         | object            | Issue #3035. Numeric design-parameter axis: SPICE parameter name → equal-length nonempty array of finite numbers, zipped by index and expanded innermost (after temperature). Applied with `alterparam` + `reset`; each corner echoes `params` and its `corner_id` gains `/params:<pairs>`. See "Corner axes" above. |
-| `corners.options`        | object            | Issue #3125. Solver-tolerance axis: numeric `.options` name (`reltol`, `abstol`, `vntol`, `itl1`..`itl4`, `gmin`, ..., and `seed`, #9014) → equal-length nonempty array of finite numbers, zipped by index and expanded innermost (after `params`). `seed` takes integers 1..2147483647 only and is refused together with `monte_carlo`. Emitted as one `.options` card ahead of the body; each corner echoes `options` and its `corner_id` gains `/options:<pairs>`. See "Corner axes" above. |
+| `corners.options`        | object            | Issue #3125. Solver-tolerance axis: numeric `.options` name (`reltol`, `abstol`, `vntol`, `itl1`..`itl4`, `gmin`, ..., and `seed`, #9014) → equal-length nonempty array of finite numbers, zipped by index and expanded innermost (after `params`). `seed` takes integers 1..2147483647 only and is refused together with `monte_carlo`. Emitted as one `.options` card *after* the body and `options.ngspice_options` (ngspice takes a numeric tolerance from the last card that sets it, #11398), except `seed`, which is written ahead of the body as the first `seed` card; each corner echoes `options` and its `corner_id` gains `/options:<pairs>`. See "Corner axes" above. |
 | `corners.units`          | array\<object\>   | Issue #2993. Explicit, non-crossed point list: `{process?, temperature_c?, supply_v?: {rail: number}, params?: {name: number}}` records, each run as given. `params` (#10667) sets that unit's own `.param` values. See "Explicit unit list" above. |
 | `exclude`                | array\<object\>   | Partial corner specs (`process`, `temperature_c`, `supply_v`, `params`, `options`) dropped from the expansion.                                                                      |
 | `monte_carlo.n`          | integer           | Number of samples per expanded corner point. Positive integer, required when `monte_carlo` is present. See "Monte Carlo sampling" above.                              |

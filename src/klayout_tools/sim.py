@@ -268,6 +268,7 @@ from .sim_corner_point import (
     _format_param_value,
     _ic_report_field,
     _nodeset_report_field,
+    _options_deck_cards,
     _options_report_field,
     _params_report_field,
 )
@@ -5942,16 +5943,17 @@ def _write_corner_deck(
     stimulus_lines: tuple[str, ...] = (),
     extra_options_card: str | None = None,
 ) -> None:
-    """Generate the corner-specific ngspice deck: an optional Monte Carlo
-    seed card, ``.lib``/``.include``/``.temp``, the request's verbatim
-    ``.meas`` cards, and a ``.control`` block that ``pre_osdi``-loads any
-    declared OSDI libraries (issue #2513, ``options.osdi_preload``), then
-    (when this corner has measurements or a rawfile to capture) restores
-    the full saved set, ``alter``s the supply sources, optionally captures
-    an ASCII rawfile, runs the declared analysis, and evaluates any
-    ``measurements[].expr`` (issue #2533). The ``.control`` block itself is
-    built by :func:`_corner_deck_control_lines`, which owns the ordering
-    contract between those commands.
+    """Generate the corner-specific ngspice deck: the seed cards (Monte Carlo
+    and swept ``seed``), ``.lib``/``.include``/``.temp``, the request's
+    ``.options`` cards then the swept solver card and any retry card (issue
+    #11398), the verbatim ``.meas`` cards, and a ``.control`` block that
+    ``pre_osdi``-loads any declared OSDI libraries (issue #2513,
+    ``options.osdi_preload``), then (when this corner has measurements or a
+    rawfile to capture) restores the full saved set, ``alter``s the supply
+    sources, optionally captures an ASCII rawfile, runs the declared
+    analysis, and evaluates any ``measurements[].expr`` (issue #2533). The
+    ``.control`` block itself is built by :func:`_corner_deck_control_lines`,
+    which owns the ordering contract between those commands.
 
     Only ``measurements[].spice`` entries land at file scope here -- an
     ``expr`` measurement has no file-scope card at all (there is no
@@ -5978,19 +5980,12 @@ def _write_corner_deck(
         lines.append(f".param mc_mismatch_seed={point.mc_seed['mismatch_seed']}")
         if point.mc_injected is not None:
             lines.extend(sim_injected.deck_lines(point.mc_injected))
-    if point.options:
-        # Issue #3125: the swept solver options. ngspice honors the FIRST
-        # `.options` card that sets a name (measured on ngspice-46: a card
-        # after the `.include`d body, or after `options.ngspice_options`,
-        # is ignored), so this sits ahead of both -- the corner value wins
-        # over a body-level or request-level setting of the same option.
-        lines.append(
-            ".options "
-            + " ".join(
-                f"{name}={_format_param_value(value)}"
-                for name, value in sorted(point.options.items())
-            )
-        )
+    swept_seed_card, swept_solver_card = _options_deck_cards(point)
+    if swept_seed_card is not None:
+        # Issue #11398: a swept `seed` leads the deck -- measured on ngspice-47,
+        # the FIRST `.options seed=` card seeds the random stream, so it must
+        # precede any body-level one for the corner's seed to win.
+        lines.append(swept_seed_card)
     # The corner's `.lib` cards: one per section for a multi-section bundle
     # (e.g. gf180mcu's per-device-family cards, each optionally against its
     # own library file -- issue #2522), a single card for a bare-string
@@ -6013,12 +6008,17 @@ def _write_corner_deck(
         # Issue #3111: `options.ngspice_options`, after `.temp`; omitted
         # entirely when unset so existing decks stay byte-identical.
         lines.append(options_card)
+    if swept_solver_card is not None:
+        # Issue #3125/#11398: ngspice takes a numeric tolerance from the LAST
+        # `.options` card that sets it (ngspice-47; `option` reports it, `$reltol`
+        # echoes the first), so this follows the body and request card and wins.
+        lines.append(swept_solver_card)
     if extra_options_card is not None:
         # Issue #2973: the solver options of a convergence retry. Emitted
-        # last of the `.options` cards (after the netlist body's `.include`
-        # and `options.ngspice_options`) so that, when two cards set the
-        # same key, the retry policy wins and the second attempt actually
-        # differs from the first.
+        # last of the `.options` cards (after the netlist body's `.include`,
+        # `options.ngspice_options` and the swept card) so that, when two
+        # cards set the same key, the retry policy wins and the second
+        # attempt actually differs from the first.
         lines.append(extra_options_card)
     # Issue #3036: after the `.include`, so a request hint beats a body-level
     # `.nodeset` on the same node; nothing is emitted for a legacy point.
