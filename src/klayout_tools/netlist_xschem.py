@@ -5,10 +5,8 @@ under its file-size ratchet; the behaviour is unchanged. Everything that
 touches the xschem process lives here -- the forced flag set, the private
 process group and its SIGTERM->SIGKILL escalation on timeout (issue #55; see
 :mod:`klayout_tools.netlist`'s module docstring for why a hang, not an error,
-is the failure this exists for), the command line with its forced ``--tcl``
-command, and the ``--version`` probe. The startup command from
-:mod:`klayout_tools.netlist_symbol_content` inspects the symbols xschem loads
-for this export.
+is the failure this exists for), the command line with its forced Tcl hooks,
+and the ``--version`` probe.
 """
 
 from __future__ import annotations
@@ -19,9 +17,10 @@ import signal
 import subprocess
 import time
 from collections.abc import Callable
+from pathlib import Path
 
 from .netlist_export import NetlistError
-from .netlist_search_path import report_tcl
+from .netlist_search_path import REPORT_ENV, REPORT_PATH, report_tcl
 from .netlist_symbol_content import symbol_probe
 
 #: The flags this wrapper **always** passes, whatever the caller asks for:
@@ -96,6 +95,30 @@ SYMBOL_PATH_TCL = (
 FORCED_XSCHEM_TCL = "; ".join(
     (report_tcl("wb"), SYMBOL_PATH_TCL, STOCK_LIBRARY_TCL, report_tcl("ab"))
 )
+
+# The native layer limit is initialized after --tcl. Read it in --command,
+# once the schematic has loaded, and keep it beside the private path report.
+_LAYER_REPORT = "cadlayers"
+LAYER_COUNT_TCL = (
+    "catch {apply {{path} {"
+    "file mkdir [file dirname $path]; set channel [open $path w]; "
+    "try {chan puts $channel [xschem get cadlayers]} finally {close $channel}"
+    "}} "
+    f"[file join [file dirname $::env({REPORT_ENV})] {_LAYER_REPORT}]"
+    "}"
+)
+
+
+def read_layer_count(work_dir: str) -> int | None:
+    """The exporter's configured layer count, when the binary supplied it."""
+    try:
+        count = int(
+            (Path(work_dir) / REPORT_PATH.with_name(_LAYER_REPORT)).read_bytes()
+        )
+    except (OSError, ValueError):
+        return None
+    return count if count > 0 else None
+
 
 #: Default xschem executable. Overridable (``--xschem-binary``) for a pinned
 #: install, a PATH wrapper, or a test stub -- never to change the flag set.
@@ -203,16 +226,20 @@ def _build_argv(
     stale.
 
     ``--tcl FORCED_XSCHEM_TCL`` is as forced as the flag set: whatever rc
-    file the caller passes, xschem evaluates it first and this command last,
+    file the caller passes, xschem evaluates it before ``--tcl``,
     so the ``--symbol-path`` directories (:data:`SYMBOL_PATH_TCL`, issue
     #11138) and the stock ``devices/`` library (:data:`STOCK_LIBRARY_TCL`,
     issue #10029) are on the search path after every entry the rc file set,
     and the path is reported around those appends (issue #10845).
+    ``--preinit`` installs the probe for symbols loaded during the export.
+    After the schematic loads, ``--command`` records the initialized layer
+    count for the drawing-record checks (issue #10586).
     """
     argv = [xschem_binary, *FORCED_XSCHEM_FLAGS]
     if rcfile is not None:
         argv.extend(["--rcfile", rcfile])
-    argv.extend(["--preinit", symbol_probe(work_dir), "--tcl", FORCED_XSCHEM_TCL])
+    argv.extend(["--preinit", symbol_probe(work_dir)])
+    argv.extend(["--tcl", FORCED_XSCHEM_TCL, "--command", LAYER_COUNT_TCL])
     argv.extend(["-o", work_dir, schematic])
     return argv
 
