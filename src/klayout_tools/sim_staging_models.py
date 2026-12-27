@@ -9,11 +9,12 @@ copy only when that copy preserves each selected circuit.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
 from ._provenance import sha256_file_required
+from .sim_include_search import IncludeSearchPath
 from .sim_netlist_includes import _split_include_target
 from .sim_param_file import model_selections, refuse_shadowed_targets
 from .sim_staging import (
@@ -69,7 +70,7 @@ def stage_model_closure(
     param_file = (request.get("models") or {}).get("param_file")
     if param_file and not selections:  # the deck includes it with no `.lib` card
         selections = [[(param_file, None)]]
-    _ModelClosure(stager, frames, netlist.targets).read(lib_names, selections)
+    _ModelClosure(stager, frames, netlist).read(lib_names, selections)
     for frame in frames:
         staged = frame.staged(stager.capture_bytes)
         stager.read.append((frame.item.depth, len(stager.read), frame.item, staged))
@@ -188,17 +189,17 @@ class _ModelClosure:
         self,
         stager: _Stager,
         frames: list[_ModelFile],
-        targets: Sequence[tuple[str, str]],
+        netlist: StagedNetlist,
     ) -> None:
         self.stager = stager
-        self.targets = targets
+        self.netlist = netlist
         self.frames = frames
         self.by_name: dict[str, _ModelFile] = {}
-        self.dirs = list(stager.inline_dirs)
-        self.last_include: str | None = None
+        self.dirs = list(netlist.search_dirs)
+        self.search = IncludeSearchPath(ModelStagingError)
         self.met: set[tuple[str, str | None]] = set()
         self.context: set[tuple[str, str | None]] = set()
-        self.checking = True
+        self.unbound: dict[tuple[str, int], _ModelFile] = {}
         self.selecting = ""
 
     def read(
@@ -207,49 +208,45 @@ class _ModelClosure:
         selections: list[list[tuple[str, str | None]]],
     ) -> None:
         for cards in selections:
-            self._begin(set())
-            if cards[0][1] is None:  # the parameter file precedes the netlist
-                self.search_dirs.clear()
-                library = self._file(libraries[cards[0][0]])
-                self._select(library, None, self._read_netlist)
+            self.search.dirs.clear()
+            self.search.last_include = None
+            self.context.clear()
+            if cards[0][1] is None:
+                param = self._file(libraries[cards[0][0]])
+                self._select(param, None, param_file=True)
+                self.search.drop_empty_param_dirs()
                 cards = cards[1:]
-            # At the first library expansion, the deck's netlist include has returned.
-            self.last_include = next(iter(self.stager.inline_dirs), None)
+            else:
+                self._read_netlist()
             for ref, section in cards:
                 self._select(self._file(libraries[ref]), section)
             self.met |= self.context
-            for directory in self.search_dirs:
+            for directory in self.search.dirs:
                 if directory not in self.dirs:
                     self.dirs.append(directory)
-        for frame in self.frames:
-            for index, card in frame.cards.items():
-                if card.uses:
-                    self._bind(frame, index, self._shared_copy(frame, index))
+        self._bind_reads()
         self._rest(libraries)
+
+    def _bind_reads(self) -> None:
+        """Choose one copy per directive after comparing all its reads."""
+        for (_, index), frame in self.unbound.items():
+            self._bind(frame, index, self._shared_copy(frame, index))
+        self.unbound.clear()
 
     def _read_netlist(self) -> None:
         """The deck includes the netlist after the parameter file and its
         includes, so their directories come first (issue #10637)."""
-        refuse_shadowed_targets(self.targets, self.search_dirs)
-        for directory in self.stager.inline_dirs:
-            if directory not in self.search_dirs:
-                self.search_dirs.append(directory)
-        self.last_include = next(iter(self.stager.inline_dirs), None)
-
-    def _begin(self, done: set[tuple[str, str | None]]) -> None:
-        """Start a walk with its own search list: a corner's starts from the
-        deck's reads and has nothing expanded yet; the last one starts from
-        every directory any corner reached and skips what they met."""
-        self.last_include = None
-        self.search_dirs = list(self.dirs if done else self.stager.inline_dirs)
-        self.context = set(done)
+        self.search.drop_empty_param_dirs()
+        refuse_shadowed_targets(self.netlist.targets, self.search.dirs)
+        for directory in self.netlist.search_dirs:
+            if directory not in self.search.dirs:
+                self.search.dirs.append(directory)
+        self.search.last_include = next(iter(self.netlist.search_dirs), None)
 
     def _visit(self, path: str, section: str | None) -> str:
         # A .lib opens its real file, an inline include keeps the spelling it used.
         opened = os.path.realpath(path) if section is not None else path
-        directory = os.path.dirname(opened)
-        if directory not in self.search_dirs:
-            self.search_dirs.append(directory)
+        self.search.visit(opened)
         return opened
 
     def _file(self, name: str) -> _ModelFile:
@@ -264,11 +261,12 @@ class _ModelClosure:
         self,
         frame: _ModelFile,
         section: str | None,
-        after_includes: Callable[[], None] | None = None,
+        *,
+        param_file: bool = False,
     ) -> None:
         """Expand the deck's ``.lib <frame> <section>`` card: the library,
-        then each nested card it meets, depth-first. ``after_includes`` runs
-        once the inline reads finish, before any nested card expands."""
+        then each nested card it meets, depth-first. The deck reads its netlist
+        between the parameter file's inline includes and its library cards."""
         path = self._visit(frame.item.local_path, section)
         self.selecting = (
             f"'{frame.item.local_path}' is included by the deck"
@@ -277,8 +275,8 @@ class _ModelClosure:
         )
         stack: list[tuple[str, list[tuple[_ModelFile, int]]]] = []
         self._push(stack, frame, path, section)
-        if after_includes is not None:
-            after_includes()
+        if param_file:
+            self._read_netlist()
         while stack:
             origin, cards = stack[-1]
             if not cards:
@@ -286,6 +284,8 @@ class _ModelClosure:
                 continue
             line, index = cards.pop(0)
             wanted = line.cards[index].section
+            # A .lib card from the inline parameter file has no enclosing library.
+            self.search.library = None if param_file and len(stack) == 1 else origin
             library, path = self._dependency(line, index, wanted, origin, inside=True)
             self._push(stack, library, path, wanted)
 
@@ -319,7 +319,7 @@ class _ModelClosure:
             if found is None:
                 stack.pop()
                 if stack or section is None:
-                    self.last_include = os.path.dirname(origin)
+                    self.search.finish_include(origin)
                 active.remove(current.item.staged_name)
                 left_open = left_open or current.left_open
                 defined = defined or section in current.sections
@@ -355,7 +355,7 @@ class _ModelClosure:
         """Walk the file this corner actually reads. A corner's use is recorded,
         and :meth:`read` picks the staged copy once every corner is known."""
         card = carrier.cards[index]
-        if not self.checking and card.staged is not None:
+        if card.staged is not None:
             child = self.by_name[card.staged]
             return child, self._visit(child.item.local_path, card.section)
         item = carrier.item
@@ -365,9 +365,9 @@ class _ModelClosure:
             item=item,
             index=index + 1,
             directive=directive,
-            directories=self.search_dirs,
+            search=self.search,
             origin=origin,
-            last_include=self.last_include if card.section is None else None,
+            include=card.section is None,
         )
         self.stager._require_decodable(item, index + 1, carrier.decodable)
         name = self.stager.stage(
@@ -377,10 +377,8 @@ class _ModelClosure:
             depth=item.depth + 1,
             where=f"{directive} in '{item.local_path}' line {index + 1}",
         )
-        if self.checking:
-            card.uses.setdefault(_Use(name, section, inside), self.selecting)
-        else:
-            self._bind(carrier, index, name)
+        card.uses.setdefault(_Use(name, section, inside), self.selecting)
+        self.unbound[(item.staged_name, index)] = carrier
         return self._file(name), self._visit(path, card.section)
 
     @staticmethod
@@ -448,8 +446,10 @@ class _ModelClosure:
         """Read what no corner selects, so the whole closure still ships.
         Nothing here can move a corner's resolution: every directive a deck meets
         was resolved in its own corner, and a rewritten line is left alone."""
-        self._begin(self.met)
-        self.checking = False
+        self.context = self.met.copy()
+        # Include directories first visited by the request netlist's libraries.
+        self.search.dirs = list(dict.fromkeys([*self.dirs, *self.netlist.library_dirs]))
+        self.search.last_include = self.netlist.last_include_dir
         seen: set[str] = set()
         stack: list[_ModelFile] = []
         for frame in [*(self._file(name) for name in libraries.values()), *self.frames]:
@@ -462,4 +462,5 @@ class _ModelClosure:
             first = len(self.frames)
             for scope in dict.fromkeys(card.scope for card in frame.cards.values()):
                 self._select(frame, scope)
+                self._bind_reads()
             stack.extend(reversed(self.frames[first:]))

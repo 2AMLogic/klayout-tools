@@ -173,11 +173,10 @@ def test_submit_only_and_blocking_maps_share_shard_identity(tmp_path, monkeypatc
     submitted, blocking = _map(tmp_path / "out"), _map(tmp_path / "blocking")
     assert len(submitted["bucket_sha256"]) == 64
     assert blocking.pop(BLOCKING_RUN_KEY) is True
-    assert {k: v for k, v in submitted.items() if k != "shards"} == {
-        k: v for k, v in blocking.items() if k != "shards"
-    }
+    submitted_shards, blocking_shards = submitted.pop("shards"), blocking.pop("shards")
+    assert submitted == blocking
     assert submitted["deck_slices"] == [["d0", "d1"], ["d2", "d3"], ["d4"]]
-    for entry, other in zip(submitted["shards"], blocking["shards"], strict=True):
+    for entry, other in zip(submitted_shards, blocking_shards, strict=True):
         assert entry.keys() == other.keys()
         assert entry["units_sha256"] == other["units_sha256"]
         assert len(entry["inputs_sha256"]) == 64
