@@ -116,7 +116,9 @@ def wiring_runset(monkeypatch):
     monkeypatch.setattr(test_extract_runset, "_write_lvsdb", _write_lvsdb)
 
 
-def _extract_only(tmp_path, *, runset_engine: bool = False, **kwargs) -> dict:
+def _extract_only(
+    tmp_path, *, runset_engine: bool = False, coefficients=None, **kwargs
+) -> dict:
     gds = _write_gds(make_nmos_layout(), tmp_path / "nmos.gds")
     runset = None
     if runset_engine:
@@ -130,7 +132,7 @@ def _extract_only(tmp_path, *, runset_engine: bool = False, **kwargs) -> dict:
         output=str(tmp_path / "out.spice"),
         artifacts_dir=str(tmp_path / "art"),
         extract_only=True,
-        parasitics_file=str(write_file(tmp_path, devices_document())),
+        parasitics_file=str(write_file(tmp_path, coefficients or devices_document())),
         runset=runset,
         **kwargs,
     )
@@ -284,8 +286,18 @@ def test_file_backed_merged_report_uses_written_node_names(
     assert set(device["nets"].values()) <= set(card.split())
 
 
-def test_merged_route_refuses_the_critical_nets_the_sidewall_needs(tmp_path):
-    """The merged route refuses ``--critical-net*``, so the file's
-    ``metal_sidewalls`` never reach it -- refused by name, not dropped."""
-    with pytest.raises(PexError, match="--critical-net"):
-        _extract_only(tmp_path, runset_engine=True, critical_nets=["S"])
+def test_file_backed_merged_route_attaches_selected_sidewall_coupling(
+    tmp_path, fake_klayout, wiring_runset
+):
+    # The 0.4 um facing edges of the D and S metal0 pads are 0.2 um apart.
+    doc = devices_document()
+    doc["metal_sidewall_lookback_um"][0] = 0.3
+    report = _extract_only(
+        tmp_path, runset_engine=True, coefficients=doc, critical_nets=["S"]
+    )
+    extraction = report["extraction"]
+    assert extraction["critical_nets"] == ["S"]
+    assert extraction["lateral_coupling"] == "computed"
+    assert extraction["coefficient_file"]["name"] == "coeff.json"
+    cards = (tmp_path / "out.spice").read_text().splitlines()
+    assert "CD_S_plcc D__kltph S__kltph 2.4e-17" in cards

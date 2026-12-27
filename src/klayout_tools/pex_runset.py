@@ -44,6 +44,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .extract import run_extract
+from .extract_netselect import SelectorWarning
 from .extract_runset_flags import (
     RUNSET_ENGINE,
     parse_deck_vars,
@@ -216,6 +217,47 @@ def pin_control_fields(options: PexExtractOptions) -> dict[str, Any]:
     return fields
 
 
+#: The key a merged leg's report carries the curated leg's warnings about its
+#: ``--critical-net*`` selection under (issue #11075): the strings ``klt pex``
+#: copies into its own ``warnings``, which carry no other extraction warning.
+CRITICAL_NET_WARNINGS = "critical_net_warnings"
+
+
+def critical_net_warnings(extract_report: Mapping[str, Any]) -> list[str]:
+    """The ``--critical-net*`` selector warnings of a merged leg's report
+    (issue #11075), ``[]`` for every other report.
+
+    They are the curated leg's own, so a selector that matches no net is
+    reported in the ``klt pex`` envelope exactly as ``klt extract`` reports
+    it, under the same flag."""
+    return list(extract_report.get(CRITICAL_NET_WARNINGS) or ())
+
+
+def carry_critical_net_selectors(
+    report: dict[str, Any],
+    parasitics: Mapping[str, Any],
+    curated_warnings: Sequence[str],
+) -> None:
+    """Put the curated leg's ``--critical-net*`` selection on the merged
+    report (issue #11075), or nothing at all when no selector was given.
+
+    The curated ``lateral_coupling`` is ``None`` exactly when no selector was
+    requested, so it is the switch. With one, the merged ``parasitics`` block
+    keeps the curated ``critical_nets`` echo (the request, or the resolved
+    names for the pattern/all forms) and ``lateral_coupling`` -- the two
+    fields ``klt pex``'s ``extraction`` block reads back -- and the curated
+    leg's warnings about the selection, a zero-match selector above all, are
+    appended to ``warnings`` and stashed under ``CRITICAL_NET_WARNINGS`` for
+    the envelope. Without one the block stays ``{"model": ...}`` as before."""
+    if parasitics.get("lateral_coupling") is None:
+        return
+    report["parasitics"]["critical_nets"] = parasitics.get("critical_nets") or []
+    report["parasitics"]["lateral_coupling"] = parasitics["lateral_coupling"]
+    selected = [str(w) for w in curated_warnings if isinstance(w, SelectorWarning)]
+    report["warnings"].extend(selected)
+    report[CRITICAL_NET_WARNINGS] = selected
+
+
 #: The all-defaults bundle (B008: a module-level singleton, so it can serve
 #: as :func:`run_extract_leg`'s argument default). Every field is
 #: ``None``/``False``, the exact options a caller passed before issue #7818
@@ -346,13 +388,9 @@ def extraction_fields(extract_report: Mapping[str, Any]) -> dict[str, Any]:
     A runset leg carries the following fields:
 
     - ``engine`` -- ``"klayout-runset"``.
-    - ``parasitics_carried`` -- ``false`` for a plain runset leg (no R/C
-      cards, so a ``delta[]`` over it is a device-representation delta, not
-      a parasitic one). ``true`` only for a merged leg
-      (``--deck <curated>``, issue #6606) whose correspondence actually
-      attached at least one parasitic card; the grading policy this field
-      feeds is ``klt signoff``'s ``no_parasitics`` refusal (issue #6606
-      AC 4 -- ``signoff_pex_disclosure.parasitic_free_refusal``).
+    - ``parasitics_carried`` -- whether the merged writer attached any R/C
+      cards. A plain runset leg always reports false. This field feeds the
+      ``klt signoff`` parasitic-free refusal.
     - ``params_not_carried`` -- per device class, the measured parameters the
       ``X`` cards do **not** carry, so those devices simulate at the PDK
       subcircuit's own defaults. ``{}`` once every parameter is declared with
@@ -376,6 +414,10 @@ def extraction_fields(extract_report: Mapping[str, Any]) -> dict[str, Any]:
       ``deck`` / ``attached_card_count``. A net that cannot be matched is
       listed here, never silently dropped or silently merged; a connectivity
       disagreement between the two engines is reported, not compared.
+    - ``lateral_coupling`` -- present only on a merged leg given a
+      ``--critical-net*`` selector (issue #11075): ``klt extract``'s own
+      ``"computed"`` / ``"unmodelled"`` capability signal for the lateral
+      pass, which the curated leg runs on the selectors' *curated* net names.
     """
     if extract_report.get("engine") != RUNSET_ENGINE:
         census_keys = (
@@ -405,6 +447,11 @@ def extraction_fields(extract_report: Mapping[str, Any]) -> dict[str, Any]:
     else:
         fields["parasitics_carried"] = bool(correspondence.get("attached_card_count"))
         fields["net_correspondence"] = dict(correspondence)
+        lateral_coupling = (extract_report.get("parasitics") or {}).get(
+            "lateral_coupling"
+        )
+        if lateral_coupling is not None:
+            fields["lateral_coupling"] = lateral_coupling
     return fields
 
 
@@ -424,16 +471,9 @@ def run_extract_leg(
       existed, and the exact call this module's callers made then.
     - ``runset is not None`` and no parasitic source -- the runset engine's
       device-only leg (``extract_options(runset)``).
-    - ``runset is not None`` **and** ``deck_name`` or
-      ``options.parasitics_file`` -- the merged route (issue #6606):
-      :func:`klayout_tools.pex_merged_leg.merged_runset_extract` runs the
-      runset leg *and* a parasitic extraction (the curated deck's, or the
-      coefficient file's own when no deck is named -- issue #11236), joins
-      them by the geometric net correspondence, and attaches that parasitic
-      network to the runset devices. ``deck_name``,
-      ``options.parasitics_file`` and the ``label_layers``/``device_models``
-      fields of ``options`` route to that leg here; every other option only
-      a richer parasitic model could serve is refused by name in there.
+    - A runset with a deck or coefficient file runs the merged route
+      (issue #6606). The parasitic extraction applies the critical-net
+      selectors and supplies the R/C network attached to the runset nodes.
 
     Raises :class:`ExtractError` (the caller wraps it into a ``PexError``)
     for every extraction-side failure and usage refusal.

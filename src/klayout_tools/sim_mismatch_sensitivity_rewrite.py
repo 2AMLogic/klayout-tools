@@ -16,7 +16,6 @@ keeps its end-of-line comment after the element instead of inside it.
 
 from __future__ import annotations
 
-import os
 import re
 from typing import Any
 
@@ -27,12 +26,6 @@ from .sim_mismatch_declarations import logical_lines_with_comments, merge_equals
 
 _WHERE = "request.mismatch_sensitivity"
 _END_RE = re.compile(r"^\s*\.end\s*$", re.IGNORECASE)
-#: A ``.lib <file> <section>`` *reference* (a two-token ``.lib <name>`` opens
-#: a section definition and is left alone).
-_LIB_REF_RE = re.compile(
-    r"^(?P<lead>\s*\.lib\s+)(?P<target>\"[^\"]*\"|'[^']*'|\S+)(?P<tail>\s+\S.*)$",
-    re.IGNORECASE,
-)
 
 #: One located instance: ``(file, first line, last line, tokens, comment,
 #: lines folded out of its continuation run)``.
@@ -115,30 +108,6 @@ def _append_cards(text: str, cards: list[str]) -> str:
         len(lines),
     )
     return "\n".join([*lines[:at], *cards, *lines[at:]])
-
-
-def absolutize_lib_refs(path: str, origin: str) -> None:
-    """Make each relative ``.lib <file> <section>`` reference of the copy at
-    ``path`` absolute. ngspice resolves it against the directory of the file
-    that carries it (measured on ngspice-47), which for a copy is no longer
-    the directory of ``origin``, the caller's file."""
-    base = os.path.dirname(origin)
-    with open(path, encoding="utf-8") as handle:
-        lines = handle.read().split("\n")
-    changed = False
-    for index, line in enumerate(lines):
-        match = _LIB_REF_RE.match(line)
-        if match is None:
-            continue
-        target = match.group("target").strip("\"'")
-        candidate = os.path.join(base, os.path.expanduser(target))
-        if os.path.isabs(os.path.expanduser(target)) or not os.path.isfile(candidate):
-            continue
-        lines[index] = f'{match.group("lead")}"{candidate}"{match.group("tail")}'
-        changed = True
-    if changed:
-        with open(path, "w", encoding="utf-8", newline="") as handle:
-            handle.write("\n".join(lines))
 
 
 def rewrite(
