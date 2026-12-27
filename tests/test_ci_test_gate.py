@@ -1,13 +1,13 @@
-"""`Tests (gate)` is the single check the `main` ruleset is meant to require in
-place of the per-version `Tests (Python x.y)` contexts (issue #9367), so a
-later change to the `test` matrix (#9369) cannot leave PRs pending on a check
-name that no longer exists.
+"""`Tests (gate)` is the single check the `main` ruleset requires for the test
+suite (issue #9367), so the `test` matrix can change shape (#9369, #11405)
+without leaving PRs pending on a check name that no longer exists.
 
-The verdict is computed by scripts/ci-test-gate.sh from the results of the two
-jobs it `needs:`. It is an allow-list: every test leg `success`, or a suite
-skipped because a probe that itself succeeded found the commit already
-verified by its merge group (#8483). Everything else fails -- CI principles
-rules 6 and 7: a check that did not run must not read as a check that passed.
+The verdict is computed by scripts/ci-test-gate.sh from the results of the
+jobs it `needs:`. It is an allow-list: every test leg and the coverage job
+`success` (a PR run has no coverage job), or both skipped because a probe that
+itself succeeded found the commit already verified by its merge group (#8483).
+Everything else fails -- CI principles rules 6 and 7: a check that did not run
+must not read as a check that passed.
 """
 
 import os
@@ -19,8 +19,14 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE = ROOT / "scripts/ci-test-gate.sh"
-INPUTS = ("MAIN_COVERAGE_RESULT", "COVERED", "TEST_RESULT")
-PASSED = dict(MAIN_COVERAGE_RESULT="success", COVERED="false", TEST_RESULT="success")
+PASSED = dict(
+    MAIN_COVERAGE_RESULT="success",
+    COVERED="false",
+    TEST_RESULT="success",
+    COVERAGE_RESULT="success",
+    EVENT_NAME="merge_group",
+)
+INPUTS = tuple(PASSED)
 
 
 def output(result):
@@ -75,7 +81,12 @@ def test_anything_but_success_fails_an_uncovered_run(gate, test_result):
 
 
 def test_a_covered_push_passes_without_running_the_suite(gate):
-    result = gate(COVERED="true", TEST_RESULT="skipped")
+    result = gate(
+        COVERED="true",
+        TEST_RESULT="skipped",
+        COVERAGE_RESULT="skipped",
+        EVENT_NAME="push",
+    )
     assert result.returncode == 0
     assert "::notice::" in result.stdout
     assert "#8483" in result.stdout
@@ -103,10 +114,53 @@ def test_a_covered_push_passes_without_running_the_suite(gate):
 def test_a_skipped_or_red_suite_never_passes_unless_truly_covered(
     gate, probe, covered, test_result
 ):
-    result = gate(MAIN_COVERAGE_RESULT=probe, COVERED=covered, TEST_RESULT=test_result)
+    result = gate(
+        MAIN_COVERAGE_RESULT=probe,
+        COVERED=covered,
+        TEST_RESULT=test_result,
+        COVERAGE_RESULT="skipped",
+    )
     assert result.returncode == 1
     assert "::error::" in output(result)
     assert "::notice::" not in output(result)
+
+
+def test_a_pull_request_passes_without_a_coverage_job(gate):
+    result = gate(EVENT_NAME="pull_request", COVERAGE_RESULT="skipped")
+    assert result.returncode == 0
+    assert "::error::" not in output(result)
+
+
+@pytest.mark.parametrize("event", ["merge_group", "push", "schedule", "Pull_request"])
+def test_a_skipped_coverage_job_fails_every_other_event(gate, event):
+    result = gate(EVENT_NAME=event, COVERAGE_RESULT="skipped")
+    assert result.returncode == 1
+    assert "coverage='skipped'" in output(result)
+
+
+@pytest.mark.parametrize("event", ["merge_group", "push", "pull_request"])
+@pytest.mark.parametrize("coverage_result", ["failure", "cancelled", "timed_out"])
+def test_a_red_coverage_job_fails_the_gate(gate, event, coverage_result):
+    # A missing or failed shard, or a coverage floor breach.
+    result = gate(EVENT_NAME=event, COVERAGE_RESULT=coverage_result)
+    assert result.returncode == 1
+    assert "::error::" in output(result)
+
+
+@pytest.mark.parametrize("test_result", ["failure", "cancelled", "skipped"])
+def test_a_pull_request_with_a_red_leg_fails(gate, test_result):
+    result = gate(
+        EVENT_NAME="pull_request", TEST_RESULT=test_result, COVERAGE_RESULT="skipped"
+    )
+    assert result.returncode == 1
+
+
+@pytest.mark.parametrize("coverage_result", ["success", "failure", "cancelled"])
+def test_a_covered_push_expects_the_coverage_job_skipped_too(gate, coverage_result):
+    result = gate(
+        COVERED="true", TEST_RESULT="skipped", COVERAGE_RESULT=coverage_result
+    )
+    assert result.returncode == 1
 
 
 def test_a_failed_probe_does_not_fail_a_suite_that_ran_and_passed(gate):
@@ -117,7 +171,7 @@ def test_a_failed_probe_does_not_fail_a_suite_that_ran_and_passed(gate):
     assert "::error::" not in output(result)
 
 
-@pytest.mark.parametrize("missing", ["MAIN_COVERAGE_RESULT", "TEST_RESULT"])
+@pytest.mark.parametrize("missing", sorted(set(INPUTS) - {"COVERED"}))
 def test_a_missing_verdict_input_fails_closed(gate, missing):
     result = gate(**{missing: None})
     assert result.returncode == 2
@@ -151,10 +205,10 @@ def _jobs():
     return yaml.safe_load(text)["jobs"]
 
 
-def test_the_gate_needs_the_probe_and_the_whole_test_matrix_and_always_runs():
+def test_the_gate_needs_the_probe_the_test_matrix_and_the_coverage_job():
     job = _jobs()["test-gate"]
     assert job["name"] == "Tests (gate)"
-    assert job["needs"] == ["main-coverage", "test"]
+    assert job["needs"] == ["main-coverage", "test", "test-coverage"]
     assert job["if"].strip() == "always()"
     assert job["timeout-minutes"] <= 5
     assert "continue-on-error" not in job
@@ -165,11 +219,11 @@ def test_the_gate_needs_the_probe_and_the_whole_test_matrix_and_always_runs():
         "MAIN_COVERAGE_RESULT": "${{ needs.main-coverage.result }}",
         "COVERED": "${{ needs.main-coverage.outputs.covered }}",
         "TEST_RESULT": "${{ needs.test.result }}",
+        "COVERAGE_RESULT": "${{ needs.test-coverage.result }}",
+        "EVENT_NAME": "${{ github.event_name }}",
     }
     assert verdict["run"].strip() == "scripts/ci-test-gate.sh"
 
 
-def test_the_per_version_leg_names_are_unchanged():
-    jobs = _jobs()
-    assert [job["name"] for job in jobs.values()].count("Tests (gate)") == 1
-    assert jobs["test"]["name"] == "Tests (Python ${{ matrix.python-version }})"
+def test_exactly_one_job_carries_the_required_check_name():
+    assert [job["name"] for job in _jobs().values()].count("Tests (gate)") == 1
