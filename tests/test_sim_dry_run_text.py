@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
 from klayout_tools.cli import main
+from klayout_tools.cli._stdout_encoding import escaped
 from test_sim_decks import deck_request, write_request
 
 _PAYLOAD = "\x1b[31m\nstatus: forged"
@@ -68,6 +70,21 @@ def test_corner_id_stays_on_its_unit_row(tmp_path, capsys):
     assert report["units"][0]["corner_id"] == f"tt{_PAYLOAD}/novdd/27C"
 
 
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _stage_row(entry: dict) -> str:
+    """The ``stage:`` row of a deck-list dry run's ``staged_files[]`` entry:
+    what the file is, then the client path it ships from and its sha256
+    (issue #11335)."""
+    return (
+        f"  stage: {entry['name']} "
+        f"({escaped(entry['kind'])} from {escaped(entry['source_path'])}, "
+        f"sha256 {entry['sha256']})"
+    )
+
+
 def test_staged_input_kind_stays_on_its_stage_row(tmp_path, capsys):
     input_name = f"inc{_PAYLOAD}.dat"
 
@@ -77,12 +94,18 @@ def test_staged_input_kind_stays_on_its_stage_row(tmp_path, capsys):
 
     deck, extra = report["staged_files"]
     assert extra["kind"] == f"input {input_name} of u1"
+    source = tmp_path / input_name
+    assert (extra["source_path"], extra["sha256"]) == (str(source), _sha256(source))
     assert rows == [
         _header(1, "remote"),
         "  u1",
-        f"  stage: {deck['name']} (deck u1)",
-        f"  stage: {extra['name']} (input inc{_SHOWN}.dat of u1)",
+        _stage_row(deck),
+        _stage_row(extra),
     ]
+    assert rows[3] == (
+        f"  stage: {extra['name']} (input inc{_SHOWN}.dat of u1 from "
+        f"{escaped(str(source))}, sha256 {_sha256(source)})"
+    )
 
 
 def test_unknown_request_key_stays_on_its_warning_row(tmp_path, capsys):
@@ -107,8 +130,10 @@ def test_printable_non_ascii_rows_are_unchanged(tmp_path, capsys):
     assert rows == [
         _header(1, "remote"),
         "  café",
-        f"  stage: {deck['name']} (deck café)",
-        f"  stage: {extra['name']} (input données.dat of café)",
+        f"  stage: {deck['name']} (deck café from {deck['source_path']}, "
+        f"sha256 {_sha256(tmp_path / 'deck.spice')})",
+        f"  stage: {extra['name']} (input données.dat of café from "
+        f"{tmp_path / 'données.dat'}, sha256 {_sha256(tmp_path / 'données.dat')})",
     ]
 
 

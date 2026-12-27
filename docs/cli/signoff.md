@@ -1155,7 +1155,7 @@ deck.
 
 | Field | Meaning |
 | ----- | ------- |
-| `cited_deck_content_hash` | The cited report's own `provenance.deck.content_hash` — `null` when it records none. |
+| `cited_deck_content_hash` | The cited report's own `provenance.deck.content_hash` — `null` when it records none. For an LVS report that records `provenance.extraction_deck` and no `layout.deck`, the inherited deck's hash (see below). |
 | `running_deck_content_hash` | What the running klt records for the deck the report names. It is `null` when there is no cited hash or the installed hash is unavailable. |
 | `cited_klt_version` | The cited report's own `provenance.klt_version`, echoed: the build that produced the verdict. Never compared. |
 | `state` | How the two hashes stand, below. |
@@ -1232,6 +1232,46 @@ sides agree or tie), plus `engines` — `{"curated": <entry>, "native":
 masked by a current curated one. A projection whose native side is absent
 (`reports.native: null`), and a `pointer` citation that selects one side,
 read as a single-engine citation with no `engines`.
+
+**An LVS citation over a pre-extracted netlist reads the deck that
+extracted it** (issue #11045). The common two-step flow — `klt extract
+--deck <deck>` writes the layout netlist, `klt lvs` compares that
+`layout.netlist` — records no deck in the LVS envelope, so its citation could
+only ever read `unverifiable`, whether the extraction deck was current or a
+version behind. When the LVS request names the extract report
+(`layout.extract_report`), the report records that report's deck under
+`provenance.extraction_deck`, and the citation compares it the same way:
+
+```json
+"deck_drift": {
+  "state": "current",
+  "cited_deck_content_hash": "sha256:…",
+  "running_deck_content_hash": "sha256:…",
+  "cited_klt_version": "0.8.0",
+  "decks": {
+    "lvs": null,
+    "extraction": {
+      "state": "current",
+      "cited_deck_content_hash": "sha256:…",
+      "running_deck_content_hash": "sha256:…",
+      "cited_klt_version": "0.8.0"
+    }
+  }
+}
+```
+
+`decks` is present exactly when the report records `provenance.extraction_deck`:
+`extraction` is the inherited deck's own four-field entry, and `lvs` is the
+entry for the report's `provenance.deck` (`layout.deck`) or `null` when the
+report records none. The four fields at the top are those of the deck that
+decides — the extraction deck alone when no LVS-time deck is recorded,
+otherwise the worse of the two states, so a stale deck on either side is
+never masked by a current one. The item-11 LVS part carries the same entry.
+A `stale` extraction deck matches the `provenance.extraction_deck.content_hash`
+row of `klt lvs --check` reporting `DRIFTED`, and the text line reads
+"the cited report ran against a deck this klt does not ship" as for any other
+citation. Like the rest of `deck_drift` this is report-only: `status`,
+`reason` and `tier` do not move.
 
 **`--check` leaves the field out of its comparison** — it is already a
 comparison against the running install, so it moves on a klt upgrade with no
@@ -2083,7 +2123,9 @@ See "Citing an envelope nested inside a composite report (`pointer`)" below.
     status and stdout — never a pre-existing file's say-so. `content_hash`
     pins the same staleness gate as the file-backed form, and `pointer`
     descends *that run's* stdout the same way — a command can emit a
-    composite document too.
+    composite document too. The run is limited to 1800 s; a timeout or an
+    interrupt stops the command's whole process group (see "What a timeout
+    stops" under `timeout_s` below).
 
   Keys are `"<item id>"` for a kind-independent item (3, 4, 6, 8, 9, 10), or
   `"<item id>.<analog|digital>"` for a per-kind item (1, 2, 5, 7, 11) — a
@@ -3970,6 +4012,29 @@ item-1 `derived[].check`, an item-8 `envelope_checks` entry or an item-2/10
 a string, boolean, non-positive, non-finite or larger value is refused, exit
 `1`). It raises or lowers that one command's time limit; omitted, the command
 gets the default `1800` s, the same as command-backed manifest evidence.
+
+**What a timeout stops (issue #11165).** A declared command runs in a new
+session, so in a process group of its own. At its time limit the whole group
+gets SIGTERM, and whatever is left 5 seconds later gets SIGKILL: the command
+and every process it started that stayed in that group (background jobs,
+nested scripts, a `klt sim` client they run). SIGINT (Ctrl-C), SIGTERM and
+SIGHUP sent to `klt` while the command runs stop the group the same way, and
+`klt` still ends as interrupted; on SIGINT the group gets SIGINT first, and
+SIGTERM 5 seconds later if anything is left. This holds for `--attest`,
+`--attest --check`, `--record-run` and command-backed `--manifest` evidence. A
+timed-out command's `duration_s` includes the time the stop took. Because it
+has no controlling terminal, a command that prompts on `/dev/tty` fails
+instead of waiting. **Not** stopped:
+
+- a process that moved to a session or process group of its own (`setsid`,
+  shell job control, a tool that isolates its engine), unless its parent stops
+  it on that SIGTERM;
+- batch jobs already submitted: stopping their client does not cancel them;
+- anything, if `klt` is killed by SIGKILL or a signal other than those three,
+  which it cannot forward;
+- a background process left by a command that **finished** within its limit;
+- on a platform without process groups, anything but the direct child.
+
 Within one attestation build, consecutive executed commands with identical
 `argv`, `cwd` and effective `timeout_s` share one launch. Each declaration
 keeps its own named check and receives the same exit status or error. An
@@ -9585,7 +9650,7 @@ interconnect between sub-blocks) — not something `composed_of` decides.
 | `power_delivery`| object          | **Item 11 citations only** (issue #2025): `{"partition_kind", "supply_nets", "pdn", "strap_layers", "tapcell_master", "power_connectivity_status", "ties_checked_by_assertion", "ties_checked_by_well_assertion", "supply_unlabelled_islands"}`, plus `tapless: true` (issue #4199) only when the cited P&R response states a tapless library (`tapcell_master` is then null by design), plus `disclosed_undeclared_tie_classes` when present, plus `power_ports` (issue #2839) only when the provisional port-accessibility half was graded (see "Item 11 port accessibility") — what the grading actually resolved, so a `met` verdict states which supplies were declared and which branch proved them. `pdn` is `false` (with `strap_layers: []`, `tapcell_master: null`) for an analog or full-custom block that cited no `place-and-route` response — "no PDN citation", not "a PDN was checked and found missing", which renders `unmet`/`no_pdn` instead. `ties_checked_by_assertion` (array\<string\>, issues #2234 and #9067) quotes the cited ERC run's own `erc_coverage.checked_by_assertion`: the `erc.missing_tie` work identities whose tap region **or net** came from a caller assertion (`ties[].tap_boxes` for the tap region, `ties[].anchor` for the net) rather than PDK-marker narrowing or label text — `[]` for a run that used neither, and for ERC evidence produced before that field existed. It does not change the verdict (an asserted tie is graded `met` exactly as a marker-derived one, and a degenerate or unmatched assertion is rejected by `klt erc` itself); it states which ties rested on the caller's word, without re-opening the cited envelope. The list is flat: it does not say which of the two forms a given tie used. `ties_checked_by_well_assertion` (array\<string\>, issues #2255 and #2540) quotes that run's `erc_coverage.checked_by_well_assertion` the same way, for the **well** side: the work identities whose well side rested on caller-named coordinates, in either of two forms — the substrate region itself asserted (`ties[].well_layer: null` + `ties[].well_boxes`) because the block draws no well/tub layer at all (the native-substrate case), or a *drawn* well whose class selection was named in boxes (`ties[].well_requires_boxes` / `ties[].well_excludes_boxes`) because no drawn layer separates the tub's two bias classes. `[]` for a run using neither, and for ERC evidence produced before those fields existed. Kept as a separate list because it is a separate, weaker claim: one says which drawn geometry is the tap or which conductor is the net, the other says how the well side was named. It does not change the verdict either — `klt erc` rejects an assertion indistinguishable from the whole top-cell extent as `degenerate_well_assertion`, and a box selection that kept every shape of the drawn layer or none of them as `degenerate_well_selection`, both landing in `erc_coverage.skipped` where this item already refuses to read them as a clean missing-tie verdict. A purely marker-layer selection (`well_requires`/`well_excludes`) stays out of this list: the stream draws its own partition. `supply_unlabelled_islands` (object, issue #2524) is the **severed-rail negative** this item could not previously state: `{<declared supply name>: <nets[].unlabelled_islands>}` for each cited supply whose ERC spec declared the `stackup` roles it owns (`nets[].roles`, issue #2510), every value `0` for a met item. `erc.unconnected_net` counts islands *carrying the declared label*, so a single-label rail severed into a labelled piece and an unlabelled orphan grades clean — this key is what says the clean read was measured over the whole conductor on the owned roles, not only over what carried a label (its non-zero counterpart is `erc.unlabelled_conductor`, already an `unmet`/`supply_not_continuous` blocker in the table above). `{}` when no cited supply declared `roles`, and for every ERC envelope produced before those keys existed — the honest "not measured", never a fabricated zero, so a grader can tell "checked, and it is zero" from "nobody asked". Like the two assertion lists, it does not change the verdict; it states the negative the verdict rests on. `disclosed_undeclared_tie_classes` (array\<object\>, issue #2623) is the **partial-declaration** counterpart of `detail.ties_disclosure_reason` below: `[{"class", "reason"}, …]`, one entry per `erc.missing_tie:["<class>"]` the cited ERC run recorded in `erc_coverage.inapplicable` with a disclosed reason (`ties_disclosure.undeclared_classes`, issue #2541) — a well class the spec names as inexpressible or tool-limited *alongside* at least one other tie it did declare and get checked (the `tie_count > 0` path this item is already `met` on). It does not change the verdict — the declared, checked tie(s) already carry the item to `met` on their own merits, and a disclosure is never a substitute for a computed result — it only states, in the report of record, that a second class was considered and why it could not be checked. **Absent** (not an empty list) whenever the cited run disclosed no named class, so a run predating #2541 or naming none renders this citation exactly as it did before this key existed. These are **per-stream facts** (issue #5597): on a grouped citation every group's `citations` entry carries its own `power_delivery` block, and the values are never merged across groups — each stream proves its own grid. |
 | `coverage`      | object          | **`drc` citations only**, and only when the cited envelope carries a `coverage` block (issue #2002): `{"layers_in_stream_without_rules", "rules_skipped", "deck_scope"}`, quoted verbatim from it — the three fields [`design-evidence-tiers.md`](../design-evidence-tiers.md) item 3 requires a DRC claim to disclose. Under `require_full_coverage_disclosure` (issue #10182) the object also carries the report's `unmodeled_rules` and `approximated_rules`, the two further fields that ratchet compares. **Absent** for any other kind, and for DRC evidence committed before `klt drc` reported coverage — an absent `coverage` means "this artifact reported no coverage", never "this deck has no gaps". Under `redact_coverage_names` (issue #11001) each field is `{"count", "sha256"}` — a count and a salted digest of the same entries, never a name — and the object carries `"redacted": true` first. See "DRC coverage is reported, not graded" above. |
 | `waived`        | object          | **`drc` citations only**, and only when the cited report comes from a `--waivers` run (issue #9549) — it carries `waived_count` or a `provenance.waivers` block: `{"waived_count", "waived_rule_counts", "waivers_content_hash"}`, quoted from it — how many markers the reviewed waiver file moved out of the `clean`, under which rule ids, and the `provenance.waivers.content_hash` pinning that file. Under `redact_coverage_names` (issue #11001) the per-rule map is replaced by `waived_rule_count` (how many rule ids it named) and the object carries `"redacted": true`: no rule id reaches the report. **Absent** for a report from a run that used no `--waivers` and for every other kind — an absent `waived` means "no waiver file was used", never "nothing was waived"; a run whose file matched nothing reports `waived_count: 0`. Never consulted by any grading rule. See "DRC waivers are reported, not graded" above. |
-| `deck_drift`    | object          | **Every `drc`, `lvs`, and `erc` citation** (issues #9550 and #9650) carries `{state, cited_deck_content_hash, running_deck_content_hash, cited_klt_version}`. The state is `current` for equal hashes, `stale` for different known hashes, and `unverifiable` when a hash or deck is unavailable or the citation is an LVS runset. A DRC cross-check citation adds `engines` with one entry per side. Each list member and each LVS or ERC part of a compound citation carries its own disclosure. `--format text` prints a line for each stale report, and `signoff --check` excludes the field from its comparisons. All other citation kinds omit the field. Only an explicit `current` confirms a deck match. See "Deck drift in signoff citations" above. |
+| `deck_drift`    | object          | **Every `drc`, `lvs`, and `erc` citation** (issues #9550 and #9650) carries `{state, cited_deck_content_hash, running_deck_content_hash, cited_klt_version}`. The state is `current` for equal hashes, `stale` for different known hashes, and `unverifiable` when a hash or deck is unavailable or the citation is an LVS runset. A DRC cross-check citation adds `engines` with one entry per side. Each list member and each LVS or ERC part of a compound citation carries its own disclosure. `--format text` prints a line for each stale report, and `signoff --check` excludes the field from its comparisons. All other citation kinds omit the field. Only an explicit `current` confirms a deck match. An `lvs` citation whose report records `provenance.extraction_deck` (issue #11045) compares that inherited deck too, adds `decks` — `{"lvs": <entry> \| null, "extraction": <entry>}` — and takes the worse of the two states when both decks are recorded. See "Deck drift in signoff citations" above. |
 | `reference_drift` | object        | **`lvs` citations only** (issue #9684): `{"state", "reference", "cited_reference_sha256", "current_reference_sha256"}` — the cited report's own `environment.reference_sha256` against the hash of the reference netlist now placed from this grading context (`reference` is the path the report recorded). `state` is `"current"` (a placed reference matches), `"stale"` (reference files were read and none matches — `klt lvs --check` exits `3` on the same row) or `"unverifiable"` (no recorded hash, or no readable, git-tracked reference can be placed — never `"stale"`). **Always present** on an `lvs` citation, including item 11's `lvs` part in `citation.parts[]`. Unlike `deck_drift` it is graded: a `"stale"` reference makes the item `unmet` with `reason: "stale_evidence"` and `detail.reference_drift` (this entry) plus a `hint`, so a `"stale"` entry is never on a `met` citation. `--check` leaves the field out of its comparison. **Absent** for every other kind. See "A drifted LVS reference refuses `met`" above. |
 | `yield_campaign` | object | **`yield` citations only**, and only when the cited report carries at least one measurement (issue #2467): `{"sample_size", "undersized_measurements", "negative_control", "measurements_without_negative_control", "undetected_negative_controls", "not_applicable_negative_controls"}` — the campaign's own sample-size and negative-control state, rolled up across `measurements[]`. `sample_size` is `"insufficient"` when any measurement says so, `"sufficient"` when at least one says so and none says otherwise, and `null` when none states a verdict; `negative_control` is `"not_detected"` when any declared control failed, `"detected"` when at least one was declared and every declared one detected, and `"not_declared"` when none was declared. The first two name-lists are in the report's own measurement order. `not_applicable_negative_controls` (issue #4523) lists `{"name", "reason"}` for each measurement whose control verdict is `"not_applicable"` with a non-empty reason: such a measurement is excluded from the other two lists and never makes `negative_control` `"detected"` (a campaign where every control is N/A rolls up to `"not_declared"`); one without a reason fails closed and counts as undetected. Signoff discloses the reason; it does not judge it. On a `"met"` citation the refusing values (`"insufficient"`, `"not_detected"`) can never appear — those render `unmet`/`undersized_sample` or `unmet`/`negative_control_not_detected` instead, carrying this same block as the item's `detail.yield_campaign`. **Absent** for any other kind, and for a report with no measurements — an absent key means "this artifact made no campaign statement", never "the campaign was disciplined". See "Campaign discipline on item 6" below. |
 | `artifact_binding` | object | **Items 1, 2, 9 and 10, `generic` citations only** (issue #2718): `{"t1_item", "path", "content_hash", "input_verified", "members"?, "summary"?, "source"?}`. `members` (issue #3044) is present only for a set binding (`provenance.input.paths`) — `[{"path", "content_hash", "status"}]` with `status` of `verified`/`stale`/`unverifiable`, `content_hash` then being the set's combined digest and `path` `null`; an unmet set citation carries the same list as the item's `detail.artifact_binding.members`; an unmet single-path citation carries a one-entry `detail.artifact_binding.members` with a `reason` instead (issue #9471 — see `unverifiable_provenance` below). These are the item the attestation declared, the audited artifact exactly as its `provenance.input.path` names it (a string or a `{path, scope}` object), the hash that artifact re-hashed to, and `input_verified` (always `true` on a met row). `summary`/`source` are echoed when the envelope carries them as strings, and are never graded. `attestation` (issue #2844) — `{"producer", "inventory_schema_version", "check_count", "passed_count", "description"?}` — is echoed when the envelope carries an `attestation` block naming a `producer` (every `klt signoff --attest` envelope does), and is never graded; its `description` (issue #5573) is the envelope's claimant scope disclosure, echoed verbatim under the same never-graded rule when the envelope carries a non-empty one and omitted otherwise. **Items 1 and 2 only** (issue #2887): a `regeneration` object `{"generator", "regenerated_hash", "executed_by_klt"}` is added when the attestation carries a matching `provenance.regeneration` claim; `executed_by_klt` is `false` unless the opt-in generator execution above ran an approved generator successfully (then `true`, with an `execution` block). It is absent when no claim was made. **Absent** on every other citation, including a native-kind citation of item 2 (items 1, 9 and 10 no longer accept native citations). On item 2 an absent key means "a passing envelope was cited, but nothing ties it to the item's subject matter". See "Items 1, 2, 9, and 10: bind them to an audited artifact" above. |

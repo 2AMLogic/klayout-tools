@@ -308,6 +308,7 @@ from .functional_verification_tools import (
     _ENGINE_VERSION_COMMANDS,
     _check_required_tool,
 )
+from .functional_verification_verilator_python import verilator_build_python
 from .request_paths import RequestPaths, resolve_request_path
 from .verilog_cell_models import sequential_elements
 
@@ -1322,9 +1323,8 @@ def _run_build(
     waves: bool = False,
 ):
     """``Runner.build()``, with every failure mode collapsed into
-    :class:`FunctionalVerificationError`. Returns the constructed ``Runner``
-    so the caller can reuse it for the test step. ``timescale`` is passed
-    here *and* in :func:`_run_test` -- see this module's docstring, gotcha 3.
+    :class:`FunctionalVerificationError`. Returns the ``Runner`` for the test step.
+    ``timescale`` is passed here *and* in :func:`_run_test` (see gotcha 3).
     ``parameters``, when non-empty, overrides Verilog ``parameter``/VHDL
     ``generic`` values at elaboration time (see :func:`_resolve_parameters`).
     ``defines`` values are raw macro text, passed as ``-D`` build args (see
@@ -1335,9 +1335,8 @@ def _run_build(
     ``waves=True`` to take effect (see :func:`_run_test`).
     """
     try:
-        # `get_runner` raises ValueError for an unknown name; an engine
-        # class's own __init__ may raise anything at all while probing for a
-        # missing simulator binary, so the arm is deliberately broad.
+        # `get_runner` raises ValueError for an unknown name; an engine class's own
+        # __init__ may raise anything while probing for a missing simulator binary.
         engine_runner = runner_module.get_runner(engine)
     except Exception as exc:
         raise FunctionalVerificationError(
@@ -1350,19 +1349,20 @@ def _run_build(
     valued_args = [f"-D{k}={v}" for k, v in defines.items() if v is not None]
     valueless_args = [f"-D{k}" for k, v in defines.items() if v is None]
     try:
-        engine_runner.build(
-            sources=sources,
-            hdl_toplevel=hdl_toplevel,
-            build_dir=build_dir,
-            build_args=[*valued_args, *build_args, *valueless_args],
-            defines={},
-            includes=includes,
-            always=True,
-            timescale=timescale,
-            parameters=parameters,
-            log_file=log_path,
-            waves=waves,
-        )
+        with verilator_build_python(engine, build_dir):
+            engine_runner.build(
+                sources=sources,
+                hdl_toplevel=hdl_toplevel,
+                build_dir=build_dir,
+                build_args=[*valued_args, *build_args, *valueless_args],
+                defines={},
+                includes=includes,
+                always=True,
+                timescale=timescale,
+                parameters=parameters,
+                log_file=log_path,
+                waves=waves,
+            )
     except subprocess.CalledProcessError as exc:
         raise FunctionalVerificationError(
             f"{engine} build/elaboration failed (exit {exc.returncode}): "
@@ -1379,7 +1379,7 @@ def _run_build(
         ) from exc
     except Exception as exc:
         raise FunctionalVerificationError(
-            f"{engine} build/elaboration failed: {exc}"
+            f"{engine} build/elaboration failed: {exc} ({_log_tail(log_path)})"
         ) from exc
 
     return engine_runner
