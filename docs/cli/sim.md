@@ -210,7 +210,13 @@ this document (and the code) win.
   [Previewing what a job would ship](#previewing-what-a-job-would-ship---dry-run)),
   and `warnings[]` (unknown top-level request keys; a warning only, never an
   error; on `remote`/`batch` with `models.pdk` set, also one entry per
-  staged include read from another PDK tree, see the same section). Both dry
+  staged include read from another PDK tree, see the same section), plus a
+  top-level `diagnostics[]` when a report-level finding applies (the runner
+  and save/warning entries above, and `monte_carlo_instances_offhost` when
+  the resolved `remote`/`batch` backend would refuse an ihp-sg13g2
+  `monte_carlo.instances` request that this dry run validated as a local
+  run would, see "Per-instance mismatch selection"); a `--format text` dry
+  run prints each as a `diagnostic:` row. Both dry
   runs and real runs reject unknown keys under [`corners`](#corner-axes)
   before any simulation starts.
   On `batch`, when this host can resolve a batch configuration, the
@@ -15122,6 +15128,28 @@ runs locally). The report keeps citing the request's own files on every
 backend: `environment.netlist_sha256` and `netlist_closure` are the digests of
 the body and fragment as written, never of the gated copy.
 
+**`--dry-run` on an off-host backend
+([#11404](https://github.com/2AMLogic/klayout-tools/issues/11404)).** A dry
+run forwards nothing, so its verdict does not depend on the backend the host
+happens to configure. For ihp-sg13g2 it gates the request here, exactly as a
+`local` run gates it, exits 0, and reports the same corner/seed expansion and
+`instance_mismatch` rows as a `local` dry run -- whether the `remote`/`batch`
+backend came from `--backend`, the request's `backend` field or
+`$KLT_SIM_BACKEND`. The report's top-level `diagnostics[]` then carries one
+`monte_carlo_instances_offhost` warning whose `backend` is the one the real
+run's gate resolves and whose message quotes its refusal, so a passing dry
+run never reads as "this will submit"; a `--format text` dry run prints it as
+a `diagnostic:` row. (A one-unit dry run's own `backend` may read `local`,
+since the single-unit rule keeps one unit on this host; the real run is
+refused before that rule applies, and the entry says so.) The real run is
+unchanged: it is refused before anything is uploaded. Every other check is
+unchanged too: request errors (a glob matching no instance, an unselected
+instance whose subcircuit declares no `mm_ok`) still fail the dry run with the
+same message as locally, and the batch dry-run preflights (a host-path
+`models.lib` or `models.pdk_root`, the job ceiling, the runner-feature check)
+still run. `klt sim --batch-set --dry-run` is the set's all-or-nothing submit
+preflight, so it refuses such a member as before, naming the refusal.
+
 **Verified on ngspice-47 with sky130A (2026-12-21, #10175).** The two-device
 deck above as a gated copy (the fragment spliced in, `XM2` wrapped once,
 `mc_mm_switch=0` in the wrapper) under `tt_mm`, two diode-connected devices at
@@ -15137,7 +15165,8 @@ glob (`.`/`/`), `vary: "process"`, a `models.pdk` whose family has neither a
 known mismatch switch nor a known instance parameter (supported today:
 `gf180mcu`, `sg13g2`, `sky130`), an unselected sg13g2 instance whose
 subcircuit does not declare `mm_ok` (above), and the `remote`/`batch`
-backends in instance-parameter mode (ihp-sg13g2). Instances inside user
+backends in instance-parameter mode (ihp-sg13g2; a `--dry-run` reports that
+last refusal as a diagnostic instead, above). Instances inside user
 `.subckt` bodies are not gated individually.
 
 The response adds `environment.monte_carlo.instance_mismatch`:
@@ -16265,6 +16294,7 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `step_failed`      | An `analysis_steps[]` step's analysis produced no plot of its own (it failed, or the run ended before it) — read from `klt`'s own step markers in the log, never inferred from measurements. The step's own measurements are reported `value: null`/`status: "error"` under this one diagnostic (issue #2482). See "Several solves per corner" above. |
 | `derived_input_unavailable` | A measurement computed from other results (a derived measurement, or a step `expr` reading an earlier step) was **not graded** because at least one of its inputs produced no value in this corner (issue #2482). Distinguishes "an input was missing" from a derived expression that itself failed, which is an ordinary `measurement` diagnostic. |
 | `save_all_supersedes` | Issue #5622. The generated `save all` supersedes a restricting `.save` card in the netlist body while `options.waveforms` is on, so `waveform.raw` holds every node rather than the body's restricted set; a card whose only argument is `all`, or a bare `.save`, restricted nothing and does not warn. Request-level (not per-corner), always `severity: "warning"`; emitted in `--dry-run` too. See "Warning when `save all` supersedes a body `.save`" above. |
+| `monte_carlo_instances_offhost` | **Emitted, never selectable.** Issue [#11404](https://github.com/2AMLogic/klayout-tools/issues/11404). Report-level only (top-level `diagnostics[]` of a `--dry-run` report, never on a corner), `severity: "warning"`: the dry run resolved an off-host `backend` (`remote`/`batch`, from `--backend`, the request's `backend` field or `$KLT_SIM_BACKEND`) for a `monte_carlo.instances` request in instance-parameter mode (ihp-sg13g2), which a real run refuses before anything is uploaded. The dry run validated and gated the request as a local run would, so it stays `valid` with the expansion a `local` dry run reports; the entry carries `backend` and a `message` quoting the refusal. See "Per-instance mismatch selection". |
 | `supply_v_near_miss` | Issue [#9463](https://github.com/2AMLogic/klayout-tools/issues/9463). Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"`: a `corners.supply_v` key names no element among the netlist declarations this host could read while a readable voltage source is a near-miss of it (`clkhi` against `Vclkhi`, whose key is `vclkhi`), and an `.include`/`.lib` reference could not be resolved — so absence could not be proven and the key was not refused as an unknown key (#2894). `key` is the request's own spelling and `candidates` the lower-cased source names, the key-without-its-type-letter match first. Emitted in `--dry-run` too; never changes a status or the exit code. Fix the key (it is the source's full element name) or make the include resolvable so the full check runs. |
 | `waveform_vectors_missing` | **Emitted, never selectable.** Issues #8317, #10026. The selected `options.waveform_vectors` write produced no `waveform.raw`, and the ngspice log reports an unavailable vector that matches a selector or contains `no writable vector found`. The warning lists the matching selectors when available and the whole selection otherwise. Always `severity: "warning"`. Measurements and `status` are unaffected. See "Exporting a subset" above. |
 | `waveform_vectors_unsupported_worker` | **Emitted, never selectable.** Issue #8317. An off-host corner report did not echo `options.waveform_vectors`: the worker predates the option and exported every vector. Always `severity: "warning"`; measurements and `status` are unaffected. |
