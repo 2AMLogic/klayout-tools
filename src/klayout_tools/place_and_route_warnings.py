@@ -14,10 +14,11 @@ Producers:
 - the power-delivery audit's strings (issue #2086,
   :func:`klayout_tools.place_and_route_power_audit.power_delivery_warnings`)
   and the row-rail fallback caveat (issue #1985), composed by
-  :func:`_response_warnings`;
+  :func:`_response_warnings` together with the supply pins the floorplan
+  stage left without a net or on the opposite rail (issue #10923, text from
+  :mod:`klayout_tools.place_and_route_power_supplies`);
 - the tap and end-cap cells inside a macro `halo`/`keepout` placement
-  blockage (issue #10925), one entry naming the measured counts, composed
-  by :func:`_response_warnings` from
+  blockage (issue #10925), composed by :func:`_response_warnings` from
   :mod:`klayout_tools.place_and_route_blockage_audit`;
 - the antenna-repair skip caveat (:func:`_antenna_repair_warnings`);
 - what the declared clocks do not cover (:func:`clock_warnings`): an
@@ -65,6 +66,7 @@ from .place_and_route_power_audit import (
 from .place_and_route_power_audit import (
     row_rail_fallback_warning as row_rail_fallback_warning,
 )
+from .place_and_route_power_supplies import supply_warnings
 from .place_and_route_script import (
     _antenna_diode_absent as _antenna_diode_absent,
 )
@@ -177,51 +179,36 @@ def _antenna_repair_warnings(
 
 
 def _response_warnings(
-    placed: dict[str, Any],
-    *,
-    power_requested: bool,
-    row_rail_emitted: bool,
-    row_rail_layer: str | None,
+    power: dict[str, Any], *, stages: list[dict[str, Any]]
 ) -> list[str]:
-    """Compose the response's top-level ``warnings`` array for one run.
-
-    Three producers, kept in one place so the response assembly stays a
-    single call (and one fewer decision point in the already-baselined
-    :func:`klayout_tools.place_and_route.run_place_and_route` --
-    ``complexity-baseline.json``, the same reason
-    :func:`klayout_tools.place_and_route._validate_pdn_core_fit` is a
-    function of its own):
+    """Compose the response's top-level ``warnings`` array for one run from
+    its own ``power`` block.
 
     - the power-delivery audit's own strings (issue #2086,
-      :func:`power_delivery_warnings`): what the DEF was measured to
-      place, for an omitted ``request.power`` or a supplied one whose
-      grid came back incomplete/unverifiable;
+      :func:`power_delivery_warnings`), read off ``power.placed``: what the
+      DEF was measured to place, for an omitted ``request.power`` or a
+      supplied one whose grid came back incomplete/unverifiable;
     - the row-rail fallback caveat (issue #1985,
-      :func:`row_rail_fallback_warning`), appended -- never folded into
-      the audit's strings, so each entry stays true to its own evidence:
-      the audit's prose is measured from the DEF and already refuses to
-      claim "no rails" on the fallback path, while the caveat states the
-      structural fact (horizontal rails only, no vertical straps, no
-      tapcells, no multi-layer PDN vias) that makes the grid incomplete
+      :func:`row_rail_fallback_warning`) for ``power.row_rail``, appended --
+      never folded into the audit's strings, so each entry stays true to its
+      own evidence: the audit's prose is measured from the DEF and already
+      refuses to claim "no rails" on the fallback path, while the caveat
+      states the structural fact (horizontal rails only, no vertical straps,
+      no tapcells, no multi-layer PDN vias) that makes the grid incomplete
       even when every measured count came back nonzero;
-    - the tap and end-cap cells inside a macro ``halo``/``keepout``
-      placement blockage (issue #10925,
-      :func:`blockage_overlap_warning`): one entry naming the measured
-      counts when either is nonzero, and nothing for a measured zero --
-      the blockage is documented not to bind ``tapcell``, so a cell in it
-      is disclosed, never graded: ``status`` and ``power.placed.status``
-      are the audit's own whatever this entry says.
-
-    ``row_rail_emitted`` is ``True`` only when the fallback actually ran
-    (``request.power`` omitted, ``"route"`` stage reached, a
-    :data:`klayout_tools.place_and_route._ROW_RAIL_STRAP` library) -- never
-    alongside a real PDN -- so a full-PDN run with no cell inside a blockage
-    reports exactly what the audit alone produces.
+    - the unconnected and crossed supply pins of the floorplan stage (issue
+      #10923, :func:`supply_warnings`), read off that stage's entry in
+      ``stages``;
+    - the tap and end-cap cells inside a macro ``halo``/``keepout`` blockage
+      (issue #10925, :func:`blockage_overlap_warning`), read off
+      ``power.placed`` when either count is nonzero.
     """
-    warnings = power_delivery_warnings(placed, power_requested=power_requested)
-    if row_rail_emitted:
-        warnings.append(row_rail_fallback_warning(row_rail_layer))
-    warnings.extend(blockage_overlap_warning(placed))
+    row_rail = power["row_rail"]
+    warnings = power_delivery_warnings(power["placed"], power_requested=power["pdn"])
+    if row_rail["emitted"]:
+        warnings.append(row_rail_fallback_warning(row_rail["layer"]))
+    warnings.extend(supply_warnings(stages))
+    warnings.extend(blockage_overlap_warning(power["placed"]))
     return warnings
 
 

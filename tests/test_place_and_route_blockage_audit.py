@@ -317,13 +317,18 @@ def test_blockage_warning_is_absent_without_a_nonzero_count(counts):
     assert blockage_audit.blockage_overlap_warning(_placed(*counts)) == []
 
 
-def test_blockage_warning_rides_the_response_warnings():
-    """One entry in the response's `warnings[]` beside whatever the power
-    audit itself has to say -- here nothing, the block grades `complete` --
-    and no entry for a measured zero. `status` and `power.placed.status`
-    staying put is `test_power_audit_carries_the_blockage_counts`'s."""
-    kwargs = dict(power_requested=True, row_rail_emitted=False, row_rail_layer=None)
-    assert pnr_warnings._response_warnings(_placed(14, 0), **kwargs) == (
-        blockage_audit.blockage_overlap_warning(_placed(14, 0))
+@pytest.mark.parametrize("tapcells", [0, 14])
+def test_blockage_warning_rides_the_response_warnings(tapcells):
+    placed = _placed(tapcells, 0)
+    power = {"placed": placed, "pdn": True, "row_rail": {"emitted": False}}
+    stages = [
+        {"unconnected_supplies": {"count": 1, "sample": ["blk/VPWR"], "reason": None}}
+    ]
+
+    supply_warning, *blockage_warnings = pnr_warnings._response_warnings(
+        power, stages=stages
     )
-    assert pnr_warnings._response_warnings(_placed(0, 0), **kwargs) == []
+
+    assert "blk/VPWR" in supply_warning
+    assert "power.unconnected_supplies" in supply_warning
+    assert blockage_warnings == blockage_audit.blockage_overlap_warning(placed)
