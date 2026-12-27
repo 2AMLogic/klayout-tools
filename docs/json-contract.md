@@ -191,6 +191,17 @@ found (that is `status: "no_paths"`). See
 [`docs/cli/sta.md`](cli/sta.md#selected-path-queries-constraintsreport_paths-issue-10679)'s
 "Selected path queries".
 
+The `after_port` form of `klt sta` input delays is additive (issue #10952).
+An `input_delays` entry may take `{"after_port": "<out>", "delay_ns": n,
+"clock": c}` in place of `min_ns`/`max_ns`, with no `schema_version` bump.
+Every request without one generates byte-identical Tcl and an unchanged
+response. A request with one reports `derived_input_delays` per corner,
+since the applied value follows that corner's arrival at the output port.
+If the request also uses `sdc_check`, `sdc_drift` lists the derived entry
+under `not_compared`. Older versions with per-port delay validation reject
+`after_port` and `delay_ns` as unknown entry keys.
+[Derived input delays](cli/sta.md#derived-input-delays-after_port-issue-10952).
+
 `klt sta`'s register-to-register report is another such case (issue
 #10955): the additive request key `constraints.report_reg_to_reg` (a
 boolean, `false` when omitted; an explicit `null` is a request error) and
@@ -4143,6 +4154,15 @@ reader gets: the `klt lvs` and `klt extract` heartbeats, the `klt drc`
 slow-rule and checkpoint lines, the batch backends' job lines and notices,
 `klt signoff --attest` item 9 progress, `klt artifact verify` progress and
 forwarded native KLayout diagnostics (issue #10414).
+Progress is never waited for either: while stderr is a pipe that is full and
+not being read, the `klt erc`, `klt extract` and `klt lvs` heartbeats, the
+`klt sim` batch job lines and heartbeat, the `klt drc` slow-rule and
+checkpoint lines, `klt signoff --attest` item 9 progress and a `klt: warning:`
+held back until the report is due are skipped until there is room again, and
+stdout and the exit code stay those of a run whose stderr is read (issues
+#10747, #10881). A line longer than the room left in the pipe can be cut short
+instead, always between two characters, so what stderr holds still decodes. A
+full disk drops these lines the same way.
 The same holds for a diagnostic line that follows a report: `klt version
 --require` still emits its report and exits `3` for a missing command, and
 `klt pdk find --expect-version` still exits `6` for a mismatch (issue #10342).
