@@ -472,17 +472,41 @@ or rounds to zero.
 
 By default a nonempty frequency list requests the existing full-wave sweep
 as well. Set `shunt_only: true` for a plate or other capacitance-only
-geometry. PEEC and full-wave outputs retain their conductor and homogeneous
-background models, including the homogeneous capacitance used in full-wave
-line and port calculations. The layered sweep supplies the separate shunt
-for the combined two-port work in #10061.
+geometry. The sweep's own `impedance_matrix_*`, the derived line and port
+quantities and the static PEEC matrices keep their homogeneous models,
+including the homogeneous capacitance used in full-wave line and port
+calculations.
+
+**Substrate eddy-current correction** (issue
+[#10060](https://github.com/2AMLogic/klayout-tools/issues/10060)). With a
+stack, every `full_wave_sweep` entry also carries `substrate_impedance_real_ohm`
+and `substrate_impedance_imag_ohm`: the partial self (`j == k`) and mutual
+(`j != k`) series-impedance correction that the induced currents of the
+conductive layers, or the image current of the ground plane, add to
+conductors `j` and `k`, in the same order as `conductors`. It is
+magneto-quasistatic (no retardation, no displacement current in the
+substrate) and is meant to be **added** to `impedance_matrix_real_ohm` /
+`impedance_matrix_imag_ohm`, or, divided by `j omega`, to
+`inductance_matrix_nh` / `resistance_ohm` for the layered series impedance
+that #10061 needs. The substrate-induced series resistance of a closed loop
+is the signed sum of its entries; `imag / (2 pi frequency_hz)` is its
+inductance shift in henries (negative over a ground plane: the image
+current opposes the loop's flux). All zeros when the stack has no ground
+plane and no conductive layer; the keys are absent when the spec has no
+dielectric layers. Over a `1e4 S/m` wafer a 100 um square loop 5 um up
+gains about `2.8e-8` ohm at 1 MHz, growing as `f^2`, and loses far less
+reactance at that frequency. A single straight bar's own entry grows as
+`sqrt(f sigma)` at low frequency; the `f^2` law is a property of a closed
+loop. See [substrate eddy currents](../design/mom-validation.md#substrate-eddy-currents).
 
 **Rejected, with the spec path and the entry named:** a dielectric entry
 missing `z0_um`, `z1_um` or `permittivity`; a non-positive permittivity or
 resistivity; a negative conductivity; both a conductivity and a resistivity;
 `z1_um <= z0_um`; a non-boolean `ground_plane`; a ground plane on any layer
 but the bottom one; layers that overlap or leave a gap; a conductor at or
-below the ground plane; and any key outside this list on a dielectric entry
+below the ground plane; a swept request (not `shunt_only`) whose conductor
+overlaps a conductive layer or carries its current along z, which the
+eddy-current kernel does not describe; and any key outside this list on a dielectric entry
 (`layer`, `conductor` and the conductor-only spelling `conductivity_S_per_m`
 included) or a dielectric key on a conductor entry.
 
@@ -1383,9 +1407,23 @@ oracles), for the exact geometry and measured accuracy.
   Resolve thin gaps and layer transitions with the panel size and check
   convergence under refinement. At each lossy frequency the solver fills
   O(N²) panel pairs, including layered Green's function integrals on cache
-  misses, then solves the dense system in O(N³) time for N panels. Retardation,
-  substrate eddy-current loss and the combined substrate-aware two-port
-  response are outside this shunt model. See [layered shunt validation](../design/mom-validation.md#layered-shunt-capacitance).
+  misses, then solves the dense system in O(N³) time for N panels.
+  Retardation and the combined substrate-aware two-port response are
+  outside this shunt model. See [layered shunt validation](../design/mom-validation.md#layered-shunt-capacitance).
+- **Substrate eddy-current scope.** With a stack and a frequency list, the
+  sweep reports the magneto-quasistatic correction of the conductive
+  layers and ground plane to every conductor pair's series impedance
+  (`substrate_impedance_*`, see "Dielectric and substrate layers"), on the
+  full-wave solve's axial mesh with the same bar and winding scope. It
+  assumes every conductor is a horizontal current in lossless layers: a
+  conductor overlapping a conductive layer, or a z-directed bar, is
+  refused. It excludes conductor skin effect, the substrate's shunt
+  admittance (reported separately), retardation, displacement current in
+  the substrate (so it loses validity once the wafer's `sqrt(omega mu0 sigma)`
+  or the layer thicknesses approach the wavelength scale), and the
+  frequency dependence of the capacitance. The correction has closed-form
+  checks only; no independent-solver comparison is recorded yet. The text
+  report does not print it; read the JSON. See [substrate eddy currents](../design/mom-validation.md#substrate-eddy-currents).
 - **Constant-panel collocation BEM fill with a near-field/far-field split.**
   Off-diagonal potential-coefficient entries integrate the source panel
   properly (4-point-per-axis Gauss–Legendre quadrature of the potential at

@@ -186,6 +186,7 @@ primary clock’s ideal slew during analysis.
 | `spef` | string \| object \| omitted | A caller-supplied SPEF (e.g. from `klt extract --parasitics`) to annotate real parasitics via `read_spef`, in place of OpenSTA's own default (unannotated, LEF-capacitance-only) timing. A long extraction need not run on this host: `klt extract --backend batch` with `spef` in its request document returns the SPEF from the fleet (see [`klt extract`'s "Batch backend"](extract.md#batch-backend)). **Only valid in `def` mode** — rejected together with `verilog` (no routed/placement geometry in that mode for a SPEF to annotate onto). Resolved relative to the request file's own directory, or an `artifact:<key>` URI (issue #10185; each value of the object form may be one too, mixed freely with paths) — see [Inputs from the artifact store](#inputs-from-the-artifact-store-artifact-uris-issue-10185). Omitted (the default) times the design with whatever parasitics OpenSTA derives from the loaded LEF/DEF alone. An **object** mapping a non-empty subset of `min`/`nom`/`max` to SPEF paths (same resolution rule) requests the liberty × interconnect matrix — see "Liberty × interconnect matrix" below (issue #3228). An unknown key, an empty object, or a missing/invalid path is a request error naming the offending key; the object form together with `verilog` is a request error. |
 | `sdf` | boolean \| omitted | Additive field (issue #2886). **`def` mode only, and requires `spef`.** `true` writes one post-route IEEE-1497 SDF per analyzed corner (`write_sdf -divider . -include_typ`, immediately after `read_spef`) to `.klt/sta/<def stem>.<corner>.sdf`, reported per corner as the response's `sdf` field. Omitted or `false` (the default) writes nothing and leaves the generated Tcl byte-identical. Any non-boolean value, `true` with `verilog`, and `true` without `spef`, and `true` with the map form of `spef` (one SDF per liberty corner is ambiguous across the interconnect axis) are each a request error (exit 1). See "Post-route SDF per corner" below. |
 | `sdf_time_unit` | `"1ps"` \| `"1ns"` \| `"1us"` \| omitted | Additive field (issue #8332). **Requires `sdf: true`.** Rewrites every written SDF into this time unit, exactly, before it is hashed and reported. Omitted (the default) leaves the SDF in the Liberty `time_unit`, byte for byte as before. Any other value, or the field without `sdf: true`, is a request error (exit 1). See "Explicit SDF time unit" below. |
+| `spef_annotation_full_lists` | boolean \| omitted | Additive field (issue #11187). **Requires `spef`.** `true` adds `spef_annotation.full_lists`: every uncorrelated design net and every gating unannotated driver, where the `*_sample` fields stop at 20. Omitted or `false` (the default) adds nothing and leaves the generated Tcl and the response unchanged. Any non-boolean value, and `true` without `spef`, is a request error (exit 1). See "Complete lists" below. |
 | `geometry_source` | string \| omitted | In `def` mode (issue #1826): `"routed"` (the default, when omitted) declares `def` a fully-implemented, detailed-SPEF-eligible signoff geometry — this command's original and only behaviour. `"placement_estimate"` declares `def` a pre-route DEF from `klt place-and-route`'s `"place"`/`"cts"` stages (its own `unrouted_def_path` output) — nothing about this command's OpenSTA session construction actually changes (it is a plain `read_def` either way), but a placement-/CTS-stage DEF's parasitics come from `estimate_parasitics -placement` (a placement/bounding-box estimate, not routing-derived RC), so the resulting slack numbers are real but less accurate than the same fields on a routed DEF. Purely a caller-supplied label — a bare DEF file carries no stage provenance, so this command cannot infer it — echoed back verbatim as the response's own `geometry_source` field (see "Pre-route DEFs" below). Any other value is a request error in `def` mode. In `verilog` mode (issue #1825): this field is forced to `"netlist_estimate"` regardless of whether the request supplies it — omit it, or set it explicitly to `"netlist_estimate"`; any other explicit value is a request error. |
 | `macros` | array\<object\> \| omitted | Hard-macro declarations (issue #2635) — the same shared shape `klt synthesize`/`klt place-and-route` accept, documented once in `klayout_tools.macros`. See "Hard macros" below. `[]`/omitted (the default) leaves every pre-#2635 request byte-identical. |
 
@@ -260,6 +261,16 @@ primary clock’s ideal slew during analysis.
   },
   "clock_skew_ns": 0.0421,
   "estimated_power_mw": 11.6,
+  "power_breakdown_mw": {
+    "internal": 7.12004, "switching": 4.47951, "leakage": 0.000450213, "total": 11.6,
+    "by_group": {
+      "sequential": { "internal": 3.61, "switching": 0.7, "leakage": 0.00012, "total": 4.31 },
+      "combinational": { "internal": 2.32, "switching": 2.47, "leakage": 0.000296, "total": 4.79 },
+      "clock": { "internal": 1.19, "switching": 1.31, "leakage": 0.0000342, "total": 2.5 },
+      "macro": { "internal": 0.0, "switching": 0.0, "leakage": 0.0, "total": 0.0 },
+      "pad": { "internal": 0.0, "switching": 0.0, "leakage": 0.0, "total": 0.0 }
+    }
+  },
   "spef_annotation": null,
   "provenance": {
     "klt_version": "0.2.0",
@@ -365,6 +376,7 @@ bump. Reports without the field still verify, and `--check` treats
 | `clock_skew_ns` | number \| null | Worst setup-side clock skew (`report_clock_skew_metric -setup`) across the clock tree the loaded DEF already contains. `null` if the DEF has no clock tree (`report_clock_skew_metric` reports nothing to measure). |
 | `estimated_power_mw` | number \| null | From `report_power_metric`, against whatever parasitics (SPEF-annotated or LEF-capacitance-only) this run used. |
 | `power_basis` | object | Additive field (issue #3744), present on the single-corner response and on every `corners[]` entry. What `estimated_power_mw` was computed under: `activity_source` (`"engine_default"` — no `constraints.power_activity`, OpenSTA's built-in default applied — `"global"`, or `"pins"` when `constraints.power_activity_pins` was given, issue #9590), `activity` / `duty` (the requested global numbers, `null` when not given — never a guessed engine default; always `null` under `"pins"`), and `parasitics` (`"spef_annotated"` when that session read a SPEF, else `"estimate_only"`). Under `"pins"` an additive `pin_overrides` object, `{"count": <number of pins>, "pins": [<requested pin names>, ...]}` in request order, lists the overrides; the key is absent when `constraints.power_activity_pins` was not given. |
+| `power_breakdown_mw` | object | Additive field (issue #11113), present on the single-corner response and on every `corners[]` entry. What that total consists of, in mW: `{internal, switching, leakage, total, by_group}`. See "Power breakdown" below. |
 | `clock_transition` | object | Reports `{"applied": true, "ns": 0.15}` when the primary clock has an explicit transition and `{"applied": false}` otherwise. Present once at the top level in both report shapes. |
 | `clock_uncertainty` | object | Additive field (issue #4240), always present at the top level for single- and multi-corner responses. The report gives `{"applied": false}` when `constraints.clock_uncertainty_ns` is omitted, is `null`, or contains only null sides. Any numeric value, including zero, gives `{"applied": true, "setup_ns": <number or null>, "hold_ns": <number or null>, "clocks": [<name>, ...]}`. An omitted or null side is unconstrained and appears as `null`. `clocks` (issue #10934) names every clock the value was applied to, in the order the session creates them: the primary clock, the secondary `constraints.clocks` ports, the virtual clocks and the generated clocks. Before #10934 the block carried no `clocks` and the value reached the primary clock alone. Check it before comparing slack against a spec that assumes clock uncertainty. |
 | `timing_derate` | object | Additive field (issue #7014), always present (hoisted to the top level on a `corners` response, never repeated per corner). `{"applied": false}` when `constraints.timing_derate` was omitted or `null`; otherwise `{"applied": true, "early": <number or null>, "late": <number or null>}` — a side the request did not give is `null` (not derated), never copied from the other. Check it before comparing slack against a flow whose SDC applies `set_timing_derate`. |
@@ -373,6 +385,45 @@ bump. Reports without the field still verify, and `--check` treats
 | `electrical_checks` | object | Additive field (issue #3005), in `def` and `verilog` mode (issue #9740; a `verilog` run answered `null` before it). Max-transition, max-capacitance, min-pulse-width and min-period checks from the same OpenSTA session as the timing numbers: against the extracted parasitics with a `spef`, a DEF's wire models otherwise, and a netlist session's wire-load estimate (see `wire_load`). Per `corners[]` entry on a multi-corner response. See "Electrical limit checks" below. |
 | `blackboxed_cells` | array | Additive field (issue #5707), always present (hoisted to the top level on a `corners` response). `[{"cell": "<name>"}]` for every `macros[]` entry declared as an untimed black box (`cell` with no `lef`/`lib`, `verilog` mode only); `[]` when none. Numbers in this response exclude those cells' delay and power, and timing paths that start or end at them are absent from the report entirely. See "Untimed black boxes" below. |
 | `provenance` | object | The shared envelope block (`docs/json-contract.md`). `deck` names the resolved liberty file (`<cell_library>__<corner>`); `pdk` is `find_pdk()`'s resolved triple; `input` is the content hash of `def` (`input.role: "layout"`) — or of `verilog` in netlist mode, where the role is `"netlist"` instead (issue #2027, so a consumer never compares a netlist digest against a layout one). On a `pdk.corners` (list) response this block carries `deck: null` at the top level — see "Multi-corner characterization" below for where the per-corner `deck` block actually lives. |
+
+### Power breakdown (`power_breakdown_mw`, issue #11113)
+
+```json
+"power_breakdown_mw": {
+  "internal": 0.00439441,
+  "switching": 0.0000742122,
+  "leakage": 0.0000000149463,
+  "total": 0.00446864,
+  "by_group": {
+    "sequential": { "internal": 0.00429, "switching": 0.0000387, "leakage": 0.00000000844, "total": 0.00433 },
+    "combinational": { "internal": 0.000106, "switching": 0.0000355, "leakage": 0.00000000651, "total": 0.000142 },
+    "clock": { "internal": 0.0, "switching": 0.0, "leakage": 0.0, "total": 0.0 },
+    "macro": { "internal": 0.0, "switching": 0.0, "leakage": 0.0, "total": 0.0 },
+    "pad": { "internal": 0.0, "switching": 0.0, "leakage": 0.0, "total": 0.0 }
+  }
+}
+```
+
+- **Unit:** every number is in **mW**, the unit of `estimated_power_mw`.
+  `power_basis` applies to all of them.
+- **`internal` / `switching` / `leakage` / `total`** are the session's own
+  `power__internal__total`, `power__switching__total`,
+  `power__leakage__total` and `power__total` metrics, so `total` is the number
+  `estimated_power_mw` is rounded from. They are **not** rounded to four
+  decimals: a leakage of the order of `1e-8` mW is reported as such, never as
+  `0.0`. A term the engine did not emit is `null`, never `0`.
+- **`by_group`** is the split `report_power` prints: `sequential`,
+  `combinational`, `clock`, `macro` and `pad`, each with the same four terms,
+  as OpenSTA classifies each instance. It tells a clock-tree-dominated total
+  from a datapath-dominated one. These values carry the three significant
+  digits `report_power` prints, so they add up to the terms above only to
+  that precision.
+- **`by_group` is `null`** when the engine's `report_power -format json`
+  output is absent or does not parse. That does not fail the run, and the four
+  metric terms are unaffected.
+- A report written before this field existed reads `drifted` under
+  [`--check --rerun`](#--check----rerun-issue-5841) on `power_breakdown_mw`
+  until it is regenerated. A plain `--check` is unaffected.
 
 ## Inputs from the artifact store (`artifact:` URIs, issue #10185)
 
@@ -1213,6 +1264,7 @@ closes that gap natively:
       "hold_violation_count": 0,
       "clock_skew_ns": 0.0512,
       "estimated_power_mw": 13.2,
+      "power_breakdown_mw": { "total": 13.2, "...": "..." },
       "spef_annotation": null,
       "deck": { "name": "sky130_fd_sc_hd__ss_100C_1v60", "content_hash": "sha256:<hex>", "released": true, "path": { "path": null, "scope": "external" } }
     },
@@ -1238,7 +1290,7 @@ alongside that corner's own
 `worst_slack_ns`/`total_negative_slack_ns`/`worst_hold_slack_ns`/
 `total_negative_hold_slack_ns`/`timing_status`/`fmax_mhz`/
 `setup_violation_count`/`hold_violation_count`/`clock_skew_ns`/
-`estimated_power_mw`/`spef_annotation`/`sdf` — the exact same per-corner fields
+`estimated_power_mw`/`power_breakdown_mw`/`spef_annotation`/`sdf` — the exact same per-corner fields
 the scalar `pdk.corner` response already reports, one entry per requested
 name, in request order.
 
@@ -1521,7 +1573,7 @@ accepted anything:
   systematic naming-convention mismatch) without a separate DEF/SPEF
   cross-check. Not exhaustive on a design with more than 20 uncorrelated
   nets — a non-empty list here is a symptom to investigate, not a full
-  accounting.
+  accounting. For every name, see "Complete lists" below.
 
 **This pair alone is not proof of annotation, and is a name-match count
 only.** Read `annotation_complete` (the four-check verdict below) instead; it
@@ -1619,6 +1671,44 @@ reader's own. It answers "does the SPEF name the nets this design has", not
 
 All the fields above are additive; none of the existing fields changed meaning
 except that `unannotated_driver_count` now gates net of the floating drivers.
+
+### Complete lists (`full_lists`, opt-in)
+
+The `*_sample` fields stop at 20 entries. A caller that has to account for every
+gap (say, to tell unused input ports from missing parasitics on a real net) sets
+the top-level request field `"spef_annotation_full_lists": true` (issue #11187).
+Each `spef_annotation` block (one per `corners[]` entry) then also carries:
+
+```json
+"full_lists": {
+  "design_nets_missing": { "names": ["clk", "unused[0]"], "complete": true },
+  "unannotated_drivers": {
+    "names": ["clk", "unused[0]"],
+    "complete": true,
+    "floating_excluded": true
+  }
+}
+```
+
+- `design_nets_missing.names` — every design net counted in
+  `design_nets_total` but not in `design_nets_annotated`.
+- `unannotated_drivers.names` — every unannotated driver that is not floating,
+  i.e. the ones that gate.
+- Names are in engine order, so each `*_sample` field is the first 20 of its
+  full list. No bound applies to the full lists.
+- `complete` is `true` only when the listing agrees with the engine's own
+  count (`design_nets_total - design_nets_annotated`, and
+  `unannotated_driver_count`). Check it before reading an empty list as
+  "nothing missing": when it is `false`, `names` is either a partial listing or
+  `null` (nothing could be listed, e.g. an OpenSTA build without
+  `report_parasitic_annotation -report_unannotated`).
+- `floating_excluded` is `false` when the floating split is unknown
+  (`floating_driver_count: null`); `names` may then include floating drivers.
+
+The other samples (`floating_driver_sample`,
+`partially_unannotated_driver_sample`, `unannotated_driver_detail`,
+`reader_warning_sample`) have no complete form, and `annotation_complete` is
+decided exactly as without the field.
 
 ### Verdict
 
@@ -3025,8 +3115,20 @@ and generated clocks do not count (issue #10687):
   secondary clock ports each have an `input_delays` entry that agrees with
   the line.
 
-`set_output_delay` is not affected: an output delay applies to every output
-port, clock ports included.
+`set_output_delay` is not affected by the clock-port rule: an output delay
+applies to every output port, clock ports included.
+
+An entry with one bound leaves the other bound of its port unconstrained in
+the session, while an all-ports line delays it. That bound is drift as well
+(issue #10863): for each `[all_inputs]` line that sets the omitted bound the
+port gets one mismatch, in the same record shape -- `subject` is the port,
+`sdc_value` the line's value, `request_value` is `null`, `bound` the
+omitted bound and `line` the `[all_inputs]` line. An entry on a secondary
+clock port is reported the same way. `output_delays` entries behave the same
+against `[all_outputs]`. When the SDC names the port for that bound, only
+that line is reported; a line that sets only the bound the entry gives adds
+no record. To constrain both bounds of a port, give the entry both bounds.
+
 For `set_multicycle_path`, the reader compares each positive integer
 multiplier exactly. Specify one of `-setup` or `-hold`, both `-from` and
 `-to`, and optionally `-through`. Each selector can be a bare name,

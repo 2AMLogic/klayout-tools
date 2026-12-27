@@ -303,11 +303,10 @@ def launch_prepared_job(
     submit_extra: dict[str, Any] | None = None,
     launch_extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Upload and launch an already-built job spec, then return the
-    ``status: "submitted"`` payload. Shared by the corner and deck-list
-    paths (issue #3958); ``job_ceiling`` is the pre-submit assessment each
-    path makes (the deck-list path's since issue #8243). ``receipt_identity``
-    holds ``request_sha256`` and the path's other receipt fields."""
+    """Upload and launch an already-built job spec; return the ``submitted``
+    payload. Shared by the corner and deck-list paths (issue #3958);
+    ``job_ceiling`` is each path's pre-submit assessment (#8243), and
+    ``receipt_identity`` holds ``request_sha256`` plus its other fields."""
     job_id = job_id or new_job_id()
     try:
         submit_job(config, job_id, spec, runner=runner, **(submit_extra or {}))
@@ -444,7 +443,11 @@ def read_job_status(
     # Resolved at call time so a patched default transport is honoured.
     run = runner if runner is not None else sim_batch._run_subprocess
     config = resolve_batch_config(
-        request, corner_count=0, timeout_s=0.0, check_runner=False
+        request,
+        corner_count=0,
+        timeout_s=0.0,
+        check_runner=False,
+        check_budget_ceiling=False,
     )
     try:
         status, job_head = _read_status_and_head(config, job_id, run)

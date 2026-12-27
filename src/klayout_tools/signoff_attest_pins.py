@@ -33,6 +33,7 @@ def _resolve_section(
     normalize_path: Callable[[Any, str, str], str],
     *,
     sorted_keys: bool = False,
+    non_strings: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]] | None:
     """One ``pins`` section (``pdk`` or ``tools``) copied with every listed
     leaf resolved through :func:`_pin_leaf`, plus the provenance of the leaves
@@ -51,7 +52,7 @@ def _resolve_section(
     section_sources: dict[str, Any] = {}
     for name, leaf in entries:
         value, reference = _pin_leaf(
-            leaf, f"{field_prefix}.{name}", root, normalize_path
+            leaf, f"{field_prefix}.{name}", root, normalize_path, non_strings
         )
         resolved_section[name] = value
         if reference is not None:
@@ -95,6 +96,7 @@ def _pin_leaf(
     field: str,
     root: str,
     normalize_path: Callable[[Any, str, str], str],
+    non_strings: dict[str, str] | None = None,
 ) -> tuple[Any, dict[str, Any] | None]:
     """One pin leaf: a ``{"from", "key"}`` mapping resolves to the non-empty
     string it names -- or ``None`` when it cannot (missing file, unreadable
@@ -104,16 +106,25 @@ def _pin_leaf(
     ``reference`` is the declared ``{"from", "key"}`` object when the leaf was
     a reference, else ``None``. Only a ``from`` that cannot name a file inside
     the repository raises (via ``normalize_path``), the same refusal every
-    other inventory path gets."""
+    other inventory path gets.
+
+    ``non_strings``, when given, gets ``field: <type name>`` for a literal, or
+    a reference target, that is not a string (issue #11121). It is recorded
+    here because a reference's ``None`` no longer says which of the two it
+    was: an unresolvable one records nothing."""
     if not (isinstance(leaf, Mapping) and set(leaf) == {"from", "key"}):
+        if non_strings is not None and not isinstance(leaf, str):
+            non_strings[field] = type(leaf).__name__
         return leaf, None
     path = normalize_path(leaf["from"], f"{field}.from", root)
     key = leaf["key"]
     value: Any = None
     if isinstance(key, str) and key.strip():
         node = json_node(root, path, key)
-        if isinstance(node, str) and node:
-            value = node
+        if isinstance(node, str):
+            value = node or None
+        elif node is not None and non_strings is not None:
+            non_strings[field] = type(node).__name__
     return value, {"from": leaf["from"], "key": key}
 
 
@@ -121,12 +132,14 @@ def resolve_pin_refs(
     pins: Any,
     root: str,
     normalize_path: Callable[[Any, str, str], str],
+    non_string_tools: dict[str, str] | None = None,
 ) -> tuple[Any, dict[str, Any]]:
     """Item 9's ``pins`` with every reference-form leaf resolved (issue
     #5563), plus the provenance to record on the checks: a map with ``pdk`` /
     ``tools`` entries, each naming the ``{"from", "key"}`` object that leaf
     declared. Empty when no reference was used. Leaf positions: ``pins.pdk.name``,
-    ``pins.pdk.revision`` and every ``pins.tools.<tool>``."""
+    ``pins.pdk.revision`` and every ``pins.tools.<tool>``. ``non_string_tools``
+    collects the wrong-typed ``tools`` leaves (see :func:`_pin_leaf`)."""
     if not isinstance(pins, Mapping):
         return pins, {}
     resolved = dict(pins)
@@ -145,6 +158,7 @@ def resolve_pin_refs(
         root,
         normalize_path,
         sorted_keys=True,
+        non_strings=non_string_tools,
     )
     if tools is not None:
         resolved["tools"], tool_sources = tools
@@ -191,11 +205,18 @@ def item9_pin_checks(
 ) -> list[dict[str, Any]]:
     """Grade item 9's pins and compare a declared klt pin with the running
     build, then name each ``pins`` key klt does not interpret."""
-    resolved, sources = resolve_pin_refs(pins, root, normalize_path)
+    non_strings: dict[str, str] = {}
+    resolved, sources = resolve_pin_refs(pins, root, normalize_path, non_strings)
     checks = pin_checks(resolved)
     for check in checks:
         if sources.get(check["role"]):
             check["resolved_from"] = sources[check["role"]]
+        if check["role"] == "tools" and non_strings:
+            # Name each wrong-typed tool, or it reads as missing (issue #11121).
+            check["reason"] = "wrong type: " + "; ".join(
+                f"{field} is not a string (got {kind})"
+                for field, kind in sorted(non_strings.items())
+            )
     tools = resolved.get("tools") if isinstance(resolved, Mapping) else None
     if isinstance(tools, Mapping) and "klt" in tools:
         pinned = tools["klt"]

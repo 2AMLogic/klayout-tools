@@ -216,6 +216,9 @@ def plan(
                 _replace_interrupted(request, outdir, job.job_id)
                 state = None
             if state is not None:
+                if state not in sim_batch.BATCH_TERMINAL_STATES:
+                    # Issue #10357: waiting on a job counts as a dispatch.
+                    _collect_config(request, pending, check_budget_ceiling=True)
                 job = job.identified(config, left)
                 inputs = job.shared_with(left)
         except sim_batch.BatchError as exc:
@@ -239,13 +242,17 @@ def plan(
 
 
 def _collect_config(
-    request: dict[str, Any], units: list[dict[str, Any]]
+    request: dict[str, Any],
+    units: list[dict[str, Any]],
+    *,
+    check_budget_ceiling: bool = False,
 ) -> sim_batch.BatchConfig:
     return sim_batch.resolve_batch_config(
         request,
         corner_count=1,
         timeout_s=sim_batch_plan.deck_serial_worst_s(units),
         check_runner=False,
+        check_budget_ceiling=check_budget_ceiling,
     )
 
 
