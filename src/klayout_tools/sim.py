@@ -141,7 +141,6 @@ from . import (
     sim_stress,
     sim_subckt_override,
     sim_supply_relative,
-    sim_supply_waveform,
     sim_tian,
     sim_transfer_meas,
     sim_transition,
@@ -356,7 +355,6 @@ from .sim_monte_carlo_rollup import _percentile as _percentile
 from .sim_monte_carlo_rollup import _quantile_key as _quantile_key
 from .sim_monte_carlo_rollup import _sample_statistics as _sample_statistics
 from .sim_netlist_includes import IncludeRelocationError as _IncludeRelocationError
-from .sim_netlist_includes import absolutize_closure as _absolutize_closure
 from .sim_netlist_includes import expand_netlist_includes as _expand_netlist_includes
 from .sim_netlist_source import SUPPORTED_NETLIST_SOURCES, gate_level_caveat
 from .sim_osdi_pin import osdi_pdk_root_pin, resolve_request_osdi
@@ -519,6 +517,7 @@ from .sim_supply_targets import (
     SUPPLY_V_NEAR_MISS_CODE,
     _validate_supply_override_targets,
 )
+from .sim_supply_waveform import scale_supply_waveforms
 from .sim_validate import ON_UNREACHED_VALUES as ON_UNREACHED_VALUES
 from .sim_validate import _expr_measurements as _expr_measurements
 from .sim_validate import _validate_fail_on_diagnostic as _validate_fail_on_diagnostic
@@ -2317,6 +2316,7 @@ def _prepare_sim_request(
         gate_context=library_context,
         roots=sim_staging.host_resolved_roots(request),
         host_probe=backend_from_host_default and not resume and len(corner_points) == 1,
+        pdk_root=(provenance_pdk or {}).get("root"),
     )
 
     # Issue #3919: `.subckt` override of the include closure; #10631 checks the deck.
@@ -3985,6 +3985,7 @@ def _maybe_gate_instances(
     gate_context: tuple[Any, ...] = (),
     roots: tuple[str, ...] = (),
     host_probe: bool = False,
+    pdk_root: str | None = None,
 ) -> tuple[str, dict[str, Any] | None]:
     """Apply ``request.monte_carlo.instances`` when present (issue #2995):
     dispatch a gated copy of the netlist in which every instance not selected
@@ -3995,7 +3996,8 @@ def _maybe_gate_instances(
     monte_carlo_info)`` with the gating report attached as
     ``instance_mismatch``, unchanged when absent; raises :class:`SimError` for
     anything unsupported before dispatch. Flat design includes are spliced
-    into the gate input. Retained dependencies follow ngspice's search order."""
+    into the gate input. Retained dependencies follow ngspice's search order,
+    a nested ``$NAME`` include with the corner's ``$PDK_ROOT`` (``pdk_root``)."""
     if mc_spec is None or "instances" not in mc_spec:
         return netlist_path, monte_carlo_info
     vary = (monte_carlo_info or {}).get("vary")
@@ -4020,6 +4022,7 @@ def _maybe_gate_instances(
             roots=roots,
             offhost=offhost and not host_probe,
             destination=gated_path,
+            pdk_root=pdk_root,
         )
         declared = sim_mismatch_declarations.collect(
             netlist_path, instance_param, *gate_context
@@ -4684,31 +4687,6 @@ def _validate_param_targets(
             )
 
 
-def scale_supply_waveforms(
-    run_netlist_path: str, original_path: str, corner_dir: str, point: CornerPoint
-) -> tuple[str, dict[str, Any]]:
-    """Write the corner's netlist copy with each ``point.supply_waveforms``
-    source rescaled to its ``supply_v`` value (issue #2902); returns
-    ``(copy_path, disclosure)``. The copy loads what the original netlist
-    would, as in :func:`_expand_netlist_includes`. A corner with no waveform
-    sources passes the netlist through untouched with an empty disclosure."""
-    if not point.supply_waveforms:
-        return run_netlist_path, {}
-    with open(run_netlist_path, encoding="utf-8", errors="surrogateescape") as fh:
-        text = fh.read()
-    scaled, disclosure = sim_supply_waveform.scale_netlist(
-        text, point.supply_v, point.supply_waveforms, error_cls=SimError
-    )
-    out_path = _absolutize_closure(
-        original_path,
-        scaled,
-        corner_dir,
-        top_name="netlist.supply_waveforms.cir",
-        strict=False,
-    )
-    return out_path, disclosure
-
-
 def _prepare_corner_run(
     *,
     corner_dir: str,
@@ -5115,7 +5093,7 @@ def _run_corner(
             netlist_path, corner_dir, pdk_root
         )
         run_netlist_path, supply_waveform_report = scale_supply_waveforms(
-            run_netlist_path, netlist_path, corner_dir, point
+            run_netlist_path, netlist_path, corner_dir, point, pdk_root
         )
         command, log_path, raw_path, deck_path = _prepare_corner_run(
             corner_dir=corner_dir,

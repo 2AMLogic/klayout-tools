@@ -1915,11 +1915,16 @@ directory holds the same name); such a file, and each file including it, is
 copied beside the deck as `<deck stem>.<n>_<name>`. Absolute and `~` includes
 are followed too. In a file below the netlist, ngspice itself expands a
 `$NAME` that starts a target (up to the first `/`; not `${NAME}`, and not a
-`$` further in). The include-expanded copy and the `netlist_overrides` and
-`mismatch_sensitivity` copies follow such a target with the environment the
-corner runs with, where `$PDK_ROOT` is `models.pdk_root` when that is set. The
-`supply_waveforms` and gated copies leave it as written and do not check what
-the file it names includes. A non-PDK `$VAR` include in the netlist body must
+`$` further in). Every copy follows such a target with the environment the
+corner runs with, where `$PDK_ROOT` is `models.pdk_root` when that is set, so
+a relative include inside that file is pinned to the file the netlist loads
+([#10629](https://github.com/2AMLogic/klayout-tools/issues/10629)). On
+`remote`/`batch` the gated copy is the exception: the runner's environment is
+not the submitting host's, so an `.include`/`.inc` in a spliced file whose
+target names a variable other than `$PDK_ROOT` is refused by file and line
+before any upload, as the same card in the netlist as written is; name the
+file by its path or run with `--backend local`. A non-PDK `$VAR` include in
+the netlist body must
 resolve on the submitting host. The stager ships its file and nested design
 inputs under job-relative names. An unresolved target stops the job before
 upload.
@@ -14189,8 +14194,14 @@ pinned `.include`/`.inc` that has nothing after its target, like any other
 include. Every other pin is refused with a `SimError` that names the file and
 line, before anything is uploaded (and under `--dry-run`): `.lib <file>
 <section>` in any form, `source`, and a kept include with a trailing comment.
+So is an `.include`/`.inc` of a spliced file whose target names an environment
+variable other than `$PDK_ROOT` ([#10629](https://github.com/2AMLogic/klayout-tools/issues/10629)):
+in the netlist as written the stager refuses that card, leaving the variable
+to the runner; spliced into the gated copy it would be resolved with the
+submitting host's variable and shipped.
 `.include` the cards instead, name a PDK library by its absolute path under
-`$PDK_ROOT` on a one-line `.lib` with no comment, or run locally. A single-unit
+`$PDK_ROOT` on a one-line `.lib` with no comment, name the variable's file by
+its path, or run locally. A single-unit
 run under a host-default `$KLT_SIM_BACKEND` stays on this host, so it is not
 refused (with `resume` it is).
 
@@ -14201,12 +14212,18 @@ What stays a directive, and outside the selection:
 - an include the executing host resolves for itself — `$PDK_ROOT/...`, another
   environment variable, a path under `models.pdk_root` or under this host's
   `$PDK_ROOT` — these files remain outside the gate's instance selection. A batch or remote
-  job can still ship a design include named by a body environment variable;
+  job can still ship a design include named by a body environment variable.
+  A file named by `$NAME/...` below the netlist is followed as ngspice follows
+  it, with the corner's `$PDK_ROOT`, so that a reference it carries is pinned
+  to the file the netlist loads; a PDK file reached that way is held to the
+  design's search path like one named from the body;
 - a missing absolute or worker-owned target. A missing relative design
   include is reported before dispatch.
 
-The same caps as the stager bound the read: a closure past 64 files or 32 MiB
-is refused with a `SimError` rather than gated in part.
+The stager's caps bound what is spliced: more than 64 spliced files, or 32 MiB
+of them, is refused with a `SimError` rather than gated in part. A library a
+fragment names through `$NAME/...` is read to pin its references and never
+spliced, so its size is the engine's to handle.
 
 **Backends and PDK families.** The gate runs once, on the orchestrating host.
 
@@ -16111,6 +16128,12 @@ klt sim <request.json> --op-lint [--op-lint-corner <corner_id>|all] [--format te
   install holds the variant and none was pinned, it also prints the same
   one-line stderr ambiguity warning as the graded path and a `pdk: WARNING`
   text line.
+- **The corner's `$PDK_ROOT`** — ngspice runs with the resolved install as
+  `PDK_ROOT`, as a sweep corner's ngspice does, and a `supply_waveforms`
+  request's per-corner copy follows a `$PDK_ROOT` include below the netlist
+  with it ([#10629](https://github.com/2AMLogic/klayout-tools/issues/10629)):
+  the lint loads the files the sweep loads for that corner, whatever
+  `PDK_ROOT` this process has.
 - `--op-lint-corner` — which expanded `corner_id` from the request's own
   matrix to bias at. Defaults to the **first** expanded corner. Exactly one
   corner is run either way: this is a diagnostic meant to be cheap enough to
