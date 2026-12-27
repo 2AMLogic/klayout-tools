@@ -12,7 +12,10 @@ import hashlib
 import json
 import os
 import re
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
+
+from .sim_errors import SimError
 
 if TYPE_CHECKING:
     from .sim_corner_point import CornerPoint
@@ -78,6 +81,29 @@ def _slugify_corner_id(corner_id: str) -> str:
     if prefix == readable:
         return readable
     return f"{prefix}_{digest[:_SLUG_HASH_CHARS]}"
+
+
+def refuse_shared_corner_dirs(
+    points: Sequence[CornerPoint], keep_artifacts: bool
+) -> None:
+    """Refuse a kept sweep in which two corner IDs name one artifact directory
+    (issue #11324).
+
+    The readable slug is lossy (``rev.1`` and ``revp1`` both give ``revp1``),
+    so the later corner would overwrite the earlier one's deck, log and
+    ``values.json`` while both reports list the same paths. An unkept run uses
+    a fresh temporary directory per corner, so nothing is refused there."""
+    if not keep_artifacts:
+        return
+    owners: dict[str, str] = {}
+    for point in points:
+        owner = owners.setdefault(point.slug, point.corner_id)
+        if owner != point.corner_id:
+            raise SimError(
+                f"corner_ids {owner!r} and {point.corner_id!r} both map to "
+                f"artifact directory {point.slug!r}, so one would overwrite "
+                "the other's kept artifacts; rename one"
+            )
 
 
 #: Any run of characters that is not alphanumeric/underscore, collapsed to a

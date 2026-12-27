@@ -366,6 +366,54 @@ def test_a_replayed_corner_keeps_only_the_values_file_that_is_still_its_own(tmp_
     assert "values" not in older["artifacts"]
 
 
+@pytest.mark.parametrize("kept", [True, False])
+def test_corner_ids_sharing_a_directory_are_refused_only_when_kept(
+    tmp_path, monkeypatch, capsys, kept
+):
+    # `.` slugs to `p`, so both bundles name `revp1_novdd_27C`: the second
+    # corner's `values.json` would replace the one the first corner lists.
+    _stub_subprocess_run(monkeypatch, log_text="peak = 5.000000e-01\n")
+    (tmp_path / "body.spice").write_text(BODY)
+    (tmp_path / "models.lib").write_text(".lib low\n.endl\n.lib high\n.endl\n")
+    processes = [
+        {"name": "rev.1", "sections": ["low"]},
+        {"name": "revp1", "sections": ["high"]},
+    ]
+    request = tmp_path / "request.json"
+    request.write_text(
+        json.dumps(
+            {
+                "netlist": "body.spice",
+                "models": {"lib": "models.lib"},
+                "corners": {"process": processes},
+                "analysis": {"kind": "tran", "args": "1n 1u"},
+                "measurements": [{"name": "peak", "expr": "vecmax(v(out))"}],
+                "options": {"keep_artifacts": kept},
+            }
+        )
+    )
+    out = tmp_path / "out"
+
+    code = main(
+        ["sim", str(request), "--backend", "local", "--outdir", str(out)]
+        + ["--format", "json"]
+    )
+
+    captured = capsys.readouterr()
+    if kept:
+        assert code == 1
+        message = captured.out + captured.err
+        assert "'rev.1/novdd/27C' and 'revp1/novdd/27C'" in message
+        assert "'revp1_novdd_27C'" in message
+        assert not list(out.rglob("*"))  # refused before anything was written
+    else:
+        assert code == 0
+        assert [c["status"] for c in json.loads(captured.out)["corners"]] == [
+            "pass",
+            "pass",
+        ]
+
+
 @SKIP_NO_NGSPICE
 def test_a_real_corner_writes_the_values_its_report_carries(tmp_path, capsys):
     (tmp_path / "body.spice").write_text(

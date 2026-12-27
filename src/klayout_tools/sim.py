@@ -515,6 +515,7 @@ from .sim_request_overrides import _with_timeout_override as _with_timeout_overr
 from .sim_request_overrides import with_pdk_root_override as with_pdk_root_override
 from .sim_slug import _slugify_corner_id as _slugify_corner_id
 from .sim_slug import _slugify_signal as _slugify_signal
+from .sim_slug import refuse_shared_corner_dirs
 from .sim_slug import write_corner_manifest as _write_corner_manifest
 from .sim_supply_targets import (
     SUPPLY_V_NEAR_MISS_CODE,
@@ -2371,6 +2372,7 @@ def _prepare_sim_request(
             repo_root=repo_root,
         )
     )
+    refuse_shared_corner_dirs(corner_points, keep_artifacts)
     # Issue #8279: the same for an XSPICE bridge card wider than ngspice-47 survives.
     sim_xspice_bridge.validate_netlist(dispatch_netlist_path, engine=engine)
     supply_maps = [point.supply_v for point in corner_points]

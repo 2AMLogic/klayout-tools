@@ -1125,6 +1125,14 @@ may still contain a previous run's `values.json`. When writing fails, the
 corner reports `artifacts.values: null` and a post-grading
 `values_artifact_failed` warning.
 
+Each kept corner needs its own artifact directory, and the directory name is a
+simplified spelling of the `corner_id` (`/` becomes `_`, `.` becomes `p`, `-`
+becomes `n`), so different IDs can share one: process corners `rev.1` and
+`revp1` both give `revp1_…`. A sweep that keeps artifacts
+(`options.keep_artifacts`, or an option that forces it, such as `--plot`) is
+refused before any corner is dispatched when two of its IDs would share a
+directory; the error names both. Rename one.
+
 A later run into the same output directory can overwrite a corner's
 `values.json`. So `--resume`, on any backend, lists a reused corner's saved
 path only while the file is byte for byte the values document of that
