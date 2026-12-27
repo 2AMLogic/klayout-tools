@@ -173,13 +173,12 @@ def resumed_shards(
     config: BatchConfig | None = None,
     timeout_s: float = 0.0,
     job_ceiling: dict[str, Any] | None = None,
-    host_budget: int | None = None,
 ) -> list[list[Any]]:
     """Reserve the running groups first, then plan fresh jobs in the free slots.
     A job the harvest holds back may be running too: its units are not in
-    ``corner_points``, but it keeps its host. ``host_budget`` is
-    ``remote.hosts`` before the caller capped ``hosts`` to the units outstanding
-    (#6685), which would count such a job twice.
+    ``corner_points``, but it keeps its host. So it is counted against the
+    manifest's ``host_budget``, not against a ``hosts`` already capped to the
+    units outstanding (#6685), which would count it twice.
 
     Keep each missing shard together when the available slots and job limits
     allow it. Otherwise balance all fresh units, adding slots only for an
@@ -193,7 +192,7 @@ def resumed_shards(
         manifest.prior, manifest.probed, corner_points, manifest.missing_jobs
     )
     running, reserved = _running_jobs(manifest, corner_points)
-    budget = hosts if host_budget is None else host_budget
+    budget = manifest.late.host_budget or hosts
     free = max(1, budget - len(kept) - reserved)
     if cut:
         free = max(free, math.ceil(len(fresh) / cut))
@@ -244,6 +243,8 @@ class LateReplacements:
         largest: int = 0,
         job_ceiling: dict[str, Any] | None = None,
     ) -> None:
+        #: ``remote.hosts`` before a resume capped it, for the plan to read.
+        self.host_budget: int | None = None
         self._config = config
         self._timeout_s = timeout_s
         self._kept = kept

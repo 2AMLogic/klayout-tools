@@ -3418,16 +3418,10 @@ def _run_batch_fleet(
         config=config,
         request=None if attach_only else request,
         attach=attach_only,
+        host_budget=host_budget,
     )
     shards = sim_batch_shard_map.fleet_shards(
-        manifest,
-        corner_points,
-        hosts,
-        attach_only,
-        config,
-        timeout_s,
-        job_ceiling,
-        host_budget,
+        manifest, corner_points, hosts, attach_only, config, timeout_s, job_ceiling
     )
     staged: sim_staging.StagedNetlist | None = None
     if not attach_only:

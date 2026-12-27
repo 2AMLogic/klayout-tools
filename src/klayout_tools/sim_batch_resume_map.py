@@ -247,6 +247,7 @@ def open_shard_manifest(
     request_identity: dict[str, Any] | None = None,
     submit_only: bool = False,
     attach: bool = False,
+    host_budget: int | None = None,
 ) -> _ShardManifest | None:
     """Open the run's shard map, recording where the jobs live (issue #3896)
     and -- given the ``request`` of a gated, unpinned run that submits them --
@@ -254,7 +255,8 @@ def open_shard_manifest(
     ``None`` when the run has no fingerprint to key it by. ``request_identity``
     is recorded by a sharded ``--submit-only`` only (issue #4620), which is
     refused a map another request's identity is recorded on. ``attach`` words
-    a refusal for ``--attach <shard map>``."""
+    a refusal for ``--attach <shard map>``. ``host_budget`` is ``remote.hosts``
+    before a resume capped ``hosts`` to the units outstanding."""
     # Deferred: both modules import sim_batch, which imports this one.
     from .sim_batch import _ShardManifest
     from .sim_batch_shard_fingerprint import RunFingerprint
@@ -283,6 +285,7 @@ def open_shard_manifest(
         request=request,
     )
     manifest.pinned_launches = request is not None and not from_host
+    manifest.late.host_budget = host_budget
     return manifest
 
 

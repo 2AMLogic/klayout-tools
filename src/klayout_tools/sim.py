@@ -2755,8 +2755,7 @@ def _run_sim_corners(
     backend = sim_batch_complete.single_unit_yield(
         backend, backend_from_host_default, dispatch_points, artifacts_dir, resume
     )
-    # Issue #5492: the outstanding count is final after recovery. If this
-    # yield moves the run on-host, resolve its OSDI inputs locally.
+    # Issue #5492: if this yield moves the run on-host, resolve OSDI locally.
     yielded_on_host = offhost_before_yield and backend not in OFFHOST_BACKENDS
     osdi_preload, osdi_runner_environment = (  # expression, see the resume site
         resettle_osdi_preload_for_local(
