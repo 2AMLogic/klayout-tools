@@ -13,8 +13,11 @@
   refused and nothing is submitted. A job is recorded before it is launched
   (with `--submit-only` too, also without `-o`), and earlier jobs are kept in
   `batch-deck-jobs.json`. A changed worker setting such as
-  `options.ngspice_init` is submitted again. A followed job that may still be
-  running keeps its `batch.max_concurrent_jobs` slot (`batch_concurrency_held`).
+  `options.ngspice_init` is submitted again. A job that may still be running
+  when the client stops waiting keeps its `batch.max_concurrent_jobs` slot,
+  also on a run without `--resume`; decks left without one carry
+  `batch_concurrency_held`. A `--batch-set --report-out` naming a member's job
+  record is refused before anything is launched.
   `--resume` also refuses a job recorded under another prefix, bucket, region
   or profile, a running job whose uploaded inputs are incomplete, and a report
   or deck directory that would replace a job record. The job of an older

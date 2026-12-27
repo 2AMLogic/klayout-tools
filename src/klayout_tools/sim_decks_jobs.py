@@ -311,7 +311,7 @@ def _unreadable(what: str, path: str, reason: object) -> SimError:
     )
 
 
-def _map_jobs(request: dict[str, Any], outdir: str) -> list[RecordedJob]:
+def _map_jobs(outdir: str) -> list[RecordedJob]:
     """The jobs of the shard map under ``outdir``."""
     path = os.path.join(outdir, sim_batch.BATCH_SHARDS_FILENAME)
     if not os.path.isfile(path):
@@ -321,16 +321,13 @@ def _map_jobs(request: dict[str, Any], outdir: str) -> list[RecordedJob]:
             document = json.load(handle)
         if document.get("mode") != sim_decks.DECK_MODE:
             return []
-        same = document.get("request_sha256") == sim_batch_shards.request_sha256(
-            request
-        )
         slices = document[SLICES_KEY]
         manifest = DeckShardManifest.from_document(path, document)
         jobs = []
         for entry in document["shards"]:
             recorded = entry.get(DECK_INPUTS_KEY)
             if recorded is None:
-                recorded = dict.fromkeys(slices[entry["index"]] if same else ())
+                recorded = dict.fromkeys(slices[entry["index"]])
             jobs.append(
                 RecordedJob(
                     {
@@ -360,8 +357,10 @@ def _receipt_job(request: dict[str, Any], outdir: str) -> list[RecordedJob]:
         return []
     recorded = receipt.get(DECK_INPUTS_KEY)
     if not isinstance(recorded, dict):
-        if receipt.get("request_sha256") != sim_batch_shards.request_sha256(request):
-            return []
+        # An older request_sha256 also changes with a client's wait settings, so
+        # :meth:`RecordedJob.identified` reads what the job runs instead.
+        if {"netlist_sha256", "units_sha256"} & receipt.keys():
+            return []  # a corner sweep's receipt
         recorded = dict.fromkeys(d["id"] for d in request[sim_decks.DECKS_FIELD])
     entry: dict[str, Any] = {
         **sim_batch_shard_map.pending_entry(
@@ -449,7 +448,7 @@ def recorded_jobs(request: dict[str, Any], outdir: str) -> dict[str, RecordedJob
         *_report_job(outdir),
         *earlier,
         *_receipt_job(request, outdir),
-        *_map_jobs(request, outdir),
+        *_map_jobs(outdir),
     ]
     return {job.job_id: job for job in found if job.job_id not in abandoned}
 

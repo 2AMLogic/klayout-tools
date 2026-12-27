@@ -320,7 +320,7 @@ def run_split(
                 index, ids, job_id, "failed"
             )
         timestamps = sim_decks_batch.ClientTimestamps()
-        settled = False
+        settled, error = False, None
         try:
             if recorded is not None:
                 report, state = sim_decks_reattach.follow_job(
@@ -362,9 +362,10 @@ def run_split(
             annotate(manifest, index, **sim_batch.capacity_wait_field(config, observed))
             refusal.observe(index, report)
             state = "collected" if report.get("status") == "pass" else "failed"
-            if sim_decks_reattach.is_settled(report, state):
+            if settled := sim_decks_reattach.is_settled(report, state):
                 manifest.mark(index, "collected")
         except sim_batch.BatchError as exc:
+            error = exc
             report = failure_report(
                 worker,
                 code=exc.code or "batch_error",
@@ -377,12 +378,9 @@ def run_split(
             state = "failed"
         finally:
             watch.finished(index)
-            # Only a followed job keeps its slot past this run's wait for it.
-            slots.release(
-                keep=recorded is not None
-                and not settled
-                and sim_decks_reattach.may_still_run(config, job_id)
-            )
+            # A job that may still be running keeps its slot past this wait.
+            check = partial(sim_decks_reattach.keeps_slot, config, manifest, index)
+            slots.release(partial(check, job_id, recorded is not None, settled, error))
         return report, _shard_summary(index, ids, job_id, state)
 
     cap = (config0.max_concurrent_jobs or len(prepared)) if prepared else 1

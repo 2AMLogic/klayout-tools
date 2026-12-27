@@ -18,7 +18,9 @@ lazily, inside the functions that use it.
 from __future__ import annotations
 
 import math
+import subprocess
 import threading
+from collections.abc import Callable
 from datetime import datetime, timezone
 from functools import partial
 from typing import Any
@@ -59,9 +61,9 @@ _REPLACE_INTERRUPTED = "replace-interrupted"
 
 
 class JobSlots:
-    """``batch.max_concurrent_jobs`` over a run that also follows earlier jobs.
-    A followed job holds a slot from the start, and keeps it when the client
-    stops waiting while the job may still be running."""
+    """``batch.max_concurrent_jobs`` over a split run. A followed job holds a
+    slot from the start. It, like a job this run launches, keeps its slot when
+    the client stops waiting while the job may still be running."""
 
     def __init__(self, cap: int | None, followed: int) -> None:
         self._free = math.inf if cap is None else cap - followed
@@ -80,12 +82,18 @@ class JobSlots:
             self._releasable += 1
             return True
 
-    def release(self, *, keep: bool = False) -> None:
-        with self._changed:
-            self._releasable -= 1
-            if not keep:
-                self._free += 1
-            self._changed.notify_all()
+    def release(self, keep: Callable[[], bool] = lambda: False) -> None:
+        """Give the slot back unless ``keep()`` says its job may still run. A
+        ``keep`` that raises holds it, and never leaves a waiter blocked."""
+        held = True
+        try:
+            held = keep()
+        finally:
+            with self._changed:
+                self._releasable -= 1
+                if not held:
+                    self._free += 1
+                self._changed.notify_all()
 
 
 def cap_held_report(
@@ -94,7 +102,7 @@ def cap_held_report(
     """The report of a slice :class:`JobSlots` had no slot for."""
     message = (
         f"not submitted: batch.max_concurrent_jobs = {config.max_concurrent_jobs} "
-        "is taken by earlier job(s) that may still be running; run --resume again "
+        "is taken by job(s) that may still be running; run --resume again "
         "once they have ended"
     )
     return held_back_report(worker, message, outdir, code=CONCURRENCY_HELD_CODE)
@@ -109,6 +117,34 @@ def may_still_run(config: sim_batch.BatchConfig, job_id: str) -> bool:
     except sim_batch.BatchError:
         return True
     return status.get("state") not in sim_batch.BATCH_TERMINAL_STATES
+
+
+def keeps_slot(
+    config: sim_batch.BatchConfig,
+    manifest: sim_batch._ShardManifest | DeckShardManifest,
+    index: int,
+    job_id: str,
+    followed: bool,
+    settled: bool,
+    error: BaseException | None,
+) -> bool:
+    """Whether shard ``index`` still takes a slot: its outcome is not in, it is a
+    followed job or one whose launch may have succeeded, and nothing shows that
+    it has ended."""
+    if settled or config.max_concurrent_jobs is None:
+        return False  # no slot to keep, so no status to read
+    if not followed:
+        with manifest._lock:
+            entry = manifest._entries.get(str(index), {})
+        # A refused or skipped launch is back at "submitted". "launching" stays
+        # after a failed launch command: only one that never answered counts.
+        unanswered = isinstance(
+            getattr(error, "__cause__", None), subprocess.TimeoutExpired
+        )
+        state = entry.get("state")
+        if state != "launched" and not (state == "launching" and unanswered):
+            return False
+    return may_still_run(config, job_id)
 
 
 def is_settled(report: dict[str, Any], state: str) -> bool:
