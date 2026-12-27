@@ -363,7 +363,7 @@ from .sim_batch_knobs import (
     resolve_capacity_wait_s,
 )
 from .sim_batch_launch_fields import launch_fields
-from .sim_batch_launch_record import LaunchRecord
+from .sim_batch_launch_record import LaunchRecord, confirmed_shard
 from .sim_batch_models import (  # noqa: F401
     BATCH_MODELS_LIB_HOST_PATH_CODE,
     BATCH_MODELS_LIB_PDK_VAR_CODE,
@@ -3091,7 +3091,7 @@ class _BatchFleetRun:
                     units = [point.corner_id for point in points]
                     manifest.record(index, job_id, _ids_digest(units), units=units)
                 return
-            if state != "allocated":
+            if state not in ("allocated", "launch_unknown"):
                 self.watch.phase(index, state, job_id)
             if self.manifest is None:
                 return
@@ -3270,6 +3270,9 @@ class _BatchFleetRun:
         prior = manifest.prior.get(str(index)) if manifest is not None else None
         job_id = None if manifest is None else manifest.planned_job_id(index)
         if prior is not None and prior["units_sha256"] == digest:
+            prior = confirmed_shard(
+                self.config, manifest, index, prior, self.abortable_sleep
+            )
             result = _try_reattach_shard(
                 lambda: self._run_job(
                     shard_points,

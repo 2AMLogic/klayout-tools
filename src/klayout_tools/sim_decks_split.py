@@ -226,12 +226,8 @@ def _run_prepared(
                 attached = manifest if job.upload_root is None else None
                 job.submit_if_needed(manifest, timestamps)
                 launching = True
-                timestamps.client_launched_at, observed = watch.launch(
-                    config,
-                    job_id,
-                    index,
-                    on_phase=partial(manifest.mark, index),
-                    attached=attached,
+                timestamps.client_launched_at, observed = job.launch(
+                    watch, manifest, attached
                 )
                 launching = False
             manifest.mark(index, "launched")

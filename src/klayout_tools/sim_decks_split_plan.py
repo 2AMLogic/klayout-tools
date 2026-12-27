@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from . import (
     sim_batch,
     sim_batch_async,
+    sim_batch_launch_record,
     sim_batch_plan,
     sim_batch_shard_map,
     sim_batch_shards,
@@ -17,6 +19,8 @@ from . import (
     sim_decks_shard_map,
 )
 from ._broken_pipe import print_diagnostic
+from .sim_batch_launch_record import shard_launch_unconfirmed
+from .sim_batch_refusal import BatchLaunchUnknown
 from .sim_decks_shard_map import BLOCKING_RUN_KEY, SLICES_KEY
 from .sim_errors import SimError
 from .sim_request_overrides import _with_capacity_retries_override
@@ -102,13 +106,22 @@ class RecordedJobs:
             ),
         )
 
+    def unconfirmed_slices(self) -> list[list[str]]:
+        """The deck groups of jobs whose paid launch is still unconfirmed."""
+        return [
+            self.document[SLICES_KEY][e["index"]]
+            for e in self.document["shards"]
+            if shard_launch_unconfirmed(e)
+        ]
+
     def pending_slices(
         self, request: dict[str, Any], pending: list[dict[str, Any]]
     ) -> list[list[dict[str, Any]]]:
         """Keep recorded groups when skipping units would rebalance the shards."""
         by_id = {u["id"]: u for u in pending}
+        held = self.unconfirmed_slices()
         if not self.matches or not any(
-            e.get("state") in ("pending", "submitted")
+            (e.get("state") in ("pending", "submitted") or shard_launch_unconfirmed(e))
             and set(self.document[SLICES_KEY][e["index"]]) <= by_id.keys()
             for e in self.document["shards"]
         ):
@@ -126,10 +139,15 @@ class RecordedJobs:
             timeout_s=sim_batch_plan.deck_serial_worst_s(pending),
             check_runner=False,
         )
+        # An unconfirmed job already has its group, which cannot be split now.
         return [
             chunk
             for group in groups
-            for chunk in sim_decks_batch.balanced_slices(config, group)
+            for chunk in (
+                [group]
+                if [u["id"] for u in group] in held
+                else sim_decks_batch.balanced_slices(config, group)
+            )
         ]
 
     def warn_superseded(self, dispatch: dict[str, list[str]]) -> None:
@@ -162,6 +180,38 @@ class DeckJob:
     job_id: str = ""
     upload_root: str | None = None
     submitted_at: str | None = None
+    #: The map row of an earlier paid launch that is still unconfirmed.
+    unconfirmed: dict[str, Any] | None = None
+
+    def keep_unconfirmed(self, old: dict[str, Any]) -> None:
+        """Keep ``old``'s job: it may still start, so it is never replaced."""
+        if old.get("inputs_sha256", self.inputs_sha256) != self.inputs_sha256:
+            raise BatchLaunchUnknown(
+                old["job_id"],
+                f"The inputs of deck(s) {', '.join(self.ids)} changed since their "
+                "paid launch, so no replacement was launched",
+            )
+        self.job_id, self.upload_root, self.unconfirmed = old["job_id"], None, old
+
+    def launch(
+        self,
+        watch: sim_batch._CapacityWatch,
+        manifest: sim_decks_shard_map.DeckShardManifest,
+        attached: sim_decks_shard_map.DeckShardManifest | None,
+    ) -> tuple[str | None, sim_batch.CapacityWaitObserved | None]:
+        """Launch the job if it needs it; only confirm an unconfirmed one."""
+        if self.unconfirmed is not None:
+            sim_batch_launch_record.confirmed_shard(
+                self.config, manifest, self.index, self.unconfirmed
+            )
+            return None, None
+        return watch.launch(
+            self.config,
+            self.job_id,
+            self.index,
+            on_phase=partial(manifest.mark, self.index),
+            attached=attached,
+        )
 
     def submit_if_needed(
         self,
@@ -267,7 +317,10 @@ def prepare(
         key = tuple(job.ids)
         job.index = indexes[key]
         old = old_rows.get(key)
-        if recorded and old and job.can_reuse(old):
+        if old and shard_launch_unconfirmed(old):
+            job.keep_unconfirmed(old)
+            prior[str(job.index)] = {**old, "index": job.index}
+        elif recorded and old and job.can_reuse(old):
             job.job_id = old["job_id"]
             job.upload_root = None
             prior[str(job.index)] = {
@@ -331,9 +384,11 @@ def run_pending(
     launch's report (issue #9944)."""
     from . import sim_batch_observer, sim_decks, sim_decks_split
 
-    recorded = None
-    if resume and sim_batch_observer.current_job_observer() is None:
-        recorded = RecordedJobs.read(request, outdir)
+    recorded = RecordedJobs.read(request, outdir) if resume else None
+    # A batch-set member plans afresh, unless that would replace an unconfirmed job.
+    member = sim_batch_observer.current_job_observer() is not None
+    if member and recorded and not recorded.unconfirmed_slices():
+        recorded = None
     if not pending:
         if recorded:
             recorded.warn_superseded({})

@@ -70,6 +70,8 @@ def run_paid_launch(
     except BatchError as exc:
         if not isinstance(exc.__cause__, subprocess.TimeoutExpired):
             raise
+        # Record the doubt first: the reads below can be interrupted.
+        on_phase("launch_unknown")
         if _launch_evidence(config, job_id, run):
             return True
         raise BatchLaunchUnknown(job_id, str(exc)) from exc
