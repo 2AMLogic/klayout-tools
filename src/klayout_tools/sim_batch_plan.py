@@ -313,11 +313,10 @@ def dry_run_job_ceiling(
     the submit refuses and the report can carry the assessment. Returns
     ``(prelaunch_diagnostics, job_ceiling)``: the config's pre-launch warnings,
     and ``None`` for a ceiling on a configless host or a fully resumed request.
-    The plan is *not* quiet: the warn / serial-bound / split stderr notices
-    are part of the submit behaviour the dry run mirrors (issue #4982), and
-    this path is single-threaded, before any worker starts. ``hosts`` is the
-    resolved ``remote.hosts`` (issue #8011), so a sharded request is assessed
-    by its largest shard, as ``--batch-set`` and ``--submit-only`` assess it.
+    The plan is *not* quiet: its stderr notices are part of the submit
+    behaviour mirrored here (#4982), on one thread, before any worker starts.
+    ``hosts`` is the resolved ``remote.hosts`` (issue #8011): a sharded request
+    is assessed by its largest shard, as ``--batch-set`` and submit assess it.
     """
     config_out: dict[str, BatchConfig] = {}
     dry_run_runner_check(
@@ -329,18 +328,20 @@ def dry_run_job_ceiling(
     )
     config = config_out.get("config")
     diagnostics = list(config.prelaunch_diagnostics()) if config else []
-    if not corner_count:  # A fully resumed request has no job to assess.
-        return diagnostics, None
     if config is None:
-        refuse_hosts_over_units(hosts, corner_count)
+        if corner_count:  # A fully resumed request has no job to assess.
+            refuse_hosts_over_units(hosts, corner_count)
         return diagnostics, None
-    job_ceiling, _hosts = plan_batch_job(
-        config,
-        unit_count=corner_count,
-        timeout_s=timeout_s,
-        hosts=hosts,
-        request=request,
-    )
+    job_ceiling = None
+    if corner_count:
+        job_ceiling, _hosts = plan_batch_job(
+            config,
+            unit_count=corner_count,
+            timeout_s=timeout_s,
+            hosts=hosts,
+            request=request,
+        )
+    config.announce_held()
     return diagnostics, job_ceiling
 
 

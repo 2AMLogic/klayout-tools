@@ -215,8 +215,8 @@ def test_nothing_is_kept_unless_the_pin_refuses_the_report(
     as ``<outdir>/report.json``. No unvouched copy is written beside it. A
     minimum pin adds only its pre-launch advisory (issue #11264): the fake
     fleet publishes no runner identity, so support for the form cannot be
-    verified -- said on stderr and lifted into ``diagnostics[]`` -- while the
-    collected report is returned exactly as before."""
+    verified -- lifted into ``diagnostics[]``, the collected report otherwise
+    as before. Its stderr line is ``submit_job``'s, which this fleet fakes."""
     write_stub_engine(tmp_path)
     _install(monkeypatch, _fleet_reporting(reported))
     request = batch_deck_request(tmp_path, **pin_fields)
@@ -226,18 +226,16 @@ def test_nothing_is_kept_unless_the_pin_refuses_the_report(
     code, report, stderr = _cli(capsys, path, "--backend", "batch", "-o", str(outdir))
 
     assert code == 0
+    assert stderr is None
     assert report["status"] == "pass"
     assert _read(outdir / "report.json") == report
     assert not _kept(outdir).exists()
     if minimum:
-        assert "cannot be verified before launch" in stderr
         [entry] = [
             d for d in report["diagnostics"] if d["code"].endswith("_unverified")
         ]
         assert entry["engine_version"] == ">=46"
         assert entry["images"] == []
-    else:
-        assert stderr is None
 
 
 def test_the_refusal_stands_when_the_report_cannot_be_kept(

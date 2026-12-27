@@ -18,12 +18,15 @@ version then fails the post-run check with ``engine_version_unmet``. Neither
 earlier pre-submit check sees that coming: the engine-pin refusal
 (:func:`klayout_tools.sim_pin_settle._enforce_published_engine_version_pin`)
 compares *ngspice* versions, and the runner gate compares ``klt`` major.minor
-only. So for a request whose pin is a minimum the warning names the old or
-unknown candidates on stderr, under either ``runner_version_check``, and
-leaves the same finding on the config as a report diagnostic. It never
-refuses: the pointer is publication metadata, not a probe of the instance
-that launches, and a development build's version does not say which commits
-it contains. The existing refusals and the post-run check stay authoritative,
+only. So for a request whose pin is a minimum, config resolution leaves a
+diagnostic naming the old or unknown candidates on the config, under either
+``runner_version_check``. Its stderr line is held back
+(:class:`HeldWarning`) until every refusal check has passed -- the submit path
+prints it right before the first S3 write, a dry run after its job assessment
+-- so a refused request announces no launch risk. It never refuses: the
+pointer is publication metadata, not a probe of the instance that launches,
+and a development build's version does not say which commits it contains.
+The existing refusals and the post-run check stay authoritative,
 and ``runner_version_check`` does not relax the warning -- the form is a
 request-level need, not version-skew policy.
 """
@@ -31,6 +34,7 @@ request-level need, not version-skew policy.
 from __future__ import annotations
 
 import re
+import threading
 from typing import Any, Final, Literal
 
 from . import _warn
@@ -39,7 +43,6 @@ from .sim_batch_contract_spec import (
     _MANDATORY_RUNNER_FEATURES,
     _missing_runner_features,
     _release_key,
-    _release_segment,
     _request_features,
 )
 from .sim_batch_features import _feature_diagnostic, warn_unverified_features
@@ -112,13 +115,17 @@ def _enforce_published_runner_features(
 # --- the engine_version minimum warning (issue #11264) -------------------- #
 
 
-#: The first klt release whose runner parses the minimum form. ``None`` while
-#: no tag contains merge ``8370dd954`` (``v0.10.13``, the latest tag, lacks
-#: ``sim_engine_version.py``): every *published* release then predates the
-#: form and the first supporting release is pending -- a build of ``main``
-#: from that merge on has it. Set this to the release segment ``git tag
-#: --contains 8370dd954`` names once there is one, never to a guess; the
-#: comparison is patch-aware from then on.
+#: The newest klt release verified to lack the minimum form: tag ``v0.10.13``
+#: has no ``sim_engine_version.py``.
+LAST_RELEASE_WITHOUT_ENGINE_MINIMUM: Final = "0.10.13"
+
+#: The first klt release whose runner parses the minimum form (merge
+#: ``8370dd954``). ``None`` while this is not recorded: releases up to
+#: :data:`LAST_RELEASE_WITHOUT_ENGINE_MINIMUM` then predate the form and later
+#: ones are unverified -- the automated version bump does not edit this file,
+#: so a released client can carry ``None``. Set it to the release segment
+#: ``git tag --contains 8370dd954`` names, never to a guess; the comparison is
+#: patch-aware from then on.
 ENGINE_MINIMUM_RUNNER_RELEASE: str | None = None
 
 #: Top-level ``diagnostics[]`` warning: at least one candidate image runs a
@@ -141,30 +148,35 @@ _PREDATES: Final[RunnerSupport] = "predates"
 _UNKNOWN: Final[RunnerSupport] = "unknown"
 
 
-def _is_development_build(version: str) -> bool:
-    return re.search(r"\.dev\d", version.split("+", 1)[0]) is not None
+#: A complete klt version identity, the shapes
+#: :func:`klayout_tools._version_scheme.render` declares: a release, an
+#: optional ``.devN`` and an optional local label. Anything else is unreadable;
+#: a numeric prefix alone does not identify a build.
+_IDENTITY: Final = re.compile(
+    r"(?P<release>\d+(?:\.\d+)+)(?P<dev>\.dev\d+)?"
+    r"(?:\+[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?"
+)
 
 
 def minimum_runner_support(version: str | None) -> RunnerSupport:
     """Whether a runner ``klt`` version is known to parse the minimum form:
     ``"supported"`` or ``"predates"`` for a release, compared patch-aware
     against :data:`ENGINE_MINIMUM_RUNNER_RELEASE`; ``"unknown"`` for an
-    unreadable version or a development build. A development build's
-    ``X.Y.(Z+1).devN`` segment names the release it is working towards, not
-    the commits it contains, so it cannot be read for the form."""
-    if not version:
+    unreadable version, a development build, or -- with no boundary recorded
+    -- a release newer than :data:`LAST_RELEASE_WITHOUT_ENGINE_MINIMUM`. A
+    development build's ``X.Y.(Z+1).devN`` segment names the release it is
+    working towards, not the commits it contains, so it cannot be read for the
+    form."""
+    identity = _IDENTITY.fullmatch(version or "")
+    if identity is None or identity["dev"]:
         return _UNKNOWN
-    release = _release_segment(version)
-    if release is None or _is_development_build(version):
-        return _UNKNOWN
-    if ENGINE_MINIMUM_RUNNER_RELEASE is None:
-        return _PREDATES
-    runner, boundary = (
-        _release_key(release),
-        _release_key(ENGINE_MINIMUM_RUNNER_RELEASE),
-    )
-    assert runner is not None and boundary is not None
-    return _PREDATES if runner < boundary else _KNOWN
+    boundary = ENGINE_MINIMUM_RUNNER_RELEASE
+    runner = _release_key(identity["release"])
+    edge = _release_key(boundary or LAST_RELEASE_WITHOUT_ENGINE_MINIMUM)
+    assert runner is not None and edge is not None
+    if boundary is None:
+        return _PREDATES if runner <= edge else _UNKNOWN
+    return _PREDATES if runner < edge else _KNOWN
 
 
 def _minimum_pin(request: dict[str, Any]) -> MinimumVersion | None:
@@ -186,8 +198,9 @@ def _running(image: dict[str, Any]) -> str:
 def _remedy() -> str:
     if ENGINE_MINIMUM_RUNNER_RELEASE is None:
         return (
-            "update the runner image once a klt release with the form is "
-            "published, or rebuild it from a build of main that includes it"
+            "update the runner image to a klt release that has the form (newer "
+            f"than {LAST_RELEASE_WITHOUT_ENGINE_MINIMUM}), or rebuild it from a "
+            "build of main that includes it"
         )
     return (
         f"update the runner image to klt {ENGINE_MINIMUM_RUNNER_RELEASE} or "
@@ -214,24 +227,47 @@ def _unknown_causes(
         )
     causes = []
     for image in unknown:
-        version = image.get("klt_version")
-        if version and _is_development_build(str(version)):
-            causes.append(
-                f"{_running(image)} is a development build, whose version "
-                "does not show whether it includes the form"
+        identity = _IDENTITY.fullmatch(str(image.get("klt_version") or ""))
+        if identity is None:
+            cause = "carries no readable klt version"
+        elif identity["dev"]:
+            cause = (
+                "is a development build, whose version does not show whether it "
+                "includes the form"
             )
         else:
-            causes.append(f"{_running(image)} carries no readable klt version")
+            cause = (
+                f"is a release newer than {LAST_RELEASE_WITHOUT_ENGINE_MINIMUM}, "
+                "and this client does not record which release first has the form"
+            )
+        causes.append(f"{_running(image)} {cause}")
     return "; ".join(causes)
 
 
-def warn_engine_minimum_runner(
+class HeldWarning:
+    """A stderr warning line held back until the refusal checks have passed,
+    then printed once however many jobs the run submits: shards share it."""
+
+    def __init__(self, diagnostic: dict[str, Any]) -> None:
+        self._line: str | None = f"klt sim: warning: {diagnostic['message']}"
+        self._lock = threading.Lock()
+
+    def announce(self) -> None:
+        """Print the line unless it already was. A second shard's thread waits
+        for the first one's print, so no upload overtakes it."""
+        with self._lock:
+            line, self._line = self._line, None
+            if line is not None:
+                _warn.warn(line)
+
+
+def engine_minimum_diagnostic(
     request: dict[str, Any], assessment: dict[str, Any]
 ) -> dict[str, Any] | None:
-    """The pre-launch warning for a minimum ``engine_version`` pin, printed on
-    stderr and returned as the top-level ``diagnostics[]`` entry; ``None`` for
-    an exact pin, no pin, or a published image set whose every candidate is a
-    release that has the form.
+    """The top-level ``diagnostics[]`` warning for a minimum ``engine_version``
+    pin; ``None`` for an exact pin, no pin, or a published image set whose
+    every candidate is a release that has the form. Prints nothing
+    (:class:`HeldWarning` does, later).
 
     ``assessment`` is :func:`klayout_tools.sim_batch._assess_published_runner`'s
     -- its ``images`` are the pointer snapshot, reused without another read.
@@ -254,8 +290,9 @@ def warn_engine_minimum_runner(
     pin_text = format_pin(pin)
     if ENGINE_MINIMUM_RUNNER_RELEASE is None:
         boundary = (
-            "no published klt release has it yet, so the first supporting "
-            "release is pending"
+            f"klt releases through {LAST_RELEASE_WITHOUT_ENGINE_MINIMUM} lack "
+            "it; the first supporting release was pending when this client was "
+            "built"
         )
     else:
         boundary = f"a runner klt understands it from {ENGINE_MINIMUM_RUNNER_RELEASE}"
@@ -295,7 +332,6 @@ def warn_engine_minimum_runner(
             + f" -- {consequence}"
         )
     message = f"{finding} -- {_remedy()} (see docs/cli/sim.md)"
-    _warn.warn(f"klt sim: warning: {message}")
     return {
         "code": code,
         "severity": "warning",

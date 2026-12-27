@@ -24,18 +24,20 @@ not `klt --version`, if you need to detect this kind of drift. See
   `engine_version_unmet`. The submit now reads the runner identities the batch
   image pointer already published (no second read) and, under either
   `batch.runner_version_check`, warns on stderr before any S3 write or
-  launch, naming the published `klt` version, the support boundary and the
+  launch (under `--format json` the line is deferred until the report, as
+  every warning is; `--dry-run` shows the finding first), naming the published `klt` version, the support boundary and the
   remedy; the same finding is a top-level `diagnostics[]` entry on the
   `--dry-run` report, the `--submit-only` payload and the collected report:
   `batch_runner_lacks_engine_version_minimum` (a candidate image runs a
-  released `klt` below the first release with the form, compared
-  patch-aware) or `batch_runner_engine_version_minimum_unverified` (no
-  published identity, an unreadable version, or a development build, whose
-  version does not show its ancestry), each listing the old or unknown
+  released `klt` known to predate the form) or
+  `batch_runner_engine_version_minimum_unverified` (no published identity, an
+  unreadable version, a development build, whose version does not show its
+  ancestry, or a release newer than 0.10.13 while the first supporting release
+  is unrecorded), each listing the old or unknown
   candidates under `images[]` with their `support` -- a current candidate
   does not clear the request, since the fleet chooses the image. No published
   release has the form as of 0.10.13 (`first_supporting_release: null` until
-  one does), so every released runner warns today. Advisory only: the
+  one is recorded), so every released runner warns today. Advisory only: the
   submission proceeds, the existing refusals come first, and exact pins,
   unpinned requests, `local` / `remote` runs and `--attach`, `--job-status`
   and `--job-cancel` are unchanged.

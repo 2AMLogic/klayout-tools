@@ -95,7 +95,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from functools import cache, partial
 from typing import TYPE_CHECKING, Any, NoReturn
@@ -167,8 +167,9 @@ from .sim_batch_pdk import _client_pdk_stamp as _client_pdk_stamp
 from .sim_batch_pdk import _compare_pdk_stamps as _compare_pdk_stamps
 from .sim_batch_pdk import _compare_staged_model_inputs
 from .sim_batch_prelaunch import (
+    HeldWarning,
     _enforce_published_runner_features,
-    warn_engine_minimum_runner,
+    engine_minimum_diagnostic,
 )
 from .sim_batch_progress import _format_progress, _heartbeat, _progress
 from .sim_batch_reattach import (
@@ -428,6 +429,8 @@ class BatchConfig:
     #: runner ``klt`` predates or cannot be verified to know (issue #11264);
     #: reported beside ``feature_diagnostic``.
     engine_minimum_diagnostic: dict[str, Any] | None = None
+    #: That warning's stderr line, not yet printed; see :meth:`announce_held`.
+    held_warning: HeldWarning | None = field(default=None, compare=False)
     image_pointer_key: str = "images/eda-batch-runner/current.json"
     #: ``request.batch.image_pointer_timeout_s``: the budget for each
     #: attempt to read that key (issue #11336).
@@ -477,6 +480,12 @@ class BatchConfig:
         if self.runner_images is None:
             return self.read_runner_pointer(pdk).images
         return self.runner_images
+
+    def announce_held(self) -> None:
+        """Print the held pre-launch warning, once. Call only after every
+        refusal check: :func:`submit_job` and the dry runs do."""
+        if self.held_warning is not None:
+            self.held_warning.announce()
 
     def prelaunch_diagnostics(self) -> tuple[dict[str, Any], ...]:
         """The pre-launch ``warn`` results, in report order: the feature
@@ -633,12 +642,13 @@ def resolve_batch_config(
     unknown runner only warns on stderr, issue #9009). A pin excluded by
     every published engine version also fails before any upload or launch
     (#5851). A *minimum* pin whose form a published runner ``klt`` predates,
-    or cannot be verified to know, warns on stderr and leaves its diagnostic
-    on the config under either ``runner_version_check`` (issue #11264); the
-    submission proceeds, and an attach, which launches nothing the submit did
-    not already warn about, passes ``warn_engine_minimum=False``. Read-only
-    callers skip all of these with ``check_runner=False``; those that launch
-    nothing pass ``check_budget_ceiling=False`` (#10357).
+    or cannot be verified to know, leaves its diagnostic and a held stderr
+    warning on the config under either ``runner_version_check`` (issue
+    #11264); the submission proceeds, and an attach, which launches nothing
+    the submit did not already warn about, passes
+    ``warn_engine_minimum=False``. Read-only callers skip all of these with
+    ``check_runner=False``; those that launch nothing pass
+    ``check_budget_ceiling=False`` (#10357).
     ``capacity_wait_flag`` preserves the CLI source (#9729). With no explicit
     budget, ``for_launch`` lets ``klt sim`` use ``$KLT_BATCH_CAPACITY_WAIT_S``.
     """
@@ -738,13 +748,12 @@ def resolve_batch_config(
         _enforce_published_engine_version_pin(request, assessment)
         # Issue #3251: refuse a PDK variant the published image does not ship.
         _validate_batch_pdk_variant(request, assessment["images"])
-        # Last, after every refusal: the minimum-pin warning (issue #11264).
-        minimum = (
-            warn_engine_minimum_runner(request, assessment)
-            if warn_engine_minimum
-            else None
-        )
-        config = replace(config, engine_minimum_diagnostic=minimum)
+        # Issue #11264: found here, printed by `announce_held` once no refusal
+        # (deck support, job ceiling) can still follow.
+        if warn_engine_minimum:
+            found = engine_minimum_diagnostic(request, assessment)
+            held = HeldWarning(found) if found else None
+            config = replace(config, engine_minimum_diagnostic=found, held_warning=held)
     return config
 
 
@@ -1069,6 +1078,7 @@ def submit_job(
 ) -> None:
     """Upload inputs, optionally pre-staged, then publish and register job.json."""
     sim_batch_observer.admit_dispatch()
+    config.announce_held()  # before the first S3 write
     run = runner if runner is not None else _run_subprocess
     prefix = job_uri(config, job_id)
     if progress:

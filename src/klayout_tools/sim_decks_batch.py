@@ -166,7 +166,7 @@ def assess_deck_list(
         if config.job_timeout_s is not None
         else max(slices, key=sim_batch_plan.deck_serial_worst_s)
     )
-    return config, sim_batch_plan.plan_deck_job(
+    job_ceiling = sim_batch_plan.plan_deck_job(
         config,
         largest,
         request=request,
@@ -174,6 +174,8 @@ def assess_deck_list(
         advisory_units=units,
         advisory_slices=slices,
     )
+    config.announce_held()  # every deck refusal has passed
+    return config, job_ceiling
 
 
 def preflight_deck_member(

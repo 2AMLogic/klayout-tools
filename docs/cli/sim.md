@@ -512,19 +512,32 @@ the submitter's post-run check raises `engine_version_unmet` because no version
 came back).
 
 On `batch`, `klt sim` warns first ([#11264](https://github.com/2AMLogic/klayout-tools/issues/11264)).
-Before any S3 write or launch, for a request whose pin is a minimum, it reads
-the runner `klt` identities the batch image pointer already published -- the
-one snapshot the submit took, no second read -- and, under either
-`runner_version_check`, prints a `klt sim: warning:` line naming the published
-`klt` version, the support boundary and the remedy (update the runner image, or
-rebuild it from a build that has the form). The same finding rides the
+For a request whose pin is a minimum, it reads the runner `klt` identities the
+batch image pointer already published -- the one snapshot the submit took, no
+second read -- and, under either `runner_version_check`, prints a
+`klt sim: warning:` line naming the published `klt` version, the support
+boundary and the remedy (update the runner image, or rebuild it from a build
+that has the form). The line is printed once, immediately before the first S3
+write (a dry run prints it after its job assessment), so a request that another
+pre-submit check refuses -- runner features or version, engine pin, PDK variant,
+deck-list support, job ceiling -- gets the refusal alone.
+
+**Under `--format json` the stderr line comes late.** As with every `klt`
+warning there, it is held until the report is written, so that stderr can carry
+the [error envelope](../json-contract.md) alone: it appears after the upload
+and launch, and is dropped if the run ends in an error. To see the finding
+before committing to a paid job, run the same request with `--dry-run` first
+(its `diagnostics[]` carries it and nothing is launched), or submit with the
+default `--format text`, which prints the line before the first upload.
+
+The same finding rides the
 `--dry-run` report, the `--submit-only` payload and the collected report as a
 top-level `diagnostics[]` entry, beside any
 `batch_runner_request_feature_predated` entry:
 
 | `code` | When |
 | ----- | ---- |
-| `batch_runner_lacks_engine_version_minimum` | At least one candidate image runs a *released* `klt` below the boundary (a same-minor older patch counts). |
+| `batch_runner_lacks_engine_version_minimum` | At least one candidate image runs a *released* `klt` known to predate the form (below the boundary; a same-minor older patch counts). |
 | `batch_runner_engine_version_minimum_unverified` | No candidate is known to predate the form, but at least one's support cannot be read. |
 
 Both are `severity: "warning"` and carry the pin as `engine_version`, the
@@ -532,11 +545,13 @@ boundary as `first_supporting_release` (`null` while the release is pending),
 `runner_klt_version`, `client_klt_version`, `source: "manifest"` and
 `images[]`: each candidate that is a possible risk, with `support:
 "predates"` or `"unknown"`. The boundary is `ENGINE_MINIMUM_RUNNER_RELEASE`
-in `klayout_tools.sim_batch_prelaunch`: `null` until a tag contains the merge,
-then that release's segment, from which point a released runner is compared
-patch-aware against it. The warning is advisory -- the submission proceeds --
-and the refusals above still come first, so the post-run comparison stays the
-backstop. Published metadata cannot guarantee two things, and the entry says
+in `klayout_tools.sim_batch_prelaunch`. It is `null` until the first supporting
+release is recorded there, and a released client can ship that way (the version
+bump does not edit it): releases through `0.10.13`, verified to lack the form,
+then read as `"predates"` and any later release as `"unknown"`. Once recorded,
+a released runner is compared patch-aware against it. The warning is advisory --
+the submission proceeds -- and the refusals above still come first, so the
+post-run comparison stays the backstop. Published metadata cannot guarantee two things, and the entry says
 so rather than guessing:
 
 - **The launched build.** The pointer is publication metadata, not a probe of
@@ -552,7 +567,8 @@ so rather than guessing:
 
 No published identity at all (a failed or timed-out pointer read, an unusable
 record, or a PDK on a separate image profile whose runner the default pointer
-does not describe), or an image with no readable `klt` version, is the
+does not describe), or an image with no readable `klt` version (the whole
+string must parse: `0.10.14-broken` is unreadable, not `0.10.14`), is the
 `unverified` entry, with an empty `images[]` or one carrying `support:
 "unknown"`. An exact pin, an unpinned request, a `local` or `remote` run, and
 `--attach`, `--job-status` and `--job-cancel` get no such warning (an attach
@@ -15602,8 +15618,8 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `batch_deck_ngspice_init_unrecorded` | Report-level only (top-level `diagnostics[]`, never on a deck unit or a corner), `severity: "warning"` ([#11353](https://github.com/2AMLogic/klayout-tools/issues/11353)): a deck list with `options.ngspice_init` ran on -- or, before launch, is published to run on -- a fleet runner `klt` from `0.10.0` up to, not including, `0.10.8`, which applies the lines but records no `environment.ngspice_init`. Never a refusal. Carries `feature` (`"decks[] options.ngspice_init"`), `runner_klt_version`, `client_klt_version`, `recording_min_runner_version` (`"0.10.8"`) and `source`: `"manifest"`, read from the batch image pointer before launch (a deck-list `--dry-run` report or `--submit-only` payload, with the stderr warning), or `"runner"`, read from the instance's own identity after collection and only when the worker's report carried no init block. On a merged split report one entry names every affected slice in `jobs[]` (`shard_index`, `job_id`, `runner_klt_version`, `source`). See "Request features and minimum runner version". |
 | `batch_runner_request_feature_unverified` | Report-level warning. The batch image identity is unavailable for verifying the mandatory features listed in `features`. Worker-side enforcement still applies. |
 | `batch_runner_request_feature_predated` | Report-level only (top-level `diagnostics[]`, never on a corner or a deck unit), `severity: "warning"`: under `batch.runner_version_check: "warn"` the request uses fields the fleet runner `klt` predates. Emitted for corner and deck-list `batch` reports alike — a blocking run, `--dry-run` or `--submit-only`, one job or sharded — and each of those documents carries `diagnostics[]` only when an entry was lifted ([#9040](https://github.com/2AMLogic/klayout-tools/issues/9040)); see "Request-feature capability check". |
-| `batch_runner_lacks_engine_version_minimum` | Report-level only, `severity: "warning"`, under either `batch.runner_version_check` ([#11264](https://github.com/2AMLogic/klayout-tools/issues/11264)): the request's `engine_version` pin is a minimum (`">=MAJOR"` / `">=MAJOR.MINOR"`) and at least one published candidate image runs a released `klt` below the first release whose runner knows the form (`first_supporting_release`, `null` while that release is pending). `images[]` lists every old or unknown candidate with its `support`; the submission proceeds, and a runner without the form would reject the pin after launch. Same documents as the row above; see "Pinning the simulator version". |
-| `batch_runner_engine_version_minimum_unverified` | Report-level only, `severity: "warning"`, under either `batch.runner_version_check` ([#11264](https://github.com/2AMLogic/klayout-tools/issues/11264)): the request's `engine_version` pin is a minimum and no published candidate is known to predate the form, but support cannot be verified -- no published identity (a failed pointer read, a separate image profile), an unreadable `klt` version, or a development build whose version does not show its ancestry (`images[]`, each with `support: "unknown"`). Same documents and fields as the row above. |
+| `batch_runner_lacks_engine_version_minimum` | Report-level only, `severity: "warning"`, under either `batch.runner_version_check` ([#11264](https://github.com/2AMLogic/klayout-tools/issues/11264)): the request's `engine_version` pin is a minimum (`">=MAJOR"` / `">=MAJOR.MINOR"`) and at least one published candidate image runs a released `klt` known to predate the form: below `first_supporting_release`, or, while that is `null` (not yet recorded), `0.10.13` or older. `images[]` lists every old or unknown candidate with its `support`; the submission proceeds, and a runner without the form would reject the pin after launch. Same documents as the row above; see "Pinning the simulator version". |
+| `batch_runner_engine_version_minimum_unverified` | Report-level only, `severity: "warning"`, under either `batch.runner_version_check` ([#11264](https://github.com/2AMLogic/klayout-tools/issues/11264)): the request's `engine_version` pin is a minimum and no published candidate is known to predate the form, but support cannot be verified -- no published identity (a failed pointer read, a separate image profile), an unreadable `klt` version, a release newer than `0.10.13` while no first supporting release is recorded, or a development build whose version does not show its ancestry (`images[]`, each with `support: "unknown"`). Same documents and fields as the row above. |
 | `batch_max_workers_mismatch` | Deck-list `batch` reports only, `severity: "warning"`, under `environment.remote.pool_diagnostic` (never on a unit; [#8243](https://github.com/2AMLogic/klayout-tools/issues/8243)): the worker ran the list on a pool (`observed`) other than the requested `options.max_workers` (`requested`). Evidence only; see "Deck-list jobs and the fleet's whole-job ceiling". |
 | `batch_capacity_not_honoured` | Report-level only (top-level `diagnostics[]`, never on a corner or a deck unit), `severity: "warning"` ([#10282](https://github.com/2AMLogic/klayout-tools/issues/10282)): a collected `batch` job selected `on-demand` capacity (`batch.capacity`) but its `status.json` observed it on Spot (`spot: true` or `lifecycle: "spot"`). One entry per report, for a corner sweep or a deck list, one job or sharded; `jobs[]` names each affected job with its `job_id`, `index` (its position in `fleet[]` or `shards[]`, `null` for a single job), `capacity` and the observed `lifecycle` / `spot`. Evidence only and unavailable to `options.fail_on_diagnostic`. See "On-demand capacity". |
 | `resume_models_lib_mixed` | **Emitted, never selectable.** Report-level only (top-level `diagnostics[]`, never on a corner or a deck unit), `severity: "warning"` ([#10653](https://github.com/2AMLogic/klayout-tools/issues/10653)): a `batch` `--resume` report combines corners that ran under two or more `models.lib` files the workers read from their own PDK, typically a corner reused from an interrupted run beside one dispatched after the runner image changed. The message groups the corners by library hash; `environment.resume.models_lib_reuse` lists every corner by library. Never changes a status or the exit code, and the reused corners are not rerun. Absent when every corner ran under one library, when none loads `models.lib`, and on any other backend. See "A `batch` resume says which `models.lib` its corners ran under". |
