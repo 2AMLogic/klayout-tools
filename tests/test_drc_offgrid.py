@@ -28,6 +28,7 @@ from klayout_tools.decks.sky130 import (
     OFFGRID_GRID_UM,
     OFFGRID_UNCHECKED_LAYERS,
 )
+from klayout_tools.decks.sky130_cuts import INSIDE_EN_UHVI, OUTSIDE_EN_UHVI
 from klayout_tools.decks.sky130_unmodeled import _NATIVE_OUTPUT_ID_STEMS
 from klayout_tools.drc import DrcError, _run_grid_check, list_deck_rules, run_drc
 
@@ -163,31 +164,6 @@ def test_edge_orientation_rejects_invalid_step(tmp_path, monkeypatch, step):
         DrcError, match=rf"metal\.direction.*orientation_step_deg.*got {step!r}$"
     ):
         run_drc(path, "sky130")
-
-
-@pytest.mark.parametrize(
-    ("stem", "layer"),
-    [
-        ("tap", (65, 44)),
-        ("diff", (65, 20)),
-        ("li1", (67, 20)),
-    ],
-)
-def test_sky130_clean_angle_rule_discloses_unchecked_direction(tmp_path, stem, layer):
-    shapes = {layer: [_chamfer()]}
-    if stem == "tap":
-        shapes[94, 20] = [kdb.Box(-500, -500, 4500, 4500)]
-    report = run_drc(_write(tmp_path / "chamfer.gds", shapes), "sky130")
-    rule_id = f"{stem}.angle.1"
-    assert report["status"] == "clean"
-    assert rule_id in report["coverage"]["rules_checked"]
-    (note,) = report["coverage"]["approximated_rules"]
-    assert note["rule"] == rule_id
-    assert note["class"] == "edge_orientation"
-    for term in ("x.2", stem, f"{layer[0]}/{layer[1]}", "90", "45-degree corner bound"):
-        assert term in note["description"]
-    if stem != "li1":
-        assert "outside areaid_en & uhvi" in note["description"]
 
 
 def test_offgrid_vertex_on_met1_is_flagged(tmp_path):
@@ -407,6 +383,8 @@ def test_offgrid_group_coverage_is_transcribed_as_the_source_block_has_it():
       it came from (`x.1b` for grid, `x.2`/`x.2c`/`x.3a` for angle);
     - `diff`/`tap` are the only angle rows left voltage-dependent, because
       theirs is the only source rule in the block that publishes two columns.
+      Each is a pair (#10366): the row is the `x.2` half outside
+      `areaid_en & uhvi`, and `<stem>.angle.2` the `x.2c` half inside it.
     """
     deck = {rule.id: rule for rule in get_deck("sky130")}
 
@@ -437,13 +415,24 @@ def test_offgrid_group_coverage_is_transcribed_as_the_source_block_has_it():
         assert angle_rule.provenance.rule_id == (
             f"{stem}_angle" if stem in _NATIVE_OUTPUT_ID_STEMS else angle_rule_id
         )
-        assert angle_rule.voltage_independent == (angle_rule_id != "x.2c")
+        split = stem in ("diff", "tap")
+        assert angle_rule.voltage_independent == (not split)
+        assert angle_rule.layer_selection == (OUTSIDE_EN_UHVI if split else None)
+        assert (f"{stem}.angle.2" in deck) == split
+        if split:
+            inside = deck[f"{stem}.angle.2"]
+            assert (angle_limit_deg, angle_rule_id) == (90.0, "x.2")
+            assert (inside.check, inside.layer) == ("angle", layer)
+            assert inside.angle_limit_deg == 45.0
+            assert inside.layer_selection == INSIDE_EN_UHVI
+            assert inside.provenance is not None
+            assert inside.provenance.rule_id == "x.2c"
 
     assert {
         rule_id
         for rule_id, rule in deck.items()
         if rule.check == "angle" and not rule.voltage_independent
-    } == {"diff.angle.1", "tap.angle.1"}
+    } == {"diff.angle.1", "diff.angle.2", "tap.angle.1", "tap.angle.2"}
 
 
 def test_layers_the_source_offgrid_block_skips_are_recorded_not_inferred():
