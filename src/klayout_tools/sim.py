@@ -1416,8 +1416,8 @@ def run_sim(
     - ``submit_only`` (``--submit-only``) / ``attach_job_id`` (``--attach``) apply
       only to ``batch``. Submit-only returns ``status: "submitted"`` without
       polling or collecting. Pass the receipt's ``job_id`` to ``attach_job_id``,
-      or its ``manifest_path`` for sharded corners or split decks (#9978);
-      the latter returns per-shard job IDs and attaches a combined report.
+      or its ``manifest_path`` to collect a sharded report. Use ``attach_decks``
+      to name the submitted decks when a single job ran a subset.
       For a single deck job, ``job_ceiling`` assesses the serial worst case
       of the decks' ``timeout_s`` or stated ``batch.job_timeout_s``, the same
       bound as ``environment.remote.job_ceiling`` in a blocking report.
