@@ -76,10 +76,8 @@ def envelope_kind(records_rel: str | None) -> str:
 
 def relative_path(records: str, root: str) -> str:
     """``records`` (a filesystem path) as a ``/``-separated path relative to
-    the repository ``root``; refused (``ValueError``) for an empty name, a
-    directory, a symlink or a path outside it."""
-    if not records or os.path.isdir(records):
-        raise ValueError(f"records file '{records}' is not a file name")
+    the repository ``root``; refused (``ValueError``) for an empty name, the
+    root itself, a symlink or a path outside it."""
     if os.path.islink(records):
         raise ValueError(
             f"records file '{records}' is a symlink -- write the real path "
@@ -87,6 +85,8 @@ def relative_path(records: str, root: str) -> str:
         )
     rel = os.path.relpath(os.path.realpath(os.path.abspath(records)), root)
     rel = rel.replace(os.sep, "/")
+    if not records or rel == ".":
+        raise ValueError(f"records file '{records}' is not a file name")
     if rel == ".." or rel.startswith("../"):
         raise ValueError(f"records file '{records}' is outside the repository")
     return rel
