@@ -4895,7 +4895,11 @@ for tens of minutes with no output, which looks identical to a hang.
   substrate-layer `options.power_connectivity.expected_nets` pin asks for
   runs inside `reference_preparation` and used to write nothing; its
   `read_layout`, `device_extraction` and later stages are now narrated
-  there, under `klt lvs:`.
+  there, under `klt lvs:`. The report carries the same stages as
+  `timing.stages` (issue #11432) -- see the `timing` row under "Top-level
+  fields" -- so a slow stage is attributable from the JSON alone; the inline
+  extraction is the `extract_layout` entry there, with its own sub-stages
+  under `timing.extract_layout`.
 - **Inline-extraction progress (issue #4347).** `layout.file` extraction of a
   large block can also run for minutes. `klt lvs --progress` writes
   `klt extract`'s stage start/finish lines plus a 30 s heartbeat to stderr;
@@ -4909,6 +4913,9 @@ for tens of minutes with no output, which looks identical to a hang.
   `region_preparation`, `netlist_postprocess` and, inside it,
   `abstract_cell_wiring`, whose heartbeat and `finished` line carry
   `-- done/total instances` across every matched cell type (issue #10075).
+  The passes after the last instance -- `abstract_cell_pin_joins` and
+  `abstract_cell_tied_pin_check` -- are stages of their own, so the heartbeat
+  never shows the full count while they run (issue #11432).
 - **Deadline.** Set `options.compare_timeout_s` to bound the compare. On
   expiry the report is `status: "inconclusive"` with a `compare.timeout`
   entry, and the exit code is 4 (the same as `klt equiv` timeouts). Treat it
@@ -6146,6 +6153,7 @@ section this engine buckets rather than fully structures:
 | `mismatches` | array\<object\> | One entry per structured mismatch — see below. Empty on a clean match; always present. |
 | `net_correspondence` | array\<object\> | The layout↔reference net pairing `NetlistComparer` produced — see "`net_correspondence[]` entries" below. `len(net_correspondence) == counts.nets.matched` (the example above is illustrative, not exhaustive, for a 7-net compare). Always `[]` for `"engine": "netgen"` (see "Engine" -> `"netgen"` above). For `"engine": "klayout-runset"` it lists the nets the runset's compare paired successfully (issue #2870), which is what lets `klt signoff` use the report as the LVS half of T1 item 11. |
 | `device_correspondence` | array\<object\> \| `null` | The layout↔reference device pairing, each side with the input devices it stands for — see "`device_correspondence[]` entries" below (issue #10568). On the `"klayout"` engine `len(device_correspondence) == counts.devices.matched`, and `[]` means no device matched — except after `options.compare_timeout_s` expired, where a `status: "inconclusive"` report with a `compare.timeout` entry carries `[]` because the compare recorded nothing at all (issue #10999). Always `null` for `"engine": "netgen"` and `"engine": "klayout-runset"`, which do not record it. One row per matched pair, with no size bound and no opt-out: `--omit-mismatches` blanks `mismatches[]` only and does not shorten this list. (The example above shows one row of five.) |
+| `timing` | object | Issue #11432. Wall seconds of this run, the object `klt extract` emits (`docs/cli/extract.md`, "Progress and timing"): `stages` (exclusive wall seconds per named stage, so `sum(stages) + unattributed_seconds ≈ total_seconds`), `total_seconds` (the whole run) and `unattributed_seconds` (what no stage covers: request parsing and the report's provenance assembly). The stages are the "Run stages" above -- `reference_conversion` (only for a `gate-level-verilog` reference), `reference_preparation`, `netlist_preparation`, `compare` -- plus `extract_layout` for the inline `layout.file` shape, and for that shape `timing.extract_layout` is the inline extraction's own `timing` object verbatim: its `stages` are the extraction's sub-stages (`l2n_extract_netlist`, `abstract_cell_wiring`, ...), on a clock that starts with the extraction, so `timing.extract_layout.total_seconds == timing.stages.extract_layout`. A pre-extracted `layout.netlist` run has neither `extract_layout` key. Present whatever `--progress` said, so a slow stage is attributable without stderr. A measurement, never evidence: it never changes `status` or any verdict field, `--check` does not read it, and `--check --rerun` and `klt evidence canonicalize --kind lvs` exclude it, so two runs of one request whose timings differ are never `drifted`. On `"engine": "klayout-runset"` no stage is named today, so `stages` is `{}` and the whole run reads as `unattributed_seconds`. Additive: a later release may name stages this one does not. |
 
 ### `mismatches[]` entries
 
@@ -10248,6 +10256,12 @@ host-local paths:
 
 Both exclusions are scoped to `klt lvs --rerun` only; `klt drc --rerun` has
 no analogous host-local path field.
+
+`timing` (issue #11432) is excluded the same way it is for `klt extract
+--rerun`: wall seconds differ between every two runs of one request and say
+nothing about what was compared. A committed report's timings are never
+compared against the rerun's, and a report committed before the field existed
+verifies exactly as before.
 
 **A report that inherited its extraction deck replays the extract report**
 (issue #11045). `provenance.extraction_deck.report` names, as a `{path,

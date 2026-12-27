@@ -35,16 +35,22 @@ heartbeat (:mod:`klayout_tools.lvs_timeout`), which pauses this timer's, so
 the ``compare`` stage gets one periodic line per interval rather than two.
 The pause stops the timer's heartbeat thread, so the forked child of an
 ``options.compare_timeout_s`` compare is started without it.
+
+The report carries the timer's ``timing`` object (issue #11432), the shape
+``klt extract`` emits: ``stages`` (exclusive wall seconds per named stage),
+``total_seconds`` and ``unattributed_seconds``. The extraction's own timer
+is credited to the run as the ``extract_layout`` stage, and its ``timing``
+object -- the extraction's sub-stages -- is published under that name.
 """
 
 from __future__ import annotations
 
 import contextlib
 import functools
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any, ParamSpec, TypeVar
 
-from .extract_progress import StageTimer, active_timer, stage
+from .extract_progress import StageTimer, active_timer, current_timer, stage
 
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
@@ -52,6 +58,7 @@ _R = TypeVar("_R")
 #: Prefix of every line the run-level timer writes.
 LABEL = "klt lvs"
 
+EXTRACT_LAYOUT = "extract_layout"
 REFERENCE_CONVERSION = "reference_conversion"
 REFERENCE_PREPARATION = "reference_preparation"
 NETLIST_PREPARATION = "netlist_preparation"
@@ -62,13 +69,17 @@ def narrated(func: Callable[_P, _R]) -> Callable[_P, _R]:
     """Run ``func`` (:func:`~klayout_tools.lvs._run_loaded_lvs`) under the run-level
     timer, built from its own ``progress`` argument: ``True`` narrates stage
     starts and finishes plus the heartbeat, ``"heartbeat"`` the heartbeat
-    alone, ``False`` nothing."""
+    alone, ``False`` nothing. The timer's ``timing`` object (with every timer
+    credited inside the run, issue #11432) is added to the returned report."""
 
     @functools.wraps(func)
     def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
         progress: Any = kwargs.get("progress", False)
-        with active_timer(StageTimer(progress=progress, label=LABEL)):
-            return func(*args, **kwargs)
+        timer = StageTimer(progress=progress, label=LABEL)
+        with active_timer(timer):
+            report: Any = func(*args, **kwargs)
+        report["timing"] = timer.report() | timer.credited
+        return report
 
     return wrapper
 
@@ -90,8 +101,20 @@ def staged(name: str) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
 
 def extract_layout_progress(progress: bool | str) -> contextlib.ExitStack:
     """Enter the inline extraction's own timer and its ``extract_layout``
-    stage (issue #4347); the caller closes the returned scope."""
+    stage (issue #4347); the caller closes the returned scope. Its seconds
+    are credited to the run-level timer it runs inside, when there is one
+    (issue #11432)."""
     scope = contextlib.ExitStack()
-    scope.enter_context(active_timer(StageTimer(progress=progress)))
-    scope.enter_context(stage("extract_layout"))
+    scope.enter_context(_extract_layout_timer(progress))
     return scope
+
+
+@contextlib.contextmanager
+def _extract_layout_timer(progress: bool | str) -> Iterator[None]:
+    run_timer = current_timer()
+    timer = StageTimer(progress=progress)
+    with active_timer(timer), stage(EXTRACT_LAYOUT):
+        yield
+    if run_timer is not None:
+        timing = timer.report()
+        run_timer.credit(EXTRACT_LAYOUT, timing["total_seconds"], timing)

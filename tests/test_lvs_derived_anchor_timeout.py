@@ -355,6 +355,9 @@ def test_net_counting_is_outside_the_compare_budget(
 
     assert _handed(compares) == [None, _BUDGET - 2.0 if derive else _BUDGET]
     assert report["options"].pop("compare_timeout_s") == _BUDGET
+    # Each run's wall seconds are its own (issue #11432); nothing else is.
+    report.pop("timing")
+    untimed.pop("timing")
     assert report == untimed
     assert report["status"] == "match"
 
@@ -414,7 +417,10 @@ def test_a_retry_derivation_that_outlives_its_budget_keeps_the_first_pass_mismat
     rc, expired = _cli(path, capsys)
     assert rc == lvs_cmd.EXIT_MISMATCH == 3
     # Exercise the same pass in-process to inspect its clock and call spies.
-    assert run_lvs(path) == expired
+    in_process = run_lvs(path)
+    # Wall seconds are each run's own (issue #11432); nothing else differs.
+    in_process.pop("timing"), expired.pop("timing")
+    assert in_process == expired
     assert expired["status"] == "mismatch"
     assert expired["mismatches"]
     assert _timeouts(expired) == []
@@ -463,7 +469,10 @@ def test_repeated_label_retry_excludes_renaming_from_its_fresh_budget(
 
     rc, report = _cli(path, capsys)
     assert rc == 0
-    assert run_lvs(path) == report
+    in_process = run_lvs(path)
+    # Wall seconds are each run's own (issue #11432); nothing else differs.
+    in_process.pop("timing"), report.pop("timing")
+    assert in_process == report
 
     assert report["status"] == "match"
     assert len(renames) == 2
