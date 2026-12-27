@@ -1918,7 +1918,8 @@
         "klayout_tools.post_route_sta_selected_paths",
         "klayout_tools.post_route_sta_stages",
         "klayout_tools.post_route_sta_verify",
-        "klayout_tools.post_route_sta_violating_endpoints"
+        "klayout_tools.post_route_sta_violating_endpoints",
+        "klayout_tools._sta_sdc_compare"
       ]
     },
     "stats": {

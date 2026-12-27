@@ -14,7 +14,11 @@ After this filtering, an empty mismatch list gives ``status`` of ``match``.
 
 Drift is data, not a gate: the response block is informational and the exit
 code is unaffected. Split out of ``post_route_sta.py`` (per-file size ratchet,
-issue #2766); validation raises the shared ``PostRouteStaError``.
+issue #2766); the comparison with the request lives in
+:mod:`._sta_sdc_compare` (issue #11280 split it out the same way), where a
+per-corner ``{corner: value}`` map -- a clock period (issue #5240) or an I/O
+delay bound (issue #11280) -- accepts an SDC value equal to any corner's.
+Validation raises the shared ``PostRouteStaError``.
 """
 
 from __future__ import annotations
@@ -27,11 +31,15 @@ from typing import Any
 
 from . import env_provenance
 from ._sta_clock_uncertainty import uncertainty_clock_names
-from ._sta_io_delay_clock import IoDelayMap, entry_bound, entry_clock
+from ._sta_io_delay_clock import IoDelayMap
+from ._sta_sdc_compare import (
+    _compare_clocks,
+    _compare_delays,
+    _compare_uncertainty,
+)
 from ._sta_sdc_multicycle import compare_multicycle, parse_multicycle
 from .post_route_sta_errors import PostRouteStaError
 
-_TOLERANCE = 1e-9
 # A bracket inside a literal name must index preceding text, e.g. mem[1][0].
 _LITERAL_NAME = re.compile(r'(?!\[)(?:[^\s\[\]{}$;"\\]|\[-?[0-9]+\])+')
 _TOKEN = re.compile(
@@ -246,169 +254,6 @@ def parse_sdc(text: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
             parsed["line"] = line_no
             commands.append(parsed)
     return commands, unchecked
-
-
-def _same(a: float | None, b: float | None) -> bool:
-    return a is not None and b is not None and abs(a - b) <= _TOLERANCE
-
-
-def _mismatch(
-    command: str, subject: Any, sdc: Any, request: Any, **extra: Any
-) -> dict[str, Any]:
-    return {
-        "command": command,
-        "subject": subject,
-        "sdc_value": sdc,
-        "request_value": request,
-        **extra,
-    }
-
-
-def _compare_clocks(commands, clocks, out):
-    sdc_by_name: dict[str, float] = {}
-    for c in commands:
-        if c["cmd"] != "create_clock":
-            continue
-        sdc_by_name[c["subject"]] = c["value"]
-        req = next((k for k in clocks if k["port"] == c["subject"]), None)
-        period = req["period_ns"] if req else None
-        accepted = list(period.values()) if isinstance(period, dict) else [period]
-        if not any(_same(c["value"], p) for p in accepted):
-            out.append(
-                _mismatch(
-                    "create_clock", c["subject"], c["value"], period, line=c["line"]
-                )
-            )
-    for k in clocks:
-        if k["port"] not in sdc_by_name:
-            out.append(_mismatch("create_clock", k["port"], None, k["period_ns"]))
-
-
-def _compare_sdc_delays(commands, cmd, scalar, per_port, clock_port, clock_ports, out):
-    """SDC -> request direction; returns the ``(subject, side, clock)``
-    values seen. Issue #7399: the SDC command's ``-clock`` must equal the
-    request's reference for that subject (the entry's ``clock`` for a
-    mapped port, else the primary) -- a clock disagreement is a mismatch,
-    never a false ``match``. Issue #10687: as in the session, a port of
-    ``clock_ports`` gets the scalar only through an entry; without one the
-    request's value is ``None``."""
-    seen: dict[tuple[str | None, str, str], float] = {}
-    for c in commands:
-        if c["cmd"] != cmd:
-            continue
-        for side in c["sides"]:
-            sdc_clock = c["clock"]
-            seen[(c["subject"], side, sdc_clock)] = c["value"]
-            entry = None if c["subject"] is None else (per_port or {}).get(c["subject"])
-            if entry is not None:
-                request = entry_bound(entry, side)
-            elif c["subject"] in clock_ports:
-                request = None
-            else:
-                request = scalar
-            expected_clock = entry_clock(entry, clock_port)
-            if not _same(c["value"], request):
-                out.append(
-                    _mismatch(
-                        cmd,
-                        c["subject"] or "*",
-                        c["value"],
-                        request,
-                        bound=side,
-                        line=c["line"],
-                    )
-                )
-            elif sdc_clock != expected_clock:
-                out.append(
-                    _mismatch(
-                        cmd,
-                        c["subject"] or "*",
-                        c["value"],
-                        request,
-                        bound=side,
-                        line=c["line"],
-                        sdc_clock=sdc_clock,
-                        request_clock=expected_clock,
-                    )
-                )
-    return seen
-
-
-def _report_omitted_delay_bounds(commands, cmd, per_port, clock_ports, covered, out):
-    """Report all-ports bounds missing from the session and any explicit port line."""
-    entries = per_port or {}
-    secondary = [(port, {}) for port in clock_ports[1:] if port not in entries]
-    omitted = [
-        (port, side)
-        for port, entry in [*secondary, *sorted(entries.items())]
-        for side in ("min", "max")
-        if (port, side) not in covered and entry_bound(entry, side) is None
-    ]
-    out.extend(
-        _mismatch(cmd, port, c["value"], None, bound=side, line=c["line"])
-        for c in commands
-        if c["cmd"] == cmd and c["subject"] is None
-        for port, side in omitted
-        if side in c["sides"]
-    )
-
-
-def _compare_delays(commands, cmd, scalar, per_port, clock_port, out, clock_ports=()):
-    seen = _compare_sdc_delays(
-        commands, cmd, scalar, per_port, clock_port, clock_ports, out
-    )
-    covered = {(subject, side) for subject, side, _clock in seen}
-    _report_omitted_delay_bounds(commands, cmd, per_port, clock_ports, covered, out)
-    for side in ("min", "max"):
-        if scalar is not None and (None, side) not in covered:
-            out.append(_mismatch(cmd, "*", None, scalar, bound=side))
-    for port, entry in sorted((per_port or {}).items()):
-        expected_clock = entry_clock(entry, clock_port)
-        for side in ("min", "max"):
-            want = entry_bound(entry, side)
-            if want is None:
-                continue
-            got = seen.get(
-                (port, side, expected_clock), seen.get((None, side, expected_clock))
-            )
-            if not _same(got, want):
-                if got is None and (port, side) in covered:
-                    continue  # the explicit port line already reported clock drift
-                out.append(_mismatch(cmd, port, got, want, bound=side))
-
-
-def _compare_uncertainty(commands, uncertainty, clock_names, out):
-    """Per clock (issue #10934): the request derates every clock the session
-    creates, so an SDC line is compared with that value for the clock it
-    names. A line naming no clock is read as the primary clock's, and a
-    clock the request derates that no line covers is drift."""
-    value = uncertainty or {}
-    seen: set[tuple[str, str]] = set()
-    for c in commands:
-        if c["cmd"] != "set_clock_uncertainty":
-            continue
-        for side in c["sides"]:
-            clock = c["subject"] or clock_names[0]
-            request = value.get(f"{side}_ns") if clock in clock_names else None
-            seen.add((clock, side))
-            if not _same(c["value"], request):
-                out.append(
-                    _mismatch(
-                        "set_clock_uncertainty",
-                        clock,
-                        c["value"],
-                        request,
-                        bound=side,
-                        line=c["line"],
-                    )
-                )
-    for clock in clock_names:
-        for side in ("setup", "hold"):
-            want = value.get(f"{side}_ns")
-            if want is not None and (clock, side) not in seen:
-                out.append(
-                    _mismatch("set_clock_uncertainty", clock, None, want, bound=side)
-                )
 
 
 def sdc_drift_block(

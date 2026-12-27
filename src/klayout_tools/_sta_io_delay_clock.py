@@ -1,4 +1,5 @@
-"""Per-entry clock references for ``klt sta`` I/O delays (issue #7399).
+"""Per-entry clock references and per-corner bounds for ``klt sta`` I/O
+delays (issues #7399, #11280).
 
 ``constraints.input_delays``/``.output_delays`` entries gain an optional
 ``clock`` key naming which declared clock the delay is relative to
@@ -8,6 +9,12 @@ capture path can be constrained against a secondary strobe clock (issue
 primary clock is used and the generated Tcl is byte-identical. Split out of
 ``post_route_sta.py`` (per-file size ratchet); validation raises the shared
 ``PostRouteStaError``.
+
+Issue #11280: a ``min_ns``/``max_ns`` bound may instead be a ``{corner: ns}``
+map, valid only with ``pdk.corners`` and under the exact-key rule of the
+clock period maps (:func:`~._sta_period_maps.check_corner_map`). The map
+travels validated into every corner session, where :func:`delays_for_corner`
+resolves it to that corner's number before any Tcl is emitted.
 """
 
 from __future__ import annotations
@@ -15,11 +22,15 @@ from __future__ import annotations
 from typing import Any
 
 from ._jsonnum import is_finite_number
+from ._sta_period_maps import check_corner_map
 from .post_route_sta_errors import PostRouteStaError
 
+#: One ``min_ns``/``max_ns`` bound: a number, or -- under ``pdk.corners``
+#: (issue #11280) -- a validated ``{corner: number}`` map.
+IoBound = float | dict[str, float]
 #: One validated ``input_delays``/``.output_delays`` entry: the two optional
 #: bounds plus (issue #7399) the optional literal declared-clock name.
-IoDelayEntry = dict[str, float | str]
+IoDelayEntry = dict[str, IoBound | str]
 #: One validated per-port I/O delay map (literal port name -> entry).
 IoDelayMap = dict[str, IoDelayEntry]
 
@@ -31,16 +42,18 @@ def entry_clock(entry: IoDelayEntry | None, clock_port: str) -> str:
     return value if isinstance(value, str) else clock_port
 
 
-def entry_bound(entry: IoDelayEntry, side: str) -> float | None:
-    """The entry's ``min_ns``/``max_ns`` bound (``None`` when omitted)."""
+def entry_bound(entry: IoDelayEntry, side: str) -> IoBound | None:
+    """The entry's ``min_ns``/``max_ns`` bound: a number, a per-corner map
+    (issue #11280), or ``None`` when omitted."""
     value = entry.get(f"{side}_ns")
-    return value if isinstance(value, float) else None
+    return value if isinstance(value, (float, dict)) else None
 
 
 def validate_port_delay_maps(
     constraints: dict[str, Any],
     clock_port: str,
     declared_clocks: set[str] | None = None,
+    corners: list[str] | None = None,
 ) -> tuple[IoDelayMap | None, IoDelayMap | None]:
     """``constraints.input_delays``/``.output_delays`` (issue #2740):
     optional per-port, per-bound I/O delay maps. Returns ``(input_delays,
@@ -73,11 +86,16 @@ def validate_port_delay_maps(
     the primary). The entry's ``set_input_delay``/``set_output_delay`` lines
     are then emitted ``-clock`` that clock instead of the primary. ``clock``
     alone (no bound) is an error: it constrains nothing.
+
+    Issue #11280: ``corners`` is ``request.pdk.corners``. Given, a bound may
+    be a ``{corner: ns}`` map with exactly those keys; without it a map is a
+    request error, so ``klt place-and-route`` (no ``pdk.corners``) still
+    accepts numbers only.
     """
     declared = {clock_port} if declared_clocks is None else declared_clocks
     return (
-        validate_port_delay_map(constraints, "input", clock_port, declared),
-        validate_port_delay_map(constraints, "output", clock_port, declared),
+        validate_port_delay_map(constraints, "input", clock_port, declared, corners),
+        validate_port_delay_map(constraints, "output", clock_port, declared, corners),
     )
 
 
@@ -86,6 +104,7 @@ def validate_port_delay_map(
     which: str,
     clock_port: str,
     declared_clocks: set[str],
+    corners: list[str] | None = None,
 ) -> IoDelayMap | None:
     """Validate one of ``constraints.{input,output}_delays`` (see
     :func:`validate_port_delay_maps`)."""
@@ -101,7 +120,9 @@ def validate_port_delay_map(
     parsed: IoDelayMap = {}
     for port, entry in value.items():
         check_port_delay_key(field, which, port, clock_port)
-        parsed[port] = parse_port_delay_entry(field, port, entry, declared_clocks)
+        parsed[port] = parse_port_delay_entry(
+            field, port, entry, declared_clocks, corners
+        )
     return parsed or None
 
 
@@ -141,11 +162,72 @@ def _declared_entry_clock(
     return given
 
 
+def _bound_number(where: str, value: Any) -> float:
+    """One number of a bound or of its corner map: finite, non-boolean,
+    negative allowed."""
+    if not is_finite_number(value):
+        raise PostRouteStaError(f"{where} must be a finite number (got {value!r})")
+    return float(value)
+
+
+def _bound_value(where: str, value: Any, corners: list[str] | None) -> IoBound:
+    """One ``min_ns``/``max_ns`` bound: a number, or a ``{corner: number}``
+    map (issue #11280) under the shared exact-key rule."""
+    if not isinstance(value, dict):
+        return _bound_number(where, value)
+    if not value:
+        raise PostRouteStaError(f"{where} corner map must name at least one corner")
+    check_corner_map(where, value, corners)
+    return {
+        corner: _bound_number(f"{where}['{corner}']", number)
+        for corner, number in value.items()
+    }
+
+
+def _bound_at(bound: IoBound, corner: str) -> float:
+    """A bound's number at ``corner``: the map's entry, or the scalar."""
+    return bound[corner] if isinstance(bound, dict) else bound
+
+
+def _bound_pairs(low: IoBound, high: IoBound) -> list[tuple[str | None, float, float]]:
+    """``(corner, min_ns, max_ns)`` for every corner the two bounds share:
+    one unnamed pair for two scalars, else one per key of the map(s) -- both
+    maps carry the same keys, and a scalar bound is every corner's other
+    side (issue #11280)."""
+    if isinstance(low, dict):
+        keys = list(low)
+    elif isinstance(high, dict):
+        keys = list(high)
+    else:
+        return [(None, low, high)]
+    return [(c, _bound_at(low, c), _bound_at(high, c)) for c in keys]
+
+
+def _check_bound_order(field: str, port: str, values: dict[str, IoBound]) -> None:
+    """``min_ns <= max_ns`` for every corner the two bounds share; the error
+    is the scalar wording, then the corner a map was resolved at."""
+    low, high = values.get("min_ns"), values.get("max_ns")
+    if low is None or high is None:
+        return
+    for corner, lo, hi in _bound_pairs(low, high):
+        if lo > hi:
+            at_corner = "" if corner is None else f" at corner {corner!r}"
+            raise PostRouteStaError(
+                f"{field}[{port!r}].min_ns ({lo}) must not exceed max_ns ({hi})"
+                f"{at_corner}"
+            )
+
+
 def parse_port_delay_entry(
-    field: str, port: str, entry: Any, declared_clocks: set[str]
+    field: str,
+    port: str,
+    entry: Any,
+    declared_clocks: set[str],
+    corners: list[str] | None = None,
 ) -> IoDelayEntry:
     """Validate one ``{"min_ns": n, "max_ns": n, "clock": c}`` entry of an
-    I/O delay map (issue #7399 added the optional ``clock``)."""
+    I/O delay map (issue #7399 added the optional ``clock``; issue #11280
+    lets each bound be a ``{corner: n}`` map under ``corners``)."""
     if not isinstance(entry, dict):
         raise PostRouteStaError(
             f"{field}[{port!r}] must be a JSON object with 'min_ns' and/or "
@@ -162,33 +244,53 @@ def parse_port_delay_entry(
         raise PostRouteStaError(
             f"{field}[{port!r}] is empty -- give 'min_ns', 'max_ns', or both"
         )
-    values: dict[str, float] = {}
+    values: dict[str, IoBound] = {}
     for bound in ("min_ns", "max_ns"):
         if bound not in entry:
             continue
-        bound_value = entry[bound]
-        if not is_finite_number(bound_value):
-            raise PostRouteStaError(
-                f"{field}[{port!r}].{bound} must be a finite number "
-                f"(got {bound_value!r})"
-            )
-        values[bound] = float(bound_value)
+        values[bound] = _bound_value(
+            f"{field}[{port!r}].{bound}", entry[bound], corners
+        )
     clock = _declared_entry_clock(field, port, entry, declared_clocks)
     if not values:
         raise PostRouteStaError(
             f"{field}[{port!r}] has no bound -- 'clock' alone constrains "
             "nothing; give 'min_ns', 'max_ns', or both"
         )
-    if (
-        "min_ns" in values
-        and "max_ns" in values
-        and values["min_ns"] > values["max_ns"]
-    ):
-        raise PostRouteStaError(
-            f"{field}[{port!r}].min_ns ({values['min_ns']}) must not "
-            f"exceed max_ns ({values['max_ns']})"
-        )
+    _check_bound_order(field, port, values)
     bounds: IoDelayEntry = dict(values)
     if clock is not None:
         bounds["clock"] = clock
     return bounds
+
+
+def _entry_at_corner(entry: IoDelayEntry, corner: str) -> IoDelayEntry:
+    """One entry with its ``{corner: ns}`` bounds (issue #11280) resolved."""
+    return {
+        key: bound[corner] if isinstance(bound, dict) else bound
+        for key, bound in entry.items()
+    }
+
+
+def _map_at_corner(mapping: IoDelayMap | None, corner: str | None) -> IoDelayMap | None:
+    """The map with every ``{corner: ns}`` bound resolved to ``corner``'s
+    number -- the same object when no bound is a map."""
+    if not any(
+        isinstance(bound, dict)
+        for entry in (mapping or {}).values()
+        for bound in entry.values()
+    ):
+        return mapping
+    assert mapping is not None and corner is not None  # a map needs pdk.corners
+    return {port: _entry_at_corner(entry, corner) for port, entry in mapping.items()}
+
+
+def delays_for_corner(
+    input_delays: IoDelayMap | None,
+    output_delays: IoDelayMap | None,
+    corner: str | None,
+) -> tuple[IoDelayMap | None, IoDelayMap | None]:
+    """Both validated maps as one corner's session emits them (issue
+    #11280): each ``{corner: ns}`` bound replaced by that corner's number.
+    A request with scalar bounds only gets its maps back unchanged."""
+    return _map_at_corner(input_delays, corner), _map_at_corner(output_delays, corner)

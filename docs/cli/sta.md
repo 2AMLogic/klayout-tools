@@ -165,7 +165,7 @@ primary clock’s ideal slew during analysis.
 | `constraints.clock_groups` | array\<array\<string\>\> \| omitted | Additive field (issue #4241). Each inner array names declared clocks that form one group — `clock_port`/`clocks` ports and `virtual_clocks` names (issue #10192); emits `set_clock_groups -asynchronous -group [get_clocks {a}] -group [get_clocks {b}]`. At least two groups; every name must be a declared clock (an undeclared name is an error). **Without it OpenSTA times cross-domain paths as synchronous** — this command never guesses a relationship. |
 | `constraints.input_delay_ns` | number \| omitted | Additive field (issue #1865) → `set_input_delay <ns> -clock <clock_port>` on every **non-clock** input port: no port declared in `constraints.clocks` receives it. Non-negative number when given (`0` is valid and meaningful). Omitted (the default) emits no `set_input_delay` line, leaving this command's generated Tcl byte-identical to before this field existed. Validated and emitted **here**, independently of `klt place-and-route` — this command can run standalone against an externally-produced DEF/netlist with no place-and-route request anywhere upstream, so nothing is inherited. See "I/O timing constraints" below; the response's `io_constraints` echoes the applied values (issue #11279). |
 | `constraints.output_delay_ns` | number \| omitted | Additive field (issue #1865) → `set_output_delay <ns> -clock <clock_port> [all_outputs]`. Same validation and omitted-default behavior as `input_delay_ns`; the two are independently optional. Echoed in the response's `io_constraints` (issue #11279). |
-| `constraints.input_delays` / `.output_delays` | object \| omitted | Additive fields (issue #2740). Per-port maps `{"<port>": {"min_ns": n, "max_ns": n}}` → `set_input_delay -min/-max` / `set_output_delay -min/-max` on exactly that port. Each bound is independently optional (at least one per entry); a missing bound is left **unconstrained**, never copied from the other. Values are finite numbers and may be negative; `min_ns <= max_ns` when both are given. Keys are literal names of one scalar port or one bus bit (`data[3]`) — no wildcards, no whole buses, no Tcl. The scalar `input_delay_ns`/`output_delay_ns` above become the **default for ports absent from the map**. Missing, ambiguous and wrong-direction keys, and the clock port, are request errors. Issue #7399: each entry may also carry `"clock": "<declared clock>"` — the delay is then emitted `-clock` that clock (a secondary port clock, a virtual clock or a generated clock) instead of the primary; omitted (or naming the primary explicitly) keeps the primary-clock Tcl. `clock` must be a non-empty string naming a clock declared in the same request (the primary, a `constraints.clocks` port, a `constraints.virtual_clocks` name or a generated clock by its `name` or indexed default), and an entry with `clock` but no bound is a request error. See "Per-port I/O delays and worst-path identity" below; the response's `io_constraints` echoes the applied maps (issue #11279). |
+| `constraints.input_delays` / `.output_delays` | object \| omitted | Additive fields (issue #2740). Per-port maps `{"<port>": {"min_ns": n, "max_ns": n}}` → `set_input_delay -min/-max` / `set_output_delay -min/-max` on exactly that port. Each bound is independently optional (at least one per entry); a missing bound is left **unconstrained**, never copied from the other. Values are finite numbers and may be negative; `min_ns <= max_ns` when both are given. Keys are literal names of one scalar port or one bus bit (`data[3]`) — no wildcards, no whole buses, no Tcl. The scalar `input_delay_ns`/`output_delay_ns` above become the **default for ports absent from the map**. Missing, ambiguous and wrong-direction keys, and the clock port, are request errors. Issue #7399: each entry may also carry `"clock": "<declared clock>"` — the delay is then emitted `-clock` that clock (a secondary port clock, a virtual clock or a generated clock) instead of the primary; omitted (or naming the primary explicitly) keeps the primary-clock Tcl. `clock` must be a non-empty string naming a clock declared in the same request (the primary, a `constraints.clocks` port, a `constraints.virtual_clocks` name or a generated clock by its `name` or indexed default), and an entry with `clock` but no bound is a request error. **Per-corner bounds (issue #11280):** with `pdk.corners`, `min_ns` and `max_ns` may each be an object `{"<corner>": <number>, ...}` whose keys equal the `pdk.corners` names exactly -- the same rule as a per-corner `period_ns` -- and each corner's session is timed with its own value, on every interconnect corner of it; a scalar and a map can be mixed within one entry, `min_ns <= max_ns` is checked per corner, and the all-port `input_delay_ns`/`output_delay_ns` scalars stay numbers. See "Per-port I/O delays and worst-path identity" below; the response's `io_constraints` echoes the applied maps (issue #11279). |
 | `constraints.input_transition_ns` / `.input_transitions` | number / object \| omitted | Additive fields (issue #3227). `input_transition_ns` is the default input slew (ns) → `set_input_transition` on every **non-clock** input not named in `input_transitions`; `input_transitions` is a literal `{"<port>": ns}` map (one scalar port or one bus bit, e.g. `data[3]`) whose values **override** the scalar for that port. Every value is a finite, non-boolean number `>= 0` (`0` is valid). Keys follow the per-port delay rules: no wildcards, no whole buses, no Tcl; the clock port, a missing/ambiguous port or an output-only port is a request error. Omitted fields (and an empty map) emit no Tcl — the generated script stays byte-identical. See "Input transitions" below. |
 | `constraints.driving_cell` / `.driving_cells` / `.output_load_pf` / `.output_loads` | object / number \| omitted | Additive fields (issue #3742). `driving_cell` is `{"cell": "<lib cell>", "pin": "<out pin>"}` (optional `"input_pin"`) → `set_driving_cell -lib_cell … -pin … [-from_pin …]` on every non-clock input not named in `driving_cells` or `input_transitions`; `driving_cells` is a literal `{"<port>": {…}}` override map. `output_load_pf` (pF, `>= 0`) → `set_load` on every output not named in `output_loads`, a literal `{"<port>": pF}` map. Same literal-port rules as `input_transitions`; a port in both `driving_cells` and `input_transitions`, or `input_transition_ns` together with a data driving-cell field, is a request error. Omitted fields emit no Tcl. See "Driving cell and output load" below; the response's `io_constraints` echoes the applied loads (issue #11279). |
 | `constraints.clock_driving_cell` | object or omitted | Optional Liberty driver for the primary clock input. Uses the same `cell`, `pin` and optional `input_pin` fields as `driving_cell`. |
@@ -383,7 +383,7 @@ bump. Reports without the field still verify, and `--check` treats
 | `clock_transition` | object | Reports `{"applied": true, "ns": 0.15}` when the primary clock has an explicit transition and `{"applied": false}` otherwise. Present once at the top level in both report shapes. |
 | `clock_uncertainty` | object | Additive field (issue #4240), always present at the top level for single- and multi-corner responses. The report gives `{"applied": false}` when `constraints.clock_uncertainty_ns` is omitted, is `null`, or contains only null sides. Any numeric value, including zero, gives `{"applied": true, "setup_ns": <number or null>, "hold_ns": <number or null>, "clocks": [<name>, ...]}`. An omitted or null side is unconstrained and appears as `null`. `clocks` (issue #10934) names every clock the value was applied to, in the order the session creates them: the primary clock, the secondary `constraints.clocks` ports, the virtual clocks and the generated clocks. Before #10934 the block carried no `clocks` and the value reached the primary clock alone. Check it before comparing slack against a spec that assumes clock uncertainty. |
 | `timing_derate` | object | Additive field (issue #7014), always present (hoisted to the top level on a `corners` response, never repeated per corner). `{"applied": false}` when `constraints.timing_derate` was omitted or `null`; otherwise `{"applied": true, "early": <number or null>, "late": <number or null>}` — a side the request did not give is `null` (not derated), never copied from the other. Check it before comparing slack against a flow whose SDC applies `set_timing_derate`. |
-| `io_constraints` | object | Additive field (issue #11279), always present at the top level of both response shapes (hoisted once on a `corners` response, never repeated per corner). The I/O delays and output loads every analyzed corner applied, under their request names: `input_delay_ns`/`output_delay_ns` are the all-port default delays, `input_delays`/`output_delays` the per-port delay maps (each entry carries only the `min_ns`/`max_ns` bounds and the `clock` the request gave -- an omitted bound stays absent, never filled from the scalar default), and `output_load_pf`/`output_loads` the output load and its per-port overrides. A field the request omitted or gave as an empty map is `null`; an explicit zero is `0.0`. Driving cells and input transitions are not part of the block. See "Applied I/O constraints echo" below. |
+| `io_constraints` | object | Additive field (issue #11279), always present at the top level of both response shapes (hoisted once on a `corners` response, never repeated per corner). The I/O delays and output loads every analyzed corner applied, under their request names: `input_delay_ns`/`output_delay_ns` are the all-port default delays, `input_delays`/`output_delays` the per-port delay maps (each entry carries only the `min_ns`/`max_ns` bounds and the `clock` the request gave -- an omitted bound stays absent, never filled from the scalar default), and `output_load_pf`/`output_loads` the output load and its per-port overrides. A field the request omitted or gave as an empty map is `null`; an explicit zero is `0.0`. A per-corner bound (issue #11280) is echoed in its map form, as the request gave it, never resolved per corner. Driving cells and input transitions are not part of the block. See "Applied I/O constraints echo" below. |
 | `spef_annotation` | object \| null | `null` unless `request.spef` was given. See "Annotation evidence" below for the field shapes — and read it before quoting a SPEF-annotated timing number as a real-parasitics measurement. |
 | `sdf` | object \| null | Additive field (issue #2886). `null` unless `request.sdf: true`. Otherwise `{path, scope, content_hash}`: the `{path, scope}` identity of the SDF this corner's session wrote (the same envelope `spef_path` uses — never an absolute host path) plus the `sha256:`-prefixed digest of its bytes, so it can be cited as an input. With `request.sdf_time_unit` (issue #8332) it also carries `time_unit` (the delivered file's unit) and `converted_from` (the unit OpenSTA wrote), and `content_hash` is of the converted file; without it those two keys are absent. On a `corners` response the field is not hoisted — one per `corners[]` entry. See "Post-route SDF per corner" below. |
 | `electrical_checks` | object | Additive field (issue #3005), in `def` and `verilog` mode (issue #9740; a `verilog` run answered `null` before it). Max-transition, max-capacitance, min-pulse-width and min-period checks from the same OpenSTA session as the timing numbers: against the extracted parasitics with a `spef`, a DEF's wire models otherwise, and a netlist session's wire-load estimate (see `wire_load`). Per `corners[]` entry on a multi-corner response. See "Electrical limit checks" below. |
@@ -2297,6 +2297,34 @@ reports whichever unrelated check is worst.
   reference point can sit after the launching edge. When both bounds are
   given, `min_ns <= max_ns`. The legacy scalars keep their existing
   non-negative contract.
+- **Per-corner bounds (issue #11280).** A port whose arrival window differs
+  by corner -- an async reset released later on the slow corner, say -- takes
+  one value per corner instead of one request per window. Under `pdk.corners`
+  either bound may be an object `{"<corner>": <number>, ...}`, under the same
+  rule as a per-corner `clock_period_ns` (issue #5240):
+  ```json
+  "constraints": {
+    "clock_port": "clk",
+    "clock_period_ns": 2.0,
+    "input_delays": {
+      "rst_n": { "min_ns": { "tt_025C_1v80": 0.05, "ss_100C_1v60": 0.2 },
+                 "max_ns": 0.5 }
+    }
+  }
+  ```
+  Each corner's session is timed with that corner's value, on every
+  interconnect corner of it: the `tt_025C_1v80` scripts emit
+  `set_input_delay -min 0.05 ...` and the `ss_100C_1v60` ones
+  `set_input_delay -min 0.2 ...`, while the scalar `max_ns` is the same line
+  in all of them. The key set must equal `pdk.corners` exactly -- a missing
+  or extra key, an empty map, or a map without `pdk.corners` is a request
+  error naming the port and the bound (`request.constraints.input_delays
+  ['rst_n'].min_ns ...`). Map values follow the scalar rules above, and
+  `min_ns <= max_ns` is enforced for every corner, with a scalar bound
+  standing for the other side at each corner; the error names the corner. A
+  request with scalar bounds only generates the Tcl and the response it
+  always did. The all-port `input_delay_ns`/`output_delay_ns` stay numbers,
+  and `klt place-and-route`, which has no `pdk.corners`, refuses the map.
 - **Precedence.** A scalar is the default for every port **absent** from the
   corresponding map. The default is applied to that filtered set only, so a
   mapped port never receives the scalar, even on the side its entry omits.
@@ -2318,7 +2346,8 @@ reports whichever unrelated check is worst.
   ```
 
 - **Both modes, every corner.** `def` and `verilog` mode emit the same
-  Tcl, and every `pdk.corners` session repeats it unchanged.
+  Tcl, and every `pdk.corners` session repeats it unchanged -- except that a
+  per-corner bound is resolved to that corner's own value.
 - **Scalar-only requests are unchanged.** If both maps are omitted or `{}`,
   the generated Tcl is byte-identical to the scalar-only Tcl above.
 
@@ -3283,7 +3312,7 @@ The `-clock` of an I/O-delay command is compared too (issue #7399): it must
 equal the request's reference for that subject -- the entry's `clock` for a
 mapped port, else the primary clock -- so a clock disagreement is a mismatch,
 never a false `match`. A per-corner period map matches when the SDC period
-equals any corner's value.
+equals any corner's value, and a per-corner `input_delays`/`output_delays` bound (issue #11280) follows the same rule: an SDC value equal to any corner's value is `match`, one equal to none is a mismatch whose `request_value` is the whole map.
 `set_clock_uncertainty` is compared per clock (issue #10934), since the
 session derates every clock it creates with `clock_uncertainty_ns`: a line
 naming the primary clock, a secondary `constraints.clocks` port, a
@@ -3531,7 +3560,10 @@ The block echoes the validated request fields under their request names:
   entry omitted is absent**, which means that side of the port is
   unconstrained: the scalar default is never copied into a mapped port, so
   `bus[1]` above has no setup-side constraint although `input_delay_ns` is
-  `0.0`. `null` when the request omitted the map or gave `{}`.
+  `0.0`. `null` when the request omitted the map or gave `{}`. A per-corner
+  bound (issue #11280) is echoed in its map form, exactly as requested --
+  the block is hoisted once, and which value a corner applied is read from
+  that corner's own generated script.
 - `output_load_pf` / `output_loads` -- the output load (pF) that every
   output not named in the map received, and the per-port overrides of
   ["Driving cell and output load"](#driving-cell-and-output-load-issue-3742).

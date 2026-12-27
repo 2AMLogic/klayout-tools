@@ -321,8 +321,9 @@ from ._sta_io_delay_clock import IoDelayMap
 from ._sta_io_delay_clock import (
     check_port_delay_key as _check_port_delay_key,
 )
+from ._sta_io_delay_clock import delays_for_corner as _delays_for_corner
 from ._sta_io_delay_clock import (
-    validate_port_delay_maps as _validate_delay_maps,
+    validate_port_delay_maps as _validate_port_delay_maps,
 )
 from ._sta_macro_inputs import MacroInputDigests, macros_echo, session_macro_files
 from ._sta_multicycle import multicycle_lines as _multicycle_lines
@@ -666,7 +667,7 @@ def run_sta(
     )
     declared_clocks = _domains.declared_clock_names(clock_port, clock_extras)
     input_delays, output_delays = _validate_port_delay_maps(
-        request["constraints"], clock_port, declared_clocks
+        request["constraints"], clock_port, declared_clocks, requested_corners
     )
     input_transition_ns, input_transitions = _validate_input_transitions(
         request["constraints"], clock_port
@@ -980,7 +981,9 @@ class _StaConstraints:
     corner session, where the Tcl script and the response are assembled.
 
     The clock-period resolution and the SPEF choice are resolved per corner,
-    so they stay explicit arguments.
+    so they stay explicit arguments. The per-port I/O delay maps travel
+    validated, a ``{corner: ns}`` bound included (issue #11280), and each
+    session resolves them for its own corner (``_delays_for_corner``).
     """
 
     input_delay_ns: float | None
@@ -1352,6 +1355,10 @@ def _run_corner_session(
             wire_load_model=run.wire_load_model,
             wire_load_mode=run.wire_load_mode,
         )
+    # Issue #11280: a `{corner: ns}` bound resolved for this corner's session.
+    input_delays, output_delays = _delays_for_corner(
+        constraints.input_delays, constraints.output_delays, corner_name
+    )
     lines = _build_sta_session_lines(
         design,
         tech_lef=tech_lef,
@@ -1364,8 +1371,8 @@ def _run_corner_session(
         output_delay_ns=constraints.output_delay_ns,
         macro_lefs=macro_files.lefs,
         macro_liberty_paths=macro_files.liberty_paths,
-        input_delays=constraints.input_delays,
-        output_delays=constraints.output_delays,
+        input_delays=input_delays,
+        output_delays=output_delays,
         input_transition_ns=constraints.input_transition_ns,
         input_transitions=constraints.input_transitions,
         boundary=constraints.boundary,
@@ -2155,20 +2162,6 @@ def _validate_port_number_map(
             )
         parsed[port] = number
     return parsed or None
-
-
-def _validate_port_delay_maps(
-    constraints: dict[str, Any],
-    clock_port: str,
-    declared_clocks: set[str] | None = None,
-) -> tuple[IoDelayMap | None, IoDelayMap | None]:
-    """``constraints.input_delays``/``.output_delays`` (issue #2740):
-    optional per-port, per-bound I/O delay maps -- validated by
-    :mod:`._sta_io_delay_clock`, which owns the entry rules (bounds, key
-    form, and issue #7399's optional per-entry ``clock`` naming a declared
-    clock; the primary clock when omitted, so a ``clock``-free request
-    parses identically)."""
-    return _validate_delay_maps(constraints, clock_port, declared_clocks)
 
 
 def _resolve_pdk_selection(
