@@ -740,7 +740,9 @@ Issue #10682 adds the diagnostic code `spreading_mesh_reduced` to
 whose `status` is `ok` when the mesh around small contacts was coarsened or not
 graded to stay within a limit, so its resistances may read high. Its `detail` is
 `{coarsened_polygons, ungraded_polygons, scale, limits, max_added_cells}`. It is
-never a `fallback_reason`. No `schema_version` bump.
+never a `fallback_reason`. No `schema_version` bump. Issue #10694 grades the
+mesh in the same way, under the same diagnostic and limits, where a narrow wire
+opens into wide metal with no contact at the junction.
 
 **A *derived* per-entry identity field, present on every entry and
 `null` when not derivable, is additive the same way — flag-gated or not.**
