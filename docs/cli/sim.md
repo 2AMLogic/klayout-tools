@@ -1904,6 +1904,17 @@ includes. The off-host stager, relocated deck copies and resume keys follow
 this order. A comma or semicolon inside brackets does not split a name, so
 `"b[b,c]/common.cir"` adds that directory whole.
 
+**Symlinked libraries and parameter files** ([#10636](https://github.com/2AMLogic/klayout-tools/issues/10636)).
+The request's `models.lib` and `corners.process[].sections[].lib` are read
+through `.lib`, and `models.param_file` through `.include`. So under
+`options.stage_model_inputs`, a symlinked model library ships the files beside
+its real file, and a symlinked parameter file ships the files beside the link.
+A file that exists only beside a library's link is not found, unless an
+earlier-read file put that directory on the search list. A symlinked library
+is still staged under the name of the path as written. The local `--resume`
+key follows the same search, so editing the file beside the real library makes
+`--resume` recompute a finished corner.
+
 If staging encounters search-path syntax it cannot reproduce, it reports the
 card, line and directory before upload. A relocated deck copy on a local run
 searches such a directory by its whole name instead, and leaves a `.lib` card
