@@ -1473,10 +1473,13 @@ above it `R=289.2 L=6.0 W=1.0 A=6.0 P=14.0`.
   path: `/`, `\`, `%` and NUL are written percent-encoded (cell `RF/BIAS`
   is retained as `RF%2FBIAS.spice`). Other names are used as they are.
 - **Never over an input.** If the destination is a file the run read -- the
-  layout, the runset, the reference or anything the reference `.include`s,
-  or a gate-level reference’s pin-order source or its recorded includes,
-  by any spelling or link -- the run fails (exit 1) and leaves it intact. To
-  compare against a retained netlist, copy it elsewhere first.
+  layout, the runset, the reference or anything the reference pulls in
+  through `.include` or a selected `.lib` section (nested and
+  gzip-compressed files too), or a gate-level reference’s pin-order source
+  or its recorded includes, by any spelling or link -- the run fails (exit 1)
+  and leaves it intact. A filesystem error while checking this fails the run
+  the same way. To compare against a retained netlist, copy it elsewhere
+  first.
 - **Complete or unchanged.** The netlist is written to a temporary sibling
   and then renamed over the destination, so a failed write leaves the
   previous file as it was, or no file.

@@ -353,6 +353,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
                 shown_top,
                 layout=layout,
                 reference=reference,
+                staged_reference=ref_sp,
                 deck_file=deck_file,
                 pin_order_sources=gate.sources if gate else (),
             )

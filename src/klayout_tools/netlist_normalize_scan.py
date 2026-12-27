@@ -90,13 +90,15 @@ def _reader_path(base_dir: str, target: str) -> str:
     The reader resolves a local ``file:`` URI and a leading ``~`` itself, and
     joins any other relative path to the including file's directory. Unlike
     :func:`_include_path`, which the include-quoting rewrite shares and which
-    leaves those two spellings to the reader, this follows them.
+    leaves those two spellings to the reader, this follows them -- and leaves
+    ``..`` unfolded, since after a symlinked directory the reader resolves it
+    physically (:func:`_source_key` takes the real path).
     """
     if match := _LOCAL_FILE_URI_RE.fullmatch(target):
         target = os.fsdecode(unquote_to_bytes(match[1]))
     elif target == "~" or target.startswith("~/"):
         target = os.path.expanduser(target)
-    return _include_path(base_dir, target)
+    return os.path.join(base_dir, target)
 
 
 def _source_key(base_dir: str, target: str) -> str:
@@ -270,13 +272,34 @@ def iter_subckt_headers(
             yield match[1], match[2]
 
 
+def active_spice_files(path: str) -> list[str]:
+    """``path`` and every file the SPICE reader opens through it: active
+    ``.include``/``.inc`` targets and ``.lib`` section references, nested and
+    gzip-compressed ones too. An inline ``data:`` source is walked but is no
+    file; a target that cannot be read is listed and not descended into."""
+    opened: list[str] = []
+    text = _read_include(os.path.realpath(path))
+    if text is not None:
+        cards = _iter_active_spice_lines(
+            text, path, unique_sources=True, opened=opened
+        )
+        for _ in cards:
+            pass
+    return [path, *(f for f in opened if not f.startswith(_DATA_URI_PREFIX))]
+
+
 def _iter_active_spice_lines(
-    text: str, source_path: str, *, unique_sources: bool
+    text: str,
+    source_path: str,
+    *,
+    unique_sources: bool,
+    opened: list[str] | None = None,
 ) -> Iterator[_SourceCard]:
     """Expand includes in place, guarding cycles by real path and library selection.
 
     A declaration scan needs each source only once. Instance scans also need
     repeated includes because their cards inherit the caller's circuit.
+    ``opened`` collects every include and library target the walk reaches.
     """
     root = (os.path.realpath(source_path), None, True)
     seen: set[_SpiceSource] = {root}
@@ -293,6 +316,8 @@ def _iter_active_spice_lines(
         elif isinstance(item, _SourceCard):
             yield item
         elif item not in seen:
+            if opened is not None:
+                opened.append(item[0])
             included = _read_include(item[0])
             if included is not None:
                 seen.add(item)

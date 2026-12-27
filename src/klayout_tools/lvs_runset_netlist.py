@@ -15,8 +15,8 @@ netlist -- after whatever simplify or align the runset applied -- not the
 The write is guarded three ways: the top name is encoded into one filename
 component (a GDS cell may be named ``RF/BIAS``); a destination the run read
 as input -- a previous run's retained netlist fed back as the reference,
-directly or through ``.include`` -- is refused; and the file is written to a
-temporary sibling that replaces the destination only once it is complete.
+directly or through ``.include`` or ``.lib`` -- is refused; and the file is
+written to a temporary sibling that replaces the destination only once it is complete.
 
 A module of its own so
 :mod:`klayout_tools.lvs_runset` stays within the file-size ratchet.
@@ -49,12 +49,13 @@ from __future__ import annotations
 import os
 import re
 import tempfile
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .extract_netlist_write import write_spice_netlist
 from .lvs_base import LvsError
 from .lvs_portable import lvs_artifacts_dir
+from .netlist_normalize_scan import active_spice_files
 
 #: The request key this module reads; shared with the ``klayout`` engine.
 KEEP_EXTRACTED_OPTION = "keep_extracted"
@@ -69,15 +70,6 @@ _DEVICE_COMMENT_PREFIX = "klt layout device"
 #: Characters of a top name that would split or end a filename component, and
 #: the ``%`` that escapes them (so two names never share one file).
 _NOT_IN_FILENAME = re.compile(r"[%/\\\0]")
-
-#: The target of a ``.include``/``.inc`` directive as KLayout's SPICE reader
-#: takes it: a quoted string, else one token; ``+`` continuations followed.
-_INCLUDE_TARGET = re.compile(
-    r"""^[ \t]*\.(?:include|inc)(?:[ \t]|\n[ \t]*\+)+"""
-    r"""(?:"([^"\n]+)"|'([^'\n]+)'|([^\s'"]+))""",
-    re.IGNORECASE | re.MULTILINE,
-)
-
 
 def keep_extracted_requested(options: Mapping[str, Any]) -> bool:
     """``options.keep_extracted``: ``true`` or ``false``, else ``LvsError``."""
@@ -101,35 +93,12 @@ def extracted_netlist_path(request_dir: str, top: str | None) -> str:
     return os.path.join(lvs_artifacts_dir(request_dir), f"{stem}.spice")
 
 
-def _reference_files(reference: str) -> Iterator[str]:
-    """``reference`` and every file its ``.include``/``.inc`` directives
-    reach, a relative target resolving from the including file's directory.
-    A file that cannot be read is yielded and not descended into."""
-    pending, seen = [reference], set()
-    while pending:
-        path = pending.pop()
-        if os.path.realpath(path) in seen:
-            continue
-        seen.add(os.path.realpath(path))
-        yield path
-        if not os.path.isfile(path):
-            continue
-        try:
-            with open(path, encoding="utf-8", errors="replace") as handle:
-                text = handle.read()
-        except OSError:
-            continue
-        for match in _INCLUDE_TARGET.finditer(text):
-            target = "".join(match.groups(""))  # one of the three spellings
-            target = os.path.expanduser(os.path.expandvars(target))
-            pending.append(os.path.join(os.path.dirname(path), target))
-
-
 def _refuse_input_overwrite(
     netlist_path: str,
     *,
     layout: str,
     reference: str,
+    staged_reference: str,
     deck_file: str,
     pin_order_sources: Sequence[Mapping[str, Any]],
 ) -> None:
@@ -139,9 +108,13 @@ def _refuse_input_overwrite(
     if not os.path.exists(netlist_path):
         return
     inputs = [("layout.file", layout), ("deck_file", deck_file)]
+    # Both decks: a converted work-dir copy resolves a symlinked reference's
+    # relative includes from the link's directory, the original from its
+    # target's.
     inputs += [
         ("reference netlist or one of its includes", path)
-        for path in _reference_files(reference)
+        for deck in (reference, staged_reference)
+        for path in active_spice_files(deck)
     ]
     inputs += [
         ("gate-level pin-order source or one of its includes", record["path"])
@@ -223,6 +196,7 @@ def write_extracted_netlist(
     *,
     layout: str,
     reference: str,
+    staged_reference: str,
     deck_file: str,
     pin_order_sources: Sequence[Mapping[str, Any]] = (),
 ) -> str:
@@ -233,8 +207,10 @@ def write_extracted_netlist(
     before, or nothing.
 
     ``layout``, ``reference`` and ``deck_file`` are the run's inputs, none of
-    which may be the destination. ``pin_order_sources`` also protects the
-    resolved gate-level pin-order files and their recorded include closure.
+    which may be the destination; nor may anything ``reference`` or
+    ``staged_reference`` (the deck the runset was given) pulls in.
+    ``pin_order_sources`` also protects the resolved gate-level pin-order
+    files and their recorded include closure.
     ``deck_file`` names the runset in the description line, by basename."""
     owner, netlist = _layout_netlist(lvsdb_path)
     netlist_path = extracted_netlist_path(request_dir, top)
@@ -244,14 +220,15 @@ def write_extracted_netlist(
         f"'{_DEVICE_COMMENT_PREFIX}' comment above each card lists its class "
         "and every parameter"
     )
-    _refuse_input_overwrite(
-        netlist_path,
-        layout=layout,
-        reference=reference,
-        deck_file=deck_file,
-        pin_order_sources=pin_order_sources,
-    )
     try:
+        _refuse_input_overwrite(
+            netlist_path,
+            layout=layout,
+            reference=reference,
+            staged_reference=staged_reference,
+            deck_file=deck_file,
+            pin_order_sources=pin_order_sources,
+        )
         directory = os.path.dirname(netlist_path)
         os.makedirs(directory, exist_ok=True)
         # A sibling directory, not mkstemp: the writer then creates the file
@@ -260,6 +237,8 @@ def write_extracted_netlist(
             staged = os.path.join(staging, "netlist.spice")
             write_spice_netlist(netlist, staged, _commenting_writer(), description)
             os.replace(staged, netlist_path)
+    except LvsError:
+        raise
     except Exception as exc:
         raise LvsError(
             f"could not write extracted netlist '{netlist_path}': {exc}"
