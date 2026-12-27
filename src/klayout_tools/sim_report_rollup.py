@@ -203,9 +203,10 @@ def _measurement_coverage(
             # was never applied, and why.
             # Issue #3088: an ambiguous AC band (not a plausibility bound) is
             # the other route here, and its skip names the real cause.
+            detail = measurement.get("transfer") or measurement.get("tian") or {}
             reason = (
                 MARGIN_AMBIGUOUS_DIAGNOSTIC_CODE
-                if (measurement.get("transfer") or {}).get("verdict") == "ambiguous"
+                if detail.get("verdict") == "ambiguous"
                 else IMPLAUSIBLE_DIAGNOSTIC_CODE
             )
             skipped.append({"id": bound_id, "reason": reason})

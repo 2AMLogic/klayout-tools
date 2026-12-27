@@ -213,11 +213,21 @@ no mounts, read-only rootfs, `--cap-drop ALL`) and refuses it unless
 The refusal is the fail-closed direction: because the expectations are the
 running daemon's constants, a daemon roll that bumps the boundary refuses a
 derived image until it is rebuilt on the new base and the digest pin
-updated, and the version-skew reconciler never recreates an override seat
-— never from its own digest pin (same skew) and never from the stock tag.
-Nothing swaps an override seat onto the stock image silently. The build
-recipe and the layers a derived image must not touch are in
-`docker/session/README.md`.
+updated, and the version-skew reconciler never recreates a **host-mounted**
+override seat — never from its own digest pin (same skew) and never from
+the stock tag.
+
+A **private-clone** seat recorded as following `accounts.session.image`
+(issue #17632: created from the pin without `--image`, or marked with
+`loom-daemon accounts session follow-pin`) is the one seat that moves
+without an operator. Once idle, the reconcile pass rolls it onto the newly
+configured pin — the image rebuilt on the new base — against its existing
+volume and profile, and only after the same throwaway probe has proven that
+pin's bundle against this daemon; a pin that is refused leaves the seat
+running on its image until the pin changes. A seat started with `--image`,
+or one whose record predates the mark, is never moved. Nothing swaps an
+override seat onto the stock image silently. The build recipe and the layers
+a derived image must not touch are in `docker/session/README.md`.
 
 ### Codex 0.149.1 vs the 0.146.0 schema pin — evidence, not assumption
 

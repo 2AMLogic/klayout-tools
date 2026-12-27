@@ -48,7 +48,10 @@ extra token (:func:`klayout_tools.sim_transfer.max_gain_above_crossover_db`);
 ``phase_crossover_hz``, ``rising_unity_crossing_hz``, ``peak_above_crossover_db``
 (signed, start chosen by ``from_ratio`` / ``from_hz``) and
 ``low_frequency_gain_db`` (issue #3771) are further reductions of the same
-``analyze_transfer`` result.
+``analyze_transfer`` result, as is ``unity_crossing_count``. The all-crossing
+tokens (:data:`klayout_tools.sim_transfer_meas.MARGIN_METRICS`, issue #11163)
+reduce ``T`` with :func:`klayout_tools.sim_transfer.analyze_margins`, graded
+exactly as their ``transfer`` namesakes are.
 
 Strictness: both passes must carry the identical, finite, positive, strictly
 increasing frequency grid (compared exactly -- never resampled); a non-finite
@@ -63,17 +66,18 @@ diagnostic whose message starts with a ``[<reason>]`` token from
 
 from __future__ import annotations
 
-import math
+import functools
 import re
 from dataclasses import dataclass
 from typing import Any
 
-from . import sim_measurement_kind, sim_transfer
+from . import sim_measurement_kind, sim_transfer, sim_transfer_meas
 from ._jsonnum import is_finite_number
 from .sim_errors import SimError
 from .sim_forms import normalize_selector as _normalize_voltage
 from .sim_forms import other_forms, validate_exclusive_form
 from .sim_passes import PassResult
+from .sim_tian_vector import _Failure, _Key, tian_vector
 
 #: Every accepted ``tian.metric`` token.
 METRICS = (
@@ -86,6 +90,8 @@ METRICS = (
     "rising_unity_crossing_hz",
     "peak_above_crossover_db",
     "low_frequency_gain_db",
+    "unity_crossing_count",
+    *sim_transfer_meas.MARGIN_METRICS,
 )
 
 #: Reason tokens a failed ``tian`` entry's diagnostic message leads with.
@@ -98,11 +104,6 @@ ERROR_CODES = (
     "tian_singular_denominator",
     "tian_metric_unavailable",
 )
-
-#: ``|Tv + Ti + 2|`` at or below this fraction of ``|Tv| + |Ti| + 2`` is a
-#: singular sample (the quotient would be numerical noise). The series form
-#: applies the same fraction to ``|x + y|`` against ``|x| + |y|``.
-SINGULAR_RELATIVE_TOLERANCE = 1e-9
 
 _ALLOWED_KEYS = frozenset(
     {
@@ -153,11 +154,6 @@ def _series_selectors(series: Any) -> tuple[str, str] | None:
     voltage = normalize_selector(f"v({node})")
     current = normalize_selector(f"i({source})")
     return None if voltage is None or current is None else (voltage, current)
-
-
-#: ``(voltage_pass, current_pass, voltage selector, current selector, form)``
-#: with form ``"ratio"`` (``tv``/``ti``) or ``"series"`` (``series_injection``).
-_Key = tuple[str, str, str, str, str]
 
 
 def _tuple_key(spec: dict[str, Any]) -> _Key:
@@ -314,135 +310,44 @@ def validate_tian_context(
 
 @dataclass
 class TianOutcome:
-    """One tian measurement's result, or why there is none."""
+    """One tian measurement's result, or why there is none.
+
+    As for ``transfer``, a margin-metric entry always carries ``margins`` and
+    ``verdict`` once ``T`` was formed, even when ``value`` is ``None``."""
 
     value: float | None = None
     error: str | None = None
     code: str | None = None
+    margins: sim_transfer.MarginReport | None = None
+    verdict: str | None = None
 
     def report(self, spec: dict[str, Any]) -> dict[str, Any]:
         body = spec["tian"]
-        return {key: body[key] for key in sorted(_ALLOWED_KEYS) if key in body}
-
-
-@dataclass
-class _Failure:
-    code: str
-    message: str
+        out = {key: body[key] for key in sorted(_ALLOWED_KEYS) if key in body}
+        if self.margins is not None:
+            out["margins"] = self.margins.to_dict()
+            out["verdict"] = self.verdict
+        return out
 
 
 @dataclass
 class _Reduced:
     freqs: list[float]
+    ratio: list[complex]
     metrics: sim_transfer.TransferMetrics
 
-
-def _pass_vector(
-    results: dict[str, PassResult], pass_name: str, selector: str
-) -> tuple[list[float], list[complex]] | _Failure:
-    result = results.get(pass_name.lower())
-    if result is None or result.data is None:
-        why = "was not acquired" if result is None else str(result.error)
-        return _Failure("tian_pass_missing", f"pass {pass_name!r} {why}")
-    data = result.data
-    if selector not in data.names or not data.names or not data.points:
-        return _Failure(
-            "tian_vector_missing",
-            f"{selector} is not in pass {pass_name!r}'s saved vectors -- check "
-            "the node/source name and that options.save_mode does not omit it",
+    @functools.cached_property
+    def margins(self) -> sim_transfer.MarginReport:
+        """Every-crossing reduction of ``T``, only if an entry asks for it."""
+        return sim_transfer.analyze_margins(
+            self.freqs, self.ratio, [1] * len(self.ratio)
         )
-    freqs = [z.real for z in data.column(0)]
-    return freqs, data.column(data.names.index(selector))
-
-
-def _check_grid(pass_name: str, freqs: list[float]) -> _Failure | None:
-    try:
-        sim_transfer._check_arrays(freqs, [1] * len(freqs), [1] * len(freqs))
-    except sim_transfer.TransferInputError as exc:
-        return _Failure(
-            "tian_grid_invalid", f"pass {pass_name!r} has a bad frequency grid: {exc}"
-        )
-    return None
-
-
-def _compute_ratio(
-    first: list[complex], second: list[complex], *, series: bool
-) -> list[complex] | _Failure:
-    """Compute T from series-injection phasors or the supplied Tv/Ti ratios."""
-    if series:
-        xs = [-v for v in first]
-        ys = [i + 1 for i in second]
-        input_label, denominator_label = "v(load)/i(source)", "x + y"
-    else:
-        xs, ys = first, second
-        input_label, denominator_label = "Tv/Ti", "Tv + Ti + 2"
-    bad = [
-        i
-        for i, (a, b) in enumerate(zip(xs, ys, strict=True))
-        if not (math.isfinite(abs(a)) and math.isfinite(abs(b)))
-    ]
-    if bad:
-        return _Failure(
-            "tian_invalid_samples",
-            f"{input_label} has {len(bad)} non-finite sample(s), first at "
-            f"index {bad[0]}",
-        )
-    ratio: list[complex] = []
-    singular: list[int] = []
-    for i, (a, b) in enumerate(zip(xs, ys, strict=True)):
-        denominator = a + b if series else a + b + 2
-        scale = abs(a) + abs(b) + (0 if series else 2)
-        if abs(denominator) <= SINGULAR_RELATIVE_TOLERANCE * scale:
-            singular.append(i)
-            continue
-        value = 1 / denominator - 1 if series else (a * b - 1) / denominator
-        if not math.isfinite(abs(value)):
-            return _Failure(
-                "tian_invalid_samples", f"T is non-finite at sample index {i}"
-            )
-        ratio.append(value)
-    if singular:
-        return _Failure(
-            "tian_singular_denominator",
-            f"{denominator_label} is singular at {len(singular)} sample(s), first at "
-            f"index {singular[0]}",
-        )
-    return ratio
-
-
-def tian_vector(
-    results: dict[str, PassResult], key: _Key
-) -> tuple[list[float], list[complex]] | _Failure:
-    """The frequency axis and ``T`` for one ``(voltage_pass, current_pass,
-    tv, ti, form)`` tuple, or why it cannot be formed."""
-    voltage_pass, current_pass, tv_sel, ti_sel, form = key
-    v = _pass_vector(results, voltage_pass, tv_sel)
-    if isinstance(v, _Failure):
-        return v
-    i = _pass_vector(results, current_pass, ti_sel)
-    if isinstance(i, _Failure):
-        return i
-    for name, freqs in ((voltage_pass, v[0]), (current_pass, i[0])):
-        grid_error = _check_grid(name, freqs)
-        if grid_error is not None:
-            return grid_error
-    if v[0] != i[0]:
-        return _Failure(
-            "tian_grid_mismatch",
-            f"passes {voltage_pass!r} ({len(v[0])} points) and "
-            f"{current_pass!r} ({len(i[0])} points) do not share an identical "
-            "frequency grid (never resampled)",
-        )
-    ratio = _compute_ratio(v[1], i[1], series=form == "series")
-    if isinstance(ratio, _Failure):
-        return ratio
-    return v[0], ratio
 
 
 def _reduce(vector: tuple[list[float], list[complex]]) -> _Reduced:
     freqs, ratio = vector
     return _Reduced(
-        freqs, sim_transfer.analyze_transfer(freqs, ratio, [1] * len(ratio))
+        freqs, ratio, sim_transfer.analyze_transfer(freqs, ratio, [1] * len(ratio))
     )
 
 
@@ -453,6 +358,13 @@ def _outcome_for(spec: dict[str, Any], reduced: _Reduced | _Failure) -> TianOutc
             code=reduced.code, error=f"measurement '{name}': {reduced.message}"
         )
     metric = spec["tian"]["metric"]
+    if metric in sim_transfer_meas.MARGIN_METRICS:
+        margins = reduced.margins
+        return TianOutcome(
+            value=sim_transfer_meas.margin_value(margins, metric),
+            margins=margins,
+            verdict=sim_transfer_meas.margin_verdict(spec, margins, form="tian"),
+        )
     reason: str | None
     if metric in ("max_gain_above_crossover_db", "rising_unity_crossing_hz"):
         value, reason = getattr(sim_transfer, metric)(reduced.freqs, reduced.metrics)

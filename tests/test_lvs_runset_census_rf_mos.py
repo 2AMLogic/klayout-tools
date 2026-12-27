@@ -97,16 +97,17 @@ def test_other_decks_keep_the_model_as_written(tmp_path, deck_name, model, param
     ids=["simplified", "no_simplify"],
 )
 def test_cmos5l_folds_the_two_spellings_of_one_rf_card(tmp_path, deck_vars, expected):
-    """The RF cards fold even when a capacitor shares the first card's number."""
+    """A capacitor and a listed subcircuit sharing M1's number still count."""
     cards = (
         _card("rfnmos")
         + _card("sg13_lv_nmos", " rfmode=1", name="M2")
         + "C1 p m 74f cap_cmim\n"
+        + "X1 p m pdk__res\n"
     )
 
     counts = _census_of(tmp_path, cards, deck_vars=deck_vars)
 
-    assert counts == {"CAP_CMIM": 1, "RFNMOS": expected}
+    assert counts == {"CAP_CMIM": 1, "PDK__RES": 1, "RFNMOS": expected}
 
 
 @pytest.mark.parametrize(

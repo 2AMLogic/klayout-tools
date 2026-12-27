@@ -36,6 +36,8 @@ from ._provenance import explicit_deck_options
 from ._report_verify import get_path
 from .lvs import _label_layers_echo
 from .lvs_abstract_cells import _layout_abstraction_echo
+from .lvs_composite_reference import FIELD as VERILOG_FIELD
+from .lvs_composite_report import conversion_echo
 from .lvs_ignore_devices import ignore_devices_echo
 from .lvs_options_echo import options_echo
 from .lvs_pin_options import PIN_OPTION_KEYS, parse_layout_pin_options
@@ -91,13 +93,17 @@ def _staged_file(path: Any, root: str) -> Any:
 
 
 def _conversion(echoed: Any, root: str) -> dict[str, Any]:
-    """``reference_conversion`` with its pin-order files as real paths."""
+    """``reference_conversion`` with its input files as real paths."""
     if not isinstance(echoed, dict):
         return {}
-    files = echoed.get("pin_order_files")
-    if not isinstance(files, list):
-        return dict(echoed)
-    return {**echoed, "pin_order_files": [_staged_file(f, root) for f in files]}
+    return {
+        **echoed,
+        **{
+            key: [_staged_file(f, root) for f in echoed[key]]
+            for key in ("pin_order_files", VERILOG_FIELD)
+            if isinstance(echoed.get(key), list)
+        },
+    }
 
 
 def expected_echo(runner_request: dict[str, Any], root: str) -> dict[str, Any]:
@@ -131,12 +137,19 @@ def expected_echo(runner_request: dict[str, Any], root: str) -> dict[str, Any]:
         os.path.realpath(os.path.join(root, rel))
         for rel in reference.get("pin_order_files") or ()
     ]
-    conversion = _reference_conversion_echo(
+    echo = _reference_conversion_echo(
         reference.get("form", "plain-element"),
         reference,
         files,
         source_cards=opts.source_cards,
-    ).get("reference_conversion")
+    )
+    if reference.get(VERILOG_FIELD):
+        verilog = [
+            os.path.realpath(os.path.join(root, rel))
+            for rel in reference[VERILOG_FIELD]
+        ]
+        echo = conversion_echo(echo, reference, verilog, files)
+    conversion = echo.get("reference_conversion")
     return {
         "fields": fields,
         "reference_top": reference["top"],
