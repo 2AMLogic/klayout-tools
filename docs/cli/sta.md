@@ -1556,10 +1556,9 @@ accepted anything:
 ### 1. Name correlation (before `read_spef`)
 
 - `nets_annotated`/`nets_total` — SPEF-side: how many of the SPEF's own
-  declared net names exist in the linked design (`get_nets -quiet` per
-  name). Flat extraction also emits intra-standard-cell nodes the
-  gate-level design never has, so this ratio is expected to sit below 1
-  even on a perfectly-correlated run.
+  declared net names exist in the linked design. Flat extraction also emits
+  intra-standard-cell nodes the gate-level design never has, so this ratio
+  is expected to sit below 1 even on a perfectly-correlated run.
 - `design_nets_annotated`/`design_nets_total` — design-side **name-match
   count**: how many eligible linked nets are named by the SPEF. A confirmed
   internal net with no pins or just one instance output, and no port, is excluded
@@ -1583,9 +1582,16 @@ accepted anything:
 only.** Read `annotation_complete` (the four-check verdict below) instead; it
 is what `klt signoff`'s opt-in `require_annotation_complete` evidence key
 gates on ([`signoff.md`](signoff.md)). The pair is measured *before*
-`read_spef`, using `get_nets` — a different name resolver than the SPEF
-reader's own. It answers "does the SPEF name the nets this design has", not
-"did `read_spef` accept them". The three checks below answer the latter.
+`read_spef`: the linked design is enumerated once per corner with
+`get_nets -quiet *`, and every name — SPEF-side and design-side alike — is
+matched exactly against each net's `get_full_name`. That is one OpenSTA
+query per corner however many names the SPEF declares. Before issue #11351
+each SPEF name was its own `get_nets` pattern search over the whole linked
+design, and a caller reported a 108 MB, 80,000-net SPEF on a 660,000-instance
+DEF whose first corner never reached `read_spef` within 1,700 s. The check
+is still a different name resolver than the SPEF reader's own. It answers
+"does the SPEF name the nets this design has", not "did `read_spef` accept
+them". The three checks below answer the latter.
 
 ### 2. Reader warnings (during `read_spef`)
 
