@@ -298,6 +298,51 @@ def input_hash_check(
     return check
 
 
+#: Issue #11243: the ``reason`` on a ``provenance.input.content_hash`` row whose
+#: recorded hash could not be re-derived because the report alone names no
+#: path for its input, on the verb that also takes that input as a positional
+#: argument beside ``--check``. ``klt extract``'s ``netlist_sha256`` row says
+#: the same for the netlist (``supply --netlist FILE``).
+_POSITIONAL_INPUT_REASON = (
+    "report records no path that resolves from here for its input; "
+    "supply the layout as the positional <file> beside --check to verify "
+    "this hash"
+)
+
+
+def positional_input_hash_check(
+    field: str,
+    expected: str | None,
+    echoed: Any,
+    report_path: str,
+    *,
+    override: str | None = None,
+    hasher: Callable[[str | None], str | None] = sha256_file,
+) -> dict[str, Any]:
+    """One :func:`~klayout_tools._report_verify.hash_check` entry for an input
+    the verb also accepts as a positional argument beside ``--check``
+    (``klt extract``'s ``<file>``, issue #2699), with a ``reason`` when the
+    report alone cannot locate that input (issue #11243).
+
+    ``echoed`` resolves exactly as it would in the caller's own inline
+    ``hash_check``, so ``expected``/``actual``/``match`` are unchanged. When
+    that resolves to no path -- a ``scope: "external"``/``"absent"`` echo or
+    no field, or a repo-scoped echo whose report sits outside every checkout
+    -- the recorded hash could not be compared at all, so the row says which
+    argument completes the check:
+    :func:`~klayout_tools._report_verify.build_input_check_result` marks it
+    ``unverifiable`` and the ``--format text`` heading prints the ``reason``
+    (issue #10946). Without a recorded hash the row is ``drifted`` and carries
+    nothing: no argument would make it match. With an ``override``, or any
+    resolved path, the hash was compared and the entry is the plain one.
+    """
+    path = resolve_committed_path(echoed, report_path=report_path, override=override)
+    check = hash_check(field, expected, hasher(path))
+    if path is None and expected is not None:
+        check["reason"] = _POSITIONAL_INPUT_REASON
+    return check
+
+
 def deck_not_found_entry(
     recorded: str, name: Any, *, override: bool = False, resolved: str | None = None
 ) -> dict[str, Any]:

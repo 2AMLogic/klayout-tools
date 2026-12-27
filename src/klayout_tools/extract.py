@@ -166,6 +166,7 @@ from ._report_verify import (
     resolve_committed_path,
 )
 from ._report_verify import load_committed_report as _load_committed_report
+from ._report_verify_hints import positional_input_hash_check
 from .build_identity import require_supported_klayout
 from .decks import (
     DiodeDevice,
@@ -2865,9 +2866,11 @@ def check_extract_report(
     """Verify layout, deck (or runset), and raw netlist hashes without extraction.
 
     Explicit paths win; see :func:`resolve_committed_path` and ``docs/cli/extract.md``.
-    A netlist without a recorded digest is disclosed and leaves the verdict intact,
-    unless ``netlist_path`` named a file: nothing was compared, so that is
-    ``unverifiable`` (exit 4) unless a check drifts, as for an unavailable file.
+    An input the report alone cannot locate says to pass it as the positional
+    ``<file>`` (issue #11243). A netlist without a recorded digest is disclosed
+    and leaves the verdict intact, unless ``netlist_path`` named a file: nothing
+    was compared, so that is ``unverifiable`` (exit 4) unless a check drifts, as
+    for an unavailable file.
     """
     committed = _load_committed_report(report_path, ExtractError)
     # Issue #11236: a report made with `--parasitics-file` also verifies that
@@ -2875,16 +2878,13 @@ def check_extract_report(
     # deck row compares the file (which *is* the deck) instead.
     deck_row, file_row = _coefficient_file_checks(committed, report_path=report_path)
     checks = [
-        hash_check(
+        positional_input_hash_check(
             "provenance.input.content_hash",
             get_path(committed, ("provenance", "input", "content_hash")),
-            content_hash(
-                resolve_committed_path(
-                    committed.get("file"),
-                    report_path=report_path,
-                    override=input_path,
-                )
-            ),
+            committed.get("file"),
+            report_path,
+            override=input_path,
+            hasher=content_hash,
         ),
         deck_row
         if deck_row is not None

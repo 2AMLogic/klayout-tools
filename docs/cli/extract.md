@@ -11853,7 +11853,11 @@ recorded `provenance.input.content_hash` (the deck hash is unaffected), so a fil
 resolves against the current directory. Without it nothing changes: the
 `file`/`layout` field is resolved exactly as described above, and an
 external-scope report still reports `actual: null` / the clean "no field to
-rerun" error.
+rerun" error. Cheap mode does say how to complete the check (issue #11243):
+when the report cannot locate its input and no `<file>` was passed, the
+`provenance.input.content_hash` row carries a `reason` naming the positional
+`<file>`, and text output prints it under the `[UNVERIFIABLE]` heading. Once
+that hash is compared — matched or drifted — the row carries no `reason`.
 
 ### Cheap mode (default)
 
@@ -11899,6 +11903,11 @@ directory for a relative string). For a moved or external output, pass
 `--no-netlist` reports and older reports without a raw netlist digest get a
 `netlist_sha256` row with `status: "not_checked"`, `match: false`, and a
 `reason` explaining the omission. Text output labels it `[NOT CHECKED]`.
+A layout the report cannot locate from here gets the same kind of `reason`
+on its `provenance.input.content_hash` row, saying to pass the layout as the
+positional `<file>` beside `--check` (issue #11243); text output prints it
+under `[UNVERIFIABLE]`, and it is absent when a `<file>` was passed or the
+report's own path resolved, whether the hash then matches or drifts.
 The layout and deck determine the verdict in these cases — unless you passed
 `--netlist FILE`. That file was named to be verified and nothing was compared
 against it, so the `reason` also says the report records no digest to compare

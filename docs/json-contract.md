@@ -3574,6 +3574,16 @@ All eight share one contract:
   the recorded `content_hash`/`layout_sha256`, so a file that disagrees
   reports `drifted`. With no explicit input the behaviour is unchanged
   (additive; no `schema_version` bump, no new response field).
+- **`klt extract --check` says when its input needs that explicit input
+  (issue #11243).** When the committed report's `file` resolves to no path
+  (a `scope: "external"`/`"absent"` entry, no field, or a repo-scoped entry
+  whose report sits outside every checkout), no `<file>` was passed and an
+  input hash was recorded, the `provenance.input.content_hash` entry is the
+  `unverifiable` one and gains an additive, optional `reason` naming the
+  positional `<file>`, which `--format text` prints. `status`, the exit
+  code and `expected`/`actual`/`match` are unchanged, and the key is absent
+  on a compared row (match or drift), under an explicit input, and when no
+  input hash was recorded. See [`cli/extract.md`](cli/extract.md).
 - **An unresolvable input path is named, not silently `null` (issues #2595
   for `lvs`, #6466 for `drc`, #6655 for `erc`).** A
   committed report that echoes an input back exactly

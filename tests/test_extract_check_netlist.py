@@ -114,6 +114,85 @@ def test_unchecked_netlist_explained_in_both_formats(
     assert result["checks"][2] == row
 
 
+_INPUT_HINT = "supply the layout as the positional <file> beside --check"
+
+
+@pytest.mark.parametrize("location", ["outside", "unplaced"])
+def test_unlocatable_input_says_to_pass_the_layout(
+    tmp_path, capsys, monkeypatch, location
+):
+    """The input row names its override, as the netlist row does (issue #11243).
+
+    ``outside``: the layout sits in no checkout, so ``file`` is ``external``.
+    ``unplaced``: ``file`` is repo-scoped, but the report moved out of it.
+    """
+    root = tmp_path / "checkout"
+    if location == "unplaced":
+        _repo(root)
+    else:
+        root.mkdir()
+    gds = _layout(root)
+    saved = _commit_report(root, capsys, gds)
+    if location == "unplaced":
+        saved = saved.rename(tmp_path / "report.json")
+    report = json.loads(saved.read_text())
+    assert report["file"]["scope"] == ("repo" if location == "unplaced" else "external")
+    recorded = report["provenance"]["input"]["content_hash"]
+    monkeypatch.chdir(tmp_path)
+    args = ["extract", "--check", str(saved)]
+
+    assert main([*args, "--format", "json"]) == 4
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "unverifiable"
+    row = result["checks"][0]
+    assert row["field"] == "provenance.input.content_hash"
+    assert row["status"] == "unverifiable"
+    assert (row["expected"], row["actual"], row["match"]) == (recorded, None, False)
+    assert _INPUT_HINT in row["reason"]
+    assert main([*args, "--format", "text"]) == 4
+    assert (
+        "  [UNVERIFIABLE] provenance.input.content_hash\n"
+        f"      reason:   {row['reason']}\n"
+    ) in capsys.readouterr().out
+
+    netlist = root / "layout" / "digital" / "block.spice"
+    args += [gds, "--netlist", str(netlist)]
+    assert main([*args, "--format", "json"]) == 0
+    assert json.loads(capsys.readouterr().out)["checks"][0] == {
+        "field": "provenance.input.content_hash",
+        "expected": recorded,
+        "actual": recorded,
+        "match": True,
+    }
+    assert main([*args, "--format", "text"]) == 0
+    assert _INPUT_HINT not in capsys.readouterr().out
+
+
+def test_locatable_or_unrecorded_input_carries_no_hint(tmp_path, capsys, monkeypatch):
+    root = _repo(tmp_path / "checkout")
+    gds = _layout(root)
+    saved = _commit_report(root, capsys, gds)
+    monkeypatch.chdir(tmp_path)
+    args = ["extract", "--check", str(saved), "--format", "json"]
+
+    assert main(args) == 0
+    row = json.loads(capsys.readouterr().out)["checks"][0]
+    assert row["match"] is True and "reason" not in row
+    Path(gds).write_bytes(b"changed layout")
+    assert main(args) == 3
+    row = json.loads(capsys.readouterr().out)["checks"][0]
+    assert row["match"] is False and "reason" not in row
+
+    # No recorded hash: no argument could complete the check, so no hint.
+    report = json.loads(saved.read_text())
+    del report["provenance"]["input"]["content_hash"]
+    report["file"] = {"path": None, "scope": "external"}
+    saved.write_text(json.dumps(report))
+    assert main(args) == 3
+    row = json.loads(capsys.readouterr().out)["checks"][0]
+    assert row["match"] is False and "reason" not in row
+
+
 def test_deck_drift_wins_over_an_uncompared_netlist_override(
     tmp_path, capsys, monkeypatch
 ):
