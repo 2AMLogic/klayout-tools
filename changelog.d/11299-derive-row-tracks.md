@@ -11,8 +11,9 @@
   Clearance follows width: sky130 `m1.3ab` / `m2.3ab` (0.28 um over 3 um) and
   gf180mcu `M1.2b` / `M2.2b` (0.30 um over 10 um in length and width) replace
   the plain space, which the curated decks list as unmodelled. Distances round
-  up to whole DBU, a scale that cannot express the fixed via is
-  `unsupported_scale`, and obstacles owned by another net or null, and other
-  nets' terminal access boxes, block on their own layer while same-net
-  geometry passes. See
+  up to whole DBU. Tracks place wire, pad and cut vertices on the 5 nm grid.
+  Incompatible scales and exact width overrides raise named errors.
+  Foreign and unowned metal, including terminal boxes, blocks by its physical
+  union. A routed net may join its own metal or reuse an exactly coincident
+  cut. Every distinct cut must keep cut spacing. See
   `docs/design/cmos-row-contract.md`.

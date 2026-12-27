@@ -179,8 +179,8 @@ def test_obstacle_clearance_follows_the_wide_metal_threshold(pdk, metal, cases):
 @pytest.mark.parametrize(
     "pdk,widths",
     [
-        ("sky130", [(3000, 140), (3001, 280)]),  # a met1 wire over 3 um is huge_m1
-        ("gf180mcu", [(10000, 230), (10001, 300)]),  # Metal1 over 10 um is wide
+        ("sky130", [(3000, 140), (3010, 280)]),  # a met1 wire over 3 um is huge_m1
+        ("gf180mcu", [(10000, 230), (10010, 300)]),  # Metal1 over 10 um is wide
     ],
 )
 def test_a_wide_grid_wire_keeps_the_wide_metal_space(pdk, widths):
@@ -461,3 +461,21 @@ def test_geometry_input_raises_a_named_error(pdk):
         with pytest.raises(RowError) as exc:
             build(pdk, **overrides)
         assert exc.value.code == code, overrides
+
+
+@pytest.mark.parametrize("pdk", FAMILIES)
+def test_access_centres_snap_inside_the_terminal_or_remain_unreachable(pdk):
+    metal = FAMILIES[pdk]["layers"][0]
+    access = [
+        {"net": "Z", "layer": metal, "box_dbu": box}
+        for box in (
+            [1000, 1000, 1105, 1205],
+            [1100, 1100, 1220, 1320],
+            [1701, 1101, 1704, 1104],
+        )
+    ]
+    grid = build(pdk, net="Z", access=access)
+    # Midpoints at 1052.5 and 1102.5 DBU tie between two legal centres.
+    assert grid["access"][0]["nodes"] == [points(grid)[(metal, 1050, 1100)]]
+    assert grid["access"][1]["nodes"] == []  # closer than one pitch
+    assert grid["access"][2]["nodes"] == []  # no interior on-grid centre

@@ -11,12 +11,13 @@ Model
 -----
 * **Wire.** ``width`` is the plain minimum (sky130 ``m1.1`` / ``m2.1``,
   gf180mcu ``M1.1`` / ``M2.1``); a caller may ask for more.
-* **Space by width.** A shape is *wide* when its shorter side is over the
+* **Space by width.** A rectangle is *wide* when its shorter side is over the
   family threshold -- sky130 3 um (``huge_m1 = m1.sized(-1.5).sized(1.5)``: a
   shape eroded by 1.5 um per side survives), gf180mcu 10 um (length and
   width) -- and the wide-metal space (sky130 ``m1.3ab`` / ``m2.3ab``, gf180mcu
   ``M1.2b`` / ``M2.2b``) replaces the plain one when **either** shape is wide.
-  A shape exactly at the threshold erodes away, so it is not wide.
+  The opening acts on the union of the blocking metal. A rectangle exactly
+  at the threshold erodes away.
 * **Landing pad.** The fixed via square grown on **all four sides** by the
   largest enclosure-family value on that metal: sky130 ``via.5a`` / ``m2.5``
   (0.085 um on two adjacent edges) over ``via.4a`` / ``m2.4`` (0.055 um);
@@ -29,8 +30,10 @@ Model
   space``: any two adjacent tracks clear each other with wires or pads, on
   either metal and in either direction.
 * **Rounding.** Every rule distance rounds **up** to whole DBU, so no
-  clearance or enclosure is ever below its rule. The via has a fixed size,
-  so a scale that cannot express it exactly is rejected.
+  clearance or enclosure is ever below its rule. Vertex positions must
+  also lie on the PDK manufacturing grid. The cut fixes the common centre
+  lattice for the two wires and pads. Default widths and pitch round up to
+  fit it, and an incompatible exact width or scale raises a named error.
 * **Not modelled.** Minimum area over a routed path (cited for the router),
   same-net merging, via arrays, and every rule of any other layer.
 """
@@ -88,9 +91,9 @@ class LayerRules:
     wide_threshold: Fraction
     pad: int
 
-    def gap(self, extent_dbu: int, other_dbu: int) -> int:
-        """Space between two same-layer shapes with these shorter-side sizes."""
-        if extent_dbu > self.wide_threshold or other_dbu > self.wide_threshold:
+    def gap(self, extent_dbu: int, other_dbu: int = 0) -> int:
+        """Minimum space imposed by either metal shape's shorter side."""
+        if max(extent_dbu, other_dbu) > self.wide_threshold:
             return self.wide_space
         return self.space
 
@@ -103,6 +106,7 @@ class ResolvedRules:
     via: int
     via_space: int
     pitch: int
+    grid_step: int
     refs: list[RuleRef]
 
 
@@ -135,6 +139,7 @@ class RowRuleFamily:
     via_layer: tuple[int, int]
     via_size: _Rule
     via_space: _Rule
+    grids: tuple[_Rule, ...]
 
 
 _SKY130 = RowRuleFamily(
@@ -188,6 +193,12 @@ _SKY130 = RowRuleFamily(
     via_layer=(68, 44),
     via_size=_Rule("via.1a", _SKY130_MR, deck="via.width.1", note="fixed size"),
     via_space=_Rule("via.2", _SKY130_MR, deck="via.space.1"),
+    # One native rule ID and grid for all three layers.
+    grids=(
+        _Rule(
+            "x.1b", _SKY130_LYDRC, deck="via.ongrid.1", note="M1, M2 and via vertices"
+        ),
+    ),
 )
 
 _GF180MCU = RowRuleFamily(
@@ -255,6 +266,10 @@ _GF180MCU = RowRuleFamily(
     via_layer=(35, 0),
     via_size=_Rule("V1.1", _GF_VIA_CSV, deck="via1.width.1", note="fixed size"),
     via_space=_Rule("V1.2a", _GF_VIA_CSV, deck="via1.space.1"),
+    grids=tuple(
+        _Rule(f"{stem}_OFFGRID", f"{_GF_RUNSET}/geom.rb", deck=f"{stem}.ongrid.1")
+        for stem in ("metal1", "metal2", "via1")
+    ),
 )
 
 #: The families a row grid can be derived for, keyed by deck name.
@@ -267,22 +282,30 @@ def to_dbu(value: Fraction, dbu: Fraction) -> int:
 
 
 def _deck_value(
-    rule: _Rule, deck: Mapping, nominal: Fraction, square: bool
+    rule: _Rule,
+    deck: Mapping,
+    nominal: Fraction,
+    *,
+    square: bool = False,
+    grid: bool = False,
 ) -> Fraction:
     found = deck.get(rule.deck)
-    raw = (
-        None
-        if found is None
-        else found.area_min_dbu2
-        if square
-        else found.threshold_dbu
+    if found is not None:
+        if grid:
+            if (
+                found.check == "ongrid"
+                and found.grid_um is not None
+                and found.grid_um > 0
+            ):
+                return Fraction(str(found.grid_um))
+        else:
+            raw = found.area_min_dbu2 if square else found.threshold_dbu
+            if raw is not None:
+                return Fraction(raw) * nominal ** (2 if square else 1)
+    raise RowError(
+        "deck_rule_mismatch",
+        f"Curated deck rule {rule.deck!r} for {rule.id} lacks its dimension",
     )
-    if raw is None:
-        raise RowError(
-            "deck_rule_mismatch",
-            f"Curated deck rule {rule.deck!r} for {rule.id} is missing",
-        )
-    return Fraction(raw) * nominal ** (2 if square else 1)
 
 
 def _values(family: RowRuleFamily, pdk: str) -> dict[_Rule, Fraction]:
@@ -303,14 +326,28 @@ def _values(family: RowRuleFamily, pdk: str) -> dict[_Rule, Fraction]:
             if rule.value is not None:
                 out[rule] = Fraction(rule.value)
             else:
-                out[rule] = _deck_value(rule, deck, nominal, rule is metal.area)
-    for rule in (family.via_size, family.via_space):
-        out[rule] = _deck_value(rule, deck, nominal, False)
+                out[rule] = _deck_value(rule, deck, nominal, square=rule is metal.area)
+    for rule in (family.via_size, family.via_space, *family.grids):
+        out[rule] = _deck_value(rule, deck, nominal, grid=rule in family.grids)
     return out
 
 
+def _round_up(value: int, step: int) -> int:
+    return value + (-value % step)
+
+
+def _aligned_width(minimum: int, step: int, via: int) -> int:
+    """Smallest width whose two edges share the fixed cut's centre lattice."""
+    width = _round_up(minimum, step)
+    # The lower edge is centre - width // 2 for both wires and cuts. Adding
+    # one grid step switches the parity of the span in manufacturing steps.
+    if (width // 2 - via // 2) % step:
+        width += step
+    return width
+
+
 def _widths(
-    raw: object, roles: Mapping[str, str], minimums: dict[str, int]
+    raw: object, roles: Mapping[str, str], minimums: dict[str, int], step: int, via: int
 ) -> dict[str, int]:
     """Requested wire widths by role; absent metals fall back to the rule minimum."""
     if raw is None:
@@ -327,11 +364,16 @@ def _widths(
                 "unsupported_layer",
                 f"wire_width_dbu layer {layer!r} is not one of {sorted(roles)}",
             )
-        if type(value) is not int or value < minimums[role]:
+        if (
+            type(value) is not int
+            or value < minimums[role]
+            or _aligned_width(value, step, via) != value
+        ):
             raise RowError(
                 "invalid_width",
                 f"wire_width_dbu[{layer!r}] must be an integer DBU width of at "
-                f"least {minimums[role]}",
+                f"least {minimums[role]} whose edges align with the fixed cut "
+                "on the manufacturing grid",
             )
         out[role] = value
     return out
@@ -372,6 +414,8 @@ def _refs(
             add(metal.area, to_dbu(values[metal.area], dbu * dbu))
     add(family.via_size, via)
     add(family.via_space, via_space)
+    for rule in family.grids:
+        add(rule, (values[rule] / dbu).numerator)
     return refs
 
 
@@ -395,19 +439,21 @@ def resolve_row_rules(
     """
     values = _values(family, pdk)
     via_um = values[family.via_size]
-    if via_um % dbu:
+    # For a reduced grid/DBU ratio p/q, on-grid integer vertices are multiples of p.
+    step = math.lcm(*((values[r] / dbu).numerator for r in family.grids))
+    if via_um % (step * dbu):
         raise RowError(
             "unsupported_scale",
             f"{family.via_size.id} fixes the via at {float(via_um):g} um, which is "
-            f"not a whole number of DBU at dbu_um={float(dbu):g}",
+            f"not representable on the manufacturing grid at dbu_um={float(dbu):g}",
         )
     via = int(via_um / dbu)
     via_space = to_dbu(values[family.via_space], dbu)
     minimums = {
-        role: to_dbu(values[metal.width], dbu)
+        role: _aligned_width(to_dbu(values[metal.width], dbu), step, via)
         for role, metal in zip(_METALS, family.metals, strict=True)
     }
-    requested = _widths(wire_width_dbu, roles, minimums)
+    requested = _widths(wire_width_dbu, roles, minimums, step, via)
     layers = {}
     for role, metal in zip(_METALS, family.metals, strict=True):
         width = requested.get(role, minimums[role])
@@ -418,16 +464,17 @@ def resolve_row_rules(
             space=to_dbu(values[metal.space], dbu),
             wide_space=to_dbu(values[metal.wide], dbu),
             wide_threshold=Fraction(metal.wide_threshold) / dbu,
-            pad=max(width, via + 2 * enclosure),
+            pad=max(width, via + 2 * _round_up(enclosure, step)),
         )
     pitch = max(
         via + via_space,
-        *(layer.pad + layer.gap(layer.pad, layer.pad) for layer in layers.values()),
+        *(layer.pad + layer.gap(layer.pad) for layer in layers.values()),
     )
     return ResolvedRules(
         layers,
         via,
         via_space,
-        pitch,
+        _round_up(pitch, step),
+        step,
         _refs(family, values, dbu, variant, layers, via, via_space),
     )

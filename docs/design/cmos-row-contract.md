@@ -144,15 +144,18 @@ cut, with `net` null for an unowned obstruction. Layers are named as the deck
 names them: `met1.drawing`, `met2.drawing`, `via.drawing`; `Metal1`, `Metal2`,
 `Via1`. `net` names the net being routed. An access box is metal owned by its
 net, so it blocks every other net on its own layer exactly as an obstacle does,
-and need not be repeated in `obstacles`. Obstacles and access boxes owned by
-`net` do not block; omit `net` and all of them block. `wire_width_dbu` overrides
-the wire width per layer name, at least the rule minimum.
+and need not be repeated in `obstacles`. The routed net may join its existing
+metal and reuse an exactly coincident cut. Every distinct cut must meet cut
+spacing regardless of ownership. Omitting `net` makes all entries block.
+`wire_width_dbu` sets an exact width per layer name.
 
 The result is JSON-serializable and depends only on the input sets. `xs` and
-`ys` are the track coordinates: access-box centres first, then a uniform grid
-centred on the box, each at least `pitch_dbu` from the next. `nodes` lists
-`{id, layer, x_dbu, y_dbu}` for every crossing whose wire square lies inside the
-box and clears every blocking obstacle on its layer. `wire_edges` lists `{a, b}`
+`ys` are track coordinates. Each access box gets its nearest aligned centre
+candidate within the wire bounds and strictly inside the box, if one exists.
+Candidates at lower coordinates take priority when two are closer than
+`pitch_dbu`. A uniform grid centred on the cell fills the remaining space.
+`nodes` lists `{id, layer, x_dbu, y_dbu}` for every crossing whose wire square
+lies inside the box and clears every blocking obstacle on its layer. `wire_edges` lists `{a, b}`
 between adjacent nodes whose wire rectangle is legal as well. `via_edges` lists
 `{lower, upper}` at the crossings where both landing pads and the cut are legal.
 `access` repeats each entry with the nodes strictly inside its box, in input
@@ -176,13 +179,21 @@ scale (`resolve_row_rules`); `build_row_grid` adds the geometry:
 - Spacing depends on width. When either the grid shape or the obstacle is wider
   than the family threshold (sky130 3 µm, `m1.3ab` / `m2.3ab`; gf180mcu 10 µm in
   both length and width, `M1.2b` / `M2.2b`), the wide-metal space replaces the
-  plain one. A shape exactly at the threshold is not wide.
-- Every rule distance rounds up to whole DBU, so no clearance or enclosure is
-  below its rule. The via has a fixed size, so a scale that cannot express it
-  exactly is `unsupported_scale`.
-- Wires on different metals never connect; via edges are the only M1–M2 links.
-  Same-net geometry does not block, and the grid makes no claim about the
-  merged same-net shape beyond the grid shape's own legality.
+  plain one. The width test acts on the union of foreign and unowned metal on
+  each layer, including terminals. Abutting or overlapping tiles give the
+  same clearance as their union. A rectangle exactly at the threshold uses
+  ordinary spacing.
+- Both families require vertices on a 0.005 µm manufacturing grid. For a track
+  coordinate `c` and a wire, pad or cut side `s`, the two edges are
+  `c - s // 2` and `c - s // 2 + s`. The fixed cut sets the allowed centres.
+  Default widths, enclosure and pitch round up far enough to keep every
+  vertex on-grid in integer DBU. In `rules`, an OFFGRID rule's `value_dbu`
+  gives the smallest positive integer DBU step on that physical grid.
+  A requested width must meet the minimum and place both edges on-grid at
+  those centres. An incompatible width raises `invalid_width`. A scale
+  that cannot represent the fixed cut raises `unsupported_scale`.
+- Via edges are the only M1–M2 links. Routing may join same-net metal. The
+  router checks the resulting merged shape.
 - Minimum area (`m1.6`, `m2.6`), same-net merging and via arrays are cited or
   named but left to the router. Access, obstacles and widths on any other layer
   are `unsupported_layer`, never ignored.
@@ -207,10 +218,10 @@ propagate as ordinary Python exceptions.
 | `unsupported_variant` | A PDK variant outside the family's supported list. |
 | `invalid_geometry` | A box that is not four integer DBU with positive area inside the cell box, or an access or obstacle entry that is not an object. |
 | `invalid_net` | An empty net name where one is required. |
-| `invalid_width` | A requested wire width below the rule minimum or not an integer DBU value. |
+| `invalid_width` | A requested wire width is below minimum, non-integer, or incompatible with the cut centre and manufacturing grid. |
 | `unsupported_layer` | An access entry, obstacle or width on a layer other than the two metals and the cut. |
 | `unsupported_scale` | A DBU scale that cannot express the fixed via size exactly. |
-| `no_room` | A cell box too small for one wire on an axis. |
+| `no_room` | A cell axis has no aligned track where the wire widths fit. |
 | `deck_rule_mismatch` | A curated deck rule the grid reads is missing from the deck. |
 
 The reusable [sky130 fixture](../../tests/data/cmos_row/sky130.spice) and

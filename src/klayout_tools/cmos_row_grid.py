@@ -10,10 +10,10 @@ docs/design/cmos-row-contract.md; the rules and the pitch they give are
 
 Model
 -----
-* **Tracks.** ``xs`` and ``ys`` are the track coordinates: access-box centres
-  first, then a uniform grid centred on the cell box, each at least the
-  rule pitch from the next. Both axes share that pitch, so any two adjacent
-  tracks clear each other with wires or landing pads.
+* **Tracks.** ``xs`` and ``ys`` put wire, pad and cut vertices on the
+  manufacturing grid. Tracks nearest access-box centres take priority. A
+  uniform grid centred on the cell fills the gaps, with at least one rule
+  pitch between tracks on either axis.
 * **Wire.** A node's footprint is its ``width x width`` square and a wire edge
   is the rectangle between two adjacent nodes. Each must lie inside the bounds
   and clear every blocking obstacle on its own layer.
@@ -22,8 +22,9 @@ Model
 * **Obstacles.** A conductor owned by another net, or with ``net: null``,
   blocks on its own layer only (M1, M2 or the cut). An access box is a
   conductor owned by its net, so another net's terminal blocks the same way.
-  Same-net geometry never blocks; the grid makes no claim about the merged
-  same-net shape beyond the grid shape's own legality.
+  Metal clearance follows the union of the blocking boxes. Same-net metal
+  passes. Every distinct cut must clear the candidate cut, even on the same
+  net. An exactly coincident cut may be reused by its owner.
 * **Crossings.** Wires on different metals never connect; the only M1-M2
   links are via edges.
 * **Not enforced.** Minimum area over a routed path (cited, for the router),
@@ -34,16 +35,16 @@ Model
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
-from functools import partial
 from typing import TypedDict
 
 from .cmos_row import RowError
+from .cmos_row_clearance import Box as _Box
+from .cmos_row_clearance import Obstacle, RowClearance
 from .cmos_row_rules import (
     ROW_RULE_FAMILIES,
-    LayerRules,
     ResolvedRules,
     RowRuleFamily,
     RuleRef,
@@ -53,7 +54,6 @@ from .decks import get_layer_names
 
 SCHEMA_VERSION = "klt.cmos_row.grid/1"
 _ROLES = ("m1", "m2", "via")
-_Box = tuple[int, int, int, int]
 
 
 class GridNode(TypedDict):
@@ -110,13 +110,6 @@ class _Access:
     net: str
     role: str
     box: _Box
-
-
-@dataclass(frozen=True)
-class _Obstacle:
-    role: str
-    box: _Box
-    net: str | None
 
 
 def _box(raw: object, label: str, bounds: _Box | None = None) -> _Box:
@@ -181,14 +174,14 @@ def _access(
 
 def _obstacles(
     entries: Sequence[Mapping], roles: dict[str, str], bounds: _Box
-) -> list[_Obstacle]:
+) -> list[Obstacle]:
     out = []
     for index, entry in enumerate(entries):
         label = f"obstacles[{index}]"
         if not isinstance(entry, Mapping):
             raise RowError("invalid_geometry", f"{label} must be an object")
         out.append(
-            _Obstacle(
+            Obstacle(
                 role=_role(entry.get("layer"), roles, f"{label}.layer", _ROLES),
                 box=_box(entry.get("box_dbu"), f"{label}.box_dbu", bounds),
                 net=_owner(entry.get("net"), f"{label}.net"),
@@ -198,40 +191,40 @@ def _obstacles(
 
 
 def _axis(
-    low: int, high: int, pitch: int, inset: tuple[int, int], centres: Sequence[int]
+    low: int,
+    high: int,
+    rules: ResolvedRules,
+    inset: tuple[int, int],
+    access_spans: Sequence[tuple[int, int]],
 ) -> list[int]:
-    """Track coordinates on one axis, each at least ``pitch`` from the next.
-
-    Access centres go first, nearest-free; a uniform grid centred on the bounds
-    fills the gaps, so the result depends only on the set of centres.
-    """
+    """Give terminals first choice of aligned tracks, then fill at the rule pitch."""
+    step, pitch = rules.grid_step, rules.pitch
+    phase = (rules.via // 2) % step  # centre - cut // 2 is an on-grid vertex
     lo, hi = low + inset[0], high - inset[1]
+    lo += (phase - lo) % step
+    hi -= (hi - phase) % step
     if lo > hi:
-        raise RowError(
-            "no_room",
-            f"bounds_dbu spans {high - low} DBU on this axis; a wire needs at "
-            f"least {inset[0] + inset[1]} DBU of it",
-        )
+        raise RowError("no_room", f"No aligned wire fits between {low} and {high} DBU")
+
+    def nearest(left: int, right: int) -> int:
+        midpoint = (left + right) // 2
+        below = midpoint - (midpoint - phase) % step
+        # Compare to the exact (possibly half-DBU) midpoint; ties go lower.
+        coordinate = below if left + right - 2 * below <= step else below + step
+        return min(max(coordinate, lo), hi)
+
+    centres = set()
+    for left, right in access_spans:
+        centre = nearest(left, right)
+        if left < centre < right:
+            centres.add(centre)
     kept: list[int] = []
-
-    def fits(coordinate: int) -> bool:
-        return lo <= coordinate <= hi and all(
-            abs(coordinate - k) >= pitch for k in kept
-        )
-
-    for centre in sorted(set(centres)):
-        if fits(centre):
+    for centre in sorted(centres):
+        if not kept or centre - kept[-1] >= pitch:
             kept.append(centre)
-    mid = (low + high) // 2
-    reach = 0
-    while True:
-        uniform = (mid,) if reach == 0 else (mid - reach * pitch, mid + reach * pitch)
-        for coordinate in uniform:
-            if fits(coordinate):
-                kept.append(coordinate)
-        if mid + reach * pitch > hi and mid - reach * pitch < lo:
-            return sorted(kept)
-        reach += 1
+    mid = nearest(low, high)
+    uniform = range(lo + (mid - lo) % pitch, hi + 1, pitch)
+    return sorted(kept + [c for c in uniform if all(abs(c - k) >= pitch for k in kept)])
 
 
 def _inside(rect: _Box, bounds: _Box) -> bool:
@@ -241,26 +234,6 @@ def _inside(rect: _Box, bounds: _Box) -> bool:
         and rect[2] <= bounds[2]
         and rect[3] <= bounds[3]
     )
-
-
-def _gap(layer: LayerRules | None, extent_dbu: int, side_dbu: int) -> int:
-    """Space from a shape of ``extent_dbu`` to an obstacle of ``side_dbu``.
-
-    ``layer`` is None for the cut, which has no wide-metal rule.
-    """
-    return extent_dbu if layer is None else layer.gap(extent_dbu, side_dbu)
-
-
-def _clear(rect: _Box, boxes: Sequence[_Box], gap: Callable[[int], int]) -> bool:
-    """True when every box keeps ``gap(shorter side)`` from ``rect`` on both axes."""
-    x0, y0, x1, y1 = rect
-    for ox0, oy0, ox1, oy1 in boxes:
-        needed = gap(min(ox1 - ox0, oy1 - oy0))
-        dx = max(ox0 - x1, x0 - ox1, 0)
-        dy = max(oy0 - y1, y0 - oy1, 0)
-        if dx < needed and dy < needed:
-            return False
-    return True
 
 
 def _square(x: int, y: int, side: int) -> _Box:
@@ -277,25 +250,22 @@ def _strip(a: int, b: int, fixed: int, side: int, horizontal: bool) -> _Box:
 
 
 _NodeIndex = dict[tuple[str, int, int], int]
-_Blocking = dict[str, list[_Box]]
 
 
 def _nodes(
     xs: Sequence[int],
     ys: Sequence[int],
-    bounds: _Box,
     rules: ResolvedRules,
-    blocking: _Blocking,
+    blocking: RowClearance,
 ) -> _NodeIndex:
     """Wire-legal nodes keyed by (role, x, y), M1 before M2, in coordinate order."""
     node_id: _NodeIndex = {}
     for role in ("m1", "m2"):
         layer = rules.layers[role]
-        gap = partial(_gap, layer, layer.width)
         for y in ys:
             for x in xs:
                 square = _square(x, y, layer.width)
-                if _inside(square, bounds) and _clear(square, blocking[role], gap):
+                if blocking.metals[role].clears(square, layer.width):
                     node_id[(role, x, y)] = len(node_id)
     return node_id
 
@@ -303,16 +273,14 @@ def _nodes(
 def _wire_edges(
     xs: Sequence[int],
     ys: Sequence[int],
-    bounds: _Box,
     rules: ResolvedRules,
-    blocking: _Blocking,
+    blocking: RowClearance,
     node_id: _NodeIndex,
 ) -> list[WireEdge]:
     """Edges between adjacent nodes whose wire rectangle is also legal."""
     wires: list[WireEdge] = []
     for role in ("m1", "m2"):
         layer = rules.layers[role]
-        gap = partial(_gap, layer, layer.width)
         for horizontal, fixed, moving in ((True, ys, xs), (False, xs, ys)):
             for outer in fixed:
                 for a, b in zip(moving, moving[1:], strict=False):
@@ -323,7 +291,7 @@ def _wire_edges(
                     if ends[0] not in node_id or ends[1] not in node_id:
                         continue
                     rect = _strip(a, b, outer, layer.width, horizontal)
-                    if _inside(rect, bounds) and _clear(rect, blocking[role], gap):
+                    if blocking.metals[role].clears(rect, layer.width):
                         wires.append(WireEdge(a=node_id[ends[0]], b=node_id[ends[1]]))
     return sorted(wires, key=lambda edge: (edge["a"], edge["b"]))
 
@@ -333,7 +301,7 @@ def _via_edges(
     ys: Sequence[int],
     bounds: _Box,
     rules: ResolvedRules,
-    blocking: _Blocking,
+    blocking: RowClearance,
     node_id: _NodeIndex,
 ) -> list[ViaEdge]:
     """The crossings where both landing pads and the cut are legal."""
@@ -342,17 +310,15 @@ def _via_edges(
         for x in xs:
             if ("m1", x, y) not in node_id or ("m2", x, y) not in node_id:
                 continue
-            shapes = [
-                (_square(x, y, rules.layers[role].pad), role, rules.layers[role].pad)
-                for role in ("m1", "m2")
+            if not blocking.cut_clear(_square(x, y, rules.via)):
+                continue
+            pads = [
+                (role, _square(x, y, layer.pad)) for role, layer in rules.layers.items()
             ]
-            shapes.append((_square(x, y, rules.via), "via", rules.via_space))
             if all(
-                _inside(rect, bounds)
-                and _clear(
-                    rect, blocking[role], partial(_gap, rules.layers.get(role), extent)
-                )
-                for rect, role, extent in shapes
+                _inside(pad, bounds)
+                and blocking.metals[role].clears(pad, rules.layers[role].pad)
+                for role, pad in pads
             ):
                 vias.append(
                     ViaEdge(lower=node_id[("m1", x, y)], upper=node_id[("m2", x, y)])
@@ -389,12 +355,12 @@ def build_row_grid(
     DBU. ``access`` holds the geometry handoff's ``{net, layer, box_dbu}``
     entries on M1 or M2; ``obstacles`` holds its ``{layer, box_dbu, net}``
     conductors on M1, M2 or the cut, with ``net`` null for an unowned
-    obstruction. ``net`` names the net being routed: obstacles and access
-    boxes it owns do not block. With ``net`` None all of them block, so no
-    access entry reaches a node. ``wire_width_dbu`` overrides the wire width
-    per PDK layer name (at least the rule minimum). Layers are named as the
-    deck names them. Raise :class:`RowError` with a code from the contract's
-    error table.
+    obstruction. Metal owned by the routed ``net`` can be joined and an
+    exactly coincident cut reused. Every distinct cut must keep its spacing.
+    With ``net`` None all boxes block, so no access entry reaches a node.
+    ``wire_width_dbu`` sets an exact width per PDK layer name. It must meet
+    the rule minimum and align its vertices with the fixed cut's lattice.
+    Raise :class:`RowError` with a code from the contract's error table.
     """
     family = ROW_RULE_FAMILIES.get(pdk)
     if family is None:
@@ -414,31 +380,28 @@ def build_row_grid(
     entries = _access(access, roles, bounds)
     static = _obstacles(obstacles, roles, bounds)
     # A terminal's access box is metal its net owns: foreign to every other net.
-    static += [_Obstacle(role=a.role, box=a.box, net=a.net) for a in entries]
-    blocking = {
-        role: [
-            o.box for o in static if o.role == role and (o.net is None or o.net != net)
-        ]
-        for role in _ROLES
-    }
+    static += [Obstacle(role=a.role, box=a.box, net=a.net) for a in entries]
+    blocking = RowClearance(rules, static, net)
+    # Inset the tracks by the widest wire. Every node square and the strip
+    # spanning two adjacent squares then fit inside the cell.
     widths = [layer.width for layer in rules.layers.values()]
     inset = (max(w // 2 for w in widths), max(w - w // 2 for w in widths))
     xs = _axis(
         bounds[0],
         bounds[2],
-        rules.pitch,
+        rules,
         inset,
-        [(a.box[0] + a.box[2]) // 2 for a in entries],
+        [(a.box[0], a.box[2]) for a in entries],
     )
     ys = _axis(
         bounds[1],
         bounds[3],
-        rules.pitch,
+        rules,
         inset,
-        [(a.box[1] + a.box[3]) // 2 for a in entries],
+        [(a.box[1], a.box[3]) for a in entries],
     )
-    node_id = _nodes(xs, ys, bounds, rules, blocking)
-    wires = _wire_edges(xs, ys, bounds, rules, blocking, node_id)
+    node_id = _nodes(xs, ys, rules, blocking)
+    wires = _wire_edges(xs, ys, rules, blocking, node_id)
     vias = _via_edges(xs, ys, bounds, rules, blocking, node_id)
     nodes = [
         GridNode(id=index, layer=rules.layers[key[0]].name, x_dbu=key[1], y_dbu=key[2])
