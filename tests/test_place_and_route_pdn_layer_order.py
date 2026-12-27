@@ -373,3 +373,54 @@ def test_routing_stack_of_a_tech_lef_with_one_line_layer_blocks():
     assert _pdn_routing_stack(
         str(fixture / "openroad_26Q3-1510_renamed_bus_bit.lef")
     ) == ("M1", "M2")
+
+
+@pytest.mark.parametrize(
+    "preamble",
+    [
+        'VIA v1\n  PROPERTY note "Upper distribution mesh" ;\nEND v1\n',
+        'VIA v1\n  PROPERTY note "Use layer {nearest} for the mesh" ;\nEND v1\n',
+        # A string may span lines, and hold a `#`, a quote or a semicolon.
+        'VIA v1\n  PROPERTY note "#1 \\" ;\n  layer {nearest} mesh" ;\nEND v1\n',
+        "NONDEFAULTRULE Wide\n  LAYER {nearest} WIDTH 1 ; END {nearest}\nEND Wide\n",
+        'BEGINEXT "tag"\n  LAYER {nearest} TYPE CUT ;\nENDEXT\n',
+        '# An unbalanced " quote in a comment opens no string.\n',
+    ],
+)
+@_NEAREST_STRAP_CASES
+def test_text_that_declares_no_layer_keeps_the_nearest_strap(
+    tmp_path, monkeypatch, preamble, pg_layer, nearest, stack, setup, power
+):
+    """Only a top-level `LAYER` block declares a layer. A quoted value or a
+    scoped `LAYER` statement read as one would swallow or replace layers."""
+    lines = _floorplan_lines(
+        tmp_path,
+        monkeypatch,
+        pg_layer=pg_layer,
+        stack=stack,
+        setup=setup,
+        power=power,
+        preamble=preamble.format(nearest=nearest),
+    )
+
+    connect = f"add_pdn_connect -grid {{macro_u_sram}} -layers {{{pg_layer} {nearest}}}"
+    assert connect in lines
+
+
+def test_scoped_layer_statements_add_no_layer_records():
+    """A nondefault rule's `LAYER x ... END x` overrides widths; it must not
+    replace the physical layer's record with a typeless second one."""
+    header = parse_lef_header(
+        "LAYER M3 TYPE ROUTING ; WIDTH 0.2 ; END M3\n"
+        "nondefaultrule Wide\n"
+        "  LAYER M3 WIDTH 1.0 ; SPACING 0.5 ; END M3\n"
+        "  VIA wideVia LAYER M3 ; RECT 0 0 1 1 ; END wideVia\n"
+        "  USEVIA Via1 ;\n"
+        "end Wide\n"
+        "VIARULE gen GENERATE LAYER M3 ; ENCLOSURE 0 0 ; END gen\n"
+        "END LIBRARY\n"
+    )
+
+    assert [
+        (layer["name"], layer["type"], layer["width_um"]) for layer in header["layers"]
+    ] == [("M3", "ROUTING", 0.2)]

@@ -51,34 +51,14 @@ from collections.abc import Collection, Iterator
 from functools import partial
 from typing import Any
 
-#: LEF keywords ignore case; identifiers do not (see :data:`_BLOCK_RE`).
+from .lef_blocks import lef_statements, top_level_blocks
+
+#: LEF keywords ignore case; identifiers do not.
 _icase = partial(re.compile, flags=re.IGNORECASE)
-
-#: Strip everything from a ``#`` to end of line -- LEF's only comment form.
-_COMMENT_RE = re.compile(r"#.*")
-
-#: A top-level ``KEYWORD name ... END name`` block. LEF treats a newline like
-#: any other whitespace, so a block may share lines with its own statements or
-#: with its neighbours. ``KEYWORD name ;`` is a reference (``LAYER met1 ;`` in
-#: a ``VIA``/``PORT``), not a block opening. None of the three block kinds nest
-#: another same-kind block, so one non-greedy ``re.findall`` finds every
-#: top-level instance. (``PIN``/``PORT``/``OBS`` inside a ``MACRO`` are handled
-#: by :func:`_parse_macro`.)
-_BLOCK_RE = re.compile(
-    r"(?<![^\s;])((?i:SITE|LAYER|MACRO))\s+([^\s;]+)(?=\s)(?!\s*;)"
-    r"(.*?)(?<![^\s;])(?i:END)\s+\2(?!\S)",
-    re.DOTALL,
-)
-
-#: Its ``LAYER <property> STRING ;`` entries define properties, not blocks.
-_PROPERTY_DEFINITIONS_RE = _icase(
-    r"(?s)\bPROPERTYDEFINITIONS\s.*?\bEND\s+PROPERTYDEFINITIONS\b"
-)
 
 #: A ``PIN name ... END name`` block nested inside a ``MACRO`` body. Its own
 #: nested ``PORT ... END`` (bare, no name) is never mistaken for the pin's
-#: closing ``END name`` by the same non-greedy-plus-anchored-name logic
-#: :data:`_BLOCK_RE` uses.
+#: closing ``END name``: the match is non-greedy and anchored on that name.
 _PIN_RE = re.compile(
     r"^[ \t]*(?i:PIN)[ \t]+(\S+)[ \t]*\n(.*?)^[ \t]*(?i:END)[ \t]+\1[ \t]*$",
     re.MULTILINE | re.DOTALL,
@@ -173,12 +153,6 @@ def lef_bus_bounds(indices: Collection[int]) -> tuple[int, int] | None:
         return None
     high, low = max(indices), min(indices)
     return (high, low) if len(indices) == high - low + 1 else None
-
-
-def _clean(text: str) -> str:
-    """``text`` without comments or its ``PROPERTYDEFINITIONS`` section."""
-    uncommented = "\n".join(_COMMENT_RE.sub("", line) for line in text.splitlines())
-    return _PROPERTY_DEFINITIONS_RE.sub(" ", uncommented)
 
 
 def _keyword(match: re.Match[str] | None) -> str | None:
@@ -349,7 +323,7 @@ def parse_lef_header(text: str, *, sort_layers: bool = True) -> dict[str, Any]:
     reader, not a validating LEF grammar (see this module's docstring for
     the deliberate geometry-parsing scope cut).
     """
-    clean = _clean(text)
+    clean = lef_statements(text)
 
     grid_match = _MANUFACTURING_GRID_RE.search(clean)
     units_match = _DATABASE_MICRONS_RE.search(clean)
@@ -357,12 +331,12 @@ def parse_lef_header(text: str, *, sort_layers: bool = True) -> dict[str, Any]:
     sites: list[dict[str, Any]] = []
     layers: list[dict[str, Any]] = []
     macros: list[dict[str, Any]] = []
-    for kind, name, body in _BLOCK_RE.findall(clean):
-        if kind.upper() == "SITE":
+    for kind, name, body in top_level_blocks(clean):
+        if kind == "SITE":
             sites.append(_parse_site(name, body))
-        elif kind.upper() == "LAYER":
+        elif kind == "LAYER":
             layers.append(_parse_layer(name, body))
-        else:  # kind == "MACRO"
+        elif kind == "MACRO":
             macros.append(_parse_macro(name, body))
 
     sites.sort(key=lambda site: site["name"])
@@ -457,10 +431,9 @@ def parse_lef_macro_pin_ports(
     consume, so the geometry lives behind its own entry point. Never raises
     on malformed/partial LEF text, matching :func:`parse_lef_header`.
     """
-    clean = _clean(text)
     macros: dict[str, dict[str, list[dict[str, Any]]]] = {}
-    for kind, name, body in _BLOCK_RE.findall(clean):
-        if kind.upper() != "MACRO":
+    for kind, name, body in top_level_blocks(lef_statements(text)):
+        if kind != "MACRO":
             continue
         macros[name] = {
             pin_name: _pin_boxes(pin_body, require_complete)
