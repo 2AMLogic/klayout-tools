@@ -10814,9 +10814,11 @@ netlist are byte-identical to a run made before the flag existed. `klt pex`
 passes it through (see [pex.md](pex.md)).
 
 The budget covers everything done for one net: its ports, every graph build and
-every solve. The next net starts a new one. Checks run during the build,
-between node eliminations in the factorisation, between terminal injections
-and as the pair matrix fills. A net stops at the first check after its time
+every solve, and, under `klt pex --resistance-network`, the later reduction of
+its graph and the solve that verifies the result. The next net starts a new
+one. Checks run for each gate and device terminal while the ports are prepared,
+during the build, between node eliminations in the factorisation, between
+terminal injections, as the pair matrix fills and during the reduction. A net stops at the first check after its time
 is spent, so one long step between checks can overrun the budget. A net that
 runs out reports:
 
@@ -10833,6 +10835,8 @@ The other nets are still solved and the report is still produced.
 **Which nets are skipped can vary between hosts**, and between runs on one
 loaded host, because the budget is measured in wall time. Where the report must
 be reproducible, leave the flag unset or set it well above the slowest net.
+The exception is `klt pex --attach`, which repeats the submitted run's choices
+(see [pex.md](pex.md)).
 
 To see which net a long run is on, read the progress heartbeat on stderr (see
 `--progress` above):

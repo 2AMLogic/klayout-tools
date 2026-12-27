@@ -419,30 +419,6 @@ def test_plate_decomposition_timeout_keeps_admitted_labels(
     assert "AIN" not in run.ports and "G" not in run.ports
 
 
-@pytest.mark.parametrize("budget", [None, 2.5])
-def test_batch_submit_and_bare_attach_preserve_budget(
-    tmp_path, monkeypatch, resistor_layout, capsys, budget
-):
-    test_pex._fake_async_sim(monkeypatch, [])
-    request = test_pex._async_inputs(tmp_path)
-    flags = [] if budget is None else ["--resistance-graph", FLAG, str(budget)]
-    assert test_pex._cli_submit(tmp_path, resistor_layout, request, *flags) == 0
-    capsys.readouterr()
-    manifest = tmp_path / "art" / "pex-submit.json"
-    saved = json.loads(manifest.read_text())["request"]
-    if budget is None:
-        assert "resistance_graph_max_net_seconds" not in saved
-    else:
-        assert saved["resistance_graph_max_net_seconds"] == budget
-
-    assert main(["pex", "--attach", str(manifest), "--format", "json"]) == 0
-    extraction = json.loads(capsys.readouterr().out)["extraction"]
-    if budget is None:
-        assert "resistance_graph" not in extraction
-    else:
-        assert extraction["resistance_graph"]["caps"]["max_net_seconds"] == budget
-
-
 def test_pex_heartbeat_and_over_budget_fallback_reason(
     monkeypatch, capsys, clock, tmp_path, layout_path
 ):

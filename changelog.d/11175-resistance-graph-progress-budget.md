@@ -5,4 +5,5 @@
   `--resistance-graph-max-net-seconds` option (both verbs) gives each net a
   wall-time budget: a net that runs out keeps the legacy resistance with the
   diagnostic code and `fallback_reason` `graph_time_budget_exceeded`, and the
-  other nets are still solved. Which nets run out can vary between hosts.
+  other nets are still solved. Which nets run out can vary between hosts;
+  `klt pex --attach` repeats the choices its `--submit-only` run recorded.

@@ -48,6 +48,12 @@ def checkpoint() -> None:
         raise TimeBudgetExceeded
 
 
+def time_left() -> float | None:
+    """Seconds left of the active budget, ``None`` without one."""
+    deadline = _deadline.get()
+    return None if deadline is None else deadline - clock()
+
+
 def checked(items: Iterable[_T]) -> Iterator[_T]:
     """Yield ``items``, with a :func:`checkpoint` before each one."""
     for item in items:

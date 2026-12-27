@@ -681,11 +681,18 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   run without the flags.
 - `--resistance-graph-max-net-seconds SECONDS` (no default) — a wall-time
   budget for each net's graph build and solve, passed through to `klt extract`
-  (issue #11175). A net that runs out keeps the legacy R and reports
+  (issue #11175). With `--resistance-network` it also covers the reduction and
+  verification of the net's network. A net that runs out keeps the legacy R and reports
   `fallback_reason: graph_time_budget_exceeded`; the other nets are still
   solved. **Which nets run out can vary between hosts.** The value is echoed as
   `extraction.resistance_graph.caps.max_net_seconds`, only when given. See
   [`extract.md`](extract.md)'s "Bounding run time per net" paragraph.
+  A `--submit-only` manifest records which nets ran out, as
+  `graph_time_budget_skips` (`[top cell, cluster id]` pairs). `--attach` and a
+  re-run of the same submit repeat those choices without reading the clock, so
+  a faster or slower host extracts the netlist the jobs were submitted for. An
+  `--attach` that fails before the manifest is verified puts the netlists
+  already on disk back.
   With `--resistance-graph`, and only when stderr is not a TTY, a long
   extraction also prints `klt extract`'s heartbeat, prefixed `klt pex:` and
   naming the net the graph is on. A short run, and any run without the graph

@@ -14,10 +14,10 @@ from dataclasses import replace
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
+from . import extract_graph_budget as budget
 from ._time_budget import checked
 from .extract_cut_resistance import CutResistanceResolver, cut_resistance_resolver
 from .extract_graph_admission import build_admitted_graph
-from .extract_graph_budget import bounded_net_graph, note_graph_size
 from .extract_graph_mesh import boundary_sides
 from .extract_graph_mos import (
     MOS_SD_ROLES,
@@ -315,7 +315,7 @@ class ResistanceGraphCollector:
         if self._enabled:
             self._roles[net].append((name, sheet_res, region, drawn))
 
-    @bounded_net_graph
+    @budget.bounded_net_graph
     def attach(self, entry: dict[str, Any], net: Any, dbu: float) -> None:
         """Add the additive ``resistance_graph`` key to a finished ground entry."""
         if self._enabled:
@@ -364,6 +364,7 @@ def copy_resistance_graph(entry: dict[str, Any], report_net: dict[str, Any]) -> 
         report_net["resistance_graph"] = entry["resistance_graph"]
 
 
+@budget.bounded_graph_report
 def resistance_graph_report(
     roles: list[GraphRole],
     contacts: kdb.Region | None,
@@ -380,10 +381,9 @@ def resistance_graph_report(
 ) -> dict[str, Any]:
     """Build a per-net resistance graph and render its terminal-pair matrix.
 
-    The legacy scalar stays in the report for comparison and fallback.
-    An explicit per-cut resistance overrides the deck's nominal value for
-    each landing. A landing without either value is unsupported. Explicit
-    caps override the corresponding builder defaults (issue #6964)."""
+    The legacy scalar stays for comparison and fallback. An explicit per-cut
+    resistance overrides the deck's nominal value; a landing with neither is
+    unsupported. Explicit caps override the builder defaults (issue #6964)."""
     return _resistance_graph_and_owners(
         roles,
         contacts,
@@ -462,7 +462,7 @@ def _resistance_graph_and_owners(
         from .extract_resistance_graph_caps import size_caps
 
         graph = probe_mesh(graph, role_inputs, size_caps(caps), probe_bound)
-        note_graph_size(len(graph.terminals), len(graph.nodes))
+        budget.note_graph_size(len(graph.terminals), len(graph.nodes))
     matrix = terminal_resistance_matrix(graph, dbu=dbu)
     grouped_mismatch = False
     if grouping is not None and grouping.owners is not None:

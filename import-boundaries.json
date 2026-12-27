@@ -1163,6 +1163,7 @@
         "klayout_tools.cli.pex_measure_options",
         "klayout_tools.pex",
         "klayout_tools.pex_async",
+        "klayout_tools.pex_attach_replay",
         "klayout_tools.pex_binding",
         "klayout_tools.pex_boundary_paths",
         "klayout_tools.pex_errors",

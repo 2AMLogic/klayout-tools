@@ -1690,32 +1690,27 @@ def _emit_single_net_parasitics(
     variants = options.variants
     drop_r = variants is not None and variants.drops_r(net_escaped)
     drop_c = variants is not None and variants.drops_c_ground(net_escaped)
-    site = NetSite(
-        entry,
-        net,
-        ctx.integ.add_node(net_escaped, origin_id),
-        origin_id,
-        instance_name,
-        # Snapshot before mutating: moving a terminal off `net` changes
-        # what `net.each_terminal()` would yield mid-iteration.
-        list(net.each_terminal()),
-        max(
-            _lumped_resistance_ohm(entry, options.emit_selected_resistance),
-            _MIN_PARASITIC_R_OHM,
-        ),
-    )
+    # Snapshot before mutating: moving a terminal off `net` changes
+    # what `net.each_terminal()` would yield mid-iteration.
+    refs = list(net.each_terminal())
     # `drop-r`/`drop-r-body` (issues #3056/#7317): the terminals that stay on
     # the hub. A variant or a `--mom-rlc-net` override keeps the net off the
     # reduced-network path (issue #6899), so only a clean plan takes it.
-    hub_only = star_hub_only_indices(variants, net_escaped, drop_r, site.terminal_refs)
+    hub_only = star_hub_only_indices(variants, net_escaped, drop_r, refs)
     network, mapping = reduced_network_plan(
         entry,
-        site.terminal_refs,
+        refs,
         emit_resistance_network=options.emit_resistance_network,
         variant_dropped_r=drop_r or bool(hub_only),
         variant_dropped_c=drop_c,
         emit_selected_resistance=options.emit_selected_resistance,
     )
+    # Built after the plan, which can put an over-budget net back on the
+    # legacy resistance (issue #11175).
+    r_ohm = _lumped_resistance_ohm(entry, options.emit_selected_resistance)
+    node = ctx.integ.add_node(net_escaped, origin_id)
+    r_ohm = max(r_ohm, _MIN_PARASITIC_R_OHM)
+    site = NetSite(entry, net, node, origin_id, instance_name, refs, r_ohm)
     ladder = (
         options.distributed_rc_nets is not None
         and net_escaped in options.distributed_rc_nets
