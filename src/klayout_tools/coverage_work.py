@@ -22,7 +22,7 @@ COVERAGE_SCHEMA_VERSION = 1
 REASON_NO_RELEVANT_CHECKS = "no_relevant_checks"
 
 
-def work_id(domain: str, *parts: str | int) -> str:
+def work_id(domain: str, *parts: str | int | None) -> str:
     """Stable, unambiguous identities even when user names contain separators."""
     return domain + ":" + json.dumps(parts, separators=(",", ":"), ensure_ascii=True)
 
