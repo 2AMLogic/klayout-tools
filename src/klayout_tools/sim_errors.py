@@ -86,14 +86,24 @@ class SimError(Exception):
     and the JSON envelope's ``error.message`` are the message as composed.
     Empty for an error that names none; the text line also fits whatever the
     message holds of the request itself (:mod:`klayout_tools.cli.sim_error`).
+
+    ``details`` (issue #10833) is an optional mapping of further fields the
+    CLI emits under ``error`` beside ``code`` -- today the path of the deck
+    report an ``engine_version`` pin refused and klt kept. ``None``, like an
+    empty mapping, emits nothing.
     """
 
     def __init__(
-        self, *args: object, code: str | None = None, carried: Sequence[str] = ()
+        self,
+        *args: object,
+        code: str | None = None,
+        carried: Sequence[str] = (),
+        details: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(*args)
         self.code = code
         self.carried = tuple(carried)
+        self.details = details
 
 
 class ShardDispatchClosed(SimError):
