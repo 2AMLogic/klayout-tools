@@ -140,12 +140,7 @@ from .sim_batch_features import (
     warn_unverified_features,
 )
 from .sim_batch_hints import (
-    _BATCH_ENGINE_LOG_HEAD_BYTES,
-    _find_engine_logs,
-    attribute_modelname,
-    engine_log_unavailable_note,
-    hint_existing_fatal,
-    with_runner_hints,
+    _BATCH_ENGINE_LOG_HEAD_BYTES as _BATCH_ENGINE_LOG_HEAD_BYTES,
 )
 from .sim_batch_kept_artifacts import (
     install_batch_artifacts as _install_batch_artifacts,
@@ -155,7 +150,9 @@ from .sim_batch_launch import (
     _classify_launch_failure,
     _verify_launch_limit,
 )
-from .sim_batch_log import read_collected_log
+from .sim_batch_log import _BATCH_ENGINE_LOG_TAIL_CHARS as _BATCH_ENGINE_LOG_TAIL_CHARS
+from .sim_batch_log import _engine_log_note, _surface_log_fatal
+from .sim_batch_log import _fatal_log_diagnostic as _fatal_log_diagnostic
 from .sim_batch_netlist import BatchNetlist, fleet_netlist, job_netlist
 from .sim_batch_pdk import _client_pdk_stamp as _client_pdk_stamp
 from .sim_batch_pdk import _compare_pdk_stamps as _compare_pdk_stamps
@@ -1877,99 +1874,6 @@ def _read_job_identity(
     }
 
 
-#: Lines/chars kept in the failure tail of an engine log.
-_BATCH_ENGINE_LOG_TAIL_LINES = 12
-_BATCH_ENGINE_LOG_TAIL_CHARS = 1500
-
-
-def _fatal_log_diagnostic(
-    log_text: str, worker_environment: dict[str, Any] | None = None
-) -> dict[str, Any] | None:
-    """Classify an ngspice deck abort and record whether analysis started.
-    For a modelname abort, report the PDK stamp captured by the job's worker.
-    Return None if the log contains no classified fatal diagnostic."""
-    from .sim import (
-        _NGSPICE_FATAL_CODES,
-        _mark_analysis_not_started,
-        classify_diagnostics,
-    )
-
-    for diagnostic in classify_diagnostics(log_text):
-        if diagnostic.get("code") in _NGSPICE_FATAL_CODES:
-            _mark_analysis_not_started([diagnostic], log_text)
-            return with_runner_hints(
-                attribute_modelname(diagnostic, log_text, worker_environment)
-            )
-    return None
-
-
-def _surface_log_fatal(
-    corners: list[dict[str, Any]],
-    collected: str,
-    worker_environment: dict[str, Any] | None = None,
-) -> None:
-    """Add the ngspice deck-abort diagnostic (``missing_include``,
-    ``netlist``, ``model_bin_range``, ``ngspice_fatal``) to every errored
-    corner whose retrieved engine log shows ngspice failing while reading the
-    deck but whose report (written by the runner's own, possibly older,
-    ``klt``) carries no such code -- otherwise the caller sees only
-    ``measurement ... produced no value``. Corners are matched to logs through
-    ``artifacts.log`` (``<$EDA_OUTPUT_DIR>/artifacts/<rel>``); with exactly one
-    log in the tree it applies to every such corner. A no-op when no log was
-    collected. ``worker_environment`` (issue #5593) feeds the modelname
-    attribution of :func:`_fatal_log_diagnostic`."""
-    logs = _find_engine_logs(collected)
-    if not logs:
-        return
-    marker = f"/{BATCH_ARTIFACTS_DIRNAME}/"
-    for corner in corners:
-        if corner.get("status") != "error":
-            continue
-        diagnostics = corner.setdefault("diagnostics", [])
-        if hint_existing_fatal(diagnostics):
-            continue
-        log_path = None
-        remote = (corner.get("artifacts") or {}).get("log")
-        if isinstance(remote, str) and marker in remote:
-            candidate = os.path.join(
-                collected,
-                BATCH_ARTIFACTS_DIRNAME,
-                remote[remote.index(marker) + len(marker) :],
-            )
-            if os.path.isfile(candidate):
-                log_path = candidate
-        if log_path is None and len(logs) == 1:
-            log_path = logs[0]
-        if log_path is None:
-            continue
-        _, evidence = read_collected_log(log_path, _BATCH_ENGINE_LOG_HEAD_BYTES)
-        found = _fatal_log_diagnostic(evidence, worker_environment)
-        if found is not None:
-            diagnostics.append(found)
-
-
-def _engine_log_note(
-    collected: str,
-    worker_environment: dict[str, Any] | None = None,
-    unit_dirs: set[str] | None = None,
-) -> tuple[str, dict[str, Any] | None]:
-    """Return a readable engine-log tail and its worker-attributed fatal cause.
-    A job without a collected log gets an explanation and no diagnostic."""
-    logs = found = _find_engine_logs(collected)
-    if unit_dirs is not None:
-        logs = [
-            p for p in logs if os.path.dirname(p) in unit_dirs and not os.path.islink(p)
-        ]
-    if not logs:
-        return engine_log_unavailable_note(len(found)), None
-    text, evidence = read_collected_log(logs[0], _BATCH_ENGINE_LOG_HEAD_BYTES)
-    lines = [line.rstrip() for line in text.splitlines() if line.strip()]
-    tail = "\n".join(lines[-_BATCH_ENGINE_LOG_TAIL_LINES:])
-    tail = tail[-_BATCH_ENGINE_LOG_TAIL_CHARS:]
-    diagnostic = _fatal_log_diagnostic(evidence, worker_environment)
-    return f"{os.path.basename(logs[0])} tail: {tail}", diagnostic
-
-
 def _recover_failed_job_corners(
     *,
     config: BatchConfig,
@@ -2897,9 +2801,10 @@ def _run_batch(
     batch fleet as one job and collect its report back out of S3.
 
     The pinned worker runs ``klt sim ... --backend local-parallel --format json``.
-    Unlike ``remote``, this process provisions nothing, holds no SSH key, and
-    needs no ``RunInstances`` authority: it writes an S3 job contract and asks
-    2am's launch script to acquire diversified Spot capacity for it.
+    Unlike ``remote``, this process provisions nothing, holds no SSH key,
+    and needs no ``RunInstances`` authority: it writes an S3 job contract
+    and asks 2am's launch script to acquire diversified Spot capacity for
+    it.
 
     The request carries the analysis and models to the worker. On job failure,
     ``measurements_spec`` shapes the unrun corners. The client's poll bound is
@@ -2962,7 +2867,8 @@ def _run_batch(
             measurements_spec=measurements_spec,
             request_dir=request_dir,
         )
-    # Issue #2833: check the whole-job ceiling before `submit_job`'s first S3 write.
+    # Issue #2833: assess the job against the fleet's whole-job ceiling before
+    # `submit_job`'s first S3 write (an "enforce" refusal leaves no partial contract).
     from .sim_batch_plan import plan_batch_job
 
     job_ceiling, effective_hosts = plan_batch_job(
@@ -3034,7 +2940,8 @@ def _run_batch(
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
     if environment is not None:
-        # Additive (#2833): every one-job report carries the ceiling assessment.
+        # Additive (issue #2833): the assessment and the ceiling's provenance
+        # ride every one-job batch report, exceeded or not.
         environment = {
             **environment,
             "job_ceiling": job_ceiling,
@@ -3047,7 +2954,8 @@ def _run_batch(
 def _feature_diagnostic_field(config: BatchConfig) -> dict[str, Any]:
     """``environment.remote.request_feature_diagnostic`` for the pre-launch
     ``warn`` result (issue #2901); empty when there is none, so a post-run one
-    from :func:`read_runner_identity` is left alone. ``run_sim`` hoists it."""
+    from :func:`read_runner_identity` is left alone. ``run_sim`` hoists it to
+    the report's top-level ``diagnostics[]``."""
     if config.feature_diagnostic is None:
         return {}
     return {"request_feature_diagnostic": config.feature_diagnostic}
@@ -3636,7 +3544,8 @@ def _submit_batch_shards(
     launch raises :class:`BatchError`; shards already launched stay recorded
     and keep running. ``batch_netlist`` is as in :func:`_run_batch_fleet`.
     """
-    # Issue #4686: a re-run reuses the request's shard map and its job ids.
+    # Issue #4686: a re-run reuses the shard map of the same request, so a
+    # shard that already has a job id never gets a second one.
     manifest = _open_shard_manifest(
         artifacts_dir,
         shard_fingerprint,

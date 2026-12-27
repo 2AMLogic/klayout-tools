@@ -117,6 +117,28 @@ def test_refusal_respects_the_lock_on_an_explicit_report(
     assert owner_report.read_text() == '{"status": "pass"}\n'
 
 
+@pytest.mark.skipif(output_lock.fcntl is None, reason="requires fcntl.flock")
+def test_completed_run_respects_the_lock_on_an_explicit_report(
+    tmp_path, capsys, holder_factory
+):
+    request = deck_request(tmp_path)
+    request_path = write_request(tmp_path, request)
+    outdir = tmp_path / "mine"
+    owner_report = _stale_report(tmp_path)
+    holder = holder_factory(owner_report.parent)
+    argv = ["sim", str(request_path), "-o", str(outdir), "--format", "json"]
+
+    assert main([*argv, "--report-out", str(owner_report)]) == 1
+    error = json.loads(_document(capsys))["error"]
+    assert error["code"] == "outdir_locked"
+    assert str(owner_report) in error["message"]
+    assert str(holder.proc.pid) in error["message"]
+    assert owner_report.read_text() == _STALE
+    assert all(
+        (outdir / deck["id"] / "unit.json").is_file() for deck in request["decks"]
+    )
+
+
 @pytest.mark.parametrize("alias", [False, True])
 def test_unsplit_refusal_accepts_an_unrelated_shard_map_basename(
     tmp_path, monkeypatch, capsys, alias
