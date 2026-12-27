@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -219,25 +220,66 @@ def test_records_from_before_the_pass_left_the_hash(tmp_path, monkeypatch, with_
     assert ran == []
 
 
-def test_macro_views_keep_the_spef_flag_in_the_route_script(tmp_path, monkeypatch):
-    """With `macro_views`, the flag decides which session writes the timing
-    model, so it is part of the `route` script: dropping it re-runs `route`
-    alone, and the earlier stages are still reused."""
+def test_macro_views_switch_timing_sources_without_rerouting(tmp_path, monkeypatch):
+    """Recover the estimated model after an interruption, then restore SPEF
+    and SDF export from the same committed route."""
     request_path, extract_calls = _run_whose_spef_pass_dies(
         tmp_path,
         monkeypatch,
         _stub_view_writers,
-        post_route_spef=True,
         macro_views=True,
+        **SPEF_PASS_REQUESTS["sdf_unit"],
     )
-    _write_request(tmp_path, _without_pass(_read_request(tmp_path)))
+    original = _read_request(tmp_path)
+    _write_request(tmp_path, _without_pass(original))
+    records = list((tmp_path / "artifacts").glob("*.commit.json"))
+    committed = {path: path.read_bytes() for path in records}
 
     ran = _record_stage_runs(monkeypatch)
-    report = run_place_and_route(request_path, resume=True)
+    dropped = run_place_and_route(request_path, resume=True)
 
-    assert report["resume"]["resumed_stages"] == STAGES[:-1]
-    assert ran == ["route"]
+    assert dropped["resume"]["resumed_stages"] == STAGES
+    assert ran == []
     assert extract_calls == []
-    assert report["spef_sta"] is None
-    assert report["macro_views"]["parasitics_source"] == "global_routing_estimate"
-    assert os.path.isfile(report["macro_views"]["lib"]["path"])
+    assert dropped["spef_sta"] is None
+    views = dropped["macro_views"]
+    assert views["parasitics_source"] == "global_routing_estimate"
+    lib = Path(views["lib"]["path"])
+    assert "/* estimate */" in lib.read_text()
+
+    _write_request(tmp_path, original)
+    restored = run_place_and_route(request_path, resume=True)
+
+    assert restored["resume"]["resumed_stages"] == STAGES
+    assert ran == []
+    assert len(extract_calls) == 1
+    assert restored["spef_sta"]["sdf_time_unit"] == "1ns"
+    assert restored["macro_views"]["lef"] == views["lef"]
+    assert restored["macro_views"]["lib"]["path"] == str(lib)
+    assert restored["macro_views"]["parasitics_source"] == "post_route_spef"
+    assert "/* SPEF */" in lib.read_text()
+
+    _write_request(tmp_path, _without_pass(original))
+    assert run_place_and_route(request_path, resume=True)["macro_views"] == views
+    assert "/* estimate */" in lib.read_text()
+    assert ran == []
+    assert len(extract_calls) == 1
+    assert {path: path.read_bytes() for path in records} == committed
+
+
+@pytest.mark.parametrize("missing", ["gcd.abstract.lef", "gcd.timing-estimate.lib"])
+def test_resume_rebuilds_missing_route_view_artifact(tmp_path, monkeypatch, missing):
+    request_path = _env(tmp_path, monkeypatch, macro_views=True)
+    _stub_view_writers(monkeypatch)
+    first = run_place_and_route(request_path)
+
+    lib = Path(first["macro_views"]["lib"]["path"])
+    lib.unlink()
+    reused = run_place_and_route(request_path, resume=True)
+    assert reused["resume"]["resumed_stages"] == STAGES
+    assert reused["macro_views"] == first["macro_views"]
+
+    lib.with_name(missing).unlink()
+    rerun = run_place_and_route(request_path, resume=True)
+    assert rerun["resume"]["resumed_stages"] == STAGES[:-1]
+    assert rerun["macro_views"] == first["macro_views"]

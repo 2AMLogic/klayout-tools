@@ -34,14 +34,10 @@ COMMIT_SCHEMA = "klt.place_and_route.stage_commit/2"
 #: completed stage is accepted, so a strict ``--resume`` reuses what a run
 #: without the flag committed and applies the policy to its stored scan.
 #:
-#: The ``post_route_spef`` pass's own keys (issue #11401) are consumed only
-#: after the stage loop, so dropping the pass from the request keeps every
-#: record reusable: that is how a caller whose extraction or STA pass was
-#: killed gets a complete report from ``--resume`` without re-routing, and
-#: the records survive restoring the pass too. Where the pass does reach a
-#: stage -- ``macro_views`` has the ``route`` session write the timing model
-#: when there is no ``read_spef`` session to write it -- the changed script
-#: text still invalidates that stage.
+#: The ``post_route_spef`` pass's keys (issue #11401) are consumed only
+#: after the stage loop. Dropping or restoring the pass preserves the stage
+#: records. With ``macro_views``, the route session always checkpoints the
+#: estimated timing model, so the stage script is also independent of the pass.
 _POST_ROUTE_PASS_KEYS = (
     "post_route_spef",
     "post_route_sdf",
