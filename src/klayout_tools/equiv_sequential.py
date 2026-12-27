@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import time
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
@@ -130,6 +131,7 @@ def _run_stage1_refinement(
     encfile: str | None = None,
     elaborated_path: str | None = None,
     protected: frozenset[str] = frozenset(),
+    run_yosys: Callable[..., Any],
 ) -> tuple[Any, set[str], int, str | None, float]:
     """Stage 1's bounded cut-point refinement loop (issue #1353): each pass
     drops the wrongly-paired *internal* wires the previous pass could not
@@ -158,7 +160,7 @@ def _run_stage1_refinement(
         # first pass gets all of it, since `total_elapsed_s` is still 0), so
         # the loop can never push stage 1 past the one-stage budget the JSON
         # contract documents.
-        stage1 = _run_yosys_subprocess(
+        stage1 = run_yosys(
             script1_path, effective_timeout_s - total_elapsed_s, yosys_binary
         )
         total_elapsed_s = round(total_elapsed_s + stage1.elapsed_s, 3)
@@ -230,10 +232,12 @@ def _run_sequential(
     int_timeout = max(1, round(effective_timeout_s))
     engine_version = yosys_version(yosys_binary)
     started = time.monotonic()
+    inputs = ProofInputs.capture(
+        gold, gate, fsm_encoding.digest if fsm_encoding else None
+    )
+    run_yosys = inputs.snapshot.runner(_run_yosys_subprocess)
     report_ctx = _SequentialReportContext(
-        inputs=ProofInputs.capture(
-            gold, gate, fsm_encoding.digest if fsm_encoding else None
-        ),
+        inputs=inputs,
         engine=engine,
         engine_version=engine_version,
         yosys_binary=yosys_binary,
@@ -250,7 +254,7 @@ def _run_sequential(
         fsm_encoding=fsm_encoding,
         encfile=encfile,
         output_dir=output_dir,
-        run_yosys=_run_yosys_subprocess,
+        run_yosys=run_yosys,
         pdk_liberty=pdk_liberty,
     )
     report_ctx, preparation_elapsed, stopped = prepare_mapped_inputs(
@@ -260,8 +264,8 @@ def _run_sequential(
         return stopped
     elaboration_hash = report_ctx.inputs.hashes.get(ELABORATION_HASH)
     fingerprint = stage_fingerprint(
-        gold=gold,
-        gate=gate,
+        gold=inputs.gold,
+        gate=inputs.gate,
         port_map=port_map,
         effective_timeout_s=effective_timeout_s,
         engine=engine,
@@ -280,7 +284,9 @@ def _run_sequential(
         log_path=str(workspace.checkpoint / "equiv_seq_stage1.log"),
         netlist_path=str(workspace.checkpoint / "equiv_seq_netlist.v"),
         # The elaboration hash covers files the sources read themselves.
-        sides={"gold": gold, "gate": gate} if elaboration_hash is None else {},
+        sides={"gold": inputs.gold, "gate": inputs.gate}
+        if elaboration_hash is None
+        else {},
     )
 
     # Stage 1, run as a bounded cut-point refinement loop: each pass drops
@@ -324,8 +330,8 @@ def _run_sequential(
             script1_path=script1_path,
             log1_path=log1_path,
             blacklist_path=blacklist_path,
-            gold=gold,
-            gate=gate,
+            gold=inputs.gold,
+            gate=inputs.gate,
             port_map=port_map,
             netlist_path=netlist_path,
             induction_depth=induction_depth,
@@ -334,6 +340,7 @@ def _run_sequential(
             encfile=encfile,
             elaborated_path=report_ctx.elaborated_path,
             protected=frozenset(fsm_encoding.encoding.signals if fsm_encoding else ()),
+            run_yosys=run_yosys,
         )
         total_elapsed_s = round(total_elapsed_s + preparation_elapsed, 3)
 
@@ -436,8 +443,8 @@ def _run_sequential(
     # patch of this module's names is honored there too.
     return run_stage2(
         report_ctx=report_ctx,
-        gold=gold,
-        gate=gate,
+        gold=inputs.gold,
+        gate=inputs.gate,
         port_map=port_map,
         output_dir=output_dir,
         effective_timeout_s=effective_timeout_s,
@@ -452,7 +459,7 @@ def _run_sequential(
         active_blacklist_path=active_blacklist_path,
         transition=transition,
         total_elapsed_s=total_elapsed_s,
-        run_yosys=_run_yosys_subprocess,
+        run_yosys=run_yosys,
         parse_module_ports=_parse_module_ports,
         confirm_counterexample=_confirm_sequential_counterexample,
         encfile=encfile,

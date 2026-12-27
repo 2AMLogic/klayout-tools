@@ -959,7 +959,7 @@ fields are present in every report of either engine:
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `output_bits` | object \| null | The top-level output bits the proof is defined over: `count`, and one `{name, width}` per `output`/`inout` port of the flattened `gold` module, sorted by name — the set `miter -equiv` asserts on bit by bit and `equiv_make` pairs, which stage 1's cut-point refinement never blacklists. Read off the netlist both engines write *before* they compare (`artifacts.netlist_path`); when a killed stage 1 left no complete `gold` module there and the register-transition check proved, read off that check's comparison circuit instead. `null` otherwise when the netlist is missing, its `gold` module is incomplete, or its port declarations cannot be read — nothing was compared as far as the report can say. |
+| `output_bits` | object \| null | The pair's top-level output bits: `count`, and one `{name, width}` per port that is an `output`/`inout` of **both** flattened modules (after `port_map`), sorted by name. A name `equiv_make` pairs that is only an internal wire on one side is not listed. A port that is an output of both at different widths makes the whole value `null`. Read off the netlist both engines write *before* they compare (`artifacts.netlist_path`); when a killed stage 1 left no complete `gold` module there and the register-transition check proved, read off that check's comparison circuit instead. `null` otherwise when the netlist is missing, either module is incomplete, or its port declarations cannot be read — nothing was compared as far as the report can say. |
 | `equiv_cells` | object \| null | `"yosys-sequential"` only. The `$equiv` cells of stage 1's **final refinement pass**, as `equiv_status` counted them: `total`, and of those how many are `proven` and `unproven` — the cut-point set after every blacklisted wire was dropped, not the wider first pass. `null` when stage 1 did not complete (a process timeout, a Yosys error — whatever its partial log holds), for the combinational engine (it creates no `$equiv` cells), and when the log carries no recognizable tally: a stage that was killed establishes no count, which is `null`, never `0`. |
 | `registers` | object \| null | `"yosys-sequential"` only, counted by register **name** (a multi-bit register is one entry; `transition_check.registers` counts one-bit cells instead). `gold` / `gate`: the flip-flops `clk2fflogic` replaced on each side — the `$dff`, `$adff`, `$sdff` and `$dffsr` families; a latch is not a register and is not counted. With an `fsm_encoding` map, a recoded state register is paired through its decoder and listed under its RTL name. `compared`: how many of the gold ones have **every** flip-flop bit under an `$equiv` cell of that final pass — through the register's own name or through any paired wire that carries it (`assign y = r;` compares `r` even when the gate calls its register `s`). A register only partly reached that way (`assign y = r[1];` over a wider `r` the gate names differently), a bit `equiv_make` skipped as undriven on one side, or a register the refinement blacklisted with no other paired wire carrying it, is **not** compared. `names`: those names, sorted. `null` under the same rule as `equiv_cells`, and when a replacement line's Q is not a public wire of one side or the covered bits of a register cannot be placed. |
 
@@ -1624,12 +1624,23 @@ surviving engine still has only its own output paths.
   `error.code: "outdir_locked"`. A host that cannot provide locking returns
   `outdir_lock_unavailable`. The advisory lock covers cooperating writers
   on one host that share a lock registry.
-- **Input edits.** Both engines hash the declared source files before Yosys reads
-  them. They check file identity and modification and change times before
-  publishing the verdict or committing stage 1 for reuse. A changed or
+- **Input edits.** Both engines copy every declared input file into a private
+  temporary directory, hash the copies and give Yosys the copies, so a digest
+  in the report names the bytes that were proved even if a directory is
+  swapped around a read. Reports and artifacts name the original paths. They
+  also check the originals' file identity and modification and change times
+  before publishing the verdict or committing stage 1 for reuse. A changed or
   removed input ends the command with exit code 1. For a mapped proof, the
   check takes place when elaboration finishes. Later stages read that
   attempt's private RTLIL and the report carries the original hashes.
+- **Relative reads and file names.** The private directory mirrors the
+  inputs' own paths, with links to everything else beside each input and in
+  the two directories above it, so a relative `` `include `` or `$readmemh`
+  path resolves as before. A source-relative path that climbs higher than
+  that is not found. Files read this way are not hashed. Every file name is
+  passed to Yosys literally: `lane[0].v` never selects `lane0.v`. A path
+  holding a double quote, a line break or bytes that are not UTF-8 is
+  refused with exit code 1.
 - **Verification.** Input-only `--check` can run during a proof.
   `--check --rerun` launches a proof and acquires the writer lock.
   `--resume` validates the checkpoint under the same lock.

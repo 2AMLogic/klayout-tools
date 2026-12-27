@@ -9,6 +9,7 @@ could end a script line or break out of a quoted string is accepted.
 
 from __future__ import annotations
 
+import os
 import re
 from typing import Any
 
@@ -133,12 +134,45 @@ def uses_systemverilog(path: str) -> bool:
     return path.lower().endswith((".sv", ".svh"))
 
 
+def yosys_filename(path: object) -> str:
+    """``path`` as a Yosys script argument that opens that file and no other.
+
+    Yosys expands filename patterns and backslash escapes, even inside
+    quotes, so an unescaped ``lane[0].v`` reads ``lane0.v``; and it splits a
+    line at whitespace. Pattern characters are escaped and a path holding a
+    delimiter is quoted.
+    """
+    text = re.sub(r"([\\*?\[])", r"\\\1", str(path))
+    return f'"{text}"' if re.search(r"[\s;#]", text) else text
+
+
+def engine_liberty_target(path: str) -> str:
+    """The file a ``klt equiv`` liberty input names to the engine (issue
+    #10195): its ``os.path.realpath`` whenever the target can be represented
+    safely in a Yosys script, else ``path``."""
+    resolved = os.path.realpath(path)
+
+    # POSIX can return undecodable filename bytes as surrogate characters.
+    # Keep the link name when the UTF-8 script cannot represent its target.
+    try:
+        resolved.encode("utf-8")
+    except UnicodeEncodeError:
+        return path
+
+    # Preserve the supplied link if its target cannot be quoted safely.
+    # Native Yosys can still follow the link, and sandbox failures get a hint.
+    if re.search(r'["\r\n*?\[\]\\]', resolved):
+        return path
+    return resolved
+
+
 def read_verilog_line(
     path: object,
     defines: dict[str, str | None] | None = None,
     parameters: dict[str, int | str] | None = None,
     include_dirs: tuple[str, ...] = (),
     no_whitebox: bool = False,
+    literal: bool = False,
 ) -> str:
     """The Yosys ``read_verilog`` line for RTL source ``path`` (issue #3797).
 
@@ -167,6 +201,8 @@ def read_verilog_line(
     it loads, so the passes that follow derive, lower and flatten them like
     any other module. ``klt equiv`` reads every side that way, because a
     boundary left in place is never compared; ``klt synthesize`` does not.
+
+    ``literal`` (issue #11252) names the file through :func:`yosys_filename`.
     """
     text = str(path)
     flags = "-nowb " if no_whitebox else ""
@@ -177,7 +213,7 @@ def read_verilog_line(
         value = (defines or {})[name]
         flags += f"-D {name} " if value is None else f"-D {name}={value} "
     flags += "".join(f"-I{directory} " for directory in include_dirs)
-    return f"read_verilog {flags}{text}"
+    return f"read_verilog {flags}{yosys_filename(text) if literal else text}"
 
 
 def equiv_source_lines(side: dict[str, Any]) -> list[str]:
@@ -190,7 +226,7 @@ def equiv_source_lines(side: dict[str, Any]) -> list[str]:
     """
     defines, parameters = side.get("defines") or {}, side.get("parameters")
     lines = [
-        read_verilog_line(path, defines, parameters, no_whitebox=True)
+        read_verilog_line(path, defines, parameters, no_whitebox=True, literal=True)
         for path in side["sources"]
     ]
     return [*lines, "setattr -mod -unset whitebox =A:whitebox"]
@@ -202,5 +238,6 @@ def equiv_stub_lines(side: dict[str, Any]) -> list[str]:
     which ``-lib`` alone keeps, body and all (issue #10929).
     """
     return [
-        f"read_verilog -lib -nowb {path}" for path in side.get("blackbox_verilog", ())
+        f"read_verilog -lib -nowb {yosys_filename(path)}"
+        for path in side.get("blackbox_verilog", ())
     ]

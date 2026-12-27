@@ -24,9 +24,11 @@ from typing import Any
 
 from ._digest import content_hash_bytes, sha256_file
 from ._report_verify import get_path, hash_check
+from ._verilog_params import engine_liberty_target
 from .equiv_coverage import source_hashes_by_side
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import resolve_fsm_encoding
+from .equiv_snapshot import InputSnapshot
 
 _AUX_FILE_KEYS = ("liberty", "liberty_fallback", "blackbox_verilog", "blackbox_liberty")
 _AUX_HASH_KEY = "aux_content_hash"
@@ -150,12 +152,45 @@ def _file_state(path: str) -> tuple[int, ...]:
         raise EquivError(f"could not verify equivalence input '{path}': {exc}") from exc
 
 
+def _engine_files(key: str, value: Any) -> list[str]:
+    """The files a side's ``key`` has Yosys open."""
+    files = value if isinstance(value, list) else [value]
+    if "liberty" in key:
+        return [engine_liberty_target(path) for path in files]
+    return files
+
+
+def _mirrored_side(side: dict[str, Any], snapshot: InputSnapshot) -> dict[str, Any]:
+    """``side`` with each input file replaced by its private copy."""
+    mirrored = dict(side)
+    for key in ("sources", *_AUX_FILE_KEYS):
+        value = side.get(key)
+        if value:
+            copies = [snapshot.path(path) for path in _engine_files(key, value)]
+            mirrored[key] = copies if isinstance(value, list) else copies[0]
+    return mirrored
+
+
+def _input_files(side: dict[str, Any]) -> list[str]:
+    return [
+        path
+        for key in ("sources", *_AUX_FILE_KEYS)
+        if side.get(key)
+        for path in _engine_files(key, side[key])
+    ]
+
+
 @dataclass(frozen=True)
 class ProofInputs:
-    """Input hashes and the files Yosys can still reopen by their original paths."""
+    """The input hashes, and the private copies they were taken from: ``gold``
+    and ``gate`` are the sides Yosys reads. The request's own files are
+    watched too, since a source can read one that was not declared."""
 
     hashes: dict[str, Any]
     file_states: dict[str, tuple[int, ...]]
+    gold: dict[str, Any]
+    gate: dict[str, Any]
+    snapshot: InputSnapshot
 
     @classmethod
     def capture(
@@ -166,19 +201,32 @@ class ProofInputs:
     ) -> ProofInputs:
         paths = gold["sources"] + gate["sources"] + _equiv_aux_files(gold, gate)
         states = {path: _file_state(path) for path in dict.fromkeys(paths)}
+        snapshot = InputSnapshot(_input_files(gold) + _input_files(gate))
+        copies = _mirrored_side(gold, snapshot), _mirrored_side(gate, snapshot)
         try:
-            hashes = _equiv_input_provenance(gold, gate, encoding_digest)
+            hashes = _equiv_input_provenance(*copies, encoding_digest)
         except OSError as exc:
             raise EquivError(f"could not hash equivalence inputs: {exc}") from exc
-        return cls(hashes, states)
+        named = gold["sources"] + gate["sources"]
+        by_side = hashes["source_hashes"]
+        for path, entry in zip(named, by_side["gold"] + by_side["gate"], strict=True):
+            entry["path"] = path
+        return cls(hashes, states, *copies, snapshot)
 
     def verified_hashes(self) -> dict[str, Any]:
-        # Even a write followed by restoration can have supplied different
-        # bytes to Yosys. A matching final digest alone cannot validate it.
         for path, before in self.file_states.items():
             if _file_state(path) != before:
                 raise EquivError(f"equivalence input '{path}' changed during the proof")
         return self.hashes
+
+    def restore_diagnostics(
+        self, diagnostics: list[dict[str, str]]
+    ) -> list[dict[str, str]]:
+        """``diagnostics`` naming the original files, not the private copies."""
+        return [
+            {**entry, "message": self.snapshot.restore(entry["message"])}
+            for entry in diagnostics
+        ]
 
 
 def _equiv_aux_check(

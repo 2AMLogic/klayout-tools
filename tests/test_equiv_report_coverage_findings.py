@@ -354,21 +354,22 @@ def test_source_restored_after_stage_one_cannot_seed_a_checkpoint(
     (tmp_path / "gate.v").symlink_to(link / "rtl.v")
     launch = equiv_sequential._run_yosys_subprocess
 
-    def prove_temporary_gate(*args):
+    def retarget_during_proof(*args):
         # Only the symlink changes. Both targets and the final bytes of gate.v
-        # are identical to their state before this call.
+        # are identical to their state before this call. The proof reads the
+        # private copy, so the temporary gate is never seen.
         link.unlink()
         link.symlink_to(temporary, target_is_directory=True)
         try:
             result = launch(*args)
-            assert "Equivalence successfully proven!" in result.stdout
+            assert "Equivalence successfully proven!" not in result.stdout
             return result
         finally:
             link.unlink()
             link.symlink_to(original, target_is_directory=True)
 
     with monkeypatch.context() as patch:
-        patch.setattr(equiv_sequential, "_run_yosys_subprocess", prove_temporary_gate)
+        patch.setattr(equiv_sequential, "_run_yosys_subprocess", retarget_during_proof)
         with pytest.raises(equiv.EquivError, match=r"gate\.v.*changed during"):
             run_equiv(request)
 

@@ -130,6 +130,11 @@ module gold(a, b, y, z, bus);
 endmodule
 
 module gate(a, b, y, z, bus);
+  input a;
+  input b;
+  output y;
+  output z;
+  output [3:0] bus;
 endmodule
 """
 
@@ -225,7 +230,7 @@ def test_unestablished_registers_are_null_never_a_partial_count(log):
     assert coverage.stage1_coverage(log, set())["registers"] is None
 
 
-def test_output_bits_are_the_gold_modules_output_ports(tmp_path):
+def test_output_bits_are_the_output_ports_of_the_pair(tmp_path):
     netlist = tmp_path / "netlist.v"
     netlist.write_text(_NETLIST, encoding="utf-8")
 

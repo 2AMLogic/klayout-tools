@@ -97,7 +97,7 @@ _CONSTANT_RE = re.compile(r"^(\d+)'")
 #: Any net declaration of the flattened netlist, for its width.
 _NET_DECL_RE = re.compile(
     r"^\s*(?:input|output|inout|wire|reg)\s+(?:signed\s+)?"
-    r"(?:\[(\d+):(\d+)\]\s+)?(\\\S+|[A-Za-z_][\w$]*)\s*(?:=[^;]*)?;"
+    r"(?:\[(-?\d+):(-?\d+)\]\s+)?(\\\S+|[A-Za-z_][\w$]*)\s*(?:=[^;]*)?;"
 )
 
 #: Port directions the engines treat as outputs: ``inout`` is read like
@@ -126,26 +126,33 @@ def _ports_block(widths: dict[str, int]) -> dict[str, Any]:
     return {"count": sum(widths.values()), "ports": ports}
 
 
+def _output_widths(netlist_path: str, module: str) -> dict[str, int]:
+    decls = _parse_module_port_decls(netlist_path, module, require_complete=True)
+    return {
+        name: width
+        for name, (direction, width) in decls.items()
+        if direction in _OUTPUT_DIRECTIONS
+    }
+
+
 def output_bits(netlist_path: str) -> dict[str, Any] | None:
-    """``{"count": N, "ports": [{"name", "width"}, ...]}``: the ``gold``
-    module's top-level output bits in the flattened netlist both engines
-    write before they compare, by name. Gold and gate share their port names
-    by construction (``port_map`` is applied before the netlist is written),
-    so this is the output set ``miter -equiv`` asserts on and ``equiv_make``
-    pairs -- never blacklisted. ``None`` when the netlist is missing, its
-    ``gold`` module is absent or cut short (a killed run's partial write), or
-    its port declarations cannot be read."""
+    """``{"count": N, "ports": [{"name", "width"}, ...]}``: the top-level
+    output bits of the pair, by name, in the flattened netlist both engines
+    write before they compare: the ports that are outputs of ``gold`` *and*
+    of ``gate`` (``port_map`` is applied before the netlist is written). A
+    name ``equiv_make`` pairs that is only an internal wire on one side is no
+    output of the pair. ``None`` when the netlist is missing, either module is
+    absent or cut short (a killed run's partial write), its port declarations
+    cannot be read, or a shared output differs in width between the sides."""
     try:
-        decls = _parse_module_port_decls(netlist_path, "gold", require_complete=True)
+        gold = _output_widths(netlist_path, "gold")
+        gate = _output_widths(netlist_path, "gate")
     except (EquivError, ValueError):
         return None
-    return _ports_block(
-        {
-            name: width
-            for name, (direction, width) in decls.items()
-            if direction in _OUTPUT_DIRECTIONS
-        }
-    )
+    shared = gold.keys() & gate.keys()
+    if any(gold[name] != gate[name] for name in shared):
+        return None
+    return _ports_block({name: gold[name] for name in shared})
 
 
 def _net_widths(netlist_path: str) -> dict[str, int]:

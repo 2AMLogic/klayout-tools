@@ -11,7 +11,9 @@
   `$equiv` cell — by their own name or through an aliasing wire — and their names). A value a run
   did not establish is `null`, never `0` — `$equiv` counts and registers after a stage-1 timeout or
   Yosys error, or for the combinational engine. Every report also carries `provenance.input.source_hashes`, one `{path, sha256}` per
-  `sources` file of each side; `content_hash` keeps its value. A resumed run reads its coverage off
+  `sources` file of each side; `content_hash` keeps its value. So that each digest names the bytes
+  proved, Yosys now reads private copies of the declared inputs, and takes every file name literally
+  (`lane[0].v` no longer selects `lane0.v`). A resumed run reads its coverage off
   the adopted stage-1 log, so it matches an uninterrupted run's. `--check` still accepts a report
   committed without the new fields (it reads neither), and `--check --rerun` against such a report
   reports `match` — each field the committed report lacks is left out of the diff, the rule `klt

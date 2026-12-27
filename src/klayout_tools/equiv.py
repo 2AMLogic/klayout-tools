@@ -358,17 +358,18 @@ def _run_combinational(
     log_path = os.path.join(output_dir, "equiv.log")
 
     int_timeout = max(1, round(effective_timeout_s))
+    inputs = ProofInputs.capture(gold, gate)
     _write_script(
         script_path=script_path,
-        gold=gold,
-        gate=gate,
+        gold=inputs.gold,
+        gate=inputs.gate,
         port_map=port_map or {},
         netlist_path=netlist_path,
         sat_timeout_s=int_timeout,
     )
 
-    inputs = ProofInputs.capture(gold, gate)
-    run = _run_yosys_subprocess(script_path, effective_timeout_s, yosys_binary)
+    run_yosys = inputs.snapshot.runner(_run_yosys_subprocess)
+    run = run_yosys(script_path, effective_timeout_s, yosys_binary)
     _write_yosys_log(log_path, run)
 
     # Issue #2423: re-derive `engine_version` from the *same* binary that was

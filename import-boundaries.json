@@ -332,6 +332,7 @@
         "klayout_tools.equiv_rerun",
         "klayout_tools.equiv_resume_inputs",
         "klayout_tools.equiv_seq_ports",
+        "klayout_tools.equiv_snapshot",
         "klayout_tools.equiv_seq_stage1",
         "klayout_tools.equiv_seq_trace",
         "klayout_tools.equiv_sequential",

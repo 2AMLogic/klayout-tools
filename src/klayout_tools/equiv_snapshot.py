@@ -1,0 +1,122 @@
+"""The private copy of a proof's declared inputs (issue #11252).
+
+A report pins each input by digest, so Yosys must read exactly the bytes
+that were hashed. Reading the request's own paths cannot promise that: a
+directory can be swapped and swapped back around a read without touching
+the file itself. So each declared file is read once into a private mirror
+of the filesystem, at ``<root><its absolute path>``; the digests are taken
+there and Yosys is given those paths. Every other entry beside a declared
+file, and in the two directories above it, is a link to the original, so a
+relative ```include`` or ``$readmemh`` resolves as it did before. Removing
+the ``<root>`` prefix turns any mirror path back into the original.
+
+Leaf module of the ``equiv`` group: it imports only ``_verilog_params`` and
+``equiv_errors``.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import tempfile
+import weakref
+from collections.abc import Callable, Iterable
+from dataclasses import replace
+from typing import Any
+
+from ._verilog_params import yosys_filename
+from .equiv_errors import EquivError
+
+#: Directory levels linked into the mirror: a file's own and two above it.
+_LINKED_LEVELS = 3
+
+
+def _check_representable(path: str) -> None:
+    """Refuse a path a Yosys script line cannot name literally."""
+    try:
+        path.encode("utf-8")
+    except UnicodeEncodeError:
+        representable = False
+    else:
+        representable = not set('"\r\n') & set(path)
+    if not representable:
+        raise EquivError(
+            f"equivalence input {path!r} cannot be passed to Yosys literally "
+            "(a double quote, line break or undecodable byte in its path)"
+        )
+
+
+def _linked_directories(files: list[str]) -> list[str]:
+    found: dict[str, None] = {}
+    for path in files:
+        directory = path
+        for _ in range(_LINKED_LEVELS):
+            directory = os.path.dirname(directory)
+            found[directory] = None
+    return list(found)
+
+
+class InputSnapshot:
+    """A mirror of ``paths``, removed when this object is collected."""
+
+    def __init__(self, paths: Iterable[str]) -> None:
+        files = list(dict.fromkeys(os.path.abspath(path) for path in paths))
+        for path in files:
+            _check_representable(path)
+        try:
+            self.root = os.path.realpath(tempfile.mkdtemp(prefix="klt-equiv-inputs-"))
+            weakref.finalize(self, shutil.rmtree, self.root, True)
+            for path in files:
+                os.makedirs(os.path.dirname(self.path(path)), exist_ok=True)
+                shutil.copyfile(path, self.path(path))
+            for directory in _linked_directories(files):
+                self._link_entries(directory)
+        except OSError as exc:
+            raise EquivError(f"could not copy equivalence inputs: {exc}") from exc
+
+    def _link_entries(self, directory: str) -> None:
+        try:
+            names = os.listdir(directory)
+        except PermissionError:
+            return
+        for name in names:
+            original = os.path.join(directory, name)
+            if not os.path.lexists(self.path(original)):
+                os.symlink(original, self.path(original))
+
+    def path(self, original: str) -> str:
+        """Where the mirror holds ``original``."""
+        return self.root + os.path.abspath(original)
+
+    def restore(self, text: str) -> str:
+        """``text`` naming the original files instead of the mirror's."""
+        escaped = yosys_filename(self.root).strip('"')
+        return text.replace(escaped, "").replace(self.root, "")
+
+    def _restore_files(self, directory: str) -> None:
+        """Rewrite the run's own artifacts (script, netlist, RTLIL) that name
+        the mirror, which does not outlive the run."""
+        marker = os.fsencode(self.root)
+        escaped = os.fsencode(yosys_filename(self.root).strip('"'))
+        for parent, _, names in os.walk(directory):
+            for name in names:
+                artifact = os.path.join(parent, name)
+                with open(artifact, "rb") as handle:
+                    data = handle.read()
+                if marker in data or escaped in data:
+                    with open(artifact, "wb") as handle:
+                        handle.write(data.replace(escaped, b"").replace(marker, b""))
+
+    def runner(self, run_yosys: Callable[..., Any]) -> Callable[..., Any]:
+        """``run_yosys`` with its output and artifacts restored."""
+
+        def run(script_path: str, timeout_s: float, yosys_binary: str) -> Any:
+            result = run_yosys(script_path, timeout_s, yosys_binary)
+            self._restore_files(os.path.dirname(script_path))
+            return replace(
+                result,
+                stdout=self.restore(result.stdout),
+                stderr=self.restore(result.stderr),
+            )
+
+        return run

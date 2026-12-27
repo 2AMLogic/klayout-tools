@@ -162,8 +162,8 @@ def _run_transition_stage(
     stage 1 completed or timed out."""
 
     transition = run_transition_check(
-        gold=report_ctx.gold,
-        gate=report_ctx.gate,
+        gold=report_ctx.inputs.gold,
+        gate=report_ctx.inputs.gate,
         port_map=report_ctx.port_map or {},
         output_dir=output_dir,
         timeout_s=effective_timeout_s,
@@ -299,7 +299,7 @@ class _SequentialReportContext:
             elapsed_s=elapsed_s,
             induction_depth=self.induction_depth,
             counterexample=counterexample,
-            diagnostics=diagnostics,
+            diagnostics=self.inputs.restore_diagnostics(diagnostics),
             script_path=self.stage1_script_path,
             netlist_path=self.netlist_path,
             log_path=self.stage1_log_path,
