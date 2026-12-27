@@ -234,7 +234,7 @@ must sit under fill on the metal levels above and below it is written as:
   rectangle exactly at the margin is kept. If no rectangle can keep the
   margin, the dependent places no fill.
 - Enclosure filters the sites of the entry's own lattice; it moves nothing.
-  With a [list of sizes](#--rules-fill-a-process-that-is-not-built-in) it
+  With a [list of sizes](#rules-file) it
   filters each size's sites in turn: the next size is used where the larger
   one is not enclosed, and only a rectangle that is kept reserves its gap. A
   group counts the fill of every size its producer placed.

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 
+import klayout.db as kdb
 import pytest
 
 import klayout_tools.fill_rules_sizes as fill_rules_sizes
@@ -53,6 +54,26 @@ def test_a_smaller_listed_size_fills_where_the_largest_does_not_fit(tmp_path):
     assert [t for t in tiles if t[0] == 12] == [(12, y, 13, y + 1) for y in range(10)]
     assert {(t[2] - t[0], t[3] - t[1]) for t in tiles if t[0] < 12} == {(2, 2)}
     assert gap_holds(tiles, 0, 0)
+
+
+def test_a_fallback_tile_cannot_cross_the_original_sloped_edge(tmp_path):
+    layout = kdb.Layout()
+    layout.dbu = 1.0
+    top = layout.create_cell("TOP")
+    vertices = [(0, 0), (8, 0), (2, 11), (0, 11)]
+    top.shapes(layout.layer(*FIN)).insert(
+        kdb.Polygon([kdb.Point(*p) for p in vertices])
+    )
+    src, out = tmp_path / "in.gds", tmp_path / "out.gds"
+    layout.write(str(src))
+    path = rules(tmp_path, entry(fill_size_um=[[3, 5], [3, 2]], fill_gap_um=[1, 0]))
+
+    run(src, path, out, extent_um=(0, 0, 11, 11), window_um=11)
+
+    # At y=3 the drawing extends to x=70/11, inside the fallback at (6, 2).
+    # Only the first size's tile fits.
+    fill, _ = fill_in(out, FIN_FILL)
+    assert [p.bbox() for p in fill.each()] == [kdb.Box(6, 5, 9, 10)]
 
 
 @pytest.mark.parametrize(
@@ -184,9 +205,9 @@ def test_satisfied_minimum_skips_fallback_candidate_generation(tmp_path, monkeyp
     candidates = fill_rules_sizes._candidates
     widths = []
 
-    def record_width(kdb, area, dims, anchor):
+    def record_width(kdb, free, reserved, dims, anchor):
         widths.append(dims.width)
-        return candidates(kdb, area, dims, anchor)
+        return candidates(kdb, free, reserved, dims, anchor)
 
     monkeypatch.setattr(fill_rules_sizes, "_candidates", record_width)
 

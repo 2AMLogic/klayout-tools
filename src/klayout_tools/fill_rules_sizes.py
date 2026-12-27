@@ -72,8 +72,7 @@ def select_sizes(
                     min(tile.top + gap_y, free_box.top),
                 )
             )
-        avail = free if reserved.is_empty() else free - reserved
-        sites = enclose(_candidates(kdb, avail, dims, anchor))
+        sites = enclose(_candidates(kdb, free, reserved, dims, anchor))
         picked = _select(sites, have, tiling, floors, caps)
         if not picked:
             continue
@@ -110,14 +109,20 @@ def _dims(rule: FillRule, index: int, dbu: float, gap_x: int, gap_y: int) -> _Di
     return _Dims(width, length, pitch_x, pitch_y)
 
 
-def _candidates(kdb: Any, area: Any, dims: _Dims, anchor: tuple[int, int]) -> list[Any]:
-    """Fill rectangles on the lattice, fully inside ``area``, in (y, x) order.
+def _candidates(
+    kdb: Any, free: Any, reserved: Any, dims: _Dims, anchor: tuple[int, int]
+) -> list[Any]:
+    """Fill rectangles inside ``free`` and clear of ``reserved``, in (y, x) order.
 
     Every size shares ``anchor``, the layout origin with an alignment grid
     or the lower-left corner of the rule's free area otherwise. Tiles stay
     separate even where they touch.
     """
-    box = area.bbox()
+    box = free.bbox()
+    if not reserved.is_empty():
+        # Narrow the lattice bounds using only axis-aligned boxes. Clipping
+        # the free polygon here could round a sloped drawing edge.
+        box = (kdb.Region(box) - reserved).bbox()
     if box.empty():
         return []
     anchor_x, anchor_y = anchor
@@ -133,7 +138,11 @@ def _candidates(kdb: Any, area: Any, dims: _Dims, anchor: tuple[int, int]) -> li
         for col in range(first_col, last_col + 1):
             x = anchor_x + col * dims.pitch_x
             rects.insert(kdb.Box(x, y, x + dims.width, y + dims.length))
-    boxes = [polygon.bbox() for polygon in rects.inside(area).each()]
+    # In-place selection keeps raw semantics for the second filter, so
+    # touching lattice tiles are still tested individually.
+    rects.select_inside(free)
+    rects.select_not_overlapping(reserved)
+    boxes = [polygon.bbox() for polygon in rects.each()]
     boxes.sort(key=lambda b: (b.bottom, b.left))
     return boxes
 
