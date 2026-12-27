@@ -65,7 +65,7 @@ from typing import Any
 
 from . import env_provenance, env_provenance_repo
 from ._digest import sha256_file_required
-from ._verilog_params import chparam_lines, read_verilog_line
+from ._verilog_params import chparam_lines, synthesize_source_lines
 from .synthesize_abc_stages import SynthesizeError
 from .synthesize_abc_timing import _probe_yosys
 from .synthesize_script import (
@@ -199,9 +199,30 @@ def elaborated_script_lines(
 ) -> tuple[list[str], list[str], list[str]]:
     """Discovery script, design script, and their per-Liberty interface files.
 
-    Both scripts keep the production order of RTL and macro declarations.
-    Each Liberty import gets a private RTLIL identifier as its file tag.
-    The Verilog front end puts user attributes in the public namespace.
+    Both scripts read what production reads, in production's order: the
+    liberty ``-lib`` (so RTL that instantiates a library cell elaborates,
+    issue #4205), the sources through the same
+    :func:`klayout_tools._verilog_params.synthesize_source_lines` with the
+    same ``include_dirs`` (so ``-nowb``, ``-sv``, ``-defer``, ``-D`` and
+    ``-I`` agree, and a ``(* whitebox *)`` module is written as logic, issue
+    #10949), then every declared macro's blackbox declaration between the
+    RTL and ``hierarchy``, because ``hierarchy -check -top`` rejects a module
+    instantiated but never read (issue #2635) -- and ``chparam`` before
+    ``hierarchy`` so the override is what elaboration sees (issue #3466).
+    ``proc`` turns always blocks into cells, which is where a structural rule
+    finds ``$add``.
+
+    The design script reads each liberty as the RTLIL the discovery script
+    extracted from it, at the same point. Each Liberty import gets a private
+    RTLIL identifier as its file tag. The Verilog front end puts user
+    attributes in the public namespace.
+
+    Paths are spelled by :func:`_speller` for ``cwd``, the directory the
+    caller must then run the script from; the liberty follows
+    :func:`klayout_tools.synthesize_script._script_liberty_text` (a
+    ``$PDK_ROOT`` token inside the PDK install root, absolute otherwise) and
+    a macro input outside the repository does the same, as the production
+    ``_script_input_text`` does.
     """
     spell = _speller(cwd, repo_root)
 
@@ -209,12 +230,9 @@ def elaborated_script_lines(
         text = spell(path)
         return text if text != path else _script_liberty_text(path, pdk_root=pdk_root)
 
-    rtl = [
-        read_verilog_line(
-            spell(path), defines, parameters, (include_dirs or {}).get(path, ())
-        )
-        for path in sources
-    ]
+    rtl = synthesize_source_lines(
+        sources, defines, parameters, include_dirs, spell=spell
+    )
     discover: list[str] = []
     design: list[str] = []
     exports: list[str] = []

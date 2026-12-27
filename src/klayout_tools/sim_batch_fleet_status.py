@@ -9,7 +9,7 @@ from typing import Any
 
 from . import remote_transport, sim_batch
 from ._jsonnum import is_int
-from .sim_batch_contract import BatchError
+from .sim_batch_contract import BatchClientInterrupted, BatchError
 from .sim_errors import SimError
 
 _UNREADABLE = "batch_fleet_status_unreadable"
@@ -196,6 +196,8 @@ def read_fleet_inventory(
             "batch-fleet-provision.sh status --json",
             redact=config.bucket,
         )
+    except BatchClientInterrupted:
+        raise  # a signal, not an unreadable fleet (issue #11158)
     except (BatchError, UnicodeError) as exc:
         raise SimError(
             str(exc).replace(config.bucket, "<bucket>"), code=_UNREADABLE

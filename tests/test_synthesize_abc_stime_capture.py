@@ -478,6 +478,6 @@ def test_write_script_emits_absolute_run_lines_for_the_capture(tmp_path, monkeyp
     commit = Path(tmp_path / "synth_gcd.ys").read_text(encoding="utf-8")
     run = Path(run_path).read_text(encoding="utf-8")
     assert f"-script {capture.staged_script_path}" in run
-    assert "read_verilog gcd.v" in commit
-    assert f"read_verilog {source}" in run
+    assert "read_verilog -nowb gcd.v" in commit
+    assert f"read_verilog -nowb {source}" in run
     assert "stats.txt" not in commit and "stats.txt" not in run

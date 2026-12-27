@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.batch_memory_fakes import stub_job_exists
 from klayout_tools import cli, sim, sim_batch_async, sim_batch_shard_map
 from klayout_tools import sim_batch as sb
 from klayout_tools.sim_decks_jobs import EARLIER_JOBS_FILENAME
@@ -57,7 +58,7 @@ def test_a_job_submitted_somewhere_else_is_not_replaced(
     write_request(tmp_path, request)
     differs = "jobs_prefix" if field == "jobs_prefix" else "bucket_sha256"
     with monkeypatch.context() as moved:
-        moved.setattr(sb, "job_exists", lambda config, job_id: False)
+        stub_job_exists(moved, lambda job: False)
         with pytest.raises(sim.SimError, match=rf"may still return.*{differs} differ"):
             _run(path)
     assert fleet.new_jobs() == []
@@ -86,7 +87,7 @@ def test_a_legacy_job_missing_from_a_new_bucket_blocks_resume(
     request = json.loads(path.read_text())
     request["batch"]["bucket"] = "elsewhere"
     write_request(tmp_path, request)
-    monkeypatch.setattr(sb, "job_exists", lambda config, job_id: False)
+    stub_job_exists(monkeypatch, lambda job: False)
     with pytest.raises(sim.SimError, match="record does not say where"):
         _run(path)
     assert fleet.new_jobs() == []

@@ -23,11 +23,7 @@ from klayout_tools import synthesize
 from klayout_tools import synthesize_elaborated as se
 from klayout_tools._report_verify import strip_keys
 from klayout_tools.cli import synthesize_cmd
-from klayout_tools.synthesize import (
-    SynthesizeError,
-    load_request,
-    run_synthesize,
-)
+from klayout_tools.synthesize import SynthesizeError, load_request, run_synthesize
 from test_synthesize import (
     _base_request,
     _make_pdk_install,
@@ -195,14 +191,15 @@ def test_field_writes_design_next_to_netlist_with_path_and_digest(
     assert (run_dir / "top_synth.v").is_file()  # next to the netlist
     cells = f".klt/synthesize/{run_id}/top_elaborated_cells"
     front_end = [
-        "read_verilog -D EXTRA rtl/adder.v",
-        "read_verilog -D EXTRA rtl/top.v",
+        "read_verilog -nowb -D EXTRA rtl/adder.v",
+        "read_verilog -nowb -D EXTRA rtl/top.v",
+        "setattr -mod -unset whitebox =A:whitebox",
         "chparam -set WIDTH 8 top",
         "hierarchy -check -top top -purge_lib",
     ]
     lines = _lines(run_dir / "top_elaborated_cells.ys")
     assert lines[0].startswith("read_liberty -lib -setattr $klt_liberty_0 $PDK_ROOT/")
-    assert lines[1:5] == front_end
+    assert lines[1:6] == front_end
     assert f"write_rtlil -sort -selected {cells}_0.il" in lines
     assert _lines(run_dir / "top_elaborated.ys") == [
         f"read_rtlil -overwrite {cells}_0.il",
@@ -305,8 +302,9 @@ def test_scripts_mirror_production_front_end_and_stop_before_mapping():
         cwd="/repo",
     )
     rtl = [
-        "read_verilog -sv -defer -D A -D B=2 -I/inc rtl/top.sv",
-        "read_verilog -defer -D A -D B=2 /ext/other.v",
+        "read_verilog -nowb -sv -defer -D A -D B=2 -I/inc rtl/top.sv",
+        "read_verilog -nowb -defer -D A -D B=2 /ext/other.v",
+        "setattr -mod -unset whitebox =A:whitebox",
     ]
     verilog_macros = [
         "read_verilog -lib rom.v",
@@ -353,13 +351,14 @@ def test_scripts_without_repository_keep_every_path_absolute():
         pdk_root="/pdk",
         explicit_sort=False,
     )
-    assert cells_script[:2] == [
+    assert cells_script[:3] == [
         "read_liberty -lib -setattr $klt_liberty_0 $PDK_ROOT/cells.lib",
-        "read_verilog /repo/rtl/top.v",
+        "read_verilog -nowb /repo/rtl/top.v",
+        "setattr -mod -unset whitebox =A:whitebox",
     ]
     assert f"write_rtlil -selected {interfaces[0]}" in cells_script
     assert design_script[0] == f"read_rtlil -overwrite {interfaces[0]}"
-    assert "read_verilog /repo/rtl/top.v" in design_script
+    assert "read_verilog -nowb /repo/rtl/top.v" in design_script
     assert design_script[-1] == "write_json /repo/.klt/run/top_elaborated.json"
 
 
@@ -378,9 +377,10 @@ def test_scripts_run_from_the_run_directory_name_generated_inputs_bare():
         cwd="/repo/.klt/run",
     )
     for script in (cells_script, design_script):
-        assert script[1:4] == [
-            "read_verilog top_sv2v.v",
-            "read_verilog /ext/other.v",
+        assert script[1:5] == [
+            "read_verilog -nowb top_sv2v.v",
+            "read_verilog -nowb /ext/other.v",
+            "setattr -mod -unset whitebox =A:whitebox",
             "read_verilog -lib s_blackbox.v",
         ]
     assert f"write_rtlil -sort -selected {Path(interfaces[0]).name}" in cells_script
