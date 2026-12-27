@@ -7,6 +7,7 @@ home of these names. Report checks use the legacy digest helpers here.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 
@@ -21,6 +22,14 @@ def normalize_sha256(value: object) -> str | None:
     if isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F]{64}", value):
         return value.lower()
     return None
+
+
+def canonical_json_sha256(document: object) -> str:
+    """SHA-256 hex digest of ``document``'s canonical JSON (sorted keys, no
+    insignificant whitespace, ASCII escapes): reformatting a document does not
+    move it, changing any value does."""
+    canonical = json.dumps(document, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def sha256_file(path: str | None) -> str | None:

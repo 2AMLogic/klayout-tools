@@ -167,12 +167,8 @@ sorted category taxonomy (never the raw log itself), so a caller gets a
 signal without wading through interleaved Yosys pass output. See
 :func:`_summarize_warnings`.
 
-``sources_unused`` (issue #10945) names the ``sources`` entries whose
-modules the top's elaboration removed outright, read from the same log's
-front-end and ``hierarchy`` sections -- no extra Yosys invocation. See
-:mod:`klayout_tools.synthesize_unused_sources`. With several sources the run
-also records ``provenance.input.ordered_content_hash``, the source bytes in
-request order, which ``--check`` and ``--rerun`` compare.
+``sources_unused`` and ``provenance.input.ordered_content_hash`` (issue
+#10945): see :mod:`klayout_tools.synthesize_unused_sources`.
 
 ``baseline`` (issue #1588, optional) compares this run's own
 ``instance_count``/``area_um2``/critical-path number against a prior run,
@@ -372,12 +368,12 @@ from .synthesize_modules import (
     _submodule_key as _submodule_key,
 )
 from .synthesize_modules import adopt_top_rollup, module_rows
+from .synthesize_netlist_check import netlist_sha256_check
 from .synthesize_netlist_normalize import rewrite_netlist
 from .synthesize_netlist_normalize import (
     strip_signed_qualifiers as _strip_signed_qualifiers,
 )
 from .synthesize_report_check import _defines_check as _defines_check
-from .synthesize_report_check import _netlist_sha256_check as _netlist_sha256_check
 from .synthesize_report_check import _parameters_check as _parameters_check
 from .synthesize_report_check import (
     check_result,
@@ -3778,7 +3774,7 @@ RERUN_BOOKKEEPING_KEYS: frozenset[str] = frozenset(
         *elab.RERUN_BOOKKEEPING_KEYS,  # issue #11250: run-directory paths
         *ytimeout.RERUN_BOOKKEEPING_KEYS,  # host-level budget (#5773), not minted
     }
-)
+) | {"attempt_dir"}  # `equivalence.artifacts`: `klt equiv`'s per-run directory
 
 
 def _canonicalize_synthesize_report_for_rerun_diff(
@@ -3816,10 +3812,9 @@ def _synthesize_provenance_hashes(
 
     With ``skip_deck`` (issue #4315) the liberty is never resolved and the
     deck hash is ``None`` -- the PDK-less path. ``legacy_hash`` is the digest releases
-    through 0.10.0 recorded and ``ordered_hash`` the request-order pin of
-    issue #10945; both are ``None`` for a single source (order carries no
-    information). Raises :class:`SynthesizeError` when the request sources or
-    PDK cannot be resolved.
+    through 0.10.0 recorded, ``ordered_hash`` issue #10945's pin; both are
+    ``None`` for a single source. Raises :class:`SynthesizeError` when the
+    request sources or PDK cannot be resolved.
     """
     request_dir = os.path.dirname(os.path.abspath(request_path))
     resolved_sources = _resolve_sources(request["sources"], request_dir)
@@ -3867,9 +3862,10 @@ def check_synthesize_report(
     ``sha256:``-prefixed digest the committed report already recorded in
     ``provenance.input.content_hash``/``provenance.deck.content_hash``. Returns the
     shared ``--check`` payload built by
-    :func:`klayout_tools._report_verify.build_check_result` -- ``status: "match"``
-    when both agree, ``"drifted"`` (naming which one moved) otherwise -- exactly the
-    contract ``klt drc --check`` established (issue #1106). For several sources the
+    :func:`klayout_tools._report_verify.build_input_check_result` --
+    ``status: "match"`` when every check agrees, ``"drifted"`` (naming which
+    one moved) otherwise -- exactly the contract ``klt drc --check``
+    established (issue #1106). For several sources the
     recorded input hash may instead be the pre-#9036 digest (paths sorted, as
     releases through 0.10.0 recorded): same bytes, so still a match (issue #9738).
 
@@ -3883,18 +3879,17 @@ def check_synthesize_report(
 
     A fifth check, ``netlist_sha256`` (issue #4313), re-hashes the committed
     gate-level netlist against the report's recorded ``netlist_sha256`` (see
-    :func:`_netlist_sha256_check`); ``netlist_override`` is the ``--netlist``
-    path. It proves the committed bytes are the ones the report recorded, not
-    that Yosys would still produce them -- that is ``--rerun``.
+    :func:`klayout_tools.synthesize_netlist_check.netlist_sha256_check`);
+    ``netlist_override`` is the ``--netlist`` path. It proves the committed
+    bytes are the ones the report recorded, not that Yosys would still
+    produce them -- that is ``--rerun``. A recorded digest whose netlist is
+    not on disk -- a fresh clone, an ``external`` or ``absent`` path, a
+    ``--netlist`` naming no file -- is neither match nor drift: that entry is
+    ``unverifiable`` with a ``reason``, and so is ``status`` (exit 4) when
+    nothing else moved (issue #10946). Drift anywhere still wins.
 
-    For several sources a seventh row, ``provenance.input.ordered_content_hash``
-    (issue #10945), compares the request-order pin, so the same files in
-    another order are ``drifted`` although the shared digest still matches.
-    A report recorded before the pin has no order to compare: the row is then
-    an entry of ``skipped[]`` saying so, and only ``--rerun`` can see a
-    reorder. The tolerance for the two older digests cannot accept a
-    reordered request against a recorded pin, because the pin is hashed
-    under its own label and never equals either of them.
+    For several sources a seventh row compares the request-order pin (issue
+    #10945, :func:`klayout_tools.synthesize_report_check.compare_ordered_pin`).
 
     ``skip_deck`` (``--skip-deck``, issue #4315) never resolves the liberty,
     so the check runs on a host with no PDK install. The
@@ -3940,7 +3935,7 @@ def check_synthesize_report(
             committed,
             synthesize_abc.resolve_mapping(request, request_path, SynthesizeError),
         ),
-        _netlist_sha256_check(committed, report_path, netlist_override),
+        netlist_sha256_check(committed, report_path, netlist_override),
     ]
     order_skip = compare_ordered_pin(committed, ordered_hash, checks)
     return check_result(report_path, checks, order_skip, skip_deck)
@@ -3968,14 +3963,9 @@ def rerun_synthesize_report(
     :data:`RERUN_BOOKKEEPING_KEYS` out of both sides first. ``status:
     "drifted"`` names every other field that changed -- a moved
     ``instance_count``/``area_um2``/``timing``, a newly-inferred latch under
-    ``structural``, a changed ``provenance.input.content_hash``, or, on a
-    report that carries it, a changed ``provenance.input.ordered_content_hash``
-    (issue #10945: the sources were reordered, whatever the netlist did).
-
-    Fields a committed report predates -- the order pin, ``sources_unused``
-    -- are dropped from the fresh side of the diff instead of drifting
-    (:func:`klayout_tools.synthesize_report_check.late_report_fields`), so
-    an older report is still compared on every result it records.
+    ``structural``, a changed ``provenance.input.content_hash``. Issue
+    #10945's two fields are compared only when the committed report records
+    them (:func:`klayout_tools.synthesize_report_check.late_report_fields`).
 
     Reuse the original equivalence and restructuring options, including the
     engine and tuning flags. The report cannot reconstruct them. An explicit

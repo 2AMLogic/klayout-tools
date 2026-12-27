@@ -1,4 +1,5 @@
-"""Opt-in placement fences must resolve every exact name and have final DEF evidence."""
+"""Opt-in placement fences must resolve every exact name and have final DEF
+evidence. Globs and guides are ``test_place_and_route_regions.py``."""
 
 import re
 import shutil
@@ -25,12 +26,24 @@ GROUP = {"name": "pair", "instances": ["dly0", "dly[2]"], "region_um": [10, 20, 
     [
         ({"enforce_region": "yes"}, "boolean"),
         ({"enforce_region": True, "region_um": None}, "requires region_um"),
-        ({"enforce_region": True, "instances": ["dly*"]}, "exact names"),
     ],
 )
 def test_invalid_fence(update, diagnostic):
     with pytest.raises(PlaceAndRouteError, match=diagnostic):
         _validate_instance_groups([{**GROUP, **update}])
+
+
+def test_exact_name_fence_script_is_unchanged_by_globs_and_guides():
+    # A request with neither a glob nor a guide emits the script it did before
+    # issue #11289: the exact-name installer, not the glob- and guide-aware one.
+    script = "\n".join(
+        placement_fence_lines(
+            _validate_instance_groups([dict(GROUP, enforce_region=True)])
+        )
+    )
+    assert "proc klt_install_fence {name members x0 y0 x1 y1} {" in script
+    for addition in ("klt_fence_members", "SUGGESTED", "klt_region_owner"):
+        assert addition not in script
 
 
 def test_only_enforced_groups_add_placement_commands():
@@ -102,20 +115,20 @@ _FENCE_RECT_DBU = (1000, 0, 4000, 2000)  # region_um [1.0, 0.0, 4.0, 2.0] at 100
 _CELL_DBU = (1000, 2000)  # BUF is 1 x 2 um; no orientation here swaps width/height
 
 
-def _run_fence_placement(tmp_path, region_um, *, fenced=True):
-    """detailed_placement on the fixture, with or without the production fence."""
+def _run_fence_placement(tmp_path, region_um, *, fenced=True, entries=None):
+    """detailed_placement on the fixture, with or without the production fence
+    (or the ``entries`` the caller supplies instead of the default group)."""
     (tmp_path / "cells.lef").write_text(_FENCE_LEF)
     (tmp_path / "design.def").write_text(_FENCE_DEF)
-    groups = _validate_instance_groups(
-        [
-            {
-                "name": "clock_side",
-                "instances": ["dly[2]", "next"],
-                "region_um": region_um,
-                "enforce_region": True,
-            }
-        ]
-    )
+    entries = entries or [
+        {
+            "name": "clock_side",
+            "instances": ["dly[2]", "next"],
+            "region_um": region_um,
+            "enforce_region": True,
+        }
+    ]
+    groups = _validate_instance_groups(entries)
     lines = [
         "read_lef cells.lef",
         "read_def design.def",
