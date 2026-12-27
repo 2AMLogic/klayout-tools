@@ -4441,6 +4441,9 @@ attest`'s stream checks.
   | `drc` | `batch_job_failed`, `batch_job_timeout` | `--backend batch`: the job failed or the fleet stopped it, so no report came back. The fleet harness files the runner's own `timeout` (exit 124) under its `timeout` state, so a stopped run reports `batch_job_timeout` (`remote_state: timeout`, `remote_exit_code: 124`) whichever timer ended it. Nothing ran locally. When at least one rule had completed, `error` also carries `partial_report` (the path of a `klt.drc.partial/1` artifact holding the completed rules' findings, the pending rule ids and a `--rules` continuation) and `partial_rules` (`completed`, `skipped`, `pending` counts and the `interrupted` rule id), or `partial_report_error` when it could not be written. A stopped run with no recoverable checkpoint also carries `partial_report_error` when the runner image's klt predates the checkpoint (older than 0.10.2) (issue #9786, additive; absent otherwise). See [docs/cli/drc.md](cli/drc.md#partial-results-after-a-timeout). |
   | `lvs` | `batch_job_failed`, `batch_job_timeout` | `--backend batch` (issue #10076): the job failed -- the runner's own `timeout` killed `klt lvs` (exit 124), its `klt lvs` reported an error (carried in `error.message`), or the fleet stopped it -- so no report came back. Nothing ran locally. See [docs/cli/lvs.md](cli/lvs.md#batch-backend). |
   | `lvs` | `batch_report_input_mismatch` | `--backend batch`: the collected report's input digests (`provenance.input.content_hash` and its role, `environment.layout_sha256`, `environment.reference_sha256`, and the `sha256` of each staged pin-order source) are not those of the bytes the job was given, so the report is not evidence about those inputs; `error.input_mismatches[]` names each. Exit `1`, never a verdict; nothing ran locally. See [docs/cli/lvs.md](cli/lvs.md#batch-backend). |
+  | `lvs` | `lvs_async_unsupported` | `--backend batch` with `--submit-only` or `--attach` (issue #11486): a flag combination the submit-and-collect-later forms cannot represent -- the two together; `-o`, `--markers` or `--expect-deck-hash` with `--submit-only` (no report exists yet); `--wait-for-capacity`, `--batch-timeout-s`, `--batch-include` or `--batch-exclude` with `--attach` (it launches and uploads nothing). Refused before the request is read; exit `1`. See [docs/cli/lvs.md](cli/lvs.md#submit-now-collect-later). |
+  | `lvs` | `attach_request_mismatch` | `--backend batch --attach JOB_ID` (issue #11486): the job is not the one this request was submitted from -- another request (`error.message` names the fields that differ), another verb's job (its `job.json` `tool`, no uploaded `tree.tar.gz`, or a `request.json` that is not a `layout.file` request), or a request naming an input the job did not upload. Refused, naming `error.job_id`, before anything is polled; nothing ran locally and nothing was submitted. Exit `1`. See [docs/cli/lvs.md](cli/lvs.md#submit-now-collect-later). |
+  | `lvs` | `batch_unknown_job`, `batch_job_id_invalid` | `--backend batch --attach JOB_ID`: the configured bucket holds no `job.json` for the id (never submitted, wrong bucket/profile/region, or expired), or the id is malformed. Exit `1`, naming the id; nothing ran locally. |
   | `pex`, `sim`, `place-and-route`, `netlist --output-dir`, `drc --keep-deck-artifacts`, `sta`, `equiv` | `outdir_locked` | Another cooperating `klt` run owns this run's persistent output directory (or an ancestor/descendant of it). Exit `1`, empty stdout. Transient: retry after the owner finishes. See "Output-directory ownership" below. `equiv` alone waits up to 10 minutes for the owner first (issue #11349). |
   | `pex`, `sim`, `place-and-route`, `netlist --output-dir`, `drc --keep-deck-artifacts`, `sta`, `equiv` | `outdir_lock_unavailable` | Ownership could not be established for a reason other than contention (unwritable lock registry, no `flock` on this platform or filesystem). Not retryable without changing the environment. Exit `1`, empty stdout. |
   | `cut` | `nothing_removed` | The `--remove-layer` rules (narrowed by `--remove-box`) matched no shape in the edited cell, so nothing was removed and no output file was written — an unchanged copy must not be committed as a negative control. Not retryable: the request's cell, layers or box must change. Every other `klt cut` error (unknown cell or layer, a malformed box, an `--output` that is the input) carries no code. See [docs/cli/cut.md](cli/cut.md) (issue #9567). |
@@ -5284,6 +5287,30 @@ are declared as optional properties in the shipped `lvs-response` schema and the
 tolerates a version-3 report that lacks them (a key the committed row never
 carried cannot have drifted) and compares a key it does carry like any other
 field. See [`cli/lvs.md`](cli/lvs.md), "`net_correspondence[]` entries".
+
+### `klt lvs` `--backend batch` `--submit-only` and `--attach` (issue #11486)
+
+`klt lvs REQUEST --backend batch --submit-only` launches the job and returns,
+in place of the `lvs` report, a `status: "submitted"` document at
+`schema_version: 1`: `job_id`, `job_uri`, `bucket`, `region`, `jobs_prefix`,
+`launched_at` (`YYYY-MM-DDTHH:MM:SSZ`), `request_sha256` (SHA-256 of the
+`request.json` the job carries) and `job_ceiling` (the pre-submit assessment,
+`check: "enforce"`). It is its own document, so the `lvs` report's
+`schema_version` is untouched. Exit `0`.
+
+`klt lvs REQUEST --backend batch --attach JOB_ID` emits the ordinary `lvs`
+report -- the job's verdict bound to the caller's checkout,
+`environment.remote` included -- and the exit code the submitting run would
+have given (`0` / `3` / `4`); no field changes shape. On an attached report
+`environment.remote.capacity_wait_s` is `0` (the attach launches nothing),
+and `timeout_s` / `job_ceiling` are the job's own, read from its
+`job.json`. No `schema_version` bump.
+
+Every batch run, blocking ones included, also writes `klt lvs: batch job <id>
+submitted to <job uri, bucket elided>` to stderr once the job is uploaded: a
+diagnostic, never on stdout.
+
+See [`cli/lvs.md`](cli/lvs.md), "Submit now, collect later".
 
 ### `klt render --preset` / `--pdk` (issue #9383)
 

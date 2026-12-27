@@ -104,7 +104,9 @@ cleanly.
   `--batch-exclude`, and refused with `--check`. The collected report binds
   `provenance.input.content_hash` to the original stream, so
   `klt lvs --check` and `klt signoff` verify it with no intermediate SPICE
-  to commit — see "Batch backend" below.
+  to commit — see "Batch backend" below. `--submit-only` launches and
+  returns the job id; `--attach JOB_ID` collects that job later, from any
+  process — see "Submit now, collect later" below.
 - `--format` — `text` (default, a human-readable summary) or `json`.
 
 ## Engine
@@ -5795,6 +5797,83 @@ klt lvs --check lvs-report.json --format json   # re-hashes the committed stream
   the compare is never run on this host instead. `provenance.klt_version`
   and `provenance.klayout_version` are the runner's own: a `--check` on a
   different build reports the difference as an advisory, never as drift.
+
+### Submit now, collect later
+
+The blocking run keeps what its collection needs in memory, so a session
+that ended before the job did — a wall-clock limit shorter than the compare —
+lost the result although the job kept running (issue #11486). Two flags
+split the run at the job, as `klt place-and-route`'s `--submit-only` /
+`--attach` do:
+
+```bash
+klt lvs lvs.json --backend batch --format json --submit-only   # upload, launch, exit 0
+klt sim --job-status klt-lvs-0123456789ab                        # optional: one state read
+klt lvs lvs.json --backend batch --format json \
+    --attach klt-lvs-0123456789ab -o lvs-report.json             # collect, from any process
+```
+
+- **The job id is printed at submit.** Every batch run, blocking or
+  `--submit-only`, writes `klt lvs: batch job <id> submitted to
+  s3://<bucket>/jobs/<id>` to stderr as soon as the job is uploaded — before
+  the capacity wait and before any polling, with or without `--progress` —
+  so a session that dies in the wait still has the id in its transcript.
+  stdout stays the report / payload. A failed upload or launch names the id
+  in its error envelope (`error.job_id`).
+- **`--submit-only`** runs the same preflight, upload and launch as the
+  blocking run (`--wait-for-capacity` included), then exits `0` with a
+  `status: "submitted"` payload (`schema_version: 1`) instead of a report:
+  `job_id`, `job_uri`, `bucket`, `region`, `jobs_prefix`, `launched_at`,
+  `request_sha256` (SHA-256 of the `request.json` the job carries) and
+  `job_ceiling`. No polling, no collection. Read the job's state later with
+  `klt sim --job-status <id>`, which needs no request. Refused with `-o`,
+  `--markers` and `--expect-deck-hash` — there is no report yet; pass them
+  to `--attach` — and with `--attach` (`lvs_async_unsupported`).
+- **`--attach JOB_ID`** collects a job by id: it waits for the job to end
+  as the submitting client would have (bounded by `batch.poll_timeout_s`),
+  then reports, writes `-o` / `--markers`, asserts `--expect-deck-hash` and
+  exits `0` / `3` / `4` exactly as the run that submitted it would have.
+  Pass the request the job was submitted from, with the same `--deck` /
+  `--omit-mismatches`: the job's own uploaded `request.json` is compared
+  with it first. `portable_paths` applies here as on any collection;
+  `--batch-root` names the checkout to bind to (default: the layout's).
+  Nothing is uploaded and no job is launched, whatever it finds. Refused
+  with `--wait-for-capacity`, `--batch-timeout-s`, `--batch-include` and
+  `--batch-exclude` (`lvs_async_unsupported`): each shapes a launch or an
+  upload that the attach makes none of.
+- **What the caller must keep.** The job id; the request document with the
+  `--deck` / `--omit-mismatches` it was submitted with; and the checkout its
+  paths resolve in (or `--batch-root` naming it). No other state: everything
+  the collection checks against is read back from the job.
+- **The collection checks against what was submitted, not the checkout
+  now.** The attach downloads the job's own `inputs/tree.tar.gz` — the very
+  bytes the runner compared, and the `request.json` it answered — and takes
+  the input digests, the pin-order include closure and the expected request
+  echo from there, never from the checkout's current files. A layout or
+  reference edited after the submit changes nothing in the report: it still
+  binds the uploaded digests, so `klt lvs --check` on it reports drift (exit
+  `3`) — never a clean verdict over bytes the runner never saw. The
+  checkout is read only to locate the batch root and to spell the request's
+  paths as the caller did; it is not hashed.
+- **A job that is not this request's is refused by id, before anything is
+  polled** — exit `1`, nothing launched. `attach_request_mismatch` when the
+  job was submitted from another request (`error.message` names the fields
+  that differ, e.g. `layout.file: 'layout/pads.gds' submitted,
+  'layout/pads-swap-y.gds' given`), when it is another verb's job (its
+  `job.json` `tool`, or no uploaded `tree.tar.gz`, or a `request.json` that
+  is not a `layout.file` request), or when this request names an input the
+  job did not upload; `batch_unknown_job` when the configured bucket holds
+  no `job.json` for the id (never submitted, wrong bucket/profile/region, or
+  expired); `batch_job_id_invalid` for a malformed id. Past that point the
+  outcomes are the blocking run's: a job still running is waited for and
+  collected; a failed job is `batch_job_failed` carrying the runner's own
+  error; a job uploaded but never launched ends as `batch_poll_timeout`
+  (`never started`). None of them falls back to a local compare or submits a
+  new job.
+- **`environment.remote`** of an attached report is the blocking run's
+  block: `timeout_s` and `job_ceiling` are read from the job's own
+  `job.json`; `capacity_wait_s` is `0` (the attach launches nothing);
+  `input_files` / `input_bytes` count the uploaded archive.
 
 ## Request
 
