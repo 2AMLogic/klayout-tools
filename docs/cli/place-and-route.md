@@ -660,7 +660,7 @@ carrying `ihp-sg13cmos5l/`): `libs.tech/librelane/config.tcl`,
 | --- | --- | --- |
 | `_POWER_PIN_PATTERNS` | `^VDD$` power, `^VSS$` ground (both primary) | `SCL_POWER_PINS "VDD"` / `SCL_GROUND_PINS "VSS"`; all 84 LEF macros carry only `VDD` (`USE POWER`) / `VSS` (`USE GROUND`) |
 | `_NO_TAPCELL_LIBRARIES` | listed (no `tapcell` line) | `sg13cmos5l_stdcell/config.tcl`: *"There are no endcap and welltie cells in ihp-sg13cmos5l"*; `FP_TAPCELL_DIST 0`; no tap/endcap-shaped `MACRO` in the LEF |
-| `_FILLER_CELLS` | `sg13cmos5l_fill_1`, `sg13cmos5l_fill_2` | `FILL_CELLS "sg13cmos5l_fill_1 sg13cmos5l_fill_2"` (the separate `DECAP_CELLS "sg13cmos5l_decap_*"` is a LibreLane decap step, left out as for sg13g2) |
+| `_FILLER_CELLS` | `sg13cmos5l_decap_4`, `sg13cmos5l_decap_8`, `sg13cmos5l_fill_1`, `sg13cmos5l_fill_2` | `DECAP_CELLS "sg13cmos5l_decap_*"` (the LEF declares `_4` and `_8`) and `FILL_CELLS "sg13cmos5l_fill_1 sg13cmos5l_fill_2"`; LibreLane 3.0.0's `scripts/openroad/fill.tcl` passes both to one `filler_placement` call |
 | `_CTS_BUFFER_CELLS` | `sg13cmos5l_buf_16` | `CTS_ROOT_BUFFER "sg13cmos5l_buf_16"`; `MACRO sg13cmos5l_buf_16` in the LEF |
 | `_ANTENNA_DIODE_CELLS` | `sg13cmos5l_antennanp`, pin `A` | `DIODE_CELL "sg13cmos5l_antennanp/A"`; the LEF's only `CLASS CORE ANTENNACELL` macro |
 | `_ROUTING_LAYER_RANGE` | `Metal2-TopMetal1` | `RT_MIN_LAYER "Metal2"` / `RT_MAX_LAYER "TopMetal1"` |
@@ -681,11 +681,12 @@ a sparse fetch of IHP-Open-PDK v.0.4.0 (`--pdk-root` at a tree holding
 10 ns clock, `utilization_pct: 38`, `core_margin_um: 4.0`:
 
 - `status: "ok"`, `stage_reached: "route"`, `route_drc_violation_count: 0`,
-  `antenna_violation_count: 0`, `warnings: []`, 258 placed components over
-  a 2656.4 µm² die (1633.0 µm² core), 1245 µm routed wirelength, and the
+  `antenna_violation_count: 0`, `warnings: []`, 126 placed components over
+  a 2656.4 µm² die (1633.0 µm² core), 1268 µm routed wirelength, and the
   merged GDS resolving `sg13cmos5l.map` (`layer_map.resolution: "family"`).
 - `power.placed.status: "complete"`, `missing: []`: **0 tapcells, 0
-  endcaps**, 220 fillers, and `VDD`/`VSS` `SPECIALNETS` each carrying
+  endcaps**, 88 fillers (47 `decap_8`, 15 `decap_4`, 13 `fill_2`, 13
+  `fill_1`), and `VDD`/`VSS` `SPECIALNETS` each carrying
   followpin segments on `Metal1`, stripes and vias spanning `Metal1`,
   `Metal2`, `Metal3`, `Metal4`, `TopMetal1` -- the non-adjacent
   `add_pdn_connect -layers {Metal1 Metal4}` built the full via stack, as
@@ -697,8 +698,8 @@ a sparse fetch of IHP-Open-PDK v.0.4.0 (`--pdk-root` at a tree holding
   `klt extract --abstract-cells 'sg13cmos5l_*' --abstract-cell-lef
   <sg13cmos5l_stdcell.lef> --def-net-names` against the run's own
   `verilog_path` as `reference.form: "gate-level-verilog"` with
-  `"library": "sg13cmos5l_stdcell"` (the two filler masters pruned as
-  power-only, 27 top-level pins anchored).
+  `"library": "sg13cmos5l_stdcell"` (the two decap and two filler masters
+  pruned as power-only, 27 top-level pins anchored).
 
 The run reported `timing_status: "unconstrained"` because this fixture has
 no register-to-register path and states no IO delays; its clock reaches all

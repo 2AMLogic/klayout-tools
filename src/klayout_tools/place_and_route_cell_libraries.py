@@ -430,11 +430,13 @@ def _tapcell_masters(
 #: curated list deliberately uses only the two smallest -- mirrored as-is
 #: rather than widened by analogy to sky130hd's four-size list.
 #:
-#: `sg13cmos5l_stdcell` (issue #11310) -> `sg13cmos5l_fill_1`,
-#: `sg13cmos5l_fill_2`: that library's own `FILL_CELLS` in IHP-Open-PDK
-#: v.0.4.0's `sg13cmos5l_stdcell/config.tcl`, verbatim -- the same
-#: two-smallest-only posture as `sg13g2_stdcell` (its separate
-#: `DECAP_CELLS "sg13cmos5l_decap_*"` is left out for the same reason).
+#: `sg13cmos5l_stdcell` (issue #11310) -> `sg13cmos5l_decap_4`,
+#: `sg13cmos5l_decap_8`, `sg13cmos5l_fill_1`, `sg13cmos5l_fill_2`: that
+#: library's own `DECAP_CELLS "sg13cmos5l_decap_*"` (the glob spelled out:
+#: the two decap `MACRO`s its LEF declares) and `FILL_CELLS` in IHP-Open-PDK
+#: v.0.4.0's `sg13cmos5l_stdcell/config.tcl`. LibreLane 3.0.0's
+#: `openroad/fill.tcl` passes both lists to one `filler_placement` call, so
+#: the built-in default does the same.
 _FILLER_CELLS: dict[str, tuple[str, ...]] = {
     "sky130_fd_sc_hd": (
         "sky130_fd_sc_hd__fill_1",
@@ -461,7 +463,12 @@ _FILLER_CELLS: dict[str, tuple[str, ...]] = {
         "gf180mcu_fd_sc_mcu7t5v0__fill_1",
     ),
     "sg13g2_stdcell": ("sg13g2_fill_1", "sg13g2_fill_2"),
-    "sg13cmos5l_stdcell": ("sg13cmos5l_fill_1", "sg13cmos5l_fill_2"),
+    "sg13cmos5l_stdcell": (
+        "sg13cmos5l_decap_4",
+        "sg13cmos5l_decap_8",
+        "sg13cmos5l_fill_1",
+        "sg13cmos5l_fill_2",
+    ),
 }
 
 

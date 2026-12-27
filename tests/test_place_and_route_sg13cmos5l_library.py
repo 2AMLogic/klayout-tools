@@ -45,6 +45,13 @@ _PRESET = "sg13cmos5l"
 #: IHP's own LibreLane `config.tcl`: `DEFAULT_CORNER "nom_typ_1p20V_25C"`,
 #: `PLACE_SITE "CoreSite"`, `FP_IO_HLAYER "Metal3"` / `FP_IO_VLAYER "Metal2"`.
 _IO = {"layer_h": "Metal3", "layer_v": "Metal2"}
+#: `DECAP_CELLS` (glob expanded against the LEF) then `FILL_CELLS`.
+_FILLERS = (
+    "sg13cmos5l_decap_4",
+    "sg13cmos5l_decap_8",
+    "sg13cmos5l_fill_1",
+    "sg13cmos5l_fill_2",
+)
 
 
 def _setup_env(tmp_path, monkeypatch, **request_overrides) -> str:
@@ -81,6 +88,8 @@ def test_builtin_tables_carry_verified_reference_data():
         "A",
     )
     assert place_and_route._FILLER_CELLS[_CELL_LIBRARY] == (
+        "sg13cmos5l_decap_4",
+        "sg13cmos5l_decap_8",
         "sg13cmos5l_fill_1",
         "sg13cmos5l_fill_2",
     )
@@ -201,7 +210,7 @@ def test_preset_reaches_route_with_no_request_library(tmp_path, monkeypatch):
     assert power["tapcell_master"] is None
     assert power["endcap_master"] is None
     assert power["tapless"] is True
-    assert power["filler_masters"] == ["sg13cmos5l_fill_1", "sg13cmos5l_fill_2"]
+    assert power["filler_masters"] == list(_FILLERS)
     assert power["straps"] == _EXPECTED_PRESET_STRAPS[_PRESET]
     assert [connect["layers"] for connect in power["connects"]] == [
         ["Metal1", "Metal4"],
@@ -259,10 +268,10 @@ def test_preset_scripts_carry_the_ihp_recipe(tmp_path, monkeypatch):
     route = _script_lines(_stage_script(request_path, "route"))
     assert "set_routing_layers -signal Metal2-TopMetal1" in route
     assert "repair_antennas sg13cmos5l_antennanp" in route
-    assert "filler_placement {sg13cmos5l_fill_1 sg13cmos5l_fill_2}" in route
+    fillers = "{" + " ".join(_FILLERS) + "}"
+    assert f"filler_placement {fillers}" in route
     assert any(
-        line.startswith("write_verilog ")
-        and line.endswith("-remove_cells {sg13cmos5l_fill_1 sg13cmos5l_fill_2}")
+        line.startswith("write_verilog ") and line.endswith(f"-remove_cells {fillers}")
         for line in route
     )
     assert not any("sg13g2_" in line for line in route)

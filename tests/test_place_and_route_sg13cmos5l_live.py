@@ -6,11 +6,16 @@ the 500-line hard limit."""
 from __future__ import annotations
 
 import os
+import re
+from collections import Counter
+from pathlib import Path
 
 import pytest
 
 import test_place_and_route
 from klayout_tools import drc as drc_module
+from klayout_tools import extract as extract_module
+from klayout_tools import lvs as lvs_module
 from klayout_tools import place_and_route  # noqa: F401
 from test_place_and_route import (
     _EXPECTED_PRESET_STRAPS,
@@ -95,15 +100,15 @@ def _probe_netlist() -> str:
     for cell, inst, pins in (
         (
             "or4_1",
-            "u_or0",
+            "u_red0",
             ("X", "n_stage0", "A", "y[0]", "B", "y[1]", "C", "y[2]", "D", "y[3]"),
         ),
         (
             "or4_1",
-            "u_or1",
+            "u_red1",
             ("X", "n_stage1", "A", "y[4]", "B", "y[5]", "C", "y[6]", "D", "y[7]"),
         ),
-        ("or2_1", "u_or2", ("X", "z", "A", "n_stage0", "B", "n_stage1")),
+        ("or2_1", "u_red2", ("X", "z", "A", "n_stage0", "B", "n_stage1")),
     ):
         body = [
             f"    .{pin}({net}),"
@@ -116,6 +121,15 @@ def _probe_netlist() -> str:
             "  );",
         ]
     return "\n".join([*lines, "endmodule", ""])
+
+
+def test_probe_netlist_instance_names_are_unique():
+    """Duplicate instance names are illegal Verilog (Icarus rejects them);
+    OpenROAD only warns (`STA-1396`) and renames them, so the live run alone
+    does not catch one. Needs no toolchain."""
+    names = re.findall(r"^  sg13cmos5l_\w+ (\w+) \($", _probe_netlist(), re.M)
+    assert len(names) == 35
+    assert [name for name, n in Counter(names).items() if n > 1] == []
 
 
 @pytest.mark.skipif(
@@ -133,8 +147,9 @@ def test_integration_real_openroad_preset_pdn_sg13cmos5l(tmp_path, monkeypatch):
     """Issue #11310's conditional acceptance criterion: `power.preset
     "sg13cmos5l"` with no `request.library` block, floorplan through a full
     detailed route on a real `openroad` + a real IHP-Open-PDK install, with
-    a complete `power.placed` audit and a `klt drc --deck sg13cmos5l` clean
-    routed GDS. Verified live 2026-12-27: `openroad 26Q3-1510-g6cb3f2b704`,
+    a complete `power.placed` audit, decaps placed by the default filler
+    list, a `klt drc --deck sg13cmos5l` clean routed GDS and a matching
+    gate-level `klt lvs`. Verified live 2026-12-27: `openroad 26Q3-1510-g6cb3f2b704`,
     IHP-Open-PDK v.0.4.0 (`266cbed6`) -- see `docs/cli/place-and-route.md`'s
     "Live verification" section for the measured numbers."""
     root, variant = _LIVE_VARIANT
@@ -181,6 +196,12 @@ def test_integration_real_openroad_preset_pdn_sg13cmos5l(tmp_path, monkeypatch):
     # No tap/endcap masters exist in this library (same as sg13g2_stdcell).
     assert (placed["tapcells"], placed["endcaps"]) == (0, 0)
     assert placed["fillers"] > 0
+    # Both of IHP's `DECAP_CELLS` are offered to `filler_placement`, and the
+    # physical-only instances stay out of the written Verilog.
+    routed_def = Path(report["def_path"]).read_text(encoding="utf-8")
+    assert re.search(r"\bsg13cmos5l_decap_[48]\b", routed_def)
+    verilog = Path(report["verilog_path"]).read_text(encoding="utf-8")
+    assert not re.search(r"\bsg13cmos5l_(decap|fill)_", verilog)
     # The non-adjacent `Metal1`/`Metal4` connect built the full via stack:
     # every rail and strap layer of the 5-metal stack carries PDN geometry.
     for net in placed["special_nets"]:
@@ -192,3 +213,32 @@ def test_integration_real_openroad_preset_pdn_sg13cmos5l(tmp_path, monkeypatch):
     drc = drc_module.run_drc(gds_path, "sg13cmos5l")
     assert drc["status"] == "clean"
     assert drc["violation_count"] == 0
+
+    cell_lef = os.path.join(
+        root, variant, "libs.ref", _CELL_LIBRARY, "lef", f"{_CELL_LIBRARY}.lef"
+    )
+    layout_netlist = tmp_path / "cmos5l_probe.spice"
+    extract_module.run_extract(
+        gds_path,
+        "sg13cmos5l",
+        output=str(layout_netlist),
+        top="cmos5l_probe",
+        abstract_cell_patterns=("sg13cmos5l_*",),
+        abstract_cell_lef_paths=(cell_lef,),
+        def_net_names=True,
+    )
+    lvs_request = _write_request(
+        tmp_path / "lvs_request.json",
+        {
+            "layout": {"netlist": str(layout_netlist), "top": "cmos5l_probe"},
+            "reference": {
+                "netlist": report["verilog_path"],
+                "top": "cmos5l_probe",
+                "form": "gate-level-verilog",
+                "library": _CELL_LIBRARY,
+            },
+        },
+    )
+    lvs = lvs_module.run_lvs(lvs_request)
+    assert lvs["status"] == "match"
+    assert lvs["error_count"] == 0
