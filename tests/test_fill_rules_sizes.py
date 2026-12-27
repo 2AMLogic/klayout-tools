@@ -7,20 +7,24 @@ import re
 
 import pytest
 
-import klayout_tools.fill_rules as fill_rules
+import klayout_tools.fill_rules_sizes as fill_rules_sizes
 from helpers.fill_rules_fixture import (
     DBU,
     FIN,
     FIN_FILL,
     FIN_FILL2,
+    NO_FILL,
+    VIA_FILL,
     box,
     corners,
     entry,
     fill_in,
     gap_holds,
+    region,
     rules,
     run,
     split_entry,
+    via_entry,
     write,
 )
 from klayout_tools.cli import main
@@ -177,14 +181,14 @@ def test_satisfied_minimum_skips_fallback_candidate_generation(tmp_path, monkeyp
         entry(fill_size_um=[[10, 10], [0.25, 0.25]], min_density=0.01),
     )
     out = tmp_path / "out.gds"
-    candidates = fill_rules._candidates
+    candidates = fill_rules_sizes._candidates
     widths = []
 
     def record_width(kdb, area, dims, anchor):
         widths.append(dims.width)
         return candidates(kdb, area, dims, anchor)
 
-    monkeypatch.setattr(fill_rules, "_candidates", record_width)
+    monkeypatch.setattr(fill_rules_sizes, "_candidates", record_width)
 
     report = run(src, path, out, extent_um=(0, 0, 100, 100), window_um=100)
 
@@ -348,3 +352,43 @@ def test_cli_reports_which_listed_sizes_were_used(tmp_path, capsys):
         {"fill_size_um": [2.0, 2.0], "fill_shape_count": 20},
         {"fill_size_um": [1.0, 1.0], "fill_shape_count": 10},
     ]
+
+
+def _enclosed(tmp_path, producer_size, dependent_size):
+    """A producer kept off x > 7 um and an entry that must lie inside its
+    fill, over a 10 x 10 um extent; ``(the dependent's report, its fill)``."""
+    src = write(tmp_path / "in.gds", [(NO_FILL, (7, 0, 10, 10))])
+    producer = via_entry(fill_size_um=producer_size, exclude_layers=[list(NO_FILL)])
+    dependent = entry(
+        layer=[40, 0],
+        fill_layer=[40, 4],
+        fill_size_um=dependent_size,
+        enclosed_by=[{"fill_layer": list(VIA_FILL), "margin_um": 0}],
+    )
+    out = tmp_path / "out.gds"
+    path = rules(tmp_path, producer, dependent)
+    report = run(src, path, out, extent_um=(0, 0, 10, 10))
+    fill, _ = fill_in(out, (40, 4))
+    return report["layers"][1], fill
+
+
+def test_enclosure_filters_every_listed_size(tmp_path):
+    """The producer's 5 x 5 tiles cover x <= 5 um. A 4 x 4 site beyond it is
+    refused and reserves nothing, so the 1 x 1 size fills up to the edge of
+    the enclosure and stops there."""
+    e, fill = _enclosed(tmp_path, 5, [[4, 4], [1, 1]])
+
+    assert e["fill_sizes_used"] == [
+        {"fill_size_um": [4.0, 4.0], "fill_shape_count": 2},
+        {"fill_size_um": [1.0, 1.0], "fill_shape_count": 18},
+    ]
+    assert (fill ^ region(0, 0, 5, 10)).is_empty()
+
+
+def test_enclosure_counts_the_fill_of_every_size_of_the_producer(tmp_path):
+    """The producer's 1 x 1 size carries its fill from x = 5 to 7 um, and the
+    dependent follows it there."""
+    e, fill = _enclosed(tmp_path, [[5, 5], [1, 1]], 1)
+
+    assert e["fill_shape_count"] == 70
+    assert (fill ^ region(0, 0, 7, 10)).is_empty()

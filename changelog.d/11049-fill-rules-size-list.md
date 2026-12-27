@@ -10,6 +10,7 @@
   two fill layers, each size alternates destinations by its own lattice
   columns. Each layer's report keeps `fill_size_um` as the
   first listed rectangle and adds `fill_sizes_used`, the rectangles that
-  added fill with their shape counts. A number or a flat `[width, length]`
+  added fill with their shape counts. With `enclosed_by` (#11066), each size's
+  sites are filtered in turn. A number or a flat `[width, length]`
   behaves exactly as before; a size list of the wrong shape, or a pitch too
   small for a listed rectangle, exits `1` with the error envelope.
