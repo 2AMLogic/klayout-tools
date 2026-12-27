@@ -146,18 +146,22 @@ describe("renderInlineMarkdown href sanitizer", () => {
       });
 
       it.each(WRAPPERS)(
-        "every href from a token %s matches ^https?://",
+        allowLinks ? "every href from a token %s matches ^https?://" : "a token %s emits no anchor",
         (_wrapperLabel, wrap) => {
           const emitted = collectLinks(
             ALL_HREFS.map((href) => wrap(`[x](${href})`)),
             source,
             allowLinks,
           );
+          if (!allowLinks) {
+            expect(emitted).toHaveLength(0);
+            return;
+          }
           const offenders = emitted.filter(
             (link) => typeof link.href !== "string" || !HTTP_URL.test(link.href),
           );
           expect(offenders).toEqual([]);
-          if (allowLinks) expect(emitted.length).toBeGreaterThan(0);
+          expect(emitted.length).toBeGreaterThan(0);
         },
       );
     });
