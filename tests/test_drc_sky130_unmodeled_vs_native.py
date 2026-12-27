@@ -5,6 +5,10 @@ verdict does not cover. This test diffs the native rule-id set (a checked-in
 snapshot, so it runs without an installed PDK) against the ids the curated deck
 cites in rule ``provenance`` plus ``UNMODELED_RULES``. An id in neither fails
 here, so a new native id (or a removed disclosure) cannot pass silently.
+
+The published W11 ``hvntm`` rows are held to a literal list as well
+(issue #10997): three of them are in no native snapshot, so the diff cannot
+see one of them dropped.
 """
 
 from __future__ import annotations
@@ -96,6 +100,43 @@ def test_no_native_rule_is_silently_uncovered():
     missing = sorted(NATIVE - IMPLEMENTED - UNMODELED)
     assert not missing, (
         f"native sky130A rule ids neither implemented nor in UNMODELED_RULES: {missing}"
+    )
+
+
+#: Every numbered row of the published W11 ``hvntm`` block
+#: (``docs/rules/periphery/periphery.csv``, ``(hvntm.-)`` at skywater-pdk
+#: ``9039be3779b9``, lines 1349-1358) as ``<block>.<row>``. ``X.1`` is a
+#: drawing statement, not a rule, and the table has no row 8. Literal on
+#: purpose (issue #10997): no open KLayout runset emits ``hvntm.6b``,
+#: ``hvntm.7`` or ``hvntm.10``, so the native snapshot above cannot see one
+#: of them dropped from the disclosure.
+PUBLISHED_HVNTM_ROWS: frozenset[str] = frozenset(
+    {
+        "hvntm.1",
+        "hvntm.2",
+        "hvntm.3",
+        "hvntm.4",
+        "hvntm.5",
+        "hvntm.6a",
+        "hvntm.6b",
+        "hvntm.7",
+        "hvntm.9",
+        "hvntm.10",
+    }
+)
+
+
+def test_published_hvntm_rows_are_disclosed_or_implemented_exactly():
+    """The ``hvntm.<row>`` ids the deck implements or discloses equal the
+    published W11 rows (issue #10997). Exact equality: a published row dropped
+    from ``UNMODELED_RULES`` fails, and so does an id no published row carries.
+    The deck's ongrid/angle rules cite the native ``hvntm_OFFGRID`` /
+    ``hvntm_angle`` ids, so they do not count for any row."""
+    covered = {r for r in IMPLEMENTED | UNMODELED if r.startswith("hvntm.")}
+    assert covered == PUBLISHED_HVNTM_ROWS, (
+        f"published hvntm rows not implemented or disclosed: "
+        f"{sorted(PUBLISHED_HVNTM_ROWS - covered)}; "
+        f"hvntm ids with no published row: {sorted(covered - PUBLISHED_HVNTM_ROWS)}"
     )
 
 
@@ -218,11 +259,13 @@ def test_run_drc_sky130_coverage_lists_unmodeled_rules(tmp_path):
         "hvi.2a",
         "hvi.4",
         "hvntm.1",
+        "hvntm.10",
         "hvntm.2",
         "hvntm.3",
         "hvntm.4",
         "hvntm.5",
         "hvntm.6a",
+        "hvntm.6b",
         "hvntm.7",
         "hvntm.9",
         "hvnwel.9",

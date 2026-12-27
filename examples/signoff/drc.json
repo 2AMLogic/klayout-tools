@@ -510,11 +510,13 @@
       "hvi.2a",
       "hvi.4",
       "hvntm.1",
+      "hvntm.10",
       "hvntm.2",
       "hvntm.3",
       "hvntm.4",
       "hvntm.5",
       "hvntm.6a",
+      "hvntm.6b",
       "hvntm.7",
       "hvntm.9",
       "hvnwel.9",
@@ -1439,7 +1441,7 @@
     "pdk": null,
     "deck": {
       "name": "sky130",
-      "content_hash": "sha256:1895f3f68f1e08a73075095dacb45f20ceb70d302f4ca7a48e309172a0a537ac",
+      "content_hash": "sha256:429a757c6473c14e570171a2cffac9197b93209dd759d729d86c03dbf839a570",
       "released": null
     },
     "input": {

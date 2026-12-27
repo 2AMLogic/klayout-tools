@@ -451,9 +451,26 @@ _HV_WELL_UNMODELED_RULES: tuple[str, ...] = (
     "vpp.9",
 )
 
+#: Published W11 periphery rows (``docs/rules/periphery/periphery.csv`` at
+#: skywater-pdk ``9039be3779b9``, block ``(hvntm.-)``) that no open KLayout
+#: runset emits, so the native rule-id snapshot cannot vouch for them
+#: (issue #10997): row 6b (line 1355), p+_tap to hvntm spacing along the
+#: diff-butting edge; row 7 (line 1356), hvntm enclosure of ESD_nwell_tap
+#: inside hvi; row 10 (line 1358), hvntm must overlap hvi. The deck gives
+#: ``hvntm`` only ongrid/angle rules. ``tests/test_drc_sky130_unmodeled_vs_native.py``
+#: holds the published row list these must complete.
+_PUBLISHED_ONLY_UNMODELED_RULES: tuple[str, ...] = (
+    "hvntm.6b",
+    "hvntm.7",
+    "hvntm.10",
+)
+
 UNMODELED_RULES: tuple[str, ...] = tuple(
-    # W11 periphery table, hvntm row 7. Neither open KLayout runset emits this id.
-    sorted(_CORE_UNMODELED_RULES + _HV_WELL_UNMODELED_RULES + ("hvntm.7",))
+    sorted(
+        _CORE_UNMODELED_RULES
+        + _HV_WELL_UNMODELED_RULES
+        + _PUBLISHED_ONLY_UNMODELED_RULES
+    )
 )
 
 
