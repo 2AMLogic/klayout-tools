@@ -159,20 +159,13 @@ def add_signoff_parser(
         "--reproducible",
         action="store_true",
         help=(
-            "opt in (default off) to rendering a --manifest/--fleet report "
-            "that does not depend on whether this host can read the runset "
-            "file a cited PDK-runset LVS report names (issue #10106): a met "
-            "citation records runset_rehash_status 'not_recorded' instead "
-            "of omitting it (file present, matching its pin) or recording "
-            "'unverifiable' (file absent), so the same manifest and evidence "
-            "render byte-identically on a provisioned workstation and in "
-            "PDK-free CI. Grading is unchanged -- a readable runset is still "
-            "hashed, so a drifted one still yields runset_hash_mismatch and "
-            "an unpinned one runset_not_pinned. Applies to --check: verify a "
-            "record committed this way with the same flag. Refused without "
-            "--manifest/--fleet, and by every mode that grades no citation. "
-            "See docs/cli/signoff.md's 'Reproducible records: "
-            "--reproducible' section."
+            "record 'not_recorded' for two citation disclosures in --manifest "
+            "and --fleet reports. A met PDK-runset LVS citation records "
+            "runset_rehash_status 'not_recorded'. Every drc/lvs/erc citation "
+            "records deck_drift.state 'not_recorded' with running_deck_content_hash "
+            "null. Grading still checks the runset pin and hashes a readable "
+            "runset, so a mismatch still yields runset_hash_mismatch. Use the "
+            "same flag with --check to verify a record rendered this way."
         ),
     )
     signoff_parser.add_argument(
