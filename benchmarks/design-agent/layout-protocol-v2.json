@@ -8,7 +8,7 @@
     "verify": ["drc", "em", "erc", "extract", "formal", "functional-verification", "lef-abstract", "liberty", "lvs", "mom", "pex", "power", "power-intent", "precheck", "signoff", "sta"],
     "generate": ["arith-gen", "corner-matrix", "design-centering", "fill", "gen", "gen-compose", "layout-plan", "place-and-route", "route", "size", "synthesize", "techmap"],
     "draw": ["clip", "draw"],
-    "simulate": ["characterize", "eval", "sim", "sim-merge", "sim-plan", "yield", "yield-campaign", "yield-csv", "yield-samples", "yield-sensitivity", "yield-threshold"],
+    "simulate": ["characterize", "eval", "sim", "sim-merge", "sim-plan", "sim-replay", "yield", "yield-campaign", "yield-csv", "yield-samples", "yield-sensitivity", "yield-threshold"],
     "netlist": ["netlist"],
     "harness": ["evidence", "klt", "mcp", "reset-coverage"]
   },
