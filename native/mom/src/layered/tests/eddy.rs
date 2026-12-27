@@ -64,6 +64,25 @@ fn zero_conductivity_without_a_ground_plane_is_exactly_zero() {
 }
 
 #[test]
+fn lossless_closed_forms_validate_inputs_before_returning() {
+    let point = [0.0, 0.0, 1.0];
+    let ungrounded = wafer(0.0, false);
+    let error = ungrounded
+        .eddy_greens_function(0.0, point, point)
+        .unwrap_err();
+    assert!(error.contains("positive frequency"), "{error}");
+
+    let grounded = medium(vec![layer(0.0, f64::INFINITY, EPS_OX)], true);
+    let error = grounded
+        .eddy_greens_function(1e9, point, [0.0; 3])
+        .unwrap_err();
+    assert!(
+        error.contains("field point") && error.contains("ground plane"),
+        "{error}"
+    );
+}
+
+#[test]
 fn lossless_ground_plane_matches_the_closed_form_image() {
     // One lossless layer over the plane at 0, then the same space cut at
     // 6 and 12 um so that pairs cross layers.

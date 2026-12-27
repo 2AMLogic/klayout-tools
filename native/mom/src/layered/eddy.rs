@@ -89,6 +89,7 @@ use num_complex::Complex64;
 use super::sommerfeld::{bessel_j0, gl16, J0_FIRST_ZERO};
 use super::{Layer, LayeredMedium};
 
+mod check;
 mod fill;
 
 pub(crate) use fill::attach_sweep;
@@ -194,10 +195,6 @@ impl LayeredMedium {
         source: [f64; 3],
         field: [f64; 3],
     ) -> Result<Complex64, String> {
-        self.eddy_check(frequency_hz, source, field)?;
-        if self.ground_z_um.is_none() && self.is_lossless() {
-            return Ok(Complex64::new(0.0, 0.0));
-        }
         if !self.is_lossless() {
             return self.eddy_greens_numerical(
                 &EddyQuadrature::DEFAULT,
@@ -206,10 +203,11 @@ impl LayeredMedium {
                 field,
             );
         }
+        self.eddy_check(frequency_hz, source, field)?;
+        let Some(ground) = self.ground_z_um else {
+            return Ok(Complex64::new(0.0, 0.0));
+        };
         // No dielectric interface reflects a magnetic field: one image.
-        let ground = self
-            .ground_z_um
-            .expect("a lossless stack that reflects has a ground plane");
         let path = (source[2] - ground) + (field[2] - ground);
         let rho = (source[0] - field[0]).hypot(source[1] - field[1]);
         Ok(Complex64::new(-1.0 / rho.hypot(path), 0.0))
@@ -300,47 +298,6 @@ impl LayeredMedium {
         } else {
             Err("non-finite eddy-current kernel -- check the layer stack and frequency".into())
         }
-    }
-
-    /// Errors for a non-positive frequency, non-finite points and points on
-    /// or below the ground plane, as [`Self::greens_function_with`] does,
-    /// and for an endpoint in a layer of positive conductivity: the
-    /// magneto-quasistatic source is a prescribed current, which a
-    /// conductor's own eddy current is not. An endpoint exactly on an
-    /// interface belongs to the layer above it (`Self::layer_of`).
-    fn eddy_check(
-        &self,
-        frequency_hz: f64,
-        source: [f64; 3],
-        field: [f64; 3],
-    ) -> Result<(), String> {
-        if !(frequency_hz.is_finite() && frequency_hz > 0.0) {
-            return Err(
-                "the eddy-current kernel needs an explicit positive frequency in Hz".to_string(),
-            );
-        }
-        for (label, point) in [("source", source), ("field", field)] {
-            if !point.iter().all(|c| c.is_finite()) {
-                return Err(format!("{label} point must have finite coordinates"));
-            }
-            if let Some(ground) = self.ground_z_um.filter(|&ground| point[2] <= ground) {
-                return Err(format!(
-                    "{label} point at z = {} um lies on or below the ground plane at z = {ground} \
-                     um",
-                    point[2]
-                ));
-            }
-            let layer = &self.layers[self.layer_of(point[2])];
-            if layer.conductivity_s_per_m > 0.0 {
-                return Err(format!(
-                    "{label} point at z = {} um lies in the conductive layer z = {}..{} um ({} \
-                     S/m): the eddy-current kernel describes horizontal currents in lossless \
-                     layers, not inside a conductor",
-                    point[2], layer.z0_um, layer.z1_um, layer.conductivity_s_per_m
-                ));
-            }
-        }
-        Ok(())
     }
 
     /// The waves of the correction: the reflections of `terms`, and what its
