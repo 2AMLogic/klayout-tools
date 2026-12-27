@@ -10,11 +10,12 @@
   `proc`) and writes `<top>_elaborated.json` (`write_json`) next to the
   netlist. Word-level cells such as `$add` survive and the hierarchy is not
   flattened. The file holds the design and only the blackboxes it
-  instantiates — library cells, declared macros: `-purge_lib` drops every
-  unused blackbox, so a library's unused cells add no empty module. The
-  first invocation reads the liberties and writes out the cells the design
-  instantiates; the second reads only those, so adding or changing an unused
-  liberty cell leaves the digest unchanged (#11304). The response's additive `elaborated_design_path`,
+  instantiates. The first invocation extracts their declarations by input
+  library. The second reads those interfaces in production order and binds
+  instances before assigning stable port numbers. Adding or changing an
+  unused Liberty cell leaves the digest unchanged when the wiring is the
+  same, including for designs with registers or directly instantiated
+  library cells (#11304). The response's additive `elaborated_design_path`,
   `elaborated_design_sha256` and `elaborated_design_script_path` name the
   file, its digest and the side script. For sources inside the repository
   the file holds no absolute host path and two checkouts of the same tree

@@ -23,14 +23,11 @@ liberty adds one empty module per library cell -- almost all of the file
 response field are untouched, and without the field there is no extra
 invocation.
 
-There are **two** side invocations because purging a module afterwards does
-not undo having read it. Yosys orders signals by when it first saw their
-names, so an unused liberty cell whose pins share names with design signals
-changes which register ``proc`` numbers first, and with it the file's bytes.
-The first run (``<top>_elaborated_cells.ys``) reads every liberty, lets
-``hierarchy`` purge, and writes only the surviving liberty cells to
-``<top>_elaborated_cells.il``; the second (``<top>_elaborated.ys``), a fresh
-process, reads that file in place of the liberties and writes the design.
+Discovery keeps the instantiated Liberty interfaces in one RTLIL file per
+input library. A fresh Yosys process reads them in production declaration
+order, so unused cells cannot affect generated register names. Hierarchy
+binds positional instances using production port numbers. Once connections
+are named, the writer can number each blackbox's ports deterministically.
 
 Unlike ``synthesize_memory``'s evidence pass this one **raises**: the caller
 asked for the file, so a run that cannot produce it fails with the usual
@@ -61,7 +58,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from . import env_provenance, env_provenance_repo
@@ -84,10 +83,6 @@ ELABORATED_SUFFIX = "_elaborated"
 SCRIPT_SUFFIX = "_elaborated.ys"
 CELLS_SUFFIX = "_elaborated_cells.il"
 CELLS_SCRIPT_SUFFIX = "_elaborated_cells.ys"
-
-#: Temporary module attribute marking the cells read from a liberty, so the
-#: first run can write out the ones ``hierarchy`` kept.
-_LIBERTY_CELL_ATTRIBUTE = "klt_liberty_cell"
 
 #: The ``macro_inputs`` disposition (:func:`klayout_tools.synthesize.
 #: _macro_blackbox_inputs`) whose blackbox stub this run generated into the
@@ -151,6 +146,40 @@ def _speller(cwd: str | None, repo_root: Any) -> Callable[[str], str]:
     return spell
 
 
+# In Yosys-written RTLIL a port is a wire with a direction and a port number.
+# Width, offset, signedness and the wire identifier are preserved verbatim.
+_PORT_NUMBER = re.compile(r"^(  wire .*?\b(?:input|output|inout) )\d+(?= )")
+
+
+def _canonical_cell_ports(cells_path: str, interfaces: list[str]) -> None:
+    """Combine sorted blackbox declarations, renumbering ports within each module.
+
+    The original files are still needed to resolve positional instances.
+    Each contains declarations only. A discovery-process autoidx would also
+    reserve unrelated generated cell names in the process that runs proc.
+    """
+    try:
+        with open(cells_path, "w", encoding="utf-8") as canonical:
+            for path in interfaces:
+                lines = Path(path).read_text(encoding="utf-8").splitlines(keepends=True)
+                declarations = [
+                    line for line in lines if not line.startswith("autoidx ")
+                ]
+                Path(path).write_text("".join(declarations), encoding="utf-8")
+                port = 0
+                for line in declarations:
+                    if line.startswith("module "):
+                        port = 0
+                    elif match := _PORT_NUMBER.match(line):
+                        port += 1
+                        line = f"{match[1]}{port}{line[match.end() :]}"
+                    canonical.write(line)
+    except (OSError, UnicodeError) as exc:
+        raise SynthesizeError(
+            f"could not prepare elaborated cell interfaces: {exc}"
+        ) from exc
+
+
 def elaborated_script_lines(
     *,
     sources: list[str],
@@ -165,42 +194,12 @@ def elaborated_script_lines(
     repo_root: Any = None,
     pdk_root: str | None = None,
     cwd: str | None = None,
-) -> tuple[list[str], list[str]]:
-    """The two side invocations' ``.ys`` lines: ``(cells script, design
-    script)``. Both are the production script's front end
-    (``synthesize_script._write_script_lines``); the first ends by writing
-    the instantiated liberty cells to ``cells_path``, the second reads that
-    file instead of any liberty and ends with ``proc`` and ``write_json``.
+) -> tuple[list[str], list[str], list[str]]:
+    """Discovery script, design script, and their per-Liberty interface files.
 
-    The reads are the production ones -- the liberty ``-lib`` (so RTL that
-    instantiates a library cell elaborates, issue #4205), each source through
-    the same :func:`klayout_tools._verilog_params.read_verilog_line` with
-    the same ``include_dirs`` (so ``-sv``, ``-defer``, ``-D`` and ``-I``
-    agree), then every
-    declared macro's blackbox declaration between the RTL and ``hierarchy``,
-    because ``hierarchy -check -top`` rejects a module instantiated but never
-    read (issue #2635) -- and ``chparam`` before ``hierarchy`` so the override
-    is what elaboration sees (issue #3466). ``proc`` turns always blocks into
-    cells, which is where a structural rule finds ``$add``.
-
-    ``hierarchy`` takes ``-purge_lib``, which removes every blackbox module
-    nothing under the top instantiates -- a library cell ``read_liberty -lib``
-    declared, a declared macro, an RTL ``(* blackbox *)`` module -- so the
-    written design is the design and only the blackboxes it instantiates;
-    an instantiated library cell or hard macro stays, as a module with a
-    ``blackbox`` attribute (issue #11304).
-
-    Every liberty, the standard-cell library's and a liberty-declared
-    macro's, is read by the first run only, so no unused cell in one can
-    reach the design's bytes. A Verilog or LEF-derived macro declaration is
-    read by both.
-
-    Paths are spelled by :func:`_speller` for ``cwd``, the directory the
-    caller must then run the scripts from; the liberty follows
-    :func:`klayout_tools.synthesize_script._script_liberty_text` (a
-    ``$PDK_ROOT`` token inside the PDK install root, absolute otherwise) and
-    a macro input outside the repository does the same, as the production
-    ``_script_input_text`` does.
+    Both scripts keep the production order of RTL and macro declarations.
+    Each Liberty import gets a private RTLIL identifier as its file tag.
+    The Verilog front end puts user attributes in the public namespace.
     """
     spell = _speller(cwd, repo_root)
 
@@ -208,43 +207,61 @@ def elaborated_script_lines(
         text = spell(path)
         return text if text != path else _script_liberty_text(path, pdk_root=pdk_root)
 
-    read_cells = f"read_liberty -lib -setattr {_LIBERTY_CELL_ATTRIBUTE}"
     rtl = [
         read_verilog_line(
             spell(path), defines, parameters, (include_dirs or {}).get(path, ())
         )
         for path in sources
     ]
-    liberty_macros: list[str] = []
-    verilog_macros: list[str] = []
-    for macro_input in macro_inputs:
-        text = input_text(macro_input["path"])
-        if macro_input["source"] == "liberty":
-            liberty_macros.append(f"{read_cells} {text}")
-        else:
-            verilog_macros.append(f"read_verilog -lib {text}")
-    elaborate = chparam_lines(parameters or {}, hdl_toplevel)
-    elaborate.append(f"hierarchy -check -top {hdl_toplevel} -purge_lib")
+    discover: list[str] = []
+    design: list[str] = []
+    exports: list[str] = []
+    interfaces: list[str] = []
 
-    cells_script = [
-        f"{read_cells} {_script_liberty_text(liberty_path, pdk_root=pdk_root)}",
-        *rtl,
-        *liberty_macros,
-        *verilog_macros,
-        *elaborate,
-        f"select =A:{_LIBERTY_CELL_ATTRIBUTE}",
-        f"setattr -mod -unset {_LIBERTY_CELL_ATTRIBUTE}",
-        f"write_rtlil -selected {spell(cells_path)}",
+    def read_library(text: str) -> None:
+        index = len(interfaces)
+        tag = f"$klt_liberty_{index}"
+        path = f"{os.path.splitext(cells_path)[0]}_{index}.il"
+        interfaces.append(path)
+        discover.append(f"read_liberty -lib -setattr {tag} {text}")
+        design.append(f"read_rtlil -overwrite {spell(path)}")
+        # Yosys selection patterns match the printed name of a public ID as
+        # well as its escaped RTLIL spelling. Subtract the public spelling
+        # explicitly to select only our private $-prefixed import tag.
+        exports.extend(
+            [
+                rf"select =A:{tag} =A:\{tag} %d",
+                f"setattr -mod -unset {tag}",
+                f"write_rtlil -sort -selected {spell(path)}",
+                "select -clear",
+            ]
+        )
+
+    read_library(_script_liberty_text(liberty_path, pdk_root=pdk_root))
+    discover.extend(rtl)
+    design.extend(rtl)
+    for macro in macro_inputs:
+        text = input_text(macro["path"])
+        if macro["source"] == "liberty":
+            read_library(text)
+        else:
+            discover.append(f"read_verilog -lib {text}")
+            design.append(f"read_verilog -lib {text}")
+
+    elaborate = [
+        *chparam_lines(parameters or {}, hdl_toplevel),
+        f"hierarchy -check -top {hdl_toplevel} -purge_lib",
     ]
-    design_script = [
-        f"read_rtlil {spell(cells_path)}",
-        *rtl,
-        *verilog_macros,
-        *elaborate,
-        "proc",
-        f"write_json {spell(elaborated_path)}",
-    ]
-    return cells_script, design_script
+    discover.extend([*elaborate, *exports])
+    design.extend(
+        [
+            *elaborate,
+            f"read_rtlil -overwrite {spell(cells_path)}",
+            "proc",
+            f"write_json {spell(elaborated_path)}",
+        ]
+    )
+    return discover, design, interfaces
 
 
 def _verified_sha256(path: str) -> str:
@@ -314,11 +331,12 @@ def capture_elaborated_design(
         macro_input["source"] == _GENERATED_MACRO_SOURCE for macro_input in macro_inputs
     )
     cwd = output_dir if generated else repo_root
-    cells_script, design_script = elaborated_script_lines(
+    cells_path = os.path.join(output_dir, f"{hdl_toplevel}{CELLS_SUFFIX}")
+    cells_script, design_script, interfaces = elaborated_script_lines(
         sources=sources,
         hdl_toplevel=hdl_toplevel,
         liberty_path=liberty_path,
-        cells_path=os.path.join(output_dir, f"{hdl_toplevel}{CELLS_SUFFIX}"),
+        cells_path=cells_path,
         elaborated_path=elaborated_path,
         macro_inputs=macro_inputs,
         parameters=parameters,
@@ -327,11 +345,9 @@ def capture_elaborated_design(
         pdk_root=pdk_root,
         cwd=cwd,
     )
-    for path, lines in (
-        (cells_script_path, cells_script),
-        (script_path, design_script),
-    ):
-        _run_yosys(_publish_script(path, lines, pdk_root), cwd=cwd)
+    _run_yosys(_publish_script(cells_script_path, cells_script, pdk_root), cwd=cwd)
+    _canonical_cell_ports(cells_path, interfaces)
+    _run_yosys(_publish_script(script_path, design_script, pdk_root), cwd=cwd)
     return {
         "elaborated_design_path": env_provenance.repo_relative_path(
             elaborated_path, repo_root=out_root

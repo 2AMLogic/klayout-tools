@@ -434,7 +434,8 @@ and `run_id` still identifies the retained directory next to that request.
 | `<top>_memory_elaborated.json` / `<top>_memory_pre_lowering.json` | The evidence script's two `stat -json` captures — the `elaborated` and `pre_lowering` stages `memory_mapping` is derived from. |
 | `<top>_elaborated.json` | The design as elaborated, before any mapping — Yosys `write_json` after `hierarchy -check -top -purge_lib` and `proc` (`elaborated_design_path`): the design and only the blackboxes it instantiates. Present only when the request sets `outputs.elaborated_design`; see "[`elaborated_design`](#elaborated_design-the-design-before-mapping)". |
 | `<top>_elaborated.ys` / `.run.ys` / `.log` | The script that writes the elaborated design (`elaborated_design_script_path`), its rehydrated runnable sibling (only when the script holds a `$PDK_ROOT` path) and captured log (`<top>_elaborated.log`; `<top>_elaborated.run.log` for the sibling). The `.ys` is **commit-safe** like `synth_<top>.ys`. Present only with `outputs.elaborated_design`. |
-| `<top>_elaborated_cells.ys` / `.run.ys` / `.log` / `.il` | The side invocation run before it: the script, its sibling and log, and the RTLIL file it writes — the liberty cells the design instantiates, which `<top>_elaborated.ys` reads in place of any liberty. Present only with `outputs.elaborated_design`. |
+| `<top>_elaborated_cells.ys` / `.run.ys` / `.log` | The discovery script, its rehydrated sibling and the execution log. Present only with `outputs.elaborated_design`. |
+| `<top>_elaborated_cells_<N>.il` / `<top>_elaborated_cells.il` | RTLIL declarations for the instantiated Liberty cells. Each numbered file corresponds to one Liberty read in production order (the standard-cell library is 0). The combined file gives those interfaces stable port numbers after instances have been connected by name. |
 
 ### ABC mapping effort
 
@@ -2215,7 +2216,7 @@ see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-ab
 | `run_script_path` | object | The `.ys` script Yosys was actually handed (issue #1870), same `{path, scope}` shape — the rehydrated `synth_<top>.run.ys` sibling with the real absolute liberty path substituted for `$PDK_ROOT`, or exactly `script_path` when no token was written (a liberty resolving outside the PDK install root). Additive field, no `schema_version` bump. Machine-specific by construction: commit `script_path`, not this. With `synthesis.abc_timeout_s` set it is the runnable form of the third (Liberty-mapping) stage only — see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-abc-checkpoint). |
 | `elaborated_design_path` | object | **Present only when `outputs.elaborated_design` is `true`** (issue #11250) — the design as elaborated, before any mapping, in the same `{path, scope}` shape as `netlist_path`: `<top>_elaborated.json` in the run directory, next to the netlist. Yosys `write_json` output, verbatim. See "[`elaborated_design`](#elaborated_design-the-design-before-mapping)". Additive field; no `schema_version` bump. |
 | `elaborated_design_sha256` | string | Lowercase 64-character SHA-256 of the exact bytes of the file `elaborated_design_path` refers to (issue #11250). A function of the sources, `defines`, `parameters`, the liberty cells the design instantiates and the Verilog or LEF macro declarations, of their locations relative to the repository, and of the **Yosys build** — never of the checkout, the host or the `run_id`, for sources inside the repository. See "Reproducibility" below. Additive field; no `schema_version` bump. |
-| `elaborated_design_script_path` | object | The script that writes the design, `<top>_elaborated.ys` (issue #11250), the same `{path, scope}` shape as `script_path`, and like it the **commit-safe** form. It reads the `<top>_elaborated_cells.il` that `<top>_elaborated_cells.ys`, beside it, writes first. Additive field; no `schema_version` bump. |
+| `elaborated_design_script_path` | object | The script that writes the design, `<top>_elaborated.ys` (issue #11250), the same `{path, scope}` shape as `script_path`, and like it the **commit-safe** form. It reads the retained Liberty interfaces from the numbered and combined `<top>_elaborated_cells*.il` files beside it. Additive field; no `schema_version` bump. |
 | `provenance` | object | The shared envelope block (`docs/json-contract.md`). `deck` names the resolved liberty file (`<cell_library>__<corner>`); `pdk` is `find_pdk()`'s resolved triple; `input` is the pre-execution content hash of declared `sources` (a combined, order-independent hash when more than one source file is given — the digest `klt functional-verification`, `klt formal` and `klt equiv` record for HDL too, which `klt signoff` compares per role), with `input.role: "source"` (issue #2027 — RTL source, not a layout stream or a netlist). For several sources `input` also carries `ordered_content_hash` (issue #10945): the same per-file digests in **request order**, hashed under their own label — equal across equivalent checkouts, different for the same files in another order. Mutation of declared inputs before return is an error. Transitive includes are not snapshotted. |
 | `equivalence` | object \| null | `null` unless `--verify-equivalence` was given. When given and the gate passed: `{status: "equivalent", engine, engine_version, timeout_s, elapsed_s, artifacts}` — `artifacts` is `klt equiv`'s own `{script_path, netlist_path, log_path, attempt_dir}` (see [`docs/cli/equiv.md`](equiv.md)). A non-equivalent or inconclusive verdict never reaches this field — it is a `SynthesizeError` instead (see "Equivalence gate" above). |
 | `restructuring` | object \| null | `null` unless `--restructure-timing` was given: `{target_period_ns, max_iterations, initial_worst_path_delay_ns, final_worst_path_delay_ns, converged, iterations_used, gave_up_reason, resizes_applied, restructured_netlist_path, equivalence}` — see "Timing-driven restructuring" above for the full field-by-field description, including the `restructured_netlist_path` netlist-handoff contract for #700 (`klt par`). |
@@ -2821,39 +2822,51 @@ script that can drift from them:
 { "outputs": { "elaborated_design": true } }
 ```
 
-**What it is.** After the production run has succeeded, two more Yosys
-invocations repeat the production script's front end and stop. The first,
-`<top>_elaborated_cells.ys`, finds the liberty cells the design instantiates
-(the standard-cell library's and any liberty-declared macro's):
+**What it is.** After production synthesis succeeds, two more Yosys invocations
+elaborate the design. The first, `<top>_elaborated_cells.ys`, reads the same
+inputs in production order and finds the Liberty blackboxes reachable from
+the top. The export commands run once per Liberty input, numbered `N`.
 
 ```
-read_liberty -lib -setattr klt_liberty_cell <liberty>   # and each liberty macro
-read_verilog … <each source>           # the same -sv / -defer / -D flags
-read_verilog -lib <each declared Verilog or LEF macro's blackbox>
-chparam …                              # the request's `parameters`
-hierarchy -check -top <top> -purge_lib
-select =A:klt_liberty_cell
-setattr -mod -unset klt_liberty_cell
-write_rtlil -selected <top>_elaborated_cells.il
-```
-
-The second, `<top>_elaborated.ys`, writes the design, reading those cells in
-place of the liberties:
-
-```
-read_rtlil <top>_elaborated_cells.il
-read_verilog … <each source>
-read_verilog -lib <each declared Verilog or LEF macro's blackbox>
+read_liberty -lib -setattr $klt_liberty_0 <standard-cell liberty>
+read_verilog … <each source>           # the same -sv / -defer / -D / -I flags
+read_liberty -lib -setattr $klt_liberty_N … | read_verilog -lib …  # each macro in order
 chparam …
 hierarchy -check -top <top> -purge_lib
+select =A:$klt_liberty_N =A:\$klt_liberty_N %d
+setattr -mod -unset $klt_liberty_N
+write_rtlil -sort -selected <top>_elaborated_cells_<N>.il
+select -clear
+```
+
+The file tag is a private RTLIL identifier. Verilog attributes use public
+identifiers, even when a user spells one `$klt_liberty_0`. The selection
+excludes that public spelling before exporting the interfaces. Each numbered
+file holds the surviving declarations from its input, with their original
+port numbers. KLT removes the discovery run's generated-name counter and builds a combined interface file with ports
+renumbered in Yosys's sorted wire order.
+
+The second invocation, `<top>_elaborated.ys`, substitutes each numbered
+interface file at the corresponding Liberty read.
+
+```
+read_rtlil -overwrite <top>_elaborated_cells_0.il
+read_verilog … <each source>
+read_rtlil -overwrite <top>_elaborated_cells_<N>.il | read_verilog -lib …  # each macro
+chparam …
+hierarchy -check -top <top> -purge_lib
+read_rtlil -overwrite <top>_elaborated_cells.il
 proc
 write_json <top>_elaborated.json
 ```
 
-It is a second process because purging a cell does not undo having read it:
-Yosys orders signals by when it first saw their names, so an unused liberty
-cell with pins named like two registers of the design would change which one
-`proc` numbers first, and with it the file's bytes (issue #11304).
+The fresh process sees only the retained cell and pin names. This matters
+because Yosys assigns internal identifiers on first use. An unused cell can
+otherwise change a register's generated name or a retained cell's port
+number. Hierarchy binds positional instances using the production port
+numbers. Once instance connections name their pins, loading the combined
+interfaces gives the JSON stable port ordering while preserving those
+connections (issue #11304).
 
 No `techmap`, `synth`, `abc`, arithmetic substitution or `latch_map` runs, so
 word-level cells such as `$add` are present and the module hierarchy is not
@@ -2899,10 +2912,12 @@ hash stays a function of the inputs.
 What the hash still follows, beyond the inputs and the build: the source
 locations *relative to the repository root* (`src` is `rtl/top.v`, so moving
 a file within the repository changes it), and the liberty files' content
-*through the cells the design instantiates* — their ports and attributes. An
-unused liberty cell, the library's or a macro's, reaches neither the file nor
-the hash (issue #11304), and a liberty cell's blackbox records no path, so
-the liberty's location does not either. A Verilog or LEF-derived macro
+*through the cells the design instantiates* — their ports and attributes. With
+named pins, adding or changing an unused Liberty cell leaves the bytes and digest unchanged. For a positional Liberty
+instance, some Yosys builds change the actual pin binding when an earlier
+cell introduces a pin name. The artifact records the same wiring as production,
+so its digest changes if that wiring changes. A Liberty blackbox records no
+file path. A Verilog or LEF-derived macro
 declaration is different: it is read in full beside the sources, so although
 an unused one is absent from the file, editing it can still move the hash. A
 source outside the repository keeps its absolute path in `src`, so such a

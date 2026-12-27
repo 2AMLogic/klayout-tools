@@ -13,6 +13,7 @@ reported hash matches. Skipped explicitly when `yosys`, `sv2v` or a real
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -104,7 +105,8 @@ def test_adder_and_modules_survive_with_one_hash_across_checkouts(
         script_path = root / report["elaborated_design_script_path"]["path"]
         script = script_path.read_text()
         assert (
-            script.count("hierarchy -check -top top -purge_lib\nproc\nwrite_json ") == 1
+            script.count("hierarchy -check -top top -purge_lib\n") == 1
+            and script.count("\nproc\nwrite_json ") == 1
         )
         cells_script = script_path.with_name("top_elaborated_cells.ys").read_text()
         for side in (script, cells_script):
@@ -338,6 +340,7 @@ def test_liberty_macro_stays_and_its_unused_cells_leave_the_digest_unchanged(
     (tmp_path / "sram_8x8.lef").write_text(_MACRO_LEF)
     macro_liberty = tmp_path / "sram_8x8_tt.lib"
     (tmp_path / "rtl" / "top.v").write_text(
+        "(* blackbox *) module sram_8x8; endmodule\n"
         "module top(input clk, a, b, output reg saved_a, saved_b, output q);\n"
         "  always @(posedge clk) begin saved_a <= a; saved_b <= b; end\n"
         "  sram_8x8 u_sram (.D(a), .Q(q));\n"
@@ -352,8 +355,87 @@ def test_liberty_macro_stays_and_its_unused_cells_leave_the_digest_unchanged(
         report = _run_real(request, monkeypatch)
 
         assert report["status"] == "ok"
-        _, design, blackboxes = _elaborated(report, tmp_path)
+        text, design, blackboxes = _elaborated(report, tmp_path)
         assert set(design) == {"top"}
         assert blackboxes == {"sram_8x8"}
+        macro = json.loads(text)["modules"]["sram_8x8"]
+        assert set(macro["ports"]) == {"D", "Q"}
+        assert "area" in macro["attributes"]
         digests.append(report["elaborated_design_sha256"])
     assert len(set(digests)) == 1, digests
+
+
+@_needs_real_toolchain[0]
+@_needs_real_toolchain[1]
+@pytest.mark.parametrize("positional", [False, True], ids=["named", "positional"])
+def test_unused_cell_preserves_interface_and_production_connections(
+    tmp_path, monkeypatch, positional
+):
+    pdk_root, variant = _REAL_SKY130_VARIANT
+    install = tmp_path / "install"
+    _make_pdk_install(install, variant)
+    liberty = install / variant / _LIBERTY
+    shipped = (Path(pdk_root) / variant / _LIBERTY).read_text()
+    first_cell = re.search(r"(?m)^\s*cell\s*\(", shipped).start()
+    monkeypatch.setenv("PDK_ROOT", str(install))
+    monkeypatch.setenv("PDK", variant)
+    request = _checkout(tmp_path, outputs={"elaborated_design": True})
+    cell = "sky130_fd_sc_hd__conb_1"
+    pins = "hi, lo" if positional else ".HI(hi), .LO(lo)"
+    (tmp_path / "rtl" / "top.v").write_text(
+        f"module top(output hi, lo); {cell} u({pins}); endmodule\n"
+    )
+    spare = """cell (spare) {
+        area : 10;
+        pin (LO) { direction : input; }
+        pin (Z) { direction : output; function : "LO"; }
+    }
+    """
+
+    artifacts = []
+    interfaces = []
+    for extra in ("", spare):
+        liberty.write_text(shipped[:first_cell] + extra + shipped[first_cell:])
+        report = run_synthesize(request)
+        text, design, blackboxes = _elaborated(report, tmp_path)
+        assert set(design) == {"top"} and blackboxes == {cell}
+        data = (tmp_path / report["elaborated_design_path"]["path"]).read_bytes()
+        assert hashlib.sha256(data).hexdigest() == report["elaborated_design_sha256"]
+        ports = json.loads(text)["modules"][cell]["ports"]
+        assert set(ports) == {"HI", "LO"}
+        interfaces.append(list(ports.items()))
+        netlist = (tmp_path / report["netlist_path"]["path"]).read_text()
+        connections = dict(re.findall(r"\.(HI|LO)\((hi|lo)\)", netlist))
+        assert connections.keys() == {"HI", "LO"}
+        assert design["top"]["cells"]["u"]["connections"] == {
+            pin: design["top"]["ports"][wire]["bits"]
+            for pin, wire in connections.items()
+        }
+        artifacts.append(data)
+    assert interfaces[0] == interfaces[1]
+    if not positional:
+        assert artifacts[0] == artifacts[1]
+
+
+@_needs_real_toolchain[0]
+@_needs_real_toolchain[1]
+def test_user_attribute_on_rtl_is_preserved(tmp_path, monkeypatch):
+    request = _checkout(tmp_path, outputs={"elaborated_design": True})
+    (tmp_path / "rtl" / "top.v").write_text(
+        "(* klt_liberty_cell, $klt_liberty_0 *) module top(input a, output y);\n"
+        "  marked u(.a(a), .y(y)); endmodule\n"
+        "(* blackbox, $klt_liberty_0 *) module marked(input a, output y); endmodule\n"
+    )
+    report = _run_real(request, monkeypatch)
+    text, design, blackboxes = _elaborated(report, tmp_path)
+    assert set(design) == {"top"} and blackboxes == {"marked"}
+    assert int(design["top"]["attributes"]["klt_liberty_cell"], 2) == 1
+    assert int(design["top"]["attributes"][r"\$klt_liberty_0"], 2) == 1
+    assert (
+        int(json.loads(text)["modules"]["marked"]["attributes"][r"\$klt_liberty_0"], 2)
+        == 1
+    )
+    cells = (tmp_path / report["elaborated_design_path"]["path"]).with_name(
+        "top_elaborated_cells_0.il"
+    )
+    assert not re.search(r"^module ", cells.read_text(), re.M)
