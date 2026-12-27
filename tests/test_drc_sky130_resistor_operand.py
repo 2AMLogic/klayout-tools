@@ -261,7 +261,7 @@ def test_approximations_are_declared_for_the_checked_rules(tmp_path):
     assert body[PSDM_RULE] == body[NPC_RULE] == "source_operand"
     slots = declared(resistor([slot(0, 0)]))
     assert slots[SLOT_RULE] == slots[OTHER_LICON_RULE] == "published_semantics"
-    assert SHORT_EDGE_RULE not in slots
+    assert slots[SHORT_EDGE_RULE] == "source_operand"
 
 
 @pytest.mark.parametrize("dbu", [0.001, 0.038], ids=["1nm", "38nm"])

@@ -36,14 +36,14 @@ length for ``"edge_length_space"``, no slot for slot-to-slot separation) is
 inapplicable. Distances rescale with the layout's database unit, a half unit
 rounding up as in KLayout DRC.
 
-Split out of :mod:`klayout_tools.drc` to respect its per-file size ratchet,
-and following :mod:`klayout_tools.drc_via_side_overlap` (#10348) in keeping
-the deck-owned descriptor (:class:`OperandSpec`) beside its evaluation.
+Split out of :mod:`klayout_tools.drc` to respect its per-file size ratchet.
+The deck-owned descriptor, :class:`OperandSpec`, is declared in
+:mod:`klayout_tools.drc_operand_spec` so that ``DrcRule`` can name its type
+at runtime, and is re-exported here.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Any
 
 from ._drc_edge_pair_hull import _edge_pair_hull_points
@@ -57,6 +57,7 @@ from .drc_check_kinds import (
     OPERAND_SEPARATION,
 )
 from .drc_edge_band import _foundry_dbu
+from .drc_operand_spec import OperandSpec
 
 #: Kinds whose checked region is built from an :class:`OperandSpec`.
 _SPEC_CHECKS = frozenset({OPERAND_ENCLOSED, EDGE_LENGTH_SPACE, OPERAND_SEPARATION})
@@ -78,39 +79,6 @@ _UNSUPPORTED_FIELDS = (
     "require_containment",
     "threshold_max_dbu",
 )
-
-
-@dataclass(frozen=True)
-class OperandSpec:
-    """The checked region of an operand check: ``clip`` plain-intersected,
-    then, with ``select``, further intersected with the whole polygons of
-    ``select[0]`` that touch ``select[1]``.
-
-    ``edge_length_um`` is the edge length ``"edge_length_space"`` selects
-    and the one ``"operand_separation"`` exempts. ``slot_length_um`` is the
-    edge length that marks a polygon of the operand as a slot for
-    ``"operand_separation"``. Both are real micrometre distances, rescaled
-    against the layout's own database unit. An invalid
-    descriptor raises :class:`ValueError` at construction; how it combines
-    with its rule is :func:`validate_operand_rule`'s to check.
-    """
-
-    clip: tuple[tuple[int, int], ...]
-    select: tuple[tuple[int, int], tuple[int, int]] | None = None
-    edge_length_um: float | None = None
-    slot_length_um: float | None = None
-
-    def __post_init__(self) -> None:
-        if not self.clip:
-            raise ValueError("clip must name at least one layer")
-        if self.edge_length_um is not None and self.edge_length_um <= 0:
-            raise ValueError("edge_length_um must be positive")
-        if self.slot_length_um is not None and self.slot_length_um <= 0:
-            raise ValueError("slot_length_um must be positive")
-
-    def layers(self) -> tuple[tuple[int, int], ...]:
-        """Every layer this spec reads, in declaration order."""
-        return (*self.clip, *self.select) if self.select else self.clip
 
 
 def spec_of(rule: Any) -> OperandSpec | None:

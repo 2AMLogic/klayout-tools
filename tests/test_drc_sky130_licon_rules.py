@@ -277,10 +277,6 @@ def test_licon_2c_follows_the_published_text_over_the_legacy_line(tmp_path):
     two slots end to end 0.4um apart are clean here (licon.2b holds at
     0.35um) and side by side 0.505um apart are a finding."""
     end_to_end = [slot(0, 0), slot(0, 2400)]
-    slots = (kdb.Region(end_to_end[0][1]) + kdb.Region(end_to_end[1][1])).merged()
-    legacy_operand = slots.interacting(slots.edges().with_length(2000, False))
-
-    assert legacy_operand.count() == slots.count() == 2
     assert outcomes(
         tmp_path, "licon2c_end_to_end", resistor(end_to_end), [SLOT_RULE]
     ) == {SLOT_RULE: ("checked", 0)}
@@ -288,3 +284,42 @@ def test_licon_2c_follows_the_published_text_over_the_legacy_line(tmp_path):
     assert outcomes(tmp_path, "licon2c_side_by_side", side_by_side, [SLOT_RULE]) == {
         SLOT_RULE: ("checked", 1)
     }
+
+
+@pytest.mark.parametrize(
+    ("second", "rule", "unshielded"),
+    [(slot(695, 0), SLOT_RULE, 2), (square(695, 500), OTHER_LICON_RULE, 1)],
+    ids=["slot_slot", "slot_square"],
+)
+def test_the_legacy_licon_2c_separation_misses_these_pairs(
+    tmp_path, second, rule, unshielded
+):
+    """Both cuts 0.505um apart inside the marked poly. The legacy separation's
+    second operand holds the slot itself, so default edge shielding leaves no
+    marker (unshielded it would), while this deck reports the pair."""
+    cuts = [slot(0, 0), second]
+    resistor_licon = kdb.Region([box for _, box in cuts]).merged()
+    slots = resistor_licon.interacting(resistor_licon.edges().with_length(2000, False))
+
+    assert slots.separation_check(resistor_licon, 510).count() == 0
+    assert (
+        slots.separation_check(resistor_licon, 510, shielded=False).count()
+        == unshielded
+    )
+    assert outcomes(tmp_path, f"legacy_{rule}", resistor(cuts), [rule]) == {
+        rule: ("checked", 1)
+    }
+
+
+def test_licon_2b_declares_that_it_spaces_any_190nm_edge(tmp_path):
+    """Two 0.19 x 1.0um contacts are no published ``slotted_licon``, yet their
+    ends are spaced as on the legacy line, and the report says so."""
+    cuts = [(LICON, kdb.Box(0, y, 190, y + 1000)) for y in (0, 1345)]
+
+    report = run_boxes(
+        tmp_path, "licon2b_short_cuts", resistor(cuts), rules=[SHORT_EDGE_RULE]
+    )
+
+    assert report["rule_counts"] == {SHORT_EDGE_RULE: 1}
+    (note,) = report["coverage"]["approximated_rules"]
+    assert (note["rule"], note["class"]) == (SHORT_EDGE_RULE, "source_operand")

@@ -241,6 +241,7 @@
         "klayout_tools.drc_klayout_rdb_values",
         "klayout_tools.drc_negative_control",
         "klayout_tools.drc_operand",
+        "klayout_tools.drc_operand_spec",
         "klayout_tools.drc_plate_spacing",
         "klayout_tools.drc_portable",
         "klayout_tools.drc_report_check",

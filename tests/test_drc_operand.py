@@ -7,6 +7,7 @@ on them are in ``tests/test_drc_sky130_resistor_operand.py``.
 from __future__ import annotations
 
 import json
+import typing
 from pathlib import Path
 
 import jsonschema
@@ -487,3 +488,9 @@ def test_list_rules_names_the_operand_and_nulls_a_non_distance_threshold(
     assert by_id[SLOT_SPACE_RULE.id]["threshold_um"] == 0.35
     assert "operand" not in by_id[STRADDLE_RULE.id]
     assert by_id[STRADDLE_RULE.id]["threshold_um"] is None
+
+
+def test_drc_rule_annotations_resolve_at_runtime():
+    hints = typing.get_type_hints(DrcRule)
+
+    assert OperandSpec in typing.get_args(hints["region_spec"])

@@ -3414,15 +3414,24 @@ three layers (an `OperandSpec`, see the check kinds below):
   predicate; `sky130A_mr.drc`'s `prec_resistor` adds `urpm` and `psdm` to
   its own exemption operand, these lines do not). A **slot** is a resistor
   licon with a 2.0 µm edge (the legacy selector; an off-width slot is still
-  spaced, its width being `licon.1b`'s). `licon.2c`
+  spaced, its width being `licon.1b`'s). The published `licon.2b` applies to
+  two `slotted_licon` (0.19 µm × 2.0 µm); like the legacy line, the deck
+  selects every 0.19 µm edge of a resistor licon whatever the contact's
+  length, so it also reports, for example, two 0.19 µm × 1.0 µm contacts
+  (`source_operand`, stricter). `licon.2c`
   (`licon.slot.separation.1`, 0.51 µm) spaces two slots on every edge pair
   but the two 0.19 µm edges `licon.2b` allows, which is the published rule
-  ("except for rule licon.2b") rather than the legacy line, that carries no
-  such exemption and also spaces slots from squares. `licon.2d`
+  ("except for rule licon.2b") rather than the legacy line. That line carries
+  no such exemption and names every resistor licon, squares included, as its
+  second operand; the slots are in that operand too, so under KLayout's
+  default edge shielding the pinned predicate **can miss** pairs inside the
+  marked `poly`: two slots side by side, or a slot and a square, 0.505 µm
+  apart report nothing there (KLayout 0.30.12, open_pdks `f6eeac7d`). A clean
+  native `licon.2c` therefore does not establish those spacings. `licon.2d`
   (`licon.slot.separation.licon.1`, 0.51 µm) is the legacy line (resistor
   licon against every licon outside it) plus the published slot-to-square
-  pairs inside the marked `poly`. Both splits are declared
-  `published_semantics`.
+  pairs inside the marked `poly`. The `licon.2c` and `licon.2d` splits are
+  declared `published_semantics`.
 
 NOT ENFORCED, from the same two source tables:
 

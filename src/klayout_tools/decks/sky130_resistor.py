@@ -37,8 +37,14 @@ three layers, through the ``region_spec`` check kinds of
   (``licon.interacting(<2.0um edges>)``); the 0.19um width of the published
   ``slotted_licon`` is ``licon.1b``'s to check, so an off-width slot is
   still spaced. The 0.19um edges keep 0.35um from each other (``licon.2b``).
+  Those edges are selected on every resistor licon, whatever its length, so
+  ``.2b`` also spaces 0.19um contacts that are no published ``slotted_licon``
+  (declared ``source_operand``).
   The legacy ``licon.2c`` separates the slots from every resistor licon,
-  squares included, with no exemption for the pair of 0.19um edges; the
+  squares included, with no exemption for the pair of 0.19um edges. That
+  second operand holds the slots themselves, so under KLayout's default edge
+  shielding the pinned predicate can report nothing for two slots side by
+  side, or a slot beside a square, 0.505um apart inside the marked poly. The
   published rules are "min spacing between two slotted_licon, except for
   rule licon.2b" (``.2c``) and "between a slotted_licon and 0.17um square
   licon" (``.2d``). This deck follows the published split, declared
@@ -98,7 +104,7 @@ from ..drc_check_kinds import (
     OPERAND_ENCLOSED,
     OPERAND_SEPARATION,
 )
-from ..drc_operand import OperandSpec
+from ..drc_operand_spec import OperandSpec
 from . import DerivedLayer, DrcRule, RuleProvenance
 
 RPM, URPM, POLY, POLY_RS, PSDM = (86, 20), (79, 20), (66, 20), (66, 13), (94, 20)
@@ -280,6 +286,18 @@ def slot_rules(provenance: Callable[[str, str], RuleProvenance]) -> list[DrcRule
         check=EDGE_LENGTH_SPACE,
         threshold_dbu=350,  # 0.35 um
         region_spec=_RESISTOR_SHORT_EDGE,
+        approximations=[
+            {
+                "class": "source_operand",
+                "description": (
+                    "the published rule spaces two slotted_licon (0.19um by "
+                    "2.0um); this deck, like the legacy line, selects every "
+                    "0.19um edge of a resistor licon whatever the contact's "
+                    "length, so it also reports contacts that are no "
+                    "slotted_licon, such as two 0.19um by 1.0um ones (stricter)"
+                ),
+            }
+        ],
         # sky130A.lydrc rule "licon.2b":
         #   licon.and(poly.interacting(poly_rs).and(rpm)).edges
         #     .with_length(0.19).space(0.35, euclidian)
@@ -309,11 +327,13 @@ def slot_rules(provenance: Callable[[str, str], RuleProvenance]) -> list[DrcRule
                 "class": "published_semantics",
                 "description": (
                     "the legacy line separates every slot from every resistor "
-                    "licon with no exemption for the pair of 0.19um edges; "
-                    "this deck enforces the published text, 0.51um between two "
-                    "slots (resistor licon with a 2.0um edge) on every edge "
-                    "pair but the two 0.19um edges licon.2b allows at 0.35um; "
-                    "the legacy slot-to-square pairs are licon.2d's"
+                    "licon with no exemption for the pair of 0.19um edges, and "
+                    "under KLayout's default edge shielding can miss pairs "
+                    "inside the marked poly; this deck enforces the published "
+                    "text, 0.51um between two slots (resistor licon with a "
+                    "2.0um edge) on every edge pair but the two 0.19um edges "
+                    "licon.2b allows at 0.35um; slot-to-square pairs are "
+                    "licon.2d's"
                 ),
             }
         ],
@@ -336,7 +356,7 @@ def slot_rules(provenance: Callable[[str, str], RuleProvenance]) -> list[DrcRule
         # Published: "Min spacing between a slotted_licon and 0.17um square
         # licon", wherever the square is: the spec's slot length adds the
         # squares inside the marked poly, which the legacy line leaves to
-        # licon.2c.
+        # licon.2c, whose shielded separation can miss them.
         approximations=[
             {
                 "class": "published_semantics",
@@ -344,7 +364,8 @@ def slot_rules(provenance: Callable[[str, str], RuleProvenance]) -> list[DrcRule
                     "beside the legacy line (resistor licon against every "
                     "licon outside it), a slot is spaced from a non-slot "
                     "resistor licon, as the published slot-to-square rule "
-                    "asks and the legacy deck reports under licon.2c"
+                    "asks; the legacy deck leaves that pair to licon.2c, which "
+                    "under KLayout's default edge shielding can miss it"
                 ),
             }
         ],

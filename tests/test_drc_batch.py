@@ -56,7 +56,7 @@ CORPUS = (
 #: and on issue #11358 when `decks/sky130_resistor.py` added the
 #: clipped-operand resistor rules.
 SKY130_DECK_HASH = (
-    "sha256:3456625f6d2569fd7aa75f7a72c291c7688b4550a7e381908d60efab861b9b8a"
+    "sha256:c13251e01331b51764796dd695422a14e3976c9106459bf4d02ade6f8ea71740"
 )
 WRONG_HASH = "sha256:" + "0" * 64
 

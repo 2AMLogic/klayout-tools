@@ -19,10 +19,9 @@ extraction (``extraction.py``) or parasitics (``parasitics.py``) domains;
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-if TYPE_CHECKING:
-    from ..drc_operand import OperandSpec
+from ..drc_operand_spec import OperandSpec
 
 
 @dataclass(frozen=True)
