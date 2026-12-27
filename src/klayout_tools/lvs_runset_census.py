@@ -157,8 +157,9 @@ def _mos_unit_key(
     """The key of an ``M`` card, whose class the deck's reader leaves on
     KLayout's own MOS4 combiner: it merges any ``W`` (and source/drain areas)
     given equal ``L``, the same gate and bulk nets and the same source and
-    drain nets in either order. A different ``rfmode`` (absent reads ``0``)
-    keeps cards apart too (issue #11149)."""
+    drain nets in either order. A different ``rfmode``, as the deck's reader
+    reads it (absent is on for an ``rf*`` model name, else off), keeps cards
+    apart too (issue #11149)."""
     if rfmode is None:
         return None
     source, gate, drain, bulk = nets

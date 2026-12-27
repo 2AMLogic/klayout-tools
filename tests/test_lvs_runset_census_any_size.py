@@ -115,6 +115,10 @@ def test_parallel_mos_cards_of_any_width_fold(tmp_path, second, deck_vars, expec
         ("rfmode=1", "rfmode={ 1 + 0 }", 1),
         ("rfmode={missing}", "rfmode={missing}", 2),
         ("rfmode={1/0}", "rfmode={1/0}", 2),
+        # On from 0.5 up, as the deck's ``RFMODE_TO_BINARY`` has it.
+        ("rfmode=1", "rfmode=2", 1),
+        ("rfmode=0", "rfmode=0.4", 1),
+        ("", "rfmode=0.5", 2),
     ],
 )
 def test_parallel_mos_use_evaluated_rfmode(
@@ -125,6 +129,26 @@ def test_parallel_mos_use_evaluated_rfmode(
     )
 
     assert _census_of(tmp_path, cards, deck_name) == {"NMOD": expected}
+
+
+@pytest.mark.parametrize("deck_name", ["sg13g2.lvs", "sg13cmos5l.lvs"])
+@pytest.mark.parametrize(
+    "model", ["rfnmos", "rfnmoshv", "rfpmos", "rfpmoshv", "$[RFNMOS]"]
+)
+@pytest.mark.parametrize(
+    ("second", "expected"), [("", 1), ("rfmode=1", 1), ("rfmode=0", 2)]
+)
+def test_omitted_rfmode_is_on_for_rf_model_names(
+    tmp_path, deck_name, model, second, expected
+):
+    """``rfnmos rfmode=0`` is an ordinary MOS to the deck: folding it into an
+    RF card that states no mode would hide a dropped device."""
+    cards = (
+        f"M1 d g s b {model} w=1u l=0.13u\nM2 s g d b {model} w=2u l=0.13u {second}\n"
+    )
+    name = model.strip("$[]").upper()
+
+    assert _census_of(tmp_path, cards, deck_name) == {name: expected}
 
 
 def test_mos_modes_are_scoped_to_each_circuit(tmp_path):
