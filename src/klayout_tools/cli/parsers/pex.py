@@ -180,6 +180,22 @@ def add_pex_parser(
         ),
     )
     pex_parser.add_argument(
+        "--bind-pins-by-name",
+        dest="bind_pins_by_name",
+        action="store_true",
+        default=False,
+        help=(
+            "bind the DUT's ports by name (case-insensitive) instead of by "
+            "position (issue #11157): each extracted leg simulates a copy of "
+            "its netlist whose top .SUBCKT header lists the schematic's "
+            "ports in the schematic's order, so one testbench written in "
+            "that order drives both legs. A parasitic substrate reference "
+            "port (vsubs) the schematic does not declare is tied to node 0; "
+            "any other port on one side only is an error (error.code "
+            "pin_name_mismatch). Reported as port_binding. Off by default."
+        ),
+    )
+    pex_parser.add_argument(
         "--flatten-schematic",
         dest="flatten_schematic",
         action="store_true",

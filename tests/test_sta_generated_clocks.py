@@ -146,6 +146,10 @@ def test_omitted_and_empty_keep_script_and_response(tmp_path, monkeypatch, setup
             report["engine_log"]["invocation_id"], "<run>"
         )
 
+    # The request documents differ, so their digests do (#11143).
+    assert before["provenance"].pop("request_sha256") != after["provenance"].pop(
+        "request_sha256"
+    )
     assert stable_report(before) == stable_report(after)
 
 
