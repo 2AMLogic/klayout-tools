@@ -9126,6 +9126,34 @@ This is additive and opt-in: no `schema_version` bump, and a run without the
 flag emits exactly the `dead_metal[]` and `warnings[]` it did before — the
 same contract `klt erc --omit-antenna-tables` set.
 
+### Nets joined to the substrate (`nets[].substrate_globals`, issue #11145)
+
+A net that reaches a drawn substrate tap (a p+ tap outside every n-well) is
+tied to the substrate, whatever it is labelled: `VSS` on an ordinary tapped
+layout, for example. It keeps its own label, and its ground capacitor still
+returns to the synthesized `vsubs` node, which the netlist writes as a separate
+node. When no second label shares the substrate, nothing else in the report
+shows the join.
+
+`--parasitics` therefore reports it, read from the extracted connectivity and
+not from any net name:
+
+- Every `parasitics.nets[]` entry has a `substrate_globals` list. It names the
+  substrate globals the net is joined to (`["vsubs"]`, or `["vsubs_iso0"]` for
+  a tap inside an isolation island), and is `[]` for every other net. A tap
+  inside an n-well ties the well, not the substrate, and is not listed.
+- `warnings[]` gains **one** entry per run when any net is joined, giving the
+  count and naming up to five of them.
+- The ground capacitor is **flagged, not omitted**. `capacitance_ff`, the
+  totals and the netlist cards are the same as before. To remove the card for
+  one net, use `--parasitic-variant drop-c-ground:<net>`.
+
+A net labelled with the substrate global's own name (`vsubs`) is the capacitors'
+return node. It has no ground capacitor, no `nets[]` entry and no warning. A
+second label on the substrate (`merged_net_labels`) is not needed for the
+marking and does not replace it. ASAP7 FinFET extraction connects no drawn
+substrate tap, so every entry there reports `[]`.
+
 ### Substrate DC reference (issue #1263, node scope: issue #1503)
 
 Every ground capacitor `--parasitics` injects hangs off the deck's
@@ -9558,6 +9586,12 @@ nothing to flag carries neither the field nor its `warnings` entry, so its
 output is byte-identical to before this feature existed. A consumer must
 treat the key as optional.
 
+**Additive field, no `schema_version` bump (issue #11145):** each `nets[]`
+entry gains `substrate_globals` (see "Nets joined to the substrate" above),
+and a run with a non-empty one carries one new `warnings[]` entry. No
+documented field is renamed or retyped, no extraction number or netlist card
+moves, and `model_revision` is unchanged.
+
 ```json
 "parasitics": {
   "r_count": 6,
@@ -9623,7 +9657,8 @@ treat the key as optional.
           "reason": null,
           "tolerance": { "absolute_ff": 1e-06, "relative": 1e-09 }
         }
-      }
+      },
+      "substrate_globals": []
     }
   ],
   "metals_without_coefficient": [],
@@ -9769,6 +9804,7 @@ Each `nets[]` entry:
 | `by_layer`       | array\<object\> | Additive field (issue #1701). This net's `resistance_ohm`/`capacitance_ff` totals broken down by contributing conductor: `{"layer", "resistance_ohm", "capacitance_ff"}` per role/level with non-zero geometry on this net. See below. |
 | `cut_landings`   | array\<object\> | Additive field (issue #10571). The contact/via landings this net's star leaves unpriced: `{"lower_role", "upper_role", "cut_count", "ohm_per_cut"}` per landing type, sorted by role pair -- `[]` when the net has none. A count and the deck's per-cut ohms, never a term of `resistance_ohm`. See below. |
 | `unlisted_cut_count` | integer | Additive field (issue #10571). The net's cuts that `cut_landings` does not list, such as a well tap or a MiM top-plate via. The star leaves them out too. `0` with an empty `cut_landings` means the net has no cuts. See below. |
+| `substrate_globals` | array\<string\> | Additive field (issue #11145). The substrate globals a drawn substrate tap joins this net to: the deck's `substrate_net` (`vsubs`) and/or an isolation island's `vsubs_iso<n>`. `[]` for a net that is not joined. When non-empty, do not read `capacitance_ff` as this net's capacitance against the substrate. See "Nets joined to the substrate" above. |
 | `resistance_ohm_top_cell` | number \| `null` | Additive field (issue #1704). This net's series resistance attributable to geometry drawn directly in the top cell (as opposed to inside an instantiated sub-block) — `null` unless `--parasitics-top-cell-only` was given. See "Top-cell-only hierarchy split" below. |
 | `capacitance_ff_top_cell` | number \| `null` | Additive field (issue #1704). This net's ground capacitance attributable to geometry drawn directly in the top cell — `null` unless `--parasitics-top-cell-only` was given. See "Top-cell-only hierarchy split" below. |
 | `delay_ps` | number \| `null` | Additive field (issue #9674), **present only under `--parasitics-delay`**. The worst (largest) Elmore driver-to-sink delay on this net, in picoseconds — an **estimate**; see "Driver-to-sink delay" below. `null` when it cannot be computed for this net (no requested driver on it, more than one, no sink, or a network Elmore does not describe), with a `warnings[]` entry saying which. |
@@ -10012,20 +10048,22 @@ the written SPICE.
 klt extract top.gds --deck sky130 --parasitics --resistance-graph --format json
 ```
 
-The graph pass can take far longer than plain parasitic extraction. On
-2026-12-23, `klt extract blocks/gf180-comparator/output/comparator.gds
+The graph pass costs more than plain parasitic extraction. On
+2026-12-25, `klt extract blocks/gf180-comparator/output/comparator.gds
 --deck gf180mcu --parasitics --format json` took the following wall times
 (one run per row, pinned to one CPU on a shared host).
 
 | Additional flags | Nets visited | Wall time |
 | --- | ---: | ---: |
-| None | 20 | 3.3 s |
-| `--resistance-graph` | 20 | 92.3 s |
-| `--resistance-graph --parasitics-net vdd` | 1 | 66.7 s |
+| None | 20 | 1.8 s |
+| `--resistance-graph` | 20 | 3.1 s |
+| `--resistance-graph --parasitics-net vdd` | 1 | 1.9 s |
 
-A few large nets can dominate the solve. Here `vdd` alone had 18 terminals,
-1,665 nodes and 2,680 edges. Use `--parasitics-net NET` or
-`--parasitics-net-pattern GLOB` to build graphs only for the selected nets.
+The last two rows took 278 s and 132 s on the same host when each terminal was
+solved iteratively from zero (before issue #11174). Large nets cost the most;
+here `vdd` has 18 terminals, 2,399 nodes and 3,962 edges. Use
+`--parasitics-net NET` or `--parasitics-net-pattern GLOB` to build graphs only
+for the selected nets.
 `klt pex` currently has no equivalent graph selector.
 
 Each `parasitics.nets[]` entry gains one key, `resistance_graph` (absent
@@ -10363,10 +10401,16 @@ limits: raising them costs time and output size, never a different model.
   per port attachment and per via landing; `--resistance-graph-max-nodes` and
   `--resistance-graph-max-edges` bound the assembled graph of one net.
 - *Terminal matrix.* `pair_resistance_ohm` is `T x T`, quadratic in the
-  terminal count, and the solve is `sum(T_c - 1)` injection solves per net
-  over its terminal-bearing components (a 65-terminal connected rail costs 64
-  solves, a two-terminal net one). Three or more terminals never select a
-  scalar (`terminal_count_not_two`); the matrix is the result.
+  terminal count, from `sum(T_c - 1)` unit injections per net over its
+  terminal-bearing components (64 for a 65-terminal connected rail, one for a
+  two-terminal net). Each net's graph is factorised once and every injection
+  is then a substitution over the terminal block (issue #11174), so solve
+  time is mostly the factorisation and depends little on the terminal count.
+  Factorisation time and memory grow faster than the node count, and depend
+  on the shape: narrow conductors stay sparse, while several wide levels
+  joined by a dense via lattice fill in and cost the most. Three or more
+  terminals never select a scalar (`terminal_count_not_two`); the matrix is
+  the result.
 - `klt extract` adds no field for the caps: the diagnostics above carry the
   applied values. `klt pex` records all four effective caps under
   `extraction.resistance_graph.caps` when any cap flag was given.

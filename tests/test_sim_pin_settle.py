@@ -201,6 +201,52 @@ def test_host_default_yield_passes_satisfied_engine_version_pin(
     assert len(engine.sims) == expected_corners
 
 
+@pytest.mark.parametrize("path", ["single_unit", "resume"])
+@pytest.mark.parametrize("version", ["44", "45"], ids=["equal", "newer"])
+def test_host_default_yield_passes_an_equal_or_newer_engine_over_a_floor(
+    tmp_path, monkeypatch, path, version
+):
+    """Issue #11215: the late settle honours the `>=N` form too."""
+    _no_offhost(monkeypatch)
+    engine = _fake_engine(monkeypatch, f"** ngspice-{version} : Circuit level\n")
+    request = _request(tmp_path, engine_version=">=44")
+    if path == "resume":
+        _resumed(tmp_path, request)
+    _host_default_batch(monkeypatch)
+
+    report = sim.run_sim(str(request))
+
+    assert report["environment"]["backend"]["resolved"] == "local"
+    assert report["status"] == "pass"
+    assert engine.sims
+
+
+@pytest.mark.parametrize("path", ["single_unit", "resume"])
+@pytest.mark.parametrize(
+    ("banner", "detail"),
+    [
+        ("** ngspice-43 : Circuit level\n", "found ngspice 43"),
+        ("no banner here\n", "reported no ngspice version"),
+    ],
+    ids=["older", "missing"],
+)
+def test_host_default_yield_enforces_an_unmet_floor(
+    tmp_path, monkeypatch, path, banner, detail
+):
+    _no_offhost(monkeypatch)
+    engine = _fake_engine(monkeypatch, banner)
+    request = _request(tmp_path, engine_version=">=44")
+    if path == "resume":
+        _resumed(tmp_path, request)
+    _host_default_batch(monkeypatch)
+
+    with pytest.raises(sim.SimError, match=f"requires ngspice >=44; .*{detail}") as exc:
+        sim.run_sim(str(request))
+
+    assert exc.value.code == "engine_version_unmet"
+    assert engine.sims == []
+
+
 @pytest.mark.parametrize("pin", [{"engine_version": "44"}, {}])
 def test_host_default_yield_adds_no_extra_engine_version_probe(
     tmp_path, monkeypatch, pin
