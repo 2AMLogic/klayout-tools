@@ -2985,6 +2985,12 @@
       "exporter": "klayout_tools.draw_validation",
       "symbol": "_oasis_cell_extent",
       "reason": "Issue #10534: `klt rescale` measures each cell's shapes, path points and placement origins with `klt draw`'s per-cell walk, so the two verbs refuse the same streams. Retire this entry if the rule is promoted to a public or shared name."
+    },
+    {
+      "consumer": "klayout_tools.lvs_finfet_power",
+      "exporter": "klayout_tools.verilog_netlist",
+      "symbol": "_RAIL_PIN_NAMES",
+      "reason": "Issue #11263: the FinFET gate-level power derivation files a device-less cell's pin as a rail by the same set `convert_gate_level_verilog_expanded` ties to the module-level net of that name, so a filler-shaped cell never withholds the derived verdict in one place and counts as a supply in the other. Retire this entry if the set is promoted to a public or shared name."
     }
   ]
 }
