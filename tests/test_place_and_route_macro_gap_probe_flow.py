@@ -26,6 +26,14 @@ from test_place_and_route_resume import _record_stage_runs
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
 _ORD_2008 = "[CRITICAL ORD-2008] unknown master term type"
+_PIN_TRACK_STDOUT = """
+KLT_PIN_TRACKS UNITS 1000 5
+KLT_PIN_TRACKS LAYER met4 VERTICAL 0
+KLT_PIN_TRACKS PATTERN met4 X 200 1000 920
+KLT_PIN_TRACKS INSTANCE u0 blocked_gcell_sram BLOCK 1 11000 12000 R0 11000 12000
+KLT_PIN_TRACKS PIN u0 dout1[0] met4 151190 677185 151570 677565
+KLT_PIN_TRACKS INSTANCE u1 blocked_gcell_sram BLOCK 1 11000 705000 R0 11000 705000
+"""
 
 
 def test_a_probe_that_ends_the_engine_leaves_the_flow_running(tmp_path, monkeypatch):
@@ -42,7 +50,7 @@ def test_a_probe_that_ends_the_engine_leaves_the_flow_running(tmp_path, monkeypa
         monkeypatch,
         f"KLT_MACRO_GAP_WIRED 0 0 32\nKLT_MACRO_GAP_WIRED 0 1 32\n{_ORD_2008}\n",
         returncode=1,
-        floorplan_stdout=_probe_stdout(0),
+        floorplan_stdout=_probe_stdout(0) + _PIN_TRACK_STDOUT,
     )
 
     report = run_place_and_route(request_path)
@@ -61,6 +69,10 @@ def test_a_probe_that_ends_the_engine_leaves_the_flow_running(tmp_path, monkeypa
     supplies = {"count": 0, "sample": [], "reason": None}
     assert report["power"]["unconnected_supplies"] == supplies
     assert report["power"]["crossed_supplies"] == supplies
+    tracks = report["stages"][0]["macro_pin_tracks"]
+    assert tracks["status"] == "measured"
+    assert tracks["macros"][0]["off_track_pins"] == ["dout1[0]"]
+    assert any("macro pins off routing tracks" in w for w in report["warnings"])
     block = report["stages"][0]["macro_pin_gaps"]
     assert block["status"] == "unmeasured"
     assert block["reason"] == (
@@ -80,6 +92,7 @@ def test_a_probe_that_ends_the_engine_leaves_the_flow_running(tmp_path, monkeypa
 
     assert ran == []
     assert resumed["stages"][0]["macro_pin_gaps"] == block
+    assert resumed["stages"][0]["macro_pin_tracks"] == tracks
     assert resumed["power"]["unconnected_supplies"] == supplies
     assert resumed["power"]["crossed_supplies"] == supplies
     assert resumed["warnings"] == report["warnings"]

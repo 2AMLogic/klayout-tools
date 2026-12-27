@@ -71,6 +71,7 @@ from .place_and_route_base import _HOLD_VIOLATIONS_END as _HOLD_VIOLATIONS_END
 from .place_and_route_base import (  # noqa: F401 -- compatibility re-exports
     _MAX_CAPACITANCE_LIBRARY_VIOLATIONS_BEGIN,
     _MAX_TRANSITION_LIBRARY_VIOLATIONS_BEGIN,
+    PdnCoreFitError,
 )
 from .place_and_route_base import (
     _MAX_CAPACITANCE_LIBRARY_VIOLATIONS_END as _MAX_CAPACITANCE_LIBRARY_VIOLATIONS_END,
@@ -146,7 +147,10 @@ from .place_and_route_layers import _ROUTING_LAYER_RANGE as _ROUTING_LAYER_RANGE
 from .place_and_route_layers import _ROUTING_LAYER_STACK as _ROUTING_LAYER_STACK
 from .place_and_route_layers import _signal_layer_range
 from .place_and_route_layers import _signal_routing_layers as _signal_routing_layers
+from .place_and_route_layers import layer_has_rc as _layer_has_rc
+from .place_and_route_macro_gap_probe import macro_gap_fields
 from .place_and_route_macro_lib import check_output_transition_tables
+from .place_and_route_macro_pin_tracks import pin_track_fields
 
 # The joint preflight compares the PDN strap minimum with the requested core.
 from .place_and_route_pdn_fit import check_request as check_pdn_core_fit
@@ -163,7 +167,7 @@ from .place_and_route_pins import (
     read_def_instance_groups,
     read_def_pins,
 )
-from .place_and_route_portable import portable_response
+from .place_and_route_portable import finish_response as _finish_response
 
 # The power-delivery audit (issue #2086): reads the DEF this run wrote and
 # reports what was actually *placed* (tapcells/endcaps/fillers, PDN
@@ -501,7 +505,7 @@ def _validate_pdn_core_fit(
         hdl_toplevel=hdl_toplevel,
     )
     if message is not None:
-        raise PlaceAndRouteError(message)
+        raise PdnCoreFitError(message)
 
 
 def _own_stage_root(
@@ -601,6 +605,11 @@ def run_place_and_route(
     stage whose commit record (:mod:`klayout_tools.place_and_route_resume`)
     matches the stage's input hash and whose artifacts are on disk, adding
     ``resume: {"resumed_stages": [...]}`` to the response.
+
+    **Density-frontier search (issue #11291).** A request carrying
+    ``utilization_search`` runs the flow per grid point of requested
+    utilization into ``<stage root>/trials/<name>/``, grades each trial and
+    publishes the winner's artifacts (:mod:`klayout_tools.place_and_route_search`).
     """
     request = load_request(request_path, threads=threads)
     # `resume` (issue #4411) reuses the stage artifacts of an interrupted run
@@ -623,6 +632,16 @@ def run_place_and_route(
         place_and_route_batch_job,
         place_and_route_batch_single,
     )
+    from . import place_and_route_search_request as _search_request
+
+    # Issue #11291: the opt-in density-frontier search, validated before any
+    # engine starts (it re-runs every trial, so neither artifact reuse applies).
+    search = _search_request.validate_utilization_search(request)
+    if search is not None and (resume or reuse_outputs_dir):
+        raise PlaceAndRouteError(
+            "--resume and --rerun are not supported with "
+            "request.utilization_search (every trial re-runs in full)"
+        )
 
     selected = place_and_route_batch.resolve_backend(
         backend, request, units=len(rebuild_corners) if rebuild_corners else 1
@@ -650,6 +669,12 @@ def run_place_and_route(
             pdk_root=pdk_root,
             ownership=_ownership,
         )
+    if search is not None:
+        from . import place_and_route_search  # lazy: it imports this module
+
+        return place_and_route_search.run_search(
+            request_path, request, search, pdk_variant=pdk_variant, pdk_root=pdk_root
+        )
     return _run_single_corner(
         request_path,
         request,
@@ -657,19 +682,6 @@ def run_place_and_route(
         pdk_root=pdk_root,
         resume=resume,
     )
-
-
-def _layer_has_rc(tech_lef: str, layer: str) -> bool:
-    """``True`` unless ``tech_lef`` is readable and its ``layer`` states no
-    ``RESISTANCE RPERSQ`` (an unreadable LEF is not this check's to report)."""
-    try:
-        header = read_lef_header(tech_lef)
-    except Exception:
-        return True
-    for entry in header["layers"]:
-        if entry["name"] == layer:
-            return entry["resistance_rpersq"] is not None
-    return True
 
 
 def _missing_stage_tables(
@@ -1238,9 +1250,10 @@ def _run_single_corner(
             )
         )
         stages[-1]["threads"] = actual_threads
+        stages[-1].update(inventory, **pin_track_fields(stage, completed, macros))
         stages[-1].update(_power_supplies.finish_stage(stage, completed, power))
         # Issue #11124: the macro pin gap probe is its own OpenROAD run.
-        gap_fields = _route_overflow.gap_fields(
+        gap_fields = macro_gap_fields(
             stage,
             script_path=script_path,
             checkpoint=next_checkpoint,
@@ -1254,7 +1267,7 @@ def _run_single_corner(
             engine_logs=engine_logs,
             repo_root=out_root,
         )
-        stages[-1].update(inventory, **gap_fields)
+        stages[-1].update(gap_fields)
         checkpoint_path = next_checkpoint
         previous_hash = stage_hash
         _resume.write_commit(
@@ -1433,7 +1446,7 @@ def _run_single_corner(
     warnings.extend(deck_warnings(cell_library, power, power_info))
     warnings.extend(well_overlap_warnings(well_overlap_info))  # issue #10203
     warnings.extend(views.warnings(spef_sta))
-    warnings.extend([*pin_access, *tap_gap, *_route_overflow.gap_warnings(stages)])
+    warnings.extend([*pin_access, *tap_gap, *_route_overflow.probe_warnings(stages)])
     # Additive producer (issue #7411): one entry when any stage's Liberty read
     # discarded a timing model (STA-1253/STA-1311); a clean deck adds nothing.
     warnings.extend(
@@ -1617,22 +1630,6 @@ def _run_single_corner(
         pdk_root=pdk_info["root"],
         output_dir=output_dir,
     )
-
-
-def _finish_response(
-    response: dict[str, Any],
-    *,
-    portable: bool,
-    request_dir: str,
-    pdk_root: str | None = None,
-    output_dir: str | None = None,
-) -> dict[str, Any]:
-    """Apply the opt-in `portable_paths` rewrite; no-op when not requested."""
-    if portable:
-        return portable_response(
-            response, request_dir=request_dir, pdk_root=pdk_root, output_dir=output_dir
-        )
-    return response
 
 
 # --------------------------------------------------------------------------- #

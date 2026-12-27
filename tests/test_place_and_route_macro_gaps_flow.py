@@ -132,11 +132,15 @@ def test_floorplan_only_run_reports_the_undersized_channel(
     # floorplan stage wrote (issue #11124).
     assert _ran(report) == ["pnr_gcd_floorplan.tcl", _PROBE_SCRIPT]
     floorplan = scripts["floorplan"]
-    assert floorplan[-1].startswith("write_db ")
+    checkpoint_line = next(line for line in floorplan if line.startswith("write_db "))
+    assert floorplan.index(checkpoint_line) < floorplan.index(
+        "  klt_pin_track_terms [list u0 u1]"
+    )
     assert not any("klt_macro_gap" in line for line in floorplan)
-    checkpoint = floorplan[-1].removeprefix("write_db ")
+    checkpoint = checkpoint_line.removeprefix("write_db ")
     assert scripts["gaps"][0] == f"read_db {checkpoint}"
     assert "klt_macro_gap_grid" in scripts["gaps"]
+    assert not any("klt_pin_track" in line for line in scripts["gaps"])
 
 
 @pytest.mark.parametrize("stage_stdout", ["", _STA_1311.format("stage")])

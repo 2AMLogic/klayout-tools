@@ -2,8 +2,8 @@
 
 The probe of issue #10486 empties the design to build FastRoute's capacity
 grid, and some designs end the engine there: a ``CRITICAL`` diagnostic exits
-OpenROAD past any Tcl ``catch``. So the floorplan stage ends at its
-checkpoint, and a second invocation reloads that checkpoint for the probe.
+OpenROAD past any Tcl ``catch``. A second invocation reloads the completed
+floorplan stage's checkpoint for the probe.
 However that process ends, the stage stands and only the measured fields are
 lost.
 

@@ -56,6 +56,7 @@ from .place_and_route_macro_halo import (
     _macro_blockage_lines as _macro_blockage_lines,
 )
 from .place_and_route_macro_halo import _macro_footprint as _macro_footprint
+from .place_and_route_macro_pin_tracks import pin_track_probe_lines
 from .place_and_route_pdn_script import _pdn_connects_applied as _pdn_connects_applied
 from .place_and_route_pdn_script import _standard_cell_pdn_lines
 from .place_and_route_pin_access import PinAccessSettings
@@ -763,7 +764,7 @@ def _stage_script_lines(
         lines += _metrics_report_lines(include_fmax=False, include_power=False)
         lines += clocks.timing_inventory_lines()
         lines += [f"write_db {_tcl_literal(checkpoint_out)}"]
-        return lines
+        return lines + pin_track_probe_lines(macros)
     assert checkpoint_in is not None  # every non-floorplan stage has a checkpoint
     # read_db restores the linked network before the clock constraints.
     lines = [
