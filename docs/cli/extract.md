@@ -945,6 +945,70 @@ regardless of which verb (or how many process boundaries) placed it. See
 and [`docs/cli/lvs.md`](lvs.md) → "Mixed sky130_fd_sc_hd + analog-macro
 netlist" for the same artifact's DRC/LVS findings.
 
+#### Hierarchical sky130 extraction benchmark
+
+On a generated 0.693 mm square array with 284,089 diffusion islands, the
+curated sky130 extractor used by inline `klt lvs` spent 13.55 seconds in the
+native connectivity call. Region preparation and netlist post-processing
+each took longer. The array approximates the dimensions and diffusion count
+of the macro reported to spend over 1,100 seconds inside the native call on
+klt 0.10.8. The original layout was unavailable for comparison. [Macro report](https://github.com/2AMLogic/klayout-tools/issues/11242).
+
+The fixture has one PMOS per leaf, placed in a square GDS array on a 1.3 µm
+pitch with a 1 nm DBU. Each column shares a polysilicon gate, each row
+shares an n-well, and each source and drain is private. The layout has no
+contacts, metal routing or labels. The first three timing columns come
+from the shipped `extract_netlist_from_layout` path with dead-metal detection
+disabled as in inline LVS. The last two time just KLayout’s
+`extract_netlist()` on the same GDS with a prototype that recognizes the
+fixture’s PMOS and connects its three populated layers. Both prototype runs
+use identical rules. The flat control flattens the input layout before
+deriving layers, while the hierarchical run preserves the array through
+`RecursiveShapeIterator` and `make_polygon_layer`.
+
+| Array | Curated `region_preparation` | Curated `l2n_extract_netlist` | Curated `netlist_postprocess` | Prototype native, flat | Prototype native, hierarchical |
+|---|---:|---:|---:|---:|---:|
+| 128 × 128 | 1.311 | 0.412 | 0.900 | 0.419 | 0.062 |
+| 533 × 533 | 30.007 | 13.547 | 20.475 | 13.437 | 2.939 |
+
+Times are median wall seconds across three fresh processes per size,
+2026-12-27 UTC, on an AMD Ryzen AI Max+ 395 (Linux x86-64, Ubuntu 24.04.5),
+Python 3.12.3, KLayout 0.30.14, extractor commit `75ff21b85147`.
+Run the [benchmark](../../scripts/sky130_hierarchical_extract_bench.py)
+from the repository root.
+
+```sh
+for run in 1 2 3; do
+  for side in 128 533; do
+    uv run --locked python scripts/sky130_hierarchical_extract_bench.py "$side"
+  done
+done
+```
+
+**Why the prototype stays out of the CLI.** Hierarchy shortened the native
+call on both arrays. After flattening, all three paths yield 16,384 devices
+and 33,024 nets on the smaller array, and 284,089 devices and 569,244 nets on
+the larger one. Before flattening, the hierarchical top contains zero devices.
+Probing the private left diffusion on two adjacent instances returns the same
+leaf circuit and cluster ID with different instance paths. A rename applied to that leaf net would affect both devices.
+The following passes use a single circuit in top coordinates.
+
+- `orient_asymmetric_mos`, resistor `orient_terminals`, `apportion_shared_sd`
+  and `drop_ignored_cell_devices` inspect devices in the top circuit and use
+  layout geometry to identify the affected terminals or instances.
+- DEF net naming probes top-level coordinates. Abstract-cell wiring binds
+  those physical nets to subcircuit instances in the top circuit.
+- Pin promotion and reconciliation use flat net identities to distinguish
+  top labels from labels inside instances and to select declared or DEF pins.
+  Label-position reporting and device instance-path attribution also walk the
+  final top circuit.
+
+A production mode needs to preserve per-instance net identity and geometry
+through these passes and verify matching and mismatching LVS verdicts on
+routed layouts. [Implementation follow-up](https://github.com/2AMLogic/klayout-tools/issues/11418).
+The existing `--hierarchical-cells` option reconstructs hierarchy for output
+after flat extraction.
+
 ### Deck modules (issue #11060)
 
 The pip engine can also run a deck it does not ship. Under
