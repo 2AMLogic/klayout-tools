@@ -5,8 +5,8 @@ under its file-size ratchet; the behaviour is unchanged. Everything that
 touches the xschem process lives here -- the forced flag set, the private
 process group and its SIGTERM->SIGKILL escalation on timeout (issue #55; see
 :mod:`klayout_tools.netlist`'s module docstring for why a hang, not an error,
-is the failure this exists for), the command line with its forced ``--tcl``
-command, and the ``--version`` probe.
+is the failure this exists for), the command line with its forced Tcl hooks,
+and the ``--version`` probe.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from pathlib import Path
 
 from .netlist_export import NetlistError
 from .netlist_search_path import REPORT_ENV, REPORT_PATH, report_tcl
+from .netlist_symbol_content import symbol_probe
 
 #: The flags this wrapper **always** passes, whatever the caller asks for:
 #:
@@ -230,12 +231,14 @@ def _build_argv(
     #11138) and the stock ``devices/`` library (:data:`STOCK_LIBRARY_TCL`,
     issue #10029) are on the search path after every entry the rc file set,
     and the path is reported around those appends (issue #10845).
+    ``--preinit`` installs the probe for symbols loaded during the export.
     After the schematic loads, ``--command`` records the initialized layer
     count for the drawing-record checks (issue #10586).
     """
     argv = [xschem_binary, *FORCED_XSCHEM_FLAGS]
     if rcfile is not None:
         argv.extend(["--rcfile", rcfile])
+    argv.extend(["--preinit", symbol_probe(work_dir)])
     argv.extend(["--tcl", FORCED_XSCHEM_TCL, "--command", LAYER_COUNT_TCL])
     argv.extend(["-o", work_dir, schematic])
     return argv

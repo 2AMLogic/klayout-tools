@@ -119,7 +119,7 @@ wrapper and rediscovering the same tool behaviours, one of which is silent
 caller supply their own. The invocation is always:
 
 ```
-<xschem> -n -s -q -x -r [--rcfile <path>] --tcl <forced Tcl> --command <layer report> -o <private temp dir> <schematic>
+<xschem> -n -s -q -x -r [--rcfile <path>] --preinit <symbol probe> --tcl <forced Tcl> --command <layer report> -o <private temp dir> <schematic>
 ```
 
 | Flag | Why it is forced |
@@ -129,6 +129,7 @@ caller supply their own. The invocation is always:
 | `-q` | Quit once the command line has been processed. |
 | `-x` | Do **not** use X. The load-bearing one — see below. |
 | `-r` | Do not use readline, so a batch run can never block on an interactive Tcl prompt. |
+| `--preinit` | Installs the probe that inspects loaded symbols before export. See [Empty symbols and missing child schematics](#a-symbol-that-loads-empty-or-a-missing-child-schematic-is-a-failure). |
 | `--tcl` | Adds the `--symbol-path` directories and xschem's stock `devices/` library to the search path and reports the path it leaves. See [Stock `devices/` symbols](#stock-devices-symbols) and [The search path in the error](#the-search-path-in-the-error). |
 | `--command` | Records the configured drawing layer count after the schematic loads. See [Short drawing and text records](#a-drawing-or-text-record-short-of-its-numbers-takes-the-next-line-with-it). |
 
@@ -528,6 +529,34 @@ now fails, when it stands alone, beside a valid instance, without placement
 fields, with its fields or its `{}` on the next line, and in a subcircuit's
 schematic. A valid instance followed by two spaces, or by text shaped like
 the tail of an instance record, still generates the same netlist (#10545).
+
+## A symbol that loads empty, or a missing child schematic, is a failure
+
+xschem 3.4.7 can produce a fresh SPICE file even when a device or a block's
+contents are missing. The local backend checks for two failures before it
+writes or compares the export.
+
+- **`empty_symbol`**. An instance on the top sheet loaded without symbol
+  properties, pins or visible geometry. A zero-byte `.sym` or a generator
+  that produces no symbol can cause this. For example, a MOS instance with
+  an explicit `format` may keep its model and parameters but lose all four
+  terminals. Without a `format`, the entire device can disappear.
+  `error.instance` and `error.symbol` identify it. The check inspects
+  xschem's loaded instances, including embedded and generated symbols.
+  Working labels, logos and code blocks can have no device card. Instances
+  that xschem ignores or shorts for SPICE are skipped.
+- **`missing_schematic`**. xschem reports a schematic it could not open
+  and an instance in the export calls the empty `.subckt` produced for
+  that file. `error.schematic` gives the path from xschem's diagnostic.
+  This also covers nested children and split-file exports. A valid
+  `schematic=` redirect can leave an unused empty definition under the
+  default name. That export still succeeds. A missing child called with
+  `spice_stop=true` still fails. Intentional black boxes such as
+  `type=primitive` and `spice_sym_def` work as usual.
+
+Both errors exit `1`. Under `--check` the committed file stays intact.
+Under `--output-dir` the error occurs before publication. The client of
+`--backend batch` relies on the runner's local export checks.
 
 ## An include xschem could not open is a warning, not a failure
 
@@ -1109,6 +1138,8 @@ envelope's `error.code` classifies it:
 | `batch_job_failed` | The job failed, or left no usable report or netlist. When the runner's own `klt netlist` reported an error, its message is quoted (and its `error.code` used, when it has one). |
 | `unevaluated_expr` | The netlist still contains a literal `expr(...)` (see above). Also returned by the local backend. |
 | `unresolved_symbol` | xschem reported a missing symbol on stderr, or the netlist contains an `IS MISSING` marker. The stderr report counts even when only a `spice_ignore` instance uses the symbol (see above). Also returned by the local backend, whose error additionally lists the symbol search path ([above](#the-search-path-in-the-error)). |
+| `empty_symbol` | Local backend only. A top-sheet instance's symbol loaded with no content: a failed generator or an empty `.sym`, netlisted without terminals or dropped (see above). `error.instance` / `error.symbol` name it. |
+| `missing_schematic` | Local backend only. An instance calls the empty `.subckt` xschem emitted for a schematic it could not open (see above). `error.schematic` names the file. |
 | `netlist_dir_leak` | A deck names the temporary netlist directory, or xschem reported an include it could not open there (see above). Raised by the runner's `klt`; also returned by the local backend. |
 | `batch_input_too_large` | The input tree is above the size cap (below). Raised before any upload. |
 
@@ -1563,7 +1594,7 @@ xschem can still append the stock library and netlist the schematic.
   "mode": "generate",
   "xschem": {
     "binary": "xschem",
-    "argv": ["xschem", "-n", "-s", "-q", "-x", "-r", "--rcfile", "design/xschemrc", "--tcl", "catch {apply {{mode path} {set report $::env(KLT_XSCHEM_PATH_REPORT); file mkdir [file dirname $report]; set channel [open $report $mode]; try {chan puts $channel [binary encode hex [encoding convertto utf-8 $path]]} finally {close $channel}}} wb [expr {[info exists XSCHEM_LIBRARY_PATH] ? $XSCHEM_LIBRARY_PATH : {}}]}; catch {apply {{} {global XSCHEM_LIBRARY_PATH env tcl_platform; set sep $tcl_platform(pathSeparator); set canon {path {file dirname [file normalize [file join $path _]]}}; set seen {}; if {[info exists XSCHEM_LIBRARY_PATH]} {foreach entry [split $XSCHEM_LIBRARY_PATH $sep] {if {$entry ne {}} {catch {lappend seen [apply $canon $entry]}}}}; foreach dir [split $env(KLT_XSCHEM_SYMBOL_PATH) $sep] {set key [apply $canon $dir]; if {$key ni $seen} {append XSCHEM_LIBRARY_PATH $sep $dir; lappend seen $key}}}}}; if {[file isdir \"$XSCHEM_SHAREDIR/xschem_library/devices\"]} {append XSCHEM_LIBRARY_PATH $tcl_platform(pathSeparator) . $tcl_platform(pathSeparator) \"$XSCHEM_SHAREDIR/xschem_library\"}; catch {apply {{mode path} {set report $::env(KLT_XSCHEM_PATH_REPORT); file mkdir [file dirname $report]; set channel [open $report $mode]; try {chan puts $channel [binary encode hex [encoding convertto utf-8 $path]]} finally {close $channel}}} ab [expr {[info exists XSCHEM_LIBRARY_PATH] ? $XSCHEM_LIBRARY_PATH : {}}]}", "--command", "catch {apply {{path} {file mkdir [file dirname $path]; set channel [open $path w]; try {chan puts $channel [xschem get cadlayers]} finally {close $channel}}} [file join [file dirname $::env(KLT_XSCHEM_PATH_REPORT)] cadlayers]}", "-o", "/tmp/klt-netlist-ab12cd34", "design/block.sch"],
+    "argv": ["xschem", "-n", "-s", "-q", "-x", "-r", "--rcfile", "design/xschemrc", "--preinit", "source /path/to/klayout_tools/netlist_symbol_content.tcl; trace add variable ::netlist_dir read [list klt_check_loaded_symbols /tmp/klt-netlist-ab12cd34/.klt/empty-symbol]", "--tcl", "catch {apply {{mode path} {set report $::env(KLT_XSCHEM_PATH_REPORT); file mkdir [file dirname $report]; set channel [open $report $mode]; try {chan puts $channel [binary encode hex [encoding convertto utf-8 $path]]} finally {close $channel}}} wb [expr {[info exists XSCHEM_LIBRARY_PATH] ? $XSCHEM_LIBRARY_PATH : {}}]}; catch {apply {{} {global XSCHEM_LIBRARY_PATH env tcl_platform; set sep $tcl_platform(pathSeparator); set canon {path {file dirname [file normalize [file join $path _]]}}; set seen {}; if {[info exists XSCHEM_LIBRARY_PATH]} {foreach entry [split $XSCHEM_LIBRARY_PATH $sep] {if {$entry ne {}} {catch {lappend seen [apply $canon $entry]}}}}; foreach dir [split $env(KLT_XSCHEM_SYMBOL_PATH) $sep] {set key [apply $canon $dir]; if {$key ni $seen} {append XSCHEM_LIBRARY_PATH $sep $dir; lappend seen $key}}}}}; if {[file isdir \"$XSCHEM_SHAREDIR/xschem_library/devices\"]} {append XSCHEM_LIBRARY_PATH $tcl_platform(pathSeparator) . $tcl_platform(pathSeparator) \"$XSCHEM_SHAREDIR/xschem_library\"}; catch {apply {{mode path} {set report $::env(KLT_XSCHEM_PATH_REPORT); file mkdir [file dirname $report]; set channel [open $report $mode]; try {chan puts $channel [binary encode hex [encoding convertto utf-8 $path]]} finally {close $channel}}} ab [expr {[info exists XSCHEM_LIBRARY_PATH] ? $XSCHEM_LIBRARY_PATH : {}}]}", "--command", "catch {apply {{path} {file mkdir [file dirname $path]; set channel [open $path w]; try {chan puts $channel [xschem get cadlayers]} finally {close $channel}}} [file join [file dirname $::env(KLT_XSCHEM_PATH_REPORT)] cadlayers]}", "-o", "/tmp/klt-netlist-ab12cd34", "design/block.sch"],
     "forced_flags": ["-n", "-s", "-q", "-x", "-r"],
     "exit_status": 1,
     "exit_status_trusted": false,
@@ -1606,7 +1637,7 @@ xschem can still append the stock library and netlist the schematic.
 | --- | --- | --- |
 | `binary` | string | The executable that was run (`--xschem-binary`). |
 | `version` | string \| null | xschem's version (e.g. `"3.4.7"`), from a bounded `<binary> --version` probe run after the export. `null` — never an error — when the probe fails, times out, or prints nothing parseable. Always `null` for a `--backend batch` runner whose `klt` predates this field. |
-| `argv` | array\<string\> | The complete command line, so a consumer can verify `-x` was there. It also carries the fixed `--tcl` command that adds the `--symbol-path` directories and the stock `devices/` library and reports the search path ([Stock `devices/` symbols](#stock-devices-symbols)), and a `--command` that records the configured drawing layer count. |
+| `argv` | array\<string\> | The complete command line, including `-x`, the `--preinit` symbol probe, the `--tcl` search-path setup and report ([Stock `devices/` symbols](#stock-devices-symbols)), and the `--command` layer-count report. |
 | `forced_flags` | array\<string\> | The flags this verb always passes, in a fixed order. |
 | `exit_status` | integer | xschem's own exit status. **Not the verdict** — non-zero on success. |
 | `exit_status_trusted` | boolean | Always `false`, stated in the payload so a consumer is not left to infer it. |

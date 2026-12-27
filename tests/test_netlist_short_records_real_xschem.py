@@ -25,6 +25,7 @@ from klayout_tools.netlist_diagnostics import EMPTY_SYMBOL_REFERENCE_CODE
 from klayout_tools.netlist_dropped_instances import INCOMPLETE_INSTANCE_RECORD_CODE
 from klayout_tools.netlist_dropped_wires import INCOMPLETE_WIRE_RECORD_CODE
 from klayout_tools.netlist_record_braces import RECORD_WITHOUT_BRACES_CODE
+from klayout_tools.netlist_symbol_content import EMPTY_SYMBOL_CODE
 from test_netlist_short_records import (
     CASES,
     CONTROL,
@@ -209,6 +210,24 @@ def test_configured_layer_count_decides_which_record_is_short(
     assert error["code"] == "short_drawing_record"
     (found,) = error["short_drawing_records"]
     assert (found["line"], found["discarded"]) == (line, R1 if line == 8 else box)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    ("layers", "code"), [(18, EMPTY_SYMBOL_CODE), (19, "short_drawing_record")]
+)
+def test_layer_and_symbol_probes_share_an_export(tmp_path, rcfile, layers, code):
+    with open(rcfile, "a") as handle:
+        handle.write(f"set cadlayers {layers}\n")
+    (tmp_path / "empty.sym").write_text("", encoding="utf-8")
+    records = "L 18\nL 4 0 0 10 {}\nC {empty.sym} 0 0 0 0 {name=M1}"
+    schematic = _schematic(tmp_path, HEADER + _then_resistors(records))
+    output = tmp_path / "block.spice"
+
+    with pytest.raises(NetlistError) as exc:
+        run_netlist(schematic, str(output), rcfile=rcfile, block=True)
+
+    assert exc.value.code == code
     assert not output.exists()
 
 
