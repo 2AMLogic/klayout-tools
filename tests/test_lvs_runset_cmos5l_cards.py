@@ -168,19 +168,24 @@ def test_cmos5l_rf_mos_cards_are_counted_under_the_runset_class(
 
 
 @pytest.mark.parametrize(
-    ("width", "fingers"),
-    [("{0.5u * 1}", "{1 * 1}"), ("{0.5u *1}", "{1 * 1}"), ("{0.5u * 1}", "{1* 1}")],
-    ids=["same-text", "width-spacing", "ng-spacing"],
+    ("first_width", "width", "fingers"),
+    [
+        ("{0.5u * 1}", "{0.5u * 1}", "{1 * 1}"),
+        ("{0.5u * 1}", "{0.5u *1}", "{1 * 1}"),
+        ("{0.5u * 1}", "{0.5u * 1}", "{1* 1}"),
+        ('"0.5u * 1"', '"0.5u *1"', "{1 * 1}"),
+    ],
+    ids=["same-text", "width-spacing", "ng-spacing", "double-quoted-width"],
 )
 def test_cmos5l_split_rf_mos_expression_spacing_passes_signoff(
-    runset, tmp_path, width, fingers
+    runset, tmp_path, first_width, width, fingers
 ):
     sg13g2 = _pinned_runset("ihp-sg13g2")
     gds, cdl = _control(sg13g2, tmp_path, "rfmos_devices", "rfnmos")
     original = "MN1 D1 G1 S1 sub rfnmos w=1.0u l=0.72u ng=1 m=1"
     assert original in cdl.splitlines()
     split = (
-        "MN1 D1 G1 S1 sub rfnmos w={0.5u * 1} l=0.72u ng={1 * 1} m=1\n"
+        f"MN1 D1 G1 S1 sub rfnmos w={first_width} l=0.72u ng={{1 * 1}} m=1\n"
         f"MN1B D1 G1 S1 sub rfnmos w={width} l=0.72u ng={fingers} m=1"
     )
     report = _lvs(

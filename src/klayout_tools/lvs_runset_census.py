@@ -11,27 +11,14 @@ from typing import TYPE_CHECKING, Any
 from ._c_stdout import read_netlist
 from .coverage import build_check_coverage
 from .lvs_mismatch import _mismatch
-from .lvs_runset_rf_mos import names_rf_mos_by_class
+from .lvs_runset_rf_mos import MosCardParameters, MosParameterKey, names_rf_mos_by_class
 from .lvs_runset_sg13g2_cards import folds_in_parallel, is_esd_clamp
 from .lvs_runset_sg13g2_cards import sg13g2_model_name as _device_class_key
 
 if TYPE_CHECKING:
     import klayout.db as kdb
 
-_CardSignature = tuple[str, tuple[str, ...]]
-
-#: Braced expressions, single-quoted expressions and double-quoted literals
-#: can contain whitespace within one assignment.
-_VALUE_SPAN = re.compile(r"""(?:\{[^}]*\}|'[^']*'|"[^"]*")""")
-_ASSIGNMENT = re.compile(
-    rf"""([^\s=]+)\s*=\s*((?:{_VALUE_SPAN.pattern}|[^\s{{'"]+)+)"""
-)
-
-# Keep signed exponents and multi-character operators together. For example,
-# 1e-3 and 1e - 3 are different expressions after tokenization.
-_EXPRESSION_TOKEN = re.compile(
-    r"(?:\d+(?:\.\d*)?|\.\d+)[eE][+-]\d+[\w.]*|[\w.$]+|[!<>=]=|<>|\*\*|&&|\|\||\S"
-)
+_CardSignature = tuple[str, tuple[str, ...] | MosParameterKey]
 
 _DEVICE_LIST_RE = re.compile(r"^\s*DEVICE_LIST\s*=\s*\[(.*?)\]", re.S | re.M)
 _DEVICE_LIST_ITEM_RE = re.compile(r"""["']([^"']+)["']""")
@@ -109,35 +96,14 @@ def _deck_combines_reference_devices(
     return not flag("no_simplify") or flag("combine_devices")
 
 
-def _normalize_expression_spacing(match: re.Match[str]) -> str:
-    """Give each token boundary one space while preserving the delimiters."""
-    span = match[0]
-    if span.startswith('"'):
-        return span
-    tokens = _EXPRESSION_TOKEN.findall(span[1:-1])
-    return span[0] + " ".join(tokens) + span[-1]
-
-
-def _mos_card_tokens(line: str) -> tuple[str, ...]:
-    # KLayout joins continuations before a semicolon ends the card.
-    assignments = _ASSIGNMENT.findall(line.partition(";")[0])
-    tokens = []
-    for name, value in assignments:
-        if name.lower() != "rfmode":
-            value = _VALUE_SPAN.sub(_normalize_expression_spacing, value)
-            tokens.append(f"{name}={value}".lower())
-    return tuple(sorted(tokens))
-
-
 def _card_signatures(
-    reference_path: str, *, rfmode_in_class: bool = False
+    reference_path: str, *, mos_parameters: MosCardParameters | None = None
 ) -> dict[tuple[str, str], _CardSignature | None]:
     """Map each ``(circuit, card name)`` to the card's element letter
     and its sorted, lower-cased ``key=value`` tokens. Store ``None``
-    where two cards share one name. With ``rfmode_in_class``
-    (:func:`.lvs_runset_rf_mos.names_rf_mos_by_class`) an ``M`` card is read
-    as whole assignments with normalized expression spacing. Its ``rfmode``
-    is already represented by the device class.
+    where two cards share one name. For CMOS5L MOS cards, use the complete
+    parameters captured by the reader delegate, including extras the MOS
+    device class discards. Its ``rfmode`` is represented by the device class.
 
     The reader drops what a card carries beyond its class's parameters (a
     valueless ``C``/``R``/``L`` card keeps no ``w``/``l``/``m``, a generic RF
@@ -160,7 +126,10 @@ def _card_signatures(
         elif line and not line.startswith("*"):
             lines.append(line)
     scope, outer = ".TOP", []
-    cards: dict[tuple[str, str], _CardSignature | None] = {}
+    cards: dict[tuple[str, str], _CardSignature | None] = {
+        key: None if params is None else ("M", params)
+        for key, params in (mos_parameters or {}).items()
+    }
     for line in lines:
         words = line.split()
         head = words[0].lower()
@@ -170,11 +139,10 @@ def _card_signatures(
         elif head.startswith(".ends"):
             scope = outer.pop() if outer else ".TOP"
         elif head[0].isalpha() and head[0] != "x":
+            if mos_parameters is not None and head[0] == "m":
+                continue
             key = (scope, words[0].upper())
-            if rfmode_in_class and head[0] == "m":
-                tokens = _mos_card_tokens(line)
-            else:
-                tokens = tuple(sorted(w.lower() for w in words[1:] if "=" in w))
+            tokens = tuple(sorted(w.lower() for w in words[1:] if "=" in w))
             cards[key] = None if key in cards else (head[0].upper(), tokens)
     return cards
 
@@ -184,7 +152,7 @@ def _parallel_unit_key(
 ) -> tuple[Any, ...] | None:
     """What makes ``device`` a duplicate of another card in its circuit:
     the device class, the net on every terminal, every parameter the reader
-    kept and the card's own ``key=value`` tokens (:func:`_card_signatures`).
+    kept and the card's full parameter signature (:func:`_card_signatures`).
     The two terminals of a resistor, capacitor or inductor are
     interchangeable, so their nets are ordered. ``None`` -- never a duplicate
     -- when a terminal is unconnected (two floating terminals share no net)
@@ -278,7 +246,9 @@ def _reference_source_census(
     #7836) -- stays counted; ``Netlist#simplify`` would purge it. Cards are
     told apart by their own ``key=value`` tokens as well as by the netlist,
     as the reader keeps no ``w``/``l``/``m`` of a valueless ``C``/``R``/``L``
-    card and no parameter at all of a generic RF class.
+    card and no parameter at all of a generic RF class. CMOS5L MOS cards use
+    the delegate's evaluated parameters, including any discarded by the
+    stock device class.
 
     In scope, exactly the cards the runset's reader delegate is responsible
     for keeping:
@@ -302,17 +272,23 @@ def _reference_source_census(
 
     from .lvs_runset_reference import is_sg13g2_runset, reference_spice_reader
 
+    fold = _deck_combines_reference_devices(deck_file, deck_vars)
+    mos_parameters: MosCardParameters | None = (
+        {} if fold and names_rf_mos_by_class(deck_file) else None
+    )
     netlist = kdb.Netlist()
     try:
-        reader = reference_spice_reader(deck_file, card_names=True)
+        reader = reference_spice_reader(
+            deck_file, card_names=True, mos_parameters=mos_parameters
+        )
         read_netlist(netlist, reference_path, reader)
     except Exception:
         return None
-    fold = _deck_combines_reference_devices(deck_file, deck_vars)
-    cards = None
-    if fold:
-        rfmode_in_class = names_rf_mos_by_class(deck_file)
-        cards = _card_signatures(reference_path, rfmode_in_class=rfmode_in_class)
+    cards = (
+        _card_signatures(reference_path, mos_parameters=mos_parameters)
+        if fold
+        else None
+    )
     device_list = _deck_device_list(deck_file)
     class_key = _device_class_key if is_sg13g2_runset(deck_file) else str.upper
     counts: dict[str, int] = {}

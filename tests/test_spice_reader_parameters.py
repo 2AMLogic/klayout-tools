@@ -11,6 +11,7 @@ from klayout_tools._c_stdout import read_netlist
 from klayout_tools.cli import main
 from klayout_tools.lvs_base import LvsError
 from klayout_tools.lvs_runset_findings import _declared_pins
+from klayout_tools.netlist_reader_parameters import reader_parameters_complete
 
 _CONTROL = "M1 A B A A nfet_01v8 L=0.15U W=1U"
 _REPORTED = [
@@ -28,6 +29,23 @@ def _netlist(card):
     if card.lower().startswith(".subckt"):
         return f"* t\n{card}\n{_CONTROL}\n.ends\n.end\n"
     return f"* t\n.subckt INV A B\n{card}\n.ends\n.end\n"
+
+
+@pytest.mark.parametrize(
+    ("parameters", "complete"),
+    [
+        ("", True),
+        ("ng=1", True),
+        ("ng=1 * 2 w=0.5u", True),
+        ('ng="1 * 2" w=0.5u; finger = 2', True),
+        ("ng={1}*2", False),
+        ("ng={1} * 2 w=0.5u", False),
+        ("ng={1", False),
+        ("ng=1 unexpected", False),
+    ],
+)
+def test_parameter_boundaries_prove_full_values(parameters, complete):
+    assert reader_parameters_complete(f"d g s b rfnmos {parameters}") is complete
 
 
 def _request(tmp_path, *, deck="sky130", **cards):
