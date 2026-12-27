@@ -21,8 +21,8 @@ module does not grow.
 - **Full mode** (:func:`rerun_sta_report`): re-run ``run_sta`` and diff the
   verdict-bearing fields, excluding the version echoes
   (:data:`~._report_verify.VOLATILE_FLOW_PATHS`) and the run-scoped bookkeeping
-  in :data:`RERUN_BOOKKEEPING_KEYS` / :data:`RERUN_BOOKKEEPING_PATHS` (plus
-  :data:`RELOCATED_OUTPUT_PATHS` for a ``--work-dir`` re-run, issue #10184).
+  in :data:`RERUN_BOOKKEEPING_PATHS` (plus :data:`RELOCATED_OUTPUT_PATHS` for a
+  ``--work-dir`` re-run, issue #10184).
 
 The request stays positional: a ``klt sta`` report does not echo the request
 (see ``_report_verify.py``'s module docstring).
@@ -42,7 +42,6 @@ from ._report_verify import (
     get_path,
     hash_check,
     load_committed_report,
-    strip_keys,
     strip_path_patterns,
 )
 from ._report_verify_exclude import LIST_ITEM
@@ -57,20 +56,20 @@ from .post_route_sta import (
     run_sta,
 )
 
-#: Run-scoped bookkeeping keys dropped from *both* sides of a ``--rerun`` diff,
-#: at every depth. ``engine_log`` is the whole object -- ``invocation_id`` (a
-#: fresh ``uuid4`` per OpenROAD invocation) and the retained log
+#: Run-scoped bookkeeping dropped from *both* sides of a ``--rerun`` diff.
+#: ``engine_log`` is the whole object -- ``invocation_id`` (a fresh ``uuid4``
+#: per OpenROAD invocation) and the retained log
 #: ``directory``/``stdout_path``/``stderr_path``/``metadata_path`` named after
-#: it -- so two identical runs never agree on it. Name-keyed, so it covers the
-#: single-corner top-level ``engine_log`` and every ``corners[].engine_log``.
-RERUN_BOOKKEEPING_KEYS: frozenset[str] = frozenset({"engine_log"})
-
-#: Path-keyed exclusions: the ``sdf`` digest is a hash of bytes OpenSTA stamps
-#: with a ``(DATE ...)`` header, so it differs between two runs of one request
-#: (``docs/cli/sta.md``, "Post-route SDF per corner"). Only the digest is
-#: dropped; ``sdf.path``/``scope`` are still compared.
+#: it -- so two identical runs never agree on it. The ``sdf`` digest is a hash
+#: of bytes OpenSTA stamps with a ``(DATE ...)`` header, so it differs between
+#: two runs of one request (``docs/cli/sta.md``, "Post-route SDF per corner");
+#: only the digest is dropped, ``sdf.path``/``scope`` are still compared.
+#: Paths, never bare key names: the ``io_constraints`` maps are keyed by port
+#: name, and a port called ``engine_log`` must still be compared.
 RERUN_BOOKKEEPING_PATHS: frozenset[tuple[str, ...]] = frozenset(
     {
+        ("engine_log",),
+        ("corners", LIST_ITEM, "engine_log"),
         ("sdf", "content_hash"),
         ("corners", LIST_ITEM, "sdf", "content_hash"),
     }
@@ -102,7 +101,7 @@ def _canonicalize_sta_report_for_rerun_diff(
     ``relocated`` (a ``--work-dir`` re-run) drops :data:`RELOCATED_OUTPUT_PATHS`
     as well."""
     paths = RERUN_BOOKKEEPING_PATHS | (RELOCATED_OUTPUT_PATHS if relocated else set())
-    return strip_path_patterns(strip_keys(report, RERUN_BOOKKEEPING_KEYS), paths)
+    return strip_path_patterns(report, paths)
 
 
 def _sta_provenance_hashes(
@@ -286,9 +285,9 @@ def rerun_sta_report(
 
     Excludes :data:`~._report_verify.VOLATILE_FLOW_PATHS` (the klt/klayout/PDK
     version echoes plus ``engine_version``) and canonicalizes
-    :data:`RERUN_BOOKKEEPING_KEYS` / :data:`RERUN_BOOKKEEPING_PATHS` out of
-    both sides first. Both sides carry the same ``{path, scope}`` envelopes
-    (schema 2), so a committed report is compared as-is, never re-scrubbed.
+    :data:`RERUN_BOOKKEEPING_PATHS` out of both sides first. Both sides carry
+    the same ``{path, scope}`` envelopes (schema 2), so a committed report is
+    compared as-is, never re-scrubbed.
 
     **Re-running rewrites** ``.klt/sta/`` next to the request, exactly as a
     normal ``klt sta`` run does -- or ``work_dir`` (``--work-dir``, issue
