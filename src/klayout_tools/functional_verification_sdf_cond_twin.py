@@ -40,6 +40,7 @@ the same class.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from typing import Any, NamedTuple
 
 from .functional_verification_base import (
@@ -230,6 +231,7 @@ def _reject_twinless_cond_arcs(
     dropped_report: dict[str, dict[str, Any]],
     pre_dropped_counts: dict[str, int],
     pre_dropped_arcs: dict[str, list[dict[str, str]]],
+    uncovered: Sequence[dict[str, str]] = (),
 ) -> list[str]:
     """Raise when a delay-bearing conditional ``IOPATH`` entry sits on an arc
     with no delay (issues #9513, #9917); otherwise account what reaches the
@@ -245,6 +247,11 @@ def _reject_twinless_cond_arcs(
     #5854; the CLI path is ``error.sdf.dropped``); its two conditional
     classes cover only the twinless entries and arcs, counted per class.
 
+    ``uncovered`` (issue #11246) is what the conditional-path wrapper pass
+    recorded for the instances it could not carry -- ``[{instance,
+    celltype, reason}]`` -- and a refusal names them, so a caller sees why
+    the wrapper did not apply beside the arcs still refused.
+
     Without a refusal, every simple ``COND``/``CONDELSE`` entry has a twin
     and is recorded into ``pre_dropped_counts`` / ``pre_dropped_arcs`` as
     :data:`SDF_COND_UNSUPPORTED_DROPPED_CLASS` (nothing when there are none),
@@ -258,7 +265,7 @@ def _reject_twinless_cond_arcs(
     entries = _sdf_cond_entries(text)
     twinless = _twinless_by_class(entries)
     if twinless:
-        raise _twinless_refusal(twinless, dropped_report)
+        raise _twinless_refusal(twinless, dropped_report, uncovered)
     count, arcs = _sdf_cond_unsupported(entries)
     if count:
         pre_dropped_counts[SDF_COND_UNSUPPORTED_DROPPED_CLASS] = count
@@ -269,10 +276,14 @@ def _reject_twinless_cond_arcs(
 def _twinless_refusal(
     twinless: dict[str, tuple[int, list[dict[str, str]]]],
     dropped_report: dict[str, dict[str, Any]],
+    uncovered: Sequence[dict[str, str]] = (),
 ) -> FunctionalVerificationError:
     """The #9513 refusal for ``twinless`` (as :func:`_twinless_by_class`
     returns it): every twinless arc named once, the entries counted by
-    omission class in the message and, with their arcs, in ``details``."""
+    omission class in the message and, with their arcs, in ``details``.
+    ``uncovered`` (issue #11246) is appended to the message and carried as
+    ``details.sdf.cond_wrapper_uncovered`` when the wrapper pass left
+    instances for this refusal."""
     arcs = sorted(
         {
             (arc["celltype"], arc["from"], arc["to"])
@@ -298,6 +309,7 @@ def _twinless_refusal(
         "for each listed arc to the SDF. An unconditional IOPATH with no "
         "delay operands does not count (an empty-delay entry): it is "
         f"removed before annotation too. Omitted entries by class: {by_class}."
+        f"{_uncovered_suffix(uncovered)}"
     )
     dropped = {
         **dropped_report,
@@ -307,4 +319,25 @@ def _twinless_refusal(
         },
     }
     error.details = {"sdf": {"dropped": dict(sorted(dropped.items()))}}
+    if list(uncovered):
+        error.details["sdf"]["cond_wrapper_uncovered"] = list(uncovered)
     return error
+
+
+def _uncovered_suffix(uncovered: Sequence[dict[str, str]]) -> str:
+    """The message's account of the instances the conditional-path wrapper
+    (issue #11246) could not carry: the first three by instance, then how
+    many more; empty when there are none."""
+    entries = list(uncovered)
+    if not entries:
+        return ""
+    shown = "; ".join(
+        f"{entry['instance'] or '<root>'} ({entry['celltype']}): {entry['reason']}"
+        for entry in entries[:3]
+    )
+    more = f"; and {len(entries) - 3} more" if len(entries) > 3 else ""
+    return (
+        " The conditional-path wrapper (issue #11246), which carries an "
+        "instance's COND-wrapped delays through a generated specify wrapper, "
+        f"did not apply to {len(entries)} instance(s): {shown}{more}."
+    )

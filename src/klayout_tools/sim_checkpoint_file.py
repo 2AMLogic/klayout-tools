@@ -12,20 +12,25 @@ from typing import Any
 
 from .sim_batch_reuse import recorded_libraries, recorded_payload
 
+#: Written into every checkpoint whose fingerprint keys ``options.ngspice_init``
+#: (issue #11270). A file without it may have run under lines it does not show.
+INIT_KEYED = "fingerprint_keys_ngspice_init"
+
 
 def _load_checkpoint(
     path: str, fingerprint: str
-) -> tuple[dict[str, dict[str, Any]], str | None, Any, Any, dict[str, str]]:
+) -> tuple[dict[str, dict[str, Any]], str | None, Any, Any, dict[str, str], bool]:
     """Read a checkpoint file, returning ``({corner_id: corner_report},
     engine_version, engine_identity, request_sha256,
-    {corner_id: models_lib_sha256})`` -- all empty/``None`` when the file is
+    {corner_id: models_lib_sha256}, init_keyed)`` -- all empty/``None``/``False``
+    when the file is
     missing, unreadable, not valid JSON, or its own fingerprint does not match
     ``fingerprint`` (see :func:`_checkpoint_fingerprint`). Never raises: a
     corrupt or stale checkpoint degrades to "nothing completed yet", the same
     outcome as no checkpoint at all, rather than aborting the sweep.
     """
-    nothing: tuple[dict[str, Any], None, None, None, dict[str, str]]
-    nothing = ({}, None, None, None, {})
+    nothing: tuple[dict[str, Any], None, None, None, dict[str, str], bool]
+    nothing = ({}, None, None, None, {}, False)
     if not os.path.isfile(path):
         return nothing
     try:
@@ -44,6 +49,7 @@ def _load_checkpoint(
         data.get("engine_identity"),
         data.get("request_sha256"),
         recorded_libraries(data),
+        data.get(INIT_KEYED) is True,
     )
 
 
@@ -92,6 +98,7 @@ class _Checkpoint:
         self.recorded_engine_identity: Any = None
         self.request_sha256: str | None = None
         self.superseded_corners = 0
+        self.unverified_init_corners = 0
         #: ``{corner_id: models_lib_sha256}`` each batch worker reported for
         #: the corners it produced (issue #10653).
         self.worker_models_lib: dict[str, str] = {}
@@ -156,6 +163,7 @@ class _Checkpoint:
             "fingerprint": self._fingerprint,
             "engine_version": self.engine_version,
             "completed": self.completed,
+            INIT_KEYED: True,
         }
         if self.engine_identity is not None:
             payload["engine_identity"] = self.engine_identity

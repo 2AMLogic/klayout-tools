@@ -12,7 +12,7 @@ options:
   -h, --help show this help message and exit
   --pdk {sky130,gf180mcu} PDK whose fill layer table to use (required unless --rules is given)
   --layers LAYERS drawing layers to fill: JSON file or inline [[layer, datatype], ...] (required with --pdk; with --rules, a subset of its layers)
-  --rules RULES fill rules JSON file for any process, in place of --pdk: per drawing layer its fill layer, spacing, fill size and gap, alignment grid, keep-out layers and density limits (docs/cli/fill.md)
+  --rules RULES fill rules JSON file for any process, in place of --pdk: per drawing layer its fill layer or two, spacing, fill size and gap, alignment grid, keep-out layers and density limits (docs/cli/fill.md)
   --boundary {prBoundary} fill inside the drawn prBoundary (235/4) of the top cell
   --extent EXTENT explicit fill extent 'x0,y0,x1,y1' (or JSON array) in micrometres
   --exclude EXCLUDE exclusion boxes: JSON file or inline [[x0,y0,x1,y1], ...] (um)

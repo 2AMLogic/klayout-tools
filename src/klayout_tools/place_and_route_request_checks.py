@@ -27,6 +27,7 @@ from typing import Any, NamedTuple
 from ._paths import reject_unknown_keys
 from ._power_activity import validate_power_activity
 from .pdk_root_token import lazy_pdk_root_for_cell_library
+from .place_and_route_antenna import check_ratio_margin_repair, validate_ratio_margin
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_layers import RouteLayerSettings
 from .place_and_route_lef_warnings import validate_fail_on_skipped_lef_rule
@@ -61,6 +62,7 @@ from .place_and_route_request import (
     _validate_sweep_corners,
     _validate_target_stage,
 )
+from .place_and_route_script import _antenna_diode_absent
 from .place_and_route_threads import resolve_threads
 from .place_and_route_timing_repair import TimingRepairMargins, validate_margins
 from .sdf_time_unit import validate_unit as _validate_sdf_unit
@@ -112,6 +114,7 @@ _ALLOWED_REQUEST_KEYS = (
     "route_layer_adjustments",
     "route_pin_access",
     "max_antenna_repair_iterations",
+    "antenna_repair_ratio_margin",
     "fail_on_skipped_lef_rule",
     "library",
     "post_route_spef",
@@ -166,6 +169,7 @@ class _RequestLevelChecks(NamedTuple):
     route_allow_congestion: bool
     route_layers: RouteLayerSettings
     max_antenna_repair_iterations: int
+    antenna_repair_ratio_margin: int
     fail_on_skipped_lef_rule: bool
     post_route_spef: bool
     portable_paths: bool
@@ -341,6 +345,16 @@ def _validate_request_level(
     max_antenna_repair_iterations = _validate_max_antenna_repair_iterations(
         request.get("max_antenna_repair_iterations")
     )
+    # Issue #11366: the repair pass's `-ratio_margin`, refused when no
+    # `repair_antennas` pass could apply it.
+    antenna_repair_ratio_margin = validate_ratio_margin(
+        request.get("antenna_repair_ratio_margin")
+    )
+    check_ratio_margin_repair(
+        antenna_repair_ratio_margin,
+        max_antenna_repair_iterations,
+        _antenna_diode_absent(library),
+    )
     fail_on_skipped_lef_rule = validate_fail_on_skipped_lef_rule(
         request.get("fail_on_skipped_lef_rule")
     )
@@ -391,6 +405,7 @@ def _validate_request_level(
         route_allow_congestion=route_allow_congestion,
         route_layers=route_layers,
         max_antenna_repair_iterations=max_antenna_repair_iterations,
+        antenna_repair_ratio_margin=antenna_repair_ratio_margin,
         fail_on_skipped_lef_rule=fail_on_skipped_lef_rule,
         post_route_spef=post_route_spef,
         portable_paths=portable_paths,
