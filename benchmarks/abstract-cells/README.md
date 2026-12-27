@@ -44,6 +44,12 @@ The review recheck on the bounded cache is in
 [results-box-recheck.json](results-box-recheck.json) (160 x 160),
 [results-stubs.json](results-stubs.json) (80 x 80) and
 [results-stubs-large.json](results-stubs-large.json) (160 x 160).
+The re-measurement after the netlist copy was removed, with the post-wiring
+stages split out (issue #11432), is in
+[results-post-wiring.json](results-post-wiring.json) (160 x 160),
+[results-post-wiring-large.json](results-post-wiring-large.json) (320 x 320)
+and [results-post-wiring-xlarge.json](results-post-wiring-xlarge.json)
+(640 x 640).
 
 ```sh
 uv run python scripts/abstract_cells_bench.py --json \
@@ -56,6 +62,12 @@ uv run python scripts/abstract_cells_bench.py --rows 80 --cols 80 --rail-stubs -
     > benchmarks/abstract-cells/results-stubs.json
 uv run python scripts/abstract_cells_bench.py --rail-stubs --json \
     > benchmarks/abstract-cells/results-stubs-large.json
+uv run python scripts/abstract_cells_bench.py --json \
+    > benchmarks/abstract-cells/results-post-wiring.json
+uv run python scripts/abstract_cells_bench.py --rows 320 --cols 320 --json \
+    > benchmarks/abstract-cells/results-post-wiring-large.json
+uv run python scripts/abstract_cells_bench.py --rows 640 --cols 640 --json \
+    > benchmarks/abstract-cells/results-post-wiring-xlarge.json
 ```
 
 ## What was measured
@@ -107,6 +119,70 @@ reported block's routing stack is the larger and its `extract_netlist` and
 dead-metal phases take a share this fixture understates. `Netlist.dup`'s cost
 is a function of the netlist alone, which this fixture reproduces: one
 subcircuit per instance and two or more nets per unrouted pin.
+
+## Where the time after the last instance goes (issue #11432)
+
+The block that reported issue #11432 -- 495,098 placed components, 68k of
+them logic instances, 67.7k nets, extracted inline under `klt lvs` with
+`def_net_names` -- reached `495098/495098 instances` on the wiring count and
+then ran on for about eleven minutes while the heartbeat kept naming
+`abstract_cell_wiring`, which read as finished. Two passes follow the wiring
+loop inside that stage: the routed pads of a pin whose access points resolved
+to several nets are joined, and every wired instance is read back for the
+tied-pin and substrate-global warnings. Both are stages of their own now,
+`abstract_cell_pin_joins` and `abstract_cell_tied_pin_check`, so the
+heartbeat names the pass that runs and carries no count while it does. The
+`Netlist.dup` column of the table above is gone: issue #10084 removed both
+copies, and the netlist digests below equal the ones recorded on 2026-12-21.
+
+Measured 2026-12-27 on a shared AWS dispatch worker (8 vCPU, other sweeps
+running), KLayout 0.30.14, Python 3.13.18, at `aa21c93a9` plus the #11432
+branch, rectangular rails, one pass per row on the written stream read afresh.
+Seconds come from `timing.stages`, which are exclusive: the `netlist_postprocess`
+column is that stage without the three stages inside it, and
+`abstract_cell_wiring` is the probing and binding alone.
+
+| Abstracted instances | Pass | Wall | `l2n_extract_netlist` | `abstract_cell_wiring` | `abstract_cell_pin_joins` | `abstract_cell_tied_pin_check` | rest of `netlist_postprocess` | of which dead metal |
+|---------------------:|------|-----:|----------------------:|-----------------------:|----------------------------:|------------------------------:|--------------------------:|--------------------:|
+| 25,600 | `shipped` | 11.3 | 2.5 | 2.04 | 0.00 | 0.15 | 3.59 | 3.07 |
+| 25,600 | `direct_probes` | 12.7 | 2.5 | 3.33 | 0.00 | 0.15 | 3.76 | 3.26 |
+| 102,400 | `shipped` | 38.7 | 11.1 | 6.88 | 0.00 | 0.40 | 10.01 | 8.67 |
+| 102,400 | `direct_probes` | 41.0 | 7.3 | 12.03 | 0.00 | 0.59 | 13.47 | 11.63 |
+| 409,600 | `shipped` | 181.7 | 45.0 | 35.07 | 0.00 | 2.29 | 58.27 | 50.40 |
+| 409,600 | `direct_probes` | 168.1 | 39.4 | 42.85 | 0.00 | 2.18 | 47.50 | 41.67 |
+
+- **`abstract_cell_tied_pin_check` is linear and small**: 4 to 6 us per
+  instance at every size (one `SubCircuit.net_for_pin` and one
+  `Net.expanded_name` per pin; 307,200 and 615,718 calls at 102,400
+  instances). At the reported block's 495k instances it is a few seconds, so
+  it is not where those eleven minutes went.
+- **`abstract_cell_pin_joins` is not reached by this fixture.** It probes
+  only when a pin's access points resolved to several nets, and only over
+  the DEF-named routed shapes (`--def-net-names`); the generated block has
+  neither. A one-off probe of that pass on this host, with a DEF net-name
+  property stamped on each inverter-chain met1 stub of the top cell (6,240
+  and 25,280 names) and the join bookkeeping forced non-empty, cost 15 and
+  25 us per named shape (`read_def_names` 0.093 s and 0.630 s). That is linear
+  in the named shapes too; a block with a million of them would spend under a
+  minute there.
+- **The rest of `netlist_postprocess` is dead-metal detection** on `klt
+  extract` (`detect_dead_metal`, 86 % of it at 409,600 instances), then the
+  label inventory and pin promotion. `klt lvs` runs with
+  `detect_dead_metal=False` and skips that cost. Within the noise of a
+  shared host the dead-metal pass is about linear here (3.1, 8.7 and 50.4 s
+  against 1, 4 and 16 times the instances); the 2026-12-21 measurements
+  above put it at 5.2 s for 102,400 instances.
+
+So on the generated block nothing after the last instance is superlinear,
+and the post-wiring passes together are about 1 % of the run. The fixture
+does not reproduce the reported block's eleven minutes: its stand-in draws no
+real routing stack and no DEF names, and the reported block's time after the
+count filled is most likely in the work the count never covered -- the
+enclosing `netlist_postprocess` stage (label inventory over a 139 MB stream,
+pin promotion of 67.7k named nets) or, on a DEF-named block with
+multi-candidate pins, `abstract_cell_pin_joins`. A re-run of that block on a
+build with these stages attributes the time to one of the three by its
+heartbeat or by `timing.stages` alone.
 
 ## The change
 

@@ -37,6 +37,19 @@ def units_digest(ids: list[str]) -> str:
     return sim_batch._ids_digest(ids)
 
 
+def slice_request(request: dict[str, Any], ids: list[str]) -> dict[str, Any]:
+    """``request`` reduced to the decks ``ids``, in request order."""
+    wanted = set(ids)
+    return {
+        **request,
+        sim_decks.DECKS_FIELD: [
+            entry
+            for entry in request[sim_decks.DECKS_FIELD]
+            if entry.get("id") in wanted
+        ],
+    }
+
+
 def launch_facts(entry: dict[str, Any]) -> dict[str, Any]:
     """The launch facts a submit recorded for shard ``entry``, whichever it
     records. The map is a file anyone can edit, so a fact is taken only in
@@ -169,8 +182,8 @@ def read_document(manifest_path: str, *, action: str) -> dict[str, Any]:
                 raise ValueError(f"shard {index} digest does not match its decks")
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise SimError(
-            f"{action}: shard map {manifest_path} is not a deck-list shard map "
-            f"or is unreadable ({exc})",
+            f"{action}: shard map {manifest_path} is unreadable or is not "
+            f"a deck-list shard map ({exc})",
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         ) from exc
     return document
@@ -213,12 +226,14 @@ def uploaded_inputs_digest(config: sim_batch.BatchConfig, job_id: str) -> str:
 
 
 def job_location(config: sim_batch.BatchConfig) -> dict[str, Any]:
-    # The bucket name can contain the account number. Keep it out of the map.
+    """Keep the bucket name, which can contain the account number, out of the map."""
     return {
-        "jobs_prefix": config.jobs_prefix,
-        "region": config.region,
-        "profile": config.profile,
-        "bucket_sha256": sim_batch_shards._canonical_sha256(config.bucket),
+        "jobs_prefix": getattr(config, "jobs_prefix", None),
+        "region": getattr(config, "region", None),
+        "profile": getattr(config, "profile", None),
+        "bucket_sha256": sim_batch_shards._canonical_sha256(
+            getattr(config, "bucket", None)
+        ),
     }
 
 

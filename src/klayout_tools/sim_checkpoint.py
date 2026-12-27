@@ -61,12 +61,18 @@ def restore_checkpoint(
     ``discarded_corners`` and ``recorded_engine_identity``.
 
     ``request_sha256`` covers fields the fingerprint omits, such as
-    ``options.ngspice_init`` (issue #10546). With ``match_request``, corners
-    recorded for another request are counted in ``superseded_corners`` and not
-    reused. Reusing corners without a matching digest leaves
-    ``checkpoint.request_sha256`` unset: their request is unknown.
+    ``options.retry_on_convergence_error`` (issue #10546). With
+    ``match_request``, corners recorded for another request are counted in
+    ``superseded_corners`` and not reused. Reusing corners without a matching
+    digest leaves ``checkpoint.request_sha256`` unset: their request is
+    unknown.
+
+    A file written before ``options.ngspice_init`` was fingerprinted (issue
+    #11270) matches with or without those lines, so on any backend it is reused
+    only when it names this request; otherwise its corners are counted in
+    ``unverified_init_corners``.
     """
-    completed, loaded_engine_version, recorded, recorded_request, libraries = (
+    completed, loaded_engine_version, recorded, recorded_request, libraries, keyed = (
         _load_checkpoint(checkpoint_path, fingerprint)
     )
     checkpoint = _Checkpoint(checkpoint_path, fingerprint)
@@ -83,6 +89,9 @@ def restore_checkpoint(
         completed, loaded_engine_version = {}, None
     if match_request and recorded_request not in (None, request_sha256):
         checkpoint.superseded_corners = len(completed)
+        completed, loaded_engine_version, libraries = {}, None, {}
+    if not keyed and (recorded_request is None or recorded_request != request_sha256):
+        checkpoint.unverified_init_corners = len(completed)
         completed, loaded_engine_version, libraries = {}, None, {}
     if not completed or recorded_request == request_sha256:
         checkpoint.request_sha256 = request_sha256
@@ -110,6 +119,7 @@ def _checkpoint_fingerprint(
     transient_noise_seed: int | None = None,
     stimulus_lines: tuple[str, ...] = (),
     pdk_requirement: dict[str, Any] | None = None,
+    ngspice_init: tuple[str, ...] = (),
     netlist_closure: Sequence[dict[str, Any]] = (),
     snapshot: BatchNetlist | None = None,
 ) -> str:
@@ -165,6 +175,7 @@ def _checkpoint_fingerprint(
         ("complex_vectors", complex_vectors),
         ("stimulus", stimulus_lines),
         ("netlist_closure", netlist_closure),
+        ("ngspice_init", ngspice_init),  # #11270: ordered `.spiceinit` lines
     ):
         if values:
             payload[key] = list(values)
@@ -297,9 +308,9 @@ def resume_fingerprint(
     fingerprint = RunFingerprint(keyed, inputs["pdk_requirement"])
     if snapshot is not None:
         # A batch member may need this identity even on its first, non-resume run.
-        # The fingerprint leaves out request fields the worker still reads
-        # (``options.ngspice_init``), so the request document is identity too,
-        # as for a deck list. Checked here, before anything is written or sent.
+        # The fingerprint leaves out request fields the worker still reads, so
+        # the request document is identity too, as for a deck list. Checked
+        # here, before anything is written or sent.
         sim_batch_observer.check_capacity_retry_inputs(
             lambda: (fingerprint(), sim_batch_shards.request_sha256(request))
         )
