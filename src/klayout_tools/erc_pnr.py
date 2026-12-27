@@ -22,7 +22,8 @@ def _object(value: Any, field: str) -> dict[str, Any]:
 
 
 def _check_profile(report: dict[str, Any]) -> None:
-    if report.get("stage_reached") != "route" or report.get("status") != "ok":
+    status = report.get("status")
+    if report.get("stage_reached") != "route" or status not in ("ok", "ok_partial"):
         raise ErcError(
             "--pnr-response requires a successful run with stage_reached 'route'"
         )

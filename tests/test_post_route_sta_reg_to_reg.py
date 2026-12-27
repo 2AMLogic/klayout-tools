@@ -22,6 +22,7 @@ from klayout_tools import post_route_sta, post_route_sta_reg_to_reg
 from klayout_tools._digest import canonical_json_sha256
 from klayout_tools.cli import main, sta_cmd
 from klayout_tools.post_route_sta import PostRouteStaError, run_sta
+from klayout_tools.post_route_sta_derived_input_delay import DERIVED_BEGIN, DERIVED_END
 from klayout_tools.post_route_sta_path_groups import _worst_paths_by_group
 from klayout_tools.post_route_sta_reg_to_reg import (
     _REG_TO_REG_BEGIN,
@@ -359,11 +360,18 @@ def test_run_sta_without_report_reg_to_reg_emits_nothing(tmp_path, monkeypatch):
     assert seen["omitted"] == seen["false"]
 
 
-def test_run_sta_report_reg_to_reg_is_reported_per_corner(tmp_path, monkeypatch):
+def test_run_sta_reports_reg_to_reg_and_derived_delays_per_corner(
+    tmp_path, monkeypatch
+):
     request_path = _setup_multi_corner_env(
-        tmp_path, monkeypatch, constraints=_boundary_constraints(report_reg_to_reg=True)
+        tmp_path,
+        monkeypatch,
+        constraints=_boundary_constraints(
+            report_reg_to_reg=True,
+            input_delays={"d_in": {"after_port": "q", "delay_ns": 0.25}},
+        ),
     )
-    _stub_openroad_capture(
+    scripts = _stub_openroad_capture(
         monkeypatch,
         {
             "tt_025C_1v80": "boundary_tt_025C_1v80",
@@ -373,14 +381,27 @@ def test_run_sta_report_reg_to_reg_is_reported_per_corner(tmp_path, monkeypatch)
     _append_stdout(
         monkeypatch,
         {
-            "tt_025C_1v80": _block(*_ROWS),
-            "ss_100C_1v60": _block("PATH\tmax\tsetup\t-5e-10\tff2/Q\tu_mac/D"),
+            "tt_025C_1v80": (
+                f"{DERIVED_BEGIN}\nDERIVED\td_in\tq\t0.25\tclk\t0.4\t0.6\n"
+                f"{DERIVED_END}\n" + _block(*_ROWS)
+            ),
+            "ss_100C_1v60": (
+                f"{DERIVED_BEGIN}\nDERIVED\td_in\tq\t0.25\tclk\t0.5\t0.8\n"
+                f"{DERIVED_END}\n" + _block("PATH\tmax\tsetup\t-5e-10\tff2/Q\tu_mac/D")
+            ),
         },
     )
 
     report = run_sta(request_path)
 
-    assert "reg_to_reg" not in report
+    assert "reg_to_reg" not in report and "derived_input_delays" not in report
+    assert len(scripts) == 2
+    for script in scripts:
+        assert script.rindex(f'puts "{DERIVED_END}"') < script.index(_BEGIN)
+    assert [
+        [(delay["min_ns"], delay["max_ns"]) for delay in entry["derived_input_delays"]]
+        for entry in report["corners"]
+    ] == [[(0.4, 0.6)], [(0.5, 0.8)]]
     tt, ss = (entry["reg_to_reg"] for entry in report["corners"])
     assert tt == _EXPECTED
     assert ss == _EXPECTED | {

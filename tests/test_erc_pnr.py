@@ -37,6 +37,13 @@ def _generate(tmp_path, capsys, report):
     return capsys.readouterr().out
 
 
+def test_skipped_lef_rule_preserves_generated_supply_spec(tmp_path, capsys):
+    report = _report()
+    expected = json.loads(_generate(tmp_path, capsys, report))
+    report["status"] = "ok_partial"
+    assert json.loads(_generate(tmp_path, capsys, report)) == expected
+
+
 @pytest.mark.parametrize("renamed", [False, True])
 def test_generate_validate_and_check_physical_tap(tmp_path, capsys, renamed):
     report = _report()
@@ -138,6 +145,7 @@ def test_generate_validate_and_check_physical_tap(tmp_path, capsys, renamed):
         ("layer_map", "resolution", "none", "layer_map"),
         ("layer_map", "path", "gf180mcu.map", "layer_map"),
         ("root", "macros", [{"cell": "RAM"}], "macros"),
+        ("root", "status", "failed", "requires a successful run"),
         ("root", "stage_reached", "floorplan", "stage_reached"),
         ("provenance", "pdk", {"name": "gf180mcuD"}, "provenance.pdk"),
         ("provenance", "deck", {"name": "sky130_fd_sc_hs__tt"}, "provenance.deck"),
