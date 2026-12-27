@@ -457,7 +457,7 @@ _HV_WELL_UNMODELED_RULES: tuple[str, ...] = (
 #: (issue #10997): row 6b (line 1355), p+_tap to hvntm spacing along the
 #: diff-butting edge; row 7 (line 1356), hvntm enclosure of ESD_nwell_tap
 #: inside hvi; row 10 (line 1358), hvntm must overlap hvi. The deck gives
-#: ``hvntm`` only ongrid/angle rules. ``tests/test_drc_sky130_unmodeled_vs_native.py``
+#: ``hvntm`` only ongrid/angle rules. ``tests/test_drc_sky130_hvntm_published_rows.py``
 #: holds the published row list these must complete.
 _PUBLISHED_ONLY_UNMODELED_RULES: tuple[str, ...] = (
     "hvntm.6b",

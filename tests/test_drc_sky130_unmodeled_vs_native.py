@@ -5,10 +5,6 @@ verdict does not cover. This test diffs the native rule-id set (a checked-in
 snapshot, so it runs without an installed PDK) against the ids the curated deck
 cites in rule ``provenance`` plus ``UNMODELED_RULES``. An id in neither fails
 here, so a new native id (or a removed disclosure) cannot pass silently.
-
-The published W11 ``hvntm`` rows are held to a literal list as well
-(issue #10997): three of them are in no native snapshot, so the diff cannot
-see one of them dropped.
 """
 
 from __future__ import annotations
@@ -17,10 +13,9 @@ from pathlib import Path
 
 import klayout.db as kdb
 
-from helpers.sky130_native_aliases import NATIVE_ALIASES
+from helpers.sky130_native_aliases import DECK_IDS, IMPLEMENTED, NATIVE_ALIASES
 from klayout_tools.decks import get_unmodeled_rules
 from klayout_tools.decks import sky130 as deck_mod
-from klayout_tools.decks.sky130_unmodeled import native_offgrid_aliases
 from klayout_tools.drc import run_drc
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -35,35 +30,6 @@ def _ids(name: str) -> set[str]:
 
 
 NATIVE = _ids("sky130_native_rule_ids.txt")
-_DECK_BY_ID = {r.id: r for r in deck_mod.DECK}
-
-IMPLEMENTED = {r.provenance.rule_id for r in deck_mod.DECK if r.provenance is not None}
-IMPLEMENTED |= {n for n, deck_id in NATIVE_ALIASES.items() if deck_id in _DECK_BY_ID}
-# <layer>_OFFGRID / <layer>_angle are implemented by the deck's ongrid/angle rules,
-# which cite the official x.1b/x.2*/x.3a ids in provenance (#5254). The stems
-# listed here are credited through that map; the others are credited via
-# NATIVE_ALIASES above (#5252) or cite the native id in provenance directly.
-_ALIAS_STEMS = (
-    "areaid_re",
-    "diff",
-    "lvtn",
-    "ncm",
-    "npc",
-    "nsdm",
-    "poly",
-    "psdm",
-    "tap",
-    "tunm",
-    "via",
-    "via2",
-    "via3",
-    "via4",
-)
-IMPLEMENTED |= {
-    native
-    for native, rule_id in native_offgrid_aliases().items()
-    if rule_id in _DECK_BY_ID and native.rsplit("_", 1)[0] in _ALIAS_STEMS
-}
 UNMODELED = set(deck_mod.UNMODELED_RULES)
 
 
@@ -77,7 +43,7 @@ def test_snapshot_header_records_pdk_version_and_command():
 
 
 def test_native_aliases_resolve_to_deck_rules():
-    missing = {n: d for n, d in NATIVE_ALIASES.items() if d not in _DECK_BY_ID}
+    missing = {n: d for n, d in NATIVE_ALIASES.items() if d not in DECK_IDS}
     assert not missing, f"alias targets absent from the deck: {missing}"
 
 
@@ -100,43 +66,6 @@ def test_no_native_rule_is_silently_uncovered():
     missing = sorted(NATIVE - IMPLEMENTED - UNMODELED)
     assert not missing, (
         f"native sky130A rule ids neither implemented nor in UNMODELED_RULES: {missing}"
-    )
-
-
-#: Every numbered row of the published W11 ``hvntm`` block
-#: (``docs/rules/periphery/periphery.csv``, ``(hvntm.-)`` at skywater-pdk
-#: ``9039be3779b9``, lines 1349-1358) as ``<block>.<row>``. ``X.1`` is a
-#: drawing statement, not a rule, and the table has no row 8. Literal on
-#: purpose (issue #10997): no open KLayout runset emits ``hvntm.6b``,
-#: ``hvntm.7`` or ``hvntm.10``, so the native snapshot above cannot see one
-#: of them dropped from the disclosure.
-PUBLISHED_HVNTM_ROWS: frozenset[str] = frozenset(
-    {
-        "hvntm.1",
-        "hvntm.2",
-        "hvntm.3",
-        "hvntm.4",
-        "hvntm.5",
-        "hvntm.6a",
-        "hvntm.6b",
-        "hvntm.7",
-        "hvntm.9",
-        "hvntm.10",
-    }
-)
-
-
-def test_published_hvntm_rows_are_disclosed_or_implemented_exactly():
-    """The ``hvntm.<row>`` ids the deck implements or discloses equal the
-    published W11 rows (issue #10997). Exact equality: a published row dropped
-    from ``UNMODELED_RULES`` fails, and so does an id no published row carries.
-    The deck's ongrid/angle rules cite the native ``hvntm_OFFGRID`` /
-    ``hvntm_angle`` ids, so they do not count for any row."""
-    covered = {r for r in IMPLEMENTED | UNMODELED if r.startswith("hvntm.")}
-    assert covered == PUBLISHED_HVNTM_ROWS, (
-        f"published hvntm rows not implemented or disclosed: "
-        f"{sorted(PUBLISHED_HVNTM_ROWS - covered)}; "
-        f"hvntm ids with no published row: {sorted(covered - PUBLISHED_HVNTM_ROWS)}"
     )
 
 

@@ -56,7 +56,7 @@ CORPUS = (
 #: Issue #10366 adds li.5 / licon.7 / m1.5 and the diff/tap angle split.
 #: Issue #10997 adds the published hvntm.6b and hvntm.10 disclosures.
 SKY130_DECK_HASH = (
-    "sha256:429a757c6473c14e570171a2cffac9197b93209dd759d729d86c03dbf839a570"
+    "sha256:c25979918b7edf18236670a20a163afbd05116f1365a45bca9b4ce2a71590cbf"
 )
 WRONG_HASH = "sha256:" + "0" * 64
 
