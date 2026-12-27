@@ -2759,8 +2759,7 @@ def _run_sim_corners(
     backend = sim_batch_complete.single_unit_yield(
         backend, backend_from_host_default, dispatch_points, artifacts_dir, resume
     )
-    # Issue #5492: the outstanding count is final after recovery. If this
-    # yield moves the run on-host, resolve its OSDI inputs locally.
+    # Issue #5492: if this yield moves the run on-host, resolve OSDI locally.
     yielded_on_host = offhost_before_yield and backend not in OFFHOST_BACKENDS
     osdi_preload, osdi_runner_environment = (  # expression, see the resume site
         resettle_osdi_preload_for_local(
@@ -3048,7 +3047,6 @@ def _run_sim_corners(
         # A batch shard needs its own job contract. Size it before staging or launch.
         fleet_dispatch = _run_remote_fleet if backend == "remote" else _run_batch_fleet
         shard_kwargs: dict[str, Any] = {}
-        job_ceiling = None
         if backend == "batch":
             config, job_ceiling, fleet_hosts = plan_explicit_batch_fleet(
                 request,
@@ -3059,7 +3057,9 @@ def _run_sim_corners(
             )
             shard_kwargs = {
                 "config": config,
+                "job_ceiling": job_ceiling,
                 "shard_fingerprint": shard_fingerprint,
+                "host_budget": hosts,
                 "resume": bool(resume),
                 "batch_netlist": netlist_digests,
             }
@@ -3076,7 +3076,7 @@ def _run_sim_corners(
             request_dir=request_dir,
             **shard_kwargs,
         )
-        if job_ceiling is not None and remote_environment is not None:
+        if shard_kwargs.get("job_ceiling") and remote_environment is not None:
             remote_environment = {**remote_environment, "job_ceiling": job_ceiling}
     else:
 
@@ -3402,7 +3402,7 @@ def _run_sim_corners(
     environment.update(
         sim_env_report.resume_environment(
             resume,
-            resumed_corners=len(pre_completed),
+            resumed_corners=sim_batch_resume.reused_units(pre_completed),
             checkpoint_path=checkpoint_path,
             checkpoint_retained=checkpoint_retained,
             repo_root=repo_root,
