@@ -235,25 +235,14 @@ def plan_deck_job(
     advisory_units: list[dict[str, Any]] | None = None,
     advisory_slices: list[list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
-    """Assess a deck list's **one** batch job against the fleet's whole-job
-    ceiling (issue #5337): :func:`plan_batch_job` with the job as a single
-    unit whose timeout is :func:`deck_serial_worst_s` of ``units`` -- the
-    list in worker form, as :func:`~klayout_tools.sim_decks.plan_deck_units`
-    produces it. The one definition the ``--batch-set`` preflight
-    (:func:`~klayout_tools.sim_decks_batch.preflight_deck_member`) and submit
-    (:func:`~klayout_tools.sim_decks_batch._prepare_decks_batch`, issue #8243)
-    share, so both refuse the same list; ``quiet`` only silences the stderr
-    notices. ``request`` is passed through for the instance-memory assessment.
+    """Assess one deck job for both preflight and submission.
 
-    First, a unit whose own ``timeout_s`` is above a stated
-    ``batch.job_timeout_s`` is announced (issue #8987,
-    :func:`deck_unit_over_bound_warning`) unless ``quiet``. Advisory under
-    every ``job_ceiling_check`` mode: it never refuses, and never reaches
-    the ``job_ceiling`` assessment. A dry run counts these units across the
-    whole list (``advisory_units``), even when the ceiling is per slice. An
-    omitted ``options.max_workers`` then adds the pool-width estimate for one
-    job's own ``units`` (issue #10710), under the same rule; a dry run of a
-    split list names every planned job (``advisory_slices``)."""
+    Pass one unit at the decks' combined timeout to :func:`plan_batch_job`,
+    then describe the individual decks in the returned assessment.
+    A split dry run assesses one slice but checks all ``advisory_units`` for
+    deck timeouts above ``batch.job_timeout_s`` and each of ``advisory_slices``
+    for worker pool width. ``quiet`` silences notices while policy still applies.
+    """
     from .sim_decks_batch import describe_deck_units
 
     if not quiet:
