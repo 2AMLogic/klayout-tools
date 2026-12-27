@@ -573,8 +573,19 @@ on `ngspice`, and an off-host runner that reports no `engine_version` fails
 closed under the same two codes as a corner request, a failed deck job's
 units naming the cause the same way — but `unsupported_analysis` does not,
 as decks have no `analysis`
-block. On a deck list that submit-side comparison is made only where a
-report was collected — a blocking run, or `--attach` on `batch`.
+block. On a deck list the submitter checks the collected report in a
+blocking run or on `--attach` with `batch`. It checks both
+`environment.engine_version` and `units[].engine_version` for every deck
+whose engine ran, including decks reused by `--resume` and decks from
+separate batch jobs. A single version outside the pin fails the run with
+`engine_version_unmet`, regardless of deck order. A passing deck with no
+version fails with `engine_version_unreported` even if another deck reports
+a matching version. The same rule applies to an engine that exited with an
+error or timed out. A deck whose engine never started has no version to
+check, but if its job's runner refused the pin the run fails with
+`engine_version_unmet` even when other jobs reported a matching version. A
+missing environment version still fails the pin, and a reported version that
+is not a readable version string is `engine_version_unmet`.
 `--submit-only` returns its receipt and `--dry-run` its plan (listing the
 deferred pin under `warnings[]`) without comparing a version neither document
 carries, so a satisfiable pin no longer fails the submit after it has
@@ -2650,8 +2661,8 @@ and prints the progress messages described in "Capacity refusal and
 names the slice and map, and leaves the slice `submitted`.
 The submit does not compare a request `engine_version` pin: the receipt
 carries no engine version, so `--submit-only` returns it with the pin
-deferred to the collection, which compares the collected report's
-`environment.engine_version` and fails closed on a mismatch or a missing
+deferred to the collection, which checks the environment version and each
+deck that ran and fails closed on a mismatch or a missing
 version ([#9181](https://github.com/2AMLogic/klayout-tools/issues/9181); see
 "Pinning the simulator version"). The pre-submit manifest check (above) still
 refuses a pin no published image satisfies.
@@ -6839,9 +6850,10 @@ disk), so an interrupted run leaves either no record or a whole one. With
 - its recorded key equals the unit's current key: `deck_sha256`, the content
   hashes of the declared `inputs[]` and staged `.include`/`.lib` closure,
   declared `outputs[]`, `timeout_s`, and `engine_version` (probed from the
-  local `ngspice --version`; **not compared on `batch`**, where the fleet's
-  engine cannot be probed before submit — a unit produced by a different
-  engine build is still skipped there);
+  local `ngspice --version`). On `batch`, the fleet's engine can only be
+  identified after submission, so the cache lookup skips this field.
+  Collection checks any reused unit's recorded version against the request's
+  `engine_version` pin.
 - on `local` and `local-parallel`, the key's `host_resolved` digests match:
   one per target the deck leaves to the host — an `.include`, `.lib` or
   `pre_osdi` file under `models.pdk_root` or spelled through `$VAR`, listed in
