@@ -1,5 +1,5 @@
 """Which nets and pins violate antenna rules after the ``"route"`` stage
-(issue #11119).
+(issue #11119), and the repair pass's ratio margin (issue #11366).
 
 The route script's final ``check_antennas`` -- after the repair loop -- writes
 ``-report_file``: one block per violating net, then per gate pin, then per
@@ -28,8 +28,13 @@ import os
 import re
 from typing import Any
 
+from ._jsonnum import is_int
 from ._tcl import tcl_literal
-from .place_and_route_base import _ANTENNA_VIOLATIONS_BEGIN, _ANTENNA_VIOLATIONS_END
+from .place_and_route_base import (
+    _ANTENNA_VIOLATIONS_BEGIN,
+    _ANTENNA_VIOLATIONS_END,
+    PlaceAndRouteError,
+)
 
 #: The response keys this module produces, ``"route"`` stage onward.
 RESPONSE_KEYS = (
@@ -171,3 +176,62 @@ def retained_artifacts(output_dir: str, stage: dict[str, Any]) -> list[str]:
     """Include the report in checkpoint validation before reusing its path."""
     path = stage.get("antenna_report_path")
     return [] if path is None else [os.path.relpath(path, output_dir)]
+
+
+#: Upper bound on ``request.antenna_repair_ratio_margin``. OpenROAD's own
+#: ``repair_antennas -ratio_margin`` accepts ``0 <= m < 100`` and otherwise
+#: only *warns* (``GRT-215``) and runs on, so the request refuses it instead
+#: (``src/grt/src/GlobalRouter.tcl``, ``26Q3-1510-g6cb3f2b704``).
+RATIO_MARGIN_CAP = 99
+
+
+def validate_ratio_margin(value: Any) -> int:
+    """Optional ``request.antenna_repair_ratio_margin`` (issue #11366), the
+    percentage by which each ``repair_antennas`` pass lowers every LEF
+    antenna ratio limit before deciding which nets get a protection cell.
+    ``None`` (omitted) is ``0``: no flag, the Tcl unchanged."""
+    if value is None:
+        return 0
+    if not is_int(value):
+        raise PlaceAndRouteError(
+            "request.antenna_repair_ratio_margin must be an integer"
+        )
+    if not (0 <= value <= RATIO_MARGIN_CAP):
+        raise PlaceAndRouteError(
+            "request.antenna_repair_ratio_margin must be between 0 and "
+            f"{RATIO_MARGIN_CAP}"
+        )
+    return value
+
+
+def repair_antennas_call(diode_cell: str, ratio_margin: int) -> str:
+    """The route script's ``repair_antennas`` line: the diode cell, then
+    ``-ratio_margin`` when the request sets one (issue #11366)."""
+    call = f"repair_antennas {diode_cell}"
+    if ratio_margin:
+        call += f" -ratio_margin {ratio_margin}"
+    return call
+
+
+def check_ratio_margin_repair(
+    ratio_margin: int, repair_iterations: int, diode_absent: bool
+) -> None:
+    """Refuse a margin no ``repair_antennas`` pass could apply (issue
+    #11366): a margin with ``max_antenna_repair_iterations: 0`` or with
+    ``library.antenna_diode: null`` would otherwise be silently ignored."""
+    if not ratio_margin or (repair_iterations and not diode_absent):
+        return
+    if diode_absent:
+        why = (
+            "request.library.antenna_diode is null (the library has no "
+            "antenna diode), so repair_antennas is not called"
+        )
+    else:
+        why = (
+            "request.max_antenna_repair_iterations is 0, so no repair_antennas "
+            "pass runs"
+        )
+    raise PlaceAndRouteError(
+        f"request.antenna_repair_ratio_margin ({ratio_margin}) cannot be "
+        f"applied: {why}; omit it, or make antenna repair run"
+    )

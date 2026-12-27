@@ -8,7 +8,6 @@ import re
 import shutil
 import sys
 import tempfile
-import threading
 import zlib
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, suppress
@@ -16,18 +15,15 @@ from typing import Any
 
 from ._broken_pipe import ignore_closed_stderr
 from ._magic_input import MagicInputError, magic_input_message, refuse_magic_input
+from ._process_output import process_streams_lock
 from ._stream_dbu import stream_dbu_problem
 from .draw_validation import require_oasis_span
-
-# File descriptors are process-wide. Concurrent readers must restore them in
-# order, including when one reader raises or a read is nested.
-_redirect_lock = threading.RLock()
 
 
 @contextmanager
 def native_stdout_to_stderr() -> Iterator[None]:
     """Send lines written directly to fd 1 to the caller's stderr stream."""
-    with _redirect_lock:
+    with process_streams_lock:
         if sys.stdout is not None:
             # Embedded callers can close the Python stream while fd 1 stays open.
             with suppress(ValueError):

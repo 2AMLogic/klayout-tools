@@ -20,9 +20,10 @@ klt clip <file> (--region <json> | --cell <name>) -o <output> [--top <cell>] [--
   resolves its source cell by name directly, regardless of top-cell status.
 - `-o`/`--output` -- **required**. Output GDS/OASIS path for the
   clipped/extracted stream. KLayout picks the write format from the
-  extension. It must differ from `<file>`: this verb writes a new stream and
-  never edits the input in place. The name is followed to the file it
-  denotes, under every spelling listed in
+  extension; GDSII (`.gds`) and OASIS (`.oas`) are the formats to name, and
+  [Magic output](#magic-output) is refused. It must differ from `<file>`:
+  this verb writes a new stream and never edits the input in place. The name
+  is followed to the file it denotes, under every spelling listed in
   [the input is never the output](#the-input-is-never-the-output).
 - `--format` -- `text` (default, a human-readable summary) or `json`.
 
@@ -116,6 +117,33 @@ input untouched: both names are the same file, as they are for `klt cut`,
 names the unchanged input.
 
 A separate output works as before under each of these spellings.
+
+An `-o` whose own name selects Magic output is refused first, with the
+[Magic output](#magic-output) message, even when it is `<file>`.
+
+## Magic output
+
+An `-o` name that selects KLayout's Magic writer -- `out.mag`, `out.MAG` or
+`out.mag.gz` -- exits `1` before the input is read (issue #10753), with one
+error envelope on stderr and nothing on stdout. Nothing in the output
+directory changes: no file is created at `-o`, and an existing `-o` file and
+the cell files beside it keep their bytes. Before, KLayout's writer was
+handed the name and exited `1` only after emptying an existing `-o` file:
+`klt clip in.gds --cell CHIP -o src/CHIP.mag` left `src/CHIP.mag` at 0
+bytes.
+
+A Magic layout cannot hold the stream `klt clip` writes: it is one file per
+cell, and KLayout writes each cell file beside `-o` under the cell's own
+name, so nothing it writes is the file `-o` names. The refusal is the one
+`klt cut` and `klt fill` make ([Magic output](cut.md#magic-output)). Name a
+GDSII (`.gds`) or OASIS (`.oas`) output instead:
+
+```bash
+klt clip design.gds --cell CHIP -o chip.gds
+```
+
+An output name KLayout does not resolve to a format, such as `out.Mag`, is
+not refused: the shared writer writes it as GDSII (#9578).
 
 ## Determinism
 
@@ -232,7 +260,7 @@ exit codes).
 | Code | Meaning                                                              |
 | ---- | -------------------------------------------------------------------- |
 | `0`  | Ran successfully -- the clipped/extracted stream was written.        |
-| `1`  | Failed to run -- bad layout file, unknown `--cell`, malformed/degenerate `--region`, a `--region` matching no geometry, an ambiguous top cell with no `--top`, an `-o` that names the input file, an OASIS `-o` with a cell exceeding the [OASIS coordinate span](#a-cell-oasis-cannot-carry), or an unwritable output path. |
+| `1`  | Failed to run -- bad layout file, unknown `--cell`, malformed/degenerate `--region`, a `--region` matching no geometry, an ambiguous top cell with no `--top`, an `-o` whose name selects Magic output or that names the input file, an OASIS `-o` with a cell exceeding the [OASIS coordinate span](#a-cell-oasis-cannot-carry), or an unwritable output path. |
 | `2`  | Usage error (missing argument, both or neither of `--region`/`--cell`, missing `-o`, bad `--format` value) -- from argparse. |
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive

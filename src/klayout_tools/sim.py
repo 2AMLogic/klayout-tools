@@ -142,7 +142,6 @@ from . import (
     sim_stress,
     sim_subckt_override,
     sim_supply_relative,
-    sim_supply_waveform,
     sim_tian,
     sim_transfer_meas,
     sim_transition,
@@ -262,13 +261,14 @@ from .sim_convergence_retry import (
 from .sim_corner_axes import CORNER_OPTION_NAMES as CORNER_OPTION_NAMES
 from .sim_corner_axes import NGSPICE_SOLVER_OPTIONS as NGSPICE_SOLVER_OPTIONS
 from .sim_corner_axes import _parse_process_entry as _parse_process_entry
-from .sim_corner_axes import _validate_ngspice_options
+from .sim_corner_axes import validate_ngspice_options as _validate_ngspice_options
 from .sim_corner_keys import unknown_key_warnings
 from .sim_corner_point import (
     CornerPoint,
     _format_param_value,
     _ic_report_field,
     _nodeset_report_field,
+    _options_deck_cards,
     _options_report_field,
     _params_report_field,
 )
@@ -280,10 +280,13 @@ from .sim_corner_rules import (  # noqa: F401 -- retain the runner's selector im
 from .sim_corner_variants import _parse_variants as _parse_variants
 from .sim_corners import (
     _corner_points_from_wire,
-    _normalize_nodeset_values,
     expand_corners,
 )
 from .sim_corners import _corner_points_to_wire as _corner_points_to_wire
+from .sim_corners import _normalize_nodeset_values as _normalize_nodeset_values
+from .sim_corners import (
+    validate_nodeset_rules as _validate_nodeset_rules,
+)
 from .sim_decks import run_deck_request
 from .sim_diagnostic_patterns import _BIN_RANGE_SUPERSEDERS, _DIAGNOSTIC_PATTERNS
 from .sim_echo_checks import (  # noqa: F401 -- codes stay public on ``sim``
@@ -359,7 +362,6 @@ from .sim_monte_carlo_rollup import _percentile as _percentile
 from .sim_monte_carlo_rollup import _quantile_key as _quantile_key
 from .sim_monte_carlo_rollup import _sample_statistics as _sample_statistics
 from .sim_netlist_includes import IncludeRelocationError as _IncludeRelocationError
-from .sim_netlist_includes import absolutize_closure as _absolutize_closure
 from .sim_netlist_includes import expand_netlist_includes as _expand_netlist_includes
 from .sim_netlist_source import SUPPORTED_NETLIST_SOURCES, gate_level_caveat
 from .sim_osdi_pin import osdi_pdk_root_pin, resolve_request_osdi
@@ -522,6 +524,7 @@ from .sim_supply_targets import (
     SUPPLY_V_NEAR_MISS_CODE,
     _validate_supply_override_targets,
 )
+from .sim_supply_waveform import scale_supply_waveforms
 from .sim_validate import ON_UNREACHED_VALUES as ON_UNREACHED_VALUES
 from .sim_validate import _expr_measurements as _expr_measurements
 from .sim_validate import _validate_fail_on_diagnostic as _validate_fail_on_diagnostic
@@ -2313,6 +2316,7 @@ def _prepare_sim_request(
         gate_context=library_context,
         roots=sim_staging.host_resolved_roots(request),
         host_probe=backend_from_host_default and not resume and len(corner_points) == 1,
+        pdk_root=(provenance_pdk or {}).get("root"),
     )
 
     # Issue #3919: `.subckt` override of the include closure; #10631 checks the deck.
@@ -2693,6 +2697,7 @@ def _run_sim_corners(
         "save_vectors": save_vectors,
         "complex_vectors": complex_vectors,
         "ngspice_options": ngspice_options,
+        "ngspice_init": ngspice_init_lines,
         "transient_noise_seed": transient_noise_seed,
         "stimulus_lines": stimulus_lines,
     }
@@ -3865,38 +3870,6 @@ def needs_models_lib(point: CornerPoint) -> bool:
 # Initial-guess hints: `options.nodeset` (issue #3036)
 # --------------------------------------------------------------------------- #
 
-_NODESET_RULE_KEYS = ("match", "values")
-
-
-def _validate_nodeset_rules(
-    value: Any, *, label: str = "options.nodeset"
-) -> list[dict[str, Any]]:
-    """Validate ``options.nodeset`` (issue #3036) into normalized rules
-    ``[{"match": {...}, "values": {node: volts}}]``; ``[]`` when omitted or
-    empty, so a legacy request is untouched."""
-    if value is None:
-        return []
-    if not isinstance(value, list):
-        raise SimError(
-            f"{label} must be an array of {{match, values}} rules "
-            f"(got {json.dumps(value, default=repr)})"
-        )
-    rules: list[dict[str, Any]] = []
-    for index, rule in enumerate(value):
-        where = f"{label}[{index}]"
-        if not isinstance(rule, dict) or set(rule) != set(_NODESET_RULE_KEYS):
-            raise SimError(
-                f"{where} must be an object with exactly the keys "
-                f"{', '.join(_NODESET_RULE_KEYS)}"
-            )
-        rules.append(
-            {
-                "match": _validate_nodeset_match(rule["match"], f"{where}.match"),
-                "values": _normalize_nodeset_values(rule["values"], f"{where}.values"),
-            }
-        )
-    return rules
-
 
 def _nodeset_cards(point: CornerPoint) -> list[str]:
     """One file-scope ``.nodeset`` card per selected node. ngspice has no
@@ -3990,6 +3963,7 @@ def _maybe_gate_instances(
     gate_context: tuple[Any, ...] = (),
     roots: tuple[str, ...] = (),
     host_probe: bool = False,
+    pdk_root: str | None = None,
 ) -> tuple[str, dict[str, Any] | None]:
     """Apply ``request.monte_carlo.instances`` when present (issue #2995):
     dispatch a gated copy of the netlist in which every instance not selected
@@ -4000,7 +3974,8 @@ def _maybe_gate_instances(
     monte_carlo_info)`` with the gating report attached as
     ``instance_mismatch``, unchanged when absent; raises :class:`SimError` for
     anything unsupported before dispatch. Flat design includes are spliced
-    into the gate input. Retained dependencies follow ngspice's search order."""
+    into the gate input. Retained dependencies follow ngspice's search order,
+    a nested ``$NAME`` include with the corner's ``$PDK_ROOT`` (``pdk_root``)."""
     if mc_spec is None or "instances" not in mc_spec:
         return netlist_path, monte_carlo_info
     vary = (monte_carlo_info or {}).get("vary")
@@ -4025,6 +4000,7 @@ def _maybe_gate_instances(
             roots=roots,
             offhost=offhost and not host_probe,
             destination=gated_path,
+            pdk_root=pdk_root,
         )
         declared = sim_mismatch_declarations.collect(
             netlist_path, instance_param, *gate_context
@@ -4689,31 +4665,6 @@ def _validate_param_targets(
             )
 
 
-def scale_supply_waveforms(
-    run_netlist_path: str, original_path: str, corner_dir: str, point: CornerPoint
-) -> tuple[str, dict[str, Any]]:
-    """Write the corner's netlist copy with each ``point.supply_waveforms``
-    source rescaled to its ``supply_v`` value (issue #2902); returns
-    ``(copy_path, disclosure)``. The copy loads what the original netlist
-    would, as in :func:`_expand_netlist_includes`. A corner with no waveform
-    sources passes the netlist through untouched with an empty disclosure."""
-    if not point.supply_waveforms:
-        return run_netlist_path, {}
-    with open(run_netlist_path, encoding="utf-8", errors="surrogateescape") as fh:
-        text = fh.read()
-    scaled, disclosure = sim_supply_waveform.scale_netlist(
-        text, point.supply_v, point.supply_waveforms, error_cls=SimError
-    )
-    out_path = _absolutize_closure(
-        original_path,
-        scaled,
-        corner_dir,
-        top_name="netlist.supply_waveforms.cir",
-        strict=False,
-    )
-    return out_path, disclosure
-
-
 def _prepare_corner_run(
     *,
     corner_dir: str,
@@ -5107,7 +5058,7 @@ def _run_corner(
             netlist_path, corner_dir, pdk_root
         )
         run_netlist_path, supply_waveform_report = scale_supply_waveforms(
-            run_netlist_path, netlist_path, corner_dir, point
+            run_netlist_path, netlist_path, corner_dir, point, pdk_root
         )
         command, log_path, raw_path, deck_path = _prepare_corner_run(
             corner_dir=corner_dir,
@@ -5992,16 +5943,17 @@ def _write_corner_deck(
     stimulus_lines: tuple[str, ...] = (),
     extra_options_card: str | None = None,
 ) -> None:
-    """Generate the corner-specific ngspice deck: an optional Monte Carlo
-    seed card, ``.lib``/``.include``/``.temp``, the request's verbatim
-    ``.meas`` cards, and a ``.control`` block that ``pre_osdi``-loads any
-    declared OSDI libraries (issue #2513, ``options.osdi_preload``), then
-    (when this corner has measurements or a rawfile to capture) restores
-    the full saved set, ``alter``s the supply sources, optionally captures
-    an ASCII rawfile, runs the declared analysis, and evaluates any
-    ``measurements[].expr`` (issue #2533). The ``.control`` block itself is
-    built by :func:`_corner_deck_control_lines`, which owns the ordering
-    contract between those commands.
+    """Generate the corner-specific ngspice deck: the seed cards (Monte Carlo
+    and swept ``seed``), ``.lib``/``.include``/``.temp``, the request's
+    ``.options`` cards then the swept solver card and any retry card (issue
+    #11398), the verbatim ``.meas`` cards, and a ``.control`` block that
+    ``pre_osdi``-loads any declared OSDI libraries (issue #2513,
+    ``options.osdi_preload``), then (when this corner has measurements or a
+    rawfile to capture) restores the full saved set, ``alter``s the supply
+    sources, optionally captures an ASCII rawfile, runs the declared
+    analysis, and evaluates any ``measurements[].expr`` (issue #2533). The
+    ``.control`` block itself is built by :func:`_corner_deck_control_lines`,
+    which owns the ordering contract between those commands.
 
     Only ``measurements[].spice`` entries land at file scope here -- an
     ``expr`` measurement has no file-scope card at all (there is no
@@ -6028,19 +5980,12 @@ def _write_corner_deck(
         lines.append(f".param mc_mismatch_seed={point.mc_seed['mismatch_seed']}")
         if point.mc_injected is not None:
             lines.extend(sim_injected.deck_lines(point.mc_injected))
-    if point.options:
-        # Issue #3125: the swept solver options. ngspice honors the FIRST
-        # `.options` card that sets a name (measured on ngspice-46: a card
-        # after the `.include`d body, or after `options.ngspice_options`,
-        # is ignored), so this sits ahead of both -- the corner value wins
-        # over a body-level or request-level setting of the same option.
-        lines.append(
-            ".options "
-            + " ".join(
-                f"{name}={_format_param_value(value)}"
-                for name, value in sorted(point.options.items())
-            )
-        )
+    swept_seed_card, swept_solver_card = _options_deck_cards(point)
+    if swept_seed_card is not None:
+        # Issue #11398: a swept `seed` leads the deck -- measured on ngspice-47,
+        # the FIRST `.options seed=` card seeds the random stream, so it must
+        # precede any body-level one for the corner's seed to win.
+        lines.append(swept_seed_card)
     # The corner's `.lib` cards: one per section for a multi-section bundle
     # (e.g. gf180mcu's per-device-family cards, each optionally against its
     # own library file -- issue #2522), a single card for a bare-string
@@ -6063,12 +6008,17 @@ def _write_corner_deck(
         # Issue #3111: `options.ngspice_options`, after `.temp`; omitted
         # entirely when unset so existing decks stay byte-identical.
         lines.append(options_card)
+    if swept_solver_card is not None:
+        # Issue #3125/#11398: ngspice takes a numeric tolerance from the LAST
+        # `.options` card that sets it (ngspice-47; `option` reports it, `$reltol`
+        # echoes the first), so this follows the body and request card and wins.
+        lines.append(swept_solver_card)
     if extra_options_card is not None:
         # Issue #2973: the solver options of a convergence retry. Emitted
-        # last of the `.options` cards (after the netlist body's `.include`
-        # and `options.ngspice_options`) so that, when two cards set the
-        # same key, the retry policy wins and the second attempt actually
-        # differs from the first.
+        # last of the `.options` cards (after the netlist body's `.include`,
+        # `options.ngspice_options` and the swept card) so that, when two
+        # cards set the same key, the retry policy wins and the second
+        # attempt actually differs from the first.
         lines.append(extra_options_card)
     # Issue #3036: after the `.include`, so a request hint beats a body-level
     # `.nodeset` on the same node; nothing is emitted for a legacy point.

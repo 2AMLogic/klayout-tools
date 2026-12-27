@@ -41,7 +41,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ._c_stdout import require_distinct_output
+from ._c_stdout import magic_output_problem, require_distinct_output
 from ._layout import clip_box as _clip_box
 from ._layout import load_layout, resolve_top_cell, write_layout
 from ._layout import region as _region
@@ -119,11 +119,17 @@ def run_clip(
     input is read (:func:`~klayout_tools._c_stdout.require_distinct_output`,
     the check ``klt cut`` and ``klt fill`` make, issue #10764).
 
-    The name of ``output_path`` selects the stream format. For OASIS output,
-    every cell written -- the one flat ``CLIP`` cell, or the copied subtree --
-    must fit the coordinate span OASIS carries, the rule ``klt draw`` and
-    ``klt rescale`` apply (issue #10539); one that does not raises
-    :class:`ClipError` before anything is written. GDS2 carries every
+    An ``output_path`` whose name selects KLayout's Magic writer (``.mag``,
+    ``.MAG``, ``.mag.gz``) is refused first, wherever its directory is
+    (:func:`~klayout_tools._c_stdout.magic_output_problem`, issue #10753): a
+    Magic layout is one file per cell, written beside the output path under
+    each cell's own name, which is not the one copy ``output_path`` names.
+
+    Otherwise the name of ``output_path`` selects the stream format. For OASIS
+    output, every cell written -- the one flat ``CLIP`` cell, or the copied
+    subtree -- must fit the coordinate span OASIS carries, the rule
+    ``klt draw`` and ``klt rescale`` apply (issue #10539); one that does not
+    raises :class:`ClipError` before anything is written. GDS2 carries every
     coordinate and is not held to it.
 
     Returns a dict matching the documented JSON schema (see
@@ -150,13 +156,15 @@ def run_clip(
     the total shape count written to the output's layers (both modes).
 
     Raises :class:`ClipError` for a missing/unreadable input layout, an
-    invalid mode selection, an ``output_path`` that names the input's file, a
-    nonexistent ``cell``, a degenerate/no-match ``region_um``, or a write
-    failure.
+    invalid mode selection, an ``output_path`` whose name selects Magic
+    output or that names the input's file, a nonexistent ``cell``, a
+    degenerate/no-match ``region_um``, or a write failure.
     """
     if (region_um is None) == (cell is None):
         raise ClipError("exactly one of region_um or cell must be given")
 
+    if problem := magic_output_problem(output_path):
+        raise ClipError(problem)
     require_distinct_output(
         layout_path,
         output_path,
