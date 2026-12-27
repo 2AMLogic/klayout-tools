@@ -116,6 +116,28 @@ from .place_and_route_asap7 import RVT_LIBRARIES
 #: IHP-Open-PDK v0.3.0 run under issue #2441 (as an explicit
 #: ``power.straps`` request) before being shipped here as a preset.
 #:
+#: ``"sg13cmos5l"`` (issue #11310) is the second non-ORFS entry, from the
+#: CMOS5L derivative's own LibreLane config at IHP-Open-PDK **v.0.4.0**
+#: (release ``266cbed6``, the first release carrying ``ihp-sg13cmos5l/``):
+#: ``libs.tech/librelane/config.tcl`` plus ``sg13cmos5l_stdcell/config.tcl``
+#: for the rail width::
+#:
+#:       set ::env(FP_PDN_RAIL_LAYER) Metal1       ;# RAIL_OFFSET 0
+#:       set ::env(FP_PDN_VERTICAL_LAYER) Metal4
+#:       set ::env(FP_PDN_HORIZONTAL_LAYER) TopMetal1
+#:       set ::env(FP_PDN_VWIDTH) 1.0   ;# VSPACING 2.0  VPITCH 50.0  VOFFSET 10.0
+#:       set ::env(FP_PDN_HWIDTH) 2.0   ;# HSPACING 4.0  HPITCH 50.0  HOFFSET 10.0
+#:       set ::env(FP_PDN_RAIL_WIDTH) 0.44          ;# sg13cmos5l_stdcell/config.tcl
+#:
+#: That file's own header states the stack it was written for -- ``# CMOS5L:
+#: M1-M4-TM1 (no Metal5, no TopMetal2)`` -- so both straps stay inside the
+#: five routing layers ``sg13cmos5l_tech.lef`` declares, where ``Metal4``
+#: is ``DIRECTION VERTICAL`` and ``TopMetal1`` ``DIRECTION HORIZONTAL``,
+#: matching their ``FP_PDN_{VERTICAL,HORIZONTAL}_LAYER`` roles. Every strap
+#: number is a transcription except the ``Metal1`` rail's ``pitch_um``
+#: (7.56), derived exactly as in ``"sg13g2"`` from the same 0.48 x 3.78 um
+#: ``CoreSite``; ``connects`` is empty for the same reason as well.
+#:
 #: Deliberately **not** carried over from those configs, because this
 #: module's PDN path does not emit the corresponding Tcl for *any* request,
 #: preset or explicit:
@@ -314,6 +336,41 @@ _PDN_PRESETS: dict[str, dict[str, Any]] = {
                 "width_um": 2.2,
                 "pitch_um": 75.6,
                 "offset_um": 13.6,
+                "spacing_um": 4.0,
+            },
+        ),
+        "connects": (),
+    },
+    "sg13cmos5l": {
+        "cell_library": "sg13cmos5l_stdcell",
+        "source": (
+            "IHP-Open-PDK@v.0.4.0:libs.tech/librelane/config.tcl (+ "
+            "libs.tech/librelane/sg13cmos5l_stdcell/config.tcl for "
+            "FP_PDN_RAIL_WIDTH); the Metal1 rail's pitch of 7.56 is NOT "
+            "from that config -- it is this repo's own derivation, 2x the "
+            "3.78 um CoreSite row height (one VDD/VSS rail pair), since "
+            "-followpins takes its placement from the rows themselves"
+        ),
+        "straps": (
+            {
+                "layer": "Metal1",
+                "width_um": 0.44,
+                "pitch_um": 7.56,
+                "offset_um": 0.0,
+                "followpins": True,
+            },
+            {
+                "layer": "Metal4",
+                "width_um": 1.0,
+                "pitch_um": 50.0,
+                "offset_um": 10.0,
+                "spacing_um": 2.0,
+            },
+            {
+                "layer": "TopMetal1",
+                "width_um": 2.0,
+                "pitch_um": 50.0,
+                "offset_um": 10.0,
                 "spacing_um": 4.0,
             },
         ),

@@ -92,6 +92,28 @@ def test_env_batch_dry_run_expands_as_local_does_and_reports_the_refusal(
     )
 
 
+def test_batch_dry_run_gates_with_the_resolved_pdk_root(tmp_path, monkeypatch):
+    from unittest.mock import patch
+
+    from klayout_tools import sim_mismatch_closure
+    from test_sim import _isolate_pdk_search
+
+    request = _request(tmp_path, monkeypatch, exclude=["xm1"])
+    root = tmp_path / "pdk"
+    _isolate_pdk_search(monkeypatch, [root])
+    monkeypatch.setenv("PDK_ROOT", str(tmp_path / "other"))
+
+    with patch.object(
+        sim_mismatch_closure, "flatten", wraps=sim_mismatch_closure.flatten
+    ) as flatten:
+        report = sim.run_sim(request, dry_run=True, backend="batch")
+
+    flatten.assert_called_once()
+    assert flatten.call_args.kwargs["pdk_root"] == str(root)
+    assert flatten.call_args.kwargs["offhost"] is False
+    assert _refusals(report)[0]["backend"] == "batch"
+
+
 @pytest.mark.parametrize("backend", ["batch", "remote"])
 def test_explicit_offhost_backend_dry_runs_like_the_env_sourced_one(
     tmp_path, monkeypatch, backend

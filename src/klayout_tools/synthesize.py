@@ -164,8 +164,10 @@ synthesize.md``'s "Exit codes" section for the current contract.
 ``warnings`` (issue #1588) is a bounded, deterministic summary of every
 ``Warning: `` line in the same captured log -- grouped into a small,
 sorted category taxonomy (never the raw log itself), so a caller gets a
-signal without wading through interleaved Yosys pass output. See
-:func:`_summarize_warnings`.
+signal without wading through interleaved Yosys pass output, plus a
+``tri_state_drive`` entry for every tri-state drive that may have lost its
+output enable (issue #11416). See
+:mod:`klayout_tools.synthesize_warnings`.
 
 ``sources_unused`` and ``provenance.input.ordered_content_hash`` (issue
 #10945): see :mod:`klayout_tools.synthesize_unused_sources`.
@@ -355,7 +357,7 @@ from .synthesize_library_hint import (
 
 # Issue #2745: same one-directional split as `synthesize_arithmetic.py` --
 # `synthesize_memory.py` imports this module's helpers at call time only.
-from .synthesize_memory import collect_memory_evidence
+from .synthesize_memory import TRI_STATE_MUX_DUMP_SUFFIX, collect_memory_evidence
 
 # Issue #10755: `synthesize_modules` owns the module-hierarchy walk behind
 # `_read_stats`'s cell rollup and the per-module rows built from it. It moved
@@ -407,6 +409,11 @@ from .synthesize_script import (
     run_script_path as run_script_path,
 )
 from .synthesize_structural import _compute_structural
+from .synthesize_warnings import (
+    _MAX_WARNING_REPRESENTATIVES as _MAX_WARNING_REPRESENTATIVES,
+)
+from .synthesize_warnings import _summarize_warnings as _summarize_warnings
+from .synthesize_warnings import read_z_input_mux_count, tri_state_drive_evidence
 from .synthesize_x_scan import netlist_warnings
 
 #: Bumped only on a non-additive (breaking) change to this command's own
@@ -677,25 +684,6 @@ _TIE_CELLS: dict[str, tuple[tuple[str, str], tuple[str, str]]] = {
         ("TIELOx1_ASAP7_75t_R", "L"),
     ),
 }
-
-#: ``(category, pattern)`` taxonomy :func:`_summarize_warnings` groups every
-#: ``Warning: `` line in the captured Yosys run log into -- a small,
-#: hand-picked set of the messages this module's own docstring already
-#: names as structurally meaningful, plus a catch-all ``"other"`` bucket for
-#: everything else. Patterns are matched against the warning text with the
-#: leading ``"Warning: "`` prefix already stripped.
-_WARNING_CATEGORY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("latch_inferred", re.compile(r"^Latch inferred\b", re.IGNORECASE)),
-    ("logic_loop", re.compile(r"^found logic loop\b", re.IGNORECASE)),
-    ("multiple_drivers", re.compile(r"^multiple conflicting drivers\b", re.IGNORECASE)),
-    ("undriven_wire", re.compile(r"\bis used but has no driver\b", re.IGNORECASE)),
-)
-
-#: Bound on ``warnings.representatives`` -- one entry per category, capped
-#: so a design with a large, varied warning taxonomy never turns this field
-#: into an unbounded list (issue #1588's "bounded ... never the raw log"
-#: requirement).
-_MAX_WARNING_REPRESENTATIVES = 10
 
 #: ``cell_leakage_power`` is the scalar attribute Liberty defines for a
 #: cell's state-independent leakage figure -- what issue #1626 asks this
@@ -1269,9 +1257,36 @@ def run_synthesize(
     }
     macro_instance_count = sum(macro_instance_counts_by_type.values())
     cells_without_area = _cells_without_area(cell_facts, instance_counts_by_type)
+    # Issue #2745: memory-mapping evidence from a *separate* Yosys
+    # invocation run only after the production run above succeeded -- the
+    # production script, netlist and stats are never touched, and this call
+    # never raises (an evidence failure is reported as `indeterminate`).
+    # It also dumps the mux cells of the design right after `proc`, the one
+    # point where a tri-state drive is still visible (issue #11416), so it
+    # runs before the `warnings` summary that reads that dump.
+    memory_mapping, blackbox_modules = collect_memory_evidence(
+        output_dir=output_dir,
+        resolved_sources=elab_sources,
+        hdl_toplevel=hdl_toplevel,
+        final_stats_path=stats_path,
+        adder_sources=adder_sources,
+        adder_techmap_path=adder_techmap_path,
+        repo_root=repo_root,
+        parameters=parameters,
+        liberty_path=liberty_path,
+        defines=defines,
+        macro_inputs=tuple(macro_inputs),
+        memory_nordff=engine_options.memory_nordff,
+    )
     # Computed after the instance counts (issue #2635) so the missing-area
     # disclosure can be one more entry in the same `warnings` block every
     # other disclosed-but-skipped capability already reports through.
+    tri_state_capability, tri_state_repeated = tri_state_drive_evidence(
+        yosys_log,
+        read_z_input_mux_count(
+            os.path.join(output_dir, f"{hdl_toplevel}{TRI_STATE_MUX_DUMP_SUFFIX}")
+        ),
+    )
     warnings_summary = _summarize_warnings(
         yosys_log,
         capability_warnings={
@@ -1282,6 +1297,7 @@ def run_synthesize(
                 constr_inputs=_ABC_CONSTR_INPUTS,
             ),
             **_missing_timing_warning(abc_log_path, timing, stats_capture),
+            **tri_state_capability,
             **netlist_warnings(
                 _read_produced_netlist(netlist_path),
                 cell_library=cell_library,
@@ -1298,24 +1314,7 @@ def run_synthesize(
                 ),
             ),
         },
-    )
-    # Issue #2745: memory-mapping evidence from a *separate* Yosys
-    # invocation run only after the production run above succeeded -- the
-    # production script, netlist and stats are never touched, and this call
-    # never raises (an evidence failure is reported as `indeterminate`).
-    memory_mapping, blackbox_modules = collect_memory_evidence(
-        output_dir=output_dir,
-        resolved_sources=elab_sources,
-        hdl_toplevel=hdl_toplevel,
-        final_stats_path=stats_path,
-        adder_sources=adder_sources,
-        adder_techmap_path=adder_techmap_path,
-        repo_root=repo_root,
-        parameters=parameters,
-        liberty_path=liberty_path,
-        defines=defines,
-        macro_inputs=tuple(macro_inputs),
-        memory_nordff=engine_options.memory_nordff,
+        repeated=tri_state_repeated,
     )
 
     # Issue #11250: the opt-in elaborated (pre-mapping) design from its own
@@ -1534,6 +1533,7 @@ def run_synthesize(
         **elaborated,
     }
     synthesize_abc.record_mapping(mapping, response, provenance)
+    synthesize_abc.record_fsm_encoding(response, netlist_path, repo_root=out_root)
     response.update(
         preplacement.repair_fields(
             repair_config,
@@ -2794,6 +2794,7 @@ def _write_script(
         pdk_root=pdk_root,
         run_frontend=run_frontend,
         run_tail=run_tail,
+        encfile_path=synthesize_abc.fsm_encoding_path(netlist_path, hdl_toplevel),
         memory_nordff=memory_nordff,
     )
 
@@ -3443,67 +3444,6 @@ def _resolve_expected_latches(request: dict[str, Any]) -> int:
     return expected
 
 
-def _categorize_warning(message: str) -> str:
-    """The :data:`_WARNING_CATEGORY_PATTERNS` category name matching
-    ``message`` (the warning text with the leading ``"Warning: "`` prefix
-    already stripped), or ``"other"`` when none match."""
-    for category, pattern in _WARNING_CATEGORY_PATTERNS:
-        if pattern.search(message):
-            return category
-    return "other"
-
-
-def _summarize_warnings(
-    log_text: str, *, capability_warnings: dict[str, str] | None = None
-) -> dict[str, Any]:
-    """Build the response's ``warnings`` field (issue #1588): a bounded,
-    deterministic summary of every ``Warning: `` line in ``log_text`` --
-    never the raw log itself, plus one warning per supplied capability category.
-
-    ``total`` counts capability warnings plus raw engine warning lines
-    (deliberately **not** deduplicated the
-    way ``synthesize_structural._compute_structural``'s own
-    ``comb_loops``/``multi_driven`` counts are -- ``synth``'s internal
-    ``check`` calls can reprint an unresolved problem's identical text more
-    than once, so this answers "how noisy was this run", not "how many
-    distinct problems").
-    ``by_category``/``representatives`` are sorted by category name for
-    determinism; ``representatives`` is capped at
-    :data:`_MAX_WARNING_REPRESENTATIVES` entries, one per category, each the
-    first message text seen for that category (bounded, per issue #1588).
-    """
-    first_seen = dict(capability_warnings or {})
-    total = len(first_seen)
-    by_category = dict.fromkeys(first_seen, 1)
-    for line in log_text.splitlines():
-        if not line.startswith("Warning: "):
-            continue
-        message = line[len("Warning: ") :].strip()
-        if not message:
-            continue
-        total += 1
-        category = _categorize_warning(message)
-        by_category[category] = by_category.get(category, 0) + 1
-        first_seen.setdefault(category, message)
-
-    sorted_categories = sorted(by_category)
-    representatives = [
-        {
-            "category": category,
-            "count": by_category[category],
-            "text": first_seen[category],
-        }
-        for category in sorted_categories[:_MAX_WARNING_REPRESENTATIVES]
-    ]
-    return {
-        "total": total,
-        "by_category": {
-            category: by_category[category] for category in sorted_categories
-        },
-        "representatives": representatives,
-    }
-
-
 def _critical_path_ns(response: dict[str, Any]) -> float | None:
     """The response's own whole-netlist critical-path number, in
     nanoseconds, for ``baseline`` delta comparison (issue #1588) -- prefers
@@ -3761,14 +3701,12 @@ RERUN_BOOKKEEPING_KEYS: frozenset[str] = frozenset(
         "log_path",
         "stage2_script_path",
         "stage2_log_path",
-        # A stub generated from LEF (#2635) lives under the run directory.
-        # Its `macros[].blackbox_path` carries the run ID and would
-        # otherwise make every rerun diff report a spurious difference.
-        # `macros[].lef`/`.lib`/`.gds`/`.verilog_blackbox` are caller-
-        # supplied inputs, stable across reruns, and deliberately stay in
-        # the diff -- a committed report whose macro declaration changed
-        # *should* fail the rerun check.
+        # A stub generated from LEF (#2635) lives under the run directory and
+        # carries the run ID in `macros[].blackbox_path`; the caller-supplied
+        # `macros[].lef`/`.lib`/`.gds`/`.verilog_blackbox` stay in the diff,
+        # so a changed macro declaration still fails the rerun check.
         "blackbox_path",
+        *synthesize_abc.FSM_ENCODING_RERUN_KEYS,  # issue #10176, same run dir
         # Issue #10226: `--rerun` never replays `--order-sensitivity`.
         "sensitivity",
         *elab.RERUN_BOOKKEEPING_KEYS,  # issue #11250: run-directory paths

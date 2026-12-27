@@ -7,9 +7,11 @@ file-size ratchet); reuses their fake-ngspice and two-install PDK helpers.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
+from klayout_tools import op_sanity
 from klayout_tools.cli import main
 from klayout_tools.cli.sim_op_lint_text import _print_op_lint_text
 from klayout_tools.op_sanity import OpSanityError, run_op_sanity
@@ -203,3 +205,58 @@ def test_cli_all_corner_text_reports_millivolts_and_failed_corner(
     assert "default/1.800V/70C  -50.0 mV  device=XM1  triode=1" in output
     assert "default/1.800V/125C  n/a  device=-  triode=0" in output
     assert "nonconvergence: Error: no convergence" in output
+
+
+def test_op_lint_supply_copy_follows_a_nested_pdk_root_include(
+    tmp_path, monkeypatch, capsys
+):
+    """Issue #10629: a file below the netlist names ``$PDK_ROOT/frag.cir``,
+    whose own ``nested.cir`` ngspice finds beside the netlist first. The
+    lint's per-corner ``supply_waveforms`` copy is relocated for that, with
+    the request's install, as the sweep's copy is, and ngspice runs with that
+    install as ``$PDK_ROOT`` -- whatever this process has. The other install's
+    ``frag.cir`` includes nothing, so a copy made through it would leave the
+    card to the engine and read ``nested.cir`` beside the PDK's file."""
+    ciel = _make_pdk_store(tmp_path, "ciel", stamp="open_pdks aaaa111")
+    volare = _make_pdk_store(tmp_path, "volare", stamp="open_pdks bbbb222")
+    _isolate_pdk_search(monkeypatch, [ciel, volare])
+    (ciel / "frag.cir").write_text(".include nested.cir\n", encoding="utf-8")
+    (ciel / "nested.cir").write_text(".param klt_scale=2\n", encoding="utf-8")
+    (volare / "frag.cir").write_text(".param klt_scale=3\n", encoding="utf-8")
+    (tmp_path / "nested.cir").write_text(".param klt_scale=1\n", encoding="utf-8")
+    (tmp_path / "blk").mkdir()
+    (tmp_path / "blk" / "f.cir").write_text(
+        ".include $PDK_ROOT/frag.cir\n", encoding="utf-8"
+    )
+    request = _write_request(
+        tmp_path,
+        '.include "blk/f.cir"\nVdd vdd 0 PWL(0 0 1u 1.8)\nR1 vdd 0 1k\n',
+        models={"pdk": "sky130A", "pdk_root": str(ciel)},
+        corners={
+            "supply_v": {"vdd": [1.2]},
+            "temperature_c": [27],
+            "supply_waveforms": ["vdd"],
+        },
+    )
+    monkeypatch.setenv("PDK_ROOT", str(volare))
+    _install_fake_ngspice(monkeypatch, {}, node_voltages={"vdd": 1.2})
+    seen: dict[str, object] = {}
+    fake_run = op_sanity.subprocess.run
+
+    def recording_run(cmd, **kwargs):
+        deck = Path(cmd[cmd.index("-b") + 1])
+        seen["env"] = kwargs["env"]
+        seen["closure"] = "".join(
+            path.read_text() for path in sorted(deck.parent.iterdir())
+        )
+        return fake_run(cmd, **kwargs)
+
+    monkeypatch.setattr(op_sanity.subprocess, "run", recording_run)
+
+    _lint_json(request, capsys=capsys)
+
+    closure = seen["closure"]
+    assert "PWL(0 0 1u 1.2)" in closure
+    assert f".include {tmp_path / 'nested.cir'}" in closure
+    assert "$PDK_ROOT" not in closure and str(volare) not in closure
+    assert seen["env"]["PDK_ROOT"] == str(ciel)

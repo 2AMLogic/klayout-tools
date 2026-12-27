@@ -67,6 +67,7 @@ from .design_evidence_tiers import (
 )
 from .env_provenance import find_repo_root
 from .metrics import get_metric, is_registered
+from .pex_report_check import pex_schematic_inputs as _pex_schematic_inputs
 from .signoff_artifact import _INPUT_ARTIFACT_FIELDS as _INPUT_ARTIFACT_FIELDS
 from .signoff_artifact import artifact_resolution as artifact_resolution
 from .signoff_artifact import (
@@ -223,10 +224,11 @@ from .signoff_generator_batch import (
 )
 from .signoff_git_source import git_scoped
 from .signoff_input_set import (
+    fold_input_set,
     generic_input_set,
     member_identity,
-    member_set_digest,
     unverified_members,
+    uses_record_format,
     verify_generic_input_set,
 )
 
@@ -290,7 +292,6 @@ from .signoff_pex_disclosure import (
     _pex_body_bias_disclosure,
     _pex_digital_in_place_disclosure,
     _pex_engine_disclosure,
-    _pex_schematic_inputs,
     digital_in_place_refusal,
     pex_leg_refusal,
 )
@@ -4322,7 +4323,8 @@ def _bind_anchored_citation(
     kind_accepted: bool = True,
 ) -> str | None:
     """Refuse a stale ``lvs`` reference or, on an item that accepts the
-    report's kind, a stale layout stream or digital-flow input (#10460).
+    report's kind, a stale layout stream or digital-flow input (#10460). A
+    record-format envelope is held to its verdict on every item (#5945).
     For an artifact-anchored ``generic`` citation, verify the recorded hash and
     attach ``citation["artifact_binding"]`` or return the refusal reason (#2718).
 
@@ -4339,7 +4341,9 @@ def _bind_anchored_citation(
     if check_kind != "generic" or item_id not in (
         _ITEMS_REQUIRING_ANCHORED_GENERIC_EVIDENCE
     ):
-        return stale
+        return stale or _unanchored_records_refusal(
+            check_kind, resolution, repo_root, execution_detail
+        )
     input_refusal = _anchored_input_refusal(resolution, repo_root, execution_detail)
     if input_refusal is not None:
         return input_refusal
@@ -4372,6 +4376,19 @@ def _bind_anchored_citation(
     return None
 
 
+def _unanchored_records_refusal(
+    check_kind: str,
+    resolution: Mapping[str, Any],
+    repo_root: str | Path | None,
+    detail: dict[str, Any] | None,
+) -> str | None:
+    """:func:`_anchored_input_refusal` for a record-format envelope on an item
+    that requires no anchor (item 8, #5945); ``None`` for any other citation."""
+    if check_kind != "generic" or not uses_record_format(resolution["envelope"]):
+        return None
+    return _anchored_input_refusal(resolution, repo_root, detail)
+
+
 def _anchored_input_refusal(
     resolution: Mapping[str, Any],
     repo_root: str | Path | None,
@@ -4380,11 +4397,16 @@ def _anchored_input_refusal(
     """The refusing reason when an anchored citation's input did not re-hash
     (stale, or unverifiable -- ``detail`` then names the artifact and why, issue
     #9471) or an attested ``present`` file drifted (issue #4197), else ``None``."""
-    if resolution.get("input_verified") is False:
+    verified = resolution.get("input_verified")
+    # With a verified inventory, a missing record member can also have a new
+    # name in the glob. Check the index before returning the per-line verdict.
+    if verified is True or "record_lines" in resolution:
+        refusal = _attested_checks_refusal(resolution, repo_root, detail)
+        if refusal is not None or verified is True:
+            return refusal
+    if verified is False:
         return _REASON_STALE_EVIDENCE
-    if resolution.get("input_verified") is not True:
-        return unverifiable_input_refusal(resolution, repo_root, detail)
-    return _attested_checks_refusal(resolution, repo_root, detail)
+    return unverifiable_input_refusal(resolution, repo_root, detail)
 
 
 def _attested_check_members(envelope: Mapping[str, Any]) -> list[tuple[Any, str]]:
@@ -4460,6 +4482,8 @@ def _attested_checks_refusal(
     bad = unverified_members(results)
     if not bad:
         return None
+    if "record_lines" in resolution:
+        bad = unverified_members(resolution["input_members"]) + bad
     if detail is not None:
         detail["artifact_binding"] = {"members": bad}
     if any(member["status"] == "stale" for member in bad):
@@ -4670,38 +4694,6 @@ def _generic_binding_present(envelope: Mapping[str, Any]) -> bool:
     return _generic_binding_path(envelope) is not None
 
 
-def _fold_generic_input_set(
-    envelope: Mapping[str, Any],
-    spec: Mapping[str, Any],
-    evidence_file: str | None,
-    recorded_hash: Any,
-    input_verified: bool | None,
-    repo_root: str | Path | None = None,
-) -> tuple[list[dict[str, Any]] | None, bool | None]:
-    """Verify a generic envelope's ``provenance.input.paths`` (issue #3044)
-    and fold it into ``input_verified``, replacing whatever the single-path
-    check said -- a set envelope's ``input.content_hash`` is the combined
-    digest, not any one file's.
-
-    Returns ``(members, input_verified)``; ``members`` is ``None`` (and
-    ``input_verified`` unchanged) for an envelope with no set, and a
-    malformed set yields ``(None, None)``. ``False`` when any member is
-    stale or the recorded combined digest is not the one its own members
-    produce (member hashes rewritten without the digest); ``True`` only when
-    every member re-hashes and the digest is consistent; else ``None``."""
-    declared, parsed = generic_input_set(envelope)
-    if not declared:
-        return None, input_verified
-    if parsed is None:
-        return None, None
-    members = verify_generic_input_set(parsed, spec, evidence_file, repo_root)
-    combined = member_set_digest(parsed)
-    statuses = {member["status"] for member in members}
-    if "stale" in statuses or recorded_hash != combined:
-        return members, False
-    return members, True if statuses == {"verified"} else None
-
-
 def _generic_item_binding_refusal(
     check_kind: str,
     item_id: int | None,
@@ -4770,36 +4762,22 @@ def _fold_pex_schematic_inputs(
     return checked, None
 
 
-def _fold_kind_inputs(
-    check_kind: str,
-    envelope: dict[str, Any],
-    spec: dict[str, Any],
-    evidence_file: str | None,
-    actual_hash: Any,
-    input_verified: bool | None,
-    repo_root: str | Path | None = None,
-) -> tuple[list[dict[str, Any]] | None, list[dict[str, Any]] | None, bool | None]:
-    """Fold the kind-specific multi-input verifications into ``input_verified``.
-
-    Returns ``(pex_inputs, input_members, input_verified)``.
-
-    Issue #2875: a ``pex`` envelope also pins the schematic side of its
-    comparison, verified per role so a changed resolvable input can never keep
-    a fully verified citation. Issue #3044: a ``generic`` envelope may bind a
-    *set* of artifacts (``provenance.input.paths``) instead of one; its members
-    are verified the same way.
-    """
-    pex_inputs: list[dict[str, Any]] | None = None
-    input_members: list[dict[str, Any]] | None = None
-    if check_kind == "pex":
-        pex_inputs, input_verified = _fold_pex_schematic_inputs(
-            envelope, spec, evidence_file, input_verified, repo_root
+def _fold_kind_inputs(resolution: dict[str, Any], repo_root: str | Path | None) -> None:
+    """Fold a PEX schematic or generic member binding into the input verdict."""
+    if resolution["kind"] == "pex":
+        resolution["pex_inputs"], resolution["input_verified"] = (
+            _fold_pex_schematic_inputs(
+                resolution["envelope"],
+                resolution["spec"],
+                evidence_file_of(resolution),
+                resolution["input_verified"],
+                repo_root,
+            )
         )
-    elif check_kind == "generic":
-        input_members, input_verified = _fold_generic_input_set(
-            envelope, spec, evidence_file, actual_hash, input_verified, repo_root
+    elif resolution["kind"] == "generic":
+        resolution["input_members"], resolution["input_verified"] = fold_input_set(
+            resolution, repo_root
         )
-    return pex_inputs, input_members, input_verified
 
 
 def _resolve_evidence(
@@ -4960,11 +4938,7 @@ def _resolve_evidence(
         check_kind, spec, local_file, actual_hash, input_verified, provenance
     )
 
-    pex_inputs, input_members, input_verified = _fold_kind_inputs(
-        check_kind, envelope, spec, local_file, actual_hash, input_verified, repo_root
-    )
-
-    resolution = {
+    resolution: dict[str, Any] = {
         "spec": spec,
         "envelope": envelope,
         "kind": check_kind,
@@ -4977,9 +4951,10 @@ def _resolve_evidence(
         "yield_samples_source": yield_samples_source,
         "content_hash_basis": samples_basis or file_hash_basis,
         "input_verified": input_verified,
-        "pex_inputs": pex_inputs,
-        "input_members": input_members,
+        "pex_inputs": None,
+        "input_members": None,
     }
+    _fold_kind_inputs(resolution, repo_root)
     resolution = with_sim_closure(resolution, local_file, repo_root)  # issue #7860
     resolution = reference_drift.with_entry(resolution, repo_root)  # issue #9684
     resolution = with_fv_inputs(resolution, repo_root)  # issue #10460

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ._c_stdout import require_distinct_output
+from ._c_stdout import magic_output_problem, require_distinct_output
 from ._jsonnum import is_finite_number
 from ._paths import resolve_relative
 from ._request_fields import check_known_fields
@@ -170,7 +170,25 @@ def _disambiguate_port_keys(nets: list[dict[str, Any]]) -> None:
             pin["port_key"] = key
 
 
+def _check_output(gds_path: str, output: str) -> None:
+    """Refuse the resolved ``options.output``: first a name that selects
+    KLayout's Magic writer (issue #10753), as `klt cut` and `klt fill` refuse
+    it (#10748), then a name that denotes the input layout (issue #10962)."""
+    if problem := magic_output_problem(output):
+        raise RouteError(problem)
+    require_distinct_output(gds_path, output, RouteError, _OUTPUT_NAMES_INPUT)
+
+
 def parse_request(request: Any, request_dir: str) -> dict[str, Any]:
+    """Validate one ``klt route`` request and return its parsed form, with
+    every path resolved against ``request_dir``.
+
+    ``options.output``, when given, is resolved and then refused twice over,
+    before the layout is read (:func:`_check_output`): a name that selects
+    KLayout's Magic writer (issue #10753), then a name that denotes
+    ``layout.gds_path`` (issue #10962). Each raises :class:`RouteError`; a dry
+    run names no output to refuse.
+    """
     request = _require_object(request, "request")
     check_known_fields(request, _KNOWN_FIELDS, verb="route", error_cls=RouteError)
 
@@ -233,7 +251,7 @@ def parse_request(request: Any, request_dir: str) -> dict[str, Any]:
         raise RouteError("request.options.output must be a non-empty string")
     output = None if output is None else resolve_relative(output, request_dir)
     if output is not None:
-        require_distinct_output(gds_path, output, RouteError, _OUTPUT_NAMES_INPUT)
+        _check_output(gds_path, output)
 
     return {
         "gds_path": gds_path,

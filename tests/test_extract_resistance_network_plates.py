@@ -1,4 +1,5 @@
-"""MiM capacitor plate attachments in the GF180 reduced networks (#10577)."""
+"""MiM capacitor plate attachments in the GF180 reduced networks (#10577),
+including a plate level with no sheet resistance (#11236)."""
 
 from dataclasses import replace
 
@@ -305,26 +306,76 @@ def test_two_terminal_plate_net_takes_the_solved_pair(tmp_path):
     assert sum(legs) == pytest.approx(net["selected_resistance_ohm"])
 
 
+@pytest.mark.parametrize(
+    "plate_in_stack", [False, True], ids=["outside-stack", "unknown-sheet"]
+)
 def test_plate_without_a_modelled_conductor_is_never_matched_to_a_landing(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, plate_in_stack
 ):
     modelled = extract.get_parasitics_deck("gf180mcu")
-    deck = replace(modelled, metals=(*modelled.metals[:3], None))
+    metals = modelled.metals[:3] + ((None,) if plate_in_stack else ())
+    deck = replace(modelled, metals=metals)
     monkeypatch.setattr(extract, "get_parasitics_deck", lambda name: deck)
     nets, path = _run_pex(tmp_path, "unmodelled", _source_plate())
-    net = _source_net(nets)
-    # Metal4 is no graph conductor, so the Via3 cut is an open landing and
-    # nothing identifies the plate's attachment.
-    assert set(net["terminals"]) == {"device@0.5600,0.5000", "via@9.7500,-0.9000"}
+    if plate_in_stack:
+        # A ``None`` level is a conductor with unknown sheet resistance, so
+        # the graph is unsupported and, like any unsupported graph, names no
+        # terminals (#11236).
+        (net,) = [
+            n
+            for n in nets
+            if any(d["detail"].get("role") == "metal3" for d in n["diagnostics"])
+        ]
+        assert net["terminals"] == []
+        reason = "sheet_resistance_unknown"
+    else:
+        # A level past the end of the table is no graph conductor, so the
+        # Via3 cut is an open landing and nothing identifies the plate.
+        net = _source_net(nets)
+        assert set(net["terminals"]) == {
+            "device@0.5600,0.5000",
+            "via@9.7500,-0.9000",
+        }
+        reason = "terminal_mismatch"
     assert net["resistance_source"] == "legacy"
     assert net["network"] == {
         "written": "legacy",
         "resistor_count": None,
-        "fallback_reason": "terminal_mismatch",
+        "fallback_reason": reason,
     }
-    legs = [
-        float(card[3])
-        for card in _cards(path)
-        if "_t" in card[0] and card[2] == net["net"]
+    # Either way the star's legs end on the two device cards of the net.
+    cards = _cards(path)
+    legs = [card for card in cards if "_t" in card[0] and card[2] == net["net"]]
+    device_nodes = {n for c in cards if c[0].startswith(("M$", "C$")) for n in c[1:5]}
+    assert len(legs) == 2 and {card[1] for card in legs} <= device_nodes
+    assert sum(float(card[3]) for card in legs) == pytest.approx(
+        net["legacy_resistance_ohm"]
+    )
+
+
+@pytest.mark.parametrize(
+    "plate_in_stack", [False, True], ids=["outside-stack", "unknown-sheet"]
+)
+def test_unmodelled_plate_level_keeps_every_device_leg(
+    tmp_path, monkeypatch, plate_in_stack
+):
+    """The report's device legs do not depend on how the level is left out,
+    and only a ``None`` level lists and prices the Via3 into it (#11236)."""
+    modelled = extract.get_parasitics_deck("gf180mcu")
+    metals = modelled.metals[:3] + ((None,) if plate_in_stack else ())
+    deck = replace(modelled, metals=metals)
+    monkeypatch.setattr(extract, "get_parasitics_deck", lambda name: deck)
+    report = extract.run_extract(
+        str(_write_gds(_source_plate(), tmp_path / "legs.gds")),
+        "gf180mcu",
+        output=str(tmp_path / "legs.spice"),
+        parasitics=True,
+    )
+    (net,) = [
+        n
+        for n in report["parasitics"]["nets"]
+        if sorted(t["terminal"] for t in n["terminals"]) == ["A", "S"]
     ]
-    assert sum(legs) == pytest.approx(net["legacy_resistance_ohm"])
+    landed = {(c["lower_role"], c["upper_role"]) for c in net["cut_landings"]}
+    assert (("metal2", "metal3") in landed) is plate_in_stack
+    assert net["unlisted_cut_count"] == (0 if plate_in_stack else 1)

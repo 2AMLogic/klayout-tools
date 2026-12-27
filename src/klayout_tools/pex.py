@@ -42,6 +42,7 @@ from .coverage import (
     work_id,
 )
 from .extract import ExtractError, run_extract
+from .parasitics_file import one_snapshot
 from .pex_artifact_root import _netlist_output, _own_pex_root
 from .pex_asap7 import (
     adapt_leg_netlists,
@@ -81,7 +82,11 @@ from .pex_multi_top import (
     extract_every_top,
 )
 from .pex_multi_top_flags import resolve_tops
-from .pex_multi_top_report import _extraction_block, _tops_block
+from .pex_multi_top_report import (
+    _device_only_result_fields,
+    _extraction_block,
+    _tops_block,
+)
 from .pex_netlist_text import (  # noqa: F401 -- re-exported, see pex_netlist_text
     _device_model_counts,
     _device_only_parity,
@@ -1505,7 +1510,7 @@ def _extract_device_only_leg(
             deck_name,
             output=f"{stem}.device-only{ext}",
             parasitics=False,
-            **options.device_only_kwargs(),
+            **options.device_only_kwargs(deck_name),
         )
     except ExtractError as exc:
         raise PexError(f"device-only extraction failed: {exc}") from exc
@@ -1564,25 +1569,6 @@ def _run_device_only_sim(
     return report, None
 
 
-def _device_only_result_fields(
-    device_only_netlist_path: str | None,
-    device_only_parity: dict[str, Any] | None,
-    *,
-    repo_root: Any,
-) -> dict[str, Any]:
-    """Additive report fields (issue #3298), present only under
-    ``--device-only-leg`` so a run without it is byte-identical to before."""
-    if device_only_netlist_path is None:
-        return {}
-    return {
-        "device_only_netlist": env_provenance.repo_relative_path(
-            device_only_netlist_path or None, repo_root=repo_root
-        ),
-        "device_only_netlist_sha256": content_hash(device_only_netlist_path),
-        **(device_only_parity or {}),
-    }
-
-
 def _load_testbench_requests(
     testbench_paths: Sequence[str],
     timeout_s: float | None,
@@ -1636,6 +1622,7 @@ def _require_single_dut(dut_paths: Sequence[str]) -> None:
 
 
 @output_lock.owns_run
+@one_snapshot()
 def run_pex(
     layout_path: str,
     testbench_paths: Sequence[str],
@@ -1678,6 +1665,7 @@ def run_pex(
     mom_rlc_resistance_ohm: float | None = None,
     mom_rlc_capacitance_ff: float | None = None,
     mom_rlc_inductance_nh: float | None = None,
+    parasitics_file: str | None = None,
     measure_command: Sequence[str] | None = None,
     reference_netlist: str | None = None,
     measure_timeout_s: float | None = None,
@@ -1736,7 +1724,7 @@ def run_pex(
 
     **Inputs.** ``deck_name``/``top``/``pdk_variant``/``pdk_root``/``output``
     and the extraction options (``deck_options`` through
-    ``mom_rlc_inductance_nh``, except ``tie_nets``) go to
+    ``parasitics_file``, except ``tie_nets``) go to
     :func:`~klayout_tools.extract.run_extract` with ``parasitics=True``,
     unless ``runset`` selects the runset engine
     (:mod:`klayout_tools.pex_runset`); two or more ``top`` names select
@@ -1845,7 +1833,7 @@ def run_pex(
         tie_nets=tie_nets,
         resistance_network=resistance_network,
         digital_in_place=digital_in_place is not None,
-        merged=bool(deck_name),
+        merged=pex_runset.has_parasitic_source(deck_name, parasitics_file),
     )
 
     # Issue #1261: every input-path field this run's own JSON response
@@ -1912,6 +1900,7 @@ def run_pex(
         mom_rlc_resistance_ohm=mom_rlc_resistance_ohm,
         mom_rlc_capacitance_ff=mom_rlc_capacitance_ff,
         mom_rlc_inductance_nh=mom_rlc_inductance_nh,
+        parasitics_file=parasitics_file,
     )
     extract_report, per_top_reports = extract_every_top(
         layout_path,

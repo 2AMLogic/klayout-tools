@@ -34,6 +34,7 @@ def maybe_gate_instances(
     roots: tuple[str, ...] = (),
     host_probe: bool = False,
     dry_run: bool = False,
+    pdk_root: str | None = None,
 ) -> tuple[str, dict[str, Any] | None, dict[str, Any] | None]:
     """Apply ``request.monte_carlo.instances`` when present (issue #2995):
     dispatch a gated copy of the netlist in which every instance not selected
@@ -44,7 +45,8 @@ def maybe_gate_instances(
     monte_carlo_info, offhost_refusal)`` with the gating report attached as
     ``instance_mismatch``, unchanged when absent; raises :class:`SimError` for
     anything unsupported before dispatch. Flat design includes are spliced
-    into the gate input. Retained dependencies follow ngspice's search order.
+    into the gate input. Retained dependencies follow ngspice's search order
+    using the corner's resolved ``pdk_root`` for local includes.
 
     ``dry_run`` (issue #11404): instance-parameter mode on an off-host
     backend is gated here as a local run gates it -- nothing is forwarded, so
@@ -79,6 +81,7 @@ def maybe_gate_instances(
             roots=roots,
             offhost=offhost and not host_probe and refusal is None,
             destination=gated_path,
+            pdk_root=pdk_root,
         )
         declared = sim_mismatch_declarations.collect(
             netlist_path, instance_param, *gate_context

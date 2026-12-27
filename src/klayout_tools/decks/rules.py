@@ -10,19 +10,18 @@ back to the DRM section a rule was transcribed from) -- and
 :class:`UnknownDeckError`, the lookup-failure exception :func:`get_deck`/
 :func:`get_layer_names` raise. None of these types reference the
 extraction (``extraction.py``) or parasitics (``parasitics.py``) domains;
-:class:`RuleProvenance` is reused by several extraction dataclasses'
-``provenance``/``nfet_provenance``/``pfet_provenance`` fields, which is why
-``extraction.py`` imports it from here rather than the reverse.
-
-The registry/lookup functions using these types (:func:`get_deck`,
-:func:`get_layer_names`, ...) stay in ``decks/__init__.py``, which re-exports
-every public name below, so ``from klayout_tools.decks import X`` still works.
+``extraction.py`` imports :class:`RuleProvenance` from here for its own
+``provenance`` fields, not the reverse. The lookup functions stay in
+``decks/__init__.py``, which re-exports every public name below, so
+``from klayout_tools.decks import X`` still works.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
+
+from ..drc_operand_spec import OperandSpec
 
 
 @dataclass(frozen=True)
@@ -512,12 +511,11 @@ class DrcRule:
     layer's polygons by a voltage-domain marker instead of applying one
     column's threshold to all of them.
 
-    ``threshold_dbu`` is **not** used directly against a layout's shapes:
-    ``run_drc()`` scales it by the ratio of the deck's ``NOMINAL_DBU_UM`` to
-    the layout's actual ``dbu`` before passing it to the ``Region.*_check()``
-    primitives, so a deck's rules give identical results regardless of the
-    database unit the input stream happens to be written at (see
-    ``docs/cli/drc.md``).
+    ``threshold_dbu`` is **not** used directly against a layout's shapes: ``run_drc()``
+    scales it by the ratio of the deck's ``NOMINAL_DBU_UM`` to the layout's actual
+    ``dbu`` before passing it to the ``Region.*_check()`` primitives, so a deck's rules
+    give identical results regardless of the database unit the input stream happens to
+    be written at (see ``docs/cli/drc.md``).
 
     Rule ``id`` values are a stable, public contract once shipped — never
     renumber or repurpose one (see ``docs/cli/drc.md``).
@@ -829,7 +827,7 @@ class DrcRule:
     require_containment: bool = False
     other_layer_selection: str | None = None
     layer_selection: str | None = None
-    region_spec: CompCoverageSpec | TapDistanceSpec | None = None
+    region_spec: CompCoverageSpec | TapDistanceSpec | OperandSpec | None = None
     net_spec: NetSpaceSpec | None = None
     report_escapes: bool = True
     # Issue #4520: how the PDK's own runset treats this rule, surfaced as
@@ -844,6 +842,7 @@ class DrcRule:
     extension_spec: Any = None  # `drc_implant_extension.ImplantExtensionSpec` (#7969)
     via_side_overlap_spec: Any = None  # `drc_via_side_overlap.ViaSideOverlapSpec`
     orientation_step_deg: int | None = None
+    opposite_pair_cut_dbu: int | None = None  # licon.7's opposite-edge form (#10366)
 
 
 class UnknownDeckError(Exception):

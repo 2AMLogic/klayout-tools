@@ -135,7 +135,7 @@ def add_pex_extraction_args(
             "`Metal1.pin` 8/2) -- otherwise extraction promotes no top-level "
             "pins and the extracted DUT cannot bind. An unknown ROLE is an "
             "error. Under --engine klayout-runset it reads labels for the "
-            "curated leg of --deck and is refused without --deck (issue "
+            "parasitic side of a merged leg and is refused on a plain leg (issue "
             "#6606). Omitted by default -- byte-identical to today's "
             "behavior. The applied mapping is echoed in the JSON response's "
             "`extraction.label_layers`. See docs/cli/pex.md."
@@ -380,6 +380,27 @@ def add_pex_extraction_args(
             "Requires --mom-rlc-net."
         ),
     )
+    add_shared_arg(
+        pex_parser,
+        "--parasitics-file",
+        help=(
+            "take every parasitic R/C coefficient of the extracted leg from "
+            "this JSON file instead of the deck's curated tables (issue "
+            "#11236), as `klt extract --parasitics-file`. With --deck the "
+            "curated deck still supplies devices and layers and the file's "
+            "lists must match its metal stack; without --deck the file's 'layers' "
+            "block supplies the parasitic extraction layers. "
+            "Under --engine klayout-runset, --deck or this flag selects the "
+            "merged route. Ground and overlap terms attach to matched runset "
+            "nodes, and --critical-net* selects nets for sidewall coupling. "
+            "Unknown or missing keys, "
+            "wrong list lengths and negative values are errors naming the "
+            "key; null says a role is not modelled. `extraction."
+            "coefficient_file` names the file and its SHA-256. See "
+            "docs/cli/pex.md, 'Runset engine' and docs/cli/extract.md, "
+            "'Parasitic coefficients from a file'"
+        ),
+    )
     _add_runset_engine_args(pex_parser)
 
 
@@ -397,19 +418,19 @@ def _add_runset_engine_args(pex_parser: argparse.ArgumentParser) -> None:
             "extracts through the PDK's own KLayout LVS runset (--deck-file; "
             "`klt extract --engine klayout-runset`) -- the only way to reach "
             "a device family the curated deck declares no class for. Without "
-            "--deck the leg is a device-level netlist with NO parasitics, so "
-            "the report does not by itself satisfy "
-            "docs/design-evidence-tiers.md T1 item 7. With --deck (issue "
-            "#6606) the curated deck's lumped parasitic network is attached "
+            "--deck or --parasitics-file the leg is a device-level netlist "
+            "with NO parasitics, so the report does not by itself satisfy "
+            "docs/design-evidence-tiers.md T1 item 7. With either source (issue "
+            "#6606) its lumped parasitic network is attached "
             "to the runset devices through a geometric net correspondence; "
             "nets that cannot be matched are listed in "
             "`extraction.net_correspondence`, never dropped. "
             "`extraction.engine`/`parasitics_carried`/`params_not_carried` "
-            "say which leg this is. --critical-net* is honoured with --deck "
-            "(issue #11075: the lateral pass runs on the curated side, for "
-            "the curated net names the selectors resolve to) and refused "
-            "without it. Every other option only the parasitic-annotated "
-            "engine can honour (--distributed-rc, --resistance-graph*, "
+            "say which leg this is. --critical-net* is honoured on the merged "
+            "route (issue #11075: selectors resolve on the parasitic side) "
+            "and refused on a plain runset leg. Every other option only the "
+            "parasitic-annotated engine can honour (--distributed-rc, "
+            "--resistance-graph*, "
             "--mom-rlc-*, --parasitic-variant, --substrate-tie-ohms, "
             "--device-only-leg, --tie-net, --pdk, --pdk-root, ...) is "
             "refused by name, with or without --deck. "
