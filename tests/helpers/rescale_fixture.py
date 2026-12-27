@@ -32,6 +32,11 @@ a factor of 2 does not divide in cell ``cell``; ``ODD_KINDS`` maps each kind
 to the words its refusal names it by. KLayout's reader gives an array its
 own canonical vector order, so an array kind is built to come back from the
 file with its odd vector under the name the refusal gives it.
+
+``build_box_fixture(path, box)`` writes one cell drawing one box, for the
+OASIS coordinate-span tests of issue #10534: ``TOO_WIDE`` are the two streams
+measured there, ``on_axis`` moves either onto the y axis, and ``box_corners``
+reads a stream's boxes back.
 """
 
 from __future__ import annotations
@@ -314,3 +319,50 @@ def boxes_um(layout: kdb.Layout) -> dict[str, tuple[float, ...]]:
             () if box.empty() else (box.left, box.bottom, box.right, box.top)
         )
     return out
+
+
+#: The largest x or y span, the cell origin included, that OASIS carries in a
+#: cell, in database units: the rule ``klt draw`` applies (issue #10531).
+OASIS_SPAN_LIMIT = 2**31 - 1
+
+WIDE_LAYER = (66, 20)
+
+#: Each measured stream of issue #10534, an extent on the x axis, and the span
+#: its refusal names: a rectangle spanning 2,200,000,000 dbu, which KLayout's
+#: OASIS writer reads back with the wrong corners, and an 8-unit box at the
+#: int32 minimum, which it writes as a stream it cannot read back.
+TOO_WIDE = {
+    "report_box": ((-1100000000, 0, 1100000000, 1000), 2200000000),
+    "box_at_int32_min": ((-(2**31), 0, -(2**31) + 8, 10), 2**31),
+}
+
+
+def on_axis(corners: tuple[int, int, int, int], axis: str) -> kdb.Box:
+    """``corners``, an extent along the x axis, moved onto ``axis``."""
+    left, bottom, right, top = corners
+    if axis == "y":
+        return kdb.Box(bottom, left, top, right)
+    return kdb.Box(left, bottom, right, top)
+
+
+def build_box_fixture(
+    path: Path, box: kdb.Box, *, dbu: float = 0.001, cell: str = "TOP"
+) -> None:
+    """Write a GDSII stream at ``dbu`` whose one cell ``cell`` draws ``box``
+    on layer 66/20."""
+    layout = kdb.Layout()
+    layout.dbu = dbu
+    layout.create_cell(cell).shapes(layout.layer(*WIDE_LAYER)).insert(box)
+    write_layout(layout, str(path), RuntimeError)
+
+
+def box_corners(path: Path, cell: str = "TOP") -> list[tuple[int, int, int, int]]:
+    """Sorted ``(left, bottom, right, top)`` of every box ``cell`` of the
+    stream at ``path`` draws on layer 66/20."""
+    layout = read(path)
+    shapes = layout.cell(cell).shapes(layout.layer(*WIDE_LAYER))
+    return sorted(
+        (s.box.left, s.box.bottom, s.box.right, s.box.top)
+        for s in shapes.each()
+        if s.is_box()
+    )

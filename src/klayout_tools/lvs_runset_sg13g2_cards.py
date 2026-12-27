@@ -59,6 +59,7 @@ from the generic conversion as well (issue #8983)."""
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -79,6 +80,10 @@ _PNP = frozenset({"PNPMPA"})
 
 #: The MOS classes ``rule_decks/mos_extraction.lvs`` extracts.
 _MOS = frozenset({"SG13_LV_NMOS", "SG13_LV_PMOS", "SG13_HV_NMOS", "SG13_HV_PMOS"})
+
+#: The old RF MOS model names: the keys of ``RF_TO_BASE_MOS_MODEL`` in both
+#: pinned runsets' ``rule_decks/globals.lvs``.
+_RF_MOS = frozenset({"RFNMOS", "RFNMOSHV", "RFPMOS", "RFPMOSHV"})
 
 #: Passive callee (upper-cased) -> ``(card prefix, terminal count,
 #: optional parameters carried when the call gives them)``. ``w``/``l`` are
@@ -252,7 +257,23 @@ def with_esd_clamps(
     return _EsdClamps
 
 
-def with_card_names(delegate: Any) -> Any:
+def _reader_rf_mode(model: str, params: dict[str, Any]) -> float | None:
+    """The RF mode, off (``0.0``) or on (``1.0``), the pinned readers give an
+    ``M`` card (``map_mos_model`` in ``rule_decks/custom_reader.lvs``): an
+    evaluated ``rfmode`` is on from ``0.5`` up, and without one only an ``rf*``
+    model name (:data:`_RF_MOS`) is on. ``None`` when the stated value is not a
+    finite number."""
+    if "RFMODE" not in params:
+        return float(sg13g2_model_name(model) in _RF_MOS)
+    mode = params["RFMODE"]
+    if not isinstance(mode, (int, float)) or not math.isfinite(mode):
+        return None
+    return float(mode >= 0.5)
+
+
+def with_card_names(
+    delegate: Any, mos_modes: dict[tuple[str, str], float] | None = None
+) -> Any:
     """``delegate`` (a ``NetlistSpiceReaderDelegate`` class) extended to name
     each device after its whole card, element letter included: KLayout drops
     the letter, so ``M1`` and ``C1`` would both be ``1`` to the source census's
@@ -271,6 +292,10 @@ def with_card_names(delegate: Any) -> Any:
             params: dict[str, Any],
         ) -> bool:
             card = element + name
+            if mos_modes is not None and element == "M":
+                mode = _reader_rf_mode(model, params)
+                if mode is not None:
+                    mos_modes[circuit.name, card.upper()] = mode
             return super().element(circuit, element, card, model, value, nets, params)
 
     return _CardNames

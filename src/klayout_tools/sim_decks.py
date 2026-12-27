@@ -99,7 +99,7 @@ from . import (
     sim_staging,
     sim_xspice_bridge,
 )
-from ._jsonnum import is_int, is_number
+from ._jsonnum import is_int
 from .remote_launcher import RemoteLauncher
 from .sim_decks_closure import (
     _classify_include_target,
@@ -113,7 +113,7 @@ from .sim_decks_record import (
     UNIT_RECORD_FILENAME,
 )
 from .sim_decks_record import UNIT_RECORD_VERSION as UNIT_RECORD_VERSION
-from .sim_errors import SimError, ensure_outdir, request_options
+from .sim_errors import SimError, ensure_outdir, positive_seconds, request_options
 from .sim_remote_common import (
     build_remote_environment,
     build_remote_launcher,
@@ -219,12 +219,6 @@ def _resolve_local_path(ref: str, *, request_dir: str, where: str) -> str:
     return path
 
 
-def _validated_timeout(value: Any, where: str) -> float:
-    if not is_number(value) or value <= 0:
-        raise _deck_error(f"{where} must be a positive number of seconds")
-    return float(value)
-
-
 def _deck_error(message: str):
     return SimError(message)
 
@@ -281,7 +275,7 @@ def plan_deck_units(
     options = request_options(request)  # issue #7720
     default_timeout = DEFAULT_TIMEOUT_S
     if options.get("timeout_s") is not None:
-        default_timeout = _validated_timeout(
+        default_timeout = positive_seconds(
             options.get("timeout_s"), "request.options.timeout_s"
         )
     # Issue #5738: the deck path honours options.ngspice_init exactly as the
@@ -347,7 +341,7 @@ def _plan_one_unit(
     form-specific file planning."""
     timeout_s = entry.get("timeout_s")
     if timeout_s is not None:
-        timeout_s = _validated_timeout(timeout_s, f"{where}.timeout_s")
+        timeout_s = positive_seconds(timeout_s, f"{where}.timeout_s")
     else:
         timeout_s = default_timeout
     if _is_worker_form(entry.get("deck")):
@@ -824,13 +818,13 @@ def run_deck_unit(
     )
     duration_s = round(time.monotonic() - started, 3)
 
-    # `ngspice -b <deck>` prints no version banner, so the stdout extraction
-    # finds nothing; ask the binary itself (issue #4543). A unit whose engine
-    # never spawned has no engine to attribute and keeps `null`.
+    # `ngspice -b <deck>` prints no version banner, so the stdout extraction finds
+    # nothing; ask the binary itself (issue #4543), of a unit killed at its timeout
+    # too (issue #10833); a unit whose engine never spawned keeps `null`.
     engine_version = ngspice_build.engine_version(
         spawn.stdout.decode("utf-8", errors="replace")
     )
-    if engine_version is None and spawn.exit_code is not None:
+    if engine_version is None and (spawn.exit_code is not None or spawn.timed_out):
         engine_version = _probe_engine_version("ngspice", ngspice_binary)
     status = _unit_status(spawn, diagnostics)
     if status == "error" and spawn.exit_code is not None:
@@ -1523,58 +1517,6 @@ def _deck_dry_run_report(
     return report | batch_fields
 
 
-def _run_decks_batch_pending(
-    request: dict[str, Any],
-    pending: list[dict[str, Any]],
-    *,
-    request_dir: str,
-    backend: str,
-    outdir: str,
-    ngspice_binary: str,
-    capacity_wait_flag: float | None = None,
-) -> dict[str, Any]:
-    """Submit only the ``pending`` units as one batch job (an empty report
-    when a resume left nothing to run), or as one job per slice when the
-    split cap cuts them (issue #5378). ``capacity_wait_flag`` reaches every
-    launch's report (issue #9944)."""
-    if not pending:
-        return _build_deck_report(
-            units=[],
-            results=[],
-            backend=backend,
-            outdir=outdir,
-            ngspice_binary=ngspice_binary,
-            max_workers=1,
-        )
-    pending_ids = {unit["id"] for unit in pending}
-    pending_request = {
-        **request,
-        DECKS_FIELD: [
-            entry for entry in request[DECKS_FIELD] if entry.get("id") in pending_ids
-        ],
-    }
-    from . import sim_decks_batch, sim_decks_resume, sim_decks_split
-
-    slices = sim_decks_split.plan_slices(pending_request, pending)
-    if len(slices) > 1 or sim_decks_resume.retry_shards():
-        return sim_decks_split.run_split(
-            request,
-            pending_request,
-            slices,
-            request_dir=request_dir,
-            outdir=outdir,
-            capacity_wait_flag=capacity_wait_flag,
-        )
-    files, worker_request = stage_deck_job(pending_request, request_dir=request_dir)
-    return sim_decks_batch._run_decks_batch(
-        pending_request,
-        files,
-        worker_request,
-        outdir=outdir,
-        capacity_wait_flag=capacity_wait_flag,
-    )
-
-
 def _run_decks_offhost(
     request: dict[str, Any],
     units: list[dict[str, Any]],
@@ -1591,6 +1533,7 @@ def _run_decks_offhost(
     attach_job_id: str | None,
     collect_partial: bool = False,
     capacity_wait_flag: float | None = None,
+    capacity_retries: int | None = None,
     report_out: str | None = None,
 ) -> dict[str, Any]:
     """The ``remote`` / ``batch`` leg of :func:`run_deck_request`."""
@@ -1624,9 +1567,13 @@ def _run_decks_offhost(
             collect_partial=collect_partial,
         )
     else:
-        report = _run_decks_batch_pending(
+        from .sim_decks_split_plan import run_pending
+
+        report = run_pending(
             request,
             pending,
+            resume=resume,
+            capacity_retries=capacity_retries,
             request_dir=request_dir,
             backend=backend,
             outdir=outdir,
@@ -1659,6 +1606,7 @@ def run_deck_request(
     dry_run: bool = False,
     collect_partial: bool = False,
     capacity_wait_flag: float | None = None,
+    capacity_retries: int | None = None,
     report_out: str | None = None,
 ) -> dict[str, Any]:
     """Run a deck list and return the report emitted by ``klt sim``.
@@ -1745,6 +1693,7 @@ def run_deck_request(
             attach_job_id=attach_job_id,
             collect_partial=collect_partial,
             capacity_wait_flag=capacity_wait_flag,
+            capacity_retries=capacity_retries,
             report_out=report_out,
         )
 
