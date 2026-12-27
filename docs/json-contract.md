@@ -203,9 +203,12 @@ Tcl and an unchanged response. An older `klt` rejects the key with the
 entry's unknown-key error, since the entry parser validates its keys, so a
 caller cannot be silently ignored; `sdc_drift` (when `sdc_check` is
 supplied) gains the `sdc_reference_pin`/`request_reference_pin` keys on a
-reference-pin mismatch and a `not_compared` list, present only when an SDC
+reference-pin mismatch (including a referenced bound no readable SDC line
+sets) and a `not_compared` list, present only when an SDC
 line's `-reference_pin` could not be read, in which case `status` is
-`drift`. See [`docs/cli/sta.md`](cli/sta.md#boundary-paths-reference_pin-issue-11037)'s
+`drift`. `klt place-and-route` takes the same maps but refuses
+`reference_pin` by name. See
+[`docs/cli/sta.md`](cli/sta.md#boundary-paths-reference_pin-issue-11037)'s
 "Boundary paths: `reference_pin`".
 
 `klt lvs` rejects unknown request fields at the top level and directly

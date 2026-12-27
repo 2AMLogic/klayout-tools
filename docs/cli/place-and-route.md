@@ -2053,7 +2053,10 @@ untimed, so `repair_design` and `repair_timing` never saw them; one scalar
 timed every input with the earliest arrival.
 
 The two maps take `klt sta`'s shape and go through its validator, so a
-request one command accepts the other accepts, with the same request errors:
+request one command accepts the other accepts, with the same request errors.
+The one exception is `reference_pin` (issue #11037): it is a `klt sta` key,
+no `place-and-route` stage emits `-reference_pin`, and an entry that names it
+is a request error here:
 
 ```json
 "constraints": {

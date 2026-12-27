@@ -209,7 +209,12 @@ def _compare_delays(commands, cmd, scalar, per_port, clock_port, out, clock_port
             if not _same(got, want):
                 if got is None and (port, side) in covered:
                     continue  # the explicit port line already reported clock drift
-                out.append(_mismatch(cmd, port, got, want, bound=side))
+                pins = (
+                    {"sdc_reference_pin": None, "request_reference_pin": expected_ref}
+                    if got is None and expected_ref is not None
+                    else {}
+                )
+                out.append(_mismatch(cmd, port, got, want, bound=side, **pins))
 
 
 def _compare_uncertainty(commands, uncertainty, clock_names, out):
@@ -304,11 +309,14 @@ def sdc_drift_block(
     mismatches.extend(compare_multicycle(commands, multicycle))
     # An unreadable command may supply a requested constraint. Only a
     # missing SDC value relies on inferring absence from the parsed commands.
+    # A requested reference pin is kept: no readable line established it, so
+    # dropping it would read as a comparison that never happened (#11037).
     unchecked_commands = {entry["command"] for entry in unchecked}
     mismatches = [
         mismatch
         for mismatch in mismatches
         if mismatch["sdc_value"] is not None
+        or mismatch.get("request_reference_pin") is not None
         or mismatch["command"] not in unchecked_commands
     ]
     not_compared = [

@@ -2027,17 +2027,19 @@ and `q1` is captured by the same arrival. On the buffered-tree fixture above
   and stops before any timing is reported; a rejected one is a request
   error:
   ```text
-  I/O delay reference_pin constraint(s) rejected: request.constraints.input_delays['d1'].reference_pin 'ff2/D' is not on the network of clock 'clk' -- OpenSTA would leave the port untimed without a warning; name a register clock pin, a clock-tree pin or the clock's own source port
+  I/O delay reference_pin constraint(s) rejected: request.constraints.input_delays['d1'].reference_pin 'ff2/D' is not on the network of clock 'clk' -- OpenSTA would leave the port untimed without a warning; name a register clock pin, a clock-tree pin, a forwarded-clock output port or the clock's own source port
   ```
   A register clock pin, any pin of the tree (a clock buffer's input or
-  output) and the entry clock's own source port qualify. The network is the
+  output), an output port the tree drives (a forwarded clock) and the entry
+  clock's own source port qualify. The test is whether the engine carries the
+  entry clock to that object, never the object's name. The network is the
   **entry's** clock's — its `clock` key, else the primary: with several
   clocks, a pin on another clock's tree is refused until the entry names
   that clock. A generated clock's target pin never qualifies: the engine
   times no arrival there for either clock.
 - **The clock source port adds no latency.** Naming the entry clock's own
   port is accepted and leaves the port's slack exactly where it was without
-  the key; every other top-level port is refused.
+  the key; a top-level port the clock does not reach is refused.
 - **Per corner.** One multi-corner request is enough: each `corners[]`
   session applies its own clock arrival at the pin, so the port slack moves
   by a different latency in each corner.
@@ -3239,11 +3241,15 @@ never a false `match`. A per-corner period map matches when the SDC period
 equals any corner's value.
 
 The reader accepts an I/O delay's `-reference_pin` as a bare name,
-`[get_pins X]` or `[get_ports X]` (issue #11037). It compares that pin with
-the entry's `reference_pin`, using `null` for an omitted pin. A mismatch
-carries `sdc_reference_pin` and `request_reference_pin`. If the reader
-cannot resolve the form (a variable, several pins or a braced name), the
-line appears under `not_compared` and the status reads `drift`.
+`[get_pins instance/PIN]` or `[get_ports port]` (issue #11037). It compares
+that pin with the entry's `reference_pin`, using `null` for an omitted pin. A
+mismatch carries `sdc_reference_pin` and `request_reference_pin`. If the
+reader cannot resolve the form (a variable, several pins, a braced name, or a
+getter that cannot name the object: `get_ports` on a name with `/`,
+`get_pins` on one without), the line appears under `not_compared` and the
+status reads `drift`. A bound of an entry with a `reference_pin` that no
+readable line sets is a mismatch with `sdc_value: null`, even when an
+`unchecked` line of the same command might have set it.
 
 `set_clock_uncertainty` is compared per clock (issue #10934), since the
 session derates every clock it creates with `clock_uncertainty_ns`: a line
@@ -3368,8 +3374,8 @@ the supported subset requires both `status == "match"` and
 `sdc_value`/`request_value` are `null` when one side has no counterpart (a
 request constraint the SDC lacks, or the reverse). A clock-only disagreement
 adds `sdc_clock`/`request_clock` keys to the mismatch record (issue #7399);
-a reference-pin-only disagreement adds `sdc_reference_pin`/
-`request_reference_pin` (issue #11037). `not_compared`, present only when an
+a reference-pin-only disagreement, and a referenced bound no readable line
+sets, add `sdc_reference_pin`/`request_reference_pin` (issue #11037). `not_compared`, present only when an
 SDC line could not be read for a constraint the request may rely on, is a
 list of `{command, line, reason}`.
 `status` is `"match"` or `"drift"`. The hash of the file is recorded in

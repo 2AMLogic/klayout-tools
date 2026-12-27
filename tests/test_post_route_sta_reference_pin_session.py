@@ -126,14 +126,8 @@ def test_unresolved_pin_stops_the_session_naming_each_entry(tmp_path, monkeypatc
             ("input", "d1", "clk", "ff2/D", "off_network", ""),
             "request.constraints.input_delays['d1'].reference_pin 'ff2/D' is not on "
             "the network of clock 'clk' -- OpenSTA would leave the port untimed "
-            "without a warning; name a register clock pin, a clock-tree pin or the "
-            "clock's own source port",
-        ),
-        (
-            ("input", "d1", "clk", "d2", "port_not_source", ""),
-            "request.constraints.input_delays['d1'].reference_pin 'd2' is a top-level "
-            "port, but not the source port of clock 'clk' -- only the clock's own "
-            "source port may be named (it adds no latency)",
+            "without a warning; name a register clock pin, a clock-tree pin, a "
+            "forwarded-clock output port or the clock's own source port",
         ),
         (
             ("input", "d1", "gclk", "b2/X", "clock_source", ""),
@@ -168,19 +162,20 @@ def test_rejected_reference_pin_is_a_request_error(
 def test_check_rows_name_the_entry_clock_and_pin():
     stdout = (
         f"{reference_pin._CHECK_BEGIN}\n"
-        "REF\toutput\tq1\tdqs\tclk\tport_not_source\t\n"
+        "REF\toutput\tq1\tdqs\tclk\toff_network\t\n"
         "REF\tinput\td[0]\tclk\tff2/D\toff_network\t\n"
         "noise without tabs\n"
         f"{reference_pin._CHECK_END}\n"
     )
     assert reference_pin.error_message(stdout) == (
-        "request.constraints.output_delays['q1'].reference_pin 'clk' is a top-level "
-        "port, but not the source port of clock 'dqs' -- only the clock's own source "
-        "port may be named (it adds no latency); "
+        "request.constraints.output_delays['q1'].reference_pin 'clk' is not on the "
+        "network of clock 'dqs' -- OpenSTA would leave the port untimed without a "
+        "warning; name a register clock pin, a clock-tree pin, a forwarded-clock "
+        "output port or the clock's own source port; "
         "request.constraints.input_delays['d[0]'].reference_pin 'ff2/D' is not on the "
         "network of clock 'clk' -- OpenSTA would leave the port untimed without a "
-        "warning; name a register clock pin, a clock-tree pin or the clock's own "
-        "source port"
+        "warning; name a register clock pin, a clock-tree pin, a forwarded-clock "
+        "output port or the clock's own source port"
     )
     assert reference_pin.error_message("no block") is None
     assert (

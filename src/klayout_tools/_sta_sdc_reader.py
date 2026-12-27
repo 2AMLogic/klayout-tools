@@ -9,8 +9,8 @@ issue #11037 taught the reader ``-reference_pin``.
 
 The understood subset is ``create_clock`` (``-name``, ``-period``,
 ``[get_ports X]``), ``set_input_delay`` / ``set_output_delay`` (``-clock``
-as a bare name, ``-min``/``-max``, ``-reference_pin`` as a bare name or
-``[get_pins X]`` / ``[get_ports X]``, and ``[all_inputs]`` /
+as a bare name, ``-min``/``-max``, ``-reference_pin`` as a bare name,
+``[get_pins instance/PIN]`` or ``[get_ports port]``, and ``[all_inputs]`` /
 ``[all_outputs]``, ``[get_ports X]`` or a bare port as the target) and
 ``set_clock_uncertainty`` (``-setup``/``-hold``, optional ``[get_clocks X]``).
 Anything else -- other commands, or a checked command in a form outside this
@@ -172,10 +172,16 @@ def _parse_uncertainty(
     }
 
 
-def _pin_name(token: str) -> str:
-    """``X`` of a bare ``X`` or a ``[get_pins X]`` / ``[get_ports X]``
-    getter -- the two forms :data:`_GETTER` admits for ``-reference_pin``."""
-    return token[1:-1].split()[1] if token.startswith("[") else token
+def _pin_name(token: str) -> str | None:
+    """``X`` of a bare ``X``, ``[get_pins X]`` or ``[get_ports X]``; ``None``
+    for a getter that cannot name the object ``X`` spells. A request pin is a
+    top-level port or an ``instance/PIN``, ``get_ports`` finds no instance pin
+    and ``get_pins`` no port: a getter of the other type resolves to nothing in
+    OpenSTA, so it must not compare equal to the request's pin."""
+    if not token.startswith("["):
+        return token
+    getter, name = token[1:-1].split()
+    return name if (getter == "get_pins") == ("/" in name) else None
 
 
 def _parse_delay(
@@ -204,7 +210,10 @@ def _parse_delay(
         "sides": sides,
     }
     if "-reference_pin" in flags:
-        delay["reference_pin"] = _pin_name(str(flags["-reference_pin"]))
+        pin = _pin_name(str(flags["-reference_pin"]))
+        if pin is None:
+            return None
+        delay["reference_pin"] = pin
     return delay
 
 

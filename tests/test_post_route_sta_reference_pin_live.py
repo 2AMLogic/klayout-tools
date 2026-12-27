@@ -157,6 +157,58 @@ def test_live_reference_pin_the_engine_would_not_time_is_refused(tmp_path, pin):
 
 
 @_LIVE_ONLY
+def test_live_forwarded_clock_output_port_is_a_reference_pin(tmp_path):
+    """An output port on a clock-tree net carries the clock's arrival, the
+    same as the register pin beside it on that net."""
+    routed = _CAPTURES["defs"]["buffered"]
+    for old, new in (
+        ("PINS 6 ;", "PINS 7 ;\n    - clkout + NET c3 + DIRECTION OUTPUT ;"),
+        ("- c3 ( ff1 CLK )", "- c3 ( PIN clkout ) ( ff1 CLK )"),
+    ):
+        assert old in routed
+        routed = routed.replace(old, new)
+    runs = {
+        pin: _live(
+            tmp_path,
+            f"forwarded_{index}",
+            "forwarded",
+            {"defs": {"forwarded": routed}},
+            _buffered(**_with(pin)),
+        )
+        for index, pin in enumerate(("ff1/CLK", "clkout"))
+    }
+    for port, check in (("d1", "hold"), ("q1", "setup")):
+        assert _shift(runs["clkout"], runs["ff1/CLK"], port, check) == pytest.approx(
+            0.0, abs=2e-5
+        )
+
+
+@_LIVE_ONLY
+def test_live_data_port_sharing_a_generated_clock_name_is_refused(tmp_path):
+    """The generated clock ``d2`` (at ``b2/X``) does not reach the input
+    port ``d2``: naming the port would leave ``d1`` untimed, while a pin of
+    the generated tree times it."""
+    divided = {
+        "generated_clocks": [
+            {"name": "d2", "source": "clk", "pin": "b2/X", "divide_by": 2}
+        ]
+    }
+
+    def run(name, pin):
+        entry = {**_ENTRY, "clock": "d2", "reference_pin": pin}
+        constraints = _buffered(**divided, input_delays={"d1": entry})
+        return _live(tmp_path, name, "buffered", _CAPTURES, constraints)
+
+    with pytest.raises(
+        PostRouteStaError, match="'d2' is not on the network of clock 'd2'"
+    ):
+        run("namesake", "d2")
+    paths = run("tree", "ff1/CLK")["port_paths"]["d1"]
+    assert paths["setup"]["slack_ns"] is not None
+    assert paths["hold"]["slack_ns"] is not None
+
+
+@_LIVE_ONLY
 def test_live_reference_pin_must_sit_on_the_entry_clocks_network(tmp_path):
     """The two-clock design: ``d1`` is captured by ``clk_a``, so a pin on
     ``clk_b``'s tree is refused for the default clock; an entry naming

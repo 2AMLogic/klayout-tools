@@ -71,7 +71,7 @@ def add_sta_parser(
             "clock it is relative to via an optional `clock` key (issue #7399) -- "
             "e.g. a data pin against a secondary strobe clock -- defaulting to the "
             "primary clock. With `constraints.propagated_clock: true`, an entry may "
-            "also name `reference_pin`, a clock-tree pin or the clock source port "
+            "also name `reference_pin`, a pin or output port the clock reaches "
             "whose propagated clock arrival is added to its delay (issue #11037). "
             "An optional `spef` path feeds a caller-supplied SPEF "
             "(e.g. from `klt extract --parasitics`) in via `read_spef`, with the same "

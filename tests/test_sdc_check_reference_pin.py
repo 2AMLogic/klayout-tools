@@ -48,10 +48,20 @@ _PIN_LINES = (
 
 
 @pytest.mark.parametrize(
-    "form", ["ff1/CLK", "[get_pins ff1/CLK]", "[get_ports ff1/CLK]"]
+    ("form", "pin"),
+    [
+        ("ff1/CLK", "ff1/CLK"),
+        ("[get_pins ff1/CLK]", "ff1/CLK"),
+        ("clk", "clk"),
+        ("[get_ports clk]", "clk"),
+    ],
 )
-def test_sdc_reference_pin_agreeing_with_the_entry_is_match(tmp_path, form):
-    out = _drift(tmp_path, _BASE_SDC + _PIN_LINES % (form, form))
+def test_sdc_reference_pin_agreeing_with_the_entry_is_match(tmp_path, form, pin):
+    out = _drift(
+        tmp_path,
+        _BASE_SDC + _PIN_LINES % (form, form),
+        input_delays={"d0": {**_ENTRY, "reference_pin": pin}},
+    )
     assert (out["status"], out["mismatches"], "not_compared" in out) == (
         "match",
         [],
@@ -60,7 +70,7 @@ def test_sdc_reference_pin_agreeing_with_the_entry_is_match(tmp_path, form):
 
 
 def test_reader_keeps_the_reference_pin_name():
-    for form in ("ff1/CLK", "[get_pins ff1/CLK]", "[get_ports ff1/CLK]"):
+    for form in ("ff1/CLK", "[get_pins ff1/CLK]"):
         line = f"set_output_delay 0.4 -clock clk -reference_pin {form} [get_ports q0]"
         (command,) = parse_sdc(line)[0]
         assert command["reference_pin"] == "ff1/CLK"
@@ -122,6 +132,10 @@ def test_a_scalar_request_drifts_against_a_reference_pin_on_all_inputs(tmp_path)
         "set_input_delay 0.5 -clock clk -reference_pin [get_pins a b] [get_ports d0]",
         "set_input_delay 0.5 -clock clk -reference_pin {ff1/CLK} [get_ports d0]",
         "set_output_delay 0.5 -clock clk -reference_pin",
+        # A getter of the other object type resolves to nothing in OpenSTA.
+        "set_input_delay 0.5 -clock clk -reference_pin [get_ports ff1/CLK] "
+        "[get_ports d0]",
+        "set_input_delay 0.5 -clock clk -reference_pin [get_pins clk] [get_ports d0]",
     ],
 )
 def test_an_unreadable_reference_pin_is_not_compared_never_match(tmp_path, line):
@@ -135,6 +149,25 @@ def test_an_unreadable_reference_pin_is_not_compared_never_match(tmp_path, line)
     ]
     assert out["unchecked"][0]["reason"] == reason
     assert out["unchecked_supported_count"] == 1
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        # No literal -reference_pin on the unread line.
+        "set_input_delay 0.5 -clock [get_clocks clk] [get_ports d0]",
+        "set_input_delay 0.5 -clock clk -reference_pin [get_ports ff1/CLK] "
+        "[get_ports d0]",
+    ],
+)
+def test_a_reference_pin_no_readable_line_establishes_is_drift(tmp_path, line):
+    """An unread line may supply the values, but nothing compared the pin."""
+    out = _drift(tmp_path, _BASE_SDC + line + "\n")
+    assert out["status"] == "drift"
+    assert [
+        (m["subject"], m["bound"], m["sdc_value"], m["request_reference_pin"])
+        for m in out["mismatches"]
+    ] == [("d0", "min", None, "ff1/CLK"), ("d0", "max", None, "ff1/CLK")]
 
 
 def test_unreadable_reference_pin_keeps_missing_secondary_clock_uncertainty(tmp_path):
@@ -152,7 +185,12 @@ def test_unreadable_reference_pin_keeps_missing_secondary_clock_uncertainty(tmp_
     assert out["status"] == "drift"
     (unread,) = out["not_compared"]
     assert (unread["command"], unread["line"]) == ("set_input_delay", 4)
-    assert out["mismatches"] == [
+    # The entry's two referenced bounds, then the uncertainty no line covers.
+    assert [m.get("request_reference_pin") for m in out["mismatches"][:2]] == [
+        "ff1/CLK",
+        "ff1/CLK",
+    ]
+    assert out["mismatches"][2:] == [
         {
             "command": "set_clock_uncertainty",
             "subject": "aux",

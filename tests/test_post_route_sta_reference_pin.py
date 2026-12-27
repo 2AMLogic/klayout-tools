@@ -266,7 +266,8 @@ def test_reference_pin_follows_the_entry_clock_and_escapes_bus_bits(
         "[dict get $klt_ports_by_name d\\[0\\]]"
     ) in lines
     assert "foreach klt_ref_name [list u/a\\[0\\]] {" in lines
-    assert "foreach klt_ref_clock [list dqs] {" in lines
+    # The check row carries the entry's own clock, not the primary.
+    assert any("[list input d\\[0\\] dqs u/a\\[0\\]]" in line for line in lines)
 
 
 def test_the_check_runs_after_every_delay_line_and_before_every_report(
@@ -298,8 +299,9 @@ def test_the_check_runs_after_every_delay_line_and_before_every_report(
     check = lines.index(f'puts "{reference_pin._CHECK_BEGIN}"')
     assert resolve < min(delays)
     assert max(delays) < check < min(reports)
-    # One tree enumeration per distinct reference clock, here the primary.
-    assert "foreach klt_ref_clock [list clk] {" in lines
+    # The clocks that reach the pin are read after the last delay line only.
+    query = [i for i, line in enumerate(lines) if "$klt_ref_pin clocks]" in line]
+    assert query and max(delays) < min(query) < check
 
 
 def test_every_corner_session_resolves_and_checks(tmp_path, monkeypatch):
@@ -313,7 +315,7 @@ def test_every_corner_session_resolves_and_checks(tmp_path, monkeypatch):
     for corner in ("tt_025C_1v80", "ss_100C_1v60"):
         lines = _script_lines(tmp_path, f"sta_top__{corner}.tcl")
         assert _D1_MIN in lines and _D1_MAX in lines, corner
-        assert any("sta::find_clk_nets" in line for line in lines), corner
+        assert any("$klt_ref_pin clocks]" in line for line in lines), corner
 
 
 @pytest.mark.parametrize(

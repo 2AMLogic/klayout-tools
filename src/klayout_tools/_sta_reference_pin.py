@@ -22,19 +22,24 @@ on the pinned build:
 
 - ``sta::find_pin <name>`` is an exact hierarchical lookup, never a
   pattern, and returns the null handle ``NULL`` for a miss.
-- ``sta::find_clk_nets [get_clocks C]`` lists the nets of clock ``C``'s own
-  tree; with ``sta::Pin_net`` and ``sta::db_net_to_sta`` both sides are
-  comparable ``Net`` handles.
-- A pin carries an arrival of ``C`` exactly when it is ``C``'s own source
-  port (which adds no latency) or its net is one of ``C``'s tree nets and
-  it is not a clock source pin (``sta::is_clock_src``: a generated clock's
-  target, which the engine never times an arrival at).
+- ``get_property <pin> clocks`` lists the clocks whose own tree reaches
+  that pin, on an instance pin and on the pin of a top-level port alike
+  (a data pin has none, before and after timing; ``clock_domains`` is the
+  data-arrival property). The port object ``get_ports`` returns has no such
+  property, so the check takes the pin from ``sta::find_pin``.
+- A pin carries an arrival of ``C`` exactly when ``C`` is in that list and
+  the pin is either ``C``'s own source port (which adds no latency) or no
+  clock source at all (``sta::is_clock_src``: a generated clock's target,
+  which the engine never times an arrival at). So a forwarded-clock output
+  port qualifies, and a data port that shares its name with a generated
+  clock does not.
 - The check must run **after** the ``set_*_delay -reference_pin`` lines:
   the engine registers a delay's reference pin when it first enumerates
   the clock network, and a query that triggers that enumeration earlier
-  (the ``find_clk_nets`` / ``is_clock`` family) makes the delay silently
+  (verified for the ``find_clk_nets`` / ``is_clock`` family, so the
+  ``clocks`` property is read afterwards too) makes the delay silently
   untimed. Only ``sta::find_pin``, which the object lookup needs before
-  the lines are emitted, is safe to call beforehand.
+  the lines are emitted, is called beforehand.
 
 Split out of ``post_route_sta.py`` (per-file size ratchet); validation
 raises the shared ``PostRouteStaError``.
@@ -76,10 +81,6 @@ _CHECK_EXIT_CODE = 3
 #: used a reference pin.
 ECHO_KEY = "io_delay_reference_pins"
 _ROW_TAG = "REF"
-
-#: Sentinel a clock's net list carries when the engine could not enumerate
-#: it: every entry on that clock is then rejected, never waved through.
-_UNCHECKED = "KLT_REF_UNCHECKED"
 _FLATTEN = "[string map [list \\n { } \\t { }]"
 
 
@@ -239,22 +240,18 @@ def resolve_lines(
 #: when the engine times that clock's arrival there.
 _PROBLEM_PROC = [
     "proc klt_ref_problem {klt_ref_name klt_ref_clock} {",
-    "    global klt_ports_by_name klt_ref_pins klt_ref_nets",
-    "    if {[dict exists $klt_ports_by_name $klt_ref_name]} {",
-    "        if {$klt_ref_name ne $klt_ref_clock} {",
-    "            return [list port_not_source {}]",
-    "        }",
-    "        return {{} {}}",
-    "    }",
-    "    set klt_ref_clknets [dict get $klt_ref_nets $klt_ref_clock]",
-    f'    if {{[lindex $klt_ref_clknets 0] eq "{_UNCHECKED}"}} {{',
-    "        return [list check_failed [lindex $klt_ref_clknets 1]]",
-    "    }",
+    "    global klt_ports_by_name",
     "    if {[catch {",
-    "        set klt_ref_net [sta::Pin_net [dict get $klt_ref_pins $klt_ref_name]]",
-    "        if {[lsearch -exact $klt_ref_clknets $klt_ref_net] < 0} {",
+    "        set klt_ref_pin [sta::find_pin $klt_ref_name]",
+    "        set klt_ref_clocks {}",
+    "        foreach klt_ref_obj [get_property $klt_ref_pin clocks] {",
+    "            lappend klt_ref_clocks [get_full_name $klt_ref_obj]",
+    "        }",
+    "        if {[lsearch -exact $klt_ref_clocks $klt_ref_clock] < 0} {",
     "            set klt_ref_code off_network",
-    "        } elseif {[sta::is_clock_src [dict get $klt_ref_pins $klt_ref_name]]} {",
+    "        } elseif {[sta::is_clock_src $klt_ref_pin] "
+    "&& !([dict exists $klt_ports_by_name $klt_ref_name] "
+    "&& $klt_ref_name eq $klt_ref_clock)} {",
     "            set klt_ref_code clock_source",
     "        }",
     "    } klt_ref_msg]} {",
@@ -272,33 +269,17 @@ def check_lines(
     input_delays: IoDelayMap | None, output_delays: IoDelayMap | None, clock_port: str
 ) -> list[str]:
     """The in-session check of every reference pin, emitted **after all
-    delay lines** (see the module docstring) and before any report: one
-    ``lsearch`` per entry against the tree nets of the entry's own clock,
-    plus the source-port and clock-source rules. A rejected entry is a row
-    of this block and the session exits with :data:`_CHECK_EXIT_CODE`, so a
-    port the engine would leave untimed is never reported as timed. An
-    engine that cannot answer is never waved through: its entries are
-    rejected too. No lines without entries."""
+    delay lines** (see the module docstring) and before any report: the
+    entry's clock must be among the clocks that reach the resolved pin, plus
+    the clock-source rule. A rejected entry is a row of this block and the
+    session exits with :data:`_CHECK_EXIT_CODE`, so a port the engine would
+    leave untimed is never reported as timed. An engine that cannot answer is
+    never waved through: its entries are rejected too. No lines without
+    entries."""
     entries = reference_entries(input_delays, output_delays, clock_port)
     if not entries:
         return []
-    clocks = " ".join(
-        _tcl_literal(clock) for clock in dict.fromkeys(e.clock for e in entries)
-    )
     return [
-        "set klt_ref_nets [dict create]",
-        f"foreach klt_ref_clock [list {clocks}] {{",
-        "    set klt_ref_clknets {}",
-        "    if {[catch {",
-        "        foreach klt_ref_netobj "
-        "[sta::find_clk_nets [get_clocks $klt_ref_clock]] {",
-        "            lappend klt_ref_clknets [sta::db_net_to_sta $klt_ref_netobj]",
-        "        }",
-        "    } klt_ref_msg]} {",
-        f"        set klt_ref_clknets [list {_UNCHECKED} $klt_ref_msg]",
-        "    }",
-        "    dict set klt_ref_nets $klt_ref_clock $klt_ref_clknets",
-        "}",
         *_PROBLEM_PROC,
         "set klt_ref_errors {}",
         "foreach {klt_ref_side klt_ref_port klt_ref_clock klt_ref_name} "
@@ -341,14 +322,11 @@ def _field(side: str, port: str) -> str:
 
 
 _PROBLEMS = {
-    "port_not_source": (
-        "is a top-level port, but not the source port of clock '{clock}' -- "
-        "only the clock's own source port may be named (it adds no latency)"
-    ),
     "off_network": (
         "is not on the network of clock '{clock}' -- OpenSTA would leave "
         "the port untimed without a warning; name a register clock pin, a "
-        "clock-tree pin or the clock's own source port"
+        "clock-tree pin, a forwarded-clock output port or the clock's own "
+        "source port"
     ),
     "clock_source": (
         "is the target pin of a generated clock -- OpenSTA times no "

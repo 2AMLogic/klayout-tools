@@ -192,6 +192,20 @@ def test_invalid_maps_are_this_verb_s_request_errors(extra, message):
     assert type(exc.value) is PlaceAndRouteError
 
 
+@pytest.mark.parametrize("field", ["input_delays", "output_delays"])
+@pytest.mark.parametrize("pin", ["missing/PIN", "clk_slow", 1])
+def test_klt_sta_s_reference_pin_is_refused_by_name(field, pin):
+    """No stage script emits ``-reference_pin`` (issue #11037), so the key is
+    a request error rather than a pin echoed as applied."""
+    entry = {"min_ns": 0.5, "reference_pin": pin}
+    with pytest.raises(
+        PlaceAndRouteError,
+        match=rf"{field}\['data'\]\.reference_pin is not supported by klt "
+        "place-and-route",
+    ):
+        _mapped(**{field: {"data": entry}})
+
+
 def test_negative_bounds_are_accepted_as_in_klt_sta():
     entry = {"min_ns": -0.5, "max_ns": -0.2}
     assert _mapped(output_delays={"q": entry}).output_delays == {
