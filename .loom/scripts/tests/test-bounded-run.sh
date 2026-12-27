@@ -151,6 +151,9 @@ for MODE in native portable; do
     assert_eq "hello" "$out" "[$MODE] stdout of a fast command is forwarded"
     assert_eq "0" "$rc" "[$MODE] exit 0 of a fast command is forwarded"
 
+    out="$(bounded_run 5 cat <<< 'probe input')"
+    assert_eq "probe input" "$out" "[$MODE] stdin reaches a command inside a substitution"
+
     bounded_run 5 bash -c 'exit 7' >/dev/null 2>&1; rc=$?
     assert_eq "7" "$rc" "[$MODE] non-zero exit code is forwarded verbatim (not normalized)"
 

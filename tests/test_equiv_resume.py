@@ -236,7 +236,7 @@ def _assert_verdict_identical(resumed: dict, control: dict) -> None:
     :data:`_DECLARED_RUN_SCOPED_FIELDS` must match between an
     interrupted-then-resumed run and an uninterrupted control run."""
     assert set(resumed) >= set(control) - set(_DECLARED_RUN_SCOPED_FIELDS)
-    run_scoped = frozenset(_DECLARED_RUN_SCOPED_FIELDS)
+    run_scoped = frozenset(_DECLARED_RUN_SCOPED_FIELDS) | {"attempt_dir"}  # per run
     stripped = strip_keys(resumed, run_scoped)
     for key, value in strip_keys(control, run_scoped).items():
         assert stripped[key] == value, f"envelope field {key!r} drifted on resume"

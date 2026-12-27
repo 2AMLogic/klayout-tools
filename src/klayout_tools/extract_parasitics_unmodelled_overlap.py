@@ -289,9 +289,9 @@ def compute_unmodelled_overlaps(
     (so under ``--parasitics-net`` only a measured net can be a plate, while
     *any* drawn conductor still shields), ``net_ids`` its cluster id and
     ``net_names`` its identity name; ``drawn`` is Pass 1's per-role whole-
-    layout regions keyed ``"metal<i>"`` (:func:`klayout_tools.
-    extract_parasitics._role_drawn_regions`). An empty ``drawn`` -- no
-    ``layout``/``top_cell`` -- yields both fields empty: with no view of
+    layout regions keyed ``"metal<i>"``, from :func:`klayout_tools.
+    extract_parasitics_drawn._role_drawn_regions`. An empty ``drawn`` --
+    no ``layout``/``top_cell`` -- yields both fields empty: with no view of
     what lies between two levels there is no honest finding to make.
 
     Returns:
