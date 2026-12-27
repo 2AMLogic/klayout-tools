@@ -7,7 +7,8 @@
   The run now exits `1` with `error.code: "short_drawing_record"` and writes
   nothing. `error.short_drawing_records` names each record and the line
   xschem discarded with it (`schematic`, `line`, `record`, `discarded_line`,
-  `discarded`), in the top sheet or in a subcircuit's schematic. A short
+  `discarded`), in the top sheet or in a subcircuit's schematic, including a
+  short record inside an embedded symbol's definition. A short
   record that stops on its own line, such as `T {note} 0 0 0 0 0.4 {}`, still
   generates. If the exporter omits its configured layer count and its warnings
   leave the boundary ambiguous, the error is `xschem_layer_count_unavailable`.

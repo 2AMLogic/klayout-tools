@@ -95,7 +95,7 @@ _DOUBLE_RE = _double_re(platform.libc_ver()[0] == "glibc")
 # layer number checked against the configured layer count, and ``p`` a
 # polygon's point count, which that many pairs of doubles follow. A comment
 # (``#``) and a floater (``F``) read only the rest of their own line.
-# Callers handle embedded symbols before passing records to the reader.
+# Callers handle ``[`` and ``]`` before passing records to the reader.
 RECORD_SHAPES: dict[bytes, str] = {
     **dict.fromkeys((b"v", b"E", b"S", b"V", b"K", b"G"), "s"),
     **dict.fromkeys((b"#", b"F"), ""),
@@ -182,6 +182,9 @@ class RecordReader:
         self.consumed: tuple[int, int] | None = None
         self.failure: NumberFailure | None = None
         self.layer_end: int | None = None
+        #: The record's first string, when xschem stores one: for ``C``, the
+        #: symbol reference.
+        self.name: bytes | None = None
 
     def string(self, *, ends_record_if_empty: bool) -> bool:
         """Read the next braced string. Return whether more fields follow."""
@@ -195,7 +198,10 @@ class RecordReader:
             self.pos = len(self.data)
             return False
         self.pos = closed
-        return not (ends_record_if_empty and _EMPTY_STRING_RE.match(self.data, brace))
+        empty = _EMPTY_STRING_RE.match(self.data, brace) is not None
+        if self.name is None and not empty:
+            self.name = self.data[brace:closed]
+        return not (ends_record_if_empty and empty)
 
     def number(self, step: str) -> re.Match[bytes] | None:
         pattern = _DOUBLE_RE if step == "f" else _INT_RE
@@ -243,9 +249,18 @@ def _integer(match: re.Match[bytes]) -> int:
 
 
 def read_record(
-    data: bytes, tag: re.Match[bytes], layer_count: int | None
+    data: bytes,
+    tag: re.Match[bytes],
+    layer_count: int | None,
+    *,
+    embedded: bool = False,
 ) -> RecordReader:
-    """Follow one record. The cursor stops before the trailing line break."""
+    """Follow one record. The cursor stops before the trailing line break.
+
+    ``embedded`` follows ``load_sym_def()``, which reads an embedded symbol's
+    definition and differs for a polygon with a bad point: it warns and still
+    reads the string, searching for the next ``{`` wherever it is.
+    """
     reader = RecordReader(data, tag.end())
     kind = tag.group()
     if kind in RECORD_SHAPES:
@@ -254,6 +269,9 @@ def read_record(
                 if not reader.string(ends_record_if_empty=step == "r"):
                     break
             elif reader.number(step) is None:
+                if embedded and kind == b"P" and reader.failure is not None:
+                    reader.pos = reader.failure.after
+                    reader.string(ends_record_if_empty=False)
                 break
     else:
         # xschem puts an opening brace back and reads it as a string.

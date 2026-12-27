@@ -772,6 +772,15 @@ which publishes no file. It is on by default; there is no flag.
 | `discarded_line` | integer | The line xschem stopped on. |
 | `discarded` | string | What it discarded there, in the same form. |
 
+A symbol embedded in a sheet (`[` ... `]`) is followed as xschem reads it.
+The first time xschem meets the symbol it reads the definition record by
+record: a `]` inside a string does not close it, and a short record there is
+reported like any other. That includes a wire or an instance, which no other
+check sees there. If the short record discards the `]`, the sheet's later
+instances are read as part of the symbol and are missing from the netlist.
+When the symbol is already loaded, xschem skips the definition a line at a
+time, to the first line that starts with `]`, and reads none of its records.
+
 The warning decides whether a record was dropped, and it cannot say which
 record, nor whether a line went with it: `T {note} 0 0 0 0 0.4 {}` prints the
 same warning, but xschem stops on the record's own line and the instance

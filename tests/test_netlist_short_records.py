@@ -84,6 +84,37 @@ _ISSUE_RECORDS = {
     "text": "T {note} 0 0 0 0 0.4",
 }
 
+#: A property with a ``]`` that starts a line. It does not end a definition
+#: that xschem reads record by record.
+BRACKET_TEXT = (
+    'T {note} 0 0 0 0 0.4 0.4 {descr="Example array [\n  1\n]\nGeneral notes"}\n'
+)
+
+
+def _embedded(last: str = "", name: str = "R0") -> str:
+    """A resistor whose symbol is embedded in the sheet, with ``last`` as the
+    final record of the definition: 12 lines, plus those of ``last``."""
+    return (
+        f"C {{embed.sym}} 200 0 0 0 {{name={name} value=3k m=1 embed=true}}\n[\n"
+        "v {xschem version=3.4.7 file_version=1.2}\n"
+        'K {type=resistor format="@name @pinlist @value"'
+        ' template="name=R0 value=3k"}\n'
+        "B 5 -2.5 -32.5 2.5 -27.5 {name=P dir=inout}\n"
+        "B 5 -2.5 27.5 2.5 32.5 {name=M dir=inout}\n"
+        f"{last}]\n"
+    )
+
+
+#: One short record of each kind ``load_sym_def()`` reads. As the last record
+#: of an embedded definition, it takes the ``]`` with it.
+_EMBEDDED_RECORDS = {
+    **_ISSUE_RECORDS,
+    "wire": "N 0 0 10",
+    "instance": "C {devices/res.sym} 0 0",
+    "no-layer": "L",
+}
+
+
 CASES: dict[str, Case] = {
     **{
         f"short-{kind}": Case(_then_resistors(record), [(7, 8)], {"R1"})
@@ -126,6 +157,27 @@ CASES: dict[str, Case] = {
     ),
     "after-an-embedded-symbol": Case(
         f"[\nG {{}}\nL 4 0 0 10 0 {{}}\n]\n{LINE}\n{R1}\n{R2}\n", [(11, 12)], {"R1"}
+    ),
+    # The definition is read record by record, so the string is read whole.
+    "bracket-in-an-embedded-string": Case(
+        _embedded(BRACKET_TEXT) + _then_resistors(LINE), [(18, 19)], {"R1"}
+    ),
+    # The discarded ``]`` leaves xschem in the definition: both are lost.
+    **{
+        f"embedded-short-{kind}": Case(
+            _embedded(f"{record}\n") + f"{R1}\n{R2}\n", [(13, 14)], {"R1", "R2"}
+        )
+        for kind, record in _EMBEDDED_RECORDS.items()
+    },
+    "embedded-polygon-with-its-braces": Case(
+        _embedded("P 4 2 0 0 10\n{}\n") + f"{R1}\n{R2}\n", [], set()
+    ),
+    "embedded-short-on-its-own-line": Case(
+        _embedded(f"{CONTROL}\n") + f"{R1}\n{R2}\n", [], set()
+    ),
+    # A loaded symbol's definition is skipped by lines, records and all.
+    "embedded-again-is-not-read": Case(
+        _embedded() + _embedded(f"{LINE}\n", "R9") + f"{R1}\n{R2}\n", [], set()
     ),
     "after-a-wire": Case(f"N 0 0 10 0 {{}}\n{LINE}\n{R1}\n{R2}\n", [(8, 9)], {"R1"}),
     # glibc keeps the start of ``inf``/``nan`` it read for the missing number,

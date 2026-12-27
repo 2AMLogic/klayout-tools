@@ -27,6 +27,7 @@ from klayout_tools.netlist_dropped_wires import INCOMPLETE_WIRE_RECORD_CODE
 from klayout_tools.netlist_record_braces import RECORD_WITHOUT_BRACES_CODE
 from klayout_tools.netlist_symbol_content import EMPTY_SYMBOL_CODE
 from test_netlist_short_records import (
+    BRACKET_TEXT,
     CASES,
     CONTROL,
     CONTROL_CARDS,
@@ -36,6 +37,7 @@ from test_netlist_short_records import (
     LINE_WARNING,
     R1,
     R2,
+    _embedded,
     _schematic,
     _then_resistors,
 )
@@ -181,6 +183,68 @@ def test_generate_and_check_reject_the_deck_missing_r1(
     assert error["code"] == "short_drawing_record"
     assert error["short_drawing_records"] == [finding]
     assert not fresh.exists()
+
+
+def test_a_bracket_in_an_embedded_string_does_not_end_the_scan(
+    tmp_path, rcfile, capsys, monkeypatch
+):
+    text = HEADER + _embedded(BRACKET_TEXT) + _then_resistors(LINE)
+    schematic = _schematic(tmp_path, text)
+    output = tmp_path / "block.spice"
+    finding = {
+        "schematic": schematic,
+        "line": 18,
+        "record": LINE,
+        "discarded_line": 19,
+        "discarded": R1,
+    }
+    with monkeypatch.context() as patch:
+        _without_the_gate(patch)
+        assert main(_argv(schematic, output, rcfile)) == 0
+        assert [card.split()[0] for card in _cards(output)] == ["R0", "R2"]
+        capsys.readouterr()
+        assert main(_argv(schematic, output, rcfile, "--check")) == 0
+        assert json.loads(capsys.readouterr().out)["status"] == "match"
+    before = output.read_bytes()
+
+    fresh = tmp_path / "new.spice"
+    for argv in (
+        _argv(schematic, output, rcfile, "--check"),
+        _argv(schematic, fresh, rcfile),
+    ):
+        assert main(argv) == 1
+        error = json.loads(capsys.readouterr().err)["error"]
+        assert error["code"] == "short_drawing_record"
+        assert error["short_drawing_records"] == [finding]
+    assert output.read_bytes() == before
+    assert not fresh.exists()
+
+
+@pytest.mark.parametrize("name", ["embed.sym", "other.sym"])
+def test_a_subcircuit_sheet_skips_a_symbol_the_top_sheet_loaded(
+    tmp_path, rcfile, monkeypatch, name
+):
+    """xschem keeps the top sheet's symbols while it reads a subcircuit's
+    sheet, so there the same embedded definition is skipped by lines."""
+    _schematic(tmp_path, _CHILD_SYMBOL, "child.sym")
+    definition = _embedded(f"{LINE}\n").replace("embed.sym", name)
+    _schematic(tmp_path, HEADER + definition + f"{R1}\n{R2}\n", "child.sch")
+    top = _schematic(
+        tmp_path, HEADER + _embedded() + "C {child.sym} 0 0 0 0 {name=x1}\n"
+    )
+    with monkeypatch.context() as patch:
+        _without_the_gate(patch)
+        run_netlist(top, str(tmp_path / "deck.spice"), rcfile=rcfile)
+    cards = [card.split()[0] for card in _cards(tmp_path / "deck.spice")]
+
+    if name == "embed.sym":
+        assert sorted(cards) == ["R0", "R0", "R1", "R2"]
+        run_netlist(top, str(tmp_path / "block.spice"), rcfile=rcfile)
+    else:
+        assert sorted(cards) == ["R0", "R0"]
+        with pytest.raises(NetlistError) as excinfo:
+            run_netlist(top, str(tmp_path / "block.spice"), rcfile=rcfile)
+        assert excinfo.value.code == "short_drawing_record"
 
 
 def test_comment_before_short_line_prevents_split_publication(tmp_path, rcfile):

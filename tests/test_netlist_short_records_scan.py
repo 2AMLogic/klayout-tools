@@ -21,6 +21,7 @@ from test_netlist_short_records import (
     LINE_WARNING,
     R1,
     R2,
+    _embedded,
     _then_resistors,
 )
 
@@ -95,11 +96,29 @@ def test_a_large_polygon_point_count_is_followed_not_looped_through():
     assert data[:resume].endswith(R1.encode())
 
 
-@pytest.mark.parametrize("kind", sorted(short_records._REPORTS))
-def test_every_number_of_a_reported_record_has_its_report(kind):
+def test_a_symbol_loaded_by_an_earlier_sheet_is_skipped_by_lines():
+    """``loaded`` carries the symbols of the sheets read so far, and gains
+    this sheet's."""
+    data = (_embedded(f"{LINE}\n") + f"{R1}\n").encode("utf-8")
+    loaded: set[bytes | None] = set()
+
+    assert len(_short_records(data, loaded=loaded)) == 1
+    assert b"{embed.sym}" in loaded
+    assert _short_records(data, loaded=loaded) == []
+
+
+@pytest.mark.parametrize(
+    ("table", "kind"),
+    [
+        (table, kind)
+        for table in (short_records._REPORTS, short_records._EMBEDDED_REPORTS)
+        for kind in sorted(table)
+    ],
+)
+def test_every_number_of_a_reported_record_has_its_report(table, kind):
     """A record is reported only through the report its failure prints, so
     each of its number steps has to name one. A step without an entry could
     never be attributed, and its record would be lost in silence."""
     steps = set(RECORD_SHAPES[kind]) & set("lpdf")
 
-    assert steps <= short_records._REPORTS[kind].keys()
+    assert steps <= table[kind].keys()

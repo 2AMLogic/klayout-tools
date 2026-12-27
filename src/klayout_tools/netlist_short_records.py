@@ -13,13 +13,21 @@ the closing attributes of ``T {note} 0 0 0 0 0.4 {}`` and keeps the next
 instance. Match the warning to the failed field and check its location
 using the same record reader as the missing-braces gate.
 
+A symbol embedded in a sheet (``[`` ... ``]``) is read one of two ways. The
+first time xschem meets the symbol, ``load_sym_def()`` reads the definition
+record by record, so a ``]`` inside a string does not close it, and a short
+record there can discard the ``]`` line, after which the sheet's instances
+are read as part of the symbol. Once the symbol is loaded, xschem skips a
+definition a line at a time to the first line that starts with ``]``.
+
 Kept out of :mod:`klayout_tools.netlist_diagnostics`, whose gates read the
 export or xschem's output alone.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import re
+from collections.abc import Iterable, Iterator
 from typing import Any
 
 from .netlist_export import NetlistError
@@ -68,9 +76,36 @@ _REPORTS: dict[bytes, dict[str, str]] = {
         "f": "WARNING:  missing fields for TEXT object, ignoring",
     },
 }
+#: The same for a record of an embedded symbol's definition, which
+#: ``load_sym_def()`` reads and reports in its own words. It reads wires and
+#: instances there too, and no other gate of ``klt netlist`` sees them.
+_SYM = "l_s_d(): "
+_SYM_LINE = _SYM + "WARNING:  missing fields for LINE object, ignoring"
+_SYM_POLYGON = _SYM + "WARNING: missing fields for POLYGON object, ignoring"
+_SYM_TEXT = _SYM + "WARNING:  missing fields for Text object, ignoring"
+_SYM_INSTANCE = _SYM + "WARNING: missing fields for COMPONENT object, ignoring"
+_EMBEDDED_REPORTS: dict[bytes, dict[str, str]] = {
+    b"L": {"l": _SYM + "WARNING: wrong or missing line layer", "f": _SYM_LINE},
+    b"B": {"l": _SYM + "WARNING: wrong or missing box layer", "f": _SYM_LINE},
+    b"A": {
+        "l": _SYM + "Wrong or missing arc layer",
+        "f": _SYM + "WARNING: missing fields for ARC object, ignoring",
+    },
+    b"P": {
+        "l": _SYM_POLYGON,
+        "p": _SYM_POLYGON,
+        "f": _SYM + "WARNING: missing fields for POLYGON object",
+    },
+    b"T": {"d": _SYM_TEXT, "f": _SYM_TEXT},
+    b"N": {"f": _SYM_LINE},
+    b"C": {"d": _SYM_INSTANCE, "f": _SYM_INSTANCE},
+}
 #: Every report above, once each.
 _ALL_REPORTS = frozenset(
-    report for reports in _REPORTS.values() for report in reports.values()
+    report
+    for table in (_REPORTS, _EMBEDDED_REPORTS)
+    for reports in table.values()
+    for report in reports.values()
 )
 
 # Polygon has separate diagnostics for an out-of-range layer and a failed
@@ -81,18 +116,24 @@ _LAYER_REPORTS = {
     b"A": _REPORTS[b"A"]["l"],
     b"P": "WARNING: wrong layer number for POLYGON object, ignoring.",
 }
-_KNOWN_WARNINGS = _ALL_REPORTS.union(_LAYER_REPORTS.values())
+_EMBEDDED_LAYER_REPORTS = {
+    b"L": _EMBEDDED_REPORTS[b"L"]["l"],
+    b"B": _EMBEDDED_REPORTS[b"B"]["l"],
+    b"A": _EMBEDDED_REPORTS[b"A"]["l"],
+    b"P": _SYM + "WARNING: wrong polygon layer",
+}
+_KNOWN_WARNINGS = _ALL_REPORTS.union(
+    _LAYER_REPORTS.values(), _EMBEDDED_LAYER_REPORTS.values()
+)
 
 #: How many records the message and ``error.short_drawing_records`` carry.
 _MAX_REPORTED_RECORDS = 20
 
 
-def _embedded_end(data: bytes, pos: int) -> int:
-    """Where ``read_xschem_file()`` resumes after ``[``: just past the ``]``
-    that closes an embedded symbol, or the end of the file.
-
-    The records in between are the symbol's, not the schematic's. They are
-    skipped a line at a time and not reported.
+def _skip_embedded(data: bytes, pos: int) -> int:
+    """Where xschem resumes when it skips an embedded definition a line at a
+    time: just past the first ``]`` that starts a line, inside a string or
+    not, or the end of the file.
     """
     while (tag := TAG_RE.search(data, pos)) is not None:
         if tag.group() == b"]":
@@ -102,17 +143,19 @@ def _embedded_end(data: bytes, pos: int) -> int:
 
 
 def _resume_without_layer_count(
-    reader: RecordReader, kind: bytes, reports: set[str]
+    reader: RecordReader, kind: bytes, reports: set[str], *, embedded: bool
 ) -> int:
     """Resolve a missing layer-count report if the drawing warnings suffice."""
-    if reader.layer_end is None or _LAYER_REPORTS[kind] not in reports:
+    layer_reports = _EMBEDDED_LAYER_REPORTS if embedded else _LAYER_REPORTS
+    failures = _EMBEDDED_REPORTS if embedded else _REPORTS
+    if reader.layer_end is None or layer_reports[kind] not in reports:
         return reader.pos
     rejected = line_end(reader.data, reader.layer_end)
     if rejected == reader.pos:
         return reader.pos
     # Accepting this layer would have printed a warning xschem never issued.
     # It must have discarded the rest of the header line instead.
-    if reader.failure and _REPORTS[kind][reader.failure.step] not in reports:
+    if reader.failure and failures[kind][reader.failure.step] not in reports:
         return rejected
     raise NetlistError(
         "xschem reported a layer error but did not provide its configured "
@@ -123,8 +166,53 @@ def _resume_without_layer_count(
     )
 
 
+def _discarded_from(reader: RecordReader, kind: bytes, *, embedded: bool) -> int | None:
+    """Where the text a failed record took from a later line starts, or
+    ``None`` when it took none."""
+    assert reader.failure is not None
+    after, landing, step = reader.failure
+    if embedded and kind == b"P" and step == "f":
+        # The string search, not a discard, is what takes the later line.
+        return None if reader.consumed is None else reader.consumed[1]
+    # An empty remainder or a comment discards no subsequent record.
+    if (
+        landing < reader.pos
+        and reader.data[landing : landing + 1] != b"#"
+        and LINE_BREAK_RE.search(reader.data, after, landing)
+    ):
+        return landing
+    return None
+
+
+def _bracket(
+    data: bytes,
+    tag: re.Match[bytes],
+    embedded: bool,
+    instance: bytes | None,
+    loaded: set[bytes | None],
+) -> tuple[int, bool] | None:
+    """For a ``[``, or the ``]`` that closes a definition being read: where
+    xschem resumes, and whether it is then reading a definition. ``None`` for
+    any other tag.
+    """
+    if tag.group() == b"]" and embedded:
+        return line_end(data, tag.end()), False
+    if tag.group() != b"[":
+        return None
+    # load_inst() loads no symbol while the sheet is read, so only an earlier
+    # sheet or definition can have loaded this one.
+    if embedded or instance in loaded:
+        end = _skip_embedded(data, line_end(data, tag.end()))
+        return line_end(data, end), embedded
+    loaded.add(instance)
+    return line_end(data, tag.end()), True
+
+
 def _short_records(
-    data: bytes, layer_count: int | None = None, layer_reports: set[str] | None = None
+    data: bytes,
+    layer_count: int | None = None,
+    layer_reports: set[str] | None = None,
+    loaded: set[bytes | None] | None = None,
 ) -> list[tuple[int, int, int, int, str]]:
     """Each drawing or text record in schematic ``data`` whose numbers ran out
     past a line break, and so made xschem discard the rest of a later line.
@@ -133,31 +221,53 @@ def _short_records(
     string for each: the record runs from ``start`` to ``end``, the text
     xschem discarded with it runs from ``discarded`` to ``resume``, where the
     next record is read, and ``report`` is what xschem prints for it.
+
+    ``loaded`` holds the symbol references xschem has loaded before this
+    sheet, and gains this sheet's.
     """
     found: list[tuple[int, int, int, int, str]] = []
+    loaded = set() if loaded is None else loaded
+    instances: set[bytes | None] = set()
+    instance: bytes | None = None
+    embedded = False
     pos = 0
     while (tag := TAG_RE.search(data, pos)) is not None:
         kind = tag.group()
-        if kind == b"[":
-            pos = line_end(data, _embedded_end(data, line_end(data, tag.end())))
+        bracket = _bracket(data, tag, embedded, instance, loaded)
+        if bracket is not None:
+            pos, embedded = bracket
             continue
-        reader = read_record(data, tag, layer_count)
+        reader = read_record(data, tag, layer_count, embedded=embedded)
         pos = reader.pos
         if layer_reports:
-            pos = _resume_without_layer_count(reader, kind, layer_reports)
+            pos = _resume_without_layer_count(
+                reader, kind, layer_reports, embedded=embedded
+            )
             if pos != reader.pos:
                 continue
-        if kind not in _REPORTS or reader.failure is None:
+        if kind == b"C" and not embedded and reader.failure is None:
+            if reader.name is not None:
+                instance = reader.name
+                instances.add(instance)
+        table = _EMBEDDED_REPORTS if embedded else _REPORTS
+        if kind not in table or reader.failure is None:
             continue
-        after, landing, step = reader.failure
-        # An empty remainder or a comment discards no subsequent record.
-        if (
-            landing < pos
-            and data[landing : landing + 1] != b"#"
-            and LINE_BREAK_RE.search(data, after, landing)
-        ):
-            found.append((tag.start(), after, landing, pos, _REPORTS[kind][step]))
+        discarded = _discarded_from(reader, kind, embedded=embedded)
+        if discarded is not None:
+            after, _, step = reader.failure
+            found.append((tag.start(), after, discarded, pos, table[kind][step]))
+    loaded |= instances
     return found
+
+
+def _reports_on(stderr: str) -> Iterator[str]:
+    """Each known warning on ``stderr``, one for each line: the longest, since
+    an embedded symbol's report can end with a sheet's."""
+    for line in stderr.split("\n"):
+        line = line.removesuffix("\r")
+        matches = [warning for warning in _KNOWN_WARNINGS if line.endswith(warning)]
+        if matches:
+            yield max(matches, key=len)
 
 
 def check_no_short_record(
@@ -186,12 +296,7 @@ def check_no_short_record(
     with the same warning on stderr. So does one that stops at the end of the
     file, or on a comment line.
     """
-    warnings = [
-        warning
-        for line in stderr.split("\n")
-        for warning in _KNOWN_WARNINGS
-        if line.removesuffix("\r").endswith(warning)
-    ]
+    warnings = list(_reports_on(stderr))
     warning_count = sum(warning in _ALL_REPORTS for warning in warnings)
     if not warning_count:
         return
@@ -201,10 +306,11 @@ def check_no_short_record(
     layer_reports = reported if layer_count is None and len(warnings) > 1 else None
     count = 0
     listed: list[dict[str, Any]] = []
+    loaded: set[bytes | None] = set()
     for path, data in schematics(schematic, work_dir, decks):
         found = [
             item
-            for item in _short_records(data, layer_count, layer_reports)
+            for item in _short_records(data, layer_count, layer_reports, loaded)
             if item[4] in reported
         ]
         count += len(found)
@@ -234,8 +340,10 @@ def check_no_short_record(
         )
         + (f"; ... and {more} more" if more else "")
         + ". xschem then ignores the record and the rest of that line, so an "
-        "instance or a wire written there is missing from the netlist and "
-        "nothing was written. Add the missing numbers, or remove the record.",
+        "instance or a wire written there is missing from the netlist (after "
+        "a discarded ']' of an embedded symbol, so are the records that "
+        "follow) and nothing was written. Add the missing numbers, or remove "
+        "the record.",
         code=SHORT_DRAWING_RECORD_CODE,
         details={
             "short_drawing_records": listed,
