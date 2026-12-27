@@ -180,6 +180,49 @@ def _differences(where: str, recorded: Any, expected: Mapping[str, Any]) -> list
     ]
 
 
+def net_correspondence_rows(report: Mapping[str, Any]) -> list[dict[str, Any]] | None:
+    """The correspondence array with its required row fields, if well-formed."""
+    rows = report.get("net_correspondence")
+    if not isinstance(rows, list) or not all(
+        isinstance(row, dict)
+        and {"layout", "reference", "pin"} <= row.keys()
+        and isinstance(row["layout"], (str, type(None)))
+        and isinstance(row["reference"], (str, type(None)))
+        and isinstance(row["pin"], bool)
+        for row in rows
+    ):
+        return None
+    return rows
+
+
+def _correspondence_problems(report: dict[str, Any], omitted: bool) -> list[str]:
+    """Check the collected rows and count against the staged omission mode.
+
+    Batch supports only the klayout engine, whose matched-net tally counts
+    the same pairs as the full correspondence array. Legacy reports have
+    already been upgraded and must satisfy the same invariant.
+    """
+    rows = net_correspondence_rows(report)
+    if rows is None:
+        return ["net_correspondence must be an array of well-formed rows"]
+    count = report.get("net_correspondence_count")
+    if type(count) is not int or count < 0:
+        return [
+            f"net_correspondence_count is {count!r}, expected a nonnegative integer"
+        ]
+    if omitted and rows:
+        return ["net_correspondence must be empty when compaction was requested"]
+    if not omitted and count != len(rows):
+        return [f"net_correspondence_count is {count}, but there are {len(rows)} rows"]
+    matched = get_path(report, ("counts", "nets", "matched"))
+    if type(matched) is not int or count != matched:
+        return [
+            f"net_correspondence_count is {count}, "
+            f"but counts.nets.matched is {matched!r}"
+        ]
+    return []
+
+
 def echo_problems(
     report: dict[str, Any], expected: Mapping[str, Any], root: str
 ) -> list[str]:
@@ -192,14 +235,9 @@ def echo_problems(
         if report.get(key) != value
         or (key == "net_correspondence_omitted" and report.get(key) is not value)
     ]
-    # The marker is compared by identity above: JSON integers 0 and 1
-    # compare equal to Python booleans. The count is required even when
-    # compaction was not requested; legacy reports have already been upgraded.
-    count = report.get("net_correspondence_count")
-    if type(count) is not int or count < 0:
-        problems.append(
-            f"net_correspondence_count is {count!r}, expected a nonnegative integer"
-        )
+    problems += _correspondence_problems(
+        report, expected["fields"]["net_correspondence_omitted"]
+    )
     # A reference reader may fold the case of names (`TOP` for `top`); the
     # comparer looks circuits up case-insensitively, so case is no difference.
     top = report.get("reference_top")
@@ -229,5 +267,6 @@ __all__ = [
     "UNBOUND_FIELDS",
     "echo_problems",
     "expected_echo",
+    "net_correspondence_rows",
     "unbound_fields",
 ]

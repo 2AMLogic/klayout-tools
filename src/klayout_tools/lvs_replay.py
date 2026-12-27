@@ -198,12 +198,17 @@ def _omit_net_correspondence_replay(committed: dict[str, Any]) -> dict[str, Any]
     :func:`~klayout_tools.lvs._reconstruct_lvs_request` and
     :func:`~klayout_tools.lvs._reconstruct_runset_request`. ``true`` only:
     a report predating the field carries no echo and replays uncompacted,
-    exactly as it was produced."""
-    return (
-        {"omit_net_correspondence": True}
-        if committed.get("net_correspondence_omitted")
-        else {}
-    )
+    exactly as it was produced. Validate supplied metadata before replay:
+    Python's scalar equality makes numbers and booleans compare equal."""
+    omitted = committed.get("net_correspondence_omitted", False)
+    if not isinstance(omitted, bool):
+        raise LvsError("committed report net_correspondence_omitted must be a boolean")
+    count = committed.get("net_correspondence_count", 0)
+    if type(count) is not int or count < 0:
+        raise LvsError(
+            "committed report net_correspondence_count must be a nonnegative integer"
+        )
+    return {"omit_net_correspondence": True} if omitted else {}
 
 
 def _net_correspondence_rerun_excludes(

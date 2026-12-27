@@ -25,7 +25,7 @@ from ._provenance import INPUT_ROLE_LAYOUT
 from ._report_verify import get_path
 from .env_provenance_repo import find_checkout_root
 from .env_provenance_walk import common_repo_root
-from .lvs_batch_echo import echo_problems
+from .lvs_batch_echo import echo_problems, net_correspondence_rows
 from .lvs_batch_job import _NO_FALLBACK, LvsBatchError
 from .lvs_composite_report import (
     bind_composite_to_caller,
@@ -287,11 +287,8 @@ def upgrade_legacy_report(
         return report
     if report.keys() & {"net_correspondence_omitted", "net_correspondence_count"}:
         return report
-    rows = report.get("net_correspondence")
-    if not isinstance(rows, list) or not all(
-        isinstance(row, dict) and {"layout", "reference", "pin"} <= row.keys()
-        for row in rows
-    ):
+    rows = net_correspondence_rows(report)
+    if rows is None:
         return report
     return {
         **report,

@@ -288,6 +288,65 @@ def test_malformed_compaction_metadata_is_refused(
 
 
 @pytest.mark.parametrize(
+    ("extra", "edit", "problem"),
+    [
+        ([], lambda r: r.update(net_correspondence=[]), "but there are 0 rows"),
+        (
+            [],
+            lambda r: r.update(net_correspondence=[], net_correspondence_count=0),
+            "but counts.nets.matched is",
+        ),
+        (
+            [],
+            lambda r: (_pre_11147(r), r.update(net_correspondence=[])),
+            "but counts.nets.matched is",
+        ),
+        ([], lambda r: r.pop("net_correspondence"), "must be an array"),
+        ([], lambda r: r.update(net_correspondence={}), "must be an array"),
+        ([], lambda r: r["net_correspondence"][0].update(pin=1), "must be an array"),
+        (
+            ["--omit-net-correspondence"],
+            lambda r: r.update(
+                net_correspondence=[{"layout": "a", "reference": "a", "pin": True}]
+            ),
+            "must be empty when compaction was requested",
+        ),
+        (
+            ["--omit-net-correspondence"],
+            lambda r: r.update(net_correspondence_count=0),
+            "but counts.nets.matched is",
+        ),
+        (
+            ["--omit-net-correspondence"],
+            lambda r: r["counts"]["nets"].pop("matched"),
+            "but counts.nets.matched is None",
+        ),
+    ],
+    ids=[
+        "full-missing-rows",
+        "full-false-zero-count",
+        "legacy-missing-rows",
+        "missing-array",
+        "non-array",
+        "malformed-row",
+        "compact-with-rows",
+        "compact-false-zero-count",
+        "missing-matched-tally",
+    ],
+)
+def test_inconsistent_correspondence_is_refused(
+    repo, fake, capsys, extra, edit, problem
+):
+    out = repo / "lvs-report.json"
+    _tamper(fake, edit)
+    rc, error = _run(capsys, _batch(repo, *extra, "-o", str(out)))
+    assert rc == 1, error
+    assert error["error"]["code"] == lb.BATCH_REPORT_INPUT_MISMATCH_CODE
+    assert any(problem in p for p in error["error"]["input_mismatches"])
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
     ("changes", "named"),
     [
         ({"hints": {"same_nets": [["a0", "a0"]]}}, "hints.same_nets"),

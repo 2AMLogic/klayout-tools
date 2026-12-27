@@ -5771,7 +5771,11 @@ klt lvs --check lvs-report.json --format json   # re-hashes the committed stream
   `net_correspondence_count`. When compaction was not requested, that report
   collects and both fields are filled in from its rows; when it was requested,
   the report is refused. Otherwise both fields must be present, with a boolean
-  omission marker and a nonnegative integer count. The digests cannot tell two
+  omission marker and a nonnegative integer count. The collected correspondence
+  must be a well-formed row array, empty when omission was requested and of
+  length `net_correspondence_count` otherwise. That count must also equal
+  `counts.nets.matched` in either mode, including after a legacy upgrade
+  (the batch route supports the `klayout` engine only). The digests cannot tell two
   requests over the same bytes apart: the same stream compares `match` plain
   and `mismatch` under `options.flatten_layout`, and a power finding becomes
   `unchecked` under `options.power_connectivity: false`. A report that
@@ -10664,7 +10668,9 @@ uncompacted, exactly as it was produced. The `--omit-net-correspondence` /
 engines that record a correspondence; a report committed before that echo
 (and `net_correspondence_count`) existed has both fields excluded from its
 drift diff and reruns uncompacted, exactly as it was produced. When either field
-is present, both participate in the drift diff. The same rule covers the
+is present, both participate in the drift diff. Supplied fields must have their
+declared boolean and nonnegative integer types; full replay rejects malformed
+values with exit `1`. The legacy-field exclusion also covers the
 `net.merged`/`net.split` `layout_locations` of issue #9502: a report that
 carries the key on no entry has those paths excluded, since a fresh rerun of
 an inline `layout.file` compare now attaches them, while a report that does
