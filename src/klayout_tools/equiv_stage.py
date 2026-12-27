@@ -45,6 +45,10 @@ STAGE1_ALL_PROVEN = "all_proven"
 STAGE1_UNPROVEN_CELLS = "unproven_cells"
 _STAGE1_CLASSIFICATIONS = (STAGE1_ALL_PROVEN, STAGE1_UNPROVEN_CELLS)
 
+# Bump when a change to stage 1 invalidates proofs from the previous recipe.
+# Version 1 includes whitebox bodies in the proof (read_verilog -nowb).
+_STAGE1_PROOF_VERSION = 1
+
 
 def stage_record_path(output_dir: str, stage: int) -> str:
     """Where stage ``stage``'s commit record lives: ``stage<N>.commit.json``
@@ -95,12 +99,11 @@ def stage_fingerprint(
     a request :func:`stage_resume_refusal` has the loader refuse the resume
     instead.
 
-    A fingerprint mismatch means "the request changed since the stage
-    committed" -- the record is discarded (with a
-    ``resume_stage_record_discarded`` diagnostic, never silently), exactly
-    like ``sim._load_checkpoint``'s mismatched checkpoint.
+    The stage-1 proof version invalidates earlier recipes even when the
+    request and Yosys version are identical.
     """
     payload: dict[str, Any] = {
+        "stage1_proof_version": _STAGE1_PROOF_VERSION,
         "engine": engine,
         "engine_version": engine_version,
         "port_map": port_map,
@@ -217,10 +220,7 @@ def _stage_record_shape_error(data: Any, fingerprint: str) -> str | None:
     if data.get("stage") != 1:
         return "record is not for stage 1"
     if data.get("fingerprint") != fingerprint:
-        return (
-            "fingerprint mismatch -- the request changed since this stage "
-            "record was committed"
-        )
+        return "fingerprint mismatch with the current proof recipe or inputs"
     if data.get("classification") not in _STAGE1_CLASSIFICATIONS:
         return "record carries no valid stage-1 classification"
     blacklist = data.get("blacklist")
@@ -260,11 +260,8 @@ def _blacklist_discard_reason(blacklist: list[str], netlist_path: str) -> str | 
     names one was therefore written by a build whose port parser missed that
     port's declaration -- a ``signed`` port, before issue #10963 -- and its
     ``all_proven`` classification is the false ``"equivalent"`` that fix
-    corrected. Neither :func:`stage_fingerprint` nor the log corroboration
-    can show it: the request and its inputs are unchanged, only the parser
-    differs, so the record stays fingerprint-matched and its log really does
-    say every cell was proven. What contradicts it is the netlist committed
-    beside it.
+    corrected. Even with a matching fingerprint and a successful proof log,
+    the blacklist must agree with the netlist committed beside the record.
 
     So a non-empty ``blacklist`` is compared with the ``gold`` module's
     top-level ports, parsed from the committed stage netlist by the

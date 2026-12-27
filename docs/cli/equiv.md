@@ -478,10 +478,9 @@ clear the attribute on modules and on cells immediately before `flatten`
 
 **Verdicts from before this fix are not evidence.** An `"equivalent"` that an
 earlier build reported for a design with `keep_hierarchy` says nothing about
-the kept module's contents; re-run it. `--resume` does not replay such a
-verdict: a `.klt/equiv/stage1.commit.json` committed before #10903 no longer
-matches the fingerprint, so it is discarded and stage 1 proves the pair again
-(see "Resumable runs" below).
+the kept module's contents. Run `klt equiv <request>` once without
+`--resume` to check the kept logic. See "Resumable runs" below for how
+later runs use that checkpoint.
 
 ## Replay backend (`request.sim_backend` / `--sim-backend`, #2223)
 
@@ -920,8 +919,10 @@ host, retrieving the envelope, and the checkpoint-push convention — is in
     reported Yosys version token also invalidates the record. Builds with
     different Git revisions can report the same token, and two unavailable
     versions both hash as `null`.
-    Records committed before #10903 are discarded once because the
-    fingerprint format changed.
+    Stage 1 also fingerprints its proof recipe version. On upgrade,
+    `--resume` discards a checkpoint whose fingerprint omitted that
+    version or used a different one, even with identical inputs. The next
+    run can reuse the checkpoint written by the current recipe.
   - `classification` — `"all_proven"` or `"unproven_cells"`.
   - `blacklist` / `refinements` — the cut-point refinement loop's exact
     outcome (issue #1353), so a resumed run reconstructs the
@@ -981,11 +982,10 @@ by `tests/test_equiv_resume.py`):
   was committed by a build whose port parser could not read that port's
   declaration (`signed` ports, before issue #10963), and the
   `all_proven` classification beside it is the false `"equivalent"` that
-  fix corrected. A fingerprint cannot show this, because the request never
-  changed — only the parser did — so the loader checks the record against
-  the netlist committed beside it. Whenever `blacklist` is not empty it
-  parses the committed `equiv_seq_netlist.v`'s `gold` ports with the
-  *current* parser and discards the record when a blacklisted name is one
+  fix corrected. Even when the fingerprint matches, the loader checks the
+  blacklist against the netlist committed beside it. For a nonempty list,
+  it reads the `gold` ports from `equiv_seq_netlist.v` with the current
+  parser and discards the record when a blacklisted name is one
   of them, or when the ports cannot be established at all: the netlist is
   missing or unreadable, the port parser fails, or no ports are found for
   `gold`. The discard reason is reported in the
@@ -1006,8 +1006,8 @@ it copies them into its attempt directory and points the record there
 (`evidence_dir`). A newly committed stage 1 points at its own attempt until
 the run finishes. A failed or killed retry therefore leaves the last committed
 checkpoint resumable, and killing a run after stage 1 commits still permits
-stage-2 re-entry. A record without `evidence_dir`, as older releases wrote
-it, is adopted as before.
+stage-2 re-entry. For a record without `evidence_dir`, the loader checks
+the evidence files beside the record and applies the same fingerprint check.
 
 **Byte-identity and its declared exceptions.** A resumed run's envelope is
 byte-identical to an uninterrupted run's except in:
@@ -1215,11 +1215,9 @@ file is read, so the module is derived, lowered and flattened like any other.
   (#10949).
 
 **Recheck earlier `"equivalent"` verdicts for designs with a `(* whitebox *)`
-module.** The earlier proof skipped that module's logic; run the pair again.
-`--resume` does not replay the earlier verdict: a
-`.klt/equiv/stage1.commit.json` committed before #10903 no longer matches the
-fingerprint, so it is discarded and stage 1 proves the pair again (see
-"Resumable runs" above).
+module.** Run `klt equiv <request>` once without `--resume` so Yosys
+checks the logic that the earlier proof skipped. For checkpoint compatibility
+across upgrades, see "Resumable runs" above.
 
 ## Opaque instances (issue #9652)
 
