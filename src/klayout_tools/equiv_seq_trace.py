@@ -3,7 +3,8 @@ multi-cycle ``sat -seq`` table parser, the multi-cycle counterexample
 builder, and the multi-cycle simulation testbench and replay helpers
 (#8734). The flattened-netlist port parser lives in
 :mod:`klayout_tools.equiv_seq_ports` (#10930), which this module re-imports
-under the names that predate the split. Split out of ``equiv_sequential.py``
+under the names that predate the split, as does the clock-port parser its
+testbench's drive order reads (#10948). Split out of ``equiv_sequential.py``
 so that module and ``equiv_counterexample.py`` no longer import each other;
 every name this module exported before the split is re-exported from
 :mod:`klayout_tools.equiv_sequential`.
@@ -12,6 +13,7 @@ every name this module exported before the split is re-exported from
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
 from typing import Any
 
 from .equiv_errors import EquivError
@@ -24,6 +26,7 @@ from .equiv_seq_ports import (  # noqa: F401  (re-exported)
     _MODULE_END_RE,
     _MODULE_START_RE,
     _PORT_DECL_RE,
+    _clock_inputs,
     _parse_module_port_decls,
     _parse_module_ports,
 )
@@ -228,17 +231,47 @@ def _declared_port_widths(netlist_path: str) -> dict[str, int]:
     return {name: width for name, (_direction, width) in decls.items()}
 
 
-def _tb_net_decl(keyword: str, width: int, *nets: str) -> str:
+def _tb_net_decl(keyword: str, width: int, *nets: str, init: str | None = None) -> str:
     """One declaration line of the confirmation testbench,
-    ``keyword [msb:0] net, net;``, with the range only on a multi-bit net."""
+    ``keyword [msb:0] net, net;``, with the range only on a multi-bit net and
+    ``= init`` only when an initial value is given."""
     range_text = "" if width == 1 else f"[{width - 1}:0] "
-    return f"  {keyword} {range_text}{', '.join(nets)};"
+    init_text = "" if init is None else f" = {init}"
+    return f"  {keyword} {range_text}{', '.join(nets)}{init_text};"
+
+
+def _tb_clock_init(cycles: list[dict[str, Any]], name: str) -> str | None:
+    """The initial value of clock ``name``'s ``reg``: the level its first
+    replayed step records, so that the first step is no clock edge (see
+    :func:`_build_sequential_testbench`). ``None`` when no step records
+    the clock."""
+    for cycle in cycles:
+        entry = cycle["inputs"].get(name)
+        if entry is not None:
+            return f"{entry['width']}'b{entry['bin']}"
+    return None
+
+
+def _tb_drive_lines(names: list[str], cycle: dict[str, Any]) -> list[str]:
+    """The blocking assignments that drive the inputs ``names`` to the
+    values ``cycle`` records, each at its recorded width; an input the
+    cycle has no entry for is left holding its value."""
+    lines: list[str] = []
+    for name in names:
+        entry = cycle["inputs"].get(name)
+        if entry is None:
+            continue
+        width = entry["width"]
+        literal = f"1'b{entry['bin']}" if width == 1 else f"{width}'b{entry['bin']}"
+        lines.append(f"    {_verilog_ident(name)} = {literal};")
+    return lines
 
 
 def _build_sequential_testbench(
     counterexample: dict[str, Any],
     ports: dict[str, str],
     port_widths: dict[str, int] | None = None,
+    clock_inputs: Collection[str] = frozenset(),
 ) -> str:
     """Generate a multi-cycle Verilog testbench that replays
     ``counterexample``'s entire captured cycle-by-cycle input sequence (not
@@ -247,16 +280,32 @@ def _build_sequential_testbench(
     both modules' output values after each cycle -- the sequential
     generalisation of :func:`build_testbench`.
 
-    Every recorded input value is driven directly, cycle by cycle
-    (including any clock signal -- the real, still-``posedge``-clocked
-    gold/gate modules fire on the replayed transitions exactly as a real
-    testbench's clock generator would, since the solver's own ``-seq``
-    trace already encodes a self-consistent clock waveform); real Verilog
-    simulation semantics (undriven registers start at ``x``, not sat's own
-    ``-set-init-zero`` assumption) are why
-    :func:`_confirm_sequential_counterexample` checks for the reported
-    divergence reproducing *somewhere* in the trace rather than at the
-    identical cycle index -- see that function's own docstring.
+    **Drive order (issue #10948).** The solver's ``clk2fflogic`` model
+    holds, at step ``t``, the state an edge between step ``t - 1`` and
+    step ``t`` produced, loading the register input as it was at step
+    ``t - 1``: the data of the *preceding* step. Each replayed step thus
+    drives its inputs in two phases, ``#1`` apart: the clock inputs
+    (``clock_inputs``, see :func:`_clock_inputs``) take the step's level, so
+    that an edge fires while every other input still holds the preceding
+    step's value; then the remaining inputs -- data, and an asynchronous
+    set, reset or load, which acts at once and so belongs after the edge --
+    take the step's value, and the outputs are displayed.
+
+    A clock ``reg`` is declared at the level its first step records (see
+    :func:`_tb_clock_init``), so that step is no edge: the solver's model
+    makes a first-step edge load nothing, as every register starts at zero,
+    where a replayed one would load whatever the inputs start at. Driving
+    a step's clock and data in one time step, as before #10948, let the
+    edge sample either step's data, by the simulator's ordering of the
+    register's ``always`` block against the logic feeding it: a genuine
+    counterexample then did not reproduce, or the two replay backends
+    disagreed. With no clock inputs -- no ``always`` block is sensitive to
+    an edge of an input port, as for a gated clock -- a step is driven
+    together, as before.
+
+    Undriven registers start at ``x``, not at ``-set-init-zero``'s zero,
+    which is why :func:`_confirm_sequential_counterexample` counts a
+    divergence wherever in the trace it reproduces.
 
     Every net is declared at its port's full width (issue #10930): the width
     ``counterexample`` records for the port, else the width ``port_widths``
@@ -276,6 +325,8 @@ def _build_sequential_testbench(
     output_names = sorted(
         name for name, direction in ports.items() if direction != "input"
     )
+    clock_names = [name for name in input_names if name in clock_inputs]
+    data_names = [name for name in input_names if name not in clock_inputs]
 
     def _tb_net(prefix: str, name: str) -> str:
         """The testbench-local net carrying ``prefix``'s copy of ``name``."""
@@ -284,8 +335,10 @@ def _build_sequential_testbench(
     widths = _testbench_net_widths(counterexample, ports, port_widths)
 
     lines = ["module equiv_tb;"]
+    cycles = counterexample["cycles"]
     for name in input_names:
-        lines.append(_tb_net_decl("reg", widths[name], _verilog_ident(name)))
+        init = _tb_clock_init(cycles, name) if name in clock_inputs else None
+        lines.append(_tb_net_decl("reg", widths[name], _verilog_ident(name), init=init))
     for name in output_names:
         lines.append(
             _tb_net_decl(
@@ -305,16 +358,11 @@ def _build_sequential_testbench(
     lines.append(f"  gold u_gold ({_conns('gold')});")
     lines.append(f"  gate u_gate ({_conns('gate')});")
     lines.append("  initial begin")
-    for cycle in counterexample["cycles"]:
-        for name in input_names:
-            entry = cycle["inputs"].get(name)
-            if entry is None:
-                continue
-            width = entry["width"]
-            if width == 1:
-                lines.append(f"    {_verilog_ident(name)} = 1'b{entry['bin']};")
-            else:
-                lines.append(f"    {_verilog_ident(name)} = {width}'b{entry['bin']};")
+    for cycle in cycles:
+        if clock_names:
+            lines += _tb_drive_lines(clock_names, cycle)
+            lines.append("    #1;")
+        lines += _tb_drive_lines(data_names, cycle)
         lines.append("    #1;")
         time_value = cycle["time"]
         for name in output_names:
@@ -355,6 +403,13 @@ def _confirm_sequential_counterexample(
     (issue #2423) are threaded down to :func:`run_replay_backend` the same
     way.
 
+    **Drive order (issue #10948).** The testbench
+    (:func:`_build_sequential_testbench`) replays each step in two phases:
+    the clock inputs first, so that an edge fires while the other inputs
+    still hold the preceding step's values -- the data the solver's own
+    ``clk2fflogic`` model loads at that edge -- and then the remaining
+    inputs, before the outputs are displayed.
+
     **Confirmed if the reported divergence reproduces anywhere in the
     trace, not necessarily at the identical cycle index.** A real Verilog
     simulation's registers start at ``x`` (undefined) per standard Verilog
@@ -393,12 +448,15 @@ def _confirm_sequential_counterexample(
         return fields, by_time
 
     port_widths = _declared_port_widths(netlist_path)
+    clock_inputs = _clock_inputs(netlist_path)
     run_counterexample_confirmation(
         counterexample=counterexample,
         netlist_path=netlist_path,
         output_dir=output_dir,
         diagnostics=diagnostics,
-        tb_source=_build_sequential_testbench(counterexample, ports, port_widths),
+        tb_source=_build_sequential_testbench(
+            counterexample, ports, port_widths, clock_inputs
+        ),
         sequential=True,
         parse_outputs=_summary,
         sim_backend=sim_backend,
