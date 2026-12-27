@@ -6,14 +6,16 @@ exact.
 against the cell's twinless ``COND`` entries
 (:mod:`functional_verification_sdf_cond_entries`) and raises
 :class:`_Uncovered` for every shape the wrapper does not cover exactly:
-a ``CELL`` with an unconditional ``IOPATH`` or another entry form beside the
-conditional ones, a ``CELLTYPE`` the sources do not declare once as a module
-of scalar ``input``/``output`` ports with a readable ``specify`` block, an
-arc the model does not declare or declares unconditionally, a model path
-that is ``ifnone``, edge-sensitive or carries a delay of its own, a model
-``if`` condition with no equivalent ``COND`` entry (that state would run at
-the model's own delay) or a ``COND`` entry with no model path, and an
-entry whose ports or operands are outside the forms the wrapper writes.
+an instance that more than one ``CELL`` names (retyping it would leave the
+other blocks' ``CELLTYPE`` naming a module it no longer is), a ``CELL`` with
+an unconditional ``IOPATH`` or another entry form beside the conditional
+ones, a ``CELLTYPE`` the sources do not declare once as a module of scalar
+``input``/``output`` ports with a readable ``specify`` block, an arc the
+model does not declare or declares unconditionally, a model path that is
+``ifnone``, edge-sensitive or carries a delay of its own, a model ``if``
+condition with no equivalent ``COND`` entry (that state would run at the
+model's own delay) or a ``COND`` entry with no model path, and an entry
+whose ports or operands are outside the forms the wrapper writes.
 """
 
 from __future__ import annotations
@@ -80,14 +82,17 @@ def _read_model(celltype: str, stripped: list[str]) -> _Model:
     return _Model(declared, 1, module_ports(chunks[0]), model_paths(chunks[0]))
 
 
-def _plan(
-    cell: _Cell, stripped: list[str], declared: set[str], models: dict[str, _Model]
-) -> _Plan:
-    """The wrapper for ``cell``; raises :class:`_Uncovered` for every shape
-    the wrapper does not cover exactly."""
+def _check_cell(cell: _Cell) -> None:
+    """Raise :class:`_Uncovered` unless the SDF side of ``cell`` is a form the
+    wrapper covers, whatever its model says."""
     for name, what in ((cell.instance, "INSTANCE"), (cell.celltype, "CELLTYPE")):
         if not _VERILOG_SIMPLE_IDENT_RE.fullmatch(name):
             raise _Uncovered(f"its {what} {name!r} is not a plain identifier")
+    if cell.blocks > 1:
+        raise _Uncovered(
+            f"{cell.blocks} CELL blocks name this instance, and the wrapper "
+            "carries the delays of one block only"
+        )
     if cell.bare:
         raise _Uncovered(
             "its CELL also holds an unconditional IOPATH with delay operands"
@@ -97,6 +102,14 @@ def _plan(
             "its CELL holds an entry the wrapper does not carry (CONDELSE, "
             "INCREMENT or a non-IOPATH delay entry)"
         )
+
+
+def _plan(
+    cell: _Cell, stripped: list[str], declared: set[str], models: dict[str, _Model]
+) -> _Plan:
+    """The wrapper for ``cell``; raises :class:`_Uncovered` for every shape
+    the wrapper does not cover exactly."""
+    _check_cell(cell)
     model = models.get(cell.celltype) or models.setdefault(
         cell.celltype, _read_model(cell.celltype, stripped)
     )

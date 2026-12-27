@@ -1749,6 +1749,8 @@ the cell model's own `timescale` — the
 "1000× off" failure of issue #7983 cannot recur for a carried arc, and VVP's
 clock may run finer than the models' own precision (an ASAP7 `1ns/10ps` model
 would round a directly annotated 22 ps to 20 ps; a carried 22 ps stays 22 ps).
+The simulation tick is the finest precision anywhere in the design, so one
+`1fs` operand makes `vvp`'s tick 1 fs for the whole run.
 No `` `timescale `` directive is written, so the unit of the sources compiled
 after the wrapper file (the annotation shim, whose unit `INTERCONNECT` delays
 land in) is unchanged. When every SDF delay entry was carried,
@@ -1783,6 +1785,9 @@ The rewrite is exact or absent. An instance is wrapped only when:
   as the SDF spells it — a model path with no matching entry would run that state at
   the model's own delay, and a model delay of its own would be added to the
   wrapper's;
+- exactly one `CELL` block names the instance (IEEE 1497 allows several, but
+  retyping the instance would leave the other blocks' `CELLTYPE` naming a
+  module it no longer is);
 - the `INSTANCE` is a plain direct instance name, declared once as a plain
   single instance (`CELL u (...)`, not an instance array, a multi-instance
   statement or a parameterized one) at the top level of a flat structural

@@ -12,13 +12,15 @@ edge-qualified port, a bit-select, an empty triple member, more than rise
 and fall) leaves ``delays`` ``None``; whether the ``CELL`` is otherwise
 ``bare`` (an unconditional ``IOPATH`` with delay operands beside the
 conditional ones) or not ``clean`` (a ``CONDELSE``, an ``INCREMENT`` or a
-non-``IOPATH`` delay entry) is recorded beside, so
+non-``IOPATH`` delay entry) is recorded beside, with how many ``CELL`` blocks
+name its instance, so
 :mod:`functional_verification_sdf_cond_wrapper` can refuse it with a reason.
 """
 
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Sequence
 from decimal import Decimal
 from fractions import Fraction
@@ -38,7 +40,7 @@ from .functional_verification_sdf_cond_twin import (
     _sdf_twin_arc,
 )
 from .functional_verification_sdf_steps import _SDF_COND_IOPATH_RE, _empty_iopath_arc
-from .functional_verification_sdf_unit_syntax import _sdf_matching_paren
+from .functional_verification_sdf_unit_syntax import _sdf_matching_paren, _sdf_syntax
 
 _SDF_INSTANCE_RE = re.compile(r"\(\s*INSTANCE\b([^)]*)\)")
 _SDF_ABSOLUTE_RE = re.compile(r"\(\s*ABSOLUTE\b")
@@ -70,8 +72,9 @@ class _Entry(NamedTuple):
 class _Cell(NamedTuple):
     """An SDF ``CELL`` with twinless delay-bearing ``COND`` entries: where it
     starts in the text, what it names, those entries, whether a
-    delay-bearing unconditional ``IOPATH`` sits beside them, and whether
-    every other delay entry is a form the wrapper can leave alone."""
+    delay-bearing unconditional ``IOPATH`` sits beside them, whether every
+    other delay entry is a form the wrapper can leave alone, and how many
+    ``CELL`` blocks of the file, this one included, name its instance."""
 
     start: int
     celltype: str
@@ -79,6 +82,7 @@ class _Cell(NamedTuple):
     entries: tuple[_Entry, ...]
     bare: bool
     clean: bool
+    blocks: int
 
 
 def _rvalue(text: str) -> str | None:
@@ -164,11 +168,21 @@ def _instance(text: str, cell_start: int) -> str:
     return match[1].strip() if match else ""
 
 
+def _blocks_naming(text: str) -> Counter[str]:
+    """How many ``CELL`` blocks name each instance. A comment beside the
+    name or an escaped spelling of it does not make it another instance."""
+    return Counter(
+        _sdf_syntax(match[1].replace("\\", "")).strip()
+        for match in _SDF_INSTANCE_RE.finditer(text)
+    )
+
+
 def _cond_cells(text: str) -> list[_Cell]:
     """Every ``CELL`` of ``text`` with a delay-bearing ``COND`` entry on an
     arc that has no delay-bearing unconditional twin (a cell the #9513
     refusal would stop), in file order."""
     found: list[_Cell] = []
+    named = _blocks_naming(text)
     for cell in re.finditer(r"\(CELL\b", text):
         spans = _sdf_cell_delay_spans(text, cell.start())
         if spans is None:
@@ -194,15 +208,17 @@ def _cond_cells(text: str) -> list[_Cell]:
         twins = {arc for raw in raws if (arc := _sdf_twin_arc(raw)) is not None}
         twinless = tuple(entry for entry in entries if entry.arc not in twins)
         if twinless:
+            instance = _instance(text, cell.start())
             found.append(
                 _Cell(
                     cell.start(),
                     _sdf_cell_celltype(text, cell.start()) or "",
-                    _instance(text, cell.start()),
+                    instance,
                     twinless,
                     "bare" in kinds,
                     absolute
                     and not any(kind in ("condelse", "other") for kind in kinds),
+                    named[instance],
                 )
             )
     return found

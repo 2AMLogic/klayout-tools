@@ -178,21 +178,6 @@ def _apply_sdf_cond_wrapper(
     cells = _cond_cells(text)
     if not cells:
         return _Step(sdf_path, sources, [], [])
-    language_refusal = _wrapper_language_refusal(build_args)
-    if language_refusal is not None:
-        return _Step(
-            sdf_path,
-            sources,
-            [],
-            [
-                {
-                    "instance": cell.instance,
-                    "celltype": cell.celltype,
-                    "reason": language_refusal,
-                }
-                for cell in cells
-            ],
-        )
     sources = list(sources)
     pairs = _read_sources(sources)
     stripped = [strip_verilog(raw) for _, _, raw in pairs]
@@ -200,7 +185,9 @@ def _apply_sdf_cond_wrapper(
     # The DUT itself may be instantiated by a bench (once) or by nobody (it
     # is the root); a scoped submodule, by its parent once.
     allowed = {2 if nested or scope != top else 1}
-    ready = _scope([raw for _, _, raw in pairs], scope, allowed, build_args)
+    ready = _wrapper_language_refusal(build_args) or _scope(
+        [raw for _, _, raw in pairs], scope, allowed, build_args
+    )
     unit = _sdf_timescale(_sdf_syntax(text))
     models: dict[str, _Model] = {}
     plans: list[tuple[_Plan, tuple[int, int, int]]] = []
@@ -220,14 +207,16 @@ def _apply_sdf_cond_wrapper(
                 )
             location = _locate(ready, cell.celltype, cell.instance)
             plans.append((plan._replace(precision=precision), location))
+            # Two cell/instance pairs can spell one wrapper name.
+            declared.add(plan.wrapper)
         except _Uncovered as exc:
-            uncovered.append(
-                {
-                    "instance": cell.instance,
-                    "celltype": cell.celltype,
-                    "reason": str(exc),
-                }
-            )
+            record = {
+                "instance": cell.instance,
+                "celltype": cell.celltype,
+                "reason": str(exc),
+            }
+            if record not in uncovered:
+                uncovered.append(record)
     if not plans:
         return _Step(sdf_path, sources, [], uncovered)
     os.makedirs(output_dir, exist_ok=True)

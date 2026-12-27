@@ -204,6 +204,20 @@ def test_integration_an_uncovered_shape_still_refuses_and_names_the_reason(tmp_p
 
 
 @SKIP_NO_ICARUS
+def test_integration_a_repeated_cell_refuses_before_the_build(tmp_path):
+    with pytest.raises(FunctionalVerificationError) as refused:
+        run_functional_verification(
+            _request(tmp_path, _sdf(_four(), _four()), bench=_bench(_EDGES["typ"]))
+        )
+
+    message = str(refused.value)
+    assert message.startswith("SDF back-annotation refused before the build")
+    assert "u (cellx): 2 CELL blocks name this instance" in message
+    assert len(refused.value.details["sdf"]["cond_wrapper_uncovered"]) == 1
+    assert not list(tmp_path.rglob("klt_sdf_cond_wrapper*"))
+
+
+@SKIP_NO_ICARUS
 @pytest.mark.parametrize("verilog_bench", [True, False], ids=["verilog", "cocotb"])
 @pytest.mark.parametrize(
     "build_args,reason",

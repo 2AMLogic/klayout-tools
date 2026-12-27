@@ -36,6 +36,46 @@ def _uncovered(tmp_path: Path, sdf: str, sources: list[str], **kwargs) -> dict:
     return step.uncovered[0]
 
 
+@pytest.mark.parametrize(
+    "second",
+    [
+        _four(),
+        _cell("u", "(IOPATH A Y (1) (1))"),
+        _cell("u /* again */", "(IOPATH A Y (1) (1))"),
+        _cell("\\u", "(IOPATH A Y (1) (1))"),
+        "/*\n" + _four() + "*/\n",
+    ],
+    ids=["same-entries", "bare-only", "comment", "escaped", "commented-out"],
+)
+def test_an_instance_named_by_two_cell_blocks_is_not_retyped(tmp_path, second):
+    record = _uncovered(tmp_path, _sdf(_four(), second), _sources(tmp_path))
+    assert record == {
+        "instance": "u",
+        "celltype": "cellx",
+        "reason": "2 CELL blocks name this instance, and the wrapper carries the "
+        "delays of one block only",
+    }
+
+
+def test_two_instances_spelling_one_wrapper_name_are_not_both_wrapped(tmp_path):
+    top = _TOP.replace(
+        "  cellx u (.A(a), .B(b), .Y(y));",
+        "  cellx y_u (.A(a), .B(b), .Y(y));\n  cellx_y u (.A(a), .B(b), .Y(y));",
+    )
+    cells = _CELL + _CELL.replace("module cellx ", "module cellx_y ")
+    sdf = _sdf(_four("y_u"), _cell("u", _four_entries_text(), celltype="cellx_y"))
+    step = _apply(tmp_path, sdf, _sources(tmp_path, top=top, cell=cells))
+    assert [record["instance"] for record in step.carried] == ["y_u"]
+    assert step.uncovered == [
+        {
+            "instance": "u",
+            "celltype": "cellx_y",
+            "reason": "the wrapper module name 'klt_cond_wrap_cellx_y_u' is "
+            "already taken",
+        }
+    ]
+
+
 def test_a_model_path_with_no_equivalent_entry_would_run_at_the_models_delay(tmp_path):
     body = "\n".join(_entry_text(c) for c in ("~B", "B", "A"))
     reason = _uncovered(tmp_path, _sdf(_cell("u", body)), _sources(tmp_path))["reason"]
