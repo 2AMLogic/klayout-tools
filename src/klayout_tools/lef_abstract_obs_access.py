@@ -43,6 +43,11 @@ from .lef_abstract_write import written_dbu
 #: The coordinate step of the emitted LEF (four decimals).
 _OUTPUT_GRID_UM = Fraction(1, 10_000)
 
+#: How far, in dbu per axis, ``coarse`` mode grows a polygon with a sloped
+#: edge: more than the booleans and hole cuts that follow can move that edge
+#: when they round its crossings onto the integer grid.
+_SLOPE_GUARD_DBU = 2
+
 
 def access_margin_dbu(layer: dict[str, Any], dbu_um: float) -> int | None:
     """Smallest grid margin that keeps at least the plain WIDTH + SPACING in
@@ -129,16 +134,18 @@ def coarse_obstruction(
     The union puts real metal back inside an opening or slot, so a window
     never pretends drawn wire is free (issue #10902); with no opening it is
     the plain bounding rectangle minus the ports, as issue #4283 emitted it.
+    Sloped metal is put back slightly grown (:func:`_grid_safe_metal`).
     """
     import klayout.db as kdb
 
     region = kdb.Region(drawn.bbox())
+    metal = _grid_safe_metal(drawn) & region
     if opening is not None:
         region -= opening
     if not pin_boxes:
-        return region | drawn
+        return region | metal
     ports = _boxes_region(pin_boxes)
-    return (region - ports) | (drawn - ports)
+    return (region - ports) | (metal - ports)
 
 
 def report_obs_coverage(
@@ -165,6 +172,10 @@ def report_obs_coverage(
     stack = list(routing_stack)
     top = stack[-1] if stack else None
     top_region = obs_regions.get(top) if top is not None else None
+    sloped = {
+        name: [shape for shape in region.each() if not shape.is_rectilinear()]
+        for name, region in obs_regions.items()
+    }
     enclosed = (
         _enclosed_free_region(top_region, width_dbu, height_dbu)
         if obs_mode == "coarse" and top_region is not None
@@ -176,7 +187,11 @@ def report_obs_coverage(
         covering = [
             name
             for name in above
-            if name in obs_regions and not (obs_regions[name] & port).is_empty()
+            if name in obs_regions
+            and (
+                not (obs_regions[name] & port).is_empty()
+                or _sloped_overlap(sloped[name], pin["rects_dbu"])
+            )
         ]
         pin["obs_covering_layers"] = covering
         if covering:
@@ -186,6 +201,7 @@ def report_obs_coverage(
             )
         if (
             above
+            and top not in covering
             and enclosed is not None
             and not port.is_empty()
             and port.not_inside(enclosed).is_empty()
@@ -277,6 +293,76 @@ def _layers_above(stack: list[str], pin_layer: str | None) -> list[str]:
     """``stack`` from the layer after ``pin_layer`` to the top; ``[]`` for a
     pin whose layer did not resolve."""
     return stack[stack.index(pin_layer) + 1 :] if pin_layer in stack else []
+
+
+def _grid_safe_metal(drawn: Any) -> Any:
+    """``drawn``, with each polygon that has a sloped edge grown by
+    :data:`_SLOPE_GUARD_DBU`. A boolean that clips a sloped edge rounds the
+    crossing onto the grid, which can uncover a sliver of the metal; rounding
+    a rectilinear edge never does, so those polygons are returned exact."""
+    import klayout.db as kdb
+
+    sloped = drawn.non_rectilinear()
+    if sloped.is_empty():
+        return drawn
+    g = _SLOPE_GUARD_DBU
+    return drawn.rectilinear() + sloped.minkowski_sum(kdb.Box(-g, -g, g, g))
+
+
+def _sloped_overlap(
+    polygons: list[Any], boxes: list[tuple[int, int, int, int]]
+) -> bool:
+    """Whether a sloped polygon shares positive area with any box, computed in
+    exact arithmetic. A region boolean rounds the crossings onto the grid,
+    where a thin overlap collapses to a line and reads as empty, although a
+    reader of the LEF on a finer grid sees it."""
+    for polygon in polygons:
+        bbox = polygon.bbox()
+        for left, bottom, right, top in boxes:
+            if not (
+                bbox.left < right
+                and left < bbox.right
+                and bbox.bottom < top
+                and bottom < bbox.top
+            ):
+                continue
+            sides = (
+                (0, left, 1),
+                (0, right, -1),
+                (1, bottom, 1),
+                (1, top, -1),
+            )
+            # Hull and holes wind opposite ways, so the signed areas subtract.
+            rings = [polygon.each_point_hull()]
+            rings += [polygon.each_point_hole(i) for i in range(polygon.holes())]
+            if sum(_clipped_area(ring, sides) for ring in rings):
+                return True
+    return False
+
+
+def _clipped_area(points: Any, sides: tuple[tuple[int, int, int], ...]) -> Fraction:
+    """Twice the signed area of the ring ``points`` cut to a box, given as
+    ``(axis, limit, sign)`` half-planes (Sutherland-Hodgman)."""
+    ring: list[tuple[Fraction, ...]] = [(Fraction(p.x), Fraction(p.y)) for p in points]
+    for axis, limit, sign in sides:
+        kept: list[tuple[Fraction, ...]] = []
+        for start, end in zip(ring[-1:] + ring[:-1], ring, strict=True):
+            d0, d1 = sign * (start[axis] - limit), sign * (end[axis] - limit)
+            if (d0 < 0) != (d1 < 0):
+                t = d0 / (d0 - d1)
+                kept.append(
+                    tuple(a + t * (b - a) for a, b in zip(start, end, strict=True))
+                )
+            if d1 >= 0:
+                kept.append(end)
+        ring = kept
+    return sum(
+        (
+            a[0] * b[1] - b[0] * a[1]
+            for a, b in zip(ring, ring[1:] + ring[:1], strict=True)
+        ),
+        Fraction(0),
+    )
 
 
 def _boxes_region(boxes: list[tuple[int, int, int, int]]) -> Any:

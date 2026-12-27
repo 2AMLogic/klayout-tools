@@ -260,9 +260,11 @@ only) and a per-pin report (both modes).
 - **Nothing real is opened.** A layer's own drawn geometry, minus its own
   ports, is always part of its `OBS`, including where it falls inside an
   opening or a slot. Per layer the `coarse` result is
-  `(bounding rectangle − ports − openings) ∪ (drawn − ports)`. A layer with
-  no pin below it, and every layer in `detailed` mode, is exactly what it
-  was.
+  `(bounding rectangle − ports − openings) ∪ (drawn − ports)`. A drawn
+  shape with a sloped edge is first grown by two database units (within the
+  bounding rectangle), so that rounding where that edge is cut never
+  uncovers metal. Elsewhere, a layer with no pin below it, and every layer
+  in `detailed` mode, is exactly what it was.
 
 Two limits of the window rule are reported rather than guessed around:
 
@@ -281,7 +283,8 @@ routing layers above the pin's, bottom to top, whose final `OBS` geometry
 overlaps its `PORT` rectangle — `[]` when none. It is computed in either
 `--obs-mode`, from the shapes as the LEF states them (four decimals, read
 back onto the layout grid), so drawn metal over a pin shows up in
-`detailed` mode too. Each pin with a non-empty list gets
+`detailed` mode too. An overlap under a sloped edge counts even when it is
+thinner than one database unit. Each pin with a non-empty list gets
 one `warnings[]` entry:
 
 ```

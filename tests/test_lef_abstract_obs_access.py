@@ -345,6 +345,23 @@ def test_layer_missing_width_or_spacing_stays_closed_and_warns(
     assert any("coarse obs: layer 'met2'" in w for w in report["warnings"])
 
 
+@pytest.mark.parametrize("obs_mode", ["detailed", "coarse"])
+def test_sloped_metal_stays_obstructed_and_is_reported(tmp_path, monkeypatch, obs_mode):
+    """A ``met2`` edge crosses pin A's bottom between points of a 10 nm grid."""
+    edge = [(0.0, 1.0), (0.0, 2.0), (6.0, 2.01), (6.0, 1.0)]
+    layout = _layout({MET1_NET: _STACKED[MET1_NET]}, dbu_um=0.01)
+    drawn = kdb.DPolygon([kdb.DPoint(x, y) for x, y in edge]).to_itype(0.01)
+    layout.top_cell().shapes(layout.layer(*MET2_NET)).insert(drawn)
+    report = _run(tmp_path, monkeypatch, layout=layout, obs_mode=obs_mode)
+    # Read back on the tech LEF's finer grid, as a router would.
+    metal = kdb.Region(kdb.Polygon([_box_um(x, y, x, y).p1 for x, y in edge]))
+    obs = _obs_regions(report["_lef_text"])["met2"]
+    assert (metal - obs).is_empty()
+    assert not (obs & kdb.Region(_box_um(1.0, 2.0, 2.0, 4.0))).is_empty()
+    assert _pin(report)["obs_covering_layers"] == ["met2"]
+    assert _pin_warnings(report)[0].endswith("higher layer(s): met2")
+
+
 def test_off_grid_margin_rounds_outward_in_written_lef(tmp_path, monkeypatch):
     report = _run(
         tmp_path,
