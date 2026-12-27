@@ -167,6 +167,8 @@
     "klayout_version_mismatch": false
   },
   "mismatches": [],
+  "net_correspondence_omitted": false,
+  "net_correspondence_count": 3,
   "net_correspondence": [
     {
       "layout": "VIN",

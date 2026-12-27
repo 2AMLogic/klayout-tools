@@ -200,6 +200,50 @@ def test_any_request_echo_of_another_request_is_refused(
     assert not out.exists()
 
 
+def _pre_11147(report: dict) -> None:
+    """The report of a runner that predates ``--omit-net-correspondence``:
+    the full list, with neither of the two response fields."""
+    del report["net_correspondence_omitted"], report["net_correspondence_count"]
+
+
+def test_older_runner_report_collects_when_compaction_was_not_requested(
+    repo, fake, capsys
+) -> None:
+    """The fleet admits an older build of the same minor. Its full report
+    answers an unflagged request, and gains the current response fields."""
+    _tamper(fake, _pre_11147)
+    rc, report = _run(capsys, _batch(repo))
+    assert rc == 0, report
+    assert report["net_correspondence"]
+    assert report["net_correspondence_omitted"] is False
+    assert report["net_correspondence_count"] == len(report["net_correspondence"])
+
+
+@pytest.mark.parametrize(
+    ("extra", "edit", "wanted"),
+    [
+        (["--omit-net-correspondence"], _pre_11147, True),
+        ([], lambda r: (_pre_11147(r), r.update(net_correspondence=None)), False),
+        ([], lambda r: (_pre_11147(r), r.update(net_correspondence=[{}])), False),
+        ([], lambda r: r.pop("net_correspondence_omitted"), False),
+    ],
+    ids=["compaction-requested", "no-list", "not-rows", "count-without-echo"],
+)
+def test_report_without_the_compaction_echo_is_refused(
+    repo, fake, capsys, extra, edit, wanted
+) -> None:
+    """Only a wholly legacy, well-formed full report is upgraded."""
+    out = repo / "lvs-report.json"
+    _tamper(fake, edit)
+    rc, error = _run(capsys, _batch(repo, *extra, "-o", str(out)))
+    assert rc == 1, error
+    assert error["error"]["code"] == lb.BATCH_REPORT_INPUT_MISMATCH_CODE
+    assert error["error"]["input_mismatches"] == [
+        f"net_correspondence_omitted is None, not the staged request's {wanted}"
+    ]
+    assert not out.exists()
+
+
 @pytest.mark.parametrize(
     ("changes", "named"),
     [

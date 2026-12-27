@@ -110,7 +110,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
         request["omit_mismatches"] = True
     # Issue #11147: the net-correspondence compaction travels the same way,
     # and the collected report's own echo is bound to it (lvs_batch_echo).
-    _validate_omit_net_correspondence(request.get("omit_net_correspondence"))
+    _validate_omit_net_correspondence(request.get("omit_net_correspondence", False))
     if getattr(args, "omit_net_correspondence", False):
         request["omit_net_correspondence"] = True
     report = lvs_batch.run_lvs_batch(

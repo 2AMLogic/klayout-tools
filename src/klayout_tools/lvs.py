@@ -1296,7 +1296,7 @@ def _run_loaded_lvs(
     omit_mismatches = bool(omit_mismatches) or request_omit_mismatches
     # Issue #11147: same discipline for the net-correspondence compaction.
     request_omit_net_correspondence = _validate_omit_net_correspondence(
-        request.get("omit_net_correspondence")
+        request.get("omit_net_correspondence", False)
     )
     omit_net_correspondence = (
         bool(omit_net_correspondence) or request_omit_net_correspondence

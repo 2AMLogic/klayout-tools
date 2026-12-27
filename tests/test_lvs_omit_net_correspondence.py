@@ -127,19 +127,20 @@ def test_omit_net_correspondence_request_field_matches_flag(tmp_path):
     assert run_lvs(json.dumps(request))["net_correspondence_omitted"] is False
 
 
-def test_omit_net_correspondence_non_boolean_request_field_raises(tmp_path):
+@pytest.mark.parametrize("flag", [False, True])
+@pytest.mark.parametrize("value", ["yes", 1, None])
+def test_omit_net_correspondence_non_boolean_request_field_raises(
+    tmp_path, value, flag
+):
+    """A supplied non-boolean -- explicit ``null`` included -- is refused,
+    even when the CLI flag already wins."""
     request = json.loads(_request(tmp_path))
     with pytest.raises(
         LvsError, match="request.omit_net_correspondence must be a boolean"
     ):
-        run_lvs(json.dumps({**request, "omit_net_correspondence": "yes"}))
-    # Validated even when the CLI flag already wins.
-    with pytest.raises(
-        LvsError, match="request.omit_net_correspondence must be a boolean"
-    ):
         run_lvs(
-            json.dumps({**request, "omit_net_correspondence": 1}),
-            omit_net_correspondence=True,
+            json.dumps({**request, "omit_net_correspondence": value}),
+            omit_net_correspondence=flag,
         )
 
 

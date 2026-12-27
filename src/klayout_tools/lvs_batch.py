@@ -83,6 +83,7 @@ from .lvs_batch_report import (
     BATCH_REPORT_INPUT_MISMATCH_CODE,
     bind_to_caller,
     staged_digests,
+    upgrade_legacy_report,
     verify_staged_inputs,
 )
 from .sim_errors import SimError
@@ -245,6 +246,7 @@ def run_lvs_batch(
         )
         runner_roots = _batch_common.read_runner_roots(collected)
         report = _batch_common.rewrite_runner_paths(report, runner_roots, tree.root)
+        report = upgrade_legacy_report(report, pinned)
         verify_staged_inputs(report, pinned, staged, tree.root, job_id=job_id)
         report = bind_to_caller(
             report,

@@ -116,6 +116,19 @@ def test_unsupported_request_refused_before_any_s3_write(
     assert fake.calls == []
 
 
+@pytest.mark.parametrize("extra", [(), ("--omit-net-correspondence",)])
+def test_null_omit_net_correspondence_refused(repo, fake, capsys, extra) -> None:
+    """An explicit ``null`` is a supplied non-boolean, flag or no flag.
+    (Written directly: ``_doc_with`` reads ``None`` as "remove the key".)"""
+    path = repo / "lvs-variant.json"
+    body = json.loads(_doc(repo).read_text())
+    path.write_text(json.dumps({**body, "omit_net_correspondence": None}))
+    rc, error = _run(capsys, _batch_inline(str(path), *extra))
+    assert rc == 1, error
+    assert "omit_net_correspondence must be a boolean" in error["error"]["message"]
+    assert fake.calls == []
+
+
 def test_untracked_layout_refused(repo, fake, capsys) -> None:
     rc, error = _run(
         capsys, _batch_inline(_variant(repo, layout={"file": "layout/scratch.gds"}))

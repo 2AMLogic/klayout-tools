@@ -55,11 +55,9 @@ def _validate_omit_net_correspondence(value: Any) -> bool:
     ``net_correspondence_count`` of the rows dropped, keeping ``status``,
     ``counts`` and the FinFET ``power_connectivity`` derivation, which are
     all computed from the full list before the blanking (see
-    :func:`klayout_tools.lvs_report.assemble_lvs_report`). Omitted/``None``
-    is ``False``. A non-boolean value is a clean :class:`LvsError`, the
-    same discipline ``request.omit_mismatches`` applies."""
-    if value is None:
-        return False
+    :func:`klayout_tools.lvs_report.assemble_lvs_report`). Callers read an
+    absent key as ``False``; any supplied non-boolean, ``null`` included, is
+    a clean :class:`LvsError`."""
     if not isinstance(value, bool):
         raise LvsError("request.omit_net_correspondence must be a boolean")
     return value

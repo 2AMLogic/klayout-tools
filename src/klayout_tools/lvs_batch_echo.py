@@ -140,7 +140,7 @@ def expected_echo(runner_request: dict[str, Any], root: str) -> dict[str, Any]:
         # bound the same way -- a collected report that was not compacted
         # (or was compacted unrequested) does not answer the staged request.
         "net_correspondence_omitted": _validate_omit_net_correspondence(
-            runner_request.get("omit_net_correspondence")
+            runner_request.get("omit_net_correspondence", False)
         ),
     }
     files = [
