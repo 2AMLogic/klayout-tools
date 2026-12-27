@@ -6,6 +6,7 @@ cannot collide and inventory drift is named."""
 from __future__ import annotations
 
 import json
+import os
 import sys
 import threading
 
@@ -24,9 +25,26 @@ from test_signoff_attest_record_format import (
     _lines,
 )
 from test_signoff_attest_record_grading import _graded, _renew, _verdict
-from test_signoff_manifest_glob import _commit
 
 _OK = [sys.executable, "-c", "pass"]
+
+
+@pytest.fixture(autouse=True)
+def _no_ambient_git_identity(monkeypatch):
+    """A CI runner has no git identity, and a developer's global config must
+    not stand in for one here."""
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "user.useConfigOnly")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "true")
+
+
+def _commit(repo, message: str) -> None:
+    """Commit with the identity `_git` passes: these repos configure none."""
+    for args in (("add", "-A"), ("commit", "-qm", message)):
+        result = _git(repo, *args)
+        assert result.returncode == 0, result.stdout + result.stderr
 
 
 # --- item 8 ----------------------------------------------------------------- #
