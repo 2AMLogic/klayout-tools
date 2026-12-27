@@ -1,11 +1,4 @@
-"""Shared request validation for primitive drawing and base-layout edits.
-
-The OASIS coordinate-span rule here (:class:`_OasisBounds`,
-:func:`_oasis_cell_extent`, limit :data:`_OASIS_MAX_SPAN`) is also the one
-``klt rescale`` holds every cell of an OASIS copy to (issue #10534) and the
-one the shared writer holds every OASIS stream of every other ``klt`` verb
-to (issue #10539), so all of them refuse the same streams.
-"""
+"""Shared request validation for primitive drawing and base-layout edits."""
 
 from __future__ import annotations
 
@@ -14,6 +7,7 @@ from collections.abc import Callable
 from typing import Any, TypeGuard
 
 from ._jsonnum import is_int
+from ._oasis_span import OasisBounds, include_cell_extent
 from ._region_limits import BOOLEAN_COORD_MAX, BOOLEAN_COORD_MIN, BOOLEAN_SPAN_MAX
 from ._stream_dbu import stream_dbu_problem
 
@@ -209,116 +203,14 @@ def _require_writable_dbu(
         raise DrawError(f"params.dbu_um ({dbu_um!r}) {problem}")
 
 
-#: Per cell and axis, the largest span OASIS carries. KLayout writes a cell
-#: whose span, the cell origin included, exceeds it as a rectangle with the
-#: wrong corners or as a stream it cannot read back, and reports neither
-#: (issues #10531, #10534).
-_OASIS_MAX_SPAN = 2**31 - 1
-
-
-class _OasisBounds:
-    """Keep absolute positions, dimensions and relative offsets within INT_MAX.
-
-    A span past the limit raises ``error_cls``. ``refusal`` closes the
-    message, so each verb reports a span in its own error and words.
-    """
-
-    def __init__(
-        self, error_cls: type[Exception] = DrawError, refusal: str = ""
-    ) -> None:
-        self._error_cls = error_cls
-        self._refusal = refusal
-        # OASIS can encode the first position relative to the cell origin.
-        self.left = self.bottom = self.right = self.top = 0
-
-    def include(
-        self, left: int, bottom: int, right: int, top: int, source: str
-    ) -> None:
-        self.left = min(self.left, left)
-        self.bottom = min(self.bottom, bottom)
-        self.right = max(self.right, right)
-        self.top = max(self.top, top)
-        # KLayout Box.width()/height() would wrap here. Subtract Python ints.
-        for axis, span in (
-            ("x", self.right - self.left),
-            ("y", self.top - self.bottom),
-        ):
-            if span > _OASIS_MAX_SPAN:
-                raise self._error_cls(
-                    f"{source} makes the OASIS {axis} span {span} database units "
-                    f"(maximum {_OASIS_MAX_SPAN}, including the cell origin)"
-                    f"{self._refusal}"
-                )
-
-    def include_geometry(self, box, source: str, dx: int = 0, dy: int = 0) -> None:
-        """Include every copy in an axis-aligned array, before native translation."""
-        if not box.empty():
-            self.include(
-                box.left + min(0, dx),
-                box.bottom + min(0, dy),
-                box.right + max(0, dx),
-                box.top + max(0, dy),
-                source,
-            )
-
-
-def _oasis_cell_extent(bounds: _OasisBounds, layout, cell, source: str) -> None:
-    """Include in ``bounds`` every shape and placement origin ``cell`` holds."""
-    for layer in layout.layer_indexes():
-        layer_source = f"{source} layer {layout.get_info(layer)}"
-        for i, shape in enumerate(cell.shapes(layer).each()):
-            shape_source = f"{layer_source} shape[{i}]"
-            if shape.is_path():
-                # OASIS stores centerline points. A negative end extension
-                # puts the end point outside the physical bounding box.
-                for point in shape.each_point():
-                    bounds.include(point.x, point.y, point.x, point.y, shape_source)
-            box = shape.bbox()
-            if box.empty() and shape.is_polygon():
-                # Once read from GDS2, a polygon whose box is too wide or tall
-                # for int32 reports an empty box; its own box holds its extent.
-                box = shape.polygon.bbox()
-            bounds.include_geometry(box, shape_source)
-    for i, inst in enumerate(cell.each_inst()):
-        # Placement records encode origins, even for an off-centre child.
-        anchor = inst.cplx_trans.disp
-        ax, ay = inst.a.x * (inst.na - 1), inst.a.y * (inst.na - 1)
-        bx, by = inst.b.x * (inst.nb - 1), inst.b.y * (inst.nb - 1)
-        bounds.include(
-            anchor.x + min(0, ax) + min(0, bx),
-            anchor.y + min(0, ay) + min(0, by),
-            anchor.x + max(0, ax) + max(0, bx),
-            anchor.y + max(0, ay) + max(0, by),
-            f"{source} instance[{i}]",
-        )
-
-
-def require_oasis_span(
-    layout, output_format: str, error_cls: type[Exception], refusal: str = ""
-) -> None:
-    """Hold every cell of ``layout`` to :data:`_OASIS_MAX_SPAN` when the stream
-    is written as OASIS; any other format is not checked, since it carries
-    every coordinate KLayout's reader held.
-
-    Each cell is measured in its own coordinates. ``refusal`` closes each
-    message, as it does for :class:`_OasisBounds`.
-    """
-    if output_format != "OASIS":
-        return
-    for cell in layout.each_cell():
-        _oasis_cell_extent(
-            _OasisBounds(error_cls, refusal), layout, cell, f"cell '{cell.name}'"
-        )
-
-
-def _oasis_bounds(output_format: str, layout, top) -> _OasisBounds | None:
+def _oasis_bounds(output_format: str, layout, top) -> OasisBounds | None:
     """Seed cell-local span checks from the surviving base geometry."""
     if output_format != "OASIS":
         return None
-    top_bounds = _OasisBounds()
+    top_bounds = OasisBounds(DrawError)
     for cell in layout.each_cell():
-        bounds = top_bounds if cell == top else _OasisBounds()
-        _oasis_cell_extent(bounds, layout, cell, f"base cell '{cell.name}'")
+        bounds = top_bounds if cell == top else OasisBounds(DrawError)
+        include_cell_extent(bounds, layout, cell, f"base cell '{cell.name}'")
     return top_bounds
 
 

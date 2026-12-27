@@ -55,7 +55,7 @@ from typing import Any
 from ._c_stdout import output_dbu_problem, stream_format
 from ._jsonnum import is_finite_number
 from ._layout import load_layout, write_layout
-from .draw_validation import require_oasis_span
+from ._oasis_span import require_oasis_span
 from .gen_compose_dbu import DbuReconcileError, rescale_stream
 
 
