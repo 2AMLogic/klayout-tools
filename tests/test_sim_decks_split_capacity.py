@@ -206,7 +206,8 @@ def test_the_budget_the_line_names_is_the_effective_one(tmp_path, monkeypatch, c
     report = _run(tmp_path, request, max_units_per_job=2, capacity_wait_s=45)
 
     job = _shards(report)[1]["job_id"]
-    assert clock.sleeps == [30.0]
+    # One 30 s backoff, in slices so that a stop can end it (issue #11158).
+    assert clock.sleeps == [1.0] * 30
     assert _capacity_lines(_stderr(capsys)) == [
         _waiting("2 of 3", _waiter(1, job, budget=45))
     ]

@@ -392,6 +392,7 @@ def collect(
     policy: dict[str, Any] | None = None,
     capacity_wait: CapacityWaitObserved | None = None,
     shard_map: str | None = None,
+    sleep: Callable[[float], None] | None = None,
 ) -> dict[str, Any]:
     """Poll and collect a deck job. Transport errors raise ``BatchError``.
     Failed or timed-out jobs return a recovered or synthesized report; one
@@ -418,8 +419,9 @@ def collect(
     timestamps = timestamps or ClientTimestamps()
     # The policy rides beside the staged layout, never inside the upload.
     grading = grading_request(worker_request, policy)
+    waits: dict[str, Any] = {} if sleep is None else {"sleep": sleep}
     try:
-        status = sim_batch.poll_status(config, job_id)
+        status = sim_batch.poll_status(config, job_id, **waits)
     except sim_batch.BatchPollTimeout as exc:
         report = unpolled_report(
             config,

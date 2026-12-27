@@ -7,6 +7,7 @@
   A process a finished launcher left in its group is ended the same way.
   After SIGINT or SIGTERM `klt sim` starts no further launcher, names the job
   ids on stderr and reports `batch_client_interrupted`, the partial report of
-  a sharded run, or `set_interrupted` entries under `--batch-set`, for launches
+  a sharded run or split deck list, or `set_interrupted` entries under
+  `--batch-set`, for launches
   as well as for the status wait. The job itself is not cancelled: use
   `klt sim --cancel <job id>`.

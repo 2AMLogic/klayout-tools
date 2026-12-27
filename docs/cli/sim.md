@@ -3085,21 +3085,30 @@ it started share a process group that lives no longer than the client:
   with `error.code: "batch_client_interrupted"`, a sharded run with its partial
   report, `--batch-set` with its envelope of `set_interrupted` entries. The
   same applies during the backoff of `--wait-for-capacity`.
+- **A split deck list** stops the same way, queued slices included. The
+  blocking run ends its status waits too and prints its partial report: the
+  decks of an unfinished slice carry `batch_client_interrupted`, and
+  `environment.remote.interrupted` is `true`. `--submit-only` exits with
+  `error.code: "batch_client_interrupted"`, listing the slices still to
+  launch, and keeps the shard map.
 - **The client dying any other way**, `SIGKILL` of it or of its whole process
   group included, ends the group the same way within 20 seconds, with nothing
   printed. A small supervisor process in its own session does this. Killing
   only that supervisor with `SIGKILL` leaves the launcher running.
 - **A launcher that exits** takes its group with it: a process it left behind
-  there, even one that closed its output streams, gets SIGTERM, the same 20
-  seconds and SIGKILL before the launch is reported. A process that moved to
-  another process group or session is out of reach.
+  there gets SIGTERM, the same 20 seconds and SIGKILL before the launch is
+  reported under the launcher's own exit status. One that holds the output
+  streams open does not delay this until the launch timeout: the streams get
+  one second to end first. A process that moved to another process group or
+  session is out of reach.
 - **Other verbs** that launch a fleet job get the same cleanup of the
   launcher; how they report an interrupt is unchanged.
 
 A job whose launcher was stopped part-way may or may not have launched: read
 `klt sim --job-status <job-id>`, and `--cancel` it if it is not wanted. In
 `batch-shards.json` such a shard stays `launching`; a shard whose launcher
-never started stays `submitted`, so `--resume` launches it.
+never started stays `submitted`, so `--resume`, or the same `--submit-only`
+again, launches it.
 
 ### Submitting a set of requests (`--batch-set`, [#2869](https://github.com/2AMLogic/klayout-tools/issues/2869))
 

@@ -20,12 +20,14 @@ import contextvars
 import functools
 import io
 import os
+import select
 import signal
 import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, ParamSpec, TypeVar
 
 from ._broken_pipe import print_diagnostic
@@ -60,6 +62,7 @@ _lifelines: set[io.IOBase] = set()
 _Handler = Callable[[int, Any], None]
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
+_T = TypeVar("_T")
 
 
 class LaunchNotStarted(BatchClientInterrupted):
@@ -116,6 +119,40 @@ def stop_launchers(signum: int) -> None:
         lifeline.close()
 
 
+def refuse_if_stopped(job_id: str) -> None:
+    """Raise :class:`LaunchNotStarted` once this run has been stopped: the
+    check of a queued job before it is uploaded or launched."""
+    if (signum := _stop_signum()) is not None:
+        raise _interrupted(job_id, signum, started=False)
+
+
+@contextlib.contextmanager
+def stopping_dispatch() -> Iterator[None]:
+    """One run that launches from worker threads (:func:`scoped`): in the main
+    thread, SIGINT/SIGTERM stop its launchers and raise nothing, so the
+    dispatcher stays to report what each worker ended with."""
+    with stop_scope():
+        if threading.current_thread() is not threading.main_thread():
+            yield
+            return
+        previous: dict[int, Any] = {}
+        _signal_handlers_install(previous, lambda num, _frame: stop_launchers(num))
+        try:
+            yield
+        finally:
+            _signal_handlers_restore(previous)
+
+
+def stoppable_map(
+    worker: Callable[[_T], _R], items: Iterable[_T], width: int
+) -> tuple[list[_R], dict[str, bool]]:
+    """``worker`` over ``items`` on ``width`` threads as one stoppable run
+    (:func:`stopping_dispatch`): the results, and :func:`interrupted_fields`."""
+    with stopping_dispatch(), ThreadPoolExecutor(max_workers=width) as pool:
+        results = list(pool.map(scoped(worker), items))
+        return results, interrupted_fields()
+
+
 def wait_for_launchers(timeout_s: float = TERM_GRACE_S + _REPORT_SLACK_S) -> None:
     """Block until the launchers other threads are running have ended."""
     deadline = time.monotonic() + timeout_s
@@ -161,6 +198,18 @@ def interrupts(describe: Callable[[str], str], job_id: str = "") -> Iterator[Non
             _signal_handlers_restore(previous)
 
 
+def report_interrupt(job_id: str, exc: BaseException) -> None:
+    """Name on stderr the job whose launch or wait ``exc`` interrupted."""
+    if isinstance(exc, BatchClientInterrupted):
+        named = "" if job_id in str(exc) else f"job {job_id}: "
+        print_diagnostic(f"klt sim: {named}{exc}")
+
+
+def interrupted_fields() -> dict[str, bool]:
+    """``environment.remote``'s ``interrupted``, once this run was stopped."""
+    return {"interrupted": True} if stop_requested() else {}
+
+
 def interruptible(launch: Callable[..., Any]) -> Callable[..., Any]:
     """``launch(config, job_id, ...)`` for ``klt sim``: an interrupt ends the
     launcher and is reported on stderr with the job id."""
@@ -177,8 +226,7 @@ def interruptible(launch: Callable[..., Any]) -> Callable[..., Any]:
             with interrupts(describe, job_id):
                 return launch(config, job_id, **kwargs)
         except BatchClientInterrupted as exc:
-            named = "" if job_id in str(exc) else f"job {job_id}: "
-            print_diagnostic(f"klt sim: {named}{exc}")
+            report_interrupt(job_id, exc)
             raise
 
     return _launch
@@ -214,6 +262,14 @@ def _interrupted(job_id: str, signum: int, *, started: bool) -> BatchClientInter
     )
 
 
+def _withdrawn(status: io.BufferedIOBase | io.RawIOBase) -> bool:
+    """Whether the supervisor of an interrupted launch confirms that its
+    launcher never ran; ``False`` when it cannot say."""
+    if not select.select([status], [], [], TERM_GRACE_S + _REPORT_SLACK_S)[0]:
+        return False
+    return os.read(status.fileno(), 64) == b"not-started"
+
+
 def _run_launcher(
     argv: list[str], timeout_s: float, env: dict[str, str] | None
 ) -> subprocess.CompletedProcess[str]:
@@ -228,8 +284,7 @@ def _run_launcher(
             try:
                 # Registered before the check: a signal from here on closes it.
                 _lifelines.add(lifeline)
-                if (signum := _stop_signum()) is not None:
-                    raise _interrupted(job_id, signum, started=False)
+                refuse_if_stopped(job_id)
                 supervisor = subprocess.Popen(
                     [
                         sys.executable,
@@ -255,6 +310,13 @@ def _run_launcher(
                 os.close(status_write)
             stdout, stderr = _communicate(supervisor, lifeline, argv, timeout_s)
             outcome = status.read().decode("ascii").split()
+        except BatchClientInterrupted as exc:
+            # A signal handler raised past the status read below. Keep what the
+            # supervisor confirmed: the job is then safe to launch again.
+            lifeline.close()
+            if isinstance(exc, LaunchNotStarted) or not _withdrawn(status):
+                raise
+            raise _interrupted(job_id, exc.signum, started=False) from exc
         finally:
             _lifelines.discard(lifeline)
     kind, value = [*outcome, "", ""][:2]

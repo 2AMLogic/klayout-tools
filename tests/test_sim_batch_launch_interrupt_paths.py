@@ -1,0 +1,138 @@
+"""Interrupts of split deck lists, of a launch withdrawn before admission and
+a launcher whose child holds its output open (issue #11158), on the fake
+fleet of ``test_sim_batch_launch_process``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import time
+from pathlib import Path
+
+import pytest
+
+import test_sim_batch_launch_process as fake_fleet
+from klayout_tools import sim_batch_launch_process as launch_process
+from klayout_tools import sim_batch_launch_supervisor as supervisor
+from test_sim_batch_launch_process import (
+    _CLIENT,
+    GRACE_S,
+    _assert_launchers_end,
+    _assert_no_later_launch,
+    _Client,
+    _launchers_up,
+    _run,
+)
+
+pytestmark = pytest.mark.skipif(os.name != "posix", reason="process groups")
+
+fleet = fake_fleet.fleet  # its fixture
+
+#: A launcher whose child inherits both capture streams and outlives it.
+_HOLDER = """#!/usr/bin/env bash
+echo "out $3"
+sleep 300 &
+echo $$ $! > "$FAKE_DIR/pids.$3"
+[ "$FAKE_MODE" = holder-failed ] && exit 3
+exit 0
+"""
+
+#: Holds the supervisor, before it can admit anything, until the lifeline cuts.
+_PAUSED_SUPERVISOR = """
+import os, runpy, select, sys
+open(os.path.join(os.environ["FAKE_DIR"], "paused"), "w").close()
+select.select([int(sys.argv[1])], [], [], 60)
+runpy.run_path({real!r}, run_name="__main__")
+"""
+
+
+def _deck_request(fleet, count: int) -> str:
+    decks = []
+    for i in range(count):
+        (fleet.root / f"d{i}.spice").write_text("Vdd vdd 0 DC 1\nR1 vdd 0 1k\n.end\n")
+        decks.append({"id": f"d{i}", "deck": f"d{i}.spice"})
+    request = json.loads((fleet.root / "request.json").read_text())
+    for key in ("netlist", "analysis"):
+        del request[key]
+    path = fleet.root / "decks.json"
+    path.write_text(json.dumps({**request, "decks": decks}))
+    return str(path)
+
+
+@pytest.mark.parametrize("submit_only", [False, True])
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+def test_interrupted_split_deck_list_launches_nothing_more(fleet, signum, submit_only):
+    fleet.request()
+    out_dir = fleet.root / "out"
+    args = [_deck_request(fleet, 4), "--backend", "batch", "-o", str(out_dir)]
+    args += ["--max-units-per-job", "1", "--format", "json"]
+    client = _Client(fleet, [*args, *(["--submit-only"] if submit_only else [])])
+    # Two spawn slots: the other two slices are queued behind the launchers.
+    _launchers_up(client, fleet, 2)
+    client.process.send_signal(signum)
+    code, out, err = client.finish()
+
+    launched = fleet.launches()
+    assert code != 0 and len(launched) == 2, err
+    assert "Traceback" not in err
+    assert "batch_client_interrupted" in out + err
+    for job_id in launched:
+        assert job_id in out + err
+    if not submit_only:
+        report = json.loads(out)
+        assert report["environment"]["remote"]["interrupted"] is True
+        assert len(report["units"]) == 4
+    _assert_launchers_end(fleet)
+    _assert_no_later_launch(fleet, launched)
+    shard_map = json.loads((out_dir / "batch-shards.json").read_text())
+    states = sorted(shard["state"] for shard in shard_map["shards"])
+    assert states.count("launching") == 2 and "launched" not in states
+
+
+def test_a_launch_withdrawn_before_admission_is_retried_by_a_repeat_submit(
+    fleet, monkeypatch
+):
+    paused = fleet.root / "paused_supervisor.py"
+    paused.write_text(_PAUSED_SUPERVISOR.format(real=launch_process._SUPERVISOR))
+    swap = f"sim_batch_launch_process._SUPERVISOR = {str(paused)!r}"
+    code = _CLIENT.replace("from klayout_tools.cli", f"{swap}\nfrom klayout_tools.cli")
+    request = fleet.request(corners={"temperature_c": [-40, 125]}, remote={"hosts": 2})
+    out_dir = fleet.root / "out"
+    args = [request, "--submit-only", "-o", str(out_dir), "--format", "json"]
+
+    with monkeypatch.context() as patched:
+        patched.setattr(fake_fleet, "_CLIENT", code)
+        client = _Client(fleet, args)
+    client.running_until((fleet.root / "paused").exists, "the paused supervisor")
+    client.process.send_signal(signal.SIGTERM)
+    status, out, err = client.finish()
+
+    def shards() -> list[tuple[str, str]]:
+        document = json.loads((out_dir / "batch-shards.json").read_text())
+        return [(shard["job_id"], shard["state"]) for shard in document["shards"]]
+
+    assert status == 1 and fleet.launches() == [], err
+    assert "its launcher was not started" in out + err
+    job_ids = [job_id for job_id, _state in shards()]
+    assert [state for _job, state in shards()] == ["submitted", "pending"]
+
+    status, out, err = _Client(fleet, args, mode="ok").finish()
+
+    assert status == 0, err
+    assert fleet.launches() == job_ids
+    assert shards() == [(job_id, "launched") for job_id in job_ids]
+
+
+@pytest.mark.parametrize("mode, code", [("holder", 0), ("holder-failed", 3)])
+def test_a_child_holding_the_output_open_does_not_hold_up_the_launch(
+    fleet, monkeypatch, mode, code
+):
+    monkeypatch.setattr(launch_process, "TERM_GRACE_S", GRACE_S)
+    Path(fleet.script).write_text(_HOLDER)
+    started = time.monotonic()
+    result = _run(fleet, mode)
+    assert time.monotonic() - started < supervisor._LINGER_S + GRACE_S + 10
+    assert (result.returncode, result.stdout) == (code, "out job-1\n")
+    _assert_launchers_end(fleet)

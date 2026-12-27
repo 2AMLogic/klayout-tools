@@ -249,6 +249,10 @@ class _CapacityWatch:
             for index, job, code, budget, evidence in named
         )
 
+    #: The backoff sleep of :meth:`launch`; a split deck list sets one that a
+    #: stop can end (issue #11158).
+    sleep: Callable[[float], None] | None = None
+
     def launch(
         self,
         config: BatchConfig,
@@ -274,7 +278,11 @@ class _CapacityWatch:
 
         try:
             observed = launch_job(
-                config, job_id, on_refusal=on_refusal, on_phase=on_phase
+                config,
+                job_id,
+                on_refusal=on_refusal,
+                on_phase=on_phase,
+                sleep=self.sleep,
             )
         except BatchError as exc:
             if exc.code in _RETRYABLE_LAUNCH_CODES:

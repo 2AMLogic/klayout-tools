@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import partial
@@ -18,6 +18,7 @@ from typing import Any
 from . import (
     sim_batch,
     sim_batch_async,
+    sim_batch_launch_process,
     sim_batch_shard_map,
     sim_batch_shards,
     sim_batch_transport,
@@ -391,11 +392,11 @@ def _launch(
         watch = sim_batch._CapacityWatch(len(prepared))
         indices = [item.index for item in eligible]
         watch.start_retry_pass(indices)
-        with ThreadPoolExecutor(max_workers=len(eligible)) as pool:
-            results = pool.map(
-                partial(_launch_shard, manifest, watch, uploads), eligible
-            )
-            errors = dict(zip(indices, results, strict=True))
+        watch.sleep = sim_batch._abortable_sleep(threading.Event())
+        results, _ = sim_batch_launch_process.stoppable_map(
+            partial(_launch_shard, manifest, watch, uploads), eligible, len(eligible)
+        )
+        errors = dict(zip(indices, results, strict=True))
     # All workers settled. Report every unfinished job in stable shard order.
     failures = []
     first_error = None
@@ -432,6 +433,7 @@ def _launch_shard(
     index = item.index
     job_id = manifest.prior[str(index)]["job_id"]
     try:
+        sim_batch_launch_process.refuse_if_stopped(job_id)
         with sim_batch_transport.scope_sharded_metadata_env():
             if index in uploads:
                 sim_batch.submit_job(

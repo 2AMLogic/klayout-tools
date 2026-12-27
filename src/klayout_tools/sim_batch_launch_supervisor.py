@@ -17,7 +17,8 @@ SIGINT, SIGTERM and SIGHUP sent to this process mean the same.
 The launcher is admitted by the forked child itself, as its last step before
 ``exec`` (:func:`_admit`): a stop seen by then means it never runs. A launcher
 that exits leaves nothing behind either -- what is still in its group is ended
-the same way before the result is reported.
+the same way before the result is reported. That does not wait for its output
+to end: a child that inherited a stream may hold it open for good.
 
 The launcher's output is relayed rather than inherited, so that a launcher
 whose client is gone does not die of SIGPIPE half-way through its cleanup.
@@ -39,6 +40,11 @@ import sys
 import time
 
 _TICK_S = 0.05
+#: What an exited launcher's output gets to end by itself (a helper still
+#: flushing it) before its group is signalled.
+_LINGER_S = 1.0
+#: Bound on relaying what is left once the group is gone.
+_DRAIN_S = 1.0
 
 
 def _signal_group(pgid: int, signum: int) -> bool:
@@ -88,6 +94,15 @@ def _turn(
     return closed
 
 
+def _drain(selector: selectors.BaseSelector, sinks: dict[int, int | None]) -> None:
+    """Relay what an ended group left in its pipes. Never waits for a process
+    that left the group and still holds one."""
+    until = time.monotonic() + _DRAIN_S
+    while sinks and time.monotonic() < until and (ready := selector.select(0)):
+        for key, _events in ready:
+            _relay(selector, sinks, key.fd)
+
+
 def _ended(launcher: subprocess.Popen[bytes], kill_at: float) -> bool:
     """Whether a stopped launcher's group is gone, killing it when due."""
     code = launcher.poll()  # reaps the leader, so that the group can empty
@@ -114,20 +129,25 @@ def _watch(
         selector.register(stream.fileno(), selectors.EVENT_READ)
         sinks[stream.fileno()] = sink
 
+    linger_until: float | None = None
     kill_at: float | None = None
     while True:
         closed = _turn(selector, sinks, lifeline)
         if kill_at is None:
-            exited = not sinks and launcher.poll() is not None
-            if exited:
+            if linger_until is None and launcher.poll() is not None:
                 # The result stands, but is reported only once the group is
-                # gone: a descendant that closed both streams may be in it.
+                # gone: a descendant may still be in it.
                 status = f"done {launcher.returncode}"
-            if exited or closed or signalled:
+                linger_until = time.monotonic() + _LINGER_S
+            finished = linger_until is not None and (
+                not sinks or time.monotonic() >= linger_until
+            )
+            if finished or closed or signalled:
                 selector.unregister(lifeline)
                 _signal_group(launcher.pid, signal.SIGTERM)
                 kill_at = time.monotonic() + grace_s
         if kill_at is not None and _ended(launcher, kill_at):
+            _drain(selector, sinks)
             return status
 
 

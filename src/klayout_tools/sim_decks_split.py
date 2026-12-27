@@ -28,7 +28,7 @@ same map, launched without the wait, for a fresh client's ``--attach``.
 from __future__ import annotations
 
 import os
-from concurrent.futures import ThreadPoolExecutor
+import threading
 from functools import partial
 from typing import Any
 
@@ -36,6 +36,7 @@ from . import (
     _batch_common,
     sim_batch,
     sim_batch_launch_fields,
+    sim_batch_launch_process,
     sim_batch_observer,
     sim_batch_plan,
     sim_batch_receipt,
@@ -231,6 +232,8 @@ def run_split(
 
     refusal = RunnerVersionRefusal()
     watch = sim_batch._CapacityWatch(len(prepared))
+    # Ends a backoff or poll wait once the run is stopped (issue #11158).
+    watch.sleep = sim_batch._abortable_sleep(threading.Event())
 
     @sim_batch_observer.observe_batch_jobs(sim_batch_observer.current_job_observer())
     def run_one(item: tuple[Any, ...]) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -253,6 +256,7 @@ def run_split(
             )
         timestamps = sim_decks_batch.ClientTimestamps()
         try:
+            sim_batch_launch_process.refuse_if_stopped(job_id)
             with sim_batch_transport.scope_sharded_metadata_env():
                 timestamps.client_submitted_at = sim_batch._utc_now()
                 sim_batch.submit_job(config, job_id, spec)
@@ -273,6 +277,7 @@ def run_split(
                 capacity_wait=observed,
                 shard_map=manifest.path,
                 timestamps=timestamps,
+                sleep=watch.sleep,
             )
             report["environment"]["remote"]["job_ceiling"] = ceiling
             annotate(manifest, index, **sim_batch.capacity_wait_field(config, observed))
@@ -280,6 +285,7 @@ def run_split(
             manifest.mark(index, "collected")
             state = "collected" if report.get("status") == "pass" else "failed"
         except sim_batch.BatchError as exc:
+            sim_batch_launch_process.report_interrupt(job_id, exc)
             report = failure_report(
                 worker,
                 code=exc.code or "batch_error",
@@ -295,8 +301,9 @@ def run_split(
         return report, _shard_summary(index, ids, job_id, state)
 
     cap = (config0.max_concurrent_jobs or len(prepared)) if prepared else 1
-    with ThreadPoolExecutor(max_workers=max(1, min(cap, len(prepared)))) as pool:
-        results = list(pool.map(run_one, prepared))
+    results, interrupted = sim_batch_launch_process.stoppable_map(
+        run_one, prepared, max(1, min(cap, len(prepared)))
+    )
     manifest.flush()
     reports = [report for report, _s in results]
     return merge_reports(
@@ -304,7 +311,7 @@ def run_split(
         [summary for _r, summary in results],
         outdir=outdir,
         shard_map=_batch_common.repo_relative_str(manifest.path),
-        extra_remote=config0.launch_environment(),
+        extra_remote={**config0.launch_environment(), **interrupted},
     )
 
 
