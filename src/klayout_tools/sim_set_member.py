@@ -25,7 +25,7 @@ the unfinished units again, up to N more times with doubling backoff.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from ._broken_pipe import print_diagnostic
@@ -143,12 +143,18 @@ def _with_member_capacity_retries(
 
 
 def raised_fields(
-    exc: BaseException, outstanding: list[str], directory: str, request_path: str
+    exc: BaseException,
+    outstanding: list[str],
+    directory: str,
+    request_path: str,
+    run_kwargs: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Record an attempt failure, including any jobs still needing recovery."""
     if isinstance(exc, (SimError, OutputLockError)):
         code = exc.code
-        recovery, details = sim_launch_error(exc, request_path)
+        recovery, details = sim_launch_error(
+            exc, request_path, {**(run_kwargs or {}), "artifacts_dir": directory}
+        )
         message = f"{exc}{recovery}"
     else:
         code, message, details = None, f"{type(exc).__name__}: {exc}", {}

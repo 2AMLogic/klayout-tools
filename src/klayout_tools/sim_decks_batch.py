@@ -46,6 +46,7 @@ from . import (
 from .remote_launcher import ASSUMED_THREADS_PER_CORNER
 from .sim_batch_contract_jobspec import physical_cores_worker_flag
 from .sim_batch_knobs import dry_run_batch_fields
+from .sim_batch_refusal import BatchLaunchUnknown
 from .sim_decks import DECKS_FIELD
 from .sim_errors import SimError
 
@@ -311,6 +312,7 @@ def _run_decks_batch(
     *,
     outdir: str,
     capacity_wait_flag: float | None = None,
+    attach_deck_ids: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Submit one deck-list job and collect its report with the request's
     PDK policy (issue #9399). The report carries the launch's
@@ -340,6 +342,8 @@ def _run_decks_batch(
         report["environment"]["remote"]["job_ceiling"] = job_ceiling
         return report
     except sim_batch.BatchError as exc:
+        if isinstance(exc, BatchLaunchUnknown):
+            exc.deck_ids = attach_deck_ids
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
 
 

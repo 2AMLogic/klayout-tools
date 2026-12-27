@@ -1540,15 +1540,10 @@ def _run_decks_batch_pending(
             ngspice_binary=ngspice_binary,
             max_workers=1,
         )
-    pending_ids = {unit["id"] for unit in pending}
-    pending_request = {
-        **request,
-        DECKS_FIELD: [
-            entry for entry in request[DECKS_FIELD] if entry.get("id") in pending_ids
-        ],
-    }
     from . import sim_decks_batch, sim_decks_resume, sim_decks_split
 
+    pending_ids = [unit["id"] for unit in pending]
+    pending_request = sim_decks_split._slice_request(request, pending_ids)
     slices = sim_decks_split.plan_slices(pending_request, pending)
     if len(slices) > 1 or sim_decks_resume.retry_shards():
         return sim_decks_split.run_split(
@@ -1566,6 +1561,9 @@ def _run_decks_batch_pending(
         worker_request,
         outdir=outdir,
         capacity_wait_flag=capacity_wait_flag,
+        attach_deck_ids=tuple(pending_ids)
+        if len(pending) < len(request[DECKS_FIELD])
+        else (),
     )
 
 

@@ -191,6 +191,7 @@ def _run_sweep(args: argparse.Namespace) -> int:
             dry_run=getattr(args, "dry_run", False),
             submit_only=getattr(args, "submit_only", False),
             attach_job_id=getattr(args, "attach_job_id", None),
+            attach_decks=getattr(args, "attach_decks", None),
             capacity_wait_s=getattr(args, "wait_for_capacity", None),
             capacity_retries=getattr(args, "capacity_retries", None),
             command_approvals=getattr(args, "command_approvals", None),
@@ -283,13 +284,13 @@ def _print_submitted_text(report: dict) -> None:
 
 @keeping_request_strings()
 def _run_batch_set(args: argparse.Namespace) -> int:
-    """Submit a request set. Validation and usage failures return 1 and 2;
-    a completed or partial set returns its worst member exit code."""
+    """Submit a request set and return its worst member exit code."""
     conflicts = [
         flag
         for flag, value in (
             ("a positional request", args.request),
             ("--attach", getattr(args, "attach_job_id", None)),
+            ("--attach-deck", getattr(args, "attach_decks", None)),
             ("--plot", args.plot),
             ("--op-lint", getattr(args, "op_lint", False)),
             ("--submit-only", getattr(args, "submit_only", False)),

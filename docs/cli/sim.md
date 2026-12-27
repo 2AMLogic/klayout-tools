@@ -131,6 +131,9 @@ this document (and the code) win.
   `error.code: "batch_shard_manifest_filename"` before it is opened (see
   "Asynchronous submit, status and cancel"). See "Waiting, job id, and
   re-attaching" below.
+- `--attach-deck ID` — select a deck when attaching by job ID to a batch job
+  that ran a subset of the request. Repeat for every submitted deck. The job
+  must contain exactly the selected decks in request order.
 - `--collect-partial` — with `--attach <batch-shards.json>`: read each shard's
   `status.json` once instead of waiting. Finished shards merge as in a plain
   attach; every other shard's units come back `lost_shard` and are listed in
@@ -2002,11 +2005,14 @@ does not repeat the launch, even with `--wait-for-capacity`. A single-job
 request exits 1 with `error.code` set to `batch_launch_unknown` and the
 original ID in `error.job_id`. Use the commands in the message to check
 the job with `--job-status`, collect it with `--attach`, or stop it with
-`--cancel`. A blocking unsharded corner run keeps a
+`--cancel`. When a deck-list resume submitted only the unfinished decks,
+the attach command selects those decks with `--attach-deck`. A blocking
+unsharded corner run keeps a
 [`launching` receipt](#submit-receipt-and-client-termination-3065) for
-`--resume` to check. If there is no matching receipt or shard map, use the
-original job ID with `--attach` to collect its results. `--resume` without
-that record can submit a new job and pay twice.
+`--resume` to check. If the launch remains unconfirmed, resume returns the
+same error and job ID after a bounded wait. Without a matching receipt or
+shard map, use the original job ID with `--attach` to collect the results.
+`--resume` without that record can submit a new job and pay twice.
 
 An unconfirmed shard stays `launching` in `batch-shards.json`. The attach
 command for a sharded `--submit-only` names that map, while the status and
@@ -3067,8 +3073,8 @@ What the receipt says after a launch that did not succeed:
 | Outcome of `launch` | Receipt | Next `--resume` |
 | --- | --- | --- |
 | Refused for capacity or for an unconfirmed reservation (also between the attempts of `batch.capacity_wait_s`), or the command could not be started | As it was before: the earlier receipt, or none | As if this run had not been made |
-| Failed any other way, timed out with no launch confirmation, or the client was interrupted | `state: "launching"` with `launch_ended_at` (UTC). The fleet may have started an instance before the failure | Settles whether the job runs, see below |
-| The client was killed | `state: "launching"`, no `launch_ended_at` | The same, allowing for a `launch` command that outlived the client |
+| Failed any other way or the client caught an interrupt | `state: "launching"` with `launch_ended_at` (UTC). The fleet may have started an instance before the failure | Checks for the job before attempting another launch |
+| Timed out with no launch confirmation, or the client stopped before recording an outcome | `state: "launching"` with `launch_outcome_unknown: true` | Checks for the original job without launching again |
 
 **`--resume` re-attaches through the receipt, and resubmits a spent job.** On
 an unsharded request, `--resume` re-attaches to the `job_id` the receipt
@@ -3114,9 +3120,15 @@ job is never resubmitted -- it may still be running on the fleet.
 **`--resume` of a receipt in `launching`** first settles whether that job was
 launched ([#10567](https://github.com/2AMLogic/klayout-tools/issues/10567)). A
 job with a `status.json`, or with an instance in the fleet's inventory
-(`klt sim --list-jobs`), was: it is re-attached to and never launched again. A
-job whose `status.json` is confirmed missing is launched under its own id, with
-nothing uploaded again, once its first launch can no longer produce an instance:
+(`klt sim --list-jobs`), was: it is re-attached to and never launched again.
+For a receipt with `launch_outcome_unknown: true`, resume polls for this
+evidence. The waits between reads total at most 120 seconds, capped by
+`batch.poll_timeout_s`. If neither source confirms the job, resume exits
+with `batch_launch_unknown` and retains the job ID for later recovery.
+
+For other receipts, a job whose `status.json` is confirmed missing is
+launched under its own id, with nothing uploaded again, once its first
+launch can no longer produce an instance:
 
 - 30 s after `launch_ended_at`, since a new instance takes a moment to be
   listed;
@@ -6021,7 +6033,8 @@ are accepted. `--resume` (`options.resume`) is **accepted** on
 "Resuming a deck run" below — and refused on `remote`. `--submit-only` and
 `--attach <job_id>` apply to a deck list on the `batch` backend (one job, one
 job id; see "Asynchronous submit, status and cancel"); they cannot be combined
-with `--resume`. `--require-pdk-match` (`options.require_pdk_match`) is
+with `--resume`. An explicit `--attach` takes precedence over the file's
+`options.resume` setting. `--require-pdk-match` (`options.require_pdk_match`) is
 accepted on `batch` and grades each collected unit against its worker's PDK
 revision — see "Requiring a PDK revision match"; it keeps a one-deck request
 on a host-default `batch` backend, is refused on every other backend, and

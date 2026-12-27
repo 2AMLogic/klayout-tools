@@ -290,7 +290,8 @@ def test_receipt_survives_a_paid_launch_timeout(run, fleet, receipt_path, confir
             run()
         assert failure.value.code == "batch_launch_unknown"
         receipt = _read(receipt_path)
-        assert receipt["state"] == "launching" and receipt["launch_ended_at"]
+        assert receipt["state"] == "launching" and receipt["launch_outcome_unknown"]
+        assert "launch_ended_at" not in receipt
         report = run(resume=True)
 
     (job_id,) = fleet.paid

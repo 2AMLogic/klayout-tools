@@ -21,12 +21,14 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from . import _warn, sim_batch_observer, sim_batch_receipt
 from ._broken_pipe import print_diagnostic
 from .sim_batch_contract import (
+    _ATTACH_UNSTARTED_GRACE_S,
     _BATCH_AWS_TIMEOUT_S,
     _BATCH_PROVISION_SLACK_S,
     _LAUNCHING_UNSTARTED_LIMIT_S,
     DEFAULT_POLL_INTERVAL_S,
     BatchError,
 )
+from .sim_batch_refusal import BatchLaunchUnknown
 from .sim_batch_transport import BatchCredentialError, run_aws
 from .sim_errors import SimError
 
@@ -42,6 +44,9 @@ STATUS_UNREADABLE_CODE = "batch_job_status_unreadable"
 
 #: Receipt ``state`` from before the launch command until its outcome is known.
 LAUNCHING_STATE = "launching"
+
+# Set before spending so a failed receipt update cannot make a timeout retryable.
+_OUTCOME_UNKNOWN = "launch_outcome_unknown"
 
 _T = TypeVar("_T")
 
@@ -88,9 +93,10 @@ class LaunchRecord:
         except BaseException as exc:
             if isinstance(exc.__cause__, OSError):  # the command never started
                 self._withdraw()
-            if self._recorded:
-                ended = _utc_now().isoformat()
-                self._update({**self.receipt, "launch_ended_at": ended})
+            if self._recorded and not isinstance(exc, BatchLaunchUnknown):
+                ended = {**self.receipt, "launch_ended_at": _utc_now().isoformat()}
+                ended.pop(_OUTCOME_UNKNOWN, None)
+                self._update(ended)
             raise
 
     def _on_phase(self, phase: str) -> None:
@@ -118,6 +124,7 @@ class LaunchRecord:
             "launched_at": _utc_now().isoformat(),
             **({"allocation_confirmed": True} if allocated else {}),
         }
+        self.receipt.pop(_OUTCOME_UNKNOWN, None)
         self.unlaunched = self._recorded = False
         self._update(self.receipt)
         return self.receipt
@@ -129,6 +136,7 @@ class LaunchRecord:
             **self.receipt,
             "state": LAUNCHING_STATE,
             "launch_started_at": _utc_now().isoformat(),
+            _OUTCOME_UNKNOWN: True,
         }
         try:
             _publish_batch_json(self._path, self.receipt)
@@ -241,12 +249,50 @@ def _landed_by_s(receipt: dict[str, Any], started_s: float) -> float:
     return ran_s + DEFAULT_POLL_INTERVAL_S
 
 
+def _probe_launch(
+    config: BatchConfig, job_id: str, run: CommandRunner
+) -> tuple[bool | None, BatchError | None]:
+    sim_batch_observer.admit_dispatch()
+    # An instance that leaves the inventory between reads has published its status.
+    listed = _instance_listed(config, job_id, run)
+    try:
+        if listed or status_published(config, job_id, run):
+            return True, None
+    except BatchError as exc:
+        return listed, exc
+    return listed, None
+
+
+def _wait_for_unknown_launch(
+    config: BatchConfig, job_id: str, run: CommandRunner
+) -> None:
+    remaining_s = grace_s = min(_ATTACH_UNSTARTED_GRACE_S, config.poll_timeout_s)
+    while True:
+        confirmed, unreadable = _probe_launch(config, job_id, run)
+        if confirmed:
+            return
+        if remaining_s <= 0:
+            raise BatchLaunchUnknown(
+                job_id, "The recorded paid launch is still unconfirmed"
+            ) from unreadable
+        if remaining_s == grace_s:
+            print_diagnostic(
+                f"klt sim: waiting up to {grace_s:.0f}s to confirm launch "
+                f"of batch job {job_id}"
+            )
+        pause_s = min(DEFAULT_POLL_INTERVAL_S, remaining_s)
+        time.sleep(pause_s)
+        remaining_s -= pause_s
+
+
 def never_launched(config: BatchConfig, job: sim_batch_receipt.ResumableJob) -> bool:
     """Whether ``job`` has a receipt still in ``launching`` and never got an
     instance, so that launching it now pays for it once.
 
     A published status or an instance in the fleet's inventory says it did.
-    Its status being missing says it did not, once a launch can no longer land:
+    An unknown launch can still land. In that case this checks for evidence
+    up to the attach startup grace, then raises without authorizing a launch.
+    For other receipts, the following windows apply when the status is missing:
 
     - ``launch_ended_at`` is recorded: one poll interval after it, since a new
       instance takes a moment to be listed.
@@ -266,20 +312,17 @@ def never_launched(config: BatchConfig, job: sim_batch_receipt.ResumableJob) -> 
     if confirmed or receipt.get("state") != LAUNCHING_STATE:
         return False
     run = sim_batch._run_subprocess
+    if receipt.get(_OUTCOME_UNKNOWN) is True:
+        _wait_for_unknown_launch(config, job_id, run)
+        return False
     started_s = _age_s(receipt, "launch_started_at")
     landed_by_s = _landed_by_s(receipt, started_s)
     unreadable_since_s: float | None = None
     announced = False
     while True:
-        sim_batch_observer.admit_dispatch()
-        # In this order a job that ends in between is seen by its status.
-        listed = _instance_listed(config, job_id, run)
-        unreadable: BatchError | None = None
-        try:
-            if listed or status_published(config, job_id, run):
-                return False
-        except BatchError as exc:
-            unreadable = exc
+        listed, unreadable = _probe_launch(config, job_id, run)
+        if listed:
+            return False
         if unreadable is None:
             unreadable_since_s = None
             limit_s = _BATCH_PROVISION_SLACK_S if listed is None else landed_by_s

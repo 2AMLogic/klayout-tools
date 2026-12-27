@@ -6,7 +6,7 @@ import contextlib
 import re
 import shlex
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
 from .sim_batch_contract import (
@@ -103,22 +103,59 @@ class BatchLaunchUnknown(BatchError):
         )
         self.job_id = job_id
         self.attach_target = job_id
+        self.deck_ids: tuple[str, ...] = ()
 
-    def sim_recovery(
-        self, request: str, attach_command: Callable[[str], str] | None
-    ) -> str:
+    def sim_recovery(self, request: str, options: Mapping[str, Any]) -> str:
         command = shlex.join(["klt", "sim", request])
         job = shlex.quote(self.job_id)
-        attach = (
-            attach_command(self.attach_target)
-            if attach_command
-            else f"{command} --backend batch --attach {shlex.quote(self.attach_target)}"
+        attach = batch_attach_command(
+            request,
+            self.attach_target,
+            {**options, "backend": "batch"},
+            deck_ids=self.deck_ids,
         )
         return (
             f"Check `{command} --job-status {job}`, collect with `{attach}`, "
             f"or cancel with `{command} --cancel {job}`. "
             "Without a matching receipt or shard map, `--resume` can submit a new job."
         )
+
+
+# Request overrides that an attach may need to match the submitted job.
+_ATTACH_FLAGS = (
+    ("backend", "--backend"),
+    ("hosts", "--hosts"),
+    ("max_units_per_job", "--max-units-per-job"),
+    ("capacity_retries", "--capacity-retries"),
+    ("max_workers", "--max-workers"),
+    ("budget_s", "--budget-s"),
+    ("pdk_root", "--pdk-root"),
+    ("timeout_s", "--timeout-s"),
+    ("require_pdk_match", "--require-pdk-match"),
+    ("artifacts_dir", "-o"),
+)
+
+
+def batch_attach_command(
+    request: str,
+    target: str,
+    options: Mapping[str, Any],
+    *,
+    deck_ids: Sequence[str] = (),
+) -> str:
+    """Repeat submit-time overrides that attach needs to find the same work."""
+    argv = ["klt", "sim", request, "--attach", target]
+    if not target.endswith(".json"):
+        # The request can declare more hosts even if the run followed one job.
+        options = {**options, "hosts": 1}
+    for field, flag in _ATTACH_FLAGS:
+        value = options.get(field)
+        if value is True:
+            argv.append(flag)
+        elif value is not None and value is not False:
+            argv.extend((flag, str(value)))
+    argv.extend(f"--attach-deck={deck_id}" for deck_id in deck_ids)
+    return shlex.join(argv)
 
 
 def unfinished_shard_cause(
@@ -161,13 +198,13 @@ def refusal_fields(exc: BaseException) -> dict[str, Any]:
 
 
 def sim_launch_error(
-    exc: BaseException, request: str, attach_command: Callable[[str], str] | None = None
+    exc: BaseException, request: str, options: Mapping[str, Any]
 ) -> tuple[str, dict[str, Any]]:
     """Return the recovery suffix and additional ``error`` fields for sim."""
     cause: BaseException | None = exc
     while isinstance(cause, (SimError, BatchError)) and cause.code == LAUNCH_UNKNOWN:
         if isinstance(cause, BatchLaunchUnknown):
-            recovery = cause.sim_recovery(request, attach_command)
+            recovery = cause.sim_recovery(request, options)
             return f" {recovery}", {**refusal_fields(exc), "job_id": cause.job_id}
         cause = cause.__cause__
     return "", refusal_fields(exc)
