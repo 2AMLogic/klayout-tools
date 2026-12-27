@@ -6,6 +6,7 @@ Per-pass ``NetlistComparer`` construction lives in
 
 from __future__ import annotations
 
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -214,6 +215,7 @@ def _run_klayout_compare(
     label_positions = (
         None if layout_net_locations is None else layout_net_locations.label_positions
     )
+    compare_started = time.monotonic()
     (
         comparer,
         logger,
@@ -299,7 +301,8 @@ def _run_klayout_compare(
         ) = outcome.setup
         compare_result, compare_timeout = outcome.result, outcome.timeout
 
-    # Issue #4798: one neutral-name retry for repeated-label pin families
+    # Issues #4798, #10604: neutral-name retries for repeated-label pin
+    # families, then for anonymous `$n` nets that share names across the sides
     # (see `_retry_with_neutral_family_names`). Hands the first-pass state
     # back unchanged unless the retry reaches a real `match`.
     (
@@ -333,6 +336,7 @@ def _run_klayout_compare(
         anchor_top_level_pins=reference.anchor_top_level_pins,
         derive_net_anchors=opts.derive_net_anchors,
         compare_timeout_s=opts.compare_timeout_s,
+        compare_started=compare_started,
         compare_context=compare_context,
         device_class_pairs=class_pairs,
         label_positions=label_positions,
