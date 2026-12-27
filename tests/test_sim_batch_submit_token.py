@@ -19,6 +19,7 @@ from helpers.batch_submit_fakes import (
     deck_case,
     install,
     records,
+    submit_prepared,
 )
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim, sim_decks
@@ -440,18 +441,20 @@ def _run_decks_directly(tmp_path, token, *, backend="batch", **mode):
 _DIRECT = [
     _submit_corners_directly,
     lambda tmp_path, token: _run_decks_directly(tmp_path, token, submit_only=True),
+    submit_prepared,
 ]
+_DIRECT_IDS = ["corners", "decks", "prepared"]
 
 
-@pytest.mark.parametrize("entry", _DIRECT, ids=["corners", "decks"])
+@pytest.mark.parametrize("entry", _DIRECT, ids=_DIRECT_IDS)
 def test_a_direct_submit_stores_a_valid_token(tmp_path, bucket, entry):
     result = entry(tmp_path, TOKEN)
 
     assert bucket.jobs[result["job_id"]]["metadata"] == {"submit-token": TOKEN}
 
 
-@pytest.mark.parametrize("entry", _DIRECT, ids=["corners", "decks"])
-@pytest.mark.parametrize("token", ["two words", ""])
+@pytest.mark.parametrize("entry", _DIRECT, ids=_DIRECT_IDS)
+@pytest.mark.parametrize("token", ["two words", "", "x" * 129])
 def test_a_direct_submit_refuses_an_invalid_token(tmp_path, bucket, entry, token):
     with pytest.raises(sim.SimError) as err:
         entry(tmp_path, token)

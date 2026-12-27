@@ -2085,7 +2085,9 @@ klt sim --job-status klt-sim-0123456789ab --format json
 With no request, the bucket/region/profile resolve from the `$KLT_BATCH_*`
 environment and the fleet `batch-fleet.env` (see "Batch backend"); with no
 bucket in any of those sources, the same `requires a job bucket` error as a
-bucket-less request fires.
+bucket-less request fires. A job submitted with a `batch.bucket` or
+`batch.jobs_prefix` set only in its request is not found this way; pass that
+request file.
 
 `--submit-only` runs the same pre-submit gates as the blocking path (bucket
 and runner-version resolution, the whole-job ceiling), uploads the job,
@@ -3091,13 +3093,36 @@ when one was given, `submit_token`.
 | The record cannot be written, or it or its directory entry cannot be synced to disk | Nothing. The submit is refused with `error.code: "batch_submit_record_unwritable"` before any upload. A file system that has no directory sync is accepted |
 
 A record says that a submission got as far as choosing this job id, not that the
-job was staged or launched. `klt sim --job-status <job_id>` answers that:
-`batch_job_not_found` means `job.json` was never uploaded, `pending` means the job is
-staged and no instance has reported yet, and any other state is the fleet's own
-record of it. The record is not a receipt: `--resume` does not read it and submits
-afresh, as in an empty directory. Each job has its own file, so a retry into the
-same directory keeps the earlier job's record. `klt` never removes the record of
-an unfinished submit; delete it once the job is accounted for.
+job was staged or launched. To look the job up, give `--job-status` the request
+file that was submitted, in the same environment:
+
+```bash
+klt sim request.json --job-status <job_id> --format json
+```
+
+The lookup reads one location, the bucket and `jobs_prefix` it resolves. The
+record holds `jobs_prefix`, `region` and `profile` but not the bucket, whose name
+carries the cloud account id. So the lookup must resolve its settings from the
+same sources as the submit: the request's `batch` block, the `KLT_BATCH_*`
+environment and the fleet `batch-fleet.env`. Leave the request file out only when
+the other two give the same settings by themselves.
+
+| Answer | What the lookup established there | What it leaves open |
+| ------ | --------------------------------- | ------------------- |
+| `error.code: "batch_job_not_found"` | No `job.json` was found when the lookup ran | Whether the job was staged elsewhere (other settings than the submit's), or an upload that outlived the client is still to finish |
+| `state: "pending"` | The job is staged there: `job.json` is there and no `status.json` could be read, or `status.json` itself says `pending` | Whether an instance has started: a failed `status.json` read, such as `ServiceUnavailable`, also reads `pending` |
+| Any other `state` | The fleet's `status.json` for the job | |
+
+**Neither `batch_job_not_found` nor `pending` shows that the earlier submit
+launched nothing, and submitting again can launch a second job.** A `launch`
+command that outlived the client can still start an instance after the lookup.
+Repeat the lookup before deciding. `klt sim request.json --list-jobs` shows jobs
+that have instances, so a job missing from it may still be waiting for one.
+
+The record is not a receipt: `--resume` does not read it and submits afresh, as
+in an empty directory. Each job has its own file, so a retry into the same
+directory keeps the earlier job's record. `klt` never removes the record of an
+unfinished submit; delete it once the job is accounted for.
 
 A deck list submitted without `-o` has no artifacts directory, so it writes
 neither a receipt nor a record. Blocking runs write no record. Each leg of a

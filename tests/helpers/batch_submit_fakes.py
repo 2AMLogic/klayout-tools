@@ -10,9 +10,11 @@ from pathlib import Path
 
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
+from klayout_tools import sim_batch_async as sba
 from klayout_tools import sim_batch_submit_record as sbr
 from test_sim_batch import (
     _batch_request,
+    _config,
     _FakeRunner,
     _install_fake_batch_transport,
     _write_body,
@@ -129,6 +131,19 @@ def deck_case(tmp_path: Path, **overrides) -> Path:
 
 #: The two request forms that submit a single job.
 CASES = [corner_case, deck_case]
+
+
+def submit_prepared(tmp_path: Path, token: str) -> dict:
+    """The boundary both forms share, called with an already-built job spec."""
+    return sba.launch_prepared_job(
+        request=_batch_request(tmp_path),
+        config=_config(tmp_path),
+        spec=sb.BatchJobSpec(cmd="true"),
+        unit_count=1,
+        job_ceiling=None,
+        artifacts_dir=str(tmp_path / "out"),
+        submit_token=token,
+    )
 
 
 def records(outdir: Path) -> list[dict]:

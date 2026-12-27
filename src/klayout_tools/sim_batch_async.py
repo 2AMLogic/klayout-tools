@@ -309,6 +309,9 @@ def launch_prepared_job(
     paths (issue #3958); ``job_ceiling`` is the pre-submit assessment each
     path makes (the deck-list path's since issue #8243). Leaving without a
     receipt, by an error or a kill, leaves the submit record (#10745)."""
+    sim_batch_submit_record.check_submit_token(  # a caller may hand over a spec
+        submit_token, submit_only=True, dry_run=False
+    )
     job_id = job_id or new_job_id()
     if receipt_identity is None:  # deck-list jobs retain their own digest format
         receipt_identity = {"request_sha256": request_sha256(request)}
