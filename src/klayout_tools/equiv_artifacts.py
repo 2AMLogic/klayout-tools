@@ -15,6 +15,7 @@ from typing import Any
 from .equiv_errors import EquivError
 from .equiv_stage import write_stage_record
 from .output_lock import CODE_LOCKED, OutputLockError, hold_output_dir
+from .output_lock_details import lock_details
 
 LOCK_WAIT_S = 600.0
 LOCK_POLL_S = 0.05
@@ -115,10 +116,10 @@ class ProofWorkspace:
             produced = set()
             # Keep compiler scratch files and other engines' names private.
             for entry in self.path.glob("equiv*"):
-                if (
-                    entry.name.startswith("equiv_seq_") == self.sequential
-                    and entry.is_file()
-                ):
+                sequential_file = entry.name.startswith(
+                    ("equiv_seq_", "equiv_opaque_cut_ready_")
+                )
+                if sequential_file == self.sequential and entry.is_file():
                     _copy_atomically(entry, self.root / entry.name)
                     produced.add(entry.name)
             record = self._record()
@@ -164,6 +165,7 @@ def _hold_writer(root: Path) -> Iterator[None]:
                     raise EquivError(
                         f"{exc} (klt equiv already waited {LOCK_WAIT_S:g} s for it)",
                         code=exc.code,
+                        details=lock_details(exc),
                     ) from exc
             else:
                 yield
