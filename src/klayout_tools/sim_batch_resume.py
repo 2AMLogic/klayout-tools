@@ -25,7 +25,6 @@ from .sim_batch_launch_fields import set_shared_selection
 from .sim_batch_launch_seen import (
     _AT_WORK_STATES,
     _probe_state,
-    observed_state,
     publish_shard_map,
 )
 from .sim_batch_resume_map import (
@@ -36,6 +35,11 @@ from .sim_batch_resume_map import (
 )
 from .sim_batch_resume_map import (
     merge_resume_environment as merge_resume_environment,
+)
+from .sim_batch_resume_status import (
+    _skip_notice,
+    expired_interruption,
+    terminal_resume_status,
 )
 from .sim_batch_shards import load_resume_shard_map, map_records_request
 
@@ -144,27 +148,6 @@ def _shard_status(config: sim_batch.BatchConfig, job_id: str) -> dict[str, Any] 
     return None
 
 
-def _skip_notice(entry: dict[str, Any], reason: str) -> None:
-    """One stderr line for a shard the harvest leaves for the dispatch
-    (issue #7115): a silent skip is indistinguishable from no probe."""
-    print_diagnostic(
-        f"klt sim: notice: --resume did not harvest shard "
-        f"{_entry_index(entry)} (job {entry.get('job_id')}): {reason}"
-    )
-
-
-def _check_job_without_status(
-    config: sim_batch.BatchConfig,
-    entry: dict[str, Any],
-    probed: dict[str, str | None],
-) -> None:
-    # Confirm absence before sizing the new jobs. An unreadable status alone
-    # leaves the original shard eligible for reattachment.
-    if not sim_batch_shard_map.given_up(entry, probed):
-        sim_batch.require_recorded_job(config, str(entry["job_id"]))
-    _skip_notice(entry, "status unreadable")
-
-
 def _collect_resume_entry(
     entry: dict[str, Any],
     config: sim_batch.BatchConfig,
@@ -182,10 +165,10 @@ def _collect_resume_entry(
     measurements_spec: list[dict[str, Any]],
     request_dir: str | None,
     held: dict[str, dict[str, Any]],
-    missing_jobs: set[str],
+    replacement_jobs: set[str],
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None, int] | None:
     """Probe outstanding shards and publish observed launches before collection.
-    Harvest terminal jobs without waiting or launching. Record confirmed missing
+    Harvest terminal jobs without waiting or launching. Record missing and reclaimed
     jobs for grouped replacement and hold units whose lookup failed."""
     if entry.get("state") in _UNLAUNCHED_SHARD_STATES:
         # Never launched: nothing to read or harvest (a `pending` shard has not
@@ -199,16 +182,12 @@ def _collect_resume_entry(
     if all(unit in known for unit in unit_ids):
         return None
     job_id = str(entry["job_id"])
-    status = _shard_status(config, job_id)
-    state = observed_state(status)
-    observe_resume_state(entry, state, probed, publish_map)
-    if status is not None and state not in sim_batch.BATCH_TERMINAL_STATES:
-        _skip_notice(entry, f"remote state {state}")
-        return None
     points = [by_id[unit] for unit in unit_ids]
     try:
+        status = terminal_resume_status(
+            config, entry, probed, publish_map, replacement_jobs, _shard_status
+        )
         if status is None:
-            _check_job_without_status(config, entry, probed)
             return None
         result = sim_batch._run_batch_job(
             config=config,
@@ -234,15 +213,16 @@ def _collect_resume_entry(
             f"klt sim: notice: --resume could not re-attach to shard "
             f"job {job_id} ({exc}); its units stay outstanding"
         )
-        if status is None:
-            # The job may have published its first status while we looked it up.
+        state = probed.get(job_id)
+        if not state:
+            # Check what the job is doing now, including after a failed lookup.
             state = _probe_state(config, job_id)
             observe_resume_state(entry, state, probed, publish_map)
-        if (
-            exc.code == sim_batch.BATCH_UNKNOWN_JOB_CODE
-            and state not in _AT_WORK_STATES
+        if exc.code == sim_batch.BATCH_UNKNOWN_JOB_CODE and (
+            state not in _AT_WORK_STATES
+            or (state == "interrupted" and expired_interruption(config, entry))
         ):
-            missing_jobs.add(job_id)
+            replacement_jobs.add(job_id)
         elif (
             exc.code in JOB_UNKNOWN_CODES
             or exc.code == sim_batch.BATCH_UNKNOWN_JOB_CODE
@@ -312,7 +292,7 @@ def harvest_resume_shards(
     )
     by_id = {point.corner_id: point for point in corner_points}
     probed: dict[str, str | None] = {}
-    missing_jobs: set[str] = set()
+    replacement_jobs: set[str] = set()
     held = {} if held is None else held
     publish_map = partial(publish_shard_map, path, document)
     recovered = sim_batch_shard_map.recover_legacy_units(entries, corner_points, hosts)
@@ -339,7 +319,7 @@ def harvest_resume_shards(
             measurements_spec=measurements_spec,
             request_dir=request_dir,
             held=held,
-            missing_jobs=missing_jobs,
+            replacement_jobs=replacement_jobs,
         )
         if outcome is None:
             if len(held) > held_before:
@@ -366,7 +346,7 @@ def harvest_resume_shards(
     if collected_indexes or recovered or probed:
         # What the probe read rides the same write for the dispatch (#10613).
         document[sim_batch_shard_map.PROBED_KEY] = probed
-        document[sim_batch_shard_map.MISSING_JOBS_KEY] = sorted(missing_jobs)
+        document[sim_batch_shard_map.REPLACEMENT_JOBS_KEY] = sorted(replacement_jobs)
         _mark_map_collected(path, document, collected_indexes)
     _report_harvest(corners_out, harvested_indexes, path)
     if not fleet:

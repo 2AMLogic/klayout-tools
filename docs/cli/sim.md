@@ -4439,9 +4439,11 @@ replaced there only if the kept jobs fit `remote.hosts` and the replacement fits
 `max_units_per_job` and the whole-job ceiling, under `"warn"` too (except a
 single unit or a stated `batch.job_timeout_s`, which no regrouping can shrink).
 Otherwise its units are reported as `lost_shard` and another `--resume` plans
-them with the rest. A job that stayed `interrupted` would be kept again, so its
-replacement is refused only by the unit cap or by `"enforce"` or `"split"`.
-`job_ceiling` reports a larger admitted replacement.
+them with the rest. If a job stayed `interrupted` past its grace, the next
+`--resume` checks its contract and current status. A job that recovered is
+polled or collected under its original ID. If it is still interrupted, its
+units join the replacement plan under the current host and job size limits.
+`job_ceiling` reports the largest admitted replacement.
 
 The invocation's `environment.remote.fleet[]` includes harvested jobs and jobs
 observed during dispatch. Harvested entries carry `resumed: true`; the

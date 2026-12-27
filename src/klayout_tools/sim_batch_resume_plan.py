@@ -16,7 +16,7 @@ def kept_groups(
     prior: dict[str, dict[str, Any]],
     probed: dict[str, Any],
     corner_points: list[Any],
-    missing_jobs: frozenset[str] = frozenset(),
+    replacement_jobs: frozenset[str] = frozenset(),
 ) -> tuple[list[list[Any]], list[Any]]:
     """Keep groups whose existing jobs may still be running."""
     from . import sim_batch_shard_map as shard_map
@@ -26,7 +26,7 @@ def kept_groups(
     by_id = {point.corner_id: point for point in corner_points}
     for key in sorted(prior, key=int):
         entry = prior[key]
-        if entry["job_id"] in missing_jobs or not shard_map.attached(entry, probed):
+        if entry["job_id"] in replacement_jobs or not shard_map.attached(entry, probed):
             continue
         points = shard_map._entry_points(entry, by_id, taken)
         if points:
@@ -35,17 +35,17 @@ def kept_groups(
     return kept, [point for point in corner_points if point.corner_id not in taken]
 
 
-def _missing_groups(
+def _replacement_groups(
     manifest: _ShardManifest, points: list[Any], max_units: int | None = None
 ) -> tuple[list[list[Any]], list[Any]]:
-    """Fit a missing job's outstanding units into one replacement when possible."""
+    """Fit a replaceable job's outstanding units into one replacement when possible."""
     from .sim_batch_shard_map import recorded_units
 
     groups: list[list[Any]] = []
     by_id = {point.corner_id: point for point in points}
     for key in sorted(manifest.prior, key=int):
         entry = manifest.prior[key]
-        if entry["job_id"] not in manifest.missing_jobs:
+        if entry["job_id"] not in manifest.replacement_jobs:
             continue
         units = dict.fromkeys(
             unit for unit in recorded_units(entry) or () if unit in by_id
@@ -155,7 +155,7 @@ def _running_jobs(
     held = 0
     for entry in manifest.prior.values():
         job_id = entry["job_id"]
-        if job_id in manifest.missing_jobs:
+        if job_id in manifest.replacement_jobs:
             continue
         if not shard_map.attached(entry, manifest.probed):
             continue
@@ -189,14 +189,14 @@ def resumed_shards(
     if config is not None:
         most, cut = _new_job_limits(config, len(corner_points), timeout_s)
     kept, fresh = kept_groups(
-        manifest.prior, manifest.probed, corner_points, manifest.missing_jobs
+        manifest.prior, manifest.probed, corner_points, manifest.replacement_jobs
     )
     running, reserved = _running_jobs(manifest, corner_points)
     budget = manifest.late.host_budget or hosts
     free = max(1, budget - len(kept) - reserved)
     if cut:
         free = max(free, math.ceil(len(fresh) / cut))
-    replacements, rest = _missing_groups(manifest, fresh, most)
+    replacements, rest = _replacement_groups(manifest, fresh, most)
     needed = math.ceil(len(rest) / most) if most else int(bool(rest))
     if len(replacements) + needed > free:
         replacements, rest = [], fresh
@@ -229,9 +229,7 @@ class LateReplacements:
     is held to the plan's limits: the hosts, the unit cap and the whole-job
     ceiling. One that does not fit is left for the next ``--resume``, whose
     harvest sees the job gone or finished and plans it with the rest of the
-    fleet. A job that only stayed ``interrupted`` would be kept again, so it is
-    refused only by a limit the planner refuses or splits on. Shard threads
-    call :meth:`admit` concurrently."""
+    fleet. Shard threads call :meth:`admit` concurrently."""
 
     def __init__(
         self,
@@ -254,7 +252,7 @@ class LateReplacements:
         self._job_ceiling = job_ceiling
         self._lock = threading.Lock()
 
-    def admit(self, job_id: str, unit_count: int, replannable: bool = True) -> None:
+    def admit(self, job_id: str, unit_count: int) -> None:
         """Raise unless ``job_id`` may be replaced now, and report the contract
         admitted. A job the plan did not keep was sized with the fresh ones."""
         from . import sim_batch
@@ -272,12 +270,12 @@ class LateReplacements:
         strict = config.job_ceiling_check in ("enforce", "split")
         if cap is not None and unit_count > cap:
             reason = f"its {unit_count} units exceed max_units_per_job ({cap})"
-        elif assessment["exceeds_ceiling"] and (strict or (replannable and splittable)):
+        elif assessment["exceeds_ceiling"] and (strict or splittable):
             reason = (
                 f"its {assessment['job_bound_s']:g}s bound exceeds the "
                 "whole-job ceiling"
             )
-        elif replannable and self._over_hosts:
+        elif self._over_hosts:
             reason = "the jobs kept from the earlier run exceed remote.hosts"
         else:
             self._report(unit_count, assessment)

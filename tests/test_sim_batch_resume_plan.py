@@ -313,7 +313,7 @@ def test_a_missing_shards_outstanding_units_stay_in_one_group(tmp_path):
     entry = manifest.prior["1"]
     units = [point.corner_id for point in points]
     entry.update(units=units, units_sha256=sb._ids_digest(units))
-    manifest.missing_jobs = frozenset({entry["job_id"]})
+    manifest.replacement_jobs = frozenset({entry["job_id"]})
 
     assert sbm.fleet_shards(manifest, points[1:], 2, False) == [points[1:]]
 
@@ -324,7 +324,7 @@ def test_a_missing_group_gives_up_its_slot_if_the_other_units_would_exceed_the_c
     path = tmp_path / sb.BATCH_SHARDS_FILENAME
     points = _prior_map(path, ["launched"] + ["failed"] * 5)
     manifest = sb._ShardManifest.open(str(tmp_path), "fp-truncate", 2, resume=True)
-    manifest.missing_jobs = frozenset({manifest.prior["0"]["job_id"]})
+    manifest.replacement_jobs = frozenset({manifest.prior["0"]["job_id"]})
     config = _config(tmp_path, job_ceiling_check="enforce", max_job_seconds=480)
 
     assert sbm.fleet_shards(manifest, points, 2, False, config, 120.0) == [
@@ -333,13 +333,14 @@ def test_a_missing_group_gives_up_its_slot_if_the_other_units_would_exceed_the_c
     ]
 
 
-def test_an_invalid_missing_jobs_record_refuses_resume(tmp_path):
+@pytest.mark.parametrize("field", ["missing_jobs", sbm.REPLACEMENT_JOBS_KEY])
+def test_an_invalid_replacement_jobs_record_refuses_resume(tmp_path, field):
     path = tmp_path / sb.BATCH_SHARDS_FILENAME
     _prior_map(path, ["launched"])
     document = json.loads(path.read_text())
-    document[sbm.MISSING_JOBS_KEY] = {"klt-sim-prior-0": False}
+    document[field] = {"klt-sim-prior-0": False}
     path.write_text(json.dumps(document))
 
-    with pytest.raises(sb.SimError, match="missing_jobs must be a list") as error:
+    with pytest.raises(sb.SimError, match=f"{field} must be a list") as error:
         sb._ShardManifest.open(str(tmp_path), "fp-truncate", 1, resume=True)
     assert error.value.code == sb.BATCH_SHARD_MANIFEST_CODE

@@ -186,6 +186,7 @@ from .sim_batch_resume_map import (
     _mark_collected,
     _mark_resumed,
     _mark_unstarted_waited,
+    admit_shard_replacement,
     fleet_launch_environment,
     open_shard_manifest,
     read_shard_map,
@@ -2159,7 +2160,7 @@ class _ShardManifest:
         prior: dict[str, dict[str, Any]] | None = None,
         location: dict[str, Any] | None = None,
         probed: dict[str, str | None] | None = None,
-        missing_jobs: frozenset[str] = frozenset(),
+        replacement_jobs: frozenset[str] = frozenset(),
     ) -> None:
         self.path = path
         self._fingerprint = fingerprint
@@ -2172,7 +2173,7 @@ class _ShardManifest:
         self._retained: list[dict[str, Any]] = []
         #: What ``--resume``'s harvest read of each job (#10613), else empty.
         self.probed = dict(probed) if isinstance(probed, dict) else {}
-        self.missing_jobs = missing_jobs
+        self.replacement_jobs = replacement_jobs
         #: Admits a replacement decided after the dispatch was planned (#10605).
         self.late = LateReplacements()
         #: This run's PDK requirement is not the host's own stamp, so a job it
@@ -2206,7 +2207,7 @@ class _ShardManifest:
         data, shards = read_shard_map(
             path, fingerprint, attach=attach, submit_only=submit_only, request=request
         )
-        missing_jobs = sim_batch_shard_map.missing_job_ids(data)
+        replacement_jobs = sim_batch_shard_map.replacement_job_ids(data)
         location = sim_batch_shard_map.retained_identity(data, location)
         probed = data.get(sim_batch_shard_map.PROBED_KEY)
         return cls(
@@ -2216,7 +2217,7 @@ class _ShardManifest:
             prior=shards,
             location=location,
             probed=probed,
-            missing_jobs=missing_jobs,
+            replacement_jobs=replacement_jobs,
         )
 
     def record(self, index: int, job_id: str, units_sha256: str, **extra: Any) -> None:
@@ -2304,7 +2305,7 @@ class _ShardManifest:
                 else []
             )
             self.prior, self._entries = sim_batch_shard_map.dispatch_entries(
-                self.prior, shards, self.probed, self.missing_jobs
+                self.prior, shards, self.probed, self.replacement_jobs
             )
             self._retained = kept
             if self._entries:  # newly minted jobs
@@ -3283,8 +3284,7 @@ class _BatchFleetRun:
                     prior_job,
                     attach=True,
                     index=index,
-                    # Only an entry that says "submitted" (launch never
-                    # started) is launched; older maps carry no state.
+                    # Older entries without a state are only polled.
                     launch_if_unlaunched=prior.get("state") == "submitted",
                     launching=prior.get("state") == "launching",
                     resumed=True,
@@ -3292,7 +3292,7 @@ class _BatchFleetRun:
                 job_id=prior_job,
                 resubmit_what="that shard",
                 admit_replacement=partial(
-                    manifest.late.admit, prior_job, len(shard_points)
+                    admit_shard_replacement, manifest, prior, len(shard_points)
                 ),
             )
             if result is not None:

@@ -27,14 +27,15 @@ from .sim_batch_resume_plan import kept_groups, resumed_shards  # noqa: F401
 #: ``launched`` for a running job and a failed one alike, and only the
 #: dispatch that follows needs the difference; the next manifest write drops it.
 PROBED_KEY = "probed"
-MISSING_JOBS_KEY = "missing_jobs"
+REPLACEMENT_JOBS_KEY = "replacement_jobs"
 
 
-def missing_job_ids(document: dict[str, Any]) -> frozenset[str]:
-    """Confirmed job.json 404s from the harvest, consumed by its dispatch."""
-    jobs = document.get(MISSING_JOBS_KEY, [])
+def replacement_job_ids(document: dict[str, Any]) -> frozenset[str]:
+    """Jobs the harvest cleared for replacement. Earlier maps recorded only 404s."""
+    key = REPLACEMENT_JOBS_KEY if REPLACEMENT_JOBS_KEY in document else "missing_jobs"
+    jobs = document.get(key, [])
     if not isinstance(jobs, list) or not all(isinstance(job, str) for job in jobs):
-        raise ValueError("missing_jobs must be a list of job IDs")
+        raise ValueError(f"{key} must be a list of job IDs")
     return frozenset(jobs)
 
 
@@ -44,6 +45,8 @@ def missing_job_ids(document: dict[str, Any]) -> frozenset[str]:
 #: and a later ``--resume`` that still cannot read it submits the units again;
 #: one that reads any state clears the stamp.
 UNSTARTED_WAITED_FIELD = "unstarted_waited_at"
+#: A resume poll confirmed continuous interruption through the grace period.
+INTERRUPTED_GRACE_EXPIRED = "interrupted_grace_expired_at"
 
 #: Map states of a shard whose job is not running: never launched, or its
 #: outputs already taken. Nothing it recorded needs to be kept.
@@ -188,9 +191,16 @@ def advance_entry(entry: dict[str, Any], phase: str) -> dict[str, Any] | None:
     return updated
 
 
+def observed_launch(entry: dict[str, Any], state: str) -> dict[str, Any] | None:
+    """Record a launch observation. A recovered job starts a new interruption clock."""
+    updated = advance_entry(entry, "launched")
+    if state != "interrupted" and entry.get(INTERRUPTED_GRACE_EXPIRED):
+        return {**(updated or entry), INTERRUPTED_GRACE_EXPIRED: None}
+    return updated
+
+
 def stamp_entry(manifest: sim_batch._ShardManifest, index: int, field: str) -> None:
-    """Publish a shard's first ``interrupted_at`` or ``unstarted_waited_at``
-    observation, preserving its job ID and lifecycle state."""
+    """Timestamp the first observation of this event for the recorded shard."""
     key = str(index)
     with manifest._lock:
         entry = manifest._entries.get(key) or manifest.prior.get(key)
@@ -249,10 +259,10 @@ def _kept_entry(
     key: str,
     units: list[str],
     digest: str,
-    missing_jobs: frozenset[str],
+    replacement_jobs: frozenset[str],
 ) -> tuple[str, dict[str, Any]] | None:
     """Match a prior job by units, preferring its original index. A running
-    or confirmed missing job may move with its group. Its recorded ID stays
+    or replaceable job may move with its group. Its recorded ID stays
     in the map until a replacement is admitted and starts submitting."""
     own = prior.get(key)
     if own is not None and _records(own, units, digest) and not given_up(own, probed):
@@ -261,7 +271,7 @@ def _kept_entry(
         (
             k
             for k, e in prior.items()
-            if k != key and (e["job_id"] in missing_jobs or attached(e, probed))
+            if k != key and (e["job_id"] in replacement_jobs or attached(e, probed))
         ),
         key=int,
     )
@@ -275,7 +285,7 @@ def dispatch_entries(
     prior: dict[str, dict[str, Any]],
     shards: Sequence[Sequence[Any]],
     probed: dict[str, Any] | None = None,
-    missing_jobs: frozenset[str] = frozenset(),
+    replacement_jobs: frozenset[str] = frozenset(),
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     """Plan the whole dispatch, separating reusable jobs from new pending
     jobs. A shard keeps the prior entry that records exactly its units
@@ -290,7 +300,9 @@ def dispatch_entries(
             continue
         key, units = str(index), [p.corner_id for p in points]
         digest = sim_batch._ids_digest(units)
-        kept = _kept_entry(prior, taken, probed or {}, key, units, digest, missing_jobs)
+        kept = _kept_entry(
+            prior, taken, probed or {}, key, units, digest, replacement_jobs
+        )
         if kept is None:
             pending[key] = pending_entry(
                 index, sim_batch.new_job_id(), digest, units=units

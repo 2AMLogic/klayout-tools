@@ -196,7 +196,7 @@ def _interrupted_state_hook(
 
     def _on_state(state: str) -> None:
         if state:  # a status.json with no state says nothing about the job
-            record_observed_launch(manifest, index, job_id)
+            record_observed_launch(manifest, index, job_id, state)
         if state == "interrupted":
             manifest.mark_interrupted(index)
 
@@ -278,14 +278,12 @@ def _try_reattach_job(
     (``"that shard"`` for a fleet shard, ``"the request"`` for the single-job
     path, issue #5459).
 
-    ``admit_replacement`` may refuse the fresh submission by raising. It is told
-    whether a later ``--resume`` would find the job gone or finished, which one
-    that only stayed ``interrupted`` is not.
+    ``admit_replacement`` may refuse a fresh submission that needs replanning.
     """
     from .sim_batch import BATCH_UNKNOWN_JOB_CODE
 
     message: str | None
-    replannable = True
+    grace_expired = False
     try:
         result = attach()
     except BatchError as exc:
@@ -300,13 +298,10 @@ def _try_reattach_job(
         message = _reattach_replacement_reason(result, job_id)
         if message is None:
             return result
-        replannable = not any(
-            diagnostic.get("code") == "batch_job_interrupted"
-            for corner in result[0]
-            for diagnostic in corner.get("diagnostics") or []
-        )
+        # Only a poll that waited out the interrupted grace reports interrupted_s.
+        grace_expired = bool(result[2] and "interrupted_s" in result[2])
     if admit_replacement is not None:
-        admit_replacement(replannable)
+        admit_replacement(grace_expired)
     sim_batch_observer.report_replaced_job(job_id)
     print_diagnostic(f"klt sim: notice: {message}; submitting {resubmit_what} again")
     return None

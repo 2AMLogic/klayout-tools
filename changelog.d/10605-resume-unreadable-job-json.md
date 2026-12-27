@@ -8,5 +8,7 @@
   shard gets one replacement job if it fits the job size limits and available
   hosts. Otherwise the resume regroups the outstanding units. A job held by a
   failed lookup keeps its host slot, and a job found gone only at dispatch waits
-  for another `--resume` when its replacement would break those limits. Single-job
+  for another `--resume` when its replacement would break those limits. On the
+  next resume, a shard still interrupted past its grace can be regrouped to
+  fit the current limits. A recovered shard keeps its original job ID. Single-job
   `--attach` reports the same lookup error for corner and deck-list requests.

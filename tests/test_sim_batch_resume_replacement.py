@@ -13,7 +13,6 @@ import pytest
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
-from klayout_tools import sim_batch_resume_plan as sbrp
 from klayout_tools import sim_batch_shard_map as sbm
 from test_sim_batch import _config, _launches
 from test_sim_batch_resume_running_shard import UNREADABLE, _abandoned, _Fleet, _unit
@@ -408,35 +407,6 @@ def test_an_admitted_late_replacement_is_the_reported_bound(tmp_path, monkeypatc
     assert _assessed(report) == (2, 360)
 
 
-@pytest.mark.parametrize("check", ["warn", "enforce"])
-def test_an_interrupted_job_is_not_left_for_a_plan_that_would_keep_it(
-    tmp_path, monkeypatch, capsys, check
-):
-    """A later resume keeps an ``interrupted`` job again, so deferring its
-    replacement would never end: only ``enforce`` refuses it."""
-    monkeypatch.setenv("KLT_BATCH_MAX_JOB_SECONDS", "300")
-    report = {"job_unit_count": 1, "job_bound_s": 240.0, "exceeds_ceiling": False}
-    late = sbrp.LateReplacements(
-        _config(tmp_path, job_ceiling_check=check, max_job_seconds=300),
-        120.0,
-        kept=frozenset({"job"}),
-        over_hosts=True,
-        job_ceiling=report,
-    )
-
-    if check == "enforce":
-        with pytest.raises(sb.BatchError, match="whole-job ceiling"):
-            late.admit("job", 2, replannable=False)
-        assert report["job_unit_count"] == 1
-        return
-    late.admit("job", 2, replannable=False)
-
-    assert (report["job_unit_count"], report["job_bound_s"]) == (2, 360)
-    assert report["exceeds_ceiling"] is True
-    assert report["warning"] in capsys.readouterr().err
-    assert "remote.hosts" not in report["warning"]
-
-
 @pytest.mark.usefixtures("bare_name_ngspice_resolution")
 def test_the_host_cap_does_not_count_a_held_job_twice(tmp_path, monkeypatch):
     """Two units are outstanding under four hosts. Two hosts are held, so two
@@ -458,3 +428,23 @@ def test_the_host_cap_does_not_count_a_held_job_twice(tmp_path, monkeypatch):
 
     assert sorted(fleet.submitted[3:]) == [[_unit(4)], [_unit(5)]]
     assert bounds == [240, 240]
+
+
+@pytest.mark.usefixtures("bare_name_ngspice_resolution")
+def test_late_single_unit_replacement_over_the_ceiling_warns(
+    tmp_path, monkeypatch, capsys
+):
+    fleet = _Fleet(tmp_path, monkeypatch, units=2, hosts=2)
+    _abandoned(fleet)
+    job = fleet.job(_unit(0))
+    fleet.scripts[job] = ["running", "done"]
+    fleet.absent.add(job)
+    monkeypatch.setenv("KLT_BATCH_MAX_JOB_SECONDS", "200")
+
+    report = fleet.run(resume=True)
+
+    assert fleet.submitted[2:] == [[_unit(0)]]
+    ceiling = report["environment"]["remote"]["job_ceiling"]
+    assert _assessed(report) == (1, 240)
+    assert ceiling["exceeds_ceiling"] is True
+    assert ceiling["warning"] in capsys.readouterr().err

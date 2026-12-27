@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 from . import sim_batch_pdk
 from .sim_batch_launch_fields import set_shared_selection
 from .sim_batch_launch_seen import publish_shard_map
-from .sim_batch_resume_plan import _missing_groups, kept_groups
+from .sim_batch_resume_plan import _replacement_groups, kept_groups
 from .sim_errors import SimError
 from .sim_remote import _lost_shard_corner
 
@@ -33,11 +33,11 @@ def observe_resume_state(
     probed: dict[str, str | None],
     publish_map: Callable[[str], None],
 ) -> None:
-    from .sim_batch_shard_map import advance_entry
+    from .sim_batch_shard_map import observed_launch
 
     job_id = str(entry["job_id"])
     probed[job_id] = state or None
-    if state and (launched := advance_entry(entry, "launched")):
+    if state and (launched := observed_launch(entry, state)):
         # A lookup, collection or later shard probe may abort.
         entry.update(launched)
         publish_map(job_id)
@@ -106,16 +106,34 @@ def _mark_resumed(result: _ShardResult, resumed: bool) -> _ShardResult:
     return corners, engine_version, environment
 
 
+def admit_shard_replacement(
+    manifest: _ShardManifest,
+    entry: dict[str, Any],
+    unit_count: int,
+    grace_expired: bool,
+) -> None:
+    """Retain proof of an expired grace when the replacement needs regrouping."""
+    from .sim_batch_contract import BatchError
+    from .sim_batch_shard_map import INTERRUPTED_GRACE_EXPIRED, stamp_entry
+
+    try:
+        manifest.late.admit(entry["job_id"], unit_count)
+    except BatchError:
+        if grace_expired:
+            stamp_entry(manifest, _entry_index(entry), INTERRUPTED_GRACE_EXPIRED)
+        raise
+
+
 def reattach_entry(
     manifest: _ShardManifest | None, index: int, points: list[Any]
 ) -> dict[str, Any] | None:
-    """The matching prior job, unless the harvest already confirmed it missing."""
+    """The matching prior job, unless the harvest cleared it for replacement."""
     from .sim_batch import _units_digest
 
     if manifest is None:
         return None
     entry = manifest.prior.get(str(index))
-    if entry is None or entry["job_id"] in manifest.missing_jobs:
+    if entry is None or entry["job_id"] in manifest.replacement_jobs:
         return None
     return entry if entry["units_sha256"] == _units_digest(points) else None
 
@@ -182,9 +200,9 @@ def resumes_a_recorded_shard(
     fingerprint = resolve_fingerprint(shard_fingerprint) or checkpoint.fingerprint
     manifest = sim_batch._ShardManifest.open(artifacts_dir, fingerprint, 1, resume=True)
     kept, rest = kept_groups(
-        manifest.prior, manifest.probed, corner_points, manifest.missing_jobs
+        manifest.prior, manifest.probed, corner_points, manifest.replacement_jobs
     )
-    return bool(kept or _missing_groups(manifest, rest)[0])
+    return bool(kept or _replacement_groups(manifest, rest)[0])
 
 
 def read_shard_map(
@@ -214,7 +232,7 @@ def read_shard_map(
             str(entry["index"]): entry
             for entry in sim_batch_shard_map.active_entries(data, stored_hosts)
         }
-        sim_batch_shard_map.missing_job_ids(data)  # refuse a malformed list
+        sim_batch_shard_map.replacement_job_ids(data)  # refuse a malformed list
         stored_fingerprint = data["fingerprint"]
         if data.get("schema_version") != 1:
             raise ValueError("unsupported schema_version")
