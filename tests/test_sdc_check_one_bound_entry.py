@@ -138,3 +138,16 @@ def test_all_inputs_reports_omitted_bounds_per_line_with_mixed_entries(tmp_path)
         _left_out(command, "clk_b", "max", 0.5, 6),
         _left_out(command, "clk_c", "max", 0.5, 6),
     ]
+
+
+def test_derived_entry_is_applied_so_no_bound_is_left_out(tmp_path):
+    """Issue #10952: the session delays a derived port itself, so the all-ports
+    line leaves neither of its bounds unapplied."""
+    out = _drift(
+        tmp_path,
+        _DIRECTIONS[0],
+        ["set_input_delay 0.5 -clock clk_a [all_inputs]"],
+        input_delays={"d0": {"after_port": "q0", "delay_ns": 0.25}},
+    )
+    assert out["mismatches"] == []
+    assert [row["subject"] for row in out["not_compared"]] == ["d0"]

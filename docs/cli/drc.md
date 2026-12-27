@@ -1017,6 +1017,11 @@ elimination — the last line printed plus the deck's fixed rule order
 (`--list-rules`). With `--negative-control` the control's run goes first and
 prints its own lines the same way.
 
+The line is never waited for (issue #10881): while stderr is a pipe that is
+full and not being read it is skipped, and the run keeps the report and the
+exit code it has when stderr is read. A checkpoint that cannot be written
+(`drc: checkpoint disabled, …`) is reported the same way.
+
 Every rule is checked against the whole layout flattened per top cell
 ("Limitation: whole-layout, flattened" below), so cost scales with the
 geometry on each rule's layers, not with the hierarchy. Measured on the
@@ -2097,7 +2102,9 @@ real open_pdks install never pays for the extra probe.
   bullet. An RDB item carries no rule or layer identity, so the curated
   engine's ownership test is not available here: a marker that merely lands
   inside an instance is filed under it, even when that instance drew none of
-  it.
+  it — so `source_cell` says where the marker landed, not who drew it, and an
+  overlapping instance can take a stock cell's own marker (issue #11092;
+  see "Per-instance attribution" below).
 - **Child-cell markers: `placement_count` and `top_bbox`** (issue #11127).
   In `run_mode=deep` a deck reports most markers under a child cell, with
   `bbox`/`polygon` in that cell's frame, unlike the curated engine's top-cell
@@ -5565,6 +5572,19 @@ are told apart by transform, not by cell name):
 - otherwise they carry the owning placement's cell and instance path as
   usual, including for a child's own corners and for a T-vertex where the
   child's edge supplies the offending coordinate.
+
+**On `--engine klayout`, these fields say where a marker landed, not who
+drew it.** An RDB item carries no source shapes, so its marker gets the
+containment rule alone: the innermost placed instance whose bounding box
+contains it, whether or not that instance drew anything the rule measures.
+An overlapping instance — a via over a pin is the common case — therefore
+takes a stock cell's own marker (issue #11092): the cell is unmodified and
+reproduces the marker alone, yet the marker is filed under the neighbour.
+`klt signoff`'s foundry-cell exceptions cover such a marker by a
+**bare-cell match** against the excepted cell's own report. Signoff places
+the bare marker in the checked block and compares the rule, bounding box
+and polygon when reported
+([signoff.md](signoff.md), "Foundry-cell DRC exceptions").
 
 Detection is unchanged — the same markers are reported at the same
 coordinates; only who they are filed under differs. Spacing, enclosure and
