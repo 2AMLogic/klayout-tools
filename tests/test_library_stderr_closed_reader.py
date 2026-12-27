@@ -257,7 +257,8 @@ def test_discarding_output_keeps_the_exit_code_without_a_stderr_reader(tmp_path)
         sys.exit(4)
     """
 
-    connected, deserted = _run_child(child, tmp_path)
+    # `-E`: an inherited PYTHONUNBUFFERED would leave no partial line behind.
+    connected, deserted = _run_child(child, tmp_path, "-E")
 
     assert deserted.returncode == connected.returncode == 4
     assert deserted.stdout == connected.stdout == b""
