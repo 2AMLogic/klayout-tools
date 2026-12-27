@@ -7500,7 +7500,7 @@ def test_route_stage_runs_post_route_antenna_repair(tmp_path, monkeypatch):
     repair_index = next(
         i for i, line in enumerate(route_lines) if line.startswith("repair_antennas")
     )
-    check_index = route_lines.index("check_antennas")
+    check_index = max(i for i, s in enumerate(route_lines) if "check_antennas" in s)
     write_def_index = next(
         i for i, line in enumerate(route_lines) if line.startswith("write_def")
     )
@@ -10270,7 +10270,7 @@ def test_integration_real_openroad_gcd_worked_example_gf180mcu(tmp_path, monkeyp
 
     report = run_place_and_route(request_path)
 
-    assert_lef_rule_skips(report, GF180MCU_SKIPPED_LEF_RULES, False)
+    assert_lef_rule_skips(report, GF180MCU_SKIPPED_LEF_RULES, check_warnings=False)
     assert report["stage_reached"] == "route"
     assert report["def_path"] is not None
     assert os.path.isfile(report["def_path"])
@@ -10504,9 +10504,9 @@ def _run_preset_pdn_integration(
     This is the automated form of this issue's "a preset-driven run reaches
     `power.placed.status == "complete"` with no #2086/#2122 audit warning on
     a real toolchain run (not a stub), for each supported library"
-    acceptance criterion. Each caller below makes both assertions (a
-    gf180mcu caller expects `[]` too, since #9238 put the table pitch at
-    the deck's 15 um reach).
+    acceptance criterion. A gf180mcu caller expects exactly one warning, the
+    #10883 tap gap that the built-in 15 um `filltie` pitch raises; the other
+    libraries expect none.
     """
     root, variant = variant_gate
     monkeypatch.setenv("PDK_ROOT", root)
@@ -10616,7 +10616,7 @@ def test_integration_real_openroad_preset_pdn_gf180mcu_9t(tmp_path, monkeypatch)
     )
     assert report["power"]["placed"]["status"] == "complete"
     assert report["power"]["placed"]["missing"] == []
-    assert_lef_rule_skips(report, GF180MCU_SKIPPED_LEF_RULES)
+    assert_lef_rule_skips(report, GF180MCU_SKIPPED_LEF_RULES, "tapcell gap warning")
 
 
 @pytest.mark.skipif(
@@ -10658,7 +10658,7 @@ def test_integration_real_openroad_preset_pdn_gf180mcu_7t(tmp_path, monkeypatch)
     )
     assert report["power"]["placed"]["status"] == "complete"
     assert report["power"]["placed"]["missing"] == []
-    assert_lef_rule_skips(report, GF180MCU_SKIPPED_LEF_RULES)
+    assert_lef_rule_skips(report, GF180MCU_SKIPPED_LEF_RULES, "tapcell gap warning")
 
 
 @pytest.mark.skipif(

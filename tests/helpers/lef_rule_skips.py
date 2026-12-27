@@ -19,14 +19,17 @@ GF180MCU_SKIPPED_LEF_RULES = [
 def assert_lef_rule_skips(
     report: dict,
     expected: list[tuple[str, str]],
+    *other_warnings: str,
     check_warnings: bool = True,
 ) -> None:
     """``status`` is ``ok_partial`` naming exactly ``expected`` ``(layer,
-    property)`` pairs, else ``ok``. With ``check_warnings``, the one
-    ``warnings`` entry announcing them is the only one."""
+    property)`` pairs, else ``ok``. With ``check_warnings``, ``warnings``
+    holds one entry announcing them plus exactly the ``other_warnings`` other
+    checks are expected to raise, each named by its text before `` (``."""
     rules = report["lef_rule_coverage"]["skipped_rules"]
     assert [(rule["layer"], rule["property"]) for rule in rules] == expected
     assert report["status"] == ("ok_partial" if expected else "ok")
     if check_warnings:
-        assert [w for w in report["warnings"] if "technology LEF rule" not in w] == []
-        assert len(report["warnings"]) == (1 if expected else 0)
+        others = [w for w in report["warnings"] if "technology LEF rule" not in w]
+        assert tuple(w.split(" (")[0] for w in others) == other_warnings
+        assert len(report["warnings"]) - len(others) == (1 if expected else 0)

@@ -48,18 +48,11 @@ log_success() { echo -e "${GREEN}[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] ✓${NC} $*"
 log_warn() { echo -e "${YELLOW}[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] ⚠${NC} $*" >&2; }
 log_error() { echo -e "${RED}[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] ✗${NC} $*" >&2; }
 
-# shellcheck disable=SC2120
-find_repo_root() {
-    local dir="${1:-$PWD}"
-    while [[ "$dir" != "/" ]]; do
-        if [[ -d "$dir/.git" ]] || [[ -f "$dir/.git" ]]; then
-            echo "$dir"
-            return 0
-        fi
-        dir="$(dirname "$dir")"
-    done
-    return 1
-}
+# The project whose worktree and per-agent config dir this cleans up, through
+# the shared resolver: $LOOM_PROJECT_ROOT, else the cwd's git root. With
+# neither, the root-dependent cleanup below is skipped.
+# shellcheck source=lib/repo-root.sh
+source "$SCRIPT_DIR/lib/repo-root.sh"
 
 show_help() {
     cat <<EOF
@@ -141,7 +134,7 @@ main() {
             log_info "Worktree cleanup skipped (LOOM_PRESERVE_WORKTREE=1): $worktree_path"
         else
             local repo_root
-            if repo_root=$(find_repo_root); then
+            if repo_root=$(_find_repo_root); then
                 # Resolve the configured worktree root (#3530) so an overridden
                 # base (e.g. an external volume) is recognized as a Loom
                 # worktree here; without an override this is
@@ -190,7 +183,7 @@ main() {
 
     # Clean up per-agent CLAUDE_CONFIG_DIR
     local config_cleaned=false
-    if repo_root=$(find_repo_root 2>/dev/null); then
+    if repo_root=$(_find_repo_root 2>/dev/null); then
         local config_dir="$repo_root/.loom/claude-config/$name"
         if [[ -d "$config_dir" ]]; then
             rm -rf "$config_dir"

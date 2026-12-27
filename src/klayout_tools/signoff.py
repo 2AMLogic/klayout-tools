@@ -41,6 +41,7 @@ from typing import Any, cast
 
 from . import _json_pointer
 from . import _report_verify_hints as hints
+from . import signoff_check_members as check_members
 from . import signoff_foundry_cell as foundry_cell
 from . import signoff_layout_stream as layout_stream
 from . import signoff_malformed_coverage as disclosure
@@ -84,6 +85,7 @@ from .signoff_artifact import (
 # Item 5's spec-row coverage sources (issue #3778) and the manifest ratchet
 # requiring them machine-derived (#5462); out of file for its size ceiling.
 from .signoff_attest_canonical_yaml import rehash_checks as _rehash_yaml
+from .signoff_attest_glob import unattested_members as _unattested_globs
 
 # The shared envelope/grading vocabulary every `signoff_*` sibling needs
 # before this orchestrator can be imported (issue #7371) -- the same
@@ -160,6 +162,8 @@ from .signoff_details import (
     _DETAIL_BUILDERS,
     _citation_pointer,
     _drc_rule_selection_detail,
+    command_scorer_disclosure,
+    graded_command_scorer,
     synthesis_disclosure,
 )
 from .signoff_digital_in_place import digital_in_place_detail, digital_in_place_options
@@ -222,6 +226,7 @@ from .signoff_input_set import (
     generic_input_set,
     member_identity,
     member_set_digest,
+    unverified_members,
     verify_generic_input_set,
 )
 
@@ -328,10 +333,10 @@ from .signoff_runset import (
 from .signoff_sdf_delay import (
     SDF_DELAY_COMPLETE_OPTION,
     _is_post_layout_evidence,
-    _is_sdf_annotated,
-    _sdf_metadata,
     sdf_delay_refusal,
 )
+from .signoff_sdf_delay import _is_sdf_annotated as _is_sdf_annotated
+from .signoff_sdf_delay import _sdf_metadata as _sdf_metadata
 from .signoff_sim_closure import sim_closure_disclosure, with_sim_closure
 from .signoff_spec_row_table import build_spec_row_records
 from .signoff_sta_constraints import (
@@ -1167,6 +1172,7 @@ _T1_SATISFIED_STATUSES = frozenset({"met", STATUS_NOT_APPLICABLE})
 _REASON_NOT_APPLICABLE_WRONG_PARTITION = "not_applicable_wrong_partition"
 
 
+@check_members.observes_document
 def _na_load(
     ref: dict[str, Any], label: str, repo_root: str | Path | None
 ) -> tuple[dict[str, Any] | None, str | None, dict[str, Any]]:
@@ -2467,24 +2473,10 @@ def _detail(kind: str, envelope: _EvidenceEnvelope) -> dict[str, Any]:
             "constraint_completeness_status": constraint_completeness_status(worst),
             **sta_check_disclosure(envelope),
         }
-    elif kind == "functional-verification":
-        sdf = _sdf_metadata(envelope)
-        detail = {
-            "hdl_toplevel": envelope.get("hdl_toplevel"),
-            "testbench": envelope.get("testbench"),
-            "test_count": envelope.get("test_count"),
-            "passed_count": envelope.get("passed_count"),
-            "failed_count": envelope.get("failed_count"),
-            "skipped_count": envelope.get("skipped_count"),
-            # Whether this regression ran against back-annotated SDF timing
-            # -- informational here, load-bearing for item 7 (see
-            # :func:`_is_post_layout_evidence`).
-            "sdf_annotated": _is_sdf_annotated(envelope),
-            "sdf_corner": sdf.get("corner"),
-        }
     elif kind in _DETAIL_BUILDERS:
-        # erc/place-and-route/socket-check/lef-abstract/synthesize: one builder each,
-        # looked up rather than branched on (issue #2839).
+        # erc/place-and-route/socket-check/lef-abstract/synthesize/
+        # functional-verification: one builder each, looked up rather than
+        # branched on (issues #2839, #10814).
         detail = _DETAIL_BUILDERS[kind](envelope)
     elif kind == "generic":
         detail = {
@@ -4190,7 +4182,7 @@ def _grade_evidence(
             "unmet",
             anchored_refusal,
             None,
-            {**_input_members_detail(resolution), **execution_detail},
+            {**check_members.input_members_detail(resolution), **execution_detail},
         )
     _attach_characterization_attestation(check_kind, item_id, envelope, citation)
     _record_envelope(envelope_sink, envelope)
@@ -4317,6 +4309,7 @@ def _kind_gated_failure_detail(
     return {"yield_campaign": campaign, **pin_disclosure(spec, resolution)}
 
 
+@check_members.observes_binding
 def _bind_anchored_citation(
     check_kind: str,
     item_id: int | None,
@@ -4434,7 +4427,9 @@ def _attested_checks_refusal(
     entry (issue #5862). ``provenance.input`` pins only the inventory, so
     without this an edit to a listed file stays ``met`` until re-attested;
     drift is :data:`_REASON_STALE_EVIDENCE`, an unreadable file
-    :data:`_REASON_UNVERIFIABLE_PROVENANCE`, all-matching ``None``."""
+    :data:`_REASON_UNVERIFIABLE_PROVENANCE`, all-matching ``None``. A check
+    cannot show a file nobody recorded, so the inventory's globs are re-expanded
+    too (issue #10732, :func:`~.signoff_attest_glob.unattested_members`)."""
     members = _attested_check_members(resolution["envelope"])
     # A Git present check must identify the very revision bound by the manifest.
     # Each bound member was already read from that object database in this grade.
@@ -4459,17 +4454,10 @@ def _attested_checks_refusal(
         )
     )
     results.extend(_rehash_yaml(resolution, repo_root, _resolve_input_artifact_value))
-    bad = [
-        {
-            "path": member["path"]
-            if git_scoped(member["path"])
-            else member["path"]["path"],
-            "content_hash": member["content_hash"],
-            "status": member["status"],
-        }
-        for member in results
-        if member["status"] != "verified"
-    ]
+    results.extend(
+        _unattested_globs(resolution, repo_root, _resolve_input_artifact_value, detail)
+    )
+    bad = unverified_members(results)
     if not bad:
         return None
     if detail is not None:
@@ -4712,14 +4700,6 @@ def _fold_generic_input_set(
     if "stale" in statuses or recorded_hash != combined:
         return members, False
     return members, True if statuses == {"verified"} else None
-
-
-def _input_members_detail(resolution: Mapping[str, Any]) -> dict[str, Any]:
-    """The ``detail`` an unmet anchored set citation carries (issue #3044):
-    every member with its ``status``, so the drifted one is named. ``{}``
-    for a single-path or non-generic citation."""
-    members = resolution.get("input_members")
-    return {"artifact_binding": {"members": members}} if members else {}
 
 
 def _generic_item_binding_refusal(
@@ -5023,6 +5003,9 @@ def _citation(
     }
     citation.update(sta_citation_detail(resolution["kind"], resolution["envelope"]))
     citation.update(synthesis_disclosure(resolution["kind"], resolution["envelope"]))
+    citation.update(
+        command_scorer_disclosure(resolution["kind"], resolution["envelope"])
+    )
     citation.update(declared_hash_unbound_disclosure(resolution))
     citation.update(sim_closure_disclosure(resolution))
     # Issue #5815: the RFC 6901 `pointer` carried -- additive, never graded.
@@ -5513,6 +5496,7 @@ def _grade_multi_citation(
                 "reason": g[1],
                 **graded_input_provenance(g[2] or g[3].get("cited_evidence")),
                 **graded_entry_campaign(g[2]),
+                **graded_command_scorer(g[2] or g[3].get("cited_evidence")),
                 **(corner_box.member_disclosure(spec, g[0]) if corner_box else {}),
             }
             for spec, rows, g in graded

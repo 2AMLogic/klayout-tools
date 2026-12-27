@@ -339,8 +339,8 @@ def test_rebuild_corners_partial_unit_makes_the_aggregate_partial(
     assert report["status"] == "ok_partial"
     assert report["failed_corners"] == []
     first, second = report["corner_runs"]
-    assert_lef_rule_skips(first, [("metA", "LEF58_SPACING")], False)
-    assert_lef_rule_skips(second, [], False)
+    assert_lef_rule_skips(first, [("metA", "LEF58_SPACING")], check_warnings=False)
+    assert_lef_rule_skips(second, [], check_warnings=False)
 
     assert main(["place-and-route", request_path, "--format", "json"]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "ok_partial"

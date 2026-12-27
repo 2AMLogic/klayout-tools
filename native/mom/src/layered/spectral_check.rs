@@ -81,7 +81,7 @@ fn solve_direct(
 }
 
 /// Gaussian elimination with partial pivoting on an augmented matrix.
-fn gauss(mut a: Vec<Vec<Complex64>>) -> Vec<Complex64> {
+pub(super) fn gauss(mut a: Vec<Vec<Complex64>>) -> Vec<Complex64> {
     let n = a.len();
     for col in 0..n {
         let pivot = (col..n).max_by(|r, c| a[*r][col].norm().total_cmp(&a[*c][col].norm()));
@@ -228,7 +228,7 @@ fn the_spectral_terms_match_a_direct_solve_of_the_interface_conditions() {
 
 /// A z strictly inside `layer`, at fraction `f` of its finite extent (a
 /// half-space is sampled 0.5 or 4 um from its one finite face).
-fn fraction(m: &LayeredMedium, layer: usize, f: f64) -> f64 {
+pub(super) fn fraction(m: &LayeredMedium, layer: usize, f: f64) -> f64 {
     let l = &m.layers[layer];
     match (l.z0_um.is_finite(), l.z1_um.is_finite()) {
         (true, true) => l.z0_um + f * (l.z1_um - l.z0_um),

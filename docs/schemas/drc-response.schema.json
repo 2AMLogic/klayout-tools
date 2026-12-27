@@ -86,7 +86,7 @@
       },
       "if": {"required": ["engine"], "properties": {"engine": {"const": "klayout"}}},
       "then": {
-        "description": "Native-KLayout report: no `metrics`; `coverage` additionally lists the RDB `rule_categories`. `engine_deck_errors` appears only when --allow-deck-errors tolerated a failed deck run; `coverage_assertion` only when --expect-rule-categories(-file) was given; current producers include `deck_output` (issue #6613) on every native report as execution evidence. Older reports may omit it.",
+        "description": "Native-KLayout report: no `metrics`; `coverage` additionally lists the RDB `rule_categories`. `engine_deck_errors` appears only when --allow-deck-errors tolerated a failed deck run; `coverage_assertion` only when --expect-rule-categories(-file) was given; current producers include `deck_output` (issue #6613) on every native report as execution evidence, unless `--omit-deck-output` (issue #11117) left it out. Older reports may omit it.",
         "properties": {
           "coverage": {"required": ["rule_categories"]},
           "rule_selection": false,
@@ -311,6 +311,33 @@
         "polygon": {
           "type": ["array", "null"],
           "items": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}
+        },
+        "cycle_shapes": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Curated `mask_split` findings only (issue #10984): the shapes of one odd cycle, in cycle order, or the one shape holding a too-narrow notch.",
+          "items": {
+            "type": "object",
+            "required": ["bbox", "polygon"],
+            "properties": {
+              "bbox": {
+                "type": "object",
+                "required": ["left", "bottom", "right", "top"],
+                "properties": {
+                  "left": {"type": "integer"},
+                  "bottom": {"type": "integer"},
+                  "right": {"type": "integer"},
+                  "top": {"type": "integer"}
+                },
+                "additionalProperties": true
+              },
+              "polygon": {
+                "type": "array",
+                "items": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}
+              }
+            },
+            "additionalProperties": true
+          }
         }
       },
       "additionalProperties": true
@@ -324,6 +351,7 @@
         "layers_in_stream_without_rules": {"$ref": "#/$defs/strings"},
         "rules_checked": {"$ref": "#/$defs/strings"},
         "rules_skipped": {"$ref": "#/$defs/strings"},
+        "drm_rule_ids": {"description": "Curated engine only (issue #11142). Deck rule id to the official foundry rule id its provenance cites, for every id in rules_checked, rules_skipped and inapplicable. Ids without provenance are omitted. Informational: does not change `status`, the violations or the exit code.", "type": "object", "additionalProperties": {"type": "string"}},
         "implant_warnings": {
           "description": "SG13G2 selected cells with unimplanted source/drain active under the curated well checks.",
           "type": "array",
@@ -508,7 +536,7 @@
       "additionalProperties": false
     },
     "deck_output": {
-      "description": "The deck's own captured stdout, kept as additive execution evidence on every `--engine klayout` run that produced a report (issue #6613) -- citable, never a verdict change. `stdout` holds the whole log (work-dir paths scrubbed to a placeholder) or, past the 500-line cap, its tail; `line_count` counts the whole captured stdout, so `truncated: true` means `line_count - 500` lines were dropped. Excluded from the `--rerun` diff.",
+      "description": "The deck's own captured stdout, kept as additive execution evidence on every `--engine klayout` run that produced a report (issue #6613) -- citable, never a verdict change. Absent when the caller passed `--omit-deck-output` (issue #11117), since a log's timing and memory values differ between otherwise identical runs. `stdout` holds the whole log (work-dir paths scrubbed to a placeholder) or, past the 500-line cap, its tail; `line_count` counts the whole captured stdout, so `truncated: true` means `line_count - 500` lines were dropped. Excluded from the `--rerun` diff.",
       "type": "object",
       "required": ["stdout", "truncated", "line_count"],
       "properties": {

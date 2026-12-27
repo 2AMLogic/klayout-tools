@@ -42,6 +42,14 @@ POWER_PORT_EDGES: tuple[str, ...] = ("left", "bottom", "right", "top")
 _VALID_PIN_DIRECTIONS = frozenset({"INPUT", "OUTPUT", "INOUT", "FEEDTHRU"})
 _VALID_PIN_USES = frozenset({"SIGNAL", "ANALOG", "POWER", "GROUND", "CLOCK"})
 
+#: Largest absolute coordinate, in database units, that ``klt socket-check``
+#: accepts from a descriptor (issue #10959). KLayout's coordinates are signed
+#: 32-bit integers; a pin's position is probed one database unit either side,
+#: and a region boolean on a box touching either end of the range is unsafe
+#: (``layout_diff_flat._BOOLEAN_COORD_MAX``), so ``2**31 - 2`` is the last
+#: value that cannot raise inside ``klayout.db``.
+DBU_COORDINATE_LIMIT = 2**31 - 2
+
 
 class SocketCheckError(Exception):
     """Raised when a layout cannot be checked against a socket descriptor:
@@ -53,11 +61,31 @@ class SocketCheckError(Exception):
     """
 
 
+#: Largest layer number or datatype a descriptor may name. KLayout holds
+#: both as signed 32-bit integers and its ``Layout.find_layer`` raises
+#: ``TypeError`` on a larger one, which escaped as a traceback rather than
+#: the error envelope (issue #10966); a negative one names no stream layer.
+MAX_LAYER_VALUE = 2**31 - 1
+
+
 def _is_layer_pair(value: Any) -> TypeGuard[list[int]]:
     """``True`` for a ``[layer, datatype]`` pair of integers. A
     :class:`~typing.TypeGuard`, so a caller that has just passed it can index
     the pair without a cast."""
     return isinstance(value, list) and len(value) == 2 and all(is_int(v) for v in value)
+
+
+def _require_layer_range(pair: list[int], what: str) -> None:
+    """Refuse a ``[layer, datatype]`` pair with a component outside
+    ``0..MAX_LAYER_VALUE``; ``what`` names the field, as
+    :func:`_require_non_negative` does. Call it once :func:`_is_layer_pair`
+    has passed, so a pair of the wrong shape keeps the message it had."""
+    for position, component in enumerate(("layer number", "datatype")):
+        if not 0 <= pair[position] <= MAX_LAYER_VALUE:
+            raise SocketCheckError(
+                f"{what} must be a [layer, datatype] pair of integers in "
+                f"0..{MAX_LAYER_VALUE} (got {pair[position]} as its {component})"
+            )
 
 
 def _require_non_negative(value: Any, what: str) -> None:
@@ -116,6 +144,41 @@ def validate_socket_descriptor(data: Any) -> dict[str, Any]:
     }
 
 
+def validate_socket_descriptor_range(descriptor: dict[str, Any], dbu_um: float) -> None:
+    """Refuse a validated descriptor's micrometre value the layout's database
+    unit ``dbu_um`` cannot hold, naming the field (issue #10959).
+
+    :func:`validate_socket_descriptor` knows no database unit and accepts any
+    finite number. The checks round ``outline.x0/y0/x1/y1``, ``pins[].x``/
+    ``y`` and ``pins[].tolerance_um`` to database-unit integers, and past
+    KLayout's coordinate range that raises inside ``klayout.db`` (a supply
+    pin's probe box, a ``power_ports`` corridor to an outline corner) or in
+    :func:`round` once ``value / dbu_um`` is itself infinite. So
+    ``run_socket_check`` calls this once the layout is loaded, before any
+    check converts: every value must satisfy ``abs(value / dbu_um) <=
+    DBU_COORDINATE_LIMIT + 0.5``, the bound :func:`round` keeps within
+    ``+-DBU_COORDINATE_LIMIT``, whatever the pin's ``use``.
+
+    Raises :class:`SocketCheckError` for the first value past it.
+    """
+    limit_um = DBU_COORDINATE_LIMIT * dbu_um
+    fields = [
+        (f"outline.{key}", descriptor["outline"][key])
+        for key in ("x0", "y0", "x1", "y1")
+    ]
+    for index, pin in enumerate(descriptor["pins"]):
+        fields.extend(
+            (f"pins[{index}].{key}", pin[key]) for key in ("x", "y", "tolerance_um")
+        )
+    for field, value in fields:
+        if abs(value / dbu_um) > DBU_COORDINATE_LIMIT + 0.5:
+            raise SocketCheckError(
+                f"socket descriptor '{field}' must lie within "
+                f"{-limit_um:.12g}..{limit_um:.12g} um for this layout's "
+                f"{dbu_um:g} um database unit (got {value!r})"
+            )
+
+
 def _validate_outline(outline: Any) -> dict[str, float]:
     if not isinstance(outline, dict):
         raise SocketCheckError(
@@ -164,12 +227,11 @@ def _validate_pin(pin: Any, index: int) -> dict[str, Any]:
             "non-empty string"
         )
     label = _validate_label(pin.get("label"), index)
+    what = f"socket descriptor 'pins[{index}].layer'"
     layer = pin.get("layer")
     if not _is_layer_pair(layer):
-        raise SocketCheckError(
-            f"socket descriptor 'pins[{index}].layer' must be a [layer, datatype] "
-            "pair of integers"
-        )
+        raise SocketCheckError(f"{what} must be a [layer, datatype] pair of integers")
+    _require_layer_range(layer, what)
     _validate_pin_coords(pin, index)
     tolerance_um = pin.get("tolerance_um")
 
@@ -248,6 +310,7 @@ def _validate_metal_layer(metal_layer: Any, index: int) -> tuple[int, int] | Non
             f"socket descriptor 'pins[{index}].metal_layer' must be a "
             "[layer, datatype] pair of integers or null"
         )
+    _require_layer_range(metal_layer, f"socket descriptor 'pins[{index}].metal_layer'")
     return (metal_layer[0], metal_layer[1])
 
 
@@ -285,6 +348,11 @@ def _validate_power_ports(power_ports: Any) -> dict[str, Any] | None:
             "socket descriptor 'power_ports.allowed_layers' must be a list of "
             "[layer, datatype] pairs of integers or null"
         )
+    if allowed is not None:
+        for i, pair in enumerate(allowed):
+            _require_layer_range(
+                pair, f"socket descriptor 'power_ports.allowed_layers[{i}]'"
+            )
     return {
         "edge_band_um": float(band) if band is not None else None,
         "edges": list(edges) if edges is not None else None,
@@ -305,6 +373,7 @@ def _validate_reserved_layers(reserved_layers: Any) -> list[tuple[int, int]]:
                 f"socket descriptor 'reserved_layers[{i}]' must be a "
                 "[layer, datatype] pair of integers"
             )
+        _require_layer_range(entry, f"socket descriptor 'reserved_layers[{i}]'")
         validated.append((entry[0], entry[1]))
     return validated
 

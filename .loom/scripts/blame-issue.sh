@@ -226,7 +226,7 @@ resolve_role() {
         -q '.[] | select(.event=="labeled") | .label.name' 2>/dev/null || true)"
     if [[ -z "$labels" ]]; then
         printf 'unknown'
-    elif printf '%s\n' "$labels" | grep -qx 'loom:changes-requested'; then
+    elif grep -qx 'loom:changes-requested' <<< "$labels"; then
         printf 'builder+doctor'
     else
         printf 'builder'

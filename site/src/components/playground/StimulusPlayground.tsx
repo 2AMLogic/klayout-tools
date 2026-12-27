@@ -140,7 +140,7 @@ export function StimulusPlayground({ slug, signals }: StimulusPlaygroundProps) {
             id={`${idPrefix}-corner`}
             value={corner}
             onChange={(e) => setCorner(e.target.value as Corner)}
-            className="rounded-lg border border-border bg-panel px-2 py-1 font-mono text-fog"
+            className="rounded-[3px] border border-border bg-panel px-2 py-1 font-mono text-fog"
           >
             {CORNERS.map((c) => (
               <option key={c} value={c}>
@@ -163,7 +163,7 @@ export function StimulusPlayground({ slug, signals }: StimulusPlaygroundProps) {
               min={spec.min}
               value={round(params[spec.key] * spec.scale)}
               onChange={(e) => updateField(spec, e.target.value)}
-              className="rounded-lg border border-border bg-panel px-2 py-1 font-mono text-fog"
+              className="rounded-[3px] border border-border bg-panel px-2 py-1 font-mono text-fog"
             />
           </label>
         ))}
@@ -174,7 +174,7 @@ export function StimulusPlayground({ slug, signals }: StimulusPlaygroundProps) {
           type="button"
           onClick={handleRerun}
           disabled={status === "running"}
-          className="rounded-lg border border-border bg-panel px-3 py-1.5 text-[0.85rem] text-fog hover:border-cyan disabled:opacity-40"
+          className="rounded-[3px] border border-border bg-panel px-3 py-1.5 font-mono text-[0.82rem] text-fog hover:border-cyan disabled:opacity-40"
         >
           {status === "running" ? "Running…" : "Re-run"}
         </button>

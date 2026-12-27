@@ -18,7 +18,16 @@ klt socket-check <file> --socket <descriptor.json> [--top <cell>]
   rather than argparse's usage-error exit `2`. A numeric field carrying a
   non-finite value (`Infinity`, `-Infinity` or `NaN`, which Python's JSON
   reader accepts but strict JSON does not) is refused the same way, naming
-  the field (issue #8657).
+  the field (issue #8657). So is a `[layer, datatype]` pair whose layer
+  number or datatype lies outside `0..2147483647` (issue #10966; see
+  [Descriptor schema](#descriptor-schema)). So is a coordinate too large for
+  the layout (issue #10959): KLayout's coordinates are signed 32-bit integers, so once
+  divided by the layout's `dbu_um` every `outline` corner and each pin's `x`,
+  `y` and `tolerance_um` must lie within ±2147483646 database units
+  (±2147483.646 um at a 0.001 um database unit) -- the range that still
+  leaves room for the probe one database unit either side of a pin's
+  position. The error names the field and the range for that layout, and a
+  signal pin is refused exactly like a supply pin.
 - `--top` -- top cell to check when the stream has more than one; omit to
   check every top cell (today's default, unchanged). Every check is scoped
   to that cell's own hierarchy -- itself plus every cell it calls, directly
@@ -138,6 +147,23 @@ A socket descriptor is a JSON document validated against
   `{edge_band_um?, edges?, allowed_layers?}`. Present (even `{}`) means
   "run it"; omitted or `null` leaves it skipped unless
   `--require-power-ports` is given.
+
+**Layer pairs.** Every `[layer, datatype]` pair in a descriptor --
+`pins[].layer`, `pins[].metal_layer`, `reserved_layers[]` and
+`power_ports.allowed_layers[]` -- names two integers in `0..2147483647`,
+whichever position each sits in. The upper bound is KLayout's signed 32-bit
+storage: the `power_ports` facts look a supply pin's layer up in the layout
+database, which cannot hold a larger number, and before issue #10966 that
+lookup ended in a Python traceback instead of a report. A negative value
+names no stream layer, and was merely never matched before the same fix made
+it a descriptor error. A pair outside the range now exits `1` with a clean
+error naming the field and the offending component, whatever the pin's
+`use` -- for example `socket descriptor 'pins[0].layer' must be a [layer,
+datatype] pair of integers in 0..2147483647 (got 3000000000 as its layer
+number)`. `2147483647` itself is accepted. The stream formats' own
+layer-number limits (GDSII `0..65535`, OASIS `0..2^32-1`) are not checked,
+and `klt lef-abstract`, which loads the same descriptor, refuses the same
+pairs.
 
 ## Scope: what is (and isn't) mechanically checked
 
@@ -415,7 +441,7 @@ units), `klt socket-check` reports positions/bounding boxes in
 | Code | Meaning                                                     |
 | ---- | ------------------------------------------------------------ |
 | `0`  | Ran successfully -- every check passed or was skipped, none failed. |
-| `1`  | Failed to run -- bad layout file, `--top` names a cell absent from the stream, or a missing/unreadable/malformed `--socket` descriptor. |
+| `1`  | Failed to run -- bad layout file, `--top` names a cell absent from the stream, or a missing/unreadable/malformed `--socket` descriptor (a non-finite number or a coordinate beyond the layout's coordinate range included). |
 | `2`  | Usage error (missing argument, bad `--format` value) -- from argparse. |
 | `3`  | Ran successfully, at least one check failed.                 |
 
@@ -434,4 +460,10 @@ is written to stdout. No Python traceback is printed.
 
   ```json
   { "schema_version": 1, "error": { "command": "socket-check", "message": "file not found: socket.json" } }
+  ```
+
+  A coordinate beyond the range reads, for example:
+
+  ```json
+  { "schema_version": 1, "error": { "command": "socket-check", "message": "socket descriptor 'pins[0].x' must lie within -2147483.646..2147483.646 um for this layout's 0.001 um database unit (got 1e+300)" } }
   ```

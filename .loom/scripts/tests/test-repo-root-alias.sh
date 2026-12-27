@@ -33,6 +33,14 @@
 # part pins the walk's fixture matrix, each call site's not-found shape, and
 # that no private copy remains.
 #
+# Part 5 (#17625): six entry points still carried a private walk with another
+# contract — agent-destroy.sh, signal.sh and verify-install.sh up to the
+# nearest `.git`, check-host-sleep.sh, check-ingest-key-file.sh and
+# check-safehouse-socket.sh up to the nearest `.loom` — so none of them read
+# $LOOM_PROJECT_ROOT. Each now goes through _find_repo_root; this part runs
+# every one from a checkout subdirectory, a linked worktree and an unrelated
+# cwd with the override, and asserts which project it read or changed.
+#
 # Usage:
 #   ./.loom/scripts/tests/test-repo-root-alias.sh
 #
@@ -610,9 +618,8 @@ out="$(exec 2>&1; cd "$GIT_ONLY/sub" && source "$LIB/repo-root.sh" && REPO_ROOT=
     || fail "PWD fallback shape: expected $GIT_ONLY/sub, got '$out'"
 
 # One body: no entry point carries a private copy of the walk any more, and
-# each sources the library. The find_repo_root() definitions with OTHER
-# contracts (nearest .git; nearest .loom/ with no .git-file branch) are not
-# copies of this walk and are deliberately not listed.
+# each sources the library. The six find_repo_root() definitions with OTHER
+# contracts (nearest .git; nearest .loom/ with no .git-file branch) are Part 5.
 REPO="$(cd "$DEFAULTS/.." && pwd)"
 uses_shared_walk() { # <path>
     if grep -q -E '^(find_repo_root|guard_repo_root_from)\(\) \{' "$1"; then
@@ -663,6 +670,251 @@ out="$(cd "$TMP/ptr/wt" && env "${guard_env[@]}" SCRIPT_DIR="$GIT_ONLY" bash -c 
     && [[ "$out" == *"$PTR/.loom/.daemon.pid"* ]] \
     && pass "with the walk beside it, the guard's candidate list still carries the worktree -> main tier (#6420)" \
     || fail "guard candidates via the shared walk: got '$out'"
+
+# ---------------------------------------------------------------------------
+# Part 5 (#17625) — the six entry points that carried a private root walk
+# ---------------------------------------------------------------------------
+# Three projects, each seeded with its own copy of whatever a command reads or
+# removes, and each command run from three layouts:
+#
+#   checkout  two levels below a plain checkout    -> that checkout
+#   worktree  in a linked worktree of it           -> the worktree itself
+#   explicit  an unrelated cwd + LOOM_PROJECT_ROOT -> the project it names
+#
+# What a command read or changed names the project it resolved.
+echo "Part 5: entry points formerly on private walks (#17625)"
+
+P5="$TMP/p5"
+P5_CHECKOUT="$P5/checkout"
+P5_WT="$P5/wt"
+P5_EXPLICIT="$P5/explicit"
+P5_LOOM_ONLY="$P5/loom-only"   # a `.loom` directory, not a git checkout
+P5_UNRELATED="$P5/unrelated"   # no checkout and no workspace above it
+P5_AGENT="p5-fixture-agent"
+P5_LAYOUTS="checkout worktree explicit"
+mkdir -p "$P5_CHECKOUT/sub/dir" "$P5_EXPLICIT" "$P5_LOOM_ONLY/a/b" "$P5_UNRELATED" \
+         "$P5/home/.loom/observability" "$P5/keys" "$P5/stub" "$P5/reg-a" "$P5/reg-b"
+git init -q "$P5_CHECKOUT"
+git -C "$P5_CHECKOUT" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m init
+git -C "$P5_CHECKOUT" worktree add -q "$P5_WT" -b p5-wt
+P5_CHECKOUT_P="$(phys "$P5_CHECKOUT")"
+P5_WT_P="$(phys "$P5_WT")"
+
+# agent-destroy.sh asks tmux for the session before anything else. A stub that
+# knows no session keeps every run off the host's real `loom` tmux socket.
+printf '#!/bin/sh\nexit 1\n' > "$P5/stub/tmux"
+chmod +x "$P5/stub/tmux"
+P5_ENV=(env -i PATH="$P5/stub:$PATH" HOME="$P5/home")
+
+# <root> <label>: what the commands read there, each value marked <label>.
+p5_seed() {
+    mkdir -p "$1/.loom" "$1/.claude"
+    printf '{"host":{"preventSleep":"from-%s"},"observability":{"ingestKeyFile":"%s/keys/%s.key"}}\n' \
+        "$2" "$P5" "$2" > "$1/.loom/config.json"
+    printf '%s\n' '{"installed_files": [".claude/settings.json"]}' > "$1/.loom/install-metadata.json"
+    printf '{"from":"%s"}\n' "$2" > "$1/.claude/settings.json"
+    : > "$P5/keys/$2.key"
+}
+p5_seed "$P5_CHECKOUT" checkout
+p5_seed "$P5_WT" worktree
+p5_seed "$P5_EXPLICIT" explicit
+p5_seed "$P5_LOOM_ONLY" loom-only
+
+# <layout> -> the project it must resolve, as the resolver spells it: git and
+# the walk up from a $PWD that `env -i` makes bash recompute answer with the
+# physical path, the override with the value it was given.
+p5_root() {
+    case "$1" in
+        checkout)  echo "$P5_CHECKOUT_P" ;;
+        worktree)  echo "$P5_WT_P" ;;
+        explicit)  echo "$P5_EXPLICIT" ;;
+        loom-only) phys "$P5_LOOM_ONLY" ;;
+    esac
+}
+# <layout> [VAR=value ...] -- <script> [arg ...]: run the script from that
+# layout. `loom-only` is two levels below the bare workspace and `none` the
+# unrelated cwd, both without the override.
+p5_run() {
+    local layout="$1" cwd=""
+    local -a extra=()
+    shift
+    while [[ "$1" != -- ]]; do extra+=("$1"); shift; done
+    shift
+    case "$layout" in
+        checkout)  cwd="$P5_CHECKOUT/sub/dir" ;;
+        worktree)  cwd="$P5_WT" ;;
+        explicit)  cwd="$P5_UNRELATED"; extra+=(LOOM_PROJECT_ROOT="$P5_EXPLICIT") ;;
+        loom-only) cwd="$P5_LOOM_ONLY/a/b" ;;
+        none)      cwd="$P5_UNRELATED" ;;
+    esac
+    (cd "$cwd" && "${P5_ENV[@]}" ${extra[@]+"${extra[@]}"} bash "$SCRIPTS/$1" "${@:2}")
+}
+# <relative path> -> the layouts whose project holds it
+p5_holders() {
+    local l out=""
+    for l in $P5_LAYOUTS; do
+        [[ -e "$(p5_root "$l")/$1" ]] && out="$out${out:+ }$l"
+    done
+    echo "$out"
+}
+# <root> -> the one line check-safehouse-socket.sh prints for a root it checked
+p5_safehouse_line() { echo "check-safehouse-socket: $1 -- not configured (safehouse.enabled is false/absent)"; }
+
+P5_JQ=false
+if command -v jq >/dev/null 2>&1; then P5_JQ=true; else skip "jq not installed: the checks that read a project's config need it"; fi
+
+for layout in $P5_LAYOUTS; do
+    want="$(p5_root "$layout")"
+
+    # signal.sh: the stop lands in that project, and only that layout sees it.
+    p5_run "$layout" -- signal.sh stop probe >/dev/null 2>&1
+    held="$(p5_holders .loom/signals/stop-probe)"
+    seen=""
+    for l in $P5_LAYOUTS; do
+        p5_run "$l" -- signal.sh check probe 2>/dev/null && seen="$seen${seen:+ }$l"
+    done
+    p5_run "$layout" -- signal.sh clear probe >/dev/null 2>&1
+    [[ "$held" == "$layout" && "$seen" == "$layout" && -z "$(p5_holders .loom/signals/stop-probe)" ]] \
+        && pass "signal.sh [$layout] writes, reads and clears its stop in $want" \
+        || fail "signal.sh [$layout]: the stop was held by '$held' and seen from '$seen'"
+
+    # verify-install.sh: the manifest is generated in, and verified from, it.
+    for l in $P5_LAYOUTS; do rm -f "$(p5_root "$l")/.loom/manifest.json"; done
+    out="$(p5_run "$layout" -- verify-install.sh generate --quiet 2>&1)"; rc=$?
+    held="$(p5_holders .loom/manifest.json)"
+    [[ $rc -eq 0 && "$held" == "$layout" ]] \
+        && pass "verify-install.sh [$layout] generates the manifest in $want" \
+        || fail "verify-install.sh [$layout] generate (rc=$rc): manifest held by '$held': $out"
+    if $P5_JQ; then
+        out="$(p5_run "$layout" -- verify-install.sh verify --quiet 2>&1)"; rc=$?
+        [[ $rc -eq 0 ]] \
+            && pass "verify-install.sh [$layout] verifies against that manifest" \
+            || fail "verify-install.sh [$layout] verify (rc=$rc): $out"
+    fi
+
+    # agent-destroy.sh: every project has the agent's config dir; only that
+    # project's is removed, so the other two still hold theirs.
+    for l in $P5_LAYOUTS; do mkdir -p "$(p5_root "$l")/.loom/claude-config/$P5_AGENT"; done
+    out="$(p5_run "$layout" -- agent-destroy.sh "$P5_AGENT" --json 2>/dev/null)"; rc=$?
+    held="$(p5_holders ".loom/claude-config/$P5_AGENT")"
+    [[ $rc -eq 0 && "$out" == *'"config_cleaned":true'* && "$held" != *"$layout"* && "$held" == *" "* ]] \
+        && pass "agent-destroy.sh [$layout] removes the agent's config dir from $want alone" \
+        || fail "agent-destroy.sh [$layout] (rc=$rc): config dir still held by '$held': $out"
+
+    # check-safehouse-socket.sh: no registry in this HOME, so discovery runs.
+    out="$(p5_run "$layout" -- check-safehouse-socket.sh 2>&1)"; rc=$?
+    [[ $rc -eq 0 && "$out" == "$(p5_safehouse_line "$want")" ]] \
+        && pass "check-safehouse-socket.sh [$layout] with no registry checks $want" \
+        || fail "check-safehouse-socket.sh [$layout] (rc=$rc): $out"
+
+    if $P5_JQ; then
+        # check-host-sleep.sh quotes a malformed host.preventSleep back in its
+        # warning, so the value names the config it read.
+        out="$(p5_run "$layout" -- check-host-sleep.sh 2>&1)"; rc=$?
+        [[ $rc -eq 0 && "$out" == *"('from-$layout')"* ]] \
+            && pass "check-host-sleep.sh [$layout] reads the config of $want" \
+            || fail "check-host-sleep.sh [$layout] (rc=$rc): $out"
+
+        out="$(p5_run "$layout" -- check-ingest-key-file.sh 2>&1)"
+        [[ "$out" == *"$P5/keys/$layout.key (via observability.ingestKeyFile"* ]] \
+            && pass "check-ingest-key-file.sh [$layout] resolves the key $want configures" \
+            || fail "check-ingest-key-file.sh [$layout]: $out"
+    fi
+done
+
+# check-ingest-key-file.sh: an explicit root beats the override and the cwd.
+if $P5_JQ; then
+    out="$(p5_run checkout LOOM_PROJECT_ROOT="$P5_EXPLICIT" -- check-ingest-key-file.sh "$P5_WT" 2>&1)"
+    [[ "$out" == *"$P5/keys/worktree.key (via observability.ingestKeyFile"* ]] \
+        && pass "check-ingest-key-file.sh: an explicit root wins over LOOM_PROJECT_ROOT and the cwd's checkout" \
+        || fail "check-ingest-key-file.sh explicit root: $out"
+fi
+
+# check-safehouse-socket.sh keeps its order: explicit roots, then every
+# registered root, then discovery — where the override sits.
+printf '{"workspaces":[{"root":"%s"},{"root":"%s"}]}\n' "$P5/reg-a" "$P5/reg-b" > "$P5/registry.json"
+printf '%s\n' '{"workspaces":[]}' > "$P5/registry-empty.json"
+out="$(p5_run checkout LOOM_PROJECT_ROOT="$P5_EXPLICIT" LOOM_WORKSPACES_PATH="$P5/registry.json" -- check-safehouse-socket.sh "$P5_LOOM_ONLY" 2>&1)"
+[[ "$out" == "$(p5_safehouse_line "$P5_LOOM_ONLY")" ]] \
+    && pass "check-safehouse-socket.sh: an explicit root wins over the registry, LOOM_PROJECT_ROOT and the cwd" \
+    || fail "check-safehouse-socket.sh explicit root: $out"
+if $P5_JQ; then
+    out="$(p5_run checkout LOOM_PROJECT_ROOT="$P5_EXPLICIT" LOOM_WORKSPACES_PATH="$P5/registry.json" -- check-safehouse-socket.sh 2>&1)"
+    [[ "$out" == "$(p5_safehouse_line "$P5/reg-a")"$'\n'"$(p5_safehouse_line "$P5/reg-b")" ]] \
+        && pass "check-safehouse-socket.sh: the registered roots win over LOOM_PROJECT_ROOT and the cwd" \
+        || fail "check-safehouse-socket.sh registered roots: $out"
+fi
+out="$(p5_run explicit LOOM_WORKSPACES_PATH="$P5/registry-empty.json" -- check-safehouse-socket.sh 2>&1)"
+[[ "$out" == "$(p5_safehouse_line "$P5_EXPLICIT")" ]] \
+    && pass "check-safehouse-socket.sh: with an empty registry LOOM_PROJECT_ROOT is the root checked" \
+    || fail "check-safehouse-socket.sh override with an empty registry: $out"
+
+# Override unset, not a git checkout: the three diagnostics that recognised a
+# bare `.loom` workspace still find it from two levels below.
+out="$(p5_run loom-only -- check-safehouse-socket.sh 2>&1)"
+[[ "$out" == "$(p5_safehouse_line "$(p5_root loom-only)")" ]] \
+    && pass "check-safehouse-socket.sh below a non-git .loom workspace checks that workspace" \
+    || fail "check-safehouse-socket.sh non-git workspace: $out"
+if $P5_JQ; then
+    out="$(p5_run loom-only -- check-host-sleep.sh 2>&1)"; rc=$?
+    [[ $rc -eq 0 && "$out" == *"('from-loom-only')"* ]] \
+        && pass "check-host-sleep.sh below a non-git .loom workspace reads its config" \
+        || fail "check-host-sleep.sh non-git workspace (rc=$rc): $out"
+    out="$(p5_run loom-only -- check-ingest-key-file.sh 2>&1)"
+    [[ "$out" == *"$P5/keys/loom-only.key (via observability.ingestKeyFile"* ]] \
+        && pass "check-ingest-key-file.sh below a non-git .loom workspace resolves its key" \
+        || fail "check-ingest-key-file.sh non-git workspace: $out"
+fi
+
+# No override, no checkout, no workspace: each command keeps its own shape.
+out="$(p5_run none -- signal.sh check probe 2>&1)"; rc=$?
+[[ $rc -eq 1 && "$out" == *"no project root"* ]] \
+    && pass "signal.sh with no root names the missing root and exits 1" \
+    || fail "signal.sh with no root (rc=$rc): $out"
+out="$(p5_run none -- verify-install.sh verify 2>&1)"; rc=$?
+[[ $rc -eq 4 && "$out" == *"no project root"* ]] \
+    && pass "verify-install.sh with no root names the missing root and exits 4" \
+    || fail "verify-install.sh with no root (rc=$rc): $out"
+for l in $P5_LAYOUTS; do mkdir -p "$(p5_root "$l")/.loom/claude-config/$P5_AGENT"; done
+out="$(p5_run none -- agent-destroy.sh "$P5_AGENT" --json 2>/dev/null)"; rc=$?
+[[ $rc -eq 0 && "$out" == *'"config_cleaned":false'* && "$(p5_holders ".loom/claude-config/$P5_AGENT")" == "$P5_LAYOUTS" ]] \
+    && pass "agent-destroy.sh with no root skips the config-dir cleanup and exits 0" \
+    || fail "agent-destroy.sh with no root (rc=$rc): $out"
+out="$(p5_run none -- check-safehouse-socket.sh 2>&1)"; rc=$?
+[[ $rc -eq 0 && "$out" == *"nothing to check"* ]] \
+    && pass "check-safehouse-socket.sh with no root reports nothing to check" \
+    || fail "check-safehouse-socket.sh with no root (rc=$rc): $out"
+out="$(p5_run none -- check-host-sleep.sh 2>&1)"; rc=$?
+[[ $rc -eq 0 && "$out" == *"[sleep-check]"* && "$out" != *"('from-"* ]] \
+    && pass "check-host-sleep.sh with no root stays advisory: it reports and exits 0" \
+    || fail "check-host-sleep.sh with no root (rc=$rc): $out"
+: > "$P5/home/.loom/observability/ingest.key"
+out="$(p5_run none -- check-ingest-key-file.sh 2>&1)"
+[[ "$out" == *"$P5/home/.loom/observability/ingest.key (via \$HOME-relative default)"* ]] \
+    && pass "check-ingest-key-file.sh with no root falls back to the \$HOME-relative default key" \
+    || fail "check-ingest-key-file.sh default lookup with no root: $out"
+if $P5_JQ; then
+    printf '{"observability":{"ingestKeyFile":"%s/keys/defaults.key"}}\n' "$P5" > "$P5/defaults.json"
+    : > "$P5/keys/defaults.key"
+    out="$(p5_run none LOOM_CONFIG_DEFAULTS_FILE="$P5/defaults.json" -- check-ingest-key-file.sh 2>&1)"
+    [[ "$out" == *"$P5/keys/defaults.key (via observability.ingestKeyFile"* ]] \
+        && pass "check-ingest-key-file.sh with no root still resolves a key configured in the private defaults" \
+        || fail "check-ingest-key-file.sh configured lookup with no root: $out"
+fi
+
+# No private walk is left in any of the six: each calls the shared resolver.
+for f in agent-destroy.sh check-host-sleep.sh check-ingest-key-file.sh \
+         check-safehouse-socket.sh signal.sh verify-install.sh; do
+    if grep -q -E '^find_repo_root\(\) \{' "$SCRIPTS/$f"; then
+        fail "$f still defines a private find_repo_root"
+    elif ! grep -q -E '(^|[^[:alnum:]_])_find_repo_root([^[:alnum:]_]|$)' "$SCRIPTS/$f"; then
+        fail "$f does not resolve its root through _find_repo_root"
+    else
+        pass "$f resolves its root through lib/repo-root.sh"
+    fi
+done
+
+git -C "$P5_CHECKOUT" worktree remove --force "$P5_WT"
 
 [[ $FAILED -eq 0 ]] && { echo "All tests passed"; exit 0; }
 exit 1

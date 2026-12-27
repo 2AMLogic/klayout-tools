@@ -1,0 +1,86 @@
+{
+  "klayout": "0.30.14",
+  "python": "3.13.18",
+  "machine": "x86_64",
+  "cpu_count": 16,
+  "repeat": 3,
+  "points": [
+    {
+      "shapes": 20000,
+      "violations": 200,
+      "reference_seconds": 0.1461,
+      "pass_seconds": 0.0917,
+      "patches": 200,
+      "patches_agree": true,
+      "clean": true
+    },
+    {
+      "shapes": 20000,
+      "violations": 2000,
+      "reference_seconds": 1.5448,
+      "pass_seconds": 0.1964,
+      "patches": 2000,
+      "patches_agree": true,
+      "clean": true
+    },
+    {
+      "shapes": 80000,
+      "violations": 200,
+      "reference_seconds": 0.5709,
+      "pass_seconds": 0.3472,
+      "patches": 200,
+      "patches_agree": true,
+      "clean": true
+    },
+    {
+      "shapes": 80000,
+      "violations": 2000,
+      "reference_seconds": 5.2842,
+      "pass_seconds": 0.4554,
+      "patches": 2000,
+      "patches_agree": true,
+      "clean": true
+    },
+    {
+      "shapes": 320000,
+      "violations": 200,
+      "reference_seconds": 2.378,
+      "pass_seconds": 1.4803,
+      "patches": 200,
+      "patches_agree": true,
+      "clean": true
+    },
+    {
+      "shapes": 320000,
+      "violations": 2000,
+      "reference_seconds": 19.3657,
+      "pass_seconds": 1.6228,
+      "patches": 2000,
+      "patches_agree": true,
+      "clean": true
+    }
+  ],
+  "marginal_ms_per_violation": [
+    {
+      "shapes": 20000,
+      "from_violations": 200,
+      "to_violations": 2000,
+      "reference_ms_per_violation": 0.7771,
+      "pass_ms_per_violation": 0.0582
+    },
+    {
+      "shapes": 80000,
+      "from_violations": 200,
+      "to_violations": 2000,
+      "reference_ms_per_violation": 2.6185,
+      "pass_ms_per_violation": 0.0601
+    },
+    {
+      "shapes": 320000,
+      "from_violations": 200,
+      "to_violations": 2000,
+      "reference_ms_per_violation": 9.4376,
+      "pass_ms_per_violation": 0.0792
+    }
+  ]
+}
