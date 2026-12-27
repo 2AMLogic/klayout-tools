@@ -19,10 +19,10 @@ Exit codes (see ``docs/cli/lef-abstract.md`` for the full table):
         failed (``power_pins.status == "fail"``)
 (2 is reserved for argparse usage errors, as with every other ``klt``
 subcommand -- including neither/both of ``<file>`` and ``--no-layout``, and
-``--no-layout`` with ``--top``/``--obs-mode``/``--require-power-pins``,
-issue #5714. A pin resolving to synthesized geometry, or to no PORT at all
-(``unroutable_pins``), is reported in ``warnings`` and is not a structural
-failure.)
+``--no-layout`` with ``--top``/``--obs-mode``/``--require-power-pins``/
+``--antenna``, issue #5714. A pin resolving to synthesized geometry, or to
+no PORT at all (``unroutable_pins``), is reported in ``warnings`` and is not
+a structural failure.)
 """
 
 from __future__ import annotations
@@ -54,6 +54,7 @@ def _make_layout_args_check(parser: argparse.ArgumentParser):
                 ("--top", args.top is not None),
                 ("--obs-mode", args.obs_mode is not None),
                 ("--require-power-pins", args.require_power_pins),
+                ("--antenna", args.antenna),
             ):
                 if given:
                     parser.error(f"{flag} cannot be combined with --no-layout")
@@ -76,6 +77,7 @@ def run(args: argparse.Namespace) -> int:
             pdk_variant=args.pdk,
             pdk_root=args.pdk_root,
             obs_mode=args.obs_mode or "detailed",
+            antenna=args.antenna,
         )
     except LefAbstractError as exc:
         return emit_error("lef-abstract", str(exc), args.format)
@@ -114,6 +116,7 @@ def _print_text(report: dict) -> None:
             f"  {pin['name']}: {pin['direction']} {pin['use']} on "
             f"{pin['layer'] or '(unresolved)'} [{pin['geometry_source']}]"
         )
+        print(f"    antenna: {_antenna_text(pin['antenna'])}")
 
     print(f"obs_mode: {report['obs_mode']}")
     if report["obs"]:
@@ -130,6 +133,22 @@ def _print_text(report: dict) -> None:
 
     _print_self_check(report["self_check"])
     _print_power_pins(report["power_pins"])
+
+
+def _antenna_text(antenna: dict) -> str:
+    """One line for a pin's ``antenna`` block (issue #11330): the areas
+    written, or the reason none were computed."""
+    if antenna["status"] != "computed":
+        return f"not computed ({antenna['reason']})"
+    metal = ", ".join(
+        f"{entry['layer']}={entry['area_um2']:.6f}"
+        for entry in antenna["partial_metal_area_um2"]
+    )
+    return (
+        f"gate={antenna['gate_area_um2']:.6f} um^2, "
+        f"diff={antenna['diff_area_um2']:.6f} um^2, "
+        f"metal=[{metal}] um^2"
+    )
 
 
 def _print_power_pins(power_pins: dict) -> None:
@@ -204,8 +223,8 @@ def add_parser(
             "#5714): footprint = the descriptor outline, every pin "
             "synthesized, OBS = the whole outline on each routing layer "
             "minus the pin ports. Exactly one of <file> / --no-layout is "
-            "required; incompatible with --top, --obs-mode and "
-            "--require-power-pins."
+            "required; incompatible with --top, --obs-mode, "
+            "--require-power-pins and --antenna."
         ),
     )
     lef_abstract_parser.add_argument(
@@ -281,6 +300,19 @@ def add_parser(
             "fails: no USE POWER or no USE GROUND pin, a supply pin whose "
             "written USE differs, or a supply PORT that is not drawn layout "
             "geometry. Without it the verdict is reported only."
+        ),
+    )
+    lef_abstract_parser.add_argument(
+        "--antenna",
+        action="store_true",
+        help=(
+            "emit ANTENNA* pin properties (issue #11330): trace each PIN's "
+            "net through the layout and write its ANTENNAGATEAREA (gate "
+            "area, poly over diffusion), ANTENNADIFFAREA (source/drain and "
+            "diode diffusion, channel excluded) and ANTENNAPARTIALMETALAREA "
+            "(the net's metal area beyond the PORT, per routing layer), "
+            "computed from the PDK's device layers (sky130, gf180mcu); the "
+            "report says per pin what was written or why not"
         ),
     )
     _add_format_arg(lef_abstract_parser)

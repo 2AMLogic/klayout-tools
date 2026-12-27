@@ -21,13 +21,8 @@ builders cannot drift apart on include handling:
   resolves to a readable file on the submitting host is uploaded alongside
   the netlist under a flat, job-relative name, and the directive is
   rewritten to that name -- recursively, so an included file's own includes
-  are staged too. A relative target is resolved as ngspice 46/47 load it
-  (issue #10229: the working directory, then the directory of every file
-  read so far in textual depth-first order, first existing file wins; model
-  libraries are read during the subsequent library expansion phase (see
-  :class:`~klayout_tools.sim_netlist_includes.IncludeSearchPath`)). Every
-  staged file lands in the one job directory, so the rewritten directives
-  resolve there with no absolute path baked in.
+  are staged too. As in ngspice 46/47 (#10229, #10634), :class:`.IncludeSearchPath`
+  searches sourcepath words in textual depth-first order, then its fallbacks.
 - **Refuse what cannot.** An include that resolves nowhere on this host
   raises :class:`IncludeStagingError`, which the backends re-raise as
   ``SimError`` -- a named, exit-1 submit-time failure instead of a job that
@@ -98,7 +93,7 @@ import hashlib
 import os
 import re
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ._paths import resolve_relative
@@ -198,11 +193,7 @@ class StagedFile:
 
 @dataclass(frozen=True)
 class StagedNetlist:
-    """Netlist, staged includes and directives left for the worker to resolve.
-
-    Reports describe both include and library directives. The shared resume
-    key only uses the include directives.
-    """
+    """Netlist, staged includes and directives left for the worker to resolve."""
 
     netlist: StagedFile
     includes: tuple[StagedFile, ...] = ()
@@ -213,6 +204,11 @@ class StagedNetlist:
     host_resolved_includes: tuple[tuple[str, str], ...] = ()
     search_dirs: tuple[str, ...] = ()  # first appearance in the source walk
     targets: tuple[tuple[str, str], ...] = ()  # relative spelling, file found
+
+    # Search state after the netlist's deferred libraries expand, for model
+    # sections shipped only to complete the closure.
+    library_dirs: tuple[str, ...] = ()
+    last_include_dir: str | None = None
 
     @property
     def files(self) -> tuple[StagedFile, ...]:
@@ -379,6 +375,8 @@ def _stage_netlist_with(
         netlist=netlist,
         includes=tuple(includes),
         search_dirs=tuple(stager.inline_dirs),
+        library_dirs=tuple(stager.search.dirs[len(stager.inline_dirs) :]),
+        last_include_dir=stager.search.last_include,
         targets=tuple(stager.search.hits.items()),
         host_resolved=tuple(target for _, target, _ in directives),
         host_resolved_detail=tuple(
@@ -529,7 +527,6 @@ def stage_sim_job(
         else:
             netlist = captured_netlist
             # Model inputs share the flat filename namespace and staging caps.
-            stager.inline_dirs = list(netlist.search_dirs)
             stager.used_names.update(item.staged_name for item in netlist.includes)
             stager.total_files = len(netlist.includes)
             stager.total_bytes = sum(
@@ -759,10 +756,8 @@ class _Stager(_DirectiveRewriter):
         self.pending: list[_Pending] = []
         self.inline_pending: _Pending | None = None
         self.read: list[tuple[int, int, _Pending, StagedFile]] = []
-        self.search = IncludeSearchPath()
-        #: The directories the netlist's own reads reached (``search.dirs``
-        #: once its inline includes are read, before any library expands):
-        #: where a corner's model cards start resolving (issue #10324).
+        self.search = IncludeSearchPath(IncludeStagingError, self._in_pdk)
+        # Directories available before the first model library expands.
         self.inline_dirs: list[str] = []
         self.host_directives: list[tuple[str, str, str]] = []
         self.netlist_files = 0
@@ -875,15 +870,14 @@ class _Stager(_DirectiveRewriter):
                 return self.pending.pop(index)
         return None
 
-    def _read_include(self, item: _Pending, path: str, *, mode: str, where: str) -> str:
+    def _read_include(
+        self, item: _Pending, path: str, *, mode: str, where: str, written: str
+    ) -> str:
         name = self.stage(
             path, mode=mode, field=item.field, where=where, depth=item.depth + 1
         )
         queued = self.dequeue(name)
-        if queued is None and mode == _MODE_NETLIST:
-            # Replay library calls when another section includes this file.
-            queued = _Pending(path, name, mode, item.field, item.depth + 1)
-        self.inline_pending = queued
+        self.inline_pending = replace(queued, written=written) if queued else None
         return name
 
     def _client_pdk_root_form(self, target: str, *, origin: str) -> str | None:
@@ -898,7 +892,7 @@ class _Stager(_DirectiveRewriter):
         resolved = self.search.resolve(target, origin)
         if any(_is_under(resolved, root) for root in self.roots):
             return None
-        if not _is_under(resolved, client):
+        if not _is_under(resolved, client) or self.search.beside_link(origin):
             return None
         rel = os.path.relpath(resolved, client)
         if rel == ".":
@@ -912,8 +906,12 @@ class _Stager(_DirectiveRewriter):
             return None
         resolved = self.search.resolve(target, origin)
         if any(_is_under(resolved, root) for root in self.roots):
-            return None
+            return resolved if self.search.beside_link(origin) else None
         return resolved
+
+    def _in_pdk(self, path: str) -> bool:
+        roots = (*self.roots, client_pdk_root())
+        return any(root and _is_under(path, root) for root in roots)
 
 
 def resolve_include_target(
