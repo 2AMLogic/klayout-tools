@@ -5544,7 +5544,11 @@ When a report cannot locate its own inputs, pass them with `--layout` and
    `[OK]` in text output (`match: true` for each `checks[]` entry in JSON),
    the checked bytes match the earlier report.
    `[DRIFTED] environment.layout_sha256` is a layout change.
-   `[DRIFTED] provenance.deck.content_hash` is a deck revision.
+   `[DRIFTED] provenance.deck.content_hash` can indicate a deck revision.
+   When the only failures are known curated-deck hashes that changed, JSON
+   includes `"deck_only_drift": true` and text includes a `note:` line.
+   The result has `status: drifted` and exit `3` ("Deck drift alone"
+   under "`--check` / `--rerun`" below).
 2. **Did the build change?** Read each `[DRIFT] provenance.*` line after
    the hash checks, or each `advisories[]` entry in JSON.
    `provenance.klt_version` identifies a change in the `klt` build.
@@ -5564,6 +5568,8 @@ When a report cannot locate its own inputs, pass them with `--layout` and
    Other rows can reflect fields the newer build added or recomputed, such
    as `counts.*` or `body_verification.*`. The version advisories from
    step 2 are excluded from `drift[]`.
+   For a pre-extracted layout, this step reuses the supplied netlist.
+   To test the installed extraction deck, follow "Deck drift alone" below.
 
 ```text
 status: drifted
@@ -5572,14 +5578,30 @@ status: drifted
   [DRIFTED] provenance.deck.content_hash
       expected: sha256:c3f2cce4…
       actual:   sha256:51626a28…
+  note: only the curated deck differs among the checks that ran
+        (this does not show the verdict holds under the new deck)
   [DRIFT] provenance.klt_version: 0.9.2 (report) vs 0.10.11.dev90+g20da29826b34 (current)
 ```
 
 The layout and the reference are the bytes that matched; the deck moved, and
 so did the build. To re-create the earlier verdict from the report alone,
-resolve the old deck hash to its release and run that release in a
-throwaway environment on the same inputs
-([`deck.md`](deck.md#reproducing-a-run-under-a-pinned-deck)).
+run the build that produced it in a throwaway environment on the same
+inputs. For a deck hash a release shipped, resolve the hash to its release
+with `klt deck resolve --content-hash <hash>` and run that release
+([`deck.md`](deck.md#reproducing-a-run-under-a-pinned-deck)). For a hash
+`klt deck resolve` exits `1` on — unreleased, the usual case for a report
+whose `provenance.klt_version` is `X.Y.Z.devN+g<sha>` —
+`provenance.klt_reinstall_spec` is the `uvx --from`/`pip install` spec that
+re-obtains the producing build, deck included, straight from its commit
+(`null` when that tree was dirty, which no spec can reproduce):
+
+```bash
+uvx --from "<provenance.klt_reinstall_spec>" klt lvs request.json --format json
+```
+
+[`version.md`](version.md#reproducing-a-recorded-pin-issue-3985) describes
+the spec, and the `--with "klayout==<klayout_version>"` that pins the engine
+axis beside it.
 
 **An unchanged deck hash does not rule out an extraction change.**
 `provenance.deck.content_hash` is the identity of the deck module and its
@@ -10152,6 +10174,74 @@ every `checks[]` entry's `match` is `true` — a report with no recorded hash
 to compare against always renders that check `match: false`, never a false
 pass.
 
+**Deck drift alone (issue #11456).** Cheap mode includes
+`"deck_only_drift": true` when one or more curated-deck hashes changed and
+every check that ran produced a match or a verified curated-deck mismatch.
+The key is **additive** (`schema_version` stays the same).
+
+```json
+{
+  "schema_version": 1,
+  "mode": "check",
+  "report": "design.lvs.json",
+  "status": "drifted",
+  "checks": [
+    {
+      "field": "environment.layout_sha256",
+      "expected": "<hex>",
+      "actual": "<hex>",
+      "match": true
+    },
+    {
+      "field": "environment.reference_sha256",
+      "expected": "<hex>",
+      "actual": "<hex>",
+      "match": true
+    },
+    {
+      "field": "provenance.deck.content_hash",
+      "expected": "sha256:c3f2cce4…",
+      "actual": "sha256:51626a28…",
+      "match": false
+    }
+  ],
+  "advisories": [
+    {
+      "field": "provenance.klt_version",
+      "report": "0.10.14.dev503+gd9a84cf545e8",
+      "current": "0.10.12"
+    }
+  ],
+  "deck_only_drift": true
+}
+```
+
+- Every row with `match: false` must be a `provenance.deck.content_hash`
+  or `provenance.extraction_deck.content_hash` comparison. Both its
+  `expected` and `actual` must be valid `sha256:<64 lowercase hex>`
+  digests with different values. The result stays `"drifted"` with exit
+  code `3` and those rows retain both hashes. When the report names a
+  `deck_file`, `provenance.deck.content_hash` checks that input file.
+  A change to it rules out `deck_only_drift`, even if the inherited
+  curated extraction deck also changed.
+- The flag covers only inputs that were checked. A waived pin-order digest
+  still appears under `skipped`, and its bytes may have changed. For
+  `klayout-runset`, `provenance.runset.content_hash` is an input check and
+  the deck-only classification is unavailable.
+- Verifying the verdict under the installed extraction deck requires a
+  fresh extraction and comparison. For `layout.file`, `--check --rerun`
+  performs both. For `layout.netlist`, `--rerun` reuses the supplied
+  netlist and its recorded extract report. Run `klt extract --deck` on the
+  source layout, then run LVS with the new `layout.netlist` and
+  `layout.extract_report` against the same reference.
+
+To re-create the earlier verdict from the report alone, re-obtain the
+producing build and run it in a throwaway environment on the same inputs
+("A verdict that flipped after a toolchain bump" above): `klt deck resolve
+--content-hash <hash>` names the release that shipped a released deck hash,
+and `provenance.klt_reinstall_spec` names the producing build when it was
+unreleased.
+
 **Included files of a pre-extracted `layout.netlist` (issue #8424).**
 `environment.layout_sha256` pins only the top-level file, but the reader
 follows its `.include`/`.inc` directives, so on its own it cannot see an edit
@@ -10673,6 +10763,8 @@ recorded digest whose input is unavailable on this checkout gives its
 Text output marks that field `[UNVERIFIABLE]`. If every other input matches
 or is also unavailable, the overall status is `unverifiable` (exit 4).
 A changed digest takes precedence (exit 3), with both field results visible.
+Curated-deck drift alone (`deck_only_drift`, issue #11456) is `drifted`
+under that rule: exit 3, the same as any other moved hash.
 A missing or unparseable report is a command error (exit 1).
 `--pin-order-file` and `--skip-external-pin-order` (issue #9886) decide which
 pin-order digests are checked (see "Cheap mode" above); an invalid
