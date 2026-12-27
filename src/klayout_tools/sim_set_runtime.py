@@ -242,7 +242,8 @@ class _MemberScheduler:
         self.started: set[int] = set()
         self.abandoned: set[int] = set()
         self.abandoned_at: dict[int, float] = {}
-        self.replacement_debt = 0
+        #: Abandoned members whose vacated slot is not re-filled yet (#11334).
+        self.owed: set[int] = set()
         self.pending = list(range(len(paths)))
         self.cond = threading.Condition()
         self.stopping = False
@@ -292,7 +293,7 @@ class _MemberScheduler:
         """Put a vacated slot back under the admission gate (holds ``cond``)."""
         self.abandoned.add(index)
         self.abandoned_at[index] = time.monotonic()
-        self.replacement_debt += 1
+        self.owed.add(index)
 
     def _spawn(self) -> None:
         """Start a worker on the next pending member, claimed here under
@@ -303,40 +304,36 @@ class _MemberScheduler:
             return
         threading.Thread(target=self._worker, args=(index,), daemon=True).start()
 
-    def _held_job(self) -> str | None:
-        """A pending job or an unwithdrawn live shard still occupying a slot."""
-        for index in sorted(self.abandoned):
-            job_id = self.trackers[index].held_job()
-            if job_id is not None:
-                return job_id
-        return None
-
     def _admit_replacements(self, budget: float | None) -> None:
-        """Issue #5849: a replacement member is admitted only while no
-        abandoned member still holds a ``pending`` job, so the set's fleet
+        """Issue #5849: a slot an abandoned member vacated is re-filled only
+        once that member no longer holds a ``pending`` job, so the set's fleet
         footprint matches its thread footprint instead of growing once per
-        abandonment under congestion. A job that never launches cannot starve
-        the rest: once one stays ``pending`` a further ``budget`` (the launch
-        budget, narrowed by the caller) past its grace window -- measured from
-        the later of its acceptance and its member's abandonment, so a shard
-        accepted after the abandonment gets a full window of its own instead
-        of inheriting whatever was left of its member's (issue #6324) -- the
-        unstarted members become ``not_launched`` entries naming the held job
-        rather than being submitted. With no launch budget, a pending job
-        that the worker could not withdraw holds its slot without a grace wait
-        (caller holds ``cond``).
+        abandonment under congestion. The hold is charged per slot (issue
+        #11334): one still-held job closes only its own slot, and a slot whose
+        ended member's job was withdrawn or reached a terminal state is
+        re-filled at the next scan while a sibling's job still holds another.
+        A job that never launches cannot starve the rest: once one stays
+        ``pending`` a further ``budget`` (the launch budget, narrowed by the
+        caller) past its grace window -- measured from the later of its
+        acceptance and its member's abandonment, so a shard accepted after the
+        abandonment gets a full window of its own instead of inheriting
+        whatever was left of its member's (issue #6324) -- the unstarted
+        members become ``not_launched`` entries naming the held job rather
+        than being submitted. With no launch budget, a pending job that the
+        worker could not withdraw holds its slot without a grace wait (caller
+        holds ``cond``).
 
         Issue #6278: that conversion fires only once no live member remains
         (a started member whose result is still ``None``). While one is live,
         its worker keeps draining ``self.pending`` at the reduced concurrency,
         so one held job does not end every unstarted member of a partially
         healthy set."""
-        held = self._held_job()
-        if held is None:
-            while self.replacement_debt > 0 and self.pending:
-                self.replacement_debt -= 1
-                self._spawn()
-            return
+        held = {i for i in self.owed if self.trackers[i].held_job() is not None}
+        for index in sorted(self.owed - held):
+            if not self.pending:
+                break
+            self.owed.discard(index)
+            self._spawn()
         for index, abandoned_at in sorted(self.abandoned_at.items()):
             tracker = self.trackers[index]
             job_id = tracker.held_job(budget, since_floor=abandoned_at)
@@ -361,7 +358,7 @@ class _MemberScheduler:
             )
             while self.pending:
                 self._finish(self.pending.pop(0), NOT_LAUNCHED_CODE, message)
-            self.replacement_debt = 0
+            self.owed.clear()
             return
 
     def _scan_stalled(self) -> None:
