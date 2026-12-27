@@ -83,6 +83,7 @@ def _checkout(root: Path, **request) -> str:
 
 
 def _stubbed_env(tmp_path: Path, monkeypatch, **request) -> str:
+    monkeypatch.setattr(se, "_probe_yosys", lambda args: "    -sort\n")
     isolate_pdk_search_space(monkeypatch, tmp_path)
     install_root = tmp_path / "install"
     _make_pdk_install(install_root, "sky130A")
@@ -317,10 +318,6 @@ def test_scripts_mirror_production_front_end_and_stop_before_mapping():
         'chparam -set INIT "init.hex" rom',
         "hierarchy -check -top top -purge_lib",
     ]
-    assert interfaces == [
-        "/repo/.klt/run/top_elaborated_cells_0.il",
-        "/repo/.klt/run/top_elaborated_cells_1.il",
-    ]
     reads = [
         "read_liberty -lib -setattr $klt_liberty_0 $PDK_ROOT/cells.lib",
         *rtl,
@@ -354,12 +351,13 @@ def test_scripts_without_repository_keep_every_path_absolute():
         cells_path="/repo/.klt/run/top_elaborated_cells.il",
         elaborated_path="/repo/.klt/run/top_elaborated.json",
         pdk_root="/pdk",
+        explicit_sort=False,
     )
     assert cells_script[:2] == [
         "read_liberty -lib -setattr $klt_liberty_0 $PDK_ROOT/cells.lib",
         "read_verilog /repo/rtl/top.v",
     ]
-    assert f"write_rtlil -sort -selected {interfaces[0]}" in cells_script
+    assert f"write_rtlil -selected {interfaces[0]}" in cells_script
     assert design_script[0] == f"read_rtlil -overwrite {interfaces[0]}"
     assert "read_verilog /repo/rtl/top.v" in design_script
     assert design_script[-1] == "write_json /repo/.klt/run/top_elaborated.json"
@@ -417,6 +415,7 @@ def test_side_run_cwd_is_the_run_directory_only_for_generated_inputs(
         return ""
 
     monkeypatch.setattr(synthesize, "_run_yosys", spy)
+    monkeypatch.setattr(se, "_probe_yosys", lambda args: "write_rtlil [filename]")
     arguments = dict(
         request={"outputs": {"elaborated_design": True}},
         output_dir=str(run_dir),

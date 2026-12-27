@@ -67,6 +67,7 @@ from . import env_provenance, env_provenance_repo
 from ._digest import sha256_file_required
 from ._verilog_params import chparam_lines, read_verilog_line
 from .synthesize_abc_stages import SynthesizeError
+from .synthesize_abc_timing import _probe_yosys
 from .synthesize_script import (
     _publish_script,
     _script_liberty_text,
@@ -187,6 +188,7 @@ def elaborated_script_lines(
     liberty_path: str,
     cells_path: str,
     elaborated_path: str,
+    explicit_sort: bool = True,
     macro_inputs: tuple[dict[str, str], ...] = (),
     parameters: dict[str, int | str] | None = None,
     defines: dict[str, str | None] | None = None,
@@ -217,6 +219,7 @@ def elaborated_script_lines(
     design: list[str] = []
     exports: list[str] = []
     interfaces: list[str] = []
+    sort = " -sort" if explicit_sort else ""
 
     def read_library(text: str) -> None:
         index = len(interfaces)
@@ -232,7 +235,7 @@ def elaborated_script_lines(
             [
                 rf"select =A:{tag} =A:\{tag} %d",
                 f"setattr -mod -unset {tag}",
-                f"write_rtlil -sort -selected {spell(path)}",
+                f"write_rtlil{sort} -selected {spell(path)}",
                 "select -clear",
             ]
         )
@@ -332,11 +335,15 @@ def capture_elaborated_design(
     )
     cwd = output_dir if generated else repo_root
     cells_path = os.path.join(output_dir, f"{hdl_toplevel}{CELLS_SUFFIX}")
+    # Older RTLIL writers (including Yosys 0.33) always sort and reject
+    # -sort. New writers expose it as an explicit option.
+    writer_help = _probe_yosys(["-p", "help write_rtlil"])
     cells_script, design_script, interfaces = elaborated_script_lines(
         sources=sources,
         hdl_toplevel=hdl_toplevel,
         liberty_path=liberty_path,
         cells_path=cells_path,
+        explicit_sort=not writer_help or "-sort" in writer_help.split(),
         elaborated_path=elaborated_path,
         macro_inputs=macro_inputs,
         parameters=parameters,

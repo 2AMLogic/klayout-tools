@@ -2855,7 +2855,8 @@ script that can drift from them:
 **What it is.** After production synthesis succeeds, two more Yosys invocations
 elaborate the design. The first, `<top>_elaborated_cells.ys`, reads the same
 inputs in production order and finds the Liberty blackboxes reachable from
-the top. The export commands run once per Liberty input, numbered `N`.
+the top. KLT probes `help write_rtlil` for the sort option. Older writers
+sort by default. The export commands run once per Liberty input, numbered `N`.
 
 ```
 read_liberty -lib -setattr $klt_liberty_0 <standard-cell liberty>
