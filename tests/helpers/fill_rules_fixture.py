@@ -6,6 +6,8 @@ the tests, and no real process's data is in the repo. Layouts are built with
 
 - ``FIN`` (10/0) fills onto ``FIN_FILL`` (10/4), ``GATE`` (20/0) onto
   ``GATE_FILL`` (20/4).
+- ``VIA`` (30/0) fills onto ``VIA_FILL`` (30/4): a via-like level between
+  the others for ``enclosed_by`` (issue #11066).
 - ``NO_FILL`` (90/5) is a keep-out marker layer a rule may name.
 - ``entry`` is a rule for ``FIN``: 1 x 1 um tiles that abut each other and
   the drawn shapes, unless overridden.
@@ -24,6 +26,8 @@ FIN = (10, 0)
 FIN_FILL = (10, 4)
 GATE = (20, 0)
 GATE_FILL = (20, 4)
+VIA = (30, 0)
+VIA_FILL = (30, 4)
 NO_FILL = (90, 5)
 PRB = (235, 4)
 
@@ -111,6 +115,11 @@ def entry(**overrides):
 
 def gate_entry(**overrides):
     return entry(layer=list(GATE), fill_layer=list(GATE_FILL), **overrides)
+
+
+def via_entry(**overrides):
+    """A rule for the via-like level (see the module docstring)."""
+    return entry(layer=list(VIA), fill_layer=list(VIA_FILL), **overrides)
 
 
 def rules(tmp_path, *entries, text=None):

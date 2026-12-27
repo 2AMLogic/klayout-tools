@@ -105,6 +105,7 @@ given. A small file:
 | `grid_um` | no | `[x, y]` alignment pitch (below) |
 | `exclude_layers` | no | keep-out marker layers, `[[layer, datatype], ...]`; fill never enters their shapes |
 | `min_density`, `max_density` | no | density targets per window, each in `(0, 1]`, with minimum ≤ maximum |
+| `enclosed_by` | no | groups of other layers' fill this entry's fill must lie inside, by a margin ([below](#enclosure)) |
 
 - A size or a gap may be `[x, y]`, so the fill is a rectangle: a process with
   long, thin fill uses `[0.05, 0.30]` where a square would do.
@@ -116,14 +117,57 @@ given. A small file:
 - An entry's `fill_layer` is that entry's alone: no other entry may name it,
   as its `fill_layer`, its `layer` or in its `exclude_layers`. Each entry is
   filled from the input layout, so it would not see the fill the other one
-  adds, and could pass a maximum or enter that fill. An entry may name its own
+  adds, and could pass a maximum or enter that fill. `enclosed_by` is the one
+  place an entry names another entry's `fill_layer`: there the other entry is
+  filled first, so the fill it adds is seen. An entry may name its own
   `fill_layer` (fill on the drawing layer itself).
 - `--exclude` boxes and `--top` apply as above. `--layers` is optional here:
   it narrows the run to those drawing layers of the file, and a layer the
-  file does not map exits `1`.
+  file does not map exits `1`. With `enclosed_by` it must also include every
+  entry whose fill a selected entry must lie inside ([below](#enclosure)).
 - `--spacing`, `--fill-size`, `--fill-gap` and `--target-density` are refused
   with `--rules`: each would apply to every layer, where the file gives each
   layer its own. `--window` (default 100 um) stays a command-line value.
+
+### Enclosure
+
+Each entry's fill lands on its own lattice, so by default nothing ties one
+layer's fill to where another's landed. `enclosed_by` makes an entry's fill
+follow another's: a fill rectangle is placed only where it lies inside every
+group of the list, by that group's `margin_um`. A via-like layer whose fill
+must sit under fill on the metal levels above and below it is written as:
+
+```json
+{
+  "layer": [3, 0], "fill_layer": [3, 4], "spacing_um": 0.5,
+  "fill_size_um": [0.3, 0.3], "fill_gap_um": 0.4, "grid_um": [0.7, 0.7],
+  "enclosed_by": [
+    {"fill_layer": [1, 4], "drawn_layers": [[1, 0]], "margin_um": 0.07},
+    {"fill_layer": [2, 4], "margin_um": 0.07}
+  ]
+}
+```
+
+| Group key | Required | Meaning |
+|---|---|---|
+| `fill_layer` | yes | the `fill_layer` of another entry: its fill already in the input and the fill that entry places in this run, together |
+| `drawn_layers` | no | drawn layers `[[layer, datatype], ...]` whose shapes count with that fill |
+| `margin_um` | yes | how far inside the group's union the rectangle must lie, `>= 0` |
+
+- A group is the union of its fill layer's shapes and its drawn layers,
+  merged first, so abutting pieces enclose together. The union is shrunk by
+  the margin; a rectangle whose edge lies exactly there is at the margin and
+  is kept.
+- Enclosure filters the sites of the entry's own lattice; it moves nothing.
+  Spacing, `fill_gap_um`, `grid_um`, keep-outs, `--exclude` and the density
+  limits all still apply. A rectangle refused by enclosure adds no density,
+  so a window left below `min_density` is reported in `misses` as before.
+- Every entry a group names is filled before the entry that names it, in
+  whatever order the file lists them. Reversing the file changes neither
+  layer's geometry, and the report's rows follow the file order.
+- `--layers` must include every entry a selected entry names; a selection
+  that leaves one out exits `1` and writes nothing. A selection that leaves
+  out the dependent fills the producer on its own, as any other entry.
 
 ### Minimum and maximum density
 
@@ -149,7 +193,8 @@ With `--rules` the report is the same envelope with `pdk`, `spacing_um`,
 its own) and `rules` naming the file. Each layer adds `spacing_um`,
 `fill_size_um` `[w, l]`, `fill_gap_um` `[gx, gy]`, `grid_um` (`[x, y]` or
 `null`), `exclude_layers`, `min_density` and `max_density` (`null` when
-unset), and `misses`:
+unset), `enclosed_by` (one `{fill_layer, drawn_layers, margin_um}` object per
+group, `[]` without one) and `misses`:
 
 ```json
 {
@@ -166,6 +211,7 @@ unset), and `misses`:
   "exclude_layers": ["90/5"],
   "min_density": 0.2,
   "max_density": 0.3,
+  "enclosed_by": [],
   "misses": [
     {"window_um": {"left": 0.0, "bottom": 0.0, "right": 5.0, "top": 5.0,
                    "width": 5.0, "height": 5.0},
@@ -180,7 +226,10 @@ unset), and `misses`:
 `misses` lists one entry per window, in the tiling's order: `window_um` (the
 window, in micrometres), `missed` (`min` or `max`) and the window's
 `density_after`. `target_reached` is `null` for a layer with neither limit,
-else `false` when it has a miss.
+else `false` when it has a miss. With `enclosed_by`, each group is reported
+as it was given: `fill_layer` and `drawn_layers` as `layer/datatype` strings
+and `margin_um`; for example `{"fill_layer": "1/4", "drawn_layers": ["1/0"],
+"margin_um": 0.07}`.
 
 ## Errors
 
@@ -193,6 +242,15 @@ Exit `1` with the shared error envelope on stderr, nothing written:
   entry's `fill_layer` named by another entry. This is checked over the whole
   file, even when `--layers` narrows the run. The message names the entry or
   the layer: `--rules layers[0]: missing fill_size_um`.
+- a malformed `enclosed_by` group (not an object, an unknown key, a missing
+  `fill_layer` or `margin_um`, a negative margin, a layer of the wrong
+  shape), a `fill_layer` that no entry fills or that is the entry's own, a
+  group's `drawn_layers` naming another entry's `fill_layer`, or a cycle of
+  entries enclosing each other's fill: `--rules layers[1]: enclosed_by[0]
+  fill_layer 3/4 is no entry's fill_layer`. Also checked over the whole file.
+- `--layers` leaving out an entry whose fill a selected entry must lie
+  inside: `--layers omits 1/0, whose fill on 1/4 must enclose the fill of
+  3/0 (enclosed_by[0])`.
 - `--pdk`, `--spacing`, `--fill-size`, `--fill-gap` or `--target-density`
   with `--rules`; or neither `--pdk` nor `--rules`.
 - a `--layers` entry the rules file does not map.
