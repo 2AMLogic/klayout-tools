@@ -288,6 +288,8 @@ def require_job(config: BatchConfig, job_id: str, runner: CommandRunner | None) 
     if not at_work:
         try:
             status = sim_batch._read_status(config, job_id, run)
+        except BatchCredentialError:
+            raise  # not evidence that the job is unknown
         except (BatchError, UnicodeError):
             status = None
         at_work = observed_state(status) in _AT_WORK_STATES

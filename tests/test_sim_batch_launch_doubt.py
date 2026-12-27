@@ -2,21 +2,27 @@
 contracts and later resumes (#10665). Every fleet call is faked.
 """
 
+import contextlib
 import json
 import shlex
 import subprocess
 
 import pytest
 
+from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_launch_record, sim_batch_shard_map
 from klayout_tools.cli import main
+from klayout_tools.sim_batch_launch_seen import JobStillAtWork
 from klayout_tools.sim_batch_refusal import batch_attach_command
+from klayout_tools.sim_batch_transport import BatchCredentialError
 from test_sim_batch import (
+    _attach,
     _batch_request,
     _FakeRunner,
     _install_fake_batch_transport,
     _shard_resume_fixture,
+    _status,
     _write_body,
     _write_request,
 )
@@ -200,3 +206,72 @@ def test_split_deck_map_keeps_the_doubt_when_later_writes_fail(
     assert main([*args, "--resume"]) != 0
     # One paid call per deck at most: neither run replaced the timed-out job.
     assert cloud.launched().count("klt-sim-1") == 1 and len(cloud.launched()) <= 2
+
+
+def test_ctrl_c_during_a_deck_launch_leaves_no_doubt(tmp_path, monkeypatch):
+    """A caught interrupt is a recorded outcome, so ``--resume`` may still age
+    the job out. Only a killed client, which records none, never does."""
+    cloud = _cloud(monkeypatch)
+
+    def interrupted(argv, timeout_s):
+        if "--apply" in argv:
+            raise KeyboardInterrupt
+        return cloud(argv, timeout_s)
+
+    monkeypatch.setattr(sb, "_run_subprocess", interrupted)
+    with contextlib.suppress(KeyboardInterrupt):
+        main(_deck_args(tmp_path))
+
+    receipt = _receipt(tmp_path)
+    assert receipt["launch_state"] == "launching"
+    assert receipt.get("launch_outcome_unknown") is None
+
+
+def test_attach_unknown_job_id_is_a_coded_error(tmp_path):
+    runner = _FakeRunner()
+    runner.queue("job.json", fake_completed(returncode=1, stderr="404"))
+
+    with pytest.raises(sb.BatchError, match="no batch job 'job-1'") as excinfo:
+        _attach(tmp_path, runner)
+    assert excinfo.value.code == sb.BATCH_UNKNOWN_JOB_CODE
+    assert not isinstance(excinfo.value, JobStillAtWork)
+    # A missing job.json does not prove nothing is running (#10665), so the
+    # inventory and then the status are read once each. Nothing is launched.
+    assert _probe_order(runner) == ["job.json", "inventory", "status.json"]
+    assert runner.argvs_matching("launch") == []
+
+
+def _probe_order(runner):
+    names = {"job.json": "job.json", "status --json": "inventory"}
+    names["status.json"] = "status.json"
+    return [
+        name
+        for argv in runner.calls
+        for needle, name in names.items()
+        if needle in " ".join(argv)
+    ]
+
+
+@pytest.mark.parametrize("state", ["pending", "running", "interrupted"])
+def test_attach_to_job_at_work_with_no_contract_keeps_it(tmp_path, state):
+    runner = _FakeRunner()
+    runner.queue("job.json", fake_completed(returncode=1, stderr="404"))
+    runner.queue("status.json", fake_completed(_status(state)))
+
+    with pytest.raises(JobStillAtWork, match="--cancel job-1") as excinfo:
+        _attach(tmp_path, runner)
+    assert excinfo.value.code == sb.BATCH_UNKNOWN_JOB_CODE
+    assert runner.argvs_matching("launch") == []
+
+
+def test_attach_probe_credential_failure_is_not_an_unknown_job(tmp_path):
+    runner = _FakeRunner()
+    runner.queue("job.json", fake_completed(returncode=1, stderr="404"))
+    runner.queue(
+        "status.json",
+        fake_completed(returncode=255, stderr="Unable to locate credentials"),
+    )
+
+    with pytest.raises(BatchCredentialError):
+        _attach(tmp_path, runner)
+    assert runner.argvs_matching("launch") == []

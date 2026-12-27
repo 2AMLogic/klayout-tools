@@ -322,13 +322,14 @@ def test_a_refused_launch_is_not_mistaken_for_a_running_job(
 
 
 def test_an_unknown_launch_outcome_is_waited_out_once(tmp_path, fleet, monkeypatch):
-    """The client died during the launch command. The job may be booting, so
-    it is waited for; one that published nothing for as long as a poll waits
-    is submitted again."""
+    """Ctrl-C stopped the launch command. The job may be booting, so it is
+    waited for; one that published nothing for as long as a poll waits is
+    submitted again."""
     path = _request(tmp_path)
 
     def die(config, job_id, *, on_phase, **kwargs):
         on_phase("launching")
+        on_phase("launch_ended")  # as launch_job does when it catches Ctrl-C
         raise KeyboardInterrupt
 
     with monkeypatch.context() as killed:

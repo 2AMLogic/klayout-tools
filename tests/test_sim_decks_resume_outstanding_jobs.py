@@ -5,6 +5,7 @@ the jobs the fake fleet launched; no cloud call is made."""
 from __future__ import annotations
 
 import contextlib
+import json
 import threading
 from datetime import datetime, timedelta
 
@@ -13,6 +14,7 @@ import pytest
 from klayout_tools import (
     sim,
     sim_batch_async,
+    sim_batch_launch_record,
     sim_batch_shard_map,
     sim_decks_liveness,
 )
@@ -20,6 +22,7 @@ from klayout_tools import sim_batch as sb
 from test_sim_decks_resume_running_job import (
     IDS,
     _codes,
+    _receipt,
     _request,
     _run,
     install_fleet,
@@ -156,3 +159,32 @@ def test_a_mixed_resume_applies_the_capacity_retries_override(
     monkeypatch.setattr(sb, "launch_job", refuse_first)
     _run(path, capacity_retries=override)
     assert len(calls) == attempts
+
+
+def test_a_launch_the_client_was_killed_during_is_never_repeated(
+    tmp_path, fleet, monkeypatch
+):
+    """A killed client records no outcome, which on disk is the same as a
+    timeout whose update failed, so no age authorizes another launch (#10665)."""
+    monkeypatch.setattr(sim_batch_launch_record, "_ATTACH_UNSTARTED_GRACE_S", 0)
+    monkeypatch.setattr(sim_batch_async, "_job_head", lambda c, j, r, name: None)
+    path = _request(tmp_path)
+
+    def die(config, job_id, *, on_phase, **kwargs):
+        on_phase("launching")
+        raise KeyboardInterrupt  # no later phase: the process is gone
+
+    with monkeypatch.context() as killed:
+        killed.setattr(sb, "launch_job", die)
+        with pytest.raises(KeyboardInterrupt):
+            _run(path, resume=False)
+    receipt = _receipt(path)
+    assert receipt["launch_outcome_unknown"] is True
+
+    fleet.jobs[receipt["job_id"]] = None
+    receipt["launch_started_at"] = "2026-01-01T00:00:00+00:00"
+    (tmp_path / "out" / sb.BATCH_RECEIPT_FILENAME).write_text(json.dumps(receipt))
+    with pytest.raises(sim.SimError, match=receipt["job_id"]) as err:
+        _run(path)
+    assert err.value.code == "batch_launch_unknown"
+    assert fleet.new_jobs() == []
