@@ -50,10 +50,10 @@ from .place_and_route_groups import fixed_group_commands
 from .place_and_route_hints import global_route_lines as _global_route_lines
 from .place_and_route_hints import make_tracks_lines as _make_tracks_lines
 from .place_and_route_layers import (
-    _ROUTING_LAYER_RANGE,
     RouteLayerSettings,
     _lowest_strap_above,
     _pdn_routing_stack,
+    _required_signal_layer_range,
 )
 from .place_and_route_macro_gaps import pin_net_dump_lines
 from .place_and_route_macro_halo import _filler_blockage_lines
@@ -71,6 +71,7 @@ from .place_and_route_row_cut_halo import (
     _effective_row_cut_halo as _effective_row_cut_halo,
 )
 from .place_and_route_row_cut_halo import row_cut_halo_flags
+from .place_and_route_stage_root import route_guides_path
 from .place_and_route_timing_repair import TimingRepairMargins
 from .place_and_route_unconstrained import (
     cts_stage_lines,
@@ -803,11 +804,7 @@ def _stage_script_lines(
             timing_margins,
         )
     else:  # stage == "route"
-        routing_range = (
-            library["route_layers"]
-            if library is not None and "route_layers" in library
-            else _ROUTING_LAYER_RANGE[cell_library]
-        )
+        routing_range = _required_signal_layer_range(cell_library, library)
         # `library.antenna_diode: null` (issue #4274) states the library has
         # no antenna diode: no `repair_antennas` call and no reroute pass,
         # exactly the `max_antenna_repair_iterations: 0` path (initial
@@ -869,7 +866,10 @@ def _stage_script_lines(
             assert diode_cell is not None  # no diode: zero passes
             lines += [repair_antennas_call(diode_cell, margin), *reroute_detour_lines()]
             lines += route_pass(output_dir, hdl_toplevel, seed, pass_index)
-        lines += finish_detour_lines(max_antenna_repair_iterations)
+        # Issue #11364: then the as-built guides `--eco` reads back with a DEF.
+        lines += finish_detour_lines(max_antenna_repair_iterations) + [
+            f"write_guides {_tcl_literal(route_guides_path(output_dir, hdl_toplevel))}"
+        ]
         lines += antenna_check_lines(output_dir, hdl_toplevel)
         # Issue #2994: unrouted-net count, over the routing the antenna
         # check above just reported on.
