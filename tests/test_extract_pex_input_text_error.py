@@ -17,6 +17,10 @@ every message as composed, and the exit codes are unchanged.
 ``klt pex`` re-raises an extraction failure inside a ``PexError``, so its
 renderer reads the layout name through the exception chain.
 
+A ``--deck-option`` key or value is the same defect on another input, and
+has its own module: ``test_extract_pex_deck_option_text_error`` (issue
+#10859).
+
 KLayout's own read error and the testbench loader's own message repeat the
 path; those messages are named beside it.
 

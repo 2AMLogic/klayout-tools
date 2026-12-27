@@ -333,6 +333,7 @@ RERUN_BOOKKEEPING_KEYS: frozenset[str] = frozenset({"elapsed_s", "resume"})
 #: the same "a field a report never carried cannot itself have drifted"
 #: rule `_LVS_RERUN_EXCLUDE_PATHS`'s own docstring states.
 _EQUIV_RERUN_EXCLUDE_PATHS: frozenset[tuple[str, ...]] = VOLATILE_FLOW_PATHS | {
+    ("artifacts", "attempt_dir"),  # a new directory every run (#11349)
     ("yosys_binary",),
     ("counterexample", "simulation", "iverilog_binary"),
     ("counterexample", "simulation", "vvp_binary"),

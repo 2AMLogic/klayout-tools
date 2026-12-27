@@ -54,3 +54,11 @@ def test_resume_retries_only_the_skipped_corner(tmp_path, monkeypatch, hosts, co
     assert list(fleet.grades) == [first[-1]["corner_id"]]
     assert resumed["corners"][:-1] == first[:-1]
     assert resumed["passed"] == 4
+
+    fleet.grades.clear()
+    assert main(argv) == 0
+    replay = json.loads((local / "report.json").read_bytes())
+    assert replay["corners"] == resumed["corners"]
+    assert replay["environment"]["resume"]["resumed_corners"] == 4
+    assert not fleet.grades
+    assert len(fleet.argvs_matching("launch", "--apply")) == hosts + 1

@@ -176,6 +176,13 @@ assert_contains "$ERR" "FRESH lease" "(c) the existing peer refusal is reported"
 # A strict Builder must recognize Gitea's authenticated lease owner.
 run_publish --host other-host --sweep-id sweep-b --require-ownership
 assert_eq "4" "$RC" "strict publication recognizes the trusted Gitea peer"
+# A strict publish's bounded re-read must carry the claim it just posted,
+# attributed by the same authenticated login (#17628).
+reset_state
+run_publish --sweep-id sweep-strict --require-ownership
+assert_eq "0" "$RC" "a strict publish confirms its own claim on Gitea (stderr: $ERR)"
+assert_eq "$OPAQUE_HOST sweep-strict" "$OUT" "the strict publish reports the identity"
+assert_eq "1" "$(comment_count)" "the strict publish wrote exactly one comment"
 : > "$STATE/user"
 run_publish --host other-host --sweep-id sweep-b --require-ownership
 assert_eq "2" "$RC" "strict publication refuses an unreadable Gitea identity"

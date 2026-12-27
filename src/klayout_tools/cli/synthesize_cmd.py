@@ -22,7 +22,11 @@ Exit codes (see ``docs/cli/synthesize.md`` for the full table):
         multiply-driven net (issue #1588). Follows `klt drc`'s own
         convention of a nonzero exit on findings from an otherwise
         successful run.
-    4 - generic ABC timed out with a retained pre-ABC checkpoint
+    4 - generic ABC timed out with a retained pre-ABC checkpoint (the report
+        carries it and `status` stays `"inconclusive"`); under `--check`
+        without `--rerun`, a recorded `netlist_sha256` whose netlist is not on
+        disk while nothing else drifted (`status: "unverifiable"`, issue
+        #10946)
 (2 is reserved for argparse usage errors, as with every other ``klt``
 subcommand. A failed equivalence gate is folded into exit 1 rather than
 reusing `klt equiv`'s own 3/4 split -- `klt synthesize`'s own pass/fail
@@ -36,8 +40,10 @@ Cheap mode (default): re-resolve and re-hash the request's RTL sources and
 liberty and compare against the recorded ``provenance`` digests, no Yosys
 run. Full mode (``--check <report> --rerun``): actually re-synthesize and
 diff verdict-bearing fields. Both report ``status: "match"`` (exit 0) or
-``"drifted"`` (exit 3); a report that cannot be verified at all is exit 1,
-never a false pass.
+``"drifted"`` (exit 3). Cheap mode alone also reports ``"unverifiable"``
+(exit 4) when the netlist a recorded ``netlist_sha256`` names cannot be read
+and no check drifted (issue #10946); a report that cannot be verified at all
+is exit 1, never a false pass.
 """
 
 import argparse
@@ -74,6 +80,14 @@ EXIT_STRUCTURAL_CRITICAL = 3
 #: its own to confuse it with.
 EXIT_MATCH = 0
 EXIT_DRIFTED = 3
+#: Cheap `--check` could not read a file whose digest the report records (the
+#: netlist, issue #10946) and no check drifted -- the code `klt extract
+#: --check` (`extract_cmd.EXIT_UNVERIFIABLE`) and `klt lvs --check` return for
+#: an unavailable input. Not `EXIT_DRIFTED`: an absent file is not evidence
+#: that anything moved, and calling it drift would train a reader to ignore
+#: that verdict. Not `EXIT_MATCH` either: #4313's rule that a missing netlist
+#: is never silently skipped stands.
+EXIT_UNVERIFIABLE = 4
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -209,7 +223,9 @@ def _run_check(args: argparse.Namespace) -> int:
     text_renderer = render_rerun_drift if args.rerun else render_check_text
     emit_success(result, args.format, text_renderer)
 
-    return EXIT_MATCH if result["status"] == "match" else EXIT_DRIFTED
+    return {"match": EXIT_MATCH, "unverifiable": EXIT_UNVERIFIABLE}.get(
+        result["status"], EXIT_DRIFTED
+    )
 
 
 def _print_abc_timing(report: dict) -> None:
