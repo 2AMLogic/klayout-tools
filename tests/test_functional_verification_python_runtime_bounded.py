@@ -38,12 +38,22 @@ def test_run_bounded_reports_a_child_that_dies_silent():
     assert "exited without a result (exit code 3)" in outcome["reason"]
 
 
-@pytest.mark.parametrize("driver_exits", [False, True], ids=["timeout", "driver-exit"])
+@pytest.mark.parametrize(
+    "driver_exits,deadline",
+    [(False, 5.0), (True, 30.0)],
+    ids=["timeout", "driver-exit"],
+)
 def test_run_bounded_stops_the_driver_and_its_simulator(
-    tmp_path, monkeypatch, driver_exits
+    tmp_path, monkeypatch, driver_exits, deadline
 ):
-    """The simulator is cleaned up even if the driver exits before it."""
-    monkeypatch.setattr(rt, "PYTHON_RUNTIME_PROBE_TIMEOUT_S", 1.0)
+    """The simulator is cleaned up even if the driver exits before it.
+
+    Each deadline leaves a loaded runner time to start the simulator; the
+    ``timeout`` one stays under 10 s because the sleeper exits by itself
+    after 15 s and the liveness loop below polls for up to 5 s, so a longer
+    deadline could let that loop pass without any cleanup.
+    """
+    monkeypatch.setattr(rt, "PYTHON_RUNTIME_PROBE_TIMEOUT_S", deadline)
     pids = tmp_path / "pids"
 
     def _launch_simulator():
@@ -61,7 +71,7 @@ def test_run_bounded_stops_the_driver_and_its_simulator(
     reason = (
         "exited without a result (exit code 3)"
         if driver_exits
-        else "no result within 1s"
+        else f"no result within {deadline:g}s"
     )
     assert reason in outcome["reason"]
     assert elapsed < 30

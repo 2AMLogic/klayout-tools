@@ -21,6 +21,7 @@ options:
   --pdk PDK variant to resolve (e.g. sky130A); overrides $PDK
   --pdk-root PDK_ROOT explicit install root; overrides $PDK_ROOT and the search order
   --expect-version STAMP_OR_SHA assert the installed PDK identity: an open_pdks commit SHA (>= 7 hex) or SOURCES stamp, or a fetched-version string. Exit 6 (payload still emitted) on mismatch or unknown identity
+  --portable-paths use $PDK_ROOT for the install root and paths inside it. Asset links to external targets use ~/... under $HOME or null elsewhere. See docs/cli/pdk.md
   --format {text,json} output format (default: text)
 
 --- klt pdk list ---
