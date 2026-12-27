@@ -124,6 +124,8 @@ def _never_started(config: sim_batch.BatchConfig, job: RecordedJob) -> bool:
     """An unknown launch outcome, and no status for as long as a poll waits
     for a first one (issue #9100)."""
     started = job.entry.get("launch_started_at")
+    if job.entry.get("allocation_confirmed") is True:
+        return False  # it got an instance, however late that was seen
     if job.entry["state"] != "launching" or not isinstance(started, str):
         return False
     age = datetime.now(timezone.utc) - datetime.fromisoformat(started)
@@ -153,7 +155,9 @@ def _outlast_interruption(config: sim_batch.BatchConfig, job_id: str) -> str | N
     return str(status.get("state") or "unknown")
 
 
-def _state_to_follow(config: sim_batch.BatchConfig, job: RecordedJob) -> str | None:
+def _state_to_follow(
+    request: dict[str, Any], config: sim_batch.BatchConfig, job: RecordedJob
+) -> str | None:
     """The state of a job that may still answer for its decks, ``None`` when
     they have to be submitted. Only evidence that the job cannot return them
     gives ``None``: an unreadable status is ``unknown``, not absence."""
@@ -161,6 +165,7 @@ def _state_to_follow(config: sim_batch.BatchConfig, job: RecordedJob) -> str | N
         return None
     if job.reported and None not in job.inputs.values():
         return None  # older maps also say "collected" after a poll timeout
+    sim_decks_jobs.verify_location(request, config, job)
     status = sim_batch._read_status(config, job.job_id, sim_batch._run_subprocess)
     if status is None:
         gone = not sim_batch.job_exists(config, job.job_id)
@@ -211,21 +216,25 @@ def plan(
             continue
         try:
             config = config or _collect_config(request, pending)
-            state = _state_to_follow(config, job)
+            state = _state_to_follow(request, config, job)
             if state == _REPLACE_INTERRUPTED:
                 _replace_interrupted(request, outdir, job.job_id)
                 state = None
             if state is not None:
-                if state not in sim_batch.BATCH_TERMINAL_STATES:
+                ended = state in sim_batch.BATCH_TERMINAL_STATES
+                if not ended:
                     # Issue #10357: waiting on a job counts as a dispatch.
                     _collect_config(request, pending, check_budget_ceiling=True)
-                job = job.identified(config, left)
+                job = job.identified(config, left, ended=ended)
                 inputs = job.shared_with(left)
         except sim_batch.BatchError as exc:
             raise SimError(
                 f"--resume: cannot tell whether batch job {job.job_id} may still "
                 f"return {len(inputs)} of the unfinished deck(s), so nothing was "
-                f"submitted: {exc}",
+                f"submitted: {exc}. To collect it, --attach "
+                f"{job.manifest.path if job.manifest else job.job_id} with the "
+                f"original request; to give it up, --cancel {job.job_id}, or drop "
+                "--resume to submit every deck again",
                 code=exc.code,
             ) from exc
         if state is None or not inputs:
@@ -301,6 +310,13 @@ def _read_units(ids: list[str], local_dir: str) -> dict[str, Any]:
     resume can leave out decks of the job that finished or changed since."""
     report = sim_decks_collect.read_deck_report(local_dir)
     kept = [unit for unit in report["units"] if unit.get("id") in ids]
+    got = [unit["id"] for unit in kept]
+    if wrong := [deck_id for deck_id in ids if got.count(deck_id) != 1]:
+        raise sim_batch.BatchError(
+            "the collected report does not have exactly one result for deck(s) "
+            f"{', '.join(wrong)}, so nothing was taken from it. Run without "
+            "--resume to submit every deck again"
+        )
     if len(kept) != len(report["units"]):
         report["units"] = kept
         report["status"] = "pass"  # recounted from the units that are left

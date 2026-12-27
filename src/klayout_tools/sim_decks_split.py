@@ -332,7 +332,9 @@ def run_split(
                 return report, _shard_summary(index, ids, job_id, state)
             with sim_batch_transport.scope_sharded_metadata_env():
                 with sim_decks_inputs.upload_snapshot(spec) as (root, digests):
-                    annotate(manifest, index, deck_inputs=digests)
+                    annotate(
+                        manifest, index, **sim_decks_jobs.job_fields(config, digests)
+                    )
                     timestamps.client_submitted_at = sim_batch._utc_now()
                     sim_batch.submit_job(config, job_id, spec, staged_inputs_root=root)
                 manifest.mark(index, "submitted")

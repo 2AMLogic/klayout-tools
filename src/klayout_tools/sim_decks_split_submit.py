@@ -24,20 +24,18 @@ from . import (
     sim_decks,
     sim_decks_batch,
     sim_decks_inputs,
+    sim_decks_jobs,
     sim_decks_shard_map,
     sim_decks_split,
 )
 from ._digest import sha256_file_required
 from .output_lock import hold_output_dir
+from .sim_decks_jobs import DECK_DIRECTORY_COLLISION_CODE, REPORT_OUT_COLLISION_CODE
 from .sim_errors import SimError
 
 #: ``error.code`` of a submit whose effective concurrency cap is below its
 #: shard count.
 CONCURRENCY_CAP_CODE = "submit_only_concurrency_cap"
-#: ``error.code`` when the receipt or implicit attach report would replace the map.
-REPORT_OUT_COLLISION_CODE = "batch_shard_manifest_report_out"
-#: A submit output would occupy a directory needed to collect a deck.
-DECK_DIRECTORY_COLLISION_CODE = "batch_deck_directory_collision"
 #: ``error.code`` of an output directory that already holds a shard map.
 SHARD_MAP_EXISTS_CODE = "batch_shard_manifest_exists"
 #: ``error.code`` of a shard map that could not be written.
@@ -248,23 +246,13 @@ def _stage_inputs(item: _Slice, staging: str) -> tuple[str, str]:
     return root, sim_batch_shards._canonical_sha256(hashes)
 
 
-def _location(config: sim_batch.BatchConfig) -> dict[str, Any]:
-    # The bucket name can contain the account number. Keep it out of the map.
-    return {
-        "jobs_prefix": config.jobs_prefix,
-        "region": config.region,
-        "profile": config.profile,
-        "bucket_sha256": sim_batch_shards._canonical_sha256(config.bucket),
-    }
-
-
 def _verify_location(
     request: dict[str, Any],
     document: dict[str, Any],
     config: sim_batch.BatchConfig,
     path: str,
 ) -> None:
-    location = _location(config)
+    location = sim_decks_jobs.location(config)
     if "bucket_sha256" not in document:
         # Older submit-only maps omitted the bucket. An explicit request pins
         # it. Otherwise confirm an original job at the resolved location.
@@ -310,8 +298,8 @@ def _record(
 ) -> tuple[sim_decks_shard_map.DeckShardManifest, dict[int, str]]:
     """Record a new plan or verify the entire recorded plan before dispatch."""
     try:
-        location = _location(prepared[0].config)
-        if any(_location(item.config) != location for item in prepared):
+        location = sim_decks_jobs.location(prepared[0].config)
+        if any(sim_decks_jobs.location(i.config) != location for i in prepared):
             raise _mismatch(path, "shards resolved to different batch locations")
         if document is None:
             return _new_plan(request, prepared, path, location, staging)
@@ -358,6 +346,7 @@ def _new_plan(
             inputs_sha256=digest,
             job_ceiling=item.ceiling,
             deck_inputs=sim_decks_inputs.staged_digests(uploads[item.index]),
+            location=location,
         )
     manifest = sim_decks_shard_map.DeckShardManifest(
         path,

@@ -15,4 +15,8 @@
   `batch-deck-jobs.json`. A changed worker setting such as
   `options.ngspice_init` is submitted again. A followed job that may still be
   running keeps its `batch.max_concurrent_jobs` slot (`batch_concurrency_held`).
+  `--resume` also refuses a job recorded under another prefix, bucket, region
+  or profile, a running job whose uploaded inputs are incomplete, and a report
+  or deck directory that would replace a job record. The job of an older
+  blocking run is found through its `-o` `report.json`.
   The rule also holds for each member of `--batch-set`.

@@ -1579,6 +1579,13 @@ def _run_decks_offhost(
     """The ``remote`` / ``batch`` leg of :func:`run_deck_request`."""
     from .sim import apply_engine_host
 
+    if backend == "batch":
+        from . import sim_decks_jobs
+
+        submitted = [] if attach_job_id else units
+        sim_decks_jobs.refuse_record_collisions(
+            outdir, submitted, report_out, submit_only
+        )
     if backend == "remote":
         files, worker_request = stage_deck_job(request, request_dir=request_dir)
         report = _run_decks_remote(request, files, worker_request, outdir=outdir)

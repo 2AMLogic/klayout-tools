@@ -6234,8 +6234,9 @@ that are not complete, newest job first:
 | ended and was collected | submits the decks that did not pass |
 | was cancelled, was never launched, or its `job.json` is gone | submits its decks |
 | is `interrupted` (Spot reclaimed) | waits up to `batch.interrupted_grace_s` for the fleet to relaunch it. If it stays `interrupted`, submits its decks once and says so on stderr. Later resumes wait for the replacement |
-| has an unknown launch outcome (`launching`) | waits for it. After 1800 s without a `status.json`, submits its decks |
+| has an unknown launch outcome (`launching`) | waits for it. After 1800 s without a `status.json`, submits its decks, unless the record says the job got an instance |
 | cannot be looked up at all, for example without credentials | exits `1`, names the job, submits nothing |
+| was submitted under another `jobs_prefix`, `bucket`, `region` or `profile` than the one configured now | exits `1`, names the job, submits nothing. A missing object elsewhere does not show that the job is gone |
 
 Several calls in a row therefore pay for one job. If the wait ends first, the
 units carry `batch_poll_timeout` as before, and the same `--resume` command
@@ -6268,10 +6269,25 @@ klt sim: notice: --resume found 4 unfinished deck(s) in batch job klt-sim-012345
   matches the request. That hash does not cover the deck files, so `--resume`
   first downloads the inputs the job was submitted with and computes the
   missing digests from them. A deck edited since then is submitted, as above.
-  So is every deck of a job whose uploaded inputs are incomplete. A stderr
-  notice names the job in both cases. If the download fails, the resume exits
-  `1` and submits nothing. An older blocking run with one job left no receipt,
-  so that job is not found: collect it with `--attach <job id>`.
+  If the uploaded inputs are incomplete, a job that may still be running holds
+  its decks: the resume exits `1` and submits nothing. Once that job has ended,
+  its decks are submitted. A stderr notice names the job in both cases. If the
+  download fails, the resume also exits `1`. Such a record does not state the
+  bucket, so unless the request sets `batch.bucket` the job must be found, or
+  the resume exits `1`.
+- **An older blocking run with one job** left no receipt, only the
+  `report.json` that `-o` wrote. A job that report names as not ended is
+  verified the same way: it must be found, and its uploaded inputs must show
+  what it runs. A report written elsewhere with `--report-out` is not searched;
+  collect that job with `--attach <job id>`.
+- **The three record files are reserved.** A `--report-out` that resolves to
+  one of them, or a deck whose id would make its directory one of them, is
+  refused before anything is submitted (`batch_shard_manifest_report_out`,
+  `batch_deck_directory_collision`).
+- **A collected report must hold exactly one result for every deck** taken
+  from the job. Otherwise nothing is installed from it and the job is not
+  marked collected. A run with one job exits `1`; in a split run the decks of
+  that job are errors.
 
 With `--batch-set` the rule applies to each member in its own directory.
 

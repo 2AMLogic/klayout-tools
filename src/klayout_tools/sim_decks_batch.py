@@ -438,7 +438,7 @@ def _submit_decks_batch_only(
                 job_ceiling=job_ceiling,
                 receipt_identity={
                     "request_sha256": sim_batch_async.request_sha256(request),
-                    "deck_inputs": deck_inputs,
+                    **sim_decks_jobs.job_fields(config, deck_inputs),
                 },
                 artifacts_dir=outdir,
                 submit_extra={"staged_inputs_root": root},

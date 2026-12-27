@@ -148,11 +148,12 @@ def test_an_edited_include_or_input_counts_as_an_edited_deck(tmp_path, fleet, na
 
 
 @pytest.mark.parametrize("lost", ["request.json", "deck"])
-def test_a_job_whose_uploaded_inputs_are_incomplete_is_not_trusted(
+def test_a_job_whose_uploaded_inputs_are_incomplete_holds_its_decks_until_it_ends(
     tmp_path, fleet, capsys, lost
 ):
-    """Without a digest in the record or the inputs to compute it from,
-    nothing shows that the job runs the current files."""
+    """Without a digest in the record or the inputs to compute it from, nothing
+    shows that the job runs the current files. It may still be running them,
+    so they are submitted only once it has ended."""
     path = _request(tmp_path)
     fleet.decks = {"d0": "running"}
     _run(path, resume=False)
@@ -167,9 +168,13 @@ def test_a_job_whose_uploaded_inputs_are_incomplete_is_not_trusted(
     whole, fleet.specs[first] = spec, replace(spec, inputs=tuple(kept))
     fleet.jobs[first] = "running"
     capsys.readouterr()
-    _run(path)
+    with pytest.raises(sim.SimError, match=rf"{first} may still return 4 .*--cancel"):
+        _run(path)
     err = capsys.readouterr().err
     assert f"the uploaded inputs of batch job {first} are incomplete" in err
+    assert fleet.new_jobs() == []
+    fleet.jobs[first] = "done"  # ended
+    _run(path)
     fleet.specs[first] = whole
     assert fleet.new_jobs() == [IDS]
 

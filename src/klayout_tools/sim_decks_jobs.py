@@ -10,6 +10,9 @@ Each record holds a digest of every deck the job runs
 (:func:`sim_decks_inputs.input_digests`), also of the decks the run no longer
 collects from it. :func:`recorded_jobs` reads all three files. One that exists
 and cannot be read refuses the resume, because its jobs may be running.
+
+A record also says where its job was submitted (:func:`location`), and its
+files are reserved (:func:`refuse_record_collisions`).
 """
 
 from __future__ import annotations
@@ -39,6 +42,13 @@ from .sim_errors import SimError
 DECK_INPUTS_KEY = "deck_inputs"
 #: The jobs a newer shard map or receipt may no longer name.
 EARLIER_JOBS_FILENAME = "batch-deck-jobs.json"
+#: Key of a map entry or receipt holding :func:`location`.
+LOCATION_KEY = "location"
+_LOCATION_FIELDS = ("jobs_prefix", "region", "profile", "bucket_sha256")
+#: ``error.code`` of a report that would replace a file job ids are kept in.
+REPORT_OUT_COLLISION_CODE = "batch_shard_manifest_report_out"
+#: ``error.code`` of a deck directory that would occupy such a file.
+DECK_DIRECTORY_COLLISION_CODE = "batch_deck_directory_collision"
 #: Followed jobs are collected in parallel, and each one rewrites that file.
 _earlier_lock = threading.Lock()
 
@@ -75,13 +85,26 @@ class RecordedJob:
         ran = self.inputs
         return {i: d for i, d in left.items() if i in ran and ran[i] in (None, d)}
 
-    def identified(self, config: Any, left: dict[str, str]) -> RecordedJob:
-        """This job with the digests its record lacks taken from the inputs it
-        uploaded: a deck may have been edited since."""
-        if None not in self.inputs.values():
-            return self
-        ran = sim_decks_inputs.submitted_digests(config, self.job_id, left)
-        return replace(self, inputs={i: ran[i] for i in self.inputs if i in ran})
+    def identified(
+        self, config: Any, left: dict[str, str], *, ended: bool
+    ) -> RecordedJob:
+        """This job with its verified location, and the digests its record
+        lacks taken from the inputs it uploaded: a deck may have been edited
+        since. Inputs that cannot tell hold the decks of a job that has not
+        ``ended``; one that has ended returns none of them."""
+        job = replace(self, entry={**self.entry, LOCATION_KEY: location(config)})
+        if None not in job.inputs.values():
+            return job
+        ran = sim_decks_inputs.submitted_digests(config, job.job_id, left)
+        if ran is None:
+            if not ended:
+                raise sim_batch.BatchError(
+                    "its uploaded inputs are incomplete, so nothing shows which "
+                    "files it is running",
+                    code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+                )
+            ran = {}
+        return replace(job, inputs={i: ran[i] for i in job.inputs if i in ran})
 
     def limited_to(self, ids: list[str]) -> RecordedJob:
         """This job, collected for ``ids`` alone."""
@@ -95,6 +118,79 @@ class RecordedJob:
         if entry["state"] == "collected":
             entry.update(state="launched", collected_at=None)
         return replace(self, entry=entry, only=tuple(ids), reported=False)
+
+
+def location(config: Any) -> dict[str, Any]:
+    """Where ``config`` puts a job. The bucket name can contain the account
+    number, so only its digest is recorded."""
+    fields = {key: getattr(config, key, None) for key in _LOCATION_FIELDS[:3]}
+    bucket = getattr(config, "bucket", None)
+    return {**fields, "bucket_sha256": sim_batch_shards._canonical_sha256(bucket)}
+
+
+def job_fields(config: Any, deck_inputs: dict[str, str]) -> dict[str, Any]:
+    """What a map entry or receipt records about the job it is submitting."""
+    return {DECK_INPUTS_KEY: deck_inputs, LOCATION_KEY: location(config)}
+
+
+def _recorded_location(record: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
+    """The location of ``entry``'s job. An older record states only some of it,
+    at the top of the file."""
+    recorded = entry.get(LOCATION_KEY)
+    if recorded is None:
+        recorded = {key: record[key] for key in _LOCATION_FIELDS if key in record}
+    return dict(recorded)
+
+
+def verify_location(request: dict[str, Any], config: Any, job: RecordedJob) -> None:
+    """Refuse unless ``config`` looks for ``job`` where it was submitted. Only
+    there does a missing object mean that the job is gone. A record that does
+    not state the whole location needs the job to be found."""
+    recorded = job.entry.get(LOCATION_KEY) or {}
+    resolved = location(config)
+    differ = sorted(k for k, v in recorded.items() if resolved.get(k) != v)
+    bucket_known = "bucket_sha256" in recorded or (request.get("batch") or {}).get(
+        "bucket"
+    )
+    complete = "jobs_prefix" in recorded and bucket_known
+    if not differ and (complete or sim_batch.job_exists(config, job.job_id)):
+        return
+    reason = (
+        f"the batch {', '.join(differ)} differ(s) from where it was submitted"
+        if differ
+        else "it is not found at the configured location, and its record does "
+        "not say where it was submitted"
+    )
+    raise sim_batch.BatchError(reason, code=sim_batch.BATCH_SHARD_MANIFEST_CODE)
+
+
+def refuse_record_collisions(
+    outdir: str,
+    units: list[dict[str, Any]],
+    report_out: str | None,
+    submit_only: bool,
+) -> None:
+    """Refuse, before anything is submitted, a report or deck directory that
+    would replace a file holding job ids: the next ``--resume`` would pay for
+    those decks again. A submit-only split checks its own shard map."""
+    names = [sim_batch.BATCH_RECEIPT_FILENAME, EARLIER_JOBS_FILENAME]
+    if not submit_only:
+        names.append(sim_batch.BATCH_SHARDS_FILENAME)
+    records = {os.path.realpath(os.path.join(outdir, name)): name for name in names}
+    if report_out and (name := records.get(os.path.realpath(report_out))):
+        raise SimError(
+            f"--report-out '{report_out}' is {name}, which records the batch jobs "
+            "of this output directory. Pass another --report-out path",
+            code=REPORT_OUT_COLLISION_CODE,
+        )
+    for unit in units:
+        directory = os.path.join(outdir, unit["id"])
+        if name := records.get(os.path.realpath(directory)):
+            raise SimError(
+                f"Deck '{unit['id']}' needs the directory '{directory}', which "
+                f"conflicts with the job record {name}. Rename the deck",
+                code=DECK_DIRECTORY_COLLISION_CODE,
+            )
 
 
 def publish_before_launch(path: str, document: dict[str, Any]) -> None:
@@ -150,7 +246,7 @@ class JobReceipt:
             "profile": getattr(config, "profile", None),
             "request_sha256": sim_batch_shards.request_sha256(request),
             "unit_count": len(deck_inputs),
-            DECK_INPUTS_KEY: deck_inputs,
+            **job_fields(config, deck_inputs),
             "state": None,
         }
         self._entry = sim_batch_shard_map.pending_entry(
@@ -237,7 +333,11 @@ def _map_jobs(request: dict[str, Any], outdir: str) -> list[RecordedJob]:
                 recorded = dict.fromkeys(slices[entry["index"]] if same else ())
             jobs.append(
                 RecordedJob(
-                    {**entry, "job_id": str(entry["job_id"])},
+                    {
+                        **entry,
+                        "job_id": str(entry["job_id"]),
+                        LOCATION_KEY: _recorded_location(document, entry),
+                    },
                     dict(recorded),
                     entry["state"] == "collected",
                     manifest,
@@ -273,9 +373,36 @@ def _receipt_job(request: dict[str, Any], outdir: str) -> list[RecordedJob]:
             for key in ("launch_started_at", "launched_at", "allocation_confirmed")
             if key in receipt
         },
+        LOCATION_KEY: _recorded_location(receipt, receipt),
     }
     reported = receipt.get("state") in sim_batch.BATCH_TERMINAL_STATES
     return [RecordedJob(entry, recorded, reported)]
+
+
+def _report_job(outdir: str) -> list[RecordedJob]:
+    """The job the deck report under ``outdir`` names as possibly still running:
+    the only record of a blocking single-job run from before issue #10669. Its
+    location and inputs are verified before it is followed."""
+    path = os.path.join(outdir, sim_batch.BATCH_REPORT_FILENAME)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            report = json.load(handle)
+        remote = report["environment"]["remote"]
+        if (
+            report["mode"] != sim_decks.DECK_MODE
+            or remote["provider"] != "aws-batch-fleet"
+            or remote.get("state") in sim_batch.BATCH_TERMINAL_STATES
+            or not isinstance(remote["job_id"], str)
+        ):
+            return []
+        ids = [str(unit["id"]) for unit in report["units"]]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return []  # not a report of a deck job
+    entry = {
+        **sim_batch_shard_map.pending_entry(0, remote["job_id"], units_digest(ids)),
+        "state": "launched",
+    }
+    return [RecordedJob(entry, dict.fromkeys(ids), False)]
 
 
 def _earlier_jobs(outdir: str) -> tuple[list[RecordedJob], list[str]]:
@@ -315,9 +442,15 @@ def _earlier_document(jobs: list[RecordedJob], abandoned: list[str]) -> dict[str
 
 def recorded_jobs(request: dict[str, Any], outdir: str) -> dict[str, RecordedJob]:
     """Every job recorded under ``outdir`` that was not given up on, by id.
-    The shard map overrides the receipt, which overrides the kept record."""
+    The shard map overrides the receipt, which overrides the kept record, which
+    overrides what a report says."""
     earlier, abandoned = _earlier_jobs(outdir)
-    found = [*earlier, *_receipt_job(request, outdir), *_map_jobs(request, outdir)]
+    found = [
+        *_report_job(outdir),
+        *earlier,
+        *_receipt_job(request, outdir),
+        *_map_jobs(request, outdir),
+    ]
     return {job.job_id: job for job in found if job.job_id not in abandoned}
 
 

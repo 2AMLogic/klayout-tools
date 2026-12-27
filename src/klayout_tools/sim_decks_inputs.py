@@ -87,10 +87,10 @@ def upload_snapshot(
 
 def submitted_digests(
     config: sim_batch.BatchConfig, job_id: str, current: dict[str, str]
-) -> dict[str, str]:
+) -> dict[str, str] | None:
     """:func:`input_digests` of the decks ``job_id`` was submitted with, from
-    the ``inputs/`` it uploaded. Empty when those are not a complete deck-list
-    job: nothing then shows that the job runs the current files. A download
+    the ``inputs/`` it uploaded. ``None`` when those are not a complete
+    deck-list job: nothing then shows which files the job runs. A download
     that fails raises :class:`~klayout_tools.sim_batch.BatchError`. Decks that
     differ from ``current`` are reported on stderr, because they are paid for
     again."""
@@ -115,7 +115,7 @@ def submitted_digests(
             ran = staged_digests(local_dir)
         except (OSError, ValueError, AttributeError, SimError):
             _notice(f"the uploaded inputs of batch job {job_id} are incomplete")
-            return {}
+            return None
     differ = sum(ran.get(deck, digest) != digest for deck, digest in current.items())
     if differ:
         _notice(
