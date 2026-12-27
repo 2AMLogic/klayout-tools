@@ -1,0 +1,11 @@
+* The caller selects pair. The first circuit is a different leaf.
+.subckt spare A Y VP VN
+Xm1 Y A VN VN sky130_fd_pr__nfet_01v8 w=1 l=0.15
+.ends spare
+
+.subckt pair Z Bias Vp Vn Pb Nb
+Xp Z bias vp pb sky130_fd_pr__pfet_01v8 w=1.2 l=0.18
+Xn2 mid BIAS vn nb sky130_fd_pr__nfet_01v8 w=0.5 l=0.16
+Xn1 Z Bias mid Nb sky130_fd_pr__nfet_01v8 w=0.6505
++ l=0.15
+.ends pair

@@ -89,7 +89,6 @@ import json
 import math
 import os
 import random
-import re
 import signal
 import subprocess
 import tempfile
@@ -147,6 +146,7 @@ from .sim_batch_hints import (
     hint_existing_fatal,
     with_runner_hints,
 )
+from .sim_batch_interrupt import _client_interrupted, _raise_client_interrupted
 from .sim_batch_kept_artifacts import (
     install_batch_artifacts as _install_batch_artifacts,
 )
@@ -154,6 +154,11 @@ from .sim_batch_launch import (
     RefusalWait,
     _classify_launch_failure,
     _verify_launch_limit,
+    hold_launch,
+)
+from .sim_batch_launch_seen import (
+    _remote_state_note,  # noqa: F401 - re-exported
+    lost_shard_error,
 )
 from .sim_batch_log import read_collected_log
 from .sim_batch_netlist import BatchNetlist, fleet_netlist, job_netlist
@@ -191,7 +196,7 @@ from .sim_batch_transport import (
     BATCH_LAUNCH_CREDENTIALS_CODE,
     LAUNCH_LIMIT_EXHAUSTED,
     LAUNCH_LIMIT_UNSUPPORTED,
-    _read_status,
+    _read_status,  # noqa: F401 - imported from here by split modules
     _run_checked,
 )
 from .sim_batch_unstarted import (
@@ -352,6 +357,13 @@ from .sim_batch_knobs import (
 )
 from .sim_batch_launch_fields import launch_fields
 from .sim_batch_launch_record import LaunchRecord
+from .sim_batch_models import (  # noqa: F401
+    BATCH_MODELS_LIB_HOST_PATH_CODE,
+    BATCH_MODELS_LIB_PDK_VAR_CODE,
+    BATCH_MODELS_PDK_ROOT_HOST_PATH_CODE,
+    _validate_batch_models_lib,
+    _validate_batch_pdk_root,
+)
 
 # --------------------------------------------------------------------------- #
 # Configuration resolution (nothing secret, nothing hardcoded)
@@ -405,7 +417,13 @@ class BatchConfig:
     #: runner predates (issue #2901); reported as a top-level diagnostic.
     feature_diagnostic: dict[str, Any] | None = None
     image_pointer_key: str = "images/eda-batch-runner/current.json"
+    #: ``request.batch.image_pointer_timeout_s``: the budget for each
+    #: attempt to read that key (issue #11336).
+    image_pointer_timeout_s: float = sim_batch_image.DEFAULT_IMAGE_POINTER_TIMEOUT_S
     runner_images: list[dict[str, Any]] | None = None
+    #: Why ``runner_images`` is empty -- ``"timeout"``, ``"read_failed"`` or
+    #: ``"invalid"`` from the pointer read -- else ``None`` (issue #11336).
+    runner_read_reason: str | None = None
     image_profile: str | None = None
     max_launch_attempts: int | None = None
     capacity: str | None = None  #: Resolved ``request.batch.capacity`` (#10198).
@@ -420,10 +438,10 @@ class BatchConfig:
         """Report a shared fleet limit only when every supplied shard confirms it."""
         return launch_fields(self, include_concurrency, shards)
 
-    def runner_identities(self, pdk: str | None) -> list[dict[str, Any]]:
-        """Reuse the pointer snapshot across all gates and shards of this request."""
-        if self.runner_images is not None:
-            return self.runner_images
+    def read_runner_pointer(self, pdk: str | None) -> sim_batch_image.PointerRead:
+        """Read the published image pointer once, with this request's command
+        and budget: the runner identities the record yields and, when there
+        are none, why (issue #11336). The caller keeps the snapshot."""
         command = _aws_argv(
             self,
             "s3api",
@@ -433,9 +451,30 @@ class BatchConfig:
             "--key",
             self.image_pointer_key,
         )
-        return sim_batch_image.read_batch_runner_images(
-            pdk, self.region, command, _run_subprocess
+        return sim_batch_image.read_batch_runner_pointer(
+            pdk,
+            self.region,
+            command,
+            _run_subprocess,
+            timeout_s=self.image_pointer_timeout_s,
         )
+
+    def runner_identities(self, pdk: str | None) -> list[dict[str, Any]]:
+        """The pointer snapshot's runner identities: reused once read into
+        ``runner_images``, read now otherwise."""
+        if self.runner_images is None:
+            return self.read_runner_pointer(pdk).images
+        return self.runner_images
+
+
+def _with_runner_read(config: BatchConfig, pdk: str | None) -> BatchConfig:
+    """``config`` with the pointer snapshot read into it once -- its runner
+    identities and, when there are none, why -- so every gate and shard of
+    the request reuses it instead of reading again (issue #11336)."""
+    if config.runner_images is not None:
+        return config
+    read = config.read_runner_pointer(pdk)
+    return replace(config, runner_images=read.images, runner_read_reason=read.reason)
 
 
 def _resolve_provision_script(batch_spec: dict[str, Any]) -> str:
@@ -522,144 +561,6 @@ def _validate_batch_pdk(request: dict[str, Any]) -> None:
     batch_pdk_key(str(pdk))
 
 
-#: ``SimError.code`` for an absolute host-path model library on the batch
-#: backend (issue #3296).
-BATCH_MODELS_LIB_HOST_PATH_CODE = "models_lib_host_path"
-
-
-def _all_lib_refs(request: dict[str, Any]) -> list[tuple[str, str]]:
-    """Every ``(where, ref)`` string model-library ref in ``request``:
-    ``models.lib`` and each ``corners.process[].sections[]`` object's ``lib``."""
-    refs: list[tuple[str, str]] = []
-    models = request.get("models")
-    if isinstance(models, dict) and isinstance(models.get("lib"), str):
-        refs.append(("models.lib", models["lib"]))
-    corners = request.get("corners")
-    process = corners.get("process") if isinstance(corners, dict) else None
-    for i, entry in enumerate(process if isinstance(process, list) else []):
-        sections = entry.get("sections") if isinstance(entry, dict) else None
-        for j, section in enumerate(sections if isinstance(sections, list) else []):
-            if isinstance(section, dict) and isinstance(section.get("lib"), str):
-                refs.append((f"corners.process[{i}].sections[{j}].lib", section["lib"]))
-    return refs
-
-
-def _host_path_lib_refs(request: dict[str, Any]) -> list[tuple[str, str]]:
-    """Every ``(where, ref)`` model-library ref in ``request`` that is an
-    absolute host path. A ref that names an environment variable
-    (``$PDK_ROOT/...``) is left alone -- the runner expands it against its own
-    environment (but see :func:`_unresolved_pdk_var_refs` for ``$PDK``) -- while
-    a ``~`` is expanded on *this* host, so ``~/...`` is a host path too."""
-    return [
-        (where, ref)
-        for where, ref in _all_lib_refs(request)
-        if "$" not in ref and os.path.isabs(os.path.expanduser(ref))
-    ]
-
-
-#: ``$PDK`` / ``${PDK}`` but not ``$PDK_ROOT`` or ``$PDKS``.
-_PDK_VAR_RE = re.compile(r"\$(?:PDK(?![A-Za-z0-9_])|\{PDK\})")
-
-#: ``SimError.code`` for a ``$PDK`` model-library ref the runner cannot expand
-#: (issue #3917).
-BATCH_MODELS_LIB_PDK_VAR_CODE = "models_lib_pdk_unresolved"
-
-
-def _unresolved_pdk_var_refs(request: dict[str, Any]) -> list[tuple[str, str]]:
-    """Model-library refs naming ``$PDK`` / ``${PDK}`` when the request declares
-    no ``models.pdk``: the runner exports ``PDK_ROOT`` always but ``PDK`` only
-    from the declared variant, so the reference would reach ngspice unexpanded."""
-    models = request.get("models")
-    if isinstance(models, dict) and models.get("pdk"):
-        return []
-    return [(w, r) for w, r in _all_lib_refs(request) if _PDK_VAR_RE.search(r)]
-
-
-def _pdk_relative_form(ref: str) -> str | None:
-    """The ``{"pdk", "lib"}`` spelling of an absolute path laid out as
-    ``<root>/<variant>/libs.tech/...``, or ``None`` when the path does not sit
-    in a PDK variant directory."""
-    parts = os.path.expanduser(ref).split(os.sep)
-    if "libs.tech" not in parts:
-        return None
-    index = parts.index("libs.tech")
-    if index < 2 or not parts[index - 1]:
-        return None
-    return json.dumps({"pdk": parts[index - 1], "lib": "/".join(parts[index:])})
-
-
-def _validate_batch_models_lib(request: dict[str, Any]) -> None:
-    """Refuse an absolute host-path model library **before** any S3 write
-    (issue #3296), and an unexpandable ``$PDK`` ref (issue #3917).
-
-    The runner resolves ``models.lib`` on its own box, where this host's
-    ``/home/<user>/.volare/...`` does not exist, so the job would pay for an
-    instance launch and then fail with ``model library not found``. Not
-    refused: PDK-relative libs, ``$VAR`` forms (the runner expands them, except
-    ``$PDK`` with no ``models.pdk``), and any request with
-    ``options.stage_model_inputs: true`` (the library ships with the job).
-    """
-    from . import sim_staging
-
-    if sim_staging.stage_model_inputs_requested(request):
-        return
-    pdk_var_refs = _unresolved_pdk_var_refs(request)
-    if pdk_var_refs:
-        raise SimError(
-            "backend 'batch': the runner does not define $PDK unless the request "
-            "declares models.pdk, so the model library would reach ngspice "
-            "unexpanded ("
-            + "; ".join(f"{where}={ref!r}" for where, ref in pdk_var_refs)
-            + "). Declare models.pdk, or write the variant literally "
-            '(or use {"pdk": "<variant>", "lib": "<path under the variant dir>"}); '
-            "nothing was submitted",
-            code=BATCH_MODELS_LIB_PDK_VAR_CODE,
-        )
-    refs = _host_path_lib_refs(request)
-    if not refs:
-        return
-    details = []
-    for where, ref in refs:
-        relative = _pdk_relative_form(ref)
-        hint = f" -- use {relative}" if relative else ""
-        details.append(f"{where}={ref!r}{hint}")
-    raise SimError(
-        "backend 'batch': an absolute host-path model library does not exist "
-        "on the runner (" + "; ".join(details) + "). Name the library PDK-relative "
-        '({"pdk": "<variant>", "lib": "<path under the variant dir>"}) or set '
-        "options.stage_model_inputs: true to ship it with the job",
-        code=BATCH_MODELS_LIB_HOST_PATH_CODE,
-    )
-
-
-#: ``SimError.code`` for a ``models.pdk_root`` that is a directory on the
-#: submitting host (issue #4097).
-BATCH_MODELS_PDK_ROOT_HOST_PATH_CODE = "models_pdk_root_host_path"
-
-
-def _validate_batch_pdk_root(request: dict[str, Any]) -> None:
-    """Refuse a ``models.pdk_root`` that exists on this host **before** any S3
-    write (issue #4097). The value is forwarded verbatim to the runner, where
-    a submitter-local path is absent, so the job would launch and die with
-    ``no supported-layout PDK install``. A path that is not a directory here
-    is assumed runner-valid and passes; ``models.pdk``-only requests are
-    unaffected."""
-    models = request.get("models")
-    root = models.get("pdk_root") if isinstance(models, dict) else None
-    if not isinstance(root, str) or not root.strip() or "$" in root:
-        return
-    if not os.path.isdir(os.path.expanduser(root)):
-        return
-    raise SimError(
-        f"backend 'batch': models.pdk_root {root!r} is a directory on the "
-        "submitting host, but it is forwarded to the runner verbatim, where "
-        "that path does not exist. Drop models.pdk_root, name the variant with "
-        "models.pdk (the runner uses its own install) and pin this client's "
-        "install with $PDK_ROOT if needed; nothing was submitted",
-        code=BATCH_MODELS_PDK_ROOT_HOST_PATH_CODE,
-    )
-
-
 def _validate_batch_pdk_variant(
     request: dict[str, Any], images: list[dict[str, Any]]
 ) -> None:
@@ -691,22 +592,23 @@ def resolve_batch_config(
     image_profiles: tuple[str, ...] | None = SIM_IMAGE_PROFILES,
     capacity_wait_flag: float | None = None,
     for_launch: bool = False,
+    check_budget_ceiling: bool = True,
 ) -> BatchConfig:
     """Resolve every ``batch.*`` knob, raising
     :class:`~klayout_tools.sim.SimError` before any S3 write. Per-field
     resolution order: ``request.batch.<field>``, then a ``KLT_BATCH_*``
     environment variable, then 2am's own ``batch-fleet.env`` beside the
     provision script, then (profile and jobs prefix only) a documented
-    literal default. An unresolvable bucket errors naming all three sources.
-
-    Validate ``models.pdk`` first, even if the fleet configuration is missing.
+    literal default. An unresolvable bucket errors naming all three sources;
+    ``models.pdk`` is validated first, even without a fleet configuration.
 
     Last, the runner ``klt`` the batch image pointer publishes is compared with
     this client (:func:`_assess_published_runner`, issue #2851): under
     ``enforce`` a known mismatch raises ``batch_runner_version_mismatch`` (an
     unknown runner only warns on stderr, issue #9009). A pin excluded by
     every published engine version also fails before any upload or launch
-    (#5851). Read-only callers skip both with ``check_runner=False``.
+    (#5851). Read-only callers skip both with ``check_runner=False``; those
+    that launch nothing pass ``check_budget_ceiling=False`` (#10357).
     ``capacity_wait_flag`` preserves the CLI source (#9729). With no explicit
     budget, ``for_launch`` lets ``klt sim`` use ``$KLT_BATCH_CAPACITY_WAIT_S``.
     """
@@ -739,7 +641,7 @@ def resolve_batch_config(
     runner_version_check = _resolve_runner_version_check(batch_spec)
     image_profile = _resolve_image_profile(batch_spec, image_profiles)
     max_job_seconds, max_job_seconds_source = _resolve_max_job_seconds(
-        batch_spec, fleet, image_profile
+        batch_spec, fleet, image_profile, check_ceiling=check_budget_ceiling
     )
     job_ceiling_check = _resolve_job_ceiling_check(batch_spec)
     max_units_per_job = _resolve_max_units_per_job(batch_spec, job_ceiling_check)
@@ -787,16 +689,21 @@ def resolve_batch_config(
         max_concurrent_jobs=max_concurrent_jobs,
         job_timeout_s=job_timeout_s,
         interrupted_grace_s=_resolve_interrupted_grace_s(batch_spec),
+        image_pointer_timeout_s=sim_batch_image._resolve_image_pointer_timeout_s(
+            batch_spec
+        ),
     )
-    # Issue #2851: compare the runner klt the batch image pointer publishes with
-    # this client, once per request (so once for every shard of a
-    # `hosts > 1` run), before any S3 write or launch.
+    # Issue #2851: compare the published runner klt with this client, once per
+    # request (all shards of a `hosts > 1` run), before any S3 write or launch.
     if check_runner:
         assessment = _assess_published_runner(request, config)
         _enforce_published_runner_version(request, assessment)
         diagnostic = _enforce_published_runner_features(request, assessment)
         config = replace(
-            config, feature_diagnostic=diagnostic, runner_images=assessment["images"]
+            config,
+            feature_diagnostic=diagnostic,
+            runner_images=assessment["images"],
+            runner_read_reason=assessment["reason"],
         )
         _enforce_published_engine_version_pin(request, assessment)
         # Issue #3251: refuse a PDK variant the published image does not ship.
@@ -821,7 +728,9 @@ def dry_run_runner_check(
 
     Return a warned or unverified feature diagnostic, otherwise None. runner_out stores
     status, client_klt_version and images for match, unknown and warn-mode mismatch
-    (#4675). An enforce mismatch raises BATCH_RUNNER_MISMATCH_CODE first (#4680).
+    (#4675), plus ``status_reason`` when a failed pointer read is why the runner is
+    unknown (issue #11336). An enforce mismatch raises BATCH_RUNNER_MISMATCH_CODE
+    first (#4680).
     Feature, engine-pin and job-size refusals propagate. config_out saves the resolved
     configuration so the caller avoids resolving and warning twice (#5674)."""
     from .sim import ENGINE_VERSION_UNMET_CODE
@@ -851,6 +760,8 @@ def dry_run_runner_check(
             client_klt_version=assessment["client_klt_version"],
             images=sim_batch_image.reportable_runner_images(assessment["images"]),
         )
+        if assessment["reason"] is not None:
+            runner_out["status_reason"] = assessment["reason"]
     if config_out is not None:
         config_out["config"] = config
     return config.feature_diagnostic
@@ -862,7 +773,9 @@ def _assess_published_runner(
     """Compare the published sim image's klt major.minor with the client,
     appending the #7857 pinned-client remedy when the client is the older
     side. Unavailable metadata leaves the runner-side preflight
-    authoritative."""
+    authoritative; ``reason`` then says whether the pointer read timed out,
+    failed or yielded an unusable record (issue #11336), for the ``enforce``
+    warning and the dry run's ``published_runner.status_reason``."""
     client = _provenance.klt_version()
     assessment: dict[str, Any] = {
         "status": "unknown",
@@ -870,10 +783,15 @@ def _assess_published_runner(
         "client_klt_version": client,
         "images": [],
         "message": None,
+        "reason": None,
+        "pointer_timeout_s": config.image_pointer_timeout_s,
     }
     pdk = (request.get("models") or {}).get("pdk")
-    images = config.runner_identities(str(pdk) if pdk else None)
+    pdk = str(pdk) if pdk else None
+    config = _with_runner_read(config, pdk)
+    images = config.runner_identities(pdk)
     assessment["images"] = images
+    assessment["reason"] = config.runner_read_reason
     client_release = _runner_gate_release(client)
     if not images or client_release is None:
         return assessment
@@ -1243,6 +1161,7 @@ def launch_job(
     on_refusal: Callable[[BatchError, int], None] | None = None,
     on_phase: Callable[[str], None] = sim_batch_observer.ignore_phase,
     history: CapacityWaitLedger | None = None,
+    abort: Callable[[], None] | None = None,
 ) -> CapacityWaitObserved:
     """Invoke 2am's ``batch-fleet-provision.sh launch --job <id> --apply
     --profile <profile>`` (running the report-only form first when capped).
@@ -1256,6 +1175,10 @@ def launch_job(
     immediately. Every launch gets the AWS metadata timeout/attempt defaults.
     ``on_phase`` records ``launching`` before each paid command, ``launch_refused``
     on such a refusal, and ``allocated`` when the fleet confirms an instance.
+
+    Once a launch in this process is refused for the shared vCPU budget, paid
+    launches run one at a time until one succeeds (#11274); ``abort`` raises
+    while a launch queued there belongs to a client that was interrupted.
     """
     run = runner if runner is not None else _run_subprocess
     sleep = sleep if sleep is not None else time.sleep
@@ -1277,7 +1200,7 @@ def launch_job(
                 if needs_report:
                     _verify_launch_limit(config, [*launch, *options], run)
                     needs_report = False
-                with sim_batch_observer.launch_phase(on_phase):
+                with hold_launch(abort), sim_batch_observer.launch_phase(on_phase):
                     result = _run_checked(
                         run,
                         argv,
@@ -1298,20 +1221,6 @@ def launch_job(
             before = monotonic()
             sleep(min(_capacity_backoff_s(attempts - 1, jitter), remaining))
             tally.slept(monotonic() - before)
-
-
-def _remote_state_note(config: BatchConfig, job_id: str) -> str:
-    """Issue #4721: a one-shot ``status.json`` read appended to a lost
-    shard's reason, so the caller can tell whether the remote job reached a
-    terminal state (``finished`` / ``failed`` / ``timeout``: re-attaching can
-    collect it) or is still ``running`` / ``unknown`` (status unreadable)."""
-    try:
-        status = _read_status(config, job_id, _run_subprocess)
-    except Exception:  # - a diagnostic probe must never raise
-        status = None
-    state = status.get("state") if status else None
-    label = {"done": "finished"}.get(str(state), str(state)) if state else "unknown"
-    return f" [remote job {job_id}: {label}]"
 
 
 #: Coarse cadence of the stderr heartbeat :func:`poll_status` prints while a
@@ -2208,7 +2117,7 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-def _write_batch_receipt(path: str, receipt: dict[str, Any]) -> None:
+def _write_batch_receipt(path: str, receipt: dict[str, Any]) -> bool:
     """Atomically (temp + rename) write the submit receipt. A failure to
     write is a stderr warning, never a failed sweep: the receipt is
     provenance, not part of the result."""
@@ -2218,6 +2127,8 @@ def _write_batch_receipt(path: str, receipt: dict[str, Any]) -> None:
         sim_batch_shard_map._publish_batch_json(path, receipt)
     except OSError as exc:
         _warn.warn(f"klt sim: warning: could not write batch receipt {path}: {exc}")
+        return False
+    return True
 
 
 def _manifest_difference(stored_fingerprint: Any, fingerprint: str) -> str:
@@ -2268,6 +2179,7 @@ class _ShardManifest:
         self.hosts = hosts
         self._location = location or {}
         self._lock = threading.Lock()
+        self.unsaved = False  # whether the last write of the map failed
         self.prior: dict[str, dict[str, Any]] = prior or {}
         self._entries: dict[str, dict[str, Any]] = {}
         self._retained: list[dict[str, Any]] = []
@@ -2429,7 +2341,8 @@ class _ShardManifest:
     def _flush_locked(self, entries: dict[str, dict[str, Any]] | None = None) -> None:
         from . import sim_batch_shard_map
 
-        _write_batch_receipt(self.path, sim_batch_shard_map.map_document(self, entries))
+        document = sim_batch_shard_map.map_document(self, entries)
+        self.unsaved = not _write_batch_receipt(self.path, document)
 
 
 def _remove_shard_manifest(artifacts_dir: str) -> None:
@@ -2893,10 +2806,9 @@ def _run_batch(
     batch fleet as one job and collect its report back out of S3.
 
     The pinned worker runs ``klt sim ... --backend local-parallel --format json``.
-    Unlike ``remote``, this process provisions nothing, holds no SSH key,
-    and needs no ``RunInstances`` authority: it writes an S3 job contract
-    and asks 2am's launch script to acquire diversified Spot capacity for
-    it.
+    Unlike ``remote``, this process provisions nothing, holds no SSH key, and
+    needs no ``RunInstances`` authority: it writes an S3 job contract and asks
+    2am's launch script to acquire diversified Spot capacity for it.
 
     The request carries the analysis and models to the worker. On job failure,
     ``measurements_spec`` shapes the unrun corners. The client's poll bound is
@@ -2925,6 +2837,7 @@ def _run_batch(
         timeout_s=timeout_s,
         capacity_wait_flag=capacity_wait_flag,
         for_launch=attach_job_id is None,
+        check_budget_ceiling=attach_job_id is None,
     )
     if attach_job_id is not None and attach_job_id.endswith(".json"):
         return shards.attach_batch_shards(
@@ -3103,13 +3016,7 @@ def _abortable_sleep(abort: threading.Event) -> Callable[[float], None]:
     def _sleep(seconds: float) -> None:
         remaining = seconds
         while True:
-            if abort.is_set():
-                raise BatchClientInterrupted(
-                    "client interrupted; shard abandoned (its job, if "
-                    "launched, keeps running -- the fleet has no cancel)",
-                    job_id="",
-                    signum=signal.SIGINT,
-                )
+            _client_interrupted(abort)
             if remaining <= 0:
                 return
             step = min(1.0, remaining)
@@ -3120,14 +3027,6 @@ def _abortable_sleep(abort: threading.Event) -> Callable[[float], None]:
 
 
 _ShardResult = tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]
-
-
-def _raise_client_interrupted(signum: int, _frame: Any) -> None:
-    raise BatchClientInterrupted(
-        f"client terminated by {signal.Signals(signum).name}",
-        job_id="",
-        signum=signum,
-    )
 
 
 def _require_shard_environment(result: _ShardResult) -> _ShardResult:
@@ -3249,6 +3148,8 @@ class _BatchFleetRun:
         self, shard_config: BatchConfig, index: int | None
     ) -> dict[str, Any]:
         kwargs: dict[str, Any] = {"history": self.capacity_history}
+        # A shard queued at the launch gate leaves it once the client is interrupted.
+        kwargs["abort"] = partial(_client_interrupted, self.abort)
         # Sleep and refusal hooks only matter when a refusal is waited out.
         if shard_config.capacity_wait_s > 0:
             kwargs["sleep"] = self.abortable_sleep
@@ -3304,7 +3205,7 @@ class _BatchFleetRun:
                 attach=attach,
                 launch_if_unlaunched=launch_if_unlaunched,
                 on_phase=self._phase_hook(index, job_id, shard_points),
-                on_state=_interrupted_state_hook(self.manifest, index),
+                on_state=_interrupted_state_hook(self.manifest, index, job_id),
                 sleep=self.abortable_sleep,
                 launch_kwargs=self._launch_kwargs(shard_config, index),
                 admit_dispatch=self.version_refusal.admit,
@@ -3328,11 +3229,7 @@ class _BatchFleetRun:
             raise exc
         if index is not None and exc.code in _RETRYABLE_LAUNCH_CODES:
             self.watch.launch_abandoned(index, job_id, exc, self.config)
-        raise BatchError(
-            f"shard {index}: {exc.detail}{_remote_state_note(shard_config, job_id)}",
-            code=exc.code,
-            recovery_hint=exc.recovery_hint,
-        ) from exc
+        raise lost_shard_error(exc, shard_config, job_id, self.manifest, index) from exc
 
     def start_retry_pass(self) -> list[int]:
         """Reset the wait budget and pending count for the capacity-refused shards."""

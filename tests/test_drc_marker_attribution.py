@@ -478,3 +478,7 @@ def test_source_layers_are_the_measured_geometry_not_the_selectors():
         (3, 0),
         (5, 0),
     }
+    # A `scope_other` zone only selects (#11285): the marker is the raw `layer`.
+    assert layers(
+        "enclosing", **derived((3, 0), "scope_other", 1.06, (5, 0)), other_layer=(6, 0)
+    ) == {(1, 0), (6, 0)}

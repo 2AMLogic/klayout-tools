@@ -67,6 +67,9 @@ def boundary_paths(
       blocks do share. That common node does couple the blocks in transient
       when it floats, which the scope says. A substrate network is its own
       capability.
+
+    This is the curated engine's statement. The merged runset leg writes a
+    different network and gets its own: :func:`merged_boundary_paths`.
     """
     return {
         "inter_block_coupling": {
@@ -85,3 +88,129 @@ def boundary_paths(
             "dc_tie": dict(substrate_dc_tie) if substrate_dc_tie else None,
         },
     }
+
+
+#: The merged leg's coupling: the curated leg's rows, carried between the
+#: nets the correspondence matched and nowhere else. ``--critical-net`` is
+#: refused on this route, so there is no lateral pass to describe.
+_MERGED_COUPLING_SCOPE = (
+    "the curated deck's vertical-overlap coupling, carried between matched "
+    "nets only: one capacitor between two nets' capacitor hubs per curated "
+    "coupling row whose two labels each resolve to one matched net. No lateral "
+    "pass (--critical-net is refused on this route). A net the correspondence "
+    "left unmatched carries no parasitics at all, so nothing couples to or "
+    "from it, and a row with an ambiguous or unmatched label is left out "
+    "(coverage.omitted_couplings)"
+)
+
+#: The merged writer's R: node -> hub, with every device terminal left on
+#: the node -- not the curated engine's star across those terminals.
+_MERGED_RESISTANCE_SCOPE = (
+    "one lumped series resistance per matched net, between the net's node and "
+    "the hub holding its capacitors -- every device terminal of the net stays "
+    "on the node, so no R separates one terminal from another; counted from "
+    "the sheet resistance of the net's conductor fragments (poly and the metal "
+    "stack) only, contact and via (cut) resistance not included; an unmatched "
+    "net carries no R"
+)
+
+_MERGED_NO_SHARED_IMPEDANCE = (
+    " -- so no shared supply or ground path is claimed: on a supply or ground "
+    "net the two blocks' taps sit on one node, and the single R lies between "
+    "that node and its capacitor hub -- not between the taps, which the "
+    "testbench's ideal source holds directly -- so the taps share no impedance "
+    "at all, and supply noise the digital block makes does not reach the "
+    "analog block through this model; not a power-grid solve"
+)
+
+#: The merged leg's return node: the runset's substrate net where the
+#: correspondence matched it, otherwise a separate global node with the
+#: deck's DC tie. ``dc_tie`` is the writer's own ``substrate_return`` record.
+_MERGED_SUBSTRATE_SCOPE = (
+    "one substrate return node carrying every matched net's ground "
+    "capacitance -- the runset's own substrate net where the correspondence "
+    "matched it, otherwise a separate global node with the deck's DC tie to "
+    "SPICE ground (dc_tie names the node and the tie written) -- with no "
+    "substrate network between the blocks' taps. That one node couples nets "
+    "across the block boundary in transient unless the tie holds it (at the "
+    "default shunt it is capacitively floating) -- a common-node artifact of "
+    "the model, not a substrate prediction"
+)
+
+
+def merged_boundary_paths(
+    correspondence: Mapping[str, Any],
+) -> dict[str, dict[str, Any]]:
+    """The merged runset leg's statement (issue #11089): the same three
+    entries as :func:`boundary_paths`, each describing the cards
+    :func:`~klayout_tools.pex_merged_leg.merge_parasitics` actually wrote,
+    read off the ``extraction.net_correspondence`` block it published.
+
+    - ``inter_block_coupling`` -- ``modelled`` exactly when the merged leg
+      carries the whole curated network: every curated parasitic island
+      matched and no coupling row was dropped. Anything left out makes it
+      ``false``, and ``coverage`` beside it says what: how many nets matched,
+      how many runset nets and curated islands did not, and each omitted
+      coupling with its reason. A fixed ``true`` would overstate a run whose
+      unmatched nets carry no parasitics at all.
+    - ``shared_supply_ground`` -- **not modelled**: the writer's one R sits
+      between a net's node and its capacitor hub, never between the blocks'
+      taps. ``distributed_rc`` is always ``false`` (``--distributed-rc`` is
+      refused on this route).
+    - ``substrate`` -- **not modelled**: one return node. ``dc_tie`` is the
+      writer's own ``substrate_return`` (``{curated, runset, node,
+      tie_resistance_ohm}``) when it wrote a tie card, ``null`` when it wrote
+      no ground capacitor and so no tie.
+    """
+    omitted = list(correspondence.get("omitted_couplings") or [])
+    islands = len(correspondence.get("unmatched_curated_clusters") or [])
+    complete = not omitted and not islands
+    tie = correspondence.get("substrate_return")
+    return {
+        "inter_block_coupling": {
+            "modelled": complete,
+            "lateral": False,
+            "scope": _MERGED_COUPLING_SCOPE,
+            "coverage": {
+                "complete": complete,
+                "matched_nets": len(correspondence.get("matched") or []),
+                "unmatched_runset_net_count": len(
+                    correspondence.get("unmatched_runset_nets") or []
+                ),
+                "unmatched_curated_island_count": islands,
+                "omitted_couplings": omitted,
+            },
+        },
+        "shared_supply_ground": {
+            "modelled": False,
+            "distributed_rc": False,
+            "scope": _MERGED_RESISTANCE_SCOPE + _MERGED_NO_SHARED_IMPEDANCE,
+        },
+        "substrate": {
+            "modelled": False,
+            "scope": _MERGED_SUBSTRATE_SCOPE,
+            "dc_tie": dict(tie) if isinstance(tie, Mapping) else None,
+        },
+    }
+
+
+def format_coverage(coverage: object) -> str:
+    """One text token for a merged leg's ``coverage`` block, for the
+    ``--format text`` lines of ``klt pex`` and ``klt signoff``:
+    ``complete``, or ``partial`` with what was left out. ``unknown`` for a
+    block of any other shape, so a malformed report renders, never raises."""
+    if not isinstance(coverage, dict):
+        return "unknown"
+    if coverage.get("complete") is True:
+        return "complete"
+
+    def count(key: str) -> str:
+        value = coverage.get(key)
+        return str(value) if type(value) is int else "?"
+
+    omitted = coverage.get("omitted_couplings")
+    return (
+        f"partial ({count('unmatched_runset_net_count')} runset nets unmatched, "
+        f"{count('unmatched_curated_island_count')} curated islands unmatched, "
+        f"{len(omitted) if isinstance(omitted, list) else '?'} couplings omitted)"
+    )
