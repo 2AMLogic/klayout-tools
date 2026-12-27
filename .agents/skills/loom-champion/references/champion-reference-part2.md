@@ -171,8 +171,10 @@ tag `vX` (the title and `.loom/install-metadata.json` must both name `X`;
 `.loom/roles/<f>` maps to `defaults/roles/<f>` and `.agents/skills/<f>` to
 `defaults/.agents/skills/<f>`, #13665). A differing byte, a removed or renamed
 file, a kept-set file with no upstream counterpart, a missing tag or a failed
-read holds as before. So does any changed file outside `.loom/`, `.claude/` and
-`.agents/skills/`. A merge-gate file (the daemon's `GATE` list: `champion*`,
+read holds as before (the reason says `tag ... not found upstream` for a tag
+the release source lacks and `tag ... lookup unresolved upstream` for a lookup
+that did not complete, #17470, with a sanitized failure summary). So does any changed file outside `.loom/`,
+`.claude/` and `.agents/skills/`. A merge-gate file (the daemon's `GATE` list: `champion*`,
 `judge*`, `merge-pr.sh`, `merge_pr*`, `verdict*`, comment trust, `config.json`,
 #12945) is byte-checked like any kept-set file: a byte-identical one waives
 only when the tag is additionally a published, non-draft release upstream —
@@ -181,8 +183,10 @@ fail closed if the release cannot be read (operator ruling 2026-11-17,
 counterpart still holds, because the gate never waives a change to itself
 (#12945). Files under `.loom/scripts/tests/` are compared byte-for-byte rather
 than treated as gate paths (#13486). The same rule covers a Repo Skills bump PR (`Bump Repo Skills <from> -> <X.Y.Z>`, #13435)
-against the `rjwalters/repo` tag `vX.Y.Z`, mapped through that installer's copy lines; a bump that
-changes `.claude/settings.json` holds, and its gate paths still hold outright (the ruling
+against the tag `vX.Y.Z` of `2AMLogic/repo`, the canonical Repo Skills release
+source (#17470: fixed by the PR's kind, never taken from the PR's own text),
+mapped through that installer's copy lines; a bump that changes
+`.claude/settings.json` holds, and its gate paths still hold outright (the ruling
 concerns Loom's own gate). After a resync PR merges, Step 3b closes open
 resync PRs for lower versions as superseded. The pre-merge
 comment lists the tag and each file's SHA. See `champion-pr-merge.md`

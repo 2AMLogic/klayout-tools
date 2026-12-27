@@ -136,6 +136,10 @@ case "$verb" in
   wait)
     name="${1:-}"
     [[ -f "$STATE/$name" ]] || { echo "No such container: $name" >&2; exit 1; }
+    # Lets a test that kills the EXECUTOR out from under this process reap it
+    # itself instead of leaving a 30s time bomb writing into a later test's
+    # state directory (section 16).
+    [[ -n "${FAKE_JOB_WAIT_PIDFILE:-}" ]] && printf '%s\n' "$$" >"$FAKE_JOB_WAIT_PIDFILE"
     sleep "${FAKE_JOB_WAIT_SLEEP:-0}"
     printf 'exited %s\n' "${FAKE_JOB_EXIT:-0}" >"$STATE/$name"
     echo "${FAKE_JOB_EXIT:-0}"
@@ -211,7 +215,7 @@ reset_state() {
     mkdir -p "$FAKE_DOCKER_STATE"
     : >"$FAKE_DOCKER_LOG"
     : >"$FAKE_SSH_LOG"
-    unset FAKE_JOB_EXIT FAKE_JOB_STDOUT FAKE_JOB_STDERR FAKE_JOB_WAIT_SLEEP
+    unset FAKE_JOB_EXIT FAKE_JOB_STDOUT FAKE_JOB_STDERR FAKE_JOB_WAIT_SLEEP FAKE_JOB_WAIT_PIDFILE
     unset FAKE_DOCKER_RUN_RC FAKE_DOCKER_INFO_RC FAKE_DOCKER_INSPECT_SLEEP FAKE_SSH_FAIL
 }
 
@@ -846,6 +850,145 @@ else
         "the stderr pipe stayed open for ${elapsed}s after the detach — _rj_on_signal is stranding the watchdog"
 fi
 unset FAKE_JOB_WAIT_SLEEP
+
+# --- 16b. The watchdog is leased to the executor, not killed by it (#17814) ---
+#
+# The case above can strand its watchdog with none of its visible conditions
+# false: the executor exits 75, the marker is printed, and the pipe still stays
+# open for the whole timeout. Two windows get it there, and a signal sent from
+# outside cannot be aimed into either one on demand:
+#
+#   1. A trap that fires between `) &` and `_RJ_TIMEOUT_PID=$!` finds no PID.
+#      bash blocks SIGTERM across fork() and runs pending traps as soon as the
+#      async subshell is forked, before the next command can read `$!`. On the
+#      PID-only watchdog, a TERM sent 250-350us after the fake `docker run`
+#      writes its state file — the very thing the case above polls for —
+#      stranded the watchdog in 20 of 30 attempts; 200us earlier the trap runs
+#      before the fork (nothing to strand), 400us later the PID is recorded.
+#      The 0.1s poll lands in that window only when it is phase-locked to the
+#      executor's start-up, which fits ci-daily run 51641701258: the first
+#      attempt and its retry both stalled the same 46s.
+#   2. A kill that lands in a fresh subshell's first microseconds, before bash
+#      has reset the inherited trap, is silently DROPPED — PID or no PID.
+#      Measured: 10 of 300 TERMs sent straight after a `( ... ) &` fork neither
+#      killed the subshell nor ran the handler (bash 5.2, Linux).
+#
+# Both leave the same state — the executor is gone and a watchdog it forked was
+# never killed — so that is what these force, each on a real executor path. On
+# the PID-only watchdog both held the pipe for the full 8s and then ran
+# `docker stop` on the job the client had left.
+#
+# _lease_case <job-id> <SIGNAL> <executor-command...>
+#
+# Runs the command with its stderr on a FIFO drained by `tee` (the client's own
+# drain: `wait`ing on the tee IS the client-side hang), waits until the fake
+# `docker wait` is up — by then the executor has forked its watchdog and
+# recorded its PID — delivers <SIGNAL>, and leaves the outcome in L_* globals.
+lease_spec="$(jq -nc '{schema:"loom.run-job/v1", id:"", image:"alpine",
+                command:["sleep","300"], workdir:"", network:"none", mounts:[],
+                env:{}, limits:{cpus:"",memory:""}, timeoutSeconds:8}')"
+_lease_case() {
+    local id="$1" sig="$2"
+    shift 2
+    local fifo="$TMP_ROOT/lease.$id.fifo" cap="$TMP_ROOT/lease.$id.cap"
+    L_WAITPIDFILE="$TMP_ROOT/lease.$id.waitpid"
+    export FAKE_JOB_WAIT_PIDFILE="$L_WAITPIDFILE"
+    rm -f "$fifo" "$cap" "$L_WAITPIDFILE"
+    mkfifo "$fifo"
+    tee "$cap" <"$fifo" >/dev/null &
+    L_TEE=$!
+    local start=$SECONDS
+    "$@" >/dev/null 2>"$fifo" &
+    L_EXEC=$!
+    for _ in $(seq 1 300); do
+        [[ -f "$L_WAITPIDFILE" ]] && break
+        sleep 0.1
+    done
+    kill -"$sig" "$L_EXEC" 2>/dev/null
+    wait "$L_EXEC" 2>/dev/null
+    L_RC=$?
+    wait "$L_TEE" 2>/dev/null # EOF arrives only once NOTHING still holds the pipe
+    L_ELAPSED=$((SECONDS - start))
+    L_CAP="$(cat "$cap" 2>/dev/null)"
+    # The fake `docker wait` outlives a hard-killed executor: reap it here so
+    # it cannot write into a later case's state directory 30s from now.
+    kill "$(cat "$L_WAITPIDFILE" 2>/dev/null)" 2>/dev/null
+}
+
+# (a) SIGKILL: the handler never runs, so nothing is ever killed by PID.
+reset_state
+export FAKE_JOB_EXIT=5 FAKE_JOB_WAIT_SLEEP=30
+_lease_case job-tohardkill KILL \
+    bash "$EXEC_LIB" run "$(printf '%s' "$(jq -c '.id="job-tohardkill"' <<<"$lease_spec")" | base64 | tr -d '\n')"
+assert_eq "137" "$L_RC" "a hard-killed executor dies by the signal (no handler ran)"
+if ((L_ELAPSED < 5)); then
+    pass "a hard-killed executor takes its watchdog with it (pipe drained in ${L_ELAPSED}s, not 8s)"
+else
+    fail "a hard-killed executor takes its watchdog with it" \
+        "the stderr pipe stayed open for ${L_ELAPSED}s after the executor was SIGKILLed — the watchdog outlived the executor that armed it"
+fi
+assert_not_contains "$(cat "$FAKE_DOCKER_LOG")" "stop --time" "the watchdog of a dead executor never stops the job"
+
+# (b) TERM/INT/HUP with the watchdog's kill dropped: the real executor as a
+#     library, with `kill` discarding the signal meant for the watchdog.
+droplog="$TMP_ROOT/lease.dropped"
+dropkill="$TMP_ROOT/lease-dropkill.sh"
+cat >"$dropkill" <<'DRIVER'
+#!/usr/bin/env bash
+# The real executor with ONE change: `kill` drops the signal aimed at the
+# timeout watchdog, as bash drops one that lands in the subshell's first
+# microseconds (#17814). Every other kill is the builtin.
+LOOM_RUN_JOB_SOURCE_ONLY=1
+source "$1" || exit 78
+droplog="$3"
+kill() {
+    if [[ "${!#}" == "$_RJ_TIMEOUT_PID" ]]; then
+        printf '%s\n' "$_RJ_TIMEOUT_PID" >>"$droplog"
+        return 0
+    fi
+    builtin kill "$@"
+}
+_rj_main run "$2"
+DRIVER
+# _reset_int_exec <command...>
+#
+# exec <command> with SIGINT back at its default. A background job of a
+# non-interactive shell inherits SIGINT ignored (POSIX), `run-ci-suites.sh`
+# starts this suite as exactly that, and bash refuses to trap a signal that was
+# ignored on entry — so an INT sent from here reaches no handler unless some
+# non-shell program resets the disposition first. `exec` keeps the caller's
+# `$!` pointing at the executor.
+_reset_int_exec() {
+    exec perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV or die "exec $ARGV[0]: $!\n"' -- "$@"
+}
+
+for sig in TERM INT HUP; do
+    id="job-todropkill-$(printf '%s' "$sig" | tr '[:upper:]' '[:lower:]')"
+    if [[ "$sig" == INT ]] && ! command -v perl >/dev/null 2>&1; then
+        echo "  SKIP: the INT drain case needs perl to reset the inherited SIGINT ignore"
+        continue
+    fi
+    reset_state
+    export FAKE_JOB_EXIT=5 FAKE_JOB_WAIT_SLEEP=30
+    rm -f "$droplog"
+    launch=(bash "$dropkill" "$EXEC_LIB" "$(printf '%s' "$(jq -c --arg id "$id" '.id=$id' <<<"$lease_spec")" | base64 | tr -d '\n')" "$droplog")
+    if [[ "$sig" == INT ]]; then
+        _lease_case "$id" "$sig" _reset_int_exec "${launch[@]}"
+    else
+        _lease_case "$id" "$sig" "${launch[@]}"
+    fi
+    drops="$(wc -l <"$droplog" 2>/dev/null | tr -d '[:space:]')"
+    assert_eq "75" "$L_RC" "a $sig drain whose watchdog kill is dropped still exits 75"
+    assert_contains "$L_CAP" "LOOM_RUN_JOB_DETACHED id=$id" "a $sig drain whose watchdog kill is dropped still announces the detach"
+    if ((L_ELAPSED < 5)); then
+        pass "a $sig drain whose kill the watchdog never receives does not strand it (${drops:-0} dropped; pipe drained in ${L_ELAPSED}s, not 8s)"
+    else
+        fail "a $sig drain whose kill the watchdog never receives does not strand it" \
+            "the stderr pipe stayed open for ${L_ELAPSED}s although the executor had exited — the watchdog was released by nothing but the kill"
+    fi
+    assert_not_contains "$(cat "$FAKE_DOCKER_LOG")" "stop --time" "the watchdog a dropped $sig kill missed never stops the detached job"
+done
+unset FAKE_JOB_WAIT_PIDFILE
 
 echo ""
 echo "=== 17. A malformed invocation errors out; it never spins (#7875) ==="
