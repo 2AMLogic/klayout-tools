@@ -612,10 +612,6 @@
       "lines": 560
     },
     {
-      "path": "tests/test_design_evidence_tiers.py",
-      "lines": 501
-    },
-    {
       "path": "tests/test_digital_fleet.py",
       "lines": 854
     },
