@@ -132,6 +132,7 @@ REFUSED_FLAG_BY_PARAM: dict[str, str | dict[str, str]] = {
     "pdk_variant": "--pdk",
     "pdk_root": "--pdk-root",
     "parasitics": "--parasitics",
+    "parasitics_file": "--parasitics-file",
     "top_cell_pins_only": "--top-cell-pins",
     "declared_pins": "--pins",
     "apply_resistor_fixed_offset": "--defer-resistor-fixed-offset",
