@@ -77,7 +77,7 @@ module top(
   input clk, input x, input y, input s,
   output p1, output q1, output p2, output q2
 );
-  reg a1, b1, a2, b2;
+  reg a1 = 0, b1 = 0, a2 = 0, b2 = 0;
   always @(posedge clk) begin
     a1 <= x & y;
     b1 <= ~(~x | ~y);
@@ -94,7 +94,7 @@ endmodule
 #: Three registers under async reset, two of them written the same way.
 _THREE = """\
 module top(input clk, input rst, input x, input y, output p, output q, output r);
-  reg a, b, c;
+  reg a = 0, b = 0, c = 0;
   always @(posedge clk or posedge rst) begin
     if (rst) begin
       a <= 1'b0;
@@ -213,6 +213,7 @@ def _pipeline_design() -> dict:
             "b2": _flip_flop("$_DFF_P_", 16, 12, 2),
         },
         {"a1": [10], "b1": [12], "a2": [14], "b2": [16]},
+        dict.fromkeys(("a1", "b1", "a2", "b2"), "0"),
     )
     gate = _module(
         {
@@ -220,6 +221,7 @@ def _pipeline_design() -> dict:
             "a2": _flip_flop("$_DFF_P_", 22, 20, 2),
         },
         {"a1": [20], "b1": [20], "a2": [22], "b2": [22]},
+        dict.fromkeys(("a1", "a2"), "0"),
     )
     return {"modules": {"gold": gold, "gate": gate}}
 
@@ -232,8 +234,9 @@ def _pipeline_design() -> dict:
 @requires_yosys
 @pytest.mark.parametrize("rtl_side", ["gold", "gate"])
 def test_a_pair_synthesis_merged_proves_against_the_rtl(tmp_path, rtl_side):
-    rtl = _write(tmp_path, "pair.v", _PAIR_RTL)
-    netlist = _synthesize(tmp_path, _PAIR_RTL)
+    source = _PAIR_RTL.replace("reg a, b;", "reg a = 0, b = 0;")
+    rtl = _write(tmp_path, "pair.v", source)
+    netlist = _synthesize(tmp_path, source)
     sides = {rtl_side: rtl}
     sides["gate" if rtl_side == "gold" else "gold"] = netlist
 
@@ -428,8 +431,12 @@ def test_report_proves_the_rtl_against_a_netlist_with_one_flip_flop(
     ``synth -flatten`` netlist, and against the issue's hand-written gate,
     whose visibly identical pair the check's own ``opt -noff`` merges."""
 
-    rtl = _write(tmp_path, "gold.v", _POISON_RTL)
-    gate_rtl = _POISON_GATE_RTL.replace("rb <= ~(~d | ~e);", "rb <= d & e;")
+    rtl = _write(
+        tmp_path, "gold.v", _POISON_RTL.replace("reg ra, rb;", "reg ra = 0, rb = 0;")
+    )
+    gate_rtl = _POISON_GATE_RTL.replace("reg ra, rb;", "reg ra = 0, rb = 0;").replace(
+        "rb <= ~(~d | ~e);", "rb <= d & e;"
+    )
     netlist = (
         _synthesize(tmp_path, gate_rtl)
         if synthesized

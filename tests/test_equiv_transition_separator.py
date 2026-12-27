@@ -310,7 +310,7 @@ def test_duplicate_groups_reads_the_names_as_the_plan_does():
 
 _SLASH_PAIR_GOLD = """\
 module pair(input clk, input x, input y, output p, output q);
-  reg a, b;
+  reg a = 0, b = 0;
   always @(posedge clk) begin
     a <= x & y;
     b <= ~(~x | ~y);
@@ -325,7 +325,7 @@ endmodule
 
 _SLASH_PAIR_GATE = r"""\
 module top(input clk, input x, input y, output p, output q);
-  reg \u_c/a ;
+  reg \u_c/a = 0;
   wire \u_c/b ;
   always @(posedge clk) \u_c/a <= x & y;
   assign \u_c/b = \u_c/a ;

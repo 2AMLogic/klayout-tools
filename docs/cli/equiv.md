@@ -298,18 +298,17 @@ exactly that position) the engine therefore proves the pair from its
    join nothing, with `/` read as `.`, so a flattened netlist's `u_c/a` and
    `u_c/b` on one flip-flop can join gold's `u_c.a` and `u_c.b`.
 
-   Equal inputs make the members agree once loaded, not before. Members
-   sharing a declared `init` value agree from the start. Without one they can
-   start apart, and the join is kept only when that difference washes out,
-   judged from each side's structure. Taking one member that flip-flops read
-   as the group's starting value, every other such member, and every
-   flip-flop it feeds, must be outside any feedback loop and take its clock,
-   enable, set, reset and load from no flip-flop. No member's clock or enable
-   may come from a flip-flop either. So a sticky bit `s <= s | (a ^ b)` or a
-   clock `clk & (a ~^ b)` is `unsupported`, and so is a harmless design this
-   test cannot tell apart from them, such as a duplicated register clocked by
-   a divided clock. Whatever is not established -- and anything else the map
-   cannot handle -- is `unsupported`.
+   The check also verifies that one bit can represent the group's allowed
+   initial states. Members with the same declared `init` of 0 or 1 start
+   equal. Without a defined initial value, at most one member's Q may feed
+   a primary output or a cell input. The shared bit can then take that
+   member's initial value. This structural test includes clocks, enables
+   and resets and works even if a clock never runs. For example, when
+   `p = a` and `q = b`, independent uninitialized registers can expose
+   `(p, q) = (1, 0)` before the first edge. One register driving both ports
+   cannot reproduce that trace, so the transition check falls back. It also
+   falls back when separate reads would be harmless but this test cannot
+   establish that.
 3. *Prove.* Every flip-flop is removed, each pair's Q becomes one shared
    module *input*, and every primary output bit and every flip-flop input
    bit (D, C, R, E, ...) of each pair becomes a case-equality assertion.
@@ -317,13 +316,10 @@ exactly that position) the engine therefore proves the pair from its
    *every* state and input. Matching types turn equal inputs into equal next
    states, so by induction the designs are equivalent from every
    corresponding initial state -- the claim stage 1 makes, without the names.
-   A joined group is one state bit on its side, so "corresponding" there
-   means its members equal. With a shared `init` value they start equal and,
-   having one next-state function, stay so. **Without one, a `proven` result
-   holds from the point at which the flip-flops reached by an initial
-   difference have been loaded again.** Before that, outputs can differ: with
-   `assign p = a; assign q = b;`, `p` and `q` are unrelated until the first
-   clock edge, and a register fed by `a ^ b` carries that one edge further.
+   The startup check covers the base case for each joined group. Equal
+   inputs preserve the equality of initialized members. For an uninitialized
+   group, substituting the shared value for unread Qs preserves every output
+   and every cell input from the start.
 
 Soundness: the map is only a *hint* and the SAT proof is the evidence, so a
 wrong or incomplete hint can only fail to prove. A joined group is not a
@@ -1063,7 +1059,7 @@ Present on every run that reached the check (see "Engine", the
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `status` | string | `"proven"` (the run is `"equivalent"` on this evidence), `"not_proven"` (the solver found a state and input where a compared bit differs — **not** a mismatch verdict; stage 2 decides), `"unsupported"` (the pair is outside the check's scope: an incomplete or ambiguous register map -- the latter including a group of same-named registers that did not prove duplicates, or whose difference before the first load could persist, issue #11227 -- a flip-flop type, port or `init` mismatch, differing primary interfaces, a latch, a memory cell left after the lowering under "Scope", or a formal cell, a `check -assert` finding, or a comparison circuit with nothing to assert — no primary output bit and no register pair), or `"inconclusive"` (a process or solver timeout, the stage budget spent on the check's own post-processing, an unreadable analysis, a Yosys error). Every status but `proven` falls through to stage 2 unchanged. |
+| `status` | string | `"proven"` (the run is `"equivalent"` on this evidence), `"not_proven"` (the solver found a state and input where a compared bit differs — **not** a mismatch verdict; stage 2 decides), `"unsupported"` (the pair is outside the check's scope: an incomplete or ambiguous register map -- the latter including a group of same-named registers that did not prove duplicates, or whose independent initial values could be observed, issue #11227 -- a flip-flop type, port or `init` mismatch, differing primary interfaces, a latch, a memory cell left after the lowering under "Scope", or a formal cell, a `check -assert` finding, or a comparison circuit with nothing to assert — no primary output bit and no register pair), or `"inconclusive"` (a process or solver timeout, the stage budget spent on the check's own post-processing, an unreadable analysis, a Yosys error). Every status but `proven` falls through to stage 2 unchanged. |
 | `registers` | object \| null | `{"gold", "gate", "mapped"}` flip-flop counts once the map is established; `null` when the check stopped before mapping. `gold` and `gate` are each side's true flip-flop count and `mapped` the number of pairs, so the three agree unless a duplicate proof joined flip-flops on a side (issue #11227): then `mapped` is below the larger count, as in `{"gold": 66, "gate": 65, "mapped": 65}`. |
 | `register_types` | object \| null | Flip-flop cell types over the mapped pairs with their counts -- one per pair, the type of every flip-flop in it (`null` as above). |
 | `compared` | object \| null | How many primary output bits and flip-flop input bits the one SAT run proved equal (`null` as above). |

@@ -21,7 +21,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 
-from .equiv_yosys import _YosysRunResult
+from .equiv_yosys import _write_yosys_log, _YosysRunResult
 
 #: The wall clock the post-processing is measured on (a Yosys run reports
 #: its own time): the seam a controlled clock replaces.
@@ -43,13 +43,22 @@ class Budget:
         self.elapsed += run.elapsed_s
         self._mark = _clock()
 
+    def record_run(self, run: _YosysRunResult, log_path: str) -> None:
+        """Charge the solver's reported duration and the wall time to save its log."""
+        self.ran(run)
+        _write_yosys_log(log_path, run)
+        self._charge_wall_time()
+
+    def _charge_wall_time(self) -> None:
+        now = _clock()
+        self.elapsed += now - self._mark
+        self._mark = now
+
     def spent(self, phase: str) -> str | None:
         """Charge the post-processing ``phase`` just finished: why the check
         is out of budget -- naming the phase that spent the last of it -- or
         ``None`` while time is left."""
-        now = _clock()
-        self.elapsed += now - self._mark
-        self._mark = now
+        self._charge_wall_time()
         if self.elapsed < self.timeout_s:
             return None
         return (

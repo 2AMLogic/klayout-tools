@@ -27,8 +27,8 @@ a pair that is equivalent. This stage proves such a pair from the
    each of its input ports equal across the members; a duplicated pipeline
    stage is proven once the stage before it is one state bit. Members without
    a shared declared ``init`` value may also start apart, so the join is kept
-   only when that difference washes out
-   (:mod:`klayout_tools.equiv_transition_flush`). What is not
+   only when at most one member feeds a primary output or cell input
+   (:mod:`klayout_tools.equiv_transition_startup`). What is not
    established, and anything else the map cannot handle, is unsupported and the
    existing fallback (stage 2) runs unchanged.
 3. **Prove.** Remove every flip-flop, make each pair's Q one shared input
@@ -38,10 +38,9 @@ a pair that is equivalent. This stage proves such a pair from the
    preserve the correspondence at the next clock edge, so by induction the
    designs are equivalent from every corresponding initial state -- the claim
    stage 1's ``equiv_induct`` makes, established without relying on names.
-   A joined group is one state bit on its side, so "corresponding" there
-   means its members equal. With a shared ``init`` value they start so and,
-   having one next-state function, stay so. Without one, the claim holds
-   once the flip-flops the initial difference reaches have been reloaded.
+   For an uninitialized group the shared bit can take the initial value of
+   its sole reader-visible member. Every unread member can then differ from
+   the shared bit without affecting outputs or any flip-flop's inputs.
 
 Soundness: the map is only a *hint*; the SAT proof is the evidence, and a
 wrong or incomplete hint can only fail to prove. A joined group is not a
@@ -68,7 +67,6 @@ from ._yosys_error_messages import yosys_error_message
 from .equiv_elaboration import paired_design_lines
 from .equiv_transition_budget import Budget
 from .equiv_transition_duplicate import prove_duplicates
-from .equiv_transition_flush import flush_problem
 from .equiv_transition_map import duplicate_groups, plan
 from .equiv_transition_miter import MODULE, Plan, Sharing, build_miter, classify
 from .equiv_transition_outcome import (
@@ -79,10 +77,8 @@ from .equiv_transition_outcome import (
     _fallback,
     _outcome,
 )
-from .equiv_yosys import (
-    _run_yosys_subprocess,
-    _write_yosys_log,
-)
+from .equiv_transition_startup import startup_problem
+from .equiv_yosys import _run_yosys_subprocess
 
 #: Artifact file names, all under the request's ``.klt/equiv/`` directory.
 ANALYSIS_SCRIPT = "equiv_seq_transition_analysis.ys"
@@ -188,8 +184,7 @@ def _analyze(
     except OSError as exc:
         return "inconclusive", f"could not write the analysis script ({exc})", 0.0
     analysis = run_yosys(script, timeout_s, yosys_binary)
-    _write_yosys_log(os.path.join(output_dir, ANALYSIS_LOG), analysis)
-    budget.ran(analysis)
+    budget.record_run(analysis, os.path.join(output_dir, ANALYSIS_LOG))
     if analysis.timed_out:
         return (
             "inconclusive",
@@ -202,6 +197,9 @@ def _analyze(
             yosys_error_message(analysis.stdout, analysis.stderr, analysis.returncode),
             budget.elapsed,
         )
+    expired = budget.spent("writing the analysis log")
+    if expired:
+        return "inconclusive", expired, budget.elapsed
     document, problem = _load_analysis(os.path.join(output_dir, ANALYSIS_JSON))
     expired = budget.spent("loading the analysis design JSON")
     problem = problem or expired
@@ -233,7 +231,7 @@ def _map(
     while True:
         mapped = plan(document, sharing)
         if not isinstance(mapped, str):
-            problem = flush_problem(mapped)
+            problem = startup_problem(mapped)
             if problem is None:
                 return "planned", mapped, budget.elapsed
             mapped, readings = problem, []
@@ -320,8 +318,7 @@ def _prove(
     proof = run_yosys(script_path, proof_timeout, yosys_binary)
     log_path = os.path.join(output_dir, PROOF_LOG)
     paths["log_path"] = log_path
-    _write_yosys_log(log_path, proof)
-    budget.ran(proof)
+    budget.record_run(proof, log_path)
     elapsed = budget.elapsed
     if proof.timed_out:
         return _fallback(

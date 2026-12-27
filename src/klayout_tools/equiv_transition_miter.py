@@ -404,28 +404,27 @@ def _duplicate_assertions(
     conv: Callable[[list[Any]], list[Any]],
     candidates: list[DuplicateGroup],
     output: int,
-) -> list[Comparison]:
+) -> dict[str, tuple[str, str]]:
     """Assert, for every candidate group, each member's every input port
-    equal to the first member's; the comparisons in assertion order, their
-    outputs numbered from ``output``."""
+    equal to the first member's. Index comparison wires by their exact
+    name so a failed assertion identifies its group and port."""
 
-    comparisons: list[Comparison] = []
+    owners: dict[str, tuple[str, str]] = {}
     for group in candidates:
         first, *others = group.members
         for index, member in enumerate(others, 1):
             for port in sorted(first.inputs):
-                comparisons.append(
-                    _assert_equal(
-                        cells,
-                        netnames,
-                        f"dup.{group.label}.{index}.{port}",
-                        conv([first.inputs[port]]),
-                        conv([member.inputs[port]]),
-                        output,
-                    )
+                comparison = _assert_equal(
+                    cells,
+                    netnames,
+                    f"dup.{group.label}.{index}.{port}",
+                    conv([first.inputs[port]]),
+                    conv([member.inputs[port]]),
+                    output,
                 )
+                owners[comparison.wire] = (group.label, port)
                 output += 1
-    return comparisons
+    return owners
 
 
 def build_duplicate_proof(
@@ -433,9 +432,9 @@ def build_duplicate_proof(
     side: str,
     sharing: Sharing,
     candidates: list[DuplicateGroup],
-) -> tuple[dict[str, Any], list[Comparison]]:
+) -> tuple[dict[str, Any], dict[str, tuple[str, str]]]:
     """The ``{"<module>": {...}}`` JSON of ``side``'s duplicate-proof circuit
-    and the comparisons it asserts, in assertion order: every candidate
+    and its comparison wire to (group label, port) index: every candidate
     group of the side at once, so one ``sat`` run proves them all when it
     can (issue #11227).
 
@@ -460,12 +459,12 @@ def build_duplicate_proof(
         for index, root in enumerate(classes)
     )
     netnames: dict[str, Any] = {}
-    comparisons = _duplicate_assertions(
+    owners = _duplicate_assertions(
         cells, netnames, conv, candidates, _max_bit(module) + 1
     )
     _name_unused(cells, netnames)
     circuit = {"ports": ports, "cells": cells, "netnames": netnames}
-    return {DUPLICATE_MODULE: circuit}, comparisons
+    return {DUPLICATE_MODULE: circuit}, owners
 
 
 def classify(

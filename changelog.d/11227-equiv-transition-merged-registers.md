@@ -12,11 +12,9 @@
   and every state bit a free input of its own, asserts each member's input
   ports equal to the first member's, in one `sat` run per side for every such
   group (a found model names the members that differ; those stay ambiguous).
-  Members without a shared declared `init` value can also start apart, so
-  the join is kept only when the difference cannot persist: none that may
-  differ feeds back into itself or takes a clock, enable or reset from a
-  flip-flop. A `proven` result then holds once those flip-flops have been
-  loaded again.
+  Members must also start at the same defined value, or at most one of their
+  Q nets may feed a primary output or cell input. This preserves observations
+  before the first edge and on independent clocks.
   The map is tried again after any group joins, so a duplicated pipeline
   stage proves once the stage before it is one state bit. Groups are also
   found under the `/`-read-as-`.` reading of #11218 when the exact names

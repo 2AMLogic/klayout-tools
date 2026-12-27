@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from klayout_tools import equiv, equiv_transition_duplicate
+from klayout_tools import equiv, equiv_transition_budget, equiv_transition_duplicate
 from klayout_tools.equiv_transition import ANALYSIS_SCRIPT, PROOF_SCRIPT
 from klayout_tools.equiv_transition_duplicate import DUPLICATE_STEM
 from test_equiv_transition import _DESIGN, _run_outcome
@@ -288,3 +288,34 @@ def test_a_duplicate_proof_phase_that_spends_the_budget_ends_the_check(
         "the proof did not start"
     )
     assert outcome.block["elapsed_s"] == 60.5
+
+
+@pytest.mark.parametrize(
+    ("slow_log", "delay", "phase", "elapsed"),
+    [
+        ("analysis", 60.0, "analysis", 60.5),
+        ("duplicate_gold_1", 60.0, "duplicate-proof", 61.0),
+        ("duplicate_gold_1", 5.0, None, 6.5),
+    ],
+)
+def test_solver_log_writes_are_charged_before_the_next_run(
+    tmp_path, monkeypatch, frozen_transition_clock, slow_log, delay, phase, elapsed
+):
+    real_write = equiv_transition_budget._write_yosys_log
+
+    def slow_write(path, run):
+        if Path(path).name == f"equiv_seq_transition_{slow_log}.log":
+            frozen_transition_clock.advance(delay)
+        real_write(path, run)
+
+    monkeypatch.setattr(equiv_transition_budget, "_write_yosys_log", slow_write)
+    fake = _FakeYosys(_PROVEN, design=_ambiguous(), duplicates=[_PROVEN])
+    outcome = _run_outcome(tmp_path, fake)
+    assert outcome.block["elapsed_s"] == elapsed
+    if phase:
+        assert PROOF_SCRIPT not in fake.scripts
+        assert outcome.status == "inconclusive"
+        assert f"writing the {phase} log" in outcome.block["reason"]
+    else:
+        assert fake.budgets[PROOF_SCRIPT] == 59.0 - delay
+        assert outcome.status == "proven"

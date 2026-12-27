@@ -14,8 +14,8 @@ first member's. A group that proves joins the :class:`Sharing`; one that
 does not stays ``ambiguous register map``.
 
 A join rests on two things: this proof, that the members compute one next
-state, and :mod:`klayout_tools.equiv_transition_flush`, that a difference
-they may start with washes out.
+state, and :mod:`klayout_tools.equiv_transition_startup`, that one bit
+represents the members from startup.
 
 Every candidate group of a side goes into one circuit, so one ``sat`` run
 proves them all when it can. A found model names the members that differ:
@@ -44,9 +44,8 @@ from .equiv_transition_miter import (
     DuplicateGroup,
     Sharing,
     build_duplicate_proof,
-    classify,
 )
-from .equiv_yosys import _write_yosys_log
+from .equiv_yosys import _classify_sat_result, _parse_signal_table
 
 #: Artifact file names, all under the request's ``.klt/equiv/`` directory,
 #: one set per attempt: ``_<n>`` follows the stem, counting each side's runs
@@ -60,18 +59,23 @@ DUPLICATE_STEM = "equiv_seq_transition_duplicate_{side}"
 _Result = tuple[str, str, float]
 
 
-def _unproven(side: str, group: DuplicateGroup, failed: list[str]) -> str:
-    """Why ``group`` is given up: its registers by stable name, and the
-    input ports the solver's model found differing."""
-
-    prefix = f"dup.{group.label}."
-    ports = sorted(
-        {label.rsplit(".", 1)[1] for label in failed if label.startswith(prefix)}
-    )
-    names = ", ".join(member.label for member in group.members)
-    return f"{side} registers {names} are not proven duplicates" + (
-        f" (differs at {', '.join(ports)})" if ports else ""
-    )
+def _after_model(
+    side: str, pending: list[DuplicateGroup], failed: dict[str, set[str]]
+) -> tuple[list[DuplicateGroup], list[str]]:
+    """Partition the groups in one pass. An unnamed failure rules out retrying
+    any subset because the solver has not identified a group to remove."""
+    remaining = []
+    reasons = []
+    for group in pending:
+        if failed and group.label not in failed:
+            remaining.append(group)
+            continue
+        names = ", ".join(member.label for member in group.members)
+        reason = f"{side} registers {names} are not proven duplicates"
+        if ports := failed.get(group.label):
+            reason += f" (differs at {', '.join(sorted(ports))})"
+        reasons.append(reason)
+    return remaining, reasons
 
 
 def _write_circuit(
@@ -101,14 +105,14 @@ def _ask(
     run_yosys: Callable[..., Any],
     budget: Budget,
     attempt: int,
-) -> tuple[str, list[str] | None, str | None]:
+) -> tuple[str, dict[str, set[str]] | None, str | None]:
     """Build, write and run ``side``'s duplicate-proof circuit for
     ``groups``: ``(status, failed, reason)``. ``equivalent`` proves them all,
-    ``not_proven`` names the members that differ in ``failed``, and
+    ``not_proven`` maps each refuted group to its differing ports in ``failed``, and
     ``inconclusive`` is a spent budget, a timeout or an error, with its
     reason -- the check's own, never a verdict."""
 
-    design, comparisons = build_duplicate_proof(
+    design, owners = build_duplicate_proof(
         document["modules"][side], side, sharing, groups
     )
     expired = budget.spent("building the duplicate-proof circuit")
@@ -135,8 +139,8 @@ def _ask(
         return "inconclusive", None, expired
     timeout = max(round(budget.remaining, 3), 0.001)
     run = run_yosys(script_path, timeout, yosys_binary)
-    _write_yosys_log(log_path, run)
-    budget.ran(run)
+    budget.record_run(run, log_path)
+    expired = budget.spent("writing the duplicate-proof log")
     if run.timed_out:
         return (
             "inconclusive",
@@ -149,20 +153,22 @@ def _ask(
             None,
             yosys_error_message(run.stdout, run.stderr, run.returncode),
         )
-    return classify(run.stdout, comparisons)
+    if expired:
+        return "inconclusive", None, expired
+    status, diagnostics = _classify_sat_result(run.stdout)
+    if status == "counterexample":
+        return "not_proven", _refuted(owners, run.stdout), None
+    return status, None, "; ".join(d["message"] for d in diagnostics)
 
 
-def _refuted(pending: list[DuplicateGroup], failed: list[str]) -> list[DuplicateGroup]:
-    """The groups a found model names a member of. A model naming none
-    proves nothing either way about any of them, and asking again would
-    find the same model: every group is given up then."""
-
-    named = [
-        group
-        for group in pending
-        if any(label.startswith(f"dup.{group.label}.") for label in failed)
-    ]
-    return named or pending
+def _refuted(owners: dict[str, tuple[str, str]], stdout: str) -> dict[str, set[str]]:
+    """Group refuted ports by the assertion that emitted each reported wire."""
+    failed: dict[str, set[str]] = {}
+    for wire, value in _parse_signal_table(stdout).items():
+        if value == "0" and wire in owners:
+            group, port = owners[wire]
+            failed.setdefault(group, set()).add(port)
+    return failed
 
 
 def _unasked(
@@ -223,11 +229,8 @@ def prove_duplicates(
                         sharing.merge(side, [member.q for member in group.members])
                     merged, pending = True, []
                 elif status == "not_proven":
-                    given_up = _refuted(pending, failed or [])
-                    unproven.extend(
-                        _unproven(side, group, failed or []) for group in given_up
-                    )
-                    pending = [group for group in pending if group not in given_up]
+                    pending, reasons = _after_model(side, pending, failed or {})
+                    unproven.extend(reasons)
                 expired = budget.spent("reading the duplicate proof's verdict")
                 if status == "inconclusive":
                     return status, reason or "", budget.elapsed
