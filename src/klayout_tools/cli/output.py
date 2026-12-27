@@ -423,11 +423,10 @@ def render_check_text(result: dict) -> None:
             _print_failed_check(check)
     for skipped in result.get("skipped", ()):
         print(f"  [SKIPPED] {escaped(skipped['field'])}: {escaped(skipped['reason'])}")
-    # Issue #11456: curated-deck drift alone, as the JSON payload's
-    # `deck_only_drift` says; the verdict under the new deck is `--rerun`'s.
+    # Issue #11456: classify drift among the checks that ran.
     if result.get("deck_only_drift"):
         print(
-            "  note: only the curated deck differs; every other check matched\n"
+            "  note: only the curated deck differs among the checks that ran\n"
             "        (this does not show the verdict holds under the new deck)"
         )
     # Issue #1373: engine-version drift is a non-fatal advisory, never folded

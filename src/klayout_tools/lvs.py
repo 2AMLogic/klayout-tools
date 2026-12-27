@@ -1699,7 +1699,7 @@ def check_lvs_report(
     overrides = layout_path, reference_path
     result = closure_check_result(committed, report_path, checks, overrides, skipped)
     result["advisories"] = version_drift_advisories(committed)
-    return mark_deck_only_drift(result)
+    return result if runset else mark_deck_only_drift(result)
 
 
 def _strict_top_level_pin_count_replay_options(

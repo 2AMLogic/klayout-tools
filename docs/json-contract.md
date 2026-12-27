@@ -3551,9 +3551,9 @@ All eight share one contract:
   value, `"unverifiable"` (exit `4`): a recorded digest whose file cannot be
   read, with no drift among the checks that could be made (issue #10946).
 - **`klt lvs --check` names curated-deck drift alone** (issue #11456). When
-  the deck hash is the only one that moved, the result carries the additive
-  `deck_only_drift: true` beside an unchanged `status: "drifted"` (exit
-  `3`) — see the `deck_only_drift` entry under "Adding a new command".
+  every failed check compares two valid, different curated-deck hashes,
+  cheap mode can add `deck_only_drift: true` to a `status: "drifted"` result
+  (exit `3`). See the `deck_only_drift` entry under "Adding a new command".
 - **A `{path, scope}` input field re-hashes from any checkout (issue
   #2659).** `drc`/`extract`'s `file` and `lvs`'s `layout` are the
   `{path, scope}` envelope, and both modes resolve `scope: "repo"` against
@@ -4715,18 +4715,19 @@ absent on every other report. See [`cli/lvs.md`](cli/lvs.md).
 
 ### `klt lvs --check` `deck_only_drift` (issue #11456)
 
-Cheap mode's result (`mode: "check"`) gains `deck_only_drift: true` when the
-only `checks[]` rows with `match: false` are curated-deck rows
-(`provenance.deck.content_hash`, `provenance.extraction_deck.content_hash`)
-whose recorded `expected` differs from the `actual` hash this install
-derived. `status` stays `"drifted"` and the exit code stays `3`: the key
-classifies the drift, it does not clear it, and it says nothing about the
-verdict under the new deck (`--check --rerun` re-compares under it). The key
-is absent when any other check drifted or is unverifiable, when a deck row
-has no baseline or no installed hash, and from every `klayout-runset`
-report, whose `provenance.runset.content_hash` is an input row. An
-**additive** change: no `schema_version` change, and the key is absent from
-every other payload. See [`cli/lvs.md`](cli/lvs.md).
+Cheap mode's result (`mode: "check"`) gains `deck_only_drift: true` when at
+least one check fails and every `checks[]` row with `match: false` compares
+two valid, different curated-deck hashes (`provenance.deck.content_hash`
+or `provenance.extraction_deck.content_hash`). Both `expected` and
+`actual` must have the `sha256:<64 lowercase hex>` form. The key covers
+only the checks that ran and is reserved for engines other than
+`klayout-runset`. `status` stays `"drifted"` and the exit code stays `3`.
+The key is **additive** and keeps the existing `schema_version`.
+
+Verifying the verdict under the installed extraction deck requires a
+fresh extraction. For inline layouts, `--check --rerun` extracts and
+compares again. For pre-extracted layouts, run `klt extract` on the source
+layout and compare the new netlist. See [`cli/lvs.md`](cli/lvs.md).
 
 ### `klt signoff` `citation.deck_drift` (issues #9550 and #9650)
 

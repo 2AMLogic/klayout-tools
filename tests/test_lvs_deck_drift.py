@@ -40,7 +40,7 @@ DECK_FIELD = "provenance.deck.content_hash"
 RUNSET_FIELD = "provenance.runset.content_hash"
 LAYOUT_FIELD = "environment.layout_sha256"
 KEY = "deck_only_drift"
-NOTE = "note: only the curated deck differs; every other check matched"
+NOTE = "note: only the curated deck differs among the checks that ran"
 _STATUSES = {0: "match", 3: "drifted", 4: "unverifiable"}
 
 
@@ -189,18 +189,21 @@ def test_both_deck_rows_drifted_is_flagged(tmp_path, capsys):
     assert _failing(result) == [DECK_FIELD, CHECK_FIELD]
 
 
-def test_deck_row_without_a_baseline_hash_is_not_deck_only(tmp_path, capsys):
+@pytest.mark.parametrize("baseline", [None, "", {}, False, "sha256:abc"])
+def test_deck_row_without_a_valid_baseline_hash_is_not_deck_only(
+    tmp_path, capsys, baseline
+):
     report = _inline_report(tmp_path)
 
     def unbased(data):
-        data["provenance"]["deck"]["content_hash"] = None
+        data["provenance"]["deck"]["content_hash"] = baseline
 
     _rewrite(report, unbased)
 
     result = _check(capsys, report)
 
     assert result["status"] == "drifted" and _failing(result) == [DECK_FIELD]
-    assert _rows(result)[DECK_FIELD]["expected"] is None
+    assert _rows(result)[DECK_FIELD]["expected"] == baseline
     assert KEY not in result
 
 
@@ -220,6 +223,37 @@ def test_a_deck_this_install_does_not_ship_is_not_deck_only(tmp_path, capsys):
     assert KEY not in result
 
 
+@pytest.mark.parametrize(
+    ("deck_override", "expected", "actual"),
+    [
+        pytest.param({"content_hash": None}, None, RUNNING, id="no-baseline"),
+        pytest.param({"name": "no_such_deck"}, RUNNING, None, id="uninstalled-deck"),
+    ],
+)
+def test_known_deck_drift_with_an_uncheckable_deck_is_not_deck_only(
+    tmp_path, capsys, deck_override, expected, actual
+):
+    _flow(tmp_path, OTHER)
+    request = _request(tmp_path, layout_extra={"deck": "sky130"})
+    report = run_lvs(request)
+    report["provenance"]["deck"].update(deck_override)
+
+    result = _check(capsys, _commit(tmp_path, report))
+
+    assert result["status"] == "drifted"
+    assert _failing(result) == [DECK_FIELD, CHECK_FIELD]
+    rows = _rows(result)
+    assert (rows[DECK_FIELD]["expected"], rows[DECK_FIELD]["actual"]) == (
+        expected,
+        actual,
+    )
+    assert (rows[CHECK_FIELD]["expected"], rows[CHECK_FIELD]["actual"]) == (
+        OTHER,
+        RUNNING,
+    )
+    assert KEY not in result
+
+
 def test_runset_drift_is_input_drift(tmp_path, fake_klayout):
     report = _commit(tmp_path, run_lvs(_runset_request(tmp_path, 1)))
     assert KEY not in check_lvs_report(report)
@@ -233,10 +267,26 @@ def test_runset_drift_is_input_drift(tmp_path, fake_klayout):
     ]
 
 
-def test_rerun_does_not_gain_the_key(tmp_path):
-    request, _ = _flow(tmp_path, OTHER)
+def test_runset_report_with_an_inherited_deck_is_not_deck_only(tmp_path, fake_klayout):
+    report = run_lvs(_runset_request(tmp_path, 1))
+    report["provenance"]["extraction_deck"] = {"name": "sky130", "content_hash": OTHER}
 
-    assert KEY not in rerun_lvs_report(_commit(tmp_path, run_lvs(request)))
+    result = check_lvs_report(_commit(tmp_path, report))
+
+    assert result["status"] == "drifted"
+    assert _failing(result) == [CHECK_FIELD]
+    assert _rows(result)[RUNSET_FIELD]["match"] is True
+    assert KEY not in result
+
+
+def test_rerun_replays_the_pre_extracted_netlist_and_its_deck(tmp_path):
+    request, _ = _flow(tmp_path, OTHER)
+    result = rerun_lvs_report(_commit(tmp_path, run_lvs(request)))
+
+    assert result["status"] == "match"
+    assert result["drift"] == []
+    assert result["fresh"]["provenance"]["extraction_deck"]["content_hash"] == OTHER
+    assert KEY not in result
 
 
 # --- mark_deck_only_drift, on synthetic checks ------------------------------
