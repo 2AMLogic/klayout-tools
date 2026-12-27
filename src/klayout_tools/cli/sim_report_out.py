@@ -16,6 +16,7 @@ from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 
 from ..output_lock import OutputLockError, hold_output_dir
+from ..sim_batch_refusal import refusal_fields
 from ..sim_errors import SimError
 from ..sim_report_destination import (
     error_report_enabled,
@@ -23,7 +24,7 @@ from ..sim_report_destination import (
     validate_report_path,
 )
 from .output import emit_error, write_json_file
-from .sim_error import sim_error_envelope
+from .sim_error import emit_sim_error, sim_error_envelope
 
 
 def _implicit_report_out(report: dict, args: argparse.Namespace) -> str | None:
@@ -165,3 +166,12 @@ def _save_error_report(
     except (OSError, OutputLockError, SimError) as write_error:
         return target[0], str(write_error)
     return None
+
+
+def emit_sweep_error(exc: SimError | OutputLockError, args: argparse.Namespace) -> int:
+    """Publish a single-request refusal and include any save failure on stderr."""
+    details = refusal_fields(exc)
+    unsaved = _save_error_report(exc, args, details=details)
+    return emit_sim_error(
+        exc, args.format, details=details, requests=(args.request,), unsaved=unsaved
+    )

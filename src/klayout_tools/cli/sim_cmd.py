@@ -44,7 +44,6 @@ from ..op_sanity import OpSanityError, run_op_sanity
 from ..output_lock import OutputLockError
 from ..sim import SimError, run_sim
 from ..sim_batch_plan import print_dry_run_plan_line
-from ..sim_batch_refusal import refusal_fields
 from ..sim_batch_worker_engine_build import portable_batch_report
 from ..sim_errors import keeping_request_strings
 from ..sim_set import DEFAULT_MAX_IN_FLIGHT, print_set_text, run_sim_set
@@ -65,7 +64,7 @@ from .sim_measurement_text import (
 from .sim_op_lint_text import _print_op_lint_text as _print_op_lint_text
 from .sim_pdk_text import _print_pdk as _print_pdk
 from .sim_pdk_text import _print_worker_pdk as _print_worker_pdk
-from .sim_report_out import _save_error_report, _track_error_report
+from .sim_report_out import _track_error_report, emit_sweep_error
 from .sim_report_out import _write_report_out as _write_report_out
 
 EXIT_PASS = 0
@@ -86,10 +85,22 @@ def _print_dry_run_text(report: dict[str, Any]) -> None:
         )
         print(f"  {escaped(unit.get('corner_id') or unit['id'])}{seeds}")
     for staged in report["staged_files"]:
-        print(f"  stage: {escaped(staged['name'])} ({escaped(staged['kind'])})")
+        print(_stage_row(staged, staged["kind"]))
+    for item in report.get("staged_includes", ()):
+        print(_stage_row(item, "include"))
     print_dry_run_plan_line(report)
     for warning in report["warnings"]:
         print(f"  warning: {escaped(warning)}")
+
+
+def _stage_row(staged: dict[str, Any], kind: str) -> str:
+    """One ``stage:`` row: the staged name and what the file is, plus -- where
+    the dry run reports them (issue #11335) -- the client path it ships from
+    and the sha256 of those bytes."""
+    detail = kind
+    if "source_path" in staged:
+        detail += f" from {staged['source_path']}, sha256 {staged['sha256']}"
+    return f"  stage: {escaped(staged['name'])} ({escaped(detail)})"
 
 
 def _reject_single_request_misuse(args: argparse.Namespace) -> int | None:
@@ -159,17 +170,13 @@ def run(args: argparse.Namespace) -> int:
         return _run_job_cancel(args)
     if getattr(args, "job_status", None) is not None:
         return _run_job_status(args)
-    return _run_sweep(args)
+    # Hold the run's locks until its report is written (#11288).
+    with ExitStack() as ownership, _track_error_report(args):
+        return _run_sweep(args, ownership)
 
 
 @keeping_request_strings()
-def _run_sweep(args: argparse.Namespace) -> int:
-    # Issue #11288: the run's output locks last until its report is written.
-    with ExitStack() as ownership, _track_error_report(args):
-        return _run_owned_sweep(args, ownership)
-
-
-def _run_owned_sweep(args: argparse.Namespace, ownership: ExitStack) -> int:
+def _run_sweep(args: argparse.Namespace, ownership: ExitStack) -> int:
     try:
         report = run_sim(
             args.request,
@@ -198,15 +205,7 @@ def _run_owned_sweep(args: argparse.Namespace, ownership: ExitStack) -> int:
             _ownership=ownership,
         )
     except (SimError, OutputLockError) as exc:
-        details = refusal_fields(exc)
-        unsaved = _save_error_report(exc, args, details=details)
-        return emit_sim_error(
-            exc,
-            args.format,
-            details=details,
-            requests=(args.request,),
-            unsaved=unsaved,
-        )
+        return emit_sweep_error(exc, args)
 
     report = portable_batch_report(
         report, enabled=getattr(args, "portable_paths", False), backend=args.backend
