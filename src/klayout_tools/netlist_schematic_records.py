@@ -10,10 +10,12 @@ from __future__ import annotations
 import os
 import platform
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from ctypes import c_int, c_long, sizeof
 from itertools import chain, repeat
 from typing import NamedTuple
+
+from .netlist_search_path import symbol_file
 
 #: The white space C's ``isspace()`` knows, which is what xschem's reads skip.
 _WS = rb"[ \t\n\r\f\v]*"
@@ -315,6 +317,42 @@ def schematics(
             continue
         may_be_program = index > 0 and os.access(real, os.X_OK)
         if not may_be_program or _VERSION_RECORD_RE.match(data):
+            yield path, data
+
+
+def symbols(
+    references: Iterable[bytes | None], directories: Sequence[str] | None
+) -> Iterator[tuple[str, bytes]]:
+    """``(path, content)`` of each distinct symbol file xschem loaded from
+    disk for the instances' ``{...}`` ``references`` (issue #10619).
+
+    Each reference is looked up on ``directories``, xschem's symbol search
+    path in order (:func:`klayout_tools.netlist_search_path.symbol_file`).
+    ``None`` means klt could not read that path, and nothing is yielded: a
+    file of the same name elsewhere is not the one xschem read. Callers leave
+    out a symbol whose definition a sheet embeds, since that definition is
+    the symbol whatever its file says. A reference that names no file, such
+    as ``tcleval(...)``, a file that cannot be read here, and a generator
+    program, whose output is what xschem read, are skipped. Yielded in path
+    order, so a report is stable.
+    """
+    if directories is None:
+        return
+    located: dict[str, str] = {}
+    for reference in references:
+        if reference is None:
+            continue
+        path = symbol_file(os.fsdecode(reference[1:-1]), directories)
+        if path is None:
+            continue
+        located.setdefault(os.path.realpath(path), path)
+    for real, path in sorted(located.items()):
+        try:
+            with open(real, "rb") as handle:
+                data = handle.read()
+        except OSError:
+            continue
+        if not data.startswith(b"#!"):
             yield path, data
 
 

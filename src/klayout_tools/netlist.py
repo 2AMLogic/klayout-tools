@@ -380,7 +380,14 @@ def run_netlist(
         check_no_dropped_wire(stderr, schematic, work_dir, fresh)
         check_no_dropped_instance(stderr, schematic, work_dir, fresh)
         layer_count = read_layer_count(work_dir)
-        check_no_short_record(stderr, schematic, work_dir, fresh, layer_count)
+        check_no_short_record(
+            stderr,
+            schematic,
+            work_dir,
+            fresh,
+            layer_count,
+            None if search_path is None else [entry["path"] for entry in search_path],
+        )
         with open(produced, "rb") as handle:
             fresh_data = handle.read()
         check_no_record_without_braces(schematic, work_dir, fresh, layer_count)

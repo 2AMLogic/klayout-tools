@@ -97,6 +97,26 @@ def symbol_search_path(
     return entries
 
 
+def symbol_file(reference: str, directories: Sequence[str]) -> str | None:
+    """Where xschem opens a symbol ``reference``, or ``None`` when no file
+    of that name is on the path (issue #10619).
+
+    An absolute reference is the path itself. Otherwise xschem looks into
+    each directory of its search path in order, then into its working
+    directory, and stops at the first file it finds. An instance's reference
+    is used as written: xschem does not add ``.sym`` to a bare name.
+    """
+    if os.path.isabs(reference):
+        return reference if os.path.isfile(reference) else None
+    for directory in (*directories, os.getcwd()):
+        candidate = os.path.abspath(
+            os.path.join(os.path.expanduser(directory), reference)
+        )
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
 def search_path_note(entries: list[dict[str, str]] | None) -> str:
     """The search path as the ``unresolved_symbol`` message states it."""
     if entries is None:
