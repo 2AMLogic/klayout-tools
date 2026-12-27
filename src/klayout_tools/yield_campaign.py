@@ -69,6 +69,7 @@ from typing import Any
 
 from . import sim
 from ._jsonnum import is_int
+from ._native import load_yield_native
 from ._paths import load_request_json, resolve_relative, validate_request_shape
 from .yield_analysis import YieldError, derive_sample_set, run_yield
 
@@ -409,8 +410,7 @@ def run_campaign(
     min_samples: int | None = None,
     measurements: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Launch and analyse an MC campaign declared by the spec at
-    ``spec_path``.
+    """Launch and analyse the MC campaign declared at ``spec_path``.
 
     ``backend``/``hosts`` override the spec's own ``backend``/``remote.hosts``
     fields when given, the same precedence rule `klt sim`'s own
@@ -424,9 +424,8 @@ def run_campaign(
     Returns this command's JSON payload: Phase 1's own yield-report shape
     (see ``docs/cli/yield.md``) plus one added ``campaign`` block recording
     the seed/dispatch provenance. Raises :class:`CampaignError` for anything
-    that prevents the campaign from running end to end -- a bad spec, a
-    `klt sim` dispatch failure, or a `klt yield` analysis failure against
-    the resulting sample set.
+    that stops the campaign -- a bad spec, an unusable native core (checked
+    before dispatch), or a `klt sim` or `klt yield` failure.
     """
     spec = _load_spec(spec_path)
     negative_control = _parse_negative_control(spec)
@@ -442,6 +441,7 @@ def run_campaign(
             request, negative_control, resolved_seed
         )
 
+    load_yield_native(CampaignError, "docs/cli/yield.md#building-the-native-extension")
     if out_dir is None:
         out_dir = os.path.join(spec_dir, ".klt", "yield-campaign")
     os.makedirs(out_dir, exist_ok=True)

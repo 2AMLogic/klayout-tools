@@ -101,8 +101,11 @@ def _assert_agrees(report, result):
 
 
 @pytest.mark.parametrize("shape", SHAPES)
-def test_mom_solves_the_generated_winding_as_one_trace(tmp_path, pdk_root, shape):
-    report, gds = _gen(tmp_path, pdk_root, shape=shape)
+@pytest.mark.parametrize("shield", [False, True])
+def test_mom_solves_the_generated_winding_as_one_trace(
+    tmp_path, pdk_root, shape, shield
+):
+    report, gds = _gen(tmp_path, pdk_root, shape=shape, shield=shield)
     inductor = report["inductor"]
     assert inductor["mom"]["compatible"] is True
     result = _solve(tmp_path, gds, 6)
