@@ -11,10 +11,10 @@ scripts, invoked directly instead of through the script runner. This keeps
 Deck data lives in per-PDK sibling modules (``sky130.py``, ``gf180mcu.py``);
 this module only aggregates them into a name -> deck registry.
 
-The domain dataclasses/exceptions themselves live in three sibling modules
-split out of this one (issue #1821), grouped by independent domain -- none of
-the three references either of the others, except that ``extraction.py`` reuses
-``rules.py``'s :class:`RuleProvenance` for its own devices' provenance fields:
+The domain dataclasses/exceptions live in sibling modules split out of this one
+(issue #1821), by domain: none of the three device domains references another,
+except ``extraction.py``'s reuse of ``rules.py``'s :class:`RuleProvenance`; and
+the refusals two of them raise are a fourth module's, ``refusal.py``:
 
 - :mod:`klayout_tools.decks.rules` -- the DRC rule domain
   (:class:`DerivedLayer`, :class:`RuleProvenance`, :class:`DrcRule`,
@@ -24,14 +24,15 @@ the three references either of the others, except that ``extraction.py`` reuses
   :class:`ExtractionDeck`, :class:`BipolarDevice`, :class:`TerminalRelation`,
   :class:`CapacitorDevice`, :class:`CapacitorFlavour`,
   :class:`MomCapacitorDevice`, :class:`DiodeDevice`, :class:`InductorDevice`,
-  :class:`LayerExpr`, :class:`SizeFilter`, :class:`InvalidLabelLayerError`).
+  :class:`LayerExpr`, :class:`SizeFilter`).
 - :mod:`klayout_tools.decks.parasitics` -- the parasitics domain
   (:class:`LayerRC`, :class:`CutRC`, :class:`ParasiticsDeck`,
-  :class:`UnknownExtractionDeckError`, :class:`InvalidDeckOptionError`).
+  :class:`UnknownExtractionDeckError`).
+- :mod:`klayout_tools.decks.refusal` -- the refusals of caller input,
+  :class:`InvalidDeckOptionError` and :class:`InvalidLabelLayerError`.
 
-Every public name from those three modules is re-exported below, so
-existing ``from klayout_tools.decks import X`` call sites are unaffected --
-no caller in this repo imports from a submodule path directly.
+Every public name from those modules is re-exported below, so existing
+``from klayout_tools.decks import X`` call sites are unaffected.
 """
 
 from __future__ import annotations
@@ -49,7 +50,6 @@ from .extraction import (
     CapacitorVariant,
     DiodeDevice,
     ExtractionDeck,
-    InvalidLabelLayerError,
     LayerExpr,
     MomCapacitorDevice,
     MosCapacitorDevice,
@@ -69,12 +69,12 @@ from .parasitics import (
     NOMINAL_CORNER,
     RESISTANCE_CORNERS,
     CutRC,
-    InvalidDeckOptionError,
     LayerRC,
     ParasiticsDeck,
     UnknownExtractionDeckError,
     describe_cut_resistance_gaps,
 )
+from .refusal import InvalidDeckOptionError, InvalidLabelLayerError
 from .rules import (
     CompCoverageSpec,
     DerivedLayer,

@@ -23,7 +23,7 @@ reached the terminal. The report is left as it was given.
 from __future__ import annotations
 
 from .._jsonnum import is_int  # noqa: F401 -- kept for parity with the adapter
-from ..decks.parasitics import InvalidDeckOptionError
+from ..decks.refusal import RegistryRefusal
 from ..env_provenance import render_path_field
 from ..extract_base import ExtractError
 from ..extract_output_paths import scope_output_paths
@@ -32,8 +32,16 @@ from .output import emit_error, emit_success
 
 
 def render_deck_option_error(message: str, exc: BaseException | None) -> str:
-    """Render the registry's fields in the diagnostic appended by extract/pex."""
-    while exc is not None and not isinstance(exc, InvalidDeckOptionError):
+    """Render the registry's fields in the diagnostic appended by extract/pex.
+
+    The refusal is read off the ``__cause__`` chain, so a ``PexError`` that
+    re-raised the extraction failure renders too; ``klt lvs``, whose worker
+    drops the chain, hands the refusal itself (``LvsError.refusal``). A
+    rejected ``--deck-option`` entry and an unknown ``--label-layer`` role
+    both retain their fields (issues #10859, #10875). Any other error, or one
+    whose message does not end in the refusal, is returned as it is.
+    """
+    while exc is not None and not isinstance(exc, RegistryRefusal):
         exc = exc.__cause__
     if exc is None or not exc.fields or not message.endswith(str(exc)):
         return message

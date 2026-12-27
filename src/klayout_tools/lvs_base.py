@@ -4,6 +4,8 @@ shared case-insensitive device-class lookup."""
 from collections.abc import Set as AbstractSet
 from typing import Any
 
+from .decks.refusal import RegistryRefusal
+
 #: Stable mismatch-category ids (spike section 2b). Never renumbered/
 #: repurposed once shipped -- the same contract guarantee a DRC rule id
 #: carries.
@@ -437,7 +439,15 @@ class LvsError(Exception):
     traceback. Distinct from a documented ``status: "mismatch"`` response --
     that is a trustworthy verdict, not a failure to run (see this module's
     docstring).
+
+    ``refusal`` is the deck registry's error when the inline extraction failed
+    on a refused deck option or an unknown label-layer role (issues #10859,
+    #10875), kept on the error because the supervisor's pickle out of its
+    worker drops the ``__cause__`` chain; the ``--format text`` line reads it
+    to escape the caller's fields. ``None`` on every other error.
     """
+
+    refusal: RegistryRefusal | None = None
 
 
 def find_device_class(netlist: Any, name: str) -> Any:

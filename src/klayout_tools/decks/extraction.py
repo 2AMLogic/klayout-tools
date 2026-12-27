@@ -40,21 +40,8 @@ from .extraction_resistor_well import (
     check_resistor_well,
     resistor_well_layers,
 )
+from .refusal import InvalidLabelLayerError, _refuse_unknown_label_roles
 from .rules import RuleProvenance
-
-
-class InvalidLabelLayerError(Exception):
-    """Raised by :meth:`ExtractionDeck.with_label_layers` (and so by
-    :func:`~klayout_tools.decks.get_extraction_deck`) for a label-layer
-    override naming a role this deck has no label slot for, or carrying a
-    malformed ``(layer, datatype)`` pair (issue #2656).
-
-    ``extract.py`` turns this into an
-    :class:`~klayout_tools.extract.ExtractError` (a clean exit-1 message, not
-    a traceback), the same treatment it already gives
-    :class:`~klayout_tools.decks.UnknownExtractionDeckError` and
-    :class:`~klayout_tools.decks.InvalidDeckOptionError`.
-    """
 
 
 @dataclass(frozen=True)
@@ -1178,9 +1165,10 @@ class ExtractionDeck:
         2-tuple of ints, raises :class:`InvalidLabelLayerError` rather than
         being silently ignored -- a typo'd role would otherwise read as "the
         override had no effect", indistinguishable from the zero-pin bug it
-        was passed to fix. ``None``/an empty mapping (the default everywhere)
-        returns ``self`` unchanged, so every call site that predates this
-        method is byte-identical.
+        was passed to fix. An unknown role's error retains its fields for text
+        rendering (issue #10875). ``None``/an empty mapping (the default
+        everywhere) returns ``self`` unchanged, so every call site that
+        predates this method is byte-identical.
 
         A ``metal<i>`` override for a level this deck declares no
         ``metal_labels`` entry for extends the tuple with ``None`` padding up
@@ -1190,14 +1178,8 @@ class ExtractionDeck:
         """
         if not overrides:
             return self
+        _refuse_unknown_label_roles(overrides, self.label_layer_roles, deck_name)
         where = f"deck '{deck_name}'" if deck_name else "this deck"
-        roles = self.label_layer_roles
-        unknown = [role for role in overrides if role not in roles]
-        if unknown:
-            raise InvalidLabelLayerError(
-                f"{where} has no label-layer role(s) named "
-                f"{', '.join(sorted(unknown))} (available: {', '.join(roles)})"
-            )
         for role, layer in overrides.items():
             if layer is None:
                 continue
