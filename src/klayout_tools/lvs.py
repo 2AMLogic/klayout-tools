@@ -57,14 +57,14 @@ it only reports individual net/device mismatch events. This module
 distinguishes them heuristically from the *pattern* of co-occurring events
 (see ``_classify_net_mismatches``): a leftover, one-sided net on the
 **layout** side (no reference counterpart) co-occurring with a
-differently-named both-sided pairing is classified ``net.split`` (one
-reference net's role divided across more layout nets than expected); the
-mirror case on the **reference** side is ``net.merged``. A one-sided leftover
-net with no co-occurring renamed pairing is the unambiguous ``net.unmatched``
-case. This heuristic is verified against synthetic merge/split fixtures in
-``tests/test_lvs.py`` but is not a formal proof for arbitrary multi-defect
-inputs -- documented here as a known limitation, the same way ``extract.py``
-documents its own curated-deck connectivity-fidelity limits.
+differently-named both-sided pairing is classified ``net.split``; the mirror
+case on the **reference** side is ``net.merged`` -- labels on an unmatched
+object, not proof of a split or a merge (issue #10817). Deduplication uses
+compare scope, raw name and circuit-local terminal and pin identifiers. A
+one-sided leftover without a renamed pairing is ``net.unmatched``. The
+synthetic merge/split fixtures in ``tests/test_lvs.py`` verify the heuristic.
+Its known limits for arbitrary multi-defect inputs parallel the curated-deck
+connectivity-fidelity limits documented in ``extract.py``.
 
 "Co-occurring" is scoped to one **weakly-connected component** of the
 compared netlists, not to the whole compare run (issue #1533, see
@@ -120,7 +120,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -373,7 +373,7 @@ from .lvs_resistor_offset import (
 from .lvs_runset import RUNSET_ENGINE, run_lvs_klayout_runset
 from .lvs_runset_name_binding import legacy_stock_mode_excludes
 from .lvs_runset_passthrough import passthrough_rerun_excludes
-from .lvs_same_nets import resolve_same_nets_hints
+from .lvs_same_nets import declare_same_nets_hints
 from .lvs_short_nets import _short_nets_disclosure as _short_nets_disclosure
 from .lvs_short_nets import _short_nets_drop_devices as _short_nets_drop_devices
 from .lvs_short_nets import _short_nets_merge_nets as _short_nets_merge_nets
@@ -383,8 +383,7 @@ from .lvs_stack_normalise import stack_disclosures, stack_replay_options
 from .lvs_timeout import (
     COMPARE_TIMEOUT_CODE,
     CompareTimeout,
-    heartbeat,
-    run_with_deadline,
+    _compare_netlists,
 )
 from .netlist_card_log import CardLog
 from .netlist_normalize_scan import (
@@ -517,44 +516,6 @@ def _timeout_mismatches(
     if timeout is None:
         return mismatches
     return [_compare_timeout_mismatch(timeout, context)]
-
-
-def _compare_netlists(
-    comparer: Any,
-    layout_netlist: Any,
-    reference_netlist: Any,
-    *,
-    timeout_s: float | None = None,
-    context: Mapping[str, Any] | None = None,
-) -> bool:
-    """Run ``NetlistComparer.compare`` and turn an engine-internal failure
-    into :class:`LvsError` (issue #4134).
-
-    KLayout's comparer can trip an internal assertion (e.g. ``bt_count !=
-    failed_match``) that surfaces as ``RuntimeError``. That is a tool failure,
-    not a verdict, so it must not be reported as ``status: "mismatch"``; the
-    CLI maps ``LvsError`` to the standard error envelope and exit code 1.
-
-    Issue #4165: ``timeout_s`` (``options.compare_timeout_s``) first proves
-    the compare terminates inside the budget in a killable child, raising
-    :class:`~klayout_tools.lvs_timeout.CompareTimeout` otherwise; either way
-    a stderr heartbeat reports progress (see ``lvs_timeout``).
-    """
-    try:
-        if timeout_s is not None:
-            run_with_deadline(
-                lambda: comparer.compare(layout_netlist, reference_netlist),
-                timeout_s,
-                context or {},
-            )
-        with heartbeat(context or {}):
-            return comparer.compare(layout_netlist, reference_netlist)
-    except RuntimeError as exc:
-        raise LvsError(
-            "KLayout's netlist comparer failed internally and could not "
-            f"reconcile the layout and reference netlists ({exc}); no LVS "
-            "verdict was reached"
-        ) from exc
 
 
 _REQUIRED_REQUEST_FIELDS = ("layout", "reference")
@@ -993,7 +954,6 @@ def _aggregate_lvs_findings(
     return status, mismatches, strict_pin_findings, device_classes, body_verification
 
 
-@narrated
 def run_lvs(
     request: str,
     *,
@@ -1002,8 +962,12 @@ def run_lvs(
     deck_vars: dict[str, str] | None = None,
     progress: bool | str = False,
     omit_mismatches: bool = False,
+    supervise: bool = False,
 ) -> dict[str, Any]:
     """Run the netlist compare declared by ``request``.
+
+    The CLI sets ``supervise=True`` to receive the KLayout report from a
+    worker process, including when a committed comparison is rerun.
 
     ``progress`` (issues #4347, #10074) narrates the run's stages on stderr
     (:mod:`klayout_tools.lvs_progress`): ``True`` writes stage starts/finishes
@@ -1305,13 +1269,12 @@ def run_lvs(
     :func:`_parse_anchor_top_level_pins`, :func:`_anchor_top_level_pins_enabled`
     and :func:`_apply_top_level_pin_anchors`.
     """
-    from .lvs_run_options import _validate_portable_paths, _validate_request_fields
+    from .lvs_run_options import _validate_request_fields
 
     loaded, request_dir = load_request_arg(request)
     _validate_request_fields(loaded)
-    request = loaded
 
-    engine = request.get("engine", "klayout")
+    engine = loaded.get("engine", "klayout")
     if engine not in SUPPORTED_ENGINES:
         raise LvsError(
             f"unsupported engine '{engine}' (supported: {', '.join(SUPPORTED_ENGINES)})"
@@ -1319,9 +1282,31 @@ def run_lvs(
     _merge_deck_flags(loaded, engine, deck_file, deck_vars)
     _merge_layout_deck(loaded, deck)
 
-    portable_paths = _validate_portable_paths(loaded.get("portable_paths"))
+    if supervise and engine == "klayout":
+        from .lvs_supervisor import supervised_report
+
+        return supervised_report(loaded, request_dir, progress, omit_mismatches)
+    return _run_loaded_lvs(
+        loaded, request_dir, progress=progress, omit_mismatches=omit_mismatches
+    )
+
+
+@narrated
+def _run_loaded_lvs(
+    request: dict[str, Any],
+    request_dir: str,
+    *,
+    progress: bool | str,
+    omit_mismatches: bool,
+    on_stage: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Run a loaded request, keeping all native state with its report builder."""
+    from .lvs_run_options import _validate_portable_paths
+
+    engine = request.get("engine", "klayout")
+    portable_paths = _validate_portable_paths(request.get("portable_paths"))
     # Issue #5610: validate the request value even when the CLI flag wins.
-    request_omit_mismatches = _validate_omit_mismatches(loaded.get("omit_mismatches"))
+    request_omit_mismatches = _validate_omit_mismatches(request.get("omit_mismatches"))
     omit_mismatches = bool(omit_mismatches) or request_omit_mismatches
 
     layout_spec = request["layout"]
@@ -1438,6 +1423,9 @@ def run_lvs(
         )
 
     if engine == "klayout":
+        if on_stage is not None:
+            setting = "enabled" if anchor_top_level_pins else "disabled"
+            on_stage(f"netlist compare (top-level pin anchoring {setting})")
         comparison = _run_klayout_compare(
             request=request,
             opts=opts,
@@ -1487,6 +1475,8 @@ def run_lvs(
             placeholder_warnings=placeholder_warnings,
         )
 
+    if on_stage is not None:
+        on_stage("LVS report assembly")
     abstract_cell_pin_findings = _abstract_cell_pin_findings(
         layout_netlist,
         reference_netlist,
@@ -1590,6 +1580,7 @@ def run_lvs(
         equivalent_pins_applied=comparison.equivalent_pins_applied,
         constant_bindings=comparison.constant_bindings,
         same_nets_hints=comparison.same_nets_hints,
+        same_nets_declared=(request.get("hints") or {}).get("same_nets"),
         power_connectivity=power_connectivity,
         body_verification=body_verification,
         anchor_top_level_pins=anchor_top_level_pins,
@@ -2046,7 +2037,7 @@ def _run_reconstructed_lvs(request: dict[str, Any]) -> dict[str, Any]:
     engine, or any other reference error) propagates unchanged.
     """
     try:
-        return run_lvs(json.dumps(request))
+        return run_lvs(json.dumps(request), supervise=True)
     except _ReferenceNetlistParseError as exc:
         raise LvsError(
             f"{exc}. Note: --rerun reconstructs the request from the committed "
@@ -3570,6 +3561,7 @@ def _apply_hints(
     hints: dict[str, Any],
     layout_circuit: kdb.Circuit,
     reference_circuit: kdb.Circuit,
+    label_positions: Mapping[int, list[dict[str, Any]]] | None = None,
 ) -> tuple[list[tuple[str, str]], dict[str, list[list[str]]]]:
     """Wire ``request.hints`` into the comparer, per spike section 2b.
 
@@ -3577,11 +3569,12 @@ def _apply_hints(
     net in the layout's top circuit to a named net in the reference's top
     circuit (``NetlistComparer.same_nets(circuit_a, circuit_b, net_a, net_b,
     must_match=True)``). The nets each pair names are resolved by
-    :func:`klayout_tools.lvs_same_nets.resolve_same_nets_hints`, which binds
+    :func:`klayout_tools.lvs_same_nets.declare_same_nets_hints`, which binds
     an unnamed layout net addressed by its ``$<cluster id>`` expanded name
-    too (issue #5322). A hint naming a net that does not exist on the stated
-    side is a malformed request (:class:`LvsError`), not a silent no-op -- a
-    typo'd hint should be visible, not swallowed.
+    too (issue #5322), and a ``{"net", "at_um"}`` selector against the drawn
+    ``label_positions`` (issue #11197). A hint naming a net that does not
+    exist on the stated side is a malformed request (:class:`LvsError`), not a
+    silent no-op -- a typo'd hint should be visible, not swallowed.
 
     ``equivalent_pins``: ``{"<subcircuit name>": [[pin_a, pin_b], ...], ...}``
     -- declares a group of swappable pins on the *reference*-side circuit of
@@ -3611,12 +3604,9 @@ def _apply_hints(
       entry in the returned dict (the caller never sees it either, since
       :class:`LvsError` propagates out of this function first).
     """
-    same_nets_declared: list[tuple[str, str]] = []
-    for net_a, net_b in resolve_same_nets_hints(
-        hints.get("same_nets") or [], layout_circuit, reference_circuit
-    ):
-        comparer.same_nets(layout_circuit, reference_circuit, net_a, net_b, True)
-        same_nets_declared.append((net_a.expanded_name(), net_b.expanded_name()))
+    same_nets_declared = declare_same_nets_hints(
+        comparer, hints, layout_circuit, reference_circuit, label_positions
+    )
 
     equivalent_pins = hints.get("equivalent_pins") or {}
     equivalent_pins_applied: dict[str, list[list[str]]] = {}

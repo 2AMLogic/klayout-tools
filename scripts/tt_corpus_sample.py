@@ -6,7 +6,7 @@ to have a pass record AND a clean DRC envelope. No corpus content is vendored.
 
 The fetch CLI also exits 0 when one layout download fails and records the error
 in that design's manifest, so the adapter re-reads the manifests after the
-fetch: a design left without a layout is re-fetched a bounded number of times
+fetch: a design left without a layout is re-fetched with an escalating backoff
 and otherwise reported as an infrastructure error, never as a DRC result.
 """
 
@@ -22,8 +22,8 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SAMPLE = ROOT / "tests/corpus/tt_gf0p2_drc_sample.json"
-MAX_FETCH_ATTEMPTS = 3
-RETRY_DELAY_S = 5.0
+RETRY_DELAYS_S = (15.0, 30.0, 60.0, 120.0)
+MAX_FETCH_ATTEMPTS = len(RETRY_DELAYS_S) + 1
 
 
 def verify(sample: dict[str, Any], summary: dict[str, Any], results_dir: Path) -> None:
@@ -98,12 +98,13 @@ def _fetch(
         if not missing:
             break
         if attempt < MAX_FETCH_ATTEMPTS:
+            delay = RETRY_DELAYS_S[attempt - 1]
             print(
                 f"fetch attempt {attempt} of {MAX_FETCH_ATTEMPTS} left no GDS: "
-                f"{_describe(missing)}; retrying in {RETRY_DELAY_S * attempt:g} s",
+                f"{_describe(missing)}; retrying in {delay:g} s",
                 flush=True,
             )
-            time.sleep(RETRY_DELAY_S * attempt)
+            time.sleep(delay)
     return missing
 
 

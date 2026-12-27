@@ -5,7 +5,11 @@ Both fields share one shape -- a bare number (uniform, um) or an object naming
 any subset of :data:`MACRO_HALO_SIDES` -- so one validator serves both; it
 lives here, error-class-injected like :mod:`.macros`, to keep
 :mod:`.place_and_route_request` from growing. :func:`_macro_footprint`, the
-placed rectangle those margins expand, lives here too.
+placed rectangle those margins expand, lives here too, and so does the
+placement blockage built on it: :func:`_macro_blockage_regions` is the one
+list of blockage rectangles a run emits, :func:`_macro_blockage_lines` its
+``create_blockage`` Tcl and :func:`_filler_blockage_lines` the Tcl that
+drops them for the route stage's filler pass (issue #10894).
 """
 
 from __future__ import annotations
@@ -13,6 +17,7 @@ from __future__ import annotations
 from typing import Any
 
 from ._jsonnum import is_number
+from .place_and_route_base import PlaceAndRouteError
 
 MACRO_HALO_SIDES = ("left", "bottom", "right", "top")
 
@@ -120,3 +125,132 @@ def _macro_footprint(macro: dict[str, Any]) -> tuple[float, float, float, float]
         macro["x_um"] + width,
         macro["y_um"] + height,
     )
+
+
+def _macro_blockage_regions(
+    macros: list[dict[str, Any]],
+) -> list[tuple[float, float, float, float]]:
+    """The ``(x1, y1, x2, y2)`` um rectangle of every macro placement
+    blockage this run emits: one per macro that declared a ``halo`` (issue
+    #2635) or a ``keepout`` (issue #5313), its placed footprint
+    (:func:`_macro_footprint`) expanded by :func:`merge_macro_margins`.
+
+    Both halves of a run read this one list -- the ``"floorplan"`` stage's
+    :func:`_macro_blockage_lines` and the ``"route"`` stage's
+    :func:`_filler_blockage_lines` -- so the blockage the one writes is the
+    rectangle the other recognises.
+
+    Raises :class:`PlaceAndRouteError` when such a macro's LEF declared no
+    ``SIZE`` -- there is no footprint to expand, and silently skipping the
+    blockage would honor the margin in the response and not in the run.
+    """
+    regions: list[tuple[float, float, float, float]] = []
+    for macro in macros:
+        margin = merge_macro_margins(macro["halo"], macro.get("keepout"))
+        if margin is None:
+            continue
+        if macro["width_um"] is None or macro["height_um"] is None:
+            raise PlaceAndRouteError(
+                f"request.macros[].halo/keepout for instance '{macro['instance']}' "
+                f"needs the macro's footprint, but its lef ({macro['lef']}) "
+                f"declares no SIZE for MACRO '{macro['cell_name']}'"
+            )
+        x1, y1, x2, y2 = _macro_footprint(macro)
+        regions.append(
+            (
+                x1 - margin["left"],
+                y1 - margin["bottom"],
+                x2 + margin["right"],
+                y2 + margin["top"],
+            )
+        )
+    return regions
+
+
+def _macro_blockage_lines(macros: list[dict[str, Any]]) -> list[str]:
+    """``create_blockage`` Tcl for every macro blockage region
+    (:func:`_macro_blockage_regions`) -- one hard placement blockage per
+    macro that declared a ``halo`` (issue #2635) or a ``keepout``, covering
+    its own footprint expanded by the margin.
+
+    This is the *placement* half of a macro halo, and the half that means
+    what a caller means by the word: standard cells (and therefore the
+    detailed placer's legalization) are kept out of the ring around the
+    macro, so the macro's own pins stay reachable and its edges do not end
+    up abutted by logic. ``create_blockage -region {x1 y1 x2 y2}`` takes
+    microns and was live-verified against OpenROAD 26Q3 on a real sky130A
+    floorplan with a placed macro.
+
+    Covering the macro's own footprint as well as the ring (rather than
+    emitting four thin ring rectangles) is deliberate: a blockage only
+    constrains *movable* instance placement, so overlapping the already-
+    fixed macro costs nothing and one rectangle is far easier to read in
+    the generated Tcl than four.
+
+    Emitted twice: in the ``"floorplan"`` stage, and again at the end of
+    the ``"route"`` stage's filler pass to restore what
+    :func:`_filler_blockage_lines` dropped (issue #10894).
+    """
+    return [
+        f"create_blockage -region {{{x1} {y1} {x2} {y2}}}"
+        for x1, y1, x2, y2 in _macro_blockage_regions(macros)
+    ]
+
+
+def _filler_blockage_lines(macros: list[dict[str, Any]]) -> list[str]:
+    """Tcl that destroys this run's own macro placement blockages ahead of
+    the ``"route"`` stage's ``filler_placement`` (issue #10894); ``[]``
+    when :func:`_macro_blockage_lines` emits none, leaving the route Tcl
+    byte-identical. The caller follows the fill with
+    :func:`_macro_blockage_lines` again, so the checkpoint and the DEF keep
+    the blockages.
+
+    ``tapcell`` pays no attention to a placement blockage: it cuts every row
+    that meets the macro, puts an end cap at each cut end and spaces its tap
+    cells by its pitch from the gap's left edge, so a row piece beside a
+    macro can end up with a tap cell and an end cap inside the blockage with
+    one site between them. ``filler_placement`` does honor the blockage and
+    leaves that site -- and every other site under the blockage -- empty,
+    and two gf180mcu cells one site (0.56 um) apart leave 0.16 um between
+    their implants, which the stock deck reports as ``nplus.space.1``/
+    ``pplus.space.1`` while this verb answers ``status: "ok"``. The
+    blockage is there to keep *logic* off the macro, not physical-only
+    cells, and by the filler pass nothing movable is placed any more, so it
+    is dropped for exactly that call.
+
+    Only a blockage this flow could have written is touched: one whose
+    database-unit rectangle is a :func:`_macro_blockage_regions` entry (the
+    microns-to-dbu conversion is the block's own ``micronsToDbu``, the same
+    rounding ``create_blockage`` applies) *and* that is hard, instance-less
+    and without a density cap, i.e. exactly what ``create_blockage
+    -region`` creates -- so restoring it with the same call is exact. A
+    caller's own blockage (a DEF floorplan's) keeps its attributes and its
+    effect on the fill. Live-verified against OpenROAD
+    26Q3-1510-g6cb3f2b704: with the blockage gone ``filler_placement``
+    fills every site of the piece, including the one between the tap cell
+    and the end cap, and places nothing else.
+    """
+    regions = _macro_blockage_regions(macros)
+    if not regions:
+        return []
+    rects = " ".join(f"{{{x1} {y1} {x2} {y2}}}" for x1, y1, x2, y2 in regions)
+    return [
+        "set klt_block [ord::get_db_block]",
+        "set klt_dropped {}",
+        f"foreach klt_rect {{{rects}}} {{",
+        "  set klt_dbu {}",
+        "  foreach klt_v $klt_rect { lappend klt_dbu "
+        "[$klt_block micronsToDbu $klt_v] }",
+        "  lappend klt_dropped $klt_dbu",
+        "}",
+        "foreach klt_blk [$klt_block getBlockages] {",
+        "  set klt_bb [odb::dbBlockage_getBBox $klt_blk]",
+        "  set klt_rect [list [$klt_bb xMin] [$klt_bb yMin] "
+        "[$klt_bb xMax] [$klt_bb yMax]]",
+        "  if {[lsearch -exact $klt_dropped $klt_rect] < 0} continue",
+        "  if {[odb::dbBlockage_isSoft $klt_blk]} continue",
+        "  if {[odb::dbBlockage_getMaxDensity $klt_blk] != 0} continue",
+        '  if {[odb::dbBlockage_getInstance $klt_blk] ne "NULL"} continue',
+        "  odb::dbBlockage_destroy $klt_blk",
+        "}",
+    ]
