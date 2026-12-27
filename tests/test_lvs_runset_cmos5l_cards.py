@@ -174,10 +174,18 @@ def test_cmos5l_rf_mos_cards_are_counted_under_the_runset_class(
         ("{0.5u * 1}", "{0.5u *1}", "{1 * 1}"),
         ("{0.5u * 1}", "{0.5u * 1}", "{1* 1}"),
         ('"0.5u * 1"', '"0.5u *1"', "{1 * 1}"),
+        # The deck's MOS4 combiner drops ``ng`` and sums any ``w`` (#11149).
+        ("{0.25u}", "{0.75u}", "2"),
     ],
-    ids=["same-text", "width-spacing", "ng-spacing", "double-quoted-width"],
+    ids=[
+        "same-text",
+        "width-spacing",
+        "ng-spacing",
+        "double-quoted-width",
+        "different-ng-and-width",
+    ],
 )
-def test_cmos5l_split_rf_mos_expression_spacing_passes_signoff(
+def test_cmos5l_split_rf_mos_cards_pass_signoff(
     runset, tmp_path, first_width, width, fingers
 ):
     sg13g2 = _pinned_runset("ihp-sg13g2")

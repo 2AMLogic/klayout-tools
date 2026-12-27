@@ -1,14 +1,12 @@
-"""RF MOS model mapping and parsed card parameters for the CMOS5L reader."""
+"""RF MOS model mapping for the CMOS5L reference reader."""
 
 from __future__ import annotations
 
-import math
 import os
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .lvs_runset_sg13g2_cards import sg13g2_model_name
-from .netlist_reader_parameters import reader_parameters_complete
 
 #: The class of each MOS model in RF mode: ``RF_TO_BASE_MOS_MODEL`` of
 #: ``sg13cmos5l.lvs`` (``rule_decks/globals.lvs``), inverted and upper-cased.
@@ -19,11 +17,6 @@ _RF_MOS_CLASS = {
     "SG13_HV_PMOS": "RFPMOSHV",
 }
 _BASE_OF_RF_MOS_CLASS = {rf: base for base, rf in _RF_MOS_CLASS.items()}
-
-#: Complete evaluated MOS parameters for each (circuit, device name).
-#: None means a duplicate name or parameters whose equality is unproven.
-MosParameterKey = tuple[tuple[str, float], ...]
-MosCardParameters = dict[tuple[str, str], MosParameterKey | None]
 
 
 def names_rf_mos_by_class(deck_file: str | None) -> bool:
@@ -56,50 +49,15 @@ def rf_mos_class(model: str, params: Mapping[str, Any]) -> str:
     return _RF_MOS_CLASS[base] if is_rf else base
 
 
-def _mos_parameter_key(params: Mapping[str, Any]) -> MosParameterKey | None:
-    """Keep even parameters the stock MOS class drops, such as NG.
-
-    The pinned reader removes RFMODE after choosing the model class.
-    An unresolved expression or nonnumeric/nonfinite value cannot establish
-    equality, so such cards are never folded.
-    """
-    values = {name: value for name, value in params.items() if name != "RFMODE"}
-    if any(
-        type(value) not in (int, float) or not math.isfinite(value)
-        for value in values.values()
-    ):
-        return None
-    return tuple(sorted(values.items()))
-
-
-def with_rf_mos_classes(
-    delegate: Any,
-    deck_file: str | None,
-    mos_parameters: MosCardParameters | None = None,
-) -> Any:
+def with_rf_mos_classes(delegate: Any, deck_file: str | None) -> Any:
     """``delegate`` (a ``NetlistSpiceReaderDelegate`` class) extended to name
     each ``M`` card by :func:`rf_mos_class`, where the deck's reader does
     (:func:`names_rf_mos_by_class`); for any other deck, ``delegate`` itself.
-    When collecting census parameters, the outer card-name delegate has
-    already supplied the full device name (e.g. M1).
     """
     if not names_rf_mos_by_class(deck_file):
         return delegate
 
     class _RfMosClasses(delegate):
-        _complete_mos_card = False
-
-        def parse_element(self, s: str, element: str) -> Any:
-            card = super().parse_element(s, element)
-            # The reader calls element after parsing this card. Even parsed
-            # values are unsafe fold evidence if a suffix was discarded.
-            self._complete_mos_card = (
-                mos_parameters is not None
-                and element == "M"
-                and reader_parameters_complete(s)
-            )
-            return card
-
         def element(
             self,
             circuit: Any,
@@ -112,14 +70,6 @@ def with_rf_mos_classes(
         ) -> bool:
             if element == "M":
                 model = rf_mos_class(model, params)
-                if mos_parameters is not None:
-                    key = (circuit.name, name.upper())
-                    mos_parameters[key] = (
-                        _mos_parameter_key(params)
-                        if self._complete_mos_card and key not in mos_parameters
-                        else None
-                    )
-                    self._complete_mos_card = False
             return super().element(circuit, element, name, model, value, nets, params)
 
     return _RfMosClasses

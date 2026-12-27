@@ -1251,13 +1251,10 @@ a compared circuit, say) still yields `mismatch`, and a run with a
   name; without `rfmode`, or where its expression has no value (an undefined
   name in `{...}`), an `rf*` name stays RF and a base name stays base. A word
   or a comparison's boolean is read as 0.
-  Cards that land in one class this way also fold together, whether `rfmode`
-  was written or implied by the name. The fold compares the MOS card's
-  evaluated parameters from the reader, including extras such as `ng`.
-  Equivalent expressions fold regardless of spelling, while unresolved,
-  partially consumed, nonnumeric or nonfinite values keep the cards separate.
-  `sg13g2.lvs` keeps one class per model
-  plus an `rfmode` parameter, so its census is keyed by the model as written.
+  Cards that land in one class this way also fold together under the MOS
+  rule below, whether `rfmode` was written or implied by the name.
+  `sg13g2.lvs` keeps one class per model plus an `rfmode` parameter, so its
+  census is keyed by the model as written.
   For the IHP `sg13g2.lvs` and `sg13cmos5l.lvs`, duplicate parallel cards are
   folded the way the runset folds its reference (issue #9753). When
   simplification is enabled or `deck_vars.combine_devices` is `true`,
@@ -1266,11 +1263,26 @@ a compared circuit, say) still yields `mismatch`, and a run with a
   `schottky` diodes. The exception is `isolbox`: the pinned deck's isolbox class
   turns parallel combination off, so each of its cards counts whatever these
   options say.
+  Two kinds of card also count once at different sizes (issue #11149):
+  - **MOS** (`M` cards): same model, gate and bulk nets, source and drain
+    nets in either order, equal `L` and equal `rfmode`, whatever `W` is.
+    The census reads the mode as the pinned runsets' SPICE reader does. An
+    evaluated `rfmode` of `0.5` or more is on and a lower one is off. An
+    omitted mode is off, except on the RF model names (`rfnmos`, `rfnmoshv`,
+    `rfpmos`, `rfpmoshv`), where it is on. Cards with an unresolved or
+    non-finite mode count separately.
+  - **Taps** (two-node `R` cards whose model contains `tap`, such as `ptap1`
+    and `ntap1`): same model and the same nets *in card order*, whatever
+    `w`/`l` or `A`/`P` are. With `deck_vars.no_parallel_res` set to `true`
+    the deck keeps taps apart, identical ones included, and so does the count.
+
   Set `deck_vars.no_simplify` to `true` and leave `deck_vars.combine_devices`
-  disabled to count each card separately. Series chains, cards that differ
-  in a parameter, generic RF varactors and inductors, and calls the runset
-  cannot convert keep their individual counts. Every other deck counts
-  each card separately.
+  disabled to count each card separately. Series chains, other cards that
+  differ in a parameter (resistors, MIM capacitors, diodes, bipolars),
+  generic RF varactors and inductors, and calls the runset cannot convert keep
+  their individual counts. Every other deck counts each card separately. A
+  per-class count cannot show a card lost from *inside* a folded group; the
+  runset's own device parameter comparison is what covers that.
   `reference_source_subcircuits` counts the subset read as in-scope
   subcircuit calls, using the same upper-cased names. This distinguishes a
   model the pinned SKY130 delegate renames on an X card from a primitive
@@ -4925,6 +4937,8 @@ for tens of minutes with no output, which looks identical to a hang.
   `region_preparation`, `netlist_postprocess` and, inside it,
   `abstract_cell_wiring`, whose heartbeat and `finished` line carry
   `-- done/total instances` across every matched cell type (issue #10075).
+  For measured sky130 stage times on repeated cells, see the
+  [hierarchical extraction benchmark](extract.md#hierarchical-sky130-extraction-benchmark).
 - **Deadline.** Set `options.compare_timeout_s` to bound the compare. On
   expiry the report is `status: "inconclusive"` with a `compare.timeout`
   entry, and the exit code is 4 (the same as `klt equiv` timeouts). Treat it

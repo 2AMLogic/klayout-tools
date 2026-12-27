@@ -131,116 +131,27 @@ def test_cmos5l_folds_rf_cards_however_their_assignments_are_spaced(tmp_path, pa
 @pytest.mark.parametrize(
     ("first", "second"),
     [
-        ("w={0.5u * 1} ng=1", "w={0.5u * 1} ng=1"),
-        ("w={0.5u * 1} ng=1", "w={0.5u *1} ng=1"),
-        ("w=0.5u ng={1 * 1}", "w=0.5u ng={1* 1}"),
-        ("w=0.5u ng={1 *1}", "w=0.5u ng={1\n+ * 1}"),
-        ("w=0.5u ng='1 * 1'", "w=0.5u ng=' 1*1 '"),
-        ('w="0.5u * 1" ng=1', 'w="0.5u *1" ng=1'),
-        ("w=0.5u ng = 1 * 1", "w={0.5u * 1} ng=2 * 0.5"),
+        (" ng=1", " ng=2"),
+        (" ng=1 m=1", " ng=2 m=3"),
+        (" ng={1}*2", ' ng="1" * 3'),
+        (" ng={unknown+0}", " ng=unknown"),
+        (" ng=1 ; finger = 1", " ng=2; finger = 2"),
     ],
-    ids=[
-        "same-text",
-        "width-spacing",
-        "ng-spacing",
-        "continued-ng",
-        "quoted-ng",
-        "double-quoted-width",
-        "equivalent-values",
-    ],
+    ids=["ng", "ng-and-m", "expressions", "unresolved", "comments"],
 )
-def test_cmos5l_expression_spacing_preserves_signoff_census(tmp_path, first, second):
-    deck = _write_spice(tmp_path / "sg13cmos5l.lvs", _DECK_TEXT)
-    ref = _write_spice(
-        tmp_path / "ref.spice",
-        f"M1 d g s b rfnmos l=0.72u {first}\nM2 d g s b rfnmos l=0.72u {second}\n",
-    )
-    kept = {"rfnmos": 1}
-    verdict = {"coverage": {}, "device_census": {"layout": kept, "reference": kept}}
+def test_cmos5l_folds_rf_cards_whatever_their_other_parameters(tmp_path, first, second):
+    """The deck's MOS4 class has no ``ng``, so its combiner merges these cards
+    (issue #11149); counting both would refuse a matching report."""
+    cards = _card("rfnmos", first)
+    cards += _card("sg13_lv_nmos", " rfmode=1" + second, name="M2")
 
-    lvs_runset_census._attach_reference_source(verdict, ref, deck, {})
-
-    assert verdict["device_census"]["reference_source"] == {"RFNMOS": 1}
-    assert unrecognised_device_gaps(verdict) == []
-
-
-@pytest.mark.parametrize(
-    ("first", "second"),
-    [
-        (" ng = 1", " ng = 2"),
-        (" ng={1}*2", " ng={1}*3"),
-        (" ng={1}*2 m=1", " ng={1}*3 m=1"),
-        (" ng='1'*2", " ng='1' * 3"),
-        (' ng="1" * 2', ' ng="1"*3'),
-        (" ng={1}*2", " ng={1}*2"),
-        (" ng={ 1 *1 }", " ng={1 * 2}"),
-        (" ng={1e-3}", " ng={1e - 3}"),
-        (" ng=1 ng=2", " ng=2 ng=1"),
-        (" ng={1>=1}", " ng=1"),
-        (" ng={unknown+0}", " ng={unknown+0}"),
-        (" ng=unknown", " ng=unknown"),
-        (" ng=1e999", " ng=1e999"),
-    ],
-    ids=[
-        "spaced",
-        "braced-suffix",
-        "braced-suffix-before-next-parameter",
-        "single-quoted-suffix",
-        "double-quoted-suffix",
-        "same-incomplete-value",
-        "different-expressions",
-        "exponent-vs-subtraction",
-        "reassigned",
-        "boolean-vs-number",
-        "unresolved-expression",
-        "unresolved-name",
-        "nonfinite",
-    ],
-)
-def test_cmos5l_keeps_cards_apart_by_their_other_parameters(tmp_path, first, second):
-    """The stock MOS class drops ``ng``: the fold must retain its parsed value."""
-    cards = _card("rfnmos", first) + _card("rfnmos", second, name="M2")
-
-    assert _census_of(tmp_path, cards) == {"RFNMOS": 2}
+    assert _census_of(tmp_path, cards) == {"RFNMOS": 1}
 
 
 def test_cmos5l_does_not_fold_duplicate_card_names(tmp_path):
-    cards = _card("rfnmos", " ng=1") + _card("rfnmos", " ng=1")
-    cards += _card("rfnmos", " ng=1", name="M2")
+    cards = _card("rfnmos") + _card("rfnmos") + _card("rfnmos", name="M2")
 
     assert _census_of(tmp_path, cards) == {"RFNMOS": 3}
-
-
-def test_cmos5l_mos_parameter_keys_are_scoped_to_each_circuit(tmp_path):
-    first = _card("rfnmos", " ng=1") + _card("rfnmos", " ng=1", name="M2")
-    second = _card("rfnmos", " ng=1") + _card("rfnmos", " ng=2", name="M2")
-    cards = f".subckt first d g s b\n{first}.ends\n"
-    cards += f".subckt second d g s b\n{second}.ends\n"
-
-    assert _census_of(tmp_path, cards) == {"RFNMOS": 3}
-
-
-@pytest.mark.parametrize(
-    ("first", "second", "expected"),
-    [
-        (" ng=1 ; finger = 1", " ng=1; finger = 2", 1),
-        (" ng=1 ; ng = 2", " ng=2 ; ng = 1", 2),
-        ("\n+ ng = 1 ; finger = 1", "\n+ ng = 1 ; finger = 2", 1),
-        ("\n+ ng = 1 ; ng = 2", "\n+ ng = 2 ; ng = 1", 2),
-        (" ; finger = 1\n+ ng = 1", " ; finger = 2\n+ ng = 2", 1),
-    ],
-    ids=[
-        "different-comments",
-        "different-parameters",
-        "continued-same-parameter",
-        "continued-different-parameters",
-        "continued-comment",
-    ],
-)
-def test_cmos5l_parallel_mos_fold_ignores_comments(tmp_path, first, second, expected):
-    cards = _card("rfnmos", first) + _card("sg13_lv_nmos", " rfmode = 1" + second, "M2")
-
-    assert _census_of(tmp_path, cards) == {"RFNMOS": expected}
 
 
 def test_cmos5l_keeps_an_rf_card_apart_from_its_base_twin(tmp_path):
@@ -259,11 +170,11 @@ def test_cmos5l_keeps_an_rf_card_apart_from_its_base_twin(tmp_path):
             [("RFPMOS", 1, 0)],
         ),
         (
-            _card("rfnmos", " ng = 1 * 1") + _card("rfnmos", " ng=1 * 2", name="M2"),
+            _card("rfnmos") + "M2 d g s b rfnmos w=3u l=0.26u\n",
             [("RFNMOS", 2, 1)],
         ),
     ],
-    ids=["matching", "card_lost", "different-parallel-ng"],
+    ids=["matching", "card_lost", "different-length"],
 )
 def test_cmos5l_rf_cards_are_graded_under_the_runset_class(tmp_path, cards, missing):
     deck = _write_spice(tmp_path / "sg13cmos5l.lvs", _DECK_TEXT)

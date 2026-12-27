@@ -19,7 +19,7 @@ from .lvs_runset_ideal_passives import bind_ideal_passives
 from .lvs_runset_label_scope import refuse_unsupported_scope
 from .lvs_runset_net_ties import refuse_unsupported_fields, request_net_ties
 from .lvs_runset_passthrough import Passthrough
-from .lvs_runset_rf_mos import MosCardParameters, with_rf_mos_classes
+from .lvs_runset_rf_mos import with_rf_mos_classes
 from .lvs_runset_sg13g2_cards import PASSIVE_CARD_SHAPES, sg13g2_model_name
 from .lvs_runset_top import (
     prepare_reference_top,
@@ -298,14 +298,14 @@ def reference_spice_reader(
     deck_file: str | None,
     card_names: bool = False,
     *,
-    mos_parameters: MosCardParameters | None = None,
+    mos_modes: dict[tuple[str, str], float] | None = None,
 ) -> Any:
-    """Use the IHP reader for the source census and unresolved-call scan."""
+    """Use the tolerant reader for SG13G2-family decks, plain SPICE otherwise."""
     import klayout.db as kdb
 
     if deck_file and is_sg13g2_runset(deck_file):
         return tolerant_spice_reader(
-            card_names, deck_file=deck_file, mos_parameters=mos_parameters
+            card_names, deck_file=deck_file, mos_modes=mos_modes
         )
     return kdb.NetlistSpiceReader()
 
@@ -383,10 +383,14 @@ def tolerant_spice_reader(
     card_names: bool = False,
     *,
     deck_file: str | None = None,
-    mos_parameters: MosCardParameters | None = None,
+    mos_modes: dict[tuple[str, str], float] | None = None,
 ) -> Any:
-    """Read IHP native passives and ESD clamps (#7855, #9814), CMOS5L RF MOS
-    classes and optional census card names and parameters (#11168, #11169)."""
+    """Keep valueless R/C/L cards with the deck's stand-in value (#7855).
+    Read model-last terminals as nets, including numeric substrates, and
+    recover valued poly substrates from CDL SUB. Use generic classes for
+    unsupported RF inductors, varactors and three-terminal clamps (#9814).
+    CMOS5L names MOS cards by their RF class (#11169). For the census,
+    card_names keeps the element letter (#11168), mos_modes the RF modes."""
     import klayout.db as kdb
 
     from .lvs_runset_sg13g2_cards import stand_in_card, with_card_names, with_esd_clamps
@@ -445,18 +449,14 @@ def tolerant_spice_reader(
             return True
 
     clamps = with_esd_clamps(_Delegate, _create_generic_device, registry)
-    rf_mos = with_rf_mos_classes(clamps, deck_file, mos_parameters)
-    delegate = with_card_names(rf_mos) if card_names else rf_mos
+    rf_mos = with_rf_mos_classes(clamps, deck_file)
+    delegate = with_card_names(rf_mos, mos_modes) if card_names else rf_mos
     return kdb.NetlistSpiceReader(delegate())
 
 
 def _converted_call_names(declared: dict[str, Any], deck_file: str) -> set[str]:
-    """Upper-cased callees the runset's own reader is known to turn into
-    devices, which the unresolved-call scan therefore must not report: the
-    classes either side declares plus the deck's ``DEVICE_LIST``.
-
-    The IHP readers convert no ``X`` card (issues #7836, #9437): declaring a
-    class cannot prove a call to it survived, so nothing is exempt."""
+    """Exempt declared classes and DEVICE_LIST from the unresolved-call scan.
+    IHP readers convert no X cards, so nothing is exempt (#7836, #9437)."""
     if is_sg13g2_runset(deck_file):
         return set()
     from .lvs_runset import _deck_device_list

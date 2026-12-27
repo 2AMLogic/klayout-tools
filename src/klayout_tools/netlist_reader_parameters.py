@@ -175,25 +175,3 @@ def reader_parameter_error(card: str) -> str | None:
     if not last.strip():
         return "supply a value for each device parameter"
     return _comparison_error(last)
-
-
-def reader_parameters_complete(card: str) -> bool:
-    """Whether the native reader's value forms cover every assignment in full.
-
-    A reader can accept a card while discarding trailing expression text,
-    for example ``ng={1}*2``. Such a parse cannot prove card equality.
-    Use the same quote, group and comment boundaries as the pre-read check.
-    """
-    if "=" not in card or _PLAIN_CARD.fullmatch(card):
-        return True
-    try:
-        _, *values = _split_assignments(card)
-    except ValueError:
-        return False
-    if not values:
-        return True
-    for part in values[:-1]:
-        fields = part.rsplit(None, 1)
-        if len(fields) != 2 or _VALUE.fullmatch(fields[0].strip()) is None:
-            return False
-    return _VALUE.fullmatch(values[-1].strip()) is not None
