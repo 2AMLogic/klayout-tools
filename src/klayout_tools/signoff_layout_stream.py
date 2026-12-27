@@ -47,6 +47,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from typing import Any
 
+from . import signoff_check_members as check_members
 from ._provenance import INPUT_ROLE_LAYOUT
 from .signoff_base import _citation_label
 from .signoff_details import _citation_pointer
@@ -98,7 +99,8 @@ def collecting(sinks: _Sinks, item_id: int, partition: str) -> Iterator[None]:
     :func:`recorded` files what that row resolves under its own sink."""
     token = _COLLECTING.set((sinks, item_id, partition))
     try:
-        yield
+        with check_members.row(item_id, partition):
+            yield
     finally:
         _COLLECTING.reset(token)
 
@@ -107,6 +109,7 @@ def recorded(resolution: dict[str, Any]) -> dict[str, Any]:
     """``resolution`` unchanged, appended to the sink of the row being graded
     when it is one this check reads -- called once, at the end of
     ``_resolve_evidence``, whichever item or citation shape resolved it."""
+    check_members.resolved(resolution)  # issue #11186
     active = _COLLECTING.get()
     if active is not None:
         sinks, item_id, partition = active

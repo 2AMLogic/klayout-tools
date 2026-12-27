@@ -194,7 +194,8 @@ def test_candidates_block_opens_each_repair_pass_and_only_those(
 
     assert len(opens) == passes
     assert lines.count("check_antennas -verbose") == passes
-    assert lines.count("check_antennas") == 1  # the post-repair count
+    # The post-repair count, the only check that writes a report (#11119).
+    assert sum(line.startswith("check_antennas -report_file ") for line in lines) == 1
     assert sum(line.startswith("repair_antennas ") for line in lines) == passes
     for pass_index, open_line in enumerate(opens, start=1):
         assert lines[open_line : open_line + 6] == [

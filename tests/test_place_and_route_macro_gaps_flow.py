@@ -37,6 +37,7 @@ from test_place_and_route_macro_gaps import (
     _macro,
     _stack,
 )
+from test_place_and_route_power_connections import _probe_stdout
 from test_place_and_route_resume import _record_stage_runs
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
@@ -59,7 +60,9 @@ def _stack_request(tmp_path, monkeypatch, **overrides):
     )
 
 
-def _answer_probe(monkeypatch, engine_lines="", pin_nets=None, returncode=0):
+def _answer_probe(
+    monkeypatch, engine_lines="", pin_nets=None, returncode=0, *, floorplan_stdout=""
+):
     """Wrap the installed engine stub the way the real engine behaves.
 
     The pin gap probe's own run prints ``engine_lines`` and exits
@@ -82,7 +85,10 @@ def _answer_probe(monkeypatch, engine_lines="", pin_nets=None, returncode=0):
             opened = next(line for line in lines if line.startswith("set klt_pin_nets"))
             path = re.sub(r"\\(.)", r"\1", opened.split()[3])
             Path(path).write_text(pin_nets, encoding="utf-8")
-        return inner(cmd, **kwargs)
+        completed = inner(cmd, **kwargs)
+        if stage == "floorplan":
+            completed.stdout += floorplan_stdout
+        return completed
 
     patch_openroad_run(monkeypatch, run)
     return scripts
@@ -173,13 +179,18 @@ def test_a_probe_the_engine_rejects_costs_the_measurement_not_the_stage(
 def test_a_probe_that_ends_the_engine_leaves_the_flow_running(tmp_path, monkeypatch):
     """Issue #11124: a CRITICAL exits OpenROAD past the script's `catch`."""
     request_path = _stack_request(
-        tmp_path, monkeypatch, target_stage="place", outputs={"dir": "artifacts"}
+        tmp_path,
+        monkeypatch,
+        target_stage="place",
+        outputs={"dir": "artifacts"},
+        power={"preset": "sky130hd", "require_connected_supplies": True},
     )
     _stub_openroad_success(monkeypatch)
     scripts = _answer_probe(
         monkeypatch,
         f"KLT_MACRO_GAP_WIRED 0 0 32\nKLT_MACRO_GAP_WIRED 0 1 32\n{_ORD_2008}\n",
         returncode=1,
+        floorplan_stdout=_probe_stdout(0),
     )
 
     report = run_place_and_route(request_path)
@@ -195,6 +206,9 @@ def test_a_probe_that_ends_the_engine_leaves_the_flow_running(tmp_path, monkeypa
     checkpoint = tmp_path / "artifacts" / "gcd_floorplan.odb"
     assert checkpoint.read_text() == "fake odb checkpoint\n"
     assert scripts["place"][0] == f"read_db {checkpoint}"
+    supplies = {"count": 0, "sample": [], "reason": None}
+    assert report["power"]["unconnected_supplies"] == supplies
+    assert report["power"]["crossed_supplies"] == supplies
     block = report["stages"][0]["macro_pin_gaps"]
     assert block["status"] == "unmeasured"
     assert block["reason"] == (
@@ -214,7 +228,29 @@ def test_a_probe_that_ends_the_engine_leaves_the_flow_running(tmp_path, monkeypa
 
     assert ran == []
     assert resumed["stages"][0]["macro_pin_gaps"] == block
+    assert resumed["power"]["unconnected_supplies"] == supplies
+    assert resumed["power"]["crossed_supplies"] == supplies
     assert warning in resumed["warnings"]
+
+
+def test_required_supply_check_runs_before_the_gap_probe(tmp_path, monkeypatch):
+    request_path = _stack_request(
+        tmp_path,
+        monkeypatch,
+        target_stage="floorplan",
+        power={"preset": "sky130hd", "require_connected_supplies": True},
+    )
+    _stub_openroad_success(monkeypatch)
+    scripts = _answer_probe(
+        monkeypatch, floorplan_stdout=_probe_stdout(1, ["u0/VDDMAC"])
+    )
+
+    with pytest.raises(
+        PlaceAndRouteError, match=r"require_connected_supplies: .*u0/VDDMAC"
+    ):
+        run_place_and_route(request_path)
+
+    assert list(scripts) == ["floorplan"]
 
 
 def test_a_macro_with_no_pin_on_an_edge_launches_no_probe(tmp_path, monkeypatch):
