@@ -5,13 +5,14 @@ released macro output from a 0 or 1, and drift in files only Yosys discovers.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
 from klayout_tools import equiv
 from klayout_tools.equiv_opaque_decode import is_register, mux_defined
-from test_equiv_opaque_cut import _SEQ, _commit, _request, needs_yosys
+from test_equiv_opaque_cut import _SEQ, _commit, _request, _stage1_script, needs_yosys
 from test_synthesize_equiv_gate import _write
 
 _CLOCKED_OUTPUT = "    y <= q;\n"
@@ -32,6 +33,35 @@ def _run(tmp_path: Path, rtl: str, gate_rtl: str | None = None) -> dict:
 def _assert_refused(tmp_path: Path, match: str, rtl: str, gate_rtl: str) -> None:
     with pytest.raises(equiv.EquivError, match=match):
         _run(tmp_path, rtl, gate_rtl)
+    assert not _stage1_script(tmp_path).exists()
+
+
+@needs_yosys
+@pytest.mark.parametrize(
+    ("mode_port", "mode_body", "diagnostic"),
+    [
+        ("", "wire mode = d[0];", "gold declares port 'mode', which gate does not"),
+        (
+            "input wire [1:0] mode, ",
+            "",
+            "port 'mode' is 1 bit wide on gold but 2 on gate",
+        ),
+        (
+            "output wire mode, ",
+            "assign mode = d[0];",
+            "port 'mode' is an input on gold but an output on gate",
+        ),
+    ],
+    ids=["missing", "width", "direction"],
+)
+def test_the_cut_requires_matching_top_level_ports(
+    tmp_path, mode_port, mode_body, diagnostic
+):
+    rtl = _SEQ.replace(".A(r)", ".A({4{mode}})")
+    gold_rtl = rtl.replace("input wire clk,", "input wire mode, input wire clk,")
+    gate_rtl = rtl.replace("input wire clk,", f"{mode_port}input wire clk,")
+    gate_rtl = gate_rtl.replace("wire [3:0] q;", f"wire [3:0] q; {mode_body}")
+    _assert_refused(tmp_path, f"top-level interface: {diagnostic}", gold_rtl, gate_rtl)
 
 
 @needs_yosys
@@ -76,6 +106,35 @@ def test_the_released_value_is_followed_to_a_macro_input(tmp_path):
 
 
 @needs_yosys
+def test_a_released_bit_through_feedback_can_change_the_macro_state(tmp_path):
+    rtl = _design("y <= {4{q[1]}};")
+    gold = rtl.replace(".A(r)", ".A({3'b0, (q[0] | ~q[0])})")
+    gate = rtl.replace(".A(r)", ".A(4'b0001)")
+    _assert_refused(
+        tmp_path, "macro output reaches input 'A' bit 0 through logic", gold, gate
+    )
+
+
+@needs_yosys
+def test_identical_direct_feedback_accepts_a_wire_alias(tmp_path):
+    gold = _SEQ.replace(".A(r)", ".A({r[3:1], q[0]})")
+    gate = gold.replace("q[0]}", "feedback}").replace(
+        "wire [3:0] q;", "wire [3:0] q; wire feedback = q[0];"
+    )
+    assert _run(tmp_path, gold, gate)["status"] == "equivalent"
+
+
+@needs_yosys
+@pytest.mark.parametrize("pin", ["r[0]", "q[1]"], ids=["no-feedback", "swapped-bit"])
+def test_direct_feedback_must_connect_the_same_output_bit(tmp_path, pin):
+    gold = _SEQ.replace(".A(r)", ".A({r[3:1], q[0]})")
+    gate = gold.replace("q[0]}", f"{pin}}}")
+    _assert_refused(
+        tmp_path, "input 'A' bit 0 has different direct feedback", gold, gate
+    )
+
+
+@needs_yosys
 @pytest.mark.parametrize(
     "body",
     [
@@ -111,6 +170,52 @@ def test_check_reports_a_changed_header_that_only_yosys_discovered(tmp_path):
     assert checked["status"] == "drifted"
     drifted = [check["field"] for check in checked["checks"] if not check["match"]]
     assert drifted == ["provenance.input.opaque_cut_inputs[width.vh]"]
+
+
+@needs_yosys
+def test_check_binds_discovered_headers_to_the_current_source_paths(tmp_path):
+    _write(tmp_path / "layout_cfg.vh", "`define MACRO_ARG r\n")
+    gate = '`include "layout_cfg.vh"\n' + _SEQ.replace(".A(r)", ".A(`MACRO_ARG)")
+    request = _request(tmp_path, gate_rtl=gate, opaque_cut="u_sram")
+    report = equiv.run_equiv(request)
+    assert report["status"] == "equivalent"
+    committed = _commit(tmp_path, report)
+
+    # A complete copy keeps the binding relative to its request directory.
+    copied = tmp_path / "checkout"
+    copied.mkdir()
+    for path in (*tmp_path.glob("*.v"), tmp_path / "layout_cfg.vh", Path(request)):
+        (copied / path.name).write_bytes(path.read_bytes())
+    assert equiv.check_equiv_report(committed, str(copied / "eq.json"))["status"] == (
+        "match"
+    )
+
+    # Moving only the gate source can pick up a different neighboring header.
+    _write(copied / "layout_cfg.vh", "`define MACRO_ARG ~r\n")
+    spec = json.loads(Path(request).read_text())
+    spec["gate"]["sources"] = ["checkout/gate.v"]
+    Path(request).write_text(json.dumps(spec))
+    checked = equiv.check_equiv_report(committed, request)
+    assert checked["status"] == "drifted"
+    assert [entry["field"] for entry in checked["checks"] if not entry["match"]] == [
+        "provenance.input.opaque_cut_input_roots"
+    ]
+    assert equiv.run_equiv(request)["status"] == "counterexample"
+
+
+@needs_yosys
+def test_check_requires_the_recorded_roots_when_the_report_lists_dependencies(tmp_path):
+    _write(tmp_path / "layout_cfg.vh", "`define MACRO_ARG r\n")
+    rtl = '`include "layout_cfg.vh"\n' + _SEQ.replace(".A(r)", ".A(`MACRO_ARG)")
+    request = _request(tmp_path, rtl=rtl, opaque_cut="u_sram")
+    report = equiv.run_equiv(request)
+    del report["provenance"]["input"]["opaque_cut_input_roots"]
+    checked = equiv.check_equiv_report(_commit(tmp_path, report), request)
+
+    assert checked["status"] == "drifted"
+    assert [entry["field"] for entry in checked["checks"] if not entry["match"]] == [
+        "provenance.input.opaque_cut_input_roots"
+    ]
 
 
 @pytest.mark.parametrize(

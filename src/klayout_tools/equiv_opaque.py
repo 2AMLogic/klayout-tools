@@ -36,7 +36,6 @@ from .equiv_opaque_sources import (
     check_declarations,
     frontend_error,
     probe_reads,
-    recorded_input_checks,
 )
 from .equiv_yosys import (
     OPAQUE_CUT_READY,
@@ -145,7 +144,7 @@ class CutPlan(dict[str, Any]):
 
 
 def opaque_cut_checks(
-    committed: dict[str, Any], request_doc: dict[str, Any], request_dir: str = "."
+    committed: dict[str, Any], request_doc: dict[str, Any]
 ) -> list[dict[str, Any]]:
     """The cheap-mode ``checks[]`` entries for the cut (issue #10869):
     ``gold.opaque_cut`` and ``gate.opaque_cut``, each the committed report's
@@ -158,12 +157,10 @@ def opaque_cut_checks(
     request without ``opaque_cut`` keeps its payload unchanged; a value on
     only one side reports ``drifted`` naming ``<side>.opaque_cut``. An
     explicit ``null`` is a value, not an omission: a run would reject it.
-    The files only Yosys could discover (:func:`recorded_input_checks`) come
-    first.
     """
     selected = request_doc.get("opaque_cut")
     given = "opaque_cut" in request_doc
-    checks = recorded_input_checks(committed, request_dir)
+    checks = []
     for label in ("gold", "gate"):
         recorded = get_path(committed, (label, "opaque_cut"))
         if recorded is None and not given:

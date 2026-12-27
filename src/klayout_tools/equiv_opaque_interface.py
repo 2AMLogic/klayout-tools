@@ -1,19 +1,9 @@
 """What the ``klt equiv`` opaque cut's instance elaborates to on each side, and
 whether the two sides match (issue #10869).
 
-The cut assumes the same macro on both sides and compares the instance's pins,
-so a match has to be established on what is *elaborated*, not on what the
-blackbox declares by default: a dependent parameter default, the width of a
-parameter or port that follows an override, and a pin left open are all
-invisible in the declaration. Equality that cannot be established is refused.
-
-:func:`read_side` reads one side from the planning pass's design dumps (JSON
-for structure and RTLIL for parameter values). The elaborated parameter wires
-supply signedness. :func:`read_elaboration` replaces the declared ports and
-parameters with those of the module derived from the instance's own parameter
-values. :func:`matching_interface` compares the two sides.
-
-The Yosys runs themselves are handled by ``equiv_opaque``.
+The planning pass reads ports and connections from JSON and parameter values
+from RTLIL. A parameter probe supplies the instance's effective widths and
+parameter types. The proof requires matching elaborated interfaces.
 """
 
 from __future__ import annotations
@@ -26,8 +16,10 @@ from typing import Any
 from .equiv_errors import EquivError
 from .equiv_opaque_parameters import CUT_FIELD, rtlil_parameters
 from .equiv_opaque_pins import (
+    Feedback,
     check_drivers,
     check_released,
+    match_feedback,
     match_outputs,
     match_pins,
     pin_states,
@@ -55,12 +47,15 @@ class Interface:
     declared: dict[str, int]
     #: ``{port: (direction, width)}`` at the instance's parameter values.
     ports: dict[str, tuple[str, int]]
+    #: The top-level interface after applying any request port map.
+    top_ports: dict[str, tuple[str, int]]
     #: ``{parameter: RTLIL value}`` at the instance's parameter values.
     parameters: dict[str, str]
     #: Drive states for each port bit, over the declared width.
     pins: dict[str, tuple[str, ...]]
     #: The same states for each bit of the design's own outputs.
     outputs: dict[str, tuple[str, ...]]
+    feedback: Feedback
     #: The instance's RTLIL cell (header and parameter lines) when it sets
     #: or declares parameters and needs a type-preserving probe, else empty.
     probe: tuple[str, ...]
@@ -127,10 +122,11 @@ def read_side(
     _refuse_wider(instance, label, module, declared, _widths(connections))
     check_drivers(top_module, instance, ports, connections, label)
     opaque = frozenset(n for n in modules if _blackbox_ports(modules, n) is not None)
-    check_released(top_module, instance, ports, connections, opaque, label)
+    feedback = check_released(top_module, instance, ports, opaque, label)
+    top_ports = top_module.get("ports", {})
     outputs = {
         name: port["bits"]
-        for name, port in top_module.get("ports", {}).items()
+        for name, port in top_ports.items()
         if port["direction"] != "input"
     }
     rtlil = _load_text(rtlil_path, label)
@@ -141,9 +137,11 @@ def read_side(
         module=module,
         declared=declared,
         ports=_port_shapes(ports),
+        top_ports=_port_shapes(top_ports),
         parameters=parameters,
         pins=pin_states(top_module, connections, declared, opaque),
         outputs=pin_states(top_module, outputs, _widths(outputs), opaque),
+        feedback=feedback,
         probe=block if len(block) > 1 or parameters else (),
         from_verilog=VERILOG_ATTRIBUTE in modules[module]["attributes"],
         declared_indices=_port_indices(ports),
@@ -226,9 +224,10 @@ def matching_interface(
     would simply pair the same-named exposed bits that happen to line up.
     """
     gold, gate = interfaces["gold"], interfaces["gate"]
+    where = f"{CUT_FIELD} '{instance}'"
     if gold.module != gate.module:
         raise EquivError(
-            f"{CUT_FIELD} '{instance}': gold instantiates '{gold.module}' "
+            f"{where}: gold instantiates '{gold.module}' "
             f"but gate instantiates '{gate.module}' -- the cut assumes the "
             "same macro on both sides"
         )
@@ -236,25 +235,24 @@ def matching_interface(
         for name, (direction, _) in sorted(side.ports.items()):
             if direction not in _SUPPORTED_DIRECTIONS:
                 raise EquivError(
-                    f"{CUT_FIELD} '{instance}': {direction} port '{name}' on "
+                    f"{where}: {direction} port '{name}' on "
                     f"{label} ('{gold.module}') -- the cut supports input and "
                     "output ports only"
                 )
-    _match_ports(instance, gold.ports, gate.ports)
+    _match_ports(where, gold.ports, gate.ports)
+    _match_ports(f"{where}: top-level interface", gold.top_ports, gate.top_ports)
     if gold.declared != gate.declared:
-        raise EquivError(
-            f"{CUT_FIELD} '{instance}': the default widths exposed on gold "
-            "and gate differ"
-        )
+        raise EquivError(f"{where}: the default widths exposed on gold and gate differ")
     _match_parameters(instance, gold, gate)
     _match_indices(instance, gold, gate)
+    match_feedback(instance, gold.feedback, gate.feedback)
     match_pins(instance, gold.ports, gold.pins, gate.pins)
     match_outputs(instance, gold.outputs, gate.outputs)
     return gold.ports
 
 
 def _match_ports(
-    instance: str,
+    where: str,
     gold: dict[str, tuple[str, int]],
     gate: dict[str, tuple[str, int]],
 ) -> None:
@@ -262,12 +260,11 @@ def _match_ports(
         if name not in gold or name not in gate:
             present, absent = ("gate", "gold") if name in gate else ("gold", "gate")
             raise EquivError(
-                f"{CUT_FIELD} '{instance}': {present} declares port '{name}', "
-                f"which {absent} does not"
+                f"{where}: {present} declares port '{name}', which {absent} does not"
             )
         difference = _port_difference(name, gold[name], gate[name])
         if difference:
-            raise EquivError(f"{CUT_FIELD} '{instance}': {difference}")
+            raise EquivError(f"{where}: {difference}")
 
 
 def _match_parameters(instance: str, gold: Interface, gate: Interface) -> None:

@@ -22,6 +22,14 @@ from .equiv_opaque_parameters import CUT_FIELD, check_parameter_declarations
 VERILOG_ATTRIBUTE = "klt_opaque_cut_verilog"
 #: ``provenance.input`` key listing the files a cut read beyond the request's.
 _INPUTS_KEY = "opaque_cut_inputs"
+_ROOTS_KEY = "opaque_cut_input_roots"
+_ROOT_FIELDS = (
+    "sources",
+    "blackbox_verilog",
+    "blackbox_liberty",
+    "liberty",
+    "liberty_fallback",
+)
 _PP_START = "-- Verilog code after preprocessor --\n"
 _PP_END = "-- END OF DUMP --\n"
 _AST_MODULE = re.compile(r"^    AST_MODULE <[^\n]*> str='(?:\$abstract)?\\([^'\n]+)'")
@@ -173,29 +181,31 @@ class PlanningInputs:
 
     def __init__(self, sides: dict[str, dict[str, Any]], work_dir: str) -> None:
         self.work_dir = Path(work_dir)
-        paths: set[Path] = set()
-        for side in sides.values():
-            for key in ("sources", "blackbox_verilog", "blackbox_liberty"):
-                paths.update(Path(p) for p in side.get(key, ()))
-            for key in ("liberty", "liberty_fallback"):
-                if side.get(key):
-                    paths.add(Path(side[key]))
-        self.declared = frozenset(p.absolute() for p in paths)
-        self.states = {p: _file_state(p) for p in paths}
+        self.roots = _root_files(sides)
+        self.declared = frozenset(
+            Path(path).absolute()
+            for fields in self.roots.values()
+            for paths in fields.values()
+            for path in paths
+        )
+        self.states = {p: _file_state(p) for p in self.declared}
 
-    def provenance(self, request_dir: str) -> dict[str, list[dict[str, str | None]]]:
-        """Digests of the included headers and data files Yosys opened, which
-        no request field names, so cheap ``--check`` can re-hash them. Paths
-        are relative to the request, to survive a moved checkout."""
+    def provenance(self, request_dir: str) -> dict[str, Any]:
+        """Pin discovered inputs and the request file selection that led to them."""
         found = [
             {
                 "path": os.path.relpath(path, request_dir),
                 "content_hash": content_hash(str(path)),
             }
             for path in sorted(self.states)
-            if path.absolute() not in self.declared
+            if path not in self.declared
         ]
-        return {_INPUTS_KEY: found} if found else {}
+        if not found:
+            return {}
+        return {
+            _INPUTS_KEY: found,
+            _ROOTS_KEY: _root_manifest(self.roots, request_dir),
+        }
 
     def _external_inputs(self, name: str) -> set[Path]:
         try:
@@ -240,17 +250,58 @@ class PlanningInputs:
                 )
 
 
+def _root_files(sides: dict[str, dict[str, Any]]) -> dict[str, dict[str, list[str]]]:
+    return {
+        label: {
+            field: value if isinstance(value, list) else [value]
+            for field in _ROOT_FIELDS
+            if (value := side.get(field))
+        }
+        for label, side in sides.items()
+    }
+
+
+def _root_manifest(
+    roots: dict[str, dict[str, list[str]]], request_dir: str
+) -> dict[str, dict[str, list[dict[str, str | None]]]]:
+    # Keep side, order and the file at each location. A content hash over the
+    # union of sources would also match a swapped file or a relocated source.
+    return {
+        label: {
+            field: [
+                {
+                    "path": os.path.relpath(path, request_dir),
+                    "content_hash": content_hash(path),
+                }
+                for path in paths
+            ]
+            for field, paths in fields.items()
+        }
+        for label, fields in roots.items()
+    }
+
+
 def recorded_input_checks(
-    committed: dict[str, Any], request_dir: str
+    committed: dict[str, Any], sides: dict[str, dict[str, Any]], request_dir: str
 ) -> list[dict[str, Any]]:
-    """One cheap-mode entry per file :meth:`PlanningInputs.provenance` recorded;
-    a file that has since gone reads as drift (``actual: null``)."""
+    """Rehash discovered inputs only as evidence for the recorded source selection."""
     checks = []
     for entry in get_path(committed, ("provenance", "input", _INPUTS_KEY)) or []:
         path = os.path.join(request_dir, str(entry.get("path")))
         actual = content_hash(path) if os.path.isfile(path) else None
         field = f"provenance.input.{_INPUTS_KEY}[{entry.get('path')}]"
         checks.append(hash_check(field, entry.get("content_hash"), actual))
+    if checks:
+        expected = get_path(committed, ("provenance", "input", _ROOTS_KEY))
+        actual_roots = _root_manifest(_root_files(sides), request_dir)
+        checks.append(
+            {
+                "field": f"provenance.input.{_ROOTS_KEY}",
+                "expected": expected,
+                "actual": actual_roots,
+                "match": expected == actual_roots,
+            }
+        )
     return checks
 
 

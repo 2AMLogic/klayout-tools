@@ -1329,6 +1329,8 @@ constructed, so none of them can end `"equivalent"`:
   no `default`, but a memory without a full initial value reads as unknown;
 - the same holds for every bit of the design's own outputs, which the proof
   compares beside the macro inputs;
+- after applying `port_map`, the flattened designs differ in a top-level port
+  name, direction or width. The proof pairs these ports by name;
 - logic fed by a macro output could turn a released (`z`) or unknown value
   into a result that neither 0 nor 1 gives (see "What a macro output may be"
   below);
@@ -1357,14 +1359,16 @@ macro output, through logic and registers, and refuses the cut if it reaches:
 - the condition of a procedural `if` or `case`;
 - the index of a variable bit-write;
 - a memory write address or enable, or a memory control;
-- a flip-flop or latch clock, enable, reset or set.
+- a flip-flop or latch clock, enable, reset or set;
+- an input of the selected macro through logic. The macro can use an unknown
+  input to make a decision that changes a different, fully defined output.
+  Direct wire feedback is supported when the same input bit connects to the
+  same macro output bit on both sides, including through wire aliases.
 
-Logic and arithmetic operators, `==`, `!=`, `?:`, variable reads and data
-paths are accepted. With only those, an unknown stays unknown, so the two
-sides cannot show two different defined values. What the cut does **not**
-compare is *where* a value is unknown: for a released `q`, `q | ~q` is `x`
-while `1'b1` is `1`, and the two are reported `"equivalent"`, as they are for
-a top-level input in any two-state proof.
+On paths to the design outputs, logic and arithmetic operators, `==`, `!=`,
+`?:`, and variable reads are accepted. The proof compares defined binary
+values. For a released `q`, `q | ~q` is `x` while `1'b1` is `1`, so a
+two-state proof can report them `"equivalent"`.
 
 The value itself must be a non-empty instance name made of simple
 identifiers joined by `.`; anything else (a wildcard, a leading or trailing
@@ -1384,9 +1388,14 @@ against the saved report. Files that no request field names (included headers,
 memory images) are listed in `provenance.input.opaque_cut_inputs` as
 `{path, content_hash}`, with the path relative to the request's directory, and
 cheap `--check` re-hashes each one as
-`provenance.input.opaque_cut_inputs[<path>]`. The planner's scripts, logs
-and design dumps are written to a temporary directory inside the proof
-attempt and removed afterwards. What stays is the checked
+`provenance.input.opaque_cut_inputs[<path>]`. `opaque_cut_input_roots` binds
+those dependencies to the ordered request files for each side, with their
+request-relative paths and hashes. Moving a source to a different directory
+can change which header Yosys opens even when the source bytes stay the same.
+Cheap `--check` reports drift when this binding is missing or differs. A
+fresh run resolves the dependencies from the current inputs. The planner
+writes its scripts, logs and design dumps to a temporary directory inside
+the proof attempt and removes them afterward. What stays is the checked
 design of each side, `equiv_opaque_cut_ready_{gold,gate}_<digest>.il`, which
 stage 1, stage 2 and the transition check all read. It is named by its
 content. Proof scripts read the designs from the attempt that prepared them.

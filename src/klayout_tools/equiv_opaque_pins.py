@@ -93,6 +93,7 @@ def _top_inputs(top_module: dict[str, Any]) -> Iterator[Any]:
 
 
 _Cell = tuple[str, list[Any], list[Any]]
+Feedback = dict[tuple[str, int], tuple[str, int]]
 
 
 def pin_states(
@@ -347,14 +348,14 @@ def check_released(
     top_module: dict[str, Any],
     instance: str,
     ports: dict[str, Any],
-    connections: dict[str, list[Any]],
     opaque: frozenset[str],
     label: str,
-) -> None:
-    """The proof shares each macro output as a 0 or 1, but a macro may release
-    it (``z``) or leave it unknown. Refuse logic fed by one that would then
-    give a result no 0 or 1 gives (:func:`deciding_ports`); elsewhere the
-    value only stays unknown, so the sides never differ in two defined values.
+) -> Feedback:
+    """Refuse observable X/Z decisions and record direct output-to-input wires.
+
+    The cut shares binary values, but the real macro can observe X/Z on its
+    inputs and act on those values. Only matching direct feedback preserves
+    those values without requiring a four-state proof of the intervening logic.
     """
     cells = top_module["cells"]
     roots = _wire_sources(list(cells.values()))
@@ -369,15 +370,39 @@ def check_released(
                     bits
                 )
             transparent.append((str(cell["type"]), read, written))
-    released = _downstream(
-        transparent,
-        {
-            roots.get(bit, bit)
-            for name, port in ports.items()
-            if port["direction"] == "output"
-            for bit in connections.get(name, ())
-        },
-    )
+    output_bits = {
+        bit: (name, index)
+        for name, port in ports.items()
+        if port["direction"] == "output"
+        for index, bit in enumerate(resolved[instance].get(name, ()))
+    }
+    released = _downstream(transparent, set(output_bits))
+    _check_released_decisions(cells, resolved, released, instance, label)
+    feedback: Feedback = {}
+    for name, port in sorted(ports.items()):
+        if port["direction"] != "input":
+            continue
+        for index, bit in enumerate(resolved[instance].get(name, ())):
+            if bit in output_bits:
+                feedback[name, index] = output_bits[bit]
+            elif bit in released:
+                raise EquivError(
+                    f"{CUT_FIELD} '{instance}': on {label}, a macro output reaches "
+                    f"input '{name}' bit {index} through logic. The macro may "
+                    "observe a released ('z') or unknown value there, which "
+                    "the two-state proof cannot compare. Use matching direct "
+                    "feedback wiring or remove the cut"
+                )
+    return feedback
+
+
+def _check_released_decisions(
+    cells: dict[str, Any],
+    resolved: dict[str, dict[str, list[Any]]],
+    released: set[Any],
+    instance: str,
+    label: str,
+) -> None:
     for cell_name, cell in cells.items():
         what, decides = deciding_ports(cell_name, cell)
         used = resolved[cell_name]
@@ -389,6 +414,17 @@ def check_released(
                 "unknown macro output can decide it differently from any 0 or "
                 "1, which the two-state proof cannot model. Use logic "
                 "operators, '==' or '?:' on the macro's outputs instead"
+            )
+
+
+def match_feedback(instance: str, gold: Feedback, gate: Feedback) -> None:
+    """A wire feeding back into the macro must preserve the same output bit."""
+    for name, index in sorted(gold.keys() | gate.keys()):
+        if gold.get((name, index)) != gate.get((name, index)):
+            raise EquivError(
+                f"{CUT_FIELD} '{instance}': input '{name}' bit {index} has "
+                "different direct feedback on gold and gate. Connect it to the "
+                "same macro output bit on both sides or remove the cut"
             )
 
 
@@ -436,18 +472,15 @@ def match_outputs(
     gold: dict[str, tuple[str, ...]],
     gate: dict[str, tuple[str, ...]],
 ) -> None:
-    """The same rule for the design's own outputs, which the proof compares
-    beside the macro's inputs. Differing widths are the proof's own error."""
-    for name in sorted(gold.keys() | gate.keys()):
-        for label, side in (("gold", gold), ("gate", gate)):
-            for bit, state in enumerate(side.get(name, ())):
-                where = f"{CUT_FIELD} '{instance}': design output '{name}' bit {bit}"
-                _refuse_undefined(where, label, state)
-        states = zip(gold.get(name, ()), gate.get(name, ()), strict=False)
+    """Check drives on the top-level outputs after matching both interfaces."""
+    for name in sorted(gold):
+        states = zip(gold[name], gate[name], strict=True)
         for bit, (gold_state, gate_state) in enumerate(states):
+            where = f"{CUT_FIELD} '{instance}': design output '{name}' bit {bit}"
+            _refuse_undefined(where, "gold", gold_state)
+            _refuse_undefined(where, "gate", gate_state)
             if gold_state != gate_state:
                 raise EquivError(
-                    f"{CUT_FIELD} '{instance}': design output '{name}' bit {bit} "
-                    f"is {gold_state} on gold but {gate_state} on gate -- the cut "
-                    "cannot compare an open or x bit with a driven one"
+                    f"{where} is {gold_state} on gold but {gate_state} on gate -- "
+                    "the cut cannot compare an open or x bit with a driven one"
                 )

@@ -2640,6 +2640,11 @@ stability statement, concrete precedents, and drift-detection guidance, and
     present **only** when Yosys opened a file no request field names (an
     included header, a memory image): an array of `{path, content_hash}`, the
     path relative to the request's directory. Cheap `--check` re-hashes each.
+  - `opaque_cut_input_roots` (present with `opaque_cut_inputs`) — maps `gold`
+    and `gate` to their resolved request file fields, each an ordered array of
+    `{path, content_hash}` with request-relative paths. Cheap `--check`
+    reports drift if this binding is missing or differs, since a changed
+    source path can resolve a different dependency.
 
 Fields that can't be resolved are `null` per the envelope convention — never
 silently fabricated. The block is built once in
