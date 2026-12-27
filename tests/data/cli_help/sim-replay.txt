@@ -1,0 +1,16 @@
+Compare two saved `klt sim --format json` Monte Carlo reports sample by
+sample. Samples are paired by corner and sample index and their seeds must be
+equal; each measurement must then agree within a declared absolute tolerance.
+Runs no simulation. Exit 0 pass, 3 fail, 4 inconclusive, 1 could not compare.
+See docs/cli/sim-replay.md.
+
+positional arguments:
+  report_a first klt sim report JSON (plain or gzipped)
+  report_b second klt sim report JSON (plain or gzipped)
+
+options:
+  -h, --help show this help message and exit
+  --tolerance X absolute tolerance for every measurement; 0 means exact equality
+  --measurement-tolerance NAME=X absolute tolerance of one measurement (repeatable); overrides --tolerance
+  --measurement NAME measurement to compare (repeatable; default: every one either report samples)
+  --format {text,json} output format (default: text)

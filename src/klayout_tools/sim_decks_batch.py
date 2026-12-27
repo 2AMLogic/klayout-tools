@@ -37,6 +37,7 @@ from . import (
     sim_batch_async,
     sim_batch_plan,
     sim_batch_verified_input,
+    sim_deck_init_provenance,
     sim_decks,
     sim_decks_pool_width,
     sim_decks_resume,
@@ -157,6 +158,7 @@ def assess_deck_list(
         check_budget_ceiling=check_budget_ceiling,
     )
     sim_batch._assess_deck_support(request, config)
+    sim_deck_init_provenance.from_config(request, config)
     slices = balanced_slices(config, units)
     # Ceiling and memory policy are common to all slices. Match the receipt:
     # take the first slice with the greatest job_bound_s. Adding startup slack
@@ -280,6 +282,7 @@ def _prepare_decks_batch(
         for_launch=True,
     )
     sim_batch._assess_deck_support(request, config)
+    sim_deck_init_provenance.from_config(request, config)
     job_ceiling = sim_batch_plan.plan_deck_job(config, units, request=request)
     expected = sim_decks_resume.tracked_source_digests()
     spec = sim_batch.BatchJobSpec(
@@ -306,6 +309,20 @@ def _prepare_decks_batch(
     return config, spec, job_ceiling
 
 
+def prelaunch_diagnostics_field(
+    request: dict[str, Any], config: sim_batch.BatchConfig
+) -> dict[str, Any]:
+    """:func:`sim_batch_plan.prelaunch_diagnostics_field` for a deck list, whose
+    ``--dry-run`` report and ``--submit-only`` payload also carry the
+    init-recording gap finding (issue #11353), a warning under ``enforce``
+    too. Still empty when there is nothing to report."""
+    field = sim_batch_plan.prelaunch_diagnostics_field(config)
+    gap = sim_deck_init_provenance.from_config(request, config)
+    if gap is None:
+        return field
+    return {"diagnostics": [*field.get("diagnostics", []), gap]}
+
+
 def dry_run_fields(
     request: dict[str, Any],
     config: sim_batch.BatchConfig,
@@ -314,11 +331,11 @@ def dry_run_fields(
     """The top-level fields a deck-list ``--dry-run --backend batch`` report
     adds once its batch preflight resolved: the whole-job-ceiling assessment
     that preflight made, as ``--submit-only`` reports it (issue #10488), the
-    pre-launch ``warn`` feature diagnostic, when there is one (#9040), and the
-    ``batch`` object every dry run carries -- the resolved ``capacity``
-    (issue #10198) and an explicit launch limit, as the corner dry run
-    reports them."""
-    return sim_batch_plan.prelaunch_diagnostics_field(config) | {
+    pre-launch ``warn`` feature diagnostic, when there is one (#9040), the
+    deck-list init-recording gap likewise (issue #11353), and the ``batch``
+    object every dry run carries -- the resolved ``capacity`` (issue #10198)
+    and an explicit launch limit, as the corner dry run reports them."""
+    return prelaunch_diagnostics_field(request, config) | {
         "batch": dry_run_batch_fields(request.get("batch") or {}),
         "job_ceiling": job_ceiling,
     }
@@ -353,6 +370,7 @@ def _run_decks_batch(
             outdir=outdir,
             timestamps=timestamps,
             prelaunch=config.feature_diagnostic,
+            prelaunch_init=sim_deck_init_provenance.from_config(request, config),
             policy=request,
             capacity_wait=observed,
         )
@@ -384,4 +402,4 @@ def _submit_decks_batch_only(
         unit_count=len(worker_request[DECKS_FIELD]),
         job_ceiling=job_ceiling,
         artifacts_dir=artifacts_dir,
-    ) | sim_batch_plan.prelaunch_diagnostics_field(config)
+    ) | prelaunch_diagnostics_field(request, config)
