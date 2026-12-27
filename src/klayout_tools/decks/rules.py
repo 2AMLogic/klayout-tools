@@ -10,19 +10,18 @@ back to the DRM section a rule was transcribed from) -- and
 :class:`UnknownDeckError`, the lookup-failure exception :func:`get_deck`/
 :func:`get_layer_names` raise. None of these types reference the
 extraction (``extraction.py``) or parasitics (``parasitics.py``) domains;
-:class:`RuleProvenance` is reused by several extraction dataclasses'
-``provenance``/``nfet_provenance``/``pfet_provenance`` fields, which is why
-``extraction.py`` imports it from here rather than the reverse.
-
-The registry/lookup functions using these types (:func:`get_deck`,
-:func:`get_layer_names`, ...) stay in ``decks/__init__.py``, which re-exports
-every public name below, so ``from klayout_tools.decks import X`` still works.
+``extraction.py`` imports :class:`RuleProvenance` from here for its own
+``provenance`` fields, not the reverse. The lookup functions stay in
+``decks/__init__.py``, which re-exports every public name below, so
+``from klayout_tools.decks import X`` still works.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
+
+from ..drc_operand_spec import OperandSpec
 
 
 @dataclass(frozen=True)
@@ -827,7 +826,7 @@ class DrcRule:
     require_containment: bool = False
     other_layer_selection: str | None = None
     layer_selection: str | None = None
-    region_spec: CompCoverageSpec | TapDistanceSpec | None = None
+    region_spec: CompCoverageSpec | TapDistanceSpec | OperandSpec | None = None
     net_spec: NetSpaceSpec | None = None
     report_escapes: bool = True
     # Issue #4520: how the PDK's own runset treats this rule, surfaced as

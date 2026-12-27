@@ -69,6 +69,20 @@ _TAP_DISTANCE_CHECKS = {"tap_distance"}
 # Two-mask checks (issue #10984), run by `drc_two_mask.run_mask_rule`: they
 # resolve their own layers, and `threshold_dbu` is a spacing in all three.
 _MASK_CHECKS = {"same_mask_space", "diff_mask_space", "mask_split"}
+# Clipped-operand checks (issue #11358), run by `drc_operand.run_operand_rule`
+# on a boolean clip of two or three layers (`DrcRule.region_spec`). The
+# threshold is an enclosure or a spacing in all but `edge_straddle`, an edge
+# difference that reads no distance.
+OPERAND_ENCLOSED = "operand_enclosed"
+EDGE_STRADDLE = "edge_straddle"
+EDGE_LENGTH_SPACE = "edge_length_space"
+OPERAND_SEPARATION = "operand_separation"
+_OPERAND_CHECKS = {
+    OPERAND_ENCLOSED,
+    EDGE_STRADDLE,
+    EDGE_LENGTH_SPACE,
+    OPERAND_SEPARATION,
+}
 
 # Check kinds that do not read ``DrcRule.threshold_dbu`` as a distance:
 # ``--list-rules`` reports ``threshold_um: null`` for these rather than the
@@ -80,6 +94,7 @@ _NON_DISTANCE_CHECKS = (
     | _BOUNDARY_CHECKS
     | _COMP_COVERAGE_CHECKS
     | _TAP_DISTANCE_CHECKS
+    | {EDGE_STRADDLE}
 )
 
 

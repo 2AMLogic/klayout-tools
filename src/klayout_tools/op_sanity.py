@@ -95,6 +95,7 @@ import copy
 import os
 import re
 import subprocess
+import tempfile
 import time
 from collections.abc import Callable
 from typing import Any
@@ -127,6 +128,7 @@ from .sim_errors import DEFAULT_TIMEOUT_S, SimError, lint_timeout_s
 from .sim_param_file import corner_lib_lines, resolve_param_file
 from .sim_request_overrides import with_pdk_root_override
 from .sim_stepping_narration import SIMULATION_ABORTED_RE
+from .sim_supply_waveform import scale_supply_waveforms
 
 #: Bumped only on a non-additive (breaking) change to this command's own
 #: JSON shape -- see docs/json-contract.md.
@@ -1015,6 +1017,7 @@ def _other_corner_entry(
     probe_nodes: Any,
     timeout_s: Any,
     osdi_preload: Any,
+    pdk_root: str | None = None,
 ) -> dict[str, Any]:
     """Bias one additional expanded corner and return its ``corner_margins`` row."""
     from .sim import classify_diagnostics, needs_models_lib
@@ -1028,6 +1031,7 @@ def _other_corner_entry(
         probe_nodes=probe_nodes,
         timeout_s=timeout_s,
         osdi_preload=osdi_preload,
+        pdk_root=pdk_root,
     )
     other_resolved, other_voltages = _parse_op_log(other_log, other_devices)
     other_diagnostics = list(other_launch)
@@ -1178,6 +1182,8 @@ def run_op_sanity(
     point_models_lib = models_lib if sim.needs_models_lib(point) else None
 
     provenance_pdk = resolve_lint_pdk(models)  # issue #5751
+    # The corner's ``$PDK_ROOT``, as the sweep's deck and engine see it (#10629).
+    pdk_root = (provenance_pdk or {}).get("root")
     # Issue #2513: the sweep's OSDI preload must reach this deck too.
     try:
         timeout_s = lint_timeout_s(request, op_lint, DEFAULT_TIMEOUT_S)  # #10405
@@ -1201,6 +1207,7 @@ def run_op_sanity(
         probe_nodes=probe_nodes,
         timeout_s=timeout_s,
         osdi_preload=osdi_preload,
+        pdk_root=pdk_root,
     )
 
     resolved, node_voltages = _parse_op_log(log_text, parsed.devices)
@@ -1325,6 +1332,7 @@ def run_op_sanity(
             probe_nodes=probe_nodes,
             timeout_s=timeout_s,
             osdi_preload=osdi_preload,
+            pdk_root=pdk_root,
         )
         if other_error:
             status = "error"
@@ -1400,34 +1408,25 @@ def _run_op(
     probe_nodes: list[str],
     timeout_s: float,
     osdi_preload: tuple[str, ...] = (),
+    pdk_root: str | None = None,
 ) -> tuple[str, str | None, float, list[dict[str, str]]]:
-    """Run the generated ``.op`` deck through ``ngspice -b``.
-
-    Never raises: a launch failure or a timeout comes back as a
-    ``severity: "error"`` diagnostic and an empty log, so the structural
-    checks still get reported (this module's docstring, "Structural checks
-    never need the simulator"). Mirrors ``sim.py``'s ``_run_corner``
-    invocation pattern -- one short-lived subprocess, killable, engine
-    version scraped from stdout.
-    """
-    import shutil
-    import tempfile
-
-    from .sim import scale_supply_waveforms
-
-    work_dir = tempfile.mkdtemp(prefix="klt-op-sanity-")
-    deck_path = os.path.join(work_dir, "op.cir")
-    log_path = os.path.join(work_dir, "ngspice.log")
+    """Run the generated ``.op`` deck through ``ngspice -b`` as the sweep's
+    corner does (``sim.py``'s ``_run_corner``): ``pdk_root`` is its
+    ``$PDK_ROOT`` (issue #10629). A launch failure or a timeout is a
+    ``severity: "error"`` diagnostic with an empty log, never raised."""
     diagnostics: list[dict[str, str]] = []
     engine_version: str | None = None
     log_text = ""
-
-    try:
+    with tempfile.TemporaryDirectory(
+        prefix="klt-op-sanity-", ignore_cleanup_errors=True
+    ) as work_dir:
+        deck_path = os.path.join(work_dir, "op.cir")
+        log_path = os.path.join(work_dir, "ngspice.log")
         # Issue #3624: a `corners.supply_waveforms` source is rescaled in a
         # per-corner netlist copy (as the sweep does), not `alter`ed.
         try:
             deck_netlist_path, _ = scale_supply_waveforms(
-                netlist_path, netlist_path, work_dir, point
+                netlist_path, netlist_path, work_dir, point, pdk_root
             )
         except SimError as exc:
             raise OpSanityError(str(exc)) from exc
@@ -1447,6 +1446,7 @@ def _run_op(
                 capture_output=True,
                 text=True,
                 timeout=timeout_s,
+                env={**os.environ, "PDK_ROOT": pdk_root} if pdk_root else None,
             )
             engine_version = ngspice_build.engine_version(completed.stdout)
         except subprocess.TimeoutExpired:
@@ -1476,7 +1476,5 @@ def _run_op(
                     log_text = handle.read()
             except OSError:
                 log_text = ""
-    finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
 
     return log_text, engine_version, runtime_s, diagnostics

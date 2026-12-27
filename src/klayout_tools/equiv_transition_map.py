@@ -10,11 +10,18 @@ name that comes from the design rather than from the mapper. Each pair must
 have the same flip-flop type and input ports and compatible ``init`` values,
 and the primary interfaces must be identical. The map is only a hint for the
 SAT proof: a wrong hint fails to prove, it cannot prove something false.
+
+A flattened netlist commonly spells hierarchy with ``/`` where this engine's
+own preparation writes ``.`` (``u_c/q`` vs ``u_c.q``, issue #11218). The map
+is built from the exact names first; only when those leave it unusable is it
+built again with every ``/`` read as ``.``, and only a total one-to-one map
+from that second attempt is used, recorded as such.
 """
 
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from typing import Any
 
 from .equiv_transition_miter import FF_TYPE_RE, Plan, Register
@@ -32,6 +39,12 @@ _UNSUPPORTED_RE = re.compile(
 #: different mapping renumbers.
 _AUTO_COMPONENT_RE = re.compile(r"^_\d+_$")
 
+#: The hierarchy separator a flattened netlist's names commonly carry (P&R
+#: tools write ``u_c/q``), read as this engine's own ``.`` when the exact
+#: names leave the register map unusable (issue #11218).
+_FLAT_SEPARATOR = "/"
+_FLATTEN_SEPARATOR = "."
+
 #: Appended to the incomplete-map reason when the gate holds more registers
 #: than gold (issue #11130): state was added, so naming alone cannot fix it.
 _EXTRA_GATE_REGISTERS_HINT = (
@@ -42,14 +55,21 @@ _EXTRA_GATE_REGISTERS_HINT = (
 )
 
 
-def _stable_keys(module: dict[str, Any]) -> dict[int, set[tuple[str, int]]]:
+def _stable_keys(
+    module: dict[str, Any], *, normalise_separator: bool = False
+) -> dict[int, set[tuple[str, int]]]:
     """``{bit id: {(public stable name, bit index)}}`` for one module. A
     private name, a name with whitespace, or one with an auto-generated
-    component identifies nothing across two netlists."""
+    component identifies nothing across two netlists. With
+    ``normalise_separator``, every ``/`` of a name reads as ``.`` first, so
+    ``u_c/q`` and ``u_c.q`` are one name and the auto-generated-component
+    rule judges the normalised name (``u_c/_34_/q`` identifies nothing)."""
 
     keys: dict[int, set[tuple[str, int]]] = {}
     for name, info in module["netnames"].items():
         unstable = bool(info.get("hide_name")) or name.startswith("$")
+        if normalise_separator:
+            name = name.replace(_FLAT_SEPARATOR, _FLATTEN_SEPARATOR)
         if unstable or name.split() != [name]:
             continue
         if any(_AUTO_COMPONENT_RE.match(part) for part in name.split(".")):
@@ -107,6 +127,17 @@ def _registers(module: dict[str, Any]) -> tuple[list[Register], str | None]:
         elif _UNSUPPORTED_RE.match(kind):
             return [], f"cell {name!r} of type {kind} is not modelled"
     return registers, None
+
+
+def _normalised(registers: list[Register], module: dict[str, Any]) -> list[Register]:
+    """``registers`` keyed by their stable names with every ``/`` read as
+    ``.`` (issue #11218); the cells are unchanged, so only the keys move."""
+
+    keys = _stable_keys(module, normalise_separator=True)
+    return [
+        replace(register, keys=frozenset(keys.get(register.q, ())))
+        for register in registers
+    ]
 
 
 def _grouped(
@@ -231,8 +262,13 @@ def _ports_problem(gold: dict[str, Any], gate: dict[str, Any]) -> str | None:
 
 
 def plan(document: dict[str, Any]) -> Plan | str:
-    """Validate the exported design and return ``(gold, gate, pairs)``, or
-    the reason the pair is unsupported."""
+    """Validate the exported design and return the correspondence plan, or
+    the reason the pair is unsupported. The map comes from the exact stable
+    names; when those leave no usable map it is built once more with every
+    ``/`` of a name read as ``.`` and used only if it is then total and
+    one-to-one (issue #11218). A normalisation that would merge two names of
+    one side makes that attempt ambiguous, so it is refused too and the
+    exact names' own reason stands."""
 
     try:
         gold, gate = document["modules"]["gold"], document["modules"]["gate"]
@@ -246,10 +282,15 @@ def plan(document: dict[str, Any]) -> Plan | str:
     if problem:
         return problem
     pairs = _map_registers(left, right)
+    normalised = False
+    if isinstance(pairs, str):
+        retried = _map_registers(_normalised(left, gold), _normalised(right, gate))
+        if not isinstance(retried, str):
+            pairs, normalised = retried, True
     if isinstance(pairs, str):
         return pairs
     for left_reg, right_reg, label in pairs:
         problem = _pair_problem(label, left_reg, right_reg, *inits)
         if problem:
             return problem
-    return gold, gate, pairs
+    return Plan(gold, gate, pairs, normalised)
