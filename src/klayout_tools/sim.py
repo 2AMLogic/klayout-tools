@@ -2338,9 +2338,8 @@ def _prepare_sim_request(
     )
     # Issue #3035: the same for a `corners.params` name no `.param` declares.
     _validate_param_targets(netlist_path, corner_points)
-    # Issue #10179: per-instance mismatch slopes. After the caller's own names
-    # are checked, each point fans out into its nominal unit plus a +/- pair
-    # per probe -- ordinary `params` points against a rewritten closure copy.
+    # Issue #10179: per-instance mismatch slopes, after the caller's own names
+    # are checked. Each point becomes a nominal unit plus a +/- pair per probe.
     dispatch_netlist_path, corner_points, sensitivity_plan = (
         sim_mismatch_sensitivity.prepare(
             request,
@@ -2353,6 +2352,7 @@ def _prepare_sim_request(
             measurements_spec=measurements_spec,
             library_context=library_context,
             repo_root=repo_root,
+            pdk_root=(provenance_pdk or {}).get("root"),
         )
     )
     # Issue #8279: the same for an XSPICE bridge card wider than ngspice-47 survives.
