@@ -3491,8 +3491,8 @@ def test_count_antenna_violations_defensive_when_markers_missing():
     """`_count_antenna_violations` returns `None` (never `0`) when the
     markers are absent from stdout -- keeps a genuinely missing signal
     distinguishable from a confirmed-zero violation count, mirroring
-    `count_violations`'s own defensive-`0` fallback shape but for a `None`
-    sentinel (this field is nullable, unlike the setup/hold counts)."""
+    `reported_violation_count`'s own `None` for a missing marker pair
+    (the setup/hold counts are nullable the same way, issue #11363)."""
     assert place_and_route._count_antenna_violations("no markers here") is None
 
 

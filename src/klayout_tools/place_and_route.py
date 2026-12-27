@@ -52,7 +52,6 @@ from . import place_and_route_route_overflow as _route_overflow
 from . import place_and_route_split_cuts as _split_cuts  # issue #9239
 from . import place_and_route_warnings as _pnr_warnings
 from ._dont_use import cell_exclusion_fields
-from ._openroad_engine import count_violations
 from ._openroad_io import read_metrics, write_script
 from ._paths import load_request_json, reject_unknown_keys, validate_request_shape
 from ._power_activity import power_basis_block
@@ -73,6 +72,7 @@ from .place_and_route_base import (  # noqa: F401 -- compatibility re-exports
     _MAX_CAPACITANCE_LIBRARY_VIOLATIONS_BEGIN,
     _MAX_TRANSITION_LIBRARY_VIOLATIONS_BEGIN,
     PdnCoreFitError,
+    reported_violation_count,
 )
 from .place_and_route_base import (
     _MAX_CAPACITANCE_LIBRARY_VIOLATIONS_END as _MAX_CAPACITANCE_LIBRARY_VIOLATIONS_END,
@@ -1152,10 +1152,10 @@ def _run_single_corner(
         )
         setup_count, hold_count = (None, None)
         if stage != "floorplan":
-            setup_count = count_violations(
+            setup_count = reported_violation_count(
                 completed.stdout, _SETUP_VIOLATIONS_BEGIN, _SETUP_VIOLATIONS_END
             )
-            hold_count = count_violations(
+            hold_count = reported_violation_count(
                 completed.stdout, _HOLD_VIOLATIONS_BEGIN, _HOLD_VIOLATIONS_END
             )
         placement_routability = _placement_routability_after(

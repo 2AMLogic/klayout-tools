@@ -407,6 +407,9 @@ def _extract_stage_metrics(
     reports an explicit ``0``, an explicit ``request.pdk.sweep_corners: []``
     reports ``corners: []`` (issue #1092), and that same corner breakdown
     brings ``library_limit_report_path`` along even when it is ``null``.
+    The four violation counts are ``None`` -- and so absent here, ``null`` at
+    top level -- when the captured stdout lacks a complete marker-delimited
+    report for them (issue #11363): never a fabricated ``0``.
     ``antenna`` (issue #11119, ``"route"`` only) is
     :func:`~klayout_tools.place_and_route_antenna.antenna_fields`' block,
     copied whole so an unreadable report states ``null``.

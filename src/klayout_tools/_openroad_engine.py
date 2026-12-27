@@ -493,9 +493,9 @@ def count_violations(stdout: str, begin: str, end: str) -> int:
     stage's captured stdout -- OpenROAD has no ``*_metric`` proc for
     setup/hold *violation counts* (only the scalar WNS/TNS), so this is the
     documented ``report_*`` stdout-scrape fallback (contract spike section
-    5's build/wrap section). Returns ``0`` when the markers aren't found
-    (defensive; should not happen for a successful run) or when the report
-    found no violating paths."""
+    5's build/wrap section). Returns ``0`` when the markers aren't found or
+    the report found none: ``klt sta`` only (its endpoint checks need an
+    ``int``); place-and-route uses ``reported_violation_count`` (#11363)."""
     try:
         start_idx = stdout.index(begin) + len(begin)
         stop_idx = stdout.index(end, start_idx)
