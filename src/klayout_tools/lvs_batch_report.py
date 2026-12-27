@@ -39,6 +39,23 @@ from .pdk_root_token import PDK_ROOT_TOKEN
 BATCH_REPORT_INPUT_MISMATCH_CODE = "batch_report_input_mismatch"
 
 
+def pinned_members(pinned: Mapping[str, Any]) -> list[str]:
+    """Every staged member ``pinned`` (:func:`klayout_tools.lvs_batch_job.
+    pinned_inputs`) names: the layout, the reference, each composite Verilog
+    file, each pin-order library and each file those pull in."""
+    return [
+        pinned["layout"],
+        pinned["reference"],
+        *pinned["verilog"],
+        *pinned["pin_order_files"],
+        *(
+            member
+            for members in pinned["pin_order_includes"].values()
+            for member in members
+        ),
+    ]
+
+
 def staged_digests(
     tarball_path: str, members: Sequence[str], *, err_cls: type[LvsBatchError]
 ) -> dict[str, str]:
@@ -421,6 +438,7 @@ def bind_to_caller(
 __all__ = [
     "BATCH_REPORT_INPUT_MISMATCH_CODE",
     "bind_to_caller",
+    "pinned_members",
     "staged_digests",
     "upgrade_legacy_report",
     "verify_staged_inputs",

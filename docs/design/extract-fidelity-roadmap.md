@@ -145,7 +145,7 @@ reduction"). Concretely, per net:
 > "total series R" for the current model.
 | Topology | **Star** (#592): net is the hub, each device terminal moves onto its own leg net behind a series resistor, one ground capacitor at the hub | `docs/cli/extract.md` → "The model: a star topology" |
 | Leg split | Net's total R apportioned by each terminal's Euclidean distance from the centroid of all terminal positions, read from `Device.trans` (one transform **per device**, not per terminal) | `_terminal_star_weights` / `_terminal_star_positions_um`, `extract.py:4293-4335` |
-| Coefficients | Curated per-PDK `PARASITICS` table, transcribed with citations from each PDK's **public** magic tech file | `decks/sky130.py:951`, `decks/gf180mcu.py` |
+| Coefficients | Curated per-PDK `PARASITICS` table, transcribed with citations from each PDK's **public** magic tech file | `decks/sky130_parasitics.py`, `decks/gf180mcu_parasitics.py` |
 
 The model is fixed, not tunable (no `fast`/`accurate` selector) and
 uncalibrated to silicon — both explicit non-goals of the first cut
@@ -189,7 +189,7 @@ of this table; `docs/cli/extract.md` → "Parasitic model scope"):
 | Via / contact resistance | ⚠️ **partial** (#2983) — modelled inside `--resistance-graph` as one `r_cut / n_cut` edge per landing, from the caller-supplied `--resistance-graph-r-cut` value, because `klt extract` does not yet consume the decks' curated per-cut `cuts` table (#3053); in the default lumped path vias still carry connectivity only, with no `sheet_res` term (`vias` is not a `PARASITICS` role) | `_compute_parasitics` roles list, `extract.py:4124-4149` |
 | Self / mutual **inductance** | ❌ never computed — the geometry pass has no inductance term; an externally-solved value can be spliced in as a series L via `--mom-rlc-net --mom-rlc-inductance-nh` (#988), and `klt mom` can solve one (#797), but nothing in `--parasitics` derives it | `model.frequency` |
 | Frequency dependence (skin effect, distributed T-line behaviour) | ❌ quasi-static, one frequency-independent R and C | `model.frequency` |
-| Temperature / corner dependence of R and C | GF180MCU supports four interconnect RC corners. Other decks use nominal coefficients. Temperature-dependent scaling remains open. | [GF180MCU corner selection](../cli/extract.md#selecting-a-gf180mcu-interconnect-corner) |
+| Temperature / corner dependence of R and C | GF180MCU and sky130 (#11273) support four interconnect RC corners. Other decks use nominal coefficients. Temperature-dependent scaling remains open. | [Interconnect corner selection](../cli/extract.md#selecting-an-interconnect-corner-gf180mcu-sky130) |
 | Device junction capacitance | ✅ **delegated** to the device model via `AS`/`AD`/`PS`/`PD`; deliberately not double-counted here (#226, #695) | `docs/cli/extract.md` → conductor roles |
 
 Two of these deserve emphasis because they are easy to misread:
@@ -213,7 +213,8 @@ Two of these deserve emphasis because they are easy to misread:
 
 The shipped coefficients come from sky130's own magic technology file
 (`libs.tech/magic/sky130A.tech` in a volare/open-pdks install — the file
-`decks/sky130.py`'s comments already cite field-by-field). That file's
+`decks/sky130_parasitics.py`'s comments already cite field-by-field). That
+file's
 extraction section defines **five** coefficient families per conductor level.
 At filing time `--parasitics` read **two**; as of 2026-11-13 it reads **four**
 of the five (#760, #976), with the scoping each carries given in the table:
@@ -273,7 +274,8 @@ to magic's unread second parameter. 2× the bare minimum rather than the
 minimum itself because a `separation_check(d)` only reports edges *closer
 than* `d`, so a lookback of exactly the legal minimum could only ever
 fire on a DRC-illegal layout; the measured `gcd` corpus evidence behind
-the 2× choice is recorded on sky130's own table (`decks/sky130.py`).
+the 2× choice is recorded on sky130's own table
+(`decks/sky130_parasitics.py`).
 
 #### sg13g2 transcription (#9653)
 
@@ -839,7 +841,9 @@ implementation/regression scope.
    piece. Junctions need no special handling because the vertex grid
    already places a cell boundary wherever three or more cells meet.
    Ports narrower than their conductor also get graded cuts around them
-   (`extract_graph_mesh.port_mesh_lines`, issue #10682), because port and
+   (`extract_graph_mesh.port_mesh_lines`, issue #10682), and so does the
+   place where a narrow wire opens into wider metal with no contact there
+   (`extract_graph_junctions.junction_sizes`, issue #10694), because port and
    vertex lines alone overstate the resistance where current spreads into
    wide metal. One grading scale is chosen for the whole net, and a net graded
    more coarsely than wanted reports `spreading_mesh_reduced`.

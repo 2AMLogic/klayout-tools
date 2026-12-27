@@ -40,7 +40,7 @@ _NON_DRC = {
         "sg13g2_unmodeled",
         "sg13g2_unmodeled_families",
     },
-    "sky130": {"sky130_lvt"},
+    "sky130": {"sky130_lvt", "sky130_parasitics"},
 }
 
 

@@ -279,6 +279,39 @@ def add_lvs_parser(
         ),
     )
     lvs_parser.add_argument(
+        "--submit-only",
+        dest="submit_only",
+        action="store_true",
+        default=False,
+        help=(
+            "--backend batch only: upload and launch the job, print its job "
+            'id (and a `status: "submitted"` JSON payload) and exit 0 at '
+            "once -- no polling, no collection (issue #11486). Collect the "
+            "job later, from any process, with --attach JOB_ID. Refused with "
+            "--attach, --check, -o, --markers and --expect-deck-hash. See "
+            "docs/cli/lvs.md's 'Batch backend'"
+        ),
+    )
+    lvs_parser.add_argument(
+        "--attach",
+        dest="attach_job_id",
+        metavar="JOB_ID",
+        default=None,
+        help=(
+            "--backend batch only: collect the job JOB_ID a --submit-only "
+            "(or interrupted) run launched -- wait for it to end, then "
+            "report, write -o / --markers and exit as the run that submitted "
+            "it would have (issue #11486). Pass the request the job was "
+            "submitted from, with the same --deck / --omit-mismatches: the "
+            "job's own uploaded request is compared with it first, and the "
+            "report is bound to the bytes that were uploaded, whatever the "
+            "checkout holds now. Never uploads or launches; refused with "
+            "--submit-only, --wait-for-capacity, --batch-timeout-s, "
+            "--batch-include, --batch-exclude, --progress and --no-progress. "
+            "See docs/cli/lvs.md's 'Batch backend'"
+        ),
+    )
+    lvs_parser.add_argument(
         "--batch-timeout-s",
         dest="batch_timeout_s",
         type=float,

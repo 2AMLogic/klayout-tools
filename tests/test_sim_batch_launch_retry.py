@@ -11,12 +11,11 @@ launch gets the metadata-service settings that make such a lookup rarer.
 from __future__ import annotations
 
 import json
-import subprocess
 import threading
 
 import pytest
 
-from helpers.subprocess_fakes import fake_completed, job_id_of
+from helpers.subprocess_fakes import fake_completed, job_id_of, stub_subprocess_run
 from klayout_tools import sim, sim_batch_launch, sim_batch_transport
 from klayout_tools import sim_batch as sb
 from test_sim_batch import (
@@ -357,9 +356,8 @@ def test_unsharded_launch_scopes_metadata_settings_to_its_children(
     for name, value in caller.items():
         monkeypatch.setenv(name, value)
     seen: list[dict[str, str] | None] = []
-    monkeypatch.setattr(
-        subprocess,
-        "run",
+    stub_subprocess_run(
+        monkeypatch,
         lambda argv, **kwargs: (
             seen.append(kwargs.get("env"))
             or fake_completed("launch attempts: 0 of 2\n")

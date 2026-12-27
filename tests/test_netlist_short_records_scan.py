@@ -96,6 +96,15 @@ def test_a_large_polygon_point_count_is_followed_not_looped_through():
     assert data[:resume].endswith(R1.encode())
 
 
+def test_a_rejected_layer_that_leaves_the_reader_where_it_stood_moves_it_not():
+    """Without the layer count, a complete record whose layer warning is on
+    stderr ends where the reader already stopped."""
+    data = (HEADER + f"L 9999 0 0 10 0 {{}}\n{R1}\n").encode()
+    reports = {short_records._LAYER_REPORTS[b"L"], LINE_WARNING}
+
+    assert _short_records(data, None, layer_reports=reports) == []
+
+
 def test_a_symbol_loaded_by_an_earlier_sheet_is_skipped_by_lines():
     """``loaded`` carries the symbols of the sheets read so far, and gains
     this sheet's."""

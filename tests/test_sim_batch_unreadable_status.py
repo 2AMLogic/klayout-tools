@@ -79,6 +79,30 @@ def test_one_failed_status_read_does_not_stop_the_resume(
     assert "trying again for up to 30s" in capsys.readouterr().err
 
 
+def test_launching_receipt_survives_a_failed_job_lookup(
+    run, fleet, receipt_path, killed_during_launch
+):
+    job_id = killed_during_launch(age_s=7200.0, paid=True)
+    before = receipt_path.read_text()
+    fleet.queue(
+        f"{job_id}/job.json",
+        fake_completed(
+            returncode=254,
+            stderr="An error occurred (SlowDown) when calling the HeadObject operation",
+        ),
+    )
+
+    with pytest.raises(sim.SimError, match=job_id) as stopped:
+        run(resume=True)
+
+    assert stopped.value.code == "batch_job_lookup_failed"
+    assert receipt_path.read_text() == before
+    assert fleet.paid == [job_id]
+    _assert_collected(run(resume=True), job_id)
+    assert fleet.paid == [job_id]
+    assert fleet.submitted == {job_id}
+
+
 def test_a_status_read_that_fails_at_the_age_limit_gets_a_second_look(
     run, fleet, killed_during_launch
 ):

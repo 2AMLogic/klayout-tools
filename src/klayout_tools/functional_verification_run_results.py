@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ._artifact_envelope import RepoRoot, hashed_path_envelope
+from ._artifact_envelope import RepoRoot, hashed_output_envelope
 
 
 def _collect_run_results(
@@ -25,9 +25,9 @@ def _collect_run_results(
 ) -> tuple[list[dict[str, Any]], tuple[int, int, int], list[dict[str, Any]]]:
     """Parse every run's results: ``(tests, (passed, failed, skipped),
     per-seed run reports)``. A seeded run's tests carry ``initial_state_seed``
-    (issue #2998). ``repo_root`` is the repo the per-seed ``results_xml``
-    envelope is relative to -- the request's, never the cwd's (issue #6762);
-    required so no caller can fall back to the cwd by omission."""
+    (issue #2998). ``repo_root`` is the request's checkout, which the per-seed
+    ``results_xml`` envelope follows like every output -- never the cwd's
+    (issues #6762, #11483); required so no caller can fall back by omission."""
     tests: list[dict[str, Any]] = []
     totals = [0, 0, 0]
     run_reports: list[dict[str, Any]] = []
@@ -42,8 +42,8 @@ def _collect_run_results(
                 {
                     "seed": spec["seed"],
                     "status": "fail" if counts[1] else "pass",
-                    "results_xml": hashed_path_envelope(
-                        spec["results_xml"], repo_root=repo_root
+                    "results_xml": hashed_output_envelope(
+                        spec["results_xml"], checkout=repo_root
                     ),
                 }
             )
