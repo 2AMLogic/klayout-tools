@@ -22,9 +22,9 @@ every entry records ``not_recorded`` with no running hash: a ``klayout``
 engine report's deck is a script path from the producing host, so whether
 this host can read it -- with the cited bytes or others -- moved the bytes
 of a committed record without the evidence changing. The disclosure is
-report-only, so the mode skips the live comparison altogether; the cited
-hash and klt version are echoed as without the flag, and ``klt drc
---check`` on the cited report remains where the live deck comparison lives.
+report-only, so the mode skips the live comparison. Each deck retains its
+cited hash and klt version. The tied states select the curated DRC side or
+the LVS extraction deck for the top-level fields.
 """
 
 from __future__ import annotations

@@ -364,17 +364,15 @@ def reproducible_rendering_active() -> bool:
 
 @contextlib.contextmanager
 def reproducible_rendering(enabled: bool = True) -> Iterator[None]:
-    """Scope a grading run whose record must not depend on the grading host
-    (issue #10106) -- ``klt signoff --reproducible``, for the tier and fleet
-    report modes.
+    """Render host-independent runset and deck disclosures for tier and fleet
+    reports under ``klt signoff --reproducible`` (issue #10106).
 
     Inside the scope every :func:`runset_disclosure` of a met citation
     records :data:`REHASH_NOT_RECORDED` in place of the live re-hash outcome,
     and every ``deck_drift`` entry
     (:func:`klayout_tools.signoff_deck_drift.deck_drift_disclosure`, issue
     #11337) records ``not_recorded`` with no running hash in place of the
-    live deck comparison, so the same manifest and evidence render the same
-    bytes whether the cited runset and deck are installed here or not.
+    live deck comparison.
 
     Grading is unchanged. :func:`check_runset` still reads and hashes the
     runset, so a readable file that no longer matches its pin still refuses
@@ -384,8 +382,7 @@ def reproducible_rendering(enabled: bool = True) -> Iterator[None]:
     (:func:`runset_refusal_detail`) therefore stays provenance only.
 
     ``deck_drift`` has no grading half to preserve (report-only, issue
-    #9550), so under the scope no deck is hashed at all; the cited hash
-    and klt version are echoed as without the flag.
+    #9550), so it skips hashing and keeps each deck's cited hash and version.
 
     A nested grading -- a fleet roll-up's blocks, a composed manifest's
     sub-blocks -- inherits the scope, so one report never mixes the two

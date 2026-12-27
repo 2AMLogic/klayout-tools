@@ -274,6 +274,7 @@ def test_crosscheck_top_level_fields_no_longer_follow_the_native_deck(tmp_path, 
     on ``not_recorded``, so the curated side is named on every host and the
     bytes do not move."""
     native_deck, native = _klayout_deck(tmp_path, "native.drc", _CITED_TEXT.decode())
+    native["provenance"]["klt_version"] = "0.7.0"
     report = _crosscheck(_side(), native)
     manifest = _manifest_path(tmp_path, report)
     deck = str(native_deck)
@@ -284,7 +285,10 @@ def test_crosscheck_top_level_fields_no_longer_follow_the_native_deck(tmp_path, 
         for host, text in default.items()
     }
     assert top["cited-bytes"][_CITED] == RUNNING
-    assert top["absent"][_CITED] == native["provenance"]["deck"]["content_hash"]
+    assert (top["absent"][_CITED], top["absent"]["cited_klt_version"]) == (
+        _CITED_HASH,
+        "0.7.0",
+    )
     assert len(set(default.values())) == 3
 
     renders = _on_each_host(deck, manifest, "--reproducible", capsys=capsys)
@@ -293,7 +297,16 @@ def test_crosscheck_top_level_fields_no_longer_follow_the_native_deck(tmp_path, 
     drift = _item(json.loads(renders["absent"]), 3)["citation"]["deck_drift"]
     _assert_not_recorded(drift)
     assert (drift[_CITED], drift["cited_klt_version"]) == (RUNNING, "0.8.0")
-    assert set(drift["engines"]) == {"curated", "native"}
+    engines = drift["engines"]
+    assert set(engines) == {"curated", "native"}
+    assert (engines["curated"][_CITED], engines["curated"]["cited_klt_version"]) == (
+        RUNNING,
+        "0.8.0",
+    )
+    assert (engines["native"][_CITED], engines["native"]["cited_klt_version"]) == (
+        _CITED_HASH,
+        "0.7.0",
+    )
     for entry in _entries(drift):
         _assert_not_recorded(entry)
 
@@ -326,6 +339,18 @@ def test_inherited_decks_and_compound_parts_read_not_recorded(tmp_path):
     assert len(entries) >= 5
     for entry in entries:
         _assert_not_recorded(entry)
+
+
+def test_two_deck_lvs_uses_extraction_provenance_when_states_tie(tmp_path):
+    erc, lvs = _inherited_evidence(tmp_path, RUNNING, OTHER)
+    manifest = _manifest_for(erc, lvs)
+
+    live = _item(build_tier_report(manifest), 4)["citation"]["deck_drift"]
+    assert live[_CITED] == live["decks"]["lvs"][_CITED] == OTHER
+    with reproducible_rendering():
+        drift = _item(build_tier_report(manifest), 4)["citation"]["deck_drift"]
+    assert drift[_CITED] == drift["decks"]["extraction"][_CITED] == RUNNING
+    assert drift["decks"]["lvs"][_CITED] == OTHER
 
 
 def test_installed_deck_citations_do_not_depend_on_what_this_install_hashes(

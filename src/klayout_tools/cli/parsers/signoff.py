@@ -159,26 +159,13 @@ def add_signoff_parser(
         "--reproducible",
         action="store_true",
         help=(
-            "opt in (default off) to rendering a --manifest/--fleet report "
-            "that does not depend on the grading host. Two citation "
-            "disclosures compare a cited deck against what this host has "
-            "installed, and both are recorded as not compared under the "
-            "flag: a cited PDK-runset LVS report's runset_rehash_status "
-            "reads 'not_recorded' instead of being omitted (file present, "
-            "matching its pin) or 'unverifiable' (file absent) (issue "
-            "#10106), and every drc/lvs/erc citation's deck_drift.state "
-            "reads 'not_recorded' with running_deck_content_hash null "
-            "instead of 'current', 'stale' or 'unverifiable' (issue #11337) "
-            "-- so the same manifest and evidence render byte-identically "
-            "whether a cited deck script's absolute path is present with "
-            "the cited bytes, holds other bytes, or is absent here. "
-            "Grading is unchanged -- a readable runset is still hashed, so "
-            "a drifted one still yields runset_hash_mismatch and an "
-            "unpinned one runset_not_pinned. Applies to --check: verify a "
-            "record committed this way with the same flag. Refused without "
-            "--manifest/--fleet, and by every mode that grades no citation. "
-            "See docs/cli/signoff.md's 'Reproducible records: "
-            "--reproducible' section."
+            "record 'not_recorded' for two citation disclosures in --manifest "
+            "and --fleet reports. A met PDK-runset LVS citation records "
+            "runset_rehash_status 'not_recorded'. Every drc/lvs/erc citation "
+            "records deck_drift.state 'not_recorded' with running_deck_content_hash "
+            "null. Grading still checks the runset pin and hashes a readable "
+            "runset, so a mismatch still yields runset_hash_mismatch. Use the "
+            "same flag with --check to verify a record rendered this way."
         ),
     )
     signoff_parser.add_argument(
