@@ -19,7 +19,7 @@ correctly -- so it is not a registry row: under the default
   check). When every image the batch image pointer publishes is *known* to
   sit in the gap, :func:`assess` prints one stderr warning and returns the
   ``manifest`` diagnostic, which a deck-list ``--dry-run`` report and a
-  ``--submit-only`` payload carry (:func:`klayout_tools.sim_batch_plan
+  ``--submit-only`` payload carry (:func:`klayout_tools.sim_decks_batch
   .prelaunch_diagnostics_field`) and a submit hands to
   :func:`klayout_tools.sim_decks_collect.collect`.
 - :func:`collected` runs as the collected report's diagnostics are lifted
