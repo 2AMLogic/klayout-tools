@@ -21,11 +21,10 @@ from typing import Any
 from . import sim_batch, sim_batch_init_lines
 from .sim_batch_launch_record import OUTCOME_UNKNOWN
 
-#: Top-level key the ``--resume`` harvest writes (issue #10613): what its
-#: probe read of each launched shard's ``status.json`` -- the state, or
-#: ``None`` when it could not be read -- by job id. An entry's ``state`` says
-#: ``launched`` for a running job and a failed one alike, and only the
-#: dispatch that follows needs the difference; the next manifest write drops it.
+#: Top-level key the ``--resume`` harvest writes (issue #10613): each launched
+#: shard's probed ``status.json`` state, or ``None`` if unreadable, by job id.
+#: ``launched`` covers running and failed jobs alike, and only the dispatch that
+#: follows needs the difference; the next manifest write drops it.
 PROBED_KEY = "probed"
 
 #: Entry field a resumed dispatch stamps once it has waited out a ``launching``
@@ -35,8 +34,7 @@ PROBED_KEY = "probed"
 #: one that reads any state clears the stamp.
 UNSTARTED_WAITED_FIELD = "unstarted_waited_at"
 
-#: Map states of a shard whose job is not running: never launched, or its
-#: outputs already taken. Nothing it recorded needs to be kept.
+#: States with no running job (never launched, or collected): nothing to keep.
 _NOT_RUNNING = frozenset({"pending", "submitted", "collected"})
 
 #: Stands, in a probe record's place, for a shard the harvest did not read.
@@ -46,8 +44,7 @@ _UNPROBED = object()
 def given_up(entry: dict[str, Any], probed: dict[str, Any]) -> bool:
     """Whether a resume already waited out a ``launching`` shard and this
     one's harvest (``probed``) could not read it either (issue #10613): its
-    units take a new job. Never a ``launched`` shard, whose job was paid for,
-    a timed-out launch, or a shard no harvest read."""
+    units take a new job. Never a ``launched``, timed-out or unread shard."""
     waited = entry.get("state") == "launching" and entry.get(UNSTARTED_WAITED_FIELD)
     if not waited or entry.get(OUTCOME_UNKNOWN):
         return False
@@ -194,14 +191,17 @@ def pending_entry(index: int, job_id: str, digest: str, **extra: Any) -> dict[st
 
 
 def advance_entry(entry: dict[str, Any], phase: str) -> dict[str, Any] | None:
-    """Apply a launch phase to one shard, preserving prior allocation evidence."""
+    """Apply a launch phase to one shard. ``launching`` marks the outcome
+    unknown before paying; success, refusal or a non-timeout failure clears it."""
     current = entry.get("state")
+    doubt = {OUTCOME_UNKNOWN: None} if entry.get(OUTCOME_UNKNOWN) else {}
     if phase == "launch_unknown":
-        return {**entry, OUTCOME_UNKNOWN: True}
+        return None if doubt else {**entry, OUTCOME_UNKNOWN: True}
+    if phase == "launch_ended":
+        return {**entry, **doubt} if doubt else None
     if phase in ("launch_refused", "launch_skipped"):
-        # A timed-out launch never returns to a state that may be launched.
-        held = current != "launching" or entry.get(OUTCOME_UNKNOWN)
-        return None if held else {**entry, "state": "submitted"}
+        back = {**entry, "state": "submitted", **doubt}
+        return back if current == "launching" else None
 
     stamps = sim_batch._ShardManifest._STATE_FIELDS
     order = list(stamps)
@@ -214,7 +214,8 @@ def advance_entry(entry: dict[str, Any], phase: str) -> dict[str, Any] | None:
         evidence.update({f: None for f in stale if entry.get(f) is not None})
     if current in order and order.index(current) >= order.index(state):
         return {**entry, **evidence} if evidence else None
-    updated = {**entry, "state": state, **evidence}
+    unknown = {OUTCOME_UNKNOWN: True} if state == "launching" else {}
+    updated = {**entry, "state": state, **evidence, **unknown}
     field = stamps[state]
     # The latest paid attempt: --resume measures its grace from it (#10669).
     if state == "launching" or entry.get(field) is None:

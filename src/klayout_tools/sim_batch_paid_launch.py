@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
 import subprocess
 from collections.abc import Callable
@@ -9,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from . import sim_batch_observer
 from .sim_batch_contract import _BATCH_LAUNCH_TIMEOUT_S, BatchError
-from .sim_batch_launch import _classify_launch_failure, hold_launch
+from .sim_batch_launch import _classify_launch_failure, hold_launch, is_refusal
 from .sim_batch_refusal import BatchLaunchUnknown
 from .sim_batch_transport import _read_status, _run_checked
 from .sim_errors import SimError
@@ -41,6 +42,12 @@ def _launch_evidence(
     return listed or status is not None
 
 
+def _timed_out(exc: BaseException) -> bool:
+    return isinstance(exc, BatchError) and isinstance(
+        exc.__cause__, subprocess.TimeoutExpired
+    )
+
+
 def run_paid_launch(
     config: BatchConfig,
     job_id: str,
@@ -58,17 +65,24 @@ def run_paid_launch(
     """
     try:
         with hold_launch(abort), sim_batch_observer.launch_phase(on_phase):
-            result = _run_checked(
-                run,
-                argv,
-                _BATCH_LAUNCH_TIMEOUT_S,
-                "batch-fleet-provision.sh launch",
-                classify=_classify_launch_failure,
-                launch_profile=config.image_profile,
-                redact=config.bucket,
-            )
+            try:
+                result = _run_checked(
+                    run,
+                    argv,
+                    _BATCH_LAUNCH_TIMEOUT_S,
+                    "batch-fleet-provision.sh launch",
+                    classify=_classify_launch_failure,
+                    launch_profile=config.image_profile,
+                    redact=config.bucket,
+                )
+            except BaseException as exc:
+                if not (_timed_out(exc) or is_refusal(exc)):
+                    # A failed write keeps the outcome unknown, the safe side.
+                    with contextlib.suppress(SimError, OSError):
+                        on_phase("launch_ended")
+                raise
     except BatchError as exc:
-        if not isinstance(exc.__cause__, subprocess.TimeoutExpired):
+        if not _timed_out(exc):
             raise
         # Record the doubt first: the reads below can be interrupted.
         on_phase("launch_unknown")

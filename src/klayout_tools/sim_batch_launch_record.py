@@ -45,8 +45,8 @@ STATUS_UNREADABLE_CODE = "batch_job_status_unreadable"
 #: Receipt ``state`` from before the launch command until its outcome is known.
 LAUNCHING_STATE = "launching"
 
-# A receipt sets it before spending, so a failed update cannot make a timeout
-# retryable. A shard map row takes it once its paid command times out.
+# Receipts and shard map rows set it before spending, so a failed update cannot
+# make a timeout retryable. An outcome other than a timeout clears it.
 OUTCOME_UNKNOWN = "launch_outcome_unknown"
 
 _T = TypeVar("_T")
@@ -229,7 +229,7 @@ def status_published(config: BatchConfig, job_id: str, run: CommandRunner) -> bo
     ) from cause
 
 
-def _instance_listed(
+def instance_listed(
     config: BatchConfig, job_id: str, run: CommandRunner
 ) -> bool | None:
     """Whether the fleet's inventory lists an instance for ``job_id``; ``None``
@@ -259,13 +259,61 @@ def _probe_launch(
 ) -> tuple[bool | None, BatchError | None]:
     sim_batch_observer.admit_dispatch()
     # An instance that leaves the inventory between reads has published its status.
-    listed = _instance_listed(config, job_id, run)
+    listed = instance_listed(config, job_id, run)
     try:
         if listed or status_published(config, job_id, run):
             return True, None
     except BatchError as exc:
         return listed, exc
     return listed, None
+
+
+def launch_seen(config: BatchConfig, job_id: str, run: CommandRunner) -> bool:
+    """One look for evidence of a launch: a listed instance or a status."""
+    return _probe_launch(config, job_id, run)[0] is True
+
+
+def require_job(config: BatchConfig, job_id: str, runner: CommandRunner | None) -> None:
+    """Refuse to attach to a job with no ``job.json``. That stops it being
+    collected, not running: one the fleet shows at work raises
+    :class:`~klayout_tools.sim_batch_launch_seen.JobStillAtWork`, which no
+    caller answers with a second launch."""
+    from . import sim_batch
+    from .sim_batch_launch_seen import _AT_WORK_STATES, JobStillAtWork, observed_state
+
+    if sim_batch.job_exists(config, job_id, runner=runner):
+        return
+    run = runner if runner is not None else sim_batch._run_subprocess
+    at_work = instance_listed(config, job_id, run) is True
+    if not at_work:
+        try:
+            status = sim_batch._read_status(config, job_id, run)
+        except (BatchError, UnicodeError):
+            status = None
+        at_work = observed_state(status) in _AT_WORK_STATES
+    seen = (
+        f". The fleet shows it at work, so it was not launched again; --cancel "
+        f"{job_id} to give it up"
+        if at_work
+        else ""
+    )
+    raise (JobStillAtWork if at_work else BatchError)(
+        f"no batch job {job_id!r} in the configured bucket under prefix "
+        f"{config.jobs_prefix!r} (never submitted, wrong bucket/profile/region, "
+        f"or expired){seen}",
+        code=sim_batch.BATCH_UNKNOWN_JOB_CODE,
+    )
+
+
+def unrecorded_launch(job_id: str, path: str) -> BatchError:
+    """The refusal of a shard launch its map cannot record."""
+    return BatchError(
+        f"batch job {job_id} was not launched: the shard map {path} cannot be "
+        "written, and without it a later --resume would launch a second job for "
+        "the same corners. Make the artifacts directory writable, with free "
+        "space, and run again",
+        code=RECEIPT_UNWRITABLE_CODE,
+    )
 
 
 def wait_for_unknown_launch(
@@ -406,6 +454,7 @@ def relaunch(
     answered by submitting a replacement. ``None`` (submit afresh) only when
     the bucket no longer has it, which is found out before the launch."""
     from .sim_batch import BATCH_UNKNOWN_JOB_CODE
+    from .sim_batch_launch_seen import JobStillAtWork
 
     receipt = {k: v for k, v in job.receipt.items() if k != "launch_ended_at"}
     record = LaunchRecord(
@@ -414,7 +463,7 @@ def relaunch(
     try:
         return record.run(attach)
     except BatchError as exc:
-        if exc.code != BATCH_UNKNOWN_JOB_CODE:
+        if isinstance(exc, JobStillAtWork) or exc.code != BATCH_UNKNOWN_JOB_CODE:
             raise
     print_diagnostic(
         f"klt sim: notice: batch job {job.job_id} is gone and was never launched; "

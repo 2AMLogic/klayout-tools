@@ -14,7 +14,7 @@ from klayout_tools import (
     sim,
     sim_batch_async,
     sim_batch_shard_map,
-    sim_decks_reattach,
+    sim_decks_liveness,
 )
 from klayout_tools import sim_batch as sb
 from test_sim_decks_resume_running_job import (
@@ -51,7 +51,7 @@ def test_the_grace_period_restarts_with_each_launch_attempt(
 ):
     monkeypatch.setattr(_Clock, "offset", timedelta())
     monkeypatch.setattr(sim_batch_shard_map, "datetime", _Clock)
-    monkeypatch.setattr(sim_decks_reattach, "datetime", _Clock)
+    monkeypatch.setattr(sim_decks_liveness, "datetime", _Clock)
     path = _request(tmp_path, **batch)
 
     one_at_a_time = threading.Lock()  # shards share the clock
@@ -63,6 +63,7 @@ def test_the_grace_period_restarts_with_each_launch_attempt(
             on_phase("launch_refused")
             _Clock.offset = timedelta()
             on_phase("launching")
+            on_phase("launch_ended")
         raise sb.BatchError("the launch command was killed")
 
     with monkeypatch.context() as refusing:
@@ -95,6 +96,7 @@ def test_only_a_launch_that_never_started_frees_its_slot(
         on_phase("launching")
         launched.append(job_id)
         fleet.jobs[job_id] = "running"  # what the fleet shows if it took it
+        on_phase("launch_ended")
         raise sb.BatchError("launch command exited -15") from cause
 
     monkeypatch.setattr(sb, "launch_job", fail)

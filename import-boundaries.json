@@ -1753,6 +1753,7 @@
         "klayout_tools.sim_decks_closure",
         "klayout_tools.sim_decks_layout",
         "klayout_tools.sim_decks_library_text",
+        "klayout_tools.sim_decks_liveness",
         "klayout_tools.sim_decks_collect",
         "klayout_tools.sim_decks_engine",
         "klayout_tools.sim_decks_inputs",

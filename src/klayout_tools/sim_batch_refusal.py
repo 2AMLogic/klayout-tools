@@ -107,8 +107,8 @@ class BatchLaunchUnknown(BatchError):
         self.deck_ids: tuple[str, ...] = ()
 
     def sim_recovery(self, request: str, options: Mapping[str, Any]) -> str:
-        command = shlex.join(["klt", "sim", request])
-        job = shlex.quote(self.job_id)
+        command = shell_join(["klt", "sim", request])
+        job = shell_arg(self.job_id)
         attach = batch_attach_command(
             request,
             self.attach_target,
@@ -156,7 +156,7 @@ def batch_attach_command(
         elif value is not None and value is not False:
             argv.extend((flag, str(value)))
     argv.extend(f"--attach-deck={deck_id}" for deck_id in deck_ids)
-    return shlex.join(argv)
+    return shell_join(argv)
 
 
 def shell_arg(value: str) -> str:
@@ -168,6 +168,11 @@ def shell_arg(value: str) -> str:
     # $'...' restores control bytes in the shell without printing them literally.
     text = os.fsencode(value).decode("latin-1").encode("unicode_escape").decode()
     return "$'" + text.replace("'", "\\'") + "'"
+
+
+def shell_join(argv: Sequence[str]) -> str:
+    """``shlex.join`` whose arguments survive the text line's escaping."""
+    return " ".join(map(shell_arg, argv))
 
 
 def unfinished_shard_cause(

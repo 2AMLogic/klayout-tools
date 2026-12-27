@@ -154,6 +154,12 @@ def _verify_launch_limit(
         )
 
 
+def is_refusal(exc: BaseException) -> bool:
+    """Whether ``exc`` is a refusal that left its job unlaunched."""
+    codes = (BATCH_RESERVATION_UNCONFIRMED_CODE, *_RETRYABLE_LAUNCH_CODES)
+    return isinstance(exc, BatchError) and exc.code in codes
+
+
 class RefusalWait:
     """One ``launch_job`` call's wait for refusals that left its job unlaunched.
 
@@ -190,7 +196,7 @@ class RefusalWait:
         limit runs out. Every refusal reports ``launch_refused`` first, which
         returns a shard map entry to ``submitted``."""
         unconfirmed = exc.code == BATCH_RESERVATION_UNCONFIRMED_CODE
-        if not unconfirmed and exc.code not in _RETRYABLE_LAUNCH_CODES:
+        if not is_refusal(exc):
             raise exc
         self._on_phase("launch_refused")
         hint = RESERVATION_HINT if unconfirmed else exc.recovery_hint

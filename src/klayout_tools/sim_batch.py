@@ -363,7 +363,12 @@ from .sim_batch_knobs import (
     resolve_capacity_wait_s,
 )
 from .sim_batch_launch_fields import launch_fields
-from .sim_batch_launch_record import LaunchRecord, confirmed_shard
+from .sim_batch_launch_record import (
+    LaunchRecord,
+    confirmed_shard,
+    require_job,
+    unrecorded_launch,
+)
 from .sim_batch_models import (  # noqa: F401
     BATCH_MODELS_LIB_HOST_PATH_CODE,
     BATCH_MODELS_LIB_PDK_VAR_CODE,
@@ -1182,10 +1187,9 @@ def launch_job(
     immediately. Every launch gets the AWS metadata timeout/attempt defaults.
     ``on_phase`` records ``launching`` before each paid command, ``launch_refused``
     on such a refusal, and ``allocated`` when the fleet confirms an instance.
-    Once a launch in this process is refused for the shared vCPU budget, paid
-    launches run one at a time until one succeeds (#11274), and its backoff ends
-    early once a fleet status reading fits the hold it names (#11399); ``abort``
-    raises before a retry, or while queued there, once the client is interrupted.
+    A shared vCPU budget refusal serializes paid launches until one succeeds
+    (#11274); backoff ends early once a fleet status fits the named hold
+    (#11399). ``abort`` raises before a retry or while queued, once interrupted.
     """
     run = runner if runner is not None else _run_subprocess
     sleep = sleep if sleep is not None else time.sleep
@@ -2248,6 +2252,8 @@ class _ShardManifest:
             # Commit the transition in memory only after its write succeeds.
             entries = {**self._entries, key: updated}
             self._flush_locked(entries)
+            if state == "launching" and self.unsaved:
+                raise unrecorded_launch(str(entry["job_id"]), self.path)
             self._entries = entries
 
     def mark_interrupted(self, index: int) -> None:
@@ -2444,13 +2450,7 @@ def _run_batch_job(
     attach_target = shard_record[0].path if shard_record is not None else job_id
     if attach:
         snapshot = batch_netlist or BatchNetlist.capture(request, netlist_path)
-        if not job_exists(config, job_id, runner=runner):
-            raise BatchError(
-                f"no batch job {job_id!r} in the configured bucket under "
-                f"prefix {config.jobs_prefix!r} (never submitted, wrong "
-                "bucket/profile/region, or expired)",
-                code=BATCH_UNKNOWN_JOB_CODE,
-            )
+        require_job(config, job_id, runner)
         submitted = _submitted_job_config(config, job_id, runner)
         sim_batch_observer.notify_attached(
             config,
@@ -3090,7 +3090,7 @@ class _BatchFleetRun:
                     units = [point.corner_id for point in points]
                     manifest.record(index, job_id, _ids_digest(units), units=units)
                 return
-            if state not in ("allocated", "launch_unknown"):
+            if state not in ("allocated", "launch_unknown", "launch_ended"):
                 self.watch.phase(index, state, job_id)
             if self.manifest is None:
                 return

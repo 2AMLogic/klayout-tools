@@ -2175,14 +2175,24 @@ even if an earlier shard failed another way. `error.job_id` names the first
 unknown launch in shard order, and the message lists every unfinished job.
 
 The shard map or single-job receipt records `launch_outcome_unknown: true`
-before either check begins. A later `--resume`, including a `--batch-set`
+before the paid `launch` command runs, and clears it once the command reports
+success, a refusal, or a failure other than a timeout. A later write that
+fails therefore cannot make a timed-out launch look safe to repeat. A client
+killed while the command runs leaves the flag set, so no age authorizes a
+second launch of that job. A shard whose `launching` record cannot be written
+is not launched (`batch_receipt_unwritable`). A later `--resume`, including a `--batch-set`
 member's `--retry-interrupted` retry, keeps that job ID. It checks both
 sources again, with the bounded wait described below, and collects the job
 once either confirms it. Until then it reports the affected shard's units
 as errored and launches nothing for them. Other shards resume as usual.
 A single deck job still awaiting confirmation returns `batch_launch_unknown`
-and its original job ID. If the staged inputs of an unconfirmed deck job
-have changed, resume returns the same error before submitting any decks.
+and its original job ID. Resume first looks once for evidence, and records a
+confirmed deck launch, after which the usual rules for interrupted jobs and
+edited decks apply. If the job is still unconfirmed and a deck's staged
+inputs have changed, resume returns the same error before submitting any
+decks. An unconfirmed job also keeps its `batch.max_concurrent_jobs` slot. A
+job the fleet shows at work is never replaced, even when its `job.json` is
+missing and it cannot be collected (`batch_unknown_job`).
 An interruption during either check leaves the unknown outcome on disk.
 
 ### On-demand capacity (`batch.capacity`, [#10198](https://github.com/2AMLogic/klayout-tools/issues/10198))
@@ -2524,8 +2534,11 @@ shards (`--max-units-per-job`) and `--collect-partial` plus `--resume`.
 `--wait-for-capacity`), the shards not yet reached stay `pending` in
 `batch-shards.json`. Re-run the **same** `--submit-only` command: it reuses the
 map and submits only the `pending` shards (launched shards are never
-resubmitted; a shard stopped in `launching` is not re-launched, and `--attach`
-or `--resume` bounds its no-`status.json` wait to 600 s,
+resubmitted; a shard stopped in `launching` is not re-launched. If the client
+was killed while the launch command ran, its row also holds
+`launch_outcome_unknown: true` and `--resume` keeps the job ID until evidence
+confirms it. Otherwise `--attach` or `--resume` bounds its no-`status.json`
+wait to 600 s,
 [#9100](https://github.com/2AMLogic/klayout-tools/issues/9100)).
 
 *Sibling requests need distinct `-o` directories.* A directory holds one
@@ -3391,7 +3404,7 @@ likewise). The deck receipt adds these fields:
 | `deck_inputs` | deck id -> digest of everything `--resume` compares for that deck: its files as uploaded, declared outputs and timeout, and the worker settings (`models` without `pdk_expect`, `options.ngspice_binary`, `options.ngspice_init`, `options.threads_per_worker`) |
 | `launch_state` | `launching` (`launch` started, outcome unknown), `launched`, or `submitted` (the fleet refused the launch) |
 | `launch_started_at` | ISO-8601 UTC |
-| `launch_outcome_unknown` | `true` after a paid launch timed out and before confirmation. The startup grace cannot authorize a replacement for this job. |
+| `launch_outcome_unknown` | `true` from before the paid launch until its outcome is known, so after a timeout until confirmation. The startup grace cannot authorize a replacement for this job. |
 
 `state` stays `null` until the job's outcome has been collected, by the run
 itself, by `--resume` or by `--attach`. How `--resume` uses this receipt is

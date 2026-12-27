@@ -261,7 +261,7 @@ class JobReceipt:
         self._entry = updated
         launch = {key: updated[key] for key in _LAUNCH_FIELDS if key in updated}
         document = {**self._document, **launch, "launch_state": updated["state"]}
-        if updated["state"] == "launching":
+        if phase == "launching":
             publish_before_launch(self.path, document)
         else:
             sim_batch._write_batch_receipt(self.path, document)
