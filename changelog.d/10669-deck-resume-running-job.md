@@ -15,8 +15,8 @@
   `batch-deck-jobs.json`. A changed worker setting such as
   `options.ngspice_init` is submitted again. A job that may still be running
   when the client stops waiting keeps its `batch.max_concurrent_jobs` slot,
-  also on a run without `--resume`; decks left without one carry
-  `batch_concurrency_held`. A `--batch-set --report-out` naming a member's job
+  also on a run without `--resume`, as does the job of a deck edited since;
+  decks left without one carry `batch_concurrency_held`. A `--batch-set --report-out` naming a member's job
   record is refused before anything is launched.
   `--resume` also refuses a job recorded under another prefix, bucket, region
   or profile, a running job whose uploaded inputs are incomplete, and a report

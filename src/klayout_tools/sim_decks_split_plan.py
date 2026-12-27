@@ -187,6 +187,12 @@ class DeckJob:
         return bool(digest == self.inputs_sha256)
 
 
+def launch_config(prepared: list[DeckJob]) -> sim_batch.BatchConfig:
+    """The config of the run's launches. Followed jobs come first and keep the
+    request as written, without overrides such as ``--capacity-retries``."""
+    return next((j for j in prepared if j.follow is None), prepared[0]).config
+
+
 def _stage_jobs(
     pending_request: dict[str, Any],
     groups: list[list[str]],
@@ -355,11 +361,15 @@ def run_pending(
 
     recorded = None
     follow: list[sim_decks_jobs.RecordedJob] = []
+    occupied = 0
     if resume and sim_batch_observer.current_job_observer() is None:
         recorded = RecordedJobs.read(request, outdir)
     if resume and pending:
         follow, pending = sim_decks_reattach.plan(
             request, pending, request_dir=request_dir, outdir=outdir
+        )
+        occupied = sim_decks_reattach.occupied_slots(
+            request, pending, follow, outdir=outdir
         )
     if not pending and not follow:
         if recorded:
@@ -379,9 +389,10 @@ def run_pending(
     slices = retained or (plan_slices(pending_request, pending) if pending else [])
     # A replacement for a recorded run needs a durable ID even if it now fits
     # in a single job. Use the same write-before-upload plan on every resume.
+    # Only that plan can hold a job back for a slot.
     if (
         len(follow) + len(slices) > 1
-        or (recorded and slices)
+        or ((recorded or occupied) and slices)
         or sim_decks_resume.retry_shards()
     ):
         return sim_decks_split.run_split(
@@ -390,6 +401,7 @@ def run_pending(
             slices,
             recorded=recorded,
             follow=follow,
+            occupied=occupied,
             request_dir=request_dir,
             outdir=outdir,
             capacity_wait_flag=capacity_wait_flag,

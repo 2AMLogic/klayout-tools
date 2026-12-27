@@ -162,11 +162,12 @@ def refuse_record_collisions(
     outdir: str,
     units: list[dict[str, Any]],
     report_out: str | None,
-    submit_only: bool,
+    submit_only: bool = False,
 ) -> None:
     """Refuse, before anything is submitted, a report or deck directory that
     would replace a file holding job ids: the next ``--resume`` would pay for
-    those decks again. A submit-only split checks its own shard map."""
+    those decks again. ``submit_only`` leaves the shard map name to
+    :mod:`sim_decks_split_submit`, which knows whether it splits."""
     names = [sim_batch.BATCH_RECEIPT_FILENAME, EARLIER_JOBS_FILENAME]
     if not submit_only:
         names.append(sim_batch.BATCH_SHARDS_FILENAME)

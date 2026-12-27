@@ -133,6 +133,7 @@ def run_split(
     capacity_wait_flag: float | None = None,
     recorded: sim_decks_split_plan.RecordedJobs | None = None,
     follow: Sequence[sim_decks_reattach.RecordedJob] = (),
+    occupied: int = 0,
 ) -> dict[str, Any]:
     """Stage pending slices, collect followed jobs and merge in request order."""
     os.makedirs(outdir, exist_ok=True)
@@ -151,7 +152,7 @@ def run_split(
             )
         except sim_batch.BatchError as exc:
             raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-        return _run_prepared(request, prepared, manifest, outdir)
+        return _run_prepared(request, prepared, manifest, outdir, occupied)
 
 
 ShardOutcome = tuple[dict[str, Any], dict[str, Any], bool]
@@ -198,14 +199,14 @@ def _run_prepared(
     prepared: list[DeckJob],
     manifest: DeckShardManifest,
     outdir: str,
+    occupied: int,
 ) -> dict[str, Any]:
-    config0 = prepared[0].config
+    config0 = sim_decks_split_plan.launch_config(prepared)
     refusal = RunnerVersionRefusal()
     interrupted = Event()
     watch = sim_batch._CapacityWatch(len(prepared))
-    slots = sim_decks_reattach.JobSlots(
-        config0.max_concurrent_jobs, sum(job.follow is not None for job in prepared)
-    )
+    followed = sum(job.follow is not None for job in prepared)
+    slots = sim_decks_reattach.JobSlots(config0.max_concurrent_jobs, followed, occupied)
 
     observer = sim_batch_observer.current_job_observer()
     # Batch-set members leave withdrawal and re-submission to the set scheduler.

@@ -184,8 +184,6 @@ def test_an_edited_deck_is_not_taken_from_the_job_named_by_the_report(tmp_path, 
 @pytest.mark.parametrize("submit_only", [False, True], ids=["waited", "submit-only"])
 def test_a_report_never_replaces_a_job_record(tmp_path, fleet, name, submit_only):
     path = _request(tmp_path)
-    if submit_only and name == sb.BATCH_SHARDS_FILENAME:
-        pytest.skip("an unsplit submit-only run writes no shard map")
     with pytest.raises(sim.SimError, match=f"is {name}"):
         _run(
             path,

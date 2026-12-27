@@ -24,6 +24,7 @@ from . import (
     sim_decks,
     sim_decks_batch,
     sim_decks_inputs,
+    sim_decks_jobs,
     sim_decks_shard_map,
     sim_decks_split,
 )
@@ -75,6 +76,8 @@ def submit(
         else:
             slices = sim_decks_split.plan_slices(request, units)
             if len(slices) == 1:
+                # No map of its own, but --resume reads that name as one.
+                sim_decks_jobs.refuse_record_collisions(outdir, units, report_out)
                 files, worker = sim_decks.stage_deck_job(
                     request, request_dir=request_dir
                 )

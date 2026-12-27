@@ -18,7 +18,6 @@ lazily, inside the functions that use it.
 from __future__ import annotations
 
 import math
-import subprocess
 import threading
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -63,10 +62,11 @@ _REPLACE_INTERRUPTED = "replace-interrupted"
 class JobSlots:
     """``batch.max_concurrent_jobs`` over a split run. A followed job holds a
     slot from the start. It, like a job this run launches, keeps its slot when
-    the client stops waiting while the job may still be running."""
+    the client stops waiting while the job may still be running. ``occupied``
+    counts earlier jobs this run does not collect (:func:`occupied_slots`)."""
 
-    def __init__(self, cap: int | None, followed: int) -> None:
-        self._free = math.inf if cap is None else cap - followed
+    def __init__(self, cap: int | None, followed: int, occupied: int = 0) -> None:
+        self._free = math.inf if cap is None else cap - followed - occupied
         self._releasable = followed
         self._changed = threading.Condition()
 
@@ -129,19 +129,18 @@ def keeps_slot(
 ) -> bool:
     """Whether shard ``index`` still takes a slot: its outcome is not in, it is a
     followed job or one whose launch may have succeeded, and nothing shows that
-    it has ended."""
+    it has ended. A launch command that failed, timed out or was killed may
+    have been taken by the fleet."""
     if settled or config.max_concurrent_jobs is None:
         return False  # no slot to keep, so no status to read
     with manifest._lock:
         entry = manifest._entries.get(str(index), manifest.prior[str(index)])
     if not followed:
-        # A refused or skipped launch is back at "submitted". "launching" stays
-        # after a failed launch command: only one that never answered counts.
-        unanswered = isinstance(
-            getattr(error, "__cause__", None), subprocess.TimeoutExpired
-        )
+        # A refused or skipped launch is back at "submitted". A launch command
+        # that could not be started (OSError) never reached the fleet.
         state = entry.get("state")
-        if state != "launched" and not (state == "launching" and unanswered):
+        unstarted = isinstance(getattr(error, "__cause__", None), OSError)
+        if state in _NEVER_LAUNCHED or (state == "launching" and unstarted):
             return False
     return may_still_run(config, entry["job_id"])
 
@@ -214,6 +213,59 @@ def _state_to_follow(config: sim_batch.BatchConfig, job: RecordedJob) -> str | N
     if state in sim_batch.BATCH_TERMINAL_STATES and job.reported:
         return None
     return state
+
+
+def _occupies_slot(config: sim_batch.BatchConfig, job: RecordedJob) -> bool:
+    """Whether a recorded job may still be running, whatever its results are
+    worth. A location that cannot be checked counts as running."""
+    if job.entry["state"] in _NEVER_LAUNCHED:
+        return False
+    if job.reported and None not in job.inputs.values():
+        return False
+    try:
+        sim_decks_jobs.verify_location(config, job)
+        if _never_started(config, job):
+            return False
+    except sim_batch.BatchError:
+        return True
+    return may_still_run(config, job.job_id)
+
+
+def occupied_slots(
+    request: dict[str, Any],
+    pending: list[dict[str, Any]],
+    follow: list[RecordedJob],
+    *,
+    outdir: str,
+) -> int:
+    """The ``batch.max_concurrent_jobs`` slots held by recorded jobs that are
+    not in ``follow`` and may still be running, such as the job of a deck that
+    was edited since. Zero without a cap or anything to submit."""
+    if not pending:
+        return 0
+    skip = {job.job_id for job in follow}
+    others = [
+        job
+        for job in sim_decks_jobs.recorded_jobs(request, outdir).values()
+        if job.job_id not in skip and not sim_batch_observer.is_retired_job(job.job_id)
+    ]
+    if not others:
+        return 0
+    try:
+        config = _collect_config(request, pending)
+    except sim_batch.BatchError as exc:
+        raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+    if config.max_concurrent_jobs is None:
+        return 0
+    held = [job.job_id for job in others if _occupies_slot(config, job)]
+    if held:
+        print_diagnostic(
+            f"klt sim: notice: {len(held)} earlier batch job(s) that may still "
+            "be running count toward batch.max_concurrent_jobs = "
+            f"{config.max_concurrent_jobs}: {', '.join(held)}. To give one up, "
+            "--cancel it",
+        )
+    return len(held)
 
 
 def _replace_interrupted(request: dict[str, Any], outdir: str, job_id: str) -> None:

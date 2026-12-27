@@ -2236,9 +2236,9 @@ class _ShardManifest:
     }
 
     def mark(self, index: int, state: str, *, job_id: str | None = None) -> None:
-        """Advance shard ``index`` to ``state`` and stamp its timestamp. A
-        field already stamped is preserved. A capacity refusal returns an
-        attempted launch to submitted so it can safely be retried."""
+        """Advance shard ``index`` to ``state`` and stamp its timestamp, keeping
+        an earlier stamp except ``launch_started_at``. A capacity refusal returns
+        an attempted launch to submitted so it can safely be retried."""
         from . import sim_batch_shard_map
 
         key = str(index)

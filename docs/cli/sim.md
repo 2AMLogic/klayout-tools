@@ -6553,7 +6553,7 @@ that are not complete, newest job first:
 | was cancelled or its `job.json` is gone | submits its decks |
 | was submitted but never launched | reuses a verified reservation when possible, as described above, or submits its decks |
 | is `interrupted` (Spot reclaimed) | waits up to `batch.interrupted_grace_s` for the fleet to relaunch it. If it stays `interrupted`, submits its decks once and says so on stderr. Later resumes wait for the replacement |
-| has an unknown launch outcome (`launching`) | waits for it. After 1800 s without a `status.json`, submits its decks, unless the record says the job got an instance |
+| has an unknown launch outcome (`launching`) | waits for it. Once 1800 s have passed since its latest launch attempt without a `status.json`, submits its decks, unless the record says the job got an instance |
 | cannot be looked up at all, for example without credentials | exits `1`, names the job, submits nothing |
 | was submitted under another `jobs_prefix`, `bucket`, `region` or `profile` than the one configured now | exits `1`, names the job, submits nothing. A missing object elsewhere does not show that the job is gone |
 
@@ -6570,9 +6570,13 @@ klt sim: notice: --resume found 4 unfinished deck(s) in batch job klt-sim-012345
   `--attach <shard map>` collects those decks in request order.
 - **`batch.max_concurrent_jobs` counts the earlier jobs** and the new ones. A
   job that may still be running when this client stops waiting keeps its slot,
-  whether an earlier run or this one launched it, also without `--resume`. A
-  refused or skipped launch gives its slot back, as does a launch command that
-  exits with an error. One that times out keeps it. A deck left without a slot is
+  whether an earlier run or this one launched it, also without `--resume`. So
+  does an earlier job that `--resume` does not collect, such as the job of a
+  deck edited since, and an earlier job that cannot be looked up counts as
+  running. A refused or skipped launch gives its slot back, as does a
+  launch command that could not be started. One that exits with an error, times
+  out or is killed may have been taken by the fleet, so its job keeps the slot
+  unless it is seen to have ended or to be gone. A deck left without a slot is
   not submitted: its unit carries `batch_concurrency_held`, and `--resume`
   submits it once a slot is free. The cap also applies across
   `--capacity-retries` passes.
