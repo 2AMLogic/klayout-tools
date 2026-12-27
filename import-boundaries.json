@@ -1967,6 +1967,7 @@
         "klayout_tools.synthesize_structural",
         "klayout_tools.synthesize_timeout",
         "klayout_tools.synthesize_unused_sources",
+        "klayout_tools.synthesize_warnings",
         "klayout_tools.synthesize_x_scan"
       ]
     },

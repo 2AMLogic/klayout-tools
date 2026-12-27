@@ -3174,27 +3174,38 @@ inputs will not clear it. A clean netlist — including a `latch_map`-mapped
 one, where the mapped latch is a cell instance — emits none.
 
 A `tri_state_drive` warning ([issue
-#11416](https://github.com/2AMLogic/klayout-tools/issues/11416)) is added when
-Yosys reports that it has "only limited support for tri-state logic". That is
-the one structurally meaningful engine warning the `Warning: ` scan above
-never counts: Yosys's Verilog frontend prints it *source-prefixed*
-(`tri.v:2: Warning: Yosys has only limited support for tri-state logic at the
-moment.`), so the line does not start with `Warning: ` and would otherwise be
-skipped entirely. **What it means for the mapped netlist:** synthesis may
-discard the high-impedance behaviour or the output enable of a tri-state
-drive. `assign bus = oe ? data : 8'bz;` synthesizes to `assign bus = data;`
-with `oe` unused — the netlist drives `bus` unconditionally, whatever `oe`
-is, and `status: "ok"` with exit 0 does not mean the enable survived. The
-diagnostic is keyed on that engine line, not on the netlist or the RTL text,
-so it still appears when the written netlist contains no `z` literal at all
-(the reproduced case), and for a bus declared `inout` exactly as for
-`output`. Conversely a disabled branch replaced by a constant (`oe ? data :
-8'b0`) maps the enable onto real cells and emits nothing — even with the
-original tri-state expression left in a comment. **Workaround:** synthesize
-the logic below the tri-state wrapper and keep the external tri-state driver
-in the wrapper, outside this standard-cell synthesis run; automatic tri-state
-cell mapping is not part of this flow (Yosys's `tribuf` leaves `$_TBUF_` cells
-that ABC does not extract against a liberty).
+#11416](https://github.com/2AMLogic/klayout-tools/issues/11416)) is added for
+every tri-state drive whose output enable synthesis may have discarded, so
+that a netlist which drives a bus unconditionally is never reported as a
+clean success. **What it means for the mapped netlist:** Yosys has only
+limited support for tri-state logic, and `assign bus = oe ? data : 8'bz;`
+synthesizes to `assign bus = data;` with `oe` unused — the netlist drives
+`bus` whatever `oe` is, and `status: "ok"` with exit 0 does not mean the
+enable survived. The diagnostic does not lean on a `z` literal in the
+netlist (none is left) or on RTL text: it is read from the two places the
+drive is still visible before optimization. Yosys's Verilog frontend prints
+an "only limited support for tri-state logic" warning for a `z`-valued
+conditional, **source-prefixed** (`tri.v:2: Warning: ...`), so the line does
+not start with `Warning: ` and the `Warning: ` scan above never counted it;
+the summary now recognises that one prefixed line and classifies it, like
+its bare form, as `tri_state_drive` rather than `other`. The primitive forms
+(`bufif1`, `bufif0`, `notif1`, `notif0`) print nothing at all, so the side
+evidence invocation that already elaborates the design for `memory_mapping`
+additionally dumps the design's `$mux`/`$pmux` cells right after `proc` — a
+read-only pass that leaves the memory evidence untouched — where every
+tri-state drive, whichever way it was written, is a mux with a `z`-valued
+data input. `by_category.tri_state_drive` is the number of drives: each
+engine line counts once, plus the dumped cells the log did not already
+account for, never both for one drive; the category's single representative
+is the actionable explanation, not Yosys's wording. A bus declared `inout`
+is reported exactly like an `output` one. Conversely a disabled branch
+replaced by a constant (`oe ? data : 8'b0`) maps the enable onto real cells
+and emits nothing — even with the original tri-state expression left in a
+comment. **Workaround:** synthesize the logic below the tri-state wrapper
+and keep the external tri-state driver in the wrapper, outside this
+standard-cell synthesis run; automatic tri-state cell mapping is not part of
+this flow (Yosys's `tribuf` leaves `$_TBUF_` cells that ABC does not extract
+against a liberty).
 
 ## Declaration-order sensitivity: the `sensitivity` block
 

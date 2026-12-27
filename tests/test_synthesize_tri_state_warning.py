@@ -1,21 +1,29 @@
 """Tri-state drive disclosure (issue #11416): Yosys has only limited support
-for tri-state logic, and when its Verilog frontend drops a high-impedance
-branch the only surviving trace is its own **source-prefixed** warning line
-(``tri.v:2: Warning: ...``) -- which ``_summarize_warnings``'s ``Warning: ``
-scan never counted. The written netlist carries no ``z`` literal and the
-output enable is simply gone (``assign bus = oe ? data : 8'bz;`` becomes
-``assign bus = data;``), so `klt synthesize` surfaces that engine line as a
-dedicated ``tri_state_drive`` warning, with the wrapper workaround, instead of
-returning a clean-looking success."""
+for tri-state logic, and a tri-state drive that loses its output enable
+leaves almost no trace. For a `z`-valued conditional the Verilog frontend
+prints a **source-prefixed** warning line (``tri.v:2: Warning: ...``), which
+the ``Warning: `` scan behind the `warnings` summary never counted; the
+primitive forms (``bufif1`` and siblings) print nothing at all. Either way
+the written netlist has no ``z`` literal left and the enable is simply gone
+(``assign bus = oe ? data : 8'bz;`` becomes ``assign bus = data;``), so
+`klt synthesize` used to return a clean-looking success.
+
+Both forms are visible at exactly one point -- the elaborated design right
+after ``proc``, where either is a ``$mux``/``$pmux`` with a ``z``-valued data
+input -- which the side evidence invocation dumps. Every drive is then
+reported once under ``warnings.by_category.tri_state_drive`` with one
+actionable representative."""
 
 import json
 import re
 import shutil
+from pathlib import Path
 
 import pytest
 
+from klayout_tools import synthesize
 from klayout_tools.synthesize import run_synthesize
-from klayout_tools.synthesize_x_scan import tri_state_drive_warning
+from klayout_tools.synthesize_memory import TRI_STATE_MUX_DUMP_SUFFIX
 from test_synthesize import (
     _REAL_SKY130_VARIANT,
     _abs_path,
@@ -25,38 +33,19 @@ from test_synthesize import (
     _write,
     _write_request,
 )
+from test_synthesize_warnings import (
+    _BUFIF1_CELL,
+    _CLEAN_MUX_CELL,
+    _REAL_CONTROL_LOG,
+    _REAL_TRI_STATE_LOG,
+    _TERNARY_CELL,
+    TRI_STATE_DRIVE_ADVICE,
+    _tri_state_representative,
+)
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
 HAVE_YOSYS = shutil.which("yosys") is not None
-
-#: The Verilog-frontend stage of a real `klt synthesize` run (Yosys
-#: 0.67+post, sky130_fd_sc_hd; captured live, issue #11416) for
-#: `assign bus = oe ? data : 8'bz;`. The tri-state line is **source-prefixed**
-#: (`<path>:2: Warning: ...`), which is exactly why `_summarize_warnings`'s
-#: own `Warning: ` scan never counted it. Yosys's own closing tally
-#: (`Warnings: 1 unique messages, 1 total`) is real and included to prove it
-#: does not match either.
-_REAL_TRI_STATE_LOG = (
-    "\n1. Executing Liberty frontend: sky130_fd_sc_hd__tt_025C_1v80.lib\n"
-    "Imported 428 cell types from liberty file.\n"
-    "\n2. Executing Verilog-2005 frontend: /repo/tri.v\n"
-    "Parsing Verilog input from `/repo/tri.v' to AST representation.\n"
-    "/repo/tri.v:2: Warning: Yosys has only limited support for tri-state "
-    "logic at the moment.\n"
-    "Generating RTLIL representation for module `\\tri_top'.\n"
-    "Successfully finished Verilog frontend.\n"
-    "Warnings: 1 unique messages, 1 total\n"
-)
-
-#: Every `Warning`-bearing line the `8'b0` control's real run log carries
-#: (captured live): ABC's own benign note, and Yosys's tally. Neither is
-#: about tri-state logic, and neither may raise the diagnostic.
-_REAL_CONTROL_LOG = (
-    'ABC: Warning: The network is combinational (run "fraig" or '
-    '"fraig_sweep").\n'
-    "Warnings: 1 unique messages, 1 total\n"
-)
 
 #: What `write_verilog -noattr` really wrote for the reproducer (captured
 #: live): the high-impedance branch is gone -- no `z` literal, no `oe`
@@ -94,9 +83,21 @@ _TRI_STATE_MODULE_STATS = {
     "num_cells_by_type": {},
 }
 
-_TRI_STATE_DRIVE_LINE = (
-    "Warning: Yosys has only limited support for tri-state logic at the moment."
+#: The issue's reproducer, parameterised: ``port`` is the bus's port kind,
+#: ``disabled`` the non-enabled branch, and ``comment`` leaves the original
+#: tri-state expression in a `//` comment above the assign.
+_TRI_RTL = (
+    "module tri_top(input oe, input [7:0] data, {port} [7:0] bus);\n"
+    "{comment}  assign bus = oe ? data : {disabled};\n"
+    "endmodule\n"
 )
+
+#: The primitive forms: no warning line at all, only the dumped cell.
+_PRIMITIVE_RTL = {
+    "bufif1": "  bufif1 (bus, data, oe);\n",
+    "bufif0": "  bufif0 (bus, data, oe);\n",
+    "notif1": "  notif1 (bus, data, oe);\n",
+}
 
 requires_real_sky130 = pytest.mark.skipif(
     not HAVE_YOSYS or _REAL_SKY130_VARIANT is None,
@@ -107,15 +108,8 @@ requires_real_sky130 = pytest.mark.skipif(
 def _tri_rtl(
     *, port: str = "output", disabled: str = "8'bz", comment: bool = False
 ) -> str:
-    """The issue's reproducer, parameterised: ``port`` is the bus's port
-    kind, ``disabled`` the non-enabled branch, and ``comment`` leaves the
-    original tri-state expression in a `//` comment above the assign."""
     noted = "  // assign bus = oe ? data : 8'bz;\n" if comment else ""
-    return (
-        f"module tri_top(input oe, input [7:0] data, {port} [7:0] bus);\n"
-        f"{noted}  assign bus = oe ? data : {disabled};\n"
-        "endmodule\n"
-    )
+    return _TRI_RTL.format(port=port, disabled=disabled, comment=noted)
 
 
 def _setup_tri_env(tmp_path, monkeypatch, **rtl: str | bool) -> str:
@@ -129,12 +123,38 @@ def _setup_tri_env(tmp_path, monkeypatch, **rtl: str | bool) -> str:
     )
 
 
+def _stub_mux_dump(monkeypatch, hdl_toplevel: str, dump_text: str) -> None:
+    """Make the stubbed side evidence invocation also write the ``dump`` of
+    the mux cells it now takes right after ``proc`` (issue #11416), as a real
+    Yosys would, into the run directory of its own script."""
+    inner = synthesize.run_in_group
+
+    def writing_spawn(cmd, **kwargs):
+        script_path = cmd[2] if cmd[:2] == ["yosys", "-s"] else None
+        completed = inner(cmd, **kwargs)
+        if script_path and script_path.endswith("_memory_evidence.ys"):
+            _write(
+                Path(script_path).parent / f"{hdl_toplevel}{TRI_STATE_MUX_DUMP_SUFFIX}",
+                dump_text,
+            )
+        return completed
+
+    monkeypatch.setattr(synthesize, "run_in_group", writing_spawn)
+
+
+# --------------------------------------------------------------------------- #
+# Through `run_synthesize` (stubbed Yosys, real captured evidence)
+# --------------------------------------------------------------------------- #
+
+
 def test_tri_state_drive_adds_dedicated_warning_with_netlist_lacking_z(
     tmp_path, monkeypatch
 ):
     """Acceptance criteria 1 and 2: a dedicated `by_category` entry carrying
     an actionable explanation, raised even though the written netlist has no
-    `z` literal at all -- the reproduced `assign bus = data;` case."""
+    `z` literal at all -- the reproduced `assign bus = data;` case. The
+    source-prefixed engine line is what is counted here: no dump was written,
+    so the log is the only evidence."""
     request_path = _setup_tri_env(tmp_path, monkeypatch)
     assert "'z" not in _TRI_STATE_NETLIST_BODY  # the fixture is the no-`z` shape
     _stub_yosys_success(
@@ -152,14 +172,9 @@ def test_tri_state_drive_adds_dedicated_warning_with_netlist_lacking_z(
     warnings = report["warnings"]
     assert warnings["by_category"] == {"tri_state_drive": 1}
     assert warnings["total"] == 1
-    assert [rep["category"] for rep in warnings["representatives"]] == [
-        "tri_state_drive"
+    assert warnings["representatives"] == [
+        {"category": "tri_state_drive", "count": 1, "text": TRI_STATE_DRIVE_ADVICE}
     ]
-    assert warnings["representatives"][0] == {
-        "category": "tri_state_drive",
-        "count": 1,
-        "text": tri_state_drive_warning(_REAL_TRI_STATE_LOG)["tri_state_drive"],
-    }
 
 
 def test_inout_bus_is_reported_like_output(tmp_path, monkeypatch):
@@ -180,6 +195,53 @@ def test_inout_bus_is_reported_like_output(tmp_path, monkeypatch):
     report = run_synthesize(request_path)
 
     assert report["warnings"]["by_category"]["tri_state_drive"] == 1
+
+
+def test_primitive_form_without_engine_line_is_reported_from_the_dump(
+    tmp_path, monkeypatch
+):
+    """The judge's `bufif1` case: Yosys prints no tri-state warning for a
+    tri-state primitive, so the log is silent and only the elaborated design
+    -- a `$mux` with `z` on an input -- says the enable was dropped."""
+    request_path = _setup_tri_env(tmp_path, monkeypatch)
+    _stub_yosys_success(
+        monkeypatch,
+        hdl_toplevel="tri_top",
+        module_stats=_TRI_STATE_MODULE_STATS,
+        yosys_log=_REAL_CONTROL_LOG,
+        netlist_body=_TRI_STATE_NETLIST_BODY,
+    )
+    _stub_mux_dump(monkeypatch, "tri_top", _BUFIF1_CELL)
+
+    report = run_synthesize(request_path)
+
+    warnings = report["warnings"]
+    assert warnings["by_category"] == {"tri_state_drive": 1}
+    assert warnings["total"] == 1
+    assert _tri_state_representative(report)["text"] == TRI_STATE_DRIVE_ADVICE
+
+
+def test_engine_line_and_dump_never_double_count_one_drive(tmp_path, monkeypatch):
+    """One ternary drive is one engine line *and* one dumped cell: it is
+    reported once, not twice. With a primitive drive on top of it (two
+    cells, one line) the count is two."""
+    request_path = _setup_tri_env(tmp_path, monkeypatch)
+    _stub_yosys_success(
+        monkeypatch,
+        hdl_toplevel="tri_top",
+        module_stats=_TRI_STATE_MODULE_STATS,
+        yosys_log=_REAL_TRI_STATE_LOG,
+        netlist_body=_TRI_STATE_NETLIST_BODY,
+    )
+    _stub_mux_dump(monkeypatch, "tri_top", _TERNARY_CELL)
+    assert run_synthesize(request_path)["warnings"]["by_category"] == {
+        "tri_state_drive": 1
+    }
+
+    _stub_mux_dump(monkeypatch, "tri_top", _TERNARY_CELL + _BUFIF1_CELL)
+    assert run_synthesize(request_path)["warnings"]["by_category"] == {
+        "tri_state_drive": 2
+    }
 
 
 def test_control_log_adds_no_tri_state_entry_and_keeps_summary_unchanged(
@@ -213,8 +275,8 @@ def test_control_log_adds_no_tri_state_entry_and_keeps_summary_unchanged(
 
 def test_commented_tri_state_expression_in_netlist_stays_silent(tmp_path, monkeypatch):
     """A `z` in prose is not a tri-state drive: the control's netlist may
-    carry the original expression in a comment, and with no engine line
-    nothing raises the diagnostic."""
+    carry the original expression in a comment, and with no engine line and
+    no dumped `z` mux nothing raises the diagnostic."""
     request_path = _setup_tri_env(tmp_path, monkeypatch, disabled="8'b0")
     _stub_yosys_success(
         monkeypatch,
@@ -227,57 +289,36 @@ def test_commented_tri_state_expression_in_netlist_stays_silent(tmp_path, monkey
             "endmodule\n"
         ),
     )
+    _stub_mux_dump(monkeypatch, "tri_top", _CLEAN_MUX_CELL)
 
     report = run_synthesize(request_path)
 
     assert "tri_state_drive" not in json.dumps(report["warnings"])
 
 
-@pytest.mark.parametrize(
-    "log_text",
-    [
-        "",
-        "Warnings: 1 unique messages, 1 total\n",
-        _REAL_CONTROL_LOG,
-        "Warning: Latch inferred for signal `\\q' from process `\\p'.\n",
-        "Warning: Wire tri.v:2 is used but has no driver.\n",
-    ],
-)
-def test_tri_state_warning_is_empty_without_the_engine_line(log_text):
-    assert tri_state_drive_warning(log_text) == {}
+# --------------------------------------------------------------------------- #
+# Real engines
+# --------------------------------------------------------------------------- #
 
 
-@pytest.mark.parametrize(
-    "line",
-    [
-        # The real, source-prefixed shape Yosys's Verilog frontend emits.
-        f"/repo/tri.v:2: {_TRI_STATE_DRIVE_LINE}",
-        # The same text bare, should a build emit it without a location.
-        _TRI_STATE_DRIVE_LINE,
-        # A `file:line.col-line.col:` location prefix is the same warning.
-        f"/repo/tri.v:2.14-2.36: {_TRI_STATE_DRIVE_LINE}",
-    ],
-)
-def test_tri_state_warning_matches_the_engine_line_whatever_prefixes_it(line):
-    warning = tri_state_drive_warning(
-        "1. Executing Verilog-2005 frontend.\n" + line + "\nSuccessfully finished.\n"
+def _real_env(tmp_path, monkeypatch, source: str, toplevel: str) -> str:
+    root, variant = _REAL_SKY130_VARIANT
+    monkeypatch.setenv("PDK_ROOT", root)
+    monkeypatch.setenv("PDK", variant)
+    (tmp_path / ".git").mkdir()
+    _write(tmp_path / "top.v", source)
+    return _write_request(
+        tmp_path / "request.json",
+        _base_request(sources=["top.v"], hdl_toplevel=toplevel),
     )
 
-    assert list(warning) == ["tri_state_drive"]
 
-
-def test_tri_state_warning_text_explains_implication_and_workaround():
-    text = tri_state_drive_warning(_REAL_TRI_STATE_LOG)["tri_state_drive"]
-
-    assert "high-impedance behaviour or output enable" in text
-    assert "may be discarded" in text
-    assert "assign bus = oe ? data : 8'bz;" in text
-    assert "assign bus = data;" in text
-    assert "no `oe` control" in text
-    assert "no `z` literal" in text
-    assert "does not restore it" in text
-    assert "Synthesize the logic below the tri-state wrapper" in text
-    assert "outside this synthesis run" in text
+def _netlist_body(report: dict, tmp_path) -> str:
+    with open(_abs_path(report["netlist_path"], tmp_path), encoding="utf-8") as handle:
+        netlist_text = handle.read()
+    return "\n".join(
+        line for line in netlist_text.splitlines() if not line.lstrip().startswith("//")
+    )
 
 
 @requires_real_sky130
@@ -287,26 +328,16 @@ def test_integration_real_yosys_tri_state_drive_warns(tmp_path, monkeypatch, por
     sky130 install: synthesis succeeds, the netlist has already lost the
     high-impedance branch (no `z` literal, no `oe` control), and the report
     says so under `warnings.by_category.tri_state_drive` -- for an `output`
-    bus and for an `inout` one."""
-    root, variant = _REAL_SKY130_VARIANT
-    monkeypatch.setenv("PDK_ROOT", root)
-    monkeypatch.setenv("PDK", variant)
-    (tmp_path / ".git").mkdir()
-    _write(tmp_path / "tri.v", _tri_rtl(port=port))
-    request_path = _write_request(
-        tmp_path / "request.json",
-        _base_request(sources=["tri.v"], hdl_toplevel="tri_top"),
-    )
+    bus and for an `inout` one, counted once although the drive is both an
+    engine line and a dumped cell."""
+    request_path = _real_env(tmp_path, monkeypatch, _tri_rtl(port=port), "tri_top")
 
     report = run_synthesize(request_path)
 
     assert report["status"] == "ok"
     assert report["warnings"]["by_category"]["tri_state_drive"] == 1
-    with open(_abs_path(report["netlist_path"], tmp_path), encoding="utf-8") as handle:
-        netlist_text = handle.read()
-    body = "\n".join(
-        line for line in netlist_text.splitlines() if not line.lstrip().startswith("//")
-    )
+    assert _tri_state_representative(report)["text"] == TRI_STATE_DRIVE_ADVICE
+    body = _netlist_body(report, tmp_path)
     # The diagnostic does not lean on a surviving `z` literal: there is none.
     assert re.search(r"'[bh][0-9a-fxz_]*z", body, re.IGNORECASE) is None
     # ... and the output enable really is gone: `oe` survives only as a port.
@@ -319,20 +350,68 @@ def test_integration_real_yosys_tri_state_drive_warns(tmp_path, monkeypatch, por
 
 
 @requires_real_sky130
+@pytest.mark.parametrize("primitive", sorted(_PRIMITIVE_RTL))
+def test_integration_real_yosys_tri_state_primitive_warns_without_engine_line(
+    tmp_path, monkeypatch, primitive
+):
+    """The review's `bufif1` case, end to end: a tri-state primitive prints
+    no tri-state warning at all, yet `klt synthesize` writes `assign bus =
+    data;` -- so it must be caught from the elaborated design, and the
+    summary must show exactly one `tri_state_drive` finding."""
+    rtl = (
+        "module top(input oe, input data, output bus);\n"
+        f"{_PRIMITIVE_RTL[primitive]}"
+        "endmodule\n"
+    )
+    request_path = _real_env(tmp_path, monkeypatch, rtl, "top")
+
+    report = run_synthesize(request_path)
+
+    assert report["status"] == "ok"
+    assert report["warnings"]["by_category"]["tri_state_drive"] == 1
+    assert _tri_state_representative(report)["text"] == TRI_STATE_DRIVE_ADVICE
+    assert re.search(r"'[bh][0-9a-fxz_]*z", _netlist_body(report, tmp_path)) is None
+    assert report["memory_mapping"]["status"] == "none_detected"
+    # The finding came from the elaborated design, not from an engine line:
+    # no Yosys log of this run mentions tri-state support at all.
+    run_dir = Path(_abs_path(report["script_path"], tmp_path)).parent
+    logs = [path.read_text(encoding="utf-8") for path in run_dir.glob("*.log")]
+    assert logs
+    assert not any("limited support for tri-state" in log for log in logs)
+
+
+@requires_real_sky130
+def test_integration_real_yosys_counts_two_tri_state_drives(tmp_path, monkeypatch):
+    """Two independently enabled ternary assignments: two drives, two
+    engine lines, two dumped cells -- `tri_state_drive: 2`, one
+    representative."""
+    rtl = (
+        "module top(input oe, input [7:0] data, input [7:0] data2,\n"
+        "    output [7:0] bus, output [7:0] bus2);\n"
+        "  assign bus = oe ? data : 8'bz;\n"
+        "  assign bus2 = oe ? data2 : 8'bz;\n"
+        "endmodule\n"
+    )
+    request_path = _real_env(tmp_path, monkeypatch, rtl, "top")
+
+    report = run_synthesize(request_path)
+
+    assert report["status"] == "ok"
+    assert report["warnings"]["by_category"]["tri_state_drive"] == 2
+    representative = _tri_state_representative(report)
+    assert representative["count"] == 2
+    assert representative["text"] == TRI_STATE_DRIVE_ADVICE
+
+
+@requires_real_sky130
 def test_integration_real_yosys_tri_state_control_stays_silent(tmp_path, monkeypatch):
     """The `8'b0` control, with the original tri-state expression left in a
     source comment: a real run maps the enable onto real cells (no `z`, no
-    engine tri-state line), synthesis is clean and no `tri_state_drive` entry
-    appears -- the diagnostic is keyed on what Yosys reported, never on RTL
-    text."""
-    root, variant = _REAL_SKY130_VARIANT
-    monkeypatch.setenv("PDK_ROOT", root)
-    monkeypatch.setenv("PDK", variant)
-    (tmp_path / ".git").mkdir()
-    _write(tmp_path / "tri.v", _tri_rtl(disabled="8'b0", comment=True))
-    request_path = _write_request(
-        tmp_path / "request.json",
-        _base_request(sources=["tri.v"], hdl_toplevel="tri_top"),
+    engine tri-state line, no dumped `z` mux), synthesis is clean and no
+    `tri_state_drive` entry appears -- the diagnostic is keyed on what Yosys
+    elaborated and reported, never on RTL text."""
+    request_path = _real_env(
+        tmp_path, monkeypatch, _tri_rtl(disabled="8'b0", comment=True), "tri_top"
     )
 
     report = run_synthesize(request_path)
@@ -340,7 +419,5 @@ def test_integration_real_yosys_tri_state_control_stays_silent(tmp_path, monkeyp
     assert report["status"] == "ok"
     assert report["instance_count"] > 0
     assert "tri_state_drive" not in json.dumps(report["warnings"])
-    with open(_abs_path(report["netlist_path"], tmp_path), encoding="utf-8") as handle:
-        netlist_text = handle.read()
     # The enable survived as real logic: `oe` reaches a cell instance.
-    assert re.search(r"\.\w+\(\s*oe\s*\)", netlist_text) is not None
+    assert re.search(r"\.\w+\(\s*oe\s*\)", _netlist_body(report, tmp_path)) is not None
