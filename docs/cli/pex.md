@@ -672,9 +672,10 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
 - `--deck-option parasitic_corner=NAME` selects the extracted interconnect
   coefficients. For example, `klt pex layout.gds --deck gf180mcu --extract-only
   --deck-option parasitic_corner=hrlc` uses high resistance and low capacitance.
-  GF180MCU also supports `hrhc`, `lrhc`, `lrlc` and the default `nominal`.
+  GF180MCU and sky130 also support `hrhc`, `lrhc`, `lrlc` and the default
+  `nominal`; other decks accept `nominal` only.
   The extraction provenance and dry-run plan record the choice.
-  [Extraction corner definitions](extract.md#selecting-a-gf180mcu-interconnect-corner)
+  [Extraction corner definitions](extract.md#selecting-an-interconnect-corner-gf180mcu-sky130)
 - `--parasitic-variant` (issue #3056) — passed through to `klt extract
   --parasitic-variant` (`drop-r:NET|*`, `drop-r-body:NET|*`,
   `drop-c-ground:NET|*`, `drop-c-coupling`; repeatable) to drop parasitic

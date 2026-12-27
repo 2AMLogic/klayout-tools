@@ -6924,12 +6924,19 @@ implementation is issue #217). When the flag is omitted the parasitics path is
 skipped entirely and the written SPICE and JSON are byte-identical to a
 schematic-equivalent extraction.
 
-### Selecting a GF180MCU interconnect corner
+<a id="selecting-a-gf180mcu-interconnect-corner"></a>
+
+### Selecting an interconnect corner (GF180MCU, sky130)
 
 `klt extract layout.gds --deck gf180mcu --parasitics --deck-option parasitic_corner=hrlc`
 selects the high-resistance, low-capacitance model for that extraction.
 Omitting the option or setting it to `nominal` uses the existing nominal
-coefficients. The four named corners come from the GF180MCU D Magic deck.
+coefficients, and the output is byte-identical to a run without the option.
+The four named corners come from the deck's own public Magic technology file,
+the one its nominal table is transcribed from: `gf180mcuD.tech` for GF180MCU
+and `sky130A.tech` for sky130, both at open-pdks commit
+`f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7`. Each corner block is transcribed
+as published.
 
 | Corner | Interconnect resistance | Interconnect capacitance |
 | --- | --- | --- |
@@ -6941,7 +6948,8 @@ coefficients. The four named corners come from the GF180MCU D Magic deck.
 The selection covers poly and metal sheet resistance, modeled cuts, ground
 area and fringe capacitance, adjacent-metal overlap and metal sidewall
 coupling. Explicit cut resistance and per-net MoM values retain precedence.
-Other decks accept `nominal`. The resolved value is recorded in
+Other decks accept `nominal` only; a value the deck does not have is refused
+with the list it accepts. The resolved value is recorded in
 `provenance.deck.options.parasitic_corner`, and its `options_explicit` entry
 records whether it was requested. Simulation PVT settings are independent.
 
@@ -7342,8 +7350,8 @@ counting them here would double-count it (#226):
   comment their active-layer parasitic caps out for the same reason.
 
 The coefficients are curated per-PDK-family in each deck module's `PARASITICS`
-table (`src/klayout_tools/decks/sky130.py` / `gf180mcu.py` / `sg13g2.py` /
-`sg13cmos5l.py`),
+table (`src/klayout_tools/decks/sky130_parasitics.py` / `gf180mcu_parasitics.py`
+/ `sg13g2_parasitics.py` / `sg13cmos5l.py`),
 **transcribed with citations from each PDK's public magic-format technology
 file** — `sky130.tech` / `gf180mcu.tech` in fossi-foundation/open-pdks
 (GPLv3), and `libs.tech/magic/ihp-sg13g2-extract.tech` in

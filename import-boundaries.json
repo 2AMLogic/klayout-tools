@@ -1077,6 +1077,7 @@
         "klayout_tools.decks.sky130_inductor",
         "klayout_tools.decks.sky130_lvt",
         "klayout_tools.decks.sky130_offgrid",
+        "klayout_tools.decks.sky130_parasitics",
         "klayout_tools.decks.sky130_resistor",
         "klayout_tools.decks.sky130_tap",
         "klayout_tools.decks.sky130_unmodeled",
