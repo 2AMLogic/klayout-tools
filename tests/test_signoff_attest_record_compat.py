@@ -14,6 +14,7 @@ from klayout_tools import signoff_classify
 from klayout_tools import signoff_records as rec
 from klayout_tools.cli import main
 from klayout_tools.signoff_attest import AttestationError, build_attestation
+from klayout_tools.signoff_attest_carry import destination_glob_problem
 from test_signoff import _attest_repo, _inventory, _write_inventory
 from test_signoff_attest_record_format import (
     _attest,
@@ -134,6 +135,17 @@ def test_a_destination_matching_an_inventory_glob_is_refused_before_writing(
     assert "inventory glob 'records/*'" in capsys.readouterr().err
     assert not (repo / records).exists()
     assert not (repo / output).exists()
+
+
+def test_an_inventory_gone_before_publication_is_refused(tmp_path):
+    repo = _attest_repo(tmp_path)
+    result = {"records": {"path": "attest/r"}, "source": "attest/gone.json"}
+
+    problem = destination_glob_problem(
+        result, str(repo / "attest" / "r"), str(repo / "evidence" / "e.json")
+    )
+
+    assert problem is not None and "gone.json" in problem
 
 
 # --- names that are not UTF-8 ----------------------------------------------- #
