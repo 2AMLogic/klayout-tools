@@ -7933,8 +7933,10 @@ change:
   never equals a number). `klt sim` echoes that field only when the run
   declared options, so an envelope with **no** echo cannot prove a profile and
   is unmet, never credited. The request echo is not what every corner solved
-  with, though: a `corners.options` point writes its own `.options` card ahead
-  of the request's (ngspice honors the first card that sets a name) and
+  with, though: a `corners.options` point writes its own `.options` card
+  after the request's (for a numeric tolerance ngspice runs with the last
+  card that sets the name,
+  [#11398](https://github.com/2AMLogic/klayout-tools/issues/11398)) and
   reports it as `corners[].options`. So **every corner** is checked as well,
   and one whose `options` sets a *required* option to another value fails the
   assertion whatever the request echo reads. An override that agrees with the

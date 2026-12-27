@@ -153,18 +153,20 @@ def _refuse_swept_seed_with_monte_carlo(points: list[CornerPoint]) -> None:
     ``corners.options.seed`` (issue #9014), before any corner runs.
 
     The Monte Carlo deck writes its own ``.options seed=<rndseed>`` ahead of
-    the swept card and ngspice honors the first card that sets a name, so the
-    swept value would be silently ignored while the corner's ``options.seed``
-    echo claimed otherwise. A client with its own seed list puts the samples
-    on the seed axis *instead of* ``monte_carlo``.
+    the swept card, and ngspice seeds the random stream from the FIRST
+    ``.options seed=`` card (measured on ngspice-47 -- unlike the numeric
+    tolerances, which the last card sets, issue #11398), so the swept value
+    would be silently ignored while the corner's ``options.seed`` echo
+    claimed otherwise. A client with its own seed list puts the samples on
+    the seed axis *instead of* ``monte_carlo``.
     """
     if any("seed" in point.options for point in points):
         raise SimError(
             "corners.options.seed cannot be combined with monte_carlo: the "
             "Monte Carlo deck writes its own .options seed= first and ngspice "
-            "honors the first card that sets a name, so the swept seed would "
-            "be ignored; put the samples on the seed axis instead of "
-            "monte_carlo, or drop the seed axis"
+            "seeds the random stream from the first .options seed= card, so "
+            "the swept seed would be ignored; put the samples on the seed "
+            "axis instead of monte_carlo, or drop the seed axis"
         )
 
 
