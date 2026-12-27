@@ -670,7 +670,7 @@ _GRADING_MARKER_CODES: frozenset[str] = frozenset(
         MARGIN_AMBIGUOUS_DIAGNOSTIC_CODE,
         sim_homotopy.DC_HOMOTOPY_RECOVERY_CODE,
         WAVEFORM_TOO_LARGE_CODE,
-        sim_waveform_artifact.VECTORS_MISSING_CODE,
+        *sim_waveform_artifact.POST_GRADING_CODES,
         WAVEFORM_VECTORS_UNSUPPORTED_WORKER_CODE,
         CONVERGENCE_RETRY_DIAGNOSTIC_CODE,
         "engine_log_not_retained",  # sim_batch_kept_artifacts (#7905)
@@ -5280,9 +5280,9 @@ def _run_corner(
 
         status = _grade_corner(diagnostics, measurement_results, disqualifying)
         diagnostics.extend(sim_homotopy.recovery_diagnostics(engine, log_text))
-        diagnostics.extend(  # issue #8317: outside grading, like the cap warning
-            sim_waveform_artifact.missing_vector_diagnostics(
-                waveform_vectors, raw_path, log_text
+        diagnostics.extend(  # issues #8317/#11331: outside grading, like the cap
+            sim_waveform_artifact.post_grading_diagnostics(
+                save_vectors, waveform_vectors, raw_path, log_text, engine
             )
         )
 
