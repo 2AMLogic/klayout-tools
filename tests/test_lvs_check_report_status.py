@@ -13,15 +13,19 @@ while ``status`` and the exit code are unchanged.
 
 from __future__ import annotations
 
+import io
 import json
+import sys
 from pathlib import Path
 
 import pytest
 
+from helpers.user_deck_fixtures import INVERTER_REFERENCE
 from klayout_tools.cli import main
 from klayout_tools.cli.output import render_check_text, render_rerun_drift
 from klayout_tools.lvs import run_lvs
 from klayout_tools.lvs_committed_verdict import with_committed_verdict
+from test_user_deck import _lvs_finfet
 
 _INVERTER_SPICE = """\
 .subckt inv A Y VPWR VGND
@@ -71,7 +75,7 @@ def _run(capsys, report_path: Path, *, rerun: bool, fmt: str) -> tuple[int, str]
     return code, capsys.readouterr().out
 
 
-def _verdict_lines(status: str, report_status: str, report_error_count: int) -> str:
+def _verdict_lines(status: str, report_status: str, report_error_count: object) -> str:
     return (
         f"status: {status}\n"
         f"report_status: {report_status}\n"
@@ -237,6 +241,74 @@ def test_report_verdict_text_escapes_control_characters(tmp_path, capsys):
         "report_status: match\\x1b[31m\\nstatus: match\nreport_error_count: 1\\x1b[0m\n"
     ) in out
     assert out.count("\nstatus: ") == 1
+
+
+@pytest.mark.parametrize("fmt", ["text", "json"])
+def test_a_changed_deck_rerun_still_shows_the_committed_verdict(tmp_path, capsys, fmt):
+    """``--rerun`` does not import a changed deck module, so it returns
+    before any fresh compare. That early result carries the committed verdict
+    too."""
+    swapped = INVERTER_REFERENCE.replace("M0 Y A VSS", "M0 A Y VSS").replace(
+        "M1 Y A VPWR", "M1 A Y VPWR"
+    )
+    report = _lvs_finfet(
+        tmp_path,
+        reference=swapped,
+        request_extra={"options": {"anchor_top_level_pins": True}},
+    )
+    assert report["status"] == "mismatch" and report["error_count"] > 0
+    report_path = tmp_path / "lvs.json"
+    report_path.write_text(json.dumps(report))
+    (tmp_path / "invfin.py").write_text("raise RuntimeError('must not be imported')\n")
+
+    code, out = _run(capsys, report_path, rerun=True, fmt=fmt)
+
+    assert code == 3
+    if fmt == "json":
+        data = json.loads(out)
+        assert data["status"] == "drifted"
+        assert data["report_status"] == "mismatch"
+        assert data["report_error_count"] == report["error_count"]
+        assert "fresh" not in data
+        assert "was not imported" in data["not_rerun"]
+    else:
+        assert out.startswith(
+            f"report: {report_path}\n"
+            + _verdict_lines("drifted", "mismatch", report["error_count"])
+        )
+
+
+@pytest.mark.parametrize("rerun", [False, True])
+def test_report_verdict_text_survives_an_ascii_surrogateescape_stdout(
+    tmp_path, monkeypatch, rerun
+):
+    """A C locale with UTF-8 mode off gives ASCII + ``surrogateescape``, which
+    cannot encode ``é``. Both echoed values still print in full, escaped, and
+    the check keeps its own exit code instead of dying on the write."""
+    report_path = _commit_report(tmp_path, mismatch=False)
+    committed = json.loads(report_path.read_text())
+    committed["status"] = "vérifié"
+    committed["error_count"] = "é"
+    report_path.write_text(json.dumps(committed))
+    (tmp_path / "ref.spice").write_text(_WIDENED_INVERTER_SPICE)
+    raw = io.BytesIO()
+    stdout = io.TextIOWrapper(
+        raw, encoding="ascii", errors="surrogateescape", write_through=True
+    )
+    monkeypatch.setattr(sys, "stdout", stdout)
+    argv = ["lvs", "--check", str(report_path), "--format", "text"]
+
+    code = main([*argv, "--rerun"] if rerun else argv)
+
+    assert code == 3
+    assert (
+        raw.getvalue()
+        .decode("ascii")
+        .startswith(
+            f"report: {report_path}\n"
+            + _verdict_lines("drifted", "v\\xe9rifi\\xe9", "\\xe9")
+        )
+    )
 
 
 def test_other_verbs_check_text_is_unchanged_without_the_verdict_keys(capsys):

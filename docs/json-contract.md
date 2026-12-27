@@ -3598,9 +3598,11 @@ All eight share one contract:
   `report_error_count` (its `error_count`), placed directly after `status`;
   each key is omitted when the committed report lacks its field, so a report
   predating either verifies exactly as before. `status` and the exit code
-  are unchanged: they answer only whether the record reproduces. A consumer
-  gating on the LVS verdict reads `report_status`, never `status`. Under
-  `--rerun` the fresh run's verdict stays in `fresh.status`, as before. No
+  are unchanged: they answer only whether the record still holds. A consumer
+  gating on the LVS verdict reads `report_status`, never `status`. Cheap mode
+  checks the recorded input digests and copies the stored verdict without
+  recomputing it; only a completed `--rerun` compares a fresh LVS result,
+  whose verdict stays in `fresh.status`, as before. No
   other verb carries the keys, so every other `--check` payload — and every
   text render — is byte-identical. Additive by the envelope rules above; no
   `schema_version` bump. See [`cli/lvs.md`](cli/lvs.md)'s "`--check` /

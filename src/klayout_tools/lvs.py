@@ -2092,7 +2092,7 @@ def rerun_lvs_report(
     try:
         fresh = rerun_with_conversion_paths(request, committed, report_path, run)
     except DeckChanged as exc:
-        return deck_drift_result(report_path, exc)
+        return with_committed_verdict(deck_drift_result(report_path, exc), committed)
     exclude = (
         passthrough_rerun_excludes(committed)
         | netlist_closures_rerun_excludes(committed)

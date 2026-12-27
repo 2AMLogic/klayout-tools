@@ -10155,13 +10155,13 @@ to compare against always renders that check `match: false`, never a false
 pass.
 
 **`status` is the check's verdict, not the LVS verdict (issue #11112).**
-`"match"` above means *the committed report still holds*; it says nothing
-about what that report concluded. The example is a committed `mismatch`
-report whose inputs re-hash cleanly, and it verifies as `status: "match"`,
-exit 0. So `status` reuses the token a fresh `klt lvs` uses for its **LVS**
+`"match"` above means *the recorded input digests still match*; it says
+nothing about what that report concluded. The example is a committed
+`mismatch` report whose inputs re-hash cleanly, and it verifies as
+`status: "match"`, exit 0. So `status` reuses the token a fresh `klt lvs` uses for its **LVS**
 verdict, where `match` means the layout matches the reference. Committed
 mismatch reports are normal — negative controls and diagnosis probes are
-recorded precisely so that `--check` can attest they still reproduce — so
+recorded precisely so that `--check` can attest to them later — so
 the report's own verdict is echoed beside the check's: `report_status` and
 `report_error_count` are copied from the committed report's top-level
 `status` and `error_count`, and each key is omitted when the report lacks
@@ -10182,6 +10182,13 @@ report_error_count: 3
 A drifted report shows its committed verdict the same way (`status: drifted`
 beside `report_status: match`): the echo is what the record said, not what the
 check concluded about it.
+
+**What cheap mode verifies.** It checks the recorded digests against the
+files. It runs no compare, so `report_status` and `report_error_count` are
+the stored values, copied as they stand: exit 0 does not show that those
+inputs produce that verdict, and a report whose `status` field was edited by
+hand still exits 0. Only a completed [`--rerun`](#full-mode---rerun) (its
+result carries `fresh`) compares a fresh LVS result with the committed one.
 
 **Included files of a pre-extracted `layout.netlist` (issue #8424).**
 `environment.layout_sha256` pins only the top-level file, but the reader
@@ -10600,6 +10607,9 @@ re-run mismatches again is `status: "match"` (exit 0) with
 `report_status: "mismatch"` and `fresh.status: "mismatch"` — three fields,
 and only `report_status` and `fresh.status` are LVS verdicts. `status` and
 the exit code answer one question: did the committed report reproduce?
+A changed deck module stops the re-run before any compare: `status: "drifted"`
+(exit 3) with a `not_rerun` reason and no `fresh`, the committed verdict still
+echoed.
 
 For a pre-extracted SPICE layout with a deck, `--rerun` reopens the
 recorded netlist and reapplies the deck. The report identifies this input
@@ -10721,10 +10731,17 @@ pin-order digests are checked (see "Cheap mode" above); an invalid
 `--pin-order-file` selector is a command error (exit 1).
 
 The exit code, like `status`, is about the *check*, never the LVS verdict:
-exit 0 means the committed report reproduces, whether it recorded `match` or
-`mismatch` (issue #11112). A gate that must fail on a mismatching layout
-reads `report_status` — in JSON, or the `report_status:` line in text — and
-treats exit 0 as "the record is trustworthy", not "the layout is clean".
+exit 0 does not depend on whether the report recorded `match` or `mismatch`
+(issue #11112). A gate that must fail on a mismatching layout reads
+`report_status` — in JSON, or the `report_status:` line in text. What exit 0
+vouches for depends on the mode:
+
+- **Cheap mode:** the recorded inputs are unchanged. `report_status` is the
+  stored verdict and was not recomputed.
+- **`--rerun`:** a fresh compare reproduced the committed report (apart from
+  the fields full mode excludes from its diff), `report_status` included.
+
+Neither means "the layout is clean"; that is `report_status: "match"`.
 
 ## Exit codes
 

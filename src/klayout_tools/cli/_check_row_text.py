@@ -7,7 +7,7 @@ Used by :func:`klayout_tools.cli.output.render_check_text` and
 
 from __future__ import annotations
 
-from ._stdout_encoding import escaped
+from ._stdout_encoding import encodable_on_stdout, escaped
 
 
 def _hash_check_label(check: dict) -> str:
@@ -36,9 +36,10 @@ def print_report_verdict(result: dict) -> None:
 
     Each line prints only when its key is present, so every other verb's
     output is byte-identical. Both values come from a committed file, so
-    each is escaped like every other report-derived string.
+    each is escaped like every other report-derived string, and fitted to
+    what stdout can encode: a value must not turn the check's exit code into
+    a ``UnicodeEncodeError``.
     """
-    if "report_status" in result:
-        print(f"report_status: {escaped(result['report_status'])}")
-    if "report_error_count" in result:
-        print(f"report_error_count: {escaped(result['report_error_count'])}")
+    for key in ("report_status", "report_error_count"):
+        if key in result:
+            print(f"{key}: {encodable_on_stdout(escaped(result[key]))}")
