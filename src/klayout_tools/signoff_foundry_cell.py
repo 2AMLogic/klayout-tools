@@ -49,6 +49,7 @@ from __future__ import annotations
 import json
 import os
 from collections import Counter
+from collections.abc import Mapping
 from typing import Any
 
 from ._c_stdout import read_layout
@@ -306,3 +307,19 @@ def evaluate(
     if lapses:
         return None, sorted(set(lapses))
     return _cited(exceptions), []
+
+
+def disclosed_exception_text(exception: Mapping[str, Any]) -> str:
+    """One applied exception as ``--format text`` lists it: the cell (``CELL
+    xN`` when it declares ``instances``, issue #11091), its hash, then each
+    rule id with its count -- or, on a redacting manifest's citation (issue
+    #11001), only how many rules it names."""
+    cell = exception["cell"]
+    if "instances" in exception:
+        cell += f" x{exception['instances']}"
+    rules = exception.get("rules")
+    if rules is None:
+        listed = f"{exception['rule_count']} rules (redacted)"
+    else:
+        listed = ", ".join(f"{rule}={count}" for rule, count in rules.items())
+    return f"{cell} ({exception['cell_hash']}): {listed}"

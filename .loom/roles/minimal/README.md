@@ -1,6 +1,6 @@
 # Minimal Loom Role Contracts (`defaults/roles/minimal/`)
 
-Concise (<2.3 KB, ~220–350 word) descriptive role contracts for all 9 autonomous Loom roles (`builder`, `judge`, `curator`, `doctor`, `champion`, `guide`, `auditor`, `architect`, `hermit`), inspired by *Freehand: The Bitter Lesson Comes to Agent Harnesses* (`arXiv:2612.02442`) and validated across 94 paired trials (`docs/research/scaffolding-ablation-2026-12.md`).
+Concise descriptive role contracts for all 9 autonomous Loom roles (`builder`, `judge`, `curator`, `doctor`, `champion`, `guide`, `auditor`, `architect`, `hermit`), inspired by *Freehand: The Bitter Lesson Comes to Agent Harnesses* (`arXiv:2612.02442`) and validated across 94 paired trials (`docs/research/scaffolding-ablation-2026-12.md`).
 
 ## Design Principle
 

@@ -64,6 +64,7 @@ from .remote_launcher import RemoteLaunchError
 from .sim_echo_checks import check_runner_option_echoes
 from .sim_errors import SimError
 from .sim_mismatch_gate import worker_request
+from .sim_population_limits import without_population_limits
 from .sim_remote_common import (
     build_remote_environment,
     build_remote_launcher,
@@ -707,10 +708,9 @@ def _build_remote_request(
     The host resolves the forwarded model library against its own PDK_ROOT;
     models.pdk_root must be accessible on the host (see docs/cli/sim.md).
     Dropping options.max_workers lets the host size its pool to its CPUs.
-    Explicit points replace the original expansion axes. They carry resolved
-    seeds on a single job and restrict a fleet job to its assigned shard.
-    Each regrade shard receives the corresponding part of the client's
-    ordered selection. Without explicit points the worker expands the request.
+    Explicit points replace the expansion axes, drop ``population_limits`` and
+    carry resolved seeds; a fleet job gets its shard and that part of a regrade
+    selection. Without explicit points the worker expands the request.
 
     ``max_workers`` (issue #2084) -- when given -- pins the remote pool to
     that many concurrent units, which is how a multi-wave single-host run
@@ -747,7 +747,7 @@ def _build_remote_request(
     if max_workers is not None:
         options["max_workers"] = max_workers
     remote_request["options"] = options
-    return remote_request
+    return without_population_limits(remote_request)
 
 
 # --------------------------------------------------------------------------- #

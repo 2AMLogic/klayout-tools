@@ -251,3 +251,31 @@ def test_first_model_include_can_search_the_completed_netlist_directory(
     )
     staged = _staged_deck(root, job, ["tt"])
     assert _currents(tmp_path, [staged], "staged") == pytest.approx([-1.001e-3])
+
+
+@requires_ngspice(min_major=47)
+@pytest.mark.parametrize("captured", [False, True])
+def test_model_section_search_precedes_netlist_library_expansion(tmp_path, captured):
+    body = _write(tmp_path, "body.cir", ".lib late/deck.lib tt\nVd d 0 1\n")
+    _write(tmp_path, "late/deck.lib", ".lib tt\n* design library\n.endl tt\n")
+    _write(tmp_path, "late/p.cir", "R1 d 0 2k\n")
+    _write(tmp_path, "m m/top.lib", ".lib tt\n.include p.cir\n.endl tt\n")
+    model_copy = _write(tmp_path, "m/p.cir", "R1 d 0 1k\n")
+    raw = _deck(tmp_path, "raw.cir", ["tt"], '"m m/top.lib"')
+    root, job = _model_job(
+        body, tmp_path / "job", captured=captured, models={"lib": "m m/top.lib"}
+    )
+    assert str(model_copy) in {f.source_path for f in job.model_files}
+    staged = _staged_deck(root, job, ["tt"])
+    assert _currents(tmp_path, [raw, staged], "run") == pytest.approx([-1e-3, -1e-3])
+
+    # With no selected model section, its closure is collected after the
+    # netlist's libraries. This copy then comes before the model's split prefix.
+    _, unused = _model_job(
+        body,
+        tmp_path / "unused",
+        captured=captured,
+        process=(),
+        models={"lib": "m m/top.lib"},
+    )
+    assert str(tmp_path / "late/p.cir") in {f.source_path for f in unused.model_files}

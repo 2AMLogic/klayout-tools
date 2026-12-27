@@ -18,7 +18,6 @@ from typing import Any
 from . import (
     sim_batch,
     sim_batch_async,
-    sim_batch_plan,
     sim_batch_shard_map,
     sim_batch_shards,
     sim_batch_transport,
@@ -451,4 +450,4 @@ def _receipt(
         "request_sha256": sim_batch_shards.request_sha256(request),
         "unit_count": unit_start,
         "job_ceiling": largest.ceiling,
-    } | sim_batch_plan.prelaunch_diagnostics_field(config0)
+    } | sim_decks_batch.prelaunch_diagnostics_field(request, config0)
