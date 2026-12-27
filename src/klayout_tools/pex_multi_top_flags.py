@@ -122,6 +122,7 @@ def reject_unsupported_flags(
     attach: str | None = None,
     resume: bool | None = None,
     schematic_top: str | None = None,
+    bind_pins_by_name: bool = False,
     runset_engine: bool = False,
 ) -> None:
     """Refuse, by name, every flag two or more ``--top`` values do not define
@@ -154,6 +155,11 @@ def reject_unsupported_flags(
                 schematic_top is not None,
                 "--schematic-top",
                 "it binds one schematic name to one layout top",
+            ),
+            (
+                bind_pins_by_name,
+                "--bind-pins-by-name",
+                "it binds one schematic subcircuit's ports to one layout top",
             ),
             (
                 runset_engine,

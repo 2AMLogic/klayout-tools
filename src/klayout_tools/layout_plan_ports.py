@@ -404,14 +404,21 @@ def compose_with_ports(
     request_dir: str | None,
     error: type[Exception],
     netlist: dict[str, Any],
+    *,
+    placement_only: bool = False,
 ) -> dict[str, Any]:
     """``gen_compose.compose`` of ``compose_request`` with the circuit's own
     port list as the block's interface labels (#8617); a composition failure is
-    re-raised as ``error`` (the caller's own exception class)."""
+    re-raised as ``error`` (the caller's own exception class).
+
+    A placement-only request (issue #11244) leaves every derived net
+    unrouted by design, so it skips :func:`retry_partial_route`: there is no
+    partial route to repair, and the verification it runs (LVS against an
+    unrouted layout) could only reject."""
     try:
         compose_trial = partial(compose, interface_labels=port_label_texts(digest))
         baseline = compose_trial(compose_request, request_dir)
-        if baseline["unrouted_nets"]:
+        if baseline["unrouted_nets"] and not placement_only:
             from .layout_plan_route_fallback import retry_partial_route
 
             return retry_partial_route(

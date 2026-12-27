@@ -3,7 +3,6 @@ and ``--resume`` (issues #4620, #4878); split out of :mod:`sim_batch_async`."""
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from collections.abc import Callable
@@ -11,14 +10,20 @@ from typing import Any
 
 from . import _batch_common, sim_batch, sim_batch_shard_map
 from ._broken_pipe import print_diagnostic
+from .sim_batch_launch_seen import observed_state, record_observed_launch
+from .sim_batch_request_identity import (  # noqa: F401 - partly re-exported
+    _canonical_sha256,
+    corner_request_sha256,
+    differing_request_fields,
+    legacy_request_sha256,
+    receipt_request_sha256,
+    request_section_digests,
+    request_sha256,
+    resume_request_sha256,
+    shard_map_request_fields,
+    without_submission_only,
+)
 from .sim_errors import SimError
-
-#: ``request.batch`` fields that steer submission only (how long to wait for
-#: spot capacity, how many jobs to keep in flight) and never change what a
-#: shard computes. They are left out of :func:`request_sha256` so a sharded
-#: ``--submit-only --wait-for-capacity`` can be collected by an
-#: ``--attach <map>`` that (by design) cannot repeat that flag (issue #4878).
-_SUBMISSION_ONLY_BATCH_FIELDS = ("capacity_wait_s", "max_concurrent_jobs")
 
 #: ``error.code`` of a ``--submit-only`` whose effective concurrency cap is
 #: below its shard count: a split deck list (#9978) and a split corner
@@ -35,97 +40,46 @@ def resolve_fingerprint(value: ShardFingerprint | None) -> str | None:
     return value() if callable(value) else value
 
 
-def _canonical_sha256(document: Any) -> str:
-    canonical = json.dumps(document, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+def map_records_request(artifacts_dir: str) -> bool:
+    """Whether the shard map in ``artifacts_dir`` names the request its jobs
+    were submitted from. Only ``--submit-only`` records one; corners harvested
+    from any other map cannot be tied to a request."""
+    path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle).get("request_sha256") is not None
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
-def legacy_request_sha256(request: dict[str, Any]) -> str:
-    """The digest of the whole request document, as maps written before
-    issue #4878 recorded it; ``--attach`` still accepts it."""
-    return _canonical_sha256(request)
+#: Codes of a corner stopped by its time limit, a kill (often for memory) or the
+#: fail-fast probe. ``resume_request_sha256`` ignores the options that set those
+#: limits.
+_LIMIT_CODES = frozenset({"timeout", "engine_killed", "timeout_budget_unreachable"})
 
 
-def request_sha256(request: dict[str, Any]) -> str:
-    """Digest of the request document (canonical JSON), so a caller can tie a
-    later status read back to the request it submitted. Submission-only
-    ``batch`` fields (:data:`_SUBMISSION_ONLY_BATCH_FIELDS`) are excluded."""
-    return _canonical_sha256(without_submission_only(request))
+def stopped_by_limit(corner: dict[str, Any]) -> bool:
+    return any(d.get("code") in _LIMIT_CODES for d in corner.get("diagnostics") or [])
 
 
-def corner_request_sha256(request: dict[str, Any]) -> str:
-    """:func:`request_sha256` that also drops a ``batch`` block the exclusion
-    emptied, so a request that never had one (``--wait-for-capacity`` folds
-    ``batch.capacity_wait_s`` in) hashes the same as the original file
-    (issue #5194). Used by corner receipts and shard maps."""
-    return _canonical_sha256(without_submission_only(request, drop_empty=True))
-
-
-receipt_request_sha256 = corner_request_sha256
-
-
-def without_submission_only(
-    request: dict[str, Any], *, drop_empty: bool = False
-) -> dict[str, Any]:
-    """The request fields used to identify and collect an already submitted job."""
-    batch = request.get("batch")
-    if drop_empty and batch == {}:
-        return {k: v for k, v in request.items() if k != "batch"}
-    if not (
-        isinstance(batch, dict)
-        and any(k in batch for k in _SUBMISSION_ONLY_BATCH_FIELDS)
-    ):
-        return request
-    kept = {k: v for k, v in batch.items() if k not in _SUBMISSION_ONLY_BATCH_FIELDS}
-    if drop_empty and not kept:
-        return {k: v for k, v in request.items() if k != "batch"}
-    return {**request, "batch": kept}
-
-
-def request_section_digests(
-    request: dict[str, Any], *, split_options: bool | None = None
-) -> dict[str, str]:
-    """Hash each request field, splitting batch and nonempty options by key.
-
-    When comparing an existing map, use the granularity it recorded for options.
-    """
-    if split_options is None:
-        split_options = bool(request.get("options"))
-    sections: dict[str, str] = {}
-    for key, value in without_submission_only(request).items():
-        if isinstance(value, dict) and (
-            key == "batch" or (key == "options" and split_options)
-        ):
-            for sub, sub_value in value.items():
-                sections[f"{key}.{sub}"] = _canonical_sha256(sub_value)[:12]
-        else:
-            sections[key] = _canonical_sha256(value)[:12]
-    return sections
-
-
-def differing_request_fields(
-    recorded: dict[str, str], request: dict[str, Any]
-) -> list[str]:
-    """Fields whose digest differs between a map's record and ``request``."""
-    split_options = None
-    if any(key.startswith("options.") for key in recorded):
-        split_options = True
-    elif "options" in recorded:
-        split_options = False
-    current = request_section_digests(request, split_options=split_options)
-    return sorted(
-        key
-        for key in set(recorded) | set(current)
-        if recorded.get(key) != current.get(key)
-    )
-
-
-def shard_map_request_fields(request: dict[str, Any]) -> dict[str, Any]:
-    """The request identity a shard map records (issue #4878)."""
-    return {
-        "request_sha256": corner_request_sha256(request),
-        "request_sections": request_section_digests(request),
-    }
+def prepare_unsharded_checkpoint(
+    completed: dict[str, dict[str, Any]], checkpoint: Any, corner_points: list[Any]
+) -> None:
+    """Keep reusable corners of a partial job. A full checkpoint can survive
+    interrupted cleanup and lacks the job's terminal state. In that case
+    send the whole grid through ordinary receipt matching and collection."""
+    if completed and all(point.corner_id in completed for point in corner_points):
+        completed.clear()
+        checkpoint.completed.clear()
+        checkpoint.worker_models_lib.clear()
+        checkpoint.engine_version = None
+        return
+    # A partial checkpoint does not record the limits its corners ran under.
+    for unit, corner in list(completed.items()):
+        if stopped_by_limit(corner):
+            del completed[unit]
+            checkpoint.completed.pop(unit, None)
+            checkpoint.worker_models_lib.pop(unit, None)
 
 
 def shard_map_mismatch(
@@ -237,7 +191,7 @@ def refuse_capped_submit(shard_count: int, cap: int | None, subject: str) -> Non
     (``None``) never refuses. The cap is compared with the **full** shard
     count, so the same check refuses a re-run over an existing shard map,
     which it leaves untouched; the cap is a submission-only field
-    (:data:`_SUBMISSION_ONLY_BATCH_FIELDS`), so raising it resumes that map.
+    (:mod:`sim_batch_request_identity`), so raising it resumes that map.
     """
     if cap is None or cap >= shard_count:
         return
@@ -353,7 +307,6 @@ def gate_partial_shard(fleet: Any, index: int, prior: dict[str, Any]) -> None:
     """
     job_id = str(prior["job_id"])
     if prior.get("state") == "submitted":
-        status = None
         state = "unlaunched"
     else:
         try:
@@ -362,8 +315,10 @@ def gate_partial_shard(fleet: Any, index: int, prior: dict[str, Any]) -> None:
             )
         except Exception:  # - an unreadable status is "unknown"
             status = None
-        raw = status.get("state") if status else None
-        state = str(raw) if raw else "unknown"
+        seen = observed_state(status)
+        state = seen or "unknown"
+        if seen:
+            record_observed_launch(fleet.manifest, index, job_id)
     if state in sim_batch.BATCH_TERMINAL_STATES:
         return
     fleet.unfinished[index] = {"index": index, "job_id": job_id, "state": state}
