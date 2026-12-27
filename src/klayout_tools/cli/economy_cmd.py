@@ -2,12 +2,12 @@
 
 import argparse
 
-from .._region_box import load_region
 from ..economy import EconomyError
 from ..economy_content import parse_content_layers
 from ..economy_device_classes import check_device_class_args
 from ..economy_footprint import economy_report_with_footprint
 from ..economy_footprint_utilization import FootprintRequest
+from ._parsing import load_region
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success, render_table
 
 

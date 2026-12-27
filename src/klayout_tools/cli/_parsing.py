@@ -5,9 +5,9 @@ flags like ``--layers``/``--allowed-layers``/``--conductors`` (a path to a
 JSON file, or an inline JSON string). These conventions were hand-rolled
 independently in each command module; this module is the single
 implementation they all delegate to, each supplying its own exception
-class and ``--flag`` name so error messages stay command-specific. The
-inline-JSON ``--region`` micrometre tuple of the same flags is
-:mod:`klayout_tools._region_box`'s, beside the box conversion it feeds.
+class and ``--flag`` name so error messages stay command-specific.
+``load_region`` is also available here for CLI callers and is implemented
+in :mod:`klayout_tools._region_box` alongside the grid conversion.
 
 The same applies to the extraction-flag pair ``--deck-option``/``--pins``
 (:func:`parse_deck_options`/:func:`parse_declared_pins`), which both
@@ -30,6 +30,8 @@ import json
 import os
 from collections.abc import Callable
 from typing import Any
+
+from .._region_box import load_region as load_region
 
 ErrorFactory = Callable[[str], Exception]
 

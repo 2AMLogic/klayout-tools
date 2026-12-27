@@ -2,9 +2,8 @@
 inline JSON to the integer-dbu ``kdb.Box`` a verb clips with, refused at
 either end through that verb's own error class.
 
-:func:`load_region` is the parser the region flags share; it lived in
-``cli/_parsing.py`` until issue #11240 moved it here, beside
-:func:`region_box`. That wraps the conversion
+:func:`load_region` is the parser the region flags share through
+``cli._parsing``. :func:`region_box` wraps the conversion
 :func:`~klayout_tools._layout.clip_box` makes, raising ``error_cls``: a
 ``NaN``/``Infinity`` edge, or a finite one the layout's database cannot
 hold, used to surface as the ``ValueError``/``TypeError``/``RuntimeError`` of
@@ -27,7 +26,7 @@ from ._layout import clip_box
 
 def load_region(
     value: str | None,
-    error_cls: type[Exception],
+    error_cls: Callable[[str], Exception],
     flag: str = "--region",
     *,
     parse_int: Callable[[str], int | float] = int,

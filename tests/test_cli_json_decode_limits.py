@@ -9,9 +9,8 @@ budget raises ``RecursionError``, and an integer literal longer than
 loaders. Four readers decode with their own ``json.load``/``json.loads`` and
 caught only ``JSONDecodeError``: ``cli/_parsing.load_json_path_or_inline``
 and ``load_region`` (the path-or-inline and region flags of ``klt precheck``,
-``klt clip`` and their siblings; the region parser is
-``_region_box.load_region`` since issue #11240 moved it beside the box
-conversion it feeds), ``report._read_envelope`` and
+``klt clip`` and their siblings; the region parser is implemented in
+``_region_box`` alongside the grid conversion), ``report._read_envelope`` and
 ``_report_verify.load_committed_report`` (every verb's ``--check``). Either
 document escaped them as a traceback instead of the error envelope
 ``docs/json-contract.md`` promises.
@@ -38,10 +37,9 @@ import klayout.db as kdb
 import pytest
 
 from klayout_tools import report
-from klayout_tools._region_box import load_region
 from klayout_tools._report_verify import load_committed_report
 from klayout_tools.cli import main
-from klayout_tools.cli._parsing import load_json_path_or_inline
+from klayout_tools.cli._parsing import load_json_path_or_inline, load_region
 
 _DEPTH = 1_000_000
 
@@ -231,6 +229,7 @@ _REGION_CASES = [
         "--exclude",
     ),
     ("inspect", "--window"),
+    ("polygons", "--region"),
     ('components --conductors [{"name":"m1","layer":[1,0]}]', "--region"),
     ("keepout-check --forbidden [[1,0]] --margin 1", "--region"),
     ("keepout-check --forbidden [[1,0]] --margin 1 --cells TOP", "--allow"),
@@ -282,6 +281,7 @@ def test_cli_region_edge_too_large_for_a_float_emits_one_error_envelope(
 #: past KLayout's 32-bit maximum), and what refuses it.
 _GRID_RANGE = [
     pytest.param("NaN", "four finite numbers", id="nan"),
+    pytest.param("Infinity", "four finite numbers", id="infinity"),
     pytest.param("-Infinity", "four finite numbers", id="-infinity"),
     pytest.param("1e400", "four finite numbers", id="overflowing-exponent"),
     pytest.param("1e7", "exceeds the layout grid range", id="moderate-overflow"),
