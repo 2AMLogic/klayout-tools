@@ -19,6 +19,7 @@
   member outside its levels, a pitch at which same-layer replicas overlap,
   in micrometres or after rounding to the database grid) and
   a fill layer shared between a pattern and any other entry or level are
-  refused before anything is written. The report gains a `patterns` list with
+  refused before anything is written, as is an `enclosed_by` group naming a
+  pattern level's fill layer. The report gains a `patterns` list with
   the pitch, the placement count, the members and a density entry per level.
   Built-in `--pdk` runs and the `layers` report entries are unchanged.

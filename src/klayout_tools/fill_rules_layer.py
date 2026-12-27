@@ -9,7 +9,9 @@ from typing import Any, NamedTuple
 
 from ._layout import bbox_um_dict
 from .fill import FillError, _area, _density_stats_of, _layer_region, _windows
-from .fill_rules_file import FillRule, PatternLevel
+from .fill_rules_enclosure import enclosed_candidates
+from .fill_rules_file import FillRule
+from .fill_rules_pattern import PatternLevel
 
 #: A window counts as at a density limit while it is within this of it, so a
 #: limit that is exactly met is neither refused nor reported as missed.
@@ -108,25 +110,30 @@ def _fill_rule(
     excluded: Any,
     tiling: _Tiling,
     dbu: float,
+    placed: dict[tuple[int, int], Any],
 ) -> tuple[dict[str, Any], list[tuple[tuple[int, int], list[Any]]]]:
     """Return the report and the new boxes grouped by fill destination.
 
     Select sites against the drawing and existing fill on every destination
-    before assigning each site to its destination.
+    before assigning each site to its destination. ``placed`` is the fill
+    earlier rules placed, by fill layer, for this rule's ``enclosed_by``
+    groups.
     """
     drawn, free = _free(kdb, layout, top_cell, rule, bounds, excluded, dbu)
     before = tiling.covered(drawn)
     floors, caps = _limits(rule, tiling.areas)
     dims = _dims(rule, dbu)
-    chosen = _select(_candidates(kdb, free, dims), before, tiling, floors, caps)
+    cands = _candidates(kdb, free, dims)
+    if rule.enclosed_by:
+        cands = enclosed_candidates(
+            kdb, layout, top_cell, rule.enclosed_by, cands, placed, dbu
+        )
+    chosen = _select(cands, before, tiling, floors, caps)
     split = _split(rule, chosen, dims, free)
     fill_counts = dict(
         zip(rule.fill_names, (len(boxes) for boxes in split), strict=True)
     )
-    added = kdb.Region()
-    for box in chosen:
-        added.insert(box)
-    after = drawn + added
+    after = drawn + _region(kdb, chosen)
     after.merge()
     covered = tiling.covered(after)
     geometry = {
@@ -138,6 +145,13 @@ def _fill_rule(
         _entry(rule, fill_counts, before, covered, tiling, floors, caps, dbu, geometry),
         list(zip(rule.fill_layers, split, strict=True)),
     )
+
+
+def _region(kdb: Any, boxes: list[Any]) -> Any:
+    region = kdb.Region()
+    for box in boxes:
+        region.insert(box)
+    return region
 
 
 def _dims(rule: FillRule, dbu: float) -> _Dims:
@@ -308,5 +322,20 @@ def _entry(
         "exclude_layers": [_layer_name(marker) for marker in entry.exclude_layers],
         "min_density": entry.min_density,
         "max_density": entry.max_density,
+        **(_enclosure_entry(entry) if isinstance(entry, FillRule) else {}),
         "misses": misses,
+    }
+
+
+def _enclosure_entry(rule: FillRule) -> dict[str, Any]:
+    """A ``layers`` entry's ``enclosed_by`` report field."""
+    return {
+        "enclosed_by": [
+            {
+                "fill_layer": _layer_name(group.fill_layer),
+                "drawn_layers": [_layer_name(layer) for layer in group.drawn_layers],
+                "margin_um": group.margin_um,
+            }
+            for group in rule.enclosed_by
+        ]
     }

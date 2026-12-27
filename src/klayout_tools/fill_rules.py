@@ -31,6 +31,14 @@ with a minimum still lacks it; without minimums every eligible site is
 filled, subject to the maximums. Each level is accounted and reported like a
 ``layers`` entry.
 
+An entry's ``enclosed_by`` groups tie its fill to another entry's: a
+candidate is kept only where it lies inside every group by the group's
+margin, where a group is the union of its fill layer's shapes (those of the
+input and those placed in this run) and its drawn layers
+(:mod:`fill_rules_enclosure`). That filters the entry's own lattice;
+spacing, keep-outs and the density limits apply as before. The producers are
+filled first, whatever the file order, and the report keeps the file order.
+
 Not a sign-off density check either (see ``fill.py``). Headless invariant:
 only ``klayout.db`` (``Region`` booleans) is used.
 """
@@ -38,7 +46,7 @@ only ``klayout.db`` (``Region`` booleans) is used.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any, NamedTuple
+from typing import Any
 
 from ._layout import bbox_um_dict
 from .fill import (
@@ -51,26 +59,28 @@ from .fill import (
     _write_fill,
 )
 from .fill_rules_file import (
-    FillPattern,
     FillRule,
     FillRules,
-    PatternLevel,
+    fill_order,
     load_fill_rules,
 )
 from .fill_rules_layer import DENSITY_EPS as DENSITY_EPS
-from .fill_rules_layer import _entry, _fill_rule, _free, _layer_name, _limits, _Tiling
-from .fill_rules_pattern import _check_replicas
-
-
-class _Member(NamedTuple):
-    """A pattern member in database units: its offset from the tile origin,
-    its rectangle and the index of its level."""
-
-    dx: int
-    dy: int
-    width: int
-    height: int
-    level: int
+from .fill_rules_layer import (
+    _entry,
+    _fill_rule,
+    _free,
+    _layer_name,
+    _limits,
+    _region,
+    _Tiling,
+)
+from .fill_rules_pattern import (
+    FillPattern,
+    PatternLevel,
+    _Member,
+    _pattern_dims,
+    _sites,
+)
 
 
 def run_fill_rules(
@@ -87,8 +97,9 @@ def run_fill_rules(
     """Fill every rule of ``rules_path`` and write the result to
     ``output_path`` (the input file is never modified). ``layers`` narrows
     the run to those drawing layers of the file: an entry whose drawing
-    layer is named runs, and a pattern only when all of its levels' are.
-    Returns a dict::
+    layer is named runs, and a pattern only when all of its levels' are. The
+    filter must then include every entry whose fill a chosen entry's
+    ``enclosed_by`` names. Returns a dict::
 
         {
             "schema_version": 1, "file": ..., "output": ..., "pdk": None,
@@ -105,6 +116,8 @@ def run_fill_rules(
                  "fill_gap_um": [gx, gy], "grid_um": [x, y] | None,
                  "exclude_layers": ["l/d", ...],
                  "min_density": f | None, "max_density": f | None,
+                 "enclosed_by": [{"fill_layer": "l/d", "drawn_layers": ["l/d"],
+                                  "margin_um": f}],
                  "misses": [{"window_um": {"left","bottom","right","top",
                                              "width","height"},
                               "missed": "min" | "max", "density_after": f}]},
@@ -114,7 +127,7 @@ def run_fill_rules(
                  "members": [{"fill_layer": "l/d", "offset_um": [x, y],
                               "size_um": [w, h]}],
                  "levels": [a layer entry without fill_counts, fill_size_um,
-                            fill_gap_um and grid_um]},
+                            fill_gap_um, grid_um and enclosed_by]},
             ],
         }
 
@@ -122,15 +135,21 @@ def run_fill_rules(
     ``"l/d"`` names and ``fill_counts`` holds, per destination, how many of
     the ``fill_shape_count`` new shapes went there, zero included.
     ``target_reached`` is ``None`` for a level with neither density limit,
-    else ``False`` when it has a miss. The output is refused when its name
-    selects Magic output or when it names the input, exactly as
+    else ``False`` when it has a miss. An entry with ``enclosed_by`` gets its
+    fill only where it lies inside each group by the margin; those groups'
+    producers are filled first, whatever the file order, while ``layers``
+    follows the file order. The output is refused when its name selects
+    Magic output or when it names the input, exactly as
     :func:`~klayout_tools.fill.run_fill` refuses it.
 
     Raises :class:`~klayout_tools.fill.FillError` for a malformed or
-    incomplete rules file, a ``layers`` entry the file does not map, a bad
-    boundary or an unreadable layout.
+    incomplete rules file, a ``layers`` entry the file does not map or one
+    that leaves out a needed producer, a bad boundary or an unreadable
+    layout.
     """
-    rules, patterns = _chosen(load_fill_rules(rules_path), layers)
+    rules = load_fill_rules(rules_path)
+    entries, patterns = _chosen(rules, layers)
+    _check_producers(rules.layers, entries)
     window = _finite_positive(window_um, "--window")
     _require_safe_output(layout_path, output_path)
 
@@ -143,14 +162,18 @@ def run_fill_rules(
     excluded = _exclusion_region(kdb, exclude_um, dbu)
     tiling = _Tiling(kdb, bounds, window_dbu)
 
-    new_shapes: list[tuple[tuple[int, int], list[Any]]] = []
-    reports: list[dict[str, Any]] = []
-    for rule in rules:
+    needed = {group.fill_layer for rule in entries for group in rule.enclosed_by}
+    placed: dict[tuple[int, int], Any] = {}
+    results: dict[tuple[int, int], tuple[dict[str, Any], list[Any]]] = {}
+    for rule in fill_order(entries):
         report, per_layer = _fill_rule(
-            kdb, layout, top_cell, rule, bounds, excluded, tiling, dbu
+            kdb, layout, top_cell, rule, bounds, excluded, tiling, dbu, placed
         )
-        reports.append(report)
-        new_shapes.extend(per_layer)
+        results[rule.layer] = (report, per_layer)
+        for fill_layer, boxes in per_layer:
+            if fill_layer in needed:
+                placed[fill_layer] = _region(kdb, boxes)
+    new_shapes = [pair for rule in entries for pair in results[rule.layer][1]]
 
     pattern_reports: list[dict[str, Any]] = []
     for index, pattern in patterns:
@@ -185,7 +208,7 @@ def run_fill_rules(
         "fill_gap_um": None,
         "target_density": None,
         "status": "filled",
-        "layers": reports,
+        "layers": [results[rule.layer][0] for rule in entries],
         "patterns": pattern_reports,
     }
 
@@ -214,6 +237,24 @@ def _chosen(
         if all(level.layer in wanted for level in p.levels)
     ]
     return entries, patterns
+
+
+def _check_producers(rules: list[FillRule], chosen: list[FillRule]) -> None:
+    """``chosen`` holds every entry whose fill a chosen entry must lie
+    inside: without its producer, that fill would be placed against the
+    input's alone, and go where the run's fill is not."""
+    producers = {layer: rule for rule in rules for layer in rule.fill_layers}
+    selected = {layer for rule in chosen for layer in rule.fill_layers}
+    omitted = [
+        f"{producers[group.fill_layer].name}, whose fill on "
+        f"{group.fill_layer[0]}/{group.fill_layer[1]} must enclose the fill "
+        f"of {rule.name} (enclosed_by[{index}])"
+        for rule in chosen
+        for index, group in enumerate(rule.enclosed_by)
+        if group.fill_layer not in selected
+    ]
+    if omitted:
+        raise FillError("--layers omits " + "; ".join(omitted))
 
 
 class _Level:
@@ -349,10 +390,7 @@ def _fill_pattern(
     written: list[tuple[tuple[int, int], list[Any]]] = []
     for state in levels:
         fill_layer = state.level.fill_layer
-        region = kdb.Region()
-        for box in state.boxes:
-            region.insert(box)
-        after = state.drawn + region
+        after = state.drawn + _region(kdb, state.boxes)
         after.merge()
         entries.append(
             _entry(
@@ -382,76 +420,3 @@ def _fill_pattern(
         "levels": entries,
     }
     return report, written
-
-
-def _pattern_dims(
-    pattern: FillPattern, where: str, dbu: float
-) -> tuple[int, int, list[_Member]]:
-    """The pattern's pitch and members in database units, each member with
-    the index of its level."""
-    pitch_x, pitch_y = (round(value / dbu) for value in pattern.pitch_um)
-    if pitch_x <= 0 or pitch_y <= 0:
-        raise FillError(f"--rules {where}: pitch_um too small to represent at this dbu")
-    members: list[_Member] = []
-    for index, member in enumerate(pattern.members):
-        dx, dy = (round(value / dbu) for value in member.offset_um)
-        width, height = (round(value / dbu) for value in member.size_um)
-        if width <= 0 or height <= 0:
-            raise FillError(
-                f"--rules {where}.members[{index}]: size_um too small to "
-                "represent at this dbu"
-            )
-        level = next(
-            i
-            for i, own in enumerate(pattern.levels)
-            if own.fill_layer == member.fill_layer
-        )
-        members.append(_Member(dx, dy, width, height, level))
-    _check_snapped(pattern, pitch_x, pitch_y, members, where, dbu)
-    return pitch_x, pitch_y, members
-
-
-def _check_snapped(
-    pattern: FillPattern,
-    pitch_x: int,
-    pitch_y: int,
-    members: Sequence[_Member],
-    where: str,
-    dbu: float,
-) -> None:
-    """Repeat the file's overlap check on the geometry that will be written.
-    Pitch, offsets and sizes round to the database grid one by one, which can
-    push rectangles that are clear of each other in micrometres into each
-    other."""
-    _check_replicas(
-        (pitch_x, pitch_y),
-        [
-            (own.fill_layer, (m.dx, m.dy), (m.width, m.height))
-            for own, m in zip(pattern.members, members, strict=True)
-        ],
-        f"{where} (snapped to the {dbu} um database grid)",
-        dbu=dbu,
-    )
-
-
-def _sites(
-    box: Any, members: Sequence[_Member], pitch_x: int, pitch_y: int
-) -> list[tuple[int, int]]:
-    """Lattice origins counted from (0, 0) at which the whole pattern can
-    lie inside ``box``, in (y, x) order: the first and last origin on each
-    axis are those at which the member reaching furthest still fits."""
-    if box.empty():
-        return []
-    left = min(m.dx for m in members)
-    right = max(m.dx + m.width for m in members)
-    bottom = min(m.dy for m in members)
-    top = max(m.dy + m.height for m in members)
-    first_col = -(-(box.left - left) // pitch_x)
-    last_col = (box.right - right) // pitch_x
-    first_row = -(-(box.bottom - bottom) // pitch_y)
-    last_row = (box.top - top) // pitch_y
-    return [
-        (col * pitch_x, row * pitch_y)
-        for row in range(first_row, last_row + 1)
-        for col in range(first_col, last_col + 1)
-    ]

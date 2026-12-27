@@ -16,6 +16,7 @@ from helpers.fill_rules_fixture import (
     GATE,
     GATE_FILL,
     corners,
+    docstring_examples,
     entry,
     fill_in,
     level,
@@ -26,7 +27,6 @@ from helpers.fill_rules_fixture import (
     split_entry,
     write,
 )
-from klayout_tools import fill_rules_file
 from klayout_tools.cli import main
 from klayout_tools.fill import FillError
 from klayout_tools.fill_rules_file import load_fill_rules
@@ -472,13 +472,13 @@ def test_the_documented_pattern_file_fills_as_its_report_example(tmp_path):
 
 
 def test_the_docstring_pattern_fills(tmp_path):
-    examples = re.findall(r"::\n\n((?:    .*\n)+)", fill_rules_file.__doc__)
-    assert len(examples) == 2
+    examples = docstring_examples()
+    assert len(examples) == 3
     src = write(tmp_path / "in.gds")
 
     report = run(
         src,
-        rules(tmp_path, text=examples[1]),
+        rules(tmp_path, text=examples[2]),
         tmp_path / "out.gds",
         extent_um=(0, 0, 2, 4),
     )

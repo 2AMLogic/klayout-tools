@@ -24,6 +24,26 @@ See ``docs/cli/fill.md`` for field types, defaults and placement rules.
 A ``layers`` entry can name two fill destinations as a list of two pairs,
 such as ``[[10, 4], [10, 5]]``. The fill is split by lattice column.
 
+Each ``enclosed_by`` group names one fill layer of another entry (its
+producer), drawn layers to add to that fill, and a ``margin_um``; of a
+producer with two fill layers the group takes only the one it names. A
+candidate of the entry is placed only where it lies inside every group's
+merged union by the margin. A producer is filled before the entries that
+name it, whatever the file order, and ``--layers`` must select it too::
+
+    {
+      "layers": [
+        {"layer": [3, 0], "fill_layer": [3, 4], "spacing_um": 0.5,
+         "fill_size_um": [0.3, 0.3], "fill_gap_um": 0.4,
+         "enclosed_by": [{"fill_layer": [1, 4], "margin_um": 0.07}]},
+        {"layer": [1, 0], "fill_layer": [1, 4], "spacing_um": 0.5,
+         "fill_size_um": [1.1, 1.1], "fill_gap_um": 0.6}
+      ]
+    }
+
+The via entry is filled after the metal one it names, although the file
+lists it first.
+
 A ``patterns`` array adds units of rectangles on several fill layers, each
 repeated on its own lattice and placed as a whole (``FillPattern``)::
 
@@ -46,10 +66,12 @@ repeated on its own lattice and placed as a whole (``FillPattern``)::
 A file needs a ``layers`` array, a ``patterns`` array or both. A drawing
 layer is named once among the ``layers`` entries. Each fill destination is
 owned by one ``layers`` entry or pattern level, and no other entry or level
-may name it as a fill, drawing or keep-out layer.
+may name it as a fill, drawing or keep-out layer. ``enclosed_by`` is the one
+place a ``layers`` entry names another ``layers`` entry's fill layer.
 
 Every other key, a missing required one, or a value of the wrong shape is
-refused. ``fill_rules.py`` applies the rules; this module only reads them.
+refused. ``fill_rules.py`` applies the rules; this module (with
+``fill_rules_pattern.py`` for the ``patterns`` entries) only reads them.
 """
 
 from __future__ import annotations
@@ -59,17 +81,40 @@ import os
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
-from ._jsonnum import is_finite_number, is_int, is_number
-from .fill import FillError, _finite_positive
-from .fill_rules_pattern import PatternMember, _check_replicas
-
-#: Largest layer number and datatype a GDSII or OASIS stream carries.
-MAX_LAYER = 65535
+from .fill import FillError
+from .fill_rules_pattern import FillPattern, PatternLevel, _parse_pattern
+from .fill_rules_values import (
+    _kind,
+    _layer,
+    _layers,
+    _limits_of,
+    _number,
+    _pair,
+    _refuse_unknown,
+)
 
 _REQUIRED = ("layer", "fill_layer", "spacing_um", "fill_size_um")
-_OPTIONAL = ("fill_gap_um", "grid_um", "exclude_layers", "min_density", "max_density")
-_LEVEL_REQUIRED = ("layer", "fill_layer", "spacing_um")
-_LEVEL_OPTIONAL = ("exclude_layers", "min_density", "max_density")
+_OPTIONAL = (
+    "fill_gap_um",
+    "grid_um",
+    "exclude_layers",
+    "min_density",
+    "max_density",
+    "enclosed_by",
+)
+_GROUP_KEYS = ("fill_layer", "drawn_layers", "margin_um")
+
+
+@dataclass(frozen=True)
+class EnclosureGroup:
+    """One ``enclosed_by`` group of an entry: the fill of its producer (what
+    the input already holds on that layer and what the producer places in the
+    same run) together with the group's drawn layers, which must enclose the
+    entry's fill by ``margin_um``."""
+
+    fill_layer: tuple[int, int]
+    drawn_layers: tuple[tuple[int, int], ...]
+    margin_um: float
 
 
 @dataclass(frozen=True)
@@ -85,6 +130,7 @@ class FillRule:
     exclude_layers: tuple[tuple[int, int], ...]
     min_density: float | None
     max_density: float | None
+    enclosed_by: tuple[EnclosureGroup, ...] = ()
 
     @property
     def name(self) -> str:
@@ -95,40 +141,6 @@ class FillRule:
     def fill_names(self) -> list[str]:
         """Each fill layer as ``layer/datatype``, in file order."""
         return [f"{layer}/{datatype}" for layer, datatype in self.fill_layers]
-
-
-@dataclass(frozen=True)
-class PatternLevel:
-    """One validated ``levels`` entry of a pattern: a fill layer the pattern
-    writes, with the per-layer values a ``layers`` entry has but no rectangle
-    or lattice of its own (the pattern's members carry those)."""
-
-    layer: tuple[int, int]
-    fill_layer: tuple[int, int]
-    spacing_um: float
-    exclude_layers: tuple[tuple[int, int], ...]
-    min_density: float | None
-    max_density: float | None
-
-    @property
-    def name(self) -> str:
-        """``layer/datatype`` of the drawing layer, for report rows and errors."""
-        return f"{self.layer[0]}/{self.layer[1]}"
-
-    @property
-    def fill_layers(self) -> tuple[tuple[int, int], ...]:
-        """A pattern level has one fill destination."""
-        return (self.fill_layer,)
-
-
-@dataclass(frozen=True)
-class FillPattern:
-    """One validated ``patterns`` entry: rectangles on several fill layers,
-    repeated on a lattice of ``pitch_um`` and placed as a whole at each site."""
-
-    pitch_um: tuple[float, float]
-    levels: tuple[PatternLevel, ...]
-    members: tuple[PatternMember, ...]
 
 
 class FillRules(NamedTuple):
@@ -184,15 +196,18 @@ def parse_fill_rules(data: Any) -> FillRules:
             raise FillError(f"--rules names drawing layer {rule.name} twice")
         seen.add(rule.layer)
     _check_fill_layers(rules, tiles)
+    _check_dependencies(rules)
     return FillRules(rules, tiles)
 
 
 def _check_fill_layers(rules: list[FillRule], patterns: list[FillPattern]) -> None:
-    """No entry names another's fill layer, in any role, and every fill layer
-    is written by one entry alone. Each ``layers`` entry is filled from the
-    input layout alone, so it would not see the fill another one adds: it
-    could pass a maximum, or enter that fill. A pattern's level owns its fill
-    layer just the same."""
+    """Apart from a group's ``fill_layer``, no entry names another's fill
+    layer, and every fill layer is written by one entry alone. Each entry is
+    filled from the input layout alone, so it would not see the fill another
+    one adds: it could pass a maximum, or enter that fill. An ``enclosed_by``
+    group is the exception, since its producer runs first and the dependent
+    sees the fill it placed. A pattern's level owns its fill layer just the
+    same."""
     writers = [_writer(f"layers[{index}]", rule) for index, rule in enumerate(rules)]
     writers.extend(
         _writer(f"patterns[{index}].levels[{sub}]", level)
@@ -222,28 +237,66 @@ def _check_fill_layers(rules: list[FillRule], patterns: list[FillPattern]) -> No
 def _writer(
     label: str, entry: FillRule | PatternLevel
 ) -> tuple[str, tuple[tuple[int, int], ...], list[tuple[str, tuple[int, int]]]]:
-    """``(label, its fill layers, the layers it reads by key)`` of an entry."""
+    """``(label, its fill layers, the layers it reads by key)`` of an entry.
+    A group's ``fill_layer`` is not among them: naming another entry's is what
+    it is for."""
     read = [("layer", entry.layer)]
     read += [(f"exclude_layers[{i}]", m) for i, m in enumerate(entry.exclude_layers)]
+    groups = entry.enclosed_by if isinstance(entry, FillRule) else ()
+    for gi, group in enumerate(groups):
+        read += [
+            (f"enclosed_by[{gi}].drawn_layers[{i}]", m)
+            for i, m in enumerate(group.drawn_layers)
+        ]
     return label, entry.fill_layers, read
 
 
-def _kind(value: Any) -> str:
-    if value is None:
-        return "null"
-    if isinstance(value, bool):
-        return "a boolean"
-    if isinstance(value, (int, float)):
-        return "a number"
-    if isinstance(value, str):
-        return "a string"
-    return "an array" if isinstance(value, list) else "an object"
+def _check_dependencies(rules: list[FillRule]) -> None:
+    """Each ``enclosed_by`` group names the fill layer of another entry, and
+    the entries' dependencies form no cycle, so every entry can be filled
+    after the entries whose fill it must lie inside."""
+    writers = {
+        layer: index for index, rule in enumerate(rules) for layer in rule.fill_layers
+    }
+    for index, rule in enumerate(rules):
+        for gi, group in enumerate(rule.enclosed_by):
+            layer, datatype = group.fill_layer
+            if writers.get(group.fill_layer) == index:
+                raise FillError(
+                    f"--rules layers[{index}]: enclosed_by[{gi}] fill_layer "
+                    f"{layer}/{datatype} is this entry's own fill_layer"
+                )
+            if group.fill_layer not in writers:
+                raise FillError(
+                    f"--rules layers[{index}]: enclosed_by[{gi}] fill_layer "
+                    f"{layer}/{datatype} is no entry's fill_layer"
+                )
+    fill_order(rules)
 
 
-def _refuse_unknown(entry: dict[str, Any], label: str, allowed: set[str]) -> None:
-    unknown = sorted(set(entry) - allowed)
-    if unknown:
-        raise FillError(f"{label}: unknown key(s) {', '.join(unknown)}")
+def fill_order(rules: list[FillRule]) -> list[FillRule]:
+    """``rules`` in the order to fill them: at each step the first entry, in
+    file order, whose ``enclosed_by`` producers are all placed. Raises
+    :class:`~klayout_tools.fill.FillError` when a cycle leaves none."""
+    order: list[FillRule] = []
+    placed: set[tuple[int, int]] = set()
+    pending = list(rules)
+    while pending:
+        ready = next(
+            (
+                i
+                for i, rule in enumerate(pending)
+                if all(g.fill_layer in placed for g in rule.enclosed_by)
+            ),
+            None,
+        )
+        if ready is None:
+            names = ", ".join(rule.name for rule in pending)
+            raise FillError(f"--rules: enclosed_by forms a cycle among {names}")
+        rule = pending.pop(ready)
+        order.append(rule)
+        placed.update(rule.fill_layers)
+    return order
 
 
 def _parse_rule(entry: Any, where: str) -> FillRule:
@@ -272,143 +325,7 @@ def _parse_rule(entry: Any, where: str) -> FillRule:
         exclude_layers=_layers(entry.get("exclude_layers", []), where),
         min_density=low,
         max_density=high,
-    )
-
-
-def _parse_pattern(entry: Any, where: str) -> FillPattern:
-    if not isinstance(entry, dict):
-        raise FillError(f"--rules {where} must be a JSON object, got {entry!r}")
-    _refuse_unknown(entry, f"--rules {where}", {"pitch_um", "levels", "members"})
-    missing = [key for key in ("pitch_um", "levels", "members") if key not in entry]
-    if missing:
-        raise FillError(f"--rules {where}: missing {', '.join(missing)}")
-    levels = _levels(entry["levels"], where)
-    members = _members(entry["members"], where, levels)
-    for sub, level in enumerate(levels):
-        if all(member.fill_layer != level.fill_layer for member in members):
-            layer, datatype = level.fill_layer
-            raise FillError(
-                f"--rules {where}.levels[{sub}]: fill layer {layer}/{datatype} "
-                "has no member"
-            )
-    pitch = _pair(entry["pitch_um"], where, "pitch_um", False)
-    rects = [(m.fill_layer, m.offset_um, m.size_um) for m in members]
-    _check_replicas(pitch, rects, where)
-    return FillPattern(pitch_um=pitch, levels=tuple(levels), members=tuple(members))
-
-
-def _levels(value: Any, where: str) -> list[PatternLevel]:
-    """A pattern's ``levels``: each a fill layer with an entry's per-layer
-    values, minus the rectangle."""
-    if not isinstance(value, list) or not value:
-        raise FillError(f"--rules {where}: levels must be a non-empty array")
-    out: list[PatternLevel] = []
-    for sub, item in enumerate(value):
-        label = f"{where}.levels[{sub}]"
-        if not isinstance(item, dict):
-            raise FillError(f"--rules {label} must be a JSON object, got {item!r}")
-        _refuse_unknown(
-            item, f"--rules {label}", set(_LEVEL_REQUIRED) | set(_LEVEL_OPTIONAL)
-        )
-        missing = [key for key in _LEVEL_REQUIRED if key not in item]
-        if missing:
-            raise FillError(f"--rules {label}: missing {', '.join(missing)}")
-        low, high = _limits_of(item, label)
-        out.append(
-            PatternLevel(
-                layer=_layer(item["layer"], label, "layer"),
-                fill_layer=_layer(item["fill_layer"], label, "fill_layer"),
-                spacing_um=_number(item["spacing_um"], label, "spacing_um", True),
-                exclude_layers=_layers(item.get("exclude_layers", []), label),
-                min_density=low,
-                max_density=high,
-            )
-        )
-    return out
-
-
-def _members(value: Any, where: str, levels: list[PatternLevel]) -> list[PatternMember]:
-    """A pattern's ``members``: rectangles on the pattern's own levels."""
-    if not isinstance(value, list) or not value:
-        raise FillError(f"--rules {where}: members must be a non-empty array")
-    known = {level.fill_layer for level in levels}
-    out: list[PatternMember] = []
-    for sub, item in enumerate(value):
-        label = f"{where}.members[{sub}]"
-        if not isinstance(item, dict):
-            raise FillError(f"--rules {label} must be a JSON object, got {item!r}")
-        _refuse_unknown(
-            item, f"--rules {label}", {"fill_layer", "offset_um", "size_um"}
-        )
-        missing = [key for key in ("fill_layer", "size_um") if key not in item]
-        if missing:
-            raise FillError(f"--rules {label}: missing {', '.join(missing)}")
-        fill_layer = _layer(item["fill_layer"], label, "fill_layer")
-        if fill_layer not in known:
-            layer, datatype = fill_layer
-            raise FillError(
-                f"--rules {label}: fill_layer {layer}/{datatype} is not a "
-                f"level of {where}"
-            )
-        out.append(
-            PatternMember(
-                fill_layer=fill_layer,
-                offset_um=_offset(item.get("offset_um", 0), label, "offset_um"),
-                size_um=_pair(item["size_um"], label, "size_um", False),
-            )
-        )
-    return out
-
-
-def _limits_of(entry: dict[str, Any], where: str) -> tuple[float | None, float | None]:
-    """An entry's or a level's ``(min_density, max_density)``, or ``None``."""
-    low = _limit(entry.get("min_density"), where, "min_density")
-    high = _limit(entry.get("max_density"), where, "max_density")
-    if low is not None and high is not None and low > high:
-        raise FillError(
-            f"--rules {where}: min_density {low} is above max_density {high}"
-        )
-    return low, high
-
-
-def _number(value: Any, where: str, name: str, allow_zero: bool) -> float:
-    return _finite_positive(value, f"--rules {where}: {name}", allow_zero=allow_zero)
-
-
-def _pair(value: Any, where: str, name: str, allow_zero: bool) -> tuple[float, float]:
-    """A number, which both axes take, or an ``[x, y]`` pair."""
-    if isinstance(value, list) and len(value) == 2:
-        return (
-            _number(value[0], where, f"{name}[0]", allow_zero),
-            _number(value[1], where, f"{name}[1]", allow_zero),
-        )
-    return (_number(value, where, name, allow_zero),) * 2
-
-
-def _offset(value: Any, where: str, name: str) -> tuple[float, float]:
-    """A number, which both axes take, or an ``[x, y]`` pair: any finite
-    number, so a member may sit before the tile origin."""
-    if isinstance(value, list) and len(value) == 2:
-        return (
-            _finite(value[0], f"--rules {where}: {name}[0]"),
-            _finite(value[1], f"--rules {where}: {name}[1]"),
-        )
-    return (_finite(value, f"--rules {where}: {name}"),) * 2
-
-
-def _finite(value: Any, name: str) -> float:
-    if not is_finite_number(value):
-        raise FillError(f"{name} must be a finite number, got {value!r}")
-    return float(value)
-
-
-def _layer(value: Any, where: str, name: str) -> tuple[int, int]:
-    ok = isinstance(value, list) and len(value) == 2
-    if ok and all(is_int(v) and 0 <= v <= MAX_LAYER for v in value):
-        return value[0], value[1]
-    raise FillError(
-        f"--rules {where}: {name} must be a [layer, datatype] pair of "
-        f"integers in 0..{MAX_LAYER}, got {value!r}"
+        enclosed_by=_enclosures(entry.get("enclosed_by", []), where),
     )
 
 
@@ -433,25 +350,38 @@ def _fill_layers(value: Any, where: str) -> tuple[tuple[int, int], ...]:
     return (_layer(value, where, "fill_layer"),)
 
 
-def _layers(value: Any, where: str) -> tuple[tuple[int, int], ...]:
-    """``exclude_layers``: an array of ``[layer, datatype]`` pairs."""
+def _enclosures(value: Any, where: str) -> tuple[EnclosureGroup, ...]:
+    """``enclosed_by``: an array of groups, each a JSON object naming another
+    entry's fill layer and the margin to keep inside it."""
     if not isinstance(value, list):
         raise FillError(
-            f"--rules {where}: exclude_layers must be an array of "
-            f"[layer, datatype] pairs, got {value!r}"
+            f"--rules {where}: enclosed_by must be an array of groups, got {value!r}"
         )
-    return tuple(
-        _layer(marker, where, f"exclude_layers[{index}]")
-        for index, marker in enumerate(value)
+    return tuple(_group(group, where, index) for index, group in enumerate(value))
+
+
+def _group(value: Any, where: str, index: int) -> EnclosureGroup:
+    label = f"--rules {where}: enclosed_by[{index}]"
+    if not isinstance(value, dict):
+        raise FillError(f"{label} must be a JSON object, got {value!r}")
+    _refuse_unknown(value, label, set(_GROUP_KEYS))
+    missing = [key for key in ("fill_layer", "margin_um") if key not in value]
+    if missing:
+        raise FillError(f"{label}: missing {', '.join(missing)}")
+    return EnclosureGroup(
+        fill_layer=_layer(
+            value["fill_layer"], where, f"enclosed_by[{index}].fill_layer"
+        ),
+        drawn_layers=_layers(
+            value.get("drawn_layers", []), where, f"enclosed_by[{index}].drawn_layers"
+        ),
+        margin_um=_number(
+            value["margin_um"],
+            where,
+            f"enclosed_by[{index}].margin_um",
+            allow_zero=True,
+        ),
     )
-
-
-def _limit(value: Any, where: str, name: str) -> float | None:
-    if value is None:
-        return None
-    if not is_number(value) or not 0 < value <= 1:
-        raise FillError(f"--rules {where}: {name} must be in (0, 1], got {value!r}")
-    return float(value)
 
 
 def _check_grid(

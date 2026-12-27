@@ -10,6 +10,7 @@ import pytest
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
+from klayout_tools.sim_batch_capacity_retry import CapacityRetryPasses
 from test_sim_batch import _CAP_REFUSAL
 from test_sim_batch_capacity_retry import _NO_CAPACITY
 from test_sim_decks import write_request
@@ -45,6 +46,21 @@ def archived_fleet(tmp_path, monkeypatch):
     return fleet
 
 
+def _time_pass_backoffs(monkeypatch, clock):
+    """The seconds each retry pass's backoff waits, however the wait is sliced
+    (the abortable sleep takes at most a second at a time, issue #11158)."""
+    waited: list[float] = []
+    begin = CapacityRetryPasses.begin
+
+    def timed(passes, refused, sleep):
+        start = clock.now
+        begin(passes, refused, sleep)
+        waited.append(clock.now - start)
+
+    monkeypatch.setattr(CapacityRetryPasses, "begin", timed)
+    return waited
+
+
 @pytest.mark.parametrize("all_refused", [True, False])
 def test_deck_pass_relaunches_only_refused_jobs(
     tmp_path, monkeypatch, capsys, all_refused
@@ -52,6 +68,7 @@ def test_deck_pass_relaunches_only_refused_jobs(
     fleet, clock = _fleet(monkeypatch)
     upload = Mock(wraps=fleet.submit)
     monkeypatch.setattr(sb, "submit_job", upload)
+    backoffs = _time_pass_backoffs(monkeypatch, clock)
     request = _request(tmp_path, count=2, capacity_wait_s=10, max_concurrent_jobs=1)
 
     def refuse(job, attempt):
@@ -76,7 +93,7 @@ def test_deck_pass_relaunches_only_refused_jobs(
     lines = capsys.readouterr().err.splitlines()
     assert sum("capacity retry pass 1 of 3" in line for line in lines) == 1
     assert any("after the other shards finish" in line for line in lines)
-    assert clock.sleeps.count(5) == 1
+    assert backoffs == [5]
 
 
 @pytest.mark.parametrize("pending", [1, 2])
@@ -158,6 +175,7 @@ def test_deck_retry_limit_leaves_each_job_submitted(
     tmp_path, monkeypatch, capsys, limit
 ):
     fleet, clock = _fleet(monkeypatch)
+    backoffs = _time_pass_backoffs(monkeypatch, clock)
     request = _request(tmp_path, count=2, max_units_per_job=1)
     fleet.launcher.refuse = lambda job, attempt: _CAP_REFUSAL
     code = main(
@@ -183,7 +201,8 @@ def test_deck_retry_limit_leaves_each_job_submitted(
         "1": limit,
     }
     assert list(fleet.launcher.attempts.values()) == [limit + 1] * 2
-    assert clock.sleeps == [5, 10][:limit]
+    assert backoffs == [5, 10][:limit]
+    assert sum(clock.sleeps) == sum(backoffs)  # nothing else waited
     lines = captured.err
     assert lines.count("klt sim: capacity retry pass ") == limit
     assert lines.count("no further capacity retry pass this run") == 2
