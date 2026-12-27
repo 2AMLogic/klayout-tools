@@ -19,14 +19,41 @@ from .sim_batch_contract import (
     BatchError,
 )
 from .sim_batch_observer import current_job_observer
-from .sim_batch_transport import BatchCredentialError
+from .sim_batch_transport import BATCH_OUTPUTS_MISSING_CODE, BatchCredentialError
 
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig
 
 
 BATCH_JOB_FAILED_CODE = "batch_job_failed"
+BATCH_REPORT_INVALID_CODE = "batch_report_invalid"
 _FAILURE_PROBE_INTERVAL_S = 120.0
+
+
+def read_collected_report(local_dir: str) -> dict[str, Any]:
+    """Read the JSON object the job wrote to ``$EDA_OUTPUT_DIR/report.json``."""
+    path = os.path.join(local_dir, BATCH_REPORT_FILENAME)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            report = json.load(handle)
+    except FileNotFoundError as exc:
+        raise BatchError(
+            f"collected outputs hold no {BATCH_REPORT_FILENAME} ({path})",
+            code=BATCH_OUTPUTS_MISSING_CODE,
+        ) from exc
+    except OSError as exc:
+        raise BatchError(f"could not read collected report {path}: {exc}") from exc
+    except ValueError as exc:
+        raise BatchError(
+            f"collected {BATCH_REPORT_FILENAME} is not valid JSON: {exc}",
+            code=BATCH_REPORT_INVALID_CODE,
+        ) from exc
+    if not isinstance(report, dict):
+        raise BatchError(
+            f"collected {BATCH_REPORT_FILENAME} is not a JSON object",
+            code=BATCH_REPORT_INVALID_CODE,
+        )
+    return report
 
 
 def classify_collected_report(
@@ -176,8 +203,6 @@ def _read_failure_outputs(
     job_id: str,
     run: remote_transport.CommandRunner,
 ) -> dict[str, Any] | None:
-    from .sim_batch import read_collected_report
-
     # A structured runner error establishes failure while the status is absent.
     with tempfile.TemporaryDirectory(prefix="klt-batch-failure-") as directory:
         report = os.path.join(directory, BATCH_REPORT_FILENAME)

@@ -9,14 +9,13 @@ facade, which is what broke the ``equiv`` <-> ``equiv_sequential`` import
 cycle. Behaviour and JSON output are unchanged; ``equiv.py`` re-exports every
 name moved here.
 
-This module imports only ``equiv_aux``, ``equiv_errors``, ``equiv_pdk``
-and ``equiv_stage`` from the ``equiv`` group; all are themselves leaves.
+This module imports only ``equiv_aux``, ``equiv_errors``, ``equiv_flatten``,
+``equiv_pdk`` and ``equiv_stage`` from the ``equiv`` group; all are leaves.
 The two verification entry points take the request loader / proof runner as
 arguments (:func:`check_equiv_report_with`, :func:`rerun_equiv_report_with`),
 so the public ``equiv.check_equiv_report`` / ``equiv.rerun_equiv_report``
 stay thin wrappers that pass their own module-level ``load_request_arg`` /
-``run_equiv`` -- no import of ``equiv`` and no ``_paths.load_request_json``
-import needed here.
+``run_equiv``, with no ``equiv`` or ``_paths.load_request_json`` import here.
 """
 
 from __future__ import annotations
@@ -42,6 +41,7 @@ from ._verilog_params import validate_defines, validate_parameters
 from .equiv_aux import _equiv_aux_check, _equiv_aux_provenance, _equiv_input_hash
 from .equiv_elaboration import check_elaboration
 from .equiv_errors import EquivError
+from .equiv_flatten import flatten_option, separator_checks
 from .equiv_fsm_encoding import FSM_ENCODING_ENGINE, FSM_ENCODING_FIELD
 from .equiv_pdk import _pdk_provenance_kwargs, _PdkLiberty, _resolve_request_sides
 from .equiv_stage import stage_record_path
@@ -161,7 +161,7 @@ def _resolve_declarations(
     """The resolved ``liberty_fallback`` / ``blackbox_verilog`` /
     ``blackbox_liberty`` of a side (see :func:`_resolve_side`) -- only the
     ones the request gave, so ``{}`` for a side that declares none."""
-    declared: dict[str, Any] = {}
+    declared = flatten_option(spec, label)
     fallback = spec.get("liberty_fallback")
     if fallback is not None:
         declared["liberty_fallback"] = _resolve_declared_file(
@@ -441,7 +441,7 @@ def check_equiv_report_with(
         for label, side in (("gold", gold), ("gate", gate)):
             checks.append(_side_value_check(committed, label, field, side[field]))
     aux, skipped = _equiv_aux_check(committed, gold, gate, (request_doc, request_dir))
-    checks.extend(aux)
+    checks.extend(aux + separator_checks(committed, gold, gate))
     if (
         request_doc.get("engine") == FSM_ENCODING_ENGINE
         and request_doc.get(FSM_ENCODING_FIELD) is not None

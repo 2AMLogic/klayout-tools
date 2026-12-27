@@ -115,7 +115,7 @@ def _side_fingerprint(side: dict[str, Any]) -> dict[str, Any]:
         if side.get("liberty")
         else None,
     }
-    for key in ("parameters", "defines"):
+    for key in ("parameters", "defines", "flatten_separator"):
         if side.get(key):
             fields[key] = side[key]
     for key in ("liberty_fallback", "blackbox_verilog", "blackbox_liberty"):

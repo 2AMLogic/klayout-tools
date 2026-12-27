@@ -77,6 +77,32 @@ def test_changed_include_invalidates_induction_and_report(tmp_path):
     assert "resume_stage_record_discarded" in _codes(resumed)
 
 
+def test_check_compares_the_flatten_separator_for_a_mapped_proof(tmp_path):
+    report = _report(tmp_path, _COUNTER_RTL, _RING_RTL)
+    assert report["status"] == "equivalent"
+    committed = tmp_path / "report.json"
+    committed.write_text(json.dumps(report), encoding="utf-8")
+    request = tmp_path / "request.json"
+    request_doc = json.loads(request.read_text(encoding="utf-8"))
+
+    request_doc["gate"]["flatten_separator"] = "."
+    request.write_text(json.dumps(request_doc), encoding="utf-8")
+    check = check_equiv_report(str(committed), str(request))
+    assert check["status"] == "match"
+    assert check["checks"][-1]["field"] == "provenance.input.elaboration_hash"
+
+    request_doc["gate"]["flatten_separator"] = "/"
+    request.write_text(json.dumps(request_doc), encoding="utf-8")
+    check = check_equiv_report(str(committed), str(request))
+    assert check["status"] == "drifted"
+    assert check["checks"][-1] == {
+        "field": "gate.flatten_separator",
+        "expected": ".",
+        "actual": "/",
+        "match": False,
+    }
+
+
 def test_fallback_cannot_prove_a_replacement_gate(tmp_path, monkeypatch):
     launch = equiv_sequential._run_yosys_subprocess
 
