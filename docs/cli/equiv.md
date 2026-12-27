@@ -258,10 +258,25 @@ exactly that position) the engine therefore proves the pair from its
    combinational loop, conflicting driver or used-but-undriven wire) and a
    Yosys JSON export, in which an alias is literally a shared bit id.
 2. *Map.* Two registers correspond when a **stable** public name -- one with
-   no auto-generated `_<n>_` hierarchy component -- aliases both Q nets. The
-   map must be total and one-to-one on both sides, each pair the same
-   flip-flop type with the same input ports and compatible `init` values,
-   and the primary interfaces identical. Anything else is `unsupported`.
+   no auto-generated `_<n>_` hierarchy component -- aliases both Q nets.
+   When the exact names leave no usable map, the map is built once more with
+   every `/` of a name read as `.` (issue #11218): a flattened gate netlist
+   from a P&R tool commonly spells the register `u_c/q` where this engine's
+   own flattening of the gold writes `u_c.q`, and the two never paired. That
+   reading is used only when it yields a total one-to-one map, the
+   auto-generated-component rule judges the read name (`u_c/_34_/q`
+   identifies nothing), and a side holding both `a/b` and `a.b` as two
+   registers is never paired through it -- reading them alike joins the
+   two, the map is ambiguous, and the exact names' own `unsupported` reason
+   stands. `transition_check.hierarchy_separator_normalised` records when it
+   was applied. The map must be total and one-to-one on both sides, each pair
+   the same flip-flop type with the same input ports and compatible `init`
+   values, and the primary interfaces identical. Anything else is
+   `unsupported`. **Limit:** the reading is the register map's alone. It
+   does not change stage 1's `equiv_make` matching (which is why such a run
+   reaches this check at all) or top-level port names: a netlist whose
+   *ports* are spelled with `/` still fails the identical-interface
+   requirement.
 3. *Prove.* Every flip-flop is removed, each pair's Q becomes one shared
    module *input*, and every primary output bit and every flip-flop input
    bit (D, C, R, E, ...) of each pair becomes a case-equality assertion.
@@ -830,6 +845,7 @@ Present on every run that reached the check (see "Engine", the
   "mapping": [{"names": ["xycontroller.current_state[1]"], "type": "$_DFF_PN0_"}],
   "violations": [],
   "reason": null,
+  "hierarchy_separator_normalised": false,
   "elapsed_s": 11.803
 }
 ```
@@ -843,6 +859,7 @@ Present on every run that reached the check (see "Engine", the
 | `mapping` | array \| null | One entry per register pair: the stable RTL names that identify it (`name[index]`) and its cell type — the auditable one-to-one correspondence the proof rests on (`null` as above). |
 | `violations` | array \| null | `not_proven` only: the labels of the compared bits that differ in the solver's model — `out.<port>[<i>]` for a primary output bit, `reg.<name>[<i>].<PORT>` for a flip-flop input. `[]` when proven, `null` otherwise. A register-input label with no `out.` label is a pair whose present outputs agree but whose next state differs. |
 | `reason` | string \| null | `not_proven`, `unsupported` and `inconclusive` only: the differing bits, the map's defect, or the timeout/error. `null` when proven. |
+| `hierarchy_separator_normalised` | boolean | **Additive (issue #11218).** `true` only when the register map was built with every `/` of a stable name read as `.` because the exact names left no usable map -- a flattened gate netlist's `u_c/q` is the flattened gold's `u_c.q`. `false` on every other block, including those that stopped before a map. When `true`, the `mapping` names and the `reg.<name>` violation labels are the read, `.`-separated form, and the `equiv_transition_proven` message says so. The reading is the register map's alone: it does not change stage 1's matching or top-level port names. |
 | `elapsed_s` | number | **Additive (issue #8204).** Wall-clock seconds the check itself took on every path: both of its Yosys runs *and* the post-processing between them — the design JSON load, the register map, the comparison circuit build and write — which is charged against the same `timeout_s` (issue #10996). On a run that ended at the check, stage 1's own elapsed time is the envelope's `elapsed_s` minus this, and the stage-1 verdict is read off `diagnostics`: `process_timeout` when that entry leads, otherwise a completed stage 1 that left cells unproven. Run-scoped bookkeeping: excluded from the `--rerun` diff like the envelope's `elapsed_s`. |
 
 The check contributes exactly one `diagnostics` entry, placed after stage

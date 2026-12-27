@@ -15,10 +15,11 @@ a pair that is equivalent. This stage proves such a pair from the
    explains why an alias is a shared bit id there).
 2. **Map.** (:mod:`klayout_tools.equiv_transition_map`.) Two registers
    correspond when a *stable* public name (no auto-generated ``_<n>_``
-   hierarchy component) aliases both Q nets. The map must be total and
-   one-to-one on both sides, with identical cell types, identical input ports
-   and compatible ``init`` values; anything else is unsupported and the
-   existing fallback (stage 2) runs unchanged.
+   hierarchy component) aliases both Q nets -- or, failing that, with every
+   ``/`` of a name read as ``.`` (``u_c/q`` is ``u_c.q``, issue #11218), used
+   only if that yields a map. The map must be total and one-to-one on both
+   sides, with identical cell types, identical input ports and compatible
+   ``init`` values; anything else is unsupported and the fallback runs on.
 3. **Prove.** Remove every flip-flop, make each pair's Q one shared input and
    assert case-equality of every primary output bit and every flip-flop input
    bit (D, C, R, E, ...). ``sat -set-def-inputs -prove-asserts`` then proves
@@ -194,6 +195,7 @@ def _block(
         "mapping": None,
         "violations": violations,
         "reason": reason,
+        "hierarchy_separator_normalised": False,
     }
     block.update(details)
     return block
@@ -365,9 +367,10 @@ def _prove(
     comparison list is ``unsupported`` before any proof artifact is written.
     Building and writing the circuit are charged against ``budget``, and the
     proof run gets only what is left: with none left it does not start.
-    Never raises: every failure is an outcome to fall back from."""
+    Never raises: every failure is an outcome to fall back from. The proven
+    message names the separator normalisation when it mapped (issue #11218)."""
 
-    gold, gate, pairs = mapped
+    gold, gate, pairs, normalised = mapped
     miter, comparisons = build_miter(gold, gate, pairs)
     expired = budget.spent("building the comparison circuit")
     if not comparisons:
@@ -425,9 +428,10 @@ def _prove(
     details = _details(pairs, _compared_counts(comparisons))
     if status == "equivalent":
         compared = details["compared"]
+        names = "stable RTL names" + (" with '/' read as '.'" if normalised else "")
         message = (
             f"register-transition correspondence proof succeeded: {len(pairs)} "
-            "register pair(s) mapped one-to-one by stable RTL names; all "
+            f"register pair(s) mapped one-to-one by {names}; all "
             f"{compared['output_bits']} primary output bit(s) and "
             f"{compared['register_input_bits']} flip-flop input bit(s) proven "
             "equal for every state and input"
@@ -460,7 +464,8 @@ def run_transition_check(
     and write -- is charged against it too, so a large design ends
     ``inconclusive`` with a report instead of running past the budget. The
     budget is checked between phases, so one uninterruptible phase can
-    overshoot it."""
+    overshoot it. Once a map is established, its block records whether it
+    came from separator normalisation (issue #11218)."""
 
     paths: dict[str, str | None] = {
         "miter_path": None,
@@ -480,7 +485,7 @@ def run_transition_check(
     )
     if isinstance(mapped, str):
         return _fallback(status, mapped, elapsed, paths)
-    return _prove(
+    outcome = _prove(
         mapped,
         output_dir=output_dir,
         yosys_binary=yosys_binary,
@@ -488,3 +493,5 @@ def run_transition_check(
         budget=budget,
         paths=paths,
     )
+    outcome.block["hierarchy_separator_normalised"] = mapped.separator_normalised
+    return outcome
