@@ -297,11 +297,14 @@ def test_record_says_why_a_portable_report_with_an_unnamed_outdir_cannot_be_snap
     assert record["artifacts"]["logs"]["status"] == "unavailable"
 
 
-def test_mixed_merge_keeps_withheld_and_legacy_bases_separate(repo, capsys):
+def test_mixed_merge_keeps_withheld_and_legacy_bases_separate(
+    repo, capsys, monkeypatch
+):
     # The external shard's relative strings also exist under the named shard.
     # Guessing its base would silently snapshot the wrong deck and log.
     named = {"path": "runs/named", "scope": "repo"}
     external = {"path": None, "scope": "external"}
+    monkeypatch.chdir(repo)
     base = repo / named["path"]
     base.mkdir(parents=True)
     for name in ("corner.cir", "log", "plot.svg"):
@@ -311,7 +314,7 @@ def test_mixed_merge_keeps_withheld_and_legacy_bases_separate(repo, capsys):
     paths = []
     _, template = _report(repo, with_artifacts=False)
     for shard, outdir in [("named", named), ("hidden", external), ("legacy", None)]:
-        directory = base if shard == "legacy" else Path(".")
+        directory = base.relative_to(repo) if shard == "legacy" else Path(".")
         report = {
             **template,
             "corners": [

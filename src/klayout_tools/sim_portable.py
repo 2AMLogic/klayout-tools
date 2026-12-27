@@ -303,6 +303,7 @@ _PATH_START = rf"(?:/|{_WINDOWS_ROOT})"
 _MESSAGE_PATH = re.compile(
     rf"""(?P<quote>['"`])(?P<quoted>{_PATH_START}[^\r\n]*?)(?P=quote)"""
     rf"|(?<= -- )(?P<location>{_PATH_START}[^\r\n]+?)(?=:\d+ reads )"
+    rf"|^(?P<source>{_PATH_START}[^\r\n]+?)(?= line \d+: )"
     rf"|(?<=include file )(?P<missing>{_PATH_START}[^\r\n]*?)"
     r"(?=; no analysis started|$)"
     r"|(?<=ngspice splits or transforms: )(?P<directories>[^)\r\n]+)"

@@ -345,6 +345,26 @@ def test_flagged_dry_run_names_no_absolute_path(tmp_path, monkeypatch, capsys):
     assert _lint(capsys, request.parent / _REPORT) == []
 
 
+def test_unset_include_diagnostic_keeps_the_repo_relative_source(
+    tmp_path, monkeypatch, capsys
+):
+    checkout = tmp_path / "chip design"
+    checkout.mkdir()
+    request = _checkout(checkout, monkeypatch, "options.ngspice_binary")
+    monkeypatch.delenv("KLT_UNSET_INCLUDE", raising=False)
+    (checkout / "body.spice").write_text(
+        '.include "$KLT_UNSET_INCLUDE/model.lib"\n' + _BODY
+    )
+
+    report = _sweep(capsys, request, "--portable-paths")
+
+    diagnostics = report["corners"][0]["diagnostics"]
+    assert any(
+        d["message"].startswith("body.spice line 1: .include target ")
+        for d in diagnostics
+    )
+
+
 def test_flagged_batch_report_names_its_installed_artifacts(
     tmp_path, monkeypatch, capsys
 ):

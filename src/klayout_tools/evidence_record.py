@@ -191,16 +191,12 @@ def derive_pins(result: Mapping[str, Any]) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 
 
-def _artifact_base(outdir: Any, root: str) -> str | None:
+def _artifact_base(outdir: Mapping[str, Any], root: str) -> str | None:
     """Where a ``--portable-paths`` report's relative artifact paths resolve
     (issue #10968): ``<root>/<outdir.path>`` when the report names its
     artifacts directory inside the checkout, else ``None`` -- with
     ``scope: "external"`` the report deliberately does not say where it is."""
-    if (
-        not isinstance(outdir, Mapping)
-        or outdir.get("scope") != "repo"
-        or not outdir.get("path")
-    ):
+    if outdir.get("scope") != "repo" or not outdir.get("path"):
         return None
     return os.path.join(root, str(outdir["path"]))
 
@@ -222,13 +218,18 @@ def _snapshot_artifacts(
     missing_deck = missing_log = False
     unplaced = False
     for corner in corners if isinstance(corners, list) else []:
-        base = _artifact_base(corner.get("outdir", result.get("outdir")), root)
+        outdir = corner.get("outdir", result.get("outdir"))
         corner_id = str(corner.get("corner_id"))
         artifacts = corner.get("artifacts") or {}
         entry: dict[str, Any] = {"corner_id": corner_id, "deck": None, "log": None}
         for key, filename in (("deck", "corner.cir"), ("log", "log")):
             source = artifacts.get(key)
-            if isinstance(source, str) and not os.path.isabs(source):
+            if (
+                isinstance(outdir, Mapping)
+                and isinstance(source, str)
+                and not os.path.isabs(source)
+            ):
+                base = _artifact_base(outdir, root)
                 if base is None:
                     unplaced = True
                     source = None
