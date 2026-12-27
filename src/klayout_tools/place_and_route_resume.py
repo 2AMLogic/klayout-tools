@@ -33,11 +33,27 @@ COMMIT_SCHEMA = "klt.place_and_route.stage_commit/2"
 #: ``fail_on_skipped_lef_rule`` (issue #10982) only decides whether a
 #: completed stage is accepted, so a strict ``--resume`` reuses what a run
 #: without the flag committed and applies the policy to its stored scan.
+#:
+#: The ``post_route_spef`` pass's own keys (issue #11401) are consumed only
+#: after the stage loop, so dropping the pass from the request keeps every
+#: record reusable: that is how a caller whose extraction or STA pass was
+#: killed gets a complete report from ``--resume`` without re-routing, and
+#: the records survive restoring the pass too. Where the pass does reach a
+#: stage -- ``macro_views`` has the ``route`` session write the timing model
+#: when there is no ``read_spef`` session to write it -- the changed script
+#: text still invalidates that stage.
+_POST_ROUTE_PASS_KEYS = (
+    "post_route_spef",
+    "post_route_sdf",
+    "post_route_sdf_time_unit",
+)
+
 _REQUEST_HASH_EXCLUDE = (
     "target_stage",
     "threads",
     "stage_timeout_s",
     "fail_on_skipped_lef_rule",
+    *_POST_ROUTE_PASS_KEYS,
 )
 
 # Route acceptance also depends on Python checks that do not change the Tcl.
