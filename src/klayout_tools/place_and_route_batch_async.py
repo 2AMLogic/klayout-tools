@@ -34,7 +34,7 @@ import re
 import tempfile
 import time
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from . import output_lock, remote_transport, sim_batch, sim_batch_async
@@ -148,7 +148,7 @@ def request_digest(unit: dict[str, Any]) -> str:
 
 
 def _utc_now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _write_manifest(path: str, manifest: dict[str, Any]) -> None:

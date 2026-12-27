@@ -43,7 +43,7 @@ import hashlib
 import json
 import os
 from collections.abc import Callable, Sequence
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from . import (
@@ -290,7 +290,7 @@ def finish(
             "units_sha256": units_sha256(corner_points),
             "netlist_sha256": netlist_sha,
             "engine_version": engine_version,
-            "completed_at": datetime.now(timezone.utc).isoformat(),
+            "completed_at": datetime.now(UTC).isoformat(),
             "corners": corners,
             "remote": remote,
             "history": history,

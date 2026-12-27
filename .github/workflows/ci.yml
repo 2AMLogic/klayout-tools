@@ -613,7 +613,7 @@ jobs:
         # own code, only by scripts/mom_nec_reference.py, always invoked as
         # its own subprocess). `--extra mom-cross-validation` requires
         # Python >=3.11 (this job's runner default satisfies that; see that
-        # extra's own pyproject.toml comment for the marker), so this step
+        # extra's own pyproject.toml comment), so this step
         # runs after the klt_mom_native checks above rather than folded into
         # the same `uv sync` line, keeping the two dependency surfaces easy
         # to attribute independently on a failure. Only the mom leg uses this oracle.
@@ -1242,7 +1242,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 3.10 is the floor declared in pyproject.toml (requires-python).
+        # 3.11 is the floor declared in pyproject.toml (requires-python).
         # 3.14 is the current CPython release: `requires-python` declares no
         # upper bound, so this repo already claims to install and run there --
         # the leg exists so that claim is tested rather than asserted (issue
@@ -1252,12 +1252,12 @@ jobs:
         # Add a leg when the package commits to supporting another interpreter.
         #
         # The legs depend on the event (#9369, #11405):
-        #   pull_request  3.10 and 3.12, two shards each. 3.11, 3.13 and 3.14
-        #                 run in the merge group.
-        #   merge_group   all five versions, sharded. 3.12 also collects
+        #   pull_request  3.11 (the floor) and 3.12, two shards each. 3.13 and
+        #                 3.14 run in the merge group.
+        #   merge_group   all four versions, sharded. 3.12 also collects
         #                 coverage, which makes it the slowest version, so it
         #                 gets four shards and the others two.
-        #   push (uncovered), schedule  all five versions, unsharded. The daily
+        #   push (uncovered), schedule  all four versions, unsharded. The daily
         #                 run is the one that still sees interactions between
         #                 tests in different shards (CI principles rule 10).
         # A shard is a subset of the test files (tests/_sharding.py): the
@@ -1265,13 +1265,11 @@ jobs:
         # tests/test_ci_test_sharding.py checks these lists.
         include: >-
           ${{ fromJSON(github.event_name == 'pull_request' && '[
-          {"python-version": "3.10", "shard": 1, "shards": 2},
-          {"python-version": "3.10", "shard": 2, "shards": 2},
+          {"python-version": "3.11", "shard": 1, "shards": 2},
+          {"python-version": "3.11", "shard": 2, "shards": 2},
           {"python-version": "3.12", "shard": 1, "shards": 2},
           {"python-version": "3.12", "shard": 2, "shards": 2}
           ]' || github.event_name == 'merge_group' && '[
-          {"python-version": "3.10", "shard": 1, "shards": 2},
-          {"python-version": "3.10", "shard": 2, "shards": 2},
           {"python-version": "3.11", "shard": 1, "shards": 2},
           {"python-version": "3.11", "shard": 2, "shards": 2},
           {"python-version": "3.12", "shard": 1, "shards": 4},
@@ -1283,7 +1281,6 @@ jobs:
           {"python-version": "3.14", "shard": 1, "shards": 2},
           {"python-version": "3.14", "shard": 2, "shards": 2}
           ]' || '[
-          {"python-version": "3.10", "shard": 1, "shards": 1},
           {"python-version": "3.11", "shard": 1, "shards": 1},
           {"python-version": "3.12", "shard": 1, "shards": 1},
           {"python-version": "3.13", "shard": 1, "shards": 1},
@@ -2682,7 +2679,7 @@ jobs:
     # Own job rather than more steps in `asap7-drc-deck`: that job's name and
     # 10-minute cap are ASAP7-specific and it deliberately fetches no PDK.
     # Not in the `test` matrix: installing the binary there would switch on
-    # every other real-binary tier across all five legs.
+    # every other real-binary tier across all four legs.
     #
     # Measured under the pinned 0.30.12 (issue #9488). On main's own tree --
     # merge-group run 48073091918, whose head b5be3e047 is the commit the

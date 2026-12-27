@@ -6,7 +6,7 @@ same names, to keep those modules under their file-size ceilings."""
 from __future__ import annotations
 
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from .sim_batch_launch_fields import set_shared_selection
@@ -49,7 +49,7 @@ def _mark_map_collected(
             continue
         entry["state"] = "collected"
         if not entry.get("collected_at"):
-            entry["collected_at"] = datetime.now(timezone.utc).isoformat()
+            entry["collected_at"] = datetime.now(UTC).isoformat()
     publish_shard_map(path, document)
 
 

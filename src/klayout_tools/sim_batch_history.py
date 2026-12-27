@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +28,7 @@ def _utc(value: Any) -> str | None:
     try:
         stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
         if stamp.tzinfo is not None:
-            return stamp.astimezone(timezone.utc).isoformat(timespec="microseconds")
+            return stamp.astimezone(UTC).isoformat(timespec="microseconds")
     except (ValueError, OverflowError):
         pass
     return None

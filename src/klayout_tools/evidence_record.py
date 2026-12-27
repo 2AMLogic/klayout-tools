@@ -28,7 +28,7 @@ import re
 import shutil
 import subprocess
 from collections.abc import Iterable, Mapping
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from . import env_provenance
@@ -91,7 +91,7 @@ class EvidenceRecordError(Exception):
 
 def mint_record_id(now: datetime, short_sha: str) -> str:
     """``<YYYYMMDD>-<HHMMSS>-<short-sha>`` for a UTC ``now``."""
-    stamp = now.astimezone(timezone.utc).strftime(RECORD_ID_TIME_FORMAT)
+    stamp = now.astimezone(UTC).strftime(RECORD_ID_TIME_FORMAT)
     return f"{stamp}-{short_sha[:RECORD_ID_SHA_LENGTH]}"
 
 
@@ -304,7 +304,7 @@ def write_record(
     :class:`EvidenceRecordError` (``code="record_exists"``).
     """
     root = os.path.realpath(root)
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
 
     head = _git(root, "rev-parse", "HEAD").strip()
     short_sha = head[:RECORD_ID_SHA_LENGTH]
@@ -345,7 +345,7 @@ def write_record(
 
         record: dict[str, Any] = {
             "schema": SCHEMA,
-            "recorded_at": now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "recorded_at": now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "block": block,
             "scope": scope,
             "request_path": request_rel,

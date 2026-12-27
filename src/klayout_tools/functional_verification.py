@@ -191,7 +191,7 @@ time and a missing install is a clear, actionable error -- exactly the
 posture ``klt synthesize`` takes toward a missing ``yosys`` binary. (Until
 issue #2593 the extra also carried a ``python_version < "3.14"`` marker,
 because cocotb 2.0.1 refused to run on 3.14+; cocotb 2.1.0 added 3.14
-support, the marker is gone, and CI now covers 3.10 through 3.14.)
+support, the marker is gone, and CI now covers 3.11 through 3.14.)
 """
 
 from __future__ import annotations

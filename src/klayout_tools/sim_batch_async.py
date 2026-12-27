@@ -28,7 +28,7 @@ import json
 import os
 import re
 import subprocess
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from . import remote_transport, sim_batch, sim_batch_receipt
@@ -284,7 +284,7 @@ def _submit_sharded(
         "bucket": config.bucket,
         "region": config.region,
         "jobs_prefix": config.jobs_prefix,
-        "launched_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "launched_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "request_sha256": digest,
         "unit_count": len(corner_points),
         "job_ceiling": job_ceiling,
@@ -313,7 +313,7 @@ def launch_prepared_job(
         observed = launch_single_job(config, job_id, runner=runner)
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-    launched_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    launched_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     if receipt_identity is None:  # deck-list jobs retain their own digest format
         receipt_identity = {"request_sha256": request_sha256(request)}
     if artifacts_dir is not None:

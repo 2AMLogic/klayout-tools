@@ -361,7 +361,7 @@ def _write_owner(fd: int, canonical: str) -> None:
     record: dict[str, Any] = {
         "version": _METADATA_VERSION,
         "pid": os.getpid(),
-        "acquired_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "acquired_at": datetime.datetime.now(datetime.UTC).isoformat(),
         "directory": canonical,
     }
     try:
