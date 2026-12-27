@@ -11,23 +11,27 @@ contract):
   killed at the deadline; the caller reports ``status: "inconclusive"``
   (never ``match``/``mismatch``).
 * a heartbeat line on stderr every :data:`HEARTBEAT_INTERVAL_S` while the
-  compare phase runs.
+  compare phase runs. It is the one periodic line for that stretch: the
+  ``compare`` stage a ``klt lvs`` run has open around it
+  (:mod:`klayout_tools.lvs_progress`, issue #10074) keeps its own heartbeat
+  quiet meanwhile. A line nobody can read right now is dropped, never
+  waited for: one that a full stderr pipe cannot take is skipped, and one
+  whose reader has gone is discarded (issue #10747).
 
 The budget is one per compare pass and covers the pass's
 ``options.derive_net_anchors`` refinement too: that runs in-process before
 the guarded compare, so it observes the same deadline between its phases
 (:class:`CompareBudget`) and the compare gets what is left.
 
-The child only produces the boolean verdict: the compare logger holds native
-KLayout objects that cannot cross a process boundary, so when the child
-finishes inside the budget the parent repeats the (now known to terminate)
-compare in-process to populate the logger. A timed-out run therefore costs at
-most ``compare_timeout_s``; a run that finishes costs up to twice its compare
-time, which is why the option is opt-in.
+The deadline preflight returns only a boolean. Because the logger retains
+native KLayout objects, a successful preflight is followed by a second
+compare to populate the logger in the process building the report. For a
+CLI request that process is the supervised worker.
 """
 
 from __future__ import annotations
 
+import contextlib
 import multiprocessing
 import sys
 import threading
@@ -35,7 +39,9 @@ import time
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from ._broken_pipe import accepts_line, print_best_effort
 from ._jsonnum import is_finite_number
+from .extract_progress import heartbeat_paused
 from .lvs_base import LvsError
 
 #: Seconds between stderr heartbeat lines.
@@ -48,6 +54,10 @@ _HEARTBEAT_JOIN_TIMEOUT_S = 0.25
 _TERMINATE_GRACE_S = 5.0
 
 COMPARE_TIMEOUT_CODE = "compare_timeout"
+
+
+class CompareProcessExited(LvsError):
+    """The native compare process exited without sending a result."""
 
 
 class CompareTimeout(Exception):
@@ -151,12 +161,11 @@ def _describe(context: Mapping[str, Any]) -> str:
 
 
 def _beat(started: float, context: Mapping[str, Any]) -> None:
-    print(
-        f"klt lvs: comparing netlists, {time.monotonic() - started:.0f}s elapsed "
-        f"({_describe(context)})",
-        file=sys.stderr,
-        flush=True,
-    )
+    if accepts_line(sys.stderr):
+        print_best_effort(
+            f"klt lvs: comparing netlists, {time.monotonic() - started:.0f}s elapsed "
+            f"({_describe(context)})"
+        )
 
 
 class heartbeat:
@@ -170,6 +179,8 @@ class heartbeat:
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._started = time.monotonic()
+        # Issue #10074: the open stage's heartbeat, paused for the block.
+        self._stage_heartbeat = contextlib.ExitStack()
 
     def _run(self) -> None:
         while not self._stop.wait(HEARTBEAT_INTERVAL_S):
@@ -177,11 +188,13 @@ class heartbeat:
 
     def __enter__(self) -> heartbeat:
         self._thread.start()
+        self._stage_heartbeat.enter_context(heartbeat_paused())
         return self
 
     def __exit__(self, *exc: object) -> None:
         self._stop.set()
         self._thread.join(timeout=_HEARTBEAT_JOIN_TIMEOUT_S)
+        self._stage_heartbeat.close()
 
 
 def _child(conn: Any, run: Callable[[], bool]) -> None:
@@ -212,6 +225,17 @@ def run_with_deadline(
             "options.compare_timeout_s needs the 'fork' start method, which "
             "this platform does not provide"
         ) from exc
+    # Issue #10074: the wait writes the compare's heartbeat itself, so the
+    # open stage's own is stopped until the child is reaped (and its thread
+    # is not running when the child is forked).
+    with heartbeat_paused():
+        _wait_for_child(mp, run, timeout_s, context)
+
+
+def _wait_for_child(
+    mp: Any, run: Callable[[], bool], timeout_s: float, context: Mapping[str, Any]
+) -> None:
+    """The forked child and the parent's wait of :func:`run_with_deadline`."""
     parent_conn, child_conn = mp.Pipe(duplex=False)
     proc = mp.Process(target=_child, args=(child_conn, run), daemon=True)
     started = time.monotonic()
@@ -229,7 +253,7 @@ def run_with_deadline(
                 try:
                     kind, payload = parent_conn.recv()
                 except EOFError:
-                    raise LvsError(
+                    raise CompareProcessExited(
                         "the netlist compare process exited without a result; "
                         "no LVS verdict was reached"
                     ) from None
@@ -250,3 +274,41 @@ def run_with_deadline(
             if proc.is_alive():
                 proc.kill()
         proc.join()
+
+
+def _compare_netlists(
+    comparer: Any,
+    layout_netlist: Any,
+    reference_netlist: Any,
+    *,
+    timeout_s: float | None = None,
+    context: Mapping[str, Any] | None = None,
+) -> bool:
+    """Run ``NetlistComparer.compare`` and turn an engine-internal failure
+    into :class:`LvsError` (issue #4134).
+
+    KLayout's comparer can trip an internal assertion (e.g. ``bt_count !=
+    failed_match``) that surfaces as ``RuntimeError``. That is a tool failure,
+    not a verdict, so it must not be reported as ``status: "mismatch"``; the
+    CLI maps ``LvsError`` to the standard error envelope and exit code 1.
+
+    Issue #4165: ``timeout_s`` (``options.compare_timeout_s``) first proves
+    the compare terminates inside the budget in a killable child, raising
+    :class:`~klayout_tools.lvs_timeout.CompareTimeout` otherwise; either way
+    a stderr heartbeat reports progress (see ``lvs_timeout``).
+    """
+    try:
+        if timeout_s is not None:
+            run_with_deadline(
+                lambda: comparer.compare(layout_netlist, reference_netlist),
+                timeout_s,
+                context or {},
+            )
+        with heartbeat(context or {}):
+            return comparer.compare(layout_netlist, reference_netlist)
+    except RuntimeError as exc:
+        raise LvsError(
+            "KLayout's netlist comparer failed internally and could not "
+            f"reconcile the layout and reference netlists ({exc}); no LVS "
+            "verdict was reached"
+        ) from exc

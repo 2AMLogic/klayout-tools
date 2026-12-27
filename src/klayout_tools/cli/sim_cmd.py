@@ -45,8 +45,11 @@ from ..sim import SimError, run_sim
 from ..sim_batch_plan import print_dry_run_plan_line
 from ..sim_batch_refusal import refusal_fields
 from ..sim_batch_worker_engine_build import portable_batch_report
+from ..sim_errors import keeping_request_strings
 from ..sim_set import DEFAULT_MAX_IN_FLIGHT, print_set_text, run_sim_set
+from ._stdout_encoding import escaped
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
+from .sim_error import emit_sim_error
 from .sim_job_cancel import _run_job_cancel as _run_job_cancel
 from .sim_job_list import run_job_list
 from .sim_job_status import _run_job_status as _run_job_status
@@ -56,6 +59,7 @@ from .sim_measurement_text import (
     print_engine,
     print_measurement_head,
     print_monte_carlo,
+    print_unit_rows,
 )
 from .sim_op_lint_text import _print_op_lint_text as _print_op_lint_text
 from .sim_pdk_text import _print_pdk as _print_pdk
@@ -78,12 +82,12 @@ def _print_dry_run_text(report: dict[str, Any]) -> None:
             for key in ("rndseed", "process_seed", "mismatch_seed")
             if key in unit
         )
-        print(f"  {unit.get('corner_id') or unit['id']}{seeds}")
+        print(f"  {escaped(unit.get('corner_id') or unit['id'])}{seeds}")
     for staged in report["staged_files"]:
-        print(f"  stage: {staged['name']} ({staged['kind']})")
+        print(f"  stage: {escaped(staged['name'])} ({escaped(staged['kind'])})")
     print_dry_run_plan_line(report)
     for warning in report["warnings"]:
-        print(f"  warning: {warning}")
+        print(f"  warning: {escaped(warning)}")
 
 
 def _reject_single_request_misuse(args: argparse.Namespace) -> int | None:
@@ -156,6 +160,7 @@ def run(args: argparse.Namespace) -> int:
     return _run_sweep(args)
 
 
+@keeping_request_strings()
 def _run_sweep(args: argparse.Namespace) -> int:
     try:
         report = run_sim(
@@ -184,8 +189,8 @@ def _run_sweep(args: argparse.Namespace) -> int:
             report_out=getattr(args, "report_out", None),
         )
     except (SimError, OutputLockError) as exc:
-        return emit_error(
-            "sim", str(exc), args.format, code=exc.code, details=refusal_fields(exc)
+        return emit_sim_error(
+            exc, args.format, details=refusal_fields(exc), requests=(args.request,)
         )
 
     report = portable_batch_report(
@@ -260,6 +265,7 @@ def _print_submitted_text(report: dict) -> None:
     print(f"poll with: klt sim <request> --job-status {report['job_id']}")
 
 
+@keeping_request_strings()
 def _run_batch_set(args: argparse.Namespace) -> int:
     """Submit a request set. Validation and usage failures return 1 and 2;
     a completed or partial set returns its worst member exit code."""
@@ -318,7 +324,7 @@ def _run_batch_set(args: argparse.Namespace) -> int:
             collect_partial=bool(getattr(args, "collect_partial", False)),
         )
     except SimError as exc:
-        return emit_error("sim", str(exc), args.format, code=exc.code)
+        return emit_sim_error(exc, args.format, requests=args.batch_set)
 
     if (write_failure := _write_report_out(report, args)) is not None:
         return write_failure
@@ -366,15 +372,7 @@ def _print_commands_text(report: dict, *, outdir: str) -> None:
             f"job {remote.get('job_id', '-')}"
         )
     for unit in report["units"]:
-        exit_desc = "-" if unit["exit_code"] is None else str(unit["exit_code"])
-        print(f"  {unit['id']} [{unit['status']}] exit={exit_desc}  {unit['stdout']}")
-        for diagnostic in unit["diagnostics"]:
-            print(
-                f"    diagnostic: {diagnostic['severity']} "
-                f"{diagnostic['code']} - {diagnostic['message']}"
-            )
-        if unit["missing_outputs"]:
-            print(f"    missing outputs: {', '.join(unit['missing_outputs'])}")
+        print_unit_rows(unit, deck=False)
 
 
 def _print_deck_text(report: dict, *, outdir: str) -> None:
@@ -404,19 +402,7 @@ def _print_deck_text(report: dict, *, outdir: str) -> None:
         instance = remote.get("instance_type") or "-"
         print(f"remote: {provider} {instance}")
     for unit in report["units"]:
-        exit_desc = "-" if unit["exit_code"] is None else str(unit["exit_code"])
-        resumed_tag = " (resumed)" if unit.get("resumed") else ""
-        print(
-            f"  {unit['id']} [{unit['status']}]{resumed_tag} exit={exit_desc} "
-            f"duration={unit['duration_s']}s  {unit['stdout']}"
-        )
-        for diagnostic in unit["diagnostics"]:
-            print(
-                f"    diagnostic: {diagnostic['severity']} "
-                f"{diagnostic['code']} - {diagnostic['message']}"
-            )
-        if unit["missing_outputs"]:
-            print(f"    missing outputs: {', '.join(unit['missing_outputs'])}")
+        print_unit_rows(unit, deck=True)
 
 
 def _print_text(report: dict) -> None:

@@ -29,6 +29,7 @@ scripts/
   _install_common.sh             # shared fetch/checksum/build boilerplate sourced by the install-*.sh and fetch-*.sh scripts (#687, #5635)
   ci-apt-install.sh              # mirror-resilient `apt-get update && apt-get install` for CI's package steps
   _ci_apt_mirror.sh              # apt-mirror selection (startup probe-and-rewrite, one mid-run switch) sourced by ci-apt-install.sh (#8869)
+  ci-pytest-memory.sh            # run a command and print the runner's peak memory while it ran; wraps ci.yml's pytest step (#10648)
   bootstrap-auditor-python.sh    # pinned, checksum-verified uv + managed CPython + host-local .venv + `klt` startup smoke for a Python-less Linux audit host (#2829)
   release_prep.py                # compute the two-file version bump for release.yml (#4920, #5005)
   release_notes.py               # build the GitHub Release notes from a CHANGELOG section + fragments for publish.yml (#5861, #5005)

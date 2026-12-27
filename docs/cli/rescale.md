@@ -23,13 +23,16 @@ klt cells composed.gds                        # dbu_um: 0.001
 
 - `<file>` — path to a GDSII (`.gds`) or OASIS (`.oas`) file. KLayout
   auto-detects the stream format on read; the extension is not authoritative.
+  A [Magic layout](#magic-input) is refused.
 - `--dbu <um>` — **required.** The target database unit in micrometres, e.g.
   `0.001`. It must be a whole-number multiple of the stream's own unit —
   coarser than it, or equal to it — and a unit the output's format
   [can carry](#a-target-the-output-format-cannot-carry).
 - `-o`/`--output` — **required.** Output path for the copy. It must differ
   from `<file>`. The command also refuses a hard link, a symbolic link, or
-  a differently capitalized name that resolves to the input file.
+  a differently capitalized name that resolves to the input file. Its name
+  selects the output format, GDSII or OASIS; a name that selects
+  [Magic output](#magic-output) is refused.
 - `--format` — `text` (default, a human-readable summary) or `json`.
 
 ## What is divided
@@ -105,6 +108,53 @@ no unit of its own, such as [`klt clip`](clip.md) writing a GDS2 input out as
 OASIS, exits `1` with `could not write output '<path>': the database unit
 (<unit> um) cannot be ...` and leaves the output path untouched.
 
+### Magic output
+
+An `-o` name that selects KLayout's Magic writer — `out.mag`, `out.MAG` or
+`out.mag.gz` — exits `1` before the input is read (issue #10742). Nothing in
+the output directory changes: no file is created at `-o`, and an existing
+`-o` file and existing cell files beside it are left as they were.
+
+A Magic layout cannot hold the copy `klt rescale` promises:
+
+- It is one file per cell. The command stages one file and moves it into
+  place, so only the file `-o` names would arrive, still referring to
+  sub-cells that were not written.
+- A Magic file does not store the database unit. The same layout written at
+  `0.001` µm and at `0.002` µm reads back at `0.001` µm both times, so the
+  output could not carry `--dbu`.
+
+Write GDSII or OASIS instead. Magic input is refused as well; see
+[Magic input](#magic-input).
+
+### Magic input
+
+A Magic input exits `1` before anything is written (issue #10749):
+`klt rescale src/TOP.mag --dbu 0.002 -o top.gds` answers with the `Magic input
+is not supported` message in [Errors](#errors) and leaves the output path
+untouched.
+
+A Magic file does not state its unit; its technology does. KLayout's reader
+takes a `lambda` option for it and defaults to 1 µm, and `klt` sets none, so a
+file written at another unit used to read at a size wrong by that factor with
+exit `0` and no message: a 6 × 1 µm box written at `lambda` 0.01 came out as
+600 × 100 µm. The layout readers now refuse Magic input, including input
+from a pipe. Verbs such as `klt cells`, `klt stats`, `klt drc`, `klt render`
+and `klt clip` exit `1` with the refusal message. `klt extract` wraps it in
+`could not read layout '<path>': ...`.
+
+Export GDSII from Magic, which applies the unit and maps the layer names to
+GDS numbers, then rescale that:
+
+```bash
+klt rescale top.gds --dbu 0.002 -o top_2nm.gds
+klt cells top_2nm.gds                         # dbu_um: 0.002
+```
+
+The refusal follows the file's content, not its name: the same bytes named
+`TOP.gds`, or gzipped as `TOP.mag.gz`, are refused, and a GDSII or OASIS
+stream named `TOP.mag` is read.
+
 ## Geometry after flattening
 
 The checks apply to each cell's own shapes. Fractional instance magnification
@@ -128,9 +178,10 @@ stored values, `Layout.transform`, `Layout.write` — no GUI, no Qt, and no
 dependency on the standalone `klayout` application binary.
 
 The copy holds what KLayout's reader made of the input, as for every
-`klt`-written stream. `-o` is written in the format its name asks for:
-`.oas` writes OASIS, and anything else GDSII. A `.oas` input read into a
-`.gds` output is rescaled all the same.
+`klt`-written stream. `-o` is written in the format KLayout selects from its
+name: `.oas` writes OASIS, and `.gds` or a name KLayout does not recognise
+writes GDSII. A name that selects [Magic output](#magic-output) is refused.
+A `.oas` input read into a `.gds` output is rescaled all the same.
 
 ## Why a separate verb, not a `--dbu` on another one
 
@@ -193,7 +244,7 @@ exit codes).
 | Code | Meaning                                                                                               |
 | ---- | ----------------------------------------------------------------------------------------------------- |
 | `0`  | Ran successfully — the rescaled copy was written.                                                      |
-| `1`  | Invalid layout, invalid target unit, off-grid geometry or stored value, output path that aliases the input, or write failure. |
+| `1`  | Invalid layout, invalid target unit, Magic output, off-grid geometry or stored value, output path that aliases the input, or write failure. |
 | `2`  | Usage error (missing `--dbu` or `-o`, bad `--format` value) — from argparse.                          |
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive
@@ -228,10 +279,12 @@ The text after `klt rescale: ` on stderr, by cause:
 | `--dbu` not a positive number | `--dbu must be a positive number of micrometres, e.g. 0.001 (got 'abc')` |
 | Target the GDS2 output cannot encode | `the target dbu=1e+80 cannot be encoded in the GDS2 UNITS record, so the request is refused and no output is written` |
 | Target the OASIS output cannot resolve | `the target dbu=10000000.0 cannot be resolved by an OASIS stream: its resolution, 1 / dbu_um (1e-07), must be finite and at least 1e-06 database units per micron, so the request is refused and no output is written` |
+| `--output` name selects Magic output | `Magic output is not supported: 'out.mag' selects KLayout's Magic writer, and a Magic file does not store the database unit, so the request is refused and no output is written -- name a GDSII (.gds) or OASIS (.oas) output instead` |
 | Target not a whole multiple of the source unit | `'in.gds' has dbu=0.0005, which the target dbu=0.00075 is not an exact integer multiple of -- a stream can only be rescaled onto a whole multiple of its own dbu, so the request is refused and no output is written` |
 | Target finer than the source unit | `'in.gds' has dbu=0.0005, and the target dbu=0.00025 is finer still -- a stream is only rescaled onto a coarser unit, a whole multiple of its own dbu, so the request is refused and no output is written` |
 | An off-grid value or shape vertex | `'in.gds' cannot be rescaled onto dbu=0.001: a shape vertex on layer 68/20 in cell 'TOP' carries coordinate (2001, 300) dbu, which is not a multiple of the factor 2 -- rescaling would round it, so the request is refused and no output is written`. A shape vertex can be a box corner, a polygon vertex or a point on a path outline. Other errors name the path parameter, text position or size, instance displacement, or array vector. |
 | `--output` is the input | `--output must differ from the input: klt rescale writes a copy, it never edits a stream in place` |
+| Magic input | `Magic input is not supported: 'src/TOP.mag' is a Magic layout, and a Magic file does not state its unit, so it would be read at an unknown scale -- export GDSII from Magic instead` |
 | Missing input | `file not found: in.gds` |
 | Unreadable input | `could not read layout 'in.gds': ...` |
 | Unwritable output | `could not write output '<path>': ...` |

@@ -72,6 +72,7 @@ from ._report_verify import (
 )
 from ._report_verify import load_committed_report as _load_committed_report
 from ._report_verify_hints import input_hash_check
+from .build_identity import require_supported_klayout
 from .coverage import build_check_coverage, coverage_rollup, rollup_status, work_id
 from .coverage_work import coverage_work_count
 from .decks import ExtractionDeck, deck_content_hash
@@ -101,8 +102,11 @@ from .erc_disclosure import (
     floating_gate_work,
     validate_floating_gate_allowed,
 )
+from .erc_findings import _bbox_dict, _finding
 from .erc_keepouts import KeepoutOutcome, evaluate_keepouts, parse_keepouts
+from .erc_progress import narrated, staged
 from .erc_provenance import build_erc_provenance
+from .erc_same_net_groups import same_net_groups
 from .erc_spec import (
     _SPEC_KEYS,
     ErcError,
@@ -148,6 +152,7 @@ from .erc_well_regions import (  # noqa: F401 -- _cells_region is re-exported fo
     _well_selection_coverage,
 )
 from .evidence_canonicalize import rerun_result_for
+from .extract_progress import stage, stage_count
 
 #: `1` -- unchanged since issue #859 (Phase 1a). Phase 1b (#860), Phase 1c
 #: (#861), Phase 3 (#908), issue #1968, and issue #1979 all add fields/
@@ -754,52 +759,6 @@ def _connectivity_coverage(
     }
 
 
-def _bbox_dict(box: Any) -> dict[str, int]:
-    """A violation-style ``bbox`` dict (raw database units, matching
-    ``klt drc``'s own ``violations[].bbox`` convention -- see
-    ``drc.py``'s ``run_drc`` docstring)."""
-    return {"left": box.left, "bottom": box.bottom, "right": box.right, "top": box.top}
-
-
-def _finding(
-    rule: str,
-    description: str,
-    *,
-    net: str | None = None,
-    other_net: str | None = None,
-    gate_id: str | None = None,
-    layer: str | None = None,
-    bbox: dict[str, int] | None = None,
-    islands: list[dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    """One ``erc_findings[]`` entry (issue #861's finding shape, see this
-    module's docstring "ERC finding checks"): the 8-key dict shared
-    verbatim by every rule id (``erc.floating_gate``,
-    ``erc.unconnected_net``, ``erc.multiply_driven_net``,
-    ``erc.supply_short``, ``erc.missing_tie``, issue #2463's
-    ``erc.expected_short_missing``, and issue #2524's
-    ``erc.unlabelled_conductor``) -- only which of
-    ``net``/``other_net``/``gate_id``/``layer``/``bbox``/``islands`` are
-    populated vs. left ``None`` varies per call site. Mirrors
-    ``ring_check.py``'s own keyword-only ``_violation()`` helper for the
-    equivalent ``klt drc``-shaped violation dict.
-
-    ``islands`` (issue #2194) is populated only by the multi-island
-    ``erc.unconnected_net`` call site -- the one rule whose subject is
-    several distinct places in the layout rather than one -- and is
-    ``None`` everywhere else, so the key set stays uniform across rules."""
-    return {
-        "rule": rule,
-        "description": description,
-        "net": net,
-        "other_net": other_net,
-        "gate_id": gate_id,
-        "layer": layer,
-        "bbox": bbox,
-        "islands": islands,
-    }
-
-
 def _floating_gate_findings(
     floating_gates: list[tuple[dict[str, Any], Any, bool]],
     gate_role: str,
@@ -1334,32 +1293,20 @@ def _cross_name_short_findings(
     return findings
 
 
-def _expected_conductor_region(
-    kdb: Any, boxes: list[tuple[float, float, float, float]], dbu: float, field: str
-) -> Any:
-    from .erc_spec_boxes import grid_box
-
-    region = kdb.Region()
-    for index, box_um in enumerate(boxes):
-        box = grid_box(kdb, box_um, dbu, f"{field}[{index}]")
-        if box.left == box.right or box.bottom == box.top:
-            raise ErcError(f"{field}[{index}] collapses on the layout grid")
-        region.insert(box)
-    return region.merged()
-
-
 def _expected_conductor_findings(
     l2n: Any, layer_index: dict[str, int], decl: dict[str, Any], matched: list[Any]
 ) -> list[dict[str, Any]]:
     """Measure per-role geometry after resolving the label on the full graph."""
     import klayout.db as kdb
 
+    from .erc_spec_boxes import _expected_conductor_region
+
     findings = []
     name = decl["name"]
     for role, boxes in decl["expected_conductor_boxes"].items():
         field = f"net {name!r} expected_conductor_boxes.{role}"
         expected = _expected_conductor_region(
-            kdb, boxes, l2n.internal_layout().dbu, field
+            kdb, boxes, l2n.internal_layout().dbu, field, role
         )
         index = layer_index[role]
         drawn = l2n.polygons_by_index(index)
@@ -1387,27 +1334,27 @@ def _expected_conductor_findings(
     return findings
 
 
+@staged("net_findings")
 def _net_connectivity_findings(
     l2n: Any,
     circuit: Any,
     layer_index: dict[str, int],
     nets_decl: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[list[dict[str, Any]], ...]:
     """Grade the declared nets against the full-layout label matches.
 
-    Each match represents one labelled electrical island. Check its count
-    against ``nets[].islands`` (default one) and locate the islands on a
-    mismatch. Compare shared clusters across declared names to detect
-    accidental shorts or missing intentional ties (``same_net_as``).
+    Each match is one labelled electrical island. Check the count against
+    ``nets[].islands`` (default one), locating them on a mismatch, and compare
+    shared clusters for accidental shorts or missing ties (``same_net_as``).
 
     A net may also own whole roles or declare an expected footprint on
-    shared roles. Whole-role checks count islands reachable from no label.
-    Footprint checks measure drawn conductor and reachability from this
-    particular name. Return the findings, the per-net measurements and
-    the exclusions used to grade the whole-role checks.
+    shared roles: whole-role checks count islands reachable from no label,
+    footprint checks drawn conductor and reachability from this name.
+    Return the findings, per-net measurements, whole-role check exclusions
+    and the ``same_net_groups`` list.
     """
     if not nets_decl:
-        return [], [], []
+        return [], [], [], []
 
     findings: list[dict[str, Any]] = []
     declared_nets: list[dict[str, Any]] = []
@@ -1510,15 +1457,17 @@ def _net_connectivity_findings(
             cluster_to_names.setdefault(net.cluster_id, []).append(decl["name"])
 
     pairs = _declared_same_net_pairs(nets_decl)
+    group_ids = _same_net_group_ids(nets_decl, pairs)
     findings.extend(
         _cross_name_short_findings(
             cluster_to_names,
             {decl["name"]: decl["kind"] for decl in nets_decl},
-            _same_net_group_ids(nets_decl, pairs),
+            group_ids,
         )
     )
     findings.extend(_expected_short_findings(pairs, clusters_by_name))
-    return findings, declared_nets, net_exclusions
+    groups = same_net_groups(l2n, circuit, layer_index, group_ids)
+    return findings, declared_nets, net_exclusions, groups
 
 
 def _warn_label_layer_empty(verb: str, name: str, label_layer: str) -> None:
@@ -1818,9 +1767,10 @@ def _extract_connectivity(
     _register_tie_graph(l2n, regions, tie_layers)
 
     try:
-        l2n.extract_netlist()
+        with stage("l2n_extract_netlist", note="no further output until it returns"):
+            l2n.extract_netlist()
     except Exception as exc:  # KLayout raises a bare RuntimeError on internal failure
-        raise ErcError(f"connectivity extraction failed: {exc}") from exc
+        raise ErcError(f"connectivity extraction failed: {exc}", str(exc)) from exc
 
     circuit = l2n.netlist().circuit_by_name(top_cell.name)
     if circuit is None and allow_empty:
@@ -1829,7 +1779,8 @@ def _extract_connectivity(
         circuit = kdb.Circuit()
     if circuit is None:
         raise ErcError(
-            f"no circuit named '{top_cell.name}' in the extracted connectivity graph"
+            f"no circuit named '{top_cell.name}' in the extracted connectivity graph",
+            top_cell.name,
         )
     # `anchor` (issue #9067): resolve each anchored tie's conductor to its
     # net -- here, where `layout.dbu` lives; read by `_tie_findings`.
@@ -1932,6 +1883,7 @@ def validate_erc_spec(spec_path: str) -> dict[str, Any]:
     }
 
 
+@staged("gate_loop")
 def _accumulate_gates(
     l2n: Any,
     circuit: Any,
@@ -1948,9 +1900,10 @@ def _accumulate_gates(
     supply_nets: dict[str, tuple[str, ...]],
 ) -> tuple[list[dict[str, Any]], list[Any], list[bool]]:
     """The antenna half of the report: one ``gates[]`` entry per net carrying
-    geometry on the gate role, in ``cluster_id`` order. Returns
-    ``(gates, gate_regions, gate_floating)`` -- parallel lists, the last two
-    read only by the ``erc.floating_gate`` rule.
+    geometry on the gate role, in ``cluster_id`` order, each with a ``bbox``
+    (issue #11326) over its whole gate-role region. Returns ``(gates,
+    gate_regions, gate_floating)`` -- parallel lists, the last two read only
+    by the ``erc.floating_gate`` rule.
 
     ``supply_nets`` (issue #9453, see
     :func:`~klayout_tools.erc_antenna_supply._supply_nets`) names the declared
@@ -1987,16 +1940,13 @@ def _accumulate_gates(
     # `cluster_id` for deterministic, reproducible output.
     nets = circuit.each_net() if circuit is not None else ()
     candidates = sorted(
-        (net for net in nets if net.cluster_id != 0),
-        key=lambda net: net.cluster_id,
+        (net for net in nets if net.cluster_id != 0), key=lambda net: net.cluster_id
     )
 
     gates: list[dict[str, Any]] = []
-    # Parallel to `gates` (same order/length) -- each gate's own merged
-    # gate-role region, kept only for `_floating_gate_findings`'s `bbox`
-    # (not part of the `gates[]` JSON schema itself). Always the *raw* poly
-    # region regardless of `active_layer` -- only the area used for
-    # membership/the antenna-ratio denominator below changes with the fix.
+    # Parallel to `gates` -- each gate's merged gate-role region, for the
+    # `erc.floating_gate` rule's `bbox`; the row's own `bbox` (issue #11326)
+    # is the same region's raw-poly extent, never narrowed by `active_layer`.
     gate_regions: list[Any] = []
     # Parallel to `gates` too -- the `erc.floating_gate` predicate for each
     # gate, computed from the accumulated `levels[]` on the normal path and
@@ -2004,7 +1954,9 @@ def _accumulate_gates(
     # #2219). Same answer either way; see `_gate_is_floating`.
     gate_floating: list[bool] = []
     gf180_violations: list[tuple[dict[str, Any], Any]] = []
-    for net in candidates:
+    candidate_count = len(candidates)
+    for reached, net in enumerate(candidates, start=1):
+        stage_count(reached, candidate_count, unit="nets")
         gate_poly_region = l2n.polygons_of_net(net, gate_layer_index).merged()
 
         # `gate_area_um2` (issue #1979): true gate (oxide) area is `poly ∩
@@ -2056,6 +2008,7 @@ def _accumulate_gates(
         gate = {
             "gate_id": f"gate{len(gates)}",
             "net": net.name or None,
+            "bbox": _bbox_dict(gate_poly_region.bbox()),
             "gate_area_um2": round(gate_area_um2, 9),
             "antenna_verdict": _antenna_verdict(levels),
             "levels": levels,
@@ -2106,22 +2059,24 @@ def _run_tie_substrate_step(
     substrate_outcome = SubstrateOutcome(missing=[NO_TIES_MISSING])
     tap_class_coverage: list[dict[str, Any]] = []
     if ties:
-        tie_l2n, tie_circuit, _, tie_layers = _extract_connectivity(
-            layout, top_cell, stackup, vias, ties, device_cuts, verb=None
-        )
+        with stage("tie_extraction"):
+            tie_l2n, tie_circuit, _, tie_layers = _extract_connectivity(
+                layout, top_cell, stackup, vias, ties, device_cuts, verb=None
+            )
         erc_findings.extend(_tie_findings(tie_l2n, tie_circuit, tie_layers))
         degenerate_ties = _degenerate_tie_reasons(tie_layers)
         tap_class_coverage = _tap_class_coverage(
             layout, top_cell, tie_l2n, tie_circuit, tie_layers, nets_decl,
             degenerate_ties, deck_obj,
         )  # fmt: skip
-        substrate_outcome = run_substrate_pass(
-            layout=layout, top_cell=top_cell, deck=deck_obj, deck_name=deck,
-            common_native_substrate=spec.get("common_native_substrate", False),
-            tie_l2n=tie_l2n,
-            tie_circuit=tie_circuit, tie_layers=tie_layers, nets_decl=nets_decl,
-            degenerate_ties=degenerate_ties, erc_findings=erc_findings,
-        )  # fmt: skip
+        with stage("substrate_pass"):
+            substrate_outcome = run_substrate_pass(
+                layout=layout, top_cell=top_cell, deck=deck_obj, deck_name=deck,
+                common_native_substrate=spec.get("common_native_substrate", False),
+                tie_l2n=tie_l2n,
+                tie_circuit=tie_circuit, tie_layers=tie_layers, nets_decl=nets_decl,
+                degenerate_ties=degenerate_ties, erc_findings=erc_findings,
+            )  # fmt: skip
     return tie_layers, degenerate_ties, substrate_outcome, tap_class_coverage
 
 
@@ -2138,6 +2093,7 @@ def _status_from_coverage(coverage: dict[str, Any], *, failed: bool) -> str:
     )
 
 
+@narrated
 def run_erc(
     file: str,
     spec_path: str,
@@ -2308,6 +2264,11 @@ def run_erc(
     ``pass`` nor ``pass_partial`` verbatim, and ``antenna_summary`` counts
     the rest. ``gate_count`` and ``antenna_tables_omitted`` are unchanged.
 
+    ``progress`` (issue #10717) narrates the stages to stderr as ``klt extract
+    --progress`` does, and adds nothing to the report: a keyword of the
+    :func:`~klayout_tools.erc_progress.narrated` wrapper rather than of this
+    signature -- see :mod:`~klayout_tools.erc_progress` for the stages.
+
     Returns a dict matching the documented ``klt erc`` JSON schema (see
     ``docs/cli/erc.md``), including ``schema_version``, (issue #861)
     ``erc_findings``/``erc_finding_count``, (issue #908) each violating
@@ -2315,13 +2276,11 @@ def run_erc(
     ``"clean"`` only when ``erc_finding_count == 0`` *and* no
     ``gates[].levels[].verdict`` is ``"violate"``, else ``"violations"``)
     plus the shared ``provenance`` block
-    (:func:`erc_provenance.build_erc_provenance`)
-    -- together the two things ``klt signoff`` needs to grade this output.
-    That block additionally carries (issue #2036) a verb-local
-    ``provenance.spec.content_hash``, pinning ``spec_path``'s contents the
-    same ``sha256:``-prefixed way ``provenance.input.content_hash`` pins the
-    layout, so a committed report can be re-verified against *both* inputs
-    its verdict depends on.
+    (:func:`erc_provenance.build_erc_provenance`) -- together the two things
+    ``klt signoff`` needs to grade this output. That block additionally carries
+    (issue #2036) a verb-local ``provenance.spec.content_hash``, pinning ``spec_path``
+    the ``sha256:``-prefixed way ``provenance.input.content_hash`` pins the layout, so
+    a committed report can be re-verified against *both* inputs its verdict depends on.
 
     Also returned (issue #2179): ``erc_status``/``erc_coverage`` -- the
     connectivity half's own roll-up, graded on ``erc_findings`` and the
@@ -2333,12 +2292,12 @@ def run_erc(
     roll-up ``"clean_partial"`` rather than ``"clean"`` (issue #2199, see
     :func:`_degenerate_tie_reasons`).
 
-    Raises :class:`ErcError` for a malformed spec, an unknown ``pdk`` or
-    ``deck``, a ``findings_only`` run that also names a ``pdk``, a
-    ``rail_bindings`` spec without ``--deck gf180mcu``, an unresolvable
-    layout/top cell, or a layout in which no net carries any geometry on the
-    declared gate role at all.
-    """
+    Raises :class:`ErcError` for a malformed spec, an unknown ``pdk`` or ``deck``, a
+    ``findings_only`` run that also names a ``pdk``, a ``rail_bindings`` spec without
+    ``--deck gf180mcu``, an unresolvable layout/top cell, an imported ``klayout`` module
+    below the supported floor (issue #10842: the per-net geometry a layout run reads is
+    0.30 API), or a layout in which no net carries any geometry on the declared gate
+    role at all."""
     if compact and not findings_only:
         raise ErcError(
             "--compact summarises the per-gate antenna scaffolding a "
@@ -2372,6 +2331,7 @@ def run_erc(
     fg_allowed = validate_floating_gate_allowed(spec, spec_path)
     antenna_limits = _merge_antenna_limits(pdk_limits, pdk, spec_limits, stackup_names)
 
+    require_supported_klayout(ErcError)
     layout = load_layout(file, ErcError)
     top_cells = select_top_cells(layout, top, ErcError)
     if len(top_cells) != 1:
@@ -2419,18 +2379,19 @@ def run_erc(
     # extraction only -- the tie re-extraction below passes no collector.
     label_layers: list[dict[str, Any]] = []
     geometry_checks_requested = keepouts is not None or bool(rail_bindings)
-    l2n, circuit, layer_index, _ = _extract_connectivity(
-        layout,
-        top_cell,
-        stackup,
-        vias,
-        [],
-        device_cuts,
-        verb="klt erc",
-        label_layers=label_layers,
-        allow_empty=(geometry_checks_requested and not nets_decl and not ties)
-        or any(decl["expected_conductor_boxes"] for decl in nets_decl),
-    )
+    with stage("connectivity_extraction"):
+        l2n, circuit, layer_index, _ = _extract_connectivity(
+            layout,
+            top_cell,
+            stackup,
+            vias,
+            [],
+            device_cuts,
+            verb="klt erc",
+            label_layers=label_layers,
+            allow_empty=(geometry_checks_requested and not nets_decl and not ties)
+            or any(decl["expected_conductor_boxes"] for decl in nets_decl),
+        )
 
     gate_role = stackup[0]["name"]
     # (issue #9453) Declared supplies, alias-inclusive, for the gate loop's
@@ -2471,16 +2432,14 @@ def run_erc(
     keepout_outcome = evaluate_keepouts(layout, top_cell, role_layers, keepouts)
     erc_findings = list(keepout_outcome.findings)
     floating = list(zip(gates, gate_regions, gate_floating, strict=True))
-    excused, fg_echo = excuse_floating_gates(floating, fg_allowed, dbu, _bbox_dict)
+    excused, fg_echo = excuse_floating_gates(
+        floating, fg_allowed, dbu, _bbox_dict, file
+    )
     erc_findings.extend(_floating_gate_findings(floating, gate_role, excused))
-    # (issue #2497) The same pass returns the per-declared-net island counts
-    # behind those findings -- the report's own `nets[]` section, populated
-    # on the passing path too. See `_declared_net_entry`. (issue #2524) It
-    # also returns the `provenance.net_exclusions` echo of every declared
-    # `nets[].unlabelled_allowed_boxes` carve-out, for the same reason: it is
-    # measured in the same pass.
-    connectivity_findings, declared_nets, net_exclusions = _net_connectivity_findings(
-        l2n, circuit, layer_index, nets_decl
+    # The same pass returns `nets[]` (issue #2497, see `_declared_net_entry`),
+    # `provenance.net_exclusions` (issue #2524) and `same_net_groups` (#11204).
+    connectivity_findings, declared_nets, net_exclusions, groups = (
+        _net_connectivity_findings(l2n, circuit, layer_index, nets_decl)
     )
     erc_findings.extend(connectivity_findings)
 
@@ -2701,6 +2660,8 @@ def run_erc(
         # why it is reported rather than left implicit -- see
         # `_declared_net_entry` and docs/cli/erc.md.
         "nets": declared_nets,
+        # (issue #11204) Each `same_net_as` group's islands, finding or not.
+        "same_net_groups": groups,
         "erc_findings": erc_findings,
         "erc_finding_count": erc_finding_count,
         "erc_status": erc_status,
@@ -2759,9 +2720,8 @@ def check_erc_report(report_path: str) -> dict[str, Any]:
     (klt/klayout version drift) ``klt lvs --check`` emits; it never affects
     ``status`` or the exit code.
 
-    Raises :class:`ErcError` for a missing/unparseable committed report --
-    never a traceback.
-    """
+    Raises :class:`ErcError` for a missing/unparseable committed report -- never a
+    traceback."""
     from ._provenance import version_drift_advisories
 
     committed = _load_committed_report(report_path, ErcError)
@@ -2803,10 +2763,11 @@ def check_erc_report(report_path: str) -> dict[str, Any]:
 def rerun_erc_report(report_path: str) -> dict[str, Any]:
     """Rerun the saved file, spec, PDK, top, deck and report options (#3060).
 
-    Reports written before #7022 use automatic top selection and can replay
-    a single-top stream. A top-level field a report predates is left out of
-    its diff. Missing inputs and cell lookup failures raise :class:`ErcError`.
-    """
+    Reports written before #7022 use automatic top selection and can replay a single-top
+    stream. A top-level field a report predates is left out of its diff. Missing inputs
+    and cell lookup failures raise :class:`ErcError` naming the recorded input, which
+    the error carries for the text error line (issue #10771). A ``klayout`` module below
+    the supported floor is refused as a fresh run is (issue #10842)."""
     committed = _load_committed_report(report_path, ErcError)
     file_path = resolve_committed_path(committed.get("file"), report_path=report_path)
     if not file_path:
@@ -2815,21 +2776,12 @@ def rerun_erc_report(report_path: str) -> dict[str, Any]:
         raise ErcError(f"committed report has no 'spec' field to rerun: {report_path}")
     if "top" in committed and not isinstance(committed["top"], str):
         raise ErcError("committed report field 'top' must name a cell")
-    deck = get_path(committed, ("provenance", "deck"))
-    fresh = run_erc(
-        file_path,
-        committed["spec"],
-        top=committed.get("top"),
-        pdk=committed.get("pdk"),
-        deck=deck.get("name") if isinstance(deck, dict) else None,
-        findings_only=bool(committed.get("findings_only")),
-        omit_antenna_tables=bool(committed.get("antenna_tables_omitted")),
-        compact="compact" in committed,
-    )
+    from .erc_rerun import rerun_recorded_inputs
+
     return rerun_result_for(
         "erc",
         report_path,
         committed=committed,
-        fresh=fresh,
+        fresh=rerun_recorded_inputs(committed, file_path),
         extra_exclude=erc_gate_population.fields_predating(committed),
     )

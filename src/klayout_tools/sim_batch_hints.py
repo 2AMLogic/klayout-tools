@@ -246,6 +246,21 @@ def _find_engine_logs(collected: str) -> list[str]:
     return sorted(found)
 
 
+def engine_log_unavailable_note(collected: int) -> str:
+    """Say why a failed job's diagnostic quotes no engine log. ``collected``
+    counts the engine logs in its outputs, none of which could be quoted."""
+    if collected:
+        return (
+            f"engine log unavailable: none of the {collected} ngspice.log/xyce.log "
+            "file(s) in the collected outputs is a regular file directly in an "
+            "unfinished unit's directory"
+        )
+    return (
+        "engine log unavailable: no ngspice.log/xyce.log in the collected "
+        "outputs (engine logs are retrieved only when artifacts are kept)"
+    )
+
+
 #: A kept batch corner whose engine log did not come back (issue #7905); an
 #: ``info`` note emitted after grading, so not selectable in
 #: ``options.fail_on_diagnostic`` (``sim._GRADING_MARKER_CODES``).

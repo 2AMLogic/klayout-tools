@@ -48,6 +48,7 @@ from .netlist_capacitor_recovery import (
 )
 from .netlist_inductor_recovery import bare_inductor_x_cards, inductor_classes_for_deck
 from .netlist_normalize_scan import iter_scoped_x_cards, recovery_subckt_names
+from .netlist_reader_parameters import reader_parameter_error
 from .netlist_resistor_recovery import resistor_classes_for_deck
 
 CATEGORY_DEVICE_DECK_MISSING = "device.deck_missing"
@@ -210,6 +211,10 @@ def deck_missing_x_card_findings(
     tables = _curated_class_tables()
     hits: list[_Card] = []
     for circuit, name, fields in iter_scoped_x_cards(netlist_text, netlist_path):
+        # This advisory parse precedes read_netlist. Leave invalid cards to
+        # the full read, which reports the input side, source and line.
+        if reader_parameter_error(fields):
+            continue
         try:
             card = reader.parse_element(fields, "X")
         except RuntimeError:

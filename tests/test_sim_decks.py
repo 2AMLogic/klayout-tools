@@ -1345,11 +1345,6 @@ class TestBatchDispatch:
         assert remote["runner_klt_version"] == "0.5.0"
         assert remote["runner_compatibility"] == "mismatch"
 
-    def test_job_command_captures_stderr_from_the_first_line(self):
-        cmd = sd._deck_batch_command("enforce", {}, [])
-        assert cmd.startswith(sb._job_stderr_capture_prefix())
-        assert cmd.count('> "$EDA_OUTPUT_DIR/report.json"') == 1
-
     @pytest.mark.parametrize(("deck_count", "goes_to_fleet"), [(1, False), (2, True)])
     def test_host_default_batch_keeps_a_single_deck_local(
         self, tmp_path, monkeypatch, deck_count, goes_to_fleet
@@ -1473,7 +1468,7 @@ class TestBatchAsync:
         monkeypatch.setattr(sb, "submit_job", record("submit", fleet.submit))
         monkeypatch.setattr(sba, "submit_job", sb.submit_job)
         monkeypatch.setattr(sb, "launch_job", record("launch", fleet.launch))
-        monkeypatch.setattr(sba, "launch_job", sb.launch_job)
+        monkeypatch.setattr(sba, "launch_single_job", sb.launch_job)
         monkeypatch.setattr(sb, "poll_status", record("poll", fleet.poll))
         monkeypatch.setattr(sb, "collect_outputs", record("collect", fleet.collect))
         monkeypatch.setattr(sb, "job_exists", lambda *a, **k: job_exists)
@@ -1666,7 +1661,7 @@ class TestBatchAsync:
         monkeypatch.setattr(
             sba,
             "_read_status",
-            lambda config, job_id, run: {"state": "running", "detail": "d"},
+            lambda config, job_id, run, **_: {"state": "running", "detail": "d"},
         )
         status = sba.read_job_status(batch_deck_request(tmp_path), "klt-sim-1")
         assert status["job_id"] == "klt-sim-1"
@@ -2301,9 +2296,9 @@ class TestDeckPreflightAndProvenance:
         seen: list[float] = []
         fleet = _FakeFleet({"state": "done", "exit_code": "0"})
 
-        def launch(config, job_id):
+        def launch(config, job_id, **kwargs):
             seen.append(config.capacity_wait_s)
-            return fleet.launch(config, job_id)
+            return fleet.launch(config, job_id, **kwargs)
 
         install_fake_batch(monkeypatch, fleet)
         monkeypatch.setattr(sb, "launch_job", launch)

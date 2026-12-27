@@ -436,3 +436,55 @@ def test_gds_start_abstracted_wrapper_matches_with_true(tmp_path):
     )
     assert "kept un-flattened: SC_BUF" in entry["description"]
     assert ("SC_BUF", "SC_BUF") in _paired_circuits(report)
+
+
+_FILLER_LAYOUT = """
+.subckt inv a y vdd vss
+m0 y a vss vss nfet W=1U L=0.15U
+m1 y a vdd vdd pfet W=1U L=0.15U
+.ends
+.subckt fill vdd vss
+.ends
+.subckt tap vdd vss
+.ends
+.subckt decap vdd vss
+.ends
+.subckt top a y vdd vss
+x1 a y vdd vss inv
+.ends
+"""
+
+_FLAT_INVERTER = """
+.subckt top a y vdd vss
+m0 y a vss vss nfet W=1U L=0.15U
+m1 y a vdd vdd pfet W=1U L=0.15U
+.ends
+"""
+
+
+def test_flatten_layout_names_the_cells_nothing_instantiates(tmp_path):
+    """Issue #10816: a called leaf under the top and three device-less cells
+    nothing instantiates. They used to be counted as further top-level
+    circuits -- four for a block with one top -- and named nowhere."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "layout.spice").write_text(_FILLER_LAYOUT)
+    (tmp_path / "ref.spice").write_text(_FLAT_INVERTER)
+    report = run_lvs(
+        json.dumps(
+            {
+                "layout": {"netlist": str(tmp_path / "layout.spice"), "top": "top"},
+                "reference": {"netlist": str(tmp_path / "ref.spice"), "top": "top"},
+                "options": {"flatten_layout": True},
+            }
+        )
+    )
+    assert report["status"] == "match", report["mismatches"]
+    (entry,) = _flattened(report)
+    assert entry["description"] == (
+        "options.flatten_layout flattened the layout netlist before comparing: "
+        "5 circuit(s) were collapsed into 1 top-level circuit(s), substituting "
+        "every subcircuit-call instance in place; 3 circuit(s) that nothing "
+        "instantiates are pruned before the compare: DECAP, FILL, TAP (no devices)"
+        " -- this compare verified topology only after removing the original "
+        'hierarchy boundaries on this side (see docs/cli/lvs.md, "topology.flattened")'
+    )

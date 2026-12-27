@@ -2,7 +2,9 @@
 
 import contextlib
 import json
+import os
 import shutil
+import threading
 from pathlib import Path
 
 import pytest
@@ -35,9 +37,12 @@ class WorkerFleet(_FakeRunner):
         self.root = root
         self.monkeypatch = monkeypatch
         self.backend = backend
+        self.worker_lock = threading.Lock()
         self.grades = {}
+        self.inits = {}
         self.interrupt_at = None
         self.real_engine = False
+        self.keep_report = False
         self.default = fake_completed(
             _status("timeout", exit_code="124", concurrency="1")
         )
@@ -60,7 +65,10 @@ class WorkerFleet(_FakeRunner):
     def run_worker(self, job_id, spec):
         outputs = self.root / job_id / "outputs"
         inputs = outputs.parent / "inputs"
-        with self.monkeypatch.context() as worker:
+        report = None
+        # Shards launch from threads, and these patches are process-wide: two
+        # overlapping workers would restore each other's fake and leave it set.
+        with self.worker_lock, self.monkeypatch.context() as worker:
             identity = next(
                 (
                     line.partition("=")[2]
@@ -74,13 +82,15 @@ class WorkerFleet(_FakeRunner):
             if not self.real_engine:
                 worker.setattr(sim, "_run_corner_with_retry", self.grade)
             with contextlib.suppress(WorkerKilled):
-                sim.run_sim(
+                report = sim.run_sim(
                     str(inputs / "request.json"),
                     backend=self.backend,
                     artifacts_dir=str(outputs / "artifacts"),
                 )
         outputs.mkdir(exist_ok=True, parents=True)
-        (outputs / "report.json").write_text("")
+        (outputs / "report.json").write_text(
+            json.dumps(report) if self.keep_report else ""
+        )
 
     def grade(self, *, point, artifacts_dir, keep_artifacts, netlist_path, **kwargs):
         temp = point.temperature_c
@@ -124,6 +134,7 @@ class WorkerFleet(_FakeRunner):
                 mismatch_seed=point.mc_seed["mismatch_seed"],
             )
         self.grades[point.corner_id] = result
+        self.inits[point.corner_id] = list(kwargs.get("ngspice_init") or ())
         return result, "47"
 
 
@@ -325,3 +336,130 @@ def test_aggregate_reports_observed_width(tmp_path, monkeypatch, width):
     assert remote["requested_max_workers"] == 4
     assert remote["concurrency"] == "1"
     assert report["corners"][0]["status"] == "pass"
+
+
+class WorkerDied(BaseException):
+    """The worker process is gone: no handler of the publisher gets to run."""
+
+
+def test_record_reaches_its_path_only_by_rename(tmp_path, monkeypatch):
+    """A kill before the rename leaves no record. A direct write would leave one."""
+    point = sim.CornerPoint(None, {}, 27)
+    graded, version = WorkerFleet(tmp_path, monkeypatch).grade(
+        point=point, artifacts_dir=None, keep_artifacts=False, netlist_path=None
+    )
+    outputs = tmp_path / "outputs"
+    final = outputs / "corner-results" / f"{point.slug}.json"
+
+    def read_back():
+        return recovery.recover(
+            str(outputs),
+            [point],
+            [{"name": "peak"}],
+            lambda: "this job",
+            artifacts_dir=None,
+            client_netlist="",
+            include_sources=dict,
+            job_id="job",
+        )
+
+    def die_before_rename(source, target):
+        assert Path(target) == final
+        assert not final.exists()
+        raise WorkerDied
+
+    with monkeypatch.context() as patch, pytest.raises(WorkerDied):
+        patch.setattr(os, "replace", die_before_rename)
+        recovery.publish(
+            "this job", point, graded, version, str(outputs / "artifacts"), 2
+        )
+    assert not final.exists()
+    assert read_back() == ({}, {})
+
+    (staged,) = final.parent.iterdir()
+    staged.replace(final)
+    assert read_back() == (
+        {0: graded},
+        dict(worker_max_workers=2, runner_engine_version="47", recovered_corners=1),
+    )
+
+
+@pytest.mark.parametrize(
+    "backend,error",
+    [
+        ("local", RuntimeError("unexpected")),
+        ("local-parallel", RuntimeError("unexpected")),
+        ("local", KeyError("artifacts")),
+        ("local-parallel", TypeError("not serializable")),
+    ],
+)
+def test_publication_failure_never_ends_the_corner_run(
+    tmp_path, monkeypatch, capsys, backend, error
+):
+    from klayout_tools import sim_batch_shard_map
+
+    fleet, request = setup_job(tmp_path, monkeypatch, backend=backend)
+    publish = sim_batch_shard_map._publish_batch_json
+
+    def refuse_corner_records(path, document):
+        if Path(path).parent.name == "corner-results":
+            raise error
+        publish(path, document)
+
+    monkeypatch.setattr(
+        sim_batch_shard_map, "_publish_batch_json", refuse_corner_records
+    )
+    report = sim.run_sim(str(request), artifacts_dir=str(tmp_path / "client"))
+
+    assert len(fleet.grades) == report["corner_count"] == 3
+    warnings = capsys.readouterr().err
+    for corner in report["corners"]:
+        assert corner["diagnostics"][0]["code"] == "batch_job_timeout"
+        assert (
+            f"could not record completed corner {corner['corner_id']}: "
+            f"{type(error).__name__}: " in warnings
+        )
+
+
+def test_unexpected_result_shape_never_ends_the_corner_run(
+    tmp_path, monkeypatch, capsys
+):
+    fleet, request = setup_job(tmp_path, monkeypatch, backend="local")
+    grade = fleet.grade
+
+    def grade_with_a_non_path_artifact(**kwargs):
+        result, version = grade(**kwargs)
+        result["artifacts"]["points"] = 3
+        return result, version
+
+    fleet.grade = grade_with_a_non_path_artifact
+    report = sim.run_sim(str(request), artifacts_dir=str(tmp_path / "client"))
+
+    assert len(fleet.grades) == 3
+    assert report["errored"] == 3
+    assert capsys.readouterr().err.count("could not record completed corner") == 3
+
+
+def test_timeout_note_with_other_units_logs_collected(tmp_path, monkeypatch):
+    """Kept artifacts: two units' logs came back, the unfinished unit wrote none."""
+    fleet, request = setup_job(tmp_path, monkeypatch)
+    fleet.interrupt_at = 40
+    local = tmp_path / "client"
+    job = sim.run_sim(str(request), submit_only=True, artifacts_dir=str(local))[
+        "job_id"
+    ]
+    artifacts = fleet.root / job / "outputs" / "artifacts"
+    assert len(list(artifacts.glob("*/ngspice.log"))) == 2
+    nested = artifacts / sim.CornerPoint(None, {}, 40).slug / "pass-1"
+    nested.mkdir(parents=True)
+    (nested / "ngspice.log").write_text("nested log")
+    report = sim.run_sim(str(request), attach_job_id=job, artifacts_dir=str(local))
+
+    message = report["corners"][2]["diagnostics"][0]["message"]
+    assert (
+        "[engine log unavailable: none of the 3 ngspice.log/xyce.log file(s) in "
+        "the collected outputs is a regular file directly in an unfinished "
+        "unit's directory]" in message
+    )
+    assert "artifacts are kept" not in message
+    assert "nested log" not in message and "current log" not in message

@@ -14,6 +14,7 @@ from test_gen_res_array_sg13g2_maximal_drc import (
     _EXTBLOCK,
     _GATPOLY,
     _NSD,
+    _ODD_GAP,
     _POLYRES,
     _PSD,
     _SALBLOCK,
@@ -77,12 +78,13 @@ def native_pdk():
     pytest.skip("SG13CMOS5L maximal DRC deck absent")
 
 
+@pytest.mark.parametrize("geometry", [{}, _ODD_GAP], ids=["4x1", "odd-gap"])
 @pytest.mark.parametrize("flavor", ["generic", "rppd", "rhigh"])
 def test_generated_stripe_is_clean_on_the_maximal_deck(
-    tmp_path, native_pdk, capsys, flavor
+    tmp_path, native_pdk, capsys, flavor, geometry
 ):
     root, deck = native_pdk
-    path, report = _gen(tmp_path, root, flavor, variant=_SG13CMOS5L_VARIANT)
+    path, report = _gen(tmp_path, root, flavor, variant=_SG13CMOS5L_VARIANT, **geometry)
     drc = _maximal_drc(capsys, deck, path, report["cell_name"])
     assert drc["rule_counts"] == {}
     assert drc["violation_count"] == 0

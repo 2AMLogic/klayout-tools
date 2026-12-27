@@ -6,11 +6,14 @@ formatting live in the CLI command module so this function stays reusable (e.g.
 by a future MCP server).
 
 Headless invariant: uses the pip ``klayout`` package's batch database API
-(``klayout.db``) only — no GUI, no Qt. Runnable in CI.
+(``klayout.db``) only — no GUI, no Qt. Runnable in CI. The one exception is
+``--lyp``, which reads a palette through KLayout's own headless
+``LayoutView`` (``klayout.lay``), exactly as ``klt render --lyp`` does.
 """
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from ._annotation import is_reserved_annotation_layer
@@ -84,12 +87,97 @@ def _flattened_layer_stats(
     return result
 
 
+def _lyp_name_table(lyp: str) -> tuple[dict[tuple[int, int], str], dict[str, Any]]:
+    """``{(layer, datatype): name}`` for the entries of a ``.lyp`` file, and
+    the ``lyp`` report block pinning the file (issue #11009).
+
+    KLayout's own reader parses the file -- ``LayoutView.load_layer_props()``
+    on a headless view with no layout loaded, the call ``klt render --lyp``
+    makes -- so nothing here re-implements the format. The recursive
+    ``begin_layers()`` walk visits every entry in file order, group members
+    included, whatever the entry's ``visible`` flag says: a palette entry
+    names its layer whether or not it is drawn.
+
+    An entry supplies a name only when its source is an exact
+    ``layer/datatype`` (KLayout reports ``-1`` for a wildcard component or a
+    layer-name source) and its name is non-empty; the cellview index of the
+    source is ignored. The first such entry for a pair wins, so a later
+    duplicate never overrides it.
+
+    Raises :class:`LayersError` when the file is missing, not a regular file,
+    unreadable, or not a layer-properties file KLayout can parse.
+    """
+    if not os.path.exists(lyp):
+        raise LayersError(f"layer properties file not found: {lyp}")
+    if not os.path.isfile(lyp):
+        raise LayersError(f"layer properties file is not a file: {lyp}")
+    if not os.access(lyp, os.R_OK):
+        raise LayersError(f"layer properties file is not readable: {lyp}")
+
+    # Lazy, like `load_layout`'s `klayout.db` import: only --lyp pays for them.
+    import klayout.lay as lay
+
+    from ._provenance import content_hash_required
+
+    view = lay.LayoutView()
+    try:
+        view.load_layer_props(lyp)
+        names: dict[tuple[int, int], str] = {}
+        it = view.begin_layers()
+        while not it.at_end():
+            node = it.current()
+            layer, datatype = node.source_layer, node.source_datatype
+            if layer >= 0 and datatype >= 0 and node.name:
+                names.setdefault((layer, datatype), node.name)
+            it.next()
+        return names, {"lyp": {"file": lyp, "content_hash": content_hash_required(lyp)}}
+    except Exception as exc:  # klayout raises RuntimeError for an unparseable file
+        raise LayersError(
+            f"could not read layer properties file '{lyp}': {exc}"
+        ) from exc
+    finally:
+        view.destroy()
+
+
+def _name_table(
+    deck: str | None, lyp: str | None
+) -> tuple[dict[tuple[int, int], str], dict[str, Any]]:
+    """The ``{(layer, datatype): name}`` table ``deck`` or ``lyp`` names, and
+    the top-level report fields pinning the table used.
+
+    The two options name a stream's layers from one table each -- a built-in
+    deck or a caller-supplied ``.lyp`` file -- so they are mutually
+    exclusive. Without either, both results are empty.
+    """
+    if deck is not None and lyp is not None:
+        raise LayersError("--lyp and --deck cannot be combined")
+    if deck is not None:
+        from .decks import (
+            UnknownDeckError,
+            deck_content_hash,
+            get_deck,
+            get_layer_names,
+        )
+
+        try:
+            get_deck(deck)
+        except UnknownDeckError as exc:
+            raise LayersError(str(exc)) from exc
+        return get_layer_names(deck), {
+            "deck": {"name": deck, "content_hash": deck_content_hash(deck)}
+        }
+    if lyp is not None:
+        return _lyp_name_table(lyp)
+    return {}, {}
+
+
 def layers_report(
     path: str,
     top: str | None = None,
     flattened: bool = False,
     include_text: bool = False,
     deck: str | None = None,
+    lyp: str | None = None,
 ) -> dict[str, Any]:
     """Enumerate the layers of a GDSII or OASIS stream.
 
@@ -196,33 +284,23 @@ def layers_report(
     same ``sha256:`` hash ``klt deck rules`` reports). An unknown deck raises
     :class:`LayersError`.
 
+    ``lyp`` (issue #11009, opt-in, default ``None`` -- output is unchanged)
+    is the same for a caller-supplied KLayout layer-properties file: its
+    entries fill ``name`` where the stream carries none, and a top-level
+    ``lyp: {"file", "content_hash"}`` pins the table used (``sha256:`` of the
+    file's bytes). See :func:`_lyp_name_table` for which entries supply a
+    name. It cannot be combined with ``deck``.
+
     Raises :class:`LayersError` if the file is missing, unreadable, not a
     recognisable layout stream, ``top`` names a cell absent from the stream,
-    ``include_text=True`` is given without ``flattened=True``, or ``deck`` is
-    not a registered deck.
+    ``include_text=True`` is given without ``flattened=True``, ``deck`` is
+    not a registered deck, ``lyp`` is given together with ``deck``, or ``lyp``
+    is missing, unreadable or not a layer-properties file KLayout can parse.
     """
     if include_text and not flattened:
         raise LayersError("--include-text requires --flattened")
 
-    deck_names: dict[tuple[int, int], str] = {}
-    deck_info: dict[str, Any] | None = None
-    if deck is not None:
-        from .decks import (
-            UnknownDeckError,
-            deck_content_hash,
-            get_deck,
-            get_layer_names,
-        )
-
-        try:
-            get_deck(deck)
-        except UnknownDeckError as exc:
-            raise LayersError(str(exc)) from exc
-        deck_names = get_layer_names(deck)
-        deck_info = {
-            "name": deck,
-            "content_hash": deck_content_hash(deck),
-        }
+    table_names, table_fields = _name_table(deck, lyp)
 
     layout = load_layout(path, LayersError)
 
@@ -244,7 +322,7 @@ def layers_report(
             "layer": info.layer,
             "datatype": info.datatype,
             # LayerInfo.name is "" for unnamed layers -> normalise to None.
-            "name": info.name or deck_names.get((info.layer, info.datatype)) or None,
+            "name": info.name or table_names.get((info.layer, info.datatype)) or None,
             "shapes": shape_count,
             "annotation": is_reserved_annotation_layer(info.layer, info.datatype),
         }
@@ -268,6 +346,5 @@ def layers_report(
         "layer_count": len(layers),
         "layers": layers,
     }
-    if deck_info is not None:
-        report["deck"] = deck_info
+    report.update(table_fields)
     return report

@@ -9,8 +9,10 @@ module does not grow.
 
 - **Cheap mode** (:func:`check_sta_report`): re-resolve the request's geometry
   source (``def`` or ``verilog``), standard-cell liberty(ies) and caller-supplied
-  ``spef``, re-hash them and compare against the digests the committed report
-  recorded -- no OpenROAD run. A single-corner report records
+  ``spef``, re-hash them and the request itself, and compare against the digests
+  the committed report recorded -- no OpenROAD run. The request digest
+  (``provenance.request_sha256``, issue #11143) covers what no file digest does:
+  the constraints and every other field. A single-corner report records
   ``provenance.input.content_hash`` and ``provenance.deck.content_hash``; a
   multi-corner one (``pdk.corners`` or a map-form ``spef``) hoists
   ``provenance.input`` and carries one ``corners[].deck.content_hash`` per
@@ -21,11 +23,11 @@ module does not grow.
 - **Full mode** (:func:`rerun_sta_report`): re-run ``run_sta`` and diff the
   verdict-bearing fields, excluding the version echoes
   (:data:`~._report_verify.VOLATILE_FLOW_PATHS`) and the run-scoped bookkeeping
-  in :data:`RERUN_BOOKKEEPING_KEYS` / :data:`RERUN_BOOKKEEPING_PATHS` (plus
-  :data:`RELOCATED_OUTPUT_PATHS` for a ``--work-dir`` re-run, issue #10184).
+  in :data:`RERUN_BOOKKEEPING_PATHS` (plus :data:`RELOCATED_OUTPUT_PATHS` for a
+  ``--work-dir`` re-run, issue #10184).
 
-The request stays positional: a ``klt sta`` report does not echo the request
-(see ``_report_verify.py``'s module docstring).
+The request stays positional: a ``klt sta`` report records its digest but does
+not echo it (see ``_report_verify.py``'s module docstring).
 """
 
 from __future__ import annotations
@@ -34,7 +36,7 @@ import os
 from typing import Any
 
 from . import _sta_spef_inputs
-from ._digest import content_hash
+from ._digest import canonical_json_sha256, content_hash
 from ._report_verify import (
     VOLATILE_FLOW_PATHS,
     build_check_result,
@@ -42,7 +44,6 @@ from ._report_verify import (
     get_path,
     hash_check,
     load_committed_report,
-    strip_keys,
     strip_path_patterns,
 )
 from ._report_verify_exclude import LIST_ITEM
@@ -57,20 +58,20 @@ from .post_route_sta import (
     run_sta,
 )
 
-#: Run-scoped bookkeeping keys dropped from *both* sides of a ``--rerun`` diff,
-#: at every depth. ``engine_log`` is the whole object -- ``invocation_id`` (a
-#: fresh ``uuid4`` per OpenROAD invocation) and the retained log
+#: Run-scoped bookkeeping dropped from *both* sides of a ``--rerun`` diff.
+#: ``engine_log`` is the whole object -- ``invocation_id`` (a fresh ``uuid4``
+#: per OpenROAD invocation) and the retained log
 #: ``directory``/``stdout_path``/``stderr_path``/``metadata_path`` named after
-#: it -- so two identical runs never agree on it. Name-keyed, so it covers the
-#: single-corner top-level ``engine_log`` and every ``corners[].engine_log``.
-RERUN_BOOKKEEPING_KEYS: frozenset[str] = frozenset({"engine_log"})
-
-#: Path-keyed exclusions: the ``sdf`` digest is a hash of bytes OpenSTA stamps
-#: with a ``(DATE ...)`` header, so it differs between two runs of one request
-#: (``docs/cli/sta.md``, "Post-route SDF per corner"). Only the digest is
-#: dropped; ``sdf.path``/``scope`` are still compared.
+#: it -- so two identical runs never agree on it. The ``sdf`` digest is a hash
+#: of bytes OpenSTA stamps with a ``(DATE ...)`` header, so it differs between
+#: two runs of one request (``docs/cli/sta.md``, "Post-route SDF per corner");
+#: only the digest is dropped, ``sdf.path``/``scope`` are still compared.
+#: Paths, never bare key names: the ``io_constraints`` maps are keyed by port
+#: name, and a port called ``engine_log`` must still be compared.
 RERUN_BOOKKEEPING_PATHS: frozenset[tuple[str, ...]] = frozenset(
     {
+        ("engine_log",),
+        ("corners", LIST_ITEM, "engine_log"),
         ("sdf", "content_hash"),
         ("corners", LIST_ITEM, "sdf", "content_hash"),
     }
@@ -102,7 +103,7 @@ def _canonicalize_sta_report_for_rerun_diff(
     ``relocated`` (a ``--work-dir`` re-run) drops :data:`RELOCATED_OUTPUT_PATHS`
     as well."""
     paths = RERUN_BOOKKEEPING_PATHS | (RELOCATED_OUTPUT_PATHS if relocated else set())
-    return strip_path_patterns(strip_keys(report, RERUN_BOOKKEEPING_KEYS), paths)
+    return strip_path_patterns(report, paths)
 
 
 def _sta_provenance_hashes(
@@ -116,10 +117,11 @@ def _sta_provenance_hashes(
     dict[tuple[str, str | None], str | None],
     dict[str | None, str],
     bool,
+    str,
 ]:
     """Re-derive ``(input_content_hash, {(liberty, interconnect): deck_content_hash},
-    {interconnect: spef_content_hash}, multi_corner)`` for the request at
-    ``request_path`` without invoking OpenROAD, mirroring
+    {interconnect: spef_content_hash}, multi_corner, request_sha256)`` for the
+    request at ``request_path`` without invoking OpenROAD, mirroring
     :func:`post_route_sta.run_sta`'s own resolution.
 
     The SPEF digests are keyed as :func:`_sta_spef_inputs.attach_hashes` records
@@ -162,7 +164,13 @@ def _sta_provenance_hashes(
         digest = content_hash(liberty_path)
         for axis in axes:
             deck_hashes[corner, axis] = digest
-    return content_hash(input_path), deck_hashes, spef_hashes, multi_corner
+    return (
+        content_hash(input_path),
+        deck_hashes,
+        spef_hashes,
+        multi_corner,
+        canonical_json_sha256(request),
+    )
 
 
 def _spef_checks(
@@ -213,11 +221,12 @@ def check_sta_report(
 
     Returns the shared ``--check`` payload
     (:func:`~._report_verify.build_check_result`): ``status: "match"`` when the
-    geometry, every liberty hash and every SPEF hash agree with the recorded
-    digests, ``"drifted"`` naming which moved otherwise. A recorded hash that
-    is itself ``None`` (or a corner absent from the report) never counts as a
-    match -- so a report written before ``spef_content_hash`` existed reads
-    ``drifted`` against a request that has a ``spef``.
+    geometry, every liberty hash, every SPEF hash and the request digest agree
+    with the recorded digests, ``"drifted"`` naming which moved otherwise. A
+    recorded hash that is itself ``None`` (or a corner absent from the report)
+    never counts as a match -- so a report written before
+    ``spef_content_hash`` existed reads ``drifted`` against a request that has a
+    ``spef``, and one with no ``provenance.request_sha256`` always does.
 
     Raises :class:`PostRouteStaError` for a missing/unparseable report or an
     unresolvable request -- never a traceback.
@@ -226,9 +235,17 @@ def check_sta_report(
     # Issue #10185: a stored input is fetched to a temporary directory that is
     # gone again once it has been hashed -- `--check` alone keeps nothing.
     with StoredInputs() as stored:
-        input_hash, deck_hashes, spef_hashes, multi_corner = _sta_provenance_hashes(
-            request_path, stored, pdk_variant=pdk_variant, pdk_root=pdk_root
+        input_hash, deck_hashes, spef_hashes, multi_corner, request_hash = (
+            _sta_provenance_hashes(
+                request_path, stored, pdk_variant=pdk_variant, pdk_root=pdk_root
+            )
         )
+    # Issue #11143: listed last, so every other entry keeps its position.
+    request_check = hash_check(
+        "provenance.request_sha256",
+        get_path(committed, ("provenance", "request_sha256")),
+        request_hash,
+    )
     checks = [
         hash_check(
             "provenance.input.content_hash",
@@ -248,6 +265,7 @@ def check_sta_report(
         )
         if not isinstance(entries, list):
             checks.extend(_spef_checks(committed, {}, deck_hashes, spef_hashes))
+            checks.append(request_check)
             return build_check_result(report_path=report_path, checks=checks)
 
     by_corner = {
@@ -269,6 +287,7 @@ def check_sta_report(
             )
         )
     checks.extend(_spef_checks(committed, by_corner, deck_hashes, spef_hashes))
+    checks.append(request_check)
     return build_check_result(report_path=report_path, checks=checks)
 
 
@@ -286,9 +305,9 @@ def rerun_sta_report(
 
     Excludes :data:`~._report_verify.VOLATILE_FLOW_PATHS` (the klt/klayout/PDK
     version echoes plus ``engine_version``) and canonicalizes
-    :data:`RERUN_BOOKKEEPING_KEYS` / :data:`RERUN_BOOKKEEPING_PATHS` out of
-    both sides first. Both sides carry the same ``{path, scope}`` envelopes
-    (schema 2), so a committed report is compared as-is, never re-scrubbed.
+    :data:`RERUN_BOOKKEEPING_PATHS` out of both sides first. Both sides carry
+    the same ``{path, scope}`` envelopes (schema 2), so a committed report is
+    compared as-is, never re-scrubbed.
 
     **Re-running rewrites** ``.klt/sta/`` next to the request, exactly as a
     normal ``klt sta`` run does -- or ``work_dir`` (``--work-dir``, issue

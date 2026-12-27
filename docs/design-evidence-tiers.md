@@ -237,7 +237,17 @@ written to every block.
    (#10182) widens that comparison to the deck's `unmodeled_rules` and
    `approximated_rules` as well, which this item's text does not name. The
    default remains claimant-enforced; the tool-enforced form is something a
-   project opts into per manifest.
+   project opts into per manifest. **Confidential decks** (operator ruling
+   2026-12-24, #11001): a project whose deck is under a confidentiality
+   agreement may not commit those names, and satisfies this item with the
+   redacted disclosure form instead — per coverage field, a count and a
+   salted SHA-256 digest of the entries, declared under the manifest key
+   `redact_coverage_names` — which `klt signoff` grades by count and digest
+   and marks as redacted in its report. The claimant keeps the full list
+   (the private `klt drc` report) and shows it, with the salt, to every
+   reviewer entitled to the deck; the public record states the size of each
+   gap and no name, and cannot be checked against names without them
+   (`docs/cli/signoff.md` → "DRC coverage is reported, not graded").
    **Disclosed exception for unmodified foundry cells** (operator ruling
    2026-10-28): DRC violations inside an unmodified foundry-library cell
    (a stock I/O pad, a foundry SRAM macro) do not block `met`, provided all
@@ -249,7 +259,10 @@ written to every block.
    nothing about the internals of those cells. `klt signoff` grades this from
    a `foundry_cell_exceptions` list on the item 3 evidence entry
    (`docs/cli/signoff.md` → "Foundry-cell DRC exceptions") and lists each
-   applied exception in item 3's citation. A report capped by
+   applied exception in item 3's citation. A stock cell the block places
+   more than once is one exception that also names that placement count
+   (`instances`); the counts it names are the cell's own, checked alone, and
+   the block's counts must be that multiple of them. A report capped by
    `--max-violations` (`violations_truncated: true`) cannot carry the
    exception: only its first N violations are serialized, so the dropped
    ones cannot be checked against the excepted cells, and the item stays
@@ -411,10 +424,10 @@ written to every block.
    verb needs the `yield` extra.** Unlike every other T1 item's
    evidence verb (`drc`, `lvs`, `extract`, `sim`, `pex`, `sta`,
    `functional-verification`, `erc`, `place-and-route`), `klt yield`
-   requires the `klt_yield_native` Rust extension: install it with the
-   `[yield]` extra (`pip install 'klayout-tools[yield]'`). As of 2026-11-06 the
-   prebuilt `klt-yield-native` 0.1.0 wheel (Linux x86_64, macOS arm64) is on
-   PyPI and the extra resolves for klayout-tools 0.9.1 and later. A bare
+   requires the Rust extension `klt-yield-native>=0.2.0,<0.3`. Install it
+   with `pip install --upgrade 'klayout-tools[yield]'`. Regenerate evidence
+   that relied on count entries or per-corner sigma limits with the 0.1.0
+   wheel, which could silently ignore them. A bare
    `pip install klayout-tools` and the git-pinned form do not include it. A
    consumer on another platform (Linux aarch64, Windows, Intel macOS) needs a
    repo checkout with a Rust toolchain; see
@@ -512,7 +525,13 @@ written to every block.
      parasitics to the runset devices through the measured geometric net
      correspondence of
      `docs/design/runset-pex-net-correspondence.md`) is the runset-engine
-     shape that grades.
+     shape that grades. The report's two legs must also be the same devices:
+     `klt signoff` refuses a report that says `pass` beside a `model_set`
+     `model_mismatch` (#10462) with `model_set_mismatch`, because the
+     schematic and extracted netlists instantiated different device models
+     and every `delta[]` row compared two circuits, not a parasitic effect.
+     #9443 makes `klt pex` report such a run `not_checked` itself; the
+     remedy is to re-run it once both legs carry the same models.
    - *Digital* — the functional test suite re-run against the post-route
      gate-level netlist with back-annotated SDF timing, not only the
      pre-layout RTL/gate simulation. The machine-checkable evidence is a
@@ -1221,7 +1240,10 @@ than the disclosure. The rule binds the writer, from now on.
   is graded (issues #9705, #10181, #10212): a layout that no longer matches
   (`false`) renders the item `unmet` with `stale_evidence`, the
   stale-evidence case this rule names, while `true` and `null` keep the
-  grade. For every other kind it is disclosure only. A `null` there means the
+  grade. The digital-flow reports are graded the same way (issue #10460), on
+  items 5 and 7: a `klt sta` report whose DEF or netlist changed, and a `klt
+  functional-verification` report one of whose recorded sources changed. For
+  every other kind it is disclosure only. A `null` there means the
   freshness claim was only ever compared to another claim: two statements
   about a revision, neither of which is the revision. Committing evidence
   beside the artifact it names (so the path resolves from the repo) is what

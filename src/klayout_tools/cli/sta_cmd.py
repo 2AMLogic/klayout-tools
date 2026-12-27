@@ -236,9 +236,11 @@ def _print_slack_fields(fields: dict, *, indent: str) -> None:
         for side in ("setup", "hold"):
             _print_path_record(f"{indent}port_paths[{port}].{side}", entry[side])
     _print_instance_paths(fields, indent=indent)
+    _print_selected_paths(fields, indent=indent)
     print(f"{indent}clock_skew_ns: {fields['clock_skew_ns']}")
     _print_clock_propagation(fields.get("clock_propagation"), indent=indent)
     print(f"{indent}estimated_power_mw: {fields['estimated_power_mw']}")
+    _print_power_breakdown(fields.get("power_breakdown_mw"), indent=indent)
     basis = fields.get("power_basis")
     if basis is not None:
         print(
@@ -251,6 +253,22 @@ def _print_slack_fields(fields: dict, *, indent: str) -> None:
     sdf = fields.get("sdf")
     if sdf is not None:
         print(f"{indent}sdf: {_render_input_path(sdf)} ({sdf['content_hash']})")
+
+
+def _print_power_breakdown(block: dict | None, *, indent: str) -> None:
+    """Issue #11113: the total's internal / switching / leakage terms (mW),
+    then one line per cell group when the by-group split is available."""
+    if block is None:
+        return
+    rows = [("power_breakdown_mw", block)] + [
+        (f"  {group}", terms) for group, terms in (block["by_group"] or {}).items()
+    ]
+    for label, terms in rows:
+        values = " ".join(
+            f"{key}={terms[key]}"
+            for key in ("internal", "switching", "leakage", "total")
+        )
+        print(f"{indent}{label}: {values}")
 
 
 def _print_clock_propagation(block: dict | None, *, indent: str) -> None:
@@ -284,6 +302,21 @@ def _print_instance_paths(fields: dict, *, indent: str) -> None:
                     f"{indent}instance_paths[{instance}].{group}.{side}",
                     sides[group][side],
                 )
+
+
+def _print_selected_paths(fields: dict, *, indent: str) -> None:
+    """Issue #10679: per `constraints.report_paths` entry, the selection as
+    requested and its two records, rendered like the records above."""
+    for entry in fields.get("selected_paths") or ():
+        label = f"{indent}selected_paths[{entry['index']}]"
+        selection = " ".join(
+            f"{key}={value}"
+            for key, value in entry.items()
+            if key not in ("index", "setup", "hold") and value is not None
+        )
+        print(f"{label}: {selection}")
+        for side in ("setup", "hold"):
+            _print_path_record(f"{label}.{side}", entry[side])
 
 
 def _print_constraint_completeness(block: dict | None, *, indent: str) -> None:

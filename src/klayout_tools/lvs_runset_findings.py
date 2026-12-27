@@ -83,9 +83,21 @@ def _paired_ok(pair: Any) -> bool:
     )
 
 
+def _device_matched(pair: Any) -> bool:
+    """Devices only: a pair the compare graded a clean ``Match``. KLayout
+    grades a device pair ``MatchWithWarning`` when connectivity pairs the two
+    devices but their parameters (outside the tolerance the runset declares
+    for the class) or their device classes differ -- a difference to report,
+    not a match (issue #10564). Nets and pins keep :func:`_paired_ok`."""
+    import klayout.db as kdb
+
+    return _paired_ok(pair) and pair.status() == kdb.NetlistCrossReference.Match
+
+
 def _pair_counts(xref: Any) -> dict[str, dict[str, int]]:
     """The report's ``counts`` over every circuit pair of the cross-reference:
-    per kind, how many pairs each side has and how many are a ``Match``.
+    per kind, how many pairs each side has and how many are a ``Match`` (for
+    devices a clean one, :func:`_device_matched`).
 
     Moved here from :mod:`klayout_tools.lvs_runset` for issue #9316 -- beside
     the :func:`_paired_ok` it grades with, as :func:`_net_correspondence` was
@@ -95,17 +107,37 @@ def _pair_counts(xref: Any) -> dict[str, dict[str, int]]:
         for k in ("nets", "devices", "pins")
     }
     for cp in xref.each_circuit_pair():
-        for key, pairs in (
-            ("nets", xref.each_net_pair(cp)),
-            ("devices", xref.each_device_pair(cp)),
-            ("pins", xref.each_pin_pair(cp)),
+        for key, pairs, matched in (
+            ("nets", xref.each_net_pair(cp), _paired_ok),
+            ("devices", xref.each_device_pair(cp), _device_matched),
+            ("pins", xref.each_pin_pair(cp), _paired_ok),
         ):
             bucket = counts[key]
             for pair in pairs:
                 bucket["layout"] += pair.first() is not None
                 bucket["reference"] += pair.second() is not None
-                bucket["matched"] += _paired_ok(pair)
+                bucket["matched"] += matched(pair)
     return counts
+
+
+def paired_subcircuit_cells(xref: Any) -> list[str]:
+    """Issue #11284: the sorted cell types (circuit names) of every subcircuit
+    pair the compare matched -- the work a gate-level Verilog reference has
+    the runset compare, since both sides describe each library cell as a
+    pin-only stub and neither carries a device. ``[]`` when no instance was
+    paired."""
+    cells: set[str] = set()
+    for cp in xref.each_circuit_pair():
+        for pair in xref.each_subcircuit_pair(cp):
+            first = pair.first()
+            if first is None or not _paired_ok(pair):
+                continue
+            # ``circuit_ref`` is a method in some bindings, a property in others.
+            ref = first.circuit_ref
+            name = _name(ref() if callable(ref) else ref)
+            if name:
+                cells.add(name)
+    return sorted(cells)
 
 
 def _first_circuit_name(xref: Any, side: str) -> str | None:
@@ -137,11 +169,36 @@ def top_pin_coverage(xref: Any, layout_top: str | None) -> dict[str, int] | None
     return None
 
 
+def _graded_difference(d1: Any, d2: Any, details: dict[str, Any]) -> str:
+    """What to say about a device pair graded ``MatchWithWarning`` (issue
+    #10564). The grade is the compare's, so a value inside the runset's
+    tolerance never gets here; the database does not keep that tolerance, so
+    the parameters named are the primary ones whose stored values differ.
+    Class names that differ are added to ``details``."""
+    what = "parameters"
+    layout_class, reference_class = d1.device_class().name, d2.device_class().name
+    if layout_class != reference_class:
+        what = f"device classes ('{layout_class}' / '{reference_class}') or parameters"
+        details.update(layout_class=layout_class, reference_class=reference_class)
+    layout, reference = details["layout_parameters"], details["reference_parameters"]
+    differing = sorted(
+        name
+        for name in layout.keys() | reference.keys()
+        if layout.get(name) != reference.get(name)
+    )
+    named = (
+        f" (primary parameter values differ: {', '.join(differing)})"
+        if differing
+        else ""
+    )
+    return f"were paired by connectivity but their {what} do not compare equal{named}"
+
+
 def _device_findings(xref: Any, cp: Any, cname: dict[str, Any]) -> list[dict[str, Any]]:
     out = []
     for dp in xref.each_device_pair(cp):
         d1, d2 = dp.first(), dp.second()
-        if _paired_ok(dp):
+        if _device_matched(dp):
             continue
         dev = d1 if d1 is not None else d2
         dev_echo = {
@@ -165,9 +222,15 @@ def _device_findings(xref: Any, cp: Any, cname: dict[str, Any]) -> list[dict[str
         else:
             layout_params = _device_params(d1)
             reference_params = _device_params(d2)
+            details = {
+                "layout_parameters": layout_params,
+                "reference_parameters": reference_params,
+            }
             category = CATEGORY_DEVICE_PROPERTY
             reason = "were paired but do not compare equal"
-            if layout_params == reference_params:
+            if _paired_ok(dp):  # MatchWithWarning: a clean Match was skipped above
+                reason = _graded_difference(d1, d2, details)
+            elif layout_params == reference_params:
                 category = CATEGORY_DEVICE_CONNECTIVITY
                 reason = "were paired but their terminal connectivity differs"
             out.append(
@@ -177,17 +240,21 @@ def _device_findings(xref: Any, cp: Any, cname: dict[str, Any]) -> list[dict[str
                     f"devices '{_device_label(d1)}' / '{_device_label(d2)}' {reason}",
                     "both",
                     device=dev_echo,
-                    details={
-                        "layout_parameters": layout_params,
-                        "reference_parameters": reference_params,
-                    },
+                    details=details,
                     circuit=cname,
                 )
             )
     return out
 
 
-def _net_findings(xref: Any, cp: Any, cname: dict[str, Any]) -> list[dict[str, Any]]:
+def _net_findings(
+    xref: Any, cp: Any, cname: dict[str, Any], signal_only: bool = False
+) -> list[dict[str, Any]]:
+    """``net.unmatched`` findings for one circuit pair. ``signal_only`` (a
+    gate-level Verilog reference, issue #11284) discloses as a *warning* a
+    one-sided net pair the runset's own compare graded matched -- the layout's
+    supply rails, which a signal-only reference never carries -- instead of
+    letting it veto the runset's verdict, as #5664 does for pins."""
     out = []
     for np_ in xref.each_net_pair(cp):
         n1, n2 = np_.first(), np_.second()
@@ -198,16 +265,24 @@ def _net_findings(xref: Any, cp: Any, cname: dict[str, Any]) -> list[dict[str, A
             if n1 is not None and n2 is not None
             else ("reference" if n1 is None else "layout")
         )
+        tolerated = signal_only and side != "both" and np_.status() in _ok_statuses()
+        label = _net_label(n2 if n1 is None else n1)
         what = (
-            f"{side} net '{_net_label(n2 if n1 is None else n1)}' has no counterpart"
-            if side != "both"
-            else f"nets '{_net_label(n1)}' / '{_net_label(n2)}' were paired but "
+            f"nets '{_net_label(n1)}' / '{_net_label(n2)}' were paired but "
             "their connectivity differs"
+            if side == "both"
+            else f"{side} net '{label}' has no counterpart"
         )
+        if tolerated:
+            what += (
+                f", but the runset's own compare graded the net pair matched "
+                f"({_status_name(np_.status())}): a signal-only reference "
+                "carries no supply net"
+            )
         out.append(
             _mismatch(
                 "net.unmatched",
-                "error",
+                "warning" if tolerated else "error",
                 what,
                 side,
                 net={"layout": _net_label(n1), "reference": _net_label(n2)},
@@ -222,7 +297,10 @@ def _declared_pins(path: str, reference_top: str) -> list[str]:
     import klayout.db as kdb
 
     reader = kdb.NetlistSpiceReaderDelegate()
-    tokens = header_port_tokens(read_subckt_headers(path), reference_top, reader)
+    try:
+        tokens = header_port_tokens(read_subckt_headers(path), reference_top, reader)
+    except ValueError as exc:
+        raise LvsError(f"could not parse reference netlist '{path}': {exc}") from exc
     if tokens is None:
         if reference_top == ".TOP":  # KLayout's implicit top has no port declaration.
             return []
@@ -294,10 +372,14 @@ def _pin_findings(
 
 
 def _circuit_findings(
-    xref: Any, cp: Any, pin_reference_path: str | None = None
+    xref: Any,
+    cp: Any,
+    pin_reference_path: str | None = None,
+    signal_only: bool = False,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Findings for one circuit pair and whether the runset left it
-    uncompared."""
+    uncompared. ``signal_only`` grades a gate-level reference's one-sided
+    net pairs (:func:`_net_findings`)."""
     import klayout.db as kdb
 
     from .lvs_runset import CATEGORY_RUNSET_INCOMPLETE
@@ -333,7 +415,7 @@ def _circuit_findings(
     )
     found = (
         _device_findings(xref, cp, cname)
-        + _net_findings(xref, cp, cname)
+        + _net_findings(xref, cp, cname, signal_only)
         + _pin_findings(xref, cp, cname, required)
     )
     if (
@@ -360,9 +442,11 @@ def _classify(
     xref: kdb.NetlistCrossReference,
     layout_top: str | None = None,
     pin_reference_path: str | None = None,
+    signal_only: bool = False,
 ) -> tuple[list[dict[str, Any]], bool, bool]:
     """Walk the cross-reference. Returns ``(mismatches, any_error,
-    any_not_compared)``."""
+    any_not_compared)``; ``signal_only`` grades a gate-level reference's
+    one-sided net pairs as warnings."""
     from .lvs_runset import CATEGORY_RUNSET_INCOMPLETE
 
     mismatches: list[dict[str, Any]] = []
@@ -370,7 +454,7 @@ def _classify(
     for cp in xref.each_circuit_pair():
         check_top = pin_reference_path and _name(cp.first()) == layout_top
         found, skipped = _circuit_findings(
-            xref, cp, pin_reference_path if check_top else None
+            xref, cp, pin_reference_path if check_top else None, signal_only
         )
         mismatches.extend(found)
         not_compared = not_compared or skipped

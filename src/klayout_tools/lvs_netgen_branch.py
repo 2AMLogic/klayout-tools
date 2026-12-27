@@ -20,8 +20,10 @@ from .lvs_netgen import (
     _run_netgen_lvs,
 )
 from .lvs_netgen_sources import discard_unseen_preparation, netgen_source_inputs
+from .lvs_progress import COMPARE, staged
 
 
+@staged(COMPARE)
 def _run_netgen_engine_branch(
     *,
     request: Any,

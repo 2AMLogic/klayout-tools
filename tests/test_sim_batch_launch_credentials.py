@@ -265,9 +265,7 @@ def test_sharded_submit_only_supplies_metadata_defaults(tmp_path, monkeypatch):
         assert env["AWS_METADATA_SERVICE_NUM_ATTEMPTS"] == "10"
 
 
-def test_single_job_submit_and_launch_do_not_force_sharded_metadata_env(
-    tmp_path, monkeypatch
-):
+def test_single_job_scopes_metadata_env_to_its_launch(tmp_path, monkeypatch):
     monkeypatch.delenv("AWS_METADATA_SERVICE_TIMEOUT", raising=False)
     monkeypatch.delenv("AWS_METADATA_SERVICE_NUM_ATTEMPTS", raising=False)
     recorded: list[dict[str, str] | None] = []
@@ -286,7 +284,9 @@ def test_single_job_submit_and_launch_do_not_force_sharded_metadata_env(
     config = _config(tmp_path)
     sb.submit_job(config, "klt-sim-single", spec)
     sb.launch_job(config, "klt-sim-single")
-    assert len(recorded) == 3 and all(env is None for env in recorded)
+    # Uploads inherit the environment; every launch is scoped (issue #10485).
+    assert len(recorded) == 3 and recorded[:2] == [None, None]
+    assert recorded[2]["AWS_METADATA_SERVICE_NUM_ATTEMPTS"] == "10"
 
 
 @pytest.mark.parametrize(
@@ -357,7 +357,7 @@ def test_upload_and_launch_classify_credential_failures_without_leaking_secrets(
     assert sleeps == [] and len(launch_runner.calls) == 1
 
     probe_runner = _FakeRunner()
-    probe_runner.queue("launch", fake_completed(returncode=255, stderr=raw_stderr))
+    probe_runner.default = fake_completed(returncode=255, stderr=raw_stderr)
     with pytest.raises(sb.BatchError) as probe_exc:
         sb.launch_job(
             _config(tmp_path, max_launch_attempts=2, capacity_wait_s=60.0),

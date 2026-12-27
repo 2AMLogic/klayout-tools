@@ -27,6 +27,7 @@ from typing import Any
 
 from .signoff_base import _citation_label
 from .signoff_multi_member import graded_input_provenance, with_member_coverage
+from .signoff_text_line import print_report_line
 from .signoff_unmet_reasons import _REASON_INVALID_EVIDENCE
 
 
@@ -295,7 +296,7 @@ def print_power_delivery(citation: dict) -> None:
     power_delivery = citation.get("power_delivery")
     if not power_delivery:
         return
-    print(
+    print_report_line(
         "        power delivery: supplies="
         f"{', '.join(power_delivery['supply_nets']) or 'none'}, "
         f"pdn={'yes' if power_delivery['pdn'] else 'no (no P&R cited)'}, "
@@ -303,7 +304,7 @@ def print_power_delivery(citation: dict) -> None:
     )
     asserted = power_delivery.get("ties_checked_by_assertion") or []
     if asserted:
-        print(
+        print_report_line(
             "        ties asserted by the caller (tap region or net): "
             f"{len(asserted)} ({', '.join(asserted)})"
         )
@@ -315,7 +316,7 @@ def print_power_delivery(citation: dict) -> None:
         # whose bias class was selected by boxes. The line names both rather
         # than only the older form, so the count can never read as a claim
         # the spec did not make.
-        print(
+        print_report_line(
             "        well side rested on the caller's word (asserted region, "
             f"or a box-selected class): {len(well_asserted)} "
             f"({', '.join(well_asserted)})"
@@ -342,6 +343,6 @@ def print_group_coverage(item: dict) -> None:
     total = item.get("members_total")
     if not total or total < 2:
         return
-    print(
+    print_report_line(
         f"        groups: {item.get('members_covered')}/{total} cited groups graded met"
     )

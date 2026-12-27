@@ -3,21 +3,22 @@
 Moved verbatim out of ``run_extract``: the run of net/layer/device-class
 detections that sit between the flat-view ``devices[]``/``nets[]`` description
 and the parasitics pass -- merged and split net labels, case-fold collisions,
-unbiased PMOS bodies, fixed-value MiM capacitors, ``--pdk`` dropped
-parameters, single-terminal nets, ignored layers and device-recognition-only
-layers. Every one of them is a pure read of the already-built ``devices[]`` /
-``nets[]`` / ``device_counts`` / deck, so the block has no ordering
-relationship with the writer stages that follow it beyond the one it already
-had: it must run after ``_describe_devices``/``_describe_nets`` and before the
-report is assembled.
+unbiased PMOS bodies, fixed-value MiM capacitors, fixed-nominal PDK-model
+resistors, ``--pdk`` dropped parameters, single-terminal nets, ignored layers
+and device-recognition-only layers. Every one of them is a pure read of the
+already-built ``devices[]`` / ``nets[]`` / ``device_counts`` / deck, so the
+block has no ordering relationship with the writer stages that follow it
+beyond the one it already had: it must run after
+``_describe_devices``/``_describe_nets`` and before the report is assembled.
 
 ``warnings`` is mutated in place, in the same order, exactly as the inline
 block did. ``DetectionFindings`` is a :class:`typing.NamedTuple` so the call
 site can keep unpacking the results into the same local names it used before.
 
-This stage owns the fixed-value capacitor findings and reads the remaining
-findings from the report and warning helpers. The two case-fold refusals
-live beside the detection they share, and both run at the writer:
+This stage owns the fixed-value capacitor and fixed-nominal resistor findings
+and reads the remaining findings from the report and warning helpers. The two
+case-fold refusals live beside the detection they share, and both run at the
+writer:
 :func:`refuse_case_equivalent_nodes` on the deck's node spellings, then
 :func:`refuse_case_fold_cards` on the names the parasitic cards take for a
 parasitic deck.
@@ -49,6 +50,7 @@ from .extract_warnings import (
     single_terminal_net_warnings,
     unbiased_pmos_body_warnings,
 )
+from .pdk_resistor_models import RESISTOR_MODEL_BINDING
 
 
 class DetectionFindings(NamedTuple):
@@ -141,6 +143,13 @@ def build_detection_findings(
         _fixed_value_capacitor_classes(deck, device_counts, model_bindings)
     )
     warnings.extend(fixed_value_capacitor_note)
+
+    # Drawn resistors `--pdk` wrote as a valued `R` card under a bare PDK
+    # `.model` (issue #10429; sky130's `res_generic_m1`..`m5`, #10380): the
+    # explicit value wins over the model's own `rsh * L / W`, so a corner
+    # sweep leaves them at the extracted figure and only temperature moves
+    # them. One aggregate line, the resistor counterpart of the note above.
+    warnings.extend(_fixed_nominal_resistor_note(model_bindings, device_counts))
 
     # `--pdk`-bound device classes whose target subcircuit has no parameter
     # for something the extractor measured (issue #695): today, only a
@@ -351,4 +360,39 @@ def _fixed_value_capacitor_note(classes: Sequence[tuple[str, int]]) -> list[str]
         "capacitor-corner term; pass --pdk to bind the PDK capacitor "
         "subcircuit instead. See docs/cli/extract.md's 'SPICE model binding' "
         "section."
+    ]
+
+
+def _fixed_nominal_resistor_note(
+    model_bindings: Mapping[str, Any] | None, device_counts: Mapping[str, int]
+) -> list[str]:
+    """The one-line ``warnings[]`` statement (issue #10429) that the drawn
+    resistors ``--pdk`` wrote as a valued ``R`` card under a bare PDK
+    ``.model`` (a ``resistor_model`` binding: sky130's ``res_generic_m1``..
+    ``m5``) keep the extracted value at every process corner, as a zero- or
+    one-element list: empty without ``--pdk`` and when no such class was
+    extracted, so a poly-only or unbound deck says nothing.
+
+    The explicit value token overrides the model's own ``rsh * L / W``, so
+    the corner sections of the PDK library -- which move ``rsh`` and the
+    width correction -- do not reach the device; the model's temperature
+    coefficients still scale the value about its ``tnom``."""
+    bound = [
+        (name, binding.subckt, device_counts[name])
+        for name, binding in sorted((model_bindings or {}).items())
+        if binding.kind == RESISTOR_MODEL_BINDING and device_counts.get(name, 0) > 0
+    ]
+    if not bound:
+        return []
+    total = sum(count for _, _, count in bound)
+    names = ", ".join(f"'{name}'" for name, _, _ in bound)
+    models = ", ".join(f"'{model}'" for _, model, _ in bound)
+    device_word = "resistor" if total == 1 else "resistors"
+    return [
+        f"{total} drawn {device_word} ({names}) written as a valued 'R' card "
+        f"under the PDK model ({models}) -- the explicit value (the deck's "
+        "nominal sheet-resistance figure) fixes the nominal resistance, so PDK "
+        "process corners do not move it and a corner sweep shows no variation "
+        "in these devices; the model still applies its temperature "
+        "coefficients. See docs/cli/extract.md's 'SPICE model binding' section."
     ]

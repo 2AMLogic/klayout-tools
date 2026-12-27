@@ -22,8 +22,8 @@ The result carries a verification ``status``:
   mode: no verdict-bearing field drifted).
 - ``"drifted"`` -- a hash differs, a baseline is absent, or a full rerun
   changed a verdict-bearing field.
-- ``"unverifiable"`` -- LVS/extract cheap checks could not hash a recorded input
-  and found no independent drift.
+- ``"unverifiable"`` -- LVS, extract and ``klt synthesize`` cheap checks could
+  not hash a recorded file and found no independent drift.
 
 ``drc.py``/``lvs.py``/``extract.py``/``synthesize.py``/``place_and_route.py``
 each supply the verb-specific pieces (which hashes to re-derive, how to re-run
@@ -280,17 +280,28 @@ def build_check_result(
 
 
 def build_input_check_result(
-    *, report_path: str, checks: list[dict[str, Any]]
+    *,
+    report_path: str,
+    checks: list[dict[str, Any]],
+    skipped: list[dict[str, str]] | None = None,
+    unverifiable: bool = False,
 ) -> dict[str, Any]:
-    """Distinguish an unavailable input from a changed digest for LVS and extract."""
-    result = build_check_result(report_path=report_path, checks=checks)
+    """A mismatch wins over an unavailable file. An optional check with no
+    baseline and an explicit ``not_checked`` status only discloses the gap,
+    unless the caller named the file to verify (``unverifiable``): nothing was
+    compared, so with no drift the verdict is ``unverifiable``.
+    ``skipped`` is passed through to :func:`build_check_result`.
+    """
+    result = build_check_result(report_path=report_path, checks=checks, skipped=skipped)
+    unavailable, drifted = unverifiable, False
     for check in checks:
         if check["expected"] is not None and check["actual"] is None:
-            check["status"] = "unverifiable"
-    if result["status"] == "drifted" and all(
-        check["match"] or check.get("status") == "unverifiable" for check in checks
-    ):
-        result["status"] = "unverifiable"
+            check.setdefault("status", "unverifiable")
+            unavailable = True
+        elif not check["match"] and check.get("status") != "not_checked":
+            drifted = True
+    if not drifted:
+        result["status"] = "unverifiable" if unavailable else "match"
     return result
 
 

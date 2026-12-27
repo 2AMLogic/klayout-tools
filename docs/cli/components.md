@@ -412,7 +412,7 @@ exit codes).
 | Code | Meaning                                                                                                    |
 | ---- | ------------------------------------------------------------------------------------------------------------ |
 | `0`  | Ran successfully -- the components report was produced (even an empty one; this is a report, not a pass/fail check). |
-| `1`  | Failed to run -- bad layout file, malformed `--conductors`/`--vias`/`--label-layers`, an unknown conductor name referenced by a via, by a `--label-layers` entry's `conductor` field or by a `--probe`'s `layer`, unknown `--top` cell, malformed `--region`, a malformed `--probe` spec (missing/unknown/repeated key, non-numeric coordinate, duplicate `name`), or `--probe` with more than one top cell in scope. |
+| `1`  | Failed to run -- bad layout file, malformed `--conductors`/`--vias`/`--label-layers`, an unknown conductor name referenced by a via, by a `--label-layers` entry's `conductor` field or by a `--probe`'s `layer`, unknown `--top` cell, malformed `--region`, a malformed `--probe` spec (missing/unknown/repeated key, non-numeric coordinate, duplicate `name`), or `--probe` with more than one top cell in scope. Also an imported `klayout` module below the supported floor (issue #10842: the per-net geometry the report is built on needs `klayout>=0.30`; see [Engine version compatibility](../design/klayout-engine-version-pin.md#engine-version-compatibility)). |
 | `2`  | Usage error (missing argument, bad `--format` value) -- from argparse.                                        |
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive

@@ -28,6 +28,7 @@ from .lvs_combine import (
     _parse_combine_devices_per_circuit,
 )
 from .lvs_compare_parameters import parse_compare_parameters
+from .lvs_composite_reference import refuse_unsupported_engine
 from .lvs_derived_anchors import parse_derive_net_anchors
 from .lvs_device_class_pairs import parse_device_class_pairs
 from .lvs_finfet import prepare_finfet_request
@@ -39,6 +40,7 @@ from .lvs_netgen_sources import SERIALIZED_ROUTE_OPTION
 from .lvs_pin_options import _parse_layout_label_scope
 from .lvs_power import _parse_power_connectivity
 from .lvs_power_domains import parse_power_domains
+from .lvs_reference_parameters import parse_strict_reference_parameters
 from .lvs_replay import _layout_conversion_echo
 from .lvs_resistor_offset import parse_apply_resistor_fixed_offset
 from .lvs_runset import _ALLOWED_OPTIONS as _RUNSET_OPTIONS
@@ -86,6 +88,7 @@ _REQUEST_SECTION_FIELDS = {
         "device_bulk",
         "device_map",
         "form",
+        "gate_level_verilog",
         "library",
         "netlist",
         "pdk",
@@ -115,6 +118,7 @@ _REQUEST_SECTION_FIELDS = {
         "netgen_timeout_s",
         "normalize_stacks",
         "parameter_tolerance",
+        "strict_reference_parameters",
         "strict_top_level_pin_count",
         "supply_nets",
         SERIALIZED_ROUTE_OPTION,  # Reconstructed by --check --rerun for old reports.
@@ -133,6 +137,7 @@ _REQUEST_SECTION_FIELDS = {
 def _validate_request_fields(request: dict[str, Any]) -> None:
     """Check field names before engine-specific parsing."""
     check_known_fields(request, _REQUEST_FIELDS, verb="lvs", error_cls=LvsError)
+    refuse_unsupported_engine(request)
     for section, known in _REQUEST_SECTION_FIELDS.items():
         if section == "reference" and request.get("engine") == "klayout-runset":
             known = (*known, "ideal_passives")
@@ -192,6 +197,7 @@ class _LvsRunOptions:
     layout_conversion_echo: Any
     source_cards: dict[str, str] | None
     engine: str = "klayout"
+    strict_reference_parameters: bool = False  # issue #10538
 
 
 def _parse_flatten_reference(
@@ -473,6 +479,9 @@ def _parse_lvs_run_options(
         layout_conversion_echo=_layout_conversion_echo(layout_spec),
         source_cards=source_cards,
         engine=engine,
+        strict_reference_parameters=parse_strict_reference_parameters(
+            options, reference_spec
+        ),
     )
 
 

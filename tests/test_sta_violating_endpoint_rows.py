@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from klayout_tools.post_route_sta_register_nets import REGISTER_NET_FIELDS
 from klayout_tools.post_route_sta_violating_endpoints import (
     _VIOLATING_ENDPOINTS_BEGIN,
     _VIOLATING_ENDPOINTS_END,
@@ -31,6 +32,7 @@ _EXPECTED_SETUP = [
         "engine_check_role": "output setup",
         "startpoint": "b",
         "endpoint": "y2",
+        **REGISTER_NET_FIELDS,
         "slack_ns": -0.17954,
         "path_group": "oclk1",
     },
@@ -39,6 +41,7 @@ _EXPECTED_SETUP = [
         "engine_check_role": "output setup",
         "startpoint": "a",
         "endpoint": "y1",
+        **REGISTER_NET_FIELDS,
         "slack_ns": -0.15888,
         "path_group": "oclk1",
     },
@@ -47,6 +50,7 @@ _EXPECTED_SETUP = [
         "engine_check_role": "output setup",
         "startpoint": "b",
         "endpoint": "y3",
+        **REGISTER_NET_FIELDS,
         "slack_ns": -0.15111,
         "path_group": "oclk2",
     },
@@ -57,6 +61,7 @@ _EXPECTED_HOLD = [
         "engine_check_role": "output hold",
         "startpoint": "a",
         "endpoint": "y3",
+        **REGISTER_NET_FIELDS,
         "slack_ns": -0.26624,
         "path_group": "oclk2",
     },
@@ -65,6 +70,7 @@ _EXPECTED_HOLD = [
         "engine_check_role": "output hold",
         "startpoint": "a",
         "endpoint": "y1",
+        **REGISTER_NET_FIELDS,
         "slack_ns": -0.24449,
         "path_group": "oclk1",
     },
@@ -73,6 +79,7 @@ _EXPECTED_HOLD = [
         "engine_check_role": "output hold",
         "startpoint": "b",
         "endpoint": "y2",
+        **REGISTER_NET_FIELDS,
         "slack_ns": -0.22058,
         "path_group": "oclk1",
     },

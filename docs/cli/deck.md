@@ -310,7 +310,7 @@ The example uses a placeholder hash and shows selected device classes.
         "diode_pd2nw_06v0"
       ],
       "provides": ["curated_drc", "extraction"],
-      "enforced_rule_count": 136,
+      "enforced_rule_count": 146,
       "released": false,
       "release": null,
       "unmodeled_rules": ["CO.6a", "MSLOT.1", "MT.2b", "MT30.1a"]
@@ -459,8 +459,9 @@ uses `sha256:...` for this build's deck hash.
   `0.0`.
 - `limits` — the kind-specific numerics for exactly those kinds:
   `area_min_um2`/`area_max_um2`, `density_window_um`/`density_min`/
-  `density_max`, `antenna_ratio_max`, `grid_um` (`ongrid`), or
-  `angle_limit_deg` (`angle`). Always present; `{}` for a plain
+  `density_max`, `antenna_ratio_max`, `grid_um` (`ongrid`),
+  `angle_limit_deg` (`angle`), or `orientation_step_deg` (`edge_orientation`).
+  Always present; `{}` for a plain
   distance check, whose one number is `value_um`. Unset bounds are `null`.
   `grid_um` is already a physical micrometre distance on the rule (a
   manufacturing grid, not a deck-nominal-dbu count), so unlike every other
@@ -468,7 +469,7 @@ uses `sha256:...` for this build's deck hash.
 - **Rules a deck never transcribed are not listed here.** gf180mcu's `ESD.*` /
   `GR.*` / `EF.*` rules (scopes `ESD`, `GR`, `EF`; issues #3792, #4316) appear
   when transcribed; the
-  upstream ids it does not transcribe (`ESD.3a`, `GR.1`, ...) are reported by
+  upstream ids it does not transcribe (`ESD.3b`, `GR.1`, ...) are reported by
   `klt drc` in `coverage.unmodeled_rules`, which is informational and does not
   change `status` (see [`drc.md`](drc.md)).
 - `layers` — the drawn layer name(s) the rule reads, in `layer`/`other_layer`

@@ -27,6 +27,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from .extract_base import ExtractError as ExtractError
+from .extract_netlist_target import OutputPathError
 from .extract_spef_def import DefName as DefName
 from .extract_spef_def import DefNetConnections as DefNetConnections
 from .extract_spef_def import _def_net_spellings as _def_net_spellings
@@ -492,5 +493,5 @@ def _write_spef(
         with open(path, "w", encoding="utf-8") as handle:
             handle.write("\n".join(lines) + "\n")
     except OSError as exc:
-        raise ExtractError(f"could not write SPEF '{path}': {exc}") from exc
+        raise OutputPathError(f"could not write SPEF '{path}': {exc}", path) from exc
     return sorted(skipped_nets)
