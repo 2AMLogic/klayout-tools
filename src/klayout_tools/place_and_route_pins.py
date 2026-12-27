@@ -24,6 +24,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from .place_and_route_base import PlaceAndRouteError
+from .place_and_route_groups import GUIDE, region_kind
 
 EDGE_TO_REGION = {
     "north": "top",
@@ -337,7 +338,8 @@ def read_def_instance_groups(
     ``bbox`` is ``{x_min_um, x_max_um, y_min_um, y_max_um}`` over the *origins*
     of those that are placed (COMPONENTS carries no master size), or ``None``
     when none are; ``within_extent`` is ``None`` unless ``max_extent_um`` was
-    given and a ``bbox`` exists.
+    given and a ``bbox`` exists. A guide group additionally carries
+    ``region_type`` and ``inside_fraction`` (issue #11289).
     """
     try:
         with open(def_path, encoding="utf-8", errors="replace") as handle:
@@ -398,16 +400,44 @@ def read_def_instance_groups(
         }
         region = group.get("region_um")
         if region is not None:
-            result["region_um"] = region
-            unmatched = any(not match_pins(pat, names) for pat in group["instances"])
-            result["within_region"] = (
-                None if unmatched else _within_region(origins, region, scale, hits)
-            )
+            result.update(_region_report(group, names, hits, origins, region, scale))
         order = group.get("order")
         if order is not None:
             result["order"] = _measure_order(group["instances"], placed, order, scale)
         results.append(result)
     return results
+
+
+def _region_report(
+    group: dict[str, Any],
+    names: list[str],
+    hits: set[str],
+    origins: Sequence[tuple[int | None, int | None]],
+    region: list[float],
+    scale: int,
+) -> dict[str, Any]:
+    """The ``region_um`` echo with ``within_region``; a guide group adds its
+    ``region_type`` and ``inside_fraction``, the share of its placed origins
+    inside the rectangle (``None`` when none is placed -- issue #11289)."""
+    unmatched = any(not match_pins(pat, names) for pat in group["instances"])
+    report: dict[str, Any] = {
+        "region_um": region,
+        "within_region": None
+        if unmatched
+        else _within_region(origins, region, scale, hits),
+    }
+    if region_kind(group) == GUIDE:
+        placed = [(x, y) for x, y in origins if x is not None and y is not None]
+        inside = sum(_inside_region(x, y, region, scale) for x, y in placed)
+        report["region_type"] = GUIDE
+        report["inside_fraction"] = round(inside / len(placed), 4) if placed else None
+    return report
+
+
+def _inside_region(x: int, y: int, region: list[float], scale: int) -> bool:
+    """Whether a placed origin in DEF units lies in the closed rectangle."""
+    x0, y0, x1, y1 = region
+    return x0 <= x / scale <= x1 and y0 <= y / scale <= y1
 
 
 def _within_region(
@@ -420,9 +450,8 @@ def _within_region(
     member is placed or any matched member is unplaced."""
     if not origins or len(origins) != len(hits):
         return None
-    x0, y0, x1, y1 = region
     return all(
-        x0 <= x / scale <= x1 and y0 <= y / scale <= y1
+        _inside_region(x, y, region, scale)
         for x, y in origins
         if x is not None and y is not None
     )

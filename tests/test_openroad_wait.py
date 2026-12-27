@@ -141,10 +141,11 @@ def interrupt(tmp_path, default_dispositions, replayed, cleanup, docker_kills):
     return run
 
 
-def _install_stub_engine(tmp_path, monkeypatch, *, sleep_s, exit_code):
+def _install_stub_engine(tmp_path, monkeypatch, *, sleep_s, exit_code, release=None):
     """Put an ``openroad`` on PATH: it writes a line to each stream, records
-    the stub container and its owner, runs for ``sleep_s`` seconds, writes a
-    closing line to each stream and exits with ``exit_code``."""
+    the stub container and its owner, runs for ``sleep_s`` seconds or until
+    the ``release`` file appears, writes a closing line to each stream and
+    exits with ``exit_code``."""
     stub_dir = tmp_path / "stub-bin"
     stub_dir.mkdir()
     stub = stub_dir / "openroad"
@@ -157,7 +158,10 @@ def _install_stub_engine(tmp_path, monkeypatch, *, sleep_s, exit_code):
         f"Path(os.environ['KLT_OPENROAD_CIDFILE']).write_text({lifetime.STUB_CID!r})\n"
         "Path(os.environ['KLT_STUB_OWNER']).write_text("
         "os.environ['KLT_OPENROAD_INVOCATION_ID'])\n"
-        f"time.sleep({sleep_s!r})\n"
+        f"release = {release and str(release)!r}\n"
+        f"ends = time.monotonic() + {sleep_s!r}\n"
+        "while time.monotonic() < ends and not (release and os.path.exists(release)):\n"
+        "    time.sleep(0.01)\n"
         "for stream in (sys.stdout, sys.stderr):\n"
         "    print('late line', file=stream, flush=True)\n"
         f"raise SystemExit({exit_code!r})\n",
@@ -283,9 +287,9 @@ def _refuse_log_files(monkeypatch, streams: tuple[str, ...]) -> None:
     monkeypatch.setattr(Path, "open", refuse)
 
 
-def _reporting_expiries(expiries: list):
+def _reporting_expiries(expiries: list, release: Path, release_after: int):
     """A real engine child that reports each interval expiry the driver
-    retries."""
+    retries, and is released to finish after ``release_after`` of them."""
 
     class _ReportingExpiries(subprocess.Popen):
         def communicate(self, input=None, timeout=None):
@@ -293,6 +297,8 @@ def _reporting_expiries(expiries: list):
                 return super().communicate(timeout=timeout)
             except subprocess.TimeoutExpired:
                 expiries.append(timeout)
+                if len(expiries) == release_after:
+                    release.touch()
                 raise
 
     return _ReportingExpiries
@@ -310,10 +316,19 @@ def test_stage_outliving_several_intervals_completes_with_complete_streams(
     exit status and both complete streams, whichever are pipe-backed."""
     interval = 0.05
     monkeypatch.setattr(process, "_WAIT_INTERVAL_S", interval)
-    _install_stub_engine(tmp_path, monkeypatch, sleep_s=0.5, exit_code=17)
+    # The engine finishes only once three intervals have expired, however long
+    # a busy machine takes to reach the first wait.
+    release = tmp_path / "release-engine"
+    _install_stub_engine(
+        tmp_path,
+        monkeypatch,
+        sleep_s=_ENGINE_OUTLIVES_CLEANUP_S,
+        exit_code=17,
+        release=release,
+    )
     _refuse_log_files(monkeypatch, pipes)
     expiries: list[float | None] = []
-    monkeypatch.setattr(engine, "Popen", _reporting_expiries(expiries))
+    monkeypatch.setattr(engine, "Popen", _reporting_expiries(expiries, release, 3))
     script = tmp_path / "run.tcl"
     script.write_text("# invoked script\n", encoding="utf-8")
 
