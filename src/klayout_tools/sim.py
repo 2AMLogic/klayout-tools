@@ -3056,7 +3056,7 @@ def _run_sim_corners(
             )
             shard_kwargs = {
                 "config": config,
-                "shard_fingerprint": shard_fingerprint(),
+                "shard_fingerprint": shard_fingerprint,
                 "resume": bool(resume),
                 "batch_netlist": netlist_digests,
             }
