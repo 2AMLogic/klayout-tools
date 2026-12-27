@@ -53,8 +53,9 @@ CORPUS = (
 #: disclosures were added, on issue #10385 when the latch-up and ESD
 #: disclosures and five area markers joined the deck, and on issue #10417
 #: when the edge-direction disclosures extended to poly and met1 to met5.
+#: Issue #10366 adds li.5 / licon.7 / m1.5 and the diff/tap angle split.
 SKY130_DECK_HASH = (
-    "sha256:d6c7c6ede1bea9e2884a79f5dcd428264b046c3358b1a6400430d78e716593ab"
+    "sha256:1895f3f68f1e08a73075095dacb45f20ceb70d302f4ca7a48e309172a0a537ac"
 )
 WRONG_HASH = "sha256:" + "0" * 64
 

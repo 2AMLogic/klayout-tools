@@ -11,6 +11,33 @@ STAGE_ORDER = ("floorplan", "place", "cts", "route")
 DETAILED_PLACEMENT_STAGES = ("place", "cts")
 
 
+def _coverage_declaration():
+    """Issue #2781: fixed declaration of metal-density coverage.
+
+    Standard-cell gap fillers (`filler_placement`) are not metal density
+    fill, and a zero routing-DRC count is not density compliance.
+    """
+    return {
+        "metal_density_fill": {
+            "status": "unsupported",
+            "inserted": False,
+            "reason": (
+                "no metal density fill is inserted at any stage; "
+                "standard-cell gap fillers are not metal fill"
+            ),
+        },
+        "density_compliance": {
+            "status": "unsupported",
+            "evaluated": False,
+            "reason": (
+                "metal density rules are not evaluated by place-and-route; "
+                "a zero route_drc_violation_count does not imply density "
+                "compliance"
+            ),
+        },
+    }
+
+
 def format_warning_line(warning: str, corner: str | None = None) -> str:
     """Format a stderr warning consistently during preflight and report rendering."""
     prefix = f"[{corner}] " if corner is not None else ""
