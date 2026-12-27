@@ -321,6 +321,7 @@ def test_every_lost_shard_keeps_its_fleet_slot_across_harvest_and_dispatch(
         "lost_shard"
     ] * 4
     remote = report["environment"]["remote"]
+    assert remote["capacity_retry_passes"] == {"0": 0}
     assert [entry and entry["job_id"] for entry in remote["fleet"]] == [
         collected,
         None,

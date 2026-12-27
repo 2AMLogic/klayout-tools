@@ -279,8 +279,8 @@ def fleet_launch_environment(
     attach_only: bool,
     interrupted: bool,
 ) -> dict[str, Any] | None:
-    if environment is None and resume and not attach_only:
-        environment = {"fleet": [None] * shard_count}
+    if resume and not attach_only:
+        environment = {"fleet": [None] * shard_count, **(environment or {})}
     if interrupted:
         environment = {**(environment or {}), "interrupted": True}
     if environment is None and config.max_launch_attempts is None:
