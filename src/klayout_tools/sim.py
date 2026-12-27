@@ -196,9 +196,7 @@ from ._provenance import sha256_file as sha256_file
 from ._spice_number import parse_plain as _parse_plain_number
 from ._text import line_containing as _line_containing
 from .ngspice_build import ENGINE_BANNER_MAX
-from .ngspice_build import (
-    probe_engine_build as _probe_engine_build,
-)
+from .ngspice_build import probe_engine_build as _probe_engine_build
 from .pdk import PdkNotFoundError, find_pdk
 from .remote_launcher import RemoteLauncher as RemoteLauncher
 from .remote_launcher import RemoteLaunchError as RemoteLaunchError
@@ -303,6 +301,9 @@ from .sim_echo_checks import (  # noqa: F401 -- codes stay public on ``sim``
     check_ngspice_options_echo,
 )
 from .sim_engine_version import ENGINE_VERSION_UNMET_CODE as ENGINE_VERSION_UNMET_CODE
+from .sim_engine_version import (
+    ENGINE_VERSION_UNREPORTED_CODE as ENGINE_VERSION_UNREPORTED_CODE,
+)
 from .sim_engine_version import check_engine_version_pin as _check_engine_version_pin  # noqa: F401
 from .sim_engine_version import (
     validate_engine_version_pin as _validate_engine_version_pin,
@@ -415,9 +416,7 @@ from .sim_meas_lint import (  # noqa: F401 -- keep lint imports working
     _meas_at_lint,
 )
 from .sim_measurement_grading import _ABSENT_STATUS as _ABSENT_STATUS
-from .sim_measurement_grading import (
-    _INCONCLUSIVE_STATUS as _INCONCLUSIVE_STATUS,
-)
+from .sim_measurement_grading import _INCONCLUSIVE_STATUS as _INCONCLUSIVE_STATUS
 from .sim_measurement_grading import (
     _RECOGNISED_LIMIT_KEYS as _RECOGNISED_LIMIT_KEYS,
 )
@@ -3161,7 +3160,7 @@ def _run_sim_corners(
         harvested_env, remote_environment
     )
     check_offhost_engine_version_pin(
-        engine_version_pin, backend, engine, engine_version
+        engine_version_pin, backend, engine, engine_version, corners
     )
 
     # Issue #2491: a top-level rollup of every `corners[].diagnostics[]`

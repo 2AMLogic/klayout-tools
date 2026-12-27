@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import re
 import shlex
 from collections import Counter
@@ -156,6 +157,17 @@ def batch_attach_command(
             argv.extend((flag, str(value)))
     argv.extend(f"--attach-deck={deck_id}" for deck_id in deck_ids)
     return shlex.join(argv)
+
+
+def shell_arg(value: str) -> str:
+    """Quote a recovery command's argument on one physical terminal line."""
+    from .cli._stdout_encoding import escaped  # ``cli`` imports this module
+
+    if escaped(value) == value:
+        return shlex.quote(value)
+    # $'...' restores control bytes in the shell without printing them literally.
+    text = os.fsencode(value).decode("latin-1").encode("unicode_escape").decode()
+    return "$'" + text.replace("'", "\\'") + "'"
 
 
 def unfinished_shard_cause(

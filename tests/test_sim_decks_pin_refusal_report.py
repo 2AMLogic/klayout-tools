@@ -67,22 +67,24 @@ def _read(path: str | Path) -> dict:
 
 @pytest.mark.parametrize("attach", [False, True], ids=["blocking", "attach"])
 @pytest.mark.parametrize(
-    ("reported", "detail"),
-    [(None, "reported no ngspice version"), ("42", "found ngspice 42")],
+    ("reported", "detail", "expected_code"),
+    [
+        (None, "reported no ngspice version", "engine_version_unreported"),
+        ("42", "found ngspice 42", "engine_version_unmet"),
+    ],
     ids=["missing", "mismatch"],
 )
 def test_a_refused_report_is_kept_and_the_refusal_names_it(
-    tmp_path, monkeypatch, capsys, attach, reported, detail
+    tmp_path, monkeypatch, capsys, attach, reported, detail, expected_code
 ):
-    """Fails closed exactly as before (issue #3625), and the report the
-    collection installed the units for is on disk, named by the envelope."""
+    """Both codes fail closed and name the report kept beside the units."""
     code, envelope, calls = _collect_pinned(
         tmp_path, monkeypatch, capsys, reported=reported, attach=attach
     )
 
     assert code == 1
     error = envelope["error"]
-    assert error["code"] == sim.ENGINE_VERSION_UNMET_CODE
+    assert error["code"] == expected_code
     assert detail in error["message"]
     kept = _kept(tmp_path / "collected")
     assert error["collected_report"] == str(kept)
@@ -154,7 +156,7 @@ def test_refusal_path_in_text_and_json(tmp_path, monkeypatch, capsys, writable):
     assert code == 1
     assert stdout is None
     assert stderr.startswith(
-        "klt sim: pinned simulator unavailable: request requires ngspice 46; "
+        "klt sim: pinned simulator unverified: request requires ngspice 46; "
         "the batch runner's report reported no ngspice version"
     )
     assert str(kept).replace("\n", r"\n") in stderr
@@ -163,7 +165,7 @@ def test_refusal_path_in_text_and_json(tmp_path, monkeypatch, capsys, writable):
     code, stdout, envelope = _cli(capsys, *args)
     assert code == 1 and stdout is None
     error = envelope["error"]
-    assert error["code"] == sim.ENGINE_VERSION_UNMET_CODE
+    assert error["code"] == sim.ENGINE_VERSION_UNREPORTED_CODE
     assert str(kept) in error["message"]
     if writable:
         assert error["collected_report"] == str(kept)
@@ -174,10 +176,14 @@ def test_refusal_path_in_text_and_json(tmp_path, monkeypatch, capsys, writable):
 
 
 @pytest.mark.parametrize(
-    ("pin", "reported"), [(RUNNER_VERSION, None), (">=46", "45.9")]
+    ("pin", "reported", "expected_code"),
+    [
+        (RUNNER_VERSION, None, "engine_version_unreported"),
+        (">=46", "45.9", "engine_version_unmet"),
+    ],
 )
 def test_without_o_the_report_is_kept_beside_the_units_of_the_request(
-    tmp_path, monkeypatch, capsys, pin, reported
+    tmp_path, monkeypatch, capsys, pin, reported, expected_code
 ):
     """``-o`` defaults to ``.klt/sim/`` next to the request, where the unit
     trees went; the kept report follows them."""
@@ -190,7 +196,7 @@ def test_without_o_the_report_is_kept_beside_the_units_of_the_request(
 
     assert code == 1
     kept = _kept(tmp_path / ".klt" / "sim")
-    assert envelope["error"]["code"] == sim.ENGINE_VERSION_UNMET_CODE
+    assert envelope["error"]["code"] == expected_code
     assert f"requires ngspice {pin};" in envelope["error"]["message"]
     assert envelope["error"]["collected_report"] == str(kept)
     report = _read(kept)
@@ -243,7 +249,7 @@ def test_the_refusal_stands_when_the_report_cannot_be_kept(
 
     assert code == 1
     assert stdout is None
-    assert envelope["error"]["code"] == sim.ENGINE_VERSION_UNMET_CODE
+    assert envelope["error"]["code"] == sim.ENGINE_VERSION_UNREPORTED_CODE
     assert "could not be kept" in envelope["error"]["message"]
     assert "collected_report" not in envelope["error"]
     assert (outdir / "tt_27c").is_dir()
@@ -264,13 +270,20 @@ def test_a_failed_job_report_is_kept_with_the_refusal(tmp_path, monkeypatch, cap
     )
 
     assert code == 1
-    assert envelope["error"]["code"] == sim.ENGINE_VERSION_UNMET_CODE
-    report = _read(envelope["error"]["collected_report"])
+    error = envelope["error"]
+    assert error["code"] == sim.ENGINE_VERSION_UNREPORTED_CODE
+    kept = _kept(tmp_path / "out")
+    assert error["collected_report"] == str(kept)
+    report = _read(kept)
     assert report["status"] == "error"
     assert [u["diagnostics"][0]["code"] for u in report["units"]] == [
         "batch_job_failed",
         "batch_job_failed",
     ]
+    cause = report["units"][0]["diagnostics"][0]["message"]
+    assert "boom; job command exited 1" in cause
+    assert cause in error["message"]
+    assert error["message"].endswith(f"{_KEEP_AT} {kept}")
 
 
 @pytest.mark.parametrize(
@@ -293,7 +306,7 @@ def test_a_refusal_with_nothing_to_keep_is_the_pins_own_error(
             *(str(tmp_path),) if request_dir else (),
         )
 
-    assert exc.value.code == sim.ENGINE_VERSION_UNMET_CODE
+    assert exc.value.code == sim.ENGINE_VERSION_UNREPORTED_CODE
     assert exc.value.details is None
     assert str(exc.value).endswith("reported no ngspice version")
     assert list(tmp_path.iterdir()) == []
