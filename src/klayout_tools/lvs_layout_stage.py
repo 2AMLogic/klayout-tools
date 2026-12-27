@@ -390,6 +390,7 @@ def _apply_finfet_bulk_policy(
     return apply_finfet_bulk_hierarchy(
         select_circuit(layout_netlist, layout_spec.get("top"), "layout"),
         finfet_bulk,
+        deck_name=layout_spec["deck"],
     )
 
 

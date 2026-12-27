@@ -119,7 +119,6 @@ _REQUEST_SECTION_FIELDS = {
         "flatten_layout",
         "flatten_reference",
         "ignore_mos_bulk",
-        "keep_extracted",
         "netgen_binary",
         "netgen_setup",
         "netgen_timeout_s",
@@ -129,6 +128,7 @@ _REQUEST_SECTION_FIELDS = {
         "strict_top_level_pin_count",
         "supply_nets",
         SERIALIZED_ROUTE_OPTION,  # Reconstructed by --check --rerun for old reports.
+        # Lists what both engines share too: power_connectivity, keep_extracted.
         *_RUNSET_OPTIONS,
     ),
     "hints": (

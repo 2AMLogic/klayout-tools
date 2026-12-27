@@ -57,6 +57,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from ._text import read_text
+from .place_and_route_blockage_audit import IN_BLOCKAGE_UNMEASURED, in_blockage_counts
 
 #: ``power.placed.evidence`` when the DEF was read and parsed: every count
 #: in the block is a real measurement, and a ``0`` means zero.
@@ -113,16 +114,6 @@ _WIRING_KEYWORDS = frozenset({"ROUTED", "FIXED", "COVER", "SHIELD"})
 #: its orientation). Excluded so an orientation is never miscounted as a
 #: second via.
 _DEF_ORIENTATIONS = frozenset({"N", "S", "E", "W", "FN", "FS", "FE", "FW"})
-
-
-def read_def_text(def_path: str) -> str | None:
-    """Return ``def_path``'s text, or ``None`` if it cannot be read.
-
-    ``errors="replace"`` matches the existing DEF scans in this package: a
-    stray non-UTF-8 byte in a comment must not turn a readable file into
-    "no evidence".
-    """
-    return read_text(def_path)
 
 
 def parse_def_component_masters(text: str) -> dict[str, int] | None:
@@ -415,6 +406,8 @@ def audit_power_delivery(
     power_net: str | None,
     ground_net: str | None,
     expect_fillers: bool,
+    blockages: Sequence[tuple[float, float, float, float]] = (),
+    cell_lef: str | None = None,
 ) -> dict[str, Any]:
     """Measure what power delivery the run at ``def_path`` actually placed.
 
@@ -435,6 +428,11 @@ def audit_power_delivery(
     ``expect_fillers`` is ``True`` only once the run reached the stage that
     places them (``"route"``); a ``"place"``-stage DEF legitimately has
     none, and reporting that as a hole would be a false alarm.
+
+    ``blockages`` (issue #10925) are the ``macros[].halo``/``keepout``
+    rectangles in microns and ``cell_lef`` the LEF that sizes the tap/endcap
+    masters; they yield ``tapcells_in_blockage``/``endcaps_in_blockage``
+    (:mod:`klayout_tools.place_and_route_blockage_audit`).
 
     Returns the ``power.placed`` response block -- see
     ``docs/cli/place-and-route.md`` for the field contract.
@@ -483,6 +481,7 @@ def audit_power_delivery(
         "endcaps": endcaps,
         "fillers": fillers,
         "special_nets": special_nets,
+        **in_blockage_counts(text, blockages, cell_lef, tapcell_master, endcap_master),
     }
 
 
@@ -498,7 +497,7 @@ def _read_placed_masters(
     """
     if def_path is None:
         return None, None, unavailable_reason or "no DEF was written by this run"
-    text = read_def_text(def_path)
+    text = read_text(def_path)
     if text is None:
         return None, None, f"DEF '{os.path.basename(def_path)}' could not be read"
     masters = parse_def_component_masters(text)
@@ -525,6 +524,7 @@ def _unavailable_block(def_path: str | None, reason: str | None) -> dict[str, An
         "endcaps": None,
         "fillers": None,
         "special_nets": None,
+        **IN_BLOCKAGE_UNMEASURED,
     }
 
 
