@@ -272,6 +272,22 @@ def test_omit_net_correspondence_legacy_report_reruns_clean(tmp_path):
     assert result["fresh"]["net_correspondence_omitted"] is False
 
 
+@pytest.mark.parametrize("omit", [False, True])
+@pytest.mark.parametrize(
+    "missing", ["net_correspondence_omitted", "net_correspondence_count"]
+)
+def test_partial_compaction_metadata_drifts_on_rerun(tmp_path, capsys, omit, missing):
+    report = run_lvs(_request(tmp_path), omit_net_correspondence=omit)
+    del report[missing]
+    path = tmp_path / "lvs.json"
+    path.write_text(json.dumps(report))
+
+    assert main(["lvs", "--check", str(path), "--rerun", "--format", "json"]) == 3
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "drifted"
+    assert missing in {entry["field"] for entry in result["drift"]}
+
+
 def test_omit_net_correspondence_rejected_with_check(tmp_path, capsys):
     """The flag applies to a fresh run; ``--check`` reads the committed report
     as-is (a compacted one already carries the omission, and ``--rerun``
@@ -441,3 +457,27 @@ def test_extract_net_names_reads_an_empty_correspondence_without_the_echo(tmp_pa
     report_path = tmp_path / "lvs.json"
     report_path.write_text(json.dumps({"status": "match", "net_correspondence": []}))
     assert load_lvs_net_names(str(report_path)).rows == ()
+
+
+def test_a_compacted_netgen_report_names_both_reasons(tmp_path):
+    path = tmp_path / "lvs.json"
+    path.write_text(
+        json.dumps(
+            {
+                "engine": "netgen",
+                "status": "match",
+                "net_correspondence": [],
+                "net_correspondence_omitted": True,
+                "net_correspondence_count": 0,
+            }
+        )
+    )
+    with pytest.raises(ExtractError) as exc:
+        load_lvs_net_names(str(path))
+    assert exc.value.code == "lvs_report_unreadable"
+    assert "'netgen' engine" in str(exc.value)
+    assert "records no net correspondence" in str(exc.value)
+    assert "--omit-net-correspondence" in str(exc.value)
+    assert "net_correspondence_omitted: true" in str(exc.value)
+    assert "0 rows omitted" in str(exc.value)
+    assert "--engine klayout" in str(exc.value)

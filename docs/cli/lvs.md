@@ -5689,7 +5689,8 @@ klt lvs --check lvs-report.json --format json   # re-hashes the committed stream
   local run does. A `$VAR` or missing include is recorded unhashed on both
   routes. `--deck` and `--omit-mismatches` travel as `layout.deck` /
   `omit_mismatches`, and `--omit-net-correspondence` as
-  `omit_net_correspondence` (issue #11147).
+  `omit_net_correspondence` (issue #11147). An explicit `false` is the
+  default and is omitted from the runner request, so older runners accept it.
   `--expect-deck-hash` is asserted on this host, against the collected
   report's own `provenance.deck.content_hash`.
 - **Request errors are the local ones.** `request.reference` must be an
@@ -5769,7 +5770,8 @@ klt lvs --check lvs-report.json --format json   # re-hashes the committed stream
   `net_correspondence_omitted` writes the full list with neither it nor
   `net_correspondence_count`. When compaction was not requested, that report
   collects and both fields are filled in from its rows; when it was requested,
-  the report is refused. The digests cannot tell two
+  the report is refused. Otherwise both fields must be present, with a boolean
+  omission marker and a nonnegative integer count. The digests cannot tell two
   requests over the same bytes apart: the same stream compares `match` plain
   and `mismatch` under `options.flatten_layout`, and a power finding becomes
   `unchecked` under `options.power_connectivity: false`. A report that
@@ -10661,7 +10663,8 @@ uncompacted, exactly as it was produced. The `--omit-net-correspondence` /
 (issue #11147) from the top-level `net_correspondence_omitted` echo, on both
 engines that record a correspondence; a report committed before that echo
 (and `net_correspondence_count`) existed has both fields excluded from its
-drift diff and reruns uncompacted, exactly as it was produced. The same rule covers the
+drift diff and reruns uncompacted, exactly as it was produced. When either field
+is present, both participate in the drift diff. The same rule covers the
 `net.merged`/`net.split` `layout_locations` of issue #9502: a report that
 carries the key on no entry has those paths excluded, since a fresh rerun of
 an inline `layout.file` compare now attaches them, while a report that does

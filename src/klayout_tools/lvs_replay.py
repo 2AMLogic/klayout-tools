@@ -206,6 +206,16 @@ def _omit_net_correspondence_replay(committed: dict[str, Any]) -> dict[str, Any]
     )
 
 
+def _net_correspondence_rerun_excludes(
+    committed: Mapping[str, Any],
+) -> set[tuple[str, ...]]:
+    """Only a report predating both fields can omit them from the drift diff."""
+    fields = {"net_correspondence_omitted", "net_correspondence_count"}
+    if committed.keys() & fields:
+        return set()
+    return {(field,) for field in fields}
+
+
 def _run_reconstructed_lvs(
     request: dict[str, Any], *, deck_pin: DeckPin | None = None
 ) -> dict[str, Any]:

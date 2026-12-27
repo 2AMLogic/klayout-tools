@@ -368,6 +368,7 @@ from .lvs_replay import (
     _hints_replay,
     _layout_conversion_echo,  # noqa: F401 (re-export: lvs_report)
     _layout_conversion_replay,
+    _net_correspondence_rerun_excludes,
     _omit_mismatches_replay,
     _omit_net_correspondence_replay,
     _reference_conversion_echo,  # noqa: F401 (re-export: lvs_report)
@@ -2109,8 +2110,6 @@ def rerun_lvs_report(
             "pin_set_difference",
             "top_cell_pins",  # Legacy Netgen requests replay with an explicit opt-out.
             "mismatches_omitted",
-            "net_correspondence_omitted",  # Issue #11147
-            "net_correspondence_count",
             "sg13g2_passive_pairing",
             "device_correspondence",  # Issue #10568
             "reference_parameter_coverage",  # Issue #10538
@@ -2132,6 +2131,7 @@ def rerun_lvs_report(
             exclude.add(("options", option))
     exclude.update(
         _combine_lineage_rerun_excludes(committed, fresh),
+        _net_correspondence_rerun_excludes(committed),
         net_location_rerun_excludes(committed, fresh),
     )
     return rerun_result_for(

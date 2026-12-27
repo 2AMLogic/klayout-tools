@@ -347,6 +347,10 @@ def stage(
             check_request_shape(request["reference"], opts)
         spellings, includes = _stage_inputs(request, runner_request, inputs)
         echo = expected_echo(runner_request, root)
+        # Having validated and bound the option, omit the explicit default:
+        # a runner predating issue #11147 would refuse the unknown field.
+        if runner_request.get("omit_net_correspondence") is False:
+            del runner_request["omit_net_correspondence"]
         pinned = pinned_inputs(runner_request, includes, echo)
     except LvsBatchError:
         raise

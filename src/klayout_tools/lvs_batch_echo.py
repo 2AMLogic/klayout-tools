@@ -190,7 +190,16 @@ def echo_problems(
         f"{key} is {report.get(key)!r}, not the staged request's {value!r}"
         for key, value in expected["fields"].items()
         if report.get(key) != value
+        or (key == "net_correspondence_omitted" and report.get(key) is not value)
     ]
+    # The marker is compared by identity above: JSON integers 0 and 1
+    # compare equal to Python booleans. The count is required even when
+    # compaction was not requested; legacy reports have already been upgraded.
+    count = report.get("net_correspondence_count")
+    if type(count) is not int or count < 0:
+        problems.append(
+            f"net_correspondence_count is {count!r}, expected a nonnegative integer"
+        )
     # A reference reader may fold the case of names (`TOP` for `top`); the
     # comparer looks circuits up case-insensitively, so case is no difference.
     top = report.get("reference_top")

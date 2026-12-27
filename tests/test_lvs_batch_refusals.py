@@ -294,6 +294,26 @@ def test_false_omit_net_correspondence_is_not_sent(repo, fake, capsys) -> None:
     assert report["net_correspondence_omitted"] is False
 
 
+def test_library_batch_normalizes_explicit_default(repo, fake) -> None:
+    """The direct Python entry point must also send a legacy-compatible request."""
+    request = json.loads(_doc_with(repo, omit_net_correspondence=False))
+    report = lb.run_lvs_batch(request, str(repo))
+    assert report["status"] == "match"
+    assert report["net_correspondence"]
+    assert report["net_correspondence_omitted"] is False
+    assert "omit_net_correspondence" not in fake.runner_requests[-1]
+    assert request["omit_net_correspondence"] is False
+
+
+@pytest.mark.parametrize("value", [None, 0, "false"])
+def test_library_batch_refuses_nonboolean_compaction(repo, fake, value) -> None:
+    request = json.loads(_doc_with(repo))
+    request["omit_net_correspondence"] = value
+    with pytest.raises(LvsError, match="omit_net_correspondence must be a boolean"):
+        lb.run_lvs_batch(request, str(repo))
+    assert fake.calls == []
+
+
 def test_deck_pin_mismatch_fails_not_clean(repo, fake, capsys) -> None:
     _, local = _run(capsys, _local(repo))
     rc, error = _run(capsys, _batch(repo, "--expect-deck-hash", "sha256:" + "0" * 64))

@@ -106,7 +106,7 @@ def load_lvs_net_names(report_path: str | None) -> LvsNetNames | None:
     checking the report *before* the extraction runs keeps a bad input from
     costing a whole layout's extraction time first. A report compacted with
     ``--omit-net-correspondence`` is unusable here
-    (:func:`_refuse_omitted_correspondence`): its rows were dropped.
+    (:func:`_refuse_unusable_correspondence`): its rows were dropped.
     """
     if report_path is None:
         return None
@@ -142,15 +142,7 @@ def load_lvs_net_names(report_path: str | None) -> LvsNetNames | None:
             "lvs' JSON report",
             code=LVS_REPORT_UNREADABLE,
         )
-    if document.get("engine") == _LVS_ENGINE_WITHOUT_CORRESPONDENCE:
-        raise ExtractError(
-            f"{unreadable} was produced by the "
-            f"'{_LVS_ENGINE_WITHOUT_CORRESPONDENCE}' engine, which records no "
-            "net correspondence (docs/cli/lvs.md) -- rerun klt lvs with "
-            "--engine klayout",
-            code=LVS_REPORT_UNREADABLE,
-        )
-    _refuse_omitted_correspondence(document, unreadable)
+    _refuse_unusable_correspondence(document, unreadable)
     if status != LVS_MATCH_STATUS:
         raise ExtractError(
             f"{unreadable} has status {status!r}, not {LVS_MATCH_STATUS!r} -- "
@@ -183,25 +175,33 @@ def _checked_rows(rows: list[Any], unreadable: str) -> list[dict[str, Any]]:
     return checked
 
 
-def _refuse_omitted_correspondence(
+def _refuse_unusable_correspondence(
     document: Mapping[str, Any], unreadable: str
 ) -> None:
-    """Refuse a report produced with ``klt lvs --omit-net-correspondence``
-    (issue #11147): its ``net_correspondence`` is ``[]`` because the rows
-    were dropped, not because the compare paired nothing, so applying it
-    would rename no net while looking like a valid report that renamed
-    nothing -- the shape :func:`lvs_net_names_warnings` warns about, but
-    unfixable from this side. Read off the report's own
-    ``net_correspondence_omitted`` echo, never inferred from an empty list."""
+    """Refuse Netgen and compacted reports, naming both reasons when present."""
+    omission = ""
+    rerun_without = ""
     if document.get("net_correspondence_omitted"):
-        raise ExtractError(
-            f"{unreadable} was produced with --omit-net-correspondence "
-            f"(net_correspondence_omitted: true, "
+        omission = (
+            " with --omit-net-correspondence "
+            "(net_correspondence_omitted: true, "
             f"{document.get('net_correspondence_count', 'an unrecorded number of')}"
-            " rows omitted) -- its net_correspondence is [] because the rows "
-            "were dropped, not because the compare paired nothing; rerun klt "
-            "lvs without --omit-net-correspondence (or without "
-            "request.omit_net_correspondence)",
+            " rows omitted)"
+        )
+        rerun_without = (
+            " without --omit-net-correspondence or request.omit_net_correspondence"
+        )
+    if document.get("engine") == _LVS_ENGINE_WITHOUT_CORRESPONDENCE:
+        raise ExtractError(
+            f"{unreadable} was produced by the "
+            f"'{_LVS_ENGINE_WITHOUT_CORRESPONDENCE}' engine{omission}, "
+            "which records no net correspondence (docs/cli/lvs.md) -- rerun "
+            f"klt lvs with --engine klayout{rerun_without}",
+            code=LVS_REPORT_UNREADABLE,
+        )
+    if omission:
+        raise ExtractError(
+            f"{unreadable} was produced{omission} -- rerun klt lvs{rerun_without}",
             code=LVS_REPORT_UNREADABLE,
         )
 

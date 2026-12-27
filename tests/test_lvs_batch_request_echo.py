@@ -238,9 +238,52 @@ def test_report_without_the_compaction_echo_is_refused(
     rc, error = _run(capsys, _batch(repo, *extra, "-o", str(out)))
     assert rc == 1, error
     assert error["error"]["code"] == lb.BATCH_REPORT_INPUT_MISMATCH_CODE
-    assert error["error"]["input_mismatches"] == [
+    assert (
         f"net_correspondence_omitted is None, not the staged request's {wanted}"
-    ]
+        in error["error"]["input_mismatches"]
+    )
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("extra", [[], ["--omit-net-correspondence"]])
+@pytest.mark.parametrize(
+    ("edit", "field"),
+    [
+        (lambda r: r.pop("net_correspondence_count"), "net_correspondence_count"),
+        (lambda r: r.update(net_correspondence_count=None), "net_correspondence_count"),
+        (lambda r: r.update(net_correspondence_count=-1), "net_correspondence_count"),
+        (lambda r: r.update(net_correspondence_count=True), "net_correspondence_count"),
+        (lambda r: r.update(net_correspondence_count=1.5), "net_correspondence_count"),
+        (lambda r: r.update(net_correspondence_count="3"), "net_correspondence_count"),
+        (
+            lambda r: r.update(
+                net_correspondence_omitted=int(r["net_correspondence_omitted"])
+            ),
+            "net_correspondence_omitted",
+        ),
+    ],
+    ids=[
+        "missing-count",
+        "null-count",
+        "negative-count",
+        "bool-count",
+        "float-count",
+        "string-count",
+        "numeric-marker",
+    ],
+)
+def test_malformed_compaction_metadata_is_refused(
+    repo, fake, capsys, extra, edit, field
+):
+    """Current-format metadata must carry both required fields with valid types."""
+    out = repo / "lvs-report.json"
+    _tamper(fake, edit)
+    rc, error = _run(capsys, _batch(repo, *extra, "-o", str(out)))
+    assert rc == 1, error
+    assert error["error"]["code"] == lb.BATCH_REPORT_INPUT_MISMATCH_CODE
+    assert any(
+        problem.startswith(field) for problem in error["error"]["input_mismatches"]
+    )
     assert not out.exists()
 
 
