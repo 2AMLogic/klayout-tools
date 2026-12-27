@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from helpers.batch_memory_fakes import install_fake_batch
+from helpers.batch_memory_fakes import install_fake_batch, stub_job_exists
 from klayout_tools import sim, sim_batch_launch_fields, sim_decks_pool
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_deck_init_provenance as gap
@@ -107,7 +107,7 @@ def _publish(monkeypatch, *runners) -> None:
 
 def _install(monkeypatch, fleet) -> None:
     install_fake_batch(monkeypatch, fleet)
-    monkeypatch.setattr(sb, "job_exists", lambda config, job_id: True)
+    stub_job_exists(monkeypatch, lambda job: True)
 
 
 def _codes(report: dict) -> list[str]:
