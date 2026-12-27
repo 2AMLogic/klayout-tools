@@ -6447,7 +6447,7 @@ directory of the request is left alone.
 | `mode` | `"decks"` |
 | `status` | `"pass"` when every unit exited 0 within its timeout; `"error"` otherwise. klt never grades the deck's electrical result. |
 | `unit_count` / `passed` / `errored` / `timed_out` | Counts over `units[]`. |
-| `units[]` | One entry per deck, in request order: `id`, `status` (`"pass"` / `"error"` / `"timeout"`), `exit_code` (`null` when the engine never launched), `timed_out`, `duration_s`, `engine_version` (the ngspice version, taken from the engine's stdout banner when present, else from `ngspice --version` -- the binary the unit was launched from, asked of it for a unit killed at its `timeout_s` too, [#10833](https://github.com/2AMLogic/klayout-tools/issues/10833); `null` only for a unit whose engine never launched — recorded per unit and top-level as engine identity), `deck` (unit-relative name as run), `deck_sha256`, `stdout`, `stderr`, `outputs`, `missing_outputs`, `host_resolved` (include targets left to the executing host), `diagnostics[]` (`timeout`, `engine_exit`, `engine_not_found`; a non-zero engine exit also carries the ngspice deck-abort cause classified from the captured streams — `ngspice_fatal` for ngspice's `Error in netlist line no. N … :` library-parse form (message holds that line plus the next, e.g. `Undefined parameter [expr]`), `missing_include`, `netlist`, … — or, when nothing classifies, `engine_output_tail` with a bounded tail of stderr/stdout; evidence only, never changes `status`; off-host job failures carry `batch_job_failed` / `batch_job_timeout` / `batch_poll_timeout`, with the job's own klt error envelope attached where one was recoverable, or `remote_job_failed` when the `remote` backend's SSH run fails — the unit trees already written on the instance are pulled back before teardown, so `stdout`/`stderr`/`outputs` point at whatever evidence was recovered and the message says which streams came back). |
+| `units[]` | One entry per deck, in request order: `id`, `status` (`"pass"` / `"error"` / `"timeout"`), `exit_code` (`null` when the engine never launched), `timed_out`, `duration_s`, `engine_version` (the ngspice version, taken from the engine's stdout banner when present, else from `ngspice --version` -- the binary the unit was launched from, asked of it for a unit killed at its `timeout_s` too, [#10833](https://github.com/2AMLogic/klayout-tools/issues/10833); `null` only for a unit whose engine never launched — recorded per unit and top-level as engine identity), `deck` (unit-relative name as run), `deck_sha256`, `stdout`, `stderr`, `outputs`, `missing_outputs`, `host_resolved` (include targets left to the executing host), `diagnostics[]` (`timeout`, `engine_exit`, `engine_not_found`; on `timeout`, additively and only when `stdout.bin` holds a complete ngspice `Reference value` record, `observed_reference_s` in seconds -- see "A deck timeout's transcript observation" ([#11359](https://github.com/2AMLogic/klayout-tools/issues/11359)); a non-zero engine exit also carries the ngspice deck-abort cause classified from the captured streams — `ngspice_fatal` for ngspice's `Error in netlist line no. N … :` library-parse form (message holds that line plus the next, e.g. `Undefined parameter [expr]`), `missing_include`, `netlist`, … — or, when nothing classifies, `engine_output_tail` with a bounded tail of stderr/stdout; evidence only, never changes `status`; off-host job failures carry `batch_job_failed` / `batch_job_timeout` / `batch_poll_timeout`, with the job's own klt error envelope attached where one was recoverable, or `remote_job_failed` when the `remote` backend's SSH run fails — the unit trees already written on the instance are pulled back before teardown, so `stdout`/`stderr`/`outputs` point at whatever evidence was recovered and the message says which streams came back). |
 | `units[].output_sha256` | Map from each declared output's unit-relative path to its SHA-256 digest. Includes every name in `outputs` and `missing_outputs`. A missing output or one without a completion-time digest has value `null`. |
 | `units[].stdout_sha256` / `units[].stderr_sha256` | SHA-256 of the raw bytes the engine wrote to each stream. An empty, completed stream has the digest of zero bytes. A stream without a recorded digest, including one marked partial after a job interruption, has value `null`. |
 | `units[].input_sha256` / `units[].include_sha256` | Maps from unit-relative names to the SHA-256 of the declared inputs and staged include closure, respectively, as recorded in `unit.json` under `key.inputs` and `key.includes`. A recorded empty set is `{}`. An unknown set is `null`. Host-resolved references are outside the staged closure. |
@@ -17607,3 +17607,42 @@ stdout during `tran`; `bg_run` is not built in; and `stop when` / `resume`
 segmentation prints nothing reliably in batch mode while also altering the
 solver's breakpoints. A timeout diagnostic therefore still carries no
 `time_reached_s`, and no `options.progress_interval_s` exists.
+
+### A deck timeout's transcript observation ([#11359](https://github.com/2AMLogic/klayout-tools/issues/11359))
+
+The corner path's finding above is the corner path's: ngspice 47 in `-b` mode
+prints a complete `Reference value :  <t>` record on stdout, terminated by a
+bare carriage return, every so often during a `tran`. A **deck-list** unit
+killed at its own `decks[].timeout_s` therefore leaves those records in the
+`stdout.bin` the worker preserves ("Preservation and isolation"), and the
+unit's `timeout` diagnostic now reports the last one instead of making the
+caller open the binary transcript. On the diagnostic (additive; no
+`schema_version` bump):
+
+```json
+{
+  "severity": "error",
+  "code": "timeout",
+  "message": "ngspice did not complete within 1s, killed -- partial streams preserved; last complete 'Reference value' in stdout: 8.88712e-04 s -- a transcript observation, not where the engine stopped: a buffered or silent engine may have advanced farther, and a deck can contain multiple analyses",
+  "observed_reference_s": 0.000888712
+}
+```
+
+`observed_reference_s` is the **last complete valid** record, in seconds: the
+last `Reference value` whose number is a finite decimal and whose line
+terminator is on disk. A record the kill cut off has no terminator and does
+not count -- with two complete records and a truncated third, the second is
+reported. The key is absent, and the message is the ordinary one without the
+semicolon clause, whenever the evidence is unusable: a banner-only or empty
+stream (a buffered or silent engine, as ngspice 46 was in the cases #4867
+and #5008 measured), a truncated-only record, or a value that is malformed or
+not finite (`nan`, `inf`). Nothing else about the unit changes: `status` is
+still `timeout`, `exit_code` `null`, the raw streams byte-for-byte, and a
+passing unit or one that only has a whole-job failure (`batch_job_failed`,
+`batch_job_timeout`) keeps its existing diagnostics. The observation rides
+the worker's own report, so a `batch` collection carries it like any unit
+field; `stdout_partial` streams of a job that left no report are still never
+read for progress. The number is what the transcript recorded, not a
+simulated-time-reached measurement: a deck with several analyses prints the
+records of whichever was running, and the engine may have advanced past its
+last flushed record before the kill.

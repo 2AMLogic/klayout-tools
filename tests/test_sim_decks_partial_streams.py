@@ -158,6 +158,7 @@ def test_a_unit_timeout_keeps_the_bytes_printed_before_the_kill(tmp_path):
         None,
     )
     assert [d["code"] for d in unit["diagnostics"]] == ["timeout"]
+    assert unit["diagnostics"][0]["observed_reference_s"] == pytest.approx(5.4e-06)
     assert (unit_dir / _STDOUT_NAME).read_bytes() == _STDOUT
     assert (unit_dir / _STDERR_NAME).read_bytes() == _STDERR
     assert "stdout_partial" not in unit
