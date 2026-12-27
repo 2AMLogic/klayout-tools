@@ -697,9 +697,18 @@ Rules:
   hash, before anything is written or emitted. A **mismatch** is the error
   envelope (exit `1`), naming the deck, both hashes, and
   `klt deck resolve --content-hash <observed>` to identify the revision that
-  moved — a deck change becomes a one-reviewed-change event. A curated
-  `--backend batch` run also checks the pin on the runner before DRC starts
-  (see "Batch backend" → "Deck pin and provenance").
+  moved — a deck change becomes a one-reviewed-change event. A
+  `--backend batch` run also checks the pin on the runner before DRC starts,
+  whichever the engine (see "Batch backend" → "Deck pin and provenance").
+- `--print-deck-hash` answers the same question a run would, without running:
+  it prints `klt deck hash`'s payload (`deck`, `content_hash`, `released`) for
+  the deck the request resolves — for `--engine klayout`, the PDK-native
+  script the `--pdk`/`--deck`/`--deck-file`/`--deck-var` set selects on this
+  host, which `klt deck hash` cannot name. The positional is the request
+  exactly as a run takes it (a document, or a layout plus flags); every
+  other field is ignored and the layout is not read. Not with `--check`,
+  `--rerun`, the listing modes or `--engine both`. It is how the batch
+  runner's own resolution is asked for a pin (issue #11421).
 - An assertion against a run that recorded **no deck hash** never passes
   silently: it is the same error envelope, because an expectation that cannot
   be checked must fail loudly, not vacuously.
@@ -775,20 +784,52 @@ klt drc layout/top.gds --deck sky130 --pdk sky130A --format json \
   batch report. Without the field nothing changes: the report is the
   runner's as collected, `batch_root` still an absolute host path the lint
   reports.
-- **Deck pin and provenance.** With the curated engine, `--expect-deck-hash`
-  is checked on the runner **before** `klt drc` starts (issue #11120): the
-  job command runs `klt deck hash` there and, on a mismatch, stops with a
-  `deck-hash assertion failed` error naming the job id, the deck, the
-  expected hash and the runner's hash. No rule runs, but an instance is
-  still launched: the runner's deck is only known once the job is on it,
-  and nothing checks it at submit time. The pin also travels in the request,
-  so the runner asserts it again against the deck it actually ran. That
-  post-run check is the only one with `--engine klayout`, or when the
-  runner's klt cannot report the hash; a mismatch is then the usual deck-pin
-  error, after the whole run. Either way it is the job's failure, never a
-  clean report. `provenance.klayout_version`, `provenance.pdk` and
-  `provenance.deck` are the runner's own. Pin the deck hash on every batch
-  run whose verdict you compare against a local one.
+- **Deck pin and provenance.** `--expect-deck-hash` is checked on the
+  runner **before** `klt drc` starts, on either engine (issues #11120,
+  #11421): the job command asks the runner's own klt for the deck's hash and,
+  on a mismatch, stops with a `deck-hash assertion failed` error naming the
+  job id, the expected hash and the runner's. Curated: `klt deck hash` runs
+  before the tree is unpacked. `klayout`: `klt drc request.json
+  --print-deck-hash` runs from the unpacked tree, so the hash is of the very
+  deck the run would resolve — a `--deck-file` of the upload, or the
+  PDK-native script the `--pdk`/`--deck-var` set selects there. A runner
+  whose klt predates `--print-deck-hash` cannot answer, so that check skips
+  itself. No rule runs in any of these cases, but an instance is still
+  launched: the runner's deck is only known once the job is on it, and
+  nothing checks it at submit time. The pin also travels in the request, so
+  the runner asserts it again against the deck it actually ran; that post-run
+  check is the only one with `--engine klayout` on a runner that could not
+  answer, and it always fails closed. `--engine both` takes no pin. Either
+  way a mismatch is the job's failure, never a clean report.
+  `provenance.klayout_version`, `provenance.pdk` and `provenance.deck` are
+  the runner's own. Pin the deck hash on every batch run whose verdict you
+  compare against a local one.
+- **Fields the runner's klt must be new enough for** (issue #11421). The
+  runner executes `request.json` with its *own* klt, and the runner-version
+  gate compares major.minor only — so a field whose meaning klt introduced in
+  a later patch release would be read another way on an older runner in the
+  same minor, silently unless a pin happens to catch it. The first such
+  field is sky130A's `--deck-var feol=true` (issue #9294): klt 0.10.1 and
+  newer select `sky130A_mr.drc`; klt 0.10.0 has no such selection and runs
+  `sky130A.lydrc`, whose FEOL section never runs. A request using it, with
+  `--engine klayout` or `both`, is therefore refused before `klayout` starts,
+  naming the field, the runner's version and the required one, with
+  `error.code: batch_runner_feature_unsupported`:
+
+  - **before launch**, when the image pointer publishes the runner's klt
+    version: exit `1`, nothing written to S3, no instance launched;
+  - **on the runner, before the tree is unpacked**, when the published
+    version could not be read at submit: the job command compares the
+    runner's own `klt --version`, writes the error to the job's report and
+    exits `1` before `klt drc` starts. A runner whose version cannot be read
+    at all is refused there too, by the runner-version preflight.
+
+  A runner at 0.10.1 or newer runs the request as before. Requests that do
+  not use the opt-in — `feol` unset, `0` or `false`, another PDK variant, an
+  explicit `deck_file`, or the curated engine — are not touched: their job
+  command is byte-identical. Each such field's floor is declared beside the
+  selection it governs (`OPT_IN_SIBLING_DECKS` in
+  `src/klayout_tools/pdk_native_drc.py`).
 - **Capacity wait.** `--wait-for-capacity SECONDS`, or the request
   document's `batch.capacity_wait_s` (the flag wins), waits through a
   `batch_no_capacity` / `batch_concurrency_cap` launch refusal exactly as
