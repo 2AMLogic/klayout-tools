@@ -18,9 +18,11 @@ from . import (
     sim_batch_receipt,
 )
 from ._broken_pipe import print_diagnostic
+from .sim_batch_attach_probe import AllocationIdentified, UnlaunchedJob
 from .sim_batch_capacity import CapacityWaitObserved
 from .sim_batch_contract import (
     BATCH_RECEIPT_FILENAME,
+    BATCH_TERMINAL_STATES,
     BatchError,
     BatchJobInterrupted,
 )
@@ -96,10 +98,6 @@ def following(
 def followed_job(job_id: str) -> Followed | None:
     followed = _FOLLOWED.get()
     return followed if followed and followed.job_id == job_id else None
-
-
-class _AllocationIdentified(Exception):
-    """An instance for the re-attached job was identified before a paid launch."""
 
 
 def _resume_attach_config(config: _ConfigT, grace_s: float) -> _ConfigT:
@@ -214,44 +212,39 @@ def _launch_attached_if_unlaunched(
     notify: Callable[[str], None],
     record: tuple[str, tuple[_ShardManifest, int] | None],
     admit_dispatch: Callable[[], None] | None = None,
+    confirm_queued: bool = False,
     launch_kwargs: dict[str, Any] | None = None,
 ) -> tuple[str | None, CapacityWaitObserved | None]:
     """Launch a re-attached job the shard map says was never launched (issue
     #3896). A harness status or positive evidence of an allocation already
     identifies a launched job. Returns the launch timestamp and capacity wait
     (issue #9729), or ``(None, None)`` when no launch was needed."""
-    from .sim_batch import _read_status, _run_subprocess, launch_single_job
+    from .sim_batch import _run_subprocess, launch_single_job
 
-    def identified() -> bool:
-        return sim_batch_receipt.attached_allocation_confirmed(config, job_id, *record)
-
-    def check_allocation() -> None:
-        if identified():
-            raise _AllocationIdentified
-
-    def gated(state: str) -> None:
-        # Recheck before recording every launch phase, including after backoff.
-        if state == "launching":
-            check_allocation()
-        notify(state)
-
-    run = runner if runner is not None else _run_subprocess
-    if record[1] is None:
-        # Only the fleet can say: a status that cannot be read stops this launch.
-        published = sim_batch_launch_record.status_published(config, job_id, run)
-    else:  # the shard map records that no launch was attempted
-        published = _read_status(config, job_id, run) is not None
-    if published or identified():
-        notify("launched")
-        return None, None
-    if admit_dispatch is not None:
-        admit_dispatch()
+    kwargs = dict(launch_kwargs or {})
+    job = UnlaunchedJob(
+        config,
+        job_id,
+        runner if runner is not None else _run_subprocess,
+        confirm_queued=confirm_queued,
+        record=record,
+        notify=notify,
+        client_abort=kwargs.pop("abort", None),
+    )
     try:
-        with sim_batch_observer.guard_attached_launch(check_allocation):
+        job.confirm_unstarted()
+        if admit_dispatch is not None:
+            admit_dispatch()
+        with sim_batch_observer.guard_attached_launch(job.check_allocation):
             observed = launch_single_job(
-                config, job_id, runner=runner, on_phase=gated, **(launch_kwargs or {})
+                config,
+                job_id,
+                runner=runner,
+                on_phase=job.on_phase,
+                abort=job.queued,
+                **kwargs,
             )
-    except _AllocationIdentified:
+    except AllocationIdentified:
         notify("launched")  # keep polling the original job; never launch it again
         return None, None
     launched_at = now()
@@ -338,7 +331,6 @@ def _refuse_beside_unfinished_job(
     be running. Only a terminal status lets the caller submit afresh."""
     from .sim_batch import (
         BATCH_SHARD_MANIFEST_CODE,
-        BATCH_TERMINAL_STATES,
         _read_status,
         _run_subprocess,
         report_job_uri,

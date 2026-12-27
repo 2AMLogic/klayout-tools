@@ -2859,12 +2859,12 @@ def _unescape_spef_name(name: str) -> str:
     (:func:`extract_spef._spef_name`'s own docstring: "Reading tools strip
     the backslashes back off, so the name an STA session matches against its
     own netlist is the unescaped one"). :func:`_spef_net_names` must apply
-    this before a recovered name is used as an OpenSTA ``get_nets``/Tcl
-    array-key value, or every name containing a SPEF-reserved character
-    (bus-index brackets, hierarchical-path slashes, ...) silently fails to
-    correlate against the design's real, unescaped net names (issue #1422:
-    measured ~51% vs. a true ~99.5% structural agreement on a real routed
-    design, split exactly along "name contains `[`/`]`/`/`")."""
+    this before a recovered name keys the Tcl array behind
+    :func:`_spef_net_check_lines`'s correlation check, or every name with a
+    SPEF-reserved character (bus-index brackets, hierarchical-path slashes,
+    ...) silently fails to correlate against the design's real, unescaped
+    net names (issue #1422: ~51% vs. a true ~99.5% structural agreement on
+    a real routed design, split exactly along "name contains `[`/`]`/`/`")."""
     return _SPEF_ESCAPED_CHAR_RE.sub(r"\1", name)
 
 
