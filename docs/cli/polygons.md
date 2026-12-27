@@ -216,7 +216,7 @@ With `--region` a `region_um: (left,bottom)-(right,top)` line follows
 | Exit code | Meaning                                                              |
 | --------- | --------------------------------------------------------------------- |
 | `0`       | Success — report written to stdout.                                   |
-| `1`       | The file is missing, unreadable or not a recognisable layout; the stream has no top cell or more than one and no `--top` was given; `--top` names no cell; a `--layer` is malformed or not carried by the stream; `--region` is malformed, has no area in micrometres, or rounds to zero width or height at the layout's database unit; `--max-polygons` or `--max-vertices` is negative. |
+| `1`       | The file is missing, unreadable or not a recognisable layout; the stream has no top cell or more than one and no `--top` was given; `--top` names no cell; a `--layer` is malformed or not carried by the stream; `--region` is malformed, has a non-finite edge, has no area in micrometres, exceeds the layout grid range, or rounds to zero width or height at the layout's database unit; `--max-polygons` or `--max-vertices` is negative. |
 | `2`       | Usage error (missing argument, a non-integer `--max-polygons`, bad `--format` value) — from argparse. |
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive

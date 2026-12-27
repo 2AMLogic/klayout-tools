@@ -14,6 +14,7 @@ import pytest
 from helpers.fill_rules_fixture import (
     FIN,
     NO_FILL,
+    docstring_examples,
     entry,
     gate_entry,
     reference_json,
@@ -22,7 +23,6 @@ from helpers.fill_rules_fixture import (
     split_entry,
     write,
 )
-from klayout_tools import fill_rules_file
 from klayout_tools.cli import main
 from klayout_tools.fill import FillError
 from klayout_tools.fill_rules_file import load_fill_rules
@@ -246,8 +246,8 @@ def test_a_fill_size_too_small_for_the_dbu_is_refused(tmp_path):
 
 
 def _docstring_json():
-    """The indented example in the ``fill_rules_file`` module docstring."""
-    return re.search(r"::\n\n((?:    .*\n)+)", fill_rules_file.__doc__).group(1)
+    """The first example in the ``fill_rules_file`` module docstring."""
+    return docstring_examples()[0]
 
 
 @pytest.mark.parametrize(

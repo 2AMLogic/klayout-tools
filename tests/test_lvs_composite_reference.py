@@ -27,6 +27,7 @@ from lvs_composite_support import (
     VERILOG,
     write_inputs,
 )
+from test_lvs_batch import _envelope
 from test_lvs_batch import fake as fake
 
 _SCHEMA = json.loads(
@@ -429,7 +430,7 @@ def test_rerun_resolves_composite_inputs_after_moving_checkout(tmp_path, monkeyp
 def _cli(capsys, *extra: str) -> tuple[int, dict]:
     rc = main(["lvs", "request.json", "--format", "json", *extra])
     captured = capsys.readouterr()
-    return rc, json.loads(captured.out if rc != 1 else captured.err)
+    return rc, json.loads(captured.out if rc != 1 else _envelope(captured.err))
 
 
 def test_batch_report_matches_local(tmp_path, monkeypatch, capsys, fake):

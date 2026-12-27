@@ -7,6 +7,8 @@ the tests, and no real process's data is in the repo. Layouts are built with
 - ``FIN`` (10/0) fills onto ``FIN_FILL`` (10/4), ``GATE`` (20/0) onto
   ``GATE_FILL`` (20/4). ``split_entry`` splits ``FIN`` over ``FIN_FILL`` and
   ``FIN_FILL2`` (10/5).
+- ``VIA`` (30/0) fills onto ``VIA_FILL`` (30/4): a via-like level between
+  the others for ``enclosed_by`` (issue #11066).
 - ``NO_FILL`` (90/5) is a keep-out marker layer a rule may name.
 - ``entry`` is a rule for ``FIN``: 1 x 1 um tiles that abut each other and
   the drawn shapes, unless overridden.
@@ -15,10 +17,12 @@ the tests, and no real process's data is in the repo. Layouts are built with
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import klayout.db as kdb
 
+from klayout_tools import fill_rules_file
 from klayout_tools.fill_rules import run_fill_rules
 
 DBU = 0.001
@@ -27,10 +31,13 @@ FIN_FILL = (10, 4)
 FIN_FILL2 = (10, 5)
 GATE = (20, 0)
 GATE_FILL = (20, 4)
+VIA = (30, 0)
+VIA_FILL = (30, 4)
 NO_FILL = (90, 5)
 MARK = (91, 0)
 WIRE = (30, 0)
 PRB = (235, 4)
+REFERENCE = Path(__file__).resolve().parents[2] / "docs" / "cli" / "fill.md"
 
 
 def box(x0, y0, x1, y1):
@@ -130,9 +137,28 @@ def gate_entry(**overrides):
     return entry(layer=list(GATE), fill_layer=list(GATE_FILL), **overrides)
 
 
+def via_entry(**overrides):
+    """A rule for the via-like level (see the module docstring)."""
+    return entry(layer=list(VIA), fill_layer=list(VIA_FILL), **overrides)
+
+
 def split_entry(**overrides):
     """A rule for the fin layer over its two fill layers."""
     return entry(fill_layer=[list(FIN_FILL), list(FIN_FILL2)], **overrides)
+
+
+def reference_json(heading):
+    """The first ``json`` block under ``heading`` in ``docs/cli/fill.md``."""
+    section = REFERENCE.read_text(encoding="utf-8").split(f"\n{heading}\n", 1)[1]
+    return section.split("\n```json\n", 1)[1].split("\n```\n", 1)[0]
+
+
+def docstring_examples():
+    """The indented ``::`` examples in the ``fill_rules_file`` docstring."""
+    return [
+        matched.group(1)
+        for matched in re.finditer(r"::\n\n((?:    .*\n)+)", fill_rules_file.__doc__)
+    ]
 
 
 def rules(tmp_path, *entries, text=None):
@@ -161,10 +187,3 @@ def stepped(x0, y0, x1, y1, size, step):
             x += step
         y += step
     return out
-
-
-def reference_json(heading):
-    """The first ``json`` block under ``heading`` in ``docs/cli/fill.md``."""
-    reference = Path(__file__).resolve().parents[2] / "docs" / "cli" / "fill.md"
-    section = reference.read_text(encoding="utf-8").split(f"\n{heading}\n", 1)[1]
-    return section.split("\n```json\n", 1)[1].split("\n```\n", 1)[0]

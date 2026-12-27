@@ -1,7 +1,8 @@
 """``klt fill --rules``: the per-layer minimum and maximum density (issue
-#10983). Every tile counts its clipped area in each window it overlaps, so
-the edge-crossing tests use 4 x 4 um tiles over 5 um windows. The process is
-invented (``tests/helpers/fill_rules_fixture.py``).
+#10983), and how ``enclosed_by`` limits them (issue #11066). Every tile
+counts its clipped area in each window it overlaps, so the edge-crossing
+tests use 4 x 4 um tiles over 5 um windows. The process is invented
+(``tests/helpers/fill_rules_fixture.py``).
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from helpers.fill_rules_fixture import (
     FIN_FILL,
     FIN_FILL2,
     NO_FILL,
+    VIA_FILL,
     corners,
     density,
     entry,
@@ -23,6 +25,7 @@ from helpers.fill_rules_fixture import (
     rules,
     run,
     split_entry,
+    via_entry,
     write,
 )
 
@@ -142,6 +145,75 @@ def test_misses_are_listed_per_layer_by_window_and_limit(tmp_path):
     assert (gate["misses"], gate["target_reached"]) == ([], True)
 
 
+def _left_half(tmp_path, enclosed=True, **limits):
+    """A 10 x 10 um extent of four 5 um windows whose left half a producer
+    fills, and an entry of 1 um tiles that must (``enclosed``) lie inside
+    that fill; ``(the entry's report, the output path)``."""
+    src = write(tmp_path / "in.gds", [(NO_FILL, (5, 0, 10, 10))])
+    producer = via_entry(fill_size_um=5, exclude_layers=[list(NO_FILL)])
+    group = {"fill_layer": list(VIA_FILL), "margin_um": 0}
+    dependent = entry(
+        layer=[40, 0],
+        fill_layer=[40, 4],
+        enclosed_by=[group] if enclosed else [],
+        **limits,
+    )
+    path = rules(tmp_path, producer, dependent)
+    out = tmp_path / "out.gds"
+    report = run(src, path, out, extent_um=(0, 0, 10, 10), window_um=5)
+    return report["layers"][1], out
+
+
+def test_a_window_enclosure_leaves_short_of_the_minimum_is_a_miss(tmp_path):
+    """Only the left windows hold candidates, so the right ones stay empty:
+    each is reported, and the refused tiles add no density."""
+    e, out = _left_half(tmp_path, min_density=0.5)
+
+    fill, _ = fill_in(out, (40, 4))
+    assert corners(out, VIA_FILL) == [(0, 0, 5, 5), (0, 5, 5, 10)]
+    assert e["fill_shape_count"] == 26
+    assert (fill & region(5, 0, 10, 10)).is_empty()
+    assert e["density_after"] == {"min": 0.0, "max": 0.52, "mean": 0.26}
+    assert e["misses"] == [
+        miss((5, 0, 10, 5), "min", 0.0, 5),
+        miss((5, 5, 10, 10), "min", 0.0, 5),
+    ]
+    assert e["target_reached"] is False
+
+    free, _ = _left_half(tmp_path, enclosed=False, min_density=0.5)
+    assert (free["fill_shape_count"], free["misses"], free["target_reached"]) == (
+        52,
+        [],
+        True,
+    )
+
+
+def test_enclosed_fill_respects_the_maximum_and_adds_no_density_outside(tmp_path):
+    e, out = _left_half(tmp_path, max_density=0.3)
+
+    fill, _ = fill_in(out, (40, 4))
+    assert e["fill_shape_count"] == 14
+    covered = [density(fill, x, y, x + 5, y + 5) for y in (0, 5) for x in (0, 5)]
+    assert covered == pytest.approx([0.28, 0.0, 0.28, 0.0])
+    assert e["density_after"] == {"min": 0.0, "max": 0.28, "mean": 0.14}
+    assert (e["misses"], e["target_reached"]) == ([], True)
+
+
+def test_enclosed_fill_stops_at_the_minimum_inside_and_misses_it_outside(tmp_path):
+    e, out = _left_half(tmp_path, min_density=0.2, max_density=0.3)
+
+    fill, _ = fill_in(out, (40, 4))
+    assert e["fill_shape_count"] == 10
+    covered = [density(fill, x, y, x + 5, y + 5) for y in (0, 5) for x in (0, 5)]
+    assert covered == pytest.approx([0.2, 0.0, 0.2, 0.0])
+    assert e["density_after"] == {"min": 0.0, "max": 0.2, "mean": 0.1}
+    assert e["misses"] == [
+        miss((5, 0, 10, 5), "min", 0.0, 5),
+        miss((5, 5, 10, 10), "min", 0.0, 5),
+    ]
+    assert e["target_reached"] is False
+
+
 def test_fill_on_the_second_destination_counts_toward_the_maximum(tmp_path):
     """The window measures both destinations: 4 um^2 already on 10/5 leave
     room for 3 tiles where the empty window took 7."""
@@ -201,3 +273,28 @@ def test_fill_on_the_second_destination_alone_can_reach_the_minimum(tmp_path):
     assert (fill_in(out, FIN_FILL)[0] & region(0, 0, 5, 5)).is_empty()
     assert (0, 0, 5, 1.5) in corners(out, FIN_FILL2)
     assert ((_both(out) - region(0, 0, 5, 1.5)) & region(0, 0, 5, 5)).is_empty()
+
+
+def test_stepped_limits_on_fill_enclosed_by_a_summed_minimum_producer(tmp_path):
+    src = write(tmp_path / "in.gds")
+    path = rules(
+        tmp_path,
+        via_entry(
+            enclosed_by=[{"fill_layer": list(FIN_FILL2), "margin_um": 0}],
+            min_density=0.25,
+            max_density=0.5,
+            max_window_um=2,
+            max_step_um=1,
+        ),
+        split_entry(sum_min_density={"layers": [[50, 0]], "min": 0.5}),
+    )
+    out = tmp_path / "out.gds"
+
+    via, fin = run(src, path, out, extent_um=(0, 0, 4, 4), window_um=4)["layers"]
+
+    assert (via["layer"], fin["layer"]) == ("30/0", "10/0")
+    assert fin["target_reached"] is True
+    assert via["target_reached"] is False
+    assert via["misses"] == [miss((0, 0, 4, 4), "min", 0.1875, 4)]
+    assert fin["fill_counts"] == {"10/4": 4, "10/5": 4}
+    assert corners(out, VIA_FILL) == [(1, 0, 2, 1), (1, 1, 2, 2), (3, 0, 4, 1)]

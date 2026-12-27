@@ -19,44 +19,25 @@ that layer's own values, so a process without a built-in table
       ]
     }
 
-Per entry (``docs/cli/fill.md`` is the reference):
+See ``docs/cli/fill.md`` for the rule keys and their constraints. An enclosure
+group names one fill layer of another entry, whose fill and the group's drawn
+layers must enclose each candidate by the stated margin. The producer runs
+first and must be selected when using ``--layers``::
 
-- ``layer`` / ``fill_layer`` -- ``[layer, datatype]`` pairs. ``spacing_um``
-  and ``fill_size_um`` are required; a size or a gap may be a number or an
-  ``[x, y]`` pair, so the fill is a rectangle of width ``x`` and length
-  ``y``. ``fill_gap_um`` defaults to ``spacing_um``.
-- ``grid_um`` -- optional ``[x, y]`` alignment pitch: the rectangles then sit
-  on lattice points ``i*x, j*y`` counted from the layout origin, so they line
-  up with a regular gate or fin pattern. Without it the lattice starts at the
-  free area's lower-left corner, as the built-in fill does. A pitch must be at
-  least the rectangle plus its gap on that axis, as written and again after
-  each is rounded to the layout's database unit (``fill_rules.py``).
-- ``exclude_layers`` -- keep-out marker layers: this drawing layer's fill
-  never enters their shapes (as gf180mcu's ``NDMY`` / ``PMNDMY`` do).
-- ``min_density`` / ``max_density`` -- optional density targets per window,
-  in ``(0, 1]``, with the minimum not above the maximum.
-- ``min_window_um`` / ``min_step_um`` / ``max_window_um`` / ``max_step_um`` --
-  the window of each limit and how far it moves between checks, in um.
-  Unset, a limit uses ``--window``, unstepped; a step is not above its window
-  and each needs the limit it qualifies.
-- ``exempt_layers`` -- marker layers whose shapes excuse the windows that
-  touch them from every limit of the entry (fill may still go there).
-- ``sum_min_density`` -- ``{"layers": [[l, d], ...], "min": f}``: a minimum
-  on the summed density of those layers and this one, over the minimum's
-  windows. The layers are not this entry's own ``layer`` or ``fill_layer``.
+    {
+      "layers": [
+        {"layer": [3, 0], "fill_layer": [3, 4], "spacing_um": 0.5,
+         "fill_size_um": [0.3, 0.3], "fill_gap_um": 0.4,
+         "enclosed_by": [{"fill_layer": [1, 4], "margin_um": 0.07}]},
+        {"layer": [1, 0], "fill_layer": [1, 4], "spacing_um": 0.5,
+         "fill_size_um": [1.1, 1.1], "fill_gap_um": 0.6}
+      ]
+    }
 
-``fill_layer`` may instead name two layers, as a list of two pairs
-(``[[10, 4], [10, 5]]``): the level's fill is then split over the two
-destinations, which ``fill_rules.py`` assigns lattice column by lattice
-column (``docs/cli/fill.md``).
-
-Across entries, a drawing layer is named once, and each of an entry's fill
-layers is that entry's alone: no other entry may name it as its ``fill_layer``,
-``layer``, keep-out layer, exempt layer or in a ``sum_min_density``. One entry
-may not name the same fill destination twice.
-
-Every other key, a missing required one, or a value of the wrong shape is
-refused. ``fill_rules.py`` applies the rules; this module only reads them.
+The via entry is filled after the metal one it names, although the file
+lists it first. Every other key, a missing required one, or a value of the
+wrong shape is refused. ``fill_rules.py`` applies the rules; this module
+only reads them.
 """
 
 from __future__ import annotations
@@ -68,6 +49,8 @@ from typing import Any
 
 from ._jsonnum import is_int, is_number
 from .fill import FillError, _finite_positive
+from .fill_rules_order import check_dependencies
+from .fill_rules_order import fill_order as fill_order
 
 #: Largest layer number and datatype a GDSII or OASIS stream carries.
 MAX_LAYER = 65535
@@ -79,6 +62,7 @@ _OPTIONAL = (
     "exclude_layers",
     "min_density",
     "max_density",
+    "enclosed_by",
     "min_window_um",
     "min_step_um",
     "max_window_um",
@@ -86,6 +70,19 @@ _OPTIONAL = (
     "exempt_layers",
     "sum_min_density",
 )
+_GROUP_KEYS = ("fill_layer", "drawn_layers", "margin_um")
+
+
+@dataclass(frozen=True)
+class EnclosureGroup:
+    """One ``enclosed_by`` group of an entry: the fill of its producer (what
+    the input already holds on that layer and what the producer places in the
+    same run) together with the group's drawn layers, which must enclose the
+    entry's fill by ``margin_um``."""
+
+    fill_layer: tuple[int, int]
+    drawn_layers: tuple[tuple[int, int], ...]
+    margin_um: float
 
 
 @dataclass(frozen=True)
@@ -116,6 +113,7 @@ class FillRule:
     max_step_um: float | None
     exempt_layers: tuple[tuple[int, int], ...]
     sum_min: SummedMinimum | None
+    enclosed_by: tuple[EnclosureGroup, ...] = ()
 
     @property
     def name(self) -> str:
@@ -166,13 +164,14 @@ def parse_fill_rules(data: Any) -> list[FillRule]:
             raise FillError(f"--rules names drawing layer {rule.name} twice")
         seen.add(rule.layer)
     _check_fill_layers(rules)
+    check_dependencies(rules)
     return rules
 
 
 def _check_fill_layers(rules: list[FillRule]) -> None:
-    """No entry names another entry's fill layer, in any role. Each entry is
-    filled from the input layout alone, so it would not see the fill the other
-    one adds: it could pass a maximum, or enter that fill."""
+    """Each destination has one owner. References to another rule's fill
+    destination are allowed only as enclosure producers. A summed minimum
+    refers to drawing layers, whose rules identify their fill destinations."""
     writers: dict[tuple[int, int], int] = {}
     for index, rule in enumerate(rules):
         for fill_layer in rule.fill_layers:
@@ -191,6 +190,11 @@ def _check_fill_layers(rules: list[FillRule]) -> None:
             read += [
                 (f"sum_min_density.layers[{i}]", m)
                 for i, m in enumerate(rule.sum_min.layers)
+            ]
+        for gi, group in enumerate(rule.enclosed_by):
+            read += [
+                (f"enclosed_by[{gi}].drawn_layers[{i}]", m)
+                for i, m in enumerate(group.drawn_layers)
             ]
         for key, (layer, datatype) in read:
             writer = writers.get((layer, datatype), index)
@@ -274,6 +278,7 @@ def _parse_rule(entry: Any, where: str) -> FillRule:
         max_step_um=windows["max"][1],
         exempt_layers=exempt,
         sum_min=sum_min,
+        enclosed_by=_enclosures(entry.get("enclosed_by", []), where),
     )
 
 
@@ -405,8 +410,7 @@ def _fill_layers(value: Any, where: str) -> tuple[tuple[int, int], ...]:
 
 
 def _layers(value: Any, where: str, name: str) -> tuple[tuple[int, int], ...]:
-    """``exclude_layers`` / ``exempt_layers`` / a sum's ``layers``: an array
-    of ``[layer, datatype]`` pairs."""
+    """Parse an array of ``[layer, datatype]`` pairs."""
     if not isinstance(value, list):
         raise FillError(
             f"--rules {where}: {name} must be an array of "
@@ -414,6 +418,40 @@ def _layers(value: Any, where: str, name: str) -> tuple[tuple[int, int], ...]:
         )
     return tuple(
         _layer(marker, where, f"{name}[{index}]") for index, marker in enumerate(value)
+    )
+
+
+def _enclosures(value: Any, where: str) -> tuple[EnclosureGroup, ...]:
+    """``enclosed_by``: an array of groups, each a JSON object naming another
+    entry's fill layer and the margin to keep inside it."""
+    if not isinstance(value, list):
+        raise FillError(
+            f"--rules {where}: enclosed_by must be an array of groups, got {value!r}"
+        )
+    return tuple(_group(group, where, index) for index, group in enumerate(value))
+
+
+def _group(value: Any, where: str, index: int) -> EnclosureGroup:
+    label = f"--rules {where}: enclosed_by[{index}]"
+    if not isinstance(value, dict):
+        raise FillError(f"{label} must be a JSON object, got {value!r}")
+    _refuse_unknown(value, label, set(_GROUP_KEYS))
+    missing = [key for key in ("fill_layer", "margin_um") if key not in value]
+    if missing:
+        raise FillError(f"{label}: missing {', '.join(missing)}")
+    return EnclosureGroup(
+        fill_layer=_layer(
+            value["fill_layer"], where, f"enclosed_by[{index}].fill_layer"
+        ),
+        drawn_layers=_layers(
+            value.get("drawn_layers", []), where, f"enclosed_by[{index}].drawn_layers"
+        ),
+        margin_um=_number(
+            value["margin_um"],
+            where,
+            f"enclosed_by[{index}].margin_um",
+            allow_zero=True,
+        ),
     )
 
 

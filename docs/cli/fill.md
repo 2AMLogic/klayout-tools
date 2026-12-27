@@ -109,6 +109,7 @@ given. A small file:
 | `max_window_um`, `max_step_um` | no | the same for the maximum |
 | `exempt_layers` | no | marker layers, `[[layer, datatype], ...]`; a window that touches their shapes is held to no limit ([below](#exempt-regions)) |
 | `sum_min_density` | no | `{"layers": [[layer, datatype], ...], "min": f}`: a minimum on the summed density of those layers and this one ([below](#a-minimum-over-a-sum-of-layers)) |
+| `enclosed_by` | no | groups of other layers' fill this entry's fill must lie inside, by a margin ([below](#enclosure)) |
 
 - A size or a gap may be `[x, y]`, so the fill is a rectangle: a process with
   long, thin fill uses `[0.05, 0.30]` where a square would do.
@@ -121,12 +122,13 @@ given. A small file:
   written. Without a grid the lattice starts at the lower-left corner of the
   free area (the bounding box of what the blockers, `--exclude` boxes and
   keep-out layers leave of the boundary), as the built-in fill's does.
-- Each fill destination belongs to one entry. Other entries cannot name it
-  as a drawing layer, a fill destination, a keep-out or exempt layer, or a
-  layer in a summed minimum. An entry may put fill on its own drawing layer.
+- Each fill destination belongs to one entry. Other entries may name
+  it only as the fill layer of an enclosure group. An entry may put
+  fill on its own drawing layer.
 - `--exclude` boxes and `--top` apply as above. `--layers` is optional here:
   it narrows the run to those drawing layers of the file, and a layer the
-  file does not map exits `1`.
+  file does not map exits `1`. With `enclosed_by` it must also include every
+  entry whose fill a selected entry must lie inside ([below](#enclosure)).
 - `--spacing`, `--fill-size`, `--fill-gap` and `--target-density` are refused
   with `--rules`: each would apply to every layer, where the file gives each
   layer its own. `--window` (default 100 um) stays a command-line value: it
@@ -183,12 +185,62 @@ site then produces one shape on one of the two destinations:
 - **Validation.** A list of two pairs is the only other form: one pair or
   three in the list exits `1`, and so does a pair named twice in one entry.
   Each destination obeys the ownership rule above on its own: no other
-  entry may name it.
+  entry may name it, except in an [`enclosed_by`](#enclosure) group.
 - **Report.** `fill_layer` is the list of the two `"l/d"` names, in file
   order, `fill_shape_count` the number of new shapes on both together, and
   `fill_counts` the new shapes per destination, zero included; the counts
   sum to `fill_shape_count`. The text table names both destinations and,
   after the total, the count on each, in the same order.
+
+### Enclosure
+
+Each entry's fill lands on its own lattice, so by default nothing ties one
+layer's fill to where another's landed. `enclosed_by` makes an entry's fill
+follow another's: a fill rectangle is placed only where it lies inside every
+group of the list, by that group's `margin_um`. A via-like layer whose fill
+must sit under fill on the metal levels above and below it is written as:
+
+```json
+{
+  "layer": [3, 0], "fill_layer": [3, 4], "spacing_um": 0.5,
+  "fill_size_um": [0.3, 0.3], "fill_gap_um": 0.4, "grid_um": [0.7, 0.7],
+  "enclosed_by": [
+    {"fill_layer": [1, 4], "drawn_layers": [[1, 0]], "margin_um": 0.07},
+    {"fill_layer": [2, 4], "margin_um": 0.07}
+  ]
+}
+```
+
+| Group key | Required | Meaning |
+|---|---|---|
+| `fill_layer` | yes | one `[layer, datatype]` pair that another entry names as its `fill_layer`: the fill already on it in the input and the fill that entry places on it in this run, together |
+| `drawn_layers` | no | drawn layers `[[layer, datatype], ...]` whose shapes count with that fill |
+| `margin_um` | yes | how far inside the group's union the rectangle must lie, `>= 0` |
+
+- A group is the union of its fill layer's shapes and its drawn layers,
+  merged first, so abutting pieces enclose together. A rectangle qualifies
+  when it lies wholly inside the union, at least `margin_um` from the
+  union's outline. The distance is Euclidean, on sloped edges and at inside
+  corners alike, and is compared exactly: the margin is not rounded to
+  database units, nor is a point where sloped edges of two shapes cross. A
+  rectangle exactly at the margin is kept. If no rectangle can keep the
+  margin, the dependent places no fill.
+- Enclosure filters the sites of the entry's own lattice; it moves nothing.
+  Spacing, `fill_gap_um`, `grid_um`, keep-outs, `--exclude` and the density
+  limits all still apply. A rectangle refused by enclosure adds no density,
+  so a window left below `min_density` is reported in `misses` as before.
+- Every entry a group names is filled before the entry that names it, in
+  whatever order the file lists them. Reversing the file changes neither
+  layer's geometry, and the report's rows follow the file order.
+- `--layers` must include every entry a selected entry names; a selection
+  that leaves one out exits `1` and writes nothing. A selection that leaves
+  out the dependent fills the producer on its own, as any other entry.
+- With [two fill layers](#two-fill-layers), a dependent's refused sites are
+  dropped before the rest are shared out, so a kept site goes to the
+  destination of its lattice column. A group naming a producer that has two
+  takes only the destination it names, not the level's fill on both: two
+  groups require a rectangle to lie inside each destination separately, and
+  `drawn_layers` may not name the other one.
 
 ### Minimum and maximum density
 
@@ -245,8 +297,13 @@ moved in steps. `min_window_um` / `max_window_um` set each limit's window and
   `1`: in the file, or at run time when the window is `--window`.
 - A tile counts its clipped area in every window of every limit it lies in,
   the minimum's as much as the maximum's. It goes in only if no maximum
-  window would be passed and some minimum window still lacks the minimum. The
-  same cap applies in each held stepped window.
+  window would be passed. With a minimum, the tile must also serve a
+  window still below its target. The same cap applies in each held stepped
+  window. Checks preserve half a
+  database unit squared. Along sloped edges, adding a tile can change the
+  rounded polygon union. The maximum is checked against that union, and if
+  a minimum remains short, sites refused by the additive estimate can be
+  checked against it as well.
 - `misses` is additive, one entry per window and limit it fails. Where the
   limits share their windows it follows the windows, a window's minimum
   before its maximum; a maximum with windows of its own follows, over those.
@@ -300,7 +357,8 @@ it on the entry that receives the extra fill:
 - The extra fill goes on this entry's own `fill_layer`, under its own
   spacing, keep-out layers and maximum. If it names two destinations, the
   usual alternating-column assignment applies.
-- Entries with a summed minimum are filled after the others, in file order.
+- Enclosure producers run before their dependents. Among entries ready to
+  run, those without a summed minimum go first. Ties follow file order.
   Placement counts all fill added so far. The report measures the summed
   minimum after every entry has placed its fill.
 - The sum is checked over the entry's minimum windows, with its
@@ -329,9 +387,10 @@ shapes per fill layer, keyed by `"l/d"`), `spacing_um`,
 `null`), `exclude_layers`, `min_density` and `max_density` (`null` when
 unset), the window and step of each limit (`min_window_um`, `min_step_um`,
 `max_window_um`, `max_step_um`: the entry's own, else `--window` stepping by
-its own size), `exempt_layers`, `sum_min_density` (`null` when unset) and
-`misses`. The window and step keys hold the values as requested; each miss
-carries the ones that were checked:
+its own size), `exempt_layers`, `sum_min_density` (`null` when unset),
+`enclosed_by` (one `{fill_layer, drawn_layers, margin_um}` object per
+group, `[]` without one), and `misses`. The window and step keys hold the
+requested values. Each miss reports the values applied to that check.
 
 ```json
 {
@@ -355,6 +414,7 @@ carries the ones that were checked:
   "max_step_um": 5.0,
   "exempt_layers": [],
   "sum_min_density": null,
+  "enclosed_by": [],
   "misses": [
     {"window_um": {"left": 0.0, "bottom": 0.0, "right": 5.0, "top": 5.0,
                    "width": 5.0, "height": 5.0},
@@ -383,6 +443,8 @@ every window of that tiling, exempt or not.
 
 For a rule with two fill layers, `fill_layer` lists both names in file order
 and `fill_counts` reports the count for each ([above](#two-fill-layers)).
+With `enclosed_by`, each group reports its `fill_layer` and `drawn_layers`
+as `layer/datatype` strings, along with its `margin_um`.
 
 ## Errors
 
@@ -393,7 +455,8 @@ Exit `1` with the shared error envelope on stderr, nothing written:
   of the wrong shape, a `fill_layer` that is neither a pair nor a list of two
   pairs or that names one pair twice, a pitch too small for its rectangle, a
   density outside `(0, 1]`, a minimum above the maximum, a drawing layer
-  named twice, or an entry's fill layer named by another entry, in any role.
+  named twice, or an entry's fill layer named by another entry, outside an enclosure group's
+  `fill_layer`.
   A window or step key needs the limit it qualifies. A step must fit its
   window, and exempt layers need at least one limit. A summed minimum needs
   a nonempty list of distinct layers and a minimum. Naming the entry's own
@@ -403,6 +466,15 @@ Exit `1` with the shared error envelope on stderr, nothing written:
   the layer: `--rules layers[0]: missing fill_size_um`.
 - a window or step too small for the layout's database unit, or a step
   larger than its effective command-line window.
+- a malformed `enclosed_by` group (not an object, an unknown key, a missing
+  `fill_layer` or `margin_um`, a negative margin, a layer of the wrong
+  shape), a `fill_layer` that no entry fills or that is the entry's own, a
+  group's `drawn_layers` naming another entry's `fill_layer`, or a cycle of
+  entries enclosing each other's fill: `--rules layers[1]: enclosed_by[0]
+  fill_layer 3/4 is no entry's fill_layer`. Also checked over the whole file.
+- `--layers` leaving out an entry whose fill a selected entry must lie
+  inside: `--layers omits 1/0, whose fill on 1/4 must enclose the fill of
+  3/0 (enclosed_by[0])`.
 - a `grid_um` that loses the gap at the layout's database unit
   ([above](#rules-file)). This needs the layout, so only the rules the run
   fills are checked: `--rules layer 1/0: grid_um[0] 0.1025 rounds to 102

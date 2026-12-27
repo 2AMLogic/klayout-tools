@@ -17,12 +17,13 @@ from helpers.fill_rules_fixture import (
     write,
 )
 from klayout_tools.cli import main
+from klayout_tools.fill_windows import Tiling
 
 
-def _shapes(path, *shapes):
+def _shapes(path, *shapes, dbu=DBU):
     """Write (layer, vertices) pairs in database units."""
     layout = kdb.Layout()
-    layout.dbu = DBU
+    layout.dbu = dbu
     top = layout.create_cell("TOP")
     for lay, points in shapes:
         polygon = kdb.Polygon([kdb.Point(*point) for point in points])
@@ -42,6 +43,76 @@ def _area2(path, layers, window):
             level.insert(layout.top_cell().begin_shapes_rec(index))
     level.merge()
     return sum(p.area2() for p in (level & kdb.Region(window)).each_merged())
+
+
+def test_a_cap_rechecks_the_only_site_that_can_meet_a_minimum(tmp_path):
+    src = _shapes(tmp_path / "in.gds", (FIN, [(19, 15), (21, 27), (19, 27)]))
+    path = rules(
+        tmp_path,
+        entry(
+            fill_size_um=DBU,
+            grid_um=[0.020, 0.020],
+            min_density=0.032,
+            max_density=0.11,
+            max_window_um=0.010,
+            max_step_um=0.005,
+        ),
+    )
+    out = tmp_path / "out.gds"
+
+    [e] = run(src, path, out, extent_um=(0.019, 0.015, 0.039, 0.035), window_um=0.020)[
+        "layers"
+    ]
+
+    assert (e["fill_shape_count"], e["misses"], e["target_reached"]) == (1, [], True)
+    assert _area2(out, [FIN_FILL], kdb.Box(20, 20, 21, 21)) == 2
+    assert _area2(out, [FIN, FIN_FILL], kdb.Box(19, 15, 39, 35)) == 27
+    for x in range(19, 39, 5):
+        for y in range(15, 35, 5):
+            win = kdb.Box(x, y, min(x + 10, 39), min(y + 10, 35))
+            assert 100 * _area2(out, [FIN, FIN_FILL], win) <= 22 * win.area()
+
+
+@pytest.mark.parametrize("extra", [0, 1], ids=["at_cap", "above_cap"])
+def test_a_large_window_preserves_one_dbu2_at_the_cap(tmp_path, extra):
+    dbu, size = 0.0001, 200_000_000
+    left, right = 1, size // 2 + 1
+    drawing = [(left, 0), (right, 0), (right, size), (left, size)]
+    shapes = [(FIN, drawing)]
+    if extra:
+        shapes.append(
+            (FIN, [(right + 1, 0), (right + 2, 0), (right + 2, 1), (right + 1, 1)])
+        )
+    src = _shapes(tmp_path / "in.gds", *shapes, dbu=dbu)
+    path = rules(
+        tmp_path,
+        entry(
+            fill_size_um=dbu,
+            grid_um=[20_000, 20_000],
+            max_density=0.5,
+            max_step_um=10_000,
+        ),
+    )
+    out = tmp_path / "out.gds"
+
+    [e] = run(src, path, out, extent_um=(0, 0, 20_000, 20_000), window_um=20_000)[
+        "layers"
+    ]
+
+    assert e["fill_shape_count"] == 0
+    assert (
+        _area2(out, [FIN, FIN_FILL], kdb.Box(0, 0, size, size)) == size**2 + 2 * extra
+    )
+    assert e["target_reached"] is (extra == 0)
+    assert [m["missed"] for m in e["misses"]] == ["max"] * extra
+
+
+def test_a_window_area_can_exceed_klayouts_signed_area2_range():
+    half = 1_075_000_000
+    bounds = kdb.Region(kdb.Box(-half, -half, half, half))
+    tiling = Tiling(kdb, bounds, 2 * half, 2 * half)
+
+    assert tiling.areas == tiling.covered(bounds) == [2 * (2 * half) ** 2]
 
 
 @pytest.mark.parametrize(("cap", "tiles"), [(0.08, 0), (0.085, 1)])

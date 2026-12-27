@@ -1,37 +1,9 @@
-"""``klt fill --rules``: fill any process from the rules file the user gives.
+"""Place user-defined fill and measure the final geometry for ``klt fill --rules``.
 
-Each rule of the file (:mod:`fill_rules_file`) names a drawing layer, its fill
-layer and that layer's own spacing, fill rectangle, alignment grid, keep-out
-layers and density limits. Everything else is the built-in fill's (``fill.py``):
-blockers are the drawn shapes and any fill already on the fill layer, free
-area is the boundary minus the blockers, the exclusion boxes and the rule's
-keep-out layers, and fill goes into the top cell.
-
-With ``min_density`` / ``max_density`` a window is filled until it reaches the
-minimum and never past the maximum, counting every tile's clipped area in
-each window it overlaps: a tile that crosses a window edge is one tile for
-all of them, refused if any would exceed the maximum. Each limit has its own
-windows: ``--window``, or the entry's ``min_window_um`` / ``max_window_um``
-moved by a step, starting at the boundary's lower-left corner and clipped
-where they overhang it. A window that touches one of the entry's
-``exempt_layers`` is held to none of its limits. A ``sum_min_density`` is a
-minimum over the entry's own density plus that of other layers, fill added in
-this run included. Its fill goes to the entry's own destinations. Entries
-with summed minimums run last, in file order. Exempt and keep-out markers are
-read from the input. Afterwards a window whose final geometry is below a
-minimum or above the maximum is listed in that layer's ``misses``. The
-built-in path keeps its own selection and accounting, which this module does
-not touch.
-
-A rule with two fill layers splits its level's fill over the two
-destinations: the sites are selected once, over the drawing geometry and the
-fill already on either destination, and the lattice columns then alternate
-between them (an even column goes to the first, an odd one to the second),
-so every tile keeps the rule's gap from every other, whichever destination
-each goes to.
-
-Not a sign-off density check either (see ``fill.py``). Headless invariant:
-only ``klayout.db`` (``Region`` booleans) is used.
+Each entry supplies its drawing and fill layers, spacing, lattice, keep-outs
+and density limits. Enclosure groups filter sites against input geometry and
+fill from their producers. Window limits are evaluated by ``fill_windows``.
+The report follows file order and summed minima include fill from all rules.
 """
 
 from __future__ import annotations
@@ -51,7 +23,9 @@ from .fill import (
     _require_safe_output,
     _write_fill,
 )
+from .fill_rules_enclosure import enclosed_candidates
 from .fill_rules_file import FillRule, load_fill_rules
+from .fill_rules_order import check_producers, fill_order
 from .fill_windows import Limit, Tiling, Tilings, choose_fill
 
 
@@ -69,7 +43,7 @@ class _Placement(NamedTuple):
     """Boxes by destination and the level geometry used for the final report."""
 
     split: list[list[Any]]
-    before: list[float]
+    before: list[int]
     after: Any
     limits: list[Limit]
 
@@ -87,7 +61,9 @@ def run_fill_rules(
 ) -> dict[str, Any]:
     """Fill every rule of ``rules_path`` and write the result to
     ``output_path`` (the input file is never modified). ``layers`` narrows
-    the run to those drawing layers of the file. Returns a dict::
+    the run to those drawing layers of the file, and must then include every
+    entry whose fill a chosen entry's ``enclosed_by`` names. Returns a
+    dict::
 
         {
             "schema_version": 1, "file": ..., "output": ..., "pdk": None,
@@ -108,6 +84,8 @@ def run_fill_rules(
                  "max_window_um": f, "max_step_um": f,
                  "exempt_layers": ["l/d", ...],
                  "sum_min_density": {"layers": ["l/d", ...], "min": f} | None,
+                 "enclosed_by": [{"fill_layer": "l/d", "drawn_layers": ["l/d"],
+                                  "margin_um": f}],
                  "misses": [{"window_um": {"left","bottom","right","top",
                                             "width","height"},
                              "applied_window_um": f, "applied_step_um": f,
@@ -129,13 +107,18 @@ def run_fill_rules(
     layer with no density limit, else ``False`` when it has a miss. The output
     is refused when its name selects Magic output or when it names the input,
     exactly as :func:`~klayout_tools.fill.run_fill` refuses it.
+    An entry with ``enclosed_by`` gets fill only inside every group
+    by its margin. The report follows the rules file's order.
 
     Raises :class:`~klayout_tools.fill.FillError` for a malformed or
-    incomplete rules file, a ``layers`` entry the file does not map, a bad
-    boundary or an unreadable layout.
+    incomplete rules file, a ``layers`` entry the file does not map or one
+    that leaves out a needed producer, a bad boundary or an unreadable
+    layout.
     """
-    in_file = {rule.layer: rule for rule in load_fill_rules(rules_path)}
-    rules = _chosen_rules(list(in_file.values()), layers)
+    entries = load_fill_rules(rules_path)
+    in_file = {rule.layer: rule for rule in entries}
+    rules = _chosen_rules(entries, layers)
+    check_producers(entries, rules)
     window = _finite_positive(window_um, "--window")
     _require_safe_output(layout_path, output_path)
 
@@ -159,15 +142,27 @@ def run_fill_rules(
                 region.insert(top_cell.begin_shapes_rec(index))
         return region
 
+    needed = {group.fill_layer for rule in rules for group in rule.enclosed_by}
+    placed_fill: dict[tuple[int, int], Any] = {}
     new_shapes: list[tuple[tuple[int, int], list[Any]]] = []
-    # An entry with a summed minimum goes after the others, in file order, so
-    # that it sees the fill they add.
-    for rule in sorted(rules, key=lambda r: r.sum_min is not None):
+    for rule in fill_order(rules):
         placed = _fill_rule(
-            kdb, layout, top_cell, rule, bounds, excluded, tilings, dbu, coverage
+            kdb,
+            layout,
+            top_cell,
+            rule,
+            bounds,
+            excluded,
+            tilings,
+            dbu,
+            coverage,
+            placed_fill,
         )
         placements[rule.layer] = placed
-        new_shapes.extend(zip(rule.fill_layers, placed.split, strict=True))
+        for layer, boxes in zip(rule.fill_layers, placed.split, strict=True):
+            new_shapes.append((layer, boxes))
+            if layer in needed:
+                placed_fill[layer] = _region(kdb, boxes)
 
     reports = [
         _entry(rule, placements[rule.layer], tilings, coverage) for rule in rules
@@ -219,6 +214,7 @@ def _fill_rule(
     tilings: Tilings,
     dbu: float,
     coverage: Callable[[tuple[int, int]], Any],
+    placed_fill: dict[tuple[int, int], Any],
 ) -> _Placement:
     """Choose sites against the current layout and group them by destination."""
     source = coverage(rule.layer)
@@ -253,6 +249,10 @@ def _fill_rule(
         )
     dims = _dims(rule, dbu)
     cands = _candidates(kdb, free, dims)
+    if rule.enclosed_by:
+        cands = enclosed_candidates(
+            kdb, layout, top_cell, rule.enclosed_by, cands, placed_fill, dbu
+        )
     chosen, after = choose_fill(source, drawn, cands, limits)
     split = _split(rule, chosen, dims, free)
     return _Placement(split, before, after, limits)
@@ -261,7 +261,7 @@ def _fill_rule(
 def _minimums(
     rule: FillRule,
     drawn: Any,
-    before: list[float],
+    before: list[int],
     marker: Any,
     tilings: Tilings,
     measuring: Tiling,
@@ -287,15 +287,22 @@ def _minimums(
 
 def _summed_areas(
     tiling: Tiling,
-    own: list[float],
+    own: list[int],
     layers: tuple[tuple[int, int], ...],
     coverage: Callable[[tuple[int, int]], Any],
-) -> list[float]:
+) -> list[int]:
     summed = own.copy()
     for lay in layers:
         for index, area in enumerate(tiling.covered(coverage(lay).merged())):
             summed[index] += area
     return summed
+
+
+def _region(kdb: Any, boxes: list[Any]) -> Any:
+    region = kdb.Region()
+    for box in boxes:
+        region.insert(box)
+    return region
 
 
 def _dims(rule: FillRule, dbu: float) -> _Dims:
@@ -380,7 +387,7 @@ def _split(
     return groups
 
 
-def _densities(covered: Sequence[float], areas: Sequence[float]) -> list[float]:
+def _densities(covered: Sequence[int], areas: Sequence[int]) -> list[float]:
     return [c / area for c, area in zip(covered, areas, strict=True) if area > 0]
 
 
@@ -427,6 +434,16 @@ def _entry(
             "layers": [f"{layer}/{datatype}" for layer, datatype in sum_min.layers],
             "min": sum_min.min_density,
         },
+        "enclosed_by": [
+            {
+                "fill_layer": f"{group.fill_layer[0]}/{group.fill_layer[1]}",
+                "drawn_layers": [
+                    f"{layer}/{datatype}" for layer, datatype in group.drawn_layers
+                ],
+                "margin_um": group.margin_um,
+            }
+            for group in rule.enclosed_by
+        ],
         "misses": misses,
     }
 
@@ -435,7 +452,7 @@ def _misses(
     rule: FillRule,
     placed: _Placement,
     dbu: float,
-    measured: dict[Tiling, list[float]],
+    measured: dict[Tiling, list[int]],
     coverage: Callable[[tuple[int, int]], Any],
 ) -> list[dict[str, Any]]:
     """The misses of the rule's limits, one entry per window and limit it

@@ -424,10 +424,10 @@ def test_lvs_deck_module_check_and_rerun(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["status"] == "match"
     (tmp_path / "invfin.py").write_text("raise RuntimeError('must not be imported')\n")
     assert main(["lvs", "--check", str(saved), "--format", "json"]) == 3
-    checks = json.loads(capsys.readouterr().out)["checks"]
-    assert [c["field"] for c in checks if not c["match"]] == [
-        "provenance.deck.content_hash"
-    ]
+    checked = json.loads(capsys.readouterr().out)
+    assert "deck_only_drift" not in checked
+    failures = [c["field"] for c in checked["checks"] if not c["match"]]
+    assert failures == ["provenance.deck.content_hash"]
     assert main(["lvs", "--check", str(saved), "--rerun", "--format", "json"]) == 3
     result = json.loads(capsys.readouterr().out)
     assert result["status"] == "drifted" and "fresh" not in result

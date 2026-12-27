@@ -160,16 +160,16 @@ def test_a_tiles_area_in_each_window_is_its_clipped_area(window_dbu, step_dbu):
     ]
     assert [(w.left, w.bottom, w.right, w.top) for w in tiling.windows] == expected
     assert tiling.covered(bounds) == [
-        float(w.width() * w.height()) for w in tiling.windows
+        2 * w.width() * w.height() for w in tiling.windows
     ]
     for x, y in ((1000, 2000), (1999, 2001), (4000, 4000), (8700, 4600), (7000, 2000)):
         tile = kdb.Box(x, y, x + 1234, y + 4321)
         exact = {
-            index: (kdb.Region(tile) & window_).area()
+            index: _area2(kdb.Region(tile) & window_)
             for index, window_ in enumerate(tiling.regions)
         }
         assert dict(tiling.overlapped(tile)) == {i: a for i, a in exact.items() if a}
-        assert tiling.covered(kdb.Region(tile)) == [float(a) for a in exact.values()]
+        assert tiling.covered(kdb.Region(tile)) == list(exact.values())
 
 
 def test_windows_in_a_hole_of_the_boundary_hold_nothing_and_empty_rows_are_skipped():
@@ -182,22 +182,20 @@ def test_windows_in_a_hole_of_the_boundary_hold_nothing_and_empty_rows_are_skipp
     tiling = fill_windows.Tiling(kdb, bounds, 4000, 2000)
     assert not bounds.is_box()
     assert len(tiling.windows) == 10 * 10
-    assert tiling.areas == [
-        float((kdb.Region(w) & bounds).area()) for w in tiling.windows
-    ]
-    assert tiling.areas.count(0.0) > 0
+    assert tiling.areas == [_area2(kdb.Region(w) & bounds) for w in tiling.windows]
+    assert tiling.areas.count(0) > 0
 
     in_hole = kdb.Box(9000, 9000, 11_000, 11_000)
     assert tiling.overlapped(in_hole) == []
-    assert tiling.covered(kdb.Region(in_hole)) == [0.0] * 100
+    assert tiling.covered(kdb.Region(in_hole)) == [0] * 100
 
     apart = kdb.Region(kdb.Box(2000, 2000, 4000, 4000)) + kdb.Region(
         kdb.Box(18_000, 18_000, 20_000, 20_000)
     )
     apart.merge()
-    exact = [(apart & window_).area() for window_ in tiling.regions]
-    assert sum(exact) == 2 * 4 * 2000 * 2000 and 0 < exact.count(0) < 100
-    assert tiling.covered(apart) == [float(a) for a in exact]
+    exact = [_area2(apart & window_) for window_ in tiling.regions]
+    assert sum(exact) == 2 * 2 * 4 * 2000 * 2000 and 0 < exact.count(0) < 100
+    assert tiling.covered(apart) == exact
 
 
 @pytest.mark.parametrize(
@@ -457,7 +455,7 @@ def test_a_sloped_shapes_area_is_one_intersection_per_window(window_dbu, step_db
     shapes.merge()
 
     assert tiling.covered(shapes) == [
-        _area2(shapes & window_) / 2 for window_ in tiling.regions
+        _area2(shapes & window_) for window_ in tiling.regions
     ]
 
 

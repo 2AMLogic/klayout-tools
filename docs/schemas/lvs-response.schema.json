@@ -990,7 +990,8 @@
             },
             "additionalProperties": true
           }
-        }
+        },
+        "warning_absent_reason": {"type": "string", "description": "Issue #11267. Present only on an entry with \"secondary\" parameters that raises no device.geometry_not_compared warning (a mos entry): the prose that warning would have carried -- names those parameters as NOT verified, states what this run compared (never a parameter compare_parameters narrowed away), and says why mismatches[] carries no entry for them. Absent from a resistor/capacitor entry (it carries the warning) and from an entry with no \"secondary\" parameter. A gate that must reject unverified parameters reads not_compared: mismatches[] and category_counts do not name them."}
       },
       "additionalProperties": true
     },
