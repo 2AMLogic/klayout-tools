@@ -824,6 +824,8 @@ klt drc layout/top.gds --deck sky130 --pdk sky130A --format json \
     exits `1` before `klt drc` starts. A runner whose version cannot be read
     at all is refused there too, by the runner-version preflight.
 
+  Both checks treat a prerelease of 0.10.1 (such as `0.10.1.dev12`) as
+  below the floor.
   A runner at 0.10.1 or newer runs the request as before. Requests that do
   not use the opt-in — `feol` unset, `0` or `false`, another PDK variant, an
   explicit `deck_file`, or the curated engine — are not touched: their job

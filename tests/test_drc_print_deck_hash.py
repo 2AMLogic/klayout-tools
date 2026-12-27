@@ -165,10 +165,34 @@ def test_print_deck_hash_refuses_the_other_modes(capsys, flags) -> None:
     assert flags[0] in message and "not supported with" in message
 
 
-def test_print_deck_hash_needs_a_deck(tmp_path, capsys) -> None:
-    gds, _ = _assert_setup(tmp_path)
-    assert main(["drc", gds, "--print-deck-hash", "--format", "json"]) == 1
-    assert "argument --deck is required" in capsys.readouterr().err
+def test_print_deck_hash_refuses_both_engines_in_request_document(
+    tmp_path, capsys
+) -> None:
+    deck = tmp_path / "deck.drc"
+    deck.write_text("output 'x'\n", encoding="utf-8")
+    doc = tmp_path / "request.json"
+    doc.write_text(
+        json.dumps({"file": "x.gds", "engine": "both", "deck_file": deck.name}),
+        encoding="utf-8",
+    )
+    assert main(["drc", str(doc), "--print-deck-hash", "--format", "json"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    message = json.loads(captured.err)["error"]["message"]
+    assert "--print-deck-hash is not supported with --engine both" in message
+
+
+@pytest.mark.parametrize(
+    ("flags", "message"),
+    [
+        ([], "argument --deck is required"),
+        (["--engine", "klayout", "--deck", "sky130"], "no PDK-native klayout DRC deck"),
+    ],
+)
+def test_print_deck_hash_needs_a_deck(tmp_path, capsys, flags, message) -> None:
+    argv = ["drc", "x.gds", "--pdk-root", str(tmp_path), "--print-deck-hash"]
+    assert main([*argv, *flags, "--format", "json"]) == 1
+    assert message in json.loads(capsys.readouterr().err)["error"]["message"]
 
 
 def test_print_deck_hash_is_local_whatever_the_backend(

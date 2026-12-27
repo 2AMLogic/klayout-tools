@@ -230,6 +230,43 @@ def test_old_runner_is_refused_before_klt_drc(tmp_path) -> None:
         assert part in message
 
 
+@pytest.mark.parametrize("version", ["0.10.0", ""])
+def test_refusal_report_preserves_deck_var_text(tmp_path, version) -> None:
+    value = 'section "A"\n' + r"layers\@RUNNER@"
+    request = {**FEOL, "deck_vars": {"feol": value}}
+    rc, outputs, calls = _execute(tmp_path, request, version, version_check="warn")
+    assert (rc, calls) == (1, [])
+    error = json.loads((outputs / "report.json").read_text(encoding="utf-8"))["error"]
+    assert error["code"] == "batch_runner_feature_unsupported"
+    assert f"--deck-var feol={value} selects" in error["message"]
+
+
+@pytest.mark.parametrize(
+    ("version", "supported"),
+    [
+        ("0.10.1.dev212+gabc", False),
+        ("0.10.1rc1", False),
+        ("0.10.1+local.dev2", True),
+        ("0.10.1.post1.dev2", True),
+        ("0.10.2.dev1", True),
+    ],
+)
+def test_submit_and_runner_agree_at_the_release_floor(
+    tmp_path, version, supported
+) -> None:
+    why = floor.submit_refusal(FEOL, [{**IMAGE, "klt_version": version}])
+    rc, outputs, calls = _execute(tmp_path, FEOL, version)
+    if supported:
+        assert why is None
+        assert (rc, calls) == (0, ["drc"])
+    else:
+        assert version in why
+        assert (rc, calls) == (1, [])
+        error = json.loads((outputs / "report.json").read_text())["error"]
+        assert error["code"] == "batch_runner_feature_unsupported"
+        assert f"klt {version}" in error["message"]
+
+
 @pytest.mark.parametrize("version", ["0.10.1", "0.10.2", "0.10.14.dev3+gabc1234"])
 def test_capable_runner_runs_as_before(tmp_path, version) -> None:
     rc, outputs, calls = _execute(tmp_path, FEOL, version)

@@ -18,10 +18,14 @@ which lets ``klayout`` start:
 * :func:`preflight_script` -- shell the client generates into the job
   command, so it needs nothing of the runner's klt but ``--version``. It is
   the check that holds when the pointer was unreadable at submit.
+
+A prerelease of the minimum version can predate the opt-in. For example,
+``0.10.1.devN`` is below a ``0.10.1`` floor, while ``0.10.2.devN`` meets it.
 """
 
 from __future__ import annotations
 
+import json
 import re
 import shlex
 from collections.abc import Mapping
@@ -34,15 +38,17 @@ from .sim_batch import BATCH_RUNNER_FEATURE_CODE
 #: The release segment of a klt version string: ``major.minor[.patch]``.
 _RELEASE = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?")
 
+# Bash and Python both match this against the lower-case klt version. Local
+# labels (+...) and post releases belong to or follow the tagged release.
+_PRERELEASE = r"^[0-9]+([.][0-9]+)*[._-]?(a|b|c|rc|pre|dev)"
 
-def _release(version: object) -> tuple[int, int, int] | None:
-    """``(major, minor, patch)`` of ``version``, or ``None`` when it does not
-    start with a release segment (unreadable, or no major.minor at all)."""
-    match = _RELEASE.match(version) if isinstance(version, str) else None
-    if match is None:
+
+def _version_key(version: object) -> tuple[int, int, int, bool] | None:
+    """Order klt builds by major, minor and patch, with prereleases first."""
+    if not isinstance(version, str) or not (match := _RELEASE.match(version)):
         return None
     major, minor, patch = (int(part) if part else 0 for part in match.groups())
-    return (major, minor, patch)
+    return (major, minor, patch, re.match(_PRERELEASE, version.lower()) is None)
 
 
 class Floor(NamedTuple):
@@ -54,8 +60,8 @@ class Floor(NamedTuple):
     sibling: str
 
     @property
-    def key(self) -> tuple[int, int, int]:
-        release = _release(self.since)
+    def key(self) -> tuple[int, int, int, bool]:
+        release = _version_key(self.since)
         assert release is not None, self.since
         return release
 
@@ -119,7 +125,7 @@ def submit_refusal(
         return None
     needed = max(floor.key for floor in floors)
     for image in images:
-        key = _release(image.get("klt_version"))
+        key = _version_key(image.get("klt_version"))
         if key is None or key >= needed:
             return None
     published = "; ".join(
@@ -138,6 +144,19 @@ def submit_refusal(
     )
 
 
+def _refusal_report(floors: list[Floor], cause: str) -> str:
+    return json.dumps(
+        {
+            "schema_version": 1,
+            "error": {
+                "command": "drc",
+                "code": BATCH_RUNNER_FEATURE_CODE,
+                "message": _refusal(floors, cause, "DRC was not run"),
+            },
+        }
+    )
+
+
 def preflight_script(request: Mapping[str, Any]) -> str:
     """The job command's floor gate for ``request`` (ends in ``"; "``), or
     ``""`` when no floored field is used. It follows the runner-version
@@ -150,41 +169,31 @@ def preflight_script(request: Mapping[str, Any]) -> str:
     floors = request_floors(request)
     if not floors:
         return ""
-    message = _refusal(
+    too_old = _refusal_report(
         floors,
         "the fleet runner's klt " + _RUNNER + " predates the selection and "
         "would run a different deck without it",
-        "DRC was not run",
     )
-    # Split so the shell passes the version as data, never as a printf format.
-    head, _, tail = message.rpartition(_RUNNER)
-    envelope = (
-        '{"schema_version": 1, "error": {"command": "drc", "code": "'
-        + BATCH_RUNNER_FEATURE_CODE
-        + '", "message": "'
-    )
-    unreadable = shlex.quote(
-        _refusal(
-            floors,
-            "the fleet runner's klt version could not be established, so "
-            "nothing vouches that it makes the selection",
-            "DRC was not run",
-        )
+    # The preflight has restricted $rv to JSON-safe characters. Substitute
+    # it after serializing, at the marker following all request-supplied text.
+    head, _, tail = too_old.rpartition(_RUNNER)
+    unreadable = _refusal_report(
+        floors,
+        "the fleet runner's klt version could not be established, so "
+        "nothing vouches that it makes the selection",
     )
     report = f'"$EDA_OUTPUT_DIR/{sim_batch.BATCH_REPORT_FILENAME}"'
-    close = '"}}'
-    major, minor, patch = max(floor.key for floor in floors)
+    major, minor, patch, _ = max(floor.key for floor in floors)
     needed = (major * 10**6 + minor) * 10**6 + patch
     return (
-        "rk=; fmsg=; "
-        'if [ -z "$rfull" ]; then fmsg=' + unreadable + "; "
+        "freport=; "
+        f'if [ -z "$rfull" ]; then freport={shlex.quote(unreadable)}; '
         'else IFS=. read -r f1 f2 f3 _ <<<"$rfull"; '
         "rk=$(( (10#${f1:-0} * 1000000 + 10#${f2:-0}) * 1000000 "
         "+ 10#${f3:-0} )); "
-        f'if [ "$rk" -lt {needed} ]; '
-        f'then fmsg={shlex.quote(head)}"$rv"{shlex.quote(tail)}; fi; fi; '
-        'if [ -n "$fmsg" ]; then '
-        f"printf '%s%s%s\\n' {shlex.quote(envelope)} \"$fmsg\" "
-        f"{shlex.quote(close)} >{report}; "
-        'echo "$fmsg" >&2; exit 1; fi; '
+        f'if [[ "$rk" -lt {needed} || ( "$rk" -eq {needed} && '
+        f"$(printf '%s' \"$rv\" | tr '[:upper:]' '[:lower:]') =~ {_PRERELEASE} ) ]]; "
+        f'then freport={shlex.quote(head)}"$rv"{shlex.quote(tail)}; fi; fi; '
+        'if [ -n "$freport" ]; then '
+        f"printf '%s\\n' \"$freport\" | tee {report} >&2; exit 1; fi; "
     )

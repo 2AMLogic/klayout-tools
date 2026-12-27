@@ -64,23 +64,25 @@ def _resolve(args: argparse.Namespace) -> dict:
     given = [flag for flag, dest in _INCOMPATIBLE if getattr(args, dest, None)]
     if given:
         raise DrcError(f"{', '.join(given)} is not supported with --print-deck-hash")
+    if args.file is not None and looks_like_request_document(args.file):
+        args = drc_cmd._apply_request(args)
     if args.engine == "both":
         raise DrcError(
             "--print-deck-hash is not supported with --engine both: the "
             "cross-check runs two decks -- name one with --engine klayout or "
             "--engine curated"
         )
-    if args.file is not None and looks_like_request_document(args.file):
-        args = drc_cmd._apply_request(args)
+    block: dict | None
     if args.engine == "curated":
         if not args.deck:
             raise DrcError("argument --deck is required for --engine curated")
         block = deck_identity(args.deck)
     else:
         deck_file, _, _, _ = native_deck.resolve_native_deck(args)
-        if deck_file is None:
+        name = os.path.basename(deck_file) if deck_file is not None else None
+        block = deck_block(name, deck_file)
+        if block is None:
             raise DrcError(native_deck.no_deck_message(args))
-        block = deck_block(os.path.basename(deck_file), deck_file) or {}
     return {
         "schema_version": 1,
         "deck": block["name"],
