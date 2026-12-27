@@ -2209,12 +2209,23 @@ sky130_isolated_tap`) and drops `areaid:ce` cuts. A layout whose taps are all
 butted grades it `inapplicable` (`inapplicable_empty_checked_region`).
 When the rule runs, `coverage.approximated_rules` states that it excludes
 the whole tap polygon if any part touches diffusion.
-The runset states `licon.7` as "one of 2 opposite edges": a cut passes
-when one pair of opposite edges is fully enclosed. For a rectangular cut that
-is the same verdict as "no two adjacent edges both short". A flush edge
-counts as short, so a cut flush with its conductor on two sides that meet at
-a corner is a finding; flush on two opposite sides (a minimum-width `li1`
-strap) is legal. `li1.enclosing.licon1.1` and `tap.enclosing.licon.1` keep
+The runset states `licon.7` as "one of 2 opposite edges", and the deck rule
+evaluates that form (`opposite_pair_cut_dbu` on the rule, 170 dbu): the parts
+of the cut's edges that are *not* short must still face each other across the
+cut along a common span. This is the same verdict as "no two adjacent edges
+both short" while each side's margin is constant, but not where the tap steps
+along a side. A tap 90 nm from part of every side, with no two short segments
+touching, is a `licon.7` finding and would pass the short-corner test; a tap
+short on part of two adjacent sides, whose other parts still oppose clear
+edges, passes `licon.7` and would fail it. `li.5`, `m1.5` and the via rules
+keep the short-corner test of their own source expressions. Only cuts with a
+short edge are candidates, so an off-size cut with ample margins is left to
+`licon1.width.1`. Edges more than 170 dbu apart never pair, so an oversized
+cut with even one short side is a `licon.7` finding too, as in the source. A
+flush edge counts as short, so a rectangular cut flush with its conductor on
+two sides that meet at a corner is a finding; flush on two opposite sides (a
+minimum-width `li1` strap) is legal. `li1.enclosing.licon1.1` and
+`tap.enclosing.licon.1` keep
 their zero threshold to catch cuts that escape their conductor. A partly
 escaping cut can trigger both checks if two adjacent edges are short.
 

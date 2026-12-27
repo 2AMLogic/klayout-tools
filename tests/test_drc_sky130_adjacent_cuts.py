@@ -20,6 +20,7 @@ file-size ceiling.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import klayout.db as kdb
@@ -27,7 +28,12 @@ import pytest
 
 from klayout_tools.decks import get_deck
 from klayout_tools.decks.sky130 import UNMODELED_RULES
-from klayout_tools.drc import INAPPLICABLE_REASON_EMPTY_CHECKED_REGION, run_drc
+from klayout_tools.drc import (
+    INAPPLICABLE_REASON_EMPTY_CHECKED_REGION,
+    DrcError,
+    run_drc,
+)
+from klayout_tools.drc_via_side_overlap import validate_via_side_overlap
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -209,6 +215,65 @@ def test_licon7_is_checked_on_isolated_tap_only(tmp_path):
     (note,) = mixed["coverage"]["approximated_rules"]
     assert (note["rule"], note["class"]) == (LICON7, "whole_polygon_selection")
     assert "approximated_rules" not in only_butted["coverage"]
+
+
+# Taps that step along every side of the cut, 90 nm from part of each. No two
+# of the four short segments of A touch, yet neither pair of opposite edges has
+# a 120 nm span in common; in B two short segments meet at a corner, yet the
+# rest of both pairs still does.
+_STEPPED_A = (
+    "(-90,-350;-90,90;-350,90;-350,260;90,260;90,520;"
+    "260,520;260,80;520,80;520,-90;80,-90;80,-350)"
+)
+_STEPPED_B = "(-300,-300;-300,500;100,500;100,200;200,200;200,100;500,100;500,-300)"
+
+
+@pytest.mark.parametrize(
+    ("outline", "violations"), [(_STEPPED_A, 1), (_STEPPED_B, 0)], ids=["A", "B"]
+)
+def test_licon7_stepped_tap_follows_the_opposite_edge_form(
+    tmp_path, outline, violations
+):
+    """`sky130.lydrc` passes a cut when one pair of opposite edges is clear of
+    the margin along a common span. These are the verdicts it gives; "two
+    short sides meeting at a corner" gives the reverse on both."""
+    points = [p.split(",") for p in outline.strip("()").split(";")]
+    shapes = {
+        LICON: [kdb.Box(0, 0, CUT, CUT)],
+        LI1: [kdb.Box(-200, -200, 370, 370)],
+        TAP: [kdb.Polygon([kdb.Point(int(x), int(y)) for x, y in points])],
+    }
+
+    report = run_drc(_write(tmp_path / "stepped.gds", shapes), "sky130")
+
+    assert report["rule_counts"].get(LICON7, 0) == violations
+    assert LICON7 in report["coverage"]["rules_checked"]
+
+
+@pytest.mark.parametrize(("left", "violations"), [(200, 0), (100, 1)])
+def test_licon7_on_an_off_size_cut(tmp_path, left, violations):
+    """The source pairs only edges 0.17 um apart, so it reports every wider cut.
+    With no short edge that is `licon1.width.1`'s finding, not an enclosure one,
+    and the deck drops it; with one short side the source's verdict stands."""
+    wide = CUT + 20
+    shapes = {
+        LICON: [kdb.Box(0, 0, wide, wide)],
+        TAP: [kdb.Box(-left, -200, wide + 200, wide + 200)],
+    }
+
+    report = run_drc(_write(tmp_path / "wide.gds", shapes), "sky130", rules=[LICON7])
+
+    assert report["violation_count"] == violations
+
+
+@pytest.mark.parametrize(
+    "change", [{"check": "enclosing"}, {"opposite_pair_cut_dbu": 0}], ids=str
+)
+def test_unusable_opposite_pair_cut_is_rejected(change):
+    rule = next(r for r in get_deck("sky130") if r.id == LICON7)
+
+    with pytest.raises(DrcError, match=f"{LICON7}.*opposite_pair_cut_dbu"):
+        validate_via_side_overlap(replace(rule, **change))
 
 
 @pytest.mark.parametrize(

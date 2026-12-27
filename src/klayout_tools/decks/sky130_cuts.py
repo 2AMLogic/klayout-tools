@@ -100,6 +100,8 @@ def adjacent_cut_rules(
     Each flags a cut with two *adjacent* edges both enclosed by less than
     the margin, a flush (zero-margin) edge included; one short side or two
     opposite short sides are legal (``drc._run_enclosing_adjacent_check``).
+    licon.7 takes that function's opposite-edge form, its own source's, which
+    differs where a tap steps along a side of the cut.
     The sibling ``enclosing`` rule catches escapes. A partly escaping cut
     can trigger both rules if it also has two adjacent short edges.
     All three are periphery rules (flag P), so
@@ -131,14 +133,15 @@ def adjacent_cut_rules(
             DrcRule(
                 id="tap.enclosing_adjacent.licon.1",
                 description=(
-                    "minimum isolated-tap enclosure of licon1 on two adjacent "
-                    "edges (0.12 um)"
+                    "minimum isolated-tap enclosure of licon1 on one pair of "
+                    "opposite edges (0.12 um)"
                 ),
                 layer=(65, 44),  # tap.drawing
                 layer_selection=ISOLATED_TAP,  # tap polygons not abutting diff
                 other_layer=(66, 44),  # licon1.drawing
                 other_layer_subtract=(AREAID_CE,),  # periphery only
                 check="enclosing_adjacent",
+                opposite_pair_cut_dbu=170,  # licon.1's 0.17 um side
                 threshold_dbu=120,  # 0.12 um
                 # sky130.lydrc rule "licon.7":
                 #   licon_edges_with_less_enclosure_tap =
@@ -148,10 +151,12 @@ def adjacent_cut_rules(
                 #   licon.not_interacting(opposite1).output("licon.7", ...)
                 # -> "licon.7 : min. tap enclosure of licon by one of 2
                 #    opposite edges : 0.12um": a cut passes when one pair of
-                # opposite edges is fully enclosed. For a rectangular cut
-                # that is the same verdict as "no two adjacent edges both
-                # short", the form sky130A_mr.drc gives li.5/m1.5.
-                # sky130A_mr.drc has no licon.7 at all.
+                # opposite edges is enclosed somewhere along a common span.
+                # `opposite_pair_cut_dbu` selects that predicate. The short-
+                # corner form sky130A_mr.drc gives li.5/m1.5 agrees only while
+                # each side's margin is constant: it passes a stepped tap
+                # short on part of every side, and flags one short on part of
+                # two adjacent sides. sky130A_mr.drc has no licon.7 at all.
                 #
                 # Operands narrower than that expression, which sky130A.lydrc
                 # keeps switched off (`FEOL = false`) and which flags the
