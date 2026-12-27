@@ -1276,9 +1276,24 @@ complete set beside the root. It publishes the root after every file
 matches its pin. A verified root can be reused offline. If a model cannot
 be restored, the command exits `1` and names the file in `error.file`.
 
+**A transient fetch failure is retried within the same run** (issue #11414).
+Each model is fetched on its own, and when the failure is one the upstream
+may recover from -- `HTTP 429`, any `HTTP 5xx`, a connection that was reset,
+refused or timed out, or closed before the response was complete
+(`RemoteDisconnected`, or `IncompleteRead`, which includes a body shorter than
+its `Content-Length`) -- only that model is fetched again,
+after a wait of 1, 2, 4 and 8 seconds: at most five attempts per model, and
+no wait after the last. Any other failure ends the run at the first attempt
+without a wait: another `HTTP 4xx`, a missing `file://` file, a response
+over 8 MiB, or bytes that do not match the pin. When the attempts run out the
+command exits `1` with `asap7_model_fetch_failed` describing the final
+attempt, and nothing is published: a cold cache stays empty and a damaged
+one is left as found. A model verified earlier in a failed run is not kept
+for the next one, which fetches it again.
+
 | `error.code` | Meaning |
 | --- | --- |
-| `asap7_model_fetch_failed` | A model could not be downloaded. `error.reason` is a path-free cause: `HTTP 404`, `ECONNREFUSED`, `ENOENT` or `too_large`. |
+| `asap7_model_fetch_failed` | A model could not be downloaded, after the retries a transient failure gets. `error.reason` is a path-free cause of the final attempt: `HTTP 404`, `HTTP 503`, `ECONNREFUSED`, `TimeoutError`, `ENOENT` or `too_large`. |
 | `asap7_models_cache_error` | The model cache could not be written. `error.reason` carries the filesystem error, such as `EACCES` or `ENOTDIR`. |
 | `asap7_model_digest_mismatch` | The downloaded bytes are not the pinned model; `error.expected` and `error.actual` carry both digests. |
 | `asap7_models_bad_source` | `--from` is not an `https://`, `http://` or `file://` URL base — a usage error, exit `2`. |
