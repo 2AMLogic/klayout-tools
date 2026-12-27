@@ -56,6 +56,7 @@ from .sim_job_status import _run_job_status as _run_job_status
 from .sim_job_text import print_sharded_submit_text
 from .sim_measurement_text import (
     print_corner,
+    print_diagnostic,
     print_engine,
     print_measurement_head,
     print_monte_carlo,
@@ -90,6 +91,9 @@ def _print_dry_run_text(report: dict[str, Any]) -> None:
     print_dry_run_plan_line(report)
     for warning in report["warnings"]:
         print(f"  warning: {escaped(warning)}")
+    # Report-level findings, e.g. a request a real run would refuse (#11404).
+    for diagnostic in report.get("diagnostics", ()):
+        print_diagnostic(diagnostic, indent="  ")
 
 
 def _stage_row(staged: dict[str, Any], kind: str) -> str:

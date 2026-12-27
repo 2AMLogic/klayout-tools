@@ -116,9 +116,7 @@ from . import (
     sim_injected,
     sim_list_report,
     sim_mc_frozen_stat,
-    sim_mismatch_closure,
     sim_mismatch_declarations,
-    sim_mismatch_gate,
     sim_mismatch_scale,
     sim_mismatch_sensitivity,
     sim_model_bins,
@@ -355,7 +353,6 @@ from .sim_monte_carlo_rollup import (
 from .sim_monte_carlo_rollup import _percentile as _percentile
 from .sim_monte_carlo_rollup import _quantile_key as _quantile_key
 from .sim_monte_carlo_rollup import _sample_statistics as _sample_statistics
-from .sim_netlist_includes import IncludeRelocationError as _IncludeRelocationError
 from .sim_netlist_includes import absolutize_closure as _absolutize_closure
 from .sim_netlist_includes import expand_netlist_includes as _expand_netlist_includes
 from .sim_netlist_source import SUPPORTED_NETLIST_SOURCES, gate_level_caveat
@@ -473,6 +470,7 @@ from .sim_measurement_results import (
     NOT_REACHED_DIAGNOSTIC_CODE as NOT_REACHED_DIAGNOSTIC_CODE,
 )
 from .sim_measurement_results import _corner_measurement_results, expand_request
+from .sim_mismatch_dispatch import maybe_gate_instances as _maybe_gate_instances
 from .sim_param_file import corner_lib_lines as corner_lib_lines
 from .sim_param_file import param_file_environment, resolve_param_file
 from .sim_plot import _measurement_diagnostic_hints as _measurement_diagnostic_hints
@@ -1766,6 +1764,7 @@ class _ResolvedSimRequest:
     fail_on_diagnostic_codes: Any
     hosts: Any
     initial_ppid: Any
+    instance_refusal: Any
     keep_artifacts: Any
     max_workers: Any
     pool_environment: Any
@@ -1831,6 +1830,7 @@ def _prepare_sim_request(
     pdk_root: str | None = None,
     capacity_retries: int | None = None,
     timeout_s: float | None = None,
+    dry_run: bool = False,
 ) -> _ResolvedSimRequest:
     """The up-front validate-and-resolve phase of :func:`_run_sim_corners`.
 
@@ -1838,7 +1838,9 @@ def _prepare_sim_request(
     :func:`load_request` result from :func:`run_sim` or batch preflight);
     the file is read and its measurement templates expanded exactly once
     per entry point, never re-read here. ``request_path`` is still used to
-    resolve relative inputs and provenance.
+    resolve relative inputs and provenance. ``dry_run`` reaches only
+    :func:`_maybe_gate_instances` (issue #11404): everything else here is
+    validated exactly as a real run validates it.
 
     Everything here runs before the first artifact write or backend dispatch;
     the order of the checks is the error precedence the JSON reports, so it
@@ -2307,7 +2309,7 @@ def _prepare_sim_request(
     library_context = sim_mismatch_declarations.gate_context(
         models, request_dir, corner_points, _resolve_lib_ref
     )
-    dispatch_netlist_path, monte_carlo_info = _maybe_gate_instances(
+    dispatch_netlist_path, monte_carlo_info, instance_refusal = _maybe_gate_instances(
         netlist_path,
         monte_carlo_spec,
         monte_carlo_info,
@@ -2317,6 +2319,7 @@ def _prepare_sim_request(
         gate_context=library_context,
         roots=sim_staging.host_resolved_roots(request),
         host_probe=backend_from_host_default and not resume and len(corner_points) == 1,
+        dry_run=dry_run,
     )
 
     # Issue #3919: `.subckt` override of the include closure; #10631 checks the deck.
@@ -2491,6 +2494,7 @@ def _prepare_sim_request(
         fail_on_diagnostic_codes=fail_on_diagnostic_codes,
         hosts=hosts,
         initial_ppid=initial_ppid,
+        instance_refusal=instance_refusal,
         keep_artifacts=keep_artifacts,
         max_workers=max_workers,
         measurements_spec=measurements_spec,
@@ -2597,6 +2601,7 @@ def _run_sim_corners(
         capacity_retries=capacity_retries,
         pdk_root=pdk_root,
         timeout_s=timeout_s,
+        dry_run=dry_run,
     )
     analysis = resolved.analysis
     artifacts_dir = resolved.artifacts_dir
@@ -2616,6 +2621,7 @@ def _run_sim_corners(
     fail_on_diagnostic_codes = resolved.fail_on_diagnostic_codes
     hosts = resolved.hosts
     initial_ppid = resolved.initial_ppid
+    instance_refusal = resolved.instance_refusal
     keep_artifacts = resolved.keep_artifacts
     max_workers = resolved.max_workers
     measurements_spec = resolved.measurements_spec
@@ -2953,6 +2959,7 @@ def _run_sim_corners(
         return _build_dry_run_report(
             request,
             feature_diagnostic=feature_diagnostic,
+            instance_refusal=instance_refusal,
             job_ceiling=job_ceiling,
             bin_range_diagnostic=bin_diagnostic,
             save_diagnostic=save_diagnostic,
@@ -3632,6 +3639,7 @@ def _build_dry_run_report(
     save_diagnostic: dict[str, Any] | None = None,
     published_runner: dict[str, Any] | None = None,
     supply_warnings: Sequence[dict[str, Any]] = (),
+    instance_refusal: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The ``klt sim --dry-run`` response (issue #3064): the request as
     :func:`_run_sim_corners` expanded it, with nothing simulated or submitted.
@@ -3642,7 +3650,9 @@ def _build_dry_run_report(
     assessment, emitted additively under the ``environment.remote.job_ceiling``
     name and shape; ``None`` leaves the field out. ``supply_warnings`` are the
     report-level ``supply_v_near_miss`` advisories (issue #9463), emitted
-    here exactly as the real run emits them.
+    here exactly as the real run emits them. ``instance_refusal`` (issue
+    #11404) is the ``monte_carlo_instances_offhost`` entry: the dry run gated
+    a request a real run on the resolved backend refuses.
     """
     batch_fields: dict[str, Any] = {}
     if backend == "batch":
@@ -3692,6 +3702,7 @@ def _build_dry_run_report(
         bin_range_diagnostic,
         save_diagnostic,
         gate_diag,
+        instance_refusal,
         *supply_warnings,
     )
     if dry_diags := [d for d in diags if d]:
@@ -3972,79 +3983,6 @@ def _nodeset_failures(point: CornerPoint, log_text: str) -> list[dict[str, Any]]
 # ``AGAUSS``/``GAUSS`` calls in a mismatch-aware model library draw on. See
 # :func:`_expand_monte_carlo` for the seed-derivation contract and docs/cli/sim.md's
 # "Monte Carlo" section for the full request/response shape.
-
-
-def _maybe_gate_instances(
-    netlist_path: str,
-    mc_spec: dict[str, Any] | None,
-    monte_carlo_info: dict[str, Any] | None,
-    pdk: str | None,
-    *,
-    backend: str,
-    explicit_points: bool,
-    gate_context: tuple[Any, ...] = (),
-    roots: tuple[str, ...] = (),
-    host_probe: bool = False,
-) -> tuple[str, dict[str, Any] | None]:
-    """Apply ``request.monte_carlo.instances`` when present (issue #2995):
-    dispatch a gated copy of the netlist in which every instance not selected
-    has its local mismatch switched off, by whichever mechanism the PDK family
-    uses -- a shadowed model-level ``.param`` inside a generated wrapper
-    subcircuit, or ``<param>=0`` on the instance line itself (#5487; see
-    :mod:`klayout_tools.sim_mismatch_gate`). Returns ``(netlist_to_dispatch,
-    monte_carlo_info)`` with the gating report attached as
-    ``instance_mismatch``, unchanged when absent; raises :class:`SimError` for
-    anything unsupported before dispatch. Flat design includes are spliced
-    into the gate input. Retained dependencies follow ngspice's search order."""
-    if mc_spec is None or "instances" not in mc_spec:
-        return netlist_path, monte_carlo_info
-    vary = (monte_carlo_info or {}).get("vary")
-    if vary not in ("mismatch", "both"):
-        raise SimError(
-            "request.monte_carlo.instances requires monte_carlo.vary "
-            f"'mismatch' or 'both' (got {vary!r})"
-        )
-    offhost = backend in OFFHOST_BACKENDS
-    try:
-        switch, instance_param = sim_mismatch_gate.resolve_gate(
-            pdk, backend=backend, offhost=offhost, explicit_points=explicit_points
-        )
-        include, exclude = sim_mismatch_gate.validate_instances_spec(
-            mc_spec["instances"]
-        )
-        gated_path = os.path.join(
-            sim_subckt_override.scratch_dir(), "netlist.mismatch-gated.cir"
-        )
-        text, _files = sim_mismatch_closure.flatten(
-            netlist_path,
-            roots=roots,
-            offhost=offhost and not host_probe,
-            destination=gated_path,
-        )
-        declared = sim_mismatch_declarations.collect(
-            netlist_path, instance_param, *gate_context
-        )
-        gated, rows = sim_mismatch_gate.gate_netlist(
-            text, include, exclude, switch, instance_param, declared
-        )
-        with open(gated_path, "w", encoding="utf-8", errors="surrogateescape") as fh:
-            fh.write(gated)
-    except _IncludeRelocationError as exc:
-        raise SimError(f"request.monte_carlo.instances: {exc}") from exc
-    except (sim_mismatch_gate.GateError, OSError) as exc:
-        raise SimError(str(exc)) from exc
-    report = {
-        # Whichever gate this run used: the `.param`, or the instance parameter.
-        "switch": switch or instance_param,
-        "include": include,
-        "exclude": exclude,
-        "instances": rows,
-        # All excluded: the run must equal the mismatch-off run (negative control).
-        "negative_control": not any(r["randomised"] for r in rows),
-    }
-    if monte_carlo_info is not None:
-        monte_carlo_info = {**monte_carlo_info, "instance_mismatch": report}
-    return gated_path, monte_carlo_info
 
 
 def _netlist_overrides_environment(report: Any) -> dict[str, Any]:
