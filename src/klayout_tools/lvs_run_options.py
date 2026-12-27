@@ -57,6 +57,7 @@ _REQUEST_FIELDS = (
     "hints",
     "layout",
     "omit_mismatches",
+    "omit_net_correspondence",
     "options",
     "portable_paths",
     "reference",
@@ -209,7 +210,6 @@ def _parse_flatten_reference(
     """``options.flatten_reference``: a bool, or a list of circuit-name globs
     to keep un-flattened (issue #5322; e.g. pin-only stubs of abstracted
     cells). A non-empty list means "flatten everything except these"."""
-
     value = options.get("flatten_reference", default)
     if isinstance(value, list):
         if not all(isinstance(g, str) and g for g in value):

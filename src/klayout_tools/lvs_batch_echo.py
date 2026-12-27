@@ -41,7 +41,11 @@ from .lvs_composite_report import conversion_echo
 from .lvs_ignore_devices import ignore_devices_echo
 from .lvs_options_echo import options_echo
 from .lvs_pin_options import PIN_OPTION_KEYS, parse_layout_pin_options
-from .lvs_replay import _reference_conversion_echo, _validate_omit_mismatches
+from .lvs_replay import (
+    _reference_conversion_echo,
+    _validate_omit_mismatches,
+    _validate_omit_net_correspondence,
+)
 from .lvs_run_options import _parse_lvs_run_options
 
 #: ``(section, key)`` request fields a collected report cannot be bound to,
@@ -131,6 +135,12 @@ def expected_echo(runner_request: dict[str, Any], root: str) -> dict[str, Any]:
         "parameter_tolerance": opts.parameter_tolerance,
         "mismatches_omitted": _validate_omit_mismatches(
             runner_request.get("omit_mismatches")
+        ),
+        # Issue #11147: the response echo of the staged compaction request,
+        # bound the same way -- a collected report that was not compacted
+        # (or was compacted unrequested) does not answer the staged request.
+        "net_correspondence_omitted": _validate_omit_net_correspondence(
+            runner_request.get("omit_net_correspondence")
         ),
     }
     files = [

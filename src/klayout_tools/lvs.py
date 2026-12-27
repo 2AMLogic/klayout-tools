@@ -118,7 +118,6 @@ indistinguishable from one where the numbers actually agreed.
 from __future__ import annotations
 
 import contextlib
-import json
 import os
 from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
@@ -357,19 +356,22 @@ from .lvs_replay import (
     _layout_conversion_echo,  # noqa: F401 (re-export: lvs_report)
     _layout_conversion_replay,
     _omit_mismatches_replay,
+    _omit_net_correspondence_replay,
     _reference_conversion_echo,  # noqa: F401 (re-export: lvs_report)
     _reference_conversion_replay,
+    _run_reconstructed_lvs,
     _supply_nets_replay_options,
     _validate_omit_mismatches,
+    _validate_omit_net_correspondence,
     rerun_with_conversion_paths,
 )
-from .lvs_report import assemble_lvs_report
+from .lvs_report import assemble_lvs_report, runset_lvs_response
 from .lvs_resistor_offset import (
     apply_layout_resistor_offset,
     apply_resistor_fixed_offset_option,
     post_combine_resistor_offset,
 )
-from .lvs_runset import RUNSET_ENGINE, run_lvs_klayout_runset
+from .lvs_runset import RUNSET_ENGINE
 from .lvs_runset_name_binding import legacy_stock_mode_excludes
 from .lvs_runset_passthrough import passthrough_rerun_excludes
 from .lvs_same_nets import declare_same_nets_hints
@@ -961,6 +963,7 @@ def run_lvs(
     deck_vars: dict[str, str] | None = None,
     progress: bool | str = False,
     omit_mismatches: bool = False,
+    omit_net_correspondence: bool = False,
     supervise: bool = False,
 ) -> dict[str, Any]:
     """Run the netlist compare declared by ``request``.
@@ -997,6 +1000,16 @@ def run_lvs(
     ``mismatches[]``), and ``--check --rerun`` replays the omission from
     the report's own echo (see :func:`_reconstruct_lvs_request` /
     :func:`_reconstruct_runset_request`).
+
+    ``omit_net_correspondence`` (issue #11147) is the same knob for the
+    *passing* case -- ``klt lvs --omit-net-correspondence``, or the request
+    document's top-level boolean ``omit_net_correspondence`` (the flag wins
+    when both name it): the response's ``net_correspondence[]`` is emitted as
+    ``[]`` beside ``net_correspondence_omitted: true`` and
+    ``net_correspondence_count``, the number of rows dropped, while
+    ``status``, ``counts`` and ``power_connectivity`` keep their full-run
+    values. See :func:`klayout_tools.lvs_report.assemble_lvs_report` and
+    ``docs/cli/lvs.md`` for the readers of a saved report and the replay.
 
     ``request`` accepts the same three forms every ``klt lvs`` request
     argument does (see :func:`load_request_arg` / docs/cli/lvs.md): a path
@@ -1287,9 +1300,15 @@ def run_lvs(
     if supervise and engine == "klayout":
         from .lvs_supervisor import supervised_report
 
-        return supervised_report(loaded, request_dir, progress, omit_mismatches)
+        return supervised_report(
+            loaded, request_dir, progress, omit_mismatches, omit_net_correspondence
+        )
     return _run_loaded_lvs(
-        loaded, request_dir, progress=progress, omit_mismatches=omit_mismatches
+        loaded,
+        request_dir,
+        progress=progress,
+        omit_mismatches=omit_mismatches,
+        omit_net_correspondence=omit_net_correspondence,
     )
 
 
@@ -1300,6 +1319,7 @@ def _run_loaded_lvs(
     *,
     progress: bool | str,
     omit_mismatches: bool,
+    omit_net_correspondence: bool,
     on_stage: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Run a loaded request, keeping all native state with its report builder."""
@@ -1310,6 +1330,13 @@ def _run_loaded_lvs(
     # Issue #5610: validate the request value even when the CLI flag wins.
     request_omit_mismatches = _validate_omit_mismatches(request.get("omit_mismatches"))
     omit_mismatches = bool(omit_mismatches) or request_omit_mismatches
+    # Issue #11147: same discipline for the net-correspondence compaction.
+    request_omit_net_correspondence = _validate_omit_net_correspondence(
+        request.get("omit_net_correspondence")
+    )
+    omit_net_correspondence = (
+        bool(omit_net_correspondence) or request_omit_net_correspondence
+    )
 
     layout_spec = request["layout"]
     if not isinstance(layout_spec, dict):
@@ -1320,8 +1347,12 @@ def _run_loaded_lvs(
 
     require_supported_klayout(LvsError)
     if engine == RUNSET_ENGINE:
-        return _run_runset_response(
-            request, request_dir, portable_paths, omit_mismatches
+        return runset_lvs_response(
+            request,
+            request_dir,
+            portable_paths,
+            omit_mismatches,
+            omit_net_correspondence,
         )
 
     # `layout.deck_options` (issue #600) mirrors `klt extract --deck-option`'s
@@ -1560,6 +1591,7 @@ def _run_loaded_lvs(
         passive_pairing=comparison.passive_pairing,
         mismatches=mismatches,
         omit_mismatches=omit_mismatches,
+        omit_net_correspondence=omit_net_correspondence,
         status=status,
         engine=engine,
         engine_version=comparison.engine_version,
@@ -1600,20 +1632,6 @@ def _run_loaded_lvs(
         request_dir=request_dir,
         opts=opts,
     )
-
-
-def _run_runset_response(
-    request: dict[str, Any],
-    request_dir: str,
-    portable_paths: bool,
-    omit_mismatches: bool,
-) -> dict[str, Any]:
-    """Apply compact output after the runset has tallied all findings."""
-    report = run_lvs_klayout_runset(request, request_dir)
-    report["mismatches_omitted"] = omit_mismatches
-    if omit_mismatches:
-        report["mismatches"] = []
-    return _finish_response(report, portable=portable_paths, request_dir=request_dir)
 
 
 def _finish_response(
@@ -1745,7 +1763,9 @@ def _reconstruct_runset_request(
     # (same helper as `_reconstruct_lvs_request`; the runset's `options`
     # echo carries no compaction knob, so without this a flagged runset
     # report reruns uncompacted and reports its own blanked list as drift).
+    # Issue #11147: the `net_correspondence` compaction replays the same way.
     request.update(_omit_mismatches_replay(committed) | _hints_replay(committed))
+    request.update(_omit_net_correspondence_replay(committed))
     return request
 
 
@@ -1964,8 +1984,10 @@ def _reconstruct_lvs_request(
     # compare-shaping inputs), so it deliberately does not go through the
     # `_strict_top_level_pin_count_replay_options` helpers, which re-assert
     # entries of the `options` block. A report without the echo replays
-    # uncompacted, exactly as it was produced.
+    # uncompacted, exactly as it was produced. Issue #11147: the
+    # `net_correspondence` compaction replays from its own echo the same way.
     request.update(_omit_mismatches_replay(committed))
+    request.update(_omit_net_correspondence_replay(committed))
     return request
 
 
@@ -2013,37 +2035,6 @@ _LVS_RERUN_EXCLUDE_PATHS: frozenset[tuple[str, ...]] = VOLATILE_PROVENANCE_PATHS
     ("environment", "netgen_binary"),
     ("environment", "klayout_binary"),  # Issue #2849: host-local path
 }
-
-
-def _run_reconstructed_lvs(request: dict[str, Any]) -> dict[str, Any]:
-    """:func:`run_lvs` on a :func:`_reconstruct_lvs_request` result, adding
-    ``--rerun`` context to a reference-netlist parse failure (issue #2250).
-
-    A report without a ``reference_conversion`` echo (committed before issues
-    #2673/#4353) reconstructs without ``reference.form``, so the reference is
-    re-read as the default ``"plain-element"`` SPICE. When the original
-    request used a non-default form (e.g. a
-    ``"gate-level-verilog"`` ``.v`` reference), that read fails with the
-    generic "could not parse reference netlist" error, which on its own does
-    not point at the cause. The original form is unknowable from the report
-    -- the reference's extension is only a hint -- so the added context says
-    it *may* have been non-default, and names cheap ``--check`` (without
-    ``--rerun``) as the workaround. The underlying message is kept verbatim
-    and chained via ``raise ... from``. Every other failure (layout, deck,
-    engine, or any other reference error) propagates unchanged.
-    """
-    try:
-        return run_lvs(json.dumps(request), supervise=True)
-    except _ReferenceNetlistParseError as exc:
-        raise LvsError(
-            f"{exc}. Note: --rerun reconstructs the request from the committed "
-            "report, which never records reference.form, so the reference "
-            'netlist was re-read as the default "plain-element" SPICE form; the '
-            "original request may have used a non-default reference.form "
-            '(e.g. "gate-level-verilog" or "subckt-call"). If so, verify this '
-            "report with cheap mode instead: klt lvs --check <report> (without "
-            '--rerun) -- see docs/cli/lvs.md, "Full mode (--rerun)".'
-        ) from exc
 
 
 def rerun_lvs_report(
@@ -2144,6 +2135,8 @@ def rerun_lvs_report(
             "pin_set_difference",
             "top_cell_pins",  # Legacy Netgen requests replay with an explicit opt-out.
             "mismatches_omitted",
+            "net_correspondence_omitted",  # Issue #11147
+            "net_correspondence_count",
             "sg13g2_passive_pairing",
             "device_correspondence",  # Issue #10568
             "reference_parameter_coverage",  # Issue #10538

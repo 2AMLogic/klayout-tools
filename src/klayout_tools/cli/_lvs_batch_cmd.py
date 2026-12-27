@@ -20,7 +20,7 @@ from ..deck_hash_assertion import assert_deck_hash
 from ..lvs import _merge_layout_deck, load_request_arg
 from ..lvs_base import LvsError
 from ..lvs_portable import portable_lvs_response
-from ..lvs_replay import _validate_omit_mismatches
+from ..lvs_replay import _validate_omit_mismatches, _validate_omit_net_correspondence
 from ..lvs_run_options import _validate_portable_paths, _validate_request_fields
 from .output import emit_error
 
@@ -98,6 +98,11 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
     _validate_omit_mismatches(request.get("omit_mismatches"))
     if getattr(args, "omit_mismatches", False):
         request["omit_mismatches"] = True
+    # Issue #11147: the net-correspondence compaction travels the same way,
+    # and the collected report's own echo is bound to it (lvs_batch_echo).
+    _validate_omit_net_correspondence(request.get("omit_net_correspondence"))
+    if getattr(args, "omit_net_correspondence", False):
+        request["omit_net_correspondence"] = True
     report = lvs_batch.run_lvs_batch(
         request,
         base_dir,

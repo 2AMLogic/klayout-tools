@@ -4,6 +4,7 @@ per the per-file size ratchet (issue #5610's compaction knob included).
 Each helper turns a committed report's own echo back into the request
 fields that reproduce it, so a rerun does not report the echo as drift.
 Reference conversion replay lives in :mod:`klayout_tools.lvs_reference_replay`.
+:func:`_run_reconstructed_lvs` is the run a reconstructed request goes to.
 """
 
 from __future__ import annotations
@@ -39,6 +40,25 @@ def _validate_omit_mismatches(value: Any) -> bool:
         return False
     if not isinstance(value, bool):
         raise LvsError("request.omit_mismatches must be a boolean")
+    return value
+
+
+def _validate_omit_net_correspondence(value: Any) -> bool:
+    """Optional top-level ``request.omit_net_correspondence`` (issue #11147,
+    the request-document counterpart of ``klt lvs
+    --omit-net-correspondence``): blank the response's
+    ``net_correspondence[]`` to ``[]`` beside a
+    ``net_correspondence_omitted: true`` echo and a
+    ``net_correspondence_count`` of the rows dropped, keeping ``status``,
+    ``counts`` and the FinFET ``power_connectivity`` derivation, which are
+    all computed from the full list before the blanking (see
+    :func:`klayout_tools.lvs_report.assemble_lvs_report`). Omitted/``None``
+    is ``False``. A non-boolean value is a clean :class:`LvsError`, the
+    same discipline ``request.omit_mismatches`` applies."""
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        raise LvsError("request.omit_net_correspondence must be a boolean")
     return value
 
 
@@ -166,6 +186,61 @@ def _omit_mismatches_replay(committed: dict[str, Any]) -> dict[str, Any]:
     :func:`_reconstruct_runset_request`, so a runset report replays the
     omission too instead of rerunning uncompacted."""
     return {"omit_mismatches": True} if committed.get("mismatches_omitted") else {}
+
+
+def _omit_net_correspondence_replay(committed: dict[str, Any]) -> dict[str, Any]:
+    """``{"omit_net_correspondence": True}`` when the committed report
+    echoed the ``--omit-net-correspondence`` compaction, else ``{}``
+    (issue #11147) -- the ``net_correspondence`` counterpart of
+    :func:`_omit_mismatches_replay`, read off the report's own
+    ``net_correspondence_omitted`` echo by both
+    :func:`~klayout_tools.lvs._reconstruct_lvs_request` and
+    :func:`~klayout_tools.lvs._reconstruct_runset_request`. ``true`` only:
+    a report predating the field carries no echo and replays uncompacted,
+    exactly as it was produced."""
+    return (
+        {"omit_net_correspondence": True}
+        if committed.get("net_correspondence_omitted")
+        else {}
+    )
+
+
+def _run_reconstructed_lvs(request: dict[str, Any]) -> dict[str, Any]:
+    """:func:`run_lvs` on a :func:`~klayout_tools.lvs._reconstruct_lvs_request`
+    result, adding ``--rerun`` context to a reference-netlist parse failure
+    (issue #2250).
+
+    A report without a ``reference_conversion`` echo (committed before issues
+    #2673/#4353) reconstructs without ``reference.form``, so the reference is
+    re-read as the default ``"plain-element"`` SPICE. When the original
+    request used a non-default form (e.g. a
+    ``"gate-level-verilog"`` ``.v`` reference), that read fails with the
+    generic "could not parse reference netlist" error, which on its own does
+    not point at the cause. The original form is unknowable from the report
+    -- the reference's extension is only a hint -- so the added context says
+    it *may* have been non-default, and names cheap ``--check`` (without
+    ``--rerun``) as the workaround. The underlying message is kept verbatim
+    and chained via ``raise ... from``. Every other failure (layout, deck,
+    engine, or any other reference error) propagates unchanged. Lives here
+    rather than in ``lvs`` so that module stays under its size ratchet
+    (issue #11147); ``run_lvs`` itself is imported deferred, below.
+    """
+    # Deferred: `run_lvs` and the parse-error class live in ``lvs``, which
+    # imports this module.
+    from .lvs import _ReferenceNetlistParseError, run_lvs
+
+    try:
+        return run_lvs(json.dumps(request), supervise=True)
+    except _ReferenceNetlistParseError as exc:
+        raise LvsError(
+            f"{exc}. Note: --rerun reconstructs the request from the committed "
+            "report, which never records reference.form, so the reference "
+            'netlist was re-read as the default "plain-element" SPICE form; the '
+            "original request may have used a non-default reference.form "
+            '(e.g. "gate-level-verilog" or "subckt-call"). If so, verify this '
+            "report with cheap mode instead: klt lvs --check <report> (without "
+            '--rerun) -- see docs/cli/lvs.md, "Full mode (--rerun)".'
+        ) from exc
 
 
 def _compare_timeout_replay_options(echoed: Mapping[str, Any]) -> dict[str, Any]:

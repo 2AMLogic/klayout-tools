@@ -149,6 +149,16 @@ def run(args: argparse.Namespace) -> int:
                 "true, and --rerun replays the omission from that echo)",
                 args.format,
             )
+        if getattr(args, "omit_net_correspondence", False):
+            return emit_error(
+                "lvs",
+                "--omit-net-correspondence applies to a fresh run; --check "
+                "reads the committed report as-is (a report produced with "
+                "the flag already carries net_correspondence: [] and "
+                "net_correspondence_omitted: true, and --rerun replays the "
+                "omission from that echo)",
+                args.format,
+            )
         return _run_check(args)
 
     refusal = _fresh_run_refusal(args)
@@ -177,6 +187,9 @@ def run(args: argparse.Namespace) -> int:
             # `--omit-mismatches` (issue #5610), mirroring `klt erc
             # --omit-antenna-tables`.
             omit_mismatches=getattr(args, "omit_mismatches", False),
+            # `--omit-net-correspondence` (issue #11147), the passing
+            # case's compaction knob.
+            omit_net_correspondence=getattr(args, "omit_net_correspondence", False),
         )
         # Issue #5806: the caller's deck-pin assertion, before anything is
         # written or emitted -- a mismatch produces only the error envelope.

@@ -28,7 +28,9 @@ from klayout_tools.lvs_power import (
     _parse_power_connectivity,
     _stub_gate_level_power_connectivity,
 )
-from klayout_tools.signoff_power_delivery import _lvs_reference_carries_supplies
+from klayout_tools.signoff_power_delivery_supply_pairing import (
+    _lvs_reference_carries_supplies,
+)
 
 tmp_path = lvs_tmp_repo.tmp_path  # pytest collects the fixture by module-level name
 fake_klayout = base.fake_klayout  # pytest collects the fixture by module-level name

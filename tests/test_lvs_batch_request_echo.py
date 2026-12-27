@@ -158,6 +158,10 @@ def test_genuine_report_of_a_several_option_request_collects(
             "mismatches_omitted is True, not the staged request's False",
         ),
         (
+            lambda r: r.update(net_correspondence_omitted=True),
+            "net_correspondence_omitted is True, not the staged request's False",
+        ),
+        (
             lambda r: r.update(declared_pins=["a0"]),
             "declared_pins is ['a0'], not the staged request's None",
         ),
@@ -178,6 +182,7 @@ def test_genuine_report_of_a_several_option_request_collects(
         "reference-top",
         "library",
         "omit-mismatches",
+        "omit-net-correspondence",
         "declared-pins",
         "deck-options",
     ],

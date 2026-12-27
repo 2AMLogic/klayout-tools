@@ -97,6 +97,10 @@ def test_unknown_backend_value_is_refused(repo, fake, capsys, monkeypatch) -> No
         ({"bogus": 1}, "bogus"),
         ({"batch": {"hosts": 2}}, "hosts"),
         ({"omit_mismatches": "yes"}, "omit_mismatches must be a boolean"),
+        (
+            {"omit_net_correspondence": "yes"},
+            "omit_net_correspondence must be a boolean",
+        ),
         ({"portable_paths": "yes"}, "portable_paths must be a boolean"),
     ],
 )
@@ -249,6 +253,22 @@ def test_omit_mismatches_flag_travels(repo, fake, capsys) -> None:
     assert report["mismatches_omitted"] is True
     assert report["mismatches"] == []
     assert report["mismatch_count"] > 0
+
+
+def test_omit_net_correspondence_flag_travels(repo, fake, capsys) -> None:
+    """Issue #11147: the flag is sent as the request field, and the collected
+    report's own echo is bound to it on the way back."""
+    rc, report = _run(capsys, _batch(repo))
+    assert rc == 0 and report["net_correspondence"]
+    rows = report["net_correspondence_count"]
+
+    rc, report = _run(capsys, _batch(repo, "--omit-net-correspondence"))
+    assert rc == 0
+    assert fake.runner_requests[-1]["omit_net_correspondence"] is True
+    assert report["net_correspondence_omitted"] is True
+    assert report["net_correspondence"] == []
+    assert report["net_correspondence_count"] == rows
+    assert report["mismatches_omitted"] is False
 
 
 def test_deck_pin_mismatch_fails_not_clean(repo, fake, capsys) -> None:

@@ -30,6 +30,7 @@ def _worker_report(
     request_dir: str,
     progress: bool | str,
     omit_mismatches: bool,
+    omit_net_correspondence: bool,
     stages: Connection,
     defer_warnings: bool,
 ) -> _Report:
@@ -41,6 +42,7 @@ def _worker_report(
         request_dir,
         progress=progress,
         omit_mismatches=omit_mismatches,
+        omit_net_correspondence=omit_net_correspondence,
         on_stage=stages.send,
     )
     return report, warnings
@@ -126,6 +128,7 @@ def supervised_report(
     request_dir: str,
     progress: bool | str,
     omit_mismatches: bool,
+    omit_net_correspondence: bool = False,
 ) -> dict[str, Any]:
     """Receive a single worker's report or diagnose the last stage it entered."""
     ctx = (
@@ -141,6 +144,7 @@ def supervised_report(
             request_dir,
             progress,
             omit_mismatches,
+            omit_net_correspondence,
             child,
             _warn.is_armed(),
         )
