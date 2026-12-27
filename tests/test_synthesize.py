@@ -1038,7 +1038,7 @@ def test_json_response_and_generated_script_are_leak_free_inside_a_repo(
     # (absolute, so Yosys could open it); issue #1870 replaced that with the
     # `$PDK_ROOT`-relative token, so no embedded path is absolute any more.
     script_text = Path(script_path).read_text(encoding="utf-8")
-    assert "read_verilog gcd.v" in script_text
+    assert "read_verilog -nowb gcd.v" in script_text
     assert f"write_verilog -noattr {report['netlist_path']['path']}" in script_text
     assert (
         "abc -liberty $PDK_ROOT/sky130A/libs.ref/sky130_fd_sc_hd/lib/"
@@ -2587,8 +2587,8 @@ def test_generated_script_reads_sv_sources_with_sv_front_end(tmp_path, monkeypat
     script_text = Path(_abs_path(report["script_path"], tmp_path)).read_text(
         encoding="utf-8"
     )
-    assert "read_verilog gcd.v" in script_text
-    assert "read_verilog -sv c.sv" in script_text
+    assert "read_verilog -nowb gcd.v" in script_text
+    assert "read_verilog -nowb -sv c.sv" in script_text
 
 
 def _install_stub_sv2v(tmp_path, monkeypatch, *, exit_code=0):
@@ -2652,7 +2652,7 @@ def test_sv2v_frontend_converts_once_and_records_provenance(tmp_path, monkeypatc
         encoding="utf-8"
     )
     assert "_sv2v.v" in script_text
-    assert "read_verilog -sv" not in script_text
+    assert " -sv " not in script_text
     assert "c.sv" not in script_text
     assert report["provenance"]["sv_frontend"] == {
         "route": "sv2v",
@@ -7066,7 +7066,7 @@ def test_run_synthesize_applies_and_echoes_defines(tmp_path, monkeypatch):
     assert report["defines"] == {"VARIANT_B": None, "WIDTH": "8"}
     assert report["provenance"]["defines"] == {"VARIANT_B": None, "WIDTH": "8"}
     text = Path(scripts[0]).read_text(encoding="utf-8")
-    assert "read_verilog -D VARIANT_B -D WIDTH=8 " in text
+    assert "read_verilog -nowb -D VARIANT_B -D WIDTH=8 " in text
 
 
 def test_run_synthesize_without_defines_emits_no_flag(tmp_path, monkeypatch):

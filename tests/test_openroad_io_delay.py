@@ -40,6 +40,9 @@ NAMES = [
 ]
 BARE_NAMES = ["clk", "clk$x[0]", "clk[0]", ""]
 SECONDARY = (("clk_b", 80.0), ("ref clk_c", 20.0))
+#: The same secondary clocks as ``ClockConstraints`` roots (issue #11014 gave
+#: each root a ``duty_pct`` slot); the emitter below still takes the pairs.
+ROOTS = tuple((port, period, None) for port, period in SECONDARY)
 
 
 def _sta_before(clock_port, input_delay_ns, output_delay_ns):
@@ -132,9 +135,10 @@ def test_pnr_clock_constraints_delay_lines_is_unchanged(clock_port, delays):
     """``klt place-and-route`` reaches the emitter from its clock constraint
     object, whose port-less form is the virtual clock."""
     secondary = SECONDARY if clock_port is not None else ()
-    assert place_and_route_clock.ClockConstraints(
-        clock_port, 10.0, secondary
-    ).delay_lines(*delays) == _pnr_before(clock_port, *delays, secondary)
+    roots = ROOTS if clock_port is not None else ()
+    assert place_and_route_clock.ClockConstraints(clock_port, 10.0, roots).delay_lines(
+        *delays
+    ) == _pnr_before(clock_port, *delays, secondary)
 
 
 @pytest.mark.parametrize("delays", DELAYS)
@@ -165,7 +169,7 @@ def test_each_verb_keeps_its_own_clock_lookup():
 
 
 def test_pnr_secondary_clocks_leave_the_input_set():
-    assert place_and_route_clock.ClockConstraints("clk_a", 40.0, SECONDARY).delay_lines(
+    assert place_and_route_clock.ClockConstraints("clk_a", 40.0, ROOTS).delay_lines(
         1.0, 2.0
     ) == [
         "set klt_clock_port [get_ports clk_a]",

@@ -24,10 +24,13 @@ runner-version preflight and the fleet-config / job-ceiling resolution are all
    the repo-relative forms a local run does.
 2. **What runs.** ``klt drc request.json`` on the runner under ``timeout``
    (``--batch-timeout-s``), with ``KLT_DRC_BACKEND=local`` so it cannot
-   recurse. A deck pin (``expect_deck_hash``) is checked before it starts
-   (:mod:`._drc_batch_deck_pin`) and again on its report. Verdict exits (3
-   violations, 4 no verdict) finish the job; the report carries them. The
-   job command and :class:`DrcBatchError` live in :mod:`._drc_batch_job`.
+   recurse. Before it starts, the job command refuses a runner whose klt
+   predates a request field's floor (:mod:`._drc_batch_runner_floor`, issue
+   #11421) and checks a deck pin (``expect_deck_hash``) against the runner's
+   own deck, on either engine (:mod:`._drc_batch_deck_pin`); the pin is
+   asserted again on the report. Verdict exits (3 violations, 4 no verdict)
+   finish the job; the report carries them. The job command and
+   :class:`DrcBatchError` live in :mod:`._drc_batch_job`.
 3. **What comes back.** The runner's report becomes this run's report, with
    runner scratch paths rewritten to the caller's root and
    ``environment.remote`` added; a ``portable_paths`` request is then applied
@@ -72,6 +75,7 @@ from ._drc_batch_job import (
     DrcBatchError,
     build_job_spec,
 )
+from ._drc_batch_runner_floor import submit_refusal
 from .sim_errors import SimError
 
 SUPPORTED_BACKENDS = ("local", "batch")
@@ -361,6 +365,11 @@ def run_drc_batch(
     config = _batch_common.resolve_batch_config(
         pdk, timeout_s, DrcBatchError, _NO_FALLBACK
     )
+    if why := submit_refusal(request, config.runner_images):  # issue #11421
+        raise DrcBatchError(
+            f"backend 'batch' refused before submission: {why} {_NO_FALLBACK}",
+            code=sim_batch.BATCH_RUNNER_FEATURE_CODE,
+        )
     config = dataclasses.replace(config, capacity_wait_s=capacity_wait_s)
     ceiling = sim_batch_job_timeout.check_single_unit_job_ceiling(
         config,
