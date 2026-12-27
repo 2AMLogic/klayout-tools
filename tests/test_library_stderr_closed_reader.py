@@ -242,6 +242,29 @@ def test_forwarded_native_stdout_keeps_the_exit_code_without_a_stderr_reader(
 
 
 @posix_pipes
+def test_discarding_output_keeps_the_exit_code_without_a_stderr_reader(tmp_path):
+    # A partial line is still buffered when the deck import's redirect starts.
+    # The flush then meets the closed pipe; the one made while descriptor 2 is
+    # the null device has to drain it, or the shutdown flush exits 120.
+    child = """
+        import os, sys
+        from klayout_tools._c_stdout import discard_process_output
+
+        sys.stderr.write("buffered before")
+        with discard_process_output():
+            print("discarded", file=sys.stderr)
+            os.write(2, b"discarded too")
+        sys.exit(4)
+    """
+
+    connected, deserted = _run_child(child, tmp_path)
+
+    assert deserted.returncode == connected.returncode == 4
+    assert deserted.stdout == connected.stdout == b""
+    assert connected.stderr == b"buffered before"
+
+
+@posix_pipes
 @pytest.mark.parametrize("fmt", ["json", "text"])
 def test_vendored_verifier_error_keeps_exit_1_without_a_stderr_reader(
     tmp_path, vendor, fmt

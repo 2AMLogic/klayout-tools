@@ -52,7 +52,9 @@ def discard_process_output() -> Iterator[None]:
     and fds 1 and 2, which a child process and native code write to directly.
 
     All four are process-wide, so this holds the redirect lock: overlapping
-    uses on other threads wait, and each restores the streams it found.
+    uses on other threads wait, and each restores the streams it found. The
+    lock is held across the caller's body, so another thread's report or error
+    envelope (:data:`process_streams_lock`) waits as long as that body runs.
     """
     with _redirect_lock:
         streams = sys.stdout, sys.stderr
