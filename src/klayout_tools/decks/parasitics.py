@@ -7,8 +7,8 @@ coefficients) and :class:`ParasiticsDeck` (the per-PDK-family collection of
 them), plus the lookup-failure exception
 :func:`~klayout_tools.decks.get_parasitics_deck` raises,
 :class:`UnknownExtractionDeckError`. The other lookup failure these lookups
-raise, :class:`~klayout_tools.decks.refusal.InvalidDeckOptionError`, is
-``refusal.py``'s with the base it shares. Nothing here references the DRC
+raise, :class:`~klayout_tools.decks.InvalidDeckOptionError`, is
+``_deck_refusal.py``'s with the base it shares. Nothing here references the DRC
 rule domain (``rules.py``) or the extraction device domain
 (``extraction.py``).
 
@@ -26,7 +26,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from .refusal import InvalidDeckOptionError
+from .._deck_refusal import InvalidDeckOptionError
 
 NOMINAL_CORNER = "nominal"
 HIGH_CORNER = "high"

@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from itertools import chain
 from typing import Any
 
+from .._deck_refusal import InvalidLabelLayerError, refuse_unknown_label_roles
 from .._jsonnum import is_int
 from .extraction_inductor import InductorDevice
 from .extraction_resistor_well import (
@@ -40,7 +41,6 @@ from .extraction_resistor_well import (
     check_resistor_well,
     resistor_well_layers,
 )
-from .refusal import InvalidLabelLayerError, _refuse_unknown_label_roles
 from .rules import RuleProvenance
 
 
@@ -1178,7 +1178,7 @@ class ExtractionDeck:
         """
         if not overrides:
             return self
-        _refuse_unknown_label_roles(overrides, self.label_layer_roles, deck_name)
+        refuse_unknown_label_roles(overrides, self.label_layer_roles, deck_name)
         where = f"deck '{deck_name}'" if deck_name else "this deck"
         for role, layer in overrides.items():
             if layer is None:

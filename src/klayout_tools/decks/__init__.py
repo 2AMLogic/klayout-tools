@@ -13,8 +13,7 @@ this module only aggregates them into a name -> deck registry.
 
 The domain dataclasses/exceptions live in sibling modules split out of this one
 (issue #1821), by domain: none of the three device domains references another,
-except ``extraction.py``'s reuse of ``rules.py``'s :class:`RuleProvenance`; and
-the refusals two of them raise are a fourth module's, ``refusal.py``:
+except ``extraction.py``'s reuse of ``rules.py``'s :class:`RuleProvenance`:
 
 - :mod:`klayout_tools.decks.rules` -- the DRC rule domain
   (:class:`DerivedLayer`, :class:`RuleProvenance`, :class:`DrcRule`,
@@ -28,10 +27,10 @@ the refusals two of them raise are a fourth module's, ``refusal.py``:
 - :mod:`klayout_tools.decks.parasitics` -- the parasitics domain
   (:class:`LayerRC`, :class:`CutRC`, :class:`ParasiticsDeck`,
   :class:`UnknownExtractionDeckError`).
-- :mod:`klayout_tools.decks.refusal` -- the refusals of caller input,
-  :class:`InvalidDeckOptionError` and :class:`InvalidLabelLayerError`.
 
-This module re-exports their public names for existing callers.
+:class:`InvalidDeckOptionError` and :class:`InvalidLabelLayerError` come from
+``klayout_tools._deck_refusal``: module names here are reserved from user decks.
+This module re-exports all of those public names for existing callers.
 """
 
 from __future__ import annotations
@@ -42,6 +41,7 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any
 
+from .._deck_refusal import InvalidDeckOptionError, InvalidLabelLayerError
 from .extraction import (
     BipolarDevice,
     CapacitorDevice,
@@ -73,7 +73,6 @@ from .parasitics import (
     UnknownExtractionDeckError,
     describe_cut_resistance_gaps,
 )
-from .refusal import InvalidDeckOptionError, InvalidLabelLayerError
 from .rules import (
     CompCoverageSpec,
     DerivedLayer,

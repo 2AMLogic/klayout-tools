@@ -25,6 +25,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ._c_stdout import read_layout
+from ._deck_refusal import RegistryRefusal
 from ._layout import resolve_top_cell
 from .decks import (
     ExtractionDeck,
@@ -33,7 +34,6 @@ from .decks import (
     UnknownExtractionDeckError,
 )
 from .decks.parasitics import resolve_parasitic_corner
-from .decks.refusal import RegistryRefusal
 from .extract_progress import stage
 from .extract_spef import ExtractError
 

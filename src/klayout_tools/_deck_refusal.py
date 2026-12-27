@@ -7,15 +7,21 @@ message, and each retains where, as :class:`RegistryRefusal` fields, so a
 ``klt --format text`` error line escapes just those without searching the
 message for substrings (issues #10859, #10875).
 
-A fourth module beside the three domains ``decks/__init__.py`` describes
-(``rules.py``, ``extraction.py`` and ``parasitics.py``): those do not
-reference one another (issue #1821), but ``extraction.py`` and
-``parasitics.py`` each import this one.
+Shared by ``decks/extraction.py`` and ``decks/parasitics.py``, which do not
+reference one another (issue #1821), and by the error-line renderers. It stays
+outside the ``decks`` package on purpose: every module stem there is reserved
+from ``--deck-file`` user decks (``decks.deck_source_path``), so a sibling
+added for shared plumbing would reject a deck file that used to run.
+``klayout_tools.decks`` re-exports the two exceptions.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import TypeVar
+
+#: The subclass :meth:`RegistryRefusal.with_fields` is called on, and returns.
+_Refusal = TypeVar("_Refusal", bound="RegistryRefusal")
 
 
 class RegistryRefusal(Exception):
@@ -31,7 +37,9 @@ class RegistryRefusal(Exception):
     fields: tuple[tuple[str, str], ...] = ()
 
     @classmethod
-    def with_fields(cls, prefix: str, *fields: tuple[object, str]) -> RegistryRefusal:
+    def with_fields(
+        cls: type[_Refusal], prefix: str, *fields: tuple[object, str]
+    ) -> _Refusal:
         """Build the raw message from pairs of caller input and following prose.
 
         Retain the pairs so text rendering can escape just the inserted fields
@@ -71,7 +79,7 @@ class InvalidLabelLayerError(RegistryRefusal):
     """
 
 
-def _refuse_unknown_label_roles(
+def refuse_unknown_label_roles(
     overrides: Mapping[str, tuple[int, int] | None],
     roles: tuple[str, ...],
     deck_name: str | None,

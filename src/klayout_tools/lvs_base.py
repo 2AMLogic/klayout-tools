@@ -4,7 +4,7 @@ shared case-insensitive device-class lookup."""
 from collections.abc import Set as AbstractSet
 from typing import Any
 
-from .decks.refusal import RegistryRefusal
+from ._deck_refusal import RegistryRefusal
 
 #: Stable mismatch-category ids (spike section 2b). Never renumbered/
 #: repurposed once shipped -- the same contract guarantee a DRC rule id

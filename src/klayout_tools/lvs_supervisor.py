@@ -14,7 +14,7 @@ from multiprocessing.connection import Connection
 from typing import Any, NamedTuple
 
 from . import _warn
-from .decks.refusal import RegistryRefusal
+from ._deck_refusal import RegistryRefusal
 from .lvs_base import LvsError
 from .lvs_timeout import CompareProcessExited
 

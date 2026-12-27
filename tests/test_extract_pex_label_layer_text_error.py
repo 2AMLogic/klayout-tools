@@ -28,16 +28,17 @@ import json
 from collections.abc import Callable, Mapping
 from functools import partial
 from pathlib import Path
+from typing import TypeVar, get_type_hints
 
 import pytest
 
 from helpers.extract_input_text_error import _extract_only, _outdir
+from klayout_tools._deck_refusal import RegistryRefusal
 from klayout_tools.decks import (
     InvalidDeckOptionError,
     InvalidLabelLayerError,
     get_extraction_deck,
 )
-from klayout_tools.decks.refusal import RegistryRefusal
 from klayout_tools.extract import ExtractError
 from klayout_tools.extract_preflight import preflight_layout
 from klayout_tools.lvs import LvsError, run_lvs
@@ -318,6 +319,13 @@ def test_a_refusal_without_a_deck_name_retains_the_role_alone():
     )
     assert raised.value.prefix == "this deck has no label-layer role(s) named "
     assert raised.value.fields == (("nwell", f" (available: {_AVAILABLE})"),)
+
+
+def test_with_fields_is_typed_to_return_the_class_it_is_called_on():
+    """A typed caller's ``InvalidDeckOptionError.with_fields(...)`` is an
+    ``InvalidDeckOptionError`` to mypy, not the base (PR #11481)."""
+    hints = get_type_hints(RegistryRefusal.with_fields)
+    assert isinstance(hints["return"], TypeVar)
 
 
 def test_a_malformed_value_retains_no_fields_and_keeps_the_deck_name_carried(gds):

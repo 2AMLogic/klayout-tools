@@ -22,8 +22,8 @@ reached the terminal. The report is left as it was given.
 
 from __future__ import annotations
 
+from .._deck_refusal import RegistryRefusal
 from .._jsonnum import is_int  # noqa: F401 -- kept for parity with the adapter
-from ..decks.refusal import RegistryRefusal
 from ..env_provenance import render_path_field
 from ..extract_base import ExtractError
 from ..extract_output_paths import scope_output_paths
