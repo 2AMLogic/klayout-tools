@@ -34,6 +34,7 @@ from test_place_and_route import _write, _write_macro_lef
 from test_place_and_route_batch import fake
 from test_place_and_route_batch_single import _single
 from test_place_and_route_macro_lib import _one_arc_lib
+from test_place_and_route_macro_views import _stub_view_writers
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -292,6 +293,28 @@ def test_a_delay_only_macro_lib_is_refused_before_anything_is_cleared(
     with pytest.raises(PlaceAndRouteError, match="rise_transition"):
         run_place_and_route(request_path)
     assert _published(_stage_root(tmp_path)) == ["gcd.def", "gcd.gds", "gcd.v"]
+
+
+def test_the_winners_macro_views_are_published_and_check(tmp_path, monkeypatch):
+    request_path = _setup(tmp_path, monkeypatch, _SEARCH, macro_views=True)
+    _stub_search_openroad(monkeypatch)
+    _stub_view_writers(monkeypatch)
+    root = _stage_root(tmp_path)
+
+    report = run_place_and_route(request_path)
+
+    for key, name in (("lef", "gcd.abstract.lef"), ("lib", "gcd.timing.lib")):
+        assert report["macro_views"][key]["path"] == str(root / name)
+    path = _write(tmp_path / "report.json", json.dumps(report))
+    assert check_place_and_route_report(path, request_path)["status"] == "match"
+
+    # A later search with no winner leaves no stale view behind.
+    _stub_search_openroad(
+        monkeypatch, setup_slack_at=dict.fromkeys((30.0, 40.0, 50.0), -1.0)
+    )
+    _stub_view_writers(monkeypatch)
+    run_place_and_route(request_path)
+    assert _published(root) == []
 
 
 def test_an_unlaunchable_engine_is_not_a_density_failure(tmp_path, monkeypatch):

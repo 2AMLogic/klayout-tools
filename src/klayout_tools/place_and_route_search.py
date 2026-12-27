@@ -475,6 +475,10 @@ def run_search(
         "verilog_path": artifacts.get("v", (None, None))[1],
         "utilization_search": block,
     }
+    if response.get("macro_views"):
+        response["macro_views"] = outputs.published_macro_views(
+            response["macro_views"], search.stage_root, search.hdl_toplevel
+        )
     response["warnings"] = [
         *(response.get("warnings") or []),
         *_search_warnings(block),

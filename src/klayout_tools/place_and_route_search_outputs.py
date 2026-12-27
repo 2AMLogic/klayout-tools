@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from .place_and_route_base import STAGE_ORDER, PdnCoreFitError, PlaceAndRouteError
+from .place_and_route_macro_views import view_paths
 
 #: Per-trial directories live under ``<stage root>/trials/<trial name>/``.
 TRIALS_DIRNAME = "trials"
@@ -20,7 +21,8 @@ TRIALS_DIRNAME = "trials"
 #: The search report, written under the stage root next to the winner.
 REPORT_FILENAME = "density_search.json"
 
-PUBLISHED_SUFFIXES = ("def", "gds", "v")
+#: The last two are ``request.macro_views``' files (issue #11141).
+PUBLISHED_SUFFIXES = ("def", "gds", "v", "abstract.lef", "timing.lib")
 
 
 def failed_stage(output_dir: str, hdl_toplevel: str) -> str:
@@ -95,6 +97,18 @@ def artifact_paths(
         if os.path.isfile(source):
             paths[suffix] = (source, os.path.join(stage_root, name))
     return paths
+
+
+def published_macro_views(
+    recorded: dict[str, Any], stage_root: str, hdl_toplevel: str
+) -> dict[str, Any]:
+    """The winner's ``macro_views`` block, pointing at the published copies --
+    under the stage root, where ``--check`` re-hashes them."""
+    moved = {
+        key: {**recorded[key], "path": path}
+        for key, path in view_paths(stage_root, hdl_toplevel).items()
+    }
+    return {**recorded, **moved}
 
 
 def publish(

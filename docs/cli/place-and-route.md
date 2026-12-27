@@ -7522,8 +7522,11 @@ aspect ratio frontier is by requested utilization instead: the search's
 `<stage root>/trials/<trial>/`; the winner's `def_path`, `gds_path` and
 `verilog_path` are copied to the stage root beside `density_search.json`,
 after the report is complete; if a copy or the report write fails, neither is
-left. A search first removes what an earlier run left under the stage root —
-`trials/`, `density_search.json` and `<hdl_toplevel>.def`/`.gds`/`.v` — so no
+left. With `macro_views: true`, the winner's `.abstract.lef` and `.timing.lib`
+are published the same way and `macro_views.*.path` names the copies, which is
+where `--check` re-hashes them. A search first removes what an earlier run left
+under the stage root — `trials/`, `density_search.json` and
+`<hdl_toplevel>.def`/`.gds`/`.v`/`.abstract.lef`/`.timing.lib` — so no
 checkpoint or artifact is inherited; it refuses, removing nothing, when a
 request input (the netlist or a macro view) is one of those.
 With **no winner**, `status` is `"failed"`, the exit code is `1`, the report
