@@ -256,15 +256,33 @@ def _fill_rule(
     before = tiling.covered(drawn)
     floors, caps = _limits(rule, tiling.areas)
     have = list(before)
-    anchor = _anchor(free, rule)
+    free_box = free.bbox()
+    anchor = (0, 0) if rule.grid_um is not None else (free_box.left, free_box.bottom)
     gap_x, gap_y = (round(value / dbu) for value in rule.fill_gap_um)
-    # Grow selected tiles by the gap on each axis for the next size.
+    sizes = rule.fill_sizes_um
+    # Validate every size even when no more fill is needed.
+    dimensions = [_dims(rule, i, dbu, gap_x, gap_y) for i in range(len(sizes))]
     reserved = kdb.Region()
     added = kdb.Region()
     split: list[list[Any]] = [[] for _ in rule.fill_layers]
     used: list[tuple[tuple[float, float], int]] = []
-    for index, size in enumerate(rule.fill_sizes_um):
-        dims = _dims(rule, index, dbu, gap_x, gap_y)
+    picked: list[Any] = []
+    for size, dims in zip(sizes, dimensions, strict=True):
+        if floors is not None and all(
+            area >= floor for area, floor in zip(have, floors, strict=True)
+        ):
+            break
+        # Clip the previous size's expanded tiles to the free area's bounds
+        # in Python integers before constructing KLayout boxes.
+        for tile in picked:
+            reserved.insert(
+                kdb.Box(
+                    max(tile.left - gap_x, free_box.left),
+                    max(tile.bottom - gap_y, free_box.bottom),
+                    min(tile.right + gap_x, free_box.right),
+                    min(tile.top + gap_y, free_box.top),
+                )
+            )
         avail = free if reserved.is_empty() else free - reserved
         candidates = _candidates(kdb, avail, dims, anchor)
         picked = _select(candidates, have, tiling, floors, caps)
@@ -274,9 +292,6 @@ def _fill_rule(
         _split(split, picked, dims, anchor[0])
         for tile in picked:
             added.insert(tile)
-        if index + 1 < len(rule.fill_sizes_um):
-            for tile in picked:
-                reserved.insert(tile.enlarged(gap_x, gap_y))
     after = drawn + added
     after.merge()
     covered = tiling.covered(after)
@@ -325,10 +340,11 @@ def _candidates(kdb: Any, area: Any, dims: _Dims, anchor: tuple[int, int]) -> li
     anchor_x, anchor_y = anchor
     rects = kdb.Region()
     rects.merged_semantics = False
-    first_row = (box.bottom - anchor_y - dims.length) // dims.pitch_y + 1
-    last_row = (box.top - 1 - anchor_y) // dims.pitch_y
-    first_col = (box.left - anchor_x - dims.width) // dims.pitch_x + 1
-    last_col = (box.right - 1 - anchor_x) // dims.pitch_x
+    # A tile must fit inside the bounding box before testing the region.
+    first_row = -((anchor_y - box.bottom) // dims.pitch_y)
+    last_row = (box.top - dims.length - anchor_y) // dims.pitch_y
+    first_col = -((anchor_x - box.left) // dims.pitch_x)
+    last_col = (box.right - dims.width - anchor_x) // dims.pitch_x
     for row in range(first_row, last_row + 1):
         y = anchor_y + row * dims.pitch_y
         for col in range(first_col, last_col + 1):
@@ -337,12 +353,6 @@ def _candidates(kdb: Any, area: Any, dims: _Dims, anchor: tuple[int, int]) -> li
     boxes = [polygon.bbox() for polygon in rects.inside(area).each()]
     boxes.sort(key=lambda b: (b.bottom, b.left))
     return boxes
-
-
-def _anchor(free: Any, rule: FillRule) -> tuple[int, int]:
-    """The common origin for all sizes, before any new fill is placed."""
-    box = free.bbox()
-    return (0, 0) if rule.grid_um is not None else (box.left, box.bottom)
 
 
 def _split(

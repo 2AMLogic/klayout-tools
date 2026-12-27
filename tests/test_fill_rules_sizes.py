@@ -7,10 +7,13 @@ import re
 
 import pytest
 
+import klayout_tools.fill_rules as fill_rules
 from helpers.fill_rules_fixture import (
+    DBU,
     FIN,
     FIN_FILL,
     FIN_FILL2,
+    box,
     corners,
     entry,
     fill_in,
@@ -124,6 +127,72 @@ def test_every_listed_size_sits_on_the_alignment_grid(tmp_path):
     ]
 
 
+@pytest.mark.parametrize(
+    ("x", "y", "width"),
+    [
+        (0, 0, 20),
+        (2_147_483_625, 0, 20),
+        (-2_147_483_645, 0, 20),
+        (0, 2_147_483_625, 20),
+        (0, -2_147_483_645, 20),
+        pytest.param(2_147_483_615, 0, 30, id="partial-column-at-max-x"),
+    ],
+)
+def test_fill_sizes_near_coordinate_limits(tmp_path, x, y, width):
+    src = write(tmp_path / "in.gds")
+    path = rules(
+        tmp_path,
+        entry(
+            fill_size_um=[[0.020, 0.020], [0.004, 0.004]], fill_gap_um=[0.008, 0.006]
+        ),
+    )
+    out = tmp_path / "out.gds"
+    extent = [edge * DBU for edge in (x, y, x + width, y + 20)]
+
+    rc = main(
+        [
+            "fill",
+            str(src),
+            "--rules",
+            path,
+            "--extent",
+            json.dumps(extent),
+            "--window",
+            "0.020",
+            "-o",
+            str(out),
+        ]
+    )
+
+    assert rc == 0
+    fill, _ = fill_in(out, FIN_FILL)
+    tile = box(*(edge * DBU for edge in (x, y, x + 20, y + 20)))
+    assert [p.bbox() for p in fill.each()] == [tile]
+
+
+def test_satisfied_minimum_skips_fallback_candidate_generation(tmp_path, monkeypatch):
+    src = write(tmp_path / "in.gds")
+    path = rules(
+        tmp_path,
+        entry(fill_size_um=[[10, 10], [0.25, 0.25]], min_density=0.01),
+    )
+    out = tmp_path / "out.gds"
+    candidates = fill_rules._candidates
+    widths = []
+
+    def record_width(kdb, area, dims, anchor):
+        widths.append(dims.width)
+        return candidates(kdb, area, dims, anchor)
+
+    monkeypatch.setattr(fill_rules, "_candidates", record_width)
+
+    report = run(src, path, out, extent_um=(0, 0, 100, 100), window_um=100)
+
+    assert widths == [10_000]
+    assert report["layers"][0]["target_reached"] is True
+    assert corners(out, FIN_FILL) == [(0, 0, 10, 10)]
+
+
 def test_one_size_behaves_as_before_however_it_is_written(tmp_path):
     """A number, a flat pair and a one-pair array give the same fill and the
     same report, which names the one size as used."""
@@ -176,6 +245,7 @@ def test_a_later_size_that_loses_the_grid_gap_at_this_dbu_is_refused(tmp_path):
         fill_size_um=[[0.1, 0.1], [0.1015, 0.1]],
         fill_gap_um=[0.001, 0],
         grid_um=[0.1025, 0.1],
+        min_density=0.01,
     )
     out = tmp_path / "out.gds"
 
