@@ -3531,6 +3531,10 @@ All eight share one contract:
   report only names (`klt lvs`, `klt extract`, `klt synthesize`) adds a third
   value, `"unverifiable"` (exit `4`): a recorded digest whose file cannot be
   read, with no drift among the checks that could be made (issue #10946).
+- **`klt lvs --check` names curated-deck drift alone** (issue #11456). When
+  the deck hash is the only one that moved, the result carries the additive
+  `deck_only_drift: true` beside an unchanged `status: "drifted"` (exit
+  `3`) — see the `deck_only_drift` entry under "Adding a new command".
 - **A `{path, scope}` input field re-hashes from any checkout (issue
   #2659).** `drc`/`extract`'s `file` and `lvs`'s `layout` are the
   `{path, scope}` envelope, and both modes resolve `scope: "repo"` against
@@ -4680,6 +4684,21 @@ names under `provenance.extraction_deck.content_hash`, the row `klt signoff`'s
 `layout.extract_report`. `--expect-deck-hash` reads `provenance.deck` only.
 This is an **additive** change: no `schema_version` changes and the key is
 absent on every other report. See [`cli/lvs.md`](cli/lvs.md).
+
+### `klt lvs --check` `deck_only_drift` (issue #11456)
+
+Cheap mode's result (`mode: "check"`) gains `deck_only_drift: true` when the
+only `checks[]` rows with `match: false` are curated-deck rows
+(`provenance.deck.content_hash`, `provenance.extraction_deck.content_hash`)
+whose recorded `expected` differs from the `actual` hash this install
+derived. `status` stays `"drifted"` and the exit code stays `3`: the key
+classifies the drift, it does not clear it, and it says nothing about the
+verdict under the new deck (`--check --rerun` re-compares under it). The key
+is absent when any other check drifted or is unverifiable, when a deck row
+has no baseline or no installed hash, and from every `klayout-runset`
+report, whose `provenance.runset.content_hash` is an input row. An
+**additive** change: no `schema_version` change, and the key is absent from
+every other payload. See [`cli/lvs.md`](cli/lvs.md).
 
 ### `klt signoff` `citation.deck_drift` (issues #9550 and #9650)
 

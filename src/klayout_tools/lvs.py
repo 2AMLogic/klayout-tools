@@ -238,6 +238,7 @@ from .lvs_compare_parameters import apply_compare_parameters  # noqa: F401
 from .lvs_composite_reference import read_netlist
 from .lvs_coverage import _coverage_kind, _geometry_disclosure_kind
 from .lvs_deck_defaults import apply_deck_ignored_parameters  # noqa: F401
+from .lvs_deck_drift import mark_deck_only_drift
 from .lvs_deck_x_cards import _reject_bare_deck_x_cards, deck_missing_x_card_findings
 from .lvs_device_bulk_replay import _require_echoed_device_bulk
 from .lvs_device_class_pairs import device_class_pairs_option
@@ -1645,14 +1646,13 @@ def check_lvs_report(
     skip_external_pin_order: bool = False,
 ) -> dict[str, Any]:
     """Verify a committed ``klt lvs --format json`` report without re-running
-    the compare engine (``klt lvs --check``, issue #1106).
-
-    Re-hashes ``layout``/``reference`` against ``environment.*_sha256``,
-    ``provenance.pin_order_sources[]`` digests/includes (#8306), ``provenance.deck``,
-    ``provenance.extraction_deck`` (#11045) or ``provenance.runset``, and
-    ``environment.*_netlist_closure`` (#8424, #9551).
+    the compare engine (``klt lvs --check``, issue #1106). Re-hashes ``layout``
+    and ``reference`` against ``environment.*_sha256``, the pin-order digests and
+    includes (#8306), ``provenance.deck``/``provenance.extraction_deck`` (#11045)
+    or ``provenance.runset``, and ``environment.*_netlist_closure`` (#8424, #9551).
     ``--layout`` (#2699), ``--reference`` (#5845) and the #9886 pin-order options
-    override or waive recorded inputs. Raises :class:`LvsError` for a missing or
+    override or waive recorded inputs. Curated-deck drift alone is marked
+    ``deck_only_drift`` (#11456). Raises :class:`LvsError` for a missing or
     unparseable report or bad override; ``advisories`` (#1373) never affects ``status``.
     """
     committed = _load_committed_report(report_path, LvsError)
@@ -1699,7 +1699,7 @@ def check_lvs_report(
     overrides = layout_path, reference_path
     result = closure_check_result(committed, report_path, checks, overrides, skipped)
     result["advisories"] = version_drift_advisories(committed)
-    return result
+    return mark_deck_only_drift(result)
 
 
 def _strict_top_level_pin_count_replay_options(
