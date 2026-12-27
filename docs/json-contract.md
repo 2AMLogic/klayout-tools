@@ -540,6 +540,22 @@ breaking regardless of the key's name and type staying put. Recorded in
 `CHANGELOG.md` and documented in `docs/cli/extract.md`'s "MoM capacitor
 devices" section, as every additive change is.
 
+**A runset report's `devices[].params` carries every parameter its class
+defines** (issue #11061). Under `--engine klayout-runset` a device class is
+the PDK runset's own, and it may define a parameter no curated deck names — a
+FinFET deck's finger count `NF`, beside the `NFIN` the built-in tables know.
+`devices[].params` reports every such parameter under its lowercased KLayout
+name, the value unscaled and unrounded, and never lets an added name overwrite
+an existing key; a junction parameter on a class that defines `NFIN` is kept
+when measured and omitted at zero. Additive by the reasoning above: a new key
+on an existing class, measured rather than redefined, and present only under
+that engine, so a curated-deck report is byte-identical to before. **No
+`schema_version` bump.** `netlist_normalized_sha256` covers `devices[].params`,
+so a runset report that gains keys has a new digest and a pin on the old one
+must be re-made. Recorded in
+`changelog.d/11061-extract-runset-class-params.md` and documented in
+`docs/cli/extract.md`'s "Engine" section.
+
 **A new optional *top-level* device member is additive too.** Issue #2445
 added `devices[].feed` (`"none"`/`"same"`/`"double"`) to `cap_cmomi` devices
 whose PCell feed variant was measured. It is a string, and `params` is an
@@ -2095,6 +2111,24 @@ gains `allow_device_connected` / `excluded_device_connected_islands` only when
 that key is declared. Nothing is renamed or removed and `schema_version` is
 unchanged.
 
+Issue #10716 is additive on the same surface, for one rule and one
+condition: a metal `erc.supply_short` (one whose finding carries
+`via: "metal"`). Its `bbox` and `layer` go from `null` to the merged
+island's extent and dominant `stackup` role -- the `erc.unconnected_net`
+island convention -- and it gains `labels` (per name, the label positions on
+the island), `label_count`, `path` (the role and box of each shape on *a*
+shortest conductor path between the closest pair of a `net` label and an
+`other_net` label), `path_shape_count` and `path_bbox`. The lists are
+capped -- 16 labels per name, 256 shapes keeping the path's first and last
+half -- and the count fields carry the true totals. No finding is added,
+removed or regraded, `islands` stays `null`, `erc.multiply_driven_net` from
+the same check keeps its `null` location, and a layout with no metal short
+produces a byte-identical report. The one visible change to an existing
+field is that `bbox`, so a report committed with a metal short before this
+change reads `drifted` under `klt erc --check --rerun`. `schema_version` is
+unchanged. See [`docs/cli/erc.md`](cli/erc.md)'s "Locating a metal
+`erc.supply_short`".
+
 Issue #8931 is additive on the same surface, and opt-in twice over: a spec
 must declare the new top-level key `rail_bindings` *and* the run must select
 `--deck gf180mcu` before any of it is reachable. A spec that does not
@@ -2391,7 +2425,9 @@ stability statement, concrete precedents, and drift-detection guidance, and
   32-byte SHA-256 digest, sorted by basename. A single source or an external
   deck file uses the SHA-256 of its raw bytes. An unreadable required source
   yields `content_hash: null`. The whole block is `null` when no deck was
-  involved (e.g. LVS against a pre-extracted netlist).
+  involved (e.g. LVS against a pre-extracted netlist given no `layout.deck`;
+  the deck that extracted such a netlist is a separate block,
+  `extraction_deck` — see `klt lvs` `provenance.extraction_deck` below).
   - **Pin migration (#6741).** Re-run reports that pin the named `sg13g2` or
     `sky130` deck and update expected pins when adopting the new identity.
     The `asap7`, `gf180mcu`, `sg13cmos5l` and external-file pins retain their
@@ -4632,6 +4668,26 @@ report field is added and `provenance.input.content_hash` keeps meaning the top
 deck only. A stale include sets `citation.input_verified` to `false` without
 changing the item's status. See [`cli/signoff.md`](cli/signoff.md).
 
+### `klt lvs` `provenance.extraction_deck` (issue #11045)
+
+A `klt lvs` request on the pre-extracted `layout.netlist` shape may name the
+`klt extract` report that wrote the netlist with `layout.extract_report`.
+Once that report's `netlist_sha256` is shown to be the layout netlist's
+digest (`environment.layout_sha256`), the deck it records is inherited under
+`provenance.extraction_deck`: `{name, content_hash, report}`, with `name` and
+`content_hash` copied from the extract report's `provenance.deck` and
+`report` the extract report's own location in the `{path, scope}` envelope
+form `layout` uses. `provenance.deck` is unchanged: `null` unless
+`layout.deck` is given, where it keeps meaning the LVS-time deck. A request
+without the key writes the report it always did.
+
+`klt lvs --check` compares the inherited hash against the installed deck it
+names under `provenance.extraction_deck.content_hash`, the row `klt signoff`'s
+`citation.deck_drift` agrees with, and `--check --rerun` re-reads `report` as
+`layout.extract_report`. `--expect-deck-hash` reads `provenance.deck` only.
+This is an **additive** change: no `schema_version` changes and the key is
+absent on every other report. See [`cli/lvs.md`](cli/lvs.md).
+
 ### `klt signoff` `citation.deck_drift` (issues #9550 and #9650)
 
 Every `drc`, `lvs`, and `erc` citation in a tier report (`--manifest`)
@@ -4644,6 +4700,18 @@ running klt derives for that deck. `"current"` means both hashes match.
 `"unverifiable"` means the comparison lacks a hash or a resolvable deck.
 LVS runset citations also report `"unverifiable"`. Their `--check` compares
 the runset under `provenance.runset.content_hash`.
+
+An `lvs` citation whose report records `provenance.extraction_deck`
+(issue #11045: a pre-extracted `layout.netlist` request that named its
+`klt extract` report) compares that deck too, against the installed deck it
+names. `state`, `cited_deck_content_hash` and `running_deck_content_hash`
+are those of the deck that decides — the extraction deck alone when the
+report records no `layout.deck`, otherwise the worse of the two states
+(`stale` > `unverifiable` > `current`) — and the entry also carries `decks`,
+`{"lvs": <four-field entry> | null, "extraction": <four-field entry>}`, so
+"no LVS-time deck" stays tellable from "a deck this klt cannot hash". A
+`stale` extraction deck matches the `klt lvs --check`
+`provenance.extraction_deck.content_hash` row reporting `DRIFTED`.
 
 A DRC cross-check (`--engine both`) citation adds one such entry per side
 under `engines`. Per-cell lists carry the field on each member in

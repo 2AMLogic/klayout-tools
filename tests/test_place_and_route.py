@@ -70,6 +70,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.lef_rule_skips import GF180MCU_SKIPPED_LEF_RULES, assert_lef_rule_skips
 from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
 from helpers.place_and_route_merge import (
     _skipped_m4_grid_repair,
@@ -430,7 +431,7 @@ def test_load_request_rejects_unknown_top_level_key(tmp_path, key):
 def test_load_request_accepts_comment_and_every_allowed_key(tmp_path):
     from klayout_tools.place_and_route import _ALLOWED_REQUEST_KEYS
 
-    assert len(_ALLOWED_REQUEST_KEYS) == 34
+    assert len(_ALLOWED_REQUEST_KEYS) == 35
     request = _base_request(_comment="note", schema="klt.place_and_route.request/1")
     for key in _ALLOWED_REQUEST_KEYS:
         request.setdefault(key, {} if key in ("backend", "batch", "outputs") else 1)
@@ -10263,7 +10264,7 @@ def test_integration_real_openroad_gcd_worked_example_gf180mcu(tmp_path, monkeyp
 
     report = run_place_and_route(request_path)
 
-    assert report["status"] == "ok"
+    assert_lef_rule_skips(report, GF180MCU_SKIPPED_LEF_RULES, check_warnings=False)
     assert report["stage_reached"] == "route"
     assert report["def_path"] is not None
     assert os.path.isfile(report["def_path"])
@@ -10535,7 +10536,6 @@ def _run_preset_pdn_integration(
 
     report = run_place_and_route(request_path)
 
-    assert report["status"] == "ok"
     assert report["stage_reached"] == "route"
     assert report["power"]["preset"] == preset
     assert report["power"]["pdn"] is True
@@ -10575,7 +10575,7 @@ def test_integration_real_openroad_preset_pdn_sky130hd(tmp_path, monkeypatch):
     )
     assert report["power"]["placed"]["status"] == "complete"
     assert report["power"]["placed"]["missing"] == []
-    assert report["warnings"] == []
+    assert_lef_rule_skips(report, [])
 
 
 @pytest.mark.skipif(
@@ -10610,7 +10610,7 @@ def test_integration_real_openroad_preset_pdn_gf180mcu_9t(tmp_path, monkeypatch)
     )
     assert report["power"]["placed"]["status"] == "complete"
     assert report["power"]["placed"]["missing"] == []
-    assert [w.split(" (")[0] for w in report["warnings"]] == ["tapcell gap warning"]
+    assert_lef_rule_skips(report, GF180MCU_SKIPPED_LEF_RULES, "tapcell gap warning")
 
 
 @pytest.mark.skipif(
@@ -10652,7 +10652,7 @@ def test_integration_real_openroad_preset_pdn_gf180mcu_7t(tmp_path, monkeypatch)
     )
     assert report["power"]["placed"]["status"] == "complete"
     assert report["power"]["placed"]["missing"] == []
-    assert [w.split(" (")[0] for w in report["warnings"]] == ["tapcell gap warning"]
+    assert_lef_rule_skips(report, GF180MCU_SKIPPED_LEF_RULES, "tapcell gap warning")
 
 
 @pytest.mark.skipif(
@@ -10701,7 +10701,7 @@ def test_integration_real_openroad_preset_pdn_sg13g2(tmp_path, monkeypatch):
     )
     assert report["power"]["placed"]["status"] == "complete"
     assert report["power"]["placed"]["missing"] == []
-    assert report["warnings"] == []
+    assert_lef_rule_skips(report, [])
     # This library places no tapcells/endcaps at all (issue #2441), so
     # "complete" here means exactly that the checks which *can* apply
     # passed -- not that the two inapplicable ones were quietly skipped
