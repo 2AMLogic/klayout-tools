@@ -6637,7 +6637,7 @@ directory of the request is left alone.
 | `mode` | `"decks"` |
 | `status` | `"pass"` when every unit exited 0 within its timeout; `"error"` otherwise. klt never grades the deck's electrical result. |
 | `unit_count` / `passed` / `errored` / `timed_out` | Counts over `units[]`. |
-| `units[]` | One entry per deck, in request order: `id`, `status` (`"pass"` / `"error"` / `"timeout"`), `exit_code` (`null` when the engine never launched), `timed_out`, `duration_s`, `engine_version` (the ngspice version, taken from the engine's stdout banner when present, else from `ngspice --version` -- the binary the unit was launched from, asked of it for a unit killed at its `timeout_s` too, [#10833](https://github.com/2AMLogic/klayout-tools/issues/10833); `null` only for a unit whose engine never launched — recorded per unit and top-level as engine identity), `deck` (unit-relative name as run), `deck_sha256`, `stdout`, `stderr`, `outputs`, `missing_outputs`, `host_resolved` (include targets left to the executing host), `diagnostics[]` (`timeout`, `engine_exit`, `engine_not_found`; a non-zero engine exit also carries the ngspice deck-abort cause classified from the captured streams — `ngspice_fatal` for ngspice's `Error in netlist line no. N … :` library-parse form (message holds that line plus the next, e.g. `Undefined parameter [expr]`), `missing_include`, `netlist`, … — or, when nothing classifies, `engine_output_tail` with a bounded tail of stderr/stdout; evidence only, never changes `status`; off-host job failures carry `batch_job_failed` / `batch_job_timeout` / `batch_poll_timeout`, with the job's own klt error envelope attached where one was recoverable, or `remote_job_failed` when the `remote` backend's SSH run fails — the unit trees already written on the instance are pulled back before teardown, so `stdout`/`stderr`/`outputs` point at whatever evidence was recovered and the message says which streams came back). |
+| `units[]` | One entry per deck, in request order: `id`, `status` (`"pass"` / `"error"` / `"timeout"`), `exit_code` (`null` when the engine never launched), `timed_out`, `duration_s`, `engine_version` (the ngspice version, taken from the engine's stdout banner when present, else from `ngspice --version` -- the binary the unit was launched from, asked of it for a unit killed at its `timeout_s` too, [#10833](https://github.com/2AMLogic/klayout-tools/issues/10833); `null` only for a unit whose engine never launched — recorded per unit and top-level as engine identity), `deck` (unit-relative name as run), `deck_sha256`, `stdout`, `stderr`, `outputs`, `missing_outputs`, `host_resolved` (include targets left to the executing host), `diagnostics[]` (`timeout`, `engine_exit`, `engine_not_found`; on `timeout`, additively and only when `stdout.bin` holds a complete ngspice `Reference value` record, `observed_reference_s` in seconds -- see "A deck timeout's transcript observation" ([#11359](https://github.com/2AMLogic/klayout-tools/issues/11359)); a non-zero engine exit also carries the ngspice deck-abort cause classified from the captured streams — `ngspice_fatal` for ngspice's `Error in netlist line no. N … :` library-parse form (message holds that line plus the next, e.g. `Undefined parameter [expr]`), `missing_include`, `netlist`, … — or, when nothing classifies, `engine_output_tail` with a bounded tail of stderr/stdout; evidence only, never changes `status`; off-host job failures carry `batch_job_failed` / `batch_job_timeout` / `batch_poll_timeout`, with the job's own klt error envelope attached where one was recoverable, or `remote_job_failed` when the `remote` backend's SSH run fails — the unit trees already written on the instance are pulled back before teardown, so `stdout`/`stderr`/`outputs` point at whatever evidence was recovered and the message says which streams came back). |
 | `units[].output_sha256` | Map from each declared output's unit-relative path to its SHA-256 digest. Includes every name in `outputs` and `missing_outputs`. A missing output or one without a completion-time digest has value `null`. |
 | `units[].stdout_sha256` / `units[].stderr_sha256` | SHA-256 of the raw bytes the engine wrote to each stream. An empty, completed stream has the digest of zero bytes. A stream without a recorded digest, including one marked partial after a job interruption, has value `null`. |
 | `units[].input_sha256` / `units[].include_sha256` | Maps from unit-relative names to the SHA-256 of the declared inputs and staged include closure, respectively, as recorded in `unit.json` under `key.inputs` and `key.includes`. A recorded empty set is `{}`. An unknown set is `null`. Host-resolved references are outside the staged closure. |
@@ -10116,6 +10116,63 @@ as literal numbers gets a `measurement` diagnostic with severity `warning`
 expression `AT=` (`at=t_flip`, `at=0.5*2.5u`), non-literal sweep arguments and
 non-`dc` analyses are not linted. The run still proceeds; results and exit code
 are unchanged.
+
+### Phase in a `.meas ac` card: `vp()` returns radians
+
+The phase of a node voltage in a `.meas ac` card is `vp(<node>)`, and its value
+is in **radians** -- ngspice's default angle unit, not a wrong result. A value
+that reads as too small beside a degree figure is this unit. Verified on
+ngspice-47 through `klt sim` on an RC low-pass (`Vin in 0 AC 1`, `R1 in n 1k`,
+`C1 n 0 1p`; pole 159 MHz) under `ac lin 300 1e8 3e10`:
+
+```
+.meas ac ph_1e8  find vp(n) at=1e8     ; -0.560982  (-32.14 degrees)
+.meas ac ph_5e8  find vp(n) at=5e8     ; -1.26263   (-72.34 degrees)
+.meas ac ph_2p5g find vp(n) at=2.5e9   ; -1.50722   (-86.36 degrees)
+```
+
+For degrees, set ngspice's angle unit through `options.ngspice_init`; the same
+three cards then return `-32.1419`, `-72.3432` and `-86.3574`, while `vr(n)`
+and `vi(n)` are unchanged:
+
+```json
+"options": {"ngspice_init": ["set units=degrees"]}
+```
+
+`set units` applies to the **whole ngspice session**, not to the one card it
+was written for. It is a `.spiceinit` line (see
+[Numeric reproducibility across hosts](#numeric-reproducibility-across-hosts)),
+so every `.meas` card in the request runs under it, and so does every `expr`
+and `analysis_steps[]` control line: ngspice's control-language trigonometric
+functions follow the same unit in both directions -- under
+`set units=degrees` `sin(1.5708)` is `0.0274`, because the argument is read in
+degrees, and `atan(1)` returns `45` rather than `0.785`. Convert such an
+`expr` to the unit, or keep radians and grade the raw `.meas` result against
+bounds converted into radians
+(see [`expr` cannot read `.meas` results](#expr-cannot-read-meas-results)). The
+unit in effect is on the report as `environment.ngspice_init.lines`
+(`source: "request"`). The `phase_at_unity_deg` and `phase_margin_deg` metrics
+of `measurements[].transfer` are computed by `klt`, not by a `.meas` card, and
+are in degrees whatever this setting says.
+
+`ph(<node>)` is **not** a `.meas` signal -- it exists only in the control
+language. `.meas ac ph_fn find ph(n) at=5e8` fails loudly rather than being
+skipped: the corner grades `error` (exit `4`) with a `no_such_vector`
+diagnostic (`Error: no such vector as ph(n).`) and a `measurement` diagnostic
+(`measurement 'ph_fn' produced no value`), while the `vp()` cards keep their
+values. Use `vp()`.
+
+An `AT=` frequency that is **not on the sweep grid** is linearly interpolated
+per quantity: `vr`, `vi`, `vdb` and `vp` are each interpolated on their own
+between the two neighbouring sweep points, so figures derived from different
+ones of them can disagree with each other by the interpolation error. With
+`ac lin 10 1e8 1e9` and `AT=4.5e8`, `vp` returns -1.22737 (-70.33 degrees) and
+`vdb` -9.5026 -- each exactly the mean of its values at 4e8 and 5e8 -- while
+`atan2` of the interpolated `vi` and `vr` gives -70.12 degrees; the true phase
+at 450 MHz is -70.52 degrees. When values must be mutually consistent, put
+every requested frequency on the sweep grid (a `lin` step that lands on each
+`AT=`, as the 100 MHz step of the 300-point sweep above does). `klt sim` does
+not lint an off-grid `AT=` on an `ac` sweep.
 
 ### Operating-point values via `spice` cards
 
@@ -17942,3 +17999,42 @@ stdout during `tran`; `bg_run` is not built in; and `stop when` / `resume`
 segmentation prints nothing reliably in batch mode while also altering the
 solver's breakpoints. A timeout diagnostic therefore still carries no
 `time_reached_s`, and no `options.progress_interval_s` exists.
+
+### A deck timeout's transcript observation ([#11359](https://github.com/2AMLogic/klayout-tools/issues/11359))
+
+The corner path's finding above is the corner path's: ngspice 47 in `-b` mode
+prints a complete `Reference value :  <t>` record on stdout, terminated by a
+bare carriage return, every so often during a `tran`. A **deck-list** unit
+killed at its own `decks[].timeout_s` therefore leaves those records in the
+`stdout.bin` the worker preserves ("Preservation and isolation"), and the
+unit's `timeout` diagnostic now reports the last one instead of making the
+caller open the binary transcript. On the diagnostic (additive; no
+`schema_version` bump):
+
+```json
+{
+  "severity": "error",
+  "code": "timeout",
+  "message": "ngspice did not complete within 1s, killed -- partial streams preserved; last complete 'Reference value' in stdout: 8.88712e-04 s -- a transcript observation, not where the engine stopped: a buffered or silent engine may have advanced farther, and a deck can contain multiple analyses",
+  "observed_reference_s": 0.000888712
+}
+```
+
+`observed_reference_s` is the **last complete valid** record, in seconds: the
+last `Reference value` whose number is a finite decimal and whose line
+terminator is on disk. A record the kill cut off has no terminator and does
+not count -- with two complete records and a truncated third, the second is
+reported. The key is absent, and the message is the ordinary one without the
+semicolon clause, whenever the evidence is unusable: a banner-only or empty
+stream (a buffered or silent engine, as ngspice 46 was in the cases #4867
+and #5008 measured), a truncated-only record, or a value that is malformed or
+not finite (`nan`, `inf`). Nothing else about the unit changes: `status` is
+still `timeout`, `exit_code` `null`, the raw streams byte-for-byte, and a
+passing unit or one that only has a whole-job failure (`batch_job_failed`,
+`batch_job_timeout`) keeps its existing diagnostics. The observation rides
+the worker's own report, so a `batch` collection carries it like any unit
+field; `stdout_partial` streams of a job that left no report are still never
+read for progress. The number is what the transcript recorded, not a
+simulated-time-reached measurement: a deck with several analyses prints the
+records of whichever was running, and the engine may have advanced past its
+last flushed record before the kill.
