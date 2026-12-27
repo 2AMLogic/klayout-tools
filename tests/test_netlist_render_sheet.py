@@ -67,6 +67,40 @@ def test_an_unreadable_sheet_is_an_error(tmp_path):
         _read_sheet(str(tmp_path))
 
 
+_XSCHEM_SVG = (
+    b'<svg xmlns="http://www.w3.org/2000/svg" '
+    b'xmlns:xlink="http://www.w3.org/1999/xlink" width="1000" height="700" '
+    b'version="1.1">\n<style type="text/css">\n.l0{\n  fill: #000000;\n}\n</style>\n'
+    b'<rect class="l0" x="0" y="0" width="1000" height="700"/>\n'
+    b"<!-- kept -->\n"
+    b'<path class="l1" d="M0 0L1 1"/>\n'
+    b'<text xml:space="preserve" font-size="20" '
+    b'transform="translate(900, 350)" >WWWWWWWWWW</text>\n</svg>\n'
+)
+
+
+def test_framing_changes_only_the_view_box_and_the_background():
+    """The published file stays xschem's: no ``ns0:`` prefixes, and no
+    declaration or comment lost, whether or not the view box was enlarged."""
+    framed = frame_svg_text(ET.fromstring(_XSCHEM_SVG), _XSCHEM_SVG)
+
+    root = ET.fromstring(framed)
+    x, y, width, height = root.attrib["viewBox"].split()
+    expected = _XSCHEM_SVG.replace(
+        b"<svg ", f'<svg viewBox="{x} {y} {width} {height}" '.encode(), 1
+    ).replace(
+        b'x="0" y="0" width="1000" height="700"',
+        f'x="{x}" y="{y}" width="{width}" height="{height}"'.encode(),
+    )
+    assert framed == expected
+
+
+def test_a_root_tag_that_cannot_be_framed_is_refused_not_published_cropped():
+    data = _XSCHEM_SVG.decode().encode("utf-16")
+    with pytest.raises(NetlistError, match="enlarge its view box"):
+        frame_svg_text(ET.fromstring(data), data)
+
+
 def test_viewbox_includes_a_wide_label_at_the_right_edge():
     """The stub-level counterpart to the optional painted-extent test."""
     data = (

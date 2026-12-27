@@ -167,6 +167,14 @@ _TEXT_TRANSFORM = re.compile(
 )
 _SVG_NS = "{http://www.w3.org/2000/svg}"
 
+#: The two places framing edits in the bytes xschem wrote: the opening of the
+#: root's start tag, and the whole background rectangle over the canvas.
+_ROOT_START_RE = re.compile(rb"<svg(?=\s)")
+_BACKGROUND_RE = re.compile(
+    rb'<rect(?=[^<>]*\sclass="l0")(?=[^<>]*\swidth="1000")'
+    rb'(?=[^<>]*\sheight="700")[^<>]*/>'
+)
+
 
 def _ink_bounds(element: ET.Element) -> tuple[float, float, float, float] | None:
     """Conservative ink box in the coordinate system of xschem's plot."""
@@ -190,7 +198,12 @@ def _ink_bounds(element: ET.Element) -> tuple[float, float, float, float] | None
 
 
 def frame_svg_text(root: ET.Element, data: bytes) -> bytes:
-    """Extend xschem's viewBox if the text it actually drew exceeds the plot."""
+    """Extend xschem's viewBox if the text it actually drew exceeds the plot.
+
+    ``root`` is ``data`` parsed, and is only read. The edits are made in
+    ``data`` itself: serializing the tree again would rename every element
+    with a namespace prefix and drop declarations and comments.
+    """
     canvas = root.get("width"), root.get("height")
     if canvas != ("1000", "700") or "viewBox" in root.attrib:
         return data
@@ -211,13 +224,16 @@ def frame_svg_text(root: ET.Element, data: bytes) -> bytes:
         raise NetlistError(
             "xschem wrote a text placement outside the SVG coordinate range"
         )
-    root.set("viewBox", f"{x} {y} {width} {height}")
-    background = root.find(f"{_SVG_NS}rect[@class='l0'][@width='1000'][@height='700']")
-    if background is not None:
-        background.attrib.update(
-            x=str(x), y=str(y), width=str(width), height=str(height)
+    view_box = f'<svg viewBox="{x} {y} {width} {height}"'
+    data, found = _ROOT_START_RE.subn(view_box.encode("ascii"), data, count=1)
+    if not found:
+        raise NetlistError(
+            "xschem wrote an SVG with text beyond the plot, and klt found no "
+            "plain `<svg` start tag to enlarge its view box in, so the image "
+            "was not published"
         )
-    return ET.tostring(root, encoding="utf-8")
+    background = f'<rect class="l0" x="{x}" y="{y}" width="{width}" height="{height}"/>'
+    return _BACKGROUND_RE.sub(background.encode("ascii"), data, count=1)
 
 
 def read_unresolved(report: str) -> list[str]:

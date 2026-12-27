@@ -303,6 +303,10 @@ def test_all_the_annotation_ink_is_inside_the_svg(display_free, annotation, plac
     image = display_free / "note.svg"
     assert main(["netlist", str(sheet), "--render", str(image)]) == 0
 
+    published = image.read_bytes()
+    assert published.startswith(b"<svg ")
+    assert b"<path " in published and b"<text " in published
+
     root = ET.parse(image).getroot()
     # Isolate the emitted annotation with its original font, size and placement.
     [note] = [

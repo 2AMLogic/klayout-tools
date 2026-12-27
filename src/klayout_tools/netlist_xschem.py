@@ -155,7 +155,9 @@ def _signal_group(proc: subprocess.Popen, sig: int) -> None:
             pgid = os.getpgid(proc.pid)
         except OSError:
             # The leader is already reaped. Its group, fixed at launch by
-            # ``start_new_session=True``, is still its pid.
+            # ``start_new_session=True``, is still its pid: Linux does not
+            # reallocate a pid while it names a non-empty group, so this
+            # cannot reach a stranger's processes.
             pgid = proc.pid
         if pgid == os.getpgrp():
             pgid = None

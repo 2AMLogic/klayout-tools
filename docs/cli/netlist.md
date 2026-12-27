@@ -307,7 +307,11 @@ wires, shapes and symbols but not the sheet's standalone texts (measured on
 3.4.7), so a note beside the circuit would be cut off. klt adds those texts to
 the initial plot area. It then checks the positions, font sizes and expanded
 text in the SVG itself and enlarges the view box when a label extends beyond
-the plot. The canvas stays at 1000 by 700 pixels.
+the plot. The canvas stays at 1000 by 700 pixels. To enlarge it, klt edits
+xschem's file in place rather than serializing it again: it adds `viewBox` to
+the root and moves the background rectangle to match. Element names, namespace
+declarations and every other byte are as xschem wrote them. `image.bytes` and
+`image.content_hash` describe the published file, edits included.
 
 **Success is a fresh, well-formed image — never the exit status, and never a
 file already at the destination.** As for a netlist, xschem's exit status is
@@ -333,7 +337,10 @@ untouched.
 damaged schematic or symbol, xschem 3.4.7 exits `0` and draws the records it
 did read. When it reports that (`EOF reached, malformed {...} string input`,
 `missing fields`, `premature end of ascii block` or `SKIP RECORD`), the run
-exits `1`, quotes those lines and leaves the destination untouched. A valid
+exits `1`, quotes those lines and leaves the destination untouched. This is
+stricter than the export: `klt netlist -o` fails on a dropped instance or wire
+record, but still writes a netlist when the damaged record only affects the
+drawing (a short `L` line record, measured on 3.4.7). A valid
 empty schematic still renders. The input must be a regular file, which may
 be reached through a symlink. A top-sheet instance with an empty symbol
 reference also fails the render with `empty_symbol_reference`; the diagnostic

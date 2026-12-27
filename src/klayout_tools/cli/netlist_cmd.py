@@ -44,7 +44,8 @@ EXIT_OK = 0
 EXIT_DRIFTED = 3
 
 #: Flags that shape the SPICE export, so there is nothing for them to act on
-#: under ``--render``. In the order they are refused.
+#: under ``--render``. In the order they are refused. ``--erc`` is added by
+#: :func:`register` below, the others by ``parser_netlist``.
 _RENDER_INCOMPATIBLE = (
     ("check", "--check"),
     ("block", "--block"),

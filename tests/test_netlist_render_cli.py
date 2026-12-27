@@ -16,6 +16,7 @@ import stat
 
 import pytest
 
+from klayout_tools._provenance import content_hash_bytes
 from klayout_tools.cli import main
 from klayout_tools.netlist import NetlistError
 from klayout_tools.netlist_render import (
@@ -119,6 +120,33 @@ exit 0
     report = run_render(schematic, str(tmp_path / "b.svg"), xschem_binary=binary)
 
     assert sum(w["count"] for w in report.get("warnings", [])) == count
+
+
+def test_a_framed_image_is_published_without_namespace_prefixes(tmp_path, argv_log):
+    """A label beyond the plot makes klt enlarge the view box; the published
+    file is still xschem's markup, and the payload describes that file."""
+    schematic = _write_schematic(tmp_path)
+    binary = _write_stub(
+        tmp_path,
+        _STUB_PREAMBLE
+        + """
+: > "$KLT_RENDER_REPORT"
+printf '%s' '<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="700">' \\
+  '<path d="M0 0L1 1"/><text font-size="20" transform="translate(900, 350)">' \\
+  'WWWWWWWWWW</text></svg>' > "$plotfile"
+exit 0
+""",
+    )
+    image = tmp_path / "wide.svg"
+
+    report = run_render(schematic, str(image), xschem_binary=binary)
+
+    published = image.read_bytes()
+    assert published.startswith(b"<svg viewBox=")
+    assert b"<path " in published and b"<text " in published
+    assert b"ns0:" not in published
+    assert report["image"]["bytes"] == len(published)
+    assert report["image"]["content_hash"] == content_hash_bytes(published)
 
 
 # --------------------------------------------------------------------------- #
