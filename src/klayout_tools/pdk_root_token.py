@@ -19,7 +19,9 @@ token's path names (a store install reached without ``$PDK_ROOT``) -- the
 first segment that names one, which on a version-manager store is not the
 first of all. An *input* spelled with the token -- ``klt drc``'s ``--deck-file``
 and its request ``deck_file`` (#11018) -- is placed by
-:func:`place_pdk_root_token` instead, a pinned ``--pdk-root`` alone when given.
+:func:`place_pdk_root_token` instead, a pinned ``--pdk-root`` alone when given;
+a request's ``deck_file`` first has the ``$VAR``s after the token expanded
+(#11043, :func:`expand_pdk_root_token_suffix`).
 PDK resolution is the one shared concern ``docs/ARCHITECTURE.md``
 carves out of verb self-containment, which is why this module sits in the
 ``pdk`` group rather than beside any one verb's report assembly.
@@ -283,6 +285,28 @@ def canonical_pdk_root_token(value: Any) -> str | None:
         if value == spelling or value.startswith(f"{spelling}/"):
             return PDK_ROOT_TOKEN + value.removeprefix(spelling)
     return None
+
+
+def expand_pdk_root_token_suffix(value: Any) -> str | None:
+    """``value`` as an unbraced ``$PDK_ROOT`` token whose suffix has had its
+    ``$VAR``s expanded (issue #11043) -- what :func:`canonical_pdk_root_token`
+    returns, with the ordinary :func:`os.path.expandvars` of a request path
+    applied to the text after the token alone -- or ``None`` for anything
+    that is not a token.
+
+    The token itself stays for :func:`place_pdk_root_token`: expanding it is
+    what let an exported ``$PDK_ROOT`` outvote a request's pinned ``pdk_root``
+    (issue #11018). What the variables produce is a path *under* the
+    selected root, never in place of it: a value beginning with a slash
+    loses it, and ``~`` is a literal directory name -- only a leading ``~``
+    is a home reference, and the token leads. An unset variable stays as
+    written, for the caller's not-found diagnostic to name.
+    """
+    token = canonical_pdk_root_token(value)
+    if token is None:
+        return None
+    _, separator, suffix = token.removeprefix(PDK_ROOT_TOKEN).partition("/")
+    return PDK_ROOT_TOKEN + separator + os.path.expandvars(suffix).lstrip("/")
 
 
 def place_pdk_root_token(value: str, pdk_root: str | None = None) -> str:
