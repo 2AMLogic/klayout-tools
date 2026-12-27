@@ -30,9 +30,10 @@ from klayout_tools.place_and_route import (
 )
 from klayout_tools.place_and_route_batch_async import run_place_and_route_async
 from klayout_tools.place_and_route_search import REPORT_FILENAME, TRIALS_DIRNAME
-from test_place_and_route import _write
+from test_place_and_route import _write, _write_macro_lef
 from test_place_and_route_batch import fake
 from test_place_and_route_batch_single import _single
+from test_place_and_route_macro_lib import _one_arc_lib
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -267,6 +268,30 @@ def test_unknown_sweep_corner_is_a_request_error(tmp_path, monkeypatch):
     with pytest.raises(PlaceAndRouteError, match="unknown corner"):
         run_place_and_route(request_path)
     assert not (_stage_root(tmp_path) / TRIALS_DIRNAME).exists()
+
+
+def test_a_delay_only_macro_lib_is_refused_before_anything_is_cleared(
+    tmp_path, monkeypatch
+):
+    request_path = _setup(tmp_path, monkeypatch, _SEARCH)
+    _stub_search_openroad(monkeypatch)
+    run_place_and_route(request_path)
+
+    _write_macro_lef(tmp_path / "m.lef")
+    _one_arc_lib(tmp_path / "m.lib", ("cell_rise", "cell_fall"))
+    macro = {
+        "instance": "u1",
+        "lef": "m.lef",
+        "lib": {"default": "m.lib"},
+        "x_um": 1,
+        "y_um": 2,
+    }
+    _setup(tmp_path, monkeypatch, _SEARCH, macros=[macro])
+    _stub_search_openroad(monkeypatch)
+
+    with pytest.raises(PlaceAndRouteError, match="rise_transition"):
+        run_place_and_route(request_path)
+    assert _published(_stage_root(tmp_path)) == ["gcd.def", "gcd.gds", "gcd.v"]
 
 
 def test_an_unlaunchable_engine_is_not_a_density_failure(tmp_path, monkeypatch):

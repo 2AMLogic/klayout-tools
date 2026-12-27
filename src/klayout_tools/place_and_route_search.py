@@ -41,6 +41,7 @@ from typing import Any
 from . import place_and_route_search_gates as gates
 from . import place_and_route_search_outputs as outputs
 from .place_and_route_base import PlaceAndRouteError, RequestRejectedError
+from .place_and_route_macro_lib import check_output_transition_tables
 from .place_and_route_multicycle import MulticycleConstraintError
 from .place_and_route_search_outputs import REPORT_FILENAME, TRIALS_DIRNAME
 from .place_and_route_search_request import (
@@ -345,11 +346,12 @@ def _preflight_request(
         liberty_path,
         error_cls=PlaceAndRouteError,
     )
-    _sweep_macro_libs(checks.macros, corner)
+    macro_libs = _sweep_macro_libs(checks.macros, corner)
     for swept in list_sweep_corners(
         checks.cell_library, pdk_info, PlaceAndRouteError, checks.sweep_corners
     ):
-        _sweep_macro_libs(checks.macros, swept["name"])
+        macro_libs += _sweep_macro_libs(checks.macros, swept["name"])
+    check_output_transition_tables(macro_libs)
     validate_tech_lef_track_offsets(checks.floorplan, tech_lef)
 
 
