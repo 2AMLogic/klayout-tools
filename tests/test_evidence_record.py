@@ -355,3 +355,46 @@ def test_mixed_merge_keeps_withheld_and_legacy_bases_separate(
     for entry in artifacts["corners"]:
         assert (entry["deck"] is None) == (entry["corner_id"] == "hidden")
         assert (entry["log"] is None) == (entry["corner_id"] == "hidden")
+
+
+@pytest.mark.usefixtures("bare_name_ngspice_resolution")
+def test_record_from_a_subdirectory_snapshots_the_recorded_runs_deck(
+    repo, capsys, monkeypatch
+):
+    """The producer measures ``outdir`` from the request's checkout, so the
+    reader must too -- not from ``--root``, where ``amp/amp/run`` can hold a
+    different run's deck."""
+    block = repo / "amp"
+    block.mkdir()
+    monkeypatch.chdir(block)
+    _stub_subprocess_run_with_waveform(
+        monkeypatch, points=[(0.0, 1.0), (1e-9, 1.0)], log_text=_PASSING_LOG
+    )
+    request = _write_grid_request(block, "first.json", ["tt"])
+    kept = {**json.loads(request.read_text()), "options": {"keep_artifacts": True}}
+    request.write_text(json.dumps(kept))
+    decks = []
+    for outdir, path in (("run", "first.report.json"), ("amp/run", "second.json")):
+        argv = ["sim", str(request), "--backend", "local", "--portable-paths"]
+        assert (
+            main([*argv, "-o", outdir, "--report-out", path, "--format", "json"]) == 0
+        )
+        report = json.loads(capsys.readouterr().out)
+        deck = block / outdir / report["corners"][0]["artifacts"]["deck"]
+        deck.write_text(f"* deck of the {outdir} run\n")
+        decks.append(deck)
+
+    summary = er.write_record(
+        "first.report.json",
+        "first.json",
+        block="amp",
+        scope="typical",
+        root=".",
+        now=NOW,
+    )
+
+    assert summary["netlist_snapshot"] == "present"
+    record_path = block / summary["record_path"]
+    entry = json.loads(record_path.read_text())["artifacts"]["corners"][0]
+    assert (record_path.parent / entry["deck"]).read_bytes() == decks[0].read_bytes()
+    assert decks[0].read_bytes() != decks[1].read_bytes()

@@ -300,8 +300,13 @@ _PATH_START = rf"(?:/|{_WINDOWS_ROOT})"
 
 # Complete fields in the producer's diagnostic formats. Whitespace is legal
 # inside every one. Only the remaining free prose needs the envelope scanner.
+# A directory name may hold the delimiting quote, so a quote closes a field
+# where the producer's own text resumes; other prose ends it at the first one.
+_AFTER_QUOTE = r"(?=$|[):,;]|\.(?:\s|$)| (?:line \d|is |does |names |resolves |\(|--))"
 _MESSAGE_PATH = re.compile(
-    rf"""(?P<quote>['"`])(?P<quoted>{_PATH_START}[^\r\n]*?)(?P=quote)"""
+    rf"""(?P<open>['"`])(?P<quoted>{_PATH_START}(?:(?!\s(?P=open))[^\r\n])*?)"""
+    rf"(?P=open){_AFTER_QUOTE}"
+    rf"""|(?P<quote>['"`])(?P<other>{_PATH_START}[^\r\n]*?)(?P=quote)"""
     rf"|(?<= -- )(?P<location>{_PATH_START}[^\r\n]+?)(?=:\d+ reads )"
     rf"|^(?P<source>{_PATH_START}[^\r\n]+?)(?= line \d+: )"
     rf"|(?<=include file )(?P<missing>{_PATH_START}[^\r\n]*?)"

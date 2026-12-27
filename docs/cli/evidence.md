@@ -46,8 +46,10 @@ Wrapper fields: `schema`, `recorded_at`, `block`, `scope`, `request_path`
   substituted. A report written with `klt sim --portable-paths`
   ([#10968](https://github.com/2AMLogic/klayout-tools/issues/10968)) names
   its artifacts directory in `outdir` and writes `artifacts.deck` / `.log`
-  relative to it: the writer joins `outdir.path` onto `--root`
-  (`scope: "repo"`) before opening them. When the report withheld the
+  relative to it: the writer joins `outdir.path` onto the root of the
+  checkout containing `--request` (`scope: "repo"`; `--root` only when the
+  request is in no checkout), as the producer measured it, before opening
+  them. When the report withheld the
   directory (`scope: "external"`), those paths cannot be placed, and the
   snapshot is `unavailable` with a reason saying so. For a merged report,
   an individual corner's `outdir` supplies the base for that corner.

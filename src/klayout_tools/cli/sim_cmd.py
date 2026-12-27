@@ -225,7 +225,7 @@ def _run_sweep(args: argparse.Namespace) -> int:
         return EXIT_PASS
 
     deck_mode = report.get("mode") in ("decks", "commands")
-    printer = _print_text
+    printer = _sim_portable.text_printer(_print_text, args)
     if deck_mode:
         renderer = (
             _print_deck_text if report["mode"] == "decks" else _print_commands_text

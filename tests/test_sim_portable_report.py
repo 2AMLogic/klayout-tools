@@ -225,6 +225,21 @@ def test_flagged_plot_paths_resolve_from_the_outdir(
     assert all((base / p).is_file() for p in _artifact_paths(flagged))
     assert _lint(capsys, request.parent / _REPORT) == []
 
+    (tmp_path / "elsewhere").mkdir()
+    for cwd in (tmp_path, tmp_path / "elsewhere"):
+        monkeypatch.chdir(cwd)
+        argv = ["sim", str(request), "--backend", "local", "--portable-paths"]
+        assert main([*argv, "--plot", str(tmp_path / (plot or "plots"))]) == 0
+        links = [
+            line.split("plot: ", 1)[1]
+            for line in capsys.readouterr().out.splitlines()
+            if line.strip().startswith("plot: ")
+        ]
+        assert links and all(
+            Path(link).samefile(tmp_path / (plot or "plots") / _PLOT) for link in links
+        )
+    monkeypatch.chdir(tmp_path)
+
     plain = _run(capsys, request, "--plot", plot_dir)
 
     assert set(_plot_paths(plain)) == {os.path.join(plot_dir, _PLOT)}

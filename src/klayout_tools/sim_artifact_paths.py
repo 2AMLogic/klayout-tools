@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import os
 import posixpath
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
+from . import env_provenance
 from .sim_list_report import scoped_outdir
 
 
@@ -34,16 +35,21 @@ def _rewrite_paths(report: dict[str, Any], rewrite: Callable[[str], str]) -> Non
             entry["plot"] = rewrite(entry["plot"])
 
 
+def artifacts_base(request_dir: str, outdir: str | None) -> str:
+    """The resolved directory the run's artifact paths are relative to."""
+    # run_sim first makes -o absolute, collapsing any ".." in its spelling.
+    directory = os.path.abspath(
+        outdir if outdir is not None else os.path.join(request_dir, ".klt", "sim")
+    )
+    return os.path.realpath(directory)
+
+
 def portable_artifact_paths(
     report: dict[str, Any], *, request_dir: str, outdir: str | None
 ) -> None:
     """Name the run's output directory and write paths relative to its resolved
     location. A relative plot directory was opened relative to the run's cwd."""
-    # run_sim first makes -o absolute, collapsing any ".." in its spelling.
-    directory = os.path.abspath(
-        outdir if outdir is not None else os.path.join(request_dir, ".klt", "sim")
-    )
-    base = os.path.realpath(directory)
+    base = artifacts_base(request_dir, outdir)
     report["outdir"] = scoped_outdir(base, request_dir)
 
     def relative(path: str) -> str:
@@ -53,6 +59,22 @@ def portable_artifact_paths(
             return os.path.basename(path)
 
     _rewrite_paths(report, relative)
+
+
+def artifact_base(
+    outdir: Mapping[str, Any], request_path: str, root: str
+) -> str | None:
+    """Where a portable report's relative artifact paths resolve: ``outdir``
+    below the checkout containing the request, as the producer measured it
+    (:func:`scoped_outdir`). ``root`` stands in only when the request is in no
+    checkout. ``None`` when the report does not name the directory."""
+    if outdir.get("scope") != "repo" or not outdir.get("path"):
+        return None
+    request_dir = os.path.dirname(os.path.abspath(request_path))
+    checkout = env_provenance.find_checkout_root(request_dir)
+    return os.path.join(
+        root if checkout is None else str(checkout), str(outdir["path"])
+    )
 
 
 def align_shard_outdirs(reports: list[dict[str, Any]]) -> None:

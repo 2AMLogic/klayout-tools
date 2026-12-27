@@ -295,9 +295,13 @@ this document (and the code) win.
   - `environment.remote` is left alone: the worker observations there are
     the worker's own, as on every report.
 
+  `--format text` names each plot relative to the invocation directory, so
+  the printed link opens as it is.
+
   `klt evidence record` resolves a flagged report's relative `deck`/`log`
-  from `outdir.path` under `--root`, and says why it cannot when the report
-  withheld the directory (see [evidence.md](evidence.md)). The flag does
+  from `outdir.path` under the checkout containing `--request`, and says why
+  it cannot when the report withheld the directory (see
+  [evidence.md](evidence.md)). The flag does
   not touch the *contents* of a kept deck or log -- that is
   `options.portable_artifacts`' job. Run `klt env-provenance scan` and
   `lint-envelope` on a report before committing it.
@@ -15422,6 +15426,10 @@ $ klt sim request.json --regrade report.json \
   attempts' values or waveform references, execution status and batch job
   provenance when available. The same checker then re-grades the tightened
   observations — a failure that survives the tightened run stays a failure.
+  When the source report was written with `--portable-paths`, a unit's
+  `first.artifacts` paths stay relative and `first.outdir` carries their
+  `{path, scope}` base (the corner's own in a merged report, else the source
+  report's), so they are not read against the re-run's directory.
 - **Grades.** A completed tightened run grades `pass`/`fail` from its own
   limits. A timeout, missing result or unusable solve grades `unresolved`
   with an explicit reason (and the first observation still in the record) —

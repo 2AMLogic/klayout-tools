@@ -13,6 +13,8 @@ from __future__ import annotations
 import copy
 import json
 
+import pytest
+
 from klayout_tools import env_provenance, sim_portable
 from test_sim_portable_report import _HOME_CHECKOUT
 from test_sim_report_out import _report
@@ -143,3 +145,53 @@ def test_flagged_list_report_keeps_its_own_outdir_and_unit_paths(tmp_path):
     )
 
     assert portable == report
+
+
+@pytest.mark.parametrize("name", ["team's chips", "teams' chips", 'the "a" chips'])
+def test_a_quote_in_a_directory_name_does_not_end_the_path(tmp_path, name):
+    checkout = tmp_path / name
+    (checkout / ".git").mkdir(parents=True)
+    body = checkout / "sub" / "body.spice"
+    missing = checkout / "sub" / "missing.lib"
+    report = {
+        "environment": {
+            "netlist_identity_error": (
+                f"netlist '{body}' line 2: `.include` target 'missing.lib' does "
+                f"not resolve (looked for '{missing}'). Fix it"
+            ),
+            "netlist_closure_error": (
+                f"cannot read netlist file '{body}': [Errno 2] gone "
+                f"(included from '{body}' line 3)"
+            ),
+        },
+    }
+
+    portable = sim_portable.portable_report(
+        report, enabled=True, request=str(checkout / "request.json")
+    )
+
+    assert portable["environment"] == {
+        "netlist_identity_error": (
+            "netlist 'sub/body.spice' line 2: `.include` target 'missing.lib' "
+            "does not resolve (looked for 'sub/missing.lib'). Fix it"
+        ),
+        "netlist_closure_error": (
+            "cannot read netlist file 'sub/body.spice': [Errno 2] gone "
+            "(included from 'sub/body.spice' line 3)"
+        ),
+    }
+
+
+def test_two_quoted_paths_in_other_prose_stay_two_fields(tmp_path):
+    (tmp_path / ".git").mkdir()
+    report = {
+        "diagnostics": [
+            {"message": f"'{tmp_path}/a.lib' then '{tmp_path}/b.lib' line 1"}
+        ]
+    }
+
+    portable = sim_portable.portable_report(
+        report, enabled=True, request=str(tmp_path / "request.json")
+    )
+
+    assert portable["diagnostics"][0]["message"] == "'a.lib' then 'b.lib' line 1"

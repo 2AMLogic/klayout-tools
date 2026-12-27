@@ -33,6 +33,7 @@ from typing import Any
 
 from . import env_provenance
 from ._provenance import sha256_file_required
+from .sim_artifact_paths import artifact_base
 
 SCHEMA = "evidence-record/1"
 
@@ -191,18 +192,12 @@ def derive_pins(result: Mapping[str, Any]) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 
 
-def _artifact_base(outdir: Mapping[str, Any], root: str) -> str | None:
-    """Where a ``--portable-paths`` report's relative artifact paths resolve
-    (issue #10968): ``<root>/<outdir.path>`` when the report names its
-    artifacts directory inside the checkout, else ``None`` -- with
-    ``scope: "external"`` the report deliberately does not say where it is."""
-    if outdir.get("scope") != "repo" or not outdir.get("path"):
-        return None
-    return os.path.join(root, str(outdir["path"]))
-
-
 def _snapshot_artifacts(
-    result: Mapping[str, Any], sidecar: str, sidecar_name: str, root: str
+    result: Mapping[str, Any],
+    sidecar: str,
+    sidecar_name: str,
+    request_path: str,
+    root: str,
 ) -> dict[str, Any]:
     """Copy each corner's deck and log beside the record.
 
@@ -210,8 +205,8 @@ def _snapshot_artifacts(
     produced without ``options.keep_artifacts`` has none, and the record says
     so rather than snapshotting the source netlist as if it were equivalent.
     A path the report wrote relative to its ``outdir`` (``--portable-paths``,
-    issue #10968) resolves against ``--root``; one the report cannot place
-    is reported as missing, with the reason.
+    issue #10968) resolves from the checkout containing ``--request``; one the
+    report cannot place is reported as missing, with the reason.
     """
     corners = result.get("corners")
     entries: list[dict[str, Any]] = []
@@ -229,7 +224,7 @@ def _snapshot_artifacts(
                 and isinstance(source, str)
                 and not os.path.isabs(source)
             ):
-                base = _artifact_base(outdir, root)
+                base = artifact_base(outdir, request_path, root)
                 if base is None:
                     unplaced = True
                     source = None
@@ -371,7 +366,9 @@ def write_record(
     os.makedirs(evidence_dir, exist_ok=True)
     os.mkdir(sidecar)
     try:
-        artifacts = _snapshot_artifacts(result, sidecar, sidecar_name, root)
+        artifacts = _snapshot_artifacts(
+            result, sidecar, sidecar_name, request_path, root
+        )
         if not os.listdir(sidecar):
             os.rmdir(sidecar)
 

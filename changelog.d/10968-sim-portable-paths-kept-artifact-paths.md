@@ -20,5 +20,7 @@
   report's `netlist`, `models_lib`, staged `source_path` entries and
   `warnings[]` — checkout-relative inside the checkout, a basename outside.
   `klt evidence record` resolves a flagged report's `deck`/`log` from
-  `outdir.path` under `--root`, and says why it cannot when the report
-  withheld the directory.
+  `outdir.path` under the checkout containing `--request`, and says why it
+  cannot when the report withheld the directory. A `--regrade` record keeps
+  that base beside each first observation (`units[].first.outdir`), and
+  `--format text` prints plot links relative to the invocation directory.
