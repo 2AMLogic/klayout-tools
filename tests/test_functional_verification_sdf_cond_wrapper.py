@@ -19,13 +19,16 @@ Icarus runs (``test_functional_verification_sdf_cond_wrapper_live.py``).
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 import pytest
 
 from klayout_tools import functional_verification_sdf_cond_wrapper as wrapper
+from klayout_tools.env_provenance import find_checkout_root
 from klayout_tools.functional_verification_sdf_pipeline import prepare_sdf_annotation
 from klayout_tools.functional_verification_sdf_units import _sdf_annotation_report
+from test_sim_relocated_checkout import _repo
 
 _TS = "`timescale 1ns/1ps\n"
 #: A two-input cell in the OpenROAD non-ANSI shape whose every path is
@@ -367,6 +370,49 @@ def test_the_annotation_report_carries_the_wrappers_and_their_unit(tmp_path):
     assert wrapped["time_unit"] == "1ns"
     sdf["time_unit"] = "1ps"
     assert _sdf_annotation_report(sdf, None, {}, {}, [])["time_unit"] == "1ps"
+
+
+def test_annotation_report_locates_generated_files_under_an_ignored_anchor(tmp_path):
+    repo = _repo(tmp_path / "repo", gitignore="scratch/\n.klt/\n")
+    anchor = repo / "scratch"
+    out = anchor / ".klt" / "functional-verification"
+    out.mkdir(parents=True)
+    sdf = {
+        "file": _write(anchor / "route.sdf", _sdf(_four())),
+        "corner": "typ",
+        "entries": "all",
+        "cond_wrappers": [
+            {
+                "instance": "u",
+                "celltype": "cellx",
+                "wrapper": "w",
+                "arcs": [],
+                "netlist": _write(out / "top.v", _TOP),
+                "file": _write(out / "w.v", _CELL),
+            }
+        ],
+    }
+    rewrites = [{"port": "y", "bits": 2, "file": _write(out / "concat.v", _TOP)}]
+
+    report = _sdf_annotation_report(
+        sdf, find_checkout_root(anchor), {}, {}, [], rewrites
+    )
+
+    wrapped = report["cond_path_wrappers"][0]
+    concat = report["output_assign_rewritten"][0]["file"]
+    for envelope, name in zip(
+        (wrapped["netlist"], wrapped["file"], concat),
+        ("top.v", "w.v", "concat.v"),
+        strict=True,
+    ):
+        assert envelope == {
+            "path": None,
+            "scope": "external",
+            "sha256": "sha256:" + hashlib.sha256((out / name).read_bytes()).hexdigest(),
+            "request_dir_path": (out / name).relative_to(anchor).as_posix(),
+        }
+    assert report["file"]["scope"] == "external"
+    assert "request_dir_path" not in report["file"]
 
 
 # -- the pipeline -------------------------------------------------------------

@@ -17,7 +17,7 @@ import functools
 import os
 
 from . import env_provenance, env_provenance_repo, synthesize_abc
-from ._verilog_params import chparam_lines, read_verilog_line
+from ._verilog_params import chparam_lines, synthesize_source_lines
 from .synthesize_abc_stages import SynthesizeError
 from .synthesize_abc_timing import AbcStatsCapture
 
@@ -383,12 +383,9 @@ def _write_script_lines(
     # first, so RTL may instantiate a library cell by name with no stub.
     # `read_verilog` of a legacy stub for the same cell still works.
     frontend = [f"read_liberty -lib {liberty_text}"]
-    frontend += [
-        read_verilog_line(
-            path(source), defines, parameters, (include_dirs or {}).get(source, ())
-        )
-        for source in sources
-    ]
+    frontend += synthesize_source_lines(
+        sources, defines, parameters, include_dirs, spell=path
+    )
     # Issue #2635: every declared hard macro's blackbox declaration, before
     # `hierarchy` -- see :func:`_write_script`'s own docstring for why the
     # position and the `-lib` flag are both load-bearing.

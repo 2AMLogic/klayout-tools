@@ -152,13 +152,7 @@ def attach_single_job(
             check_budget_ceiling=False,
             warn_engine_minimum=False,
         )
-        if not sim_batch.job_exists(config, job_id):
-            raise sim_batch.BatchError(
-                f"no batch job {job_id!r} in the configured bucket under "
-                f"prefix {config.jobs_prefix!r} (never submitted, wrong "
-                "bucket/profile/region, or expired)",
-                code=sim_batch.BATCH_UNKNOWN_JOB_CODE,
-            )
+        sim_batch.require_recorded_job(config, job_id)
         submitted = sim_batch._submitted_job_config(config, job_id)
         job_request = refuse_mismatched_job(submitted, job_id, expected)
         report = sim_decks_collect.collect(

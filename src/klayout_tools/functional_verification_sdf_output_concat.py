@@ -34,7 +34,7 @@ import os
 import re
 from typing import Any
 
-from ._artifact_envelope import hashed_path_envelope as _hashed_path_envelope
+from ._artifact_envelope import RepoRoot, hashed_output_envelope
 from .functional_verification_sdf import (
     _SDF_BUS_PORT_TOKEN_RE,
     _SDF_INTERCONNECT_HEAD_RE,
@@ -331,7 +331,7 @@ def _apply_sdf_output_assign_rewrite(
 
 
 def _sdf_output_concat_report(
-    rewritten: list[dict[str, Any]], repo_root: str | None
+    rewritten: list[dict[str, Any]], checkout: RepoRoot
 ) -> dict[str, list]:
     """``environment.sdf.output_assign_rewritten`` (issue #7534; additive,
     present only when a port's per-bit output assigns were rewritten into
@@ -345,7 +345,7 @@ def _sdf_output_concat_report(
             {
                 "port": entry["port"],
                 "bits": entry["bits"],
-                "file": _hashed_path_envelope(entry["file"], repo_root=repo_root),
+                "file": hashed_output_envelope(entry["file"], checkout=checkout),
             }
             for entry in rewritten
         ]
