@@ -609,8 +609,8 @@ def resolve_batch_config(
     ``enforce`` a known mismatch raises ``batch_runner_version_mismatch`` (an
     unknown runner only warns on stderr, issue #9009). A pin excluded by
     every published engine version also fails before any upload or launch
-    (#5851). Read-only callers skip both with ``check_runner=False``; those
-    that launch nothing pass ``check_budget_ceiling=False`` (#10357).
+    (#5851). Read-only callers and ``--attach`` (#11251) skip both with
+    ``check_runner=False``; callers launching nothing skip the ceiling too (#10357).
     ``capacity_wait_flag`` preserves the CLI source (#9729). With no explicit
     budget, ``for_launch`` lets ``klt sim`` use ``$KLT_BATCH_CAPACITY_WAIT_S``.
     """
@@ -2818,11 +2818,11 @@ def _run_batch(
     makes the split write its shard map anyway, so a stopped client leaves
     a record of which jobs were submitted and which launched.
 
-    ``attach_job_id`` (issue #2978) re-attaches to that already-submitted job
-    instead of submitting a new one: no job-ceiling assessment, no upload, no
-    launch. The request supplies the corner list and measurement grading, so
-    it must be the request the job was submitted from. ``capacity_wait_flag``
-    is ``--wait-for-capacity`` as the CLI gave it, before the fold (#9729).
+    ``attach_job_id`` (issue #2978) re-attaches to that already-submitted job:
+    no job-ceiling assessment, no pre-launch runner gates (#11251), no upload,
+    no launch. The request supplies the corner list and measurement grading,
+    so it must be the one the job was submitted from. ``capacity_wait_flag`` is
+    the CLI's ``--wait-for-capacity`` before the fold (#9729).
     """
     from . import sim_batch_shards as shards
 
@@ -2836,6 +2836,7 @@ def _run_batch(
         capacity_wait_flag=capacity_wait_flag,
         for_launch=attach_job_id is None,
         check_budget_ceiling=attach_job_id is None,
+        check_runner=attach_job_id is None,
     )
     if attach_job_id is not None and attach_job_id.endswith(".json"):
         return shards.attach_batch_shards(

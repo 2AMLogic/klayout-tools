@@ -2700,7 +2700,8 @@ an outer wall-clock limit still knows which job it left behind. The state line
 repeats on every `status.json` state change and otherwise every 5 minutes.
 
 `klt sim <request> --backend batch --attach <job_id>` resumes such a job:
-it does not stage, upload, or launch anything, polls until the job is
+it does not stage, upload, or launch anything, applies none of the pre-launch
+runner gates (see "Runner/client `klt` version skew"), polls until the job is
 terminal (or `batch.poll_timeout_s` elapses), and collects and grades it
 exactly as the original invocation would have. Pass the **same request** the
 job was submitted from — the request supplies the unit list and the
@@ -5129,7 +5130,9 @@ re-run the request or raise the budget rather than to update the image.
   satisfies the pin, an `engine` other than `ngspice` (the manifest
   publishes no identity for it) — defers to the post-run comparison, which
   stays as the backstop because the manifest records what was *published*,
-  not what the launched instance runs.
+  not what the launched instance runs. `--attach` is never refused here
+  either: the job already ran, so only that post-run comparison grades it
+  (see "`--attach` applies none of the pre-launch gates" above).
 - **`enforce` (default).** A known mismatch fails the whole request once,
   before any S3 write or launch call. It exits `1` with a top-level
   `error.code` of `batch_runner_version_mismatch` (the existing code). The
@@ -5140,6 +5143,24 @@ re-run the request or raise the budget rather than to update the image.
   once, not once per shard.
 - **`warn`.** Prints the same message to stderr and submits as before. The
   runner-side preflight then runs in its `warn` mode.
+- **`--attach` applies none of the pre-launch gates.** The version check, the
+  `engine_version` pin below, the request-feature floors and the PDK-variant
+  check each refuse a *submission* ("the request was not submitted and no
+  instance was launched"). `--attach` collects a job that was submitted and
+  may have finished, so on every `--attach` path — a corner grid or a deck
+  list, by job id or by shard map — the published pointer is not read and
+  none of these gates runs, whatever `runner_version_check` says
+  ([#11251](https://github.com/2AMLogic/klayout-tools/issues/11251)). A
+  pointer republished since the submit, or a client now pinned to another
+  minor, does not strand the job. What the job ran on is still graded from
+  what it reports: `runner_klt_version`, `runner_compatibility` and
+  `runner_compatibility_warning` come from its own `runner_identity.json`, a
+  request feature its runner predates is reported from that identity
+  (`source: "runner"`, never the pre-launch `manifest` entry), and the
+  post-run `engine_version` comparison still refuses a report whose engine
+  the pin excludes. Under `warn`, `--attach` prints no "submitting anyway"
+  line. A submit, a `--dry-run` and a `--resume` with units still to
+  dispatch are refused as before.
 - **Unknown.** A missing or unreadable pointer, a malformed record, or a
   different region yields `published_runner.status: "unknown"`. Submission
   proceeds to the existing runner-side checks. A pointer whose klt

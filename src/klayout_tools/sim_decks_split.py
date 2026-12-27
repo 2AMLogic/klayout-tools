@@ -322,7 +322,9 @@ def attach_split(
     read once and a shard not in a terminal state reports its decks as
     unfinished instead of being waited for. A job the fleet cancelled is one
     failed shard among the others (issue #9906). Each shard's report gets the
-    launch facts the submit recorded in the map (issue #10200) before the merge."""
+    launch facts the submit recorded in the map (issue #10200) before the merge.
+    The pre-launch runner gates do not run (issue #11251): every shard was
+    submitted, so what each ran on is read from its own report."""
     document = _load_shard_map(request, manifest_path)
     manifest = DeckShardManifest.from_document(manifest_path, document)
     slices = document[SLICES_KEY]
@@ -341,6 +343,7 @@ def attach_split(
                 sub,
                 corner_count=1,
                 timeout_s=sim_batch_plan.deck_serial_worst_s(units),
+                check_runner=False,
                 check_budget_ceiling=False,
             )
             report, state = _attach_shard(
