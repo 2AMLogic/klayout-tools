@@ -24,17 +24,18 @@ this module reads the deck in the engine's order (measured on ngspice 46 and
   ``.endl``, are the ones expanded. Includes can supply either boundary, and
   follow the library's parsing rules;
 - ngspice takes a library's directory from its absolute real path, so it
-  splits the location above the deck too. A unit lies elsewhere: a file that
-  would win there is checked for, and a unit that needs a library directory
-  is not run below a location ngspice splits;
+  follows a link there and splits the location above the deck too. In a unit
+  every file is a plain copy at its own path. So the walk keeps two searches,
+  one where the deck lies and one in the unit, and each directive must load
+  the same file in both (:mod:`klayout_tools.sim_decks_layout`). A unit that
+  searches a library directory is not run in a location ngspice splits;
 - ``pre_osdi`` is a control command run after the deck is loaded: its file
   is looked up beside the deck, never beside the carrier.
 
-The results are listed in the deck's own order, each file and library
-section where the deck includes it. A file the engine loads from above the
-deck's directory cannot be staged under the unit and is refused by name. The
-other refusals, and the ``$VAR`` and PDK-rooted targets left to the executing
-host, are the ones :mod:`klayout_tools.sim_decks` has always applied.
+The results are listed in the deck's own order. A file that only a path above
+the deck's directory reaches cannot be staged and is refused by name. Other
+refusals, and the targets left to the executing host, are those of
+:mod:`klayout_tools.sim_decks`.
 
 A file that any ``.lib <file> <section>`` reference reaches is read as a
 library, however the deck reached it (#10528): ngspice reads a commented
@@ -46,12 +47,12 @@ from __future__ import annotations
 
 import os
 import re
-from contextlib import suppress
-from itertools import takewhile
+from contextlib import AbstractContextManager, suppress
 from operator import itemgetter
 from typing import Any
 
-from . import sim_deck_expand, sim_staging
+from . import sim_deck_expand, sim_decks_layout, sim_staging
+from .sim_decks_layout import linked_to
 from .sim_decks_library_text import (
     LibraryReference,
     Marker,
@@ -92,12 +93,12 @@ def scan_deck_closure(
     roots: tuple[str, ...],
     occupied: dict[str, str],
     where: str,
-) -> tuple[list[dict[str, Any]], list[str], list[str | None], str | None]:
+) -> tuple[list[dict[str, Any]], list[str], list[str | None], str | None, list[str]]:
     """The deck's ``includes`` (``{"staged", "name"}``), its ``host_resolved``
     targets and, position for position, ``host_paths``: the file each names on
     this host or ``None`` (#10656). All are in the deck's own order; see the
-    module docstring. Last, why the unit cannot run below a location ngspice
-    splits, or ``None``."""
+    module docstring. Then why the unit cannot run in a location ngspice
+    splits, or ``None``, and the paths above it that must hold no file."""
     probe = _Closure(
         deck_path, deck_name, roots=roots, occupied=dict(occupied), where=where
     )
@@ -128,9 +129,10 @@ class _Closure:
         self.roots = roots
         self.occupied = occupied
         self.where = where
-        # The unit runs in the deck's directory, so below it ngspice searches
-        # -- and splits -- relative names.
+        # The unit runs in the deck's directory: below it, names stay relative.
         self.search = IncludeSearchPath(SimError, base=self.deck_dir)
+        # The same reads as a unit makes them, where no file is a link.
+        self.unit = IncludeSearchPath(SimError, base=self.deck_dir)
         self.probing = False
         self.libraries: set[str] = set()  # reached by a `.lib` reference
         self.includes: list[tuple[tuple[int, ...], dict[str, Any]]] = []
@@ -143,18 +145,21 @@ class _Closure:
         self.read: dict[tuple[Any, ...], Text] = {}  # inline includes
         self.texts: dict[str, Text] = {}  # libraries, by real path
         self.selections: Selections = {}
-        self.walked: set[tuple[Text, int]] = set()
-        self.misses: dict[str, tuple[Site, str, str]] = {}
-        self.moved: dict[tuple[str, tuple[str, ...]], tuple[Site, str]] = {}
+        self.walked: set[tuple[Text, int, int]] = set()
+        self.lookups: list[sim_decks_layout.Lookup] = []
+        self.fragile: str | None = None
         self.lines: dict[str, list[str]] = {}
         self.total_bytes = 0
 
     def scan(
         self,
-    ) -> tuple[list[dict[str, Any]], list[str], list[str | None], str | None]:
+    ) -> tuple[
+        list[dict[str, Any]], list[str], list[str | None], str | None, list[str]
+    ]:
         """Read the deck and its includes, then expand the library sections
         in reference order, each with the sections it references."""
         self.search.visit(self.deck_path)
+        self.unit.visit(self.deck_path)
         self._charge(self.deck_name, self.deck_path)
         pending: list[Any] = [self._scan(self.deck_path, ())]
         while pending:
@@ -164,37 +169,44 @@ class _Closure:
             elif isinstance(item, Text):
                 # Directories are append-only: the same text after the same
                 # ones can bring nothing new.
-                seen = (item, len(self.search.dirs))
+                seen = (item, len(self.search.dirs), len(self.unit.dirs))
                 if seen not in self.walked:
                     self.walked.add(seen)
                     pending.extend(reversed(item.items))
-        fragile = self._check_layout()
+        above = sim_decks_layout.check_lookups(self.lookups, self.occupied)
         first = itemgetter(0)
         host = sorted(self.host_resolved, key=first)
         return (
             [item for _, item in sorted(self.includes, key=first)],
             [target for _, target, _ in host],
             [path for _, _, path in host],
-            fragile,
+            self.fragile,
+            above,
         )
 
     def _expand(self, ref: LibraryReference) -> list[Text]:
         """The references of the section ``ref`` selects, if it is new."""
-        self.search.library = ref.library
+        self.unit.library = ref.library
+        self.search.library = ref.library and linked_to(ref.library, self.deck_dir)
         self.search.origin_rooted = ref.rooted
-        hit = self._reach(_LIB, ref.target, ref.carrier, ref.site)
-        if hit is None:
+        found = self._reach(_LIB, ref.target, ref.carrier, ref.carrier, ref.site)
+        if found is None:
             return []
+        hit, there = found
         real = os.path.realpath(hit)
         if (real, ref.section) in self.expanded:
             return []
         self.expanded.add((real, ref.section))
         self.libraries.add(real)
         if real not in self.texts:  # ngspice reads a library file once
-            self.search.library = hit
-            self.search.visit(hit, rooted=True)
-            self.texts[real] = self._scan(hit, ref.site.order, rooted=True)
-        return [select(self.texts[real], ref.section, False, self.selections)[0]]
+            source = linked_to(hit, self.deck_dir)
+            self.search.library, self.unit.library = source, there
+            self.search.visit(source, rooted=True)
+            self.unit.visit(there, rooted=True)
+            self.texts[real] = self._scan(
+                there, ref.site.order, source, rooted=True, there=there
+            )
+        return [select(self.texts[real], ref.section, None, self.selections)[0]]
 
     def _scan(
         self,
@@ -202,9 +214,11 @@ class _Closure:
         anchor: tuple[int, ...],
         origin: str | None = None,
         rooted: bool = False,
+        there: str | None = None,
     ) -> Text:
         """Read ``path`` and, depth-first, the includes it loads."""
         origin = origin or path  # the spelling ngspice opened
+        there = there or path  # ... and the one it opens in a unit
         lines = self._lines(path)
         name = self._name_of(path)
         items: list[LibraryReference | Marker | Text] = []
@@ -224,26 +238,27 @@ class _Closure:
             elif card.section is not None:
                 items.append(
                     LibraryReference(
-                        path,
+                        there,
                         site,
                         card.target,
                         card.section,
-                        self.search.library,
+                        self.unit.library,
                         rooted,
                     )
                 )
             else:
                 self.search.origin_rooted = rooted
-                hit = self._reach(card.kind, card.target, origin, site)
-                if card.kind != _OSDI and hit is not None:
-                    items.append(self._include(hit, site))
+                found = self._reach(card.kind, card.target, origin, there, site)
+                if card.kind != _OSDI and found is not None:
+                    items.append(self._include(*found, site))
         return Text(tuple(items))
 
-    def _include(self, hit: str, site: Site) -> Text:
+    def _include(self, hit: str, there: str, site: Site) -> Text:
         """Reuse bytes by real path, but revisit cards when the spelling,
         search path, fallback or enclosing library changes."""
         written, rooted = self.search.written, self.search.rooted
         self.search.visit(written, rooted=rooted)
+        self.unit.visit(there, rooted=rooted)
         # Directories are append-only, so their count identifies the prefix.
         key = (
             written,
@@ -252,6 +267,9 @@ class _Closure:
             self.search.last_include,
             self.search.recent_rooted,
             self.search.library,
+            there,
+            len(self.unit.dirs),
+            self.unit.last_include,
         )
         real = os.path.realpath(hit)
         text = self.read.get(key)
@@ -259,10 +277,11 @@ class _Closure:
             text = Text(())
             if real not in self.reading:
                 self.reading.add(real)
-                text = self._scan(hit, site.order, written, rooted)
+                text = self._scan(there, site.order, written, rooted, there)
                 self.reading.remove(real)
                 self.read[key] = text
         self.search.finish_include(written, rooted=rooted)
+        self.unit.finish_include(there, rooted=rooted)
         return text
 
     def _directive(
@@ -282,21 +301,21 @@ class _Closure:
             raise
 
     def _reach(
-        self, directive: str, target: str, carrier: str, site: Site
-    ) -> str | None:
+        self, directive: str, target: str, carrier: str, there: str, site: Site
+    ) -> tuple[str, str] | None:
         """:meth:`_follow`, which the probing walk never lets refuse."""
         try:
-            return self._follow(directive, target, carrier, site)
+            return self._follow(directive, target, carrier, there, site)
         except SimError:
             if self.probing:
                 return None
             raise
 
     def _follow(
-        self, directive: str, target: str, carrier: str, site: Site
-    ) -> str | None:
-        """Stage the file ``directive`` loads and return it, or ``None`` when
-        the executing host resolves the target."""
+        self, directive: str, target: str, carrier: str, there: str, site: Site
+    ) -> tuple[str, str] | None:
+        """Stage the file ``directive`` loads. Return it and its path as the
+        unit opens it, or ``None`` when the executing host resolves it."""
         if not target or "$" in target:
             origin_dir = os.path.dirname(os.path.abspath(carrier))
             named = sim_deck_expand.host_target_path(target, origin_dir=origin_dir)
@@ -309,31 +328,23 @@ class _Closure:
         where = self._where(site)
         if os.path.isabs(os.path.expanduser(target)):
             self._refuse_absolute(directive, target, where)
-        relative = self._name_of(hit)
-        if relative.split(os.sep)[0] == os.pardir:
-            raise SimError(
-                f"{where}: {directive} target {target!r} climbs above the deck's "
-                f"directory: it resolves to '{hit}', which cannot be staged "
-                "without modifying the deck -- keep the file below the deck's "
-                "directory, or name it under the PDK root or through an "
-                "environment variable (e.g. `$PDK_ROOT/...`)"
-            )
+        relative = own = self._name_of(hit)
+        placed = None
+        if directive != _OSDI and os.path.isfile(hit):
+            placed = self._in_unit(directive, target, hit, there, site)
+            relative = placed[0] or own  # a linked directory gives a second path
+        if sim_decks_layout.outside(relative):
+            sim_decks_layout.refuse_above(directive, target, hit, where=where)
         if not os.path.isfile(hit):
-            raise SimError(
-                f"{where}: {directive} target {target!r} does not resolve to a "
-                "readable file on this host ("
-                f"{self._looked(directive, hit, carrier)}). "
-                "A deck-list request ships the deck byte-for-byte, so every "
-                "stageable include must exist here -- fix the path, inline the "
-                "file, or, if the target is meant to be resolved by the "
-                "executing host, name it under the PDK root or through an "
-                "environment variable (e.g. `$PDK_ROOT/...`)"
-            )
+            looked = self._looked(directive, hit, carrier)
+            sim_decks_layout.refuse_missing(directive, target, looked, where=where)
+        if placed is not None:
+            self._record(site, target, hit, *placed)
         if os.path.realpath(hit) != self.deck_key:
-            self._stage(hit, site.order, where)
+            self._stage(hit, relative, site.order, where)
             if directive != _OSDI:
                 self._charge(relative, hit)
-        return hit
+        return hit, hit if relative == own else os.path.join(self.deck_dir, relative)
 
     def _leave_to_host(
         self, carrier: str, site: Site, target: str, path: str | None
@@ -359,53 +370,58 @@ class _Closure:
         expanded = os.path.expanduser(target)
         if directive == _OSDI and not os.path.isabs(expanded):
             return os.path.abspath(os.path.join(self.deck_dir, expanded))
-        with self.search.card(
+        with self._card(self.search, directive, site):
+            return self.search.resolve(target, carrier)
+
+    def _card(
+        self, search: IncludeSearchPath, directive: str, site: Site
+    ) -> AbstractContextManager[None]:
+        return search.card(
             site.name,
             site.index + 1,
             include=directive != _LIB,
             context=self._where(site),
-        ):
-            misses: list[str] = []
-            hit = self.search.resolve(target, carrier, misses=misses)
-            if not self.probing and not os.path.isabs(expanded):
-                self._record(site, target, carrier, self._name_of(hit), misses)
-        return hit
+        )
+
+    def _in_unit(
+        self, directive: str, target: str, hit: str, there: str, site: Site
+    ) -> tuple[str | None, list[str], list[str]]:
+        """The unit-relative name under which the unit can load ``hit`` for
+        this directive, and what it tries, in an unsplit and a split location."""
+        with self._card(self.unit, directive, site):
+            clean, split = (
+                [self._name_of(p) for p in self.unit.candidates(target, there, at)]
+                for at in ("", SPLIT_LOCATION)
+            )
+        name = sim_decks_layout.unit_name(clean, hit, self.deck_dir)
+        return name, clean, split
 
     def _record(
-        self, site: Site, target: str, carrier: str, winner: str, misses: list[str]
+        self,
+        site: Site,
+        target: str,
+        hit: str,
+        name: str | None,
+        clean: list[str],
+        split: list[str],
     ) -> None:
-        """Note what must stay true of the unit for ``winner`` to load there:
-        nothing ngspice tries first, here or in the unit, may be filled."""
-        clean, split = (
-            [self._name_of(p) for p in self.search.candidates(target, carrier, at)]
-            for at in ("", SPLIT_LOCATION)
+        """Note what must stay true of the unit for ``name`` to load there."""
+        if name is None:
+            sim_decks_layout.refuse_unreachable(target, hit, where=self._where(site))
+        if self.probing:
+            return
+        upto = clean.index(name)
+        self.lookups.append(
+            sim_decks_layout.Lookup(
+                name, tuple(clean[:upto]), self._where(site), target
+            )
         )
-        earlier = takewhile(lambda name: name != winner, clean)
-        for name in (*map(self._name_of, misses), *earlier):
-            if name != winner:
-                self.misses.setdefault(name, (site, target, winner))
-        self.moved.setdefault((winner, tuple(split)), (site, target))
-
-    def _check_layout(self) -> str | None:
-        """A declared input or a later staged file can fill an earlier miss.
-        Check the full unit before launch, in the original lookup order.
-        Return why the unit needs a location ngspice does not split, if so."""
-        for name, (site, target, winner) in self.misses.items():
-            if name in self.occupied:
-                raise SimError(
-                    f"{self._where(site)}: target {target!r} resolves to {winner!r} "
-                    f"beside the deck, but the unit would load {name!r} first "
-                    f"from {self.occupied[name]!r}"
-                )
-        for (winner, split), (site, target) in self.moved.items():
-            loaded = next((name for name in split if name in self.occupied), None)
-            if winner in self.occupied and loaded != winner:
-                return (
-                    f"{self._where(site)}: target {target!r} resolves to "
-                    f"{winner!r} through a `.lib` file's directory, which ngspice "
-                    "does not search below a location it splits"
-                )
-        return None
+        if split[: upto + 1] != clean[: upto + 1]:
+            self.fragile = self.fragile or (
+                f"{self._where(site)}: target {target!r} resolves to {name!r} "
+                "through a `.lib` file's directory, which ngspice does not "
+                "search below a location it splits"
+            )
 
     def _looked(self, directive: str, hit: str, carrier: str) -> str:
         if directive == _OSDI:
@@ -417,8 +433,7 @@ class _Closure:
             f"{searched}"
         )
 
-    def _stage(self, hit: str, order: tuple[int, ...], where: str) -> None:
-        name = self._name_of(hit)
+    def _stage(self, hit: str, name: str, order: tuple[int, ...], where: str) -> None:
         key = (os.path.realpath(hit), name)
         if key in self.staged:
             return

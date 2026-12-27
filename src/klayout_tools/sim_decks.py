@@ -94,6 +94,7 @@ from . import (
     sim_deck_expand,
     sim_decks_closure,
     sim_decks_launch,
+    sim_decks_layout,
     sim_decks_pool_width,
     sim_decks_record,
     sim_decks_staging,
@@ -112,7 +113,6 @@ from .sim_decks_record import (
 )
 from .sim_decks_record import UNIT_RECORD_VERSION as UNIT_RECORD_VERSION
 from .sim_errors import SimError, ensure_outdir, positive_seconds, request_options
-from .sim_include_search import searched_whole
 from .sim_remote_common import (
     build_remote_environment,
     build_remote_launcher,
@@ -309,6 +309,9 @@ def plan_deck_units(
     if ngspice_init_lines:
         sim_decks_launch.refuse_staged_spiceinit(units)
     sim_xspice_bridge.validate_deck_units(units)
+    sim_decks_layout.refuse_sibling_lookups(units)
+    if not allow_worker_form:  # every off-host submit, before anything billable
+        sim_decks_layout.refuse_split_ids(units)
     return units
 
 
@@ -445,7 +448,7 @@ def _plan_caller_unit(
         sim_decks_closure.claim_destination(occupied, name, path, where=input_where)
         inputs.append({"staged": path, "name": name})
 
-    includes, host_resolved, host_paths, unsplit = _scan_deck_closure(
+    includes, host_resolved, host_paths, unsplit, above = _scan_deck_closure(
         deck_path,
         deck_name,
         roots=roots,
@@ -458,7 +461,8 @@ def _plan_caller_unit(
         "includes": includes,
         "host_resolved": host_resolved,
         "host_resolved_paths": host_paths,
-        "needs_unsplit_location": unsplit,
+        sim_decks_layout.UNSPLIT: unsplit,
+        sim_decks_layout.ABSENT: above,
     }
 
 
@@ -509,6 +513,7 @@ def _plan_worker_unit(
             for target in entry.get("host_resolved", [])
             if isinstance(target, str)
         ],
+        **sim_decks_layout.parse_worker_fields(entry, where=where),
     }
 
 
@@ -539,7 +544,7 @@ def _scan_deck_closure(
     roots: tuple[str, ...],
     occupied: dict[str, str],
     where: str,
-) -> tuple[list[dict[str, Any]], list[str], list[str | None], str | None]:
+) -> tuple[list[dict[str, Any]], list[str], list[str | None], str | None, list[str]]:
     """Resolve the deck's ``.include``/``.inc``, ``.lib <file> <section>``
     and ``pre_osdi`` closure *without modifying the deck*: every stageable
     file ships at the path it has relative to the deck's directory inside
@@ -644,6 +649,7 @@ def stage_deck_job(
                 "outputs": unit["outputs"],
                 "timeout_s": unit["timeout_s"],
                 "host_resolved": unit.get("host_resolved", []),
+                **sim_decks_layout.worker_fields(unit),
             }
         )
     options = request.get("options") or {}
@@ -1060,14 +1066,7 @@ def _run_decks_local(
     each unit's fresh directory is its isolation, so pool width changes
     nothing about the evidence). ``ngspice_init`` (issue #5738) is
     materialized per unit by :func:`run_deck_unit`."""
-    for unit in units:
-        unit_dir = os.path.realpath(os.path.join(outdir, unit["id"]))
-        reason = unit.get("needs_unsplit_location")
-        if reason and not searched_whole(unit_dir):
-            raise SimError(
-                f"{reason}, and the unit would run in {unit_dir!r} -- choose an "
-                "output directory without spaces or `,;&<>'\"{\\`"
-            )
+    sim_decks_layout.check_placement(units, outdir)
     ensure_outdir(outdir)
     results: list[dict[str, Any] | None] = [None] * len(units)
     if max_workers <= 1 or len(units) <= 1:

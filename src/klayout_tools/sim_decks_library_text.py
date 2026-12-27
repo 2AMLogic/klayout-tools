@@ -45,25 +45,31 @@ class Text:
     items: tuple[LibraryReference | Marker | Text, ...]
 
 
-Selections = dict[tuple[Text, str, bool], tuple[Text, bool]]
+#: ``None`` before the section, ``True`` inside it, ``False`` after it.
+State = bool | None
+Selections = dict[tuple[Text, str, State], tuple[Text, State]]
 
 
 def select(
-    text: Text, section: str, active: bool, memo: Selections
-) -> tuple[Text, bool]:
-    """The references of ``text`` inside ``section``, and whether the section
-    is still open after it. ``memo`` keeps shared includes shared."""
-    key = (text, section, active)
+    text: Text, section: str, state: State, memo: Selections
+) -> tuple[Text, State]:
+    """The references of ``text`` inside ``section``, and the state after it.
+    As ngspice does, take the first header of that name, up to the next
+    ``.endl``. ``memo`` keeps shared includes shared."""
+    key = (text, section, state)
     if key not in memo:
         chosen: list[LibraryReference | Text] = []
         for item in text.items:
             if isinstance(item, Marker):
-                active = item.section == section
+                if state is None and item.section == section:
+                    state = True
+                elif state and item.section is None:
+                    state = False
             elif isinstance(item, Text):
-                inner, active = select(item, section, active, memo)
+                inner, state = select(item, section, state, memo)
                 if inner.items:
                     chosen.append(inner)
-            elif active:
+            elif state:
                 chosen.append(item)
-        memo[key] = (Text(tuple(chosen)), active)
+        memo[key] = (Text(tuple(chosen)), state)
     return memo[key]

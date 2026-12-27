@@ -6160,17 +6160,33 @@ cannot be combined with `--resume`.
   in the source tree, planning stops and names both paths. The
   unit runs in its own directory, so a directory below the deck's whose name
   ngspice splits (a space, `;`, `,`, `&` or `'`) is searched as the words it
-  splits into. Names above the deck's directory matter only for library
-  files: ngspice takes their directory, and that of a file opened through it,
-  as an absolute path and splits all of it. Planning follows that for the
-  deck where it lies. A local run whose unit needs such a directory is
-  refused, before any unit starts, when the output directory's own path would
-  be split; an off-host worker's unit directory is not checked. A library is
-  read once, so selecting a second section of it searches nothing anew. A
-  target that cannot be staged that way — an absolute path outside the PDK
-  roots, a file the engine loads from above the deck's directory, a file
-  that resolves nowhere on the submitting host — is a named error before
-  any billable launch. `$VAR`-bearing and PDK-rooted targets stay the
+  splits into. A library is read once, so selecting a second section of it
+  searches nothing anew, and a section is the first one of its name, up to
+  the next `.endl`.
+
+  **Each directive must load the same file in a unit as it does in the source
+  tree**, or the request is refused before launch:
+
+  - ngspice takes a library's directory from its *real* path, so a symlinked
+    `.lib` searches beside the file it points to. A unit holds plain copies, so
+    there it searches beside the declared path. A dependency that only the
+    real directory reaches and the unit cannot is refused. Through a linked
+    directory, the file is staged under the linked spelling.
+  - A file that is found only through the words of a split name *above* the
+    deck's directory is refused, because a unit has no such words.
+  - A lookup that tries another unit's directory first (`../<unit id>/...`) is
+    refused. Any other path it tries above the unit directory must hold no
+    file when the run starts.
+  - A unit whose lookups go through a library's directory does not run where
+    ngspice splits the unit directory's path (the output directory or the unit
+    id). A local run checks the path before any unit starts. An off-host
+    submit refuses such a unit id before launch, and the worker checks its own
+    path.
+
+  A target that cannot be staged — an absolute path outside the PDK roots, a
+  file the engine loads from above the deck's directory, a file that resolves
+  nowhere on the submitting host — is a named error before any billable
+  launch. `$VAR`-bearing and PDK-rooted targets stay the
   executing host's to resolve, exactly as in the corner path (and are
   listed in the unit's `host_resolved`; the executing host expands `$VAR`/`~`
   in them before running the engine). An unquoted `.include`/`.inc` target

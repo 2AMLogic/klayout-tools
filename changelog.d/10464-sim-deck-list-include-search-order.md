@@ -22,10 +22,13 @@
   missing target's error names the carrier and every directory searched.
   `includes` and `host_resolved` are listed in the deck's own order. A
   directory below the deck's whose name ngspice splits is searched as ngspice
-  splits it. A library's directory is absolute to ngspice, so the names above
-  the deck's matter there too: planning follows that, and a local run whose
-  unit needs such a directory is refused when the output directory's path
-  would be split. A library is read once, however many sections are selected.
-  Repeated includes follow their dependencies in each search context, and
-  library sections can span included files. Planning rejects a declared
-  input that would shadow the selected file and names both paths.
+  splits it. Each directive must load the same file in a unit as it does in
+  the source tree, or the request is refused before launch: this covers a
+  symlinked library (ngspice searches beside the real file), a lookup into
+  another unit's directory, a file left above the unit directory, and a unit
+  that searches a library directory below an output directory or unit id that
+  ngspice splits. Off-host worker requests carry these requirements. A library
+  is read once, however many sections are selected, and a section is the first
+  one of its name. Repeated includes follow their dependencies in each search
+  context, and library sections can span included files. Planning rejects a
+  declared input that would shadow the selected file and names both paths.
