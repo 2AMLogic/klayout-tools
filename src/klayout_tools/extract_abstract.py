@@ -1343,13 +1343,15 @@ def _def_net_name_probes(
     metal_layers: tuple[tuple[int, int] | None, ...],
     *,
     all_islands: bool = False,
+    abstracted_cells: Iterable[int] = (),
 ) -> dict[str, list[tuple[int, kdb.Point]]]:
     """Collect ``(metal_index, point)`` probes for each DEF name. Abstract pin
     joins request all islands. Ordinary naming uses the first
     :data:`_DEF_NET_NAME_PROBE_CANDIDATES` candidates. Both read the top
     cell's labelled routed-metal shapes and the same shapes in each of its
     direct child cell instances (issue #951, extended for composed macros by
-    issue #1689). ``metal_layers`` is ``deck.metals`` -- the same ``(layer,
+    issue #1689), minus the cell types ``abstracted_cells`` (issue #11488,
+    below). ``metal_layers`` is ``deck.metals`` -- the same ``(layer,
     datatype)`` list :func:`_extract_netlist` builds its flattened
     ``metals[]`` regions from, so ``metal_index`` indexes straight into them.
 
@@ -1395,6 +1397,25 @@ def _def_net_name_probes(
     below its own composed top), so it is not covered here; a caller doing
     multi-level nested composition would need a deeper (or unbounded) scan.
 
+    ``abstracted_cells`` (issue #11488) are the ``--abstract-cells`` cell
+    types instantiated under ``top_cell``, and their shapes are **not**
+    scanned -- the same exclusion :func:`_texts_excluding_abstract_cells`
+    applies to text labels, for the same reason. A block hardened by this
+    flow (``macro_views`` + ``post_route_spef``) arrives in a parent's
+    routed GDS as a direct child cell whose own DEF->GDS merge stamped the
+    *block's* net names on its pin and routing metal, and abstraction keeps
+    that metal so a parent's connection to a pin reaches through. Those
+    names are the block's business, not the parent's: a probe on the block's
+    ``q[0]`` pin pad lands on the parent's net wired to that pin, and
+    :func:`_apply_def_net_name_overrides` would rename *it* to ``q[0]`` --
+    taking the parent's own DEF name (``count[0]``, what OpenSTA calls the
+    net) away and leaving the parent's SPEF unable to annotate it. A
+    ``gen-compose`` block is not abstracted, so its names are still
+    collected exactly as before (#1689). Excluding the cell types at
+    collection, rather than arbitrating between the two names at
+    application, is what makes the result independent of the order the
+    shapes happen to be visited in.
+
     Candidate points are returned in ``top_cell``'s own coordinate frame:
     each depth-1 shape's bounding box is transformed by
     ``iterator.trans()`` -- the iterator's cumulative transform for the
@@ -1416,6 +1437,7 @@ def _def_net_name_probes(
     # Imported lazily, matching every other function in this module.
     import klayout.db as kdb
 
+    skipped = sorted(set(abstracted_cells))
     probes: dict[str, list[tuple[int, kdb.Point]]] = {}
     for metal_index, layer in enumerate(metal_layers):
         if layer is None:
@@ -1425,6 +1447,8 @@ def _def_net_name_probes(
             continue
         iterator = top_cell.begin_shapes_rec(layer_index)
         iterator.max_depth = 1
+        if skipped:
+            iterator.unselect_cells(skipped)
         while not iterator.at_end():
             shape = iterator.shape()
             if shape.is_text():
