@@ -8,6 +8,7 @@ from __future__ import annotations
 import pytest
 
 from helpers.fill_rules_fixture import (
+    DBU,
     FIN,
     FIN_FILL,
     FIN_FILL2,
@@ -343,6 +344,68 @@ def test_new_shapes_keep_the_fill_gap_across_both_destinations(tmp_path, gap, co
     assert (fill_in(out, FIN_FILL)[0] & fill_in(out, FIN_FILL2)[0]).is_empty()
     assert e["fill_counts"] == counts
     assert e["fill_shape_count"] == len(first) + len(second)
+
+
+@pytest.mark.parametrize(
+    "fill_layer",
+    [list(FIN_FILL), [list(FIN_FILL), list(FIN_FILL2)]],
+    ids=["one-destination", "two-destinations"],
+)
+@pytest.mark.parametrize("axis", [0, 1], ids=["x", "y"])
+def test_a_grid_that_loses_the_gap_at_this_dbu_is_refused(tmp_path, axis, fill_layer):
+    """At a 0.001 um dbu the 0.1015 edge and the 0.1025 pitch both round to
+    102 units, which leaves no room for the one-unit gap."""
+    size, gap, grid = [0.1, 0.1], [0.0, 0.0], [0.1, 0.1]
+    size[axis], gap[axis], grid[axis] = 0.1015, 0.001, 0.1025
+    src = write(tmp_path / "in.gds")
+    rule = entry(
+        fill_layer=fill_layer, fill_size_um=size, fill_gap_um=gap, grid_um=grid
+    )
+    out = tmp_path / "out.gds"
+
+    with pytest.raises(FillError, match=rf"grid_um\[{axis}\] 0.1025 rounds to 102"):
+        run(src, rules(tmp_path, rule), out, extent_um=(0, 0, 0.4, 0.4))
+
+    assert not out.exists()
+
+
+def test_a_grid_that_keeps_the_gap_at_this_dbu_places_it(tmp_path):
+    src = write(tmp_path / "in.gds")
+    rule = split_entry(
+        fill_size_um=[0.102, 0.1], fill_gap_um=[0.001, 0], grid_um=[0.103, 0.1]
+    )
+    out = tmp_path / "out.gds"
+
+    run(src, rules(tmp_path, rule), out, extent_um=(0, 0, 0.4, 0.1))
+
+    spans = [
+        [(round(box[0] / DBU), round(box[2] / DBU)) for box in corners(out, layer)]
+        for layer in (FIN_FILL, FIN_FILL2)
+    ]
+    assert spans == [[(0, 102), (206, 308)], [(103, 205)]]
+
+
+def test_without_a_grid_an_exclusion_can_move_the_lattice_origin(tmp_path):
+    """Excluding the left column leaves the other three tiles where they were,
+    but the origin moves one pitch and each changes destination; a grid holds
+    the origin, and each keeps its own."""
+    src = write(tmp_path / "in.gds")
+    out = tmp_path / "out.gds"
+    seen = {}
+    for name, overrides in (("free", {}), ("grid", {"grid_um": [1, 1]})):
+        path = rules(tmp_path, split_entry(**overrides))
+        run(
+            src,
+            path,
+            out,
+            extent_um=(0, 0, 4, 1),
+            exclude_um=[(0, 0, 1, 1)],
+        )
+        seen[name] = [
+            [box[0] for box in corners(out, layer)] for layer in (FIN_FILL, FIN_FILL2)
+        ]
+
+    assert seen == {"free": [[1, 3], [2]], "grid": [[2], [1, 3]]}
 
 
 def test_fill_already_on_either_destination_is_a_blocker(tmp_path):

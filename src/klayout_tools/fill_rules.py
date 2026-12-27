@@ -258,17 +258,31 @@ def _fill_rule(
 
 
 def _dims(rule: FillRule, dbu: float) -> _Dims:
-    """The rule's rectangle and lattice in database units."""
+    """The rule's rectangle and lattice in database units.
+
+    Each value is rounded to the dbu on its own, so a ``grid_um`` that holds
+    the rectangle plus its gap in microns can fall short of them afterwards.
+    Such a grid is refused: its tiles would sit closer than ``fill_gap_um``.
+    """
     width, length = (round(value / dbu) for value in rule.fill_size_um)
     if width <= 0 or length <= 0:
         raise FillError(
             f"--rules layer {rule.name}: fill_size_um too small to represent "
             "at this dbu"
         )
+    gap_x, gap_y = (round(value / dbu) for value in rule.fill_gap_um)
+    least = (width + gap_x, length + gap_y)
     if rule.grid_um is None:
-        gap_x, gap_y = (round(value / dbu) for value in rule.fill_gap_um)
-        return _Dims(width, length, width + gap_x, length + gap_y, False)
+        return _Dims(width, length, *least, False)
     pitch_x, pitch_y = (round(value / dbu) for value in rule.grid_um)
+    for axis, pitch in enumerate((pitch_x, pitch_y)):
+        if pitch < least[axis]:
+            raise FillError(
+                f"--rules layer {rule.name}: grid_um[{axis}] {rule.grid_um[axis]} "
+                f"rounds to {pitch} database units (dbu {dbu} um), below the "
+                f"{least[axis]} that fill_size_um[{axis}] + fill_gap_um[{axis}] "
+                "round to"
+            )
     return _Dims(width, length, pitch_x, pitch_y, True)
 
 
@@ -276,7 +290,7 @@ def _candidates(kdb: Any, free: Any, dims: _Dims) -> list[Any]:
     """Fill rectangles on the lattice, fully inside ``free``, in (y, x) order.
 
     With an alignment grid the lattice is counted from the layout origin,
-    else from the boundary's lower-left corner. Tiles stay separate even
+    else from the free area's lower-left corner. Tiles stay separate even
     where they touch.
     """
     box = free.bbox()
@@ -313,7 +327,8 @@ def _split(
     """``chosen`` under each of the rule's fill layers, in file order. With
     two destinations the lattice columns alternate: an even column's tiles
     go to the first, an odd column's to the second, whatever sites were
-    eligible, so a tile's destination depends on its position alone."""
+    chosen, so a tile's destination follows from its position relative to the
+    lattice origin (``_anchor``)."""
     if len(rule.fill_layers) == 1:
         return [chosen]
     groups: list[list[Any]] = [[], []]

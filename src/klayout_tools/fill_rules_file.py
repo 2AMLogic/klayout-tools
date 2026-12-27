@@ -28,8 +28,9 @@ Per entry (``docs/cli/fill.md`` is the reference):
 - ``grid_um`` -- optional ``[x, y]`` alignment pitch: the rectangles then sit
   on lattice points ``i*x, j*y`` counted from the layout origin, so they line
   up with a regular gate or fin pattern. Without it the lattice starts at the
-  boundary's lower-left corner, as the built-in fill does. A pitch must be at
-  least the rectangle plus its gap on that axis.
+  free area's lower-left corner, as the built-in fill does. A pitch must be at
+  least the rectangle plus its gap on that axis, as written and again after
+  each is rounded to the layout's database unit (``fill_rules.py``).
 - ``exclude_layers`` -- keep-out marker layers: this drawing layer's fill
   never enters their shapes (as gf180mcu's ``NDMY`` / ``PMNDMY`` do).
 - ``min_density`` / ``max_density`` -- optional density targets per window,

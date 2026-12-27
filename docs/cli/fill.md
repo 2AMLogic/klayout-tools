@@ -110,9 +110,13 @@ given. A small file:
   long, thin fill uses `[0.05, 0.30]` where a square would do.
 - `grid_um` puts the rectangles on a lattice counted from the layout origin:
   each sits at `i*x, j*y`, so it lines up with a regular gate or fin pattern.
-  Each pitch must be at least the rectangle plus its gap on that axis. Without
-  a grid the lattice starts at the boundary's lower-left corner, as the
-  built-in fill's does.
+  Each pitch must be at least the rectangle plus its gap on that axis. The
+  layout's database unit is applied to the pitch, the edge and the gap each on
+  its own, and the rounded pitch must still be at least the rounded edge plus
+  the rounded gap: a grid that loses the gap that way exits `1` and nothing is
+  written. Without a grid the lattice starts at the lower-left corner of the
+  free area (the bounding box of what the blockers, `--exclude` boxes and
+  keep-out layers leave of the boundary), as the built-in fill's does.
 - An entry's fill layer is that entry's alone, each of the two when it names
   two: no other entry may name it, as its `fill_layer`, its `layer` or in
   its `exclude_layers`. Each entry is
@@ -152,10 +156,15 @@ site then produces one shape on one of the two destinations:
 - **Assignment.** The lattice columns alternate: an even column's rectangles
   go to the first destination, an odd column's to the second, counted from
   the lattice origin (the layout origin with `grid_um`, else the free area's
-  lower-left corner). A site's destination depends on its position alone, so
-  an obstruction or a density limit that removes sites does not shift the
-  others, and the same input gives the same split on every run. If all
-  selected sites lie in columns of the same parity, they go to the same
+  lower-left corner). A site's destination follows from its position relative
+  to that origin, so the same input gives the same split on every run, and a
+  density limit that drops sites leaves the others where they were. With
+  `grid_um` the origin is fixed, so an obstruction that removes sites leaves
+  the others on their destinations too. Without it, an obstruction (drawing,
+  existing fill, a keep-out layer or `--exclude`) that moves the free area's
+  lower-left corner moves the origin, and the sites that remain may move or
+  change destination. Set `grid_um` where the assignment has to hold across
+  such changes. If all selected sites lie in columns of the same parity, they go to the same
   destination. For example, if only column 3 has sites, all its shapes go to
   the second destination.
 - **Spacing.** Blockers are the drawing layer and the fill already on
@@ -253,6 +262,10 @@ Exit `1` with the shared error envelope on stderr, nothing written:
   This is checked over the whole
   file, even when `--layers` narrows the run. The message names the entry or
   the layer: `--rules layers[0]: missing fill_size_um`.
+- a `grid_um` that loses the gap at the layout's database unit
+  ([above](#rules-file)). This needs the layout, so only the rules the run
+  fills are checked: `--rules layer 1/0: grid_um[0] 0.1025 rounds to 102
+  database units ...`.
 - `--pdk`, `--spacing`, `--fill-size`, `--fill-gap` or `--target-density`
   with `--rules`; or neither `--pdk` nor `--rules`.
 - a `--layers` entry the rules file does not map.
