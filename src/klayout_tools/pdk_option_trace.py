@@ -47,12 +47,20 @@ def _flag_source(node: ast.AST) -> ast.Name | None:
         and isinstance(text, ast.JoinedStr)
     ):
         return None
-    key, value = (ast.dump(ast.Name(t.id)) for t in loop.target.elts)  # type: ignore[attr-defined]
+    # Names are compared as strings: before Python 3.13 a constructed node has
+    # no `ctx`, so it never equals a parsed one.
+    key, value = (_name(target) for target in loop.target.elts)
     parts = [
-        ast.dump(part.value) if isinstance(part, ast.FormattedValue) else part.value  # type: ignore[attr-defined]
+        _name(part.value) if isinstance(part, ast.FormattedValue) else part.value  # type: ignore[attr-defined]
         for part in text.values
     ]
-    return source.func.value if parts == ["-rd ", key, "=", value] else None
+    if key is None or value is None or parts != ["-rd ", key, "=", value]:
+        return None
+    return source.func.value
+
+
+def _name(node: ast.AST) -> str | None:
+    return node.id if isinstance(node, ast.Name) else None
 
 
 def _called(node: ast.Call) -> str | None:

@@ -80,6 +80,7 @@ def option_device_families(pdk: dict[str, Any] | None) -> dict[str, Any]:
                  "deck_default": "1k" | None,
                  "default_decks": [<variant-relative path>, ...],
                  "status": "known" | "unknown", "reason": None | <why unknown>,
+                 "runner_cause": None | <what kept the runner unread>,
                  "values": {"1k": [<model>, ...], ...},
                  "excluded": {<model>: [<value that builds it>, ...], ...},
                  "undecided": [<model>, ...],
@@ -90,7 +91,8 @@ def option_device_families(pdk: dict[str, Any] | None) -> dict[str, Any]:
 
     ``selected`` is the runner's binding for this variant, else the deck's
     own default -- ``None`` with reason ``runner_binding_unreadable`` when the
-    runner may bind the option in a form not read (see :meth:`_Runner.hides`),
+    runner may bind the option in a form not read (``runner_cause`` says why,
+    see :meth:`~klayout_tools.pdk_option_runner.Runner.hidden_by`),
     or ``deck_defaults_conflict`` when the deck declares different defaults.
     ``default_decks`` are the files declaring ``deck_default``.
     ``excluded`` is filled only for a ``known`` option, whose selected value
@@ -225,6 +227,7 @@ def _option_entry(key: str, family: Family, runner: Runner) -> dict[str, Any]:
         "default_decks": sorted(set(family.defaults.get(family.default or "", ()))),
         "status": STATUS_UNKNOWN,
         "reason": None,
+        "runner_cause": None,
         "values": {
             value: sorted(models, key=str.lower)
             for value, models in sorted(family.values.items())
@@ -235,8 +238,8 @@ def _option_entry(key: str, family: Family, runner: Runner) -> dict[str, Any]:
     }
     if key in runner.bindings:
         entry["selected"], entry["selected_from"] = runner.bindings[key], "runner"
-    elif runner.hides(key):
-        entry["reason"] = "runner_binding_unreadable"
+    elif (cause := runner.hidden_by(key)) is not None:
+        entry["reason"], entry["runner_cause"] = "runner_binding_unreadable", cause
     elif len(family.defaults) > 1:
         entry["reason"] = "deck_defaults_conflict"
     elif family.default is not None:

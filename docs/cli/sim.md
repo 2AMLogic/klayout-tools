@@ -15662,7 +15662,12 @@ both statically — parsed or matched, never imported, executed or evaluated:
    comment. Otherwise an
    option with no literal binding read is `unknown`
    (`runner_binding_unreadable`): the runner overrides the deck's defaults, so
-   a default is no evidence.
+   a default is no evidence. The option's `runner_cause` then says what was
+   not read: `unreadable_file`, `parse_failed (<error>)`, `flags_not_traced`,
+   `mapping_changed_unread`, `unlisted_keys_written`,
+   `variant_branch_binds_nothing` or, in a runner otherwise read,
+   `no_literal_binding`. This appears in `--check-models` output only; a sweep
+   still emits nothing for an unknown option.
 2. The **LVS deck closure** (`<variant>.lvs` and the files it includes): the
    option constants with their defaults, and every `case <CONST>` whose
    `when 'value'` branches carry `extract_devices(...('<model>', ...))`
@@ -15796,7 +15801,7 @@ written or submitted.
         "option": "poly_res", "constant": "POLY_RES",
         "selected": "1k", "selected_from": "runner", "deck_default": "1k",
         "default_decks": ["libs.tech/klayout/tech/lvs/gf180mcu.lvs"],
-        "status": "known", "reason": null,
+        "status": "known", "reason": null, "runner_cause": null,
         "values": { "1k": ["ppolyf_u_1k", "..."], "2k": ["..."], "3k": ["..."] },
         "excluded": { "ppolyf_u_2k": ["2k"], "...": ["..."] },
         "rule_decks": ["libs.tech/klayout/tech/lvs/rule_decks/res_extraction.lvs"]
@@ -15812,7 +15817,7 @@ written or submitted.
 | Field | Meaning |
 | --- | --- |
 | `status` | `findings` — at least one `model_option_excluded` warning (exit `0`: it is a warning unless promoted). `clean` — the variant's capability is known and nothing excluded is instantiated (exit `0`). `not_checked` — the capability is unknown, so nothing was judged (exit `4`, the sweep's "incomplete" code); never a clean verdict on a variant whose runset cannot be read. |
-| `capability` | What the variant builds, as read: `status`/`reason` (`no_pdk`, `variant_not_selected`, `no_klayout_asset`, `no_lvs_deck`, `incomplete_lvs_deck`, `no_option_families`, `no_resolved_option`), the `sources` read, and one entry per option with its `selected` value and `selected_from` (`runner` or `deck_default`), the `values` the deck lists with the models each builds, the resulting `excluded` map (model → the value(s) that build it), the `rule_decks` that declare them, and the `default_decks` declaring `deck_default`. An option whose own selection cannot be read has `status: "unknown"` with a `reason` (`runner_binding_unreadable`, `deck_defaults_conflict`, `no_selection`, `selection_not_in_deck`, `branch_values_not_literal`) and excludes nothing. |
+| `capability` | What the variant builds, as read: `status`/`reason` (`no_pdk`, `variant_not_selected`, `no_klayout_asset`, `no_lvs_deck`, `incomplete_lvs_deck`, `no_option_families`, `no_resolved_option`), the `sources` read, and one entry per option with its `selected` value and `selected_from` (`runner` or `deck_default`), the `values` the deck lists with the models each builds, the resulting `excluded` map (model → the value(s) that build it), the `rule_decks` that declare them, and the `default_decks` declaring `deck_default`. An option whose own selection cannot be read has `status: "unknown"` with a `reason` (`runner_binding_unreadable`, `deck_defaults_conflict`, `no_selection`, `selection_not_in_deck`, `branch_values_not_literal`) and excludes nothing; `runner_cause` is non-null only with `runner_binding_unreadable`. |
 | `instance_count` | Instance cards that name a model position, as scanned. |
 | `diagnostics` | The same `model_option_excluded` records the sweep reports; `[]` when none. |
 | `provenance` | The shared block; `provenance.pdk` names the variant, its source and version, and `provenance.input` pins the netlist by hash. |

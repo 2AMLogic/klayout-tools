@@ -83,7 +83,15 @@ def print_text(report: dict[str, Any]) -> None:
 
 def _capability_line(capability: dict[str, Any]) -> str:
     if capability["status"] != "known":
-        return f"unknown ({capability['reason']})"
+        causes = sorted(
+            {
+                option["runner_cause"]
+                for option in capability["options"]
+                if option["runner_cause"]
+            }
+        )
+        detail = f": runner {', '.join(causes)}" if causes else ""
+        return f"unknown ({capability['reason']}{detail})"
     selections = ", ".join(
         f"{option['option']}={option['selected'] or '?'}"
         + (" (unknown)" if option["status"] != "known" else "")

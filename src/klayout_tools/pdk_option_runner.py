@@ -25,6 +25,9 @@ dict merge (``.update()``, ``|=``) leaves the key unread, so the caller reports
 that option unknown instead of picking one of its values. A merge whose keys
 are not all written out may overwrite any key, so it leaves every earlier one
 unread.
+
+Whatever keeps an option unread is named (:meth:`Runner.hidden_by`), so a
+runner this reader should follow and does not is visible in the report.
 """
 
 from __future__ import annotations
@@ -46,17 +49,27 @@ class Runner:
     bindings: dict[str, str] = field(default_factory=dict)
     #: The runner's text without its comment lines.
     code: str = ""
-    #: The runner is not readable Python, its ``-rd`` flags are not traced to
-    #: a mapping, it has a branch selecting the variant from which not one
-    #: literal binding was read, or it merges keys it does not list.
-    opaque: bool = False
+    #: Why any key without a literal binding may still be bound, ``None`` when
+    #: the runner was read: ``unreadable_file``, ``parse_failed (<error>)``,
+    #: ``flags_not_traced``, ``mapping_changed_unread``,
+    #: ``unlisted_keys_written`` or ``variant_branch_binds_nothing``.
+    cause: str | None = None
+
+    def hidden_by(self, key: str) -> str | None:
+        """Why the runner may bind ``key`` in a form not read here -- so the
+        deck's default is no evidence of what the variant selects -- or
+        ``None``. A key merely named in an otherwise read runner is
+        ``no_literal_binding``."""
+        if key in self.bindings:
+            return None
+        if self.cause is not None:
+            return self.cause
+        if re.search(rf"\b{re.escape(key)}\b", self.code):
+            return "no_literal_binding"
+        return None
 
     def hides(self, key: str) -> bool:
-        """Whether the runner may bind ``key`` in a form not read here, so
-        the deck's default is no evidence of what the variant selects."""
-        if key in self.bindings:
-            return False
-        return self.opaque or re.search(rf"\b{re.escape(key)}\b", self.code) is not None
+        return self.hidden_by(key) is not None
 
 
 def read_runner(text: str | None, variant: str) -> Runner:
@@ -64,38 +77,44 @@ def read_runner(text: str | None, variant: str) -> Runner:
     later write of the same key wins, as the runner's own dict assignment
     would. ``text`` is ``None`` for a runner that is present but unreadable."""
     if text is None:
-        return Runner(opaque=True)
+        return Runner(cause="unreadable_file")
     try:
         with warnings.catch_warnings():
             # The PDK's own lint (invalid escapes) must not reach our stderr.
             warnings.simplefilter("ignore")
             tree = ast.parse(text)
         reading = Reading.of(tree, _variant_keys(variant))
-        _choose_supplier(tree, reading)
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
-        return Runner(opaque=True)
+        traced = _choose_supplier(tree, reading)
+    except (SyntaxError, ValueError, RecursionError) as exc:
+        return Runner(cause=f"parse_failed ({type(exc).__name__})")
     lines = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
-    return Runner(
-        reading.bindings(),
-        "\n".join(lines),
-        opaque=reading.opaque
-        or reading.foreign_unlisted
-        or (reading.selects_variant and not reading.branch_bindings),
-    )
+    return Runner(reading.bindings(), "\n".join(lines), _cause(reading, traced))
 
 
-def _choose_supplier(tree: ast.Module, reading: Reading) -> None:
+def _choose_supplier(tree: ast.Module, reading: Reading) -> bool:
     """Take the mappings of the scope shown to supply the ``-rd`` flags;
-    leave the reading opaque when none is."""
+    ``False`` when none is."""
     source = flag_supplier(tree, reading.escapes)
-    if source is None:
-        reading.opaque = True
     reading.mappings = [
         mapping
         for node, mappings in reading.suppliers
         if node is source
         for mapping in mappings
     ]
+    return source is not None
+
+
+def _cause(reading: Reading, traced: bool) -> str | None:
+    """:attr:`Runner.cause` of a runner that parsed."""
+    if not traced:
+        return "flags_not_traced"
+    if reading.opaque:
+        return "mapping_changed_unread"
+    if reading.foreign_unlisted:
+        return "unlisted_keys_written"
+    if reading.selects_variant and not reading.branch_bindings:
+        return "variant_branch_binds_nothing"
+    return None
 
 
 def _variant_keys(variant: str) -> set[str]:

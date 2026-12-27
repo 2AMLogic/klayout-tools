@@ -23,7 +23,8 @@
   runset cannot be read, or a referenced model is listed in `unjudged[]`
   because its option is unknown or it sits inside `.if`). It needs `--pdk`
   or `$PDK` (exit `2` otherwise), and an option whose runner binding cannot be
-  read is `unknown`, never the deck default. A switch
+  read is `unknown`, never the deck default, with `runner_cause` in the
+  `capability.options[]` entry saying what was not read. A switch
   mapping not shown to become the runner's `-rd` flags, an unattributed
   `extract_devices`, a class declared only behind a guard, a deck include
   behind a condition and conflicting deck defaults are likewise unknown.
