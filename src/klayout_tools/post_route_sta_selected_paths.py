@@ -65,13 +65,13 @@ from ._jsonnum import is_int
 from ._sta_path_selectors import (
     SelectionField,
     endpoint_flag,
-    has_register_endpoint,
     resolution_lines,
     selection_request_error,
     selection_words,
     selector_fields,
     validate_selections,
 )
+from ._sta_register_ends import has_register_endpoint
 from ._sta_request_diag import extract_block as _extract_block
 from ._tcl import tcl_literal as _tcl_literal
 from .post_route_sta_errors import PostRouteStaError
@@ -454,10 +454,59 @@ _WorstEntry = tuple[
 ]
 
 
+def _worst_entry(parsed: dict[str, _WorstEntry], index: str) -> _WorstEntry:
+    """The parsed state of entry ``index``, created on first sight."""
+    return parsed.setdefault(index, ({"max": [], "min": []}, {}, None))
+
+
+def _stage_marker(
+    parsed: dict[str, _WorstEntry],
+    current: tuple[str, int, str] | None,
+    parts: list[str],
+) -> tuple[str, int, str] | None:
+    """Apply one ``WSTAGE`` marker row and return the region now open: a
+    ``BEGIN`` opens its row's region unless the entry already failed, ``END``
+    closes the open one, ``ERROR`` marks the open one as the engine's
+    failure."""
+    index, side = parts[1], parts[3]
+    if parts[4] == "BEGIN":
+        if _worst_entry(parsed, index)[2] is not None:
+            return None
+        k = int(parts[2]) if parts[2].isdigit() else -1
+        parsed[index][1][(k, side)] = ([], None)
+        return (index, k, side)
+    if current is None:
+        return None
+    if parts[4] == "ERROR":
+        index, k, side = current
+        parsed[index][1][(k, side)] = ([], " ".join(parts[5:]).strip())
+    return None
+
+
+def _worst_row(parsed: dict[str, _WorstEntry], parts: list[str], line: str) -> None:
+    """Apply one ``WPATH`` or ``ERROR`` row outside any region: a malformed
+    ``WPATH`` row or an ``ERROR`` row fails its whole entry, never a
+    sibling; a truncated row names no entry."""
+    if parts[0] not in ("ERROR", "WPATH") or len(parts) < 2:
+        return
+    rows, _, _ = _worst_entry(parsed, parts[1])
+    if parts[0] == "ERROR":
+        message = " ".join(parts[2:]).strip()
+        parsed[parts[1]] = (rows, {}, f"engine path query failed: {message}")
+        return
+    side, row, reason = parse_path_fields(parts[3:], line, label="worst path")
+    if side is None or row is None:
+        parsed[parts[1]] = ({"max": [], "min": []}, {}, reason)
+    elif parsed[parts[1]][2] is None:
+        rows[side].append({**row, "k": int(parts[2])})
+
+
 def _parse_worst_block(stdout: str) -> dict[str, _WorstEntry] | None:
     """``{index: entry}`` from :func:`worst_path_lines`' block, or ``None``
     when the block is absent. A malformed ``WPATH`` row or an ``ERROR`` row
-    fails its whole entry, never a sibling."""
+    fails its whole entry, never a sibling. A region marker is always a
+    marker, even when an earlier region was never closed (a session that
+    died mid-table); the lines between a row's markers are its table."""
     block = _extract_block(stdout, WORST_PATHS_BEGIN, WORST_PATHS_END)
     if block is None:
         return None
@@ -465,50 +514,12 @@ def _parse_worst_block(stdout: str) -> dict[str, _WorstEntry] | None:
     current: tuple[str, int, str] | None = None
     for line in block.splitlines():
         parts = line.split("\t")
-        kind = parts[0]
-        # A region marker is always a marker, even when an earlier region
-        # was never closed (a session that died mid-table).
-        if kind == "WSTAGE" and len(parts) >= 5 and parts[3] in ("max", "min"):
-            index, side = parts[1], parts[3]
-            entry = parsed.setdefault(index, ({"max": [], "min": []}, {}, None))
-            if parts[4] == "BEGIN":
-                k = int(parts[2]) if parts[2].isdigit() else -1
-                if entry[2] is None:
-                    entry[1][(k, side)] = ([], None)
-                    current = (index, k, side)
-                else:
-                    current = None
-            elif current is not None:
-                if parts[4] == "END":
-                    current = None
-                elif parts[4] == "ERROR":
-                    index, k, side = current
-                    parsed[index][1][(k, side)] = ([], " ".join(parts[5:]).strip())
-                    current = None
-            continue
-        if current is not None:
-            index, k, side = current
-            parsed[index][1][(k, side)][0].append(line)
-            continue
-        if kind in ("ERROR", "WPATH") and len(parts) < 2:
-            continue  # a truncated row names no entry
-        if kind == "ERROR":
-            message = " ".join(parts[2:]).strip()
-            rows, regions, _ = parsed.setdefault(
-                parts[1], ({"max": [], "min": []}, {}, None)
-            )
-            parsed[parts[1]] = (rows, regions, f"engine path query failed: {message}")
-            continue
-        if kind == "WPATH":
-            side, row, reason = parse_path_fields(parts[3:], line, label="worst path")
-            if side is None or row is None:
-                parsed[parts[1]] = ({"max": [], "min": []}, {}, reason)
-                continue
-            rows, regions, entry_reason = parsed.setdefault(
-                parts[1], ({"max": [], "min": []}, {}, None)
-            )
-            if entry_reason is None:
-                rows[side].append({**row, "k": int(parts[2])})
+        if parts[0] == "WSTAGE" and len(parts) >= 5 and parts[3] in ("max", "min"):
+            current = _stage_marker(parsed, current, parts)
+        elif current is not None:
+            parsed[current[0]][1][(current[1], current[2])][0].append(line)
+        else:
+            _worst_row(parsed, parts, line)
     return parsed
 
 

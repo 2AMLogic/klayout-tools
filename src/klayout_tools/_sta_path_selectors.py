@@ -37,9 +37,10 @@ unqualified request keeps the #6921 block byte for byte.
 ``from_registers`` / ``to_registers`` (issue #11198) are a third endpoint
 kind, ``constraints.report_paths`` only: no pattern, but every clocked
 register that is not a hard macro. They select a third form of the
-resolution block (:func:`resolution_lines`), which resolves that side from
-the engine's own register list; :mod:`klayout_tools.post_route_sta_selected_paths`
-queries it over the registers' data pins.
+resolution block (:func:`resolution_lines`), whose register-side pieces live
+in :mod:`klayout_tools._sta_register_ends`;
+:mod:`klayout_tools.post_route_sta_selected_paths` queries such an end over
+the registers' data pins.
 """
 
 from __future__ import annotations
@@ -48,6 +49,16 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from ._sta_register_ends import (
+    REGISTER_KEYS,
+    has_register_endpoint,
+)
+from ._sta_register_ends import (
+    register_proc_lines as _register_proc_lines,
+)
+from ._sta_register_ends import (
+    register_side_resolution as _register_side_resolution,
+)
 from ._sta_request_diag import extract_block as _extract_block
 from ._tcl import tcl_literal as _tcl_literal
 from .post_route_sta_errors import PostRouteStaError
@@ -127,13 +138,6 @@ def _validate_edge(value: Any, field: str) -> str:
     if value not in EDGES:
         raise PostRouteStaError(f"{field} must be 'rise' or 'fall' (got {value!r})")
     return value
-
-
-#: The register-endpoint keys (issue #11198): per side, a third alternative to
-#: ``from`` / ``from_port`` (resp. ``to`` / ``to_port``) naming every clocked
-#: register that is not a hard macro. Only ``constraints.report_paths`` takes
-#: them (:func:`validate_selections`'s ``register_endpoints``).
-REGISTER_KEYS = ("from_registers", "to_registers")
 
 
 def _validate_endpoint(
@@ -266,13 +270,6 @@ def selector_fields(entry: dict[str, Any], side: str) -> dict[str, Any]:
     }
 
 
-def has_register_endpoint(entry: dict[str, Any]) -> bool:
-    """Whether one validated entry names ``*_registers`` at either end
-    (issue #11198): the loop carries that side as kind ``regs``, resolved
-    from the engine's register list instead of a pattern."""
-    return any(key in entry for key in REGISTER_KEYS)
-
-
 def _resolution_words(entry: dict[str, Any], qualified: bool) -> list[str]:
     """One entry's words in the resolution loop's list: ``index from through
     to``, with each endpoint's kind, request key and option after its
@@ -316,54 +313,6 @@ def _endpoint_resolution(side: str, qualified: bool, tcl: str) -> list[str]:
         f'            error "{key} matched_nothing"',
         "        }",
         f"        set {tcl}_{side}($klt_i) [concat $klt_regs $klt_pins]",
-    ]
-
-
-def _register_side_resolution(side: str, tcl: str) -> list[str]:
-    """The in-loop resolution of a ``*_registers`` end (issue #11198): the
-    register list itself, with no rejection -- an unclocked register is
-    skipped rather than named, and a design with no such register resolves
-    to an empty list, which the queries treat as ``no_paths``."""
-    return [
-        f'        if {{$klt_{side[0]}kind eq "regs"}} {{',
-        f"            set {tcl}_{side}($klt_i) [{tcl}_regs]",
-        "        } else {",
-        *["    " + line for line in _endpoint_resolution(side, True, tcl)],
-        "        }",
-    ]
-
-
-#: The proc a ``*_registers`` end resolves through (issue #11198): every
-#: instance in the engine's own ``all_registers`` that is clocked (its clock
-#: pin carries an applied clock) and not a hard macro (its ``ref_name`` is a
-#: ``request.macros`` cell). ``direction`` is asked before ``is_clock`` /
-#: ``clocks``: on a power pin those two crash the engine (OpenROAD
-#: 26Q3-1510, a Liberty that declares ``VDD``/``VSS``).
-def _register_proc_lines(tcl: str) -> list[str]:
-    """The proc a ``*_registers`` end resolves through (issue #11198): every
-    instance in the engine's own ``all_registers`` that is clocked (its clock
-    pin carries an applied clock) and not a hard macro (its ``ref_name`` is
-    in ``::<tcl>_macros``, the ``request.macros`` cell names -- global, as a
-    proc must address it). ``direction`` is
-    asked before ``is_clock`` / ``clocks``: on a power pin those two crash
-    the engine (OpenROAD 26Q3-1510, a Liberty that declares ``VDD``/``VSS``)."""
-    return [
-        f"proc {tcl}_regs {{}} {{",
-        "    set klt_regs {}",
-        "    foreach klt_c [all_registers -cells] {",
-        f"        if {{[lsearch -exact $::{tcl}_macros "
-        "[get_property $klt_c ref_name]] >= 0} { continue }",
-        "        foreach klt_p [get_pins -of_objects $klt_c] {",
-        '            if {[get_property $klt_p direction] ne "input"} { continue }',
-        "            if {![get_property $klt_p is_clock]} { continue }",
-        "            if {[llength [get_property $klt_p clocks]] > 0} {",
-        "                lappend klt_regs $klt_c",
-        "                break",
-        "            }",
-        "        }",
-        "    }",
-        "    return $klt_regs",
-        "}",
     ]
 
 
