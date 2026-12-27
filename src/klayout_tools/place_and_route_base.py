@@ -218,3 +218,23 @@ class PlaceAndRouteError(Exception):
         self.code = code
         self.job_id = job_id
         self.details = details
+
+
+class RequestRejectedError(PlaceAndRouteError):
+    """A request defect a session's own script reported (a generated clock or
+    IO-delay key that names nothing). It is the request's error, not a trial's
+    failure, so the density-frontier search (issue #11291) lets it through."""
+
+
+class PdnCoreFitError(PlaceAndRouteError):
+    """``request.power`` cannot fit the floorplan's core. The one pre-flight
+    that depends on the requested utilization (issue #2170)."""
+
+
+def reported_violation_count(stdout: str, begin: str, end: str) -> int | None:
+    """``"(VIOLATED)"`` lines in a marker-delimited report, or ``None`` when
+    the marker pair is absent: a report that never ran is not a measured zero
+    (issue #11291)."""
+    _head, found, tail = stdout.partition(begin)
+    block, closed, _tail = tail.partition(end)
+    return block.count("(VIOLATED)") if found and closed else None
