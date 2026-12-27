@@ -1096,13 +1096,19 @@ loaded as a single file, not a package).
   `--subcircuit`.
 - `--deck-var`/`--runset-timeout`/`--device-param` stay runset-only.
 
+**Locating the file.** The flag, the request `deck_file` field and the MCP
+argument follow one rule on both verbs: `~`/`$VAR` are expanded, a relative
+path is joined to its base directory, and the OS opens the result, so a
+symlink is followed before any `..` after it.
+
 **Loading a deck module runs its Python code.** There is no sandbox and no
 data format: the file is trusted the way the built-in decks are. `klt`
 hashes and compiles the same source bytes. A replay verifies those bytes
 against the recorded digest before running the module. Cheap `--check`
 only reads the file. Under `--format json`, whatever the import writes to
-stdout or stderr (`print`, `logging`, a child process) is discarded, so each
-stream stays one JSON document; use text output to see it.
+stdout or stderr (compile warnings, `print`, `logging`, C stdio, a child
+process) is discarded, so each stream stays one JSON document; use text
+output to see it. `logging` configuration the import made is undone there.
 
 **Report.** `deck` is the stem. For a symlink such as `current.py`,
 `deck` is `current` and `deck_file` records the resolved target with the

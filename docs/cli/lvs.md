@@ -180,6 +180,8 @@ runset engine refuses.
 }
 ```
 
+- `deck_file` under `engine: netgen` is refused (exit 1), as a flag or as the
+  request field.
 - `deck_file` and `layout.deck` (or `--deck`) are mutually exclusive: the
   module supplies the deck. `deck_vars` is the runset's knob and is refused.
   Either is a clean error (exit 1), as are a missing file, a module that
@@ -188,7 +190,8 @@ runset engine refuses.
 - `layout.deck_options`/`label_layers` apply to the module as to a built-in
   deck. A relative request `deck_file` resolves against the request file's
   directory like every request path; a relative `--deck-file` against the
-  current directory.
+  current directory. Otherwise both name a file the same way as
+  `klt extract` does (see [`extract.md`](extract.md), "Deck modules").
 - **Report:** `provenance.deck.name` is the stem, `content_hash` the
   SHA-256 of the file as imported, `released` is `false`, and the additive
   top-level `deck_file` is the committable `{path, scope}` of the module.

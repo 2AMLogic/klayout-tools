@@ -58,7 +58,7 @@ from uuid import uuid4
 
 from .. import _warn
 from .._broken_pipe import ignore_closed_stdout
-from .._c_stdout import process_streams_lock
+from .._process_output import process_streams_lock
 from ._check_row_text import print_check_heading
 from ._error_envelope import write_error
 from ._stdout_encoding import encodable_on_stdout, escaped

@@ -10,12 +10,13 @@ from typing import Any
 
 
 def consumed_value(dest: str, value: Any, refused: type[Exception]) -> Any:
-    """``value`` as ``klt`` will open it. A deck file is executable Python, its
-    loader expands ``~``/``$VAR`` and ``klt lvs`` folds ``..`` lexically, so do
-    both here, once: what the workspace check reads is what klt receives."""
+    """``value`` as ``klt`` will open it. A deck file is executable Python and
+    its loader expands ``~``/``$VAR``, so expand here, once: what the workspace
+    check reads is what klt receives. ``..`` is left for the OS (and the check's
+    ``Path.resolve``) to apply after symlinks, as the loader does."""
     if dest != "deck_file" or not isinstance(value, str):
         return value
-    expanded = os.path.normpath(os.path.expanduser(os.path.expandvars(value)))
+    expanded = os.path.expanduser(os.path.expandvars(value))
     if os.path.expanduser(os.path.expandvars(expanded)) != expanded:
         raise refused(
             f"argument {dest!r}: path {value!r} still holds a variable or '~' "

@@ -48,8 +48,8 @@ from typing import Any
 from uuid import uuid4
 
 from .. import _warn
-from .._c_stdout import discard_process_output
 from .._digest import content_hash_bytes
+from .._process_output import discard_process_output
 from .extraction import ExtractionDeck
 
 #: The module-level name a deck file assigns its deck to -- the same name
@@ -82,8 +82,9 @@ class UserDeck:
 
 def resolve_deck_file(path: str, base_dir: str | None = None) -> str:
     """``path`` with ``~`` and ``$VAR`` expanded and a relative value joined
-    to ``base_dir`` (the current directory by default) -- the convention a
-    ``--deck-file`` flag follows on both verbs."""
+    to ``base_dir`` (the current directory by default). The one rule for every
+    form of a deck module (flag, request field, MCP argument): ``..`` is never
+    folded lexically, so the OS follows a symlink before the ``..`` after it."""
     if not isinstance(path, (str, os.PathLike)):
         raise UserDeckError("--deck-file must be a path string")
     expanded = os.path.expanduser(os.path.expandvars(path))
@@ -171,13 +172,14 @@ def open_user_deck(
     sys.modules[module_name] = module
     try:
         try:
-            code = compile(source, resolved, "exec", dont_inherit=True)
-            # The deck is executable Python. Execute exactly the bytes we hashed.
             with contextlib.ExitStack() as streams:
                 # The JSON CLI and its LVS worker both arm warning deferral.
                 # Reserve stdout for the report and stderr for its error envelope.
                 if _warn.is_armed():
                     streams.enter_context(discard_process_output())
+                # Compiling warns too (``SyntaxWarning``), so it is inside.
+                code = compile(source, resolved, "exec", dont_inherit=True)
+                # The deck is executable Python. Execute the bytes we hashed.
                 exec(code, module.__dict__)  # noqa: S102
                 value = getattr(module, DECK_ATTRIBUTE, None)
         except (Exception, SystemExit) as exc:

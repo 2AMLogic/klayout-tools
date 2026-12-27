@@ -248,7 +248,7 @@ def test_discarding_output_keeps_the_exit_code_without_a_stderr_reader(tmp_path)
     # the null device has to drain it, or the shutdown flush exits 120.
     child = """
         import os, sys
-        from klayout_tools._c_stdout import discard_process_output
+        from klayout_tools._process_output import discard_process_output
 
         sys.stderr.write("buffered before")
         with discard_process_output():

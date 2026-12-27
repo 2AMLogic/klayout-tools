@@ -39,6 +39,10 @@ from .lvs_runset import RUNSET_ENGINE
 #: already do; popped by ``run_lvs_klayout_runset`` before any echo.
 _DECK_FILE_GIVEN_KEY = "_deck_file_given"
 
+#: Where a relative ``--deck-file`` deck module is anchored: the directory the
+#: flag was given in, not the request file's.
+_DECK_FILE_BASE_KEY = "_deck_file_base"
+
 #: The engines that read ``deck_file``: ``klayout-runset`` runs it as the
 #: PDK's runset, ``klayout`` imports it as a deck module (issue #11060).
 DECK_FILE_ENGINES = ("klayout", RUNSET_ENGINE)
@@ -51,12 +55,14 @@ def merge_deck_flags(
     deck_vars: dict[str, str] | None,
 ) -> None:
     """Fold ``--deck-file``/``--deck-var`` CLI values into ``request`` in
-    place (issue #3206). A relative ``deck_file`` is made absolute against the
-    current directory first -- the request's own relative paths resolve
-    against the request file's directory, which is not what a flag means.
+    place (issue #3206). A relative ``deck_file`` flag resolves against the
+    current directory -- the request's own relative paths resolve against the
+    request file's directory, which is not what a flag means.
 
-    Under ``engine: klayout`` a ``--deck-file`` is a deck module (issue
-    #11060), folded in the same way; only ``--deck-var`` stays runset-only.
+    A runset path is made absolute here. Under ``engine: klayout`` the flag is
+    a deck module (issue #11060): it is kept as given and resolved once, by
+    :func:`~klayout_tools.decks.user_deck.resolve_deck_file`, like
+    ``klt extract``'s. Only ``--deck-var`` stays runset-only.
     """
     if deck_file is None and not deck_vars:
         return
@@ -82,9 +88,13 @@ def merge_deck_flags(
                 "--deck-file conflicts with request.deck_file: set one, not "
                 "both (a flag never silently overrides the request document)"
             )
-        request["deck_file"] = os.path.abspath(deck_file)
-        if not os.path.isabs(deck_file):
-            request[_DECK_FILE_GIVEN_KEY] = deck_file
+        if engine == RUNSET_ENGINE:
+            request["deck_file"] = os.path.abspath(deck_file)
+            if not os.path.isabs(deck_file):
+                request[_DECK_FILE_GIVEN_KEY] = deck_file
+        else:
+            request["deck_file"] = deck_file
+            request[_DECK_FILE_BASE_KEY] = os.getcwd()
     if deck_vars:
         if request.get("deck_vars") is not None:
             raise LvsError(
@@ -116,9 +126,20 @@ def register_deck_module(
     engine: str,
     request_dir: str,
 ) -> None:
-    """Enter the verified module's lifetime after validating the request shape."""
+    """Enter the verified module's lifetime after validating the request shape.
+
+    Runs before any engine dispatch, so it also refuses a ``deck_file``
+    (flag or request field) on an engine that would silently ignore it.
+    """
     deck_file = request.get("deck_file")
-    if deck_file is None or engine != "klayout":
+    if deck_file is None:
+        return
+    if engine not in DECK_FILE_ENGINES:
+        raise LvsError(
+            f"deck_file only applies to engine 'klayout' (a deck module) or "
+            f"'{RUNSET_ENGINE}' (this request uses engine '{engine}')"
+        )
+    if engine != "klayout":
         return
     if request.get("deck_vars"):
         raise LvsError(
@@ -131,12 +152,10 @@ def register_deck_module(
             "'klayout' --deck-file is a deck module that supplies the "
             "layout-side deck -- set one, not both"
         )
-    request.pop(_DECK_FILE_GIVEN_KEY, None)
+    base_dir = request.pop(_DECK_FILE_BASE_KEY, request_dir)
     try:
         deck = scope.enter_context(
-            open_user_deck(
-                deck_file, base_dir=request_dir, pin=request.get("_deck_pin")
-            )
+            open_user_deck(deck_file, base_dir=base_dir, pin=request.get("_deck_pin"))
         )
     except UserDeckError as exc:
         raise LvsError(str(exc)) from exc

@@ -206,11 +206,16 @@ def test_deck_file_is_checked_as_the_path_the_loader_opens(
     with pytest.raises(ToolCallRefused, match="after one expansion"):
         build_argv(tool, {**base, "deck_file": "$KLT_TEST_NESTED/d.py"}, policy)
 
-    # ``s/../..`` stays inside through the symlink but leaves it lexically.
+    # ``..`` applies after the symlink, as opening the file does: this one
+    # stays inside though it reads as outside, and the next is the reverse.
     (root / "a" / "b").mkdir(parents=True)
     (root / "s").symlink_to(root / "a" / "b")
+    argv = build_argv(tool, {**base, "deck_file": "s/../../d.py"}, policy)
+    assert argv[argv.index("--deck-file") + 1] == "s/../../d.py"
+    (tmp_path / "far").mkdir()
+    (root / "t").symlink_to(tmp_path / "far")
     with pytest.raises(ToolCallRefused, match="outside the workspace"):
-        build_argv(tool, {**base, "deck_file": "s/../../d.py"}, policy)
+        build_argv(tool, {**base, "deck_file": "t/../d.py"}, policy)
 
     argv = build_argv(tool, {**base, "deck_file": "$KLT_TEST_IN/d.py"}, policy)
     forwarded = argv[argv.index("--deck-file") + 1]

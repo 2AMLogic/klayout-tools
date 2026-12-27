@@ -39,7 +39,7 @@ _GUARDED = {
     ("_broken_pipe.py", "print_best_effort"): (
         "writes past the buffer without waiting; silences the stream on EPIPE"
     ),
-    ("_c_stdout.py", "discard_process_output"): (
+    ("_process_output.py", "discard_process_output"): (
         "writes nothing of its own to it: its flushes drop OSError, and the one "
         "made while fd 2 is the null device drains what a gone reader left buffered"
     ),
