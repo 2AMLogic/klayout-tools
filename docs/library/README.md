@@ -284,3 +284,13 @@ the [#4596](https://github.com/2AMLogic/klayout-tools/issues/4596) survey,
 | --- | --- | --- | --- |
 | Saxena, Mandal — "OPERA: OPamp Design by an Expert-Taught Reasoning Agent, from Specifications to Layout," [arXiv:2610.39395](https://arxiv.org/abs/2610.39395), 2026-10-29 | Public preprint, read from the arXiv HTML rendering on 2026-10-30 via a summarizing fetch (the layout-intent schema and Tian bench detail were not stated in what was fetched). Ideas only, own words. | Analog sizing procedure, layout-plan compliance, per-corner saturation margin | **No landing spot yet.** Follow-ups filed: [#4646](https://github.com/2AMLogic/klayout-tools/issues/4646), [#4647](https://github.com/2AMLogic/klayout-tools/issues/4647), [#4648](https://github.com/2AMLogic/klayout-tools/issues/4648), [#4649](https://github.com/2AMLogic/klayout-tools/issues/4649), [#4650](https://github.com/2AMLogic/klayout-tools/issues/4650). |
 | [AMPICLab/AMPICBench](https://github.com/AMPICLab/AMPICBench) — OPERA's released benchmark netlists and testbenches | **CC BY-NC 4.0**, read from the repo's `LICENSE` file on 2026-10-30. Incompatible with this MIT repo: not vendored, not adapted. | Benchmarking (#1719-style), verified-design records (#4596 option b) | **doc** — declined as a dependency, kept as an external pointer: survey §5. |
+
+### 4.14 Chipathon 2026 integration — padframe and multi-project die assembly on GF180MCU
+
+Prior-art review: [`docs/design/chip-assembly.md`](../design/chip-assembly.md)
+(Epic [#11333](https://github.com/2AMLogic/klayout-tools/issues/11333), Phase 1 issue
+[#11382](https://github.com/2AMLogic/klayout-tools/issues/11382)).
+
+| Resource | Provenance & licensing | Informs | Landing spot(s) |
+| --- | --- | --- | --- |
+| [d-m-bailey/chipathon2026-integration](https://github.com/d-m-bailey/chipathon2026-integration) (Mitch Bailey) — `integration_spec.md`, `blocks.data`, the `padring` template and the full-chip LVS runner, read on the `agent/project-padframe-makefile` branch at `d44ae651` and again at its head `4c713c4f` (2026-12-26) | Public GitHub repo, read directly (files fetched at both commits; the flow was not run). The repository carries one `License.txt`, ISC (SymbioticEDA GmbH 2019, the `padring` fork's licence). Ideas only, own words; no code ported. | Fixed physical pad-slot names, an interface DEF per block, rail breaks with named unpowered segments, per-project cell renaming, one integrated DEF as placement authority, hashed inputs, a manifest | **doc** — design note §1, §3.4 (one source of slot geometry), §6.2 and §6.4; **`klt` check** — no landing spot yet: Epic #11333 Phases 2–5 (`klt chip`). |

@@ -39,6 +39,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from . import signoff_attest_canonical_yaml as canonical_yaml
+from ._jsonnum import is_int
 from ._provenance import sha256_file
 from .signoff_attest_glob import is_glob_entry
 from .signoff_base import AttestationError
@@ -170,6 +171,69 @@ def split_entries(
             paths.append(entry["path"])
         out[field] = paths
     return out, frozenset(presence), yaml_selects
+
+
+def rule_mismatches(
+    lines: Sequence[Mapping[str, Any]], inventory: Mapping[str, Any]
+) -> list[Any] | None:
+    """Paths of records whose ``attest``/``select`` differs from the pinned
+    inventory's rules, or ``None`` for malformed inventory rules."""
+    rules = _declared_rules(inventory)
+    if rules is None:
+        return None
+    return [
+        line["path"]
+        for line in lines
+        if (line.get("attest"), line.get("select"))
+        != (
+            rules.get(line["path"], (None, None))
+            if isinstance(line["path"], str)
+            else (None, None)
+        )
+    ]
+
+
+def _dependency_paths(inventory: Mapping[str, Any]) -> set[str]:
+    """Every path an item-9 bench entry pins by content (``depends_on``,
+    ``sources``), which outranks a presence-only listing of the same file."""
+    benches = inventory.get("testbenches")
+    return {
+        os.path.normpath(raw).replace(os.sep, "/")
+        for bench in (benches if isinstance(benches, list) else ())
+        if isinstance(bench, Mapping)
+        for key in ("depends_on", "sources")
+        if isinstance(bench.get(key), list)
+        for raw in bench[key]
+        if isinstance(raw, str)
+    }
+
+
+def _declared_rules(
+    inventory: Mapping[str, Any],
+) -> dict[str, tuple[str, str | None]] | None:
+    """``{path: (attest, select)}`` for the inventory's presence and yaml
+    entries (every other member is raw bytes, :func:`_dependency_paths`
+    included); ``None`` when malformed."""
+    item = inventory.get("t1_item")
+    if not is_int(item):
+        return None
+    fields = PRESENCE_FIELDS.get(item, frozenset()) | YAML_FIELDS.get(item, frozenset())
+    try:
+        _, presence, selects = split_entries(
+            inventory,
+            item,
+            [(field, "") for field in sorted(fields)],
+            "",
+            lambda raw, _field, _root: os.path.normpath(raw).replace(os.sep, "/"),
+        )
+    except (AttestationError, TypeError):
+        return None
+    return {
+        **{
+            path: ("presence", None) for path in presence - _dependency_paths(inventory)
+        },
+        **{path: ("yaml", select) for path, select in selects.items()},
+    }
 
 
 def _yaml_check(root: str, path: str, role: str, select: str | None) -> dict[str, Any]:

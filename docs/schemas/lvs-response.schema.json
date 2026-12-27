@@ -305,10 +305,32 @@
       "type": ["array", "null"],
       "description": "Issue #10568. One row per device pair the klayout engine's comparer matched (len == counts.devices.matched, whatever the status), sorted by the reference device, then the layout device, each by (circuit, name, class). Null for the netgen and klayout-runset engines, which do not record it; [] means the klayout engine matched no device, or, on a status: inconclusive report carrying compare.timeout, that the compare ran out of options.compare_timeout_s before it recorded any pair (issue #10999). Absent from reports made before the field existed.",
       "items": {"$ref": "#/$defs/device_correspondence_entry"}
+    },
+    "timing": {
+      "type": "object",
+      "description": "Issue #11432. Wall seconds of this run, klt extract's timing object: stages (exclusive seconds per named stage: extract_layout for layout.file, reference_conversion for a gate-level-verilog reference, reference_preparation, netlist_preparation, compare; {} on the klayout-runset engine, which names no stage), total_seconds and unattributed_seconds, so sum(stages) + unattributed_seconds is about total_seconds. For layout.file, extract_layout is the inline extraction's own timing object (its sub-stages) and extract_layout.total_seconds equals stages.extract_layout. Present whatever --progress said. A measurement, never evidence: it changes no verdict field and klt lvs --check --rerun excludes it. Absent from reports made before the field existed.",
+      "required": ["stages", "total_seconds", "unattributed_seconds"],
+      "properties": {
+        "stages": {"type": "object", "additionalProperties": {"type": "number"}},
+        "total_seconds": {"type": "number"},
+        "unattributed_seconds": {"type": "number"},
+        "extract_layout": {"$ref": "#/$defs/timing_object"}
+      },
+      "additionalProperties": true
     }
   },
   "additionalProperties": true,
   "$defs": {
+    "timing_object": {
+      "type": "object",
+      "required": ["stages", "total_seconds", "unattributed_seconds"],
+      "properties": {
+        "stages": {"type": "object", "additionalProperties": {"type": "number"}},
+        "total_seconds": {"type": "number"},
+        "unattributed_seconds": {"type": "number"}
+      },
+      "additionalProperties": true
+    },
     "net_position_selector": {
       "type": "object",
       "description": "Issue #11197: the one layout net of this name with a drawn label at this point, in top-cell um.",

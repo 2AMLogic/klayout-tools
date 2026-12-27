@@ -231,8 +231,10 @@ def test_partial_deck_attach_omits_unverified_capacity(
     # An on-demand local request over legacy (Spot) contracts.
     for job in fleet.specs:
         fleet.specs[job] = replace(fleet.specs[job], capacity=None)
-    for job in list(fleet.specs)[-running:]:
-        fleet.statuses[job] = {"state": "running"}
+    # Submission is concurrent, so take the last shards from the map.
+    shard_map = json.loads((tmp_path / "out/batch-shards.json").read_text())
+    for shard in sorted(shard_map["shards"], key=lambda s: s["index"])[-running:]:
+        fleet.statuses[shard["job_id"]] = {"state": "running"}
     monkeypatch.setattr(
         sb, "_read_status", lambda config, job_id, runner: fleet.poll(config, job_id)
     )

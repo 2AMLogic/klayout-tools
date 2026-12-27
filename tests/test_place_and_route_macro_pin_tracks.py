@@ -2,8 +2,9 @@
 
 Geometry, the offset search, the report built from a floorplan stage's
 stdout, the ``require_pins_on_track`` opt-in and the stubbed flow. No engine
-runs here; ``test_place_and_route_macro_pin_tracks_openroad.py`` compares the
-rule with the router's own ``DRT-0418`` on a real OpenROAD.
+runs here: ``test_place_and_route_macro_pin_tracks_openroad.py`` compares the
+rule with the router's own ``DRT-0418`` on a real OpenROAD, while the probe's
+Tcl runs under ``tclsh`` over a stand-in OpenDB (issue #11350).
 
 Distances are database units at 1000 per um. ``_GRID`` is what
 ``make_tracks`` derives from the tech LEF of the engine test: lines every
@@ -13,11 +14,16 @@ on ``met4`` (vertical), on both axes.
 
 from __future__ import annotations
 
+import shutil
+import subprocess
+
 import pytest
 
+from klayout_tools._tcl import tcl_literal
 from klayout_tools.place_and_route_base import PlaceAndRouteError
 from klayout_tools.place_and_route_macro_pin_tracks import (
     parse_pin_track_report,
+    pin_track_probe_lines,
     pin_track_warnings,
     refuse_off_track,
 )
@@ -350,3 +356,110 @@ def test_successfully_read_empty_pin_has_no_crossing():
     )
     assert block["status"] == "measured"
     assert block["macros"][0]["off_track_pins"] == ["A"]
+
+
+# -- the probe under a real Tcl interpreter (issue #11350) -------------------- #
+
+#: OpenDB as the probe asks for it: Tcl commands standing in for its objects.
+#: The tech has one routing layer, named ``$::layer``, with the ``met4``
+#: pattern of ``_GRID``; block ``blk`` holds one BLOCK instance ``u0`` of
+#: ``blk`` at ``$::location``, whose one signal terminal ``C`` has the
+#: geometry ``$::geometry``.
+_FAKE_DB = """
+namespace eval ord {}
+proc ord::get_db_block {} {return blk}
+proc ord::get_db_tech {} {return tech}
+proc tech {method args} {dict get [list getLayers lyr getManufacturingGrid 5] $method}
+proc lyr {method args} {
+  dict get [list getName $::layer getDirection VERTICAL getNumMasks 1 \
+                 isRectOnly 0 isBackside 0] $method
+}
+proc grid {method args} {
+  dict get [list getNumGridPatternsX 1 getGridPatternX $::pattern \
+                 getNumGridPatternsY 1 getGridPatternY $::pattern] $method
+}
+proc blk {method args} {
+  dict get [list getDbUnitsPerMicron 1000 findInst inst findTrackGrid grid] $method
+}
+proc inst {method args} {
+  dict get [list getMaster master getLocation $::location getOrient R0 \
+                 getOrigin $::location getITerms iterm] $method
+}
+proc master {method args} {dict get [list getName blk getType BLOCK isBlock 1] $method}
+proc iterm {method args} {dict get [list getNet net getMTerm mterm] $method}
+proc net {method args} {dict get [list isSpecial 0] $method}
+proc mterm {method args} {dict get [list getName C getMPins mpin] $method}
+proc mpin {method args} {dict get [list getGeometry $::geometry] $method}
+"""
+#: ``C``'s rectangle, as ``_DB_FIGURES`` prints it.
+_C_RECT = _DB_FIGURES["C"].removeprefix("met4 ")
+#: A rectangle of master-local ``_C_RECT`` on ``$::layer``.
+_RECT = """
+proc box {method args} {
+  dict get [list isVia 0 getTechLayer lyr xMin 1000 yMin 100 xMax 1380 yMax 480] $method
+}
+"""
+#: A tech via at (1000, 100) of two abutting boxes on ``$::layer``, which the
+#: router expands to their bounding box: the rectangle of ``C`` again.
+_VIA = """
+proc box {method args} {
+  dict get [list isVia 1 getViaXY {1000 100} getTechVia via] $method
+}
+proc via {method args} {dict get [list getBoxes {part0 part1}] $method}
+proc part0 {method args} {
+  dict get [list getTechLayer lyr xMin 0 yMin 0 xMax 190 yMax 380] $method
+}
+proc part1 {method args} {
+  dict get [list getTechLayer lyr xMin 190 yMin 0 xMax 380 yMax 380] $method
+}
+"""
+
+
+def _probed(tmp_path, layer, geometry, location):
+    """What ``pin_track_probe_lines`` prints under ``tclsh`` over the stand-in
+    OpenDB: pin ``C`` of ``geometry`` on ``layer``, ``u0`` at ``location``."""
+    origin, count, step = _MET4[0]
+    script = tmp_path / "probe.tcl"
+    script.write_text(
+        "\n".join(
+            [
+                _FAKE_DB,
+                geometry,
+                f"set layer {tcl_literal(layer)}",
+                f"set location {{{location[0]} {location[1]}}}",
+                f"set pattern {{{origin} {count} {step}}}",
+                "set geometry box",
+                *pin_track_probe_lines([{"instance": "u0"}]),
+            ]
+        ),
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        [shutil.which("tclsh"), script], capture_output=True, text=True, timeout=30
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+@pytest.mark.skipif(shutil.which("tclsh") is None, reason="requires a Tcl interpreter")
+@pytest.mark.parametrize("on_track", [True, False], ids=["on-track", "off-track"])
+@pytest.mark.parametrize("layer", ["met4", "M[4]", "M$4"])
+@pytest.mark.parametrize(
+    "geometry", [pytest.param(_RECT, id="rect"), pytest.param(_VIA, id="via")]
+)
+def test_the_pin_line_names_the_layer_as_the_layer_line_does(
+    tmp_path, geometry, layer, on_track
+):
+    """Tcl braces a list element holding ``[`` or ``$``. Printed as a list, the
+    ``PIN`` line would name the layer ``{M[4]}`` where ``LAYER`` says
+    ``M[4]``, and an on-track pin would read as off-track (issue #11350)."""
+    location = (1000, 1000) if on_track else (1075, 1045)
+    text = _probed(tmp_path, layer, geometry, location)
+
+    assert f"KLT_PIN_TRACKS PIN u0 C {layer} {_C_RECT}" in text.splitlines()
+    block = parse_pin_track_report(text, [{"instance": "u0"}])
+    assert (block["status"], block["off_track_pin_count"]) == (
+        "measured",
+        0 if on_track else 1,
+    )
+    assert block["macros"][0]["off_track_pins"] == ([] if on_track else ["C"])
