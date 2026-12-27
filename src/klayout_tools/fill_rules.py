@@ -30,6 +30,8 @@ only ``klayout.db`` (``Region`` booleans) is used.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from fractions import Fraction
+from math import ceil, nextafter
 from typing import Any, NamedTuple
 
 from ._layout import bbox_um_dict
@@ -311,21 +313,32 @@ def _enclosed(
     """
     if not cands:
         return []
-    allowed = []
+    # GDS readback can shift a nominal decimal DBU by one float step.
+    nominal_dbu = float(f"{dbu:.15g}")
+    if nextafter(dbu, nominal_dbu) == nominal_dbu:
+        dbu = nominal_dbu
+    unit = Fraction(str(dbu))
+
+    allow = None
     for group in groups:
-        union = _layer_region(kdb, layout, top_cell, group.fill_layer)
-        if (new := placed.get(group.fill_layer)) is not None:
-            union += new
+        union = (
+            _layer_region(kdb, layout, top_cell, group.fill_layer)
+            + placed[group.fill_layer]
+        )
         for lay in group.drawn_layers:
             union += _layer_region(kdb, layout, top_cell, lay)
+        # Round the minimum clearance up using exact decimal input values.
+        margin = ceil(Fraction(str(group.margin_um)) / unit)
+        box = union.bbox()
+        # This also keeps an oversized margin out of KLayout's sizing call.
+        if 2 * margin >= min(box.right - box.left, box.top - box.bottom):
+            return []
         union.merge()
-        margin = round(group.margin_um / dbu)
-        allowed.append(union.sized(-margin) if margin > 0 else union)
-    allow = allowed[0]
-    for union in allowed[1:]:
-        allow = allow & union
-    if allow.is_empty():
-        return []
+        if margin:
+            union = union.sized(-margin)
+        allow = union if allow is None else allow & union
+        if allow.is_empty():
+            return []
     rects = kdb.Region()
     rects.merged_semantics = False
     for box in cands:

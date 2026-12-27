@@ -155,9 +155,10 @@ must sit under fill on the metal levels above and below it is written as:
 | `margin_um` | yes | how far inside the group's union the rectangle must lie, `>= 0` |
 
 - A group is the union of its fill layer's shapes and its drawn layers,
-  merged first, so abutting pieces enclose together. The union is shrunk by
-  the margin; a rectangle whose edge lies exactly there is at the margin and
-  is kept.
+  merged first, so abutting pieces enclose together. The margin is rounded
+  up to a whole database unit before shrinking the union. A rectangle whose
+  edge lies exactly at the shrunk boundary is kept. If the margin leaves
+  the group with no interior, the dependent places no fill.
 - Enclosure filters the sites of the entry's own lattice; it moves nothing.
   Spacing, `fill_gap_um`, `grid_um`, keep-outs, `--exclude` and the density
   limits all still apply. A rectangle refused by enclosure adds no density,
