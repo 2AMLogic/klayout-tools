@@ -2765,6 +2765,20 @@ stability statement, concrete precedents, and drift-detection guidance, and
     one carries the digest, so a request that names a map drifts a report
     without it. Additive; no `schema_version` bump. See
     [`cli/equiv.md`](cli/equiv.md)'s "`--check` / `--rerun`".
+  - `opaque_cut_inputs` (issue #10869, `klt equiv` with `opaque_cut` only) —
+    present **only** when Yosys opened a file no request field names (an
+    included header, a memory image): an array of `{path, content_hash}`, the
+    path relative to the request's directory (absolute on another drive).
+    Lookup preserves path components such as `rtl/..` so that `--check`
+    follows symlinks in the same order as Yosys.
+  - `opaque_cut_input_path_version` (present with `opaque_cut_inputs`) is
+    `2` for filesystem lookup paths. Cheap `--check` reports drift for an
+    older dependency manifest whose paths may have been collapsed.
+  - `opaque_cut_input_roots` (present with `opaque_cut_inputs`) — maps `gold`
+    and `gate` to their resolved request file fields, each an ordered array of
+    `{path, content_hash}` with request-relative paths. Cheap `--check`
+    reports drift if this binding is missing or differs, since a changed
+    source path can resolve a different dependency.
   - `elaboration_hash` (issue #10176, mapped sequential `klt equiv` only)
     pins the exact RTLIL consumed by the proof stages. It covers Yosys's
     resolved inputs, including Verilog includes and register initial values.
@@ -4484,9 +4498,10 @@ a bounded time for the owner first (see "Which roots" below):
 }
 ```
 
-`klt pex` additionally merges the lock's structured owner into `error`
-(issue #4692; additive): `owner_pid` and `owner_acquired_at` (`null` when
-unknown), `locked_directory` and `relation` (`same`/`ancestor`/`descendant`).
+For `outdir_locked`, `klt pex` and `klt equiv` additionally include the
+lock's structured owner fields in `error`. They are `owner_pid` and
+`owner_acquired_at` (`null` when unknown), `locked_directory` and `relation`
+(`same`/`ancestor`/`descendant`).
 
 `klt sim` appends its own remedy to `message` when a run starting new work is
 refused on its default artifacts directory, `<request dir>/.klt/sim`, which
@@ -4534,9 +4549,10 @@ command appends a remedy.
   that root, including when a PEX measurement command delegated its ancestor
   lock. Engines write into separate attempt directories. The flat report
   and checkpoint paths follow the selected attempt. The wait is bounded at
-  ten minutes. Input-only `--check` takes no lock.
+  ten minutes. A fresh proof and `--check --rerun` both acquire this lock.
+  Input-only `--check` takes no lock.
   Library callers get that refusal as `klayout_tools.equiv.EquivError`
-  with the same `.code` (the error every `equiv` failure is raised as).
+  with the same `.code` and structured owner fields in `.details` on contention.
 - **Identity and policy.** Paths are canonicalised (relative, `..` and
   symlink aliases contend). Same root: exclusive. Ancestor and descendant
   exclude each other (a `klt sim` on `<pex outdir>/<testbench>/schematic`
