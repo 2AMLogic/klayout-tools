@@ -364,8 +364,7 @@ def test_gf180mcu_off_grid_geometry_is_refused(tmp_path):
 
 
 def _build_gf180mcu_from_def_env(tmp_path, monkeypatch) -> Path:
-    """A resolvable ``gf180mcuC`` install under ``$PDK_ROOT`` and the routed
-    DEF: ``klt place-and-route --from-def``'s whole input."""
+    """Install gf180mcu test views and write the routed DEF."""
     _isolate_pdk(monkeypatch, tmp_path)
     root = tmp_path / "install"
     lib = root / _GF180MCU_VARIANT / "libs.ref" / _GF180MCU_CELL_LIBRARY
@@ -396,10 +395,8 @@ def _invoke_from_def(tmp_path, def_path: Path, name: str, **request) -> int:
         ),
         encoding="utf-8",
     )
-    return main(
-        ["place-and-route", str(request_path), "--from-def", str(def_path)]
-        + ["--format", "json"]
-    )
+    args = ["place-and-route", str(request_path), "--from-def", str(def_path)]
+    return main([*args, "--format", "json"])
 
 
 def _from_def_report(capsys, tmp_path, def_path: Path, name: str, **request) -> dict:
@@ -408,8 +405,6 @@ def _from_def_report(capsys, tmp_path, def_path: Path, name: str, **request) -> 
 
 
 def test_from_def_reports_the_required_stream_dbu(tmp_path, monkeypatch, capsys):
-    """`--from-def` shares the merge, so `gds_dbu_um` reports 0.001 and the
-    GDS is written at it; a request `output_dbu_um` still wins."""
     def_path = _build_gf180mcu_from_def_env(tmp_path, monkeypatch)
 
     report = _from_def_report(capsys, tmp_path, def_path, "default")
@@ -423,10 +418,17 @@ def test_from_def_reports_the_required_stream_dbu(tmp_path, monkeypatch, capsys)
 
 
 @pytest.mark.parametrize(
-    "target", [0.0010000001, 0.00016666667, 1e308, 5e-324, 0.0005 * 2**31]
+    ("target", "message"),
+    [
+        (0.0010000001, "whole number"),
+        (0.00016666667, "whole number"),
+        (1e308, "ratio exceeds KLayout's database-unit range"),
+        (5e-324, "ratio exceeds KLayout's database-unit range"),
+        (0.0005 * 2**31, "factor 2147483648 exceeds KLayout's database-unit range"),
+    ],
 )
 def test_from_def_rejects_invalid_dbu_ratio_before_repairs(
-    tmp_path, monkeypatch, capsys, target
+    tmp_path, monkeypatch, capsys, target, message
 ):
     def_path = _build_gf180mcu_from_def_env(tmp_path, monkeypatch)
     assert _invoke_from_def(tmp_path, def_path, "bad_dbu", output_dbu_um=target) == 1
@@ -435,11 +437,10 @@ def test_from_def_rejects_invalid_dbu_ratio_before_repairs(
     assert captured.out == ""
     error = json.loads(captured.err[captured.err.rindex("\n{") + 1 :])["error"]
     assert error["command"] == "place-and-route"
-    assert "whole number" in error["message"]
+    assert message in error["message"]
     artifacts = tmp_path / "bad_dbu"
-    progress = json.loads(
-        (artifacts / "top_from_def_post_route_progress.json").read_text()
-    )
+    progress_path = artifacts / "top_from_def_post_route_progress.json"
+    progress = json.loads(progress_path.read_text())
     assert progress["status"] == "failed"
     assert progress["current_pass"] == "library_merge"
     assert [entry["pass"] for entry in progress["passes"]] == ["def_read"]
@@ -447,8 +448,7 @@ def test_from_def_rejects_invalid_dbu_ratio_before_repairs(
 
 
 def _gf180mcu_full_flow_env(tmp_path, monkeypatch, **request_fields) -> str:
-    """The full flow with a stubbed OpenROAD that commits a real routed
-    gf180mcu DEF, over the install above, so the merge is the real one."""
+    """Stub OpenROAD and send a routed gf180mcu DEF through the real merge."""
     _isolate_pdk(monkeypatch, tmp_path)
     install_root = tmp_path / "install"
     _make_pdk_install(

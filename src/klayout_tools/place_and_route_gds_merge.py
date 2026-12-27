@@ -19,9 +19,10 @@ from typing import Any
 from ._c_stdout import native_stdout_to_stderr, read_layout
 from ._layout import write_layout
 from .gen_compose_dbu import (
+    MAX_DBU_FACTOR,
     DbuReconcileError,
     dbu_matches,
-    integer_dbu_ratio,
+    exact_dbu_factor,
     rescale_stream,
 )
 from .pdk_output_dbu import required_stream_dbu
@@ -123,22 +124,24 @@ def _output_dbu_step(current_dbu_um: float, output_dbu_um: float | None) -> int:
     """Signed integer step from the merged GDS's native dbu to the dbu it is
     written at (issues #4482, #11211).
 
-    ``0`` when ``output_dbu_um`` is unset or equal to the native dbu, ``n > 0``
-    a refinement onto a dbu ``n`` times finer -- always lossless -- and ``-n``
-    a coarsening onto a dbu ``n`` times coarser, exact only when every stored
-    value is a multiple of ``n`` (:func:`_coarsen_dbu` measures that on the
-    finished geometry). Raises :class:`PlaceAndRouteError` for a non-integer
-    ratio rather than snapping geometry."""
+    ``0`` keeps the native dbu, ``n > 0`` refines by ``n``, and ``-n``
+    coarsens by ``n``. :func:`_coarsen_dbu` checks the finished geometry for
+    values that cannot be represented at the coarser dbu."""
     if output_dbu_um is None or dbu_matches(current_dbu_um, output_dbu_um):
         return 0
-    finer, coarser = sorted((current_dbu_um, output_dbu_um))
-    step = integer_dbu_ratio(coarser, finer)
-    if step is None:
+    try:
+        step = exact_dbu_factor(current_dbu_um, output_dbu_um)
+        if step is None:
+            raise DbuReconcileError("the dbus must be related by a whole number")
+        if step > MAX_DBU_FACTOR:
+            raise DbuReconcileError(
+                f"factor {step} exceeds KLayout's database-unit range"
+            )
+    except DbuReconcileError as exc:
         raise PlaceAndRouteError(
-            f"the output dbu {output_dbu_um} um and the merged GDS's native "
-            f"dbu {current_dbu_um} um must be related by a whole number "
-            "within KLayout's database-unit range for an exact rescale or refinement"
-        )
+            f"cannot convert the merged GDS from native dbu {current_dbu_um} um "
+            f"to output dbu {output_dbu_um} um: {exc}"
+        ) from exc
     return -step if output_dbu_um > current_dbu_um else step
 
 
