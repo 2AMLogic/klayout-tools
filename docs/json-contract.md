@@ -2757,7 +2757,12 @@ stability statement, concrete precedents, and drift-detection guidance, and
   - `opaque_cut_inputs` (issue #10869, `klt equiv` with `opaque_cut` only) —
     present **only** when Yosys opened a file no request field names (an
     included header, a memory image): an array of `{path, content_hash}`, the
-    path relative to the request's directory. Cheap `--check` re-hashes each.
+    path relative to the request's directory (absolute on another drive).
+    Lookup preserves path components such as `rtl/..` so that `--check`
+    follows symlinks in the same order as Yosys.
+  - `opaque_cut_input_path_version` (present with `opaque_cut_inputs`) is
+    `2` for filesystem lookup paths. Cheap `--check` reports drift for an
+    older dependency manifest whose paths may have been collapsed.
   - `opaque_cut_input_roots` (present with `opaque_cut_inputs`) — maps `gold`
     and `gate` to their resolved request file fields, each an ordered array of
     `{path, content_hash}` with request-relative paths. Cheap `--check`

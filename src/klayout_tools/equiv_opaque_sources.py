@@ -24,6 +24,9 @@ VERILOG_ATTRIBUTE = "klt_opaque_cut_verilog"
 #: ``provenance.input`` key listing the files a cut read beyond the request's.
 _INPUTS_KEY = "opaque_cut_inputs"
 _ROOTS_KEY = "opaque_cut_input_roots"
+_PATH_VERSION_KEY = "opaque_cut_input_path_version"
+# Earlier manifests could collapse a symlink followed by '..'.
+_PATH_VERSION = 2
 _ROOT_FIELDS = (
     "sources",
     "blackbox_verilog",
@@ -223,7 +226,7 @@ class PlanningInputs:
         """Pin discovered inputs and the request file selection that led to them."""
         found = [
             {
-                "path": os.path.relpath(path, request_dir),
+                "path": _lookup_path(path, request_dir),
                 "content_hash": content_hash(str(path)),
             }
             for path in sorted(self.states)
@@ -233,6 +236,7 @@ class PlanningInputs:
             return {}
         return {
             _INPUTS_KEY: found,
+            _PATH_VERSION_KEY: _PATH_VERSION,
             _ROOTS_KEY: _root_manifest(self.roots, request_dir),
         }
 
@@ -290,6 +294,20 @@ def _root_files(sides: dict[str, dict[str, Any]]) -> dict[str, dict[str, list[st
     }
 
 
+def _lookup_path(path: str | Path, request_dir: str) -> str:
+    """Rebase an absolute lookup without collapsing any of its components."""
+    target, base = Path(path), Path(request_dir)
+    if target.is_relative_to(base):
+        return str(target.relative_to(base))
+    # '..' out of a symlinked request directory climbs its physical parent.
+    # Compute only the climb from that base; keep the whole target suffix.
+    base = base.resolve()
+    if target.drive != base.drive:
+        return str(target)
+    common = os.path.commonpath((base, target))
+    return str(Path(os.path.relpath(common, base)) / target.relative_to(common))
+
+
 def _root_manifest(
     roots: dict[str, dict[str, list[str]]], request_dir: str
 ) -> dict[str, dict[str, list[dict[str, str | None]]]]:
@@ -299,7 +317,7 @@ def _root_manifest(
         label: {
             field: [
                 {
-                    "path": os.path.relpath(path, request_dir),
+                    "path": _lookup_path(path, request_dir),
                     "content_hash": content_hash(path),
                 }
                 for path in paths
@@ -321,6 +339,15 @@ def recorded_input_checks(
         field = f"provenance.input.{_INPUTS_KEY}[{entry.get('path')}]"
         checks.append(hash_check(field, entry.get("content_hash"), actual))
     if checks:
+        version = get_path(committed, ("provenance", "input", _PATH_VERSION_KEY))
+        checks.append(
+            {
+                "field": f"provenance.input.{_PATH_VERSION_KEY}",
+                "expected": version,
+                "actual": _PATH_VERSION,
+                "match": version == _PATH_VERSION,
+            }
+        )
         expected = get_path(committed, ("provenance", "input", _ROOTS_KEY))
         actual_roots = _root_manifest(_root_files(sides), request_dir)
         checks.append(

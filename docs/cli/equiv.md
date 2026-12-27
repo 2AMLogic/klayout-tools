@@ -227,7 +227,9 @@ engine already made for `miter`/`sat`. Two stages:
    plain per-cell SAT; `equiv_induct` resolves the rest by temporal
    induction over the design's own state elements
    (`request.induction_depth` cycles, default `4`); `equiv_status` reports
-   the tally. All cells proven → `status: "equivalent"`.
+   the tally. When all cells are proven, an `opaque_cut` also requires the
+   register-transition check below, and an FSM map requires its reset base
+   case. Once the applicable checks pass, the status is `"equivalent"`.
 2. **Stage 2 (only when stage 1 leaves cells unproven).** Register
    correspondence via induction is a *proof* technique, not a
    counterexample-*finding* one — an "unproven" cell honestly means "could
@@ -288,18 +290,13 @@ exactly that position) the engine therefore proves the pair from its
    states, so by induction the designs are equivalent from every
    corresponding initial state -- the claim stage 1 makes, without the names.
 
-Soundness: the map is only a *hint* and the SAT proof is the evidence, so a
-wrong or incomplete hint can only fail to prove. A found model is reported
-as `not_proven` naming the differing bits and is **not** a mismatch verdict --
-stage 2 then runs exactly as before. `unsupported`, a solver or process
-timeout, the stage budget running out on the check's own post-processing
-(see "Timeout and the inconclusive verdict") and a Yosys error in this
-stage all fall through to stage 2 the same way; the stage never raises and
-never changes what stage 2 would have decided. Only `proven` ends the run, as `"equivalent"`. The one difference
-after a stage-1 *timeout* is that stage 2 does not start: only `proven`
-ends the run as `"equivalent"`, and every other outcome leaves it
-`"inconclusive"` with the `process_timeout` diagnostic still first (see
-"Timeout and the inconclusive verdict"). Latches, memories and formal
+A `proven` transition check establishes equivalence for a cut. For a mapped
+run the reset base case must also pass. A model that violates a comparison
+names the differing bits in `violations`. If stage 1 left unproven cells,
+that model, an unsupported register map, a timeout or a Yosys error leads
+to the stage-2 counterexample search. If stage 1 timed out, or if it
+discharged every cell for an `opaque_cut`, the run ends at the transition
+check. A check that cannot prove the pair then yields `"inconclusive"`. Latches, memories and formal
 cells make a pair unsupported rather than proven. Here "memories" means a
 memory cell still present after the lowering described under "Scope" (such
 a pair normally fails earlier, in stage 1's `equiv_make`). Of what lowering
@@ -1024,7 +1021,7 @@ Present on every run that reached the check (see "Engine", the
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `status` | string | `"proven"` (the run is `"equivalent"` on this evidence), `"not_proven"` (the solver found a state and input where a compared bit differs — **not** a mismatch verdict; stage 2 decides), `"unsupported"` (the pair is outside the check's scope: an incomplete or ambiguous register map, a flip-flop type, port or `init` mismatch, differing primary interfaces, a latch, a memory cell left after the lowering under "Scope", or a formal cell, a `check -assert` finding, or a comparison circuit with nothing to assert — no primary output bit and no register pair), or `"inconclusive"` (a process or solver timeout, the stage budget spent on the check's own post-processing, an unreadable analysis, a Yosys error). Every status but `proven` falls through to stage 2 unchanged. |
+| `status` | string | `"proven"` (the run is `"equivalent"` on this evidence), `"not_proven"` (the solver found a state and input where a compared bit differs — the bounded search can establish a mismatch when stage 2 runs), `"unsupported"` (the pair is outside the check's scope: an incomplete or ambiguous register map, a flip-flop type, port or `init` mismatch, differing primary interfaces, a latch, a memory cell left after the lowering under "Scope", or a formal cell, a `check -assert` finding, or a comparison circuit with nothing to assert — no primary output bit and no register pair), or `"inconclusive"` (a process or solver timeout, the stage budget spent on the check's own post-processing, an unreadable analysis, a Yosys error). When stage 1 completed with unproven cells, these other statuses fall through to stage 2. After a stage-1 timeout or an `all_proven` cut checkpoint, they yield `"inconclusive"`. |
 | `registers` | object \| null | `{"gold", "gate", "mapped"}` flip-flop counts once the map is established; `null` when the check stopped before mapping. `mapped` equals both counts, since only a total one-to-one map is used. |
 | `register_types` | object \| null | Flip-flop cell types of the mapped pairs with their counts (`null` as above). |
 | `compared` | object \| null | How many primary output bits and flip-flop input bits the one SAT run proved equal (`null` as above). |
@@ -1032,12 +1029,13 @@ Present on every run that reached the check (see "Engine", the
 | `violations` | array \| null | `not_proven` only: the labels of the compared bits that differ in the solver's model — `out.<port>[<i>]` for a primary output bit, `reg.<name>[<i>].<PORT>` for a flip-flop input. `[]` when proven, `null` otherwise. A register-input label with no `out.` label is a pair whose present outputs agree but whose next state differs. |
 | `reason` | string \| null | `not_proven`, `unsupported` and `inconclusive` only: the differing bits, the map's defect, or the timeout/error. `null` when proven. |
 | `hierarchy_separator_normalised` | boolean | **Additive (issue #11218).** `true` only when the register map was built with every `/` of a stable name read as `.` because the exact names left no usable map -- a flattened gate netlist's `u_c/q` is the flattened gold's `u_c.q`. `false` on every other block, including those that stopped before a map. When `true`, the `mapping` names and the `reg.<name>` violation labels are the read, `.`-separated form, and the `equiv_transition_proven` message says so. The reading is the register map's alone: it does not change stage 1's matching or top-level port names. |
-| `elapsed_s` | number | **Additive (issue #8204).** Wall-clock seconds the check itself took on every path: both of its Yosys runs *and* the post-processing between them — the design JSON load, the register map, the comparison circuit build and write — which is charged against the same `timeout_s` (issue #10996). On a run that ended at the check, stage 1's own elapsed time is the envelope's `elapsed_s` minus this, and the stage-1 verdict is read off `diagnostics`: `process_timeout` when that entry leads, otherwise a completed stage 1 that left cells unproven. Run-scoped bookkeeping: excluded from the `--rerun` diff like the envelope's `elapsed_s`. |
+| `elapsed_s` | number | **Additive (issue #8204).** Wall-clock seconds the check itself took on every path: both of its Yosys runs *and* the post-processing between them — the design JSON load, the register map, the comparison circuit build and write — which is charged against the same `timeout_s` (issue #10996). The envelope also includes elapsed time from other stages that ran, including opaque-cut planning. Run-scoped bookkeeping: excluded from the `--rerun` diff like the envelope's `elapsed_s`. |
 
-The check contributes exactly one `diagnostics` entry, placed after stage
-1's: `info` `equiv_transition_proven` when it proved; `info`
-`equiv_transition_not_proven` or `equiv_transition_unsupported` when it did
-not but stage 2 carries on; `warning` `equiv_transition_inconclusive` for a
+For a successful check of an `all_proven` cut, the evidence is in
+`transition_check`. In other cases the check contributes one `diagnostics`
+entry after stage 1's: `info` `equiv_transition_proven` when it proved; `info`
+`equiv_transition_not_proven` or `equiv_transition_unsupported` when the
+check finds a violating state or cannot build the register map; `warning` `equiv_transition_inconclusive` for a
 timeout or error. Stage 2's own diagnostics, when it runs, follow it.
 
 **Limitation: synthesis can change the register set (issue #11130).** The
@@ -1182,11 +1180,10 @@ host, retrieving the envelope, and the checkpoint-push convention — is in
   - `partial` — `false` on a commit; `true` on the marker a timed-out or
     failed stage attempt leaves (see below).
 - `klt equiv <request> --resume` then re-enters from that record instead
-  of restarting: an **`all_proven`** record produces the final
-  `"equivalent"` envelope **without re-running stage 1** (for a map-based
-  run, issue #10176, the reset base case is still proven again — it
-  commits no record, so a cached stage-1 proof never skips it); an
-  **`unproven_cells`** record re-enters at the register-transition check
+  of restarting. An **`all_proven`** record skips stage 1. A cut then runs
+  the register-transition proof again. A mapped run repeats its reset
+  base case. Each must succeed for the run to report `"equivalent"`.
+  An **`unproven_cells`** record re-enters at the register-transition check
   (issue #8185), which proves the actual netlist pair again, and then at
   stage 2 (the bounded counterexample search) when the check does not
   prove. The check commits no record of its own — a resumed run never
@@ -1455,10 +1452,10 @@ next:
   run ends `"inconclusive"` there, and the `error` `process_timeout`
   message says the proof is inconclusive. A worst-case run that gets here
   may take up to 3x this budget.
-- **The transition check times out** — a killed Yosys run, or its budget
-  spent on the check's own post-processing: not the run's verdict but a
-  `warning` `equiv_transition_inconclusive` diagnostic, after which stage 2
-  runs as before.
+- **The transition check times out.** If Yosys is killed or
+  post-processing exhausts the budget, the check emits the warning
+  `equiv_transition_inconclusive`. An `all_proven`
+  cut ends `"inconclusive"`. If stage 1 left unproven cells, stage 2 runs.
 - **Stage 1 times out** (issue #8204): the `error` `process_timeout`
   diagnostic stays first, and the transition check still runs on its own
   full `timeout_s` — the timed-out stage decided nothing, so the pair is
@@ -1550,10 +1547,19 @@ instance is replaced by module ports: every **output** of the macro becomes a
 top-level **input** that `equiv_make` shares between gold and gate — an
 unconstrained value, free on every cycle — and every **input** of the macro
 becomes a top-level **output**, compared bit by bit like the design's own
-outputs. So the verdict is this: *for every sequence of macro-output values,
-gold and gate produce identical macro inputs and identical design outputs.*
-In the report and in a `counterexample`, the new ports are named
-`<instance>.<port>` (`u_sram.A`, `u_sram.Q`).
+outputs. The proof starts with corresponding register values and covers every
+sequence of macro-output values, including what the macro samples on its
+first clock edge. In the report and in a `counterexample`, the new ports are
+named `<instance>.<port>` (`u_sram.A`, `u_sram.Q`).
+
+An `"equivalent"` cut requires a `"proven"` register-transition check,
+including when stage 1 reports `all_proven` or `--resume` reuses that record.
+It pairs every flip-flop with one of the same type and compatible declared
+initial values. Each pair without an initializer starts at a shared arbitrary
+bit. The solver checks all observable outputs and every flip-flop input for
+every corresponding state. A stage-1 proof whose registers cannot be paired
+or whose transition check fails ends `"inconclusive"`. The
+`transition_check` block records the mapping or explains why it failed.
 
 **The assumption.** That is a claim about the two designs *with the instance
 removed*, not about the two complete designs. `"equivalent"` means gold and
@@ -1694,8 +1700,12 @@ auxiliary, and selected PDK deck hashes before the solver starts. If a source
 or declaration changes during the proof, cheap `--check` reports drift
 against the saved report. Files that no request field names (included headers,
 memory images) are listed in `provenance.input.opaque_cut_inputs` as
-`{path, content_hash}`, with the path relative to the request's directory, and
-cheap `--check` re-hashes each one as
+`{path, content_hash}`. The path preserves the lookup from the request's
+directory. For example, `rtl/../macro_cfg.vh` follows the current `rtl`
+symlink before looking in its parent. A manifest with these paths records
+`opaque_cut_input_path_version: 2`. Cheap `--check` reports drift for older
+dependency manifests because their original lookup cannot be recovered.
+It re-hashes each file as
 `provenance.input.opaque_cut_inputs[<path>]`.
 
 With a cut, a relative `` `include `` or `$readmem` path resolves from the

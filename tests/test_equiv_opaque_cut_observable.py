@@ -12,6 +12,7 @@ import pytest
 
 from klayout_tools import equiv
 from klayout_tools.equiv_opaque_decode import is_register, mux_defined
+from klayout_tools.equiv_opaque_sources import _lookup_path
 from test_equiv_opaque_cut import _SEQ, _commit, _request, _stage1_script, needs_yosys
 from test_synthesize_equiv_gate import _write
 
@@ -263,3 +264,71 @@ def _decoder(kind: str, a: list, b: list | None = None) -> tuple:
 )
 def test_mux_select_decoding(selects, decoders, expected):
     assert mux_defined(selects, decoders) == expected
+
+
+@needs_yosys
+@pytest.mark.parametrize(
+    "retarget", [False, True], ids=["edit-header", "retarget-link"]
+)
+def test_check_follows_the_include_through_a_symlink_before_dotdot(tmp_path, retarget):
+    gate = '`include "../macro_cfg.vh"\n' + _SEQ.replace(".A(r)", ".A(`MACRO_ARG)")
+    request = Path(_request(tmp_path, gate_rtl=gate, opaque_cut="u_sram"))
+    rtl = tmp_path / "vendor" / "rtl"
+    rtl.mkdir(parents=True)
+    link = tmp_path / "rtl"
+    link.symlink_to(rtl, target_is_directory=True)
+    (tmp_path / "gate.v").rename(rtl / "gate.v")
+    spec = json.loads(request.read_text())
+    spec["gate"]["sources"] = ["rtl/gate.v"]
+    request.write_text(json.dumps(spec))
+    header = rtl.parent / "macro_cfg.vh"
+    header.write_text("`define MACRO_ARG r\n")
+    (tmp_path / "macro_cfg.vh").write_bytes(header.read_bytes())
+
+    report = equiv.run_equiv(str(request))
+    assert report["status"] == "equivalent"
+    committed = _commit(tmp_path, report)
+    assert equiv.check_equiv_report(committed, str(request))["status"] == "match"
+
+    if retarget:
+        other = tmp_path / "alternate" / "rtl"
+        other.mkdir(parents=True)
+        (other / "gate.v").write_bytes((rtl / "gate.v").read_bytes())
+        link.unlink()
+        link.symlink_to(other, target_is_directory=True)
+        header = other.parent / header.name
+    header.write_text("`define MACRO_ARG (~r)\n")
+    checked = equiv.check_equiv_report(committed, str(request))
+    fresh = equiv.run_equiv(str(request))
+    assert fresh["status"] == "counterexample"
+    assert "u_sram.A" in fresh["counterexample"]["diverging_outputs"]
+    assert [c["field"] for c in checked["checks"] if not c["match"]] == [
+        "provenance.input.opaque_cut_inputs[rtl/../macro_cfg.vh]"
+    ]
+    assert checked["status"] == "drifted"
+
+    # The old manifest lost which path was opened. Even a matching decoy
+    # hash in that report cannot verify the previously consumed input.
+    inputs = report["provenance"]["input"]
+    del inputs["opaque_cut_input_path_version"]
+    inputs["opaque_cut_inputs"][0]["path"] = "macro_cfg.vh"
+    legacy = equiv.check_equiv_report(_commit(tmp_path, report), str(request))
+    assert [c["field"] for c in legacy["checks"] if not c["match"]] == [
+        "provenance.input.opaque_cut_input_path_version"
+    ]
+
+
+def test_external_lookup_climbs_from_the_physical_request_directory(tmp_path):
+    requests = tmp_path / "project" / "requests"
+    requests.mkdir(parents=True)
+    anchor = tmp_path / "current"
+    anchor.symlink_to(requests, target_is_directory=True)
+    source = tmp_path / "sources"
+    nested = source / "vendor" / "rtl"
+    nested.mkdir(parents=True)
+    (source / "rtl").symlink_to(nested, target_is_directory=True)
+    header = nested.parent / "macro_cfg.vh"
+    header.touch()
+    path = _lookup_path(source / "rtl" / ".." / header.name, str(anchor))
+    assert Path(path) == Path("../../sources/rtl/../macro_cfg.vh")
+    assert (anchor / path).samefile(header)

@@ -359,8 +359,6 @@ def _run_sequential(
             ]
             transition, total_elapsed_s, proven = _run_transition_stage(
                 report_ctx=report_ctx,
-                output_dir=output_dir,
-                effective_timeout_s=effective_timeout_s,
                 diagnostics=diagnostics,
                 total_elapsed_s=total_elapsed_s,
                 stage1_blacklist_path=active_blacklist_path,
@@ -411,8 +409,6 @@ def _run_sequential(
     # timeout) falls through to stage 2 unchanged.
     transition, total_elapsed_s, proven = _run_transition_stage(
         report_ctx=report_ctx,
-        output_dir=output_dir,
-        effective_timeout_s=effective_timeout_s,
         diagnostics=refinement_diagnostics,
         total_elapsed_s=total_elapsed_s,
         stage1_blacklist_path=active_blacklist_path,

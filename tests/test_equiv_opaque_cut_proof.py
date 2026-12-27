@@ -333,3 +333,42 @@ endmodule
     report = equiv.run_equiv(request)
     assert report["status"] == "counterexample"
     assert "u_sub.u_sram.A" in report["counterexample"]["diverging_outputs"]
+
+
+@needs_yosys
+@pytest.mark.parametrize("gate_input", ["constant", "different-init", "matching-init"])
+def test_cut_checks_the_macro_input_from_the_first_edge_even_on_resume(
+    tmp_path, gate_input
+):
+    gold = """\
+module seq(input clk, output reg [3:0] y);
+  reg armed = 0;
+  wire [3:0] q;
+  sram_256x32 u_sram(.clk(clk), .A({4{armed}}), .Q(q));
+  always @(posedge clk) begin
+    armed <= 1;
+    y <= q;
+  end
+endmodule
+"""
+    gate = {
+        "constant": gold.replace(".A({4{armed}})", ".A(4'hf)"),
+        "different-init": gold.replace("armed = 0", "armed = 1"),
+        "matching-init": gold,
+    }[gate_input]
+    request = _request(tmp_path, rtl=gold, gate_rtl=gate, opaque_cut="u_sram")
+
+    fresh = equiv.run_equiv(request)
+    resumed = equiv.run_equiv(request, resume=True)
+
+    assert resumed["resume"]["resumed_stage"] == 1
+    for report in (fresh, resumed):
+        if gate_input == "matching-init":
+            assert report["status"] == "equivalent"
+            assert report["transition_check"]["status"] == "proven"
+        else:
+            assert report["status"] == "inconclusive"
+            assert report["transition_check"]["status"] == "unsupported"
+            assert (
+                "corresponding initial states" in report["diagnostics"][-1]["message"]
+            )

@@ -26,9 +26,11 @@
   `fsm_encoding` are each refused (exit `1`)
   naming `request.opaque_cut`.
   Every proof stage uses the same flattened design with the selected pins
-  checked after optimization. The run pins its source and auxiliary hashes
+  checked after optimization. A fresh or resumed cut requires a register-transition
+  proof from corresponding initial states to report `"equivalent"`. The run pins its source and auxiliary hashes
   to the validated revision before starting the proof, and records included
-  files in `provenance.input.opaque_cut_inputs`. With a cut, a relative
+  files in `provenance.input.opaque_cut_inputs`, preserving lookups through symlinks
+  and `..` for cheap verification. With a cut, a relative
   `` `include `` or `$readmem` path resolves from the source's directory, never
   from the invocation directory, and a nested instance is named with the
   side's `flatten_separator`. An output-directory lock protects

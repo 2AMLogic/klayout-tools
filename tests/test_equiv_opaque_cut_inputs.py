@@ -119,8 +119,8 @@ def test_report_and_solver_use_the_same_revision(tmp_path, monkeypatch, auxiliar
     run_yosys = equiv_sequential._run_yosys_subprocess
 
     def edit_before_proof(script, *args):
-        assert Path(script).name == "equiv_seq_stage1.ys"
-        path.write_text(replacement)
+        if Path(script).name == "equiv_seq_stage1.ys":
+            path.write_text(replacement)
         return run_yosys(script, *args)
 
     with monkeypatch.context() as patch:
