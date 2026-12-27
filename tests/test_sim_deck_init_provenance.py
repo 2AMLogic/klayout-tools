@@ -354,13 +354,14 @@ class TestCollected:
             "applies options.ngspice_init" in capfd.readouterr().err
         )  # pre-launch only
 
+    @pytest.mark.parametrize("instance", [None, "dirty"])
     def test_unreadable_instance_version_falls_back_to_the_manifest(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, instance
     ):
         _publish(monkeypatch, "0.10.0")
-        _install(monkeypatch, _RunnerFleet(None))
+        _install(monkeypatch, _RunnerFleet(instance))
         report = run_local(tmp_path, _deck_init_request(tmp_path), outdir="out")
-        assert report["environment"]["remote"]["runner_klt_version"] is None
+        assert report["environment"]["remote"]["runner_klt_version"] == instance
         (diagnostic,) = report["diagnostics"]
         assert diagnostic["source"] == "manifest"
         assert diagnostic["runner_klt_version"] == "0.10.0"
@@ -414,13 +415,14 @@ class TestCollected:
             {**deck, "options": {"ngspice_init": []}},
         )
         manifest = gap.assess(deck, [{"klt_version": "0.10.0"}])
+        environment = {"remote": remote}
         for request in quiet:
-            assert gap.collected(request, remote, manifest) is None
+            assert gap.collected(request, environment, manifest) is None
         report = {"units": [], "environment": {"remote": dict(remote)}}
         sim_decks_pool.hoist_batch_diagnostics(report, request=corner)
         assert "diagnostics" not in report
         assert remote["worker_environment"]["ngspice_init"] is None
-        assert gap.collected(deck, remote)["source"] == "runner"
+        assert gap.collected(deck, environment)["source"] == "runner"
 
 
 class TestSplit:
@@ -481,5 +483,6 @@ class TestSplit:
         lifted = sim_batch_launch_fields.merged_diagnostics(
             [slice_report("klt-sim-a", affected), *reports]
         )
-        assert [d["code"] for d in lifted] == [gap.CODE]
-        assert len(lifted[0]["jobs"]) == 3
+        # The leading gap-only slice does not hide the next slice's own entry.
+        assert [d["code"] for d in lifted] == ["batch_capacity_not_honoured", gap.CODE]
+        assert len(lifted[1]["jobs"]) == 3

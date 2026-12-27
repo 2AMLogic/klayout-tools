@@ -16,7 +16,9 @@
   and `source: "manifest"`. After collection, when the instance's own identity
   names such a runner and the worker's report carried no init block, the report
   carries the entry with `source: "runner"` and the runner version -- including
-  when no manifest was readable. A block the worker did record always wins (a
+  when no manifest was readable. `--attach <job id>` judges the
+  `options.ngspice_init` the job was submitted with, not the local file's. A
+  block the worker did record always wins (a
   `0.10.6.devN` build that records is warned about before launch only); a
   merged split report carries one entry whose `jobs[]` names every affected
   slice. The entry carries `feature`, `runner_klt_version`, `client_klt_version`

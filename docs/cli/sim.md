@@ -4229,9 +4229,13 @@ request correctly. Instead:
   was readable and the version was learned only from the instance. A block the
   worker did record always wins: a development build the manifest judges by
   its release segment (`0.10.6.devN`) is warned about before launch but
-  reported clean when it recorded. An unreadable version produces no
-  pre-launch signal; a collected report whose instance identity could not be
-  read falls back to what the manifest said, or to nothing.
+  reported clean when it recorded. Presence is read from the worker's own
+  report, so a block too large to copy into `worker_environment` (which then
+  reads `null`) still counts. An unreadable version produces no pre-launch
+  signal; a collected report whose instance version cannot be read (absent or
+  unparseable) falls back to what the manifest said, or to nothing.
+  `--attach <job id>` judges the `options.ngspice_init` the job was submitted
+  with, not the local request file's.
 - **A split run** reports one entry whose `jobs[]` names every affected slice
   (`shard_index`, `job_id`, `runner_klt_version`, `source`).
 

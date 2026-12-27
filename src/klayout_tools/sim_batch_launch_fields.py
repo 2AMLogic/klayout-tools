@@ -233,16 +233,15 @@ def merged_diagnostics(reports: Sequence[dict[str, Any]]) -> list[dict[str, Any]
     """The top-level ``diagnostics[]`` of a merged split deck report: the
     first non-empty set from the collected slices followed by the consolidated
     capacity warning, when present. The deck-list init-recording gap
-    (issue #11353) is lifted out of that first set and reported once for the
-    run, its ``jobs[]`` naming every affected slice. Print the capacity
-    warning's stderr line once here."""
-    diagnostics: list[dict[str, Any]] = [
-        diagnostic
-        for diagnostic in next(
-            (r["diagnostics"] for r in reports if r.get("diagnostics")), []
-        )
-        if diagnostic.get("code") != CODE
-    ]
+    (issue #11353) is set aside before that first set is picked, so a slice
+    carrying only the gap cannot hide a later slice's entries, and reported
+    once for the run, its ``jobs[]`` naming every affected slice. Print the
+    capacity warning's stderr line once here."""
+    others = (
+        [d for d in r.get("diagnostics") or [] if d.get("code") != CODE]
+        for r in reports
+    )
+    diagnostics: list[dict[str, Any]] = next(filter(None, others), [])
     if diagnostic := merged(reports):
         diagnostics.append(diagnostic)
     if diagnostic := shard_capacity_diagnostic(reports):

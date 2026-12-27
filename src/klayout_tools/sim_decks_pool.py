@@ -124,11 +124,12 @@ def hoist_batch_diagnostics(
     .collected` over the job's ``request`` -- the staged layout the collector
     grades -- and the submit's manifest finding ``prelaunch_init``. Additive:
     ``diagnostics`` appears only when an entry was lifted."""
-    remote = report.setdefault("environment", {}).setdefault("remote", {})
+    environment = report.setdefault("environment", {})
+    remote = environment.setdefault("remote", {})
     if prelaunch_diagnostic is not None:
         remote["request_feature_diagnostic"] = prelaunch_diagnostic
     diagnostics = pop_remote_diagnostics(remote)
-    if diagnostic := deck_init_gap.collected(request, remote, prelaunch_init):
+    if diagnostic := deck_init_gap.collected(request, environment, prelaunch_init):
         diagnostics.append(diagnostic)
     if diagnostics:
         report["diagnostics"] = diagnostics

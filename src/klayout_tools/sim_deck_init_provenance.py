@@ -26,9 +26,10 @@ correctly -- so it is not a registry row: under the default
   (:func:`klayout_tools.sim_decks_pool.hoist_batch_diagnostics`): the
   ``runner`` diagnostic when the instance's own identity names a runner in
   the gap and the worker's report carried no init block, else the ``manifest``
-  one when that identity could not be read. A block that is present always
-  wins, so a post-tag dev build that already records (judged by its release
-  segment before launch) never gets a signal contradicting its own evidence.
+  one when that identity cannot be read. A block that is present always
+  wins -- even one too large to copy into ``worker_environment`` -- so a
+  post-tag dev build that already records (judged by its release segment
+  before launch) never gets a signal contradicting its own evidence.
 - :func:`merged` folds the per-slice entries of a split run into one whose
   ``jobs[]`` names every affected slice.
 
@@ -175,25 +176,28 @@ def from_config(
 
 def collected(
     request: dict[str, Any] | None,
-    remote: dict[str, Any],
+    environment: dict[str, Any],
     prelaunch: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """The diagnostic for a collected report's ``environment.remote``:
-    nothing unless ``request`` declares deck-list init lines and the worker's
-    report carried no init block -- a block that is present always wins.
-    Then the ``runner`` entry when the instance's own identity names a
-    runner in the gap, and ``prelaunch`` (the submit's manifest finding) when
-    that identity could not be read."""
-    worker = remote.get("worker_environment") or {}
-    if worker.get("ngspice_init") is not None or not declared(request):
+    """The diagnostic for a collected report's ``environment``: nothing unless
+    ``request`` declares deck-list init lines and the worker's report carried
+    no init block -- a block that is present always wins. Presence is read
+    from the worker's own ``environment.ngspice_init``, not from the bounded
+    ``remote.worker_environment`` copy, which is also ``null`` for a block too
+    large to copy. Then the ``runner`` entry when the instance's own identity
+    names a runner in the gap, and ``prelaunch`` (the submit's manifest
+    finding) when that identity cannot be read."""
+    if environment.get("ngspice_init") is not None or not declared(request):
         return None
+    remote = environment.get("remote") or {}
     runner = remote.get("runner_klt_version")
-    if runner is None:
+    in_gap = unrecorded(runner)
+    if in_gap is None:
         return prelaunch
-    if unrecorded(runner) is not True:
+    if not in_gap:
         return None
     return _diagnostic(
-        runner, remote.get("client_klt_version"), "runner", " for this job"
+        str(runner), remote.get("client_klt_version"), "runner", " for this job"
     )
 
 
