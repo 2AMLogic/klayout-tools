@@ -196,6 +196,7 @@
       "modules": [
         "klayout_tools.cli._drc_batch_cmd",
         "klayout_tools.cli._drc_check",
+        "klayout_tools.cli._drc_deck_hash",
         "klayout_tools.cli._drc_deck_output",
         "klayout_tools.cli._drc_list_categories",
         "klayout_tools.cli._drc_native",
@@ -207,6 +208,7 @@
         "klayout_tools.cli.drc_text",
         "klayout_tools._drc_batch_deck_pin",
         "klayout_tools._drc_batch_job",
+        "klayout_tools._drc_batch_runner_floor",
         "klayout_tools._drc_edge_pair_hull",
         "klayout_tools._drc_gf180_3lm",
         "klayout_tools.deck_global_defaults",
