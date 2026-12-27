@@ -41,6 +41,7 @@ from .extraction_resistor_well import (
     check_resistor_well,
     resistor_well_layers,
 )
+from .extraction_sub_metal import SubMetalLevel
 from .rules import RuleProvenance
 
 
@@ -588,44 +589,38 @@ class ExtractionDeck:
     optional text/label layers used to name nets/pins (``None`` where a
     level has no label layer in this curated deck); ``vias`` connects
     ``metals[i]`` to ``metals[i + 1]`` and has ``len(metals) - 1`` entries.
+    ``sub_metals`` (issue #11529) are optional conductor levels *below*
+    ``metals[0]``, each joined to ``poly``, the MOS source/drain regions, a
+    ``metals`` index or another level by its own cut layers -- a process
+    with separate gate and diffusion contacts. Empty by default.
 
     ``well_label`` is an optional text/label layer read directly off
-    ``nwell`` (for a PDK that labels the well/body pin on the well layer
-    itself, e.g. sky130's ``VPB``) -- distinct from ``metal_labels``, which
-    label metal-level pins/power straps.
+    ``nwell`` (where a PDK labels the well/body pin on the well itself, e.g.
+    sky130's ``VPB``) -- distinct from ``metal_labels``.
 
     Each of those three label fields is the deck's *curated default* for
-    "which GDS purpose carries net/pin name text", and a caller whose stream
-    wrote names on a different purpose of the same conductor can redirect it
-    per run without a deck change: see :meth:`with_label_layers` and
-    :attr:`label_layer_roles` (``klt extract --label-layer``, issue #2656).
+    "which GDS purpose carries net/pin name text"; a caller can redirect it
+    per run: :meth:`with_label_layers` (``--label-layer``, issue #2656).
 
     ``dummy`` is an optional marker layer declaring drawn-but-non-functional
     "dummy" devices (issue #295, extended to drawn resistors and bipolars in
     #462): matched-pair/array edge fill whose terminals are tied off to a
-    rail so the device contributes nothing to the circuit, yet must be
-    *drawn* on the real device layers next to the devices it protects. Any
-    MOS gate, drawn-resistor body, or bipolar unit lying under a shape on
-    this layer is dropped before device recognition (``extract.py``
-    subtracts it from the NMOS/PMOS gate regions, each drawn resistor's
-    candidate body, and each bipolar's base region alike), so the dummy
-    never appears in the extracted netlist and ``klt lvs`` no longer reports
-    a spurious ``device.unmatched`` for it -- while the dummy's remaining
-    geometry still extracts as ordinary interconnect (it ties to the rail as
-    drawn). ``None`` (the default) is fully backward-compatible: a deck that
-    declares no ``dummy`` layer extracts exactly as it did before the field
-    existed. Whether a given PDK draws a native dummy-marker layer is left
-    to the deck author to declare.
+    rail, yet must be *drawn* on the real device layers next to the devices
+    it protects. Any MOS gate, drawn-resistor body or bipolar unit under a
+    shape on this layer is dropped before device recognition (``extract.py``
+    subtracts it from the gate regions, each resistor's candidate body and
+    each bipolar's base alike), so the dummy never appears in the netlist
+    and ``klt lvs`` reports no spurious ``device.unmatched`` for it, while
+    its remaining geometry still extracts as ordinary interconnect. ``None``
+    (the default) is fully backward-compatible.
 
     ``poly_label`` is an optional text/label layer read directly off ``poly``
     (mirroring ``well_label``'s "label a pin on the drawn layer itself"
     pattern) so a gate/poly node can be named without a metal landing pad on
-    it -- a device gate that ``klt gen`` draws as bare poly (no contact/metal,
-    see ``gen.py``'s ``_mos_unit_layout``) still has no ``metals[]`` shape for
-    a ``metal_labels[]`` text to attach to, so a poly-level label layer is the
-    only way ``klt gen-compose``'s ``pins[]`` can promote such a port to a
-    named ``.SUBCKT`` pin (#210). ``None`` where a family's curated deck
-    declares no poly-label convention.
+    it: a bare-poly gate (``klt gen``'s ``_mos_unit_layout``, no contact or
+    metal) has no ``metals[]`` shape for a ``metal_labels[]`` text, so this is
+    the only way ``klt gen-compose``'s ``pins[]`` can promote such a port to a
+    named ``.SUBCKT`` pin (#210). ``None`` where no convention is declared.
 
     ``nfet_class``/``pfet_class`` name the extracted ``DeviceClassMOS4Transistor``
     device classes (``devices[].class`` in the JSON response). ``substrate_net``
@@ -788,6 +783,7 @@ class ExtractionDeck:
     poly_interconnect: tuple[int, int] | None = None
     metal_labels: tuple[tuple[int, int] | None, ...] = ()
     vias: tuple[tuple[int, int], ...] = ()
+    sub_metals: tuple[SubMetalLevel, ...] = ()
     nfet_class: str = "nfet"
     pfet_class: str = "pfet"
     substrate_net: str = "vsubs"
@@ -910,19 +906,23 @@ class ExtractionDeck:
     @property
     def merge_layers(self) -> frozenset[tuple[int, int]]:
         """The ``(layer, datatype)`` pairs whose shapes actually *merge* two
-        nets together -- exactly ``metals`` plus ``vias``, this deck's
-        net-connectivity stack (issue #619).
+        nets together -- ``metals`` plus ``vias``, this deck's
+        net-connectivity stack (issue #619), plus every ``sub_metals``
+        conductor and cut layer.
 
-        This is a strict subset of :attr:`connectivity_layers`: a layer can
-        be *read* by extraction (e.g. a ``capacitors[].bottom_plate`` device-
-        recognition role) without ever being one of these merge levels -- see
+        A strict subset of :attr:`connectivity_layers`: a layer can be *read*
+        by extraction (e.g. a ``capacitors[].bottom_plate`` recognition role)
+        without ever being one of these merge levels -- see
         :attr:`device_recognition_only_layers` for exactly that gap, the one
         that let sky130's own met3/met4 (read as MiM-cap bottom plates, but
         not yet a ``metals`` level) hide a routing-connectivity gap from
-        ``ignored_layers`` before this deck's ``metals`` stack reached them
-        too.
+        ``ignored_layers`` before this deck's ``metals`` stack reached them.
         """
-        return frozenset(self.metals) | frozenset(self.vias)
+        return (
+            frozenset(self.metals)
+            | frozenset(self.vias)
+            | frozenset().union(*(level.layers for level in self.sub_metals))
+        )
 
     @property
     def device_recognition_layers(self) -> frozenset[tuple[int, int]]:

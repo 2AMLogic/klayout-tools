@@ -33,7 +33,6 @@ import os
 from collections.abc import Iterator, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from pathlib import Path
 from typing import Any
 
 from ._digest import sha256_file
@@ -54,9 +53,9 @@ from .decks import (
     resolve_deck_option_values,
 )
 from .decks.parasitics import device_deck_options
-from .env_provenance import find_repo_root, repo_relative_path
-from .env_provenance_repo import CheckoutRoot
 from .extract_spef import ExtractError
+from .parasitics_file_path import selected_path_field
+from .parasitics_file_roles import reject_duplicate_layers, sub_metal_levels
 from .parasitics_file_schema import (
     FILE_DECK_OPTIONS as FILE_DECK_OPTIONS,
 )
@@ -103,7 +102,7 @@ class ParasiticsFile:
         """The additive ``parasitics.coefficient_file`` report field."""
         return {
             "name": self.name,
-            "path": _selected_path_field(self.path, repo_root),
+            "path": selected_path_field(self.path, repo_root),
             "sha256": self.sha256,
         }
 
@@ -122,36 +121,6 @@ class ParasiticsFile:
         if deck_options:
             block["options"] = dict(deck_options)
         return block
-
-
-def _selected_path_field(selected: str, repo_root: str | None) -> dict[str, Any]:
-    """:func:`repo_relative_path` for the file the caller selected. A link
-    below the repository root is recorded as itself, not as its target, so
-    ``name``, ``path`` and a ``--check --rerun`` all mean one input, and
-    ``--check`` sees a retargeted link. Scope is still judged on the target: a
-    link that leaves the repository, or sits outside it, is ``external``."""
-    target = repo_relative_path(selected, repo_root=repo_root)
-    if target["scope"] != "repo":
-        return target
-    external = {"path": None, "scope": "external"}
-    # A ``repo`` scope means a root was found: `str` never sees ``None``.
-    root = os.path.realpath(
-        repo_root or str(find_repo_root(os.path.dirname(os.path.realpath(selected))))
-    )
-    path = Path(selected)
-    anchor = None
-    for parent in reversed(path.parents):
-        resolved = os.path.realpath(parent)
-        if anchor is None:
-            if resolved == root:
-                anchor = parent
-        elif not Path(resolved).is_relative_to(root) or (
-            isinstance(repo_root, CheckoutRoot) and repo_root.excludes(resolved)
-        ):
-            return external
-    if anchor is None:
-        return external
-    return {"path": path.relative_to(anchor).as_posix(), "scope": "repo"}
 
 
 # --------------------------------------------------------------------------- #
@@ -218,6 +187,10 @@ def _at_corner(deck: ParasiticsDeck, corner: str) -> ParasiticsDeck:
         metals=tuple(
             None if rc is None else conductor(f"metals[{index}]", rc)
             for index, rc in enumerate(deck.metals)
+        ),
+        sub_metals=tuple(
+            None if rc is None else conductor(f"sub_metals[{index}]", rc)
+            for index, rc in enumerate(deck.sub_metals)
         ),
         # Named by the pair it joins: `null` entries are dropped from `cuts`,
         # so a row's position is not its index in the file.
@@ -345,6 +318,7 @@ def _require_beol_roles(parasitics: ParasiticsDeck) -> None:
             ("diffusion", parasitics.diffusion is not None),
             ("poly", parasitics.poly is not None),
             ("cross_layer_sidewalls", "poly" in parasitics.cross_layer_roles),
+            ("gate_sidewalls", bool(parasitics.gate_sidewalls)),
             ("poly_contact", parasitics.poly_contact is not None),
             ("diffusion_contacts", bool(parasitics.diffusion_contacts)),
         )
@@ -384,10 +358,18 @@ def load_parasitics_file(
     )
     if isinstance(deck, FinFETExtractionDeck):
         _require_beol_roles(parasitics)
+    levels, _ = sub_metal_levels(document, n_metals)
     extraction_deck = None
     if layers is not None:
         extraction_deck = layer_deck(layers)
         require_devices(parasitics, extraction_deck)
+    if levels:
+        # Levels below `metals[0]` extend a curated deck's layer set too.
+        base = deck if deck is not None else extraction_deck
+        assert base is not None
+        extraction_deck = replace(base, sub_metals=levels)
+    if extraction_deck is not None:
+        reject_duplicate_layers(extraction_deck)
     return ParasiticsFile(
         path=path,
         sha256=digest,
@@ -448,7 +430,16 @@ def resolve_parasitics_file(
     try:
         loaded = load_parasitics_file(path, deck=deck, deck_options=deck_options)
         built = loaded.extraction_deck
-        if built is not None and label_layers:
+        if built is not None and deck_name is not None:
+            # A `--deck` file's `sub_metals` levels extend the fully resolved
+            # curated deck (device options, label overrides), not the bare one.
+            built = replace(
+                get_extraction_deck(
+                    deck_name, device_deck_options(deck_options), label_layers
+                ),
+                sub_metals=built.sub_metals,
+            )
+        elif built is not None and label_layers:
             built = built.with_label_layers(label_layers, deck_name=loaded.name)
     except (ParasiticsFileError, InvalidLabelLayerError) as exc:
         raise ExtractError(

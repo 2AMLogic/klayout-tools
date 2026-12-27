@@ -1,8 +1,8 @@
 """Cross-layer lateral (side-by-side) coupling capacitance for ``klt extract
---parasitics --critical-net`` (issue #11237): the third net-to-net coupling
-pass of ``_compute_parasitics`` (:mod:`klayout_tools.extract_parasitics`),
-in its own module because :mod:`klayout_tools.extract_parasitics_coupling`
-sits at the file-size ratchet's limit.
+--parasitics --critical-net`` (issue #11237) and the gate-sidewall pass
+(issue #11529): net-to-net coupling passes of ``_compute_parasitics``
+(:mod:`klayout_tools.extract_parasitics`), in their own module because
+:mod:`klayout_tools.extract_parasitics_coupling` sits at the size ratchet.
 
 The two passes there are blind to two conductors on *different* layers that
 run side by side without overlapping -- a gate poly line beside a
@@ -21,6 +21,17 @@ poly faces a neighbour, never a gate edge over diffusion. Overlapping shapes
 contribute nothing -- ``Region.separation_check`` reports edge pairs only
 where the two regions do not overlap.
 
+The gate-sidewall pass (issue #11529) is the same measurement from a
+transistor's **gate edge** -- the ``poly``-over-``active`` region the poly
+role subtracts, so no ``poly`` row ever sees it -- to the conductor a
+``gate_sidewalls`` row names: a ``metals`` index, a ``sub_metals`` level or
+the deck's ``contact`` cut layer. It runs for every net pair whatever
+``critical_nets`` says: a gate edge only faces its own source/drain contact
+conductor, so the term is bounded by transistor count, not routing. A pair
+it fed lists ``["gate", <role>]`` in ``cross_layer_pairs``, beside the
+``["poly", <role>]`` entries of the critical-net-scoped rows, so the report
+says which declaration charged it.
+
 A leaf by design, like the coupling module: it imports ``klayout.db``, the
 deck types, ``spice_safe_net_name`` and the lateral pass's own two geometry
 helpers, never ``extract_parasitics`` or ``extract``. A **private
@@ -32,7 +43,11 @@ from __future__ import annotations
 from operator import itemgetter
 from typing import TYPE_CHECKING, Any
 
-from .decks.parasitics import POLY_ROLE, cross_layer_role_order
+from .decks.parasitics import (
+    GATE_ROLE,
+    POLY_ROLE,
+    cross_layer_role_sort_key,
+)
 from .extract_base import spice_safe_net_name
 from .extract_parasitics_coupling import _lateral_facing_length_um, _net_pair_key
 
@@ -45,19 +60,26 @@ if TYPE_CHECKING:
     from .decks.parasitics import CrossLayerRC, CrossLayerRole
 
     RolePair = tuple[CrossLayerRole, CrossLayerRole]
+    RoleRegions = Mapping[str, Mapping[kdb.Net, kdb.Region]]
 
 
-def _role_pair_sort_key(roles: RolePair) -> tuple[int, int]:
-    """Order role pairs by their canonical role order, so ``"poly"`` sorts
-    against metal indices instead of raising on the mixed types."""
-    return cross_layer_role_order(roles[0]), cross_layer_role_order(roles[1])
+def _role_pair_sort_key(roles: RolePair) -> tuple[Any, Any]:
+    """Order role pairs by their canonical role order, so ``"poly"`` and
+    ``"gate"`` sort against metal indices instead of raising on mixed types."""
+    return cross_layer_role_sort_key(roles[0]), cross_layer_role_sort_key(roles[1])
 
 
 def _coefficient_table(parasitics_deck: ParasiticsDeck) -> dict[RolePair, CrossLayerRC]:
-    """``{(role, role): row}`` for the deck's cross-layer rows, each pair in
-    canonical order. Two rows naming the same pair cannot both apply; the
-    later one wins."""
-    return {row.roles: row for row in parasitics_deck.cross_layer_sidewalls}
+    """``{(role, role): row}`` for the deck's cross-layer and gate-sidewall
+    rows, each pair in canonical order. Two rows naming the same pair cannot
+    both apply; the later one wins."""
+    return {
+        row.roles: row
+        for row in (
+            *parasitics_deck.cross_layer_sidewalls,
+            *parasitics_deck.gate_sidewalls,
+        )
+    }
 
 
 def _accumulate_role_pair(
@@ -66,21 +88,26 @@ def _accumulate_role_pair(
     regions_b: Mapping[kdb.Net, kdb.Region],
     net_ids: Mapping[kdb.Net, int],
     net_names: Mapping[kdb.Net, str],
-    critical_nets: frozenset[str],
+    critical_nets: frozenset[str] | None,
     dbu: float,
     cross_ff: dict[tuple[int, int], float],
     contributing: dict[tuple[int, int], set[RolePair]],
 ) -> None:
     """Fold every qualifying net pair of one curated cross-layer role pair
     (``row`` its :class:`CrossLayerRC`) into the two accumulators
-    :func:`compute_cross_layer_coupling` owns."""
+    :func:`compute_cross_layer_coupling` owns. ``critical_nets`` ``None``
+    (a gate-sidewall row) admits every pair; an empty selection none."""
     roles = row.roles
     lookback_dbu = max(1, round(row.lookback_um / dbu))
     for net_a, region_a in regions_a.items():
-        a_is_critical = spice_safe_net_name(net_names[net_a]) in critical_nets
+        a_is_critical = critical_nets is None or (
+            spice_safe_net_name(net_names[net_a]) in critical_nets
+        )
         halo_bbox = region_a.bbox().enlarged(lookback_dbu)
         for net_b, region_b in regions_b.items():
-            b_is_critical = spice_safe_net_name(net_names[net_b]) in critical_nets
+            b_is_critical = critical_nets is None or (
+                spice_safe_net_name(net_names[net_b]) in critical_nets
+            )
             if not (a_is_critical or b_is_critical):
                 continue
             facing_length_um = _lateral_facing_length_um(
@@ -101,10 +128,12 @@ def compute_cross_layer_coupling(
     parasitics_deck: ParasiticsDeck,
     dbu: float,
     critical_nets: frozenset[str] | None,
+    role_regions: RoleRegions | None = None,
 ) -> tuple[
     dict[tuple[int, int], float], dict[tuple[int, int], list[list[CrossLayerRole]]]
 ]:
-    """The cross-layer lateral coupling pass (issue #11237): for each
+    """The cross-layer lateral coupling pass (issue #11237) and the
+    gate-sidewall pass (issue #11529): for each
     ``parasitics_deck.cross_layer_sidewalls`` row whose two roles the ground
     pass measured, and each pair of *distinct* nets with geometry on those
     two roles where at least one side is in ``critical_nets``,
@@ -119,9 +148,12 @@ def compute_cross_layer_coupling(
     lookback, and any overlap between the shapes all contribute nothing.
 
     ``metal_regions[i]`` is a measured net's raw region on metal level ``i``
-    and ``poly_regions`` its gate-subtracted poly region; a role with no
-    measured geometry makes its rows inert. ``net_ids``/``net_names`` are
-    the ground pass's per-net cluster id and identity name.
+    and ``poly_regions`` its gate-subtracted poly region; ``role_regions``
+    adds the other roles a gate row may name, by role token (``"gate"``,
+    ``"contact"``, a ``sub_metals`` name). A role with no measured geometry
+    makes its rows inert. ``net_ids``/``net_names`` are the ground pass's
+    per-net cluster id and identity name. The gate rows ignore
+    ``critical_nets``; the ``poly``/metal rows keep the restriction.
 
     Returns ``(cross_ff, cross_pairs)``: each unordered net pair's
     capacitance (keyed by ``net_id``, like the other passes) and the sorted
@@ -130,16 +162,22 @@ def compute_cross_layer_coupling(
     without a ``--critical-net`` selection behaves exactly as before this
     pass existed."""
     cross_ff: dict[tuple[int, int], float] = {}
-    if not critical_nets or not parasitics_deck.cross_layer_sidewalls:
+    if not critical_nets and not parasitics_deck.gate_sidewalls:
         return cross_ff, {}
-    role_regions: dict[CrossLayerRole, Mapping[kdb.Net, kdb.Region]] = {
+    if not (parasitics_deck.cross_layer_sidewalls or parasitics_deck.gate_sidewalls):
+        return cross_ff, {}
+    # Every measured non-metal role by its token (``sub_metals`` names, the
+    # gate and contact-cut regions), under the metal levels and poly.
+    all_regions: dict[CrossLayerRole, Mapping[kdb.Net, kdb.Region]] = {
         **dict(enumerate(metal_regions)),
         POLY_ROLE: poly_regions,
     }
+    for token, regions in (role_regions or {}).items():
+        all_regions[token] = regions
     contributing: dict[tuple[int, int], set[RolePair]] = {}
     for roles, row in _coefficient_table(parasitics_deck).items():
-        regions_a = role_regions.get(roles[0])
-        regions_b = role_regions.get(roles[1])
+        regions_a = all_regions.get(roles[0])
+        regions_b = all_regions.get(roles[1])
         if not regions_a or not regions_b:
             continue
         _accumulate_role_pair(
@@ -148,7 +186,9 @@ def compute_cross_layer_coupling(
             regions_b,
             net_ids,
             net_names,
-            critical_nets,
+            # A gate row admits every pair (``None``); the others keep the
+            # critical-net restriction, an empty selection admitting none.
+            None if roles[0] == GATE_ROLE else (critical_nets or frozenset()),
             dbu,
             cross_ff,
             contributing,
@@ -212,6 +252,7 @@ def add_cross_layer_coupling(
     parasitics_deck: ParasiticsDeck,
     dbu: float,
     critical_nets: frozenset[str] | None,
+    role_regions: RoleRegions | None = None,
 ) -> list[dict[str, Any]]:
     """:func:`compute_cross_layer_coupling` over the ground pass's per-net
     geometry, folded into the ``coupled_pairs`` list
@@ -225,6 +266,7 @@ def add_cross_layer_coupling(
         parasitics_deck,
         dbu,
         critical_nets,
+        role_regions,
     )
     return _merge_cross_layer_pairs(
         coupled_pairs, cross_ff, cross_pairs, net_ids, net_names

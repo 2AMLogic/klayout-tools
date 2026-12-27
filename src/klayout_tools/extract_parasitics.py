@@ -111,7 +111,11 @@ from .extract_parasitics_emit import (
     emit_star_topology,
 )
 from .extract_parasitics_ground_c import _finalize_net_ground_c
-from .extract_parasitics_roles import _build_non_metal_roles, _instance_drawn_mask
+from .extract_parasitics_roles import (
+    _build_non_metal_roles,
+    _build_top_cell_masks,
+    measure_coupling_regions,
+)
 from .extract_parasitics_unmodelled_overlap import (
     compute_unmodelled_overlaps,
     empty_unmodelled_overlap_fields,
@@ -275,7 +279,9 @@ class _GroundMeasurements:
     metal_regions: list[dict[kdb.Net, kdb.Region]] = field(init=False)
     # role_regions[role]: {net: Region} for every non-metal role with
     # non-empty geometry -- the counterpart of `metal_regions` that the
-    # cross-layer coupling pass (`extract_parasitics_cross`) reads for poly.
+    # cross-layer coupling pass (`extract_parasitics_cross`) reads for poly
+    # -- plus the gate and contact-cut regions a gate-sidewall row reads
+    # (issue #11529; `extract_parasitics_roles.measure_coupling_regions`).
     role_regions: dict[str, dict[kdb.Net, kdb.Region]] = field(default_factory=dict)
     net_metal_area_um2: dict[tuple[kdb.Net, int], float] = field(default_factory=dict)
     net_metal_perim_um: dict[tuple[kdb.Net, int], float] = field(default_factory=dict)
@@ -353,40 +359,6 @@ def _select_parasitic_nets(
             continue
         nets.append(net)
     return nets
-
-
-def _build_top_cell_masks(
-    deck: ExtractionDeck,
-    parasitics_deck: ParasiticsDeck,
-    layout: kdb.Layout | None,
-    top_cell: kdb.Cell | None,
-    non_metal_roles: list[tuple[str, Any, list[int], list[int]]],
-) -> tuple[dict[str, kdb.Region], list[kdb.Region | None]]:
-    """The ``--parasitics-top-cell-only`` (issue #1704) instance masks: one
-    :func:`_instance_drawn_mask` per curated layer, built once per curated
-    layer -- not once per net or per instance -- as
-    ``{role_name: Region}`` for the non-metal roles and ``[Region | None]``
-    per metal level (``None`` for a level with no curated coefficient).
-
-    ``deck`` (not ``parasitics_deck``) is the source of each role's *drawn*
-    (layer, datatype) pair; ``layer_index``/``metal_index`` are deliberately
-    never consulted here (see ``_instance_drawn_mask``'s docstring)."""
-    assert layout is not None and top_cell is not None, (
-        "parasitics_top_cell_only requires layout/top_cell"
-    )
-    non_metal_masks: dict[str, kdb.Region] = {}
-    metal_masks: list[kdb.Region | None] = [None] * len(parasitics_deck.metals)
-    role_drawn_layer = {"diffusion": deck.active, "poly": deck.poly}
-    for role_name, _layer_rc, _indices, _subtract in non_metal_roles:
-        non_metal_masks[role_name] = _instance_drawn_mask(
-            layout, top_cell, role_drawn_layer.get(role_name)
-        )
-    for i in range(len(parasitics_deck.metals)):
-        if parasitics_deck.metals[i] is None:
-            continue
-        drawn_layer = deck.metals[i] if i < len(deck.metals) else None
-        metal_masks[i] = _instance_drawn_mask(layout, top_cell, drawn_layer)
-    return non_metal_masks, metal_masks
 
 
 def _measure_non_metal_roles(
@@ -615,6 +587,7 @@ def _measure_ground_roles(
         layout, top_cell, deck, {name for name, _rc, _idx, _sub in non_metal_roles}
     )
     contact_layer_index = layer_index.get("contact")
+    gate_rows = bool(parasitics_deck.gate_sidewalls)
     graph_collector = DeclaredPortCollector(
         l2n,
         resistance_graph,
@@ -651,6 +624,10 @@ def _measure_ground_roles(
             state,
             parasitics_top_cell_only,
         )
+        if gate_rows:  # gate edge / contact geometry, issue #11529
+            measure_coupling_regions(
+                l2n, net, deck, layer_index, parasitics_deck, state
+            )
         state.base_c_ff[net] = c_ff
         state.base_r_ohm[net] = r_ohm
         top_c_ff, top_r_ohm = _measure_metal_roles(
@@ -971,6 +948,7 @@ def _compute_parasitics(
         parasitics_deck,
         dbu,
         critical_nets,
+        state.role_regions,
     )
     results = _build_ground_entries(
         nets,

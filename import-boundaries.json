@@ -528,7 +528,10 @@
         "klayout_tools.extract_net_renames",
         "klayout_tools.extract_dotted_rename_warnings",
         "klayout_tools.parasitics_file",
+        "klayout_tools.parasitics_file_path",
+        "klayout_tools.parasitics_file_roles",
         "klayout_tools.parasitics_file_schema",
+        "klayout_tools.extract_sub_metals",
         "klayout_tools.cli._extract_flag_parsing",
         "klayout_tools.extract_subcircuit_flags"
       ]
@@ -1085,6 +1088,7 @@
         "klayout_tools.decks.extraction",
         "klayout_tools.decks.extraction_inductor",
         "klayout_tools.decks.extraction_resistor_well",
+        "klayout_tools.decks.extraction_sub_metal",
         "klayout_tools.decks.finfet",
         "klayout_tools.decks.gf180mcu",
         "klayout_tools.decks.gf180mcu_bond_pad",

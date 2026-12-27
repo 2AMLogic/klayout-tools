@@ -1,0 +1,119 @@
+"""The conductor levels below ``metals[0]`` of ``klt extract`` (issue #11529):
+``ExtractionDeck.sub_metals``, read off the layout, registered with
+``LayoutToNetlist`` and connected to what their cuts join.
+
+A leaf like the other ``extract_*`` helpers: it imports ``klayout.db``, the
+deck types and the reserved-annotation predicate, never ``extract``. A
+**private implementation module, not part of the public API**.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from ._annotation import is_reserved_annotation_layer
+
+if TYPE_CHECKING:
+    import klayout.db as kdb
+
+    from .decks import ExtractionDeck
+    from .decks.extraction_sub_metal import SubMetalCut, SubMetalLevel
+
+
+def conductor_key(level: SubMetalLevel) -> str:
+    """The ``layer_index`` key of a level's own conductor layer, which is
+    also the role name ``by_layer[]`` and the coupling rows report."""
+    return f"sub_metal_{level.name}"
+
+
+def read_sub_metals(
+    layout: kdb.Layout, top_cell: kdb.Cell, deck: ExtractionDeck
+) -> dict[str, kdb.Region]:
+    """``{layer_index key: Region}`` for every ``sub_metals`` conductor and
+    cut layer, the reserved-annotation (black-box) marker subtracted exactly
+    as ``extract.py`` subtracts it from every other conductor layer. Empty
+    for a deck that declares no level, so nothing downstream runs."""
+    import klayout.db as kdb
+
+    if not deck.sub_metals:
+        return {}
+    marker = kdb.Region()
+    for index in layout.layer_indexes():
+        info = layout.get_info(index)
+        if is_reserved_annotation_layer(info.layer, info.datatype):
+            marker += kdb.Region(top_cell.begin_shapes_rec(index))
+    marker = marker.merged()
+    regions = {
+        conductor_key(level): kdb.Region(
+            top_cell.begin_shapes_rec(layout.layer(*level.layer))
+        )
+        for level in deck.sub_metals
+    }
+    for level in deck.sub_metals:
+        for cut in level.cuts:
+            regions[cut_key(level, cut)] = kdb.Region(
+                top_cell.begin_shapes_rec(layout.layer(*cut.layer))
+            )
+    return {key: region - marker for key, region in regions.items()}
+
+
+def _drawn(
+    layout: kdb.Layout, top_cell: kdb.Cell, layer: tuple[int, int]
+) -> kdb.Region:
+    import klayout.db as kdb
+
+    return kdb.Region(top_cell.begin_shapes_rec(layout.layer(*layer)))
+
+
+def cut_key(level: SubMetalLevel, cut: SubMetalCut) -> str:
+    """The ``layer_index`` key of one cut layer of ``level``."""
+    return f"{conductor_key(level)}_cut_{cut.name}"
+
+
+def register_sub_metals(
+    l2n: kdb.LayoutToNetlist,
+    deck: ExtractionDeck,
+    layer_index: dict[str, int],
+    regions: dict[str, kdb.Region],
+) -> None:
+    """Register every ``sub_metals`` layer under its ``layer_index`` key, the
+    way ``extract.py`` registers ``poly``/``contact``/each metal level."""
+    for level in deck.sub_metals:
+        for key in (conductor_key(level), *(cut_key(level, cut) for cut in level.cuts)):
+            layer_index[key] = l2n.register(regions[key], key)
+
+
+def connect_sub_metals(
+    l2n: kdb.LayoutToNetlist,
+    deck: ExtractionDeck,
+    regions: dict[str, kdb.Region],
+    poly: kdb.Region,
+    diffusion: list[kdb.Region],
+    metals: list[kdb.Region],
+) -> None:
+    """Join each level's conductor to every region its cuts name: the
+    ``poly`` role, every MOS source/drain region, a ``metals`` index, or
+    another level's conductor. A cut joining a metal index the deck lacks
+    joins nothing (the schema already refused one out of range)."""
+    from .decks.extraction_sub_metal import JOINS_DIFFUSION, JOINS_POLY
+
+    for level in deck.sub_metals:
+        conductor = regions[conductor_key(level)]
+        l2n.connect(conductor)
+        for cut in level.cuts:
+            cut_layer = regions[cut_key(level, cut)]
+            l2n.connect(conductor, cut_layer)
+            if cut.joins == JOINS_POLY:
+                l2n.connect(cut_layer, poly)
+            elif cut.joins == JOINS_DIFFUSION:
+                for region in diffusion:
+                    l2n.connect(cut_layer, region)
+            elif isinstance(cut.joins, int):
+                if cut.joins < len(metals):
+                    l2n.connect(cut_layer, metals[cut.joins])
+            else:
+                l2n.connect(cut_layer, regions[conductor_key(_level(deck, cut.joins))])
+
+
+def _level(deck: ExtractionDeck, name: str) -> SubMetalLevel:
+    return next(level for level in deck.sub_metals if level.name == name)

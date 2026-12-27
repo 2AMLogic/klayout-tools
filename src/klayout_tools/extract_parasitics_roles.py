@@ -1,5 +1,7 @@
-"""The non-metal conductor roles of ``klt extract --parasitics`` Pass 1, and
-the instance-drawn mask of a conductor layer.
+"""The non-metal conductor roles of ``klt extract --parasitics`` Pass 1, the
+instance-drawn mask of a conductor layer, the ``--parasitics-top-cell-only``
+masks (moved here from :mod:`klayout_tools.extract_parasitics`, issue
+#11529), and the gate/contact regions the gate-sidewall pass couples.
 
 Split out of :mod:`klayout_tools.extract_parasitics` (moved byte-for-byte)
 to keep that module inside its size ratchet when the poly role gained the
@@ -13,10 +15,55 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from .decks.parasitics import CONTACT_ROLE, GATE_ROLE
+
 if TYPE_CHECKING:
     import klayout.db as kdb
 
     from .decks import ExtractionDeck, ParasiticsDeck
+    from .extract_parasitics import _GroundMeasurements
+
+
+def _gate_keys(deck: ExtractionDeck) -> list[str]:
+    """``layer_index`` keys of every recognised MOS gate region: the default
+    pair, then each declared flavour's own."""
+    return [
+        "nfet_gate",
+        "pfet_gate",
+        *(
+            f"{family}_gate_{flavour.flavour}"
+            for flavour in deck.mos_flavours
+            for family in ("nfet", "pfet")
+        ),
+    ]
+
+
+def measure_coupling_regions(
+    l2n: kdb.LayoutToNetlist,
+    net: kdb.Net,
+    deck: ExtractionDeck,
+    layer_index: dict[str, int],
+    parasitics_deck: ParasiticsDeck,
+    state: _GroundMeasurements,
+) -> None:
+    """Record on ``state.role_regions`` the geometry only the gate-sidewall
+    pass reads (issue #11529): a net's **gate** region -- every recognised
+    MOS gate it carries, the ``poly``-over-``active`` part the poly role
+    subtracts -- when the deck curates a gate row, and its ``contact`` cut
+    geometry when a row names ``'contact'``. Nothing runs otherwise."""
+    import klayout.db as kdb
+
+    if not parasitics_deck.gate_sidewalls:
+        return
+    gate = kdb.Region()
+    for key in _gate_keys(deck):
+        gate += l2n.polygons_of_net(net, layer_index[key])
+    if not gate.is_empty():
+        state.role_regions.setdefault(GATE_ROLE, {})[net] = gate
+    if CONTACT_ROLE in parasitics_deck.gate_roles:
+        contact = l2n.polygons_of_net(net, layer_index["contact"])
+        if not contact.is_empty():
+            state.role_regions.setdefault(CONTACT_ROLE, {})[net] = contact
 
 
 def _build_non_metal_roles(
@@ -39,12 +86,10 @@ def _build_non_metal_roles(
     otherwise "see" it at all, silently under-measuring a net that happens
     to carry a flavoured device."""
     flavour_sd_indices: list[int] = []
-    flavour_gate_indices: list[int] = []
     for flavour in deck.mos_flavours:
         flavour_sd_indices.append(layer_index[f"nfet_sd_{flavour.flavour}"])
         flavour_sd_indices.append(layer_index[f"pfet_sd_{flavour.flavour}"])
-        flavour_gate_indices.append(layer_index[f"nfet_gate_{flavour.flavour}"])
-        flavour_gate_indices.append(layer_index[f"pfet_gate_{flavour.flavour}"])
+    flavour_gate_indices = [layer_index[key] for key in _gate_keys(deck)[2:]]
 
     # Each tuple's leading `str` is the role name reported in a net's
     # `by_layer[]` breakdown (issue #1701) -- `"diffusion"`/`"poly"`, matching
@@ -72,12 +117,20 @@ def _build_non_metal_roles(
                 parasitics_deck.poly,
                 [layer_index["poly"]],
                 [
-                    layer_index["nfet_gate"],
-                    layer_index["pfet_gate"],
+                    *[layer_index[key] for key in _gate_keys(deck)[:2]],
                     *flavour_gate_indices,
                 ],
             )
         )
+    # Conductor levels below `metals[0]` (issue #11529): a ground role when
+    # the file gives them R/C, and measured whenever a coupling row names
+    # them -- the role name is the level's own, the token the rows use.
+    coupling_roles = parasitics_deck.cross_layer_roles | parasitics_deck.gate_roles
+    for rc, level in zip(parasitics_deck.sub_metals, deck.sub_metals, strict=False):
+        if rc is not None or level.name in coupling_roles:
+            non_metal_roles.append(
+                (level.name, rc, [layer_index[f"sub_metal_{level.name}"]], [])
+            )
     return non_metal_roles
 
 
@@ -122,3 +175,38 @@ def _instance_drawn_mask(
     it = top_cell.begin_shapes_rec(layer_index)
     it.min_depth = 1
     return kdb.Region(it).merged()
+
+
+def _build_top_cell_masks(
+    deck: ExtractionDeck,
+    parasitics_deck: ParasiticsDeck,
+    layout: kdb.Layout | None,
+    top_cell: kdb.Cell | None,
+    non_metal_roles: list[tuple[str, Any, list[int], list[int]]],
+) -> tuple[dict[str, kdb.Region], list[kdb.Region | None]]:
+    """The ``--parasitics-top-cell-only`` (issue #1704) instance masks: one
+    :func:`_instance_drawn_mask` per curated layer, built once per curated
+    layer -- not once per net or per instance -- as
+    ``{role_name: Region}`` for the non-metal roles and ``[Region | None]``
+    per metal level (``None`` for a level with no curated coefficient).
+
+    ``deck`` (not ``parasitics_deck``) is the source of each role's *drawn*
+    (layer, datatype) pair; ``layer_index``/`metal_index`` are deliberately
+    never consulted here (see ``_instance_drawn_mask``'s docstring)."""
+    assert layout is not None and top_cell is not None, (
+        "parasitics_top_cell_only requires layout/top_cell"
+    )
+    non_metal_masks: dict[str, kdb.Region] = {}
+    metal_masks: list[kdb.Region | None] = [None] * len(parasitics_deck.metals)
+    role_drawn_layer = {"diffusion": deck.active, "poly": deck.poly}
+    role_drawn_layer.update({level.name: level.layer for level in deck.sub_metals})
+    for role_name, _layer_rc, _indices, _subtract in non_metal_roles:
+        non_metal_masks[role_name] = _instance_drawn_mask(
+            layout, top_cell, role_drawn_layer.get(role_name)
+        )
+    for i in range(len(parasitics_deck.metals)):
+        if parasitics_deck.metals[i] is None:
+            continue
+        drawn_layer = deck.metals[i] if i < len(deck.metals) else None
+        metal_masks[i] = _instance_drawn_mask(layout, top_cell, drawn_layer)
+    return non_metal_masks, metal_masks

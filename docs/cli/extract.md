@@ -7165,7 +7165,8 @@ A complete file for a made-up three-level stack (every value invented):
 ```
 
 **The coefficient keys** follow `ParasiticsDeck`. All keys in the table are
-required except the sparse `cross_layer_sidewalls` table. Write `null` for
+required except the sparse `cross_layer_sidewalls` and `gate_sidewalls`
+tables and the optional `sub_metals` list. Write `null` for
 an unmodelled conductor or overlap. The corresponding gap report and warning
 identify the missing coefficient and its file. A metal with unknown sheet
 resistance still supplies its physical geometry for coupling, cut landings
@@ -7186,12 +7187,15 @@ The keys and their shapes:
 | `metal_sidewalls` | array of numbers or `null` (fF/um) | one per metal |
 | `metal_sidewall_lookback_um` | array of numbers or `null` (um) | one per metal; each entry `null` exactly when its `metal_sidewalls` entry is |
 | `cross_layer_sidewalls` | array of cross-layer rows, or `null` | optional, one row per modelled unordered role pair |
+| `gate_sidewalls` | array of gate-sidewall rows, or `null` | optional, one row per modelled conductor (issue #11529) |
+| `sub_metals` | array of conductor levels below `metals[0]`, or `null` | optional (issue #11529) |
 | `cuts` | array of cut objects or `null` | `len(metals) - 1`, index-aligned with the adjacent metal pairs; a written `lower_metal_index` must equal the entry's position |
 | `poly_contact` | a cut object, or `null` | — |
 | `diffusion_contacts` | `{"nfet_sd": cut, "pfet_sd": cut}` with both roles written and either `null`, or `null` | — |
 
 A **cross-layer row** names two distinct conductors in `role_a` and `role_b`.
-Each is `"poly"` or a zero-based integer index into `metals`.
+Each is `"poly"`, a zero-based integer index into `metals`, or the `name` of
+a `sub_metals` level.
 `cap_ff_um` gives the capacitance per micrometre of facing edge (fF/µm).
 `lookback_um` gives the exclusive edge-to-edge distance limit in µm.
 Both values must be finite and nonnegative. Reversing the roles names the
@@ -7199,6 +7203,68 @@ same pair, so a second row in either order is an error. Omitting the table,
 writing `null`, or supplying an empty array models no cross-layer pairs.
 With `--critical-net`, the example row gives 0.5 fF for 10 µm of facing
 poly and metal 0 edges separated by 0.2 µm when either net is critical.
+
+A **gate-sidewall row** (issue #11529) is `{"role", "cap_ff_um",
+"lookback_um"}` and charges the same lateral term from a transistor's
+**gate edge** to the contact conductor beside the channel. The `"poly"`
+cross-layer role is gate-subtracted (issue #226): a contact bar beside the
+channel faces no poly edge there, only the field-poly endcaps. The gate
+role is the gate region itself -- `poly` over `active`, every recognised
+MOS flavour -- and `role` names what it faces: a `metals` index, a
+`sub_metals` level name, or `"contact"` for the deck's own contact cut
+layer. `role` must not be `"poly"` (the gate edge *is* poly). Unlike the
+cross-layer and same-layer rows, a gate row runs for **every** net pair
+with no `--critical-net` selection: a gate edge only faces its own
+source/drain contact conductor, so the cost is bounded by the transistor
+count, not by routing. At 0.2 fF/µm, a 0.5 µm gate edge 0.02 µm from a bar
+couples 0.1 fF; a bar at or beyond `lookback_um` couples nothing, and the
+term scales with the channel width. A gate edge is never charged twice: it
+is in the gate region and in no `poly` row, and `cross_layer_pairs` lists
+`["gate", <role>]` beside the `["poly", <role>]` entries so the report
+says which declaration fed a pair. Works with `--deck`.
+
+> **Double counting.** A device model's `CGDO`/`CGSO` (or `CGG`) already
+> includes the gate-to-source/drain *overlap and fringe* capacitance, part
+> of which is this gate-edge-to-conductor term. A `gate_sidewalls` row is
+> additive on top of the model: declare one only for the share the model
+> leaves out (a far contact bar or local interconnect the model's fringe
+> does not reach), or the netlist counts that charge twice. No built-in
+> deck curates a row; examples and tests use invented values.
+
+A **`sub_metals` level** (issue #11529) is a conductor *below* `metals[0]`
+-- a local interconnect or contact bar between the devices and the first
+metal -- that a process with separate gate and diffusion contacts needs and
+the single `contact` layer cannot describe:
+
+```json
+"sub_metals": [
+  {"name": "gate_contact", "layer": "110/0",
+   "sheet_res_ohm_sq": 25.0, "cap_area_ff_um2": 0.0, "cap_perim_ff_um": 0.0,
+   "cuts": [{"name": "plicon", "layer": "111/0", "joins": "poly"},
+            {"name": "gup", "layer": "112/0", "joins": 0}]},
+  {"name": "diff_contact", "layer": "120/0",
+   "sheet_res_ohm_sq": 25.0, "cap_area_ff_um2": 0.0, "cap_perim_ff_um": 0.0,
+   "cuts": [{"name": "dlicon", "layer": "121/0", "joins": "diffusion"},
+            {"name": "dup", "layer": "122/0", "joins": 0}]}
+]
+```
+
+`name` is the role token `cross_layer_sidewalls` and `gate_sidewalls` use
+and the `by_layer[].layer` spelling; it may not be `poly`, `gate`,
+`contact`, `diffusion` or `metal<n>`, and each name is unique. The three
+conductor coefficients are optional together (omit all three for a level
+with no ground R/C) and take the same corners as any conductor. Each entry
+of `cuts` is a cut layer the level is joined by, and `joins` names the
+other end: `"poly"`, `"diffusion"` (every recognised MOS source/drain
+region), a `metals` index, or another level's `name` (never its own). A
+level is read like any conductor: it joins nets, takes part in the
+resistance graph, and reports `by_layer[]` under its name. Its cut
+resistances are not curated here: `cut_landings[]` and
+`--resistance-graph` do not price them. Every `sub_metals` layer must be
+distinct from every other bound layer. **Works with `--deck`**: the levels
+are bound in the file itself (a `layers` block is still refused), and
+extend the curated deck's layer set; without `--deck` they extend the
+`layers` block's. No built-in deck declares a level.
 
 A **conductor object** carries `sheet_res_ohm_sq`, `cap_area_ff_um2` and
 `cap_perim_ff_um` (required, numbers ≥ 0) and may carry the optional
@@ -8061,7 +8127,7 @@ Output, additive:
 | Field | Meaning |
 |---|---|
 | `parasitics.cross_layer_pairs_without_coefficient` | Present only when a critical-net selection was requested: one `{"role_a", "role_b", "layer_a", "datatype_a", "layer_b", "datatype_b"}` entry per uncurated role pair, `"poly"` first and then ascending metal indices. See below. |
-| `parasitics.nets[].coupled[].cross_layer_pairs` | Present only on the pairs this pass fed: the sorted list of `[role, role]` pairs (`["poly", 0]` is poly against `metals[0]`) whose rows contributed to `capacitance_ff`. |
+| `parasitics.nets[].coupled[].cross_layer_pairs` | Present only on the pairs this pass fed: the sorted list of `[role, role]` pairs (`["poly", 0]` is poly against `metals[0]`, `["gate", 0]` a `gate_sidewalls` row from the gate edge to `metals[0]`, issue #11529) whose rows contributed to `capacitance_ff`. |
 
 ### Selecting a net by probe (`probe:<name>`, issue #10207)
 

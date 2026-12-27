@@ -447,6 +447,7 @@ from .extract_spef_block import (
     _spef_missing_conn_warnings as _spef_missing_conn_warnings,
 )
 from .extract_spef_block import write_spef_block
+from .extract_sub_metals import connect_sub_metals, read_sub_metals, register_sub_metals
 from .extract_subcircuit_flags import (
     validate_subcircuit_flags,
     validate_subcircuit_placement,
@@ -5180,6 +5181,7 @@ def _extract_netlist(
     metals = [_region(layout, top_cell, layer) for layer in deck.metals]
     metal_labels = [_label_texts(layer) for layer in deck.metal_labels]
     vias = [_region(layout, top_cell, layer) for layer in deck.vias]
+    sub_metal_regions = read_sub_metals(layout, top_cell, deck)
 
     # Keep every island’s DEF identity for the abstract-pin short check.
     def_net_name_probes = (
@@ -5608,8 +5610,7 @@ def _extract_netlist(
 
     l2n = kdb.LayoutToNetlist(top_cell.name, layout.dbu)
     # `register` returns the layer index `polygons_of_net(net, index)` needs
-    # for the per-net geometry the parasitics pass reads back (see
-    # `_compute_parasitics`); capture the ones the RC roles map to.
+    # for the per-net geometry the RC pass reads back; capture the RC roles'.
     layer_index: dict[str, int] = {}
     for name, region in [
         ("nfet_sd", nfet_sd),
@@ -5623,13 +5624,10 @@ def _extract_netlist(
     ]:
         layer_index[name] = l2n.register(region, name)
     # Per-flavour MOS SD/gate regions (issue #1111), registered under their
-    # own `nfet_sd_<flavour>`/`pfet_gate_<flavour>`-style names into the same
-    # `layer_index` map -- kept distinct from the default `nfet_sd`/
-    # `nfet_gate` entries above (rather than folded into a union under the
-    # same name) so each flavour's own `extract_devices` call below feeds it
-    # *only* that flavour's geometry, never double-counting the default
-    # split. `_compute_parasitics` folds these back into its diffusion/poly
-    # roles alongside the default pair (see its own docstring).
+    # own `nfet_sd_<flavour>`/`pfet_gate_<flavour>`-style names, kept distinct
+    # from the default `nfet_sd`/`nfet_gate` entries above so each flavour's
+    # `extract_devices` call feeds it *only* its own geometry; the RC pass
+    # folds these back into its diffusion/poly roles alongside the default.
     drain_bridges: dict[str, kdb.Region] = {}
     for flavour, f_nfet_sd, f_nfet_gate, f_pfet_sd, f_pfet_gate, terminals in zip(
         deck.mos_flavours,
@@ -5678,12 +5676,9 @@ def _extract_netlist(
     via_index: list[int] = []
     for index, region in enumerate(vias):
         via_index.append(l2n.register(region, f"via{index}"))
-    # `register` return values are captured here (unlike the geometry-role
-    # layers above where every caller reads back through `layer_index`/
-    # `metal_index`) so `net_label_positions` below (issue #1540) can read
-    # each net's own drawn-label shapes back via `l2n.texts_of_net()` while
-    # `l2n` is still alive, the same "read back before `l2n` dies" pattern
-    # `layer_index`/`metal_index` already follow for `polygons_of_net`.
+    register_sub_metals(l2n, deck, layer_index, sub_metal_regions)
+    # Label `register` handles, captured so `net_label_positions` (issue
+    # #1540) can read each net's own labels back via `l2n.texts_of_net()`.
     label_layer_index: list[int] = [
         l2n.register(well_label, "well_label"),
         l2n.register(poly_label, "poly_label"),
@@ -6385,6 +6380,10 @@ def _extract_netlist(
         l2n.connect(f_nfet_sd, contact)
         l2n.connect(f_pfet_sd, contact)
     l2n.connect(poly, contact)
+    connect_sub_metals(
+        l2n, deck, sub_metal_regions, poly,
+        [nfet_sd, pfet_sd, *flavour_nfet_sd, *flavour_pfet_sd], metals,
+    )  # fmt: skip
     _split_terminal.connect_terminals(l2n, resistors, contact)
 
     if metals:
