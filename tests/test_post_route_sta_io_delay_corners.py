@@ -30,6 +30,7 @@ from test_post_route_sta import (
     _stub_openroad_matrix,
     _stub_openroad_multi_corner,
 )
+from test_post_route_sta_derived_input_delay import _stub_derived
 from test_post_route_sta_io_delay_clock import _CLOCKS, _DECLARED
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
@@ -294,6 +295,36 @@ def test_map_bound_applies_on_every_interconnect_corner(tmp_path, monkeypatch):
     assert sorted(seen) == sorted(
         (corner, name) for corner in _CORNERS for name in spef.values()
     )
+
+
+def test_derived_input_uses_the_reference_outputs_corner_bound(tmp_path, monkeypatch):
+    inputs = {"d_in": {"after_port": "d_out", "delay_ns": 0.25}}
+    outputs = {"d_out": {"max_ns": _RST}}
+    (tmp_path / "c.sdc").write_text(
+        "create_clock -period 2.0 [get_ports clk]\n"
+        "set_input_delay 0.6 -clock clk [get_ports d_in]\n"
+        "set_output_delay -max 0.2 -clock clk [get_ports d_out]\n",
+        encoding="utf-8",
+    )
+    request_path = _setup_multi_corner_env(
+        tmp_path,
+        monkeypatch,
+        constraints=_constraints(input_delays=inputs, output_delays=outputs),
+        sdc_check={"path": "c.sdc"},
+    )
+    _stub_derived(monkeypatch)
+    report = run_sta(request_path)
+    assert report["io_constraints"]["output_delays"] == outputs
+    drift = report["sdc_drift"]
+    assert drift["mismatches"] == []
+    assert [row["subject"] for row in drift["not_compared"]] == ["d_in"]
+    for corner, bound in _RST.items():
+        script = _sta_script_text(tmp_path, f"sta_top__{corner}.tcl")
+        assert (
+            f"set_output_delay -max {bound} -clock clk {_PORT.format('d_out')}"
+            in script
+        )
+        assert f"set klt_derived_outputs [list [list d_out -max {bound} clk]]" in script
 
 
 def test_entry_clock_keeps_working_beside_a_map_bound(tmp_path, monkeypatch):

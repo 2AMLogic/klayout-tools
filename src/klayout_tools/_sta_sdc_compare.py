@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ._sta_io_delay_clock import entry_bound, entry_clock
+from ._sta_io_delay_clock import entry_after_port, entry_bound, entry_clock
 
 _TOLERANCE = 1e-9
 
@@ -75,6 +75,8 @@ def _compare_sdc_delays(commands, cmd, scalar, per_port, clock_port, clock_ports
             sdc_clock = c["clock"]
             seen[(c["subject"], side, sdc_clock)] = c["value"]
             entry = None if c["subject"] is None else (per_port or {}).get(c["subject"])
+            if entry_after_port(entry):
+                continue  # The reported not_compared entry covers this port.
             if entry is not None:
                 request = entry_bound(entry, side)
             elif c["subject"] in clock_ports:
@@ -116,6 +118,7 @@ def _report_omitted_delay_bounds(commands, cmd, per_port, clock_ports, covered, 
     omitted = [
         (port, side)
         for port, entry in [*secondary, *sorted(entries.items())]
+        if not entry_after_port(entry)
         for side in ("min", "max")
         if (port, side) not in covered and entry_bound(entry, side) is None
     ]

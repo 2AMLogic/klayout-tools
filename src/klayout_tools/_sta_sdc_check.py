@@ -29,6 +29,7 @@ import os
 import re
 from typing import Any
 
+from . import _sta_io_delay_clock as _io_delay_clock
 from . import env_provenance
 from ._sta_clock_uncertainty import uncertainty_clock_names
 from ._sta_io_delay_clock import IoDelayMap
@@ -270,11 +271,9 @@ def sdc_drift_block(
     clock_extras: dict[str, Any] | None = None,
     multicycle: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """The response's ``sdc_drift`` block: file identity + hash, each
-    mismatch, every unchecked command, ``unchecked_supported_count`` (how
-    many of those are a supported command the reader could not read) and
-    ``status`` (``match``/``drift``). ``clock_extras`` names the secondary,
-    virtual and generated clocks the request derates like the primary."""
+    """Compare an SDC file against the request, including uncertainty for
+    each clock in ``clock_extras``. Derived input delays set the status to
+    ``drift`` and are listed under ``not_compared`` (issue #10952)."""
     try:
         with open(sdc_path, "rb") as handle:
             raw = handle.read()
@@ -319,6 +318,7 @@ def sdc_drift_block(
         if mismatch["sdc_value"] is not None
         or mismatch["command"] not in unchecked_commands
     ]
+    not_compared = _io_delay_clock.derived_not_compared(input_delays)
     envelope = env_provenance.repo_relative_path(
         sdc_path, repo_root=env_provenance.find_checkout_root(request_dir)
     )
@@ -332,7 +332,8 @@ def sdc_drift_block(
         "unchecked_supported_count": sum(
             entry["command"] in _SUPPORTED for entry in unchecked
         ),
-        "status": "drift" if mismatches else "match",
+        "status": "drift" if mismatches or not_compared else "match",
+        **({"not_compared": not_compared} if not_compared else {}),
     }
 
 
