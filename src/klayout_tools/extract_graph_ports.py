@@ -313,10 +313,6 @@ class ResistanceGraphCollector:
         if self._enabled:
             self._roles[net].append((name, sheet_res, region, drawn))
 
-    def has_roles(self, net: Any) -> bool:
-        """Whether the requested graph has conductor geometry on this net."""
-        return bool(self._roles.get(net))
-
     def attach(self, entry: dict[str, Any], net: Any, dbu: float) -> None:
         """Add the additive ``resistance_graph`` key to a finished ground entry."""
         if self._enabled:

@@ -879,11 +879,8 @@ def _compute_parasitics(
       output): ``{"net", "net_id", "resistance_ohm", "capacitance_ff",
       "by_layer", "resistance_ohm_top_cell", "capacitance_ff_top_cell",
       "cut_landings", "unlisted_cut_count"}`` for
-      every net with non-zero *raw* (pre-coupling-deduction)
-      ground-eligible geometry -- including a net whose ground capacitance
-      was fully moved to coupling by the correction above (it still needs a
-      star/hub so a coupling ``C`` card has somewhere to attach). A net with
-      no eligible interconnect geometry at all is omitted. ``by_layer``
+      every selected net with measured conductor geometry or cuts. Unknown
+      or zero coefficients and coupling deductions preserve net membership. ``by_layer``
       (issue #1701) is a per-role/per-metal-level breakdown -- see
       :func:`_build_net_by_layer`'s docstring for the shape and the
       sum-equals-total invariant it satisfies.
@@ -1015,7 +1012,6 @@ def _compute_parasitics(
         deduction_um2,
         graph_collector,
         dbu,
-        coupled_pairs,
     )
     unmodelled_overlaps = compute_unmodelled_overlaps(
         state.metal_regions, net_ids, net_names, deck, dbu, drawn
@@ -1090,7 +1086,6 @@ def _build_ground_entries(
     deduction_um2: Mapping[tuple[kdb.Net, int], float],
     graph_collector: ResistanceGraphCollector,
     dbu: float,
-    coupled_pairs: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """Pass 3: the ground list ``_compute_parasitics`` returns -- one entry
     per measured net that passes the inclusion test, sorted by ``(net,
@@ -1100,29 +1095,20 @@ def _build_ground_entries(
     resistance graph was requested, that graph attached
     (:meth:`ResistanceGraphCollector.attach`)."""
     results: list[dict[str, Any]] = []
-    coupled_ids = {
-        pair[key]
-        for pair in coupled_pairs
-        if pair["capacitance_ff"] > 0.0
-        for key in ("net_a_id", "net_b_id")
+    conductor_nets = {
+        net
+        for regions in (*state.metal_regions, *state.role_regions.values())
+        for net in regions
     }
     for net in nets:
-        raw_c_ff, c_ff, metal_c_ff = _finalize_net_ground_c(
-            net, parasitics_deck, state, deduction_um2
-        )
         cuts = state.net_cuts[net]
-        if not any(
-            (
-                raw_c_ff > 0.0,
-                state.base_r_ohm[net] > 0.0,
-                net.cluster_id in coupled_ids,
-                cuts["cut_landings"],
-                cuts["unlisted_cut_count"],
-                graph_collector.has_roles(net),
-            )
+        if net not in conductor_nets and not (
+            cuts["cut_landings"] or cuts["unlisted_cut_count"]
         ):
             continue
-
+        c_ff, metal_c_ff = _finalize_net_ground_c(
+            net, parasitics_deck, state, deduction_um2
+        )
         results.append(
             {
                 # Unescaped identity spelling (issue #1162) -- this feeds

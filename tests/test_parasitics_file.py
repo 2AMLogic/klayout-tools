@@ -150,9 +150,9 @@ def test_via_only_resistance_keeps_the_net(tmp_path, graph):
             rc[key] = 0
     doc["metal_overlaps"] = [0, 0]
     by_net = nets(run_wiring(tmp_path, doc, resistance_graph=graph))
-    # FAR has zero ground R/C, no coupling and no cuts. Its conductor
-    # geometry still belongs in an explicitly requested graph report.
-    assert ("FAR" in by_net) == graph
+    # FAR is an isolated conductor with zero coefficients.
+    assert by_net["FAR"]["capacitance_ff"] == by_net["FAR"]["resistance_ohm"] == 0
+    assert ("resistance_graph" in by_net["FAR"]) == graph
     signal = by_net["S"]
     assert signal["capacitance_ff"] == signal["resistance_ohm"] == 0
     assert signal["cut_landings"][0]["ohm_per_cut"] == 5
@@ -160,6 +160,20 @@ def test_via_only_resistance_keeps_the_net(tmp_path, graph):
         matrix = signal["resistance_graph"]
         assert matrix["status"] == "ok"
         assert matrix["selected_resistance_ohm"] == pytest.approx(5)
+
+
+def test_unknown_sheet_wire_membership_is_independent_of_graph(tmp_path):
+    doc = document()
+    doc["metals"][0] = None
+    plain = nets(run_wiring(tmp_path / "plain", doc))
+    with_graph = nets(run_wiring(tmp_path / "graph", doc, resistance_graph=True))
+    assert set(plain) == set(with_graph) == {"AGR", "B", "FAR", "S", "VIC"}
+    wire = plain["FAR"]
+    assert wire["resistance_ohm"] == wire["capacitance_ff"] == 0
+    assert wire["coupled"] == wire["cut_landings"] == []
+    assert wire["unlisted_cut_count"] == 0
+    assert "resistance_graph" not in wire
+    assert with_graph["FAR"]["resistance_graph"]["status"] == "unsupported"
 
 
 def test_deckless_report_and_netlist_name_the_file(tmp_path):

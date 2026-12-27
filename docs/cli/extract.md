@@ -7418,14 +7418,17 @@ nodes are usually the ones a post-layout resimulation cares about most (DAC
 bottom plates, comparator regeneration nodes) — a supply pin's lumped C is
 comparatively uninteresting.
 
-A net is omitted from `parasitics.nets[]` only when it is the deck's
-substrate/ground net, or when it has genuinely **zero** eligible interconnect
-geometry (e.g. a net whose only poly is a transistor gate, already excluded
-above, and that carries no metal) — not because it lacks a label. That test is
-applied to the net's **pre-coupling** ground capacitance, so which nets appear
-is unchanged by the coupling correction below: a net whose entire area term
-moved to coupling still gets an entry (with `capacitance_ff` possibly `0.0`),
-because its hub still has to exist for the coupling capacitor to attach to.
+Within the selected net scope, `parasitics.nets[]` includes every layout net
+with geometry on a measured conductor role or with a contact or via counted
+in `cut_landings` or `unlisted_cut_count`. The deck's substrate net and its
+isolated substrate references are excluded. A net consisting solely of
+transistor gate poly has no eligible interconnect after gate subtraction.
+
+A wire with zero R/C coefficients, a metal with unknown sheet resistance,
+and a plate whose entire ground area term moved to coupling each retain a
+net entry. Its `capacitance_ff` can be `0.0` even when it is an endpoint of
+a coupling capacitor. Requesting `--resistance-graph` adds graph data to
+the same set of nets.
 
 ### Vertical-overlap coupling capacitance (issue #760)
 
