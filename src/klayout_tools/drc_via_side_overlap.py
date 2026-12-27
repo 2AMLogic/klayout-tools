@@ -99,7 +99,9 @@ def validate_via_side_overlap(rule: Any) -> None:
     ``via_side_overlap_spec`` cannot be applied. Same "fail loudly with the
     rule id" contract as ``drc._validate_derived_layer``, and likewise called
     before any layer-presence shortcut, so a bad declaration fails even on a
-    stream that lacks the rule's layers."""
+    stream that lacks the rule's layers. Also covers
+    ``opposite_pair_cut_dbu``, this module's other rule field."""
+    validate_opposite_pair(rule)
     spec = rule.via_side_overlap_spec
     if spec is None and rule.check != CHECK:
         return
@@ -133,13 +135,30 @@ def via_side_overlap_fields(rule: Any, nominal_dbu_um: float) -> dict[str, Any]:
     return {CHECK: {"trigger_um": round(spec.trigger_dbu * nominal_dbu_um, 9)}}
 
 
+def validate_opposite_pair(rule: Any) -> None:
+    """Reject an ``opposite_pair_cut_dbu`` that cannot be applied, with the
+    same "fail loudly with the rule id" contract as
+    :func:`validate_via_side_overlap`."""
+    cut = rule.opposite_pair_cut_dbu
+    if cut is None:
+        return
+    from .drc import DrcError  # local: `drc` imports this module
+
+    if rule.check != "enclosing_adjacent" or cut <= 0:
+        raise DrcError(
+            f"rule '{rule.id}': opposite_pair_cut_dbu must be positive and is "
+            "only valid on 'enclosing_adjacent' checks"
+        )
+
+
 def _run_enclosing_adjacent_check(
-    region: Any, other_region: Any, d: int
+    region: Any, other_region: Any, rule: Any, dbu_scale: float
 ) -> tuple[Any, Any]:
     """``check="enclosing_adjacent"``: sky130's two-adjacent-edges enclosure
     rules (``via.5a``, ``m2.5``, ``via2.5``, ``via3.5``, #3316).
 
     Mirrors ``sky130A_mr.drc``: the cut edges whose enclosure is below ``d``
+    (``rule.threshold_dbu``, scaled by ``dbu_scale`` to the layout's unit)
     (``enclosing_check(...).second_edges``) are tested for a *corner* --
     two short edges meeting at an angle under 100 degrees -- and every cut
     touching such a corner is a violation. So a cut passes when its short
@@ -148,15 +167,36 @@ def _run_enclosing_adjacent_check(
     all yields no edge pair and is not reported here (the sibling
     ``enclosing`` rule already reports an escape).
 
+    With ``rule.opposite_pair_cut_dbu`` (the cut side) the verdict is ``sky130.lydrc``'s
+    ``licon.7`` instead: a cut passes only when the edge parts *not* short
+    still face each other across the cut somewhere (``projection``). The two
+    forms agree while each side's margin is constant. A conductor that steps
+    along a side separates them either way, so neither substitutes for the
+    other. Only cuts with a short edge are candidates: the source also reports
+    an off-size cut with ample margins, or none of this conductor under it,
+    which is the size rule's finding rather than an enclosure one. An off-size
+    cut with a short edge is reported as the source reports it, since sides
+    farther apart than the cut side never pair.
+
     Returns ``(empty EdgePairs, cuts)``: one polygon per offending cut
     (reported through ``run_drc``'s polygon-term path), not one entry per
     corner, which is the official deck's per-cut counting.
     """
     import klayout.db as kdb
 
+    d = round(rule.threshold_dbu * dbu_scale)
     short_edges = region.enclosing_check(
         other_region, d, metrics=kdb.Metrics.Projection
     ).second_edges()
+    if rule.opposite_pair_cut_dbu is not None:
+        # `width(cut + 1.dbu, projection)`: far enough to pair a cut's own
+        # opposite edges, too near to reach a legally spaced neighbour's.
+        clear_pairs = (other_region.edges() - short_edges).width_check(
+            round(rule.opposite_pair_cut_dbu * dbu_scale) + 1,
+            metrics=kdb.Metrics.Projection,
+        )
+        candidates = other_region.interacting(short_edges)
+        return kdb.EdgePairs(), candidates.not_interacting(clear_pairs.polygons())
     corners = short_edges.width_check(
         1, metrics=kdb.Metrics.Euclidian, ignore_angle=100
     )
