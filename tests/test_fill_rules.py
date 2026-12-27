@@ -1,6 +1,6 @@
 """``klt fill --rules``: each layer's fill layer, spacing, keep-out layers,
-rectangle and alignment grid, and the report (issue #10983). The process is
-invented (``tests/helpers/fill_rules_fixture.py``).
+rectangle and alignment grid, and the report (issue #10983). The process
+is invented (``tests/helpers/fill_rules_fixture.py``).
 """
 
 from __future__ import annotations
