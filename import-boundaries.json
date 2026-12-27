@@ -1636,6 +1636,7 @@
         "klayout_tools.sim_batch_job_lookup",
         "klayout_tools.sim_batch_resume",
         "klayout_tools.sim_batch_resume_map",
+        "klayout_tools.sim_batch_resume_plan",
         "klayout_tools.sim_batch_resume_receipt",
         "klayout_tools.sim_batch_reuse",
         "klayout_tools.sim_batch_resume_status",

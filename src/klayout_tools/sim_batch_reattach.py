@@ -263,7 +263,7 @@ def _try_reattach_job(
     *,
     job_id: str,
     resubmit_what: str = "the request",
-    admit_replacement: Callable[[], None] | None = None,
+    admit_replacement: Callable[[bool], None] | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None] | None:
     """Re-attach to a recorded job (issue #3300), or ``None`` when the caller
     should submit it afresh: the job was never submitted, its outputs cannot
@@ -277,10 +277,15 @@ def _try_reattach_job(
     ``resubmit_what`` names what gets submitted again in the stderr notice
     (``"that shard"`` for a fleet shard, ``"the request"`` for the single-job
     path, issue #5459).
+
+    ``admit_replacement`` may refuse the fresh submission by raising. It is told
+    whether a later ``--resume`` would find the job gone or finished, which one
+    that only stayed ``interrupted`` is not.
     """
     from .sim_batch import BATCH_UNKNOWN_JOB_CODE
 
     message: str | None
+    replannable = True
     try:
         result = attach()
     except BatchError as exc:
@@ -295,8 +300,13 @@ def _try_reattach_job(
         message = _reattach_replacement_reason(result, job_id)
         if message is None:
             return result
+        replannable = not any(
+            diagnostic.get("code") == "batch_job_interrupted"
+            for corner in result[0]
+            for diagnostic in corner.get("diagnostics") or []
+        )
     if admit_replacement is not None:
-        admit_replacement()
+        admit_replacement(replannable)
     sim_batch_observer.report_replaced_job(job_id)
     print_diagnostic(f"klt sim: notice: {message}; submitting {resubmit_what} again")
     return None

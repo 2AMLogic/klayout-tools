@@ -1,13 +1,13 @@
 """What a fleet run and ``--resume`` record on, and read back from, the retained
-shard map (``batch-shards.json``, issues #3896 and #10613), and how a resumed
-dispatch groups and sizes its jobs. Split out of :mod:`sim_batch`,
-:mod:`sim_batch_resume` and :mod:`sim_batch_shard_map`, which import these under
-the same names, to keep those modules under their file-size ceilings."""
+shard map (``batch-shards.json``, issues #3896 and #10613). Split out of
+:mod:`sim_batch`, :mod:`sim_batch_resume` and :mod:`sim_batch_shard_map`, which
+import these under the same names, to keep those modules under their file-size
+ceilings. How a resumed dispatch groups and sizes its jobs is in
+:mod:`sim_batch_resume_plan`."""
 
 from __future__ import annotations
 
 import json
-import math
 import os
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 from . import sim_batch_pdk
 from .sim_batch_launch_fields import set_shared_selection
 from .sim_batch_launch_seen import publish_shard_map
+from .sim_batch_resume_plan import _missing_groups, kept_groups
 from .sim_errors import SimError
 from .sim_remote import _lost_shard_corner
 
@@ -119,157 +120,6 @@ def reattach_entry(
     return entry if entry["units_sha256"] == _units_digest(points) else None
 
 
-def kept_groups(
-    prior: dict[str, dict[str, Any]],
-    probed: dict[str, Any],
-    corner_points: list[Any],
-    missing_jobs: frozenset[str] = frozenset(),
-) -> tuple[list[list[Any]], list[Any]]:
-    """Keep groups whose existing jobs may still be running."""
-    from . import sim_batch_shard_map as shard_map
-
-    kept: list[list[Any]] = []
-    taken: set[str] = set()
-    by_id = {point.corner_id: point for point in corner_points}
-    for key in sorted(prior, key=int):
-        entry = prior[key]
-        if entry["job_id"] in missing_jobs or not shard_map.attached(entry, probed):
-            continue
-        points = shard_map._entry_points(entry, by_id, taken)
-        if points:
-            kept.append(points)
-            taken.update(point.corner_id for point in points)
-    return kept, [point for point in corner_points if point.corner_id not in taken]
-
-
-def _missing_groups(
-    manifest: _ShardManifest, points: list[Any], max_units: int | None = None
-) -> tuple[list[list[Any]], list[Any]]:
-    """Fit a missing job's outstanding units into one replacement when possible."""
-    from .sim_batch_shard_map import recorded_units
-
-    groups: list[list[Any]] = []
-    by_id = {point.corner_id: point for point in points}
-    for key in sorted(manifest.prior, key=int):
-        entry = manifest.prior[key]
-        if entry["job_id"] not in manifest.missing_jobs:
-            continue
-        units = dict.fromkeys(
-            unit for unit in recorded_units(entry) or () if unit in by_id
-        )
-        if units and (max_units is None or len(units) <= max_units):
-            groups.append([by_id.pop(unit) for unit in units])
-    return groups, list(by_id.values())
-
-
-def _new_job_limits(
-    config: BatchConfig, unit_count: int, timeout_s: float
-) -> tuple[int | None, int | None]:
-    """The most units one new job may hold within both the whole-job ceiling
-    and ``max_units_per_job``, and the size an opted-in split cuts to (as
-    ``sim_batch._plan_job_split`` does). ``None`` where nothing bounds it."""
-    from . import sim_batch
-
-    per_job = sim_batch.assess_job_ceiling(
-        unit_count=unit_count, per_unit_timeout_s=timeout_s, config=config
-    )["max_units_per_job"]
-    cap = config.max_units_per_job
-    most = min((n for n in (cap, per_job) if n), default=None)
-    split = cap is not None or config.job_ceiling_check == "split"
-    return most, (cap or per_job or None) if split else None
-
-
-def _assess_resumed_jobs(
-    config: BatchConfig,
-    shards: list[list[Any]],
-    new: list[list[Any]],
-    timeout_s: float,
-    job_ceiling: dict[str, Any] | None,
-) -> None:
-    """Validate and report the largest fresh contract and actual dispatch size."""
-    from . import sim_batch
-
-    if not new:
-        return
-    assessment = sim_batch.assess_job_ceiling(
-        unit_count=max(map(len, new)), per_unit_timeout_s=timeout_s, config=config
-    )
-    # A stated ``batch.job_timeout_s`` bounds every job alike: already assessed.
-    if "job_unit_count" not in assessment:
-        return
-    if job_ceiling is not None and (
-        assessment["job_bound_s"] == job_ceiling["job_bound_s"]
-    ):
-        return  # The caller already announced the same bound and policy result.
-    if "warning" in assessment:
-        per_job = assessment["max_units_per_job"]
-        remedy = "a single unit does not fit: lower options.timeout_s"
-        if per_job:
-            # A shard still running keeps one of the hosts, and the plan is
-            # assessed over every outstanding unit.
-            hosts = max(
-                len(shards) - len(new) + math.ceil(sum(map(len, new)) / per_job),
-                math.ceil(sum(map(len, shards)) / per_job),
-            )
-            remedy = (
-                f"set remote.hosts to at least {hosts}, or --resume again once "
-                "the running shards finish"
-            )
-        assessment["warning"] = (
-            f"--resume would submit a job of {assessment['job_unit_count']} units "
-            f"bounded at {assessment['job_bound_s']:g}s, over the fleet's whole-job "
-            f"ceiling of {assessment['max_job_seconds']:g}s (max_job_seconds from "
-            f"{config.max_job_seconds_source}); {remedy}"
-        )
-        sim_batch._enforce_job_ceiling(assessment)
-    if job_ceiling is None:
-        return
-    job_ceiling.pop("warning", None)
-    for key in ("job_unit_count", "job_bound_s", "exceeds_ceiling", "warning"):
-        if key in assessment:
-            job_ceiling[key] = assessment[key]
-
-
-def resumed_shards(
-    manifest: _ShardManifest,
-    corner_points: list[Any],
-    hosts: int,
-    config: BatchConfig | None = None,
-    timeout_s: float = 0.0,
-    job_ceiling: dict[str, Any] | None = None,
-) -> list[list[Any]]:
-    """Reserve the running groups first, then plan fresh jobs in the free slots.
-
-    Keep each missing shard together when the available slots and job limits
-    allow it. Otherwise balance all fresh units, adding slots only for an
-    opted-in split (or the one job needed alongside a fully occupied fleet)."""
-    from . import sim_batch
-
-    most, cut = (None, None)
-    if config is not None:
-        most, cut = _new_job_limits(config, len(corner_points), timeout_s)
-    kept, fresh = kept_groups(
-        manifest.prior, manifest.probed, corner_points, manifest.missing_jobs
-    )
-    free = max(1, hosts - len(kept))
-    if cut:
-        free = max(free, math.ceil(len(fresh) / cut))
-    replacements, rest = _missing_groups(manifest, fresh, most)
-    needed = math.ceil(len(rest) / most) if most else int(bool(rest))
-    if len(replacements) + needed > free:
-        replacements, rest = [], fresh
-    slots = free - len(replacements)
-    split = sim_batch._shard_corner_points(rest, min(slots, len(rest))) if rest else []
-    new = [*replacements, *split]
-    shards = [*kept, *new]
-    if config is not None:
-        _assess_resumed_jobs(config, shards, new, timeout_s, job_ceiling)
-    if job_ceiling is not None:
-        job_ceiling.update(split=len(shards) > 1, effective_hosts=len(shards))
-    manifest.hosts = len(shards)
-    return shards
-
-
 def fleet_launch_environment(
     config: BatchConfig,
     environment: dict[str, Any] | None,
@@ -292,34 +142,6 @@ def fleet_launch_environment(
             include_concurrency=True, shards=report.get("fleet", []) if resume else None
         ),
     }
-
-
-def check_late_replacement(
-    config: BatchConfig, job_id: str, unit_count: int, timeout_s: float
-) -> None:
-    """Keep a job that becomes unrecoverable after planning within today's limits."""
-    from . import sim_batch
-
-    cap = config.max_units_per_job
-    if cap is not None:
-        if unit_count <= cap:
-            return
-        reason = f"its {unit_count} units exceed max_units_per_job ({cap})"
-    elif config.job_ceiling_check in ("enforce", "split"):
-        assessment = sim_batch.assess_job_ceiling(
-            unit_count=unit_count, per_unit_timeout_s=timeout_s, config=config
-        )
-        if not assessment["exceeds_ceiling"]:
-            return
-        reason = (
-            f"its {assessment['job_bound_s']:g}s bound exceeds the whole-job ceiling"
-        )
-    else:
-        return
-    raise sim_batch.BatchError(
-        f"cannot replace shard job {job_id} after planning: {reason}; "
-        "rerun with --resume to plan replacements under the current limits"
-    )
 
 
 def held_corners(

@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from . import sim_batch
-from .sim_batch_resume_map import kept_groups, resumed_shards  # noqa: F401
+from .sim_batch_resume_plan import kept_groups, resumed_shards  # noqa: F401
 
 #: Top-level key the ``--resume`` harvest writes (issue #10613): what its
 #: probe read of each launched shard's ``status.json`` -- the state, or
@@ -453,7 +453,7 @@ def fleet_shards(
     """The shards a batch fleet run dispatches -- or, for ``--attach``, reads
     from the shard map (:func:`recorded_shards`); a ``--resume`` that found a
     retained map keeps the shards still attached to their jobs (issue #10613)
-    and sizes the rest (:func:`~.sim_batch_resume_map.resumed_shards`)."""
+    and sizes the rest (:func:`~.sim_batch_resume_plan.resumed_shards`)."""
     if attach_only and manifest is not None:
         return recorded_shards(manifest.prior, corner_points, hosts)
     if manifest is not None and manifest.prior:

@@ -13,6 +13,7 @@ import pytest
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
+from klayout_tools import sim_batch_resume_plan as sbrp
 from klayout_tools import sim_batch_shard_map as sbm
 from test_sim_batch import _config, _launches
 from test_sim_batch_resume_running_shard import UNREADABLE, _abandoned, _Fleet, _unit
@@ -105,12 +106,12 @@ def test_missing_shard_with_no_status_is_sized_before_submission(
 
 
 @pytest.mark.usefixtures("bare_name_ngspice_resolution")
-@pytest.mark.parametrize("limit", ["enforce", "split", "unit-cap"])
+@pytest.mark.parametrize("limit", ["warn", "enforce", "split", "unit-cap"])
 def test_a_late_404_cannot_submit_a_job_over_the_current_limits(
     tmp_path, monkeypatch, limit
 ):
     fleet, missing, _, bounds = _abandoned_pair(
-        tmp_path, monkeypatch, check=limit if limit != "unit-cap" else None
+        tmp_path, monkeypatch, check=None if limit == "unit-cap" else limit
     )
     job = missing["job_id"]
     fleet.scripts[job] = ["running", "done"]
@@ -248,6 +249,8 @@ def test_warn_reports_the_bound_of_a_job_larger_than_planned(tmp_path, monkeypat
     assert shards() == [points[:1], points[1:]]
     assert (ceiling["job_unit_count"], ceiling["job_bound_s"]) == (3, 480)
     assert ceiling["exceeds_ceiling"] is True
+    assert ceiling["recommended_hosts"] == 3
+    assert "set remote.hosts to at least 3" in ceiling["warning"]
     assert "--resume would submit a job of 3 units" in ceiling["warning"]
 
 
@@ -334,3 +337,100 @@ def test_every_lost_shard_keeps_its_fleet_slot_across_harvest_and_dispatch(
     }
     assert [c["status"] for c in fleet.run(resume=True)["corners"]] == ["pass"] * 6
     assert len(_launches(fleet.runner)) == 3
+
+
+@pytest.mark.usefixtures("bare_name_ngspice_resolution")
+def test_a_held_running_job_keeps_its_host_slot(tmp_path, monkeypatch):
+    """The harvest cannot look the job up, then reads it ``running``: it holds
+    one of the two hosts, so the two missing shards share the other."""
+    fleet = _Fleet(tmp_path, monkeypatch, units=6, hosts=3)
+    _abandoned(fleet)
+    held, *gone = fleet.read_map()["shards"]
+    fleet.scripts[held["job_id"]] = [UNREADABLE] * 3 + ["running"]
+    fleet.runner.queue(
+        f"{held['job_id']}/job.json",
+        fake_completed(returncode=254, stderr=_THROTTLED),
+    )
+    fleet.absent.update(entry["job_id"] for entry in gone)
+    bounds = _uploaded_bounds(monkeypatch)
+    fleet.hosts = 2
+
+    report = fleet.run(resume=True)
+
+    assert fleet.submitted[3:] == [[_unit(index) for index in range(2, 6)]]
+    assert bounds == [600]
+    assert _assessed(report) == (4, 600)
+    assert [c["status"] for c in report["corners"]] == ["error"] * 2 + ["pass"] * 4
+
+    fleet.scripts.clear()
+    assert [c["status"] for c in fleet.run(resume=True)["corners"]] == ["pass"] * 6
+    assert len(_launches(fleet.runner)) == 4
+
+
+@pytest.mark.usefixtures("bare_name_ngspice_resolution")
+def test_late_404s_stay_within_the_hosts_of_the_resume(tmp_path, monkeypatch):
+    """Three jobs read ``running`` and are gone at dispatch, under two hosts:
+    one job each would be three, so the next resume regroups them."""
+    fleet = _Fleet(tmp_path, monkeypatch, units=6, hosts=3)
+    _abandoned(fleet)
+    for entry in fleet.read_map()["shards"]:
+        fleet.absent.add(entry["job_id"])
+        fleet.scripts[entry["job_id"]] = ["running", "done"]
+    bounds = _uploaded_bounds(monkeypatch)
+    fleet.hosts = 2
+
+    report = fleet.run(resume=True)
+
+    assert bounds == []
+    assert len(_launches(fleet.runner)) == 3
+    for corner in report["corners"]:
+        (diagnostic,) = corner["diagnostics"]
+        assert "after planning" in diagnostic["message"]
+        assert "remote.hosts" in diagnostic["message"]
+
+    fleet.scripts.clear()
+    report = fleet.run(resume=True)
+
+    assert [c["status"] for c in report["corners"]] == ["pass"] * 6
+    assert bounds == [480, 480]
+    assert len(_launches(fleet.runner)) == 5
+
+
+@pytest.mark.usefixtures("bare_name_ngspice_resolution")
+def test_an_admitted_late_replacement_is_the_reported_bound(tmp_path, monkeypatch):
+    fleet, missing, _, bounds = _abandoned_pair(tmp_path, monkeypatch)
+    fleet.scripts[missing["job_id"]] = ["running", "done"]
+
+    report = fleet.run(resume=True)
+
+    assert fleet.submitted[2:] == [missing["units"]]
+    assert bounds == [360]
+    assert _assessed(report) == (2, 360)
+
+
+@pytest.mark.parametrize("check", ["warn", "enforce"])
+def test_an_interrupted_job_is_not_left_for_a_plan_that_would_keep_it(
+    tmp_path, monkeypatch, capsys, check
+):
+    """A later resume keeps an ``interrupted`` job again, so deferring its
+    replacement would never end: only ``enforce`` refuses it."""
+    monkeypatch.setenv("KLT_BATCH_MAX_JOB_SECONDS", "300")
+    report = {"job_unit_count": 1, "job_bound_s": 240.0, "exceeds_ceiling": False}
+    late = sbrp.LateReplacements(
+        _config(tmp_path, job_ceiling_check=check, max_job_seconds=300),
+        120.0,
+        kept=frozenset({"job"}),
+        over_hosts=True,
+        job_ceiling=report,
+    )
+
+    if check == "enforce":
+        with pytest.raises(sb.BatchError, match="whole-job ceiling"):
+            late.admit("job", 2, replannable=False)
+        assert report["job_unit_count"] == 1
+        return
+    late.admit("job", 2, replannable=False)
+
+    assert (report["job_unit_count"], report["job_bound_s"]) == (2, 360)
+    assert report["exceeds_ceiling"] is True
+    assert report["warning"] in capsys.readouterr().err

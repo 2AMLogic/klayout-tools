@@ -186,13 +186,13 @@ from .sim_batch_resume_map import (
     _mark_collected,
     _mark_resumed,
     _mark_unstarted_waited,
-    check_late_replacement,
     fleet_launch_environment,
     open_shard_manifest,
     read_shard_map,
     reattach_entry,
     resumes_a_recorded_shard,
 )
+from .sim_batch_resume_plan import LateReplacements
 from .sim_batch_runner_version import (
     FleetVersionRefusal,
     ShardHeldBack,
@@ -2173,6 +2173,8 @@ class _ShardManifest:
         #: What ``--resume``'s harvest read of each job (#10613), else empty.
         self.probed = dict(probed) if isinstance(probed, dict) else {}
         self.missing_jobs = missing_jobs
+        #: Admits a replacement decided after the dispatch was planned (#10605).
+        self.late = LateReplacements()
         #: This run's PDK requirement is not the host's own stamp, so a job it
         #: mints drops the map's ``pdk_requirement`` (issue #10900).
         self.pinned_launches = False
@@ -3273,7 +3275,7 @@ class _BatchFleetRun:
         manifest = self.manifest
         prior = reattach_entry(manifest, index, shard_points)
         job_id = None if manifest is None else manifest.planned_job_id(index)
-        if prior is not None:
+        if manifest is not None and prior is not None:
             prior_job = str(prior["job_id"])
             result = _try_reattach_job(
                 lambda: self._run_job(
@@ -3290,11 +3292,7 @@ class _BatchFleetRun:
                 job_id=prior_job,
                 resubmit_what="that shard",
                 admit_replacement=partial(
-                    check_late_replacement,
-                    self.config,
-                    prior_job,
-                    len(shard_points),
-                    self.timeout_s,
+                    manifest.late.admit, prior_job, len(shard_points)
                 ),
             )
             if result is not None:
