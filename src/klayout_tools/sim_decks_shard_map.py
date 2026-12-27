@@ -23,6 +23,9 @@ SHARD_MAP_UNWRITABLE_CODE = "batch_shard_manifest_unwritable"
 #: Shard-map key holding the deck ids of every shard, in shard order.
 SLICES_KEY = "deck_slices"
 
+#: Set on maps whose reservations are recovered through blocking resume.
+BLOCKING_RUN_KEY = "blocking_run"
+
 #: Entry keys of the launch facts a submit records for a shard (issue
 #: #10200): the capacity wait its launch observed and its own ceiling
 #: assessment. A map written before it records neither.

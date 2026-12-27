@@ -17,7 +17,7 @@ from . import (
     sim_decks_shard_map,
 )
 from ._broken_pipe import print_diagnostic
-from .sim_decks_shard_map import SLICES_KEY
+from .sim_decks_shard_map import BLOCKING_RUN_KEY, SLICES_KEY
 from .sim_errors import SimError
 from .sim_request_overrides import _with_capacity_retries_override
 
@@ -292,6 +292,7 @@ def prepare(
             **sim_batch_shards.shard_map_request_fields(request),
             "mode": sim_decks.DECK_MODE,
             SLICES_KEY: map_groups,
+            BLOCKING_RUN_KEY: True,
         },
     )
     if recorded:

@@ -368,6 +368,17 @@ the one number that includes pre-run queue time, it is classified `queue`
 rather than `compute`, and a queue breach never fails the build — so there is
 nothing for a rolling baseline to protect against there.
 
+### Test legs outside the merge queue
+
+The rolling baseline reads `merge_group` runs, and the test matrix has a
+different shape per event (#9369, #11405). Two kinds of leg therefore have no
+rolling history and stay on their committed ceilings: `Tests (Python 3.12,
+shard k/2)`, which only pull requests run (the merge group splits 3.12 in
+four), and the unsharded `Tests (Python 3.1x)` legs of the daily run. Those
+rows *are* the gate for those legs, so re-derive them when the suite's cost
+changes materially. The rolling *total* compares a pull request with a merge
+group, which does about twice the work, so it is loose on pull requests.
+
 ### Where the history comes from
 
 **Live `gh api` reads at check time** — this was #2615's main open design

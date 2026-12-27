@@ -112,6 +112,10 @@ def _resume_document(request: dict[str, Any], path: str) -> dict[str, Any]:
             code=SHARD_MAP_EXISTS_CODE,
         )
     doc = sim_decks_shard_map.load(request, path, action="--submit-only")
+    if doc.get(sim_decks_shard_map.BLOCKING_RUN_KEY) is True:
+        raise _mismatch(
+            path, "the map records a blocking run. Recover it with --resume"
+        )
     digest = sim_batch_shards.request_sha256(request)
     if doc.get("mode") != sim_decks.DECK_MODE:
         raise _mismatch(path, "the map does not record a deck-list submission")
@@ -248,6 +252,32 @@ def _verify_location(
         raise _mismatch(path, reason)
 
 
+def _verify_inputs(
+    prepared: list[_Slice],
+    manifest: sim_decks_shard_map.DeckShardManifest,
+    staging: str,
+) -> dict[int, str]:
+    """Check every shard before looking up jobs. The request digest covers
+    file paths, so even a collected job can belong to an earlier edit."""
+    roots = {}
+    for item in prepared:
+        expected = manifest.prior[str(item.index)].get("inputs_sha256")
+        if not expected:
+            raise _mismatch(
+                manifest.path,
+                f"cannot verify the staged inputs for shard {item.index} "
+                "(missing inputs_sha256)",
+            )
+        roots[item.index], digest = sim_decks_shard_map.stage_inputs(
+            item.spec, item.index, staging
+        )
+        if digest != expected:
+            raise _mismatch(
+                manifest.path, f"staged inputs for shard {item.index} have changed"
+            )
+    return roots
+
+
 def _record(
     request: dict[str, Any],
     prepared: list[_Slice],
@@ -255,7 +285,7 @@ def _record(
     document: dict[str, Any] | None,
     staging: str,
 ) -> tuple[sim_decks_shard_map.DeckShardManifest, dict[int, str]]:
-    """Verify every pending upload before allowing any shard to launch."""
+    """Record a new plan or verify the entire recorded plan before dispatch."""
     try:
         location = sim_decks_shard_map.job_location(prepared[0].config)
         if any(
@@ -266,6 +296,7 @@ def _record(
         if document is None:
             return _new_plan(request, prepared, path, location, staging)
         manifest = sim_decks_shard_map.DeckShardManifest.from_document(path, document)
+        roots = _verify_inputs(prepared, manifest, staging)
         _verify_location(request, document, prepared[0].config, path)
         uploads = {}
         for item in prepared:
@@ -273,13 +304,7 @@ def _record(
             if entry["state"] == "pending" and not sim_batch.job_exists(
                 item.config, entry["job_id"]
             ):
-                uploads[item.index], digest = sim_decks_shard_map.stage_inputs(
-                    item.spec, item.index, staging
-                )
-                if digest != entry.get("inputs_sha256"):
-                    raise _mismatch(
-                        path, f"cannot verify the staged inputs for shard {item.index}"
-                    )
+                uploads[item.index] = roots[item.index]
         if any(e["state"] in ("pending", "submitted") for e in manifest.prior.values()):
             manifest.flush()
         return manifest, uploads
