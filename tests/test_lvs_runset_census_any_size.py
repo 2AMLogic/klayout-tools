@@ -104,6 +104,44 @@ def test_parallel_mos_cards_of_any_width_fold(tmp_path, second, deck_vars, expec
     assert counts == {"NMOD": expected}
 
 
+@pytest.mark.parametrize("deck_name", ["sg13g2.lvs", "sg13cmos5l.lvs"])
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        ("", "rfmode=0.0", 1),
+        ("rfmode=1", "RFMODE=1e0", 1),
+        ("rfmode=0", "rfmode=1 ; rfmode=0", 2),
+        ("rfmode={ 0 + 0 }", "rfmode={ 1 + 0 }", 2),
+        ("rfmode=1", "rfmode={ 1 + 0 }", 1),
+        ("rfmode={missing}", "rfmode={missing}", 2),
+        ("rfmode={1/0}", "rfmode={1/0}", 2),
+    ],
+)
+def test_parallel_mos_use_evaluated_rfmode(
+    tmp_path, deck_name, first, second, expected
+):
+    cards = (
+        f"M1 d g s b nmod w=1u l=0.13u {first}\nM2 s g d b nmod w=2u l=0.13u {second}\n"
+    )
+
+    assert _census_of(tmp_path, cards, deck_name) == {"NMOD": expected}
+
+
+def test_mos_modes_are_scoped_to_each_circuit(tmp_path):
+    cards = (
+        ".subckt first d g s b\n"
+        "M1 d g s b nmod w=1u l=0.13u rfmode=1\n"
+        "M2 s g d b nmod w=2u l=0.13u rfmode=0\n"
+        ".ends\n"
+        ".subckt second d g s b\n"
+        "M1 d g s b nmod w=1u l=0.13u\n"
+        "M2 s g d b nmod w=2u l=0.13u rfmode=0.0\n"
+        ".ends\n"
+    )
+
+    assert _census_of(tmp_path, cards) == {"NMOD": 3}
+
+
 def test_mos_cards_of_two_models_or_another_deck_stay_apart(tmp_path):
     two_models = _MOS_1 + "M2 d g s b pmod w=1u l=0.13u\n"
     two_widths = _MOS_1 + "M2 d g s b nmod w=2u l=0.13u\n"

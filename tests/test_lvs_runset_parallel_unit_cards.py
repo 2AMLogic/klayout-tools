@@ -225,6 +225,19 @@ def test_taps_and_mos_of_different_size_account_for_one_device(
     assert unrecognised_device_gaps(report) == []
 
 
+def test_explicit_zero_rfmode_matches_omitted_mode(pdk_lvs, tmp_path):
+    gds = _parallel_pairs_gds(tmp_path / "top.gds")
+    mos = _MOS.replace("w=2u l=0.13u", "w=2u l=0.13u rfmode=0.0")
+    spice = f".SUBCKT top a g d s sub!\n{_TAPS}{mos}.ENDS\n"
+
+    report = _lvs(pdk_lvs, tmp_path, gds, spice, top="top")
+
+    assert report["status"] == "match"
+    assert report["device_census"]["reference"]["sg13_lv_nmos"] == 1
+    assert report["device_census"]["reference_source"]["SG13_LV_NMOS"] == 1
+    assert unrecognised_device_gaps(report) == []
+
+
 def test_taps_with_reversed_nets_are_not_combined(pdk_lvs, tmp_path):
     """``TIE`` to ``TIE`` only: the runset keeps a reversed pair apart, so the
     source census must too."""

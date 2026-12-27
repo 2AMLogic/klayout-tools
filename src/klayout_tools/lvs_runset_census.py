@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ._c_stdout import read_netlist
 from .coverage import build_check_coverage
@@ -16,7 +16,11 @@ from .lvs_runset_sg13g2_cards import sg13g2_model_name as _device_class_key
 if TYPE_CHECKING:
     import klayout.db as kdb
 
-_CardSignature = tuple[str, tuple[str, ...]]
+
+class _CardSignature(NamedTuple):
+    element: str
+    tokens: tuple[str, ...]
+    rfmode: float | None
 
 
 def _class_census(
@@ -76,6 +80,7 @@ def _deck_combines_reference_devices(
 
 def _card_signatures(
     reference_path: str,
+    mos_modes: dict[tuple[str, str], float],
 ) -> dict[tuple[str, str], _CardSignature | None]:
     """Map each ``(circuit, card name)`` to the card's element letter
     and its sorted, lower-cased ``key=value`` tokens. Store ``None``
@@ -116,20 +121,22 @@ def _card_signatures(
             # ``w = 1u`` is one token, as it is to the reader.
             words = re.sub(r"\s*=\s*", "=", line).split()
             tokens = tuple(sorted(w.lower() for w in words[1:] if "=" in w))
-            cards[key] = None if key in cards else (head[0].upper(), tokens)
+            signature = _CardSignature(head[0].upper(), tokens, mos_modes.get(key))
+            cards[key] = None if key in cards else signature
     return cards
 
 
 def _mos_unit_key(
-    model: str, device: Any, nets: list[str], tokens: tuple[str, ...]
-) -> tuple[Any, ...]:
+    model: str, device: Any, nets: list[str], rfmode: float | None
+) -> tuple[Any, ...] | None:
     """The key of an ``M`` card, whose class the deck's reader leaves on
     KLayout's own MOS4 combiner: it merges any ``W`` (and source/drain areas)
     given equal ``L``, the same gate and bulk nets and the same source and
     drain nets in either order. A different ``rfmode`` (absent reads ``0``)
     keeps cards apart too (issue #11149)."""
+    if rfmode is None:
+        return None
     source, gate, drain, bulk = nets
-    rfmode = next((t for t in tokens if t.startswith("rfmode=")), "rfmode=0")
     length = round(device.parameter("L"), 6)
     return (model, gate, bulk, tuple(sorted((source, drain))), length, rfmode)
 
@@ -159,7 +166,7 @@ def _parallel_unit_key(
     card = cards.get((device.circuit().name, str(device.name or "").upper()))
     if card is None:
         return None
-    element, tokens = card
+    element = card.element
     device_class = device.device_class()
     terminals = device_class.terminal_definitions()
     if type(device_class) is kdb.DeviceClass and not (
@@ -175,7 +182,7 @@ def _parallel_unit_key(
         nets.append(net.expanded_name())
     model = _device_class_key(device_class.name)
     if element == "M" and isinstance(device_class, kdb.DeviceClassMOS4Transistor):
-        return _mos_unit_key(model, device, nets, tokens)
+        return _mos_unit_key(model, device, nets, card.rfmode)
     if element == "R" and len(nets) == 2 and "TAP" in model:
         return (model, tuple(nets)) if parallel_res else None
     symmetric = (
@@ -189,7 +196,7 @@ def _parallel_unit_key(
         device.parameter(definition.id())
         for definition in device_class.parameter_definitions()
     )
-    return (device_class.name, tuple(nets), parameters, tokens)
+    return (device_class.name, tuple(nets), parameters, card.tokens)
 
 
 def _count_devices(
@@ -275,13 +282,16 @@ def _reference_source_census(
     from .lvs_runset_reference import is_sg13g2_runset, reference_spice_reader
 
     netlist = kdb.Netlist()
+    fold = _deck_combines_reference_devices(deck_file, deck_vars)
+    mos_modes: dict[tuple[str, str], float] = {}
     try:
-        reader = reference_spice_reader(deck_file, card_names=True)
+        reader = reference_spice_reader(
+            deck_file, card_names=True, mos_modes=mos_modes if fold else None
+        )
         read_netlist(netlist, reference_path, reader)
     except Exception:
         return None
-    fold = _deck_combines_reference_devices(deck_file, deck_vars)
-    cards = _card_signatures(reference_path) if fold else None
+    cards = _card_signatures(reference_path, mos_modes) if fold else None
     parallel_res = not _deck_flag(deck_vars, "no_parallel_res")
     device_list = _deck_device_list(deck_file)
     class_key = _device_class_key if is_sg13g2_runset(deck_file) else str.upper

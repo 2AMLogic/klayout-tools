@@ -1189,8 +1189,9 @@ a compared circuit, say) still yields `mismatch`, and a run with a
   options say.
   Two kinds of card also count once at different sizes (issue #11149):
   - **MOS** (`M` cards): same model, gate and bulk nets, source and drain
-    nets in either order, equal `L` and equal `rfmode` (absent reads `0`),
-    whatever `W` is.
+    nets in either order, equal `L` and equal `rfmode`, whatever `W` is.
+    The census uses the SPICE reader's evaluated mode. An omitted mode
+    defaults to `0`. Cards with an unresolved or non-finite mode count separately.
   - **Taps** (two-node `R` cards whose model contains `tap`, such as `ptap1`
     and `ntap1`): same model and the same nets *in card order*, whatever
     `w`/`l` or `A`/`P` are. With `deck_vars.no_parallel_res` set to `true`

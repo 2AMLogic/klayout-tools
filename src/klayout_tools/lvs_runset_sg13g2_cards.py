@@ -59,6 +59,7 @@ from the generic conversion as well (issue #8983)."""
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -252,7 +253,9 @@ def with_esd_clamps(
     return _EsdClamps
 
 
-def with_card_names(delegate: Any) -> Any:
+def with_card_names(
+    delegate: Any, mos_modes: dict[tuple[str, str], float] | None = None
+) -> Any:
     """``delegate`` (a ``NetlistSpiceReaderDelegate`` class) extended to name
     each device after its whole card, element letter included: KLayout drops
     the letter, so ``M1`` and ``C1`` would both be ``1`` to the source census's
@@ -271,6 +274,10 @@ def with_card_names(delegate: Any) -> Any:
             params: dict[str, Any],
         ) -> bool:
             card = element + name
+            if mos_modes is not None and element == "M":
+                mode = params.get("RFMODE", 0.0)
+                if isinstance(mode, (int, float)) and math.isfinite(mode):
+                    mos_modes[circuit.name, card.upper()] = mode
             return super().element(circuit, element, card, model, value, nets, params)
 
     return _CardNames
