@@ -158,12 +158,18 @@ def assess_deck_list(
     )
     sim_batch._assess_deck_support(request, config)
     slices = balanced_slices(config, units)
-    # The ceiling and memory policy are common to all slices. The greatest
-    # bound decides the result. A stated timeout gives every slice the same bound.
+    # Ceiling and memory policy are common to all slices. Match the receipt:
+    # take the first slice with the greatest job_bound_s. Adding startup slack
+    # can make different serial sums tie, and a stated timeout ties every slice.
     largest = (
         slices[0]
         if config.job_timeout_s is not None
-        else max(slices, key=sim_batch_plan.deck_serial_worst_s)
+        else max(
+            slices,
+            key=lambda chunk: sim_batch.default_batch_job_timeout_s(
+                1, sim_batch_plan.deck_serial_worst_s(chunk)
+            ),
+        )
     )
     return config, sim_batch_plan.plan_deck_job(
         config,

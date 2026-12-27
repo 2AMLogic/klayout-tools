@@ -99,7 +99,10 @@ def _assessed_timeouts(request: dict, timeouts: list[float]) -> list[float]:
     largest = (
         slices[0]
         if config.job_timeout_s is not None
-        else max(slices, key=sim_batch_plan.deck_serial_worst_s)
+        else max(
+            slices,
+            key=lambda chunk: sum(unit["timeout_s"] for unit in chunk) + _OVERHEAD_S,
+        )
     )
     return [unit["timeout_s"] for unit in largest]
 
@@ -263,6 +266,39 @@ def test_each_shard_describes_its_own_slice(tmp_path, monkeypatch):
         assert fleet.specs[entry["job_id"]].timeout_seconds == serial + _OVERHEAD_S
     assert submitted["shards"][0]["unit_count"] == 2
     assert submitted["job_ceiling"] == shard_map["shards"][0]["job_ceiling"]
+
+
+@pytest.mark.parametrize(
+    ("timeouts", "batch", "bounds", "selected_index"),
+    [
+        pytest.param([11.2, 22.4, 33.6], {}, [153.6, 153.6], 0, id="rounded-tie"),
+        pytest.param([11.2, 22.4, 33.7], {}, [153.6, 153.7], 1, id="later-greatest"),
+        pytest.param(
+            [11.2, 22.4, 44], {"job_timeout_s": 180}, [180, 180], 0, id="stated-tie"
+        ),
+    ],
+)
+def test_split_reports_use_the_same_greatest_bound(
+    tmp_path, monkeypatch, timeouts, batch, bounds, selected_index
+):
+    split_tests._install(monkeypatch, split_tests._MultiFleet())
+    request = _timed(tmp_path, timeouts, max_units_per_job=2, **batch)
+
+    dry_run = _dry_run(tmp_path, request)
+    preflight = sim_batch_plan.preflight_batch_request(
+        str(write_request(tmp_path, request))
+    )
+    submitted = _submit_only(tmp_path, request)
+
+    path = tmp_path / "out" / sim_batch.BATCH_SHARDS_FILENAME
+    shard_map = json.loads(path.read_text())
+    assert shard_map["deck_slices"] == [["d0", "d1"], ["d2"]]
+    ceilings = [entry["job_ceiling"] for entry in shard_map["shards"]]
+    assert [ceiling["job_bound_s"] for ceiling in ceilings] == bounds
+    expected = ceilings[selected_index]
+    assert submitted["job_ceiling"] == expected
+    assert dry_run["job_ceiling"] == expected
+    assert preflight == expected
 
 
 # --------------------------------------------------------------------------- #

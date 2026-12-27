@@ -6083,8 +6083,9 @@ the ceiling is still refused when a cap or `"split"` is in play
 ([#11105](https://github.com/2AMLogic/klayout-tools/issues/11105)). The
 dry-run report keeps its usual `status: "valid"` on success and carries a
 top-level `job_ceiling`:
-the assessment of the planned slice with the greatest bound, in the shape
-the `--submit-only` payload reports
+the assessment of the planned slice with the greatest `job_bound_s`, in the
+shape the `--submit-only` payload reports. Both use the first slice in
+request order when bounds tie
 ([#10488](https://github.com/2AMLogic/klayout-tools/issues/10488)). A
 `--format text` deck dry run prints no `batch plan:` line: the assessment is
 one slice's, and deck slicing is not its `effective_hosts`. With no cap or
@@ -6110,7 +6111,7 @@ shard map's `shards[].job_ceiling` and `remote.shards[].remote.job_ceiling`):
 | --- | --- |
 | `unit_count`, `job_unit_count` | the decks in the assessed job |
 | `per_unit_timeout_s` | the largest `decks[].timeout_s` among them — never the sum, which is no deck's timeout. For decks that all state the same `timeout_s`, that value |
-| `max_units_per_job` | the corner meaning at that count and timeout: under the serial basis `floor((max_job_seconds - 120) / per_unit_timeout_s)`, the decks that fit a job even at the largest budget; under `batch.job_timeout_s`, `unit_count` when the stated bound fits and `0` when it exceeds (`job_unit_count` is then absent, as for corners) |
+| `max_units_per_job` | under the serial basis, the greatest deck count whose bound (`count × per_unit_timeout_s + 120`) fits `max_job_seconds`, or `0` if even one deck at that timeout exceeds the ceiling. Under `batch.job_timeout_s`, `unit_count` when the stated bound fits and `0` when it exceeds (`job_unit_count` is then absent, as for corners) |
 | `job_bound_s` | unchanged: `sum(decks[].timeout_s)` + 120, the decks one after another — so for mixed timeouts it can be less than `unit_count x per_unit_timeout_s + 120` — or the stated `batch.job_timeout_s` |
 
 For example, 45 decks at `timeout_s: 60` under the default 3600 s ceiling report
