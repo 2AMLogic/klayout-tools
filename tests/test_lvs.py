@@ -2018,15 +2018,12 @@ def test_parameter_tolerance_absorbs_a_rounded_resistor_value(tmp_path):
     assert entry["property"]["reference"] == pytest.approx(1235.0)
 
 
-def test_parameter_tolerance_inherits_the_single_degraded_pair_limit(tmp_path):
-    """Known limitation, pinned so it is explicit rather than surprising: the
-    tolerance rides on `_degraded_param_pair`'s recovery for the minimal-cell
-    shape, and that recovery is deliberately scoped to a *single* unmatched
-    device pair (issue #282). Two devices whose values are both in tolerance on
-    a circuit small enough to degrade therefore still report `mismatch` -- the
-    same verdict the default path reports for that input today. Circuits big
-    enough for the comparer to pair devices structurally (the ordinary case)
-    go through the clean-pairing path, which handles any number of pairs."""
+def test_parameter_tolerance_pairs_a_series_divider(tmp_path):
+    """Issue #11339 lifted the single-pair limit the tolerance inherited from
+    `_degraded_param_pair` (issue #282) for devices a connectivity refinement
+    tells apart: a series divider's two in-tolerance resistors now pair, and
+    each is disclosed. Devices it cannot tell apart -- several passives across
+    the same pins -- still report `mismatch`; the next test pins that."""
     layout = """
 .subckt rdiv A MID Y
 R1 A MID 1234.5
@@ -2041,8 +2038,9 @@ R2 MID Y 2470.0
 """
     report = _tolerance_report(tmp_path, layout, reference, tolerance=0.001, top="rdiv")
 
-    assert report["status"] == "mismatch"
-    assert lvs.CATEGORY_DEVICE_PARAMETER_TOLERATED not in report["category_counts"]
+    assert report["status"] == "match"
+    assert report["category_counts"][lvs.CATEGORY_DEVICE_PARAMETER_TOLERATED] == 2
+    assert report["category_counts"][lvs.CATEGORY_DEVICE_GEOMETRY_NOT_COMPARED] == 1
 
 
 def test_parameter_tolerance_of_zero_changes_nothing(tmp_path):

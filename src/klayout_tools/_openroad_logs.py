@@ -41,6 +41,10 @@ def _captured_text(value: str | bytes | None) -> str:
     return value or ""
 
 
+def _log_error_context(message: str, record: dict[str, Any]) -> str:
+    return f"{message} -- openroad invocation: {json.dumps(record, sort_keys=True)}"
+
+
 # A cold image pull may delay creation of Docker's cidfile beyond this window.
 _CONTAINER_ID_WAIT_S = 2.0
 _CONTAINER_ID_POLL_INTERVAL_S = 0.05

@@ -144,6 +144,11 @@ SHARED_EXTRACT_ARGS: dict[str, dict[str, Any]] = {
         "default": None,
         "metavar": "NH",
     },
+    "--parasitics-file": {
+        "dest": "parasitics_file",
+        "default": None,
+        "metavar": "PATH",
+    },
     "--engine": {"default": "klayout", "choices": ("klayout", "klayout-runset")},
     "--deck-file": {"dest": "deck_file", "default": None, "metavar": "PATH"},
     "--deck-var": {

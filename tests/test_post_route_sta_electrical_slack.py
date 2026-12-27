@@ -13,6 +13,7 @@ import pytest
 from klayout_tools import post_route_sta
 from klayout_tools import post_route_sta_electrical as electrical
 from klayout_tools.post_route_sta import run_sta
+from klayout_tools.post_route_sta_limit_census import _empty_census
 from test_post_route_sta import _LIVE_ONLY, _write_request
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
@@ -227,6 +228,7 @@ def test_slack_unparsed_rows_stay_unsupported_with_diagnostics_issue_9589(
         "readable_violation_count": 2,
         "unparsed_row_count": 5,
         "unparsed_sample": _SLACK_BAD,
+        "limit_census": _empty_census("checks" if key == "min_pulse_width" else "pins"),
     }
 
 

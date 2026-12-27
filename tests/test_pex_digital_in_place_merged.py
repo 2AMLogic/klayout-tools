@@ -24,6 +24,7 @@ import klayout.db as kdb
 import pytest
 
 from helpers.extract_inverter_fixtures import _SG13CMOS5L_TAP_LAYERS as L
+from helpers.parasitics_file_fixtures import curated_document, write_file
 from klayout_tools.pex import PexError, run_pex
 from klayout_tools.pex_boundary_paths import merged_boundary_paths
 from klayout_tools.pex_runset import PexRunset
@@ -233,12 +234,28 @@ def _run(inputs, **overrides):
     return run_pex(inputs["gds"], [inputs["request"]], deck, **options)
 
 
+@pytest.mark.parametrize("file_only", [False, True], ids=["curated", "file-only"])
 def test_the_merged_run_emits_the_block_and_grades_under_the_opt_in(
-    two_block, tmp_path, capsys
+    two_block, tmp_path, capsys, file_only
 ):
     """AC 1, AC 4: a merged leg that attached cards writes the block in its
     own statement, and `klt signoff` item 7 grades it `met`."""
-    report = _run(two_block)
+    options = {}
+    if file_only:
+        doc = curated_document(
+            "sg13cmos5l",
+            layers={
+                "poly": "5/0",
+                "contact": "6/0",
+                "active": "1/0",
+                "nwell": "31/0",
+                "metals": ["8/0", "10/0", "30/0", "50/0", "126/0"],
+                "cuts": ["19/0", "29/0", "49/0", "125/0"],
+                "metal_labels": ["8/2", "10/2", "30/2", "50/2", "126/2"],
+            },
+        )
+        options = {"deck": None, "parasitics_file": str(write_file(tmp_path, doc))}
+    report = _run(two_block, **options)
 
     assert report["status"] == "pass" and len(two_block["sims"]) == 2
     extraction = report["extraction"]
@@ -286,7 +303,7 @@ def test_a_plain_runset_leg_is_refused_before_the_runset_runs(two_block, fake_kl
     """AC 2: with no `--deck` the leg has no parasitics to disclose."""
     with pytest.raises(PexError, match="--digital-in-place") as refused:
         _run(two_block, deck=None)
-    assert "merged route (--deck <curated>)" in str(refused.value)
+    assert "merged route (--deck <curated> or --parasitics-file)" in str(refused.value)
     assert fake_klayout["cmd"] is None and two_block["sims"] == []
 
 
