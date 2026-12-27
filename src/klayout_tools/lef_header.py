@@ -48,13 +48,9 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Iterator
-from functools import partial
 from typing import Any
 
-from .lef_blocks import lef_statements, top_level_blocks
-
-#: LEF keywords ignore case; identifiers do not.
-_icase = partial(re.compile, flags=re.IGNORECASE)
+from .lef_blocks import Statement, lef_statements, top_level_blocks
 
 #: A ``PIN name ... END name`` block nested inside a ``MACRO`` body. Its own
 #: nested ``PORT ... END`` (bare, no name) is never mistaken for the pin's
@@ -67,21 +63,21 @@ _PIN_RE = re.compile(
 # The default LEF BUSBITCHARS spelling, used by netlist-facing consumers.
 _BUS_PIN_RE = re.compile(r"(?P<base>.+)\[(?P<index>\d+)\]\Z")
 
-_MANUFACTURING_GRID_RE = _icase(r"\bMANUFACTURINGGRID\s+([0-9.eE+-]+)\s*;")
-_DATABASE_MICRONS_RE = _icase(r"\bDATABASE\s+MICRONS\s+(\d+)\s*;")
+_MANUFACTURING_GRID_RE = Statement(r"MANUFACTURINGGRID\s+([0-9.eE+-]+)\s*;")
+_DATABASE_MICRONS_RE = Statement(r"DATABASE\s+MICRONS\s+(\d+)\s*;")
 
-_CLASS_RE = _icase(r"\bCLASS\s+(\S+)\s*;")
-_SYMMETRY_RE = _icase(r"\bSYMMETRY\s+([^;]+);")
-_SIZE_RE = _icase(r"\bSIZE\s+([0-9.eE+-]+)\s+BY\s+([0-9.eE+-]+)\s*;")
-_SITE_REF_RE = re.compile(r"^\s*SITE\s+(\S+)\s*;", re.MULTILINE | re.IGNORECASE)
+_CLASS_RE = Statement(r"CLASS\s+(\S+)\s*;")
+_SYMMETRY_RE = Statement(r"SYMMETRY\s+([^;]+);")
+_SIZE_RE = Statement(r"SIZE\s+([0-9.eE+-]+)\s+BY\s+([0-9.eE+-]+)\s*;")
+_SITE_REF_RE = Statement(r"SITE\s+(\S+)\s*;")
 
-_TYPE_RE = _icase(r"\bTYPE\s+(\S+)\s*;")
-_DIRECTION_RE = _icase(r"\bDIRECTION\s+(\S+)\s*;")
-_WIDTH_RE = _icase(r"\bWIDTH\s+([0-9.eE+-]+)\s*;")
+_TYPE_RE = Statement(r"TYPE\s+(\S+)\s*;")
+_DIRECTION_RE = Statement(r"DIRECTION\s+(\S+)\s*;")
+_WIDTH_RE = Statement(r"WIDTH\s+([0-9.eE+-]+)\s*;")
 # PITCH/OFFSET take either one value (x == y) or two (x, then y) -- LEF 5.7
 # section 5.4 ("Routing Layer Rules").
-_PITCH_RE = _icase(r"\bPITCH\s+([0-9.eE+-]+)(?:\s+([0-9.eE+-]+))?\s*;")
-_OFFSET_RE = _icase(r"\bOFFSET\s+([0-9.eE+-]+)(?:\s+([0-9.eE+-]+))?\s*;")
+_PITCH_RE = Statement(r"PITCH\s+([0-9.eE+-]+)(?:\s+([0-9.eE+-]+))?\s*;")
+_OFFSET_RE = Statement(r"OFFSET\s+([0-9.eE+-]+)(?:\s+([0-9.eE+-]+))?\s*;")
 
 # Electromigration-adjacent LAYER attributes (issue #1215's `klt pdk
 # em-limits`). Real gf180mcu/sky130 tech LEFs state these as a single scalar
@@ -92,10 +88,10 @@ _OFFSET_RE = _icase(r"\bOFFSET\s+([0-9.eE+-]+)(?:\s+([0-9.eE+-]+))?\s*;")
 # reader, which no shipped install this repo has seen actually uses). A
 # layer that declares the table form instead is simply not extracted, same
 # as any other statement shape this best-effort reader does not recognise.
-_THICKNESS_RE = _icase(r"\bTHICKNESS\s+([0-9.eE+-]+)\s*;")
-_DCCURRENTDENSITY_RE = _icase(r"\bDCCURRENTDENSITY\s+AVERAGE\s+([0-9.eE+-]+)\s*;")
-_ACCURRENTDENSITY_RE = _icase(r"\bACCURRENTDENSITY\s+AVERAGE\s+([0-9.eE+-]+)\s*;")
-_RESISTANCE_RPERSQ_RE = _icase(r"\bRESISTANCE\s+RPERSQ\s+([0-9.eE+-]+)\s*;")
+_THICKNESS_RE = Statement(r"THICKNESS\s+([0-9.eE+-]+)\s*;")
+_DCCURRENTDENSITY_RE = Statement(r"DCCURRENTDENSITY\s+AVERAGE\s+([0-9.eE+-]+)\s*;")
+_ACCURRENTDENSITY_RE = Statement(r"ACCURRENTDENSITY\s+AVERAGE\s+([0-9.eE+-]+)\s*;")
+_RESISTANCE_RPERSQ_RE = Statement(r"RESISTANCE\s+RPERSQ\s+([0-9.eE+-]+)\s*;")
 #: A ``CUT`` layer's per-cut resistance -- LEF's ``RESISTANCE <ohms> ;``
 #: statement, which (unlike a ``ROUTING`` layer's ``RESISTANCE RPERSQ
 #: <ohms-per-square> ;``) states a flat ohms-per-via figure. Real sky130 tech
@@ -104,9 +100,9 @@ _RESISTANCE_RPERSQ_RE = _icase(r"\bRESISTANCE\s+RPERSQ\s+([0-9.eE+-]+)\s*;")
 #: (issue #1609) has nothing else to report a via's electrical model from.
 #: The two spellings cannot be confused: this pattern requires a *number*
 #: immediately after ``RESISTANCE``, which the ``RPERSQ`` form never has.
-_RESISTANCE_OHMS_RE = _icase(r"\bRESISTANCE\s+([0-9.eE+-]+)\s*;")
+_RESISTANCE_OHMS_RE = Statement(r"RESISTANCE\s+([0-9.eE+-]+)\s*;")
 
-_USE_RE = _icase(r"\bUSE\s+(\S+)\s*;")
+_USE_RE = Statement(r"USE\s+(\S+)\s*;")
 
 #: Presence (not geometry) of a nested ``PORT`` block inside a ``PIN`` body --
 #: a bare-``END``-closed block (see :data:`_PIN_RE`'s own docstring note on
@@ -119,9 +115,10 @@ _USE_RE = _icase(r"\bUSE\s+(\S+)\s*;")
 #: exactly that boolean, not the geometry itself (which it never touches --
 #: ``klayout.db`` already owns geometry parsing, per this module's "wrap the
 #: proven engine" scope cut).
+_PORT_PRESENT_RE = Statement(r"PORT(?!\S)")
+
 # A PORT can share a line with the preceding pin attribute's semicolon.
 _PORT_OPEN = r"(?:^|(?<=;))[ \t]*(?i:PORT)\b"
-_PORT_PRESENT_RE = re.compile(_PORT_OPEN, re.MULTILINE)
 
 #: A ``PORT ... END`` block nested inside a ``PIN`` body. ``PORT`` closes with
 #: a *bare* ``END`` (no name) and never nests another ``PORT``, so a

@@ -1,6 +1,6 @@
 """The lexical layer under :mod:`klayout_tools.lef_header`: which text of a LEF
-file is a comment or a quoted value, and which ``KEYWORD name ... END name``
-blocks sit at its top level (issue #11123).
+file is a comment or a quoted value, which ``KEYWORD name ... END name`` blocks
+sit at its top level, and where its statements start (issue #11123).
 
 LEF treats a newline like any other whitespace, and its keywords ignore case
 while its identifiers do not. Nothing here is line-based.
@@ -39,6 +39,18 @@ _OPENING_RE = re.compile(
 _CLOSING_RE = re.compile(r"[Ee](?<![^\s;].)(?i:ND)(?=\s+([^\s;]+))")
 
 
+#: The named blocks a block nests. One named like its container closes with the
+#: same ``END name``, which is then not the container's. The ``MACRO`` pattern
+#: starts with its first character, as above.
+_NESTED = {
+    "MACRO": r"[Pp](?<![^\s;].)(?i:IN)",
+    "NONDEFAULTRULE": r"(?<![^\s;])(?i:LAYER|VIA)",
+}
+
+#: After one of these a statement starts: a ``;``, or an opening with no name.
+_STATEMENT_FOLLOWS = (";", "PORT", "OBS", "UNITS")
+
+
 def lef_statements(text: str) -> str:
     """``text`` without comments or extensions, and with every quoted string
     emptied: whatever a value says, it declares nothing."""
@@ -50,6 +62,28 @@ def lef_statements(text: str) -> str:
 def _closing_name(name: str) -> str:
     """``END PROPERTYDEFINITIONS`` closes with a keyword, so in any case."""
     return name.upper() if name.upper() == "PROPERTYDEFINITIONS" else name
+
+
+def _closing_of(
+    statements: str,
+    candidates: list[re.Match[str]],
+    kind: str,
+    name: str,
+    start: int,
+) -> re.Match[str] | None:
+    """Which of the ``END name`` matches closes the ``kind`` block whose body
+    begins at ``start``: the first that no nested block of that name claims."""
+    nested = None
+    if opening := _NESTED.get(kind):
+        nested = re.compile(rf"{opening}\s+{re.escape(name)}(?=\s)(?!\s*;)")
+    for index in range(
+        bisect_left(candidates, start, key=re.Match.start), len(candidates)
+    ):
+        closing = candidates[index]
+        if not (nested and nested.search(statements, start, closing.start())):
+            return closing
+        start = closing.end(1)
+    return None
 
 
 def top_level_blocks(statements: str) -> Iterator[tuple[str, str, str]]:
@@ -65,10 +99,56 @@ def top_level_blocks(statements: str) -> Iterator[tuple[str, str, str]]:
         kind = (opening[1] or opening[2]).upper()
         name = opening[3] or kind
         candidates = closings.get(name, [])
-        index = bisect_left(candidates, opening.end(), key=re.Match.start)
-        if index == len(candidates):
+        end = _closing_of(statements, candidates, kind, name, opening.end())
+        if end is None:
             position = opening.start() + 1
             continue
-        closing = candidates[index]
-        yield kind, name, statements[opening.end() : closing.start()]
-        position = closing.end(1)
+        yield kind, name, statements[opening.end() : end.start()]
+        position = end.end(1)
+
+
+def _tokens_before(text: str, index: int) -> list[str]:
+    """Up to three tokens before ``index``, a ``;`` being a token of its own."""
+    size = 64
+    while True:
+        tokens = text[max(0, index - size) : index].replace(";", " ; ").split()
+        # A fourth shows that the window did not cut one of the last three.
+        if len(tokens) > 3 or size >= index:
+            return tokens[-3:]
+        size *= 2
+
+
+def _ends_statement(tokens: list[str]) -> bool:
+    return not tokens or tokens[-1].upper() in _STATEMENT_FOLLOWS
+
+
+def _starts_statement(text: str, index: int) -> bool:
+    """Whether the token at ``index`` is the first of a statement, and so a
+    keyword rather than part of a name or a value: nothing, a ``;``, a nameless
+    opening or a block's ``END [name]`` comes before it."""
+    if index and not (text[index - 1] == ";" or text[index - 1].isspace()):
+        return False
+    tokens = _tokens_before(text, index)
+    if _ends_statement(tokens):
+        return True
+    for at in (-1, -2):  # a bare ``END``, then ``END name``
+        if len(tokens) >= -at and tokens[at].upper() == "END":
+            # Only an ``END`` in keyword position closes a block.
+            earlier = tokens[:at]
+            if _ends_statement(earlier) or earlier[-1].upper() == "END":
+                return True
+    return False
+
+
+class Statement:
+    """A pattern beginning with a keyword, matched only where a statement starts
+    with it: ``TYPE`` is not found in a property named ``wire-type``, or in one
+    named ``type``. Ignores case, as LEF keywords do."""
+
+    def __init__(self, pattern: str) -> None:
+        self._pattern = re.compile(pattern, re.IGNORECASE)
+
+    def search(self, text: str) -> re.Match[str] | None:
+        """The first such match in :func:`lef_statements` output."""
+        matches = self._pattern.finditer(text)
+        return next((m for m in matches if _starts_statement(text, m.start())), None)

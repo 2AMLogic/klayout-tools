@@ -44,12 +44,18 @@ def _floorplan_lines(
     power=_SKY130_POWER,
     layouts: dict[str, str] | None = None,
     preamble: str = "",
+    macro_edit: tuple[str, str] | None = None,
 ) -> list[str]:
     """Run the floorplan stage (OpenROAD stubbed) with one halo'd macro whose
     supplies are on ``pg_layer``, and return the generated script. ``layouts``
-    overrides how individual layers are spelled in the tech LEF, and
-    ``preamble`` precedes the first layer."""
+    overrides how individual layers are spelled in the tech LEF,
+    ``preamble`` precedes the first layer, and ``macro_edit`` replaces text in
+    the macro LEF."""
     _write_macro_lef_with_power_pins(tmp_path / "sram.lef", pg_layer=pg_layer)
+    if macro_edit:
+        macro_lef = tmp_path / "sram.lef"
+        assert macro_edit[0] in macro_lef.read_text()
+        macro_lef.write_text(macro_lef.read_text().replace(*macro_edit))
     request_path = setup(
         tmp_path,
         monkeypatch,
@@ -405,6 +411,56 @@ def test_text_that_declares_no_layer_keeps_the_nearest_strap(
 
     connect = f"add_pdn_connect -grid {{macro_u_sram}} -layers {{{pg_layer} {nearest}}}"
     assert connect in lines
+
+
+@pytest.mark.parametrize("prop", ["wire-type", "type"])
+@_NEAREST_STRAP_CASES
+def test_a_property_name_is_not_read_as_the_layer_type(
+    tmp_path, monkeypatch, prop, pg_layer, nearest, stack, setup, power
+):
+    layout = (
+        "LAYER {name}\n"
+        f'  PROPERTY {prop} "upper routing" ;\n'
+        "  TYPE ROUTING ;\nEND {name}\n"
+    )
+
+    lines = _floorplan_lines(
+        tmp_path,
+        monkeypatch,
+        pg_layer=pg_layer,
+        stack=stack,
+        setup=setup,
+        power=power,
+        layouts={nearest: layout},
+    )
+
+    connect = f"add_pdn_connect -grid {{macro_u_sram}} -layers {{{pg_layer} {nearest}}}"
+    assert connect in lines
+
+
+@pytest.mark.parametrize("prop", ["intended-use", "use"])
+def test_a_property_name_is_not_read_as_the_pin_use(tmp_path, monkeypatch, prop):
+    """A misread ground `USE` drops that pin's supply layer from the grid."""
+    ground = "USE GROUND ;\n    PORT\n      LAYER "
+
+    lines = _floorplan_lines(
+        tmp_path,
+        monkeypatch,
+        pg_layer="Metal2",
+        stack=_SG13G2_STACK,
+        setup=_setup_sg13g2_success_env,
+        power={"preset": "sg13g2"},
+        macro_edit=(
+            f"{ground}Metal2 ;",
+            f'PROPERTY {prop} "local mesh" ;\n    {ground}Metal3 ;',
+        ),
+    )
+
+    for layer in ("Metal2", "Metal3"):
+        connect = (
+            f"add_pdn_connect -grid {{macro_u_sram}} -layers {{{layer} TopMetal1}}"
+        )
+        assert connect in lines
 
 
 def test_scoped_layer_statements_add_no_layer_records():
