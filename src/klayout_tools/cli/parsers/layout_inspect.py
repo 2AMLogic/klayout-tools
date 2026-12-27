@@ -67,6 +67,15 @@ def add_layers_parser(
             "deck's content_hash"
         ),
     )
+    layers_parser.add_argument(
+        "--lyp",
+        default=None,
+        help=(
+            "KLayout .lyp layer-properties file whose entries fill each "
+            "entry's name when the stream carries none; the report also "
+            "records the file's content_hash (cannot be combined with --deck)"
+        ),
+    )
     _add_format_arg(layers_parser)
     layers_parser.set_defaults(func=layers_cmd.run)
 

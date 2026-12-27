@@ -245,23 +245,24 @@ def _hints_replay(committed: dict[str, Any]) -> dict[str, Any]:
     return {"hints": hints} if hints else {}
 
 
-def _same_nets_echo(pairs) -> dict[str, Any]:
+def _same_nets_echo(pairs, declared=None) -> dict[str, Any]:
     """``{"same_nets_applied": [[layout_net, reference_net], ...]}`` for the
     ``hints.same_nets`` pairs a run declared (issue #8670), else ``{}``.
 
     Records what was *declared*, in declaration order, whether the comparer
-    confirmed each pair or refused it -- so the echo rides every non-error
-    status and ``--rerun`` can rebuild the compare the report describes.
-    Absent for no pairs, keeping every other report byte-identical. The
-    values are JSON lists, never the tuples ``_apply_hints`` returns.
+    confirmed each pair or refused it, so ``--rerun`` can rebuild the compare.
+    ``declared`` is the request's entries, one per pair: a position selector
+    (issue #11197) is recorded as written, since the net name alone would
+    rebind the first net of that name. Absent for no pairs, keeping every
+    other report byte-identical.
     """
     if not pairs:
         return {}
-    return {
-        "same_nets_applied": [
-            [layout_net, reference_net] for layout_net, reference_net in pairs
-        ]
-    }
+    applied = [[layout_net, reference_net] for layout_net, reference_net in pairs]
+    for echo, entry in zip(applied, declared or (), strict=bool(declared)):
+        if isinstance(entry[0], dict):
+            echo[0] = entry[0]
+    return {"same_nets_applied": applied}
 
 
 def _omit_mismatches_replay(committed: dict[str, Any]) -> dict[str, Any]:

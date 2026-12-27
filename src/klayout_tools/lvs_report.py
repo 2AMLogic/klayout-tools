@@ -64,6 +64,7 @@ def assemble_lvs_report(
     equivalent_pins_applied: Any,
     constant_bindings: Any,
     same_nets_hints: Any = (),
+    same_nets_declared: Any = None,
     power_connectivity: Any,
     body_verification: Any,
     anchor_top_level_pins: Any,
@@ -74,6 +75,7 @@ def assemble_lvs_report(
     counts: Any,
     device_classes: Any,
     net_correspondence: Any,
+    device_correspondence: Any = None,
     portable_paths: Any,
     request_dir: Any,
     opts: Any,
@@ -286,7 +288,7 @@ def assemble_lvs_report(
         # (`{constant: layout net}`) and the declared `hints.same_nets` pairs
         # -- the echoes `--rerun` replays; `null`/absent when none.
         "constant_nets_applied": _constant_nets_echo(constant_bindings),
-        **_same_nets_echo(same_nets_hints),
+        **_same_nets_echo(same_nets_hints, same_nets_declared),
         "status": status,
         # Issue #1952: the power/ground half of a `reference.form:
         # "gate-level-verilog"` compare, reported as its own verdict beside
@@ -417,6 +419,8 @@ def assemble_lvs_report(
         # summary field above was tallied from the full list before this.
         "mismatches": [] if omit_mismatches else mismatches,
         "net_correspondence": net_correspondence,
+        # Issue #10568: `null` (not reported) on the netgen engine.
+        "device_correspondence": device_correspondence,
     }
     return _finish_response(
         report,

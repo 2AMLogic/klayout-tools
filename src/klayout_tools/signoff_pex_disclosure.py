@@ -57,9 +57,11 @@ def _pex_body_bias_disclosure(
       fabricated ``"biased"`` -- an old record must not read as a netlist
       that was checked and found clean.
 
-    ``status == "not_assessed"`` (a ``--engine klayout-runset`` leg, issue
-    #6559) carries ``null`` for both ``unbiased_device_count`` and
-    ``unbiased_nets`` -- the check never ran, so neither is a measured zero.
+    ``status == "not_assessed"`` (a ``--engine klayout-runset`` leg, issues
+    #6559/#11088) carries ``null`` for both ``unbiased_device_count`` and
+    ``unbiased_nets``: no verdict was reached for every body, so neither is a
+    measured zero. Since #11088 a runset leg reports ``biased``/``unbiased``
+    like any other when its netlist decides.
 
     ``unbiased_pmos_body_nets`` is deliberately **not** carried through: the
     per-device list can run to hundreds of entries on a real block, and a
@@ -75,9 +77,9 @@ def _pex_body_bias_disclosure(
     nets = body_bias.get("unbiased_nets")
     unbiased_nets: list[Any] | None = list(nets) if isinstance(nets, list) else []
     if body_bias.get("status") == "not_assessed":
-        # `null`, not `[]`, for a runset leg (issue #6559): an empty list reads
-        # as "looked, found no unbiased nets", the same measured-clean claim
-        # `unbiased_device_count: null` refuses beside it.
+        # `null`, not `[]`, for an undecidable leg (issues #6559/#11088): an
+        # empty list reads as "looked, found no unbiased nets", the same
+        # measured-clean claim `unbiased_device_count: null` refuses beside it.
         unbiased_nets = None
     return {
         "status": body_bias.get("status"),

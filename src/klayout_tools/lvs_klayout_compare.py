@@ -17,6 +17,7 @@ from .lvs_device_class_pairs import (
     equivalent_class_names,
     resolve_device_class_pairs,
 )
+from .lvs_device_correspondence import build_device_correspondence
 from .lvs_placeholder_values import _apply_layout_placeholder_values
 from .lvs_progress import COMPARE, staged
 from .lvs_resistor_bends import enable_bend_parameter_comparison
@@ -61,6 +62,8 @@ class _CompareResult:
     constant_bindings: list[_ConstantNetBinding] = field(default_factory=list)
     passive_pairing: dict[str, Any] | None = None
     derived_anchors: _DerivedAnchors | None = None
+    #: Issue #10568: ``None`` on the netgen engine, whose report pairs no devices.
+    device_correspondence: list[dict[str, Any]] | None = None
 
 
 @staged(COMPARE)
@@ -206,6 +209,10 @@ def _run_klayout_compare(
     )
     excluded_parameters.update(placeholder_excluded)
 
+    # Issue #11197: `None` for `layout.netlist`, which has no drawn labels.
+    label_positions = (
+        None if layout_net_locations is None else layout_net_locations.label_positions
+    )
     (
         comparer,
         logger,
@@ -225,6 +232,7 @@ def _run_klayout_compare(
         derive_net_anchors=opts.derive_net_anchors,
         compare_timeout_s=opts.compare_timeout_s,
         device_class_pairs=class_pairs,
+        label_positions=label_positions,
     )
 
     # 2-arg overload: `logger` is already bound to the comparer by `_setup_comparer`.
@@ -280,6 +288,7 @@ def _run_klayout_compare(
                 derive_net_anchors=opts.derive_net_anchors,
                 compare_timeout_s=opts.compare_timeout_s,
                 device_class_pairs=class_pairs,
+                label_positions=label_positions,
             )
             compare_result, compare_timeout = compare_budget.guarded_compare(
                 comparer, layout_netlist, reference_netlist, compare_context
@@ -323,6 +332,7 @@ def _run_klayout_compare(
         compare_timeout_s=opts.compare_timeout_s,
         compare_context=compare_context,
         device_class_pairs=class_pairs,
+        label_positions=label_positions,
     )
     # Issue #9451: a device class rebuilt before combining leaves its emptied
     # original in the netlist; it is not a class the layout extracted.
@@ -343,6 +353,7 @@ def _run_klayout_compare(
         combine_lineage=combine_lineage,
         equivalent_classes=equivalent_classes,
         layout_net_locations=layout_net_locations,
+        flattened=bool(opts.flatten_layout) or bool(opts.flatten_reference),
     )
     # Issue #4165: after a timeout nothing the (empty) logger produced
     # describes the design; report only the timeout.
@@ -391,7 +402,7 @@ def _run_klayout_compare(
         "devices": {
             "layout": sum(1 for _ in layout_circuit.each_device()),
             "reference": sum(1 for _ in reference_circuit.each_device()),
-            "matched": logger.matched_devices,
+            "matched": len(logger.device_matches),
         },
         "pins": {
             "layout": layout_circuit.pin_count(),
@@ -433,4 +444,5 @@ def _run_klayout_compare(
         constant_bindings=constant_bindings,
         passive_pairing=passive_pairing,
         derived_anchors=derived,
+        device_correspondence=build_device_correspondence(logger),
     )

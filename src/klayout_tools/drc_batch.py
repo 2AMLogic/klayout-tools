@@ -93,10 +93,10 @@ INPUT_FILE_FIELDS = (
 #: Request fields naming a host path the runner cannot see or return.
 REFUSED_PATH_FIELDS = ("keep_deck_artifacts", "klayout_binary", "pdk_root")
 #: Request fields applied on this host to the collected report, so never sent
-#: to the runner: ``output`` is written here, and ``portable_paths`` (issue
-#: #9007) rewrites the report here, after its runner paths are re-rooted under
-#: the caller's checkout -- the only place a repository exists.
-CALLER_SIDE_FIELDS = ("output", "portable_paths")
+#: to the runner: ``output`` is written here, ``omit_deck_output`` (#11117) is
+#: applied here, and ``portable_paths`` (#9007) rewrites the report here once
+#: its runner paths are re-rooted under the caller's checkout (its repository).
+CALLER_SIDE_FIELDS = ("output", "portable_paths", "omit_deck_output")
 
 _NO_FALLBACK = "(no local fallback: DRC was not run on this host)"
 
@@ -180,8 +180,7 @@ def package(
     if not isinstance(layout, str) or not layout:
         raise DrcBatchError("--backend batch requires an input layout file")
     layout = _abs(layout, base_dir)
-    if not os.path.isfile(layout):
-        raise DrcBatchError(f"layout file not found: {layout}")
+    _batch_tree.require_layout(layout, DrcBatchError)
     root = _batch_tree.resolve_root(
         layout, batch_root, what="layout", err_cls=DrcBatchError
     )
@@ -204,6 +203,8 @@ def package(
             err_cls=DrcBatchError,
         )
         _batch_tree.require_selected(rel, chosen, what=key, err_cls=DrcBatchError)
+        if key == "negative_control":  # the other layout stream the runner reads
+            _batch_tree.require_layout(_abs(request[key], base_dir), DrcBatchError)
         runner_request[key] = rel
 
     tree = _batch_tree.measure_tree_within_cap(

@@ -8,6 +8,7 @@ Files that were already untracked before the session do not count.
 
 Environment:
     KLT_TESTS_ALLOW_DIRTY_TREE=1  disable the tripwire.
+    KLT_TEST_SHARD=k/N            run one shard of the suite (``_sharding.py``).
 
 The check is skipped outside a git checkout and, under pytest-xdist, runs on
 the controller only.
@@ -33,8 +34,10 @@ import klayout_tools
 from klayout_tools import (
     _openroad_io,
     _version_scheme,
+    equiv_transition_budget,
     sim_batch_image,
     sim_batch_runner_version,
+    yield_campaign,
 )
 from klayout_tools import _paths as paths_module
 
@@ -81,6 +84,15 @@ def real_build_identity_git(monkeypatch):
 
 
 @pytest.fixture
+def skip_yield_preflight(monkeypatch):
+    """Let mocked `yield-campaign` tests run without the native extension.
+
+    Only the pre-dispatch check is stubbed; a real `run_yield` still checks.
+    """
+    monkeypatch.setattr(yield_campaign, "load_yield_native", lambda *a, **k: None)
+
+
+@pytest.fixture
 def bare_name_ngspice_resolution(monkeypatch):
     """Resolve ``ngspice`` to its bare name, without needing a real install.
 
@@ -99,6 +111,38 @@ def bare_name_ngspice_resolution(monkeypatch):
         return cmd if cmd == "ngspice" else real_which(cmd, *args, **kwargs)
 
     monkeypatch.setattr(paths_module.shutil, "which", fake_which)
+
+
+class _FrozenClock:
+    """A ``time.monotonic`` stand-in that moves only when a test says so."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def frozen_transition_clock(monkeypatch) -> _FrozenClock:
+    """Freeze the register-transition check's post-processing clock (#10996).
+
+    ``klt equiv``'s ``"yosys-sequential"`` engine charges the Python work
+    between the check's two Yosys runs -- the design JSON load, the register
+    map, the comparison circuit -- against the check's own ``timeout_s`` and
+    reports it in ``transition_check.elapsed_s``, measured on
+    ``equiv_transition_budget._clock``. Frozen, that time is exactly what a
+    test advances with :meth:`_FrozenClock.advance`, so a fake Yosys's claimed
+    elapsed time is all an exact ``elapsed_s`` shows. Opt in per module with
+    ``pytestmark = pytest.mark.usefixtures("frozen_transition_clock")``.
+    """
+
+    clock = _FrozenClock()
+    monkeypatch.setattr(equiv_transition_budget, "_clock", clock)
+    return clock
 
 
 @pytest.fixture
@@ -214,6 +258,42 @@ def _untracked_paths():
 
 def _tripwire_active(config):
     return not os.environ.get(_ALLOW_ENV) and not hasattr(config, "workerinput")
+
+
+def pytest_configure(config):
+    # Imported on demand: tests copy this conftest alone into scratch checkouts.
+    if os.environ.get("KLT_TEST_SHARD"):
+        import _sharding
+
+        _sharding.activate(config)
+    if config.getoption("cov_source", default=None):
+        _save_coverage_from_lvs_worker()
+
+
+def _save_coverage_from_lvs_worker():
+    """Keep the coverage of the worker `klt lvs` forks (issue #10590).
+
+    The worker leaves through `os._exit`, which discards what it traced, so
+    code reached only through the CLI would read as uncovered. Coverage's own
+    settings reach too far: `concurrency = multiprocessing` exports
+    COVERAGE_RCFILE to every subprocess, cocotb's user coverage included, and
+    `patch = _exit` delays other forked children past their tests' deadlines.
+    """
+    import coverage
+
+    from klayout_tools import lvs_supervisor
+
+    send_report = lvs_supervisor._send_report
+
+    def send_report_then_save(compute, channel):
+        try:
+            send_report(compute, channel)
+        finally:
+            current = coverage.Coverage.current()
+            if current is not None:
+                current.save()
+
+    lvs_supervisor._send_report = send_report_then_save
 
 
 def pytest_sessionstart(session):

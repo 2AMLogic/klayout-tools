@@ -351,6 +351,7 @@ from .sim_batch_knobs import (
     resolve_capacity_wait_s,
 )
 from .sim_batch_launch_fields import launch_fields
+from .sim_batch_launch_record import LaunchRecord
 
 # --------------------------------------------------------------------------- #
 # Configuration resolution (nothing secret, nothing hardcoded)
@@ -690,22 +691,23 @@ def resolve_batch_config(
     image_profiles: tuple[str, ...] | None = SIM_IMAGE_PROFILES,
     capacity_wait_flag: float | None = None,
     for_launch: bool = False,
+    check_budget_ceiling: bool = True,
 ) -> BatchConfig:
     """Resolve every ``batch.*`` knob, raising
     :class:`~klayout_tools.sim.SimError` before any S3 write. Per-field
     resolution order: ``request.batch.<field>``, then a ``KLT_BATCH_*``
     environment variable, then 2am's own ``batch-fleet.env`` beside the
     provision script, then (profile and jobs prefix only) a documented
-    literal default. An unresolvable bucket errors naming all three sources.
-
-    Validate ``models.pdk`` first, even if the fleet configuration is missing.
+    literal default. An unresolvable bucket errors naming all three sources;
+    ``models.pdk`` is validated first, even without a fleet configuration.
 
     Last, the runner ``klt`` the batch image pointer publishes is compared with
     this client (:func:`_assess_published_runner`, issue #2851): under
     ``enforce`` a known mismatch raises ``batch_runner_version_mismatch`` (an
     unknown runner only warns on stderr, issue #9009). A pin excluded by
     every published engine version also fails before any upload or launch
-    (#5851). Read-only callers skip both with ``check_runner=False``.
+    (#5851). Read-only callers skip both with ``check_runner=False``; those
+    that launch nothing pass ``check_budget_ceiling=False`` (#10357).
     ``capacity_wait_flag`` preserves the CLI source (#9729). With no explicit
     budget, ``for_launch`` lets ``klt sim`` use ``$KLT_BATCH_CAPACITY_WAIT_S``.
     """
@@ -738,7 +740,7 @@ def resolve_batch_config(
     runner_version_check = _resolve_runner_version_check(batch_spec)
     image_profile = _resolve_image_profile(batch_spec, image_profiles)
     max_job_seconds, max_job_seconds_source = _resolve_max_job_seconds(
-        batch_spec, fleet, image_profile
+        batch_spec, fleet, image_profile, check_ceiling=check_budget_ceiling
     )
     job_ceiling_check = _resolve_job_ceiling_check(batch_spec)
     max_units_per_job = _resolve_max_units_per_job(batch_spec, job_ceiling_check)
@@ -787,9 +789,8 @@ def resolve_batch_config(
         job_timeout_s=job_timeout_s,
         interrupted_grace_s=_resolve_interrupted_grace_s(batch_spec),
     )
-    # Issue #2851: compare the runner klt the batch image pointer publishes with
-    # this client, once per request (so once for every shard of a
-    # `hosts > 1` run), before any S3 write or launch.
+    # Issue #2851: compare the published runner klt with this client, once per
+    # request (all shards of a `hosts > 1` run), before any S3 write or launch.
     if check_runner:
         assessment = _assess_published_runner(request, config)
         _enforce_published_runner_version(request, assessment)
@@ -2648,12 +2649,6 @@ def _run_batch_job(
     sim_batch_observer.report_submitted(job_id)
     if admit_dispatch is not None:
         admit_dispatch()
-    observed = launch_single_job(
-        config, job_id, runner=runner, on_phase=notify, **(launch_kwargs or {})
-    )
-    timestamps["client_launched_at"] = now()
-    notify("launched")
-    # Record the job before printing its id: that stderr write can fail (#10562).
     receipt = sim_batch_receipt.new_receipt(
         config,
         job_id,
@@ -2661,9 +2656,14 @@ def _run_batch_job(
         corner_points,
         batch_netlist.sha256 if batch_netlist else None,
         batch_netlist.closure_key() if batch_netlist else None,
-        allocation_confirmed=observed.allocated,
     )
-    _write_batch_receipt(receipt_path, receipt)
+    record = LaunchRecord(receipt_path, receipt, notify, before_launch=not receipt_name)
+    observed = record.run(
+        launch_single_job, config, job_id, runner=runner, **(launch_kwargs or {})
+    )
+    timestamps["client_launched_at"] = now()
+    notify("launched")
+    receipt = record.launched()  # before its id is printed, which can fail (#10562)
     print_diagnostic(
         f"klt sim: batch job {job_id} launched; "
         f"re-attach with `klt sim <request> --backend batch --attach {job_id}`"
@@ -2894,10 +2894,9 @@ def _run_batch(
     batch fleet as one job and collect its report back out of S3.
 
     The pinned worker runs ``klt sim ... --backend local-parallel --format json``.
-    Unlike ``remote``, this process provisions nothing, holds no SSH key,
-    and needs no ``RunInstances`` authority: it writes an S3 job contract
-    and asks 2am's launch script to acquire diversified Spot capacity for
-    it.
+    Unlike ``remote``, this process provisions nothing, holds no SSH key, and
+    needs no ``RunInstances`` authority: it writes an S3 job contract and asks
+    2am's launch script to acquire diversified Spot capacity for it.
 
     The request carries the analysis and models to the worker. On job failure,
     ``measurements_spec`` shapes the unrun corners. The client's poll bound is
@@ -2926,6 +2925,7 @@ def _run_batch(
         timeout_s=timeout_s,
         capacity_wait_flag=capacity_wait_flag,
         for_launch=attach_job_id is None,
+        check_budget_ceiling=attach_job_id is None,
     )
     if attach_job_id is not None and attach_job_id.endswith(".json"):
         return shards.attach_batch_shards(
