@@ -5367,8 +5367,9 @@ klt lvs request.json \
   --check` compares that hash instead.
 - The value must be the `sha256:<64 hex>` form `provenance.deck.content_hash`
   emits; anything else is a usage error (exit `2`) before the compare runs.
-- A **matching** run is byte-identical to a run without the flag: no
-  exit-code change, no report field, no `schema_version` bump.
+- A **matching** run reports exactly what a run without the flag does, apart
+  from the per-run `timing` object: no exit-code change, no report field, no
+  `schema_version` bump.
 - Rejected with `--check`, which re-verifies the committed report's own
   recorded deck hash instead.
 
