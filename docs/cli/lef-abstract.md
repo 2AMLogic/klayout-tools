@@ -206,28 +206,29 @@ application error (exit 1) and writes no file.
   other and the LEF is byte-identical with and without the flag. It only
   tells [`klt socket-check`](socket-check.md#pins) to grade that entry
   against drawn conductor at its position instead of a text label.
-  **The two verbs need not agree on whether that conductor exists**
-  (issue #11190). Both apply the same test to the entry's exact `(x, y)` --
-  a drawn polygon contains it, the polygon itself with edges inclusive,
-  never its bounding box alone -- but they test the point against different
-  candidate layers: this command resolves the declared `layer` to a routing
-  LEF layer through the PDK layer map and searches the declared pair plus
-  every GDS pair the map assigns to that LEF layer, ignoring `metal_layer`;
-  `klt socket-check` reads no layer map and searches `metal_layer` when
-  declared, else the declared pair and then every other datatype of that GDS
-  layer number present in the layout, whether or not the map lists it.
+  Both verbs test whether the entry's exact `(x, y)` lies inside or on
+  the edge of a polygon. A bounding-box hit alone is insufficient.
+  `lef-abstract` tests each placed shape individually. For a resolved
+  routing LEF layer, it searches the declared pair and every GDS pair
+  the PDK map assigns to that LEF layer, ignoring `metal_layer`.
+  `socket-check` merges the conductor geometry on each candidate layer
+  before testing the point. It searches only `metal_layer` when declared,
+  otherwise the declared pair and every other datatype of that GDS layer
+  number present in the layout, without consulting the map.
 
-  Take a layout-backed run of this command whose entry resolves to a routing
-  LEF layer and declares no `metal_layer`. A polygon on the declared pair at
-  the point then satisfies both verbs, whether or not the map lists that
-  pair. With no conductor on the declared pair there, a conductor only on
-  another datatype of that GDS layer number that the map leaves out is found
-  by `socket-check` and reported `geometry_source: "synthesized"` here, with
-  a `warnings[]` entry naming the layers searched; one only on another GDS
-  layer number that maps to the same LEF layer is `"drawn"` here while
-  `socket-check` reports `no_drawn_geometry`. Read `geometry_source` here for
-  what the `PORT` was built from rather than inferring it from the `pins`
-  verdict.
+  In a layout-backed run with a resolved routing layer and no explicit
+  `metal_layer`, both verbs search the declared pair, even if the map
+  omits it. They can still disagree there. For example, rounding an
+  intersection to the database grid when polygons merge can leave a pin
+  on an original edge outside the merged polygon (issue #11190).
+
+  Suppose the only conductor at the point is a rectangle on another pair.
+  If it is on an unmapped datatype of the same GDS layer number,
+  `socket-check` finds it. `lef-abstract` reports `geometry_source: "synthesized"`
+  and names the layers searched in `warnings[]`. If the rectangle is on a
+  different GDS layer number mapped to the same LEF layer, `lef-abstract` reports
+  `geometry_source: "drawn"` and `socket-check` reports `no_drawn_geometry`.
+  Read `geometry_source` for what the `PORT` was built from.
 
   The descriptor is refused (exit 1, no
   file written) when the entry also declares a `label`, a non-zero

@@ -28,11 +28,9 @@ def _conductor_contains(
     point: Any,
     region_cache: dict[tuple[int, int], Any],
 ) -> bool:
-    """Whether a drawn polygon on one of ``pin``'s conductor layers contains
-    ``point`` -- the polygon itself, edges inclusive, as ``klt lef-abstract``
-    tests a pin's position (``_match_drawn_boxes``). The two verbs search
-    different layers, so a pass here does not predict that verb's
-    ``geometry_source`` (issue #11190; ``docs/cli/socket-check.md``).
+    """Whether ``point`` lies inside or on the edge of a merged polygon on
+    any of ``pin``'s conductor layers. ``klt lef-abstract`` tests individual
+    placed shapes and selects layers through the PDK map (issue #11190).
 
     The probe only narrows the candidates: alone it also hits a conductor
     one database unit short of the point, as ``_find_port`` wants and this
