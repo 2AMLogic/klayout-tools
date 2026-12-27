@@ -1938,6 +1938,18 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        # Issue #11566: one run spent its whole 5m02s job budget in this
+        # step's fetch (PR #10334, CI attempt 1) without the fetch returning,
+        # so the job cap fired first: the required check reported `cancelled`,
+        # the verdict step was `skipped`, and a run whose four Python shards
+        # had all passed had no verdict. A healthy shallow checkout here takes
+        # 7-11 s (eight `main` pushes, 2026-12-27), so 2 minutes is >10x that;
+        # a fetch that has not returned by then is hung, not slow. A per-step
+        # timeout makes it fail HERE, named, as a `failure` rather than a
+        # cancellation, with three minutes of the job budget still unspent
+        # (same shape as the lint checkout, #6390). The verdict is unchanged
+        # and still fails closed: a job that never reaches the script fails.
+        timeout-minutes: 2
         with:
           persist-credentials: false
 
