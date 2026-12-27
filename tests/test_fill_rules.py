@@ -364,18 +364,25 @@ def test_fill_already_on_either_destination_is_a_blocker(tmp_path):
     assert (added & region(19, 19, 23, 23)).is_empty()
 
 
-def test_a_destination_without_a_site_reports_zero_shapes(tmp_path):
-    """One column of sites: the lattice's first destination takes them all."""
+@pytest.mark.parametrize(
+    ("rule_overrides", "first_rows", "second_rows"),
+    [
+        pytest.param({}, (0, 1, 2), (), id="free-area-column-0"),
+        pytest.param({"grid_um": [1, 1]}, (), (0, 1, 2), id="grid-column-3"),
+    ],
+)
+def test_single_column_fills_its_parity_destination(
+    tmp_path, rule_overrides, first_rows, second_rows
+):
+    """The same extent covers column 0 without a grid and column 3 with a unit grid."""
     src = write(tmp_path / "in.gds")
-    path = rules(tmp_path, split_entry())
+    path = rules(tmp_path, split_entry(**rule_overrides))
     out = tmp_path / "out.gds"
 
-    [e] = run(src, path, out, extent_um=(0, 0, 1, 3))["layers"]
+    [e] = run(src, path, out, extent_um=(3, 0, 4, 3))["layers"]
 
-    assert corners(out, FIN_FILL) == [(0, y, 1, y + 1) for y in range(3)]
-    assert fill_in(out, FIN_FILL2)[0].is_empty()
-    assert (e["fill_layer"], e["fill_counts"]) == (
-        ["10/4", "10/5"],
-        {"10/4": 3, "10/5": 0},
-    )
+    assert corners(out, FIN_FILL) == [(3, y, 4, y + 1) for y in first_rows]
+    assert corners(out, FIN_FILL2) == [(3, y, 4, y + 1) for y in second_rows]
+    assert e["fill_layer"] == ["10/4", "10/5"]
+    assert e["fill_counts"] == {"10/4": len(first_rows), "10/5": len(second_rows)}
     assert e["fill_shape_count"] == 3

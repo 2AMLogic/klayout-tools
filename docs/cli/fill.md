@@ -154,8 +154,10 @@ site then produces one shape on one of the two destinations:
   the lattice origin (the layout origin with `grid_um`, else the free area's
   lower-left corner). A site's destination depends on its position alone, so
   an obstruction or a density limit that removes sites does not shift the
-  others, and the same input gives the same split on every run. A level with
-  a single column of sites fills its first destination only.
+  others, and the same input gives the same split on every run. If all
+  selected sites lie in columns of the same parity, they go to the same
+  destination. For example, if only column 3 has sites, all its shapes go to
+  the second destination.
 - **Spacing.** Blockers are the drawing layer and the fill already on
   **either** destination, each at `spacing_um`. `fill_gap_um` holds between
   every pair of new rectangles on the level, whichever destination each goes
