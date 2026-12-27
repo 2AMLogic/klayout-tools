@@ -205,8 +205,9 @@ def test_field_writes_design_next_to_netlist_with_path_and_digest(
     lines = _lines(run_dir / "top_elaborated.ys")
     assert lines[0].startswith("read_liberty -lib $PDK_ROOT/")
     assert lines[1:] == [
-        "read_verilog -D EXTRA rtl/adder.v",
-        "read_verilog -D EXTRA rtl/top.v",
+        "read_verilog -nowb -D EXTRA rtl/adder.v",
+        "read_verilog -nowb -D EXTRA rtl/top.v",
+        "setattr -mod -unset whitebox =A:whitebox",
         "chparam -set WIDTH 8 top",
         "hierarchy -check -top top",
         "proc",
@@ -275,8 +276,9 @@ def test_script_mirrors_production_front_end_and_stops_before_mapping():
     )
     assert lines == [
         "read_liberty -lib $PDK_ROOT/cells.lib",
-        "read_verilog -sv -defer -D A -D B=2 -I/inc rtl/top.sv",
-        "read_verilog -defer -D A -D B=2 /ext/other.v",
+        "read_verilog -nowb -sv -defer -D A -D B=2 -I/inc rtl/top.sv",
+        "read_verilog -nowb -defer -D A -D B=2 /ext/other.v",
+        "setattr -mod -unset whitebox =A:whitebox",
         "read_liberty -lib $PDK_ROOT/sram.lib",
         "read_verilog -lib rom.v",
         "read_verilog -lib .klt/run/pll_blackbox.v",
@@ -299,7 +301,8 @@ def test_script_without_repository_keeps_every_path_absolute():
     )
     assert lines == [
         "read_liberty -lib $PDK_ROOT/cells.lib",
-        "read_verilog /repo/rtl/top.v",
+        "read_verilog -nowb /repo/rtl/top.v",
+        "setattr -mod -unset whitebox =A:whitebox",
         "hierarchy -check -top top",
         "proc",
         "write_json /repo/.klt/run/top_elaborated.json",
@@ -321,8 +324,9 @@ def test_script_run_from_the_run_directory_names_generated_inputs_bare():
     )
     assert lines == [
         "read_liberty -lib $PDK_ROOT/cells.lib",
-        "read_verilog top_sv2v.v",
-        "read_verilog /ext/other.v",
+        "read_verilog -nowb top_sv2v.v",
+        "read_verilog -nowb /ext/other.v",
+        "setattr -mod -unset whitebox =A:whitebox",
         "read_verilog -lib s_blackbox.v",
         "hierarchy -check -top top",
         "proc",

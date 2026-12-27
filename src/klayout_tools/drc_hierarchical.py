@@ -61,6 +61,7 @@ def is_hierarchical_rule(rule: Any) -> bool:
         rule.check == "space"
         and rule.derived_layer is None
         and rule.other_layer is None
+        and rule.other_derived_layer is None
         and rule.layer_selection is None
         and rule.other_layer_selection is None
         and rule.text_exempt is None

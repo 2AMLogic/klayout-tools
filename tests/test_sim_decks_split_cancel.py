@@ -14,6 +14,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from helpers.batch_memory_fakes import stub_job_exists
 from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
 from klayout_tools.cli.sim_cmd import EXIT_CORNER_ERRORED
@@ -174,13 +175,13 @@ def test_collect_partial_sees_a_cancellation_the_map_records_as_submitted(
     _map(tmp_path).write_text(json.dumps(document))
     cancelled_job = document["shards"][1]["job_id"]
 
-    def job_exists(config, job_id):
+    def job_exists(job_id):
         if job_id == cancelled_job:
             raise sb.BatchError("throttled reading job.json")
         return True
 
     status_reads = Mock(wraps=sb._read_status)
-    monkeypatch.setattr(sb, "job_exists", job_exists)
+    stub_job_exists(monkeypatch, job_exists)
     monkeypatch.setattr(sb, "_read_status", status_reads)
     code, report, _ = _attach(tmp_path, request, capsys, "--collect-partial")
 

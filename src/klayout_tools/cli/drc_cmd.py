@@ -68,7 +68,13 @@ from ..drc import (
 from ..drc_crosscheck import crosscheck_exit_code, run_drc_crosscheck
 from ..drc_klayout_artifacts import check_deck_artifact_paths, hold_deck_artifacts_dir
 from ..drc_klayout_repeat import check_repeat_engine, run_drc_klayout_engine_repeated
-from . import _drc_batch_cmd, _drc_deck_output, _drc_list_categories, _drc_portable
+from . import (
+    _drc_batch_cmd,
+    _drc_deck_hash,
+    _drc_deck_output,
+    _drc_list_categories,
+    _drc_portable,
+)
 from . import _drc_native as native_deck
 from . import _request_document as reqdoc
 from ._drc_check import run_check as _run_check
@@ -100,7 +106,9 @@ def run(args: argparse.Namespace) -> int:
     # errors (exit 2) enforced by `parser._require_one_input` before `run()`
     # is ever called. `file` may accompany `--check` (issue #2699) as an
     # explicit input override.
-    if (rc := _drc_batch_cmd.maybe_run(args)) is not None:  # issue #8360
+    if (rc := _drc_deck_hash.maybe_run(args)) is not None or (  # issue #11421
+        rc := _drc_batch_cmd.maybe_run(args)  # issue #8360
+    ) is not None:
         return rc
     if args.check is not None:
         return _run_check(args)

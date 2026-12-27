@@ -14,7 +14,7 @@ import pytest
 
 from klayout_tools.cli import _drc_batch_cmd, drc_cmd, main
 from klayout_tools.cli.parser import create_parser
-from klayout_tools.decks import get_deck
+from klayout_tools.decks import DerivedLayer, get_deck
 from klayout_tools.drc import DrcError, run_drc
 from klayout_tools.drc_hierarchical import HIERARCHICAL_RULE_IDS, is_hierarchical_rule
 from klayout_tools.drc_rerun_replay import _recorded_hierarchical
@@ -206,6 +206,7 @@ def test_registered_rules_are_the_ones_the_deep_path_accepts():
     li1_space = deck["li1.space.1"]
     for field, value in (
         ("other_layer", LI1),
+        ("other_derived_layer", DerivedLayer(LI1, sized_by_um=0.0, mode="overlapping")),
         ("layer_selection", "squares"),
         ("check", "width"),
         ("threshold_max_dbu", 1000),
