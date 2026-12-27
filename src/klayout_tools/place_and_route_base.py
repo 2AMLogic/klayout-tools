@@ -29,6 +29,10 @@ def format_warning_line(warning: str, corner: str | None = None) -> str:
 #: today by ``klt extract``/``klt drc``/``klt lvs`` for this same PDK); no
 #: new deck family is introduced here, this table just bridges to it.
 #:
+#: ``sg13cmos5l_stdcell`` (issue #11310) -> ``"sg13cmos5l"`` -- the same
+#: bridge to the CMOS5L deck family (``klayout_tools.decks.sg13cmos5l``),
+#: which this PDK variant ``ihp-sg13cmos5l`` classifies into.
+#:
 #: ``gf180mcu_fd_sc_mcu7t5v0`` (issue #5825) -> ``"gf180mcu"`` -- 7t and 9t
 #: route over the same ``Metal2-Metal5`` stack, so one deck serves both.
 _EXTRACT_DECK_FOR_CELL_LIBRARY: dict[str, str] = {
@@ -36,6 +40,7 @@ _EXTRACT_DECK_FOR_CELL_LIBRARY: dict[str, str] = {
     "gf180mcu_fd_sc_mcu9t5v0": "gf180mcu",
     "gf180mcu_fd_sc_mcu7t5v0": "gf180mcu",
     "sg13g2_stdcell": "sg13g2",
+    "sg13cmos5l_stdcell": "sg13cmos5l",
     "asap7sc7p5t_rvt": "asap7",
     "asap7sc7p5t_28_R": "asap7",
 }
