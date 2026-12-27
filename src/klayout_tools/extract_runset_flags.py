@@ -135,6 +135,7 @@ REFUSED_FLAG_BY_PARAM: dict[str, str | dict[str, str]] = {
     "pdk_variant": "--pdk",
     "pdk_root": "--pdk-root",
     "parasitics": "--parasitics",
+    "parasitics_file": "--parasitics-file",
     "top_cell_pins_only": "--top-cell-pins",
     "declared_pins": "--pins",
     "apply_resistor_fixed_offset": "--defer-resistor-fixed-offset",
@@ -217,6 +218,7 @@ def is_user_deck_run(engine: str, deck_file: str | None) -> bool:
 #: parasitic-annotated or PDK-bound one.
 USER_DECK_REFUSED_FLAG_BY_PARAM: dict[str, str] = {
     "parasitics": "--parasitics",
+    "parasitics_file": "--parasitics-file",
     "pdk_variant": "--pdk",
     "pdk_root": "--pdk-root",
     "device_models": "--device-model",

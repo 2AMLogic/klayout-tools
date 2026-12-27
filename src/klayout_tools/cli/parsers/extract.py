@@ -79,14 +79,10 @@ def add_extract_parser(
         default=None,
         help=(
             f"extraction deck to run (currently: {_deck_names_str()}). "
-            "Required unless --check or --deck-file is given (an omitted "
-            "--deck with positional 'file' is an application error, exit 1, "
-            "not an argparse usage error -- see docs/cli/extract.md's "
-            "exit-code contract). Not validated by argparse -- an unknown "
-            "deck name also exits 1 with a clean error. Belongs to --engine "
-            "klayout (the default); a clean error (exit 1) under --engine "
-            "klayout-runset, which is selected by --deck-file instead, and "
-            "mutually exclusive with a --deck-file deck module"
+            "Optional with --check, --deck-file, or a --parasitics-file "
+            "that supplies layers. A missing or unknown deck is an "
+            "application error (exit 1). Mutually exclusive with --deck-file "
+            "under --engine klayout and refused under --engine klayout-runset."
         ),
     )
     add_shared_arg(
@@ -214,6 +210,24 @@ def add_extract_parser(
             "`hub_net`. Off by "
             "default; when omitted, output is byte-identical to a "
             "schematic-equivalent extraction. See docs/cli/extract.md."
+        ),
+    )
+    add_shared_arg(
+        extract_parser,
+        "--parasitics-file",
+        help=(
+            "take every parasitic R/C coefficient from this JSON file "
+            "instead of the deck's curated tables (issue #11236); requires "
+            "--parasitics. With --deck the curated deck still supplies the "
+            "devices and layers and the file's lists must match its metal "
+            "stack. Without --deck the file's 'layers' block binds each role "
+            "to a layer/datatype and the file is the deck, so a process with "
+            "no curated deck extracts with its own numbers. Unknown or "
+            "missing keys, wrong list lengths and negative or non-numeric "
+            "values are errors naming the key; null says a role is not "
+            "modelled. The report's parasitics.coefficient_file names the "
+            "file and its SHA-256, and --check verifies it. See "
+            "docs/cli/extract.md, 'Parasitic coefficients from a file'"
         ),
     )
     extract_parser.add_argument(

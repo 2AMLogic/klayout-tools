@@ -13,6 +13,9 @@ from collections.abc import Mapping
 from typing import Any
 
 from ._jsonnum import is_int
+from ._report_verify import resolve_committed_path
+from .deck_module_replay import recorded_deck_pin, replay_deck_file
+from .extract_spef import ExtractError
 
 
 def _replay_safe_spice_names(committed: Mapping[str, Any]) -> bool:
@@ -157,7 +160,7 @@ def _parse_declared_set_echo(value: Any) -> tuple[bool, frozenset[str] | None]:
     return False, None
 
 
-def _replay_label_layers(
+def _label_layers_from_report(
     committed: dict[str, Any],
 ) -> dict[str, tuple[int, int] | None] | None:
     """A committed report's ``label_layers`` echo (issue #2656) back as the
@@ -188,3 +191,41 @@ def _replay_label_layers(
         ):
             overrides[role] = (value[0], value[1])
     return overrides or None
+
+
+def _replay_coefficient_file(
+    committed: Mapping[str, Any], report_path: str
+) -> dict[str, Any]:
+    """The ``run_extract`` arguments replaying the recorded
+    ``--parasitics-file`` (issue #11236), or ``{}`` for a report without one.
+    A changed file then shows as drift through its recorded digest."""
+    block = committed.get("parasitics")
+    record = block.get("coefficient_file") if isinstance(block, Mapping) else None
+    if not isinstance(record, Mapping):
+        return {}
+    path = resolve_committed_path(record.get("path"), report_path=report_path)
+    if not path:
+        raise ExtractError(
+            "committed report's 'parasitics.coefficient_file' names no file "
+            f"to rerun: {report_path}"
+        )
+    return {"parasitics": True, "parasitics_file": path}
+
+
+def _replay_deck_args(committed: dict[str, Any], report_path: str) -> dict[str, Any]:
+    """Restore the deck source and any file-backed coefficients for run_extract."""
+    coefficients = _replay_coefficient_file(committed, report_path)
+    deck_name = committed.get("deck")
+    if not deck_name and not coefficients:
+        raise ExtractError(
+            f"committed report has no 'deck' field to rerun: {report_path}"
+        )
+    deck_file = replay_deck_file(committed, report_path, ExtractError)
+    if deck_file is None:
+        return {"deck_name": deck_name, **coefficients}
+    return {
+        "deck_name": None,
+        "deck_file": deck_file,
+        "_deck_pin": recorded_deck_pin(committed),
+        **coefficients,
+    }

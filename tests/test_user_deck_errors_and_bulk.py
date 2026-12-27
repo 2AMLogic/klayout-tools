@@ -11,6 +11,7 @@ import pytest
 
 from helpers.user_deck_fixtures import VT, draw_finfet_inverter
 from klayout_tools.cli import main
+from klayout_tools.extract import ExtractError, run_extract
 from klayout_tools.lvs import LvsError, run_lvs
 from test_user_deck import (
     INVERTER_REFERENCE,
@@ -28,6 +29,28 @@ def _request(layout, reference, deck):
         "reference": {"netlist": reference},
         "deck_file": deck,
     }
+
+
+def test_deck_module_rejects_coefficient_file_before_import(tmp_path, capsys):
+    module = tmp_path / "private_rules.py"
+    module.write_text("raise RuntimeError('unexpected deck import')")
+    layout = str(tmp_path / "layout.gds")
+    coefficients = str(tmp_path / "coeff.json")
+    with pytest.raises(ExtractError, match="cannot be combined with --parasitics-file"):
+        run_extract(layout, None, deck_file=str(module), parasitics_file=coefficients)
+    message = _cli_error(
+        [
+            "extract",
+            layout,
+            "--deck-file",
+            str(module),
+            "--parasitics",
+            "--parasitics-file",
+            coefficients,
+        ],
+        capsys,
+    )
+    assert "cannot be combined with --parasitics, --parasitics-file" in message
 
 
 @pytest.mark.parametrize("verb", ["extract", "lvs"])
