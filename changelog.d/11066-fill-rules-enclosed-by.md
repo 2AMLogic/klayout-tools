@@ -9,8 +9,9 @@
   only where it lies inside every group by its margin, where a group is the
   union of the named fill layer's shapes (those already in the input and
   those its own entry places in the same run) and its optional drawn layers,
-  merged first so abutting pieces enclose together. A rectangle exactly at
-  the margin qualifies. Enclosure filters the entry's existing lattice
+  merged first so abutting pieces enclose together. The margin is the
+  Euclidean distance to the union's outline, sloped edges included, and a
+  rectangle exactly at it qualifies. Enclosure filters the entry's existing lattice
   sites; spacing, gap, grid, keep-outs, `--exclude` and the density limits
   still apply, a refused rectangle adds no density, and a window left below
   `min_density` is reported in `misses` as before. Every entry a group names

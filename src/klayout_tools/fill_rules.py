@@ -18,10 +18,10 @@ and accounting, which this module does not touch.
 An entry's ``enclosed_by`` groups tie its fill to another entry's: a
 candidate is kept only where it lies inside every group by the group's
 margin, where a group is the union of its fill layer's shapes (those of the
-input and those placed in this run) and its drawn layers. That filters the
-entry's own lattice; spacing, keep-outs and the density limits apply as
-before. The producers are filled first, whatever the file order, and the
-report keeps the file order.
+input and those placed in this run) and its drawn layers
+(:mod:`fill_rules_enclosure`). That filters the entry's own lattice;
+spacing, keep-outs and the density limits apply as before. The producers are
+filled first, whatever the file order, and the report keeps the file order.
 
 Not a sign-off density check either (see ``fill.py``). Headless invariant:
 only ``klayout.db`` (``Region`` booleans) is used.
@@ -30,8 +30,6 @@ only ``klayout.db`` (``Region`` booleans) is used.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from fractions import Fraction
-from math import ceil, nextafter
 from typing import Any, NamedTuple
 
 from ._layout import bbox_um_dict
@@ -48,7 +46,8 @@ from .fill import (
     _windows,
     _write_fill,
 )
-from .fill_rules_file import EnclosureGroup, FillRule, fill_order, load_fill_rules
+from .fill_rules_enclosure import enclosed_candidates
+from .fill_rules_file import FillRule, fill_order, load_fill_rules
 
 #: A window counts as at a density limit while it is within this of it, so a
 #: limit that is exactly met is neither refused nor reported as missed.
@@ -279,7 +278,9 @@ def _fill_rule(
     floors, caps = _limits(rule, tiling.areas)
     cands = _candidates(kdb, free, _dims(rule, dbu))
     if rule.enclosed_by:
-        cands = _enclosed(kdb, layout, top_cell, rule.enclosed_by, cands, placed, dbu)
+        cands = enclosed_candidates(
+            kdb, layout, top_cell, rule.enclosed_by, cands, placed, dbu
+        )
     chosen = _select(cands, before, tiling, floors, caps)
     added = kdb.Region()
     for box in chosen:
@@ -292,60 +293,6 @@ def _fill_rule(
         chosen,
         added,
     )
-
-
-def _enclosed(
-    kdb: Any,
-    layout: Any,
-    top_cell: Any,
-    groups: Sequence[EnclosureGroup],
-    cands: list[Any],
-    placed: dict[tuple[int, int], Any],
-    dbu: float,
-) -> list[Any]:
-    """``cands`` that lie inside every group by its margin, in (y, x) order.
-
-    A group is its fill layer's shapes in the input together with the fill
-    placed on it in this run, plus its drawn layers. The union is merged
-    first, so abutting pieces enclose together, then shrunk by the margin: a
-    candidate touching the shrunk edge is exactly at the margin, and is
-    kept. ``groups`` is not empty; an empty union keeps nothing.
-    """
-    if not cands:
-        return []
-    # GDS readback can shift a nominal decimal DBU by one float step.
-    nominal_dbu = float(f"{dbu:.15g}")
-    if nextafter(dbu, nominal_dbu) == nominal_dbu:
-        dbu = nominal_dbu
-    unit = Fraction(str(dbu))
-
-    allow = None
-    for group in groups:
-        union = (
-            _layer_region(kdb, layout, top_cell, group.fill_layer)
-            + placed[group.fill_layer]
-        )
-        for lay in group.drawn_layers:
-            union += _layer_region(kdb, layout, top_cell, lay)
-        # Round the minimum clearance up using exact decimal input values.
-        margin = ceil(Fraction(str(group.margin_um)) / unit)
-        box = union.bbox()
-        # This also keeps an oversized margin out of KLayout's sizing call.
-        if 2 * margin >= min(box.right - box.left, box.top - box.bottom):
-            return []
-        union.merge()
-        if margin:
-            union = union.sized(-margin)
-        allow = union if allow is None else allow & union
-        if allow.is_empty():
-            return []
-    rects = kdb.Region()
-    rects.merged_semantics = False
-    for box in cands:
-        rects.insert(box)
-    boxes = [polygon.bbox() for polygon in rects.inside(allow).each()]
-    boxes.sort(key=lambda b: (b.bottom, b.left))
-    return boxes
 
 
 def _dims(rule: FillRule, dbu: float) -> _Dims:
