@@ -891,7 +891,9 @@ resumes can reuse the new checkpoints and their recorded scans.
 
 The input hash covers the previous stage's hash (so a change invalidates all
 later stages), the request document except `target_stage`, `threads`,
-`stage_timeout_s` and `fail_on_skipped_lef_rule`, the stage's generated Tcl script text, and the content hashes of the netlist, tech/cell
+`stage_timeout_s`, `fail_on_skipped_lef_rule` and the `post_route_spef`
+pass's own keys (`post_route_spef`, `post_route_sdf`,
+`post_route_sdf_time_unit`), the stage's generated Tcl script text, and the content hashes of the netlist, tech/cell
 LEF, liberty, and any macro LEF/liberty. For the `floorplan` stage of a
 `def`-method floorplan it also covers the DEF at `floorplan.def_path`
 (issue #10279): the request and the Tcl name only its pathname, so without
@@ -938,6 +940,39 @@ Before resuming after a kill, check the newest
   file](#passes-progress-lines-and-the-record-file-issue-10927). `--resume`
   re-enters at the merge.
 * Out of scope: resuming inside a stage, and the `--backend batch` path.
+
+### Skipping the `post_route_spef` pass on resume (issue #11401)
+
+The `post_route_spef` pass — the extraction and its own timing session —
+runs after the stage loop and has no checkpoint of its own. When it fails or
+is killed (an external wall-clock limit, say), every stage record is already
+on disk. To get the rest of the report without it, take the pass out of the
+request and resume:
+
+```
+klt place-and-route request.json --resume    # post_route_spef removed or false
+```
+
+Every stage is reused (`resume.resumed_stages` lists them all), nothing is
+re-routed, no extraction runs, and the report is the complete report with
+`spef_sta: null` — the same report a run that never asked for the pass
+produces. Take `post_route_sdf` and `post_route_sdf_time_unit` out with it:
+`post_route_sdf` without `post_route_spef` is a request error. The pass's
+three keys are not part of the input hash, so the stage records survive in
+both directions: putting the pass back and resuming again still re-runs no
+stage, and only the merge and the pass run.
+
+With [`macro_views`](#abstract-lef-and-timing-model-of-the-routed-block-macro_views-issue-11141),
+the route checkpoint retains a timing model based on global-routing
+parasitics. Resuming with the pass disabled publishes that model. Resuming
+with the pass re-enabled writes the Liberty in the `read_spef` session.
+
+Before issue #11401 the three keys were hashed, so dropping the pass
+re-ran every stage and deleted its record. On upgrade, a request that named
+any of the three keys re-runs the stages once because the hash has changed.
+If the old request named none of the keys, its records still match, except
+for the `route` stage of a `macro_views` request. That stage re-runs once to
+write the estimated model checkpoint.
 
 ## Merging a committed routed DEF (`--from-def`, issue #7721)
 
@@ -5162,10 +5197,10 @@ live re-measurement above.
 | `route_pin_access` | object \| omitted | Additive field (issue #10349). Opt-in OpenROAD `detailed_route` pin-access arguments, passed to the initial pass and every antenna-repair reroute: `via_access_layer`, `via_in_pin_bottom_layer`, `via_in_pin_top_layer` (routing-layer names), `min_access_points` (integer `1..2147483647`) and `no_pin_access` (boolean). Unknown keys, a malformed value, a layer outside the routing stack or a one-sided via-in-pin range are request errors naming the field. Omitted, the Tcl is unchanged. These controls steer the router only; packaged-deck clearance still depends on the exported geometry. See [Detailed-route pin-access controls](#detailed-route-pin-access-controls-route_pin_access-issue-10349). |
 | `library` | object \| omitted | Additive field (issue #4086): per-library inputs for a standard-cell library with no built-in table, or an override of a built-in entry. Unknown keys are rejected. All keys optional: `cts_buffer` (non-empty string, the `clock_tree_synthesis` buffer cell); `power_pins` (list of `{"net_role": "power"\|"ground", "pattern": str, "primary": bool}`, exactly one primary per role, emitted as the `add_global_connection` lines a table entry would produce); `wire_rc` (`{"resistance_ohm_per_um": >0, "capacitance_pf_per_um": >0}`, emitted as `set_wire_rc -signal`/`-clock -resistance … -capacitance …` in place of `set_wire_rc -layer <io.layer_v>` in the `place`, `cts` and post-route STA scripts; values are passed to OpenROAD verbatim. Capacitance is always pF/um: the scripts emit `set_cmd_units -time ns -capacitance pF` before `set_wire_rc`, independent of the Liberty `capacitive_load_unit`, so convert from fF first, e.g. ASAP7's 0.16579 fF/um is `0.00016579`. The resistance unit is not pinned: OpenROAD reads it in the first Liberty file's resistance unit (ASAP7 `report_units` prints `resistance 1kohm`), so convert if that is not what you supply). For `asap7sc7p5t_rvt` and `asap7sc7p5t_28_R`, omitted keys inherit the seven [ASAP7 RVT defaults and pinned sources](#pdk--lef--liberty-resolution) above. A powered route can omit the entire `library` object. Routing and power inputs (issue #4127): `route_layers` (`{"low": str, "high": str}`, emitted as `set_routing_layers`'s `low-high` range at `route`; it also **caps the signal routing layers** (issue #4802), e.g. `{"low": "Metal2", "high": "Metal4"}` for `gf180mcu_fd_sc_mcu7t5v0` to reserve the top metal for power/clock, and a cap that excludes `io.layer_h`/`io.layer_v` is rejected at request time naming the cap and the layer; the resolved range is echoed in `applied.signal_layers`. A cap that starts two or more layers above the cells' pin layer is warned about before any stage runs -- see "Standard-cell pin access below the signal range" (#10010); it is not rejected); `antenna_diode` (`{"cell": str, "pin": str}`, the `repair_antennas` diode, or JSON `null` (issue #4274) to state the library has no antenna diode and no antenna rules, e.g. ASAP7: the `route` stage then emits no `repair_antennas` call and no reroute pass, exactly like `max_antenna_repair_iterations: 0`, while the initial `detailed_route`, `check_antennas` and routing-completeness still run, and the response `warnings` states that antenna repair did not run; distinct from omitting the key, i.e. "unverified", which is still rejected at `route` for a library with no built-in entry); `tapcell` (`{"master": str, "endcap": str\|null, "distance_um": >0}` for the `request.power` `tapcell` call, or JSON `null` to state the library has no tap/endcap cells, which is distinct from omitting it, i.e. "unverified"; issue #10203 adds one optional key, `row_cut_halo` (`{"x_um": >=0, "y_um": >=0}`, either axis omittable, in µm) — the distance `tapcell` keeps between a hard macro's outline and the rows it cuts, passed as `-halo_width_x`/`-halo_width_y`; an explicit object replaces the per-library default whole, `endcap: null` still disables end caps and `null` still declares the library tapless. Validation rejects a non-object, an unknown key, an empty object, or a value that is not a finite nonnegative number. See "Row cut around a hard macro" below); `filler` (non-empty list of filler master names for `filler_placement` and the power audit). Together with `cts_buffer`, `power_pins` and `wire_rc` these let a library with no built-in table reach `route` with a `power` block. A supplied key overrides a built-in entry. A request missing several per-library inputs is rejected up front with **one** error listing all of them, each naming the `library` field that supplies it (`[supply request.library.<key>]`). For a library with no built-in CTS/power table, a tech-LEF `io.layer_v` without `RESISTANCE RPERSQ` is also reported (it otherwise fails at `place` with OpenROAD `RSZ-0089`). |
 | `library.dont_use` | non-empty array of strings | Additional case-sensitive Liberty cell patterns to exclude in OpenROAD. See “Library cell exclusions” below. |
-| `post_route_spef` | boolean \| omitted | Default `false`. Opts in to the real-parasitics A/B pass described in "Post-route SPEF STA" above — populates the response's `spef_sta` field. Off by default (real added wall-clock cost); has no effect unless `target_stage` reaches `"route"` (issue #948). With `request.macros`, that pass abstracts every macro whose pins resolve in its own extraction (issue #9312), and it abstracts the platform's standard cells (issue #9324) — see "Hard macros are abstracted" above; on a FinFET deck (`asap7`) `klt extract` refuses both abstractions and the pass extracts flat (issue #10309). |
-| `post_route_sdf` | boolean \| omitted | Default `false`. **Requires `post_route_spef: true`** (exit 1 otherwise). Adds one `write_sdf` call to that same post-`read_spef` OpenSTA session and reports the written file as `spef_sta.sdf_path` — see "SDF export" above (issue #1002). |
+| `post_route_spef` | boolean \| omitted | Default `false`. Opts in to the real-parasitics A/B pass described in "Post-route SPEF STA" above — populates the response's `spef_sta` field. Off by default (real added wall-clock cost); has no effect unless `target_stage` reaches `"route"` (issue #948). With `request.macros`, that pass abstracts every macro whose pins resolve in its own extraction (issue #9312), and it abstracts the platform's standard cells (issue #9324) — see "Hard macros are abstracted" above; on a FinFET deck (`asap7`) `klt extract` refuses both abstractions and the pass extracts flat (issue #10309). Changing this field preserves the [`--resume` stage hashes](#skipping-the-post_route_spef-pass-on-resume-issue-11401) (issue #11401). |
+| `post_route_sdf` | boolean \| omitted | Default `false`. **Requires `post_route_spef: true`** (exit 1 otherwise). Adds one `write_sdf` call to that same post-`read_spef` OpenSTA session and reports the written file as `spef_sta.sdf_path` — see "SDF export" above (issue #1002). Take it out together with `post_route_spef` when [resuming past a killed pass](#skipping-the-post_route_spef-pass-on-resume-issue-11401). |
 | `macro_views` | boolean \| omitted | Additive field (issue #11141). Default `false`. At stage `route`, also writes an abstract LEF and a Liberty timing model of the routed block — see [Abstract LEF and timing model of the routed block](#abstract-lef-and-timing-model-of-the-routed-block-macro_views-issue-11141). |
-| `post_route_sdf_time_unit` | `"1ps"` \| `"1ns"` \| `"1us"` \| omitted | Additive (issue #8332). **Requires `post_route_sdf: true`** (exit 1 otherwise, and for any other value). Rewrites the written SDF exactly into this unit and adds `spef_sta.sdf_time_unit`, `sdf_converted_from` and `sdf_content_hash`. Omitted (the default) leaves the SDF in the Liberty `time_unit` and the report unchanged. See "SDF time unit" above. |
+| `post_route_sdf_time_unit` | `"1ps"` \| `"1ns"` \| `"1us"` \| omitted | Additive (issue #8332). **Requires `post_route_sdf: true`** (exit 1 otherwise, and for any other value). Rewrites the written SDF exactly into this unit and adds `spef_sta.sdf_time_unit`, `sdf_converted_from` and `sdf_content_hash`. Omitted (the default) leaves the SDF in the Liberty `time_unit` and the report unchanged. See "SDF time unit" above. Take it out together with `post_route_spef` when [resuming past a killed pass](#skipping-the-post_route_spef-pass-on-resume-issue-11401). |
 | `outputs` | object \| omitted | Additive field (issue #4231), mirroring `klt synthesize`'s `outputs.dir`. `{"dir": "<path>"}` replaces `.klt/place-and-route/` as the directory every artifact (DEF/GDS/Verilog/SPEF, Tcl, ODB, metrics) is written to; relative paths resolve against the request file's directory. Multi-corner requests write `<dir>/<corner>/` and `corner_runs[].output_dir` names it. Response paths are produced from this directory, so they name the committed location and `portable_paths` rewrites them as usual. Unknown keys and a non-string/empty `dir` are rejected, as is a `dir` that already exists and is non-empty (prior evidence is retained); an existing empty directory is accepted. The output-dir lock is held on this directory. `--check --rerun` reuses the directory in place (overwriting its own artifacts), so the non-empty refusal does not apply to a re-run. Not supported with `--backend batch` (rejected with an error). Omitting `outputs` leaves behaviour and JSON unchanged. |
 | `output_dbu_um` | number \| omitted | Additive field (issue #4482). Default unset: the merged GDS keeps the tech LEF's `DATABASE MICRONS` dbu, byte-identical to before. A positive value (um), e.g. `0.00025`, rewrites the merged GDS at that dbu so a deck written for a finer grid (the packaged ASAP7 DRC deck) sees no rounding artefacts. Only a lossless integer refinement is accepted (`0.001` → `0.00025` is ×4; equal to the native dbu is a no-op); a coarsening or non-integer ratio raises a `PlaceAndRouteError` and writes no GDS. Not a positive number → `PlaceAndRouteError`. The effective dbu is reported as `gds_dbu_um`. No `schema_version` bump. |
 | `portable_paths` | boolean \| omitted | Additive field (issue #3820). Default `false`: the response is byte-identical to before this field existed (absolute paths, which `klt extract --def-pins` and `klt signoff` chain on). `true` rewrites every absolute host path in the response — `def_path`, `unrouted_def_path`, `gds_path`, `verilog_path`, `stages[].def_path`, `power.placed.def_path`, `spef_sta.*_path`, `layer_map.path`, and paths embedded in messages — so it can be committed as evidence and passes `klt env-provenance lint-envelope`: inside the repo → `{"path": "<repo-relative>", "scope": "repo"}`; outside it (or no git root) → `{"path": null, "scope": "external"}`; under the PDK root → a `"$PDK_ROOT/<relative>"` string. Fields that are `null` stay `null`. An `external` path cannot be chained into `--def-pins`; keep `output_dir` inside the repo if you need both. No `schema_version` bump. |
@@ -6363,9 +6398,12 @@ entry takes as `lef` and `lib` (`{"default": "<path>"}`), with this run's
 - Comment lines in the LEF, and `date`, `revision`, `comment` text and
   comment lines in the Liberty file, are blanked or removed as the files are
   written, so an unchanged block hashes the same on a re-run.
-- The `route` stage removes earlier views before it runs, whether or not the
-  new request asks for them, so old views never sit beside a new layout.
-  `--resume` reuses `route` only when its views are still on disk.
+- The `route` stage clears earlier views before writing a new layout. When
+  views are requested, its checkpoint includes the abstract LEF and
+  `<hdl_toplevel>.timing-estimate.lib`, even if the SPEF pass is enabled.
+  `--resume` can rebuild the published `<hdl_toplevel>.timing.lib` from the
+  checkpoint or the SPEF pass without re-running `route`
+  (see [Skipping the `post_route_spef` pass on resume](#skipping-the-post_route_spef-pass-on-resume-issue-11401)).
 - `--backend batch` runs the request unchanged on the fleet and copies the
   views back; a runner too old to know the field rejects the request.
   `--from-def` rejects it (there is no routed database to write from).
@@ -8671,6 +8709,9 @@ output directory to see how far the run got.
 Every stage commit is written before any post-route step runs, so after one of
 these failures `--resume` re-enters at the merge without re-routing; see
 [Resuming an interrupted run](#resuming-an-interrupted-run---resume-issue-4411).
+The same holds for a `post_route_spef` pass that failed or was killed; to
+return without running it again, see [Skipping the `post_route_spef` pass on
+resume](#skipping-the-post_route_spef-pass-on-resume-issue-11401)).
 
 ### Diagnosed engine errors: `DRT-0305` (constant-tie nets)
 
