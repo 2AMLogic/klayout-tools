@@ -49,7 +49,7 @@ from __future__ import annotations
 import os
 import re
 import tempfile
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
 from .extract_netlist_write import write_spice_netlist
@@ -126,7 +126,12 @@ def _reference_files(reference: str) -> Iterator[str]:
 
 
 def _refuse_input_overwrite(
-    netlist_path: str, *, layout: str, reference: str, deck_file: str
+    netlist_path: str,
+    *,
+    layout: str,
+    reference: str,
+    deck_file: str,
+    pin_order_sources: Sequence[Mapping[str, Any]],
 ) -> None:
     """Raise ``LvsError`` when ``netlist_path`` is, by any spelling or link, a
     file this run read: overwriting it would destroy the input, and the
@@ -137,6 +142,12 @@ def _refuse_input_overwrite(
     inputs += [
         ("reference netlist or one of its includes", path)
         for path in _reference_files(reference)
+    ]
+    inputs += [
+        ("gate-level pin-order source or one of its includes", record["path"])
+        for source in pin_order_sources
+        for record in (source, *source.get("includes", ()))
+        if "path" in record
     ]
     for label, path in inputs:
         if os.path.exists(path) and os.path.samefile(netlist_path, path):
@@ -213,6 +224,7 @@ def write_extracted_netlist(
     layout: str,
     reference: str,
     deck_file: str,
+    pin_order_sources: Sequence[Mapping[str, Any]] = (),
 ) -> str:
     """Write the layout-side netlist of ``lvsdb_path`` to
     :func:`extracted_netlist_path` under ``request_dir`` as SPICE, and return
@@ -221,8 +233,9 @@ def write_extracted_netlist(
     before, or nothing.
 
     ``layout``, ``reference`` and ``deck_file`` are the run's inputs, none of
-    which may be the destination. ``deck_file`` also names the runset in the
-    file's description line, by basename: no host path is written."""
+    which may be the destination. ``pin_order_sources`` also protects the
+    resolved gate-level pin-order files and their recorded include closure.
+    ``deck_file`` names the runset in the description line, by basename."""
     owner, netlist = _layout_netlist(lvsdb_path)
     netlist_path = extracted_netlist_path(request_dir, top)
     description = (
@@ -232,7 +245,11 @@ def write_extracted_netlist(
         "and every parameter"
     )
     _refuse_input_overwrite(
-        netlist_path, layout=layout, reference=reference, deck_file=deck_file
+        netlist_path,
+        layout=layout,
+        reference=reference,
+        deck_file=deck_file,
+        pin_order_sources=pin_order_sources,
     )
     try:
         directory = os.path.dirname(netlist_path)

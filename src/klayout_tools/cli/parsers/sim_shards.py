@@ -1,11 +1,21 @@
-"""Register the arguments for ``klt sim-merge`` and ``klt sim-plan``."""
+"""Register the arguments for ``klt sim-merge``, ``sim-plan`` and ``sim-replay``."""
 
 from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
 
-from .. import sim_merge_cmd, sim_plan_cmd
+from .. import sim_merge_cmd, sim_plan_cmd, sim_replay_cmd
+
+
+def add_sim_report_parsers(
+    subparsers: argparse._SubParsersAction,
+    _add_format_arg: Callable[[argparse.ArgumentParser], None],
+) -> None:
+    """Register the verbs that work on ``klt sim`` requests and reports."""
+    add_sim_merge_parser(subparsers, _add_format_arg)
+    add_sim_plan_parser(subparsers, _add_format_arg)
+    add_sim_replay_parser(subparsers, _add_format_arg)
 
 
 def add_sim_merge_parser(
@@ -72,3 +82,55 @@ def add_sim_plan_parser(
     )
     _add_format_arg(plan_parser)
     plan_parser.set_defaults(func=sim_plan_cmd.run)
+
+
+def add_sim_replay_parser(
+    subparsers: argparse._SubParsersAction,
+    _add_format_arg: Callable[[argparse.ArgumentParser], None],
+) -> None:
+    """Register the ``sim-replay`` verb (issue #11154).
+
+    A separate verb, like ``sim-merge``: it reads two saved reports and grades
+    them, where ``klt sim`` takes a request and simulates. See
+    docs/cli/sim-replay.md.
+    """
+    replay_parser = subparsers.add_parser(
+        "sim-replay",
+        help="check that two Monte Carlo klt sim reports replay sample by sample",
+        description=(
+            "Compare two saved `klt sim --format json` Monte Carlo reports "
+            "sample by sample. Samples are paired by corner and sample index "
+            "and their seeds must be equal; each measurement must then agree "
+            "within a declared absolute tolerance. Runs no simulation. Exit 0 "
+            "pass, 3 fail, 4 inconclusive, 1 could not compare. See "
+            "docs/cli/sim-replay.md."
+        ),
+    )
+    replay_parser.add_argument(
+        "report_a", help="first klt sim report JSON (plain or gzipped)"
+    )
+    replay_parser.add_argument(
+        "report_b", help="second klt sim report JSON (plain or gzipped)"
+    )
+    replay_parser.add_argument(
+        "--tolerance",
+        type=float,
+        metavar="X",
+        help="absolute tolerance for every measurement; 0 means exact equality",
+    )
+    replay_parser.add_argument(
+        "--measurement-tolerance",
+        action="append",
+        metavar="NAME=X",
+        help="absolute tolerance of one measurement (repeatable); overrides "
+        "--tolerance",
+    )
+    replay_parser.add_argument(
+        "--measurement",
+        action="append",
+        metavar="NAME",
+        help="measurement to compare (repeatable; default: every one either "
+        "report samples)",
+    )
+    _add_format_arg(replay_parser)
+    replay_parser.set_defaults(func=sim_replay_cmd.run)

@@ -20,18 +20,28 @@ from collections import Counter
 from typing import Any
 
 from . import lvs_runset_netlist, runset_launch
-from ._c_stdout import read_netlist
-from .env_provenance_repo import checkout_root_for, repo_relative_path
+from .env_provenance_repo import repo_relative_path
 from .lvs_base import LvsError
-from .lvs_mismatch import _mismatch
-from .lvs_runset_census import _attach_reference_source, _build_coverage, _class_census
+from .lvs_runset_census import (
+    _attach_reference_source,
+    _build_coverage,
+    _class_census,
+    _empty_extraction_verdict,
+    nothing_compared,
+)
+from .lvs_runset_census import _deck_device_list as _deck_device_list
 from .lvs_runset_environment import runset_environment
 from .lvs_runset_findings import (
     _classify,
-    _device_label,
     _first_circuit_name,
     _net_correspondence,
     _pair_counts,
+    paired_subcircuit_cells,
+)
+from .lvs_runset_gate_level import (
+    gate_provenance,
+    module_names_echo,
+    pin_order_files_echo,
 )
 from .lvs_runset_label_scope import prepare_label_scope
 from .lvs_runset_name_binding import (
@@ -146,97 +156,6 @@ def _validate_request(
     )
 
 
-def _empty_extraction_verdict(
-    l2n: Any,
-    reference_path: str | None,
-    power: PowerConnectivityOptions = POWER_CONNECTIVITY_DEFAULT,
-) -> dict[str, Any]:
-    """Verdict for a db with no cross-reference whose extracted netlist holds no
-    devices: the runset recognized nothing, so its compare step never ran. The
-    layout side is empty and every reference device is an unmatched
-    ``device.unmatched`` finding (issue #4081). The reference netlist is the
-    one stored in the db when present, else ``reference_path`` parsed as SPICE,
-    its reader diagnostics forwarded to stderr (issue #9083), or ``{}`` when
-    none can be obtained. ``power`` is ``options.power_connectivity`` resolved
-    (issues #9021, #9022) and shapes the ``power_connectivity`` block."""
-    import klayout.db as kdb
-
-    reference = getattr(l2n, "reference", None)
-    if reference is None and reference_path:
-        try:
-            reference = kdb.Netlist()
-            read_netlist(reference, reference_path, kdb.NetlistSpiceReader())
-        except Exception:
-            return {}
-    if reference is None:
-        return {}
-
-    layout_declared, layout_counts, layout_unnamed = _class_census(l2n.netlist())
-    ref_declared, ref_counts, ref_unnamed = _class_census(reference)
-    mismatches: list[dict[str, Any]] = []
-    for circuit in reference.each_circuit():
-        cname = {"layout": None, "reference": circuit.name}
-        for device in circuit.each_device():
-            cls = device.device_class().name
-            mismatches.append(
-                _mismatch(
-                    "device.unmatched",
-                    "error",
-                    f"reference device '{_device_label(device)}' (class "
-                    f"'{cls}') has no counterpart: the runset extracted no "
-                    "devices from the layout",
-                    "reference",
-                    device={
-                        "layout": None,
-                        "reference": _device_label(device),
-                        "class": cls,
-                    },
-                    circuit=cname,
-                )
-            )
-    nothing = not ref_counts
-    if nothing:
-        mismatches.append(
-            _mismatch(
-                CATEGORY_NO_DEVICES,
-                "error",
-                "the runset recognized no devices on either side -- an "
-                "empty compare is not a verdict",
-                "both",
-            )
-        )
-    top_circuits = list(reference.top_circuits())
-    layout_netlist = l2n.netlist()
-    layout_tops = list(layout_netlist.top_circuits()) if layout_netlist else []
-    return {
-        "status": STATUS_INCONCLUSIVE if nothing else STATUS_MISMATCH,
-        "mismatches": mismatches,
-        "power_connectivity": runset_power_connectivity(
-            layout_netlist, power.enabled, power.expected_nets, power.domains
-        ),
-        "coverage": _build_coverage(
-            layout_declared,
-            ref_declared,
-            layout_counts,
-            ref_counts,
-            layout_unnamed + ref_unnamed,
-        ),
-        "device_census": {"layout": layout_counts, "reference": ref_counts},
-        "counts": {
-            "nets": {"layout": 0, "reference": 0, "matched": 0},
-            "devices": {
-                "layout": 0,
-                "reference": sum(ref_counts.values()),
-                "matched": 0,
-            },
-            "pins": {"layout": 0, "reference": 0, "matched": 0},
-        },
-        "net_correspondence": [],
-        "top": layout_tops[0].name if layout_tops else None,
-        "reference_top": top_circuits[0].name if top_circuits else None,
-    }
-
-
 def read_lvsdb_verdict(
     lvsdb_path: str,
     reference_path: str | None = None,
@@ -244,6 +163,7 @@ def read_lvsdb_verdict(
     sg13g2: bool = False,
     pin_reference_path: str | None = None,
     power: PowerConnectivityOptions = POWER_CONNECTIVITY_DEFAULT,
+    hierarchical: bool = False,
 ) -> dict[str, Any]:
     """Read ``lvsdb_path`` and derive the verdict, mismatches, census and
     coverage from its cross-reference. Raises ``LvsError`` when the
@@ -254,7 +174,9 @@ def read_lvsdb_verdict(
     SPICE, used when the db does not carry the reference netlist. When given,
     ``pin_reference_path`` declares the required interface before deck transforms.
     ``power`` is ``options.power_connectivity`` resolved (issues #9021, #9022)
-    and shapes the ``power_connectivity`` block."""
+    and shapes the ``power_connectivity`` block. ``hierarchical`` (issue
+    #11284) grades a gate-level Verilog reference, whose cells are pin-only
+    stubs: the cell instances the compare paired are its work."""
     import klayout.db as kdb
 
     l2n = kdb.LayoutVsSchematic()
@@ -279,21 +201,14 @@ def read_lvsdb_verdict(
 
     layout_top = _first_circuit_name(xref, "first")
     mismatches, any_error, not_compared = _classify(
-        xref, layout_top, pin_reference_path
+        xref, layout_top, pin_reference_path, signal_only=hierarchical
     )
     layout_declared, layout_counts, layout_unnamed = _class_census(xref.netlist_a())
     ref_declared, ref_counts, ref_unnamed = _class_census(xref.netlist_b())
-    nothing = not (layout_counts or ref_counts)
+    compared_cells = paired_subcircuit_cells(xref) if hierarchical else []
+    nothing = not (layout_counts or ref_counts) and not compared_cells
     if nothing:
-        mismatches.append(
-            _mismatch(
-                CATEGORY_NO_DEVICES,
-                "error",
-                "the runset recognized no devices on either side -- an "
-                "empty compare is not a verdict",
-                "both",
-            )
-        )
+        mismatches.append(nothing_compared(hierarchical))
     if any_error:
         status = STATUS_MISMATCH
     elif not_compared or nothing:
@@ -320,6 +235,7 @@ def read_lvsdb_verdict(
             layout_counts,
             ref_counts,
             layout_unnamed + ref_unnamed,
+            compared_cells,
         ),
         "device_census": {"layout": layout_counts, "reference": ref_counts},
         "counts": counts,
@@ -361,8 +277,10 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
 
     work_dir = tempfile.mkdtemp(prefix="klt-lvs-runset-")
     try:
-        prepared = prepare_reference(reference, request, work_dir, deck_file)
-        ref_sp, scan_top, source_top, passthrough, filtered, net_ties = prepared
+        prepared = prepare_reference(
+            reference, request, work_dir, deck_file, request_dir
+        )
+        ref_sp, scan_top, source_top, passthrough, filtered, net_ties, gate = prepared
         pin_reference_path = (
             ref_sp if deck_vars.get("top_lvl_pins", "").lower() == "true" else None
         )
@@ -399,6 +317,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
                 sg13g2=diagnose_passives,
                 pin_reference_path=pin_reference_path,
                 power=power,
+                hierarchical=gate is not None,
             )
         except LvsError as exc:
             if completed.returncode == 0:
@@ -435,6 +354,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
                 layout=layout,
                 reference=reference,
                 deck_file=deck_file,
+                pin_order_sources=gate.sources if gate else (),
             )
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
@@ -449,7 +369,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
     )
 
     application_version = runset_launch.application_version(binary)
-    provenance = runset_launch.runset_provenance(layout, application_version)
+    provenance, repo_root = gate_provenance(layout, application_version, gate)
     provenance["deck"] = {
         "name": os.path.basename(deck_file),
         "content_hash": runset_launch.sha_prefixed(deck_file),
@@ -476,10 +396,16 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         **abstract_echo,
         **scope.echo,
         **reference_conversion_echo(
-            request["reference"], passthrough, filtered.policy, deck_file, net_ties
+            request["reference"],
+            passthrough,
+            pin_order_files_echo(gate, repo_root) if gate else None,
+            filtered.policy,
+            deck_file,
+            net_ties,
         ),
         **net_ties.echo,
-        "layout": repo_relative_path(layout, repo_root=checkout_root_for(layout)),
+        **module_names_echo(gate),
+        "layout": repo_relative_path(layout, repo_root=repo_root),
         "reference": request["reference"]["netlist"],
         "top": shown_top,
         "reference_top": source_top or verdict["reference_top"],

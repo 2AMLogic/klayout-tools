@@ -31,6 +31,7 @@ import pytest
 import klayout_tools.socket_check as socket_check
 import klayout_tools.socket_descriptor as socket_descriptor
 import klayout_tools.socket_pin_match as socket_pin_match
+import klayout_tools.socket_pins_check as socket_pins_check
 import klayout_tools.socket_power_ports as socket_power_ports
 from klayout_tools.socket_check import (
     SocketCheckError,
@@ -238,7 +239,8 @@ RANKS = {
     "socket_pin_match": 0,
     "socket_descriptor": 0,
     "socket_power_ports": 1,
-    "socket_check": 2,
+    "socket_pins_check": 2,
+    "socket_check": 3,
 }
 
 
@@ -263,7 +265,14 @@ def _imports(module) -> tuple[set[str], set[str]]:
 
 
 @pytest.mark.parametrize(
-    "module", [socket_pin_match, socket_descriptor, socket_power_ports, socket_check]
+    "module",
+    [
+        socket_pin_match,
+        socket_descriptor,
+        socket_power_ports,
+        socket_pins_check,
+        socket_check,
+    ],
 )
 def test_group_internal_imports_only_point_to_lower_ranks(module):
     name = module.__name__.rsplit(".", 1)[1]
@@ -274,10 +283,15 @@ def test_group_internal_imports_only_point_to_lower_ranks(module):
 
 def test_socket_check_depends_on_every_sibling():
     """The re-exports are only honest while ``socket_check`` imports all
-    three siblings it re-exports from."""
+    three siblings it re-exports from; the fourth holds its ``pins`` check."""
     siblings, _external = _imports(socket_check)
 
-    assert siblings == {"socket_descriptor", "socket_pin_match", "socket_power_ports"}
+    assert siblings == {
+        "socket_descriptor",
+        "socket_pin_match",
+        "socket_pins_check",
+        "socket_power_ports",
+    }
 
 
 @pytest.mark.parametrize("module", [socket_descriptor, socket_pin_match])
@@ -408,6 +422,7 @@ def test_a_valid_pin_is_normalised_field_for_field():
         "direction": "INPUT",
         "use": "SIGNAL",
         "metal_layer": (68, 20),
+        "conductor_only": False,
     }
     assert isinstance(pin["x"], float) and isinstance(pin["tolerance_um"], float)
 
@@ -418,3 +433,4 @@ def test_an_absent_tolerance_defaults_to_zero_and_size_stays_none():
     assert pin["tolerance_um"] == 0.0
     assert pin["width_um"] is None and pin["height_um"] is None
     assert pin["label"] is None and pin["metal_layer"] is None
+    assert pin["conductor_only"] is False

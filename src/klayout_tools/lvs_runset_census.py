@@ -1,17 +1,22 @@
 """Device-class census and coverage block for the ``klayout-runset`` LVS
 engine (split out of :mod:`klayout_tools.lvs_runset` to keep it under its
-file-size ratchet ceiling, issue #5407), plus the deck's ``DEVICE_LIST``
-reader the reference census shares with the reference conversion (moved
-from the same module for the same reason, issue #11103)."""
+file-size ratchet ceiling, issue #5407)."""
 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from ._c_stdout import read_netlist
 from .coverage import build_check_coverage
+from .lvs_mismatch import _mismatch
+from .lvs_runset_findings import _device_label
+from .lvs_runset_power import (
+    POWER_CONNECTIVITY_DEFAULT,
+    PowerConnectivityOptions,
+    runset_power_connectivity,
+)
 from .lvs_runset_sg13g2_cards import folds_in_parallel, is_esd_clamp
 from .lvs_runset_sg13g2_cards import sg13g2_model_name as _device_class_key
 
@@ -19,6 +24,29 @@ if TYPE_CHECKING:
     import klayout.db as kdb
 
 _CardSignature = tuple[str, tuple[str, ...]]
+
+_DEVICE_LIST_RE = re.compile(r"^\s*DEVICE_LIST\s*=\s*\[(.*?)\]", re.S | re.M)
+_DEVICE_LIST_ITEM_RE = re.compile(r"""["']([^"']+)["']""")
+
+
+def _deck_device_list(deck_file: str) -> set[str]:
+    """Upper-cased names in the runset's ``DEVICE_LIST = [...]`` -- the
+    subcircuits its SPICE reader delegate converts to devices, including ones
+    it renames (sky130 ``special_nfet_01v8`` -> ``nfet_01v8``). ``set()`` when
+    the deck has no such list or cannot be read.
+
+    Lives here (issue #11284) beside its main caller, the reference-source
+    census; ``lvs_runset`` re-exports it."""
+    try:
+        with open(deck_file, encoding="utf-8", errors="replace") as handle:
+            text = handle.read()
+    except OSError:
+        return set()
+    match = _DEVICE_LIST_RE.search(text)
+    if match is None:
+        return set()
+    body = re.sub(r"#[^\n]*", "", match.group(1))
+    return {n.upper() for n in _DEVICE_LIST_ITEM_RE.findall(body)}
 
 
 def _class_census(
@@ -46,27 +74,97 @@ def _class_census(
     return declared, counts, unnamed
 
 
-_DEVICE_LIST_RE = re.compile(r"^\s*DEVICE_LIST\s*=\s*\[(.*?)\]", re.S | re.M)
-_DEVICE_LIST_ITEM_RE = re.compile(r"""["']([^"']+)["']""")
+def _empty_extraction_verdict(
+    l2n: Any,
+    reference_path: str | None,
+    power: PowerConnectivityOptions = POWER_CONNECTIVITY_DEFAULT,
+) -> dict[str, Any]:
+    """Verdict for a db with no cross-reference whose extracted netlist holds no
+    devices: the runset recognized nothing, so its compare step never ran. The
+    layout side is empty and every reference device is an unmatched
+    ``device.unmatched`` finding (issue #4081). The reference netlist is the
+    one stored in the db when present, else ``reference_path`` parsed as SPICE,
+    its reader diagnostics forwarded to stderr (issue #9083), or ``{}`` when
+    none can be obtained. ``power`` is ``options.power_connectivity`` resolved
+    (issues #9021, #9022) and shapes the ``power_connectivity`` block."""
+    import klayout.db as kdb
 
+    from .lvs_runset import CATEGORY_NO_DEVICES, STATUS_INCONCLUSIVE, STATUS_MISMATCH
 
-def _deck_device_list(deck_file: str) -> set[str]:
-    """Upper-cased names in the runset's ``DEVICE_LIST = [...]`` -- the
-    subcircuits its SPICE reader delegate converts to devices, including ones
-    it renames (sky130 ``special_nfet_01v8`` -> ``nfet_01v8``). ``set()`` when
-    the deck has no such list or cannot be read. Moved here from
-    :mod:`klayout_tools.lvs_runset` for issue #11103 -- the same file-size
-    ratchet reason as the rest of this module."""
-    try:
-        with open(deck_file, encoding="utf-8", errors="replace") as handle:
-            text = handle.read()
-    except OSError:
-        return set()
-    match = _DEVICE_LIST_RE.search(text)
-    if match is None:
-        return set()
-    body = re.sub(r"#[^\n]*", "", match.group(1))
-    return {n.upper() for n in _DEVICE_LIST_ITEM_RE.findall(body)}
+    reference = getattr(l2n, "reference", None)
+    if reference is None and reference_path:
+        try:
+            reference = kdb.Netlist()
+            read_netlist(reference, reference_path, kdb.NetlistSpiceReader())
+        except Exception:
+            return {}
+    if reference is None:
+        return {}
+
+    layout_declared, layout_counts, layout_unnamed = _class_census(l2n.netlist())
+    ref_declared, ref_counts, ref_unnamed = _class_census(reference)
+    mismatches: list[dict[str, Any]] = []
+    for circuit in reference.each_circuit():
+        cname = {"layout": None, "reference": circuit.name}
+        for device in circuit.each_device():
+            cls = device.device_class().name
+            mismatches.append(
+                _mismatch(
+                    "device.unmatched",
+                    "error",
+                    f"reference device '{_device_label(device)}' (class "
+                    f"'{cls}') has no counterpart: the runset extracted no "
+                    "devices from the layout",
+                    "reference",
+                    device={
+                        "layout": None,
+                        "reference": _device_label(device),
+                        "class": cls,
+                    },
+                    circuit=cname,
+                )
+            )
+    nothing = not ref_counts
+    if nothing:
+        mismatches.append(
+            _mismatch(
+                CATEGORY_NO_DEVICES,
+                "error",
+                "the runset recognized no devices on either side -- an "
+                "empty compare is not a verdict",
+                "both",
+            )
+        )
+    top_circuits = list(reference.top_circuits())
+    layout_netlist = l2n.netlist()
+    layout_tops = list(layout_netlist.top_circuits()) if layout_netlist else []
+    return {
+        "status": STATUS_INCONCLUSIVE if nothing else STATUS_MISMATCH,
+        "mismatches": mismatches,
+        "power_connectivity": runset_power_connectivity(
+            layout_netlist, power.enabled, power.expected_nets, power.domains
+        ),
+        "coverage": _build_coverage(
+            layout_declared,
+            ref_declared,
+            layout_counts,
+            ref_counts,
+            layout_unnamed + ref_unnamed,
+        ),
+        "device_census": {"layout": layout_counts, "reference": ref_counts},
+        "counts": {
+            "nets": {"layout": 0, "reference": 0, "matched": 0},
+            "devices": {
+                "layout": 0,
+                "reference": sum(ref_counts.values()),
+                "matched": 0,
+            },
+            "pins": {"layout": 0, "reference": 0, "matched": 0},
+        },
+        "net_correspondence": [],
+        "top": layout_tops[0].name if layout_tops else None,
+        "reference_top": top_circuits[0].name if top_circuits else None,
+    }
 
 
 def _deck_combines_reference_devices(
@@ -313,13 +411,37 @@ def _attach_reference_source(
         census["reference_source_subcircuits"] = subcircuits
 
 
+def nothing_compared(hierarchical: bool = False) -> dict[str, Any]:
+    """The ``coverage.no_devices_recognized`` error of an empty compare: the
+    runset recognized no device on either side -- and, for a gate-level
+    Verilog reference (issue #11284), paired no cell instance either. Built
+    here, beside :func:`_build_coverage`: ``lvs_runset``'s file-size ratchet
+    admits no growth."""
+    from .lvs_runset import CATEGORY_NO_DEVICES
+
+    what = "paired no cell instance and " if hierarchical else ""
+    return _mismatch(
+        CATEGORY_NO_DEVICES,
+        "error",
+        f"the runset {what}recognized no devices on either side -- an empty "
+        "compare is not a verdict",
+        "both",
+    )
+
+
 def _build_coverage(
     layout_declared: list[str],
     ref_declared: list[str],
     layout_counts: dict[str, int],
     ref_counts: dict[str, int],
     unnamed_instances: int = 0,
+    compared_cells: Sequence[str] = (),
 ) -> dict[str, Any]:
+    """The runset's ``coverage`` block over the device classes both sides
+    declare and recognize. ``compared_cells`` (issue #11284) adds the library
+    cell types whose instances a gate-level Verilog reference had compared:
+    they are checked work in their own right, listed again under
+    ``compared_cell_types`` so the device lists keep their meaning."""
     recognized = sorted(set(layout_counts) | set(ref_counts))
     not_recognized = sorted(
         c for c in set(layout_declared) | set(ref_declared) if c not in recognized
@@ -327,7 +449,11 @@ def _build_coverage(
     skipped = [{"id": c, "reason": "declared_not_recognized"} for c in not_recognized]
     if unnamed_instances:
         skipped.append({"id": "<unnamed>", "reason": "unnamed_device_class"})
-    coverage = build_check_coverage(checked=recognized, skipped=skipped)
+    coverage = build_check_coverage(
+        checked=sorted({*recognized, *compared_cells}), skipped=skipped
+    )
+    if compared_cells:
+        coverage["compared_cell_types"] = sorted(compared_cells)
     if unnamed_instances:
         coverage["unnamed_device_instances"] = unnamed_instances
     coverage["declared_device_classes"] = {

@@ -407,6 +407,9 @@ def test_dffsr_async_arcs_end_to_end(tmp_path):
     lib = next((tmp_path / "out").glob("*.lib")).read_text()
     for group in ("clear", "preset", "recovery_rising", "removal_rising"):
         assert f"timing_type : {group};" in lib
+    # The same two pins in the `ff` group (issue #11269), each negated
+    # because it is active-low.
+    assert 'clear : "!R";' in lib and 'preset : "!S";' in lib
 
     # AC6: the emitted Liberty still parses back through statime's reader.
     roundtrip = report["liberty"]["roundtrip"]
@@ -457,6 +460,10 @@ def test_async_pin_only_characterizes_outputs_it_forces(tmp_path):
     assert {(c["pin"], c["kind"]) for c in cell["constraints"]} == {
         (pin, kind) for pin in ("R", "S") for kind in ("recovery", "removal")
     }
+    # Both outputs capture D, but the async pins clear only Q, so one
+    # `(IQ, IQN)` pair cannot describe the cell: no `ff` group (issue #11269).
+    lib = next((tmp_path / "out").glob("*.lib")).read_text()
+    assert "ff (" not in lib and 'function : "IQ"' not in lib
 
 
 @_SKIP_NO_NGSPICE

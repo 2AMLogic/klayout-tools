@@ -1,25 +1,29 @@
 """Launch-step failures of ``klt sim``'s ``batch`` backend.
 
 How an exit of 2am's ``batch-fleet-provision.sh launch`` is classified, the
-read-only launch report, and which refusals leave a submitted job safe to
-launch again. The classification and the report moved here unchanged from
+read-only launch report, which refusals leave a submitted job safe to launch
+again, and the gate that runs this process's paid launches one at a time once
+the fleet's shared vCPU budget has refused one (issue #11274). The
+classification and the report moved here unchanged from
 :mod:`klayout_tools.sim_batch_transport` (file-size ratchet); the reservation
 refusal, its retry bound and the report's credential replay are issue #10485.
 """
 
 from __future__ import annotations
 
+import contextlib
 import re
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING
 
-from . import remote_transport, sim_batch_transport
+from . import remote_transport, sim_batch_observer, sim_batch_transport
 from .sim_batch_contract import (
     _BATCH_LAUNCH_TIMEOUT_S,
     BatchError,
 )
 from .sim_batch_refusal import RETRYABLE_LAUNCH_CODES as _RETRYABLE_LAUNCH_CODES
-from .sim_batch_refusal import capacity_code, capacity_limit
+from .sim_batch_refusal import capacity_code, capacity_limit, refusal_fields
 from .sim_batch_transport import (
     _TRANSIENT_CREDENTIAL_REASONS,
     BATCH_LAUNCH_CREDENTIALS_CODE,
@@ -200,3 +204,104 @@ class RefusalWait:
             code=exc.code,
             recovery_hint=hint,
         ) from exc
+
+
+# --------------------------------------------------------------------------- #
+# Launch gate (issue #11274)
+# --------------------------------------------------------------------------- #
+
+#: The refusal limit that closes the launch gate: the fleet's shared
+#: ``BATCH_MAX_VCPU``. It is refused because of what other launches hold, and
+#: this client's own retrying launches hold against one another.
+GATE_LIMIT = "shared_vcpu_budget"
+
+#: How long a launch queued at a closed gate waits before it is admitted again.
+GATE_POLL_S = 1.0
+
+
+class LaunchGate:
+    """One paid ``launch --apply`` at a time once the shared vCPU budget has
+    refused one (issue #11274).
+
+    Every ``launch --apply`` takes a reservation of the largest configured
+    instance type before the provisioner reads the fleet's inventory, and
+    every other launch counts that hold while it decides. So the members of a
+    ``--batch-set``, or the shards of one request, each retrying on its own
+    thread, refuse one another while vCPU sits unused. Once any launch in
+    this process is refused with limit :data:`GATE_LIMIT`, later launches
+    wait here and run one at a time until one succeeds: that opens the gate
+    again, and launches run concurrently as before. Any other outcome leaves
+    the gate as it is.
+
+    The gate is held only around the launch command, never around a backoff
+    sleep or a status poll, so a queued launch holds no reservation. While it
+    waits it is admitted again every :data:`GATE_POLL_S` (the launch
+    admission check, then ``abort``): a member the set has closed, or a
+    client that was interrupted, leaves the queue without launching. A launch
+    command that fails, times out or is interrupted releases the gate.
+
+    The gate is per process: it orders this client's own launches and none
+    across clients or hosts, which is the fleet's own admission.
+    """
+
+    def __init__(self, poll_s: float = GATE_POLL_S) -> None:
+        self._poll_s = poll_s
+        self._cond = threading.Condition()
+        self._serial = False
+        self._active = 0
+
+    @property
+    def closed(self) -> bool:
+        """Whether a shared-budget refusal has closed the gate."""
+        with self._cond:
+            return self._serial
+
+    @property
+    def held(self) -> bool:
+        """Whether a launch command is running under the gate."""
+        with self._cond:
+            return self._active > 0
+
+    @contextlib.contextmanager
+    def hold(self, abort: Callable[[], None] | None = None) -> Iterator[None]:
+        """Run one launch command. ``abort`` raises once its client was
+        interrupted; it is only ever called while waiting, so a launch that
+        never queues is not held to it."""
+        self._queue(abort)
+        try:
+            yield
+        except BatchError as exc:
+            with self._cond:
+                self._serial = (
+                    self._serial or refusal_fields(exc).get("limit") == GATE_LIMIT
+                )
+            raise
+        else:
+            with self._cond:
+                self._serial = False
+        finally:
+            with self._cond:
+                self._active -= 1
+                self._cond.notify_all()
+
+    def _queue(self, abort: Callable[[], None] | None) -> None:
+        """Take the gate, or wait for the launch holding it and be admitted again."""
+        while True:
+            with self._cond:
+                if not (self._serial and self._active):
+                    self._active += 1
+                    return
+                self._cond.wait(timeout=self._poll_s)
+            sim_batch_observer.admit_launch()
+            if abort is not None:
+                abort()
+
+
+_launch_gate = LaunchGate()
+
+
+def hold_launch(
+    abort: Callable[[], None] | None = None,
+) -> contextlib.AbstractContextManager[None]:
+    """This process's :class:`LaunchGate`, held around one ``launch --apply``."""
+    return _launch_gate.hold(abort)

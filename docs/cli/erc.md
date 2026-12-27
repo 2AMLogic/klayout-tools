@@ -606,7 +606,9 @@ draws that the spec never declared" below.
     `erc.supply_short` against each member of the group. `null` means "no
     tie declared", identical to omitting the key; a value that is not the
     name of a declared `nets[]` entry (a typo, or the entry's own name) is
-    a spec error rather than a silent no-op.
+    a spec error rather than a silent no-op. The report states each group's
+    island count and which members share an island in `same_net_groups` —
+    see "The islands a tie group falls into" below.
   - `roles` (array of `stackup` role names, optional, default absent,
     issue #2510) — the roles this net **owns outright**: the caller's
     assertion that every conductor shape drawn on each named role is meant
@@ -3147,6 +3149,87 @@ Both directions are graded, so the one spec can be the report of record:
 the tie can no longer be silently cut (that is a finding), and a correct
 layout is no longer permanently red (that is a pass).
 
+### The islands a tie group falls into (`same_net_groups`, issue #11204)
+
+`erc.expected_short_missing` is graded one declared pair at a time and
+`nets[].matched_islands` one name at a time, so neither states how many
+islands a tied group falls into or which of its names share one. With `A`
+and `B` both declared `same_net_as: VSS`, three layouts read:
+
+| Layout | `erc_status` | `erc.expected_short_missing` | `matched_islands` (`VSS`, `A`, `B`) | `same_net_groups[0].island_count` |
+| --- | --- | --- | --- | --- |
+| `VSS` alone; `A` and `B` on one bar | `violations` | (`A`,`VSS`) and (`B`,`VSS`) | 1, 1, 1 | 2 |
+| all three on separate bars | `violations` | the same two findings | 1, 1, 1 | 3 |
+| `VSS` with `islands: 2`, sharing a bar with each of `A` and `B` | **`clean`** | none | 2, 1, 1 | 2 |
+
+The first two rows are indistinguishable without `same_net_groups`. The
+third is `clean` while split: each pair is satisfied by sharing any *one*
+island, so a declared multi-domain name can tie every alias and still be
+several nets.
+
+Every report therefore carries `same_net_groups`, finding or not:
+
+```json
+"same_net_groups": [
+  {"members": ["VSS", "A", "B"], "island_count": 2, "islands": [["VSS", "A"], ["VSS", "B"]]}
+]
+```
+
+- One entry per `nets[].same_net_as` group — the transitive closure, so the
+  chain `B: same_net_as A`, `C: same_net_as A` is one entry — in the spec
+  order of each group's first-declared member. `[]` when the spec declares
+  no `same_net_as`.
+- `members` lists the group's names in spec order. A name on no island is
+  the text of no label on any extracted conductor; it stays in `members`
+  rather than being dropped.
+- `island_count` is the number of distinct labelled islands across all
+  members: an island two names share counts once, and a name with several
+  islands contributes each. It always equals the length of `islands`.
+- `islands` lists the member names on each island, in spec order within an
+  island, the islands sorted by those names.
+
+"These N labels are one net" is therefore the positive statement
+`island_count == 1` with `islands == [members]`. A count above one says how
+many nets the group falls into and which names are still joined — the
+question a single `erc.expected_short_missing` on a three-member chain
+leaves open, since it names only the one unsatisfied pair.
+
+**A member is on an island when a label drawn on it reads exactly that
+name.** The extractor's display name of a net comma-joins its labels and is
+`$N` for a net with none, so one label reading `A,B` puts neither `A` nor `B`
+on an island, and a declared `$1` matches only a label reading `$1`.
+`nets[].matched_islands` and the connectivity checks in `erc_findings` split
+the display name at commas. A single label reading `A,B` can count toward
+`A` and `B` while the declared name `A,B` has no match. An unlabelled island
+can also count toward a declared net when its generated name, such as `$1`,
+matches the declaration.
+
+**The count is over labelled islands**, as
+`nets[].matched_islands` is, and under its bound (see
+"`erc.unconnected_net` counts labelled islands, not conductor islands"
+above): a severed piece that carries no label is not an island here either,
+so label every piece of a rail you want counted. And it is over the
+**drawn-conductor graph** alone: a pair the substrate pass finds joined only
+through the substrate is listed in `provenance.substrate_declared_joins` and
+reports no `erc.expected_short_missing`, yet its two islands stay separate
+here — `island_count: 2` with no finding says "one net through the
+substrate, two in metal".
+
+This is **reporting only**: no finding, `erc_status`, `status`,
+`erc_coverage` or exit code reads it. `--format text` prints one line per
+group after the `declared nets` block, plus the members on each island
+whenever the group is not one island carrying every member. Both lists use
+JSON arrays of quoted names, so `["A,B"]` and `["A", "B"]` read distinctly.
+
+```
+same_net_groups: 1
+  ["VSS", "A", "B"]: island_count=2
+    island 1: ["VSS", "A"]
+    island 2: ["VSS", "B"]
+```
+
+Additive: no `schema_version` bump.
+
 ## Recipe: supply-rail continuity and well ties across abutting cells
 
 There is no dedicated rail-check verb: a row or ring of abutting cells is
@@ -3723,6 +3806,17 @@ violation fix guidance` section for a golden case of each remedy type
 cascading-violation `diode_insertion` case where no neighbour has margin
 anywhere in the stack).
 
+**Locating the gate.** Every violating row carries `bbox` (issue #11326):
+the raw-database-unit extent of the net's gate-role geometry in the
+analyzed top cell — the same box its `erc.floating_gate` finding would
+report, on labelled and unlabelled nets alike — so a violation with
+`net: null` can still be opened in a viewer instead of being known only by
+its run-local `gate_id`. The box bounds the gate, not the conductor that
+violates: the `remedy.layer` route can run far outside it, and the box is
+not narrowed to `poly ∩ diff` when `active_layer` is set. It is identical
+in a `--pdk --omit-antenna-tables` projection. See `gates[].bbox` in the
+field table.
+
 ## Two verdicts: `status` (antenna) vs. `erc_status` (connectivity)
 
 `klt erc` answers **two independent questions** in one envelope, and since
@@ -3845,7 +3939,7 @@ the first role that carries area rather than measuring every role, so the
 answer is the same and the work is strictly less. `erc_findings`,
 `erc_finding_count`, `erc_status`, and `erc_coverage` are therefore all
 byte-identical to a full run, as are `gate_count` and every
-`gates[].gate_id`/`gates[].gate_area_um2`.
+`gates[].gate_id`/`gates[].gate_area_um2`/`gates[].bbox`.
 
 **What changes.** Only the antenna half, and only to say honestly that it
 did not run:
@@ -3937,6 +4031,8 @@ klt erc routed.gds block.erc.json --pdk sky130 --omit-antenna-tables --format js
   or `pass_partial`: `violate`, `unchecked` and exempt gates (those carrying
   `antenna_exemption`). `pass` and `pass_partial` gates are dropped.
   `gate_count` stays the real total, so `len(gates)` is at most `gate_count`.
+  A retained violation's `bbox` is the same box the full run reports
+  (issue #11326), so a committed projection still locates it.
 - `antenna_summary` is added (see the field table): gate-wide counts per
   `antenna_verdict`, with `pass_partial` counted beside them and `exempt`
   counting the gates carrying `antenna_exemption`, and one entry per non-gate
@@ -4011,6 +4107,7 @@ the shared envelope (`schema_version`, error shape, exit codes).
     {
       "gate_id": "gate0",
       "net": "GATE_A",
+      "bbox": {"left": 0, "bottom": 0, "right": 1000, "top": 2000},
       "gate_area_um2": 2.0,
       "antenna_verdict": "pass",
       "levels": [
@@ -4058,6 +4155,7 @@ the shared envelope (`schema_version`, error shape, exit codes).
     }
   ],
   "nets": [],
+  "same_net_groups": [],
   "erc_findings": [
     {
       "rule": "erc.floating_gate",
@@ -4201,6 +4299,7 @@ forward regardless (a `diode_insertion` remedy):
 | `gates`          | array\<object\> | One entry per net with nonzero area on the gate-role layer — see below.                          |
 | `gates[].gate_id`| string          | `"gate<index>"`, ascending in internal net-id order (stable within one run, not guaranteed stable across `klt`/KLayout versions). |
 | `gates[].net`    | string \| null  | The net's own label text, if any `stackup` role's `label_layer` carries one; `null` if unlabelled. |
+| `gates[].bbox`   | object          | (issue #11326) `{"left", "bottom", "right", "top"}`, integers in raw database units — the `erc_findings[].bbox` convention — bounding **all of this net's gate-role geometry** in the analyzed top cell: the merged `stackup[0]` polygons the connectivity graph assigns to the net, and nothing else. It is the gate, not the route: conductor on `stackup[1:]` and the `vias[]` cuts lie outside it however far they run, and it is **not** cut down to the `poly ∩ diff` overlap when `stackup[0].active_layer` is supplied (that smaller area is `gate_area_um2`), so the same drawn gate reports the same box with or without `active_layer`. On **every** `gates[]` row — labelled or unlabelled, `violate`, `pass`, `unchecked` or exempt, under `--findings-only` too — so a `violate` row whose `net` is `null` can still be located in a viewer; for a floating gate it is the same box that gate's `erc.floating_gate` finding reports. A graded `--omit-antenna-tables` projection keeps it verbatim on every retained row. |
 | `gates[].gate_area_um2` | number   | This net's own merged area on the gate-role layer, in µm² — or, when `stackup[0].active_layer` is supplied, that area intersected with the active/diffusion layer (`poly ∩ diff`, issue #1979). Identical to `levels[0].cumulative_area_um2` only when `active_layer` is omitted. |
 | `gates[].antenna_verdict` | string | `"violate"` if any *graded* `levels[1:]` entry (excludes `levels[0]`, the gate role, which is always `"unchecked"`) violates; else `"pass_partial"` if at least one graded level passed but at least one other graded level is `"unchecked"` (issue #1997 — a genuine coverage gap, e.g. met3-5 on a full sky130 stack); else `"pass"` if every graded level passed; else `"unchecked"` — also the verdict of an exempt declared-supply gate (issue #9453, see `antenna_exemption`). |
 | `gates[].antenna_exemption` | object | (issue #9453) Present **only** on a gate net that is a declared supply — a `nets[]` entry with `kind: "supply"`, or a name tied to one by `same_net_as` — in a run that accumulates (absent under `--findings-only`): `{"reason", "nets"}`. Such a gate is exempt from antenna grading: `antenna_verdict` is `"unchecked"`, every `levels[]` quantity is `null` (the `--findings-only` shape), and its levels are one `coverage.inapplicable` record (`antenna:["<gate_id>"]`, reason `supply_net`), never skipped. See "Declared-supply gate nets are exempt" above. |
@@ -4238,6 +4337,10 @@ forward regardless (a `diode_insertion` remedy):
 | `nets[].unlabelled_area_um2` | number \| null | (issue #2510) The unlabelled remainder's area in µm², summed per owned role (each role's merged remainder). `null` when `roles` is empty. Raw, like the count above. |
 | `nets[].unlabelled_bbox` | object \| null | (issue #2510) The remainder's extent across all owned roles (`{left, bottom, right, top}`, raw database units — the `erc_findings[].bbox` convention), so a non-zero remainder points at the orphan. `null` when the remainder is empty or not measured. Raw, like the two above. |
 | `nets[].unlabelled_allowed_islands` | integer \| null | (issue #2524) How many of `unlabelled_islands` the entry's own `nets[].unlabelled_allowed_boxes` declaration excused — the islands that did **not** gate `erc.unlabelled_conductor` because all of their geometry on the owned roles falls inside a declared box. `0` for an entry that owns roles and declared no boxes; `null` alongside the three raw values when `roles` is empty. The gating count is `unlabelled_islands - unlabelled_allowed_islands`. |
+| `same_net_groups` | array\<object\> | (issue #11204) One entry per `nets[].same_net_as` group — the transitive closure, so two or more members — in the spec order of each group's first-declared member, **whether or not the group produced a finding**. `[]` when the spec declares no `same_net_as`. Reporting only: no finding, roll-up or status reads it. See "The islands a tie group falls into" above. |
+| `same_net_groups[].members` | array\<string\> | The group's declared `nets[].name` values, in spec order. A name on no island is the text of no label on any extracted conductor; it is kept here, not dropped. |
+| `same_net_groups[].island_count` | integer | The number of distinct **labelled** islands across all members, matched on exact label text — under the bound of `nets[].matched_islands`: an island two members share counts once, a member with several islands contributes each, and an unlabelled conductor piece is none. Always the length of `islands`. `1` with `islands == [members]` is the positive statement that the group is one net; above `1` the group is split, even when `erc_status` is `clean`. |
+| `same_net_groups[].islands` | array\<array\<string\>\> | The member names on each island, in spec order within an island; the islands are sorted by those names. Counted over the drawn-conductor graph only — a pair joined through the substrate (`provenance.substrate_declared_joins`) stays two islands. |
 | `erc_findings`   | array\<object\> | One entry per ERC violation found by the checks in "ERC finding checks" above (issue #861) — empty when clean, or when no `nets`/`ties` spec sections were provided (the `erc.floating_gate` check still always runs). |
 | `erc_findings[].rule` | string     | One of `erc.floating_gate`, `erc.unconnected_net`, `erc.multiply_driven_net`, `erc.missing_tie`, `erc.supply_short`, `erc.expected_short_missing` (issue #2463), `erc.unlabelled_conductor` (issue #2524), `erc.missing_conductor`, `erc.unreachable_conductor`, `erc.supply_domain` (issue #8931) — matching `klt drc`'s `violations[].rule` convention. A new rule id is an additive value-set change (`docs/json-contract.md`), not a `schema_version` bump. |
 | `erc_findings[].description` | string | Human-readable explanation of this specific finding.                                       |
@@ -4630,6 +4733,8 @@ before: the field is left out of its diff, so the fresh report carrying it
 is not drift. A report that does carry it is diffed on it. The reverse
 direction is the cross-build case above: a build that predates the field
 replaying a report that has it reads `gate_population` as drifted.
+`same_net_groups` (issue #11204) is left out of a predating report's diff
+the same way.
 
 **Exit codes:** `0` — `status: "match"`; `3` — `status: "drifted"`; `1` —
 failed to verify (missing/invalid report, or the rerun itself errored); `2` —
