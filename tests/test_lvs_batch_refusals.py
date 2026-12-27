@@ -284,6 +284,16 @@ def test_omit_net_correspondence_flag_travels(repo, fake, capsys) -> None:
     assert report["mismatches_omitted"] is False
 
 
+def test_false_omit_net_correspondence_is_not_sent(repo, fake, capsys) -> None:
+    """A runner predating the field refuses it as unknown, and ``false`` asks
+    for nothing that runner does not already do."""
+    doc = _variant(repo, omit_net_correspondence=False)
+    rc, report = _run(capsys, _batch_inline(doc))
+    assert rc == 0, report
+    assert "omit_net_correspondence" not in fake.runner_requests[-1]
+    assert report["net_correspondence_omitted"] is False
+
+
 def test_deck_pin_mismatch_fails_not_clean(repo, fake, capsys) -> None:
     _, local = _run(capsys, _local(repo))
     rc, error = _run(capsys, _batch(repo, "--expect-deck-hash", "sha256:" + "0" * 64))

@@ -113,6 +113,10 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
     _validate_omit_net_correspondence(request.get("omit_net_correspondence", False))
     if getattr(args, "omit_net_correspondence", False):
         request["omit_net_correspondence"] = True
+    elif not request.get("omit_net_correspondence", False):
+        # An explicit `false` is the default, and a runner predating the field
+        # would refuse it as unknown, so it is not sent.
+        request.pop("omit_net_correspondence", None)
     report = lvs_batch.run_lvs_batch(
         request,
         base_dir,
