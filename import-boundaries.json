@@ -1436,6 +1436,7 @@
         "klayout_tools._check_result",
         "klayout_tools._c_stdout",
         "klayout_tools._deck_hash",
+        "klayout_tools._deck_refusal",
         "klayout_tools._devices",
         "klayout_tools._digest",
         "klayout_tools._engine_proc",

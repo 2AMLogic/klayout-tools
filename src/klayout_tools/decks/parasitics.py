@@ -4,12 +4,13 @@ coefficient tables for ``klt extract --parasitics``.
 Split out of ``decks/__init__.py`` (issue #1821) as a self-contained
 domain: :class:`LayerRC` (per-conductor-role sheet-resistance/capacitance
 coefficients) and :class:`ParasiticsDeck` (the per-PDK-family collection of
-them), plus the two lookup-failure exceptions
-:func:`~klayout_tools.decks.get_extraction_deck`/
-:func:`~klayout_tools.decks.get_parasitics_deck` raise --
-:class:`UnknownExtractionDeckError` and :class:`InvalidDeckOptionError`.
-Neither type here references the DRC rule domain (``rules.py``) or the
-extraction device domain (``extraction.py``).
+them), plus the lookup-failure exception
+:func:`~klayout_tools.decks.get_parasitics_deck` raises,
+:class:`UnknownExtractionDeckError`. The other lookup failure these lookups
+raise, :class:`~klayout_tools.decks.InvalidDeckOptionError`, is
+``_deck_refusal.py``'s with the base it shares. Nothing here references the DRC
+rule domain (``rules.py``) or the extraction device domain
+(``extraction.py``).
 
 The registry/lookup functions that use these types
 (:func:`get_extraction_deck`, :func:`get_parasitics_deck`, etc.) stay in
@@ -24,6 +25,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+
+from .._deck_refusal import InvalidDeckOptionError
 
 NOMINAL_CORNER = "nominal"
 HIGH_CORNER = "high"
@@ -345,30 +348,6 @@ def describe_cut_resistance_gaps(
 
 class UnknownExtractionDeckError(Exception):
     """Raised by :func:`get_extraction_deck` for an unknown deck name."""
-
-
-class InvalidDeckOptionError(Exception):
-    """An unknown deck-option key or a value the deck does not accept."""
-
-    prefix = ""
-    fields: tuple[tuple[str, str], ...] = ()
-
-    @classmethod
-    def with_fields(
-        cls, prefix: str, *fields: tuple[object, str]
-    ) -> InvalidDeckOptionError:
-        """Build the raw message from pairs of caller input and following prose.
-
-        Retain the pairs so text rendering can escape just the inserted fields
-        without searching the message for substrings (issue #10859).
-        """
-        # A saved report can supply a non-string JSON value. Keep its display
-        # spelling in both the raw diagnostic and the fields for text rendering.
-        text_fields = tuple((str(value), suffix) for value, suffix in fields)
-        error = cls(prefix + "".join(value + suffix for value, suffix in text_fields))
-        error.prefix = prefix
-        error.fields = text_fields
-        return error
 
 
 def device_deck_options(options: Mapping[str, str] | None) -> Mapping[str, str] | None:
