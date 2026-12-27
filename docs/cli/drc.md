@@ -6,8 +6,8 @@ report violations as structured data.
 ```
 klt drc <file> --deck sky130|gf180mcu|sg13g2|sg13cmos5l [--top <cell>] [--rules '<id|glob>,...'] [--expect-deck-hash <hash>] [--pdk <variant> [--pdk-root <path>]] [--negative-control <layout> [--negative-control-categories <A,B>]] [--format text|json]
 klt drc --deck sky130|gf180mcu|sg13g2|sg13cmos5l --list-rules [--format text|json]
-klt drc <file> --engine both --deck <name> [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--repeat <N>] [--keep-deck-artifacts <DIR>] [--format text|json]
-klt drc <file> --engine klayout [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--timeout-s <seconds>] [--allow-deck-errors] [--allow-missing-host-tools] [--min-klayout-version <X.Y.Z>] [--klayout-binary <path>] [--repeat <N>] [--keep-deck-artifacts <DIR>] [--negative-control <layout> [--negative-control-categories <A,B>]] [--expect-rule-categories <N> | --expect-rule-categories-file <path>] [--expect-deck-hash <hash>] [--format text|json]
+klt drc <file> --engine both --deck <name> [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--repeat <N>] [--keep-deck-artifacts <DIR>] [--omit-deck-output] [--format text|json]
+klt drc <file> --engine klayout [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--timeout-s <seconds>] [--allow-deck-errors] [--allow-missing-host-tools] [--min-klayout-version <X.Y.Z>] [--klayout-binary <path>] [--repeat <N>] [--keep-deck-artifacts <DIR>] [--omit-deck-output] [--negative-control <layout> [--negative-control-categories <A,B>]] [--expect-rule-categories <N> | --expect-rule-categories-file <path>] [--expect-deck-hash <hash>] [--format text|json]
 klt drc <file> --deck <name> --waivers <waivers.json> [--format text|json]
 klt drc <file> --deck <name> -o <report.json[.gz]> [--format text|json]
 klt drc <request.json>|-|'{...}' [--format text|json]
@@ -267,6 +267,7 @@ A `--engine klayout` run, with the native deck's own script globals:
 | `allow_missing_host_tools` | boolean | `--allow-missing-host-tools` |
 | `min_klayout_version` | string | `--min-klayout-version` (dotted decimal, e.g. `"0.30.12"`) |
 | `keep_deck_artifacts` | string | `--keep-deck-artifacts DIR` (`klayout` or `both`). A relative directory resolves against the request document’s directory. |
+| `omit_deck_output` | boolean | `--omit-deck-output` (`klayout` or `both`). See "Engine" → `"klayout"`. |
 | `klayout_binary` | string | `--klayout-binary` (a path, resolved relative to the request document's directory) |
 | `repeat` | integer | Number of native deck runs for `klayout` or `both` (1–50). An invalid count is an application error (exit `1`) before either engine runs, as with `--repeat`. |
 | `negative_control` | string | `--negative-control` (a path, resolved relative to the request document's directory) |
@@ -282,8 +283,8 @@ A `--engine klayout` run, with the native deck's own script globals:
 | `tile` | string | `--tile` (issue #4226; `"<cols>x<rows>"`, odd counts, e.g. `"3x1"`). Curated engine only — see "Abutment context". |
 | `portable_paths` | boolean | `--portable-paths` |
 
-`portable_paths` (issue #8986) is the one field that shapes the report rather
-than the run: `true` rewrites the returned report's host paths to a committable
+`portable_paths` (issue #8986) and `omit_deck_output` (issue #11117) shape the
+report rather than the run. For `portable_paths`, `true` rewrites the returned report's host paths to a committable
 form and adds `portable_paths: true`; absent or `false` leaves the report
 unchanged. Any value that is not a boolean is an application error (exit `1`).
 See "Engine" → `"klayout"` → "Pinning the KLayout application". Under
@@ -696,7 +697,9 @@ Rules:
   hash, before anything is written or emitted. A **mismatch** is the error
   envelope (exit `1`), naming the deck, both hashes, and
   `klt deck resolve --content-hash <observed>` to identify the revision that
-  moved — a deck change becomes a one-reviewed-change event.
+  moved — a deck change becomes a one-reviewed-change event. A curated
+  `--backend batch` run also checks the pin on the runner before DRC starts
+  (see "Batch backend" → "Deck pin and provenance").
 - An assertion against a run that recorded **no deck hash** never passes
   silently: it is the same error envelope, because an expectation that cannot
   be checked must fail loudly, not vacuously.
@@ -753,6 +756,9 @@ klt drc layout/top.gds --deck sky130 --pdk sky130A --format json \
   `job_ceiling`, `stderr_tail`). The exit code is recomputed from the
   report: `0` / `3` / `4` mean what they mean locally. `-o` writes the
   collected report on this host.
+- **`--omit-deck-output` is applied on this host too.** The field is not
+  forwarded to the runner; `deck_output` is dropped from the collected report
+  here.
 - **`--portable-paths` is applied on this host, not by the runner** (issue
   #9007). The field never reaches the runner's `request.json`: the extracted
   tree there has no repository, so a rewrite on the runner could only
@@ -769,10 +775,18 @@ klt drc layout/top.gds --deck sky130 --pdk sky130A --format json \
   batch report. Without the field nothing changes: the report is the
   runner's as collected, `batch_root` still an absolute host path the lint
   reports.
-- **Deck pin and provenance.** `--expect-deck-hash` travels in the request,
-  so the runner asserts it against the deck it actually ran: a mismatch is
-  the usual deck-pin error, reported as the job's failure, never a clean
-  report. `provenance.klayout_version`, `provenance.pdk` and
+- **Deck pin and provenance.** With the curated engine, `--expect-deck-hash`
+  is checked on the runner **before** `klt drc` starts (issue #11120): the
+  job command runs `klt deck hash` there and, on a mismatch, stops with a
+  `deck-hash assertion failed` error naming the job id, the deck, the
+  expected hash and the runner's hash. No rule runs, but an instance is
+  still launched: the runner's deck is only known once the job is on it,
+  and nothing checks it at submit time. The pin also travels in the request,
+  so the runner asserts it again against the deck it actually ran. That
+  post-run check is the only one with `--engine klayout`, or when the
+  runner's klt cannot report the hash; a mismatch is then the usual deck-pin
+  error, after the whole run. Either way it is the job's failure, never a
+  clean report. `provenance.klayout_version`, `provenance.pdk` and
   `provenance.deck` are the runner's own. Pin the deck hash on every batch
   run whose verdict you compare against a local one.
 - **Capacity wait.** `--wait-for-capacity SECONDS`, or the request
@@ -1011,7 +1025,10 @@ deck script itself errored out before reaching its own `report(...)` call,
 so a missing report file is its own failure (mirroring `_run_netgen_lvs`'s
 "no log file at all" check in `lvs.py`). A timeout (`--timeout-s`, default
 `300`) or a malformed/unparseable report both raise a clean error rather
-than guessing.
+than guessing. A klayout that died by signal before writing the report is
+that failure with its own code, `klayout_crashed` (issue #11340) — see
+[Engine crash: `klayout_crashed` and the deck's thread
+count](#engine-crash-klayout_crashed-and-the-decks-thread-count).
 
 **A partially-executed deck is never reported as clean (issue #1941).** The
 report file's *presence* is not a completion signal either: a PDK-native
@@ -1509,7 +1526,11 @@ the first `=` splits (issue #6738 -- the same parser `klt lvs` and `klt
 extract` use). `--deck-var` is a klayout-engine-only
 flag — passing it alongside `--engine curated` (the default) is silently
 ignored, not rejected, the same treatment `--deck-file`/`--timeout-s`
-already get for that engine mismatch.
+already get for that engine mismatch. A `--deck-var` reaches only a global
+the deck reads: the DRC thread count is the deck's to set, and the installed
+sky130A and gf180mcu decks name it differently or not at all — see
+[Engine crash: `klayout_crashed` and the deck's thread
+count](#engine-crash-klayout_crashed-and-the-decks-thread-count).
 
 **Comparing `sky130A_mr.drc` with the curated sky130 deck (issue #4472).**
 `sky130A_mr.drc` defaults `beol`, `feol` and `offgrid` to `false`, so a bare
@@ -1762,6 +1783,21 @@ real open_pdks install never pays for the extra probe.
   contract). `--rerun` excludes the field from its diff, since a deck may
   legitimately echo timings or per-run paths; treat the log as evidence a
   human or downstream consumer cites, not a status upgrade.
+- **Leaving the log out of the report (issue #11117).** KLayout deck logs
+  carry `Elapsed:` and `Memory:` values, so two runs of the same layout,
+  deck and options write reports that differ in `deck_output` alone. Pass
+  `--omit-deck-output` (request field `omit_deck_output`) to leave the field
+  out, for example when committing a report as evidence and comparing a
+  regeneration byte for byte:
+  `klt drc chip.gds --engine klayout --pdk sky130A --omit-deck-output -o drc.json`.
+  It applies to `--engine klayout` and to `reports.native` under
+  `--engine both`; `--engine curated` and `--check` refuse it. Verdict, exit
+  code and the fields read from the log (`engine_deck_errors`,
+  `provenance.deck.options_effective`) are unchanged, and `--check --rerun`
+  still reports `match`. It removes this one field only, so two places can
+  still carry run-to-run log differences: `--keep-deck-artifacts` records
+  hashes of the raw logs in `deck_artifacts`, and a `--engine both` run whose
+  native deck failed quotes KLayout's output in `comparison.error.message`.
 - **Effective gf180mcu settings.** The runset echoes its worker and thread
   counts, run mode, MIM option, metal level and top metal at startup.
   The native report records these in `provenance.deck.options_effective`,
@@ -2015,10 +2051,47 @@ real open_pdks install never pays for the extra probe.
   geometry, or a `bbox` straddling an instance boundary — stay `null`/`null`
   with the top `cell` as the only honest attribution, and so do markers the
   deck reported under an RDB `<cell>` other than the selected top cell
-  (their coordinates are in another frame than the walk's). An RDB item
-  carries no rule or layer identity, so the curated engine's ownership test
-  is not available here: a marker that merely lands inside an instance is
-  filed under it, even when that instance drew none of it.
+  (their coordinates are in another frame than the walk's). Those markers
+  get their chip location in the separate fields described in the next
+  bullet. An RDB item carries no rule or layer identity, so the curated
+  engine's ownership test is not available here: a marker that merely lands
+  inside an instance is filed under it, even when that instance drew none of
+  it.
+- **Child-cell markers: `placement_count` and `top_bbox`** (issue #11127).
+  In `run_mode=deep` a deck reports most markers under a child cell, with
+  `bbox`/`polygon` in that cell's frame, unlike the curated engine's top-cell
+  coordinates. Every violation whose `cell` is not the selected top cell also
+  carries:
+  - `placement_count` — how many times the marker is placed under the top
+    cell, counting each array member and each nesting path;
+  - `top_bbox` — the marker's `bbox` under one of those placements (rotation,
+    mirroring, magnification, nesting and arrays applied), in top-cell
+    database units: the placement giving the lowest
+    `(left, bottom, right, top)`, so it is the same on every run. At an angle
+    that is not a multiple of 90 degrees it is the box around the rotated
+    `bbox`.
+
+  Placements are read from the input layout, not from the RDB report, so a
+  deck that narrows its own source (`clip`, `touching`) does not narrow the
+  count. Both fields are absent on top-cell markers. Both are `null` when the
+  marker has no coordinates, when `cell` does not match exactly one layout
+  cell placed under the top cell, or when the placements of a **cell
+  variant** are not determined.
+
+  KLayout's deep mode splits a cell when an operation depends on how it is
+  placed, and reports `NAME:<variant>` (`inv:m0`, `inv:r90`, `inv:r0*2`,
+  `inv:r0;r90`). A variant covers only some placements, and the report does
+  not say which operation made the split. For example, `r0` means R0 alone
+  after an edge-angle filter, but also R180 and both mirrors after an
+  x/y-anisotropic sizing. A variant is located only when every split KLayout
+  could have made from the variant names in the report selects the same
+  placements. Mirrored or 180-degree siblings (`inv:m0`, `inv:r180`), as in
+  a standard-cell block, settle it. A lone `inv:r0` beside mirrored
+  placements stays `null`. Grid variants from deep-mode snapping
+  (`r0(-0.002,0)`) depend on a grid the report does not record: if the report
+  names any, no variant is located. One case cannot be detected: an off-grid
+  placement in a snapping deck whose own variant has no marker anywhere in
+  the report would still be counted.
 - **`bbox`/`polygon` fidelity depends on the RDB value kind.** Every
   coordinate pair embedded in an item's reported geometry contributes to
   `bbox` (converted from the RDB's micrometre user units back to the input
@@ -2288,7 +2361,7 @@ the other nine sg13g2 layouts were unchanged.
 ### Sized/derived-layer rules (`DerivedLayer`)
 
 Some DRM rules are defined against a derived geometry rather than a single
-drawn `(layer, datatype)` — e.g. gf180mcu's `MIMTM.2` scopes to the MiM
+drawn `(layer, datatype)` — e.g. gf180mcu's `MIMTM.1` is measured to the MiM
 stack's "virtual bottom plate": its purpose-drawn top-plate layer (`FuseTop`)
 oversized by a fixed margin, restricted to wherever the bottom-plate
 conductor (`Metal4`) already comes near it. `DrcRule`'s optional
@@ -2297,13 +2370,16 @@ mode)`, issue #345) expresses exactly this: the checked region becomes a
 computed combination of two drawn layers instead of `layer`'s own raw drawn
 shapes. `layer` stays required and continues to name the rule's reporting
 identity (`violations[].layer`, `coverage`), independent of
-`derived_layer`'s two input layers.
+`derived_layer`'s two input layers — except in `"scope_other"` mode, where
+the raw `layer` is what the selected `other_layer` shapes are measured
+against.
 
 `mode` selects which combination:
 
 | `mode` | Checked region | Used by |
 | --- | --- | --- |
-| `"sized_intersection"` (default) | `intersect_with.interacting(base) & base.sized(sized_by_um)` — only shapes of `intersect_with` that already touch the *unsized* `base` region somewhere, clipped to `base`'s outline oversized by `sized_by_um` | gf180mcu `mim.enclosing.via4.1`, `mim.space.1` |
+| `"sized_intersection"` (default) | `intersect_with.interacting(base) & base.sized(sized_by_um)` — only shapes of `intersect_with` that already touch the *unsized* `base` region somewhere, clipped to `base`'s outline oversized by `sized_by_um` | gf180mcu `mim.space.1` |
+| `"scope_other"` | A two-layer check requires `intersect_with` to build the zone and `other_layer` to supply the polygons. It measures polygons sharing area with the zone against raw `layer` shapes. Boundary contact alone selects nothing (#11285). | gf180mcu `mim.enclosing.via4.1` |
 | `"overlapping"` | `base.overlapping(intersect_with.sized(sized_by_um))` — whole `base` polygons that share **area** with the (optionally guard-banded) second layer | gf180mcu `comp.width.mv.1`, `comp.space.mv.1` |
 | `"not_interacting"` | `base.not_interacting(intersect_with.sized(sized_by_um))` — whole `base` polygons that do not touch it at all | gf180mcu `comp.width.1`, `comp.space.1` |
 | `"union"` | `base + intersect_with` — the boolean join of both layers (`sized_by_um` unused); the rule is skipped only when **both** inputs are absent, so geometry on either layer alone is still checked | sg13g2 `activ.enclosing.cont.1` |
@@ -2360,14 +2436,14 @@ its 0.07 µm enclosure threshold. A rule that subtracts without naming an
 
 This exists because an *unscoped* version of some rules would be actively
 wrong, not merely conservative: gf180mcu's `mim.enclosing.via4.1`
-(`MIMTM.2`) checks a `Metal4`-derived region's enclosure of `Via4` by
-0.4um — a blanket "`Metal4` must enclose every `Via4` by 0.4um" check with
-no scoping would flag ordinary `Metal4`-`Via4`-`Metal5` routing throughout
-*any* layout using that stack, since routing vias use a much smaller
-enclosure than a MiM cap's virtual bottom plate requires. Scoping the
-checked region to `Metal4` that already overlaps a `FuseTop` shape keeps
-ordinary routing (no MiM structure nearby) out of the derived region
-entirely, so it never trips the rule — see
+(`MIMTM.2`) holds a `Via4` to 0.4um of raw `Metal4` enclosure — a blanket
+"`Metal4` must enclose every `Via4` by 0.4um" check with no scoping would
+flag ordinary `Metal4`-`Via4`-`Metal5` routing throughout *any* layout
+using that stack, since routing vias use a much smaller enclosure than a
+MiM cap's bottom plate requires. Scoping the rule to the `Via4` that
+overlap the virtual bottom plate (`Metal4` that already overlaps a
+`FuseTop` shape) keeps ordinary routing (no MiM structure nearby) out of
+the rule entirely, so it never trips — see
 `test_run_drc_gf180mcu_mim_enclosing_via4_ordinary_routing_clean` in
 `tests/test_drc.py` for the regression fixture proving this, and
 `DerivedLayer`'s own docstring (`src/klayout_tools/decks/__init__.py`) for
@@ -2376,11 +2452,10 @@ MIM capacitors or gf180mcu — any future deck (this one or sky130) can use it
 for another rule whose official scope needs a sized/boolean layer
 expression.
 
-A `"separation"` rule (two-layer, unlike `"enclosing"`'s single derived
-region above) can combine `derived_layer` with an `other_layer` equal to
-`derived_layer.intersect_with` — gf180mcu's `mim.space.1` (issue #1033) does
-exactly this: `region` is the derived virtual bottom plate, `other_layer` is
-`Metal4` itself. `run_drc()` scopes that `other_layer` side too: rather than
+For a `"sized_intersection"` separation rule whose `other_layer` equals
+`intersect_with`, the derived region lies on the same metal it measures
+spacing against. In gf180mcu's `mim.space.1` (#1033), the derived region is
+the virtual bottom plate and `other_layer` is `Metal4` itself. `run_drc()` scopes that `other_layer` side too: rather than
 a plain set-subtraction of the (partial, sizing-clipped) derived region,
 it excludes the *whole* `Metal4` polygon for any polygon that already
 overlaps the raw, unsized `base` region anywhere — the same
@@ -3028,7 +3103,7 @@ flagged.
 ### `"both"` — cross-check the two engines (issue #3973)
 
 ```
-klt drc <file> --engine both --deck <name> [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--repeat <N>] [--keep-deck-artifacts <DIR>] [--format text|json]
+klt drc <file> --engine both --deck <name> [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--repeat <N>] [--keep-deck-artifacts <DIR>] [--omit-deck-output] [--format text|json]
 ```
 
 Runs the curated deck (`--deck`) and the PDK-native deck on the **same
@@ -4058,7 +4133,9 @@ The DRM's two MiM capacitor rules scoped to the "virtual bottom plate" —
 metal, transcribed as `mim.space.1`) and `MIMTM.2` (minimum bottom-plate
 overlap of `Via4`, transcribed as `mim.enclosing.via4.1`, issue #345) — both
 use the `derived_layer` primitive described above rather than being
-approximated against raw `Metal4`, so a design with **zero** recognised MiM
+approximated against raw `Metal4` at large (`MIMTM.2` selects the `Via4`
+overlapping the plate with it, then measures their enclosure by raw
+`Metal4`, issue #11285), so a design with **zero** recognised MiM
 structures (no `FuseTop` shapes at all) produces zero violations for either
 rule, not the false positives an unscoped whole-`Metal4` check would
 produce against ordinary routing or PDN power-stripe geometry. `mim.space.1`
@@ -5889,6 +5966,8 @@ zero-violation case (where `drc__error__count` is `0`).
 | `source_cell` | string \| null       | Cell-definition name of the placed instance that *owns* this violation: the innermost one whose bounding box fully contains its `bbox` **and** that drew a shape the rule measures there, or the deeper instance under which all of its source shapes lie (curated engine, issue #9548) — the originating standard cell for a hierarchical, machine-generated layout. `null` when no placement is named: top-level geometry, or source shapes under more than one placement with no containing instance that drew any of them. For a native physical-layer `ongrid` marker the owner is the one placement whose own source edges supply the offending coordinate, else `null`. `--engine klayout`: the innermost containing instance, with no ownership test. See "Per-instance attribution" below. |
 | `source_path` | array\<string\> \| null | The instance chain from the top cell's direct child down to `source_cell` (inclusive), e.g. `["block_a", "sky130_fd_sc_hd__inv_2"]`; a single-element list for a directly-placed leaf. `null` exactly when `source_cell` is `null`. |
 | `bbox`        | object (dbu ints)    | `{"left", "bottom", "right", "top"}`, in database units.                     |
+| `placement_count` | integer \| null | `--engine klayout` only, and only on a violation whose `cell` is not the top cell: the number of placements of the marker under the top cell. `null` when not determined. See "Child-cell markers" under `--engine klayout`. |
+| `top_bbox`    | object (dbu ints) \| null | Same presence as `placement_count`: `bbox` in top-cell coordinates under the first placement. |
 | `polygon`     | array\<[x,y]\> \| null | Vertices in database units, or `null` if the check produced a degenerate edge pair that could not be converted to a polygon. A two-dimensional edge-pair marker lists its outline vertices in perimeter order. Connect the last vertex to the first to close the ring. Parallel edges form a quadrilateral. At a chamfer or where the measured edges double back, the outline can be a triangle with an intermediate collinear point omitted. The starting vertex and winding are unspecified. A marker whose hull is zero-area — every vertex collinear on the failing edge, which a total-deficit edge pair produces (e.g. an `enclosing` violation where the enclosed edge is exactly coincident with the enclosing edge, zero extension) — is reported as a 2-point segment `[min, max]` spanning the failing edge's full extent, not as the self-touching quad the hull literally is. |
 | `cycle_shapes` | array\<object\>, optional | The shapes of an unsplittable group; present on `mask_split` violations only. See "Two-mask check kinds" above. |
 
@@ -5976,15 +6055,15 @@ A rule whose layer *is* drawn can still be inapplicable, and that case is also
 decided directly rather than through the absent-layer question: when the
 rule's own checked region comes out empty anyway, it reports `reason:
 "inapplicable_empty_checked_region"` under `inapplicable`, with the same "no
-effect on the rollup" consequence as `no_applicable_geometry`. Two narrowings
-reach it, each graded on the very region the check measures:
+effect on the rollup" consequence as `no_applicable_geometry`. This applies
+to the following selections across the evaluated top cells.
 
 - a `"comp_coverage"` rule whose marker exemption exempts every checked
   polygon (issue #3587 — see that check kind's section above), and the
   equivalent empty voltage-selected region for `"tap_distance"` (#3607);
 - a rule whose `layer_selection` selects away all of its layer's geometry in
-  every top cell (issue #5435 — see "`layer_selection` decides coverage"
-  above).
+  every top cell (#5435), or whose `scope_other` zone selects no secondary
+  polygon in any evaluated top cell (#11285).
 
 The distinction from `no_applicable_geometry` is the actionable part: the
 layer is present, so the geometry this stream *does* draw on it may be the
@@ -6790,6 +6869,21 @@ unverifiable `actual: null` an absent field gets, and `--rerun` as the same
 clean "no `'file'` field to rerun" error. A report predating #2659, whose
 `file` is a bare path string, keeps resolving exactly as it always did —
 verbatim if absolute, against the current working directory if relative.
+**Outside every checkout** (a source export, a tarball, a copied directory)
+a `scope: "repo"` entry has a path but no root to join it to, and the two
+modes say so differently (issue #11361). Cheap mode reports it as the
+missing input described above (issue #10218). `--rerun` exits `1` with the
+usual error envelope: `cannot resolve the input '<path>' recorded by
+committed report <report>: the recorded path is repo-scoped (scope: "repo")
+and resolves against the checkout containing the report, but no git checkout
+contains the report's directory (<dir>); run --rerun on a report kept inside
+the checkout`. It never reports the entry as a missing `'file'` field, which
+is reserved for an entry that names no path. Do not reach for the positional
+`<file>` here: outside a checkout the fresh run records that input as
+`external`, so the rerun ends in `status: "drifted"` on `file.path`
+(`'<path>'` vs `null`) and `file.scope` (`repo` vs `external`) instead of
+`match`. The remedy is the one the message names: keep the report inside the
+checkout, where `--rerun` is unchanged.
 
 **Explicit input (issue #2699).** When the report cannot locate its own
 input — a `scope: "external"` run, or a grading clone laid out differently
@@ -7158,16 +7252,73 @@ carries `error.code` (exit stays `1`, so no contract break):
 | `klayout_version_too_old` | the detected version is below `--min-klayout-version` |
 | `negative_control_failed` | see "Negative control" |
 | `klayout_deck_aborted` | The native deck aborted part-way (issue #5091). For a sequential run, `error.abort` names the last started `deck` and its `deck_file` when logged. For a parallel run, `decks` lists explicitly failed workers and `deck` names a sole failure. The Ruby `message`, offending `symbol` and `location` are included when available. When the GF180 3LM `mslot1` deck aborts on `metal4_drawn`, `error.abort.hint` points to the [deck selectors and their coverage](#gf180-3lm-deck-selection). `error.decks_executed` lists observed starts. |
+| `klayout_crashed` | KLayout died by signal before writing a report file (issue #11340). The evidence is a negative exit status or a complete `ERROR: Signal number: N` line in KLayout's output. `error.message` names the signal, keeps KLayout's output and says a rerun may succeed and that a lower deck thread count is worth trying. See [Engine crash: `klayout_crashed` and the deck's thread count](#engine-crash-klayout_crashed-and-the-decks-thread-count). |
 
-Any other failure carries no code. Exit `1` is deliberate: an exit-0 "could
-not run" is what a CI script could mistake for clean.
+Any other failure carries no code — a report that is missing without a
+signal, a timeout, an unparseable report. Exit `1` is deliberate: an exit-0
+"could not run" is what a CI script could mistake for clean.
 
 The same codes reach the envelope when the failure is raised by a
 `--check --rerun` replay (issue #8220): a rerun re-runs the deck, so any
 coded failure a fresh run can raise — a recorded negative control that no
-longer flags, say — surfaces with the same `error.code` and the same exit
-`1`, and an uncoded one (a missing report, an unresolvable deck) still
-carries no `code` key.
+longer flags, a crash, say — surfaces with the same `error.code` and the
+same exit `1`, and an uncoded one (a missing report without a signal, an
+unresolvable deck) still carries no `code` key.
+
+#### Engine crash: `klayout_crashed` and the deck's thread count
+
+**A klayout that dies by signal before writing a report is its own coded
+failure (issue #11340).** Two forms count: POSIX reports death by signal as
+a negative exit status (`-11`), and klayout's own crash handler instead
+prints `ERROR: Signal number: 11` with a backtrace and exits `0`. With no
+report file either way, `klt drc --engine klayout` exits `1` with
+`error.code` `klayout_crashed`; `error.message` names the signal (`klayout
+crashed (SIGSEGV) before producing a report file`) and quotes klayout's
+output, so the backtrace stays available. The code is what a script branches
+on: before it, an engine crash was an uncoded error a caller could not tell
+from a deck that failed before its own `report(...)` without parsing prose.
+A missing report with no signal keeps that uncoded error and gets neither
+the code nor the guidance below.
+
+The message says what is worth trying, and no more than that:
+
+- **A rerun.** The crash can be intermittent: the run behind #11340 failed
+  under host load and the identical invocation succeeded on an immediate
+  retry, as it had on an unloaded host before. `klt drc` has no automatic
+  retry, and `--repeat N` is not one — any run that raises fails the whole
+  invocation — so a caller that wants the loop keys on the code.
+- **A lower thread count for the deck.** That run's backtrace ended in a
+  worker thread of a deep-mode boolean operation, which is why the thread
+  count is a lever worth trying. That is an inference from the backtrace,
+  not a confirmed cause: klt does not diagnose the crash.
+
+The thread count is the deck script's to set, through KLayout's DRC
+`threads(n)`, so the lever reaches a run only as a `--deck-var` the deck
+actually reads — and the global's name belongs to the deck. In the pinned
+installs checked for #11340 (open_pdks `f6eeac7`):
+
+| Deck | How it sets the thread count | A `--deck-var` that reaches it |
+| ---- | ---------------------------- | ------------------------------ |
+| sky130A `sky130A_mr.drc` | `$thr ? threads($thr) : threads(4)` | `--deck-var thr=1` |
+| sky130A `sky130A.lydrc` | `threads(4)`, hardcoded; reads no global | none — the count changes only in an edited copy of the deck |
+| gf180mcu `gf180mcu.drc` | `threads(opts.threads)`, default `max` | `--deck-var threads=1` |
+
+So `--deck-var threads=1` is **not** a universal fallback: it reaches the
+gf180mcu deck and is ignored by both sky130A decks, the default one because
+it reads no global at all. `klt pdk decks` lists the `-rd` globals each
+installed deck's scripts mention — a static scan and a heuristic, not a Ruby
+parser — which is how to find the name. klt records the `--deck-var` set as
+`provenance.deck.options` and does not check that the deck read a given one,
+so it never claims the count changed; the deck's own output, and whether the
+crash repeats, are the evidence.
+
+A crash that leaves a report file is judged by the deck-abort rule above
+(`klayout_deck_aborted`, or a tolerated partial report under
+`--allow-deck-errors`). The error includes the exit status and quotes any
+signal diagnostic KLayout printed. Under `--engine both`, a native crash
+that leaves no report appears as `comparison.state` `engine_failed` with
+the crash message. `--list-rule-categories` and a `--negative-control`
+fixture run keep the crash code on their error envelopes.
 
 #### Deck tree identity
 

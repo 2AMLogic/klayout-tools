@@ -74,6 +74,7 @@ def test_check_match_exits_zero(tmp_path, monkeypatch, capsys):
     assert [c["field"] for c in out["checks"]] == [
         "provenance.input.content_hash",
         "provenance.deck.content_hash",
+        "provenance.request_sha256",
     ]
     assert all(c["match"] for c in out["checks"])
 
@@ -152,6 +153,7 @@ def test_check_multi_corner_names_the_moved_corner(tmp_path, monkeypatch, capsys
         "provenance.input.content_hash",
         "corners[tt_025C_1v80].deck.content_hash",
         "corners[ss_100C_1v60].deck.content_hash",
+        "provenance.request_sha256",
     ]
 
     with _find_lib(tmp_path, "ss_100C_1v60").open("a", encoding="utf-8") as handle:
@@ -177,12 +179,13 @@ def test_check_map_spef_without_pdk_corners(tmp_path, monkeypatch, capsys):
 
     code, result = _verify(capsys, request, report)
     assert code == 0
-    # The SPEF digests (#9588) follow every pre-existing entry, which keep
-    # their positions.
+    # The SPEF digests (#9588), then the request digest (#11143), follow every
+    # pre-existing entry, which keep their positions.
     assert [c["field"] for c in result["checks"]] == [
         "provenance.input.content_hash",
         *fields,
         *(f"corners[tt_025C_1v80,{axis}].spef_content_hash" for axis in ("min", "max")),
+        "provenance.request_sha256",
     ]
 
     with _find_lib(tmp_path, "tt_025C_1v80").open("a") as stream:
@@ -218,7 +221,8 @@ def test_check_map_spef_names_only_the_affected_entry(
     expected = {
         "hash": [f"{cell}.deck.content_hash"],
         "missing_entry": [f"{cell}.deck.content_hash", f"{cell}.spef_content_hash"],
-        "removed_axis": [f"{cell}.deck.content_hash"],
+        # Editing the request moves its own digest too (#11143).
+        "removed_axis": [f"{cell}.deck.content_hash", "provenance.request_sha256"],
     }[damage]
     assert [c["field"] for c in result["checks"] if not c["match"]] == expected
 
@@ -239,9 +243,10 @@ def test_check_names_corner_removed_from_request(tmp_path, monkeypatch, capsys, 
     assert code == 3
     moved = {check["field"]: check for check in result["checks"] if not check["match"]}
     field = f"corners[{removed}].deck.content_hash"
-    assert set(moved) == (
-        {field, "provenance.deck.content_hash"} if scalar else {field}
-    )
+    expected = {field, "provenance.request_sha256"}
+    if scalar:
+        expected.add("provenance.deck.content_hash")
+    assert set(moved) == expected
     assert moved[field]["expected"] is not None
     assert moved[field]["actual"] is None
 
@@ -428,10 +433,53 @@ def test_rerun_input_path_envelope_is_compared(tmp_path, monkeypatch, capsys):
     assert [d["field"] for d in out["drift"]] == ["def_path.path", "def_path.scope"]
 
 
+@pytest.mark.parametrize(
+    "setup", [_setup_success_env, _setup_multi_corner_env], ids=["single", "corners"]
+)
+@pytest.mark.parametrize(
+    ("constraint", "applied", "recorded", "field"),
+    [
+        ("input_delays", {"max_ns": 0.5}, {"max_ns": 0.2}, "engine_log.max_ns"),
+        ("output_delays", {"max_ns": 0.5}, {"max_ns": 0.2}, "engine_log.max_ns"),
+        ("output_loads", 0.05, 0.02, "engine_log"),
+    ],
+)
+def test_rerun_compares_a_port_named_engine_log(
+    tmp_path, monkeypatch, capsys, setup, constraint, applied, recorded, field
+):
+    """The ``io_constraints`` maps are keyed by port name, so a port may share
+    its name with a bookkeeping field without becoming bookkeeping."""
+    constraints = {
+        "clock_port": "clk",
+        "clock_period_ns": 2.0,
+        constraint: {"engine_log": applied},
+    }
+    request_path = setup(tmp_path, monkeypatch, constraints=constraints)
+    _stub_openroad_multi_corner(monkeypatch)
+    report = _commit_report(tmp_path, capsys, request_path)
+
+    code, out = _verify(capsys, request_path, report, "--rerun")
+    assert code == 0 and out["drift"] == []
+
+    _edit_report(
+        report,
+        lambda d: d["io_constraints"][constraint].__setitem__("engine_log", recorded),
+    )
+    code, out = _verify(capsys, request_path, report, "--rerun")
+
+    assert code == 3
+    assert out["status"] == "drifted"
+    assert [d["field"] for d in out["drift"]] == [
+        f"io_constraints.{constraint}.{field}"
+    ]
+
+
 def test_rerun_canonicalizer_drops_only_run_scoped_bookkeeping():
     sdf = {"path": "a.sdf", "scope": "repo", "content_hash": "sha256:x"}
+    ports = {"output_loads": {"engine_log": 0.05}}
     report = {
         "engine_log": {"invocation_id": "u1"},
+        "io_constraints": ports,
         "sdf": dict(sdf),
         "corners": [
             {"corner": "tt", "engine_log": {"invocation_id": "u2"}, "sdf": dict(sdf)},
@@ -440,6 +488,7 @@ def test_rerun_canonicalizer_drops_only_run_scoped_bookkeeping():
     }
 
     assert _canonicalize_sta_report_for_rerun_diff(report) == {
+        "io_constraints": ports,
         "sdf": {"path": "a.sdf", "scope": "repo"},
         "corners": [
             {"corner": "tt", "sdf": {"path": "a.sdf", "scope": "repo"}},

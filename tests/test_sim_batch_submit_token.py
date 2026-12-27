@@ -33,7 +33,7 @@ from test_sim_batch import (
     _status,
     _write_body,
 )
-from test_sim_decks import batch_deck_request
+from test_sim_decks import _publish_runner, batch_deck_request
 
 TOKEN = "nightly-42.attempt_1"
 
@@ -67,6 +67,22 @@ def test_job_status_returns_the_token(tmp_path, bucket, case, state):
 
     assert status["state"] == (state or sba.PENDING_STATE)
     assert status["submit_token"] == TOKEN
+
+
+def test_named_deck_submit_keeps_the_init_recording_warning(
+    tmp_path, bucket, monkeypatch
+):
+    _publish_runner(monkeypatch, "0.10.5")
+    path = deck_case(tmp_path, options={"ngspice_init": ["set ngbehavior=hsa"]})
+
+    payload = _submit(path, tmp_path / "out", submit_token=TOKEN)
+
+    assert _job_status(path, payload["job_id"])["submit_token"] == TOKEN
+    assert any(
+        finding["code"] == "batch_deck_ngspice_init_unrecorded"
+        and finding["source"] == "manifest"
+        for finding in payload["diagnostics"]
+    )
 
 
 @pytest.mark.parametrize("case", CASES)
