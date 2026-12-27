@@ -358,6 +358,13 @@ def test_a_stated_timeout_s_beside_a_document_is_the_usual_conflict(
     assert "--timeout-s" in error["error"]["message"]
 
 
+def test_list_rules_rejects_an_explicit_300_second_timeout(capsys) -> None:
+    rc = main(["drc", "--list-rules", "--deck", "sky130", "--timeout-s", "300"])
+    assert rc == 1
+    message = capsys.readouterr().err
+    assert "--list-rules takes only --deck; also given: --timeout-s" in message
+
+
 # --------------------------------------------------------------------------- #
 # The error, the help and the docs
 # --------------------------------------------------------------------------- #
