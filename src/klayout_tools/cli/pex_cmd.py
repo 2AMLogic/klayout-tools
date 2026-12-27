@@ -57,6 +57,7 @@ from ._parsing import (
     parse_resistance_graph_caps,
     parse_tie_nets,
 )
+from .extract_text import render_deck_option_error
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success, write_json_file
 from .pex_text import (
     _device_only_failure_summary,
@@ -137,6 +138,7 @@ def _fail(
     details: dict | None = None,
     exit_code: int | None = None,
     carried: tuple[str, ...] = (),
+    exc: PexError | None = None,
 ) -> int:
     """``emit_error`` for ``klt pex``, mirroring the envelope to
     ``--envelope-out`` too."""
@@ -149,6 +151,8 @@ def _fail(
     _write_envelope(
         getattr(args, "envelope_out", None), {"schema_version": 1, "error": error}
     )
+    if args.format == "text":
+        message = render_deck_option_error(message, exc)
     kwargs = {} if exit_code is None else {"exit_code": exit_code}
     finish_progress_line(sys.stderr)
     return emit_error(
@@ -157,7 +161,7 @@ def _fail(
         args.format,
         code=code,
         details=details,
-        carried=carried,
+        carried=(*carried, *_carried(exc)),
         **kwargs,
     )
 
@@ -445,10 +449,7 @@ def run(args: argparse.Namespace) -> int:
             **shared_kwargs,
         )
     except PexError as exc:
-        # Issue #2889: a classified error (today: `schematic_flatten_*`)
-        # carries `error.code`; every other PexError has `code=None`, so
-        # its envelope is byte-identical to before.
-        return _fail(args, str(exc), code=exc.code, carried=_carried(exc))
+        return _fail(args, str(exc), code=exc.code, exc=exc)
     except OutputLockError as exc:
         return _fail(args, str(exc), code=exc.code, details=_lock_details(exc))
 
