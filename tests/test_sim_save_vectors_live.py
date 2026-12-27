@@ -113,3 +113,129 @@ Rleg p n 1k
     assert measurement["status"] == "pass"
     assert measurement["unit"] == "A"
     assert measurement["value"] == pytest.approx(0.0006)
+
+
+# --------------------------------------------------------------------------- #
+# Unresolved explicit save selectors (issue #11331)
+# --------------------------------------------------------------------------- #
+
+#: The issue's PDK-free probe: a subcircuit `X1` wrapping a voltage source
+#: and a MOSFET, driven by 1 V through the source into the transistor.
+_PROBE = """Vdrive a 0 {vdrive}
+X1 a 0 load
+.subckt load p n
+Vsense p d 0
+M1 d p n n nmosmod W=10u L=1u
+.ends load
+.model nmosmod NMOS (LEVEL=1 VTO=0.4 KP=100u)
+"""
+
+_UNRESOLVED = "save_vector_unresolved"
+
+
+def _run_probe(tmp_path: Path, save_vectors: list[str], vdrive: str = "1") -> dict:
+    (tmp_path / "probe.spice").write_text(_PROBE.format(vdrive=vdrive))
+    request = {
+        "netlist": "probe.spice",
+        "backend": "local",
+        "analysis": {"kind": "tran", "args": "1n 10n"},
+        "options": {
+            "waveforms": True,
+            "keep_artifacts": True,
+            "save_vectors": save_vectors,
+        },
+    }
+    path = tmp_path / "probe.json"
+    path.write_text(json.dumps(request))
+    report = sim.run_sim(
+        str(path), artifacts_dir=str(tmp_path / "probe"), backend="local"
+    )
+    return report["corners"][0]
+
+
+def _column(corner: dict, name: str) -> list[float]:
+    waveform = json.loads(Path(corner["artifacts"]["waveform"]).read_text())
+    index = [v["name"] for v in waveform["variables"]].index(name)
+    return [point[index] for point in waveform["points"]]
+
+
+def _unresolved(corner: dict) -> list[str]:
+    return [d["message"] for d in corner["diagnostics"] if d["code"] == _UNRESOLVED]
+
+
+def test_transient_diagnoses_absent_and_placeholder_save_vectors(tmp_path):
+    """The issue's request. ngspice drops `i(x1.vsense)` (no `v.` prefix)
+    from the saved set without a log line and keeps `@x1.m1[id]` (no `m.`
+    prefix) only as a zero-filled `dims=0` column; the native spellings
+    carry the same ~180 uA drain current."""
+    corner = _run_probe(
+        tmp_path,
+        ["v(a)", "@x1.m1[id]", "i(x1.vsense)", "@m.x1.m1[id]", "i(v.x1.vsense)"],
+    )
+    assert corner["status"] == "pass"
+    assert corner["engine_exit_code"] == 0
+    messages = _unresolved(corner)
+    assert len(messages) == 2
+    assert messages[0].startswith("options.save_vectors names i(x1.vsense),")
+    assert "absent from waveform.raw" in messages[0]
+    assert messages[1].startswith("options.save_vectors names @x1.m1[id],")
+    assert "dims=0" in messages[1]
+    for message in messages:
+        assert "@m.x1.m1[id]" not in message
+        assert "i(v.x1.vsense)" not in message
+        assert "v(a)" not in message
+    for column in ("i(@m.x1.m1[id])", "i(v.x1.vsense)"):
+        assert max(_column(corner, column)) == pytest.approx(180e-6, rel=1e-3)
+    assert _column(corner, "v(a)")[-1] == pytest.approx(1.0)
+
+
+def test_transient_genuine_zero_current_is_not_flagged(tmp_path):
+    """With no drive the same two currents are honestly zero, listed without
+    `dims=0`, and must not read as empty vectors."""
+    corner = _run_probe(
+        tmp_path, ["v(a)", "@m.x1.m1[id]", "i(v.x1.vsense)"], vdrive="0"
+    )
+    assert corner["status"] == "pass"
+    assert _unresolved(corner) == []
+    assert set(_column(corner, "i(@m.x1.m1[id])")) == {0.0}
+    assert set(_column(corner, "i(v.x1.vsense)")) == {0.0}
+
+
+def test_transient_refused_write_names_the_device_parameter(tmp_path):
+    """A misspelt device parameter nothing else resolved beside makes
+    ngspice refuse the whole-plot write; the corner passes with no waveform
+    and the log's own operand named."""
+    corner = _run_probe(tmp_path, ["v(a)", "@m.m1[id]", "i(v.x1.vsense)"])
+    assert corner["status"] == "pass"
+    assert corner["artifacts"]["raw"] is None
+    assert corner["artifacts"]["waveform"] is None
+    (message,) = _unresolved(corner)
+    assert message.startswith("options.save_vectors names @m.m1[id],")
+    assert "wrote no waveform.raw" in message
+
+
+def test_transient_top_level_devices_take_their_bare_name(tmp_path):
+    """The naming the diagnostic's hint gives: inside a subcircuit a device
+    is `@<type>.<instance>.<device>[param]`, at the top level `@<device>`."""
+    (tmp_path / "top.spice").write_text(
+        "Vdrive a 0 1\nR1 a 0 1k\nC1 a 0 1p\n"
+        "M1 a a 0 0 nmosmod W=10u L=1u\n"
+        ".model nmosmod NMOS (LEVEL=1 VTO=0.4 KP=100u)\n"
+    )
+    request = {
+        "netlist": "top.spice",
+        "backend": "local",
+        "analysis": {"kind": "tran", "args": "1n 10n"},
+        "options": {
+            "waveforms": True,
+            "save_vectors": ["v(a)", "@r1[i]", "@m.r1[i]"],
+        },
+    }
+    path = tmp_path / "top.json"
+    path.write_text(json.dumps(request))
+    corner = sim.run_sim(
+        str(path), artifacts_dir=str(tmp_path / "top"), backend="local"
+    )["corners"][0]
+    assert corner["status"] == "pass"
+    (message,) = _unresolved(corner)
+    assert message.startswith("options.save_vectors names @m.r1[i],")
