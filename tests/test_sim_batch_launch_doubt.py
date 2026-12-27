@@ -25,6 +25,7 @@ from test_sim_batch_launch_unknown_resume import (
     _deck_report,
     _Fleet,
     _number_jobs,
+    _shards,
 )
 from test_sim_decks_batch_split import _request
 
@@ -176,3 +177,26 @@ def test_the_printed_recovery_command_restores_control_characters():
         "-o",
         "o\x1bt",
     ]
+
+
+@pytest.mark.parametrize("submit_only", [False, True])
+def test_split_deck_map_keeps_the_doubt_when_later_writes_fail(
+    tmp_path, monkeypatch, capsys, submit_only
+):
+    cloud = _cloud(monkeypatch)
+    cloud.states["klt-sim-2"] = "done"  # the sibling, when it launches
+    full = [True]
+    _disk_full_once(
+        monkeypatch, lambda document: full and "klt-sim-1" in cloud.launched()
+    )
+    args = _deck_args(tmp_path, count=2, max_units_per_job=1)
+    assert main([*args, "--submit-only"] if submit_only else args) != 0
+    capsys.readouterr()
+    rows = _shards(tmp_path / "out" / sb.BATCH_SHARDS_FILENAME)
+    (row,) = [row for row in rows if row["job_id"] == "klt-sim-1"]
+    assert row["launch_outcome_unknown"] is True
+
+    full.clear()
+    assert main([*args, "--resume"]) != 0
+    # One paid call per deck at most: neither run replaced the timed-out job.
+    assert cloud.launched().count("klt-sim-1") == 1 and len(cloud.launched()) <= 2
