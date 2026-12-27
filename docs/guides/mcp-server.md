@@ -73,7 +73,10 @@ returned as `isError: true` with the same envelope shape.
   rejected unless `--allow-outside-workspace` is given. The path check is
   heuristic (argument name/help text), not a sandbox: a verb's own request
   documents can still name files, so run the server in a directory and
-  account you are comfortable exposing.
+  account you are comfortable exposing. A `deck_file` argument (executable
+  Python) has `~`/`$VAR` expanded once by the server before the check, and
+  `klt` receives that expanded path. The check follows symlinks before `..`,
+  as opening the file does.
 - `--timeout SECONDS` bounds each call (default 900).
 
 ## Resources: the JSON-contract schemas

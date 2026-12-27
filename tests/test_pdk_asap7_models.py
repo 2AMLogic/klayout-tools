@@ -4,8 +4,8 @@ Every tree is fabricated under ``tmp_path`` -- no vendored PDK data and no
 external network: the ``upstream`` fixture plays the pinned ``Verilog/`` directory
 through a ``file://`` URL, and the pin table is swapped for the digests of the
 fixture's bytes (the installed :data:`PINNED_MODELS` stays the real table).
-The gate-level consumption of the root is covered by
-``test_pdk_asap7_models_gate_level.py``.
+Gate-level consumption of the root is in ``test_pdk_asap7_models_gate_level.py``,
+retries of a transient fetch failure in ``test_pdk_asap7_models_retry.py``.
 """
 
 from __future__ import annotations
@@ -34,7 +34,6 @@ from klayout_tools.pdk_descriptor import load_descriptor
 
 LIBRARY = models.CELL_LIBRARY
 ROOT_NAME = f"pdk-models/{LIBRARY}-tt-{models.CELLS_COMMIT[:12]}"
-UNREACHABLE = "http://127.0.0.1:9/Verilog"
 INVBUF = "asap7sc7p5t_INVBUF_RVT_TT_201020.v"
 SEQ = "asap7sc7p5t_SEQ_RVT_TT_220101.v"
 GROUP_DATES = {
@@ -90,10 +89,15 @@ def isolate(monkeypatch, tmp_path):
     monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
 
 
+def upstream_folder(tmp_path) -> Path:
+    """The fixture directory, never parsed back from its percent-escaped URL."""
+    return tmp_path / "upstream" / "Verilog"
+
+
 def make_upstream(tmp_path, monkeypatch):
     """A local ``Verilog/`` directory holding the five models, plus the pin
     table for its bytes installed as the module's :data:`PINNED_MODELS`."""
-    folder = tmp_path / "upstream" / "Verilog"
+    folder = upstream_folder(tmp_path)
     folder.mkdir(parents=True)
     pins = []
     for model in models.PINNED_MODELS:
@@ -251,7 +255,7 @@ def test_concurrent_cold_starts_share_one_download(tmp_path, upstream):
 @pytest.mark.parametrize("suffix", ["", "/"])
 def test_http_mirror_at_server_root(tmp_path, capsys, upstream, suffix):
     url, pins = upstream
-    handler = partial(SimpleHTTPRequestHandler, directory=url.removeprefix("file://"))
+    handler = partial(SimpleHTTPRequestHandler, directory=upstream_folder(tmp_path))
     with HTTPServer(("127.0.0.1", 0), handler) as server:
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
@@ -276,7 +280,7 @@ def test_populated_cache_returns_the_same_root_without_the_upstream(
         raise AssertionError("the upstream was contacted although the cache verifies")
 
     monkeypatch.setattr(models, "_fetch_url", _never)
-    shutil.rmtree(Path(url.removeprefix("file://")))
+    shutil.rmtree(upstream_folder(tmp_path))
     code, again, _ = _run_json(capsys, cache, "--from", url)
     assert code == 0
     assert again["root"] == first["root"] == str(models.model_root(cache))
@@ -378,37 +382,13 @@ def test_cache_path_is_a_regular_file(tmp_path, capsys, upstream):
     assert cache.read_text() == "keep this file"
 
 
-def test_repair_that_cannot_succeed_names_the_file_and_returns_no_root(
-    tmp_path, capsys, upstream
-):
-    url, _ = upstream
-    cache = tmp_path / "cache"
-    _, first, _ = _run_json(capsys, cache, "--from", url)
-    tampered = b"module tampered; endmodule\n"
-    invbuf = _verilog(first["root"]) / INVBUF
-    invbuf.write_bytes(tampered)
-    code, error, captured = _run_json(capsys, cache, "--from", UNREACHABLE)
-    assert code == 1 and captured.out == ""
-    assert error["error"] == {
-        "command": "pdk asap7-models",
-        "message": f"cannot fetch {INVBUF}: ECONNREFUSED",
-        "code": "asap7_model_fetch_failed",
-        "file": INVBUF,
-        "reason": "ECONNREFUSED",
-    }
-    # The damaged root is left as found, never returned, never half-rewritten.
-    assert invbuf.read_bytes() == tampered
-    root = models.model_root(cache)
-    assert not list(root.parent.glob(f".{root.name}.replaced-*"))
-
-
 def test_upstream_serving_other_bytes_is_rejected_without_publishing(
     tmp_path, capsys, upstream
 ):
     url, pins = upstream
     # A mirror whose INVBUF differs from the pin while the other four match.
     mirror = tmp_path / "mirror"
-    shutil.copytree(url.removeprefix("file://"), mirror)
+    shutil.copytree(upstream_folder(tmp_path), mirror)
     other = b"module other; endmodule\n"
     (mirror / INVBUF).write_bytes(other)
     cache = tmp_path / "cache"
@@ -432,7 +412,7 @@ def test_upstream_serving_other_bytes_is_rejected_without_publishing(
 
 def test_bad_initial_download_publishes_no_partial_root(tmp_path, capsys, upstream):
     url, _ = upstream
-    (Path(url.removeprefix("file://")) / SEQ).unlink()
+    (upstream_folder(tmp_path) / SEQ).unlink()
     cache = tmp_path / "cache"
     code, error, captured = _run_json(capsys, cache, "--from", url)
     assert code == 1 and captured.out == ""

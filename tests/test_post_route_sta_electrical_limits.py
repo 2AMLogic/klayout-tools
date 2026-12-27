@@ -9,6 +9,7 @@ from helpers.subprocess_fakes import fake_completed, patch_openroad_run
 from klayout_tools import post_route_sta as sta
 from klayout_tools import post_route_sta_electrical as electrical
 from klayout_tools.post_route_sta import run_sta
+from klayout_tools.post_route_sta_limit_census import _empty_census
 from test_post_route_sta import _MULTI_CORNER_METRICS, _setup_multi_corner_env
 
 _LIMITS = [
@@ -83,6 +84,7 @@ def test_marked_unparseable_electrical_row_invalidates_class(
         "observed_marked_row_count": readable + len(unparsed),
         "readable_worst_excess": 0.029 if readable else None,
         "readable_worst_pin": "u1/Y" if readable else None,
+        "limit_census": _empty_census("pins"),
     }
 
 
@@ -216,6 +218,7 @@ def test_bad_transition_keeps_independent_capacitance_evidence():
         "net_count": 1,
         "worst_excess": 0.029,
         "worst_pin": "u1/Y",
+        "limit_census": _empty_census("pins"),
     }
 
 
@@ -260,6 +263,7 @@ def test_quoted_torn_row_alone_is_unreadable_never_checked_issue_10054(
         "observed_marked_row_count": 1,
         "readable_worst_excess": None,
         "readable_worst_pin": None,
+        "limit_census": _empty_census("pins"),
     }
 
 
@@ -288,6 +292,7 @@ def test_quoted_torn_rows_replay_keeps_the_clean_row_readable_issue_10054(
         "observed_marked_row_count": 7,
         "readable_worst_excess": 0.4,
         "readable_worst_pin": "u_x/_clean/Y",
+        "limit_census": _empty_census("pins"),
     }
 
 
@@ -318,6 +323,7 @@ def test_well_formed_row_keeps_its_pin_and_excess_issue_10054(
         "net_count": 1,
         "worst_excess": excess,
         "worst_pin": pin,
+        "limit_census": _empty_census("pins"),
     }
 
 
