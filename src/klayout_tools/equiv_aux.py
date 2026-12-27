@@ -16,11 +16,10 @@ the ``--check`` body import it.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from ._digest import content_hash_bytes, sha256_file
-from ._provenance import combined_content_hash, content_hash
 from ._report_verify import get_path, hash_check
 from .equiv_coverage import source_hashes_by_side
 from .equiv_fsm_encoding import resolve_fsm_encoding
@@ -34,15 +33,30 @@ _AUX_UNRECORDED_REASON = (
 )
 
 
+def _combined_digest(digests: Sequence[str | None]) -> str | None:
+    """One file's digest as its content hash, several as the order-independent
+    combined one (:func:`klayout_tools._provenance.combined_content_hash`'s
+    recipe, over digests already read); ``None`` if any file was unreadable."""
+    known = [digest for digest in digests if digest is not None]
+    if len(known) != len(digests):
+        return None
+    if len(known) == 1:
+        return f"sha256:{known[0]}"
+    return content_hash_bytes("".join(sorted(known)).encode())
+
+
+def _sources_hash(by_side: dict[str, Any]) -> str | None:
+    """``content_hash`` of the captured per-file ``source_hashes``."""
+    entries = by_side["gold"] + by_side["gate"]
+    return _combined_digest([entry["sha256"] for entry in entries])
+
+
 def _equiv_input_hash(gold: dict[str, Any], gate: dict[str, Any]) -> str | None:
     """The ``provenance.input.content_hash`` a fresh run of this request
     would record -- the one recipe :func:`_build_report` writes for both
     engines and :func:`check_equiv_report` re-derives **without invoking
     Yosys**, so a committed report can never drift from its own ``--check``."""
-    all_sources = gold["sources"] + gate["sources"]
-    if len(all_sources) == 1:
-        return content_hash(all_sources[0])
-    return combined_content_hash(all_sources)
+    return _sources_hash(source_hashes_by_side(gold, gate))
 
 
 def _equiv_aux_files(gold: dict[str, Any], gate: dict[str, Any]) -> list[str]:
@@ -70,9 +84,7 @@ def _equiv_aux_hash(
         digests.append(digest)
     if fsm_encoding_digest is not None:
         digests.append(fsm_encoding_digest.removeprefix("sha256:"))
-    if len(digests) == 1:
-        return f"sha256:{digests[0]}"
-    return content_hash_bytes("".join(sorted(digests)).encode()) if digests else None
+    return _combined_digest(digests) if digests else None
 
 
 def _equiv_aux_provenance(
@@ -92,11 +104,12 @@ def _equiv_input_provenance(
     """Every input hash ``provenance.input`` records, read in one go:
     ``content_hash``, its per-file breakdown ``source_hashes`` (issue #11252)
     and the aux digest. A mapped proof captures them before it elaborates, any
-    other run when it builds the report; either way the breakdown describes the
-    same read of the sources as the digest it breaks down."""
+    other run when it builds the report. Each source is read once, and
+    ``content_hash`` is derived from the digests ``source_hashes`` records."""
+    by_side = source_hashes_by_side(gold, gate)
     return {
-        "content_hash": _equiv_input_hash(gold, gate),
-        "source_hashes": source_hashes_by_side(gold, gate),
+        "content_hash": _sources_hash(by_side),
+        "source_hashes": by_side,
         **_equiv_aux_provenance(gold, gate, fsm_encoding_digest),
     }
 

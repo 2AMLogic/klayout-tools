@@ -262,7 +262,8 @@ def test_committed_stage1_coverage_reads_the_log_and_blacklist(tmp_path):
     log = tmp_path / "stage1.log"
     log.write_text(_FAMILIES_LOG, encoding="utf-8")
 
-    assert coverage.committed_stage1_coverage(str(log), None)["registers"] == {
+    netlist = str(tmp_path / "netlist.v")
+    assert coverage.committed_stage1_coverage(str(log), None, netlist)["registers"] == {
         "gold": 5,
         "gate": 6,
         "compared": 5,
@@ -270,21 +271,24 @@ def test_committed_stage1_coverage_reads_the_log_and_blacklist(tmp_path):
     }
     blacklist = tmp_path / "blacklist.txt"
     blacklist.write_text("q2\nq4\n", encoding="utf-8")
-    narrowed = coverage.committed_stage1_coverage(str(log), str(blacklist))
+    narrowed = coverage.committed_stage1_coverage(str(log), str(blacklist), netlist)
     assert narrowed["registers"]["names"] == ["q1", "q3", "q5"]
     assert narrowed["equiv_cells"] == {
         "total": 9,
         "proven": 9,
         "unproven": 0,
     }
-    # A missing blacklist path is no refinement; a missing log is no stage.
-    assert coverage.committed_stage1_coverage(str(log), str(tmp_path / "nope.txt")) == (
-        coverage.committed_stage1_coverage(str(log), None)
+    # A missing blacklist path is no refinement; a missing log, or a stage 1
+    # that did not complete (no log path), is no stage.
+    missing = coverage.committed_stage1_coverage(
+        str(log), str(tmp_path / "nope.txt"), netlist
     )
-    assert coverage.committed_stage1_coverage(str(tmp_path / "nope.log"), None) == {
-        "equiv_cells": None,
-        "registers": None,
-    }
+    assert missing == coverage.committed_stage1_coverage(str(log), None, netlist)
+    for log_path in (str(tmp_path / "nope.log"), None):
+        assert coverage.committed_stage1_coverage(log_path, None, netlist) == {
+            "equiv_cells": None,
+            "registers": None,
+        }
 
 
 def test_register_name_that_keeps_its_backslash_is_still_compared():

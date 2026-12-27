@@ -14,6 +14,7 @@ and Yosys helpers at their historical import paths.
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from typing import Any
 
 from ._provenance import yosys_version
@@ -341,6 +342,7 @@ def _run_sequential(
             write_partial_stage_record(
                 record_path, fingerprint, reason="process_timeout"
             )
+            report_ctx = replace(report_ctx, stage1_completed=False)
             # A timed-out stage supplies no evidence either way, so the pair
             # is exactly where a completed stage 1 with unproven cells left
             # it: the transition proof gets its own full budget (#8204). The

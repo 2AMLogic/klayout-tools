@@ -223,11 +223,9 @@ class _SequentialReportContext:
     :meth:`build`'s ``transition`` (issue #8185) is the register-transition
     stage's outcome; it supplies the additive ``transition_check`` block
     (``None`` when the stage did not run) and the three
-    ``artifacts.transition_*`` paths.
-
-    :meth:`build` reads stage 1's ``coverage`` (issue #11252) off
-    ``stage1_log_path``, the final refinement pass's log, which a resumed run
-    has adopted -- so it matches the uninterrupted run without Yosys.
+    ``artifacts.transition_*`` paths. It reads ``coverage`` (issue #11252) off
+    the final refinement pass's log, which a resumed run has adopted; a killed
+    or failed stage 1 (``stage1_completed`` false) establishes none of it.
 
     ``fsm_encoding`` (issue #10176) is the request's resolved FSM encoding
     map, ``None`` without one. ``output_dir`` is where artifacts go and
@@ -262,6 +260,7 @@ class _SequentialReportContext:
     run_yosys: Callable[..., Any] = _run_yosys_subprocess
     elaborated_path: str | None = None
     input_hashes: dict[str, Any] | None = None
+    stage1_completed: bool = True
 
     def build(
         self,
@@ -320,7 +319,10 @@ class _SequentialReportContext:
                 **reset_artifacts,
             },
             stage_coverage=committed_stage1_coverage(
-                self.stage1_log_path, stage1_blacklist_path
+                self.stage1_log_path if self.stage1_completed else None,
+                stage1_blacklist_path,
+                self.netlist_path,
+                transition,
             ),
             fsm_encoding_digest=self.fsm_encoding.digest if self.fsm_encoding else None,
             input_hashes=self.input_hashes,

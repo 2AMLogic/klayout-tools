@@ -12,6 +12,7 @@ opaque cell, never an ``EquivError`` and never ``"equivalent"``.
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from typing import Any
 
 from ._yosys_error_messages import yosys_error_message
@@ -77,7 +78,7 @@ def stage1_failure_report(
         raise EquivError(
             yosys_error_message(stage1.stdout, stage1.stderr, stage1.returncode)
         )
-    return report_ctx.build(
+    return replace(report_ctx, stage1_completed=False).build(
         status="inconclusive",
         elapsed_s=elapsed_s,
         counterexample=None,

@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from ._report_verify import VOLATILE_FLOW_PATHS, get_path, strip_keys
+from ._report_verify import VOLATILE_FLOW_PATHS, strip_keys
 
 #: Run-scoped bookkeeping keys dropped from *both* sides of a ``--rerun``
 #: diff, via :func:`klayout_tools._report_verify.strip_keys` -- the same
@@ -87,11 +87,20 @@ def _canonicalize_equiv_report_for_rerun_diff(
     return strip_keys(report, RERUN_BOOKKEEPING_KEYS)
 
 
+def _carries(report: Mapping[str, Any], path: tuple[str, ...]) -> bool:
+    """Whether every key of ``path`` is present: an explicit ``null`` is a
+    value the report states, not a field it predates."""
+    node: Any = report
+    for key in path:
+        if not isinstance(node, Mapping) or key not in node:
+            return False
+        node = node[key]
+    return True
+
+
 def tolerated_absent_paths(committed: Mapping[str, Any]) -> frozenset[tuple[str, ...]]:
     """The :data:`RERUN_TOLERATED_ABSENT_PATHS` entries ``committed`` does
     not carry -- ``rerun_equiv_report_with``'s ``extra_exclude``."""
     return frozenset(
-        path
-        for path in RERUN_TOLERATED_ABSENT_PATHS
-        if get_path(committed, path) is None
+        path for path in RERUN_TOLERATED_ABSENT_PATHS if not _carries(committed, path)
     )

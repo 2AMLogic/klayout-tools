@@ -7,10 +7,10 @@
   `output_bits` (the compared top-level output bits, `count` plus `{name, width}` per port, read
   off the netlist written before the comparison), and for `yosys-sequential` `equiv_cells`
   (`total`/`proven`/`unproven` as `equiv_status` counted them in the final refinement pass) and
-  `registers` (per-side flip-flop counts, how many gold registers `equiv_make` paired, and their
-  names). A value a run did not establish is `null`, never `0` — `$equiv` counts after a stage-1
-  timeout or for the combinational engine, registers the refinement blacklisted are not
-  "compared". Every report also carries `provenance.input.source_hashes`, one `{path, sha256}` per
+  `registers` (per-side flip-flop counts, how many gold registers have every flip-flop bit under an
+  `$equiv` cell — by their own name or through an aliasing wire — and their names). A value a run
+  did not establish is `null`, never `0` — `$equiv` counts and registers after a stage-1 timeout or
+  Yosys error, or for the combinational engine. Every report also carries `provenance.input.source_hashes`, one `{path, sha256}` per
   `sources` file of each side; `content_hash` keeps its value. A resumed run reads its coverage off
   the adopted stage-1 log, so it matches an uninterrupted run's. `--check` still accepts a report
   committed without the new fields (it reads neither), and `--check --rerun` against such a report
