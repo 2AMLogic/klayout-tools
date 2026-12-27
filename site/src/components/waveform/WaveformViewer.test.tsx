@@ -163,6 +163,27 @@ describe("WaveformViewer", () => {
     expect(screen.getByLabelText("Toggle signal v(out)")).not.toBeChecked();
   });
 
+  it("keeps a node toggle made before the default selection effect flushes (issue #11461)", async () => {
+    render(<WaveformViewer slug="sky130_fd_sc_hd__inv_1" signals={signals} />);
+    // The click is issued from a MutationObserver callback so it lands in the
+    // microtask right after the commit that renders the checkboxes — before
+    // React flushes the passive effect that selects every node by default.
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
+    await new Promise<void>((resolve) => {
+      const observer = new MutationObserver(() => {
+        const box = screen.queryByLabelText("Toggle signal v(out)");
+        if (!box) return;
+        observer.disconnect();
+        box.click();
+        resolve();
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    });
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(screen.getByLabelText("Toggle signal v(out)")).not.toBeChecked();
+  });
+
   it("places a cursor on click and shows a readout", async () => {
     render(<WaveformViewer slug="sky130_fd_sc_hd__inv_1" signals={signals} />);
     await waitFor(() => expect(screen.getByTestId("waveform-plot")).toBeInTheDocument());
