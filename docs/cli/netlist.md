@@ -450,14 +450,23 @@ there is no flag. To fix it, give the record its own `{...}`, or remove it.
 | `consumed_line` | integer | The line on which the text it consumed starts. |
 | `consumed` | string | That text, in the same form. |
 
-The top schematic is read, and so is each subcircuit schematic the export
-names in a `** sch_path:` comment. These are not read:
+### Which schematics are read
 
-- A file that cannot be read on this host.
-- A generator program, which is what that comment names for a generated
-  subcircuit. klt skips a file that starts with `#!`, and an executable file
-  that does not start with a `v {...}` record. A record without braces in a
-  generator's output is therefore not detected.
+Several checks on this page read the schematics instead of the export,
+because the export carries no trace of what they look for. They all read the
+same files the same way (issue #10588): the top schematic, then each
+subcircuit schematic the export names in a `** sch_path:` comment, each file
+once, and the records in it as xschem's own reader does, so each check names
+the same record for the same bytes.
+
+Not read: a file that cannot be read on this host, and a generator program,
+whose output is not on disk. A named file is a generator program when the
+deck says xschem ran it (`* expanding symbol: gen.py(1) # of pins=2` above the
+`** sym_path:` and `** sch_path:` lines), when it starts with `#!`, or when it
+is executable and does not start with a `v {...}` record, which every
+schematic xschem saves does. The top schematic is read whatever its
+permissions. A record without braces in a generator's output is therefore
+not detected.
 
 **Measured (xschem 3.4.7, local backend):**
 
@@ -506,12 +515,12 @@ It applies to `--check` too, which fails with this cause instead of reporting
 by default; there is no flag.
 
 The top schematic is read, and so is each subcircuit schematic the export
-names in a `** sch_path:` comment. A named file that cannot be read on this
-host is skipped. For a generated subcircuit, xschem records the path to the
-generator program. Its emitted schematic exists only during export, so an
-empty reference in that output can still produce a `generated` or `match`
-result. The check skips scripts starting with `#!`. For other executable
-subcircuit files, it checks for a schematic data record at the start of the file.
+names in a `** sch_path:` comment, as every check on this page that reads the
+schematics reads them (see [Which schematics are read](#which-schematics-are-read)).
+A named file that cannot be read on this host is skipped. For a generated
+subcircuit, xschem records the path to the generator program. Its emitted
+schematic exists only during export, so an empty reference in that output can
+still produce a `generated` or `match` result.
 
 A reference that holds only spaces (`C { }`) is not empty:
 xschem looks for a symbol of that name, so the instance is an
@@ -797,14 +806,8 @@ are possible and lead to different record boundaries, the run fails with
 `error.code: "xschem_layer_count_unavailable"`. The wrapper must run the
 supplied `--command` and allow xschem to write in its private output directory.
 
-The top schematic is read, and so is each subcircuit schematic the export
-names in a `** sch_path:` comment. These are not read:
-
-- A file that cannot be read on this host.
-- A generator program, which is what that comment names for a generated
-  subcircuit. klt skips a file that starts with `#!`, and an executable file
-  that does not start with a `v {...}` record. A record in a generator's
-  output is therefore not detected.
+The schematics are read as [every check reads them](#which-schematics-are-read);
+a short record in a generator's output is therefore not detected.
 
 **Measured (xschem 3.4.7, local backend):**
 
