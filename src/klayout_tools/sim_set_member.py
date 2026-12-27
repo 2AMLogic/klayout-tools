@@ -246,7 +246,11 @@ def _withdrawal_probe(path: str, tracker: _ShardTracker) -> Callable[[str], str 
 
     try:
         config = sim_batch.resolve_batch_config(
-            load_request(path), corner_count=0, timeout_s=0.0, check_runner=False
+            load_request(path),
+            corner_count=0,
+            timeout_s=0.0,
+            check_runner=False,
+            check_budget_ceiling=False,
         )
     except (OSError, ValueError, SimError, sim_batch.BatchError):
         return lambda _job_id: None
@@ -408,11 +412,10 @@ def _without_withdrawal(
     index: int,
     number: int,
 ) -> tuple[list[str], int | None]:
-    """Handle a provisioner without queued-only withdrawal (#10053).
+    """Show how to cancel jobs left queued on the member's fleet (#11029).
 
-    Retry a raised capacity refusal and exclude its queued jobs from later
-    scans. A returned report ends the pass with its pending IDs. In either
-    case, show how to cancel each job on the member's fleet (#11029).
+    Retry a raised launch refusal, skipping those jobs on later scans.
+    A returned report ends the pass with its pending IDs (#10053).
     """
     left = pending[index:]
     refused = signal == "launch_refusal"

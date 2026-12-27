@@ -118,6 +118,7 @@ def test_failed_job_through_run_sim_names_the_unreported_version(tmp_path, monke
     assert "job command exited 87" in str(exc.value)
 
 
+@pytest.mark.parametrize("pin", ["44", ">=44.2"])
 @pytest.mark.parametrize(
     ("runner_code", "code", "lead", "quoted"),
     [
@@ -137,7 +138,7 @@ def test_failed_job_through_run_sim_names_the_unreported_version(tmp_path, monke
     ids=["pin-refusal", "skew-refusal"],
 )
 def test_a_recovered_envelope_names_its_code_in_the_pin_error(
-    tmp_path, monkeypatch, runner_code, code, lead, quoted
+    tmp_path, monkeypatch, runner_code, code, lead, quoted, pin
 ):
     """A recovered runner envelope: the top-level error carries its message
     and its ``runner_code``. Only the runner refusing *the pin* is
@@ -149,12 +150,12 @@ def test_a_recovered_envelope_names_its_code_in_the_pin_error(
     corners, engine_version, _ = _run_failed_job(tmp_path, monkeypatch, runner)
 
     with pytest.raises(sim.SimError) as exc:
-        _check(engine_version, corners)
+        _check(engine_version, corners, pin)
 
     message = str(exc.value)
     assert exc.value.code == code
     assert message.startswith(
-        f"pinned simulator {lead}: request requires ngspice 44; the batch "
+        f"pinned simulator {lead}: request requires ngspice {pin}; the batch "
         "runner's report reported no ngspice version; batch job job-1 finished "
         "'failed' (job command exited 87): the job's klt reported: " + quoted
     )
