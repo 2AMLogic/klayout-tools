@@ -8,6 +8,7 @@ Files that were already untracked before the session do not count.
 
 Environment:
     KLT_TESTS_ALLOW_DIRTY_TREE=1  disable the tripwire.
+    KLT_TEST_SHARD=k/N            run one shard of the suite (``_sharding.py``).
 
 The check is skipped outside a git checkout and, under pytest-xdist, runs on
 the controller only.
@@ -36,6 +37,7 @@ from klayout_tools import (
     equiv_transition_budget,
     sim_batch_image,
     sim_batch_runner_version,
+    yield_campaign,
 )
 from klayout_tools import _paths as paths_module
 
@@ -79,6 +81,15 @@ def real_build_identity_git(monkeypatch):
     # #2823), and ``build_identity``'s as well, through its ``_git``
     # (issue #9049).
     monkeypatch.setattr(_version_scheme, "subprocess", real)
+
+
+@pytest.fixture
+def skip_yield_preflight(monkeypatch):
+    """Let mocked `yield-campaign` tests run without the native extension.
+
+    Only the pre-dispatch check is stubbed; a real `run_yield` still checks.
+    """
+    monkeypatch.setattr(yield_campaign, "load_yield_native", lambda *a, **k: None)
 
 
 @pytest.fixture
@@ -247,6 +258,42 @@ def _untracked_paths():
 
 def _tripwire_active(config):
     return not os.environ.get(_ALLOW_ENV) and not hasattr(config, "workerinput")
+
+
+def pytest_configure(config):
+    # Imported on demand: tests copy this conftest alone into scratch checkouts.
+    if os.environ.get("KLT_TEST_SHARD"):
+        import _sharding
+
+        _sharding.activate(config)
+    if config.getoption("cov_source", default=None):
+        _save_coverage_from_lvs_worker()
+
+
+def _save_coverage_from_lvs_worker():
+    """Keep the coverage of the worker `klt lvs` forks (issue #10590).
+
+    The worker leaves through `os._exit`, which discards what it traced, so
+    code reached only through the CLI would read as uncovered. Coverage's own
+    settings reach too far: `concurrency = multiprocessing` exports
+    COVERAGE_RCFILE to every subprocess, cocotb's user coverage included, and
+    `patch = _exit` delays other forked children past their tests' deadlines.
+    """
+    import coverage
+
+    from klayout_tools import lvs_supervisor
+
+    send_report = lvs_supervisor._send_report
+
+    def send_report_then_save(compute, channel):
+        try:
+            send_report(compute, channel)
+        finally:
+            current = coverage.Coverage.current()
+            if current is not None:
+                current.save()
+
+    lvs_supervisor._send_report = send_report_then_save
 
 
 def pytest_sessionstart(session):
