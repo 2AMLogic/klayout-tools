@@ -1675,7 +1675,10 @@ from the library CDL/SPICE file that declared it (M cards with `nfin=`), and
 the result goes through the `nfin`-preserving reader and exact-`NFIN`
 compare above. A changed `nfin` in a library cell is a `device.property`
 error with `property.name: "nfin"`; a cell type with no resolvable body is an
-application error naming the instance and cell, never a silent skip.
+application error naming the instance and cell, never a silent skip (the
+filler and tap cells a routed stream places are the common case — see
+[Physical-only cells absent from the CDL](#physical-only-cells-absent-from-the-cdl-filler-tap-issue-11570)
+below).
 
 - Instances call the cell with its full pin list. A rail pin the Verilog does
   not connect (`VDD`, `VSS`, `VNW`, `VPW`, `GND`) is tied to the
@@ -1709,6 +1712,119 @@ application error naming the instance and cell, never a silent skip.
   bulk nets. Grade such a block with `options.finfet_bulk` (see below); the
   tie is a disclosed `device.finfet_bulk_tied` warning, so a `match` reached
   that way is explicit about the assumption.
+
+##### Physical-only cells absent from the CDL (filler, tap; issue #11570)
+
+A routed stream instantiates the fill and tap cells the flow placed. In
+ASAP7 those masters have **no SPICE subcircuit by design** — no pins, no
+devices — so the library CDL does not describe them. The planar route has
+two structural ways around such a cell: an instance that no pin-order source
+declares converts to a pinless stub when every instance of its cell type is
+connectionless (issue #8291), and a cell whose every library-declared pin is
+power/ground is pruned from both sides (issues #1622, #2244). **Neither
+reaches this route.** A pinless stub has no transistor-level body to expand,
+and there is no library declaration to classify, so the conversion refuses
+before any compare and no LVS verdict is produced. Since issue #11570 the
+refusal names the missing master and the declaration that resolves it:
+
+```
+could not convert gate-level-verilog reference netlist 'block_routed.v' to plain-element form:
+library cell 'FILLER_ASAP7_75t_R' is instantiated only with empty connection lists and no pin-order source declares it, so it has no transistor-level '.subckt' body to expand for a FinFET compare -- for a master verified to have no pins and no devices (a filler or tap cell), declare it as an explicitly empty '.SUBCKT FILLER_ASAP7_75t_R' / '.ENDS FILLER_ASAP7_75t_R' block in a 'reference.pin_order_files' entry beside the library (see docs/cli/lvs.md, 'Physical-only cells absent from the CDL')
+```
+
+A master no source declares whose instance **names** a pin — `.A()` and
+`.A(net)` alike — fails earlier with `no resolvable pin order`, whatever is
+declared for other masters: an empty Verilog connection list alone never
+establishes that a missing model is electrically empty.
+
+**The recipe: declare each verified empty master beside the library.** Write
+a small CDL of your own with one explicitly empty block per physical-only
+master the routed Verilog instantiates, and name it in
+`reference.pin_order_files` after the library CDL (paths resolve against the
+request file's directory, like `reference.netlist`). Neither the routed
+Verilog nor the vendor CDL is edited, so the compare runs on the netlist the
+flow wrote:
+
+```spice
+* physical_only.cdl -- only masters verified to have no pins and no devices
+.SUBCKT FILLER_ASAP7_75t_R
+.ENDS
+.SUBCKT TAPCELL_ASAP7_75t_R
+.ENDS
+```
+
+```json
+{
+  "layout": {"file": ".klt/place-and-route/block.gds", "deck": "asap7", "top": "block"},
+  "reference": {
+    "netlist": ".klt/place-and-route/block.v",
+    "top": "block",
+    "form": "gate-level-verilog",
+    "pin_order_files": ["asap7sc7p5t_28_R.cdl", "physical_only.cdl"]
+  },
+  "options": {"finfet_bulk": {"nmos": "VSS", "pmos": "VDD"}, "flatten_layout": true}
+}
+```
+
+The routed Verilog stays as written, connectionless instances included
+(`FILLER_ASAP7_75t_R FILLER_0_10 ();`). `supply_nets` need not be set when
+the block's rails carry a default name (`VDD`/`VSS`); name them otherwise,
+since the derived `power_connectivity` verdict described above proves only
+requested supplies.
+
+**What the report shows.** `status: "match"`, `error_count: 0` and
+`power_connectivity.status: "match"` — the derived verdict of issue #5757,
+its `reason` naming the requested supply that paired. The entries in
+`mismatches[]` are the recipe's own warnings and nothing about the emptied
+masters: `device.finfet_bulk_tied`, `topology.flattened` and
+`topology.top_level_pins_anchored`. Every input is identified:
+
+- `environment.reference_sha256` hashes the routed Verilog, unchanged;
+- `provenance.pin_order_sources` carries one row per file — the library CDL
+  and the supplemental CDL (`cells` counting the `.subckt` headers each
+  declares), each with its own `sha256` — and
+  `reference_conversion.pin_order_files` lists both paths in declared order;
+- `klt lvs --check <report> --layout <gds> --reference <verilog> --rerun`
+  reproduces the verdict from those records (`--layout`/`--reference` are
+  needed only because inputs outside a checkout are echoed as external
+  handles).
+
+**Guard rails.** Each is a regression in `tests/test_lvs_physical_only_cells.py`,
+built on the synthetic fixture above: one nFET beside two device-free masters,
+the Verilog adding `FILLER_ASAP7_75t_R fill0 ();` and
+`TAPCELL_ASAP7_75t_R tap0 ();`, a logical CDL `.SUBCKT MYN G D S` /
+`M0 D G S S nmos_rvt w=81n l=20n nfin=3`, and `supply_nets: ["S"]` with
+`finfet_bulk: {"nmos": "S"}` standing in for the rail names above.
+
+- *Declare a master empty only once verified.* It must have no electrical
+  ports and no circuit elements in the reference model — no pins in its
+  LEF/Liberty, no devices in any view. The declaration is the caller's
+  assertion, which nothing in `klt lvs` can check; a cell-name pattern would
+  be the same assertion made without the verification, which is why there is
+  no `physical_only_cells` glob.
+- *The declaration is a real pin list.* A wired connection to a declared
+  empty master (`FILLER_ASAP7_75t_R fill0 (.A(D));`) is the unknown-pin
+  error (`... that are not in its resolved PDK pin list []`), never a
+  dropped connection.
+- *A declaration the library later contradicts is a conflict, never a
+  win.* Should the library CDL come to describe a master the supplemental
+  file declares empty, the two declarations disagree and the run is an
+  application error naming both sources and both pin lists (the rule under
+  "A cell type declared by two sources with different pin lists" above).
+- *Only the named masters are emptied.* A device difference in a modelled
+  cell is graded exactly as before: the same request with the logical CDL at
+  `nfin=2` is `status: "mismatch"` with a `device.property` error whose
+  `property.name` is `nfin`, and `power_connectivity` stays `unchecked`.
+- *Devices are never hidden.* A master declared empty whose layout does
+  extract devices reports them: flattened, `device.unmatched`; compared as a
+  cell, a `topology` circuit/instance mismatch. Either way `status:
+  "mismatch"`.
+- *What the recipe cannot see.* An emptied master contributes no net and no
+  device on the reference side, so the compare verifies neither the presence
+  nor the placement of its instances: under the declaration the same `match`
+  results whether or not the layout places the masters or the Verilog names
+  them. That is the cost of declaring a master electrically empty, and the
+  reason the verification stays with the request.
 
 #### Bulk policy (`options.finfet_bulk`): opt-in and disclosed
 
@@ -3841,7 +3957,11 @@ named pin, `.A()` and `.A(net)` alike, still errors. A `.subckt <name>`
 header with no pins is read as an explicit zero-pin order, which also
 converts — but, as an instantiated master with no supply pins, it then
 leaves `power_connectivity` `unchecked` (see "How the power-pin universe is
-derived"), so prefer not declaring such a cell at all.
+derived"), so prefer not declaring such a cell at all. That exception is the
+planar route's: on a FinFET deck the conversion needs a transistor-level
+body for every instantiated master and refuses an undeclared one instead —
+see [Physical-only cells absent from the CDL](#physical-only-cells-absent-from-the-cdl-filler-tap-issue-11570)
+for the explicit empty-body declaration that route takes.
 
 **More than one library, because a macro-backed design needs more than one**
 (issue #2693). A digital design containing a hard macro instantiates cells
