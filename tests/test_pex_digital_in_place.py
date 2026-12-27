@@ -108,7 +108,9 @@ def test_runset_engine_refuses_the_declaration_by_name_on_a_plain_leg():
 
 
 def test_the_plain_leg_refusal_names_the_merged_route_as_the_one_that_carries_it():
-    with pytest.raises(PexError, match="merged route \\(--deck <curated>\\)"):
+    with pytest.raises(
+        PexError, match=r"merged route \(--deck <curated> or --parasitics-file\)"
+    ):
         refuse_unsupported(
             object.__new__(PexRunset),
             device_only_leg=False,

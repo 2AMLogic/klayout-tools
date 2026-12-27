@@ -252,6 +252,17 @@ def test_the_combinational_engine_rejects_the_cut(tmp_path, engine):
     assert not _stage1_script(tmp_path).exists()
 
 
+def test_a_cut_with_an_fsm_encoding_map_is_a_request_error(tmp_path):
+    """The map's reset proof and `--check` re-elaboration do not plan a cut."""
+    _write(tmp_path / "seq.enc", ".fsm seq state\n.map 0 1\n.map 1 0\n")
+    request = _request(tmp_path, opaque_cut="u_sram", fsm_encoding="seq.enc")
+    with pytest.raises(
+        equiv.EquivError, match=r"cannot be combined with request\.fsm_encoding"
+    ):
+        equiv.run_equiv(request)
+    assert not _stage1_script(tmp_path).exists()
+
+
 @needs_yosys
 def test_a_misspelt_name_is_rejected_naming_what_is_there(tmp_path):
     with pytest.raises(

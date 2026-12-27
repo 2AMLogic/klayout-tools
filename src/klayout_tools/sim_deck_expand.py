@@ -15,7 +15,7 @@ import os
 import re
 import shlex
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, NamedTuple
 
 from . import sim_staging
 from ._spice_text import spice_directive_text
@@ -73,16 +73,24 @@ def _lib_card_tokens(
     return own + _without_library_comment(shlex.split(continuation), first=not own)
 
 
-def closure_directive_target(
+class DeckDirective(NamedTuple):
+    """A file reference, or a .lib section definition with no target."""
+
+    kind: str
+    target: str | None
+    section: str | None = None
+
+
+def parse_deck_directive(
     line: str,
     *,
     where: str,
     library: bool = False,
     lines: Sequence[str] = (),
     index: int = 1,
-) -> tuple[str, str] | None:
-    """The file a deck line references, as ``(directive, target)``, or
-    ``None`` for a line that names no file.
+) -> DeckDirective | None:
+    """Parse a file reference or section definition, or return ``None``
+    for any other line.
 
     ``.include``/``.inc`` always name one. ``.lib`` is two-faced (the same
     split ``sim_staging._Stager._parse_lib`` makes, #2668): one token is a
@@ -117,10 +125,10 @@ def closure_directive_target(
     directive = spice_directive_text(line)
     match = sim_staging._INCLUDE_RE.match(directive)
     if match is not None:
-        return "`.include`", sim_staging._unquote(match.group("target"))
+        return DeckDirective("`.include`", sim_staging._unquote(match.group("target")))
     osdi = pre_osdi_target(line)
     if osdi is not None:
-        return "`pre_osdi`", osdi
+        return DeckDirective("`pre_osdi`", osdi)
     lib_match = sim_staging._LIB_RE.match(directive)
     if lib_match is None:
         return None
@@ -140,14 +148,31 @@ def closure_directive_target(
                 f"`.lib {tokens[0]}` section definition outside a library file. "
                 "Put the comment on a `*` line of its own"
             )
-        return None
+        return DeckDirective("`.lib`", None, tokens[0].lower())
     if len(tokens) == 2:
-        return "`.lib`", tokens[0]
+        return DeckDirective("`.lib`", tokens[0], tokens[1].lower())
     raise SimError(
         f"{where}: unsupported `.lib` directive form ({problem}) -- deck-list "
         "requests understand `.lib <section>` definitions and "
         "`.lib <file> <section>` references only"
     )
+
+
+def closure_directive_target(
+    line: str,
+    *,
+    where: str,
+    library: bool = False,
+    lines: Sequence[str] = (),
+    index: int = 1,
+) -> tuple[str, str] | None:
+    """Return just the directive and target for lines that name a file."""
+    card = parse_deck_directive(
+        line, where=where, library=library, lines=lines, index=index
+    )
+    if card is None or card.target is None:
+        return None
+    return card.kind, card.target
 
 
 def expand_directive_line(line: str) -> str:
@@ -195,7 +220,7 @@ def host_target_path(target: str, *, origin_dir: str) -> str | None:
     root) names on *this* host -- what the engine reads in place, never a
     staged copy -- or ``None`` when it names none here, as an unset
     variable does. Resolved as the deck scan classified it
-    (``sim_decks._classify_include_target``): an absolute path as written, a
+    (``sim_decks_closure._Closure``): an absolute path as written, a
     relative one against ``origin_dir``, the directory of the file carrying
     the directive."""
     expanded = expand_target(target)

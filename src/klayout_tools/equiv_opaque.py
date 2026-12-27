@@ -20,6 +20,7 @@ from ._report_verify import get_path
 from ._yosys_error_messages import yosys_error_message
 from .equiv_errors import EquivError
 from .equiv_flatten import flatten_command
+from .equiv_fsm_encoding import FSM_ENCODING_FIELD
 from .equiv_opaque_interface import (
     PROBE_MODULE,
     Interface,
@@ -214,6 +215,11 @@ def plan_opaque_cut(
         raise EquivError(
             f'{CUT_FIELD} requires engine "{_CUT_ENGINE}"; this request '
             f"selects {given}, which does not support the cut"
+        )
+    if request_doc.get(FSM_ENCODING_FIELD) is not None:
+        raise EquivError(
+            f"{CUT_FIELD} cannot be combined with request.{FSM_ENCODING_FIELD}: "
+            "the state-map reset proof does not support a cut"
         )
 
     try:

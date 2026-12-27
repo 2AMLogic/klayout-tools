@@ -175,9 +175,9 @@ def _layer_boxes(gds):
 
 
 @pytest.mark.parametrize("case", sorted(_GOLDEN))
-def test_sky130_geometry_unchanged_by_gf180mcu_support(tmp_path, pdk_root, case):
-    """The golden was captured from the generator *before* gf180mcu support
-    (issue #6614); sky130 output must not move when another family is added."""
+def test_sky130_diode_geometry(tmp_path, pdk_root, case):
+    """Pin the original sky130 geometry (#6614), including the wider tap
+    and its enclosing layers where the 3.3 × 2.1 case needs licon.7."""
     kind, vclass, size = case.split("|")
     width, length = (float(v) for v in size.split("x"))
     _, gds = _gen(

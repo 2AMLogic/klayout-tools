@@ -70,6 +70,8 @@ def stage_fingerprint(
     engine_version: str | None,
     induction_depth: int,
     sim_backend: str,
+    fsm_encoding_digest: str | None = None,
+    elaboration_hash: str | None = None,
 ) -> str:
     """A SHA-256 fingerprint of everything that determines what a
     sequential run's stages actually compute -- the basis for deciding
@@ -94,11 +96,14 @@ def stage_fingerprint(
     The fingerprint also includes the reported Yosys version token (or
     None if unavailable). Builds can share a version token.
 
-    What no fingerprint can cover: a file a source reads through `` `include ``
-    or ``$readmemb``/``$readmemh``, which the request never names. For such
-    a request :func:`stage_resume_refusal` has the loader refuse the resume
-    instead. A side with an ``opaque_cut`` is exempt: the digest of the
-    prepared design its proof reads covers those files (issue #10869).
+    What the request's own files cannot cover: a file a source reads through
+    `` `include `` or ``$readmemb``/``$readmemh``, which the request never
+    names. For such a request :func:`stage_resume_refusal` has the loader
+    refuse the resume instead. A mapped run passes ``elaboration_hash`` -- the
+    digest of the elaborated design every proof stage reads -- which stands in
+    for both sides and does cover those files (issue #10176).
+    A side with an ``opaque_cut`` is exempt from the refusal: the digest of
+    the prepared design its proof reads covers those files (issue #10869).
 
     The stage-1 proof version invalidates earlier recipes even when the
     request and Yosys version are identical.
@@ -112,37 +117,50 @@ def stage_fingerprint(
         "induction_depth": induction_depth,
         "sim_backend": sim_backend,
     }
-    for label, side in (("gold", gold), ("gate", gate)):
-        payload[label] = {
-            "top": side["top"],
-            "sources": [
-                (content_hash(path), uses_systemverilog(str(path)))
-                for path in side["sources"]
-            ],
-            "liberty_sha256": (
-                content_hash(side["liberty"]) if side.get("liberty") else None
-            ),
-        }
-        for field in ("parameters", "defines", "flatten_separator"):
-            if side.get(field):
-                payload[label][field] = side[field]
-        # Issue #9652: the declared-module files change what elaborates, so a
-        # stage record made without (or with other) ones must not resume.
-        for key in ("liberty_fallback", "blackbox_verilog", "blackbox_liberty"):
-            if side.get(key):
-                files = side[key] if isinstance(side[key], list) else [side[key]]
-                payload[label][f"{key}_sha256"] = [content_hash(f) for f in files]
-        # Issue #10869: the cut changes what every stage computes, so a record
-        # made without (or with another) selection must not resume.
-        if side.get("opaque_cut"):
-            # The design the proof consumes, so that anything it was read from
-            # (a header as much as a source) invalidates the record.
-            # Version the cut evidence so records from builds that could
-            # mix artifacts from overlapping runs are discarded.
-            payload[label]["opaque_cut_v2"] = side["opaque_cut"]["instance"]
-            payload[label]["opaque_cut_design_sha256"] = side["opaque_cut"].sha256
+    if elaboration_hash is None:
+        payload.update(gold=_side_fingerprint(gold), gate=_side_fingerprint(gate))
+    else:
+        payload["elaboration_hash"] = elaboration_hash
+    # Invalidate both edited-map records and records predating snapshots.
+    if fsm_encoding_digest is not None:
+        payload["fsm_encoding_snapshot_sha256"] = fsm_encoding_digest
     blob = json.dumps(payload, sort_keys=True).encode("utf-8")
     return hashlib.sha256(blob).hexdigest()
+
+
+def _side_fingerprint(side: dict[str, Any]) -> dict[str, Any]:
+    """Mapless checkpoint inputs, with optional values present when set.
+
+    Issue #9652: the declared-module files change what elaborates, so a stage
+    record made without (or with other) ones must not resume.
+    """
+    fields = {
+        "top": side["top"],
+        "sources": [
+            (content_hash(path), uses_systemverilog(str(path)))
+            for path in side["sources"]
+        ],
+        "liberty_sha256": content_hash(side["liberty"])
+        if side.get("liberty")
+        else None,
+    }
+    for key in ("parameters", "defines", "flatten_separator"):
+        if side.get(key):
+            fields[key] = side[key]
+    for key in ("liberty_fallback", "blackbox_verilog", "blackbox_liberty"):
+        if side.get(key):
+            files = side[key] if isinstance(side[key], list) else [side[key]]
+            fields[f"{key}_sha256"] = [content_hash(path) for path in files]
+    # Issue #10869: the cut changes what every stage computes, so a record
+    # made without (or with another) selection must not resume.
+    if side.get("opaque_cut"):
+        # The design the proof consumes, so that anything it was read from
+        # (a header as much as a source) invalidates the record. The cut
+        # evidence is versioned so records from builds that could mix
+        # artifacts from overlapping runs are discarded.
+        fields["opaque_cut_v2"] = side["opaque_cut"]["instance"]
+        fields["opaque_cut_design_sha256"] = side["opaque_cut"].sha256
+    return fields
 
 
 def write_stage_record(path: str, record: dict[str, Any]) -> None:
@@ -303,7 +321,7 @@ def _blacklist_discard_reason(blacklist: list[str], netlist_path: str) -> str | 
             "the record's blacklist is not empty and the committed stage "
             "netlist has no top-level ports for module 'gold'"
         )
-    hit = sorted(set(blacklist) & set(ports))
+    hit = sorted(name for name in blacklist if name.removeprefix("\\") in ports)
     if not hit:
         return None
     return (

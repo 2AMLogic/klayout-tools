@@ -149,6 +149,7 @@ from .netlist_pdk import (
 from .netlist_port_order import sibling_symbol as _sibling_symbol
 from .netlist_record_braces import check_no_record_without_braces
 from .netlist_search_path import REPORT_ENV, REPORT_PATH, symbol_search_path
+from .netlist_short_records import check_no_short_record
 from .netlist_symbol_content import (
     check_no_missing_schematic,
     check_symbol_content,
@@ -169,6 +170,7 @@ from .netlist_xschem import (  # noqa: F401 -- _timeout_message is re-exported f
     _launch_xschem,
     _probe_xschem_version,
     _timeout_message,
+    read_layer_count,
 )
 from .netlist_xschem import (
     VERSION_PROBE_TIMEOUT_S as VERSION_PROBE_TIMEOUT_S,
@@ -377,9 +379,11 @@ def run_netlist(
         )
         check_no_dropped_wire(stderr, schematic, work_dir, fresh)
         check_no_dropped_instance(stderr, schematic, work_dir, fresh)
+        layer_count = read_layer_count(work_dir)
+        check_no_short_record(stderr, schematic, work_dir, fresh, layer_count)
         with open(produced, "rb") as handle:
             fresh_data = handle.read()
-        check_no_record_without_braces(schematic, work_dir, fresh)
+        check_no_record_without_braces(schematic, work_dir, fresh, layer_count)
 
         top = os.path.basename(produced)
         siblings = [

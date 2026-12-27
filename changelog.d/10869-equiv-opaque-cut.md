@@ -22,7 +22,8 @@
   a macro output reaching logic that can tell a released value from 0 or 1
   (`===`, a procedural `if`/`case`, a clock or reset), a `port_map`
   entry that is not a top-level port, an explicit
-  `null`, an `inout` port and the `"yosys"` engine are each refused (exit `1`)
+  `null`, an `inout` port, the `"yosys"` engine and a request that also gives
+  `fsm_encoding` are each refused (exit `1`)
   naming `request.opaque_cut`.
   Every proof stage uses the same flattened design with the selected pins
   checked after optimization. The run pins its source and auxiliary hashes

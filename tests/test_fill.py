@@ -94,7 +94,7 @@ def _fill_output(src, out):
     )
 
 
-def _fill_args(src, out):
+def _fill_args(src, out, output_format="json"):
     return [
         "fill",
         str(src),
@@ -109,7 +109,7 @@ def _fill_args(src, out):
         "-o",
         out,
         "--format",
-        "json",
+        output_format,
     ]
 
 
@@ -330,6 +330,17 @@ def test_a_new_output_under_a_directory_in_other_letter_case_is_written(
 
     assert src.read_bytes() == before
     assert sorted(os.listdir(src.parent)) == ["in.gds", "out.gds"]
+
+
+def test_cli_pdk_text_reports_fill_count(tmp_path, capsys):
+    src = tmp_path / "in.gds"
+    _write(src, [])
+
+    rc = main(_fill_args(src, str(tmp_path / "out.gds"), output_format="text"))
+
+    assert rc == 0
+    row = capsys.readouterr().out.splitlines()[-1]
+    assert row.split() == ["68/20", "36/28", "100", "0.0000", "0.2500", "None"]
 
 
 def test_cli_json_and_error(tmp_path, capsys):

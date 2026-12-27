@@ -210,7 +210,8 @@ def test_declared_pins_echo_is_sorted_regardless_of_request_order(tmp_path):
 
     for report in reports:
         assert report["declared_pins"] == sorted(_NMOS_DECLARED)
-    volatile = ("layout", "reference", "environment", "provenance")
+    # `timing` is each run's wall seconds (issue #11432).
+    volatile = ("layout", "reference", "environment", "provenance", "timing")
     assert {k: v for k, v in reports[0].items() if k not in volatile} == {
         k: v for k, v in reports[1].items() if k not in volatile
     }
@@ -316,6 +317,8 @@ def test_preextracted_netlist_ignores_pin_options_without_echo(tmp_path):
 
     for key in _ECHO_KEYS:
         assert key not in report
+    # Wall seconds are each run's own (issue #11432); nothing else differs.
+    report.pop("timing"), baseline.pop("timing")
     assert report == baseline
 
     result = _rerun(tmp_path, report, "preextracted")

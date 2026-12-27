@@ -23,8 +23,6 @@ from ._digest import matches_legacy_source_hash
 from ._provenance import (
     INPUT_ROLE_SOURCE,
     build_provenance,
-    combined_content_hash,
-    content_hash,
 )
 from ._report_verify import (
     VOLATILE_FLOW_PATHS,
@@ -35,9 +33,11 @@ from ._report_verify import (
     strip_keys,
 )
 from ._verilog_params import validate_defines, validate_parameters
-from .equiv_aux import _equiv_aux_check, _equiv_aux_provenance
+from .equiv_aux import _equiv_aux_check, _equiv_aux_provenance, _equiv_input_hash
+from .equiv_elaboration import check_elaboration
 from .equiv_errors import EquivError
 from .equiv_flatten import flatten_option, separator_checks
+from .equiv_fsm_encoding import FSM_ENCODING_ENGINE, FSM_ENCODING_FIELD
 from .equiv_opaque import opaque_cut_checks
 from .equiv_opaque_sources import recorded_input_checks
 from .equiv_pdk import _pdk_provenance_kwargs, _PdkLiberty, _resolve_request_sides
@@ -195,13 +195,24 @@ def _resolve_declared_file(
 
 
 def _equiv_provenance(
-    gold: dict[str, Any], gate: dict[str, Any], pdk_liberty: _PdkLiberty | None
+    gold: dict[str, Any],
+    gate: dict[str, Any],
+    pdk_liberty: _PdkLiberty | None,
+    fsm_encoding_digest: str | None = None,
+    input_hashes: dict[str, str | None] | None = None,
 ) -> dict[str, Any]:
+    # A selector-supplied liberty (issue #10194) is the run's deck.
     provenance = build_provenance(**_pdk_provenance_kwargs(pdk_liberty))
+    # Issue #2027: the inputs are HDL sources, never a layout stream.
+    if input_hashes is None:
+        input_hashes = {
+            "content_hash": _equiv_input_hash(gold, gate),
+            **_equiv_aux_provenance(gold, gate, fsm_encoding_digest),
+        }
     provenance["input"] = {
-        "content_hash": _equiv_input_hash(gold, gate),
+        "content_hash": input_hashes["content_hash"],
         "role": INPUT_ROLE_SOURCE,
-        **_equiv_aux_provenance(gold, gate),
+        **input_hashes,
     }
     return provenance
 
@@ -226,11 +237,15 @@ def _build_report(
     resume: dict[str, Any] | None = None,
     induction_depth: int | None = None,
     extra_artifacts: dict[str, str | None] | None = None,
+    fsm_encoding_digest: str | None = None,
+    input_hashes: dict[str, str | None] | None = None,
     pdk_liberty: _PdkLiberty | None = None,
     provenance: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if provenance is None:
-        provenance = _equiv_provenance(gold, gate, pdk_liberty)
+        provenance = _equiv_provenance(
+            gold, gate, pdk_liberty, fsm_encoding_digest, input_hashes
+        )
     report: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "engine": engine,
@@ -350,17 +365,6 @@ def _canonicalize_equiv_report_for_rerun_diff(
     return strip_keys(report, RERUN_BOOKKEEPING_KEYS)
 
 
-def _equiv_input_hash(gold: dict[str, Any], gate: dict[str, Any]) -> str | None:
-    """The ``provenance.input.content_hash`` a fresh run of this request
-    would record -- the one recipe :func:`_build_report` writes for both
-    engines and :func:`check_equiv_report` re-derives **without invoking
-    Yosys**, so a committed report can never drift from its own ``--check``."""
-    all_sources = gold["sources"] + gate["sources"]
-    if len(all_sources) == 1:
-        return content_hash(all_sources[0])
-    return combined_content_hash(all_sources)
-
-
 #: The per-side request values a run echoes into its ``gold``/``gate`` block
 #: and cheap mode compares directly (issue #9668): unlike ``sources`` and
 #: ``liberty`` they are values, not files, so no content hash covers them.
@@ -373,14 +377,11 @@ def _side_value_check(
     field: str,
     current: dict[str, Any],
 ) -> dict[str, Any]:
-    """One cheap-mode comparison entry for a per-side request value (issue
-    #9668): ``<label>.<field>`` as the committed report's ``gold``/``gate``
-    echo recorded it, against the value this request resolves to. A recorded
-    value that is absent -- a report predating the echo, or a side that gave
-    no override -- counts as ``{}``, the rule ``synthesize``'s
-    ``_defines_check``/``_parameters_check`` set: no override on either side
-    is a match, and an override the report never recorded is ``drifted``
-    naming ``<label>.<field>``."""
+    """One cheap-mode comparison of a per-side request value (issue #9668):
+    the committed report's ``<label>.<field>`` echo against this request's.
+    An absent record (a report predating the echo, or no override) counts as
+    ``{}``, as in ``synthesize``'s ``_defines_check``, so an override the
+    report never recorded is ``drifted``."""
     recorded = get_path(committed, (label, field))
     expected = {} if recorded is None else recorded
     return {
@@ -397,16 +398,14 @@ def check_equiv_report_with(
     load_request_arg_fn: Callable[[str], tuple[dict[str, Any], str]],
 ) -> dict[str, Any]:
     """``klt equiv <request> --check <report>`` (cheap mode, issues #2224 +
-    #2280): verify a previously committed ``klt equiv --format json``
-    report at ``report_path`` still reproduces from the request at
-    ``request``, without invoking Yosys at all.
+    #2280): verify a committed report still reproduces from ``request``.
+    A mapped proof also checks its elaboration, without running the solver;
+    an opaque cut also compares its discovered inputs and source selection.
 
-    Re-resolves the gold and gate sources with :func:`_resolve_side` (and a
-    top-level ``pdk`` selector the way the run did, issue #10194, so the
-    Liberty it selected is hashed like an explicit one) and compares their
-    current or legacy digest to the committed source pin.
-    A missing digest fails the check. The result reports the current digest
-    even when the recorded digest uses legacy path ordering.
+    Re-resolves both sides with :func:`_resolve_side` (and a ``pdk``
+    selector as the run did, issue #10194) and compares the current or legacy
+    source digest to the committed pin. A missing digest fails the check; the
+    result reports the current digest.
 
     A side's ``defines`` and ``parameters`` are request values, not files,
     so the content hash does not cover them (issue #9668): each is compared
@@ -419,17 +418,9 @@ def check_equiv_report_with(
     A side's liberty, fallback and blackbox files are compared on
     ``provenance.input.aux_content_hash`` too (issue #9665), one more entry
     after those four (:func:`klayout_tools.equiv_aux._equiv_aux_check`).
-    For an opaque cut, compare the discovered inputs and source selection.
 
-    Because the hash is content-derived and path-independent, this is the
-    verification step for a **retrieved remote-run envelope** (issue
-    #2280's remote round-trip): the committed report may carry the remote
-    host's absolute source paths, and ``--check`` still verifies it against
-    the local copies of the same sources.
-
-    Raises :class:`EquivError` for a missing/unparseable committed report
-    or an unresolvable request -- never a traceback.
-
+    Mapless file checks support relocated inputs. The RTLIL pin of a mapped
+    proof can include the tool version and source paths.
     The request loader is injected to avoid an import cycle (#8630).
     """
     committed = load_committed_report(report_path, EquivError)
@@ -445,12 +436,20 @@ def check_equiv_report_with(
     for field in _SIDE_VALUE_FIELDS:
         for label, side in (("gold", gold), ("gate", gate)):
             checks.append(_side_value_check(committed, label, field, side[field]))
-    aux_checks, skipped = _equiv_aux_check(committed, gold, gate)
-    checks.extend(aux_checks + separator_checks(committed, gold, gate))
+    aux, skipped = _equiv_aux_check(committed, gold, gate, (request_doc, request_dir))
+    checks.extend(aux + separator_checks(committed, gold, gate))
     checks.extend(
         recorded_input_checks(committed, {"gold": gold, "gate": gate}, request_dir)
     )
     checks.extend(opaque_cut_checks(committed, request_doc))
+    if (
+        request_doc.get("engine") == FSM_ENCODING_ENGINE
+        and request_doc.get(FSM_ENCODING_FIELD) is not None
+        and all(check["match"] for check in checks)
+    ):
+        checks.append(
+            check_elaboration(committed, gold, gate, request_doc, request_dir)
+        )
     return build_check_result(report_path=report_path, checks=checks, skipped=skipped)
 
 

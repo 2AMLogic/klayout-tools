@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from klayout_tools import equiv, equiv_opaque, equiv_sequential
+from klayout_tools import equiv, equiv_opaque, equiv_seq_stage1, equiv_sequential
 from klayout_tools.equiv_opaque_pins import pin_states
 from test_equiv_opaque_cut import (
     _SEQ,
@@ -141,7 +141,7 @@ def test_interrupted_cut_preserves_only_the_matching_checkpoint(tmp_path, monkey
         raise KeyboardInterrupt
 
     with monkeypatch.context() as patch:
-        patch.setattr(equiv_sequential, "write_stage_record", interrupt)
+        patch.setattr(equiv_seq_stage1, "write_stage_record", interrupt)
         with pytest.raises(KeyboardInterrupt):
             equiv.run_equiv(replacement)
 
