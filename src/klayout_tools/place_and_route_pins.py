@@ -24,7 +24,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from .place_and_route_base import PlaceAndRouteError
-from .place_and_route_groups import GUIDE, region_kind
+from .place_and_route_groups import FENCE, GUIDE, region_kind
 
 EDGE_TO_REGION = {
     "north": "top",
@@ -142,7 +142,8 @@ def pin_constraint_lines(constraints: list[dict[str, Any]]) -> list[str]:
         region = EDGE_TO_REGION[entry["edge"]]
         span = entry.get("range_um")
         interval = f"{span[0]:g}-{span[1]:g}" if span else "*"
-        names = " ".join(_tcl_word(p) for p in entry["pins"])
+        # Inside a braced word `[`/`]` are literal, which is what `a[3]` needs.
+        names = " ".join(entry["pins"])
         flags = " -group -order" if entry.get("ordered") else ""
         lines.append(
             f"set_io_pin_constraint -pin_names {{{names}}} "
@@ -191,11 +192,6 @@ def slot_shortage_hint(
         else:
             parts.append(match.group(0))
     return "; ".join(parts) + " -- widen range_um or drop it for those entries"
-
-
-def _tcl_word(pattern: str) -> str:
-    # Inside a braced word `[`/`]` are literal, which is what `a[3]` needs.
-    return pattern
 
 
 def read_def_pins(def_path: str) -> list[dict[str, Any]] | None:
@@ -324,6 +320,25 @@ def pin_abutment(
 
 
 _COMPONENTS_STMT_RE = re.compile(r"-\s+(\S+)\s+\S+([^;]*);")
+_INSERTED_SOURCE_RE = re.compile(r"\+\s*SOURCE\s+(?!NETLIST\b)\w+")
+
+
+def _read_components(
+    text: str, start: int, end: int
+) -> tuple[list[tuple[str, int | None, int | None]], set[str]]:
+    """``(name, x, y)`` per COMPONENT and, by ``+ SOURCE``, the inserted names
+    a hard fence's globs must not match (issue #11303)."""
+    placed: list[tuple[str, int | None, int | None]] = []
+    inserted: set[str] = set()
+    if start >= 0 and end >= 0:
+        for name, rest in _COMPONENTS_STMT_RE.findall(text[start:end]):
+            at = _PIN_PLACED_RE.search(rest)
+            x, y = (int(at.group(1)), int(at.group(2))) if at else (None, None)
+            name = name.replace("\\", "")
+            placed.append((name, x, y))
+            if _INSERTED_SOURCE_RE.search(rest):
+                inserted.add(name)
+    return placed, inserted
 
 
 def read_def_instance_groups(
@@ -334,12 +349,12 @@ def read_def_instance_groups(
     the DEF is unreadable or has no ``UNITS``.
 
     Each result is ``{name, matched, bbox, max_extent_um, within_extent}``:
-    ``matched`` counts the instances whose name matches any glob of the group;
-    ``bbox`` is ``{x_min_um, x_max_um, y_min_um, y_max_um}`` over the *origins*
-    of those that are placed (COMPONENTS carries no master size), or ``None``
-    when none are; ``within_extent`` is ``None`` unless ``max_extent_um`` was
-    given and a ``bbox`` exists. A guide group additionally carries
-    ``region_type`` and ``inside_fraction`` (issue #11289).
+    ``matched`` counts the instances whose name matches any glob of the group
+    (for a hard fence, only linked cells -- issue #11303); ``bbox`` is
+    ``{x_min_um, x_max_um, y_min_um, y_max_um}`` over the *origins* of the
+    placed ones or ``None`` when none is; ``within_extent`` is ``None`` unless
+    ``max_extent_um`` was given and a ``bbox`` exists. A guide group
+    additionally carries ``region_type`` and ``inside_fraction`` (#11289).
     """
     try:
         with open(def_path, encoding="utf-8", errors="replace") as handle:
@@ -351,21 +366,12 @@ def read_def_instance_groups(
         return None
     scale = int(units.group(1))
     start = text.find("\nCOMPONENTS ")
-    end = text.find("END COMPONENTS", start)
-    placed: list[tuple[str, int | None, int | None]] = []
-    if start >= 0 and end >= 0:
-        for name, rest in _COMPONENTS_STMT_RE.findall(text[start:end]):
-            at = _PIN_PLACED_RE.search(rest)
-            placed.append(
-                (
-                    name.replace("\\", ""),
-                    int(at.group(1)) if at else None,
-                    int(at.group(2)) if at else None,
-                )
-            )
-    names = [name for name, _, _ in placed]
+    placed, inserted = _read_components(text, start, text.find("END COMPONENTS", start))
+    all_names = [name for name, _, _ in placed]
     results: list[dict[str, Any]] = []
     for group in groups:
+        linked = [n for n in all_names if n not in inserted]
+        names = linked if region_kind(group) == FENCE else all_names
         hits = {
             hit for pattern in group["instances"] for hit in match_pins(pattern, names)
         }

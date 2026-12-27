@@ -23,6 +23,13 @@ from test_place_and_route import (
     _stub_openroad_success,
     _write,
 )
+from test_place_and_route_fence_audit import (
+    _MEASURED,
+    _TILE_DEF,
+    _design,
+    _dump,
+    write_fence_models,
+)
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -59,6 +66,43 @@ def _strip(report):
     report.pop("resume", None)
     report.pop("engine_logs", None)
     return report
+
+
+def _fenced_env(tmp_path, monkeypatch) -> str:
+    """A hard-fence request whose stubbed engine writes the audit models
+    (issue #11303) alongside the usual stubbed stages."""
+    (tmp_path / ".git").mkdir(exist_ok=True)
+    request_path = _setup_success_env(
+        tmp_path,
+        monkeypatch,
+        outputs={"dir": "artifacts"},
+        instance_groups=[{**_MEASURED, "enforce_region": True}],
+    )
+    _stub_openroad_success(monkeypatch, def_text=_TILE_DEF)
+    write_fence_models(monkeypatch, _dump(_design()))
+    _stub_merge_with_pdk_layer_map(monkeypatch)
+    return request_path
+
+
+def test_resume_reports_the_fence_audit_of_the_reused_stages(tmp_path, monkeypatch):
+    request_path = _fenced_env(tmp_path, monkeypatch)
+    first = run_place_and_route(request_path)
+    assert [len(s["escaped"]) for s in first["fence_audit"][0]["stages"]] == [6, 6, 6]
+
+    ran = _record_stage_runs(monkeypatch)
+    resumed = run_place_and_route(request_path, resume=True)
+    assert ran == []
+    assert resumed["resume"]["resumed_stages"] == STAGES
+    assert resumed["fence_audit"] == first["fence_audit"]
+    assert _strip(resumed) == _strip(first)
+
+    # A stage's model is evidence a resumed run depends on: without it the
+    # stage and every later one run again, with the same findings.
+    os.unlink(tmp_path / "artifacts" / "gcd_cts_fence_audit.txt")
+    replay = run_place_and_route(request_path, resume=True)
+    assert replay["resume"]["resumed_stages"] == STAGES[:2]
+    assert ran == ["cts", "route"]
+    assert replay["fence_audit"] == first["fence_audit"]
 
 
 def test_full_reuse_only_merges(tmp_path, monkeypatch):

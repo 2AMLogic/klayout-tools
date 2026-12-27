@@ -11665,7 +11665,7 @@ def test_stubbed_bracketed_macro_instance_is_escaped_for_pdn_instances(
 
 
 def test_pdn_instances_arg_escapes_glob_and_list_metacharacters():
-    from klayout_tools.place_and_route_script import _pdn_instances_arg
+    from klayout_tools.place_and_route_pdn_script import _pdn_instances_arg
 
     bs = "\\"
     assert _pdn_instances_arg("u_sram") == "u_sram"

@@ -11,7 +11,6 @@ which re-exports the still-referenced helpers so
 from __future__ import annotations
 
 import os
-import re
 from functools import partial
 from typing import Any
 
@@ -45,6 +44,7 @@ from .place_and_route_clock import ClockConstraints
 from .place_and_route_clock import _clock_lines as _clock_lines
 from .place_and_route_clock import _io_delay_lines as _io_delay_lines
 from .place_and_route_detour import finish_detour_lines, reroute_detour_lines
+from .place_and_route_fence_audit import fence_audit_lines
 from .place_and_route_fences import placement_fence_lines
 from .place_and_route_groups import fixed_group_commands
 from .place_and_route_hints import global_route_lines as _global_route_lines
@@ -63,7 +63,10 @@ from .place_and_route_macro_halo import (
 from .place_and_route_macro_halo import _macro_footprint as _macro_footprint
 from .place_and_route_macro_pin_tracks import pin_track_probe_lines
 from .place_and_route_pdn_script import _pdn_connects_applied as _pdn_connects_applied
-from .place_and_route_pdn_script import _standard_cell_pdn_lines
+from .place_and_route_pdn_script import (
+    _pdn_instances_arg,
+    _standard_cell_pdn_lines,
+)
 from .place_and_route_pin_access import PinAccessSettings
 from .place_and_route_power_supplies import global_connection_lines, supply_probe_lines
 from .place_and_route_preplaced_pins import place_pins_lines
@@ -113,20 +116,6 @@ def _design_rule_constraint_lines(
     if max_fanout is not None:
         lines.append(f"set_max_fanout {max_fanout} [current_design]")
     return lines
-
-
-def _pdn_instances_arg(instance: str) -> str:
-    """Convert an OpenROAD db instance name to a `define_pdn_grid -instances`
-    argument (issue #4715; live-verified, see docs/cli/place-and-route.md).
-
-    `-instances` is a list of glob patterns, unlike `place_macro -macro_name`
-    (a literal db name). So the name is glob-escaped (a backslash before each
-    of `\\ [ ] * ?`), then every backslash is doubled for the list parse. A
-    db name `g\\[0\\]` therefore becomes six backslashes before each bracket.
-    Names without those characters are returned unchanged.
-    """
-    glob_escaped = re.sub(r"([\\\[\]*?])", r"\\\1", instance)
-    return glob_escaped.replace("\\", "\\\\")
 
 
 def _floorplan_init_lines(floorplan: dict[str, Any]) -> list[str]:
@@ -770,6 +759,9 @@ def _stage_script_lines(
     unconstrained = run_is_unconstrained(clocks.port, clocks.period_ns)
     declarations, place_fixed, check_fixed = fixed_group_commands(instance_groups or [])
     lines += declarations
+    # Issue #11303: a hard fence's repeater binder and audit (empty otherwise).
+    audit = fence_audit_lines(stage, instance_groups, output_dir, hdl_toplevel)
+    lines += audit.declarations
     if stage == "place":
         assert io_spec is not None
         lines += place_fixed
@@ -784,6 +776,7 @@ def _stage_script_lines(
             ),
             "estimate_parasitics -placement",
             *resizer_pass_lines(unconstrained, timing_margins),
+            *audit.before_legalization,
             "detailed_placement",
         ]
     elif stage == "cts":
@@ -801,6 +794,7 @@ def _stage_script_lines(
             output_dir,
             hdl_toplevel,
             timing_margins,
+            fence=audit,
         )
     else:  # stage == "route"
         routing_range = (
@@ -937,6 +931,7 @@ def _stage_script_lines(
     )
     lines += clocks.timing_inventory_lines()
     lines += _violation_count_lines()
+    lines += audit.before_def
     if stage == "route":
         def_path = os.path.join(output_dir, f"{hdl_toplevel}.def")
         verilog_path = os.path.join(output_dir, f"{hdl_toplevel}.v")

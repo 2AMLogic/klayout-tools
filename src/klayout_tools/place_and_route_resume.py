@@ -24,6 +24,7 @@ from typing import Any
 
 from ._provenance import sha256_file
 from .place_and_route_base import DETAILED_PLACEMENT_STAGES, PlaceAndRouteError
+from .place_and_route_fence_audit import retained_artifacts
 from .place_and_route_lef_warnings import LefRuleSkip
 
 COMMIT_SCHEMA = "klt.place_and_route.stage_commit/2"
@@ -191,13 +192,19 @@ def invalidate(output_dir: str, hdl_toplevel: str, stage: str) -> None:
 
 
 def stage_artifacts(
-    hdl_toplevel: str, stage: str, checkpoint_path: str, metrics_path: str
+    hdl_toplevel: str,
+    stage: str,
+    checkpoint_path: str,
+    metrics_path: str,
+    groups: list[dict[str, Any]] | None = None,
 ) -> list[str]:
-    """File names (relative to the output dir) a committed ``stage`` must keep."""
+    """File names (relative to the output dir) a committed ``stage`` must keep.
+    A fenced ``groups`` also keeps the model its repeater audit reads (issue
+    #11303)."""
     names = [os.path.basename(checkpoint_path), os.path.basename(metrics_path)]
     if stage == "route":
         names += [f"{hdl_toplevel}.def", f"{hdl_toplevel}.v"]
-    return names
+    return names + retained_artifacts(groups, hdl_toplevel, stage)
 
 
 def reuse_or_invalidate(

@@ -13,6 +13,7 @@ from typing import Any
 
 from ._tcl import tcl_literal
 from .place_and_route_groups import FENCE, GUIDE, has_glob, region_kind
+from .place_and_route_pins import read_def_instance_groups
 
 # Install after linking, floorplan initialization and fixed-cell placement.
 # OpenDB's EXCLUSIVE region writes a DEF FENCE. Both placers use the dbGroup
@@ -260,3 +261,14 @@ def checked_fence_reports(
         if exact or report.get("within_region") is not True:
             raise error(f"final DEF does not satisfy placement fence {group['name']!r}")
     return reports
+
+
+def final_group_reports(
+    def_path: str | None, groups: list[dict[str, Any]], error: type[Exception]
+) -> list[dict[str, Any]] | None:
+    """The response's ``instance_groups``: every group's DEF-read report, once
+    each hard fence is verified against it; ``None`` without a DEF."""
+    if not def_path:
+        return None
+    reports = read_def_instance_groups(def_path, groups)
+    return checked_fence_reports(reports, groups, error)
