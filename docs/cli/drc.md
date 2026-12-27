@@ -100,7 +100,8 @@ klt drc --check <report.json> [<file>] [--rerun] [--format text|json]
   variant the token's path names. Quote it so the shell leaves the token
   alone. The request field `deck_file` and the `--check --deck-file` override
   take the same token (see "Request document" → "Relative paths" and
-  "`--check` / `--rerun`").
+  "`--check` / `--rerun`"); the request field also expands the `$VAR`s after
+  the token (issue #11043); the flag leaves that to the shell.
 - `--pdk` / `--pdk-root` — PDK variant/install-root (same resolution
   semantics as `klt lef-abstract`'s `--pdk`/`--pdk-root`, see
   [`klt pdk`](pdk.md)). For `--engine klayout`, also resolves the native deck
@@ -260,7 +261,7 @@ A `--engine klayout` run, with the native deck's own script globals:
 | `deck` | string | `--deck` |
 | `top` | string | `--top` |
 | `engine` | string | `--engine` (`"curated"` or `"klayout"`) |
-| `deck_file` | string | `--deck-file`. A leading `$PDK_ROOT/` or `${PDK_ROOT}/` is a token placed as the flag's is — against this request's `pdk_root` when given, else by the host order — and never joined onto the document's directory; any other value is a path resolved like every other field (see [Relative paths](#relative-paths)). |
+| `deck_file` | string | `--deck-file`. A leading `$PDK_ROOT/` or `${PDK_ROOT}/` is a token placed as the flag's is — against this request's `pdk_root` when given, else by the host order — and never joined onto the document's directory; the `$VAR`s after the token are expanded first (issue #11043) and what they produce is a path under the selected root, in which `~` is a literal directory name (see [Relative paths](#relative-paths)); any other value is a path resolved like every other field. |
 | `deck_vars` | object\<string, string\|number\|bool\> | repeatable `--deck-var NAME=VALUE`. JSON `true`/`3` are rendered as the strings `"true"`/`"3"`, so a deck flag can be written as a natural JSON boolean. A key containing `=` is rejected (the flag encoding cannot represent it). |
 | `timeout_s` | number | `--timeout-s` |
 | `allow_deck_errors` | boolean | `--allow-deck-errors` |
@@ -370,7 +371,21 @@ path names). A committed request can therefore name a PDK-shipped deck the way
 the report records it, without one machine's install path, and `--deck-file`
 takes the same token. A token that names no file is the usual `deck file not
 found: <expanded path>` error (exit `1`), naming the token itself when no root
-is available. Only a leading token gets this treatment: `$DECKS/rules.drc` is
+is available.
+
+Only the token itself is held back from the ordinary rule. The `$VAR`s after
+it are expanded like any other request text (issue #11043), so with
+`PDK=sky130A` a `deck_file` of
+`$PDK_ROOT/$PDK/libs.tech/klayout/tech/drc/sky130A_mr.drc` (either spelling)
+names that variant's deck under the selected root. What the variables produce
+is read *under* that root, never in place of it: a value that begins with `/`
+is joined beneath the root, and a `~` is a literal directory named `~`, never
+`$HOME` — only a leading `~` is a home reference, and the token leads. An
+unset variable stays as written, for the not-found error to name. The flag
+form does not expand them itself: unquoted, the shell already has; single
+quoted, `$PDK` reaches `--deck-file` as literal text.
+
+Only a *leading* token gets this treatment at all: `$DECKS/rules.drc` is
 expanded like any other `$VAR`, and `decks/$PDK_ROOT/x.drc` is an ordinary
 relative path.
 
@@ -412,10 +427,10 @@ also the order a `--rules` subset executes in.
   "deck": "sky130",
   "engine": "curated",
   "nominal_dbu_um": 0.001,
-  "rule_count": 156,
+  "rule_count": 167,
   "groups": {
-    "check": { "angle": 37, "area": 10, "enclosing": 17, "...": 0 },
-    "scope": { "m1": 5, "poly": 1, "...": 0 }
+    "check": { "angle": 39, "area": 10, "enclosing": 17, "...": 0 },
+    "scope": { "m1": 6, "poly": 3, "...": 0 }
   },
   "rules": [
     {
@@ -442,7 +457,7 @@ also the order a `--rules` subset executes in.
 | `nominal_dbu_um` | The deck's nominal database unit in um; `threshold_dbu = threshold_um / nominal_dbu_um`. |
 | `rule_count` | Total registered rules in the deck. |
 | `groups.check` / `groups.scope` | Rule counts per check kind and per non-empty `scope` (the existing `DrcRule.scope` metadata `coverage.deck_scope` is built from), sorted by key. |
-| `rules[]` | One entry per registered rule: `id`, `description`, `check`, `layer` (`"<layer>/<datatype>"`), `layer_name`, `other_layer`/`other_layer_name` (two-layer checks), `derived_layer` (`{mode, base, intersect_with, sized_by_um}` or `null`), `edge_band` (`{context_layers, exclude_layers, band_width_um, inner_threshold_um}`, plus `strict_layers` and `mask_layers` when the spec declares any; present only on a rule that declares `DrcRule.band_spec` — gf180mcu's `nplus.enclosing.comp.1` and `pplus.space.ncomp.1`, whose `threshold_um` is the band's limit and whose interior allows `inner_threshold_um`; see "Well-band split of `nplus.enclosing.comp.1`" and "Butted-diffusion exclusions" in the gf180mcu section below), `butted_edges` (`{side, mask_layers, mask_intersect, metrics}`, present only on a rule that declares `DrcRule.butted_spec` — gf180mcu's `nplus.enclosing.comp.1` and `pplus.enclosing.comp.far.1`), `via_side_overlap` (`{trigger_um}`, present only on a rule that declares `DrcRule.via_side_overlap_spec` — gf180mcu's eight `*.via_side_overlap.*` rules, whose `threshold_um` is the adjacent-side minimum; see `"via_side_overlap"` below), `scope` (`null` when unset), `threshold_um` / `threshold_max_um` (the rule's distance threshold and optional upper bound in um; `null` for check kinds without a single distance threshold — `area`, `density`, `antenna`, `ongrid`, `angle`, `comp_coverage`, `tap_distance` — and `threshold_max_um` is `null` unless the rule has an upper bound). Pin a threshold to a deck via `provenance.deck.content_hash`. |
+| `rules[]` | One entry per registered rule: `id`, `description`, `check`, `layer` (`"<layer>/<datatype>"`), `layer_name`, `other_layer`/`other_layer_name` (two-layer checks), `derived_layer` (`{mode, base, intersect_with, sized_by_um}` or `null`), `edge_band` (`{context_layers, exclude_layers, band_width_um, inner_threshold_um}`, plus `strict_layers` and `mask_layers` when the spec declares any; present only on a rule that declares `DrcRule.band_spec` — gf180mcu's `nplus.enclosing.comp.1` and `pplus.space.ncomp.1`, whose `threshold_um` is the band's limit and whose interior allows `inner_threshold_um`; see "Well-band split of `nplus.enclosing.comp.1`" and "Butted-diffusion exclusions" in the gf180mcu section below), `butted_edges` (`{side, mask_layers, mask_intersect, metrics}`, present only on a rule that declares `DrcRule.butted_spec` — gf180mcu's `nplus.enclosing.comp.1` and `pplus.enclosing.comp.far.1`), `via_side_overlap` (`{trigger_um}`, present only on a rule that declares `DrcRule.via_side_overlap_spec` — gf180mcu's eight `*.via_side_overlap.*` rules, whose `threshold_um` is the adjacent-side minimum; see `"via_side_overlap"` below), `operand` (`{clip, select, edge_length_um, slot_length_um}`, present only on a rule that declares `DrcRule.region_spec` as an `OperandSpec` — sky130's five clipped-operand resistor rules of issue #11358, `select`/`edge_length_um`/`slot_length_um` only when set; see `"operand_enclosed"` below), `scope` (`null` when unset), `threshold_um` / `threshold_max_um` (the rule's distance threshold and optional upper bound in um; `null` for check kinds without a single distance threshold — `area`, `density`, `antenna`, `ongrid`, `angle`, `edge_straddle`, `comp_coverage`, `tap_distance` — and `threshold_max_um` is `null` unless the rule has an upper bound). Pin a threshold to a deck via `provenance.deck.content_hash`. |
 | `provenance` | The shared block, pinning the deck's content hash; no `input`, since no layout was read. |
 
 A listing **is not a DRC verdict**: it carries no `status`, `violations` or
@@ -606,7 +621,7 @@ A `--rules` run adds one top-level block, `rule_selection`, relative to the
   "selectors": ["met1.*"],
   "selected": ["met1.width.1", "met1.space.1", "met1.enclosing.mcon.1", "..."],
   "omitted": ["poly.width.1", "diff.width.1", "..."],
-  "deck_rule_count": 156,
+  "deck_rule_count": 167,
   "subset": true
 }
 ```
@@ -646,7 +661,7 @@ in either envelope aggregation or numbered-citation grading — see
 Before signoff, re-run without `--rules`.
 
 The text form adds one line, e.g.
-`rule selection: 9 of 156 rules (147 omitted; partial run) -- selectors: met1.*`,
+`rule selection: 10 of 167 rules (157 omitted; partial run) -- selectors: met1.*`,
 and does not list `not_selected` rules one per line under "skipped requested
 rules".
 
@@ -2226,7 +2241,8 @@ this engine does not evaluate (see "Coverage" below).
 ### `"enclosing_adjacent"`: the two-adjacent-edges enclosure rules
 
 `sky130A_mr.drc` pairs each primary cut-enclosure rule with a larger one that
-applies to two *adjacent* edges (`via.5a`, `m2.5`, `via2.5`, `via3.5`). The
+applies to two *adjacent* edges (`li.5`, `m1.5`, `via.5a`, `m2.5`, `via2.5`,
+`via3.5`). The
 curated deck models them with `check="enclosing_adjacent"`, which follows the
 runset exactly: the cut edges enclosed by less than the threshold
 (`enclosing_check(..., projection).second_edges`) are tested for a corner,
@@ -2238,10 +2254,57 @@ A cut with no facing metal edge at all is not reported here; the primary
 
 `via2.5` is applied to met2 (`met2.enclosing_adjacent.via2.1`): the official
 rule's message says "m3" but its code reads `m2.enclosing(via2, ...)`.
-`li.5` stays on its zero-margin floor. The official rule applies to contacts
-outside `areaid:ce`. The curated `li.5` check omits that selector, so a
-corner check on all `licon1` would flag legal core cells.
-`coverage.unmodeled_rules` lists `li.5` (floor-modeled only) and `ct.4` (no curated rule), so a `clean` verdict is not read as covering them.
+The contact level carries the same rule three times (issue #10366):
+
+| deck rule | official id | margin | cut operand |
+| --- | --- | --- | --- |
+| `li1.enclosing_adjacent.licon1.1` | `li.5` (`sky130A_mr.drc`) | 0.08 um | `licon.not(areaid_ce)` |
+| `met1.enclosing_adjacent.mcon.1` | `m1.5` (`sky130A_mr.drc`) | 0.06 um | `mcon.not(areaid_ce)` |
+| `tap.enclosing_adjacent.licon.1` | `licon.7` (`sky130A.lydrc`) | 0.12 um | `licon.not(areaid_ce)`, in isolated tap |
+
+All three are periphery rules (flag `P` in the SkyWater rule table), so a
+core-cell contact is outside them: the `areaid:ce` exclusion is applied with
+`other_layer_subtract`, and for `li.5`/`m1.5` it is the runset's own operand.
+`licon.7` exists only in `sky130A.lydrc`, in a group that file keeps switched
+off (`FEOL = false`), and its expression there measures every tap. The rule
+table publishes it narrower, as "enclosure of licon by one of two adjacent
+edges of isolated tap", and the deck follows the table: the rule reads the
+tap polygons that do not abut diffusion (`layer_selection:
+sky130_isolated_tap`) and drops `areaid:ce` cuts. A layout whose taps are all
+butted grades it `inapplicable` (`inapplicable_empty_checked_region`).
+When the rule runs, `coverage.approximated_rules` states that it excludes
+the whole tap polygon if any part touches diffusion.
+The runset states `licon.7` as "one of 2 opposite edges", and the deck rule
+evaluates that form (`opposite_pair_cut_dbu` on the rule, 170 dbu): the parts
+of the cut's edges that are *not* short must still face each other across the
+cut along a common span. This is the same verdict as "no two adjacent edges
+both short" while each side's margin is constant, but not where the tap steps
+along a side. A tap 90 nm from part of every side, with no two short segments
+touching, is a `licon.7` finding and would pass the short-corner test; a tap
+short on part of two adjacent sides, whose other parts still oppose clear
+edges, passes `licon.7` and would fail it. `li.5`, `m1.5` and the via rules
+keep the short-corner test of their own source expressions. Only cuts with a
+short edge are candidates, so an off-size cut with ample margins is left to
+`licon1.width.1`. Edges more than 170 dbu apart never pair, so an oversized
+cut with even one short side is a `licon.7` finding too, as in the source. A
+flush edge counts as short, so a rectangular cut flush with its conductor on
+two sides that meet at a corner is a finding; flush on two opposite sides (a
+minimum-width `li1` strap) is legal. `li1.enclosing.licon1.1` and
+`tap.enclosing.licon.1` keep
+their zero threshold to catch cuts that escape their conductor. A partly
+escaping cut can trigger both checks if two adjacent edges are short.
+
+Measured against open_pdks `f6eeac7d` with KLayout 0.30.12, `li.5` and `m1.5`
+report the same counts as their source expressions, and all three rules
+report 0, on all 442 `sky130_fd_sc_hd` and 70 `sky130_fd_sc_hvl` cells, the
+28 `sky130_ef_io` cells, the 266 `sky130_fd_pr` cells, a
+`sky130_sram_1kbyte` macro and this repo's GCD macros. The unnarrowed
+`sky130A.lydrc` expression for `licon.7` reports 352 cuts on 80
+`sky130_fd_pr__rf_*` cells and 8580 on that SRAM macro, every one in a tap
+butted against diffusion; on an isolated tap it and the deck rule agree.
+Not checked: the other sides of a butted tap, which Magic holds to 0.12 um
+(its `surround` counts the butted diffusion as enclosure).
+`coverage.unmodeled_rules` lists `ct.4` (no curated rule), so a `clean` verdict is not read as covering it.
 
 ### `"via_side_overlap"`: the conditional via side overlap (gf180mcu `Vn.3d`/`Vn.4c`, issue #10348)
 
@@ -2812,6 +2875,49 @@ rule they check — a future golden-pair author authoring a real `"antenna"`
 rule against this primitive must not assume more precision (in particular,
 no per-net isolation) than it actually has.
 
+### `"operand_enclosed"` / `"edge_straddle"` / `"edge_length_space"` / `"operand_separation"` check kinds (issue #11358)
+
+Four checks over an *operand* that is a boolean clip of two or three drawn
+layers, declared with `DrcRule(region_spec=OperandSpec(clip=...,
+select=..., edge_length_um=..., slot_length_um=...))` on
+`check="operand_enclosed"`, `"edge_length_space"` or `"operand_separation"`;
+`"edge_straddle"` takes no spec. sky130's precision-poly-resistor rules are
+the first users (see "Poly resistor checks" above). Each reports through the ordinary `violations[]`
+shape — edge pairs with a `polygon` hull, escapes as whole polygons — with
+`check` set to the kind and `threshold_dbu` rescaled to the stream's dbu like
+every other distance.
+
+- **Operand**: `clip` layers plain-intersected; with `select=(a, b)`, further
+  intersected with the whole `a` polygons that touch `b` (`poly.interacting
+  (poly_rs)`). Every operand layer must be in the stream or the rule is
+  *inapplicable* (`coverage.inapplicable`, `no_applicable_geometry`).
+  If the layers exist but their clip is empty in every selected top cell,
+  the reason is `inapplicable_empty_checked_region`.
+- **`"operand_enclosed"`**: `other_layer` encloses the operand by
+  `threshold_dbu` (`Region.enclosed_check`), plus one polygon per part of the
+  operand that escapes the cover. Unlike `"enclosed"`, an `other_layer`
+  absent from the stream is an empty cover and the rule still runs: every
+  operand polygon is reported, which is the defect (a marked resistor with no
+  `psdm`). `other_layer` is therefore not a vacuity layer for this kind.
+- **`"edge_straddle"`**: each edge of `layer & other_layer` that is not an
+  edge of `other_layer` itself is one violation, a two-point segment where
+  `other_layer` crosses the boundary of `layer`. `threshold_dbu` is unused
+  (`threshold_um: null` in `--list-rules`).
+- **`"edge_length_space"`**: the operand's edges of length
+  `edge_length_um` keep `threshold_dbu` from each other. KLayout applies
+  the exact length selector after conversion to stream database units.
+  Applicability is graded on those edges: if no selected top cell has one,
+  the rule is `inapplicable_empty_checked_region` even when the operand
+  itself is non-empty.
+- **`"operand_separation"`**: the operand keeps `threshold_dbu` from
+  `other_layer` minus the operand, or from its other polygons when
+  `other_layer` is unset. With `edge_length_um` set, a pair whose two complete
+  operand edges both have that length is left to `"edge_length_space"`. With
+  `slot_length_um` set (this kind only), the slots are the operand polygons
+  with an edge of that length: without `other_layer` only slots are spaced
+  from each other (no slot: `inapplicable_empty_checked_region`); with it,
+  each slot is also spaced from the operand's non-slot polygons.
+
 ### `"comp_coverage"` check kind (issue #3587)
 
 A region rule rather than a distance check, declared with
@@ -3134,7 +3240,8 @@ Each violation marks the endpoints of one failing segment. A square with a
 An internal seam between touching polygons produces no marker.
 
 For sky130, `coverage.approximated_rules` names each checked
-`diff.angle.1` (65/20), `tap.angle.1` (65/44), `li1.angle.1` (67/20),
+diffusion (65/20) and tap (65/44) angle rule (`.angle.1` outside
+`areaid_en & uhvi`, `.angle.2` inside), plus `li1.angle.1` (67/20),
 `poly.angle.1` (66/20), and `met1.angle.1` to `met5.angle.1` (68/20 to
 72/20) where only the corner bound ran, including on clean layouts. In
 open_pdks `f6eeac7d`, Magic's `sky130A.tech` applies 90-degree edge rules
@@ -3145,10 +3252,8 @@ edge rules (`x.3a`) to `allm1,m1fill` and `allm2` to `allm5`. The KLayout
 interconnect (`x.3a`), 90° on poly (`x.2`), and 45° on met1 to met5
 (`x.3a`). The curated deck keeps these rules comparable to the KLayout
 corner checks and discloses Magic's separate edge-direction requirement.
-The current curated corner bound is 45° on diffusion, tap, local
-interconnect and met1 to met5, and 90° on poly. A 45-degree poly chamfer
-and a 2:1 metal jog therefore read clean here and are disclosed, not
-flagged.
+A 45-degree poly chamfer and a 2:1 metal jog both pass these corner
+checks. Their reports name the unchecked edge-direction rules.
 
 ### `"both"` — cross-check the two engines (issue #3973)
 
@@ -3263,10 +3368,11 @@ live run is required for merge.
 ## Coverage
 
 The `sky130` deck is a **curated starter subset**, not the full sky130
-design rule manual (which spans hundreds of rules). It currently covers 156
+design rule manual (which spans hundreds of rules). It currently covers 167
 rules — width, spacing, area, and enclosure checks across the `poly`, `diff`,
-`tap` (issue #2321), `rpm`/`urpm` marker width (issue #3030) and the
-`rpm.3`/`rpm.7` resistor rules (issue #10367),
+`tap` (issue #2321), `rpm`/`urpm` marker width (issue #3030), the
+`rpm.3`/`rpm.7` resistor rules (issue #10367) and the marked-body and slot
+resistor rules `rpm.4`/`.5`/`.8` and `licon.2b`/`.2c`/`.2d` (issue #11358),
 `li1`, `met1`, `licon1`, `mcon`, `met2`, `via` (met1&lt;-&gt;met2 via1),
 `met3`-`met5`, `via2`-`via4`, `capm`/`capm2` (MiM-cap top plates), and
 `nwell` (issue #1420; `nwell.enclosed.hvi.1`, issue #3031; `tap.enclosed.nwell.1`, the n+ tap's `difftap.10` enclosure, issue #9037), and `npc`/`nsdm`/`psdm` (issue #2934) layers, plus the source deck's entire
@@ -3293,12 +3399,16 @@ Broken down by check kind:
 | `isolated`   |     4 |
 | `enclosing`  |    17 |
 | `enclosed`   |     4 |
-| `enclosing_adjacent` | 4 |
+| `enclosing_adjacent` | 7 |
 | `separation` |     3 |
 | `area`       |    10 |
 | `ongrid`     |    38 |
-| `angle`      |    37 |
-| **total**    |**156**|
+| `angle`      |    39 |
+| `operand_enclosed` | 2 |
+| `operand_separation` | 2 |
+| `edge_length_space` | 1 |
+| `edge_straddle` | 1 |
+| **total**    |**167**|
 
 (`enclosed` includes `nwell.enclosed.hvi.1`, issue #3031 — `sky130A_mr.drc`'s
 `nwell.9`, "HVnwell must be enclosed by hv marker": a well that touches `hvi`
@@ -3306,17 +3416,17 @@ Broken down by check kind:
 touches `hvi` is not an HV well and is not flagged. **Approximation**: the
 runset's marker is `hvi | rdl | uhvi | vhvi`; only `hvi` is read here, so a
 well touching `hvi` while also sitting inside an `rdl` (74/20), `uhvi` (74/22)
-or `vhvi` (74/21) marker would be flagged. The `m1.5`/`m2.5`/`via.5a`/`via2.5`/
-`via3.5` refinements are not modelled and are listed in
-`coverage.unmodeled_rules`.)
+or `vhvi` (74/21) marker would be flagged.)
 
-(`enclosing_adjacent` is the four two-adjacent-edges enclosure rules, issue #3316 — see "`enclosing_adjacent`" below. `isolated` is `nwell.space.1`, issue #1654 — see below. `area` is the
+(`enclosing_adjacent` is the seven two-adjacent-edges enclosure rules, issues #3316 and #10366 — see "`enclosing_adjacent`" above. `isolated` is `nwell.space.1`, issue #1654 — see below. `area` is the
 five `met{1..5}.area.1` minimum-area rules, issue #1955, plus the five
 `met{1..5}.holes_area.1` holes-area rules, issue #1976 — see the next
 paragraph. `ongrid`/`angle` are the `OFFGRID` group, issue #2642 — the
 angle count is one short of the grid count because one layer,
 `areaid.rfdiode`, is grid-checked but not angle-checked by the source deck.
-`enclosed` also includes `poly.endcap.diff.1`, issue #2936, `tap.enclosed.nwell.1`, issue #9037, and `poly_rs.enclosed.rpm.1`, issue #10367 — see below. `separation` is `capm.5`, `cap2m.5` and, since issue #10367, `rpm.7`.)
+`enclosed` also includes `poly.endcap.diff.1`, issue #2936, `tap.enclosed.nwell.1`, issue #9037, and `poly_rs.enclosed.rpm.1`, issue #10367 — see below. `separation` is `capm.5`, `cap2m.5` and, since issue #10367, `rpm.7`. The four
+`operand_*`/`edge_*` kinds are the six clipped-operand resistor rules of issue #11358 — see
+"`operand_enclosed` / `edge_straddle` / `edge_length_space` / `operand_separation`" below.)
 
 `poly.endcap.diff.1` (issue #2936) transcribes `poly.8` ("min. poly extention
 gate (endcap)", 0.13 µm): gate poly must extend at least 0.13 µm past the
@@ -3374,10 +3484,12 @@ left `rpm.1` unchanged while head length alone cleared it. For
 arbitrary layout a `klt drc --deck sky130` pass still is not evidence the
 heads meet `licon.1b/c` — the deck has no such rule;
 `klt drc --engine klayout` (the PDK's own `sky130A_mr.drc`) is the
-independent check. This gap is documentation-only: no field of the JSON
+independent check. The published licon count per terminal (`rpm.1h`/`rpm.1i`)
+is not checked either — see "Poly resistor checks" below. This gap is
+documentation-only: no field of the JSON
 `coverage` object changes.
 
-**Poly resistor checks (issue #10367).** The curated deck checks `rpm.7`
+**Poly resistor checks (issues #10367, #11358).** The curated deck checks `rpm.7`
 (`rpm.separation.poly.1`, 0.2 µm) and `rpm.3` (`poly_rs.enclosed.rpm.1`,
 0.2 µm) from `sky130A.lydrc`. The spacing check measures facing edges on
 `rpm` and `poly`. The enclosure check measures whole polygons of
@@ -3387,7 +3499,61 @@ reaching past its `poly` is measured whole: strict, and declared in
 `coverage.approximated_rules` as `whole_polygon_selection`. The `psdm` term
 is load-bearing — the n+ ESD resistors of `sky130_fd_io` draw `poly_rs`
 without it and are outside the operand — and the rule reads `rpm` only, so
-an `xhigh` resistor under `urpm` is not checked. `poly.9`, `licon.1b/c` and
+an `xhigh` resistor under `urpm` is not checked.
+
+Since issue #11358 the same source's `rpm.4`, `rpm.5`, `rpm.8`, `licon.2b`,
+`licon.2c` and `licon.2d` are checked too, each on a boolean clip of two or
+three layers (an `OperandSpec`, see the check kinds below):
+
+- `rpm.4` (`poly_rs.enclosed.psdm.1`, 0.11 µm) and `rpm.5`
+  (`poly_rs.enclosed.npc.1`, 0.095 µm) enclose `poly & poly_rs & rpm`, the
+  legacy operand, in `psdm` and `npc`. The published `prec_resistor` also
+  intersects `psdm` (and takes whole `poly` polygons overlapping `poly.rs`),
+  which would leave `rpm.4` asking `psdm` to enclose part of itself and a
+  resistor drawn without `psdm` with nothing to check; the deck measures the
+  legacy clip and reports a missing `psdm` or `npc` as the escape it is
+  (`source_operand`). The approximation cuts both ways: where `poly_rs` or
+  `rpm` covers only part of a resistor, the rest of the published
+  `prec_resistor` is **not** measured, so a clean report does not establish
+  published `rpm.4`/`rpm.5` there.
+- `rpm.8` (`rpm.straddle.poly.1`) is `rpm.and(poly).edges.not(poly.edges)`:
+  each edge of the clip that is not a drawn `poly` edge is where `poly`
+  crosses the `rpm` boundary. Interior, flush and disjoint `poly` are clean.
+- `licon.2b` (`licon.slot_edge.space.1`, 0.35 µm) spaces the 0.19 µm edges of
+  the resistor licon `licon & poly.interacting(poly_rs) & rpm` (the legacy
+  predicate; `sky130A_mr.drc`'s `prec_resistor` adds `urpm` and `psdm` to
+  its own exemption operand, these lines do not). A **slot** is a resistor
+  licon with a 2.0 µm edge (the legacy selector; an off-width slot is still
+  spaced, its width being `licon.1b`'s). The published `licon.2b` applies to
+  two `slotted_licon` (0.19 µm × 2.0 µm); like the legacy line, the deck
+  selects every 0.19 µm edge of a resistor licon whatever the contact's
+  length, so it also reports, for example, two 0.19 µm × 1.0 µm contacts
+  (`source_operand`, stricter). `licon.2c`
+  (`licon.slot.separation.1`, 0.51 µm) spaces two slots on every edge pair
+  but the two 0.19 µm edges `licon.2b` allows, which is the published rule
+  ("except for rule licon.2b") rather than the legacy line. That line carries
+  no such exemption and names every resistor licon, squares included, as its
+  second operand; the slots are in that operand too, so under KLayout's
+  default edge shielding the pinned predicate **can miss** pairs inside the
+  marked `poly`: two slots side by side, or a slot and a square, 0.505 µm
+  apart report nothing there (KLayout 0.30.12, open_pdks `f6eeac7d`). A clean
+  native `licon.2c` therefore does not establish those spacings. `licon.2d`
+  (`licon.slot.separation.licon.1`, 0.51 µm) is the legacy line (resistor
+  licon against every licon outside it) plus the published slot-to-square
+  pairs inside the marked `poly`. The `licon.2c` and `licon.2d` splits are
+  declared `published_semantics`.
+
+NOT ENFORCED, from the same two source tables:
+
+| case | why |
+| ---- | --- |
+| `rpm.1h`, `rpm.1i` | one licon per `xhrpoly_0p69` terminal, two per `xhrpoly_1p41`. The terminal is `prec_resistor & li`, but the limit needs the device's width class, a per-device classification no `DrcRule` primitive makes. Published only: neither pinned runset checks it. Listed in `coverage.unmodeled_rules`. |
+| `urpm` forms of `rpm.3` / `rpm.7` | the proposed 0.2 µm body enclosure and 0.2 µm spacing to exterior poly for `xhigh`. No published rule or runset id names them: `p029-rpm_dotdash.csv` scopes both to `rpm`, and `sky130A_mr.drc` line 748 uses `urpm` only to exempt a licon. An `xhigh` resistor under `urpm` alone is checked by none of the `rpm.*` rules, so there is no id to list in `coverage.unmodeled_rules`. |
+| `licon.15` | `npc` enclosing `licon & poly` by 0.1 µm (`sky130A.lydrc` line 392). `"operand_enclosed"` can express it, but the poly contacts of a plain-flavour `klt gen res_array` and of contacts landed on `mos_array`/`diff_pair` gate ports carry no `npc` yet, so enforcing it waits on that generator fix (#11397). Listed in `coverage.unmodeled_rules`. |
+| `licon.18` | "Npc must enclose poly_licon" is the zero-margin form of `licon.15`, so a poly licon with no `npc` is **not** reported today. The legacy line 397 instead reports every `npc` polygon touching no `licon & poly` — every transistor gate — which contradicts the text. Listed in `coverage.unmodeled_rules`. |
+| `licon.1b` / `licon.1c` | the 0.19 µm × 2.0 µm slot size itself: see "Precision-poly-resistor head rules are not checked" above. |
+
+`poly.9`, `licon.1b/c` and
 `hvnwell.8` remain in `coverage.unmodeled_rules`: `poly.9` needs an AND with
 a three-layer union on one side and a three-layer union on the other,
 `licon.1b/c` a whole-polygon selection by the polygon's own edge lengths plus
@@ -3414,31 +3580,23 @@ checking one drawn layer of the union, because the native
 `Region` check primitives check one layer, or one layer against one other
 layer, at a time — they do not evaluate arbitrary layer expressions the way
 the DRC-DSL script runner does. `li1.enclosing.licon1.1` and
-`tap.enclosing.licon.1` (issue #2321) approximate `second_edges`-conditional
-enclosure rules (`li.5`, `licon.7`) at their unconditional zero-margin
-floor, the one positive-margin transcription that provably flags no
-correct-by-construction geometry. `licon1.width.1` and `mcon.width.1` (issue
+`tap.enclosing.licon.1` (issue #2321) are no longer among them: they are the
+containment halves of `li.5` and `licon.7`, whose margins the
+`enclosing_adjacent` rules enforce (issue #10366). `licon1.width.1` and `mcon.width.1` (issue
 #2594) carry both halves (as of issue #2835) of the two fixed-size cut rules
 `licon.1` ("min/max. licon length : 0.17um") and `ct.1`
 ("minimum/maximum width of mcon : 0.17um"). The cut selections above exclude
 precision-resistor geometry and ring-shaped or `areaid:ce` mcon. Rectangularity
-(`licon.1_c`, `ct.1`) remains unchecked. Three
-more (`via.width.1` — rectangularity only —
-`met1.enclosing.via.1`, `met2.enclosing.via.1`) approximate an official rule
-that additionally bounds a max length/rectangularity or a periphery-scoped/
-corner-relaxed refinement our single-layer/two-layer check primitives don't
-support — the same class of approximation `met1.enclosing.mcon.1` already
-makes. The max-size halves of `via.width.1`/`via2.width.1`/`via3.width.1`/`via4.width.1` are now enforced (`via2`-`via4` as of issue #2443):
+(`licon.1_c`, `ct.1`) remains unchecked. The max-size halves of `via.width.1`/`via2.width.1`/`via3.width.1`/`via4.width.1` are now enforced (`via2`-`via4` as of issue #2443):
 `DrcRule.threshold_max_dbu` (issue #2370/#2388) encodes `via.1a_b`'s 0.15 um
 cap exactly, after issue #2585 stopped `klt gen compose` drawing that cut
 oversized — see "Fixed-size rules" above. The rectangularity requirement
 (the cut must be square, not merely bounded in size) stays a residual,
 documented approximation: a bounding-box bound cannot reject an L-shaped cut
 that fits inside the cap's box (0.15 um for `via`, 0.2/0.2/0.8 um for
-`via2`/`via3`/`via4`). `met1.enclosing.via.1`/`met2.enclosing.via.1`'s
-periphery-scoped/corner-relaxed refinement (`via.5a`/`m2.5`) remains
-approximated indefinitely — `threshold_max_dbu` only applies to
-`check: "width"` rules, not `"enclosing"`. (`met2.width.1` was previously
+`via2`/`via3`/`via4`). The adjacent-edge refinements of `met1.enclosing.via.1`
+and `met2.enclosing.via.1` run as separate `enclosing_adjacent` rules
+(`via.5a` and `m2.5`). (`met2.width.1` was previously
 grouped in this list too;
 issue #2388 re-checked it and found its own upstream rule, `m2.1`, is a
 plain minimum-width check with no maximum counterpart in either
@@ -3446,9 +3604,8 @@ plain minimum-width check with no maximum counterpart in either
 golden-deck cross-check recording no disagreement for it — so it was never
 actually an approximation of a max-bound rule and is not listed here.)
 Every approximation is called out explicitly in its rule's docstring; the
-threshold *values* used are always the real, unmodified source values, with
-exactly one documented exception pattern (the `second_edges` zero floor
-above) described next.
+threshold *values* used are always the real, unmodified source values; the
+two zero-threshold containment rules are described next.
 
 **No deck authors a `"density"` rule, and that is a decision, not an
 unstated gap (issue #1975).** The `"density"` check kind exists (issue #812,
@@ -3521,24 +3678,22 @@ The deck keys on gf180 `comp` 22/0, so it passes vacuously on pure sky130
 content even with a boundary, and `klt drc` reports `coverage_unknown` (exit 4)
 for it when clean because it declares no rule categories.
 
-`li1.enclosing.licon1.1` (issue #551) is that one exception, and the only
-rule in either deck whose threshold is deliberately *not* its source value.
-It closes the same asymmetry as gf180mcu's `metal1.enclosing.contact.1`
-below — `diff` and `poly` (the layers *below* `licon1`) were checked by
-`licon.5`/`licon.8`, but `li1`, the conductor immediately *above* it, was
-not — but its source rule, `li.5`, requires its 0.08 um margin only on **two
-adjacent edges** of each cut, a per-edge-pair conditional `DrcRule`'s
-vocabulary cannot express. Real layout takes advantage of that: a
-minimum-width `li1` strap sits exactly flush with the cut on the other two
-edges, so an unconditional 0.08 um enclosure check flags correct-by-
-construction geometry (measured against this repo's own corpus: 6-56 sites
-per standard cell, 6566 across the OpenROAD-produced GCD macro). The rule is
-therefore transcribed at li.5's *unconditional floor* — a 0.0 um threshold,
-i.e. "`li1` must actually cover the `licon1` cut it lands on", carried
-entirely by the zero-overlap escape term described above. That catches the
-defect class the issue reports (a conductor missing part of its cut) with no
-false positives on correct geometry; the 0.08 um two-adjacent-edges half
-stays uncovered, like the end-of-line variants noted for gf180mcu below.
+`li1.enclosing.licon1.1` (issue #551) and `tap.enclosing.licon.1` (issue
+#2321) carry a 0.0 um threshold, i.e. "`li1` (or `tap`) must actually cover
+the `licon1` cut it lands on", reported entirely by the zero-overlap escape
+term described above. They close the same asymmetry as gf180mcu's
+`metal1.enclosing.contact.1` below: `diff` and `poly` (the layers *below*
+`licon1`) were checked by `licon.5`/`licon.8`, but `li1`, the conductor
+immediately *above* it, was not. Their source rules, `li.5` and `licon.7`,
+publish 0.08 um and 0.12 um, but only on one of every two *adjacent* edges
+of a cut, and real layout takes advantage of that: a minimum-width `li1`
+strap sits exactly flush with the cut on two opposite edges, so an
+unconditional 0.08 um enclosure check flags correct-by-construction geometry
+(measured against this repo's own corpus: 6-56 sites per standard cell, 6566
+across the OpenROAD-produced GCD macro). The published margins are therefore
+separate rules, `li1.enclosing_adjacent.licon1.1` and
+`tap.enclosing_adjacent.licon.1` (issue #10366; see "`enclosing_adjacent`"
+above), which report nothing on that corpus.
 
 `met1.area.1`/`met2.area.1`/`met3.area.1`/`met4.area.1`/`met5.area.1`
 (issue #1955) are five of the ten `"area"`-kind rules the kind-breakdown
@@ -3593,21 +3748,29 @@ Three transcribed absences, recorded rather than inferred — the issue's own
   angle-checked.** It is the one layer in the OFFGRID block with an `ongrid`
   call and no `with_angle` call; its angle constraint lives in the `FEOL`
   block instead, under a different rule id (`rfdiode.1`), which this deck
-  does not transcribe. Hence 38 `ongrid` rules and 37 `angle` rules.
-- **`diff`/`tap` angle is transcribed at its 45-degree floor, not its
-  90-degree headline value.** The source block splits each of those two
-  layers by a *three-input* derived layer —
-  `diff.not(areaid_en.and(uhvi)).with_angle(0 .. 90)` (`x.2`) versus
-  `diff.and(areaid_en.and(uhvi)).with_angle(0 .. 45)` (`x.2c`) — and
-  `DerivedLayer` combines exactly two drawn layers, so neither half is
-  expressible. Both rules therefore carry the *weaker* of the two limits: a
-  corner under 45 degrees is under 90 too, so this can only under-report,
-  never flag geometry the official deck would pass. Same "transcribe the
-  unconditional floor" pattern as `li1.enclosing.licon1.1`/
-  `tap.enclosing.licon.1` above. These two are also the only rules in the
-  group left voltage-*dependent* (they genuinely have a second published
-  column, so the `coverage.voltage_domain_warnings` gate's premise holds for
-  them); every other rule in the group is `voltage_independent`.
+  does not transcribe. Hence 38 `ongrid` rules and, with the `diff`/`tap`
+  pairs below, 39 `angle` rules.
+- **`diff`/`tap` angle is a rule pair split by `areaid_en & uhvi`.** The
+  source block splits each of those two layers by a *three-input* derived
+  layer — `diff.not(areaid_en.and(uhvi)).with_angle(0 .. 90)` (`x.2`) versus
+  `diff.and(areaid_en.and(uhvi)).with_angle(0 .. 45)` (`x.2c`).
+  `<layer>.angle.1` is the first, 90 degrees outside the intersection of the
+  two markers, and `<layer>.angle.2` the second, 45 degrees inside it; the
+  scope is the same geometric clip, a named `layer_selection`
+  (`sky130_cuts.en_uhvi_scope`), since `DerivedLayer` combines only two drawn
+  layers. A layout that draws neither marker has an empty inside region, and
+  `<layer>.angle.2` is reported `inapplicable`. Before issue #10366 both
+  layers carried the 45-degree limit everywhere, so a diff or tap corner
+  between 45 and 90 degrees outside the marker passed. These four are also
+  the only rules in the group left voltage-*dependent* (their source rule
+  has a second published column); every other rule in the group is
+  `voltage_independent`.
+
+  What the pair does **not** catch is a 45-degree *edge*: `with_angle` bounds
+  the interior corner angle, and a chamfer or octagon has 135-degree corners,
+  so neither this deck nor the PDK runsets select it at a 90-degree limit
+  (KLayout 0.30.14: an octagon reports 0, a 45-45-90 triangle 2). Magic's
+  `angles allactive 90` rejects such an edge.
 - **`capm`/`capm2` (MiM-cap top plates) get no grid or angle rule at all,**
   because the source OFFGRID block checks neither — even though both carry
   width/space/enclosure rules here and sit directly on `via3`/`via4` and
@@ -5496,11 +5659,9 @@ additionally mapped back to the originating placed instance.
 
 For a hierarchical, machine-generated layout — an OpenROAD place-and-route
 run with hundreds of placed standard cells, say — knowing only that a
-violation is "somewhere under the top cell" is rarely actionable. So, after
-each violation's `bbox` is computed on the flattened geometry, `klt drc`
-maps that bbox back to the **innermost placed instance that owns the
-violation** (via `Cell.begin_instances_rec_touching`, spatially restricted
-so it stays cheap even for very large macros):
+violation is "somewhere under the top cell" is rarely actionable. After
+checking the flattened geometry, `klt drc` looks for the **innermost placed
+instance that owns the violation** and reports:
 
 - `source_cell` — the cell-definition name of that instance (e.g.
   `"sky130_fd_sc_hd__inv_2"`).
@@ -5511,8 +5672,10 @@ so it stays cheap even for very large macros):
 **A placement owns a violation when it drew part of it** (issue #9548): a
 shape on one of the layers the rule measures — the checked layer, a derived
 layer's inputs, the `other_layer` of a two-layer rule — touches the
-violation's `bbox`. Containment alone only says where the marker *landed*,
-so it is applied to owners only:
+violation's `bbox`. For a clipped-operand enclosure, each `clip` layer and
+the polygons from `select[0]` contribute geometry. The marker in `select[1]`
+selects those polygons. The instance search is limited to placements whose
+bounding boxes touch the marker, and containment is applied to owners only:
 
 - Among the instances whose own bounding box fully contains the `bbox`, the
   innermost one (deepest instance path; smallest bbox, then lexicographic
@@ -5549,6 +5712,13 @@ placement's violations fall inside only that placement's world bounding box,
 so they attribute to the correct occurrence — the shared
 `source_cell`/`source_path` name the reused definition, while the distinct
 `bbox` locates the specific placement.
+
+**Clipped-operand spacing (`edge_length_space`, `operand_separation`) follows
+both measured edges.** Each edge must be traceable to the drawn layer
+boundaries that form it, including boundaries created by clipping. The
+engine names the deepest placement containing the sources of both edges.
+Both fields are `null` when the sources cannot be established or their
+placements share no ancestor below the checked cell.
 
 **Grid markers (`check: "ongrid"`) are attributed by geometry, not by
 bounding box** (issue #6447). `ongrid` runs on the *merged* layer, so when a
@@ -5588,9 +5758,8 @@ the bare marker in the checked block and compares the rule, bounding box
 and polygon when reported
 ([signoff.md](signoff.md), "Foundry-cell DRC exceptions").
 
-Detection is unchanged — the same markers are reported at the same
-coordinates; only who they are filed under differs. Spacing, enclosure and
-other rule kinds, and derived-layer rules, use the ownership rule above.
+Attribution determines the owner of a detected marker at its reported
+coordinates.
 
 These two fields are **purely additive** to the JSON contract — the existing
 `cell` field keeps its meaning (the top cell) and the sort key is unchanged
@@ -6065,7 +6234,7 @@ for which skipped rules make a run partial and which do not.
 | `implant_warnings` | array of objects, optional | On SG13G2, names each selected cell with gate-crossed source/drain Activ inside NWell that lacks both drawn implants. Inspect pSD (14/0) and nSD (7/0) before relying on the well checks. Each entry gives `cell` and `description`. This advisory leaves the DRC violation count unchanged. |
 | `unchecked_rules`                  | array\<object\> | `{"rule": string, "layer": "<layer>/<datatype>", "description": string}` — foundry rules the deck knows about but cannot evaluate (issue #3012; `sg13cmos5l`'s net-aware `NW.b1` was the first, now checked by `net_space`, #3572, so that deck's map is currently empty; sg13g2 still lists its own net-aware `NW.b1` whenever NWell is drawn, an id that is also in the deck-static `unmodeled_rules`, #9998), listed only when the rule's layer is in the stream, so a `clean` is not read as covering them. Purely informational: does not change `status`. Sorted by rule id. Additive; `[]` for decks that declare none. |
 | `isolation_only_rules`             | array\<object\> | `{"rule": string, "layer": "<layer>/<datatype>", "reason": "isolation_only", "description": string}` — `--engine klayout` with the packaged `asap7.drc` only (issue #4029): boundary-sensitive rules (`FIN.W.2`, `GATE.S.3`, `NSELECT.W.1`, `PSELECT.W.1`, `WELL.W.1`) whose layer is in the stream. `klt drc` judges the top cell in free space, so a shape ending at the cell outline can trip them for a cell built to be abutted; see "Checking abutment-designed cells". Describes the check, not the outcome: listed on `clean` and `violations` runs alike, and purely informational (does not change `status`, violations or the exit code). Sorted by rule id; `[]` for any other deck or a byte-different deck file. Additive. |
-| `marker_blind_layers_in_stream`    | array\<string\> | Area-marker pairs present in scope for which the curated deck has incomplete rule coverage. In sky130, no rule reads the five latch-up and ESD markers `81/6` `areaid.sf`, `81/7` `areaid.sl`, `81/8` `areaid.sr`, `81/14` `areaid.ld` and `81/19` `areaid.ed`. The core marker `81/2` `areaid.ce` can change a verdict. For example, `mcon.width.1` checks ordinary non-ring contacts outside the core. Other core-specific rules are unmodeled, so `81/2` can appear in both this list and `layers_checked`. Sorted as strings, with `[]` when none are present. The deck-wide list is `klt deck rules`’ `marker_blind_layers` (issues #3815, #10385). |
+| `marker_blind_layers_in_stream`    | array\<string\> | Area-marker pairs present in scope for which the curated deck has incomplete rule coverage. In sky130, no rule reads the five latch-up and ESD markers `81/6` `areaid.sf`, `81/7` `areaid.sl`, `81/8` `areaid.sr`, `81/14` `areaid.ld` and `81/19` `areaid.ed`. The core marker `81/2` `areaid.ce` can change a verdict. `mcon.width.1` checks ordinary non-ring contacts outside the core, and the `li.5`, `licon.7` and `m1.5` adjacent-enclosure rules subtract the core from their cut operands. Other core-specific rules are unmodeled, so `81/2` can appear in both this list and `layers_checked`. Sorted as strings, with `[]` when none are present. The deck-wide list is `klt deck rules`’ `marker_blind_layers` (issues #3815, #10385). |
 | `deck_scope`                       | array\<string\> | Every distinct DRM section / official rule-id prefix the selected deck's rules claim to implement — a static property of the deck, independent of the input stream (issue #566). Sorted alphabetically. |
 | `unmodeled_rules`                  | array\<string\> | Published foundry rule ids the selected deck knowingly does **not** transcribe (issue #3031) — a static property of the deck. For sky130 this includes the W11 ESD tap enclosure (`hvntm.7`), the enclosure refinements and the thick-oxide/marker-layer width and spacing rules (`UNMODELED_RULES` in `decks/sky130.py` is the authoritative list); sg13g2: the `Pad.*` and `LU.*` ids (issue #3854), the BEOL `V1.b1`–`V4.b1`, `V1.c1`–`V4.c1`, `M2.c`–`M5.c`, `M2.c1`–`M5.c1`, `M1.d`–`M5.d`, `M1.e`–`M5.e` and `M1.f`–`M5.f` ids (issue #9209) the Metal1 endcap `M1.c1` (issue #9224), and the Passiv `Pas.*`, seal-ring `Seal.*`, metal-slit `Slt.*`, antenna `Ant.*`, ThickGateOxide `TGO.*`, 3.3 V gate-length `Gat.a3`/`Gat.a4`, net-aware well `NW.b1`, top-metal `TM1.c`/`TM1.d`/`TM2.bR`/`TM2.c`/`TM2.d` and filler `AFil.*`/`GFil.*`/`TM1Fil.*`/`TM2Fil.*` ids (issue #9998), and the transistor rules `Act.c`, `Cnt.f`, `Cnt.j`, `Gat.c`, `Gat.f`, `pSD.i`, `pSD.i1`, `pSD.j` and `pSD.j1` (issues #10705, #10737) -- a partial list, see `unmodeled_rules_partial`; sg13cmos5l: those same nine plus `M1.c1` and `M1.d` (issues #10705, #10737), also partial; gf180mcu: `MT30.*`, `MT.2b`/`MT.3`/`MT.4`, `MSLOT.*`, the Metal1–5 wide-metal `M1.2b`–`M5.2b` and narrow-line end-of-line `CO.6a`/`CO.6b`, `V1.3c`/`V1.4b` and `V2`–`V4` equivalents (issue #3968; the conditional side overlap `Vn.3d`/`Vn.4c` left the list with issue #10348), the DRM 9.2 bond-pad guideline ids `PAD.1`, `PAD.2`, `PAD.5`–`PAD.20` (issue #4001; only 9.1's `PAD.4` is evaluated), and the untranscribed `ESD.*`/`GR.*` remainder (issues #3796, #3792, #11142) and `MDN.*`/`MDP.*` LDMOS remainder (issue #4569); plus, since issue #10165, every other id the native runset emits that no rule transcribes -- the 3.3V `DF.*_LV`/`NW.*_LV`/`PL.*_LV` remainders, the `NP.*`/`PP.*`/`SB.*` context splits, the device decks (`HRES.*`, `LRES.*`, `PRES.*`, `MIM.*`/`MIMTM.*`, `NAT.*`, `MC.*`, `DN.*`, `LPW.*`, `BJT.*`, the `O.*`/`Y.*`/`S.*` marker-scoped rules), antenna `ANT.*`, dummy fill (`DCF.*`, `DPF.*`, `DE.*`, `DM<n>.*`), density (`M1.4`–`M5.4`, `PL.8`, `DCF.1b`/`DCF.1d`), `MSLOT<n>.*` and the `<layer>_ACUTE`/`<layer>_OFFGRID` ids without an ongrid rule (731 ids in all). `--engine klayout` with the packaged `asap7.drc`: the ids under "Not implemented" in the ASAP7 deck section; any other deck script gets `[]`. See below. Sorted alphabetically; empty for a deck that declares none. |
 | `unmodeled_notes`                  | array\<object\> | `{"topic": string, "rules": array<string>, "description": string}` — one plain-language sentence per group of unmodeled rules the deck declares (issue #8663), so a reader of a `clean` verdict need not look up a rule id. `rules` is the sorted subset of `unmodeled_rules` the note covers; it is `[]` for a family without a published rule id, whose note is then its only disclosure. Such a note also records the deck's decision (issue #10385): `disposition` (string), `reason` (string), `missing` (array\<string\>, the inputs that would reopen it) and `markers` (array\<string\>, `"<layer>/<datatype>"`). Curated sky130 only, four notes: `implant_enclosure_overlap` says the deck does not check nsdm/psdm enclosure of diffusion and tap, overlap of the implants with them, or implant area (`n/psdm.5a`/`5b`/`6`/`7`/`8` and the area rules `n/psdm.10a`/`10b`); `latchup_tap_distance` and `guard_ring_esd` say it checks no latch-up tap-distance rule and no guard-ring or ESD layout rule. `esd_nwell_tap_enclosure` describes the published, unchecked `hvntm.7`. A statement about the deck, not about any shape: it is emitted whether or not the stream draws diffusion, tap, either implant or any marker. The key is **absent** (not `[]`) for every other deck and for `--engine klayout`, whose reports are unchanged. Purely informational: does not change `status`, violations or the exit code. See "`coverage.unmodeled_notes`" below. Additive. |
@@ -6118,15 +6287,19 @@ A rule whose layer *is* drawn can still be inapplicable, and that case is also
 decided directly rather than through the absent-layer question: when the
 rule's own checked region comes out empty anyway, it reports `reason:
 "inapplicable_empty_checked_region"` under `inapplicable`, with the same "no
-effect on the rollup" consequence as `no_applicable_geometry`. This applies
-to the following selections across the evaluated top cells.
+effect on the rollup" consequence as `no_applicable_geometry`. The following
+checks grade coverage on the region they measure, across the evaluated top
+cells.
 
 - a `"comp_coverage"` rule whose marker exemption exempts every checked
   polygon (issue #3587 — see that check kind's section above), and the
-  equivalent empty voltage-selected region for `"tap_distance"` (#3607);
+  equivalent empty voltage-selected region for `"tap_distance"` (#3607).
 - a rule whose `layer_selection` selects away all of its layer's geometry in
-  every top cell (#5435), or whose `scope_other` zone selects no secondary
-  polygon in any evaluated top cell (#11285).
+  every top cell (issue #5435 — see "`layer_selection` decides coverage"
+  above), or whose `scope_other` zone selects no secondary polygon in any
+  evaluated top cell (#11285).
+- a clipped-operand rule whose input layers are present but whose intersection
+  is empty in every selected top cell (issue #11358).
 
 The distinction from `no_applicable_geometry` is the actionable part: the
 layer is present, so the geometry this stream *does* draw on it may be the
@@ -6366,10 +6539,6 @@ Neither key changes `status`, `violations` or the exit code. `MT.2b`, `MT.3`,
 leaves out, so a `clean` verdict is not read as full coverage of the foundry
 runset (issue #3031). For sky130 these are:
 
-- the "two-adjacent-edges-relaxed" enclosure refinements (`m1.5`, `m2.5`,
-  `via.5a`, `via2.5`, `via3.5`, ...), which need a per-edge-pair primitive
-  `DrcRule` does not have; the deck checks only each family's primary
-  (stricter-margin, all-edges) rule;
 - the wide-metal spacing exceptions (`m1.3ab`, `m2.3ab`, `m3.3ab`, `m4.5ab`),
   which need a wide-metal predicate `DrcRule` does not have; the deck checks
   only each metal's ordinary minimum spacing;
@@ -6380,7 +6549,9 @@ runset (issue #3031). For sky130 these are:
   checked for width or spacing.
 
 A layout can therefore pass `klt drc --deck sky130` and still fail the runset
-on exactly these. Thick-oxide (`hvi`) and MiM (`capm`/`cap2m`) geometry is the
+on these rules. The inventory also lists `via.5a`, `m2.5`, `via2.5` and
+`via3.5`, even though the deck runs their `enclosing_adjacent` checks.
+Thick-oxide (`hvi`) and MiM (`capm`/`cap2m`) geometry is the
 exception since issue #10032: it reports `clean_partial` — see
 "Geometry-scoped unmodeled rule families" below. The field is purely additive
 and deck-static (identical across inputs); re-check those rules with the
@@ -6865,13 +7036,16 @@ carry a populated `provenance` citing their own `sky130A_mr.drc` rule id
 `m3.7`/`m4.7`/`m5.7`, and issue #2321's `tap.width.1` cites the same
 `difftap.1` source id `diff.width.1` already carries (both halve the same
 compound rule), issue #2594's `licon1.width.1`/`mcon.width.1` cite
-`licon.1` and `ct.1_a`/`ct.1_b`, and every one of issue #2642's 75 `OFFGRID`-group rules
-(38 `ongrid` + 37 `angle`) cites its own `x.1b`/`x.3a`/`x.2`/`x.2c` source id,
+`licon.1` and `ct.1_a`/`ct.1_b`, and every one of the 77 `OFFGRID`-group rules
+(38 `ongrid` + 39 `angle`, issues #2642 and #10366) cites its own `x.1b`/`x.3a`/`x.2`/`x.2c` source id,
 and issue #3031's `nwell.enclosed.hvi.1` cites `nwell.9`, and issue #2934's six `npc`/`nsdm`/`psdm` width and spacing rules cite `npc.1`/`npc.2`/`nsdm.1`/`psdm.1`/`n/psdm.1`, and #3316's four
 `enclosing_adjacent` rules cite `via.5a`/`m2.5`/`via2.5`/`via3.5`,
 and issue #5251's six enclosure rules cite `licon.5`/`licon.8`/`via.4a`/`via2.4`/`via3.4`/`via4.4`,
 and #9037's `tap.enclosed.nwell.1` cites `difftap.10`,
-so 141 of its 154 rules are covered.
+and #10366's three `enclosing_adjacent` rules cite `li.5`/`licon.7`/`m1.5`,
+and #10367's resistor rules cite `rpm.3` and `rpm.7`,
+and #11358's six resistor rules cite `rpm.4`/`.5`/`.8` and `licon.2b`/`.2c`/`.2d`,
+so 154 of its 167 rules are covered.
 
 ### The golden-pair manifest (`tests/golden_deck/`)
 

@@ -20,13 +20,13 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
+from .decks import FinFETExtractionDeck, get_extraction_deck
 from .lvs_base import LvsError
 
 if TYPE_CHECKING:
     import klayout.db as kdb
 
-#: ``options.finfet_bulk`` polarities, and the device-class-name prefix that
-#: selects them (ASAP7 classes are ``nmos_<vt>`` / ``pmos_<vt>``).
+#: Polarity keys in the request, independent of the process's device names.
 BULK_POLARITIES = ("nmos", "pmos")
 
 
@@ -52,13 +52,16 @@ def parse_finfet_bulk(options: Mapping[str, Any]) -> dict[str, str] | None:
 
 
 def apply_finfet_bulk(
-    circuit: kdb.Circuit, spec: Mapping[str, str] | None
+    circuit: kdb.Circuit,
+    spec: Mapping[str, str] | None,
+    *,
+    classes: Mapping[str, set[str]] | None = None,
 ) -> list[dict[str, Any]]:
     """Apply ``options.finfet_bulk`` to the *layout* circuit and return one
     disclosure record per requested polarity.
 
-    Per polarity, the bulk terminals of every device whose class name starts
-    with that polarity must land on exactly one net (the synthesized
+    Per polarity, the bulk terminals of the selected classes must land on
+    exactly one net (the synthesized
     substrate or drawn well); that net is joined with the single net the
     caller named. Absent or ambiguous (several same-named) target nets, and
     bulk terminals spread over several nets, are request errors -- never a
@@ -69,7 +72,8 @@ def apply_finfet_bulk(
         return records
     available = sorted({net.name for net in circuit.each_net() if net.name})
     for polarity, target_name in spec.items():
-        records.append(_tie_polarity(circuit, polarity, target_name, available))
+        names = classes[polarity] if classes is not None else None
+        records.append(_tie_polarity(circuit, polarity, target_name, available, names))
     return records
 
 
@@ -78,14 +82,20 @@ def _tie_polarity(
     polarity: str,
     target_name: str,
     available: list[str],
+    classes: set[str] | None,
 ) -> dict[str, Any]:
     """One polarity's disclosure record: ``no_devices`` when the circuit has
     none, else the single bulk net joined onto (or found already on) the
     ``available``-named layout net ``target_name``."""
+
+    def selected(name: str) -> bool:
+        # Direct circuit callers without a deck retain their prefix convention.
+        return name.startswith(polarity) if classes is None else name in classes
+
     devices = [
         device
         for device in circuit.each_device()
-        if device.device_class().name.lower().startswith(polarity)
+        if selected(device.device_class().name.lower())
         and device.device_class().has_terminal("B")
     ]
     record: dict[str, Any] = {
@@ -151,8 +161,20 @@ def _tie_polarity(
     return record
 
 
+def _bulk_classes(deck_name: str) -> dict[str, set[str]]:
+    deck = get_extraction_deck(deck_name)
+    if not isinstance(deck, FinFETExtractionDeck):
+        raise LvsError("options.finfet_bulk requires a FinFET layout.deck")
+    return {
+        "nmos": {deck.nfet_class.lower()}
+        | {vt.nfet_class.lower() for vt in deck.vt_flavours},
+        "pmos": {deck.pfet_class.lower()}
+        | {vt.pfet_class.lower() for vt in deck.vt_flavours},
+    }
+
+
 def apply_finfet_bulk_hierarchy(
-    top: kdb.Circuit, spec: Mapping[str, str] | None
+    top: kdb.Circuit, spec: Mapping[str, str] | None, *, deck_name: str | None = None
 ) -> list[dict[str, Any]]:
     """Apply ``options.finfet_bulk`` to ``top`` and every circuit beneath it.
 
@@ -164,6 +186,7 @@ def apply_finfet_bulk_hierarchy(
     """
     if not spec:
         return []
+    classes = _bulk_classes(deck_name) if deck_name is not None else None
     circuits: list[kdb.Circuit] = []
     seen: set[str] = set()
     pending = [top]
@@ -177,7 +200,7 @@ def apply_finfet_bulk_hierarchy(
     records: list[dict[str, Any]] = []
     empty: dict[str, dict[str, Any]] = {}
     for circuit in circuits:
-        for record in apply_finfet_bulk(circuit, spec):
+        for record in apply_finfet_bulk(circuit, spec, classes=classes):
             if record["status"] == "no_devices":
                 empty.setdefault(record["polarity"], record)
             else:

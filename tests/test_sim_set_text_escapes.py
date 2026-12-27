@@ -19,6 +19,9 @@ refusal need none, since neither submits anything.
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -303,7 +306,8 @@ def test_the_withdrawal_notice_stays_one_line(
 ):
     """A provisioner without the queued-only withdrawal: the notice names the
     member and the job left queued -- the fleet's string, fitted like the
-    member's -- then the re-submit is announced as above."""
+    member's -- the job gets a line of its own (#11029), then the re-submit
+    is announced as above."""
     (named,) = _members(tmp_path, f"{_PAYLOAD}.json")
 
     def cancel(path: str, job_id: str) -> None:
@@ -321,12 +325,15 @@ def test_the_withdrawal_notice_stays_one_line(
     )  # fmt: skip
 
     member = f"{tmp_path}/{_SHOWN}.json"
+    job_arg = shown_job if job_id == "job-one" else f"$'{shown_job}'"
     assert code == 0
     assert err == _lines(
         f"klt sim: notice: {member}: the fleet's provisioner does not support "
         "cancel-queued (2AMLogic/klayout-tools#10053); re-submitting without "
-        f"withdrawing {shown_job}; cancel a job that stays queued with "
-        "klt sim --cancel <job id>",
+        f"withdrawing {shown_job}",
+        f"klt sim: notice: {member}: batch job {shown_job} is still queued (pending) "
+        "and may still hold a launch reservation -- clear it with "
+        f"klt sim $'{member}' --cancel {job_arg}",
         f"klt sim: {member}: launch refused (batch_no_capacity); "
         "re-submitting the member (retry 1 of 1) in 5s",
     )
@@ -400,3 +407,17 @@ def test_json_keeps_the_preflight_refusal_as_composed(tmp_path, capsys):
     }
     assert code == 1
     assert err == json.dumps(envelope, indent=2) + "\n"
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_the_recovery_argument_survives_a_shell():
+    """Quotes, backslashes and control bytes reach ``klt`` unchanged (#11029)."""
+    value = "a'\\'b\\x41\n\t\x1b[0m\u00e9\u202e\x7f"
+    quoted = sim_set_member._shell_arg(value)
+    assert quoted.startswith("$'") and quoted.isascii() and quoted.isprintable()
+
+    run = subprocess.run(
+        ["bash", "-c", f"printf %s {quoted}"], capture_output=True, check=True
+    )
+
+    assert run.stdout == os.fsencode(value)

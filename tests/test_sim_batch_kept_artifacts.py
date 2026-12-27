@@ -394,6 +394,8 @@ def _job_outputs(*, log: bool) -> dict[str, str]:
     }
     outputs = {
         "report.json": json.dumps(report),
+        # The worker's own ``--outdir "$EDA_OUTPUT_DIR/artifacts"`` copy (#11407).
+        "artifacts/report.json": json.dumps(report),
         "artifacts/tt_1.800_27/corner.cir": _deck(),
     }
     if log:

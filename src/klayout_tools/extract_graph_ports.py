@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from functools import partial
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from .extract_cut_resistance import CutResistanceResolver, cut_resistance_resolver
 from .extract_graph_admission import build_admitted_graph
@@ -145,6 +145,8 @@ def add_promoted_pin_port(
     roles: list[RoleInput],
     site: PinSite | None,
     dbu: float,
+    *,
+    edge_contact: bool = False,
 ) -> None:
     """Attach the pin at its own conductor cross section."""
     import klayout.db as kdb
@@ -165,7 +167,12 @@ def add_promoted_pin_port(
         if not contact.is_box():
             return
         label = f"pin:{site.name}@{site.x * dbu:.4f},{site.y * dbu:.4f}"
-        ports.append(PortInput(label, ((role.name, contact.bbox()),)))
+        box = contact.bbox()
+        if edge_contact and max(box.width(), box.height()) > 2:
+            # The upper probe uses the physical section. Its current mesh
+            # accounts for a line electrode inside the sheet.
+            box = spans[0]
+        ports.append(PortInput(label, ((role.name, box),)))
         roles[i] = refined_role
         return
 
@@ -182,8 +189,8 @@ def _graph_landings_and_ports(
 
     A contact/via polygon whose two sides are both modelled roles becomes a
     landing; one with a single modelled side is where current leaves the
-    modelled conductor (into a device diffusion, or a level the deck has no
-    coefficient for), so it becomes a terminal on that side. Device-body cut
+    modelled conductor (into a device diffusion, or a level past the deck's
+    coefficient table), so it becomes a terminal on that side. Device-body cut
     edges (drawn-layer interfaces) are terminals too. Every ordering is by
     integer geometry, so repeated equivalent requests are byte-identical.
     ``r_cut_for`` resolves each landing's per-cut resistance from the deck
@@ -410,6 +417,7 @@ def _resistance_graph_and_owners(
     caps: Mapping[str, int] | None = None,
     add_pins: Callable[[list[PortInput], list[RoleInput]], None] | None = None,
     unattached_plates: int = 0,
+    probe_bound: Literal["upper", "lower"] | None = None,
 ) -> tuple[dict[str, Any], list[PortOwner]]:
     from .extract_resistance_graph import RoleInput, terminal_resistance_matrix
 
@@ -449,6 +457,10 @@ def _resistance_graph_and_owners(
     graph, grouping = build_admitted_graph(
         role_inputs, ports, landings, dbu, port_owners, caps
     )
+    if probe_bound is not None:
+        from .extract_probe_bounds import probe_mesh
+
+        graph = probe_mesh(graph, role_inputs, caps, probe_bound)
     matrix = terminal_resistance_matrix(graph, dbu=dbu)
     grouped_mismatch = False
     if grouping is not None and grouping.owners is not None:

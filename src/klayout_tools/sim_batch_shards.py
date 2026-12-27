@@ -12,6 +12,7 @@ from typing import Any
 from . import (
     _batch_common,
     sim_batch,
+    sim_batch_init_lines,
     sim_batch_shard_fingerprint,
     sim_batch_shard_map,
 )
@@ -83,8 +84,9 @@ _EXECUTION_ONLY_OPTIONS = frozenset(
 def resume_request_sha256(request: dict[str, Any]) -> str:
     """Digest of the request fields a finished corner depends on, for the
     checkpoint and the completion record. The resume fingerprint omits some of
-    them (``options.ngspice_init``). Everything outside the two execution-only
-    sets above counts, so a field added later prevents reuse until listed."""
+    them (``options.retry_on_convergence_error``). Everything outside the two
+    execution-only sets above counts, so a field added later prevents reuse
+    until listed."""
     kept = {k: v for k, v in request.items() if k not in _EXECUTION_ONLY_FIELDS}
     options = kept.get("options")
     if isinstance(options, dict):
@@ -318,6 +320,7 @@ def load_resume_shard_map(
             "shards were submitted from",
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         )
+    sim_batch_init_lines.refuse_map("--resume", path, document, request)
     document["shards"] = entries
     return document, entries, hosts
 
@@ -350,7 +353,7 @@ def gate_partial_shard(fleet: Any, index: int, prior: dict[str, Any]) -> None:
     raise sim_batch.BatchError(
         f"shard still unfinished (--collect-partial): remote job {job_id} "
         f"is {state}; re-run --attach (without --collect-partial) or "
-        "--resume to finish it",
+        "--resume with verifiable inputs to finish it",
         code="batch_shard_unfinished",
     )
 
@@ -412,8 +415,8 @@ def warn_unlaunched(manifest: Any, hosts: int) -> None:
         return
     print_diagnostic(
         f"klt sim: {manifest.unlaunched()} of {hosts} batch job(s) were "
-        f"submitted but never launched; rerun with --resume and the "
-        f"same outdir to launch them (shard map: {manifest.path})"
+        f"submitted but never launched. For verifiable inputs, rerun with "
+        f"--resume and the same outdir to launch them (shard map: {manifest.path})"
     )
 
 
@@ -458,6 +461,7 @@ def attach_batch_shards(
             "were submitted from",
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         )
+    sim_batch_init_lines.refuse_map("--attach", manifest_path, document, request)
     fingerprint = sim_batch_shard_fingerprint.attach_fingerprint(
         manifest_path, document, request, shard_fingerprint
     )

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import Callable, Mapping, Sequence
 
+from .sim_include_env import engine_env
 from .sim_netlist_includes import (
     _PDK_ROOT_VAR,
     IncludeRelocationError,
@@ -41,7 +42,11 @@ class _PdkSearchCheck(PdkClosureWalk):
     def __init__(
         self, netlist_path: str, roots: tuple[str, ...], pdk_root: str
     ) -> None:
-        super().__init__(netlist_path, pdk_root, skip=self._under_pdk)
+        # A file below the netlist names a PDK file by ``$PDK_ROOT`` too
+        # (issue #10629): followed with the corner's root, as the gate follows it.
+        super().__init__(
+            netlist_path, pdk_root, engine_env(pdk_root), skip=self._under_pdk
+        )
         self.roots = roots
 
     def _under_pdk(self, path: str) -> bool:

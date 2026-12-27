@@ -100,6 +100,8 @@ _REQUEST_PATH_FIELDS = (
     "deck_file",
     # `--def-pins` (issue #9556): a DEF path, re-read on a bare `--attach`.
     "def_pins",
+    # `--parasitics-file` (issue #11236): the coefficient file, likewise.
+    "parasitics_file",
 )
 
 
@@ -234,10 +236,13 @@ def run(args: argparse.Namespace) -> int:
             )
         except ExtractError as exc:
             return _fail(args, str(exc), exit_code=EXIT_USAGE_ERROR)
+        # Issue #11236: `--parasitics-file` without `--deck` brings the deck
+        # (its `layers` block), so `--deck` is optional then too.
+        deck_optional = runset is not None or args.parasitics_file is not None
         missing = [
             flag
             for flag, value in (("layout", args.layout), ("--deck", args.deck))
-            if value is None and not (flag == "--deck" and runset is not None)
+            if value is None and not (flag == "--deck" and deck_optional)
         ]
         if missing:
             return _fail(
@@ -382,6 +387,9 @@ def run(args: argparse.Namespace) -> int:
             mom_rlc_resistance_ohm=args.mom_rlc_resistance_ohm,
             mom_rlc_capacitance_ff=args.mom_rlc_capacitance_ff,
             mom_rlc_inductance_nh=args.mom_rlc_inductance_nh,
+            # `--parasitics-file` (issue #11236): the JSON coefficient file
+            # the extracted leg's R/C come from. `None` when never given.
+            parasitics_file=args.parasitics_file,
             **measurement,
             # `--device-equivalence` (issue #9409): `{model: expression}`,
             # `None` when the flag was never given, which is the exact

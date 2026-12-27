@@ -242,7 +242,8 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
     ``expect_rule_categories_file``, ``waivers_file``) resolve against the
     document's own directory (the cwd for stdin/inline) -- ``klt lvs``'s
     convention, via the same shared helper -- except a ``deck_file`` spelled as
-    a ``$PDK_ROOT/`` token: :func:`.native_deck.request_deck_file` keeps that.
+    a ``$PDK_ROOT/`` token: :func:`.native_deck.request_deck_file` keeps that,
+    the ``$VAR``s after it expanded (issue #11043).
     """
     request, base_dir = load_request_arg(args.file)
     reqdoc.check_schema(
