@@ -411,3 +411,21 @@ def _routing_stack_for_check(
             f"request.{field}: no routing layers in tech LEF for '{cell_library}'"
         )
     return stack
+
+
+def layer_has_rc(tech_lef: str, layer: str) -> bool:
+    """``True`` unless ``tech_lef`` is readable and its ``layer`` states no
+    ``RESISTANCE RPERSQ`` (an unreadable LEF is not this check's to report).
+
+    Moved here from ``place_and_route.py`` (issue #11291, that file's size
+    ratchet) beside the other tech-LEF layer readers; that module still
+    imports it under its historical ``_layer_has_rc`` name.
+    """
+    try:
+        header = read_lef_header(tech_lef)
+    except Exception:
+        return True
+    for entry in header["layers"]:
+        if entry["name"] == layer:
+            return entry["resistance_rpersq"] is not None
+    return True

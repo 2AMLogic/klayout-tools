@@ -55,7 +55,7 @@ from .place_and_route_layers import (
     _lowest_strap_above,
     _pdn_routing_stack,
 )
-from .place_and_route_macro_gaps import gap_probe_lines, pin_net_dump_lines
+from .place_and_route_macro_gaps import pin_net_dump_lines
 from .place_and_route_macro_halo import _filler_blockage_lines
 from .place_and_route_macro_halo import (
     _macro_blockage_lines as _macro_blockage_lines,
@@ -67,6 +67,7 @@ from .place_and_route_pin_access import PinAccessSettings
 from .place_and_route_power_supplies import global_connection_lines, supply_probe_lines
 from .place_and_route_preplaced_pins import place_pins_lines
 from .place_and_route_reports import detailed_route_lines, routing_completeness_lines
+from .place_and_route_route_overflow import floorplan_probes
 from .place_and_route_row_cut_halo import (
     _effective_row_cut_halo as _effective_row_cut_halo,
 )
@@ -749,8 +750,7 @@ def _stage_script_lines(
         lines += _metrics_report_lines(include_fmax=False, include_power=False)
         lines += clocks.timing_inventory_lines()
         lines += [f"write_db {_tcl_literal(checkpoint_out)}"]
-        # Issue #10486: the gap probe empties the design, so it follows the checkpoint.
-        return lines + gap_probe_lines(macros, route_layers, cell_library, library)
+        return lines + floorplan_probes(macros, route_layers, cell_library, library)
     assert checkpoint_in is not None  # every non-floorplan stage has a checkpoint
     # read_db restores the linked network before the clock constraints.
     lines = [

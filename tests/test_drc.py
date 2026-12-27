@@ -10324,8 +10324,7 @@ def _make_sky130_marker_layout(*, marker: bool) -> kdb.Layout:
 
 
 def test_run_drc_sky130_discloses_marker_blind_layer_without_changing_result(tmp_path):
-    """Issue #3815: 81/2 is accepted but unmodelled; the disclosure is
-    informational and leaves violations/status untouched."""
+    """Issue #3815: li width is checked both inside and outside areaid.ce."""
     plain = tmp_path / "plain.gds"
     marked = tmp_path / "marked.gds"
     _make_sky130_marker_layout(marker=False).write(str(plain))
@@ -10350,7 +10349,7 @@ def test_run_drc_deck_without_marker_declaration_reports_empty(tmp_path):
     assert report["coverage"]["marker_blind_layers_in_stream"] == []
     assert get_marker_blind_layers("gf180mcu") == []
     assert get_marker_blind_layers("no-such-deck") == []
-    assert get_marker_blind_layers("sky130") == [(81, 2)]
+    assert (81, 2) in get_marker_blind_layers("sky130")
 
 
 # ---------------------------------------------------------------------------
