@@ -124,8 +124,11 @@ klt drc --check <report.json> [<file>] [--rerun] [--format text|json]
   With `--check --rerun`, these flags select the PDK the fresh re-run
   resolves into `provenance.pdk` (issue #6986) — see "Full mode (`--rerun`)"
   below.
-- `--timeout-s` — wall-clock budget in seconds for the `klayout` subprocess
-  (`--engine klayout` only; default `300`).
+- `--timeout-s` — wall-clock budget in seconds for each `klayout` subprocess
+  (`--engine klayout` or `both` only; default `300` locally). Under
+  `--backend batch` a stated value reaches the runner unchanged, and an
+  unstated one is derived as 90% of `--batch-timeout-s` (issue #11420) — see
+  [Batch backend](#batch-backend) → "Timeout and ceiling".
 - `--allow-deck-errors` — accept a *partial* report from a deck run
   `klayout` itself reported an error for (`--engine klayout` only, issue
   #1941; ignored for `--engine curated`). Off by default: a non-zero
@@ -262,7 +265,7 @@ A `--engine klayout` run, with the native deck's own script globals:
 | `engine` | string | `--engine` (`"curated"` or `"klayout"`) |
 | `deck_file` | string | `--deck-file`. A leading `$PDK_ROOT/` or `${PDK_ROOT}/` is a token placed as the flag's is — against this request's `pdk_root` when given, else by the host order — and never joined onto the document's directory; any other value is a path resolved like every other field (see [Relative paths](#relative-paths)). |
 | `deck_vars` | object\<string, string\|number\|bool\> | repeatable `--deck-var NAME=VALUE`. JSON `true`/`3` are rendered as the strings `"true"`/`"3"`, so a deck flag can be written as a natural JSON boolean. A key containing `=` is rejected (the flag encoding cannot represent it). |
-| `timeout_s` | number | `--timeout-s` |
+| `timeout_s` | number | `--timeout-s` (`klayout` or `both`). Omitted: the local default `300`, or under `--backend batch` a budget derived from `--batch-timeout-s` (see [Batch backend](#batch-backend)). |
 | `allow_deck_errors` | boolean | `--allow-deck-errors` |
 | `allow_missing_host_tools` | boolean | `--allow-missing-host-tools` |
 | `min_klayout_version` | string | `--min-klayout-version` (dotted decimal, e.g. `"0.30.12"`) |
@@ -806,8 +809,24 @@ klt drc layout/top.gds --deck sky130 --pdk sky130A --format json \
   ceiling, its source and the largest admissible `--batch-timeout-s`. A bound
   equal to the ceiling is submitted, and the report's `job_ceiling.check`
   reads `enforce`. `klt extract` and `klt sim` keep warning by default.
-  `--timeout-s` keeps its local meaning (the klayout subprocess budget) on
-  the runner.
+- **The deck budget under batch** (issue #11420). `--timeout-s` / request
+  field `timeout_s` is the `klayout` subprocess budget on the runner exactly
+  as locally, and a stated value -- `300` included -- reaches the runner
+  unchanged. *Unstated*, under `--engine klayout` or `both`, it is not the
+  local 300 s default: the client derives it as 90% of `--batch-timeout-s`
+  (2700 s with the default) and puts that in the runner's `request.json`,
+  so a large layout is no longer cut off five minutes in -- after the
+  capacity wait and the Spot boot -- with advice naming a flag the
+  request-document form refuses. The remainder is the runner's own `klt drc`
+  work around the deck, so a slow deck meets its own actionable timeout
+  (`klayout did not complete within ...s`, naming `--timeout-s` and
+  `timeout_s`) before the job's `timeout` kills it. The derived budget bounds
+  *each* subprocess: `--repeat`, `--negative-control` and `engine: both` run
+  several, `--batch-timeout-s` still bounds them together, and a deck that
+  needs more than the derived budget -- or several that do -- should state
+  `timeout_s` explicitly, as before. The curated engine ignores the field:
+  unstated it is not sent, stated it is forwarded and ignored -- never a
+  refusal.
 - **A stopped run keeps what it finished** (issue #9786). A curated run
   that is killed part-way -- `--batch-timeout-s` expiring, or the fleet
   stopping the job -- still fails exactly as above, and additionally writes

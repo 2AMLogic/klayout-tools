@@ -21,7 +21,11 @@ runner-version preflight and the fleet-config / job-ceiling resolution are all
    ``output`` stays a caller-side copy of the collected report, and
    ``portable_paths`` (issue #9007) is applied to it on this host, never
    sent: the extracted tree has no repository, so only the caller can write
-   the repo-relative forms a local run does.
+   the repo-relative forms a local run does. One field is not forwarded as
+   the caller left it: with ``engine`` ``klayout`` or ``both`` and no
+   ``timeout_s`` stated, that budget is derived from ``--batch-timeout-s``
+   (:func:`derived_deck_timeout_s`, issue #11420) rather than left to the
+   runner's own local default.
 2. **What runs.** ``klt drc request.json`` on the runner under ``timeout``
    (``--batch-timeout-s``), with ``KLT_DRC_BACKEND=local`` so it cannot
    recurse. A deck pin (``expect_deck_hash``) is checked before it starts
@@ -80,6 +84,21 @@ SUPPORTED_BACKENDS = ("local", "batch")
 #: the batch overhead) fits the fleet's default 3600 s whole-job ceiling.
 DEFAULT_TIMEOUT_S = 3000.0
 
+#: The engines whose ``klayout`` subprocesses the request's ``timeout_s``
+#: bounds; the curated engine ignores the field.
+DECK_ENGINES = ("klayout", "both")
+
+#: The share of ``--batch-timeout-s`` that bounds each ``klayout`` subprocess
+#: when a batch request states no ``timeout_s`` (issue #11420). The parser's
+#: default is ``None``, never the local 300 s, so an unstated budget is known
+#: to be unstated here; the remainder is the runner's own ``klt drc`` work
+#: around the deck (hashing the upload, resolving the PDK, writing the
+#: report), so a slow deck meets its own actionable timeout before the job's
+#: opaque kill. It bounds *each* subprocess: ``repeat``, ``negative_control``
+#: and ``engine: both`` run several, and ``--batch-timeout-s`` still bounds
+#: them all together.
+DECK_TIMEOUT_SHARE = 0.9
+
 #: Request fields naming an input file: must be git-tracked under the root.
 INPUT_FILE_FIELDS = (
     "file",
@@ -126,6 +145,13 @@ def resolve_capacity_wait_s(flag: float | None, batch_spec: Any) -> float:
         raise DrcBatchError(
             str(exc).replace("request.batch", "--wait-for-capacity / batch")
         ) from exc
+
+
+def derived_deck_timeout_s(batch_timeout_s: float) -> float:
+    """Each ``klayout`` subprocess's budget for a request that states no
+    ``timeout_s``: :data:`DECK_TIMEOUT_SHARE` of ``--batch-timeout-s`` --
+    strictly below it, and following a non-default value."""
+    return batch_timeout_s * DECK_TIMEOUT_SHARE
 
 
 # --------------------------------------------------------------------------- #
@@ -201,6 +227,25 @@ def build_tarball(
     _batch_tree.write_request_tarball(
         tree, runner_request, path, filename=BATCH_REQUEST_FILENAME
     )
+
+
+def _with_deck_timeout(
+    runner_request: dict[str, Any], batch_timeout_s: float
+) -> dict[str, Any]:
+    """``runner_request`` with a ``timeout_s`` for the ``klayout`` engine
+    when the caller stated none (issue #11420): derived from
+    ``--batch-timeout-s``, instead of the runner's own local 300 s default --
+    which used to cut a large layout off five minutes in, after the capacity
+    wait. A stated value (``300`` included) and the curated engine, which
+    ignores the field, pass through unchanged."""
+    if runner_request.get("timeout_s") is not None:
+        return runner_request
+    if runner_request.get("engine") not in DECK_ENGINES:
+        return runner_request
+    return {
+        **runner_request,
+        "timeout_s": derived_deck_timeout_s(batch_timeout_s),
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -358,6 +403,7 @@ def run_drc_batch(
         include=batch_include,
         exclude=batch_exclude,
     )
+    runner_request = _with_deck_timeout(runner_request, timeout_s)
     config = _batch_common.resolve_batch_config(
         pdk, timeout_s, DrcBatchError, _NO_FALLBACK
     )
@@ -429,10 +475,13 @@ def run_drc_batch(
 __all__ = [
     "BACKEND_ENV",
     "DEFAULT_TIMEOUT_S",
+    "DECK_ENGINES",
+    "DECK_TIMEOUT_SHARE",
     "SUPPORTED_BACKENDS",
     "DrcBatchError",
     "build_job_spec",
     "build_tarball",
+    "derived_deck_timeout_s",
     "package",
     "resolve_backend",
     "resolve_capacity_wait_s",

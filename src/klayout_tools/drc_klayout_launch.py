@@ -122,9 +122,12 @@ def launch_klayout_deck(
             code=CODE_KLAYOUT_UNAVAILABLE,
         ) from exc
     except subprocess.TimeoutExpired as exc:
+        # Both spellings (issue #11420): with a request document -- the only
+        # form a batch job runs -- the flag is refused as mutually exclusive.
         raise DrcError(
             f"klayout did not complete within {timeout_s}s (raise "
-            "--timeout-s to allow more time)"
+            "--timeout-s, or timeout_s in the request document, to allow "
+            "more time)"
         ) from exc
 
 
