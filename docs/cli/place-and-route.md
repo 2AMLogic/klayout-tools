@@ -643,6 +643,72 @@ grades `power_connectivity.status: "match"` under `klt lvs`. The request,
 the comparison against the same run without the opt-in, and the commands
 are under "Reaching the die boundary" in "Power delivery" below.
 
+### `sg13cmos5l_stdcell` (issue #11310)
+
+IHP-Open-PDK's CMOS5L derivative (`ihp-sg13cmos5l`, the CMOS-only 5-metal
+SG13G2 sibling: `Metal1`..`Metal4` + `TopMetal1`, no `Metal5`/`TopMetal2`)
+ships a `sg13cmos5l_stdcell` library whose LibreLane platform config mirrors
+`sg13g2_stdcell`'s field for field, so it now carries the same built-in
+tables and its own `"sg13cmos5l"` PDN preset. Every value was read from
+IHP-Open-PDK **v.0.4.0** (release `266cbed6`, 2026-11-19, the first release
+carrying `ihp-sg13cmos5l/`): `libs.tech/librelane/config.tcl`,
+`libs.tech/librelane/sg13cmos5l_stdcell/config.tcl`,
+`libs.ref/sg13cmos5l_stdcell/lef/sg13cmos5l_stdcell.lef` and
+`lef/sg13cmos5l_tech.lef`.
+
+| Table | Value | Source |
+| --- | --- | --- |
+| `_POWER_PIN_PATTERNS` | `^VDD$` power, `^VSS$` ground (both primary) | `SCL_POWER_PINS "VDD"` / `SCL_GROUND_PINS "VSS"`; all 84 LEF macros carry only `VDD` (`USE POWER`) / `VSS` (`USE GROUND`) |
+| `_NO_TAPCELL_LIBRARIES` | listed (no `tapcell` line) | `sg13cmos5l_stdcell/config.tcl`: *"There are no endcap and welltie cells in ihp-sg13cmos5l"*; `FP_TAPCELL_DIST 0`; no tap/endcap-shaped `MACRO` in the LEF |
+| `_FILLER_CELLS` | `sg13cmos5l_decap_4`, `sg13cmos5l_decap_8`, `sg13cmos5l_fill_1`, `sg13cmos5l_fill_2` | `DECAP_CELLS "sg13cmos5l_decap_*"` (the LEF declares `_4` and `_8`) and `FILL_CELLS "sg13cmos5l_fill_1 sg13cmos5l_fill_2"`; LibreLane 3.0.0's `scripts/openroad/fill.tcl` passes both to one `filler_placement` call |
+| `_CTS_BUFFER_CELLS` | `sg13cmos5l_buf_16` | `CTS_ROOT_BUFFER "sg13cmos5l_buf_16"`; `MACRO sg13cmos5l_buf_16` in the LEF |
+| `_ANTENNA_DIODE_CELLS` | `sg13cmos5l_antennanp`, pin `A` | `DIODE_CELL "sg13cmos5l_antennanp/A"`; the LEF's only `CLASS CORE ANTENNACELL` macro |
+| `_ROUTING_LAYER_RANGE` | `Metal2-TopMetal1` | `RT_MIN_LAYER "Metal2"` / `RT_MAX_LAYER "TopMetal1"` |
+| `_ROUTING_LAYER_STACK` | `Metal1`..`Metal4`, `TopMetal1` | `sg13cmos5l_tech.lef`: five `TYPE ROUTING` layers; its header states `# Removed: Via4, Metal5, TopVia2, TopMetal2` |
+| `_EXTRACT_DECK_FOR_CELL_LIBRARY` | `sg13cmos5l` | the curated `sg13cmos5l` deck family |
+
+Like `sg13g2_stdcell`, it gets no `_ROW_RAIL_STRAP` entry: the signal range
+starts on `Metal2`, one layer above the `Metal1` row rail, so the router
+never shares a layer with the rail (issue #1442).
+
+**Live verification (2026-12-27).** `openroad 26Q3-1510-g6cb3f2b704` against
+a sparse fetch of IHP-Open-PDK v.0.4.0 (`--pdk-root` at a tree holding
+`ihp-sg13cmos5l/`), on a hand-mapped 35-cell `sg13cmos5l_stdcell` block
+(8 registered and/xor/or bits plus a reduction-or, 27 ports, no constants —
+`tests/test_place_and_route_sg13cmos5l_live.py::_probe_netlist`),
+`"power": {"preset": "sg13cmos5l"}` and **no** `request.library` block,
+`site: "CoreSite"`, `io.layer_h`/`layer_v` `Metal3`/`Metal2`, `seed: 1`,
+10 ns clock, `utilization_pct: 38`, `core_margin_um: 4.0`:
+
+- `status: "ok"`, `stage_reached: "route"`, `route_drc_violation_count: 0`,
+  `antenna_violation_count: 0`, `warnings: []`, 126 placed components over
+  a 2656.4 µm² die (1633.0 µm² core), 1268 µm routed wirelength, and the
+  merged GDS resolving `sg13cmos5l.map` (`layer_map.resolution: "family"`).
+- `power.placed.status: "complete"`, `missing: []`: **0 tapcells, 0
+  endcaps**, 88 fillers (47 `decap_8`, 15 `decap_4`, 13 `fill_2`, 13
+  `fill_1`), and `VDD`/`VSS` `SPECIALNETS` each carrying
+  followpin segments on `Metal1`, stripes and vias spanning `Metal1`,
+  `Metal2`, `Metal3`, `Metal4`, `TopMetal1` -- the non-adjacent
+  `add_pdn_connect -layers {Metal1 Metal4}` built the full via stack, as
+  it does for `"sg13g2"`.
+- `klt drc --deck sg13cmos5l` over the merged GDS: `status: "clean"`,
+  `violation_count: 0` -- 39 rules checked, including `metal4.*`,
+  `topvia1.*` and `topmetal1.*` on the PDN strap layers.
+- `klt lvs`: `status: "match"`, `error_count: 0`, comparing
+  `klt extract --abstract-cells 'sg13cmos5l_*' --abstract-cell-lef
+  <sg13cmos5l_stdcell.lef> --def-net-names` against the run's own
+  `verilog_path` as `reference.form: "gate-level-verilog"` with
+  `"library": "sg13cmos5l_stdcell"` (the two decap and two filler masters
+  pruned as power-only, 27 top-level pins anchored).
+
+The run reported `timing_status: "unconstrained"` because this fixture has
+no register-to-register path and states no IO delays; its clock reaches all
+8 registers (`clock_roots: [{port: "clk", clocked_registers: 8}]`,
+`unclocked_registers: 0`). Automated as
+`tests/test_place_and_route_sg13cmos5l_live.py::test_integration_real_openroad_preset_pdn_sg13cmos5l`,
+behind the same `_find_real_ihp_pnr_variant()` gate as `sg13g2_stdcell`
+(skipped, never failed, without both halves of the toolchain).
+
 ### Hard macro with `post_route_spef` (issue #9312)
 
 Run 2026-12-07 with OpenROAD `26Q3-1510-g6cb3f2b704` (the pinned
@@ -5992,8 +6058,8 @@ at the end of the `"floorplan"` stage (immediately after
    this command already knows (sourced the same verified-not-guessed way as
    the CTS buffer/routing-layer-range/antenna-diode tables, each cited next to its definition in `place_and_route.py`). **Omitted entirely** for a
    standard-cell library that verifiably ships no tap or endcap cells at
-   all (`_NO_TAPCELL_LIBRARIES`; `sg13g2_stdcell` is its only member — see
-   below); steps 2–5 are unchanged for it. The same call cuts the rows
+   all (`_NO_TAPCELL_LIBRARIES`; `sg13g2_stdcell` and `sg13cmos5l_stdcell`
+   are its members — see below); steps 2–5 are unchanged for it. The same call cuts the rows
    around every `macros[]` instance and places the end caps; its row-cut
    halo is `library.tapcell.row_cut_halo` (issue #10203, see "Row cut
    around a hard macro" below).
@@ -6292,6 +6358,31 @@ tables. Declare `null` for a library documented to ship no tap cells, or
 supply a named master and distance to place them. Omitting the field uses
 the built-in default, including SG13G2's tapless declaration. A powered
 request for an unknown library must supply the declaration for preflight.
+
+`sg13cmos5l_stdcell` (issue #11310) is the second member of
+`_NO_TAPCELL_LIBRARIES`, on the same two citations at IHP-Open-PDK v.0.4.0:
+its own `sg13cmos5l_stdcell/config.tcl` says *"There are no endcap and
+welltie cells in ihp-sg13cmos5l"*, and the sibling `config.tcl` sets
+`FP_TAPCELL_DIST 0`. Its PDN differs from `sg13g2_stdcell`'s because the
+stack does — the config's own header reads `# CMOS5L: M1-M4-TM1 (no Metal5,
+no TopMetal2)`:
+
+```tcl
+set ::env(FP_PDN_RAIL_LAYER) Metal1          ;# + FP_PDN_RAIL_OFFSET 0
+set ::env(FP_PDN_VERTICAL_LAYER) Metal4
+set ::env(FP_PDN_HORIZONTAL_LAYER) TopMetal1
+set ::env(FP_PDN_VWIDTH) 1.0   ;# FP_PDN_VSPACING 2.0  FP_PDN_VPITCH 50.0  FP_PDN_VOFFSET 10.0
+set ::env(FP_PDN_HWIDTH) 2.0   ;# FP_PDN_HSPACING 4.0  FP_PDN_HPITCH 50.0  FP_PDN_HOFFSET 10.0
+set ::env(FP_PDN_RAIL_WIDTH) 0.44             ;# sg13cmos5l_stdcell/config.tcl
+```
+
+`Metal4` is `DIRECTION VERTICAL` and `TopMetal1` `DIRECTION HORIZONTAL` in
+`sg13cmos5l_tech.lef`, matching those two roles, and neither layer leaves
+the five routing layers the stack declares. The recipe ships as
+`"power": {"preset": "sg13cmos5l"}` (see "Platform PDN presets" below) and
+was driven through a real `openroad` run to a clean `klt drc` and a
+`klt lvs` `match` — see the `sg13cmos5l_stdcell` entry under "Live
+verification" above.
 
 ### Reaching the die boundary: `straps[].extend_to_boundary` (issue #9946)
 
@@ -6936,7 +7027,8 @@ the fully-expanded grid is inspectable too.
 **Supported presets.** The three ORFS-derived recipes were transcribed from
 `The-OpenROAD-Project/OpenROAD-flow-scripts` @
 `95ebc50a258390f4c7896e5f04db743f62279c2d` (2026-09-19); `"sg13g2"` (issue
-#2447) comes from IHP-Open-PDK v0.3.0 instead, because IHP ships no ORFS
+#2447) and `"sg13cmos5l"` (issue #11310) come from IHP-Open-PDK instead —
+v0.3.0 and v.0.4.0 (`266cbed6`) respectively — because IHP ships no ORFS
 platform at all:
 
 | `preset` | `pdk.cell_library` | Upstream source | Straps (bottom→top) | Via-stack tuning |
@@ -6944,6 +7036,7 @@ platform at all:
 | `"gf180mcu_7t_6M"` | `gf180mcu_fd_sc_mcu7t5v0` | ORFS `flow/platforms/gf180/openROAD/pdn/pdn_grid_strategy_7t_6M.cfg` | `Metal1` w 0.600 / p 3.92 / off 0, followpins · `Metal4` w 4.480 / sp 0.56 / p 44.8 / off 22.4 · `Metal5` w 4.480 / p 89.6 / off 44.8 | `Metal1↔Metal4`: `max_columns 5`, `ongrid {Metal2 Metal3 Metal4}`; **no** `split_cuts` — a deliberate deviation from the ORFS cfg (issue #4301: its `-split_cuts {Metal3 0.128}` produced DRC-dirty vias under `klt drc --deck gf180mcu`). `Metal4↔Metal5`: none. |
 | `"gf180mcu_9t_6M"` | `gf180mcu_fd_sc_mcu9t5v0` | ORFS `flow/platforms/gf180/openROAD/pdn/pdn_grid_strategy_9t_6M.cfg` | `Metal1` w 0.900 / p 5.040 / off 0, followpins · `Metal4`/`Metal5` identical to the 7t row above | `Metal1↔Metal4`: `max_columns 5`, `ongrid {Metal2 Metal3 Metal4}`, **no** `split_cuts` — the same deliberate deviation from the ORFS cfg as the 7t row, measured DRC-dirty on this preset too (issue #4301). `Metal4↔Metal5`: none. |
 | `"sg13g2"` | `sg13g2_stdcell` | IHP-Open-PDK v0.3.0 `libs.tech/librelane/config.tcl` (+ `libs.tech/librelane/sg13g2_stdcell/config.tcl` for `PDN_RAIL_WIDTH`) | `Metal1` w 0.44 / **p 7.56 (derived — see below)** / off 0, followpins · `TopMetal1` w 2.2 / sp 4.0 / p 75.6 / off 13.6 · `TopMetal2` w 2.2 / sp 4.0 / p 75.6 / off 13.6 | none — that config names no via-stack tuning |
+| `"sg13cmos5l"` | `sg13cmos5l_stdcell` | IHP-Open-PDK v.0.4.0 `ihp-sg13cmos5l/libs.tech/librelane/config.tcl` (+ `.../sg13cmos5l_stdcell/config.tcl` for `FP_PDN_RAIL_WIDTH`); its header states the stack: `# CMOS5L: M1-M4-TM1 (no Metal5, no TopMetal2)` | `Metal1` w 0.44 / **p 7.56 (derived, as for `"sg13g2"`)** / off 0, followpins · `Metal4` w 1.0 / sp 2.0 / p 50.0 / off 10.0 · `TopMetal1` w 2.0 / sp 4.0 / p 50.0 / off 10.0 | none — that config names no via-stack tuning |
 | `"asap7sc7p5t"` | `asap7sc7p5t_28`, `asap7sc7p5t_rvt`, `asap7sc7p5t_28_R` | ORFS `flow/platforms/asap7/openRoad/pdn/grid_strategy-M1-M2-M5-M6.tcl` (M1/M2 rails verbatim; M5/M6 deviate, see below) | `M1`/`M2` w 0.018 / p 0.54 / off 0, followpins · `M5` w 0.216 / sp 0.312 / p 5.4 / off 0.312 · `M6` w 0.288 / sp 0.096 / p 5.376 / off 0.344 | `M2↔M5`: `max_columns 1`, `ongrid {M3 M4}`. `M5↔M6`: `max_columns 1`. |
 | `"sky130hd"` | `sky130_fd_sc_hd` | ORFS `flow/platforms/sky130hd/pdn.tcl` | `met1` w 0.48 / p 5.44 / off 0, followpins · `met4` w 1.600 / p 27.140 / off 13.570 · `met5` w 1.600 / p 27.200 / off 13.600 | none — that config's two `add_pdn_connect` lines carry no flags |
 
@@ -6970,6 +7063,8 @@ this check.
 | | `Metal5` (horizontal) | 94.08 µm (height) | height ≥ 94.08 µm |
 | `"sg13g2"` | `TopMetal1` (vertical) | 22.0 µm (width) | |
 | | `TopMetal2` (horizontal) | 22.0 µm (height) | width and height ≥ 22.0 µm |
+| `"sg13cmos5l"` | `Metal4` (vertical) | 14.0 µm (width) | |
+| | `TopMetal1` (horizontal) | 18.0 µm (height) | width ≥ 14.0 µm, height ≥ 18.0 µm |
 | `"asap7sc7p5t"` | `M5` (vertical) | 1.056 µm (width) | |
 | | `M6` (horizontal) | 1.016 µm (height) | width ≥ 1.056 µm, height ≥ 1.016 µm |
 | `"sky130hd"` | `met4` (vertical) | 28.74 µm (width) | |
@@ -6981,15 +7076,20 @@ at least this large, rather than `"utilization"`, whose derived core can fall
 below it and is then rejected up front. These values were produced by calling
 `strap_min_core_um` over `_PDN_PRESETS` (manufacturing grid 0.005 µm for
 `sky130hd` and both `gf180mcu_*` presets, read from the installed tech LEFs;
-`sg13g2` pins an explicit 4.0 µm `spacing_um`, so its value does not depend on
-the grid). Layer directions for `sky130hd` and `gf180mcu_*` were read from
-the tech LEFs; `sg13g2`'s from this document's `PDN_VERTICAL_LAYER
-TopMetal1` transcription, `TopMetal2` being its horizontal partner.
+`sg13g2` and `sg13cmos5l` pin explicit `spacing_um` values (4.0 and 2.0/4.0
+µm), so their values do not depend on the grid). Layer directions for
+`sky130hd` and `gf180mcu_*` were read from the tech LEFs; `sg13g2`'s from
+this document's `PDN_VERTICAL_LAYER TopMetal1` transcription, `TopMetal2`
+being its horizontal partner; `sg13cmos5l`'s from its own
+`sg13cmos5l_tech.lef` (`Metal4` `DIRECTION VERTICAL`, `TopMetal1`
+`DIRECTION HORIZONTAL`), which match its `FP_PDN_VERTICAL_LAYER`/
+`FP_PDN_HORIZONTAL_LAYER` roles.
 
-**One number in the `"sg13g2"` row is derived, not cited.** Every other
-value in the table above appears literally in the file its row names. The
-`Metal1` rail's pitch, 7.56, does not: IHP's LibreLane config states no rail
-pitch at all, because `-followpins` takes its placement from the standard-cell
+**One number in each IHP row (`"sg13g2"`, `"sg13cmos5l"`) is derived, not
+cited.** Every other value in the table above appears literally in the file
+its row names. The `Metal1` rail's pitch, 7.56, does not: IHP's LibreLane
+config states no rail pitch at all, because `-followpins` takes its placement
+from the standard-cell
 rows themselves. 7.56 is this repo's own derivation — 2× the 3.78 µm
 `CoreSite` row height, i.e. one VDD/VSS rail pair. The preset entry's own
 `source` string says so too, so a reader re-deriving the recipe from
