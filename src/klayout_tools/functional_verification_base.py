@@ -38,6 +38,24 @@ SDF_WRAPPER_DUT_INSTANCE = "klt_sdf_dut"
 #: elaboration root rather than dead code.
 SDF_BUILD_ARGS = ("-gspecify", "-ginterconnect", "-s", SDF_ANNOTATE_MODULE)
 
+
+def sdf_trailing_build_args(sdf: dict[str, Any] | None) -> list[str]:
+    """``iverilog`` flags that must follow the caller's ``build_args``.
+
+    Under ``entries: "interconnect"`` no ``IOPATH`` is left to override the
+    cell models' own ``specify`` path delays (issue #11383: gf180mcu's are
+    ``(1.0,1.0)`` per arc), so ``-gno-specify`` turns them off. The last
+    ``-g[no-]specify`` wins, hence the position. ``-ginterconnect`` keeps
+    ``$sdf_annotate`` and its net delays in force, and Icarus still copies
+    the delayed timing-check signals flip-flop models read (both verified
+    live on 13.0). No source is rewritten, so defines, includes and file
+    identity are those of any other run.
+    """
+    if sdf is not None and sdf["entries"] == "interconnect":
+        return ["-gno-specify"]
+    return []
+
+
 #: ``options.sdf.corner`` values, mapping 1:1 onto ``iverilog -T``. Corner
 #: selection is a *compile-time* flag for Icarus, not an ``$sdf_annotate``
 #: argument: Icarus ignores every argument past the second ("$sdf_annotate
@@ -61,11 +79,8 @@ DEFAULT_SDF_CORNER = "typ"
 #: carrying ``IOPATH`` entries kills the design even at a 10x-relaxed clock
 #: period -- an annotation-mechanism kill, not a timing outcome. With no
 #: ``IOPATH`` to override them, the cell models' own ``specify`` path delays
-#: would then be the only cell delay in force (issue #11383: gf180mcu's are
-#: ``(1.0,1.0)`` per arc), so the mode also compiles each ``request.sources``
-#: file carrying a non-zero one from a build-dir copy with them zeroed
-#: (:mod:`functional_verification_sdf_model_delays`) and reports what it did
-#: as ``environment.sdf.model_path_delays``.
+#: would then be the only cell delay in force, so the mode also turns those
+#: off (:func:`sdf_trailing_build_args`, issue #11383).
 SDF_ENTRIES_MODES = ("all", "interconnect")
 
 #: See :data:`SDF_ENTRIES_MODES`; the explicit default keeps the response's

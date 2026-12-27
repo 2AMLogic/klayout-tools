@@ -6,19 +6,16 @@ run (:func:`verify_sdf_diagnostics`) -- shared by the cocotb path
 path (``functional_verification_verilog_top``).
 
 Split out of those two modules (issue #8280, the #1909 SDF-split precedent).
-A leaf: it imports only ``functional_verification_base``, the
-``functional_verification_sdf*`` siblings and ``sdf_syntax``, never
-``functional_verification`` itself, so ``functional_verification_sdf_units`` imports
-:data:`_sdf_dropped_report` from here at top level instead of reaching back
+A leaf: it imports only ``functional_verification_base`` and the
+``functional_verification_sdf*`` siblings, never ``functional_verification``
+itself, so ``functional_verification_sdf_units`` imports
+:func:`_sdf_dropped_report` from here at top level instead of reaching back
 into ``functional_verification`` at the bottom of its file. The per-step
 rationale (which Icarus limitation each drop works around, measured live) is
 in the reason table :data:`SDF_BENIGN_DIAGNOSTIC_REASONS`, the ``#:``
 comments on the dropped-class constants, and ``functional_verification``'s
 module docstring; each drop is decided from the SDF text before Icarus parses
-it, so a dropped entry never emits a diagnostic at all. Issue #11383 added
-the ``entries: "interconnect"`` model-delay zeroing
-(:mod:`functional_verification_sdf_model_delays`) and the
-``interconnect_delays`` count of what the run annotated.
+it, so a dropped entry never emits a diagnostic at all.
 """
 
 from __future__ import annotations
@@ -49,7 +46,6 @@ from .functional_verification_sdf import (
     _drop_sdf_zero_delay_physical_only_interconnects,
     _parse_toplevel_parameters,
     _parse_toplevel_ports,
-    _read_sdf_text,
     _reject_sdf_escaped_divider_interconnects,
     _reject_sdf_mis_scoped_top_cell,
     _sdf_scope_reference,
@@ -70,7 +66,6 @@ from .functional_verification_sdf_internal_bus import (
     SDF_INTERNAL_BUS_NET_REASONS,
     _apply_sdf_internal_bus_net_drop,
 )
-from .functional_verification_sdf_model_delays import zero_model_path_delays
 from .functional_verification_sdf_rename import _apply_sdf_escaped_divider_rename
 from .functional_verification_sdf_steps import (
     SDF_BUS_PORT_SOURCE_DROPPED_CLASS,
@@ -85,7 +80,6 @@ from .functional_verification_sdf_steps import (
     _write_sdf_drop_step,
 )
 from .functional_verification_sdf_timingcheck import _reconcile_sdf_dropped
-from .sdf_syntax import interconnect_delay_counts
 
 #: A human-readable reason per dropped class, surfaced in
 #: ``environment.sdf.dropped`` (issue #1102) so a caller can explain *why* a
@@ -142,15 +136,10 @@ SDF_BENIGN_DIAGNOSTIC_REASONS: dict[str, str] = {
         "the SDF's own corner) IOPATH annotation on the sky130 "
         "specify-branch models kills the design in Icarus even at a "
         "10x-relaxed clock period, while INTERCONNECT-only annotation "
-        "simulates correctly (issue #2364) -- this mode makes that "
-        "configuration first-class and honestly reported instead of "
-        "hand-filtered. With no IOPATH left to override them, the cell "
-        "models' own specify path delays would otherwise stay in force "
-        "(issue #11383), so every request source carrying a non-zero one is "
-        "compiled from a build-dir copy with them set to zero; "
-        "environment.sdf.model_path_delays counts what was zeroed and "
-        "lists any model whose own path delays remain. A run that did not "
-        "select the mode never carries this class"
+        "simulates correctly (issue #2364). The build also passes "
+        "-gno-specify, so the cell models' own specify path delays do not "
+        "stand in for the removed entries (issue #11383). A run that did "
+        "not select the mode never carries this class"
     ),
     SDF_IFNONE_EDGE_MODPATH_DROPPED_CLASS: (
         "The cell's own Verilog model declares this arc only through "
@@ -342,23 +331,6 @@ def _write_annotation_shim(
     return sdf_paths, shim_path
 
 
-def _interconnect_delay_report(sdf_paths: list[str]) -> dict[str, int]:
-    """``environment.sdf.interconnect_delays`` (issue #11383): over the
-    files ``$sdf_annotate`` reads, how many ``INTERCONNECT`` entries there
-    are and how many carry a non-zero delay at any corner. An all-zero
-    population is timing-empty however many entries it has, and this is what
-    makes ``0 of N`` visible in the JSON. An unreadable file adds nothing:
-    the simulator reports that itself."""
-    total = non_zero = 0
-    for path in sdf_paths:
-        text = _read_sdf_text(path)
-        if text is not None:
-            entries, delays = interconnect_delay_counts(text)
-            total += entries
-            non_zero += delays
-    return {"total": total, "non_zero": non_zero}
-
-
 def prepare_sdf_annotation(
     sdf: dict[str, Any],
     *,
@@ -370,7 +342,6 @@ def prepare_sdf_annotation(
     output_dir: str,
     pre_dropped_counts: dict[str, int],
     pre_dropped_arcs: dict[str, list[dict[str, str]]],
-    include_dirs: list[str],
 ) -> _PreparedSdf:
     """Prepare an ``options.sdf`` run's annotation; the caller then builds
     with what comes back.
@@ -378,16 +349,12 @@ def prepare_sdf_annotation(
     ``engine_version`` is the probed Icarus version, resolved by the caller
     (``None`` when the probe found none -- the capability check of issue
     #1004 is a courtesy, not a gate). ``sdf`` is the resolved option dict,
-    mutated in place only by the #5769 attribution stash and the report
-    fields ``_sdf_annotation_report`` reads. ``sources`` are the request's
-    build sources; the #2897 escaped-divider rename, the #7534 concat
-    rewrite and the #11383 model-delay zeroing may replace some with
-    build-dir copies (the caller's files are untouched), and on the cocotb
-    path the transparent pass-through wrapper (issue #1056) and
-    ``$sdf_annotate`` shim are appended. ``include_dirs`` are the request's
-    include directories, which the #11383 pass searches to disclose a model
-    reached through `` `include ``. Every drop is recorded in place into
-    ``pre_dropped_counts`` / ``pre_dropped_arcs``.
+    mutated in place only by the #5769 attribution stash. ``sources`` are
+    the request's build sources; the #2897 escaped-divider rename and the
+    #7534 concat rewrite may replace some with build-dir copies (the
+    caller's files are untouched), and on the cocotb path the transparent
+    pass-through wrapper (issue #1056) and ``$sdf_annotate`` shim are appended.
+    Every drop is recorded in place into ``pre_dropped_counts`` / ``pre_dropped_arcs``.
 
     Each normalization step reads the file the previous one wrote (or the
     request's own SDF while nothing has matched) and is a no-op -- returning
@@ -422,12 +389,6 @@ def prepare_sdf_annotation(
             "klt_sdf_interconnect_only.sdf",
             SDF_IOPATH_DROPPED_CLASS,
             pre_dropped_counts,
-        )
-        # With every IOPATH gone, nothing overrides the cell models' own
-        # specify path delays (issue #11383): the mode is net-delay-only
-        # only once those are zeroed in build-dir copies of the sources.
-        sources, sdf["model_delays"] = zero_model_path_delays(
-            sources, output_dir, include_dirs
         )
     annotate_source_path = _write_sdf_drop_step(
         _drop_sdf_unsupported_edge_modpath_iopaths(annotate_source_path, sources),
@@ -484,10 +445,6 @@ def prepare_sdf_annotation(
     sdf_paths, shim_path = _write_annotation_shim(
         output_dir, verilog_tb, sdf, annotate_source_path, sdf_ports
     )
-    # Counted once the files `$sdf_annotate` reads are final: the drops
-    # above remove zero-delay entries into their own classes, so this is
-    # the population the run actually annotated.
-    sdf["interconnect_delays"] = _interconnect_delay_report(sdf_paths)
     sources, build_hdl_toplevel = _sdf_extend_sources(
         verilog_tb,
         sources,

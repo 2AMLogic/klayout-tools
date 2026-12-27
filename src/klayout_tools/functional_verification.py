@@ -240,6 +240,7 @@ from .functional_verification_base import (  # noqa: F401 - public re-exports
     SDF_WRAPPER_MODULE,
     FunctionalVerificationError,
     _InitialStateError,
+    sdf_trailing_build_args,
 )
 from .functional_verification_command import resolve_command, run_command
 from .functional_verification_from_synthesize import (  # noqa: F401
@@ -1795,8 +1796,7 @@ def run_functional_verification(
 
     # Add feature-specific flags first so the caller's build args compose last.
     build_args: list[str] = []
-    # The Verilog toplevel passed to `-s`/cocotb's `hdl_toplevel`: the real DUT
-    # unless `options.sdf` swaps in the generated wrapper (issue #1056).
+    # `-s`/cocotb toplevel: the DUT unless `options.sdf` wraps it (#1056).
     build_hdl_toplevel = hdl_toplevel
     # `environment.sdf.dropped` classes decided before the run (issue #2285).
     sdf_pre_dropped_counts: dict[str, int] = {}
@@ -1822,7 +1822,6 @@ def run_functional_verification(
             output_dir=output_dir,
             pre_dropped_counts=sdf_pre_dropped_counts,
             pre_dropped_arcs=sdf_pre_dropped_arcs,
-            include_dirs=includes,
         )
         sources = prepared.sources
         build_hdl_toplevel = prepared.build_hdl_toplevel
@@ -1854,7 +1853,7 @@ def run_functional_verification(
         )
         sources = [*sources, shim_path]
         build_args += ["-s", INITIAL_STATE_MODULE]
-    build_args += user_build_args
+    build_args += [*user_build_args, *sdf_trailing_build_args(sdf)]
     if sdf is not None:
         _check_sdf_time_units(
             sdf,

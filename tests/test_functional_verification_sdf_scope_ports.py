@@ -109,7 +109,6 @@ def _prepare(sdf: dict[str, str], sources: list[str], output_dir: Path):
         output_dir=str(output_dir),
         pre_dropped_counts=counts,
         pre_dropped_arcs={},
-        include_dirs=[],
     )
     annotated = "\n".join(
         Path(path).read_text(encoding="utf-8") for path in prepared.sdf_paths

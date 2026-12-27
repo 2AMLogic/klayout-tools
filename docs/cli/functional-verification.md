@@ -640,7 +640,6 @@ envelope — see [`docs/json-contract.md`](../json-contract.md)).
 | `klt_sdf_renamed.sdf` / `klt_sdf_renamed_sources/<n>/<file>` | Written only when the input SDF names an instance whose escaped identifier contains a hierarchy divider (a flattened `generate` array's `\g[0].sub.u1`; issue #2897). The SDF copy and a copy of each request source declaring such an instance, with each one renamed to a plain identifier; `environment.sdf.renamed` lists the renames. The caller's own files are untouched. |
 | `klt_sdf_timing_checks.v` / `klt_sdf_timing_checks.log` | Written only with `options.sdf.timing_checks: true`: the generated elaboration root holding one monitor per SDF `TIMINGCHECK` entry (issue #10915), and what the monitors logged during the runs — one `E` line per check at its first comparison, one `V` line per violation, a `RUN` line per `vvp` run — which `environment.sdf.timing_checks` is built from. |
 | `klt_sdf_output_concat_sources/<n>/<file>` | Written only when the SDF carries a nonzero `INTERCONNECT` onto a bit of a top-level output port the netlist drives through separate per-bit assigns (issue #7534). A copy of each request source declaring such a port, with those assigns replaced by the equivalent whole-vector `assign y = {bN,…,b0};`; an escaped-identifier right-hand side — the `\sub.block_any` spelling a flattening P&R writer emits for every hierarchical net name — qualifies as the same scalar (issue #7693), its concat element keeping the terminating space (`assign y = {\sub.b1 ,\sub.b0 };`). `environment.sdf.output_assign_rewritten` lists `{port, bits, file}` per rewritten port. The caller's own files are untouched, and shapes the rewrite cannot prove equivalent are never copied (the #6937 refusal fires instead). |
-| `klt_sdf_zeroed_model_delays/<n>/<file>` | Written only under `options.sdf.entries: "interconnect"`, for each request source whose `specify` blocks carry a non-zero module-path delay (issue #11383): a copy of that source with every such delay set to `0` and nothing else changed — `specparam` declarations, timing checks and the rest of the file are byte-identical — compiled in place of the original so the mode is net-delay-only on libraries whose models carry placeholder delays (the gf180mcu models give every arc `(A1 => Z) = (1.0,1.0);`). `environment.sdf.model_path_delays` counts what was zeroed and lists any model whose own path delays remain. The caller's own files and the PDK are untouched. |
 | `sim_build_icarus/<hdl_toplevel>.fst` (Icarus) or `dump.vcd` (Verilator) | The waveform trace, on `options.trace: true` runs only (Epic #1585 Phase 3, issue #1845) — location and format are cocotb's own per-engine convention, not a request choice: Icarus writes into `sim_build_icarus/`, Verilator writes directly into `.klt/functional-verification/`. Echoed by path/format/size in the response's `trace` field. Copy its `path` and `format` into a [wave-build request](wave.md) to query it. |
 
 Each artifact's `sha256` — `environment.results_xml`, `environment.test_log`,
@@ -1012,7 +1011,9 @@ gains `-gspecify -ginterconnect -s klt_sdf_annotate -T <corner>` plus a second
 wrapper) — `-gspecify`/`-ginterconnect` are both mandatory (without
 `-gspecify`, Icarus discards the annotation call itself and runs at zero
 delay; without `-ginterconnect`, every `INTERCONNECT` entry — which is exactly
-what a post-route SDF carries — fails at run time).
+what a post-route SDF carries — fails at run time). `entries:
+"interconnect"` also appends `-gno-specify`, after `options.build_args` (see
+"Net-delay back-annotation only" below).
 
 **Not with `request.parameters`.** cocotb's own Icarus parameter-override
 syntax is always `-P<hdl_toplevel>.<name>=<value>`; once `hdl_toplevel`
@@ -1736,11 +1737,10 @@ things, in order:
    arcs; each listed arc still carries the unconditional `IOPATH` delay of the
    same `CELL`, because a conditional arc with none is refused before the
    build instead (issue #9513, see the class table). Under `entries:
-   "interconnect"` the `iopath_interconnect_only` class means the cell arcs
-   ran with no module-path delay of their own only when
-   `model_path_delays.remaining` is empty (issue #11383, below); with
+   "interconnect"` the `iopath_interconnect_only` class also means the cell
+   arcs ran with no `specify` path delay at all (issue #11383, below); with
    `interconnect_delays.non_zero` at `0` the run applied no net delay
-   either, and its verdict is the zero-delay verdict. A genuinely failed
+   either. A genuinely failed
    annotation exits 1 with the offending transcript line. `klt signoff`
    does not grade this distinction by default — item 7 takes
    `annotated: true` alone — but an evidence entry that sets
@@ -1814,56 +1814,28 @@ artifact, `.klt/functional-verification/klt_sdf_interconnect_only.sdf`,
 while `environment.sdf.file` keeps naming the caller's own SDF (as its
 envelope, #5784).
 
-**The models' own path delays are zeroed** (issue #11383). Dropping every
+**The models' own path delays are off** (issue #11383). Dropping every
 `IOPATH` leaves nothing to override the placeholder delays a cell library's
 Verilog models carry in their own `specify` blocks, and those placeholders
 are not zero everywhere: sky130's arcs are `(0:0:0,0:0:0)`, but the
 gf180mcu timing models give every arc `(A1 => Z) = (1.0,1.0);` and declare
-no `` `timescale ``, so before this change an interconnect-only run on that
-library simulated one compile-default unit of delay per cell arc — 2 ns
-through two buffers — while its report described a net-delay-only
-annotation and `dropped` named only `iopath_interconnect_only`. Measured on
-Icarus 13.0: two `gf180mcu_fd_sc_mcu7t5v0__buf_1` in series with an
-all-zero `INTERCONNECT` switched 2.000 ns after the input, and at the
-input's own time once the two placeholders were zeroed. So under
-`entries: "interconnect"` the verb now compiles each `request.sources` file
-whose `specify` blocks carry a non-zero module-path delay from a
-build-dir copy (`klt_sdf_zeroed_model_delays/<n>/<file>`) with every such
-delay set to `0`; the caller's files and the PDK are never written, and
-`entries: "all"` and runs without `options.sdf` compile the caller's own
-model exactly as before. Only the right-hand side of a module-path
-assignment changes — `specparam` declarations, the `$setup`/`$hold`/…
-timing checks and everything outside a `specify` block are byte-identical —
-so the mode now means what it says on every library: cell arcs add no
-delay, and the `INTERCONNECT` entries are the whole of the simulated
-timing. `environment.sdf.model_path_delays` reports what happened:
-
-```json
-"model_path_delays": {
-  "zeroed_path_delays": 2,
-  "zeroed_sources": 1,
-  "remaining": []
-}
-```
-
-`zeroed_path_delays` counts the module-path delays set to zero and
-`zeroed_sources` the source files compiled from a copy. `remaining` is the
-disclosure that unannotated model path delays remain in force: one
-`{path, scope, sha256, name, reason}` per file whose own non-zero
-`specify` delays the simulator still applied. It lists a file the pass
-could not read whole — a `case`-form state-dependent path, a preprocessor
-conditional inside a delay operand, a path statement with no assignment
-(`reason` says which) — because the rewrite is all-or-nothing per file
-rather than a guess, and a model reached through `` `include `` (resolved
-through `request.includes`, as Icarus resolves it) whose own path delays
-are non-zero (`reason` is ``reached through `include` ``), because the pass
-rewrites `request.sources` entries and not what they include. `name` is the
-file's base name, kept beside the envelope because a model outside the
-report's repo has a `null` envelope `path`. An empty `remaining` means no
-cell arc compiled from `request.sources` added a path delay of its own;
-split a model the pass cannot rewrite out of the run (or list its cell file
-directly in `request.sources`) to get there. The key is present only under
-`entries: "interconnect"`.
+no `` `timescale ``, so an interconnect-only run on that library simulated
+one compile-default unit of delay per cell arc — 2 ns through two buffers —
+while its report described a net-delay-only annotation. Under `entries:
+"interconnect"` the build therefore adds `-gno-specify`, **after**
+`options.build_args`, so that no caller flag turns `specify` blocks back on:
+no cell arc adds a delay, however its path is written (a literal, a macro,
+an `` `include ``, an expression), and the `INTERCONNECT` entries are the
+whole of the SDF timing. `-ginterconnect` keeps `$sdf_annotate` and those
+net delays in force. No source is rewritten or copied, so per-file
+`source_defines` and include resolution are those of any other run, and
+neither the caller's files nor the PDK are written. Delays written outside
+`specify` blocks (`assign #1`, gate delays, a `specparam` used by one) are
+ordinary Verilog and still apply. Icarus still copies the delayed
+timing-check signals that flip-flop models read (the `$setuphold`
+`D_delayed`/`CLK_delayed` arguments), so those models keep capturing
+(measured on Icarus 13.0 with the sky130 and gf180mcu flip-flops).
+`entries: "all"` and runs without `options.sdf` compile as before.
 
 **How many net delays carried a delay** (issue #11383). `klt
 place-and-route`'s `post_route_spef` pass models every net as one lumped
@@ -1957,7 +1929,7 @@ the run and identify the affected cell arcs in `arcs`.
 | `zero_delay_physical_only_interconnect` | SDF-text normalization (issue #2363) | An `INTERCONNECT` entry from a bit-selected top-level input port onto a physical-only instance was removed before annotation. Icarus can annotate only the last-declared load on the port bit's net. Zero delay at every corner makes the removal timing-neutral even when the physical-only instance is that load. |
 | `zero_delay_bus_port_source_interconnect` | SDF-text normalization (issue #2984) | An `INTERCONNECT` entry whose source is a bit-selected top-level **input** port (`ui_in[3] u1.A`), whatever its destination, carrying zero delay at every corner, was removed before annotation because Icarus can fail to insert an intermodpath from such a source (`Could not find intermodpath!`). Entries the `zero_delay_physical_only_interconnect` pass already removed are not counted again. A non-zero entry of the same shape is left in place and still fails the run. |
 | `zero_delay_internal_bus_net_interconnect` | SDF-text normalization (issue #6075) | An `INTERCONNECT` entry running across a bit-select of an **internal** wire — both endpoints ordinary instance pins whose parsed netlist connections resolve to the same bit-select of a wire that is not a top-level port — carrying zero delay at every corner, was removed before annotation. Measured live on Icarus 13.0: Icarus inserts **no** intermodpath for *every* entry on such a net (0-of-N at any fanout, unlike a port bit's last-declared-survivor rule), and the entry text is byte-identical to an entry on a scalar net that annotates cleanly, so the decision is made from the same gate-level parse the run already compiles, not from the SDF text. A non-zero entry on the identical net is left in place and still fails the run. |
-| `iopath_interconnect_only` | Requested mode (issue #2364) | The request selected `options.sdf.entries: "interconnect"`, so every non-`INTERCONNECT` delay entry — on a real `write_sdf` output, the `IOPATH` module-path delays — was removed before annotation and counted here. Only ever present on a run that selected the mode. Because that leaves the cell models' own `specify` placeholders as the only cell delay in force, the same mode compiles each `request.sources` file carrying a non-zero one from a build-dir copy with them zeroed (issue #11383); `model_path_delays` reports what was zeroed and what remains. |
+| `iopath_interconnect_only` | Requested mode (issue #2364) | The request selected `options.sdf.entries: "interconnect"`, so every non-`INTERCONNECT` delay entry — on a real `write_sdf` output, the `IOPATH` module-path delays — was removed before annotation and counted here. Only ever present on a run that selected the mode. So that the cell models' own `specify` placeholders do not stand in for them, the same mode builds with `-gno-specify` (issue #11383). |
 | `iopath_ifnone_edge_modpath` | SDF-text normalization (issue #2885) | An `IOPATH` entry onto a cell arc whose only module paths in the cell's own Verilog model are `ifnone` + edge-sensitive (gf180mcu XOR/XNOR/MUX-select/half-adder-sum arcs) was removed before annotation, because Icarus discards those paths at elaboration and no `IOPATH` can match them. Carries an additional `arcs` list — `{celltype, from, to}` per distinct dropped arc, sorted — naming every arc that ran with no module-path delay. |
 | `iopath_bus_bit_modpath` | SDF-text normalization (issue #2958) | A bit-selected `IOPATH` entry (`IOPATH A_CLK A_DOUT[0]`) onto a bus output that the cell's own Verilog model reaches only through a whole-vector module path (a hard macro's `(A_CLK *> A_DOUT)`) was removed before annotation, because Icarus registers no per-bit modpath. Carries an additional `arcs` list — `{celltype, from, to}` per distinct dropped arc (`to` is the bus, bit-select dropped), sorted. |
 | `iopath_cond_expression` | SDF-text normalization (issue #5296) | `count` is the number of `COND`-wrapped `IOPATH` entries removed before annotation. The `reason` explains that Icarus's SDF parser rejects operator expressions such as `~D` with `Invalid/malformed COND`, which aborts annotation. `arcs` lists distinct `{celltype, from, to}` objects sorted by those fields. This pass keeps unconditional `IOPATH` entries and leaves the simple conditions such as `COND D` or `COND D==1'b1`, and `CONDELSE`, in place (counted as `iopath_cond_unsupported`, issue #9917). The run omits the state-dependent SDF delays from the removed entries. **Refusal (issue #9513, extended by #9917):** an arc is covered only when the same `CELL` (one instance) holds a bare, unconditional `IOPATH` with delay operands on the same `from`/`to`, compared with the edge qualifier and bit-select removed. If any delay-bearing conditional entry has no such twin, the arc would simulate at zero delay in a run reported as annotated, so the verb refuses before building (exit 1, the standard error envelope). `error.sdf.dropped` then carries, per conditional class, `count` (the twinless entries only), `reason` and `arcs` (only the twinless `{celltype, from, to}` arcs, sorted), beside the accounting of the earlier pre-annotation steps. A twin in another instance of the same cell type does not count, nor does one an earlier pass removed (`iopath_ifnone_edge_modpath`, `iopath_bus_bit_modpath`). A bare `IOPATH` with no delay operands is not a twin either (issue #9644): the `iopath_empty_delay` pass removes it too, so it supplies no delay, and an arc with no other bare entry is refused; a conditional entry with no delay operands is not refused for, since it carries none. There is no option to waive the refusal; add an unconditional `IOPATH` with delay operands to the SDF. |
@@ -2619,7 +2591,7 @@ finding in a serialized report.
 | `trace` | object \| null | `null` unless `options.trace: true` (Epic #1585 Phase 3, issue #1845); otherwise `path` (absolute), `format` (`"vcd"` or `"fst"` — resolved from which engine ran, never a request choice), and `size_bytes`. Copy `path` and `format` into the [wave-build request](wave.md). `options.trace: true` with no waveform file produced by the run is exit 1, not a silent `null` (indistinguishable from "not requested" otherwise). |
 | `provenance` | object | The shared [`provenance`](../json-contract.md) block (issue #5550): `klt_version`/`klt_git_commit`/`klt_reinstall_spec`/`klayout_version`, with `deck` always `null` (this verb resolves no deck) and `pdk` `null` unless a `pdk` input was given (issue #9591) — then it names the install the cell models resolved from, as `klt drc` does; see "Gate-level cell models: `request.pdk`". `input.content_hash` digests the RTL `request.sources` as resolved **before** the SDF/initial-state shims, escaped-divider renames, and scoped-define wrappers are substituted, under the `source` role and the same content-only combined scheme `klt synthesize`/`klt equiv` use — so the digest is byte-identical for the same RTL contents under a different checkout path or `-o` directory, excludes the cocotb testbench, the SDF file, `options.initial_state.netlist`, and every generated wrapper written into `output_dir`, and a `klt signoff` manifest can bind an FV citation to the very sources a cited synthesis run checked. A run whose sources cannot all be hashed records `content_hash: null`, never a crash. An `options.from_synthesize` run records `input: null` instead: its design input is the synthesized netlist, already pinned by the `from_synthesize.netlist_sha256` block. |
 | `from_synthesize` | object | Additive (issue #5684); present only when `options.from_synthesize` was used: the report and netlist `{path, scope}` envelopes, the verified `netlist_sha256`, and the `hash_check` entry (`{field, expected, actual, match}`, always `match: true` here — a mismatch is exit 1 before any build). |
-| `environment` | object | Reproducibility block: `engine`, `engine_version` (the simulator's own version token, `null` if unresolvable), `tools` (issue #4473; additive) — one `{name, path, version, sha256}` per `request.requires_tools` entry as resolved (`version` is the first non-empty line of the version probe — `--version`, or `-V` for `iverilog`, e.g. `Icarus Verilog version 13.0 (stable) (v13_0)` — `null` if it printed nothing; `[]` when the field is omitted), `cocotb_version`, `results_xml` — the `{path, scope}` envelope of the raw evidence this report was derived from, so a stored verdict can be re-checked against it — `test_log` and `build_log` (issue #3013), the envelopes of the simulator/cocotb console transcript and the build transcript the run wrote (paths only, never inlined; see [`docs/json-contract.md`](../json-contract.md); `--format text` prints `test_log:` and, on a failed run, its tail) — and `random_seed` (the effective seed cocotb used, `null` only if `results.xml` lacked the property; see "Reproducibility: `random_seed`"), plus `parameters` (issue #5697; additive) — the resolved `request.parameters` map the run elaborated with, `{}` when absent, so a stored envelope states which parameterization it is evidence for, plus `plusargs` (issue #6906; additive) — `testbench.plusargs` as given (`[]` when absent; the same echo the Verilog-bench path reports), plus `initial_state` (issue #2998; additive) — `null` unless `options.initial_state` was requested, else the echo described in "Gate-level power-up state" (`mode`, effective `seeds`, `netlist` as its `{path, scope, sha256}` envelope (#5784), `clock`, `state_elements`, `d_nets`, per-seed `runs`) — plus `sdf` (issue #1002) — `null` on an ordinary run, an object on an SDF-annotated one, so an annotated verdict is never mistakable for a zero-delay one from the JSON alone: `file` as its `{path, scope, sha256}` envelope (#5784), `corner`, `annotated: true`, plus `partial` and `dropped` (issue #1102) — `partial` is `true` whenever `dropped` is nonempty. `dropped` maps each counted class to `{count, reason}` and includes `arcs` for classes that record affected cell arcs, including `iopath_cond_expression` (issue #5296) and `iopath_cond_unsupported` (issue #9917). The `sdf` object also carries `renamed` (issue #2897, additive, present only when non-empty) — `[{from, to}]`, each escaped-divider instance renamed to a plain identifier for annotation — and `output_assign_rewritten` (issue #7534, additive, present only when non-empty) — `[{port, bits, file}]` per top-level output port whose separate per-bit assigns were replaced by the whole-vector concat in a build-dir copy, `bits` counting the folded bits and `file` the copy's `{path, scope, sha256}` envelope; it never sets `partial` and adds no `dropped` class (no timing is discarded). `timescale` and `time_unit` (issue #7983, additive) record the pre-build time-unit check's outcome — the SDF file's own `TIMESCALE` unit, and the HDL unit Icarus uses for the retained delays, which must be the same length of time for the run to have been built (`time_unit` is `null` when the SDF carries no delay entry). `interconnect_delays` (issue #11383, additive) — `{total, non_zero}` over the `INTERCONNECT` entries of the files `$sdf_annotate` reads: how many there are, and how many carry a non-zero delay at any corner, so an all-zero population — which makes `entries: "interconnect"` a zero-delay run — is visible as `0 of N`. `model_path_delays` (the same issue, additive; present only under `entries: "interconnect"`) — `{zeroed_path_delays, zeroed_sources, remaining}`: the mode compiles each `request.sources` file whose `specify` blocks carry a non-zero module-path delay from a build-dir copy with them zeroed, these count what was zeroed, and `remaining` lists `[{path, scope, sha256, name, reason}]` for every model whose own non-zero path delays the simulator still applied. See [SDF back-annotation](#sdf-back-annotation-optionssdf) for the class list and report shape. |
+| `environment` | object | Reproducibility block: `engine`, `engine_version` (the simulator's own version token, `null` if unresolvable), `tools` (issue #4473; additive) — one `{name, path, version, sha256}` per `request.requires_tools` entry as resolved (`version` is the first non-empty line of the version probe — `--version`, or `-V` for `iverilog`, e.g. `Icarus Verilog version 13.0 (stable) (v13_0)` — `null` if it printed nothing; `[]` when the field is omitted), `cocotb_version`, `results_xml` — the `{path, scope}` envelope of the raw evidence this report was derived from, so a stored verdict can be re-checked against it — `test_log` and `build_log` (issue #3013), the envelopes of the simulator/cocotb console transcript and the build transcript the run wrote (paths only, never inlined; see [`docs/json-contract.md`](../json-contract.md); `--format text` prints `test_log:` and, on a failed run, its tail) — and `random_seed` (the effective seed cocotb used, `null` only if `results.xml` lacked the property; see "Reproducibility: `random_seed`"), plus `parameters` (issue #5697; additive) — the resolved `request.parameters` map the run elaborated with, `{}` when absent, so a stored envelope states which parameterization it is evidence for, plus `plusargs` (issue #6906; additive) — `testbench.plusargs` as given (`[]` when absent; the same echo the Verilog-bench path reports), plus `initial_state` (issue #2998; additive) — `null` unless `options.initial_state` was requested, else the echo described in "Gate-level power-up state" (`mode`, effective `seeds`, `netlist` as its `{path, scope, sha256}` envelope (#5784), `clock`, `state_elements`, `d_nets`, per-seed `runs`) — plus `sdf` (issue #1002) — `null` on an ordinary run, an object on an SDF-annotated one, so an annotated verdict is never mistakable for a zero-delay one from the JSON alone: `file` as its `{path, scope, sha256}` envelope (#5784), `corner`, `annotated: true`, plus `partial` and `dropped` (issue #1102) — `partial` is `true` whenever `dropped` is nonempty. `dropped` maps each counted class to `{count, reason}` and includes `arcs` for classes that record affected cell arcs, including `iopath_cond_expression` (issue #5296) and `iopath_cond_unsupported` (issue #9917). The `sdf` object also carries `renamed` (issue #2897, additive, present only when non-empty) — `[{from, to}]`, each escaped-divider instance renamed to a plain identifier for annotation — and `output_assign_rewritten` (issue #7534, additive, present only when non-empty) — `[{port, bits, file}]` per top-level output port whose separate per-bit assigns were replaced by the whole-vector concat in a build-dir copy, `bits` counting the folded bits and `file` the copy's `{path, scope, sha256}` envelope; it never sets `partial` and adds no `dropped` class (no timing is discarded). `timescale` and `time_unit` (issue #7983, additive) record the pre-build time-unit check's outcome — the SDF file's own `TIMESCALE` unit, and the HDL unit Icarus uses for the retained delays, which must be the same length of time for the run to have been built (`time_unit` is `null` when the SDF carries no delay entry). `interconnect_delays` (issue #11383, additive) — `{total, non_zero}` over the `INTERCONNECT` entries of the files `$sdf_annotate` reads: how many there are, and how many carry a non-zero delay at any corner, so an all-zero population — which makes `entries: "interconnect"` a zero-delay run — is visible as `0 of N`. See [SDF back-annotation](#sdf-back-annotation-optionssdf) for the class list and report shape. |
 
 In cocotb failure messages, an absolute RTL input filename such as
 `/work/chip/rtl/gcd.v:17` appears as `rtl/gcd.v:17` when the request is in

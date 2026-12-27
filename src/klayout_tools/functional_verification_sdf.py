@@ -80,7 +80,7 @@ from .functional_verification_sdf_unit_syntax import (
     _sdf_timescale,
 )
 from .request_paths import resolve_request_path
-from .sdf_syntax import delay_is_zero
+from .sdf_syntax import delay_is_zero, mask_comments
 from .verilog_netlist import ParsedVerilogInstance
 
 
@@ -882,7 +882,8 @@ def _sdf_interconnect_is_zero_delay(entry_text: str) -> bool:
     head = _SDF_INTERCONNECT_HEAD_RE.match(entry_text)
     if head is None:
         return False
-    return delay_is_zero(entry_text[head.end() :])
+    # Masked whole, so a comment's words and digits never read as delays.
+    return delay_is_zero(mask_comments(entry_text)[head.end() :])
 
 
 def _sdf_interconnect_is_droppable(entry_text: str, alias_port_bits: set[str]) -> bool:

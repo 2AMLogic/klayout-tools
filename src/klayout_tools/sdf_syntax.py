@@ -7,6 +7,8 @@ import sys
 from collections.abc import Iterator
 from decimal import Decimal, InvalidOperation
 
+from ._text import read_text
+
 #: A time unit with its ``1``/``10``/``100`` multiplier, in any spacing or
 #: case, optionally followed by a precision: a Verilog `` `timescale ``
 #: argument, or an SDF header written ``(TIMESCALE 1ns/1ps)``.
@@ -62,13 +64,11 @@ def is_value_list(syntax: str, start: int, end: int) -> bool:
 
 def delay_is_zero(delay_text: str) -> bool:
     """Whether every number in ``delay_text`` -- the value lists of one SDF
-    delay entry -- is zero, whatever ``min:typ:max`` member or corner a
-    simulator would select. A value list that carries no number at all
-    annotates nothing and is zero by the same reasoning; one that names a
-    number through an identifier is not, since its value is not known here.
+    delay entry, comments already masked -- is zero, whatever
+    ``min:typ:max`` member or corner a simulator would select. A value list
+    that carries no number at all annotates nothing and is zero by the same
+    reasoning.
     """
-    if re.search(r"[A-Za-z_$`]", _NUMBER_RE.sub("", delay_text)):
-        return False
     return all(Decimal(value) == 0 for value in _NUMBER_RE.findall(delay_text))
 
 
@@ -113,6 +113,33 @@ def interconnect_delay_counts(text: str) -> tuple[int, int]:
                 if not delay_is_zero(syntax[first_value : entry_end - 1]):
                     non_zero += 1
     return total, non_zero
+
+
+def interconnect_delays(paths: list[str]) -> dict[str, int]:
+    """:func:`interconnect_delay_counts` summed over the files ``paths``, as
+    the ``{"total", "non_zero"}`` object both reports carry (issue #11383).
+    An all-zero population is timing-empty however many entries it has, and
+    this is what makes ``0 of N`` visible in the JSON. An unreadable file
+    adds nothing: the simulator reports that itself."""
+    total = non_zero = 0
+    for path in paths:
+        text = read_text(path)
+        if text is not None:
+            entries, delayed = interconnect_delay_counts(text)
+            total += entries
+            non_zero += delayed
+    return {"total": total, "non_zero": non_zero}
+
+
+def mask_comments(text: str) -> str:
+    """``text`` with each comment blanked and every other character, offsets
+    included, unchanged."""
+
+    def mask(match: re.Match[str]) -> str:
+        value = match.group()
+        return " " * len(value) if value.startswith("/") else value
+
+    return _SDF_LITERAL.sub(mask, text)
 
 
 def mask_syntax(text: str) -> str:

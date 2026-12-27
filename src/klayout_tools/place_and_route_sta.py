@@ -37,7 +37,6 @@ from ._paths import count_spef_nets_annotated, tcl_net_list
 from ._sta_multicycle import multicycle_lines
 from ._sta_request_diag import SPEF_SKIP_DRIVER_ONLY
 from ._tcl import tcl_literal as _tcl_literal
-from ._text import read_text
 from .place_and_route_base import (
     _HOLD_VIOLATIONS_BEGIN,
     _HOLD_VIOLATIONS_END,
@@ -69,8 +68,7 @@ from .place_and_route_script import (
 )
 from .place_and_route_spef_macros import abstract_cell_kwargs
 from .place_and_route_stage_output import _check_request_errors, _engine_error_message
-from .sdf_syntax import interconnect_delay_counts
-from .sdf_time_unit import deliver_prefixed as _deliver_sdf_unit
+from .sdf_time_unit import deliver_for_spef_sta as _deliver_sdf_unit
 
 
 def _write_stage_script(script: str, lines: list[str]) -> None:
@@ -478,29 +476,6 @@ def _def_pin_net_names(def_path: str) -> frozenset[str] | None:
 def_pin_names = _def_pin_net_names
 
 
-def _sdf_interconnect_fields(sdf_path: str | None) -> dict[str, Any]:
-    """``spef_sta.sdf_interconnect_delays`` (issue #11383): over the written
-    SDF, how many ``INTERCONNECT`` entries there are and how many carry a
-    non-zero delay at any corner -- ``{}`` when none was written.
-
-    This flow's SPEF models every net as one lumped capacitance reached
-    through zero ohms from each load pin, so the parasitics reach timing
-    through the ``IOPATH`` delays and ``write_sdf`` can emit an
-    ``INTERCONNECT`` population whose every ``min:typ:max`` triplet is zero.
-    A downstream ``klt functional-verification`` run with ``entries:
-    "interconnect"`` on such a file annotates no delay at all while its
-    report says ``annotated: true``; the count makes ``0 of N`` visible
-    before that run is launched.
-    """
-    if sdf_path is None:
-        return {}
-    text = read_text(sdf_path)
-    if text is None:
-        return {}
-    total, non_zero = interconnect_delay_counts(text)
-    return {"sdf_interconnect_delays": {"total": total, "non_zero": non_zero}}
-
-
 def _post_route_spef_metrics(
     *,
     output_dir: str,
@@ -552,12 +527,6 @@ def _post_route_spef_metrics(
             "annotation_complete": bool,
             "annotation_warning": str | None,
         }
-
-    plus ``sdf_interconnect_delays`` (issue #11383) when an SDF was written:
-    ``{"total": <INTERCONNECT entries>, "non_zero": <those carrying a
-    non-zero delay at any corner>}``, so an all-zero net-delay population --
-    what this flow's lumped SPEF produces -- is visible before a downstream
-    ``entries: "interconnect"`` run annotates nothing with it.
 
     ``write_sdf`` (``request.post_route_sdf``, #1002, survey §4.3): this
     session also writes its real routed delays as an IEEE-1497 SDF right
@@ -760,7 +729,6 @@ def _post_route_spef_metrics(
             )
 
         unit_fields = _deliver_sdf_unit(sdf_path, sdf_time_unit, PlaceAndRouteError)
-        interconnect_fields = _sdf_interconnect_fields(sdf_path)
         metrics = _read_stage_metrics(metrics_path, "route_spef_sta")
     setup_violation_count = count_violations(
         completed.stdout, _SETUP_VIOLATIONS_BEGIN, _SETUP_VIOLATIONS_END
@@ -810,7 +778,6 @@ def _post_route_spef_metrics(
         # `true`, mirroring `spef_path`'s own shape.
         "sdf_path": sdf_path,
         **unit_fields,
-        **interconnect_fields,
         "worst_slack_ns": round(worst_slack, 5) if worst_slack is not None else None,
         "total_negative_slack_ns": round(tns, 5) if tns is not None else None,
         # Issue #1865: whether `worst_slack_ns` is a measurement or OpenSTA's
