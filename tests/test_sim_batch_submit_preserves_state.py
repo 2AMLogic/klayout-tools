@@ -21,9 +21,65 @@ from test_sim_batch import _split_runner, _write_staged_models, job_id_of
 from test_sim_batch_async import _launch_dies_on
 from test_sim_batch_async_hosts import _cli_error, _cli_request
 from test_sim_batch_complete_resume import _complete_run
+from test_sim_batch_corner_recovery import setup_job
 from test_sim_batch_resume_attach_map import _fleet
 
 pytestmark = pytest.mark.usefixtures("bare_name_ngspice_resolution")
+
+
+@pytest.mark.parametrize("partial", [False, True], ids=["all-reused", "mixed"])
+@pytest.mark.parametrize("collect", ["attach", "resume"])
+def test_split_size_retry_recovers_the_results_of_each_uploaded_job(
+    tmp_path, monkeypatch, partial, collect
+):
+    fleet, request = setup_job(
+        tmp_path, monkeypatch, temps=(27, 30, 35, 40), keep=False
+    )
+    local = str(tmp_path / "client")
+    manifest = Path(local, sb.BATCH_SHARDS_FILENAME)
+    submit_job = sb.submit_job
+
+    def stop_after_first(*args, **kwargs):
+        if fleet.contracts:
+            raise sb.BatchError("stopped before second upload")
+        submit_job(*args, **kwargs)
+
+    def submit(split_size):
+        return sim.run_sim(
+            str(request),
+            artifacts_dir=local,
+            submit_only=True,
+            max_units_per_job=split_size,
+            max_concurrent_jobs=2,
+        )
+
+    with monkeypatch.context() as first:
+        if partial:
+            first.setattr(sb, "submit_job", stop_after_first)
+            with pytest.raises(SimError, match="stopped before second upload"):
+                submit(2)
+        else:
+            submit(2)
+    original_ids = [row["job_id"] for row in json.loads(manifest.read_text())["shards"]]
+    monkeypatch.setattr(
+        sb, "job_exists", lambda config, job, **kwargs: job in fleet.contracts
+    )
+
+    retried = submit(4)
+    assert [row["job_id"] for row in retried["shards"]] == original_ids
+    assert list(fleet.contracts) == original_ids
+    assert len(fleet.argvs_matching("launch", "--apply")) == 2
+
+    collection = (
+        {"attach_job_id": str(manifest)} if collect == "attach" else {"resume": True}
+    )
+    report = sim.run_sim(
+        str(request), artifacts_dir=local, max_units_per_job=4, **collection
+    )
+
+    assert [c["status"] for c in report["corners"]] == ["pass", "fail", "pass", "pass"]
+    assert list(fleet.contracts) == original_ids
+    assert len(fleet.argvs_matching("launch", "--apply")) == 2
 
 
 @pytest.mark.parametrize("refusal", ["cap", "staging"])

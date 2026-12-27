@@ -8,12 +8,12 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Callable
-from functools import partial
 from typing import Any
 
-from . import remote_transport, sim_batch, sim_batch_corner_recovery, sim_batch_receipt
+from . import remote_transport, sim_batch, sim_batch_receipt
+from ._digest import canonical_json_sha256, normalize_sha256
 from .sim_batch_contract_spec import BatchJobSpec
-from .sim_batch_corner_recovery import IDENTITY_ENV
+from .sim_batch_corner_recovery import IDENTITY_ENV, SUBMISSION_FIELD
 from .sim_batch_knobs import DEFAULT_BATCH_CAPACITY
 from .sim_batch_stale import _submitted_timeout_s
 from .sim_errors import SimError
@@ -55,6 +55,24 @@ def _settings(document: dict[str, Any]) -> dict[str, Any]:
     if first.startswith(f"export {IDENTITY_ENV}="):
         settings["cmd"] = rest
     return settings
+
+
+def _retain_submission(entry: dict[str, Any], cmd: object, spec: BatchJobSpec) -> None:
+    """Bind the verified staged deck and includes to the identity actually
+    given to this worker, so recovery can still check both after a retry."""
+    if SUBMISSION_FIELD in entry:
+        return
+    prefix = f"export {IDENTITY_ENV}="
+    first, _, _ = str(cmd).partition("\n")
+    if first.startswith(prefix) and (
+        identity := normalize_sha256(first[len(prefix) :])
+    ):
+        entry[SUBMISSION_FIELD] = {
+            "identity": identity,
+            "inputs_sha256": canonical_json_sha256(
+                sim_batch_receipt.submitted_digests(spec)
+            ),
+        }
 
 
 def verify_uploaded_contracts(
@@ -115,8 +133,4 @@ def verify_uploaded_contracts(
                 "distinct -o directory",
                 code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
             )
-        sim_batch_corner_recovery.retain_submission(
-            reusable[key],
-            contract.get("cmd"),
-            partial(sim_batch_receipt.submitted_digests, spec),
-        )
+        _retain_submission(reusable[key], contract.get("cmd"), spec)

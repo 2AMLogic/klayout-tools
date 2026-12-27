@@ -12,7 +12,7 @@ from typing import Any
 
 from . import _warn, sim_batch_observer
 from ._broken_pipe import print_diagnostic
-from ._digest import normalize_sha256, sha256_file_required
+from ._digest import canonical_json_sha256, normalize_sha256, sha256_file_required
 from ._jsonnum import is_finite_number, is_int
 from .sim_batch_contract import (
     BATCH_ARTIFACTS_DIRNAME,
@@ -67,7 +67,7 @@ def job_identity(
     if recorded is not None:
         if isinstance(recorded, dict):
             identity = normalize_sha256(recorded.get("identity"))
-            if identity is not None and _digest(inputs) == recorded.get(
+            if identity is not None and canonical_json_sha256(inputs) == recorded.get(
                 "inputs_sha256"
             ):
                 return identity
@@ -75,28 +75,6 @@ def job_identity(
     followed = followed_job(job_id)
     submitted = followed.submitted_sha256 if followed else None
     return _digest([job_id, submitted or receipt_request_sha256(request), inputs])
-
-
-def retain_submission(
-    entry: dict[str, Any], cmd: object, inputs: Callable[[], tuple[str, list[str]]]
-) -> None:
-    """Keep the original identity of a reused job whose map request is changing.
-
-    The contract's first line is the identity actually given to the worker.
-    Preserve the deck and include check that recomputing the identity used to
-    provide by binding that identity to the verified request's staged inputs.
-    """
-    if SUBMISSION_FIELD in entry:
-        return
-    prefix = f"export {IDENTITY_ENV}="
-    first, _, _ = str(cmd).partition("\n")
-    if first.startswith(prefix) and (
-        identity := normalize_sha256(first[len(prefix) :])
-    ):
-        entry[SUBMISSION_FIELD] = {
-            "identity": identity,
-            "inputs_sha256": _digest(inputs()),
-        }
 
 
 def _references(corner: dict[str, Any], unit_dir: Path) -> set[str]:
