@@ -144,6 +144,74 @@ fn a_conductive_half_space_runs_from_no_reflection_to_the_pec_image() {
 }
 
 #[test]
+fn endpoints_in_a_conductive_layer_are_refused_by_both_entry_points() {
+    // The precondition `fill.rs` checks for a mesh is the kernel's own: a
+    // direct call with either endpoint inside the wafer is an error naming
+    // it, where a finite value came out before.
+    let m = wafer(LOOP_SIGMA, false);
+    let (frequency_hz, rho) = (1e9, 1.0);
+    let both = |zs: f64, z: f64| {
+        [
+            m.eddy_greens_function(frequency_hz, [0.0, 0.0, zs], [rho, 0.0, z])
+                .unwrap_err(),
+            m.eddy_greens_numerical(
+                &EddyQuadrature::DEFAULT,
+                frequency_hz,
+                [0.0, 0.0, zs],
+                [rho, 0.0, z],
+            )
+            .unwrap_err(),
+        ]
+    };
+    for (zs, z, endpoint, other) in [
+        (-5.0_f64, -5.0, "source", "field"),
+        (-5.0, 1.0, "source", "field"),
+        (1.0, -5.0, "field", "source"),
+    ] {
+        for error in both(zs, z) {
+            assert!(
+                error.contains(&format!("{endpoint} point at z = "))
+                    && !error.contains(&format!("{other} point"))
+                    && error.contains("conductive layer z = -inf..0 um (10000 S/m)"),
+                "({zs}, {z}): {error}"
+            );
+        }
+    }
+    // A point exactly on an interface belongs to the layer above: the wafer
+    // surface is in the oxide, so one endpoint there evaluates and both
+    // there remain the singular case.
+    kernel(&m, frequency_hz, 0.0, 1.0, rho);
+    numerical(&m, &EddyQuadrature::DEFAULT, frequency_hz, 0.0, 1.0, rho);
+    assert!(both(0.0, 0.0).iter().all(|e| e.contains("singular")));
+
+    // The bottom face of a conductive slab is the slab's, not the lossless
+    // layer's below it, whichever endpoint sits there.
+    let slab = medium(
+        vec![
+            layer(f64::NEG_INFINITY, 0.0, EPS_SI),
+            conductive(0.0, 2.0, LOOP_SIGMA),
+            layer(2.0, f64::INFINITY, 1.0),
+        ],
+        false,
+    );
+    for (zs, z, endpoint) in [(0.0_f64, -1.0, "source"), (-1.0, 0.0, "field")] {
+        let (source, field) = ([0.0, 0.0, zs], [rho, 0.0, z]);
+        for error in [
+            slab.eddy_greens_function(frequency_hz, source, field)
+                .unwrap_err(),
+            slab.eddy_greens_numerical(&EddyQuadrature::DEFAULT, frequency_hz, source, field)
+                .unwrap_err(),
+        ] {
+            assert!(
+                error.contains(&format!("{endpoint} point at z = 0 um"))
+                    && error.contains("conductive layer z = 0..2 um (10000 S/m)"),
+                "({zs}, {z}): {error}"
+            );
+        }
+    }
+}
+
+#[test]
 fn identical_conductive_layers_reproduce_one_layer_exactly() {
     // 2 um at sigma over 3 um at sigma is 5 um at sigma.
     let split = medium(
