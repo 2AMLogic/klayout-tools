@@ -3658,10 +3658,10 @@ klt sta flows/gcd/sta.json --check flows/gcd/sta.report.json --rerun   # full
     An object that cannot be fetched and verified is an error (exit 1), not
     drift. See [Inputs from the artifact store](#inputs-from-the-artifact-store-artifact-uris-issue-10185).
   - **Macro files are not re-hashed (issue #11038).** `macros[].lef_content_hash`
-    and `macro_liberties[].content_hash` are report evidence only: the cheap
-    check re-hashes the geometry, the standard-cell liberty and the SPEF,
-    never a macro LEF or liberty, so a report still reads `match` after a
-    macro liberty was edited. `--rerun` sees the edit.
+    and `macro_liberties[].content_hash` are compared by `--rerun`. Editing
+    only the contents of a macro file leaves cheap `--check` at `match`.
+    Editing a macro path in the request produces `drifted` on
+    `provenance.request_sha256`, even if both paths refer to the same file.
 - **`--rerun` (full mode, requires `--check`).** Re-runs the analysis and diffs
   the fresh report against the committed one, reporting every changed field
   under `drift`. The macro digests (issue #11038) are compared like any
