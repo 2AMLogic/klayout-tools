@@ -23,55 +23,7 @@ from ._broken_pipe import print_diagnostic
 from .sim_errors import SimError
 
 if TYPE_CHECKING:
-    from .sim_batch import BatchConfig
     from .sim_batch_shards import ShardFingerprint
-
-
-def open_manifest(
-    artifacts_dir: str,
-    shard_fingerprint: ShardFingerprint | None,
-    hosts: int,
-    *,
-    resume: bool,
-    config: BatchConfig,
-    request: dict[str, Any] | None = None,
-    request_identity: dict[str, Any] | None = None,
-    submit_only: bool = False,
-    attach: bool = False,
-) -> sim_batch._ShardManifest | None:
-    """Open the run's shard map, recording where the jobs live (issue #3896)
-    and -- given the ``request`` of a gated, unpinned run that submits them --
-    the PDK requirement its fingerprint was keyed with (issue #10900);
-    ``None`` when the run has no fingerprint to key it by. ``request_identity``
-    is recorded by a sharded ``--submit-only`` only (issue #4620), which is
-    refused a map another request's identity is recorded on. ``attach`` words
-    a refusal for ``--attach <shard map>``."""
-    from .sim_batch_shards import resolve_fingerprint
-
-    fingerprint = resolve_fingerprint(shard_fingerprint)
-    if fingerprint is None:
-        return None
-    location = {
-        "jobs_prefix": getattr(config, "jobs_prefix", None),
-        "region": getattr(config, "region", None),
-        "profile": getattr(config, "profile", None),
-        **(request_identity or {}),
-    }
-    from_host = sim_batch_pdk.requirement_read_from_host(request)
-    if from_host and isinstance(shard_fingerprint, RunFingerprint):
-        location["pdk_requirement"] = shard_fingerprint.requirement
-    manifest = sim_batch._ShardManifest.open(
-        artifacts_dir,
-        fingerprint,
-        hosts,
-        resume=resume,
-        submit_only=submit_only,
-        attach=attach,
-        location=location,
-        request=request,
-    )
-    manifest.pinned_launches = request is not None and not from_host
-    return manifest
 
 
 def _requirement_key(value: Any) -> str | None:
@@ -301,14 +253,14 @@ def check_submit_request(
     request digest matches or the difference is confined to batch settings.
     Older maps without a digest still use the fingerprint alone.
     """
-    from . import sim_batch_receipt, sim_batch_shards
+    from . import sim_batch_resume_receipt, sim_batch_shards
 
     if not document["shards"]:
         return
     mismatch = sim_batch_shards.shard_map_mismatch(document, request)
     if mismatch is None:
         return
-    if document["request_sha256"] in sim_batch_receipt._accepted_digests(
+    if document["request_sha256"] in sim_batch_resume_receipt._accepted_digests(
         document, request
     ):
         return

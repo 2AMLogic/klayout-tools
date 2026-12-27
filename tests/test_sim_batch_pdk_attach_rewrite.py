@@ -14,7 +14,6 @@ import pytest
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
-from klayout_tools import sim_batch_shard_fingerprint as sbf
 from test_sim_batch_pdk_attach import (
     _MATCHING_TREE,
     _OTHER_TREE,
@@ -205,14 +204,14 @@ def test_map_records_stamp_captured_for_its_fingerprint(
     _host(monkeypatch, tmp_path, _OTHER_TREE)
     runner = _fake_fleet(monkeypatch, tmp_path, worker_stamp=_WORKER_SHA)
     path = _request(tmp_path)
-    open_manifest = sbf.open_manifest
+    open_shard_manifest = sb.open_shard_manifest
 
     def restamp_then_open(*args, **kwargs):
         _rewrite_sources(tmp_path, _MATCHING_TREE)
-        return open_manifest(*args, **kwargs)
+        return open_shard_manifest(*args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(sbf, "open_manifest", restamp_then_open)
+        patch.setattr(sb, "open_shard_manifest", restamp_then_open)
         manifest = (
             _blocking_map(patch, tmp_path, path)
             if blocking

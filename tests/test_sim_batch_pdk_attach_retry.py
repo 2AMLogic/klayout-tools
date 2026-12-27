@@ -12,7 +12,12 @@ from pathlib import Path
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim, sim_batch_shard_fingerprint, sim_batch_shards
+from klayout_tools import (
+    sim,
+    sim_batch_resume_map,
+    sim_batch_shard_fingerprint,
+    sim_batch_shards,
+)
 from klayout_tools import sim_batch as sb
 from test_sim_batch import _config
 from test_sim_batch_pdk_attach import (
@@ -61,10 +66,12 @@ def _interrupted_resume(monkeypatch, tmp_path, path) -> None:
 
 def _resume_replacing(monkeypatch, tmp_path, path, states, kept) -> None:
     """A ``--resume`` that submits a failed job's unit again and collects the
-    ``kept`` one, which finishes once the plan is published. The replacement's
-    outputs cannot be downloaded, so the map stays."""
+    ``kept`` one, which finishes once the plan is published. The failed job
+    left no outputs (issue #10663: a download that fails is no evidence of
+    that), and the replacement's cannot be downloaded, so the map stays."""
     prerecord = sb._prerecord_shards
     fleet = sb._run_subprocess
+    lost = [job for job, state in states.items() if state == "failed"]
 
     def _publish_then_finish(*args, **kwargs):
         prerecord(*args, **kwargs)
@@ -73,7 +80,8 @@ def _resume_replacing(monkeypatch, tmp_path, path, states, kept) -> None:
     def _no_new_outputs(argv, timeout_s):
         outputs = [arg for arg in argv if "outputs/" in arg]
         if "--recursive" in argv and outputs and kept not in outputs[0]:
-            return fake_completed("", returncode=1)
+            empty = any(job in outputs[0] for job in lost)
+            return fake_completed("", returncode=0 if empty else 1)
         return fleet(argv, timeout_s)
 
     with monkeypatch.context() as patch:
@@ -248,9 +256,9 @@ def test_repeated_submit_checks_the_request_that_owns_the_loaded_jobs(
         replacement.replace(path)
         return handle
 
-    monkeypatch.setattr(sb, "open", open_then_replace, raising=False)
+    monkeypatch.setattr(sim_batch_resume_map, "open", open_then_replace, raising=False)
     with pytest.raises(sim.SimError, match="different request"):
-        sim_batch_shard_fingerprint.open_manifest(
+        sb.open_shard_manifest(
             str(tmp_path),
             "same",
             1,
@@ -259,3 +267,4 @@ def test_repeated_submit_checks_the_request_that_owns_the_loaded_jobs(
             submit_only=True,
             request=request,
         )
+    assert not replacement.exists()  # the swap happened after the open
