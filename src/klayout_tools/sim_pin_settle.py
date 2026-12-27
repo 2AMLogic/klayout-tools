@@ -141,6 +141,15 @@ def check_offhost_engine_version_pin(
     if engine_version is not None:
         check_engine_version_pin(pin, engine_version, engine, where=where)
         return
+    _raise_missing_engine_version(pin, engine, where, units)
+
+
+def _raise_missing_engine_version(
+    pin: EngineVersionPin,
+    engine: str,
+    where: str,
+    units: Sequence[dict[str, Any]] | None,
+) -> None:
     failure = _failed_job_diagnostic(units)
     runner_code = failure.get("runner_code")
     cause = str(failure.get("message") or failure.get("code") or "")
@@ -180,6 +189,46 @@ def _failed_job_diagnostic(units: Sequence[dict[str, Any]] | None) -> dict[str, 
     return first
 
 
+def _check_deck_report_versions(
+    pin: EngineVersionPin, backend: str, report: dict[str, Any]
+) -> None:
+    units = report.get("units") or []
+    first_unreported_id = None
+    for unit in units:
+        version = unit.get("engine_version")
+        if version is not None:
+            check_engine_version_pin(
+                pin, version, "ngspice", where=f"deck {unit['id']!r}"
+            )
+        elif (
+            _failed_job_diagnostic([unit]).get("runner_code")
+            == ENGINE_VERSION_UNMET_CODE
+        ):
+            # This deck's runner refused the pin before any engine run, so another
+            # job's matching ``environment.engine_version`` cannot answer for it.
+            where = f"the {backend} runner's report for deck {unit['id']!r}"
+            _raise_missing_engine_version(pin, "ngspice", where, [unit])
+        elif first_unreported_id is None and (
+            unit.get("exit_code") is not None
+            or unit.get("timed_out")
+            or unit.get("status") == "pass"
+        ):
+            # Prefer a demonstrated mismatch anywhere in the list to a missing version.
+            first_unreported_id = unit["id"]
+
+    check_offhost_engine_version_pin(
+        pin,
+        backend,
+        "ngspice",
+        (report.get("environment") or {}).get("engine_version"),
+        units,
+    )
+    if first_unreported_id is not None:
+        _raise_missing_engine_version(
+            pin, "ngspice", f"deck {first_unreported_id!r}", units
+        )
+
+
 def settle_deck_engine_version_pin(
     pin: EngineVersionPin | None,
     backend: str,
@@ -192,25 +241,13 @@ def settle_deck_engine_version_pin(
     the document its dispatcher got back (issue #9181): compare a collected
     report, and defer a plan or a receipt to that collection.
 
-    ``dry_run`` / ``submit_only`` name the operation the dispatcher ran,
-    which is what identifies ``report``: a ``--dry-run`` plan or a
-    ``--submit-only`` receipt. The dispatcher gets one document back from
-    every operation and used to run all of them through
-    :func:`check_offhost_engine_version_pin`. A plan and a receipt carry no
-    ``environment.engine_version`` (nothing ran), so a satisfiable pin failed
-    the dry run every time and the submit *after* it had launched the job --
-    ``engine_version_unmet``, which reads as "the job did not run on the
-    engine you pinned", with the job id on stderr only. A collected report
-    (a blocking run or ``--attach``) is still compared there and still fails
-    closed on a missing or mismatching version (issue #3625). The plan now
-    records the deferral under ``warnings``, which the CLI prints in text
-    mode; the receipt keeps its format. Everything a submit or a dry run can
-    refuse before any launch -- a malformed pin, a local probe, the pre-submit
-    manifest check (:func:`_enforce_published_engine_version_pin`) -- has
-    already run by the time the dispatcher calls this. A collected report
-    with no version is refused under the code
-    :func:`check_offhost_engine_version_pin` gives it, with the cause a
-    failed job's units recorded (issue #11029).
+    A blocking run or ``--attach`` compares both the environment version and
+    the version of each deck whose engine ran, including resumed decks and
+    decks collected from different jobs, and honours a runner's pin refusal on
+    any deck whatever the other jobs reported. A plan or receipt carries none
+    of these.
+    The plan records the deferral under ``warnings``; the receipt keeps its
+    format. The pre-submit manifest check has already run.
 
     A collected report the comparison refuses is kept rather than discarded
     with the error (issue #10833): by then the job is collected and its unit
@@ -222,32 +259,23 @@ def settle_deck_engine_version_pin(
     """
     from . import sim
 
-    if submit_only:
+    if pin is None or backend not in sim.OFFHOST_BACKENDS or submit_only:
         return
     if dry_run:
-        if pin is not None and backend in sim.OFFHOST_BACKENDS:
-            collector = (
-                "a blocking run or --attach"
-                if backend == "batch"
-                else "the blocking run"
-            )
-            report["warnings"].append(
-                f"engine_version pin {format_pin(pin)} is checked when the job is "
-                f"collected, not by this dry run: {collector} compares the "
-                f"{backend} runner's reported ngspice version with the pin "
-                f"and fails closed with {ENGINE_VERSION_UNMET_CODE} on a "
-                "mismatch or runner pin refusal, and with "
-                f"{ENGINE_VERSION_UNREPORTED_CODE} for a missing version alone"
-            )
+        collector = (
+            "a blocking run or --attach" if backend == "batch" else "the blocking run"
+        )
+        report["warnings"].append(
+            f"engine_version pin {format_pin(pin)} is checked when the job is "
+            f"collected, not by this dry run: {collector} compares the "
+            f"{backend} runner's reported ngspice version with the pin "
+            f"and fails closed with {ENGINE_VERSION_UNMET_CODE} on a "
+            "mismatch or runner pin refusal, and with "
+            f"{ENGINE_VERSION_UNREPORTED_CODE} for a missing version alone"
+        )
         return
     try:
-        check_offhost_engine_version_pin(
-            pin,
-            backend,
-            "ngspice",
-            (report.get("environment") or {}).get("engine_version"),
-            report.get("units"),
-        )
+        _check_deck_report_versions(pin, backend, report)
     except SimError as exc:
         outdir = report.get("outdir")
         if request_dir is None or not isinstance(outdir, str):

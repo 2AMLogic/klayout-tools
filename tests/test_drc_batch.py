@@ -56,8 +56,10 @@ CORPUS = (
 #: Issue #10366 adds li.5 / licon.7 / m1.5 and the diff/tap angle split,
 #: and issue #11358 the clipped-operand resistor rules of
 #: `decks/sky130_resistor.py`.
+#: Issue #11273 moved the parasitics table out of the primary deck module.
+#: Read the pin with `klt deck hash --deck sky130 --format json`.
 SKY130_DECK_HASH = (
-    "sha256:01c0ca6eedcf97df5e32a7cd4689147610d1ec195f46869cf79b6244e5e1b9ac"
+    "sha256:e11392e92a6911256ea6c4e446ac0595a4432d1dd01187477aaac85647ba2db0"
 )
 WRONG_HASH = "sha256:" + "0" * 64
 

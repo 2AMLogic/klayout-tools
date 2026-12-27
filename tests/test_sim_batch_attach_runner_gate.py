@@ -244,7 +244,7 @@ def test_deck_attach_skips_the_published_engine_pin(tmp_path, monkeypatch, split
                 tmp_path, request, attach_job_id=_target(submitted, split), **split
             )
         assert exc.value.code == sim.ENGINE_VERSION_UNMET_CODE
-        assert "the batch runner's report found ngspice 46" in str(exc.value)
+        assert "deck 'd0' found ngspice 46" in str(exc.value)
         assert "not submitted" not in str(exc.value)
     assert len(fleet.specs) == jobs
     assert reads == []

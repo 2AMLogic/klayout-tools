@@ -80,6 +80,11 @@ class RecoveryPreflight:
             self.refusal = self._error
             raise SimError(str(self._error), code=self._error.code)
 
+    def raise_refusal(self) -> None:
+        """Surface a request-level refusal after the collector joins the shards."""
+        if self.refusal:
+            raise self.refusal
+
 
 #: For each :attr:`~klayout_tools.sim_batch_image.PointerRead.reason`, how
 #: the pointer came to be unreadable and the remedy it leads with (issue
