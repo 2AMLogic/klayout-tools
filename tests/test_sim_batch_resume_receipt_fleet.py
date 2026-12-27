@@ -341,6 +341,8 @@ def test_every_way_to_raise_the_job_count_follows_the_recorded_job(
         )
         remote = resumed["environment"]["remote"]
         assert [entry["job_id"] for entry in remote["fleet"]] == [recorded]
+        # Every route that raises the count reports the assessment.
+        assert remote["job_ceiling"]["unit_count"] == 4
         receipt = json.loads(
             (fixture.artifacts / sb.BATCH_RECEIPT_FILENAME).read_text()
         )

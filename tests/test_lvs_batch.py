@@ -138,10 +138,16 @@ def fake(tmp_path, monkeypatch) -> _ExecutingRunner:
     return runner
 
 
+def _envelope(stderr: str) -> str:
+    """The error envelope in ``stderr``: its last JSON document, after any
+    diagnostic line (the submitted job id, a runner stderr tail)."""
+    return stderr[stderr.rindex("\n{") + 1 :] if "\n{" in stderr else stderr
+
+
 def _run(capsys, argv: list[str]) -> tuple[int, dict]:
     rc = main(argv)
     captured = capsys.readouterr()
-    text = captured.out if rc != 1 else captured.err
+    text = captured.out if rc != 1 else _envelope(captured.err)
     return rc, json.loads(text)
 
 

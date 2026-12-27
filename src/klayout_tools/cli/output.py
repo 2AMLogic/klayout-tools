@@ -429,6 +429,9 @@ def render_check_text(result: dict) -> None:
             _print_failed_check(check)
     for skipped in result.get("skipped", ()):
         print(f"  [SKIPPED] {escaped(skipped['field'])}: {escaped(skipped['reason'])}")
+    if result.get("deck_only_drift"):
+        print("  note: only the curated deck differs among the checks that ran")
+        print("        (this does not show the verdict holds under the new deck)")
     # Issue #1373: engine-version drift is a non-fatal advisory, never folded
     # into the `[OK]`/`[DRIFTED]` hash-integrity list above -- it does not
     # affect `status`/exit code, so a scripted gate parsing that list alone

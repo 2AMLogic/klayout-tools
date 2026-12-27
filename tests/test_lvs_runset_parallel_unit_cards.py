@@ -12,7 +12,9 @@ spells its one ``m=2`` card as two ``m=1`` cards.
 
 Issue #11149 adds the cards the deck merges at *any* size: two ``ptap1`` ties
 of different height and two NMOS of different ``W``, drawn here because no
-PDK testcase puts either pair in parallel. Everything skips cleanly when
+PDK testcase puts either pair in parallel. Issue #11167 adds the poly
+resistors (``rsil``, ``rppd``, ``rhigh``), which the deck keeps apart under
+``no_parallel_res``, on both pinned IHP runsets. Everything skips cleanly when
 the standalone ``klayout`` binary, the IHP install or the pinned runset is
 absent -- the hermetic coverage of the census is in
 ``tests/test_lvs_runset_census.py``.
@@ -23,7 +25,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import klayout.db as kdb
 import pytest
@@ -36,6 +38,9 @@ pytestmark = pytest.mark.skipif(
 )
 
 _IHP_HASH = next(h for h, e in PINNED_RUNSETS.items() if e.get("pdk") == "ihp-sg13g2")
+_CMOS5L_HASH = next(
+    h for h, e in PINNED_RUNSETS.items() if e.get("pdk") == "ihp-sg13cmos5l"
+)
 _UNRESOLVED = "reference.unresolved_subckt_call"
 _ONE_CARD = "C1 PLUS2 MINUS2 cap_cmim w=6.99u l=6.99u m=2"
 _TWO_CARDS = (
@@ -44,50 +49,54 @@ _TWO_CARDS = (
 )
 
 
-@pytest.fixture(scope="module")
-def pdk_lvs() -> Path:
+def _pinned_lvs(variant: str, digest: str) -> Path:
+    """The installed runset file of ``variant`` when it hashes to the pinned
+    ``digest``, else a skip: an unpinned deck is not evidence."""
     from klayout_tools import pdk
     from klayout_tools._provenance import sha256_file
 
     try:
-        root = Path(pdk.find_pdk(variant="ihp-sg13g2")["assets"]["klayout"])
+        root = Path(pdk.find_pdk(variant=variant)["assets"]["klayout"])
     except Exception:  # any resolution failure means "absent"
-        pytest.skip("no ihp-sg13g2 PDK install")
-    lvs = root / "tech" / "lvs"
-    deck = lvs / "sg13g2.lvs"
+        pytest.skip(f"no {variant} PDK install")
+    deck = root / "tech" / "lvs" / PurePosixPath(PINNED_RUNSETS[digest]["path"]).name
     if not deck.is_file():
-        pytest.skip("ihp-sg13g2 install lacks the sg13g2.lvs runset")
-    if sha256_file(str(deck)) != _IHP_HASH.removeprefix("sha256:"):
-        pytest.skip(f"installed sg13g2.lvs does not hash to the pin ({_IHP_HASH})")
-    unit = lvs / "testing/testcases/unit/cap_devices"
+        pytest.skip(f"{variant} install lacks the {deck.name} runset")
+    if sha256_file(str(deck)) != digest.removeprefix("sha256:"):
+        pytest.skip(f"installed {deck.name} does not hash to the pin ({digest})")
+    return deck
+
+
+@pytest.fixture(scope="module")
+def pdk_lvs() -> Path:
+    deck = _pinned_lvs("ihp-sg13g2", _IHP_HASH)
+    unit = deck.parent / "testing/testcases/unit/cap_devices"
     if not (unit / "layout/cap_cmim.gds").is_file():
         pytest.skip("ihp-sg13g2 install lacks the cap_devices/cap_cmim control")
-    return lvs
+    return deck
 
 
-def _control(pdk_lvs: Path) -> tuple[str, str]:
+@pytest.fixture(scope="module")
+def cmos5l_lvs() -> Path:
+    return _pinned_lvs("ihp-sg13cmos5l", _CMOS5L_HASH)
+
+
+def _control(deck: Path) -> tuple[str, str]:
     """The control's layout path and CDL text, top ``cap_cmim`` on both."""
-    unit = pdk_lvs / "testing/testcases/unit/cap_devices"
+    unit = deck.parent / "testing/testcases/unit/cap_devices"
     cdl = (unit / "netlist/cap_cmim.cdl").read_text()
     assert _ONE_CARD in cdl, "the PDK control no longer states C1 as one m=2 card"
     return str(unit / "layout/cap_cmim.gds"), cdl
 
 
-def _lvs(
-    pdk_lvs: Path,
-    tmp_path: Path,
-    gds: str,
-    spice: str,
-    top: str = "cap_cmim",
-    **deck_vars: str,
-) -> dict:
+def _lvs(deck: Path, tmp_path: Path, gds: str, spice: str, top="cap_cmim", **deck_vars):
     ref = tmp_path / f"ref_{abs(hash((spice, tuple(sorted(deck_vars.items())))))}.cdl"
     ref.write_text(spice)
     return run_lvs(
         json.dumps(
             {
                 "engine": "klayout-runset",
-                "deck_file": str(pdk_lvs / "sg13g2.lvs"),
+                "deck_file": str(deck),
                 # The testcase layout carries no labels, so its 138 pins are
                 # unmatched by construction; that is not what is under test.
                 "deck_vars": {"ignore_top_ports_mismatch": "true", **deck_vars},
@@ -250,3 +259,66 @@ def test_taps_with_reversed_nets_are_not_combined(pdk_lvs, tmp_path):
     assert report["status"] == "mismatch"
     assert report["device_census"]["reference"]["PTAP1"] == 2
     assert report["device_census"]["reference_source"]["PTAP1"] == 2
+
+
+# Names the control does not use: a card that shares a name with another
+# cannot be looked up and never folds.
+_POLY_PAIRS = "".join(
+    f"R{tag}1 p q sub! {model} w=1u l=1u\nR{tag}2 p q sub! {model} w=1u l=1u\n"
+    for tag, model in (("SX", "rsil"), ("PX", "rppd"), ("HX", "rhigh"))
+)
+_METAL_PAIRS = "".join(
+    f"R{tag}1 p q 20k {model} w=1u l=1u\nR{tag}2 p q 20k {model} w=1u l=1u\n"
+    for tag, model in (("MX", "res_metal1"), ("TX", "res_topmetal1"))
+)
+
+
+@pytest.mark.parametrize("pinned", ["pdk_lvs", "cmos5l_lvs"])
+@pytest.mark.parametrize(
+    ("deck_vars", "poly", "metal"),
+    [
+        ({}, 1, 1),
+        ({"no_parallel_res": "false"}, 1, 1),
+        # ``PARALLEL_RES`` off keeps identical poly resistors apart; the metal
+        # resistors keep KLayout's own class, which still combines them.
+        ({"no_parallel_res": "true"}, 2, 1),
+        ({"no_parallel_res": "TRUE"}, 2, 1),
+    ],
+)
+def test_parallel_poly_resistors_count_as_the_runset_keeps_them(
+    tmp_path, request, pinned, deck_vars, poly, metal
+):
+    """Issue #11167, on both pinned decks. The PDK's ``rppd`` control stands
+    for a recognized layout device; the added resistors are in the reference
+    only, so each model's source count must equal the runset's own."""
+    deck = request.getfixturevalue(pinned)
+    unit = deck.parent / "testing/testcases/unit/res_devices"
+    cdl = (unit / "netlist/rppd.cdl").read_text()
+    assert ".ENDS" in cdl
+
+    report = _lvs(
+        deck,
+        tmp_path,
+        str(unit / "layout/rppd.gds"),
+        cdl.replace(".ENDS", _POLY_PAIRS + _METAL_PAIRS + ".ENDS", 1),
+        top="rppd",
+        **deck_vars,
+    )
+
+    census = report["device_census"]
+    assert report["status"] == "mismatch"
+    assert census["layout"] == {"rppd": 84}
+    for name in ("RSIL", "RPPD", "RHIGH"):
+        control = 84 if name == "RPPD" else 0
+        assert (
+            census["reference_source"][name]
+            == census["reference"][name]
+            == (control + poly)
+        )
+    for name in ("RES_METAL1", "RES_TOPMETAL1"):
+        assert census["reference_source"][name] == census["reference"][name] == metal
+    # Every source card is accounted for: what is left names resistors the
+    # layout does not have, never a device the runset dropped.
+    assert not [
+        g for g in unrecognised_device_gaps(report) if g.startswith("source class")
+    ]

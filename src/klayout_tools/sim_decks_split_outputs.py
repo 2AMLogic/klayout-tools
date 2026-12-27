@@ -1,21 +1,17 @@
-"""The output paths a detached deck submit refuses or reserves.
-
-Split out of ``sim_decks_split_submit.py`` to keep it within its per-file
-size ceiling. These checks run before the first upload, under the submit's
-output-directory lock.
-"""
+"""The files a split deck-list ``--submit-only`` writes, and the refusals
+that keep one from replacing or blocking another."""
 
 from __future__ import annotations
 
 import os
 
-from . import sim_batch
+from .sim_batch_contract import BATCH_REPORT_FILENAME
 from .sim_decks_jobs import DECK_DIRECTORY_COLLISION_CODE, REPORT_OUT_COLLISION_CODE
 from .sim_errors import SimError
 
 
 def refuse_report_out(report_out: str | None, map_path: str) -> None:
-    """Keep the shard map path available for a later attach or resume."""
+    """Check the caller's receipt destination against the actual split map."""
     if report_out and os.path.realpath(report_out) == os.path.realpath(map_path):
         raise SimError(
             f"--report-out '{report_out}' is {os.path.basename(map_path)}, the "
@@ -36,7 +32,7 @@ def check_collection_dirs(
     resolved_map = os.path.realpath(map_path)
     outputs = {resolved_map: f"the shard map '{map_path}'"}
     if artifacts_dir:
-        report = os.path.join(artifacts_dir, sim_batch.BATCH_REPORT_FILENAME)
+        report = os.path.join(artifacts_dir, BATCH_REPORT_FILENAME)
         resolved_report = os.path.realpath(report)
         if resolved_report == resolved_map:
             raise SimError(
@@ -52,7 +48,7 @@ def check_collection_dirs(
         for deck_id in ids:
             directory = os.path.join(outdir, deck_id)
             output = outputs.get(os.path.realpath(directory))
-            if deck_id == sim_batch.BATCH_REPORT_FILENAME:
+            if deck_id == BATCH_REPORT_FILENAME:
                 output = f"the worker report '{deck_id}'"
             if output is not None:
                 raise SimError(

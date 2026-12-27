@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
+import threading
 from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -19,8 +19,10 @@ from typing import Any
 from . import (
     sim_batch,
     sim_batch_async,
+    sim_batch_launch_process,
     sim_batch_shard_map,
     sim_batch_shards,
+    sim_batch_submit_record,
     sim_batch_transport,
     sim_decks,
     sim_decks_batch,
@@ -64,10 +66,12 @@ def submit(
     artifacts_dir: str | None,
     report_out: str | None = None,
     capacity_wait_flag: float | None = None,
+    submit_token: str | None = None,
     _ownership: ExitStack,
 ) -> dict[str, Any]:
     """``--submit-only`` for the deck list ``request``: the one job's
-    receipt, or the recorded shards when the list is split.
+    receipt, or the recorded shards when the list is split or ``outdir`` holds
+    a shard map, both of which refuse ``submit_token`` (issue #10745).
     ``outdir`` is the resolved deck output directory a split writes its map
     under; ``artifacts_dir`` is ``-o`` as given, which the CLI reuses for the
     implicit attach report. ``capacity_wait_flag`` is ``--wait-for-capacity``
@@ -85,12 +89,16 @@ def submit(
     else:
         slices = sim_decks_split.plan_slices(request, units)
         if len(slices) == 1:
+            # No map of its own, but --resume reads that name as one.
             sim_decks_jobs.refuse_record_collisions(outdir, units, report_out)
             files, worker = sim_decks.stage_deck_job(request, request_dir=request_dir)
             return sim_decks_batch._submit_decks_batch_only(
-                request, files, worker, outdir=outdir
+                request, files, worker, outdir=outdir, submit_token=submit_token
             )
         slice_ids = [[unit["id"] for unit in chunk] for chunk in slices]
+    sim_batch_submit_record.refuse_sharded_token(
+        submit_token, len(slice_ids), saved_map=document is not None
+    )
     prepared = _prepare(
         request,
         slice_ids,
@@ -330,11 +338,12 @@ def _launch(
         watch = sim_batch._CapacityWatch(len(prepared))
         indices = [item.index for item in eligible]
         watch.start_retry_pass(indices)
-        with ThreadPoolExecutor(max_workers=len(eligible)) as pool:
-            results = pool.map(
-                partial(_launch_shard, manifest, watch, uploads), eligible
-            )
-            errors = dict(zip(indices, results, strict=True))
+        # The event is never set: a handled signal's stop latch ends the wait.
+        watch.sleep = sim_batch._abortable_sleep(threading.Event())
+        results, _ = sim_batch_launch_process.stoppable_map(
+            partial(_launch_shard, manifest, watch, uploads), eligible, len(eligible)
+        )
+        errors = dict(zip(indices, results, strict=True))
     # All workers settled. Report every unfinished job in stable shard order.
     failures = []
     first_error = None
@@ -371,6 +380,7 @@ def _launch_shard(
     index = item.index
     job_id = manifest.prior[str(index)]["job_id"]
     try:
+        sim_batch_launch_process.refuse_if_stopped(job_id)
         with sim_batch_transport.scope_sharded_metadata_env():
             if index in uploads:
                 sim_batch.submit_job(

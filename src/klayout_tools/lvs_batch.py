@@ -47,21 +47,33 @@ all :mod:`klayout_tools.sim_batch`'s, and the git-tracked input tree is
 4. **No fallback, ever.** Every batch failure is an :class:`LvsBatchError`
    (exit 1, a ``batch_*`` code where the transport assigns one) naming the
    job id; nothing here runs the compare on this host.
+
+The run is split at the job (:class:`Submitted`, issue #11486):
+:func:`run_lvs_batch` prepares, uploads, launches, waits and collects in one
+call; :func:`submit_lvs_batch` stops after the launch; and
+:mod:`klayout_tools.lvs_batch_attach` rebuilds :class:`Submitted` from the
+job's own uploaded inputs and collects with the same
+:func:`collect_report`. The job id is written to stderr as soon as the job
+is uploaded, before any capacity wait or polling, so a session that ends
+first keeps the one thing it needs to collect later.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import functools
+import hashlib
 import os
 import tempfile
 import time
 from collections.abc import Callable, Sequence
+from datetime import datetime, timezone
 from typing import Any
 
 from . import (
     _batch_collect,
     _batch_common,
+    _batch_tree,
     remote_transport,
     sim_batch,
     sim_batch_job_timeout,
@@ -82,6 +94,7 @@ from .lvs_batch_job import (
 from .lvs_batch_report import (
     BATCH_REPORT_INPUT_MISMATCH_CODE,
     bind_to_caller,
+    pinned_members,
     staged_digests,
     verify_staged_inputs,
 )
@@ -91,6 +104,10 @@ from .sim_errors import SimError
 #: for ``klt drc``/``klt extract``: a host's blanket sim default must not
 #: reroute LVS.
 SUPPORTED_BACKENDS = ("local", "batch")
+
+#: Schema version of the ``--submit-only`` payload: a new document, so it
+#: starts at 1 (as :data:`klayout_tools.sim_batch_async.ASYNC_SCHEMA_VERSION`).
+ASYNC_SCHEMA_VERSION = 1
 
 
 def resolve_backend(flag: str | None) -> str:
@@ -122,6 +139,30 @@ def resolve_capacity_wait_s(flag: float | None, batch_spec: Any) -> float:
         ) from exc
 
 
+@dataclasses.dataclass(frozen=True)
+class Submitted:
+    """A batch LVS job with everything its collection needs: the fleet
+    ``config`` and the ``job_id``; what was staged -- the ``request`` the
+    runner answered, the input ``tree`` ``environment.remote`` describes, the
+    ``pinned`` inputs, their uploaded ``staged`` digests and the caller's
+    ``spellings`` of their paths; and the submit-side knobs ``timeout_s``,
+    ``capacity_wait_s`` and ``ceiling`` the same block records. The blocking
+    run holds it in memory between submit and collect; ``--attach`` rebuilds
+    it from the job's uploaded inputs
+    (:mod:`klayout_tools.lvs_batch_attach`)."""
+
+    config: sim_batch.BatchConfig
+    job_id: str
+    request: dict[str, Any]
+    tree: _batch_tree.TrackedTree
+    spellings: dict[str, str]
+    pinned: dict[str, Any]
+    staged: dict[str, str]
+    timeout_s: float
+    capacity_wait_s: float
+    ceiling: dict[str, Any]
+
+
 def _collect(
     config: sim_batch.BatchConfig,
     job_id: str,
@@ -148,28 +189,21 @@ def _collect(
     )
 
 
-def run_lvs_batch(
+def _prepare(
     request: dict[str, Any],
     base_dir: str,
+    scratch: str,
     *,
-    timeout_s: float = DEFAULT_TIMEOUT_S,
-    capacity_wait_s: float = 0.0,
-    batch_root: str | None = None,
-    batch_include: Sequence[str] = (),
-    batch_exclude: Sequence[str] = (),
-    runner: remote_transport.CommandRunner | None = None,
-    sleep: Callable[[float], None] = time.sleep,
-    progress: bool | None = None,
-) -> dict[str, Any]:
-    """Run the LVS ``request`` describes on the batch runner; the same report
-    a local ``klt lvs`` writes -- provenance bound to the caller's checkout
-    -- plus ``environment.remote``. ``request`` may still carry the
-    caller-side ``portable_paths`` and ``batch`` fields; both stay here
-    (``batch.capacity_wait_s`` is the caller's ``capacity_wait_s``). A
-    request naming no ``reference.pdk`` -- a pin-order library tracked in the
-    checkout resolves none -- selects no runner PDK. An explicit ``progress``
-    (``--progress`` / ``--no-progress``) is forwarded to the runner's ``klt
-    lvs``."""
+    timeout_s: float,
+    capacity_wait_s: float,
+    batch_root: str | None,
+    batch_include: Sequence[str],
+    batch_exclude: Sequence[str],
+    progress: bool | None,
+) -> tuple[Submitted, sim_batch.BatchJobSpec]:
+    """Stage the request, build the archive in ``scratch`` and read the
+    uploaded bytes back from it: the half of a run that precedes any S3
+    write."""
     if timeout_s <= 0:
         raise LvsBatchError(f"--batch-timeout-s must be positive (got {timeout_s})")
     tree, runner_request, spellings, pinned = stage(
@@ -193,43 +227,94 @@ def run_lvs_batch(
         no_fallback=_NO_FALLBACK,
         enforce=True,
     )
-    job_id = _batch_common.make_job_id("lvs")
+    tarball = os.path.join(scratch, BATCH_TREE_FILENAME)
+    build_tarball(tree, runner_request, tarball)
+    staged = staged_digests(tarball, pinned_members(pinned), err_cls=LvsBatchError)
+    spec = build_job_spec(
+        tarball_path=tarball,
+        pdk=pdk,
+        timeout_s=timeout_s,
+        version_check=config.runner_version_check,
+        progress=progress,
+    )
+    submitted = Submitted(
+        config=config,
+        job_id=_batch_common.make_job_id("lvs"),
+        request=runner_request,
+        tree=tree,
+        spellings=spellings,
+        pinned=pinned,
+        staged=staged,
+        timeout_s=timeout_s,
+        capacity_wait_s=capacity_wait_s,
+        ceiling=ceiling,
+    )
+    return submitted, spec
 
-    with tempfile.TemporaryDirectory(prefix="klt-lvs-batch-") as scratch:
-        tarball = os.path.join(scratch, BATCH_TREE_FILENAME)
-        build_tarball(tree, runner_request, tarball)
-        staged = staged_digests(
-            tarball,
-            [
-                pinned["layout"],
-                pinned["reference"],
-                *pinned["verilog"],
-                *pinned["pin_order_files"],
-                *(
-                    m
-                    for members in pinned["pin_order_includes"].values()
-                    for m in members
-                ),
-            ],
-            err_cls=LvsBatchError,
+
+def _launch(
+    submitted: Submitted,
+    spec: sim_batch.BatchJobSpec,
+    *,
+    runner: remote_transport.CommandRunner | None,
+    sleep: Callable[[float], None],
+) -> None:
+    """Upload ``spec`` and launch the job. The job id reaches stderr between
+    the two, so it is on record before the capacity wait (issue #11486)."""
+    config, job_id = submitted.config, submitted.job_id
+    try:
+        sim_batch.submit_job(config, job_id, spec, runner=runner, progress=False)
+    except sim_batch.BatchError as exc:
+        raise _batch_common.transport_error(
+            job_id, exc, LvsBatchError, _NO_FALLBACK
+        ) from exc
+    print_diagnostic(
+        f"klt lvs: batch job {job_id} submitted to "
+        f"{sim_batch.report_job_uri(config, job_id)}"
+    )
+    try:
+        sim_batch.launch_job(config, job_id, runner=runner, sleep=sleep)
+    except sim_batch.BatchError as exc:
+        raise _batch_common.transport_error(
+            job_id, exc, LvsBatchError, _NO_FALLBACK
+        ) from exc
+
+
+def wait_for_job(
+    submitted: Submitted,
+    *,
+    runner: remote_transport.CommandRunner | None,
+    sleep: Callable[[float], None],
+) -> dict[str, Any]:
+    """Poll the job to a terminal state (:func:`klayout_tools.sim_batch.
+    poll_status`): the wait a blocking run and ``--attach`` share."""
+    try:
+        return sim_batch.poll_status(
+            submitted.config,
+            submitted.job_id,
+            runner=runner,
+            sleep=sleep,
+            progress=False,
         )
-        spec = build_job_spec(
-            tarball_path=tarball,
-            pdk=pdk,
-            timeout_s=timeout_s,
-            version_check=config.runner_version_check,
-            progress=progress,
-        )
-        try:
-            sim_batch.submit_job(config, job_id, spec, runner=runner, progress=False)
-            sim_batch.launch_job(config, job_id, runner=runner, sleep=sleep)
-            status = sim_batch.poll_status(
-                config, job_id, runner=runner, sleep=sleep, progress=False
-            )
-        except sim_batch.BatchError as exc:
-            raise _batch_common.transport_error(
-                job_id, exc, LvsBatchError, _NO_FALLBACK
-            ) from exc
+    except sim_batch.BatchError as exc:
+        raise _batch_common.transport_error(
+            submitted.job_id, exc, LvsBatchError, _NO_FALLBACK
+        ) from exc
+
+
+def collect_report(
+    submitted: Submitted,
+    status: dict[str, Any],
+    *,
+    runner: remote_transport.CommandRunner | None = None,
+) -> dict[str, Any]:
+    """The collected report of a job that reached ``status``: the runner's
+    ``report.json``, its runner paths re-rooted at the caller's batch root,
+    refused unless it describes the staged inputs, bound to the caller's
+    checkout and carrying ``environment.remote``. Shared by the blocking run
+    and ``--attach``."""
+    config, job_id = submitted.config, submitted.job_id
+    with tempfile.TemporaryDirectory(prefix="klt-lvs-collect-") as scratch:
         collected = os.path.join(scratch, "outputs")
         _collect(config, job_id, status, collected, runner)
         report = _batch_collect.read_collected_unit_report(
@@ -244,23 +329,31 @@ def run_lvs_batch(
             what="a `klt lvs` report",
         )
         runner_roots = _batch_common.read_runner_roots(collected)
-        report = _batch_common.rewrite_runner_paths(report, runner_roots, tree.root)
-        verify_staged_inputs(report, pinned, staged, tree.root, job_id=job_id)
+        report = _batch_common.rewrite_runner_paths(
+            report, runner_roots, submitted.tree.root
+        )
+        verify_staged_inputs(
+            report,
+            submitted.pinned,
+            submitted.staged,
+            submitted.tree.root,
+            job_id=job_id,
+        )
         report = bind_to_caller(
             report,
-            layout=os.path.join(tree.root, pinned["layout"]),
-            reference=os.path.join(tree.root, pinned["reference"]),
-            spellings=spellings,
+            layout=os.path.join(submitted.tree.root, submitted.pinned["layout"]),
+            reference=os.path.join(submitted.tree.root, submitted.pinned["reference"]),
+            spellings=submitted.spellings,
         )
         remote = {
             **sim_batch.batch_environment(config, job_id, status),
             **sim_batch.read_runner_identity(collected),
-            "batch_root": tree.root,
-            "input_files": len(tree.files),
-            "input_bytes": tree.total_bytes,
-            "timeout_s": timeout_s,
-            "capacity_wait_s": capacity_wait_s,
-            "job_ceiling": ceiling,
+            "batch_root": submitted.tree.root,
+            "input_files": len(submitted.tree.files),
+            "input_bytes": submitted.tree.total_bytes,
+            "timeout_s": submitted.timeout_s,
+            "capacity_wait_s": submitted.capacity_wait_s,
+            "job_ceiling": submitted.ceiling,
             "stderr_tail": _batch_collect.remote_stderr_tail(collected),
         }
     environment = report.get("environment")
@@ -273,7 +366,100 @@ def run_lvs_batch(
     return report
 
 
+def run_lvs_batch(
+    request: dict[str, Any],
+    base_dir: str,
+    *,
+    timeout_s: float = DEFAULT_TIMEOUT_S,
+    capacity_wait_s: float = 0.0,
+    batch_root: str | None = None,
+    batch_include: Sequence[str] = (),
+    batch_exclude: Sequence[str] = (),
+    runner: remote_transport.CommandRunner | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+    progress: bool | None = None,
+) -> dict[str, Any]:
+    """Run the LVS ``request`` describes on the batch runner; the same report
+    a local ``klt lvs`` writes -- provenance bound to the caller's checkout
+    -- plus ``environment.remote``. ``request`` may still carry the
+    caller-side ``portable_paths`` and ``batch`` fields; both stay here
+    (``batch.capacity_wait_s`` is the caller's ``capacity_wait_s``). A
+    request naming no ``reference.pdk`` -- a pin-order library tracked in the
+    checkout resolves none -- selects no runner PDK. An explicit ``progress``
+    (``--progress`` / ``--no-progress``) is forwarded to the runner's ``klt
+    lvs``."""
+    with tempfile.TemporaryDirectory(prefix="klt-lvs-batch-") as scratch:
+        submitted, spec = _prepare(
+            request,
+            base_dir,
+            scratch,
+            timeout_s=timeout_s,
+            capacity_wait_s=capacity_wait_s,
+            batch_root=batch_root,
+            batch_include=batch_include,
+            batch_exclude=batch_exclude,
+            progress=progress,
+        )
+        _launch(submitted, spec, runner=runner, sleep=sleep)
+        status = wait_for_job(submitted, runner=runner, sleep=sleep)
+        return collect_report(submitted, status, runner=runner)
+
+
+def submit_lvs_batch(
+    request: dict[str, Any],
+    base_dir: str,
+    *,
+    timeout_s: float = DEFAULT_TIMEOUT_S,
+    capacity_wait_s: float = 0.0,
+    batch_root: str | None = None,
+    batch_include: Sequence[str] = (),
+    batch_exclude: Sequence[str] = (),
+    runner: remote_transport.CommandRunner | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+    progress: bool | None = None,
+) -> dict[str, Any]:
+    """:func:`run_lvs_batch` up to and including the launch, then the
+    ``status: "submitted"`` payload (:func:`submitted_payload`) instead of a
+    report: no polling, no collection (issue #11486)."""
+    with tempfile.TemporaryDirectory(prefix="klt-lvs-batch-") as scratch:
+        submitted, spec = _prepare(
+            request,
+            base_dir,
+            scratch,
+            timeout_s=timeout_s,
+            capacity_wait_s=capacity_wait_s,
+            batch_root=batch_root,
+            batch_include=batch_include,
+            batch_exclude=batch_exclude,
+            progress=progress,
+        )
+        _launch(submitted, spec, runner=runner, sleep=sleep)
+    return submitted_payload(submitted)
+
+
+def submitted_payload(submitted: Submitted) -> dict[str, Any]:
+    """What a ``--submit-only`` run prints: the job's identity, the fleet it
+    went to and the ceiling it was assessed against, as ``klt sim``'s and
+    ``klt place-and-route``'s payloads do. ``request_sha256`` hashes the
+    ``request.json`` the job carries."""
+    config, job_id = submitted.config, submitted.job_id
+    encoded = _batch_tree.request_member_bytes(submitted.request)
+    return {
+        "schema_version": ASYNC_SCHEMA_VERSION,
+        "status": "submitted",
+        "job_id": job_id,
+        "bucket": config.bucket,
+        "region": config.region,
+        "jobs_prefix": config.jobs_prefix,
+        "job_uri": sim_batch.job_uri(config, job_id),
+        "launched_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "request_sha256": hashlib.sha256(encoded).hexdigest(),
+        "job_ceiling": submitted.ceiling,
+    }
+
+
 __all__ = [
+    "ASYNC_SCHEMA_VERSION",
     "BACKEND_ENV",
     "BATCH_REPORT_INPUT_MISMATCH_CODE",
     "BATCH_TREE_FILENAME",
@@ -281,13 +467,18 @@ __all__ = [
     "DEFAULT_TIMEOUT_S",
     "SUPPORTED_BACKENDS",
     "LvsBatchError",
+    "Submitted",
     "bind_to_caller",
     "build_job_spec",
     "build_tarball",
+    "collect_report",
     "package",
     "resolve_backend",
     "resolve_capacity_wait_s",
     "run_lvs_batch",
     "staged_digests",
+    "submit_lvs_batch",
+    "submitted_payload",
     "verify_staged_inputs",
+    "wait_for_job",
 ]

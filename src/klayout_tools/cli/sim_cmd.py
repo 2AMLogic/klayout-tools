@@ -19,17 +19,15 @@ Exit codes (see ``docs/cli/sim.md`` for the full table):
         ``options.node_voltage_bounds``/``measurements[].plausible_range``,
         issue #2493; either way a number exists but is not a real pass or
         fail), or zero measurements/bounds were actually checked
-        (``status: "not_checked"``) -- the sweep is
-        incomplete/untrustworthy
+        (``status: "not_checked"``) -- the sweep is incomplete/untrustworthy
 (2 is reserved for argparse usage errors, as with every other ``klt`` subcommand.)
 
 Exit codes 3/4 extend drc's precedent (0/1/2/3) rather than reusing 2 -- see
 docs/cli/sim.md's "Exit codes" section for the spike's flagged open question.
 
 ``--op-lint`` (issue #1718) runs the per-device operating-point sanity lint
-(:func:`klayout_tools.op_sanity.run_op_sanity`) on the *same request
-document* instead of the corner sweep, and emits that verb's own envelope.
-Its independent envelope uses the sweep's exit codes.
+(:func:`klayout_tools.op_sanity.run_op_sanity`) on the *same request document*
+instead of the corner sweep, in that verb's own envelope with these exit codes.
 """
 
 import argparse
@@ -56,6 +54,7 @@ from .sim_job_status import _run_job_status as _run_job_status
 from .sim_job_text import print_sharded_submit_text
 from .sim_measurement_text import (
     print_corner,
+    print_diagnostic,
     print_engine,
     print_measurement_head,
     print_monte_carlo,
@@ -91,6 +90,9 @@ def _print_dry_run_text(report: dict[str, Any]) -> None:
     print_dry_run_plan_line(report)
     for warning in report["warnings"]:
         print(f"  warning: {escaped(warning)}")
+    # Report-level findings, e.g. a request a real run would refuse (#11404).
+    for diagnostic in report.get("diagnostics", ()):
+        print_diagnostic(diagnostic, indent="  ")
 
 
 def _stage_row(staged: dict[str, Any], kind: str) -> str:
@@ -194,6 +196,7 @@ def _run_sweep(args: argparse.Namespace, ownership: ExitStack) -> int:
             max_concurrent_jobs=args.max_concurrent_jobs,
             dry_run=getattr(args, "dry_run", False),
             submit_only=getattr(args, "submit_only", False),
+            submit_token=getattr(args, "submit_token", None),
             attach_job_id=getattr(args, "attach_job_id", None),
             capacity_wait_s=getattr(args, "wait_for_capacity", None),
             capacity_retries=getattr(args, "capacity_retries", None),
