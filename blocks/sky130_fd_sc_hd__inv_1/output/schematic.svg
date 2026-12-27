@@ -30,9 +30,10 @@
         contrast 3.998:1, clears the 3:1 AA non-text threshold.
   -->
   <style>
-    .wire, .body { stroke: #6b7280; fill: none; stroke-width: 2; stroke-linecap: round; }
-    .dot { fill: #6b7280; }
-    .label { fill: #8d97a5; font-family: ui-monospace, Menlo, monospace; font-size: 15px; }
+    .wire { stroke: #3ee0e8; fill: none; stroke-width: 2; stroke-linecap: round; }
+    .body { stroke: #ffa028; fill: none; stroke-width: 2.4; stroke-linecap: round; }
+    .dot { fill: #3ee0e8; }
+    .label { fill: #c6cdd6; font-family: ui-monospace, Menlo, monospace; font-size: 15px; }
   </style>
 
   <rect class="bg" x="0" y="0" width="260" height="380" fill="#0b0e13" />

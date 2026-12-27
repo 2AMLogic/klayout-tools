@@ -20,7 +20,10 @@ klt clip <file> (--region <json> | --cell <name>) -o <output> [--top <cell>] [--
   resolves its source cell by name directly, regardless of top-cell status.
 - `-o`/`--output` -- **required**. Output GDS/OASIS path for the
   clipped/extracted stream. KLayout picks the write format from the
-  extension.
+  extension. It must differ from `<file>`: this verb writes a new stream and
+  never edits the input in place. The name is followed to the file it
+  denotes, under every spelling listed in
+  [the input is never the output](#the-input-is-never-the-output).
 - `--format` -- `text` (default, a human-readable summary) or `json`.
 
 ## Region-clip mode (`--region`)
@@ -94,6 +97,25 @@ An existing cell with **no shapes anywhere in its subtree** is not an error
 -- there is nothing ambiguous about "this cell is empty," unlike a region
 matching no geometry (which could equally be a caller mistake about where
 the window is).
+
+## The input is never the output
+
+`-o` is followed to the file it names, and a request whose output is the
+input file is refused before the input is read, in either mode. That covers
+the input's own path, another spelling of it (`./in.gds`, or its bare name
+from its directory), a symbolic link to it, a hard link to it, a name that
+differs only in letter case on a file system that ignores case (the macOS
+default), a `~/` path, and a `file:` URL such as `file:in.gds`. Each exits
+`1` with `--output must differ from the input: klt clip writes a new stream,
+it never edits the input in place`, writes nothing, and the input keeps its
+bytes.
+
+A hard link is refused as well, although replacing it would have left the
+input untouched: both names are the same file, as they are for `klt cut`,
+`klt fill` and `klt rescale`. The link itself is left alone, so it still
+names the unchanged input.
+
+A separate output works as before under each of these spellings.
 
 ## Determinism
 
@@ -183,7 +205,7 @@ exit codes).
 | Code | Meaning                                                              |
 | ---- | -------------------------------------------------------------------- |
 | `0`  | Ran successfully -- the clipped/extracted stream was written.        |
-| `1`  | Failed to run -- bad layout file, unknown `--cell`, malformed/degenerate `--region`, a `--region` matching no geometry, an ambiguous top cell with no `--top`, or an unwritable output path. |
+| `1`  | Failed to run -- bad layout file, unknown `--cell`, malformed/degenerate `--region`, a `--region` matching no geometry, an ambiguous top cell with no `--top`, an `-o` that names the input file, or an unwritable output path. |
 | `2`  | Usage error (missing argument, both or neither of `--region`/`--cell`, missing `-o`, bad `--format` value) -- from argparse. |
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive

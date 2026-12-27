@@ -825,7 +825,15 @@ additive fields for a runset that does not flatten (issue #6559):
 `instantiated_device_counts` (`{class: count}` — the devices instantiated from
 the selected circuit through every circuit it calls, once per call; equal to
 `device_counts` for a flat runset) and `extra_circuits` (`[circuit, …]` — the
-circuits written besides the selected one, `[]` when flat). `device_count`,
+circuits written besides the selected one, `[]` when flat). It also always
+carries `device_class_kinds` (issue #11088: `{class: kind}`, sorted by class —
+the KLayout device-class *type* each extracted class derives from, since a
+runset's class names are the PDK's own: `mos4`, `mos3`, `bjt4`, `bjt3`,
+`resistor_with_bulk`, `resistor`, `capacitor_with_bulk`, `capacitor`,
+`diode`, `inductor`, or `other` for a plain `DeviceClass`; a well tap such as
+IHP's `ntap1` is `resistor`, a junction diode `diode`). `klt pex` reads it to
+tell a tap from a diode when it assesses device-body bias under this engine.
+`device_count`,
 `device_counts`, `devices[]`, `nets[]` describe the **selected circuit alone**
 — `{}`/`0`/empty for a top whose devices all sit in called cells, which the
 `warnings[]` entry for a multi-circuit netlist states — and the "recognised no
@@ -1663,8 +1671,9 @@ every occurrence of that type):
    `abstracted_cells[].nwell_body_pins`). A pin resolved from a label on
    metal gets no line — even when the LEF also declares it on an n-well,
    the label wins and the cross-layer fallback applies — and a listed
-   master never vouches for another one. Substrate-layer
-   ports (`pwell`/`psub`/`subs`) are unchanged: see "LEF merge" below.
+   master never vouches for another one. A substrate-layer `PORT`
+   (`pwell`/`psub`/`subs`) is never probed, on either step: see
+   "Substrate-layer LEF pins" below.
 
    Passing `--pdk` matters for a **hard macro** here. Its ports sit on an
    upper metal, while a routed parent's power grid runs on a lower one
@@ -1726,14 +1735,29 @@ the labels did not supply is appended to the label-derived pin list (labels
 win on any name present in both; `abstracted_cells[].lef_path` names the LEF
 when at least one pin was merged, `resolution_source` stays
 `in_cell_labels`). This is how a std cell's `VNB` — drawn on a label layer
-the deck does not read — reaches the `.SUBCKT`. A merged pin on a
-`pwell`/`psub` LEF layer connects to the deck's substrate global net
-(`vsubs`) on every instance, without probing for a conductor at its access
-point (issue #4571: a routed signal over the LEF box centre cannot capture
-it), and the warning above is not emitted for that cell. No new flag or JSON field.
+the deck does not read — reaches the `.SUBCKT`.
+
+**Substrate-layer LEF pins (issues #3749, #4571, #10972).** A LEF pin whose
+every `PORT` box is on a substrate layer (`pwell`/`psub`/`subs`) is the
+cell's substrate body, whatever the cell draws: a logic cell's untapped NMOS
+body, a fill cell with no device at all, an antenna diode whose box sits over
+its own signal pad, or a cell with a substrate tie of its own. It connects to
+the deck's substrate global net (`vsubs`) on every instance, without probing
+for a conductor at its access point. This holds whether the pin was merged
+into the cell's labels (step 1) or is one of the LEF's pins on a cell that
+draws no label (step 2, `resolution_source` `lef_abstract`). Probing is the
+wrong operation for these pins: a probe lands on whatever conductor crosses
+the box centre inside the cell — the fill cell's own ground rail, the diode's
+own `DIODE` pad — which leaves one pin name on several nets and fails `klt
+lvs` `power_connectivity` with `power.inconsistent_pin_net` on that pin. A
+label of the cell's own that names the pin wins over the LEF as above, and a
+pin that also declares a routing box is an ordinary probed pin. No new flag or
+JSON field: `abstracted_cells[].pin_count` is unchanged, and a pin that used
+to reach a rail or a signal now reaches `vsubs`. The global-net-only warning
+above is not emitted for a cell that carries such a pin.
 
 **Isolated substrate global (issue #5632).** If the extracted netlist connects
-the substrate global only to LEF-merged substrate pins, `warnings[]` identifies
+the substrate global only to substrate-layer LEF pins, `warnings[]` identifies
 the net and counts the affected instances and cell types. This can happen
 when a physical tap is abstracted and its LEF has only rail pins. The same
 warning can arise on a layout with no tap. If you have verified the physical
@@ -7557,6 +7581,12 @@ array (`bl_0 .. bl_N`) do not expand one flag per net:
   `warnings` entry naming the pattern (distinct from the exact-name
   "match no net with ground-eligible parasitics geometry" text). With
   `--strict-net-patterns` it is an error (exit 1) instead.
+- A top cell that extracts to no circuit at all (the deck recognized no
+  device, named net or subcircuit in it) leaves every selector — a pattern,
+  `--critical-net-all`, a `probe:` name — with nothing to resolve against.
+  That is an error (exit 1) naming the flags, never a zero-match warning.
+  Exact names and bare `literal:` escapes name their net verbatim and keep
+  the warning above (issue #11095).
 - `--distributed-rc` accepts a pattern-resolved set; if it resolves empty,
   the run errors. It also accepts a probe-resolved one (`--critical-net
   probe:<name> --distributed-rc`).
@@ -7650,7 +7680,9 @@ klt extract cell.gds --deck sky130 --parasitics \
   - the probe is `found: false` (empty space, a black-box region, a wire the
     extractor purged) — the error names the point and layer;
   - the probe landed on a net the passes never select (the deck's substrate
-    net).
+    net);
+  - the top cell extracted to no circuit, so there is no net to resolve the
+    selector against (as for every selector, issue #11095).
 
   Because a probe selector is strict by itself, `--strict-net-patterns` does
   not apply to it and still requires a pattern selector.
@@ -9094,6 +9126,34 @@ This is additive and opt-in: no `schema_version` bump, and a run without the
 flag emits exactly the `dead_metal[]` and `warnings[]` it did before — the
 same contract `klt erc --omit-antenna-tables` set.
 
+### Nets joined to the substrate (`nets[].substrate_globals`, issue #11145)
+
+A net that reaches a drawn substrate tap (a p+ tap outside every n-well) is
+tied to the substrate, whatever it is labelled: `VSS` on an ordinary tapped
+layout, for example. It keeps its own label, and its ground capacitor still
+returns to the synthesized `vsubs` node, which the netlist writes as a separate
+node. When no second label shares the substrate, nothing else in the report
+shows the join.
+
+`--parasitics` therefore reports it, read from the extracted connectivity and
+not from any net name:
+
+- Every `parasitics.nets[]` entry has a `substrate_globals` list. It names the
+  substrate globals the net is joined to (`["vsubs"]`, or `["vsubs_iso0"]` for
+  a tap inside an isolation island), and is `[]` for every other net. A tap
+  inside an n-well ties the well, not the substrate, and is not listed.
+- `warnings[]` gains **one** entry per run when any net is joined, giving the
+  count and naming up to five of them.
+- The ground capacitor is **flagged, not omitted**. `capacitance_ff`, the
+  totals and the netlist cards are the same as before. To remove the card for
+  one net, use `--parasitic-variant drop-c-ground:<net>`.
+
+A net labelled with the substrate global's own name (`vsubs`) is the capacitors'
+return node. It has no ground capacitor, no `nets[]` entry and no warning. A
+second label on the substrate (`merged_net_labels`) is not needed for the
+marking and does not replace it. ASAP7 FinFET extraction connects no drawn
+substrate tap, so every entry there reports `[]`.
+
 ### Substrate DC reference (issue #1263, node scope: issue #1503)
 
 Every ground capacitor `--parasitics` injects hangs off the deck's
@@ -9526,6 +9586,12 @@ nothing to flag carries neither the field nor its `warnings` entry, so its
 output is byte-identical to before this feature existed. A consumer must
 treat the key as optional.
 
+**Additive field, no `schema_version` bump (issue #11145):** each `nets[]`
+entry gains `substrate_globals` (see "Nets joined to the substrate" above),
+and a run with a non-empty one carries one new `warnings[]` entry. No
+documented field is renamed or retyped, no extraction number or netlist card
+moves, and `model_revision` is unchanged.
+
 ```json
 "parasitics": {
   "r_count": 6,
@@ -9591,7 +9657,8 @@ treat the key as optional.
           "reason": null,
           "tolerance": { "absolute_ff": 1e-06, "relative": 1e-09 }
         }
-      }
+      },
+      "substrate_globals": []
     }
   ],
   "metals_without_coefficient": [],
@@ -9737,6 +9804,7 @@ Each `nets[]` entry:
 | `by_layer`       | array\<object\> | Additive field (issue #1701). This net's `resistance_ohm`/`capacitance_ff` totals broken down by contributing conductor: `{"layer", "resistance_ohm", "capacitance_ff"}` per role/level with non-zero geometry on this net. See below. |
 | `cut_landings`   | array\<object\> | Additive field (issue #10571). The contact/via landings this net's star leaves unpriced: `{"lower_role", "upper_role", "cut_count", "ohm_per_cut"}` per landing type, sorted by role pair -- `[]` when the net has none. A count and the deck's per-cut ohms, never a term of `resistance_ohm`. See below. |
 | `unlisted_cut_count` | integer | Additive field (issue #10571). The net's cuts that `cut_landings` does not list, such as a well tap or a MiM top-plate via. The star leaves them out too. `0` with an empty `cut_landings` means the net has no cuts. See below. |
+| `substrate_globals` | array\<string\> | Additive field (issue #11145). The substrate globals a drawn substrate tap joins this net to: the deck's `substrate_net` (`vsubs`) and/or an isolation island's `vsubs_iso<n>`. `[]` for a net that is not joined. When non-empty, do not read `capacitance_ff` as this net's capacitance against the substrate. See "Nets joined to the substrate" above. |
 | `resistance_ohm_top_cell` | number \| `null` | Additive field (issue #1704). This net's series resistance attributable to geometry drawn directly in the top cell (as opposed to inside an instantiated sub-block) — `null` unless `--parasitics-top-cell-only` was given. See "Top-cell-only hierarchy split" below. |
 | `capacitance_ff_top_cell` | number \| `null` | Additive field (issue #1704). This net's ground capacitance attributable to geometry drawn directly in the top cell — `null` unless `--parasitics-top-cell-only` was given. See "Top-cell-only hierarchy split" below. |
 | `delay_ps` | number \| `null` | Additive field (issue #9674), **present only under `--parasitics-delay`**. The worst (largest) Elmore driver-to-sink delay on this net, in picoseconds — an **estimate**; see "Driver-to-sink delay" below. `null` when it cannot be computed for this net (no requested driver on it, more than one, no sink, or a network Elmore does not describe), with a `warnings[]` entry saying which. |
@@ -9980,20 +10048,22 @@ the written SPICE.
 klt extract top.gds --deck sky130 --parasitics --resistance-graph --format json
 ```
 
-The graph pass can take far longer than plain parasitic extraction. On
-2026-12-23, `klt extract blocks/gf180-comparator/output/comparator.gds
+The graph pass costs more than plain parasitic extraction. On
+2026-12-25, `klt extract blocks/gf180-comparator/output/comparator.gds
 --deck gf180mcu --parasitics --format json` took the following wall times
 (one run per row, pinned to one CPU on a shared host).
 
 | Additional flags | Nets visited | Wall time |
 | --- | ---: | ---: |
-| None | 20 | 3.3 s |
-| `--resistance-graph` | 20 | 92.3 s |
-| `--resistance-graph --parasitics-net vdd` | 1 | 66.7 s |
+| None | 20 | 1.8 s |
+| `--resistance-graph` | 20 | 3.1 s |
+| `--resistance-graph --parasitics-net vdd` | 1 | 1.9 s |
 
-A few large nets can dominate the solve. Here `vdd` alone had 18 terminals,
-1,665 nodes and 2,680 edges. Use `--parasitics-net NET` or
-`--parasitics-net-pattern GLOB` to build graphs only for the selected nets.
+The last two rows took 278 s and 132 s on the same host when each terminal was
+solved iteratively from zero (before issue #11174). Large nets cost the most;
+here `vdd` has 18 terminals, 2,399 nodes and 3,962 edges. Use
+`--parasitics-net NET` or `--parasitics-net-pattern GLOB` to build graphs only
+for the selected nets.
 `klt pex` currently has no equivalent graph selector.
 
 Each `parasitics.nets[]` entry gains one key, `resistance_graph` (absent
@@ -10331,10 +10401,16 @@ limits: raising them costs time and output size, never a different model.
   per port attachment and per via landing; `--resistance-graph-max-nodes` and
   `--resistance-graph-max-edges` bound the assembled graph of one net.
 - *Terminal matrix.* `pair_resistance_ohm` is `T x T`, quadratic in the
-  terminal count, and the solve is `sum(T_c - 1)` injection solves per net
-  over its terminal-bearing components (a 65-terminal connected rail costs 64
-  solves, a two-terminal net one). Three or more terminals never select a
-  scalar (`terminal_count_not_two`); the matrix is the result.
+  terminal count, from `sum(T_c - 1)` unit injections per net over its
+  terminal-bearing components (64 for a 65-terminal connected rail, one for a
+  two-terminal net). Each net's graph is factorised once and every injection
+  is then a substitution over the terminal block (issue #11174), so solve
+  time is mostly the factorisation and depends little on the terminal count.
+  Factorisation time and memory grow faster than the node count, and depend
+  on the shape: narrow conductors stay sparse, while several wide levels
+  joined by a dense via lattice fill in and cost the most. Three or more
+  terminals never select a scalar (`terminal_count_not_two`); the matrix is
+  the result.
 - `klt extract` adds no field for the caps: the diagnostics above carry the
   applied values. `klt pex` records all four effective caps under
   `extraction.resistance_graph.caps` when any cap flag was given.
@@ -11420,7 +11496,10 @@ klt extract --check design.extract.json --rerun          # full mode
 
 `--check` takes no `--deck`/`--top`/etc. (those are ignored) — the deck is
 read from `<report.json>` itself, not given again on the command line, and so
-is the input path unless you pass the positional `<file>` (below).
+is the input path unless you pass the positional `<file>` (below). The
+honoured overrides are that positional `<file>`, `--netlist FILE` (cheap mode
+only, below) and `--pdk`/`--pdk-root` (full mode only; PDK selection, "Full
+mode" below). Cheap mode resolves no PDK.
 
 **Both modes resolve the committed report's `file` from *this* checkout
 (issue #2659).** Since `schema_version` 4 it is the `{path, scope}`
@@ -11589,16 +11668,52 @@ echoes record; a block without the separate echoes — an earlier build of
 this unreleased feature, or a hand-edited report — replays its
 `pin_renames.declared` union as `--pins` alone) are reconstructed from the
 committed report, and so are `--omit-dead-metal` (issue #5545), replayed from
-the report's own `dead_metal_omitted` echo, and `--safe-spice-names`
-(issue #9207), replayed from the presence of the `safe_spice_names` block. Every other optional flag
+the report's own `dead_metal_omitted` echo, `--safe-spice-names`
+(issue #9207), replayed from the presence of the `safe_spice_names` block, and
+the PDK selection with `--device-model` (issue #10892, next paragraph). Every other optional flag
 (`--parasitics`, `--mom-net`, `--spef`, `--critical-net`,
 `--distributed-rc`, `--def-net-names`, `--def-net-connections`,
 `--net-names-from-lvs`, `--mom-rlc-*`, `--top-cell-pins`,
 `--defer-resistor-fixed-offset`, `--abstract-cells`,
-`--abstract-cell-lef`, `--matched-group`, `--pdk`/`--pdk-root`) is never
-echoed anywhere in the response, so a report produced with any of them will
+`--abstract-cell-lef`, `--matched-group`, `--subcircuit`/`--subcircuit-output`)
+is never echoed anywhere in the response, so a report produced with any of them will
 legitimately (and unhelpfully) show drift in the corresponding fields under
 `--rerun`. Use cheap mode instead when any of these apply.
+
+**PDK selection on the rerun (issue #10892).** A fresh run resolves a PDK
+when `--pdk`/`--pdk-root` is given and records it as `pdk` and
+`provenance.pdk`. `--rerun` used to rebuild the extraction with no PDK at all
+and to drop the flags given beside `--check`, so a report produced *with* a
+PDK always drifted: `pdk` and `provenance.pdk` read `null` on the fresh side,
+and `missing_flavour_markers` with its `warnings[]` entry were missing (both
+are computed only once a PDK resolves). The rerun now resolves the PDK for
+its fresh run with this priority: the rerun invocation's own
+`--pdk`/`--pdk-root` flags first, then the variant name the committed report
+itself recorded (`provenance.pdk.name`). `$PDK_ROOT` and the standard search
+locations are left to the same resolver a fresh run uses, and how the install
+was found (`provenance.pdk.source`) is excluded from the diff as resolution
+provenance. `$PDK` is deliberately not a tier. So the round trip closes:
+
+```
+# produce with the PDK resolved ...
+klt extract design.gds --deck sky130 --pdk sky130A --format json > design.extract.json
+# ... and re-verify in full mode with no extra flags (exit 0, "match")
+klt extract --check design.extract.json --rerun --format json
+```
+
+Three rules keep the replay honest. A report produced with `pdk: null`
+re-runs with no PDK at all — even on a host with `$PDK` set — and so still
+matches. An explicit selection behaves exactly as on a fresh run: one that
+resolves to nothing is the normal exit-1 error, and one naming the *other*
+installed variant of the family drifts on `provenance.pdk.name` (exit 3). A
+recorded variant that resolves nowhere on the checking host is that same
+exit-1 error, never a silent PDK-less rerun; a report first given
+`--pdk-root` therefore re-verifies with `--pdk-root` again or with `$PDK_ROOT`
+pointing at the same install. `--device-model` is replayed together with the
+PDK, from the report's own `device_models` echo (it only takes effect
+alongside one). Cheap mode (`--check` without `--rerun`) never resolves a PDK;
+it stays hash-only. The report holds no hash of the PDK's own files, so
+`match` does not show that they are unchanged.
 
 ### Exit codes for `--check` / `--rerun`
 

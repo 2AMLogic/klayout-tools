@@ -41,6 +41,7 @@ from typing import Any, cast
 
 from . import _json_pointer
 from . import _report_verify_hints as hints
+from . import signoff_check_members as check_members
 from . import signoff_foundry_cell as foundry_cell
 from . import signoff_layout_stream as layout_stream
 from . import signoff_malformed_coverage as disclosure
@@ -84,6 +85,7 @@ from .signoff_artifact import (
 # Item 5's spec-row coverage sources (issue #3778) and the manifest ratchet
 # requiring them machine-derived (#5462); out of file for its size ceiling.
 from .signoff_attest_canonical_yaml import rehash_checks as _rehash_yaml
+from .signoff_attest_glob import unattested_members as _unattested_globs
 
 # The shared envelope/grading vocabulary every `signoff_*` sibling needs
 # before this orchestrator can be imported (issue #7371) -- the same
@@ -224,6 +226,7 @@ from .signoff_input_set import (
     generic_input_set,
     member_identity,
     member_set_digest,
+    unverified_members,
     verify_generic_input_set,
 )
 
@@ -1169,6 +1172,7 @@ _T1_SATISFIED_STATUSES = frozenset({"met", STATUS_NOT_APPLICABLE})
 _REASON_NOT_APPLICABLE_WRONG_PARTITION = "not_applicable_wrong_partition"
 
 
+@check_members.observes_document
 def _na_load(
     ref: dict[str, Any], label: str, repo_root: str | Path | None
 ) -> tuple[dict[str, Any] | None, str | None, dict[str, Any]]:
@@ -4178,7 +4182,7 @@ def _grade_evidence(
             "unmet",
             anchored_refusal,
             None,
-            {**_input_members_detail(resolution), **execution_detail},
+            {**check_members.input_members_detail(resolution), **execution_detail},
         )
     _attach_characterization_attestation(check_kind, item_id, envelope, citation)
     _record_envelope(envelope_sink, envelope)
@@ -4305,6 +4309,7 @@ def _kind_gated_failure_detail(
     return {"yield_campaign": campaign, **pin_disclosure(spec, resolution)}
 
 
+@check_members.observes_binding
 def _bind_anchored_citation(
     check_kind: str,
     item_id: int | None,
@@ -4422,7 +4427,9 @@ def _attested_checks_refusal(
     entry (issue #5862). ``provenance.input`` pins only the inventory, so
     without this an edit to a listed file stays ``met`` until re-attested;
     drift is :data:`_REASON_STALE_EVIDENCE`, an unreadable file
-    :data:`_REASON_UNVERIFIABLE_PROVENANCE`, all-matching ``None``."""
+    :data:`_REASON_UNVERIFIABLE_PROVENANCE`, all-matching ``None``. A check
+    cannot show a file nobody recorded, so the inventory's globs are re-expanded
+    too (issue #10732, :func:`~.signoff_attest_glob.unattested_members`)."""
     members = _attested_check_members(resolution["envelope"])
     # A Git present check must identify the very revision bound by the manifest.
     # Each bound member was already read from that object database in this grade.
@@ -4447,17 +4454,10 @@ def _attested_checks_refusal(
         )
     )
     results.extend(_rehash_yaml(resolution, repo_root, _resolve_input_artifact_value))
-    bad = [
-        {
-            "path": member["path"]
-            if git_scoped(member["path"])
-            else member["path"]["path"],
-            "content_hash": member["content_hash"],
-            "status": member["status"],
-        }
-        for member in results
-        if member["status"] != "verified"
-    ]
+    results.extend(
+        _unattested_globs(resolution, repo_root, _resolve_input_artifact_value, detail)
+    )
+    bad = unverified_members(results)
     if not bad:
         return None
     if detail is not None:
@@ -4700,14 +4700,6 @@ def _fold_generic_input_set(
     if "stale" in statuses or recorded_hash != combined:
         return members, False
     return members, True if statuses == {"verified"} else None
-
-
-def _input_members_detail(resolution: Mapping[str, Any]) -> dict[str, Any]:
-    """The ``detail`` an unmet anchored set citation carries (issue #3044):
-    every member with its ``status``, so the drifted one is named. ``{}``
-    for a single-path or non-generic citation."""
-    members = resolution.get("input_members")
-    return {"artifact_binding": {"members": members}} if members else {}
 
 
 def _generic_item_binding_refusal(

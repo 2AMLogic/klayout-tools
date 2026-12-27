@@ -63,6 +63,7 @@ from ..pdk_asap7_models import Asap7ModelsError, acquire_asap7_models
 from ..pdk_cells import list_cell_libraries
 from ..pdk_em import em_limits
 from ..pdk_pcell import PdkPCellError, list_pdk_pcells
+from ..pdk_root_token import portable_pdk_report
 from ..pdk_stackup import PdkStackupError, stackup
 from .output import (
     ERROR_EXIT_CODE,
@@ -127,6 +128,8 @@ def run_find(args: argparse.Namespace) -> int:
     except PdkNotFoundError as exc:
         return emit_error("pdk find", str(exc), args.format)
 
+    if args.portable_paths:
+        report = portable_pdk_report(report)
     emit_success(report, args.format, _print_find_text)
 
     return expectations_exit(report, EXIT_VERSION_MISMATCH)

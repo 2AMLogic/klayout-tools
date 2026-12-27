@@ -218,12 +218,14 @@ fields"](yield.md#top-level-fields) and
 ## Errors
 
 Anything that prevents the campaign from running end to end — a bad or
-missing spec, a spec with no `monte_carlo` block, a `klt sim` dispatch
-failure (bad netlist, a refused fleet cost/quota gate, ...), or a `klt yield`
-analysis failure against the resulting sample set — is reported as this
-command's own [`docs/json-contract.md`](../json-contract.md) error shape
-(exit `1`), never a Python traceback. `--measurement` given but resolving to
-an empty set is likewise an error.
+missing spec, a spec with no `monte_carlo` block, a missing or incompatible
+[yield extension](yield.md#building-the-native-extension) (checked before
+dispatch, so no simulation runs), a `klt sim` dispatch failure (bad netlist, a
+refused fleet cost/quota gate, ...), or a `klt yield` analysis failure against
+the resulting sample set — is reported as this command's own
+[`docs/json-contract.md`](../json-contract.md) error shape (exit `1`), never a
+Python traceback. `--measurement` given but resolving to an empty set is
+likewise an error.
 
 ## Exit codes
 
