@@ -1177,10 +1177,10 @@ def launch_job(
     immediately. Every launch gets the AWS metadata timeout/attempt defaults.
     ``on_phase`` records ``launching`` before each paid command, ``launch_refused``
     on such a refusal, and ``allocated`` when the fleet confirms an instance.
-
     Once a launch in this process is refused for the shared vCPU budget, paid
-    launches run one at a time until one succeeds (#11274); ``abort`` raises
-    while a launch queued there belongs to a client that was interrupted.
+    launches run one at a time until one succeeds (#11274), and its backoff ends
+    early once a fleet status reading fits the hold it names (#11399); ``abort``
+    raises while a launch queued there belongs to an interrupted client.
     """
     run = runner if runner is not None else _run_subprocess
     sleep = sleep if sleep is not None else time.sleep
@@ -1193,7 +1193,7 @@ def launch_job(
     needs_report = config.max_launch_attempts is not None
     argv = [*launch, "--apply", *options]
     tally = (CapacityWaitLedger() if history is None else history).tally(job_id)
-    wait = RefusalWait(config, monotonic, on_phase)
+    wait = RefusalWait(config, monotonic, on_phase, run, sleep)
     attempts = 0
     while True:
         attempts += 1
@@ -1221,7 +1221,7 @@ def launch_job(
             if on_refusal is not None:
                 on_refusal(exc, attempts)
             before = monotonic()
-            sleep(min(_capacity_backoff_s(attempts - 1, jitter), remaining))
+            wait.backoff(exc, min(_capacity_backoff_s(attempts - 1, jitter), remaining))
             tally.slept(monotonic() - before)
 
 

@@ -2,11 +2,13 @@
 
 How an exit of 2am's ``batch-fleet-provision.sh launch`` is classified, the
 read-only launch report, which refusals leave a submitted job safe to launch
-again, and the gate that runs this process's paid launches one at a time once
-the fleet's shared vCPU budget has refused one (issue #11274). The
-classification and the report moved here unchanged from
-:mod:`klayout_tools.sim_batch_transport` (file-size ratchet); the reservation
-refusal, its retry bound and the report's credential replay are issue #10485.
+again, the backoff a refused launch sleeps out (with the fleet's headroom
+read between its slices, issue #11399), and the gate that runs this process's
+paid launches one at a time once the fleet's shared vCPU budget has refused
+one (issue #11274). The classification and the report moved here unchanged
+from :mod:`klayout_tools.sim_batch_transport` (file-size ratchet); the
+reservation refusal, its retry bound and the report's credential replay are
+issue #10485.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from .sim_batch_contract import (
     _BATCH_LAUNCH_TIMEOUT_S,
     BatchError,
 )
+from .sim_batch_headroom import HeadroomWait
 from .sim_batch_refusal import RETRYABLE_LAUNCH_CODES as _RETRYABLE_LAUNCH_CODES
 from .sim_batch_refusal import capacity_code, capacity_limit, refusal_fields
 from .sim_batch_transport import (
@@ -167,12 +170,15 @@ class RefusalWait:
         config: BatchConfig,
         monotonic: Callable[[], float],
         on_phase: Callable[[str], None],
+        run: remote_transport.CommandRunner,
+        sleep: Callable[[float], None],
     ) -> None:
         self._budget_s = config.capacity_wait_s
         self._monotonic = monotonic
         self._on_phase = on_phase
         self._started = monotonic()
         self._unconfirmed = 0
+        self._headroom = HeadroomWait(config, run, sleep, monotonic)
 
     def remaining_s(self, exc: BatchError, attempts: int) -> float:
         """The budget left to sleep in before launching the same job again.
@@ -204,6 +210,13 @@ class RefusalWait:
             code=exc.code,
             recovery_hint=hint,
         ) from exc
+
+    def backoff(self, exc: BatchError, delay: float) -> None:
+        """Sleep ``delay`` before the next launch of the same job, or less:
+        after a refusal for the shared vCPU budget that names its hold, the
+        sleep ends once a reading of the fleet's headroom leaves room for it
+        (:class:`~klayout_tools.sim_batch_headroom.HeadroomWait`, #11399)."""
+        self._headroom.backoff(exc, delay)
 
 
 # --------------------------------------------------------------------------- #

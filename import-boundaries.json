@@ -1634,6 +1634,7 @@
         "klayout_tools.sim_batch_features",
         "klayout_tools.sim_batch_failure",
         "klayout_tools.sim_batch_fleet_status",
+        "klayout_tools.sim_batch_headroom",
         "klayout_tools.sim_batch_pdk",
         "klayout_tools.sim_batch_corner_libs",
         "klayout_tools.sim_batch_hints",
