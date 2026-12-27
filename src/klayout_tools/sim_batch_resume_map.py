@@ -9,6 +9,8 @@ import os
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
+from .sim_batch_launch_seen import publish_shard_map
+
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .sim_batch import _ShardManifest
     from .sim_batch_shards import ShardFingerprint
@@ -38,8 +40,6 @@ def _mark_map_collected(
     fleet's own collect path would (issue #5775), so the map a resumed run
     leaves behind does not list as outstanding a shard whose outputs this
     run already took."""
-    from . import sim_batch
-
     wanted = set(indexes)
     for entry in document.get("shards") or ():
         if _entry_index(entry) not in wanted:
@@ -49,7 +49,7 @@ def _mark_map_collected(
         entry["state"] = "collected"
         if not entry.get("collected_at"):
             entry["collected_at"] = datetime.now(timezone.utc).isoformat()
-    sim_batch._write_batch_receipt(path, document)
+    publish_shard_map(path, document)
 
 
 def _mark_unstarted_waited(

@@ -247,8 +247,14 @@ def test_combinational_envelope_key_order(tmp_path, monkeypatch, resume):
     report = run_equiv(_request(tmp_path), resume=resume)
 
     assert list(report) == [*_COMBINATIONAL_KEYS, *(["resume"] if resume else [])]
+    assert list(report["artifacts"]) == [
+        "script_path",
+        "netlist_path",
+        "log_path",
+        "attempt_dir",
+    ]
+    assert Path(report["artifacts"].pop("attempt_dir")).is_dir()
     assert report["artifacts"] == _artifacts(tmp_path)
-    assert list(report["artifacts"]) == ["script_path", "netlist_path", "log_path"]
     assert report["status"] == "equivalent"
     assert fake.scripts == [_EQUIV]
     assert report.get("resume") == (
@@ -296,7 +302,9 @@ def test_sequential_envelope_key_order(tmp_path, monkeypatch, stage2, status, re
         "transition_miter_path",
         "transition_script_path",
         "transition_log_path",
+        "attempt_dir",
     ]
+    assert Path(report["artifacts"].pop("attempt_dir")).is_dir()
     equiv_dir = tmp_path / ".klt" / "equiv"
     assert report["artifacts"] == {
         "script_path": str(equiv_dir / _STAGE1),

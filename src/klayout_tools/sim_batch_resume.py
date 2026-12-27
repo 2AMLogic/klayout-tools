@@ -14,15 +14,17 @@ from __future__ import annotations
 
 import os
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from functools import partial
 from typing import Any
 
 from . import sim_batch, sim_batch_resume_status, sim_batch_reuse, sim_batch_shard_map
 from ._broken_pipe import print_diagnostic
 from .sim_batch_launch_fields import set_shared_selection
+from .sim_batch_launch_seen import observed_state, publish_shard_map
 from .sim_batch_reattach import JOB_UNKNOWN_CODES
 from .sim_batch_resume_map import _entry_index, _mark_map_collected
-from .sim_batch_shards import load_resume_shard_map
+from .sim_batch_shards import load_resume_shard_map, map_records_request
 from .sim_remote import _lost_shard_corner
 
 #: Diagnostic codes of a ``batch`` corner that never ran: a lost Spot shard,
@@ -70,6 +72,8 @@ def _record_batch_checkpoint(
     corners_new: list[dict[str, Any]],
     engine_version: Any,
     remote_environment: dict[str, Any] | None = None,
+    *,
+    persist: bool = True,
 ) -> None:
     """Record a ``batch`` run's returned corner reports into the checkpoint.
 
@@ -85,7 +89,9 @@ def _record_batch_checkpoint(
     campaign quadratic in its unit count.
 
     ``remote_environment`` (issue #10653) is the job blocks these corners came
-    from; the model-library hash each reports is kept beside its corners."""
+    from; the model-library hash each reports is kept beside its corners.
+    Without ``persist`` (a resume's final subset, issue #10546) the file stays
+    paired with the last receipt: all of this is noted in memory only."""
     if checkpoint is None or backend != "batch":
         return
     checkpoint.record_many(
@@ -96,6 +102,7 @@ def _record_batch_checkpoint(
         ],
         engine_version,
         sim_batch_reuse.worker_models_lib_by_corner(remote_environment),
+        persist=persist,
     )
 
 
@@ -141,6 +148,7 @@ def _collect_resume_entry(
     known: frozenset[str] | set[str],
     *,
     probed: dict[str, str | None],
+    publish_map: Callable[[str], None],
     netlist_path: str,
     timeout_s: float,
     keep_artifacts: bool,
@@ -152,9 +160,9 @@ def _collect_resume_entry(
     held: dict[str, dict[str, Any]],
     missing_jobs: set[str],
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None, int] | None:
-    """Collect a terminal job whose units are still needed. Record status for
-    dispatch, confirmed missing jobs for grouped replacement, and per-unit
-    loss reports for an unreadable job. The harvest never waits or launches."""
+    """Probe outstanding shards and publish observed launches before collection.
+    Harvest terminal jobs without waiting or launching. Record confirmed missing
+    jobs for grouped replacement and hold units whose lookup failed."""
     if entry.get("state") in _UNLAUNCHED_SHARD_STATES:
         # Never launched: nothing to read or harvest (a `pending` shard has not
         # even uploaded its job, #8441). Launching is the dispatch's decision
@@ -168,9 +176,13 @@ def _collect_resume_entry(
         return None
     job_id = str(entry["job_id"])
     status = _shard_status(config, job_id)
-    probed[job_id] = (status or {}).get("state")
-    if probed[job_id] is not None:  # the job started: an earlier wait is moot
-        entry[sim_batch_shard_map.UNSTARTED_WAITED_FIELD] = None
+    probed[job_id] = observed_state(status) or None
+    if probed[job_id] is not None:
+        launched = sim_batch_shard_map.advance_entry(entry, "launched")
+        if launched is not None:
+            # This job's collection or a later shard's probe may abort.
+            entry.update(launched)
+            publish_map(job_id)
     state = str(probed[job_id] or "unknown")
     if state not in sim_batch.BATCH_TERMINAL_STATES:
         reason = "status unreadable" if status is None else f"remote state {state}"
@@ -249,30 +261,18 @@ def harvest_resume_shards(
     known: frozenset[str] | set[str],
     held: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
-    """``--resume``'s harvest of a retained shard map (issue #5775): collect
-    the corners of every shard whose remote job is already terminal, so the
-    ordinary resume flow re-dispatches only what is genuinely outstanding.
+    """Collect terminal shards before dispatch (#5775).
 
-    One entry at a time -- probe its remote ``status.json`` (an unreadable
-    read is retried, #7115), never wait, never launch (a shard the map
-    records ``pending``/``submitted`` is never probed and stays for the
-    dispatch, which launches a submitted one under the recorded id when the
-    partition is unchanged). A terminal entry is collected through the plain
-    attach machinery (:func:`sim_batch._run_batch_job` with ``attach=True``)
-    and marked ``collected`` in the map; anything else is left alone, and the
-    map records what the probe read of it for the dispatch, which keeps a
-    shard whose job may still be running (issue #10613). Returns ``(corners,
-    engine_version, remote_environment)`` -- the corners
-    :func:`_record_batch_checkpoint` filters and records (a terminally
-    *failed* shard returns unrun corners, which that filter leaves
-    outstanding). The environment carries only shards whose corners ran,
-    in map order, with ``None`` for a shard without provenance. Returns
-    ``([], None, None)`` when there is no map or nothing new to collect;
-    ``held`` receives loss reports for units whose job could not be looked up.
+    Probe each launched job, retrying unreadable status (#7115). Leave pending
+    and submitted jobs for dispatch. Record probe results to keep running groups
+    intact (#10613) and persist observed launches before collection (#10670).
+    Attach to terminal jobs without waiting or launching. A failed lookup adds
+    loss reports to ``held`` for this invocation only.
 
-    A map written for a different request refuses with
-    :data:`sim_batch.BATCH_SHARD_MANIFEST_CODE` -- never a silent attach of
-    stale results.
+    Return corners, engine version and fleet provenance in map order. Only
+    shards with executed corners contribute provenance, possibly ``None``.
+    Checkpointing filters out unrun corners. An empty harvest returns
+    ``([], None, None)``. A mismatched request raises ``batch_shard_manifest``.
     """
     path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
     loaded = load_resume_shard_map(path, fingerprint, request)
@@ -289,6 +289,7 @@ def harvest_resume_shards(
     probed: dict[str, str | None] = {}
     missing_jobs: set[str] = set()
     held = {} if held is None else held
+    publish_map = partial(publish_shard_map, path, document)
     recovered = sim_batch_shard_map.recover_legacy_units(entries, corner_points, hosts)
     corners_out: list[dict[str, Any]] = []
     engine_version: str | None = None
@@ -302,6 +303,7 @@ def harvest_resume_shards(
             by_id,
             known,
             probed=probed,
+            publish_map=publish_map,
             netlist_path=netlist_path,
             timeout_s=timeout_s,
             keep_artifacts=keep_artifacts,
@@ -390,6 +392,8 @@ def harvest_resume_shard_map(
     pre_completed.update(held)
     if not corners:
         return None, None
+    if not map_records_request(artifacts_dir):
+        checkpoint.request_sha256 = None
     _record_batch_checkpoint(checkpoint, "batch", corners, engine_version, environment)
     pre_completed.update(
         {corner["corner_id"]: corner for corner in corners if _corner_ran(corner)}
@@ -428,19 +432,8 @@ def maybe_harvest_resume_shards(
 def resume_hosts(
     hosts: int, corner_points: Sequence[Any], dispatch_points: Sequence[Any]
 ) -> int:
-    """The fleet size a resumed dispatch may ask for (issue #6685).
-
-    ``--resume`` reuses finished units, so ``dispatch_points`` (what is still
-    outstanding) can be shorter than ``corner_points`` (the whole request) and
-    fall below the requested ``hosts``. The "hosts exceeds the units to
-    dispatch" refusal guards a user asking for more hosts than units; on a
-    resume the user asked for nothing new, so refusing would strand a
-    half-finished sweep. Cap ``hosts`` at the outstanding unit count -- but
-    only when the resume actually reused something: a request whose own
-    ``hosts`` exceeds its own units is still refused, resume or not. Nothing
-    outstanding (everything reused) dispatches nothing, so there is nothing to
-    cap.
-    """
+    """Cap hosts when reuse shrinks the dispatch (#6685). Preserve validation
+    against the full request on a fresh run. An empty dispatch needs no cap."""
     if 0 < len(dispatch_points) < len(corner_points):
         return min(hosts, len(dispatch_points))
     return hosts
