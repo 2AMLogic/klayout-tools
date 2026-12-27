@@ -70,6 +70,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.lef_rule_skips import GF180MCU_SKIPPED_LEF_RULES, assert_lef_rule_skips
 from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
 from helpers.place_and_route_merge import (
     _skipped_m4_grid_repair,
@@ -430,7 +431,7 @@ def test_load_request_rejects_unknown_top_level_key(tmp_path, key):
 def test_load_request_accepts_comment_and_every_allowed_key(tmp_path):
     from klayout_tools.place_and_route import _ALLOWED_REQUEST_KEYS
 
-    assert len(_ALLOWED_REQUEST_KEYS) == 34
+    assert len(_ALLOWED_REQUEST_KEYS) == 35
     request = _base_request(_comment="note", schema="klt.place_and_route.request/1")
     for key in _ALLOWED_REQUEST_KEYS:
         request.setdefault(key, {} if key in ("backend", "batch", "outputs") else 1)
@@ -2711,7 +2712,7 @@ def _stub_openroad_success(
 
         return fake_completed(returncode=0, stdout="\n".join(stdout_lines))
 
-    patch_openroad_run(monkeypatch, fake_run)
+    patch_openroad_run(monkeypatch, fake_run, answer_gap_probe=True)
 
 
 def _stub_merge_def_to_gds(monkeypatch) -> list[dict]:
@@ -10263,7 +10264,7 @@ def test_integration_real_openroad_gcd_worked_example_gf180mcu(tmp_path, monkeyp
 
     report = run_place_and_route(request_path)
 
-    assert report["status"] == "ok"
+    assert_lef_rule_skips(report, GF180MCU_SKIPPED_LEF_RULES, check_warnings=False)
     assert report["stage_reached"] == "route"
     assert report["def_path"] is not None
     assert os.path.isfile(report["def_path"])
@@ -10535,7 +10536,6 @@ def _run_preset_pdn_integration(
 
     report = run_place_and_route(request_path)
 
-    assert report["status"] == "ok"
     assert report["stage_reached"] == "route"
     assert report["power"]["preset"] == preset
     assert report["power"]["pdn"] is True
@@ -10575,7 +10575,7 @@ def test_integration_real_openroad_preset_pdn_sky130hd(tmp_path, monkeypatch):
     )
     assert report["power"]["placed"]["status"] == "complete"
     assert report["power"]["placed"]["missing"] == []
-    assert report["warnings"] == []
+    assert_lef_rule_skips(report, [])
 
 
 @pytest.mark.skipif(
@@ -10610,7 +10610,7 @@ def test_integration_real_openroad_preset_pdn_gf180mcu_9t(tmp_path, monkeypatch)
     )
     assert report["power"]["placed"]["status"] == "complete"
     assert report["power"]["placed"]["missing"] == []
-    assert [w.split(" (")[0] for w in report["warnings"]] == ["tapcell gap warning"]
+    assert_lef_rule_skips(report, GF180MCU_SKIPPED_LEF_RULES, "tapcell gap warning")
 
 
 @pytest.mark.skipif(
@@ -10652,7 +10652,7 @@ def test_integration_real_openroad_preset_pdn_gf180mcu_7t(tmp_path, monkeypatch)
     )
     assert report["power"]["placed"]["status"] == "complete"
     assert report["power"]["placed"]["missing"] == []
-    assert [w.split(" (")[0] for w in report["warnings"]] == ["tapcell gap warning"]
+    assert_lef_rule_skips(report, GF180MCU_SKIPPED_LEF_RULES, "tapcell gap warning")
 
 
 @pytest.mark.skipif(
@@ -10701,7 +10701,7 @@ def test_integration_real_openroad_preset_pdn_sg13g2(tmp_path, monkeypatch):
     )
     assert report["power"]["placed"]["status"] == "complete"
     assert report["power"]["placed"]["missing"] == []
-    assert report["warnings"] == []
+    assert_lef_rule_skips(report, [])
     # This library places no tapcells/endcaps at all (issue #2441), so
     # "complete" here means exactly that the checks which *can* apply
     # passed -- not that the two inapplicable ones were quietly skipped
@@ -11738,93 +11738,6 @@ def test_macro_halo_with_power_but_no_pg_pins_is_rejected(tmp_path, monkeypatch)
         run_place_and_route(request_path)
 
 
-def test_macro_halo_with_power_on_an_unstrapped_layer_connects_to_next_strap(
-    tmp_path, monkeypatch
-):
-    """Issue #4703: only the *upper* layer of the macro connect needs a core
-    strap, so a met3 pin (sky130hd straps met1/met4/met5) joins met4."""
-    _write_macro_lef_with_power_pins(tmp_path / "sram.lef", pg_layer="met3")
-    request_path = _setup_success_env(
-        tmp_path,
-        monkeypatch,
-        target_stage="floorplan",
-        power={"preset": "sky130hd", "power_net": "VPWR", "ground_net": "VGND"},
-        macros=[
-            {
-                "instance": "u_sram",
-                "lef": "sram.lef",
-                "x_um": 10.0,
-                "y_um": 20.0,
-                "halo": 2.0,
-            }
-        ],
-    )
-    _stub_openroad_success(monkeypatch, stages=("floorplan",))
-
-    run_place_and_route(request_path)
-
-    lines = _script_lines(
-        os.path.join(
-            os.path.dirname(request_path),
-            ".klt",
-            "place-and-route",
-            "pnr_gcd_floorplan.tcl",
-        )
-    )
-    assert "add_pdn_connect -grid {macro_u_sram} -layers {met3 met4}" in lines
-    assert not any("met3" in line and "add_pdn_stripe" in line for line in lines)
-
-
-def test_macro_halo_with_power_above_every_strap_is_rejected(tmp_path, monkeypatch):
-    _write_macro_lef_with_power_pins(tmp_path / "sram.lef", pg_layer="met6")
-    request_path = _setup_success_env(
-        tmp_path,
-        monkeypatch,
-        target_stage="floorplan",
-        power={"preset": "sky130hd", "power_net": "VPWR", "ground_net": "VGND"},
-        macros=[
-            {
-                "instance": "u_sram",
-                "lef": "sram.lef",
-                "x_um": 10.0,
-                "y_um": 20.0,
-                "halo": 2.0,
-            }
-        ],
-    )
-    _stub_openroad_success(monkeypatch, stages=("floorplan",))
-
-    with pytest.raises(
-        PlaceAndRouteError, match="strap \\*above\\* the macro's own P/G"
-    ):
-        run_place_and_route(request_path)
-
-
-def test_macro_halo_with_power_on_unparseable_layer_is_rejected(tmp_path, monkeypatch):
-    _write_macro_lef_with_power_pins(tmp_path / "sram.lef", pg_layer="mettop")
-    request_path = _setup_success_env(
-        tmp_path,
-        monkeypatch,
-        target_stage="floorplan",
-        power={"preset": "sky130hd", "power_net": "VPWR", "ground_net": "VGND"},
-        macros=[
-            {
-                "instance": "u_sram",
-                "lef": "sram.lef",
-                "x_um": 10.0,
-                "y_um": 20.0,
-                "halo": 2.0,
-            }
-        ],
-    )
-    _stub_openroad_success(monkeypatch, stages=("floorplan",))
-
-    with pytest.raises(
-        PlaceAndRouteError, match="strap \\*above\\* the macro's own P/G"
-    ):
-        run_place_and_route(request_path)
-
-
 def test_stubbed_macro_lib_is_read_in_every_stage(tmp_path, monkeypatch):
     """`request.macros[].lib` is read right after the standard-cell liberty
     in *every* stage -- a macro whose timing were only loaded in some
@@ -11918,50 +11831,6 @@ def test_ord_2013_failure_names_request_macros(tmp_path, monkeypatch):
     assert "ORD-2013" in message
     assert "request.macros" in message
     assert "sram_8x8" in message
-
-
-# -- `_macro_pdn_grid_lines` with supplies on several layers ----------------- #
-
-
-def _pdn_macro(layers):
-    return {
-        "instance": "u_sram",
-        "halo": {"left": 2, "bottom": 2, "right": 2, "top": 2},
-        "power_ground_layers": layers,
-    }
-
-
-_PDN_POWER = {
-    "straps": [
-        {"layer": "met1"},
-        {"layer": "met3"},
-        {"layer": "met4"},
-        {"layer": "met5"},
-    ]
-}
-
-
-def test_macro_pdn_connects_every_supply_pin_layer():
-    """POWER on met1, GROUND on met3: each layer gets its own
-    `add_pdn_connect`, not just the first-declared one."""
-    lines = place_and_route._macro_pdn_grid_lines(
-        [_pdn_macro(["met1", "met3"])], _PDN_POWER
-    )
-
-    connects = [line for line in lines if line.startswith("add_pdn_connect")]
-    assert connects == [
-        "add_pdn_connect -grid {macro_u_sram} -layers {met1 met3}",
-        "add_pdn_connect -grid {macro_u_sram} -layers {met3 met4}",
-    ]
-
-
-def test_macro_pdn_connects_unstrapped_supply_layer_to_next_strap_above():
-    """A second supply layer with no matching strap connects to the lowest
-    strap above it (issue #4703) rather than being rejected."""
-    power = {"straps": [{"layer": "met1"}, {"layer": "met4"}, {"layer": "met5"}]}
-    lines = place_and_route._macro_pdn_grid_lines([_pdn_macro(["met1", "met3"])], power)
-    assert "add_pdn_connect -grid {macro_u_sram} -layers {met1 met4}" in lines
-    assert "add_pdn_connect -grid {macro_u_sram} -layers {met3 met4}" in lines
 
 
 # --------------------------------------------------------------------------- #

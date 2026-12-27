@@ -51,12 +51,13 @@ CORPUS = (
 #: the deck identity, on issue #10367 when `decks/sky130_resistor.py`
 #: added rpm.3 and rpm.7, on issue #10389 when the edge-direction
 #: disclosures were added, on issue #10385 when the latch-up and ESD
-#: disclosures and five area markers joined the deck, on issue #10417
-#: when the edge-direction disclosures extended to poly and met1 to met5,
-#: and on issue #11358 when `decks/sky130_resistor.py` added the
-#: clipped-operand resistor rules.
+#: disclosures and five area markers joined the deck, and on issue #10417
+#: when the edge-direction disclosures extended to poly and met1 to met5.
+#: Issue #10366 adds li.5 / licon.7 / m1.5 and the diff/tap angle split,
+#: and issue #11358 the clipped-operand resistor rules of
+#: `decks/sky130_resistor.py`.
 SKY130_DECK_HASH = (
-    "sha256:c13251e01331b51764796dd695422a14e3976c9106459bf4d02ade6f8ea71740"
+    "sha256:01c0ca6eedcf97df5e32a7cd4689147610d1ec195f46869cf79b6244e5e1b9ac"
 )
 WRONG_HASH = "sha256:" + "0" * 64
 

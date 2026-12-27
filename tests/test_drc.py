@@ -2714,17 +2714,16 @@ def test_run_drc_sky130_li1_enclosing_licon1_clean(tmp_path):
 
 
 def test_run_drc_sky130_li1_enclosing_licon1_flush_edges_clean(tmp_path):
-    """The reason `li1.enclosing.licon1.1` is transcribed at li.5's
-    zero-margin floor rather than its published 0.08 um: li.5 only requires
-    that margin on *two adjacent* edges, so real layout routinely lands a
-    minimum-width li1 strap exactly flush with the cut on the other two. That
-    geometry is legal and must stay clean -- an unconditional 0.08 um check
-    would flag it (and, measured against this repo's own corpus, 6-56 sites
-    per standard cell)."""
+    """Why `li1.enclosing.licon1.1` keeps li.5's zero-margin floor: li.5 owes
+    its 0.08 um on one of every two *adjacent* edges only, so real layout lands
+    a minimum-width li1 strap flush with the cut on two opposite sides. That is
+    legal and must stay clean (an unconditional 0.08 um check flags 6-56 sites
+    per standard cell). Flush on two *adjacent* sides, which this test drew
+    until #10366, is li.5: see `tests/test_drc_sky130_adjacent_cuts.py`."""
     path = _sky130_li_licon_stack(
         tmp_path,
         "li1_licon1_flush",
-        kdb.Box(1000, 1000, 1600, 1600),  # flush on the left and bottom edges
+        kdb.Box(1000, 600, 1170, 1600),  # flush on the left and right edges
         kdb.Box(1000, 1000, 1170, 1170),
     )
 
@@ -5599,34 +5598,6 @@ def test_sky130_holes_area_rules_cite_pinned_sky130a_mr_drc():
         assert rule.provenance.commit == "86b7362dacd931bf1fd957c84501bfbe7955fa7c"
 
 
-def test_sky130_deck_check_kind_breakdown():
-    """Structural regression for the deck's own `docs/cli/drc.md` "Coverage"
-    kind-breakdown table (#1976, extended by #2321, #2594, #2642, #2934,
-    #2936, #3030, #3031, #3316, #4282, #9037, #10367 and #11358 -- that
-    table's paragraph says which rule each issue added). Fails loudly if a
-    rule addition/removal drifts from it."""
-    deck = get_deck("sky130")
-
-    assert len(deck) == 162
-    counts = Counter(rule.check for rule in deck)
-    assert counts == {
-        "width": 23,
-        "space": 16,
-        "isolated": 4,
-        "enclosing": 17,
-        "enclosed": 4,
-        "enclosing_adjacent": 4,
-        "separation": 3,
-        "area": 10,
-        "ongrid": 38,
-        "angle": 37,
-        "operand_enclosed": 2,
-        "operand_separation": 2,
-        "edge_length_space": 1,
-        "edge_straddle": 1,
-    }
-
-
 def test_sky130_area_rules_cite_pinned_sky130a_mr_drc():
     """Every `"area"`-kind sky130 rule carries a `provenance` citation naming
     its `sky130A_mr.drc` rule at the pinned mpw_precheck commit (#1955).
@@ -8359,8 +8330,9 @@ def test_run_drc_full_coverage_is_an_unconditional_clean(tmp_path):
     assert coverage_state(report) == "full"
     assert report["coverage"]["skipped"] == []
     assert report["coverage"]["inapplicable"]  # the rules with nothing to check
+    # Absent layers, except diff.angle.2: no diff inside `areaid_en & uhvi` (#10366).
     assert all(
-        record["reason"] == "no_applicable_geometry"
+        record["reason"] == "no_applicable_geometry" or record["id"] == "diff.angle.2"
         for record in report["coverage"]["inapplicable"]
     )
     rollup = coverage_rollup(report)

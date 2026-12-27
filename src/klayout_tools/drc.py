@@ -2675,7 +2675,7 @@ def _run_check(
         if other_region is None:
             raise DrcError(f"rule '{rule.id}': check '{check}' requires other_layer")
         if check == "enclosing_adjacent":
-            return _run_enclosing_adjacent_check(region, other_region, d)
+            return _run_enclosing_adjacent_check(region, other_region, rule, dbu_scale)
         edge_pairs = two_layer_edge_pairs(check, region, other_region, d)
 
         outside_region = None

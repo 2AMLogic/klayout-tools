@@ -146,6 +146,7 @@ from . import (
     sim_transfer_meas,
     sim_transition,
     sim_twoport,
+    sim_values_artifact,
     sim_waveform_artifact,
     sim_waveform_opts,
     sim_xyce_refusals,
@@ -182,7 +183,7 @@ from . import sim_stepping_narration as sim_stepping_narration
 from . import sim_supply_targets as sim_supply_targets
 from . import sim_transient_noise as sim_tn
 from . import sim_transient_startup as sim_transient_startup
-from ._jsonnum import is_int, is_number, require_finite_number
+from ._jsonnum import is_int, require_finite_number
 from ._paths import (
     load_request_json,
     resolve_relative,
@@ -404,6 +405,7 @@ from .sim_analysis_overrides import (  # isort: skip
 
 #: Moved to `sim_validate.py` / `sim_errors.py` (issue #3689); re-exported self-aliased.
 from . import sim_errors, sim_population_limits, sim_regrade, sim_xspice_bridge
+from .sim_errors import DEFAULT_TIMEOUT_S as DEFAULT_TIMEOUT_S
 from .sim_errors import SimError as SimError
 from .sim_meas_lint import (  # noqa: F401 -- keep lint imports working
     _attach_meas_lint,
@@ -514,6 +516,8 @@ from .sim_request_overrides import _with_timeout_override as _with_timeout_overr
 from .sim_request_overrides import with_pdk_root_override as with_pdk_root_override
 from .sim_slug import _slugify_corner_id as _slugify_corner_id
 from .sim_slug import _slugify_signal as _slugify_signal
+from .sim_slug import refuse_shared_corner_dirs
+from .sim_slug import write_corner_manifest as _write_corner_manifest
 from .sim_supply_targets import (
     SUPPLY_V_NEAR_MISS_CODE,
     _validate_supply_override_targets,
@@ -554,11 +558,6 @@ from .sim_window import parse_tran_window as _parse_tran_window
 #: request -- the absolute client artifacts directory it used to carry
 #: leaked into every committed copy of those reports.
 SCHEMA_VERSION = 4
-
-#: Per-corner wall-clock budget applied when the request omits
-#: ``options.timeout_s``.
-DEFAULT_TIMEOUT_S = 120
-
 
 #: The selectable vocabulary for ``options.fail_on_diagnostic`` (issue #2492).
 #: The "Failure classification" table in ``docs/cli/sim.md`` documents these
@@ -676,6 +675,7 @@ _GRADING_MARKER_CODES: frozenset[str] = frozenset(
         WAVEFORM_VECTORS_UNSUPPORTED_WORKER_CODE,
         CONVERGENCE_RETRY_DIAGNOSTIC_CODE,
         "engine_log_not_retained",  # sim_batch_kept_artifacts (#7905)
+        sim_values_artifact.WRITE_FAILED_CODE,  # issue #11324
         sim_batch_launch_fields.BATCH_CAPACITY_NOT_HONOURED_CODE,
         *sim_batch_reuse.REUSE_CODES,
     }
@@ -1425,9 +1425,8 @@ def run_sim(
       checked against the shard map before launch. The caller writes it.
     - ``capacity_wait_s`` (``--wait-for-capacity``) /
       ``capacity_retries`` (``--capacity-retries``): ``batch`` capacity
-      refusals -- how long to keep re-launching, and how many passes to
-      recover lost shards of a sharded corner run. See the guide's
-      "Capacity refusal and `batch_no_capacity`".
+      refusals: launch wait budget and extra passes on sharded corner or
+      deck runs. See the guide's "Capacity refusal and `batch_no_capacity`".
     - ``command_approvals`` (``--command-approvals``): command lists only
       -- the trusted approvals file, else ``$KLT_SIM_COMMAND_APPROVALS``;
       refused on any other form.
@@ -1472,6 +1471,7 @@ def run_sim(
         os.path.abspath(artifacts_dir) if artifacts_dir is not None else None
     )
     refuse_corner_only_flags(request, pdk_root, timeout_s, collect_partial)
+    sim_errors.refuse_non_finite_remote(request)  # issue #10405, every mode
     if sim_commands.COMMANDS_FIELD in request:
         return _dispatch_command_request(
             request,
@@ -1516,6 +1516,7 @@ def run_sim(
             submit_only=submit_only,
             attach_job_id=attach_job_id,
             capacity_wait_s=capacity_wait_s,
+            capacity_retries=capacity_retries,
             report_out=report_out,
             _ownership=_ownership,
         )
@@ -1626,6 +1627,7 @@ def _dispatch_deck_request(
     submit_only: bool = False,
     attach_job_id: str | None = None,
     capacity_wait_s: float | None = None,
+    capacity_retries: int | None = None,
     max_units_per_job: int | None = None,
     max_concurrent_jobs: int | None = None,
     collect_partial: bool = False,
@@ -1633,11 +1635,8 @@ def _dispatch_deck_request(
     _ownership: contextlib.ExitStack | None = None,
 ) -> dict[str, Any]:
     """Route a deck-list request to :mod:`klayout_tools.sim_decks`,
-    resolving the backend exactly as the corner path does (flag >
-    request field > ``$KLT_SIM_BACKEND``, host defaults stepping
-    aside) and refusing the corner-only flags by name: a deck request
-    has no corner machinery for them to act on, so silently ignoring
-    one would mislead the caller about what ran."""
+    resolving the backend as for corners (flag > request > host default)
+    and refusing corner-only flags by name."""
     resolved_backend, from_host_default = resolve_backend(backend, request)
     if resolved_backend not in SUPPORTED_BACKENDS:
         source = f" (from ${BACKEND_ENV})" if from_host_default else ""
@@ -1721,10 +1720,11 @@ def _dispatch_deck_request(
         dry_run=dry_run,
         collect_partial=collect_partial,
         capacity_wait_flag=capacity_wait_s,
+        capacity_retries=capacity_retries,
         report_out=report_out,
     )
     settle_deck_engine_version_pin(
-        engine_version_pin, resolved_backend, report, dry_run, submit_only
+        engine_version_pin, resolved_backend, report, dry_run, submit_only, request_dir
     )
     return sim_list_report.scope_list_outdir(report, outdir, request_dir)
 
@@ -2055,6 +2055,7 @@ def _prepare_sim_request(
     # the last yield, so a host default cannot refuse a valid local run.
     check_pdk_version_pin_early(models, backend, backend_from_host_default)
     timeout_s = options.get("timeout_s", DEFAULT_TIMEOUT_S)
+    sim_errors.refuse_non_finite(timeout_s, "options.timeout_s")  # issue #10405
     # Issue #3337: the complex-vector sidecar is the result, so declared
     # vectors force artifacts on (validated in full below).
     keep_artifacts = sim_complex_vectors.forces_artifacts(
@@ -2110,10 +2111,7 @@ def _prepare_sim_request(
 
     budget_s = budget_s if budget_s is not None else options.get("wall_clock_budget_s")
     if budget_s is not None:
-        if not is_number(budget_s) or budget_s <= 0:
-            raise SimError(
-                "options.wall_clock_budget_s must be a positive number of seconds"
-            )
+        sim_errors.positive_seconds(budget_s, "options.wall_clock_budget_s")
         request = _with_forwarded_budget(request, options, backend, budget_s)
     request = with_forwarded_max_workers(request, backend, max_workers)  # #8348
 
@@ -2351,9 +2349,8 @@ def _prepare_sim_request(
     )
     # Issue #3035: the same for a `corners.params` name no `.param` declares.
     _validate_param_targets(netlist_path, corner_points)
-    # Issue #10179: per-instance mismatch slopes. After the caller's own names
-    # are checked, each point fans out into its nominal unit plus a +/- pair
-    # per probe -- ordinary `params` points against a rewritten closure copy.
+    # Issue #10179: per-instance mismatch slopes, after the caller's own names
+    # are checked. Each point becomes a nominal unit plus a +/- pair per probe.
     dispatch_netlist_path, corner_points, sensitivity_plan = (
         sim_mismatch_sensitivity.prepare(
             request,
@@ -2366,8 +2363,10 @@ def _prepare_sim_request(
             measurements_spec=measurements_spec,
             library_context=library_context,
             repo_root=repo_root,
+            pdk_root=(provenance_pdk or {}).get("root"),
         )
     )
+    refuse_shared_corner_dirs(corner_points, keep_artifacts)
     # Issue #8279: the same for an XSPICE bridge card wider than ngspice-47 survives.
     sim_xspice_bridge.validate_netlist(dispatch_netlist_path, engine=engine)
     supply_maps = [point.supply_v for point in corner_points]
@@ -2544,13 +2543,13 @@ def _prepare_sim_request(
 
 def _open_resume_checkpoint(
     checkpoint_path: str,
-    *,
     resume: bool | None,
     fingerprint: Callable[[], str],
     run: _ResolvedSimRequest,
+    netlist: Any,
 ) -> tuple[dict[str, dict[str, Any]], str | None, _Checkpoint | None]:
     """Hash the request inputs and open a checkpoint only when resuming."""
-    return open_resume_checkpoint(checkpoint_path, resume, fingerprint, run)
+    return open_resume_checkpoint(checkpoint_path, resume, fingerprint, run, netlist)
 
 
 def _run_sim_corners(
@@ -2664,12 +2663,11 @@ def _run_sim_corners(
     waveform_decimate = resolved.waveform_decimate
     waveform_vectors = resolved.waveform_vectors
 
-    # `pre_completed` holds corner reports already recorded by a prior,
-    # interrupted run of this *same* request (fingerprint-matched, and for a
-    # local ngspice sweep under the same executable, #10329); those units are
-    # never re-dispatched. `checkpoint` (when not None) is handed to the
-    # backend to persist each newly-completed corner, so an interrupted run
-    # loses only the corners completed here, not the whole sweep.
+    # `pre_completed` holds corner reports a prior, interrupted run of this
+    # *same* request recorded (fingerprint-matched; same executable for local
+    # ngspice, #10329; no `.lib` only a batch worker reads, #10632), which are
+    # never re-dispatched. The backend persists each newly-completed corner to
+    # `checkpoint`, so an interrupted run loses only the corners completed here.
     # Issue #2770: own every persistent artifact root before the first write
     # to it. Temporary-only runs (no keep_artifacts/resume/plots, local
     # backends) never touch `artifacts_dir`, so they take no lock.
@@ -2715,11 +2713,12 @@ def _run_sim_corners(
         pdk_root=(pdk_pin := sim_provenance.deck_pdk_root(provenance_pdk, engine)),
     )
     pre_completed, loaded_engine_version, checkpoint = _open_resume_checkpoint(
-        checkpoint_path, resume=resume, fingerprint=shard_fingerprint, run=resolved
+        checkpoint_path, resume, shard_fingerprint, resolved, netlist_digests
     )
 
     harvested_version, harvested_env, carried = sim_batch_complete.reuse_or_harvest(
         netlist_sha=sim_batch_complete.netlist_identity(report_netlist_digests),
+        batch_netlist=netlist_digests,
         resume=resume,
         backend=backend,
         checkpoint=checkpoint,
@@ -2737,6 +2736,8 @@ def _run_sim_corners(
         request_dir=request_dir,
         pre_completed=pre_completed,
     )
+    # A saved result can outlive its file, or a later run can overwrite that file.
+    sim_values_artifact.retain_unchanged(pre_completed.values())
     if loaded_engine_version is None or not pre_completed:
         # A checkpoint can vouch for an engine only if we use its corners.
         loaded_engine_version = harvested_version
@@ -3054,7 +3055,7 @@ def _run_sim_corners(
             )
             shard_kwargs = {
                 "config": config,
-                "shard_fingerprint": shard_fingerprint(),
+                "shard_fingerprint": shard_fingerprint,
                 "resume": bool(resume),
                 "batch_netlist": netlist_digests,
             }
@@ -3115,7 +3116,7 @@ def _run_sim_corners(
     # selection field and runs the whole matrix -- refuse that by id.
     sim_regrade.require_regrade_echo(request, dispatch_points, corners_new, backend)
     corners = sim_batch_resume.reassemble_corners(
-        bool(resume), corner_points, corners_new, pre_completed
+        bool(resume), corner_points, corners_new, pre_completed, remote_environment
     )
     _attach_meas_lint(corners, analysis, per_corner_specs)
     engine_version = (
@@ -5019,19 +5020,6 @@ def _effective_threads_per_worker(
     return None
 
 
-def _write_corner_manifest(corner_dir: str, point: CornerPoint) -> None:
-    """Record the full ``corner_id`` in ``corner.json`` when the directory
-    slug is not the readable form (bounded or parameter-axis slugs)."""
-    if point.slug == point.readable_slug:
-        return
-    with open(os.path.join(corner_dir, "corner.json"), "w", encoding="utf-8") as handle:
-        json.dump(
-            {"corner_id": point.corner_id, "readable_slug": point.readable_slug},
-            handle,
-            indent=2,
-        )
-
-
 def _mc_seed_optional_echo(mc_seed: dict[str, Any]) -> dict[str, Any]:
     """The per-sample ``monte_carlo`` fields that are echoed only when the
     request declared them: ``seed_scope`` (issue #2899), ``seed_mode``
@@ -5498,6 +5486,12 @@ def _run_corner(
             )
             if os.path.isfile(deck_path):
                 artifacts["deck"] = deck_path
+            # Issue #11324: the values without the log's runner-dependent framing.
+            artifacts.update(
+                sim_values_artifact.persist(
+                    corner_dir, measurement_results, diagnostics
+                )
+            )
 
     monte_carlo: dict[str, Any] | None = None
     if point.sample_index is not None:

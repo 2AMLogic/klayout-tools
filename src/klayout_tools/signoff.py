@@ -47,6 +47,7 @@ from . import signoff_layout_stream as layout_stream
 from . import signoff_malformed_coverage as disclosure
 from . import signoff_nothing_checked as vacuous
 from . import signoff_reference_drift as reference_drift
+from ._engine_proc import run_with_group_stop
 from ._jsonnum import is_finite_number, is_int
 from ._provenance import INPUT_ROLE_LAYOUT, layout_geometry_digest, sha256_file
 from .build_identity import build_version, version_report
@@ -66,6 +67,7 @@ from .design_evidence_tiers import (
 )
 from .env_provenance import find_repo_root
 from .metrics import get_metric, is_registered
+from .pex_report_check import pex_schematic_inputs as _pex_schematic_inputs
 from .signoff_artifact import _INPUT_ARTIFACT_FIELDS as _INPUT_ARTIFACT_FIELDS
 from .signoff_artifact import artifact_resolution as artifact_resolution
 from .signoff_artifact import (
@@ -289,7 +291,6 @@ from .signoff_pex_disclosure import (
     _pex_body_bias_disclosure,
     _pex_digital_in_place_disclosure,
     _pex_engine_disclosure,
-    _pex_schematic_inputs,
     digital_in_place_refusal,
     pex_leg_refusal,
 )
@@ -4870,7 +4871,7 @@ def _resolve_evidence(
     if spec["kind"] == "command":
         command_label = shlex.join(spec["command"])
         try:
-            completed = subprocess.run(
+            completed = run_with_group_stop(  # issue #11165
                 spec["command"],
                 cwd=spec.get("cwd"),
                 capture_output=True,
@@ -4883,7 +4884,6 @@ def _resolve_evidence(
             return None, _REASON_COMMAND_FAILED
 
         exit_status = completed.returncode
-
         try:
             envelope = json.loads(
                 completed.stdout,
