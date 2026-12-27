@@ -459,10 +459,11 @@ indistinguishable from `"match"` in the obvious skew check. See
 report's `environment.remote` *is* the job record; a split report's is a
 run-level object whose records are its `fleet[]` entries. A consumer that
 verifies a report enumerates them by one rule: `fleet` where it is a list
-(`null` slots kept, positionally), else the block itself where it carries a
+(`null` slots kept, positionally; a non-object member reads as `null`), else the block itself where it carries a
 non-empty string `job_id`, else no records. Zero records, a `null` slot, or a
 record without `netlist_closure_verified_by` each mean *not verified*, never
-*passed*. Documentation only: no key is added, removed or retyped, and no
+*passed*. The key vouches for the staged inputs only, not for an include the
+executing host read for itself. Documentation only: no key is added, removed or retyped, and no
 `schema_version` moves. See
 [`docs/cli/sim.md`](cli/sim.md#batch-job-records), "Reading the job records".
 

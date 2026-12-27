@@ -2438,7 +2438,8 @@ is not waited on and never launched: each of its units is `lost_shard`, and
 observed `state`), `resumable: true` and `shard_map` (repo-relative when it
 lies inside a git repo, absolute otherwise). Each unfinished shard is a
 `null` entry in `fleet[]` at its own index, as for unlaunched and lost
-shards above. The exit code is `4`
+shards above (when no shard returned a remote block there is no `fleet`; see
+[Reading the job records](#batch-job-records)). The exit code is `4`
 (incomplete). With every shard `done` the report equals a plain `--attach`;
 with none done every unit is lost. The map is changed only by collected state,
 so a later plain `--attach` (or `--resume`) still finishes the remaining
@@ -7560,7 +7561,8 @@ not just equivalent.
 
   Read the records by one rule, whichever shape the report has.
   `environment.remote.fleet` is a list: its entries are the records, in shard
-  order, a `null` slot kept as a shard that returned no record. Otherwise
+  order, a `null` slot kept as a shard that returned no record (a member that
+  is not an object reads as `null` too). Otherwise
   `environment.remote` carries a non-empty string `job_id`: it is the one
   record. Otherwise the report has no job records.
   `klayout_tools.sim_batch_fleet_rollups.job_records` is that rule as a
@@ -7574,15 +7576,23 @@ not just equivalent.
   | `--resume` that restored every unit from `checkpoint.json` | none: `run`, no `fleet` | **Not verified.** This invocation harvested no record ([Whole-run batch summary](#whole-run-batch-summary)). |
   | `--resume` that reused some units | the jobs this invocation harvested or dispatched | Every listed job verified is **not** every unit verified. Each record names the units it returned (`corner_ids`). A reused unit, counted in `environment.resume.resumed_corners`, that no record names ran under an earlier job and has no evidence here. |
   | Deck-list split | none: a third shape, `remote.shards[]`, each job's block under `shards[i].remote` | read every `shards[i].remote` and apply the same test to each |
-  | `local` / `local-parallel`, or no shard returned a remote block | none | **Not verified**: nothing ran on a worker |
+  | `local` / `local-parallel` | none: no `environment.remote` | **Not verified**: nothing ran on a worker |
+  | No shard returned a remote block (every shard lost, or `--collect-partial` with none finished) | none: no `fleet` | **Not verified.** This collection has no job record to verify, though its jobs may have run, or still be running, on workers (`--collect-partial` lists the unfinished ones in `unfinished_shards[]`) |
 
   The SSH `remote` backend's `fleet[]` entries come back the same way; they
-  carry none of the keys below, so they too read as not verified. A job is
-  closure-verified only when its record carries
+  carry none of the keys below, so they too read as not verified. A job's
+  **staged inputs** are verified only when its record carries
   `netlist_closure_verified_by` of `"worker"` or `"receipt"`. That key is
   absent, never `false`, when nothing bound the closure
   ([below](#environmentnetlist_closure_scope-issue-8400)), so a missing key, a
   `null` record or zero records all mean **not verified**, never "passed".
+  The verdict covers the staged inputs, not the whole include closure: an
+  include the executing host reads for itself is not one of them.
+  [`environment.netlist_closure`](#environmentnetlist_closure-issue-2799)
+  lists it with `sha256: null`, and a record that `--attach` collected on a
+  worker-read receipt also names it in `netlist_closure_unverified`, even
+  beside a `"worker"` basis. A verifier that must vouch for the whole closure
+  has to read either one as not verified.
   The same enumeration hands the per-job checks their records: runner skew,
   PDK stamps, `worker_environment` and the rest.
 - **`local`/`local-parallel`: in-process sharding.** `local` and

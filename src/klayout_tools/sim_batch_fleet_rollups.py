@@ -28,12 +28,14 @@ def job_records(remote: Any) -> list[dict[str, Any] | None]:
     because nothing failed.
 
     The rule: ``fleet`` is a list, its entries are the records, in shard
-    order, a ``None`` slot kept as the shard that returned no record.
+    order, a ``None`` slot kept as the shard that returned no record (a
+    member that is not an object is no record either, and is ``None`` too).
     Otherwise a non-empty string ``job_id`` on the block makes it the one
     record. Otherwise there are none: an all-covered ``--resume`` reports
-    ``run`` without ``fleet``, a deck-list split keeps its records under
-    ``shards[i].remote``, and a ``local`` run has no remote block. No record
-    is "nothing to verify", never "verified".
+    ``run`` without ``fleet``, so does a collection in which no shard
+    returned a block (its jobs may still be running), a deck-list split keeps
+    its records under ``shards[i].remote``, and a ``local`` run has no remote
+    block. No record is "nothing to verify", never "verified".
 
     The list is new; its entries are the report's own blocks, not copies, so
     a per-job field read from one is the report's. Read them; do not write
@@ -43,7 +45,7 @@ def job_records(remote: Any) -> list[dict[str, Any] | None]:
         return []
     fleet = remote.get("fleet")
     if isinstance(fleet, list):
-        return list(fleet)
+        return [entry if isinstance(entry, dict) else None for entry in fleet]
     job_id = remote.get("job_id")
     return [remote] if isinstance(job_id, str) and job_id else []
 

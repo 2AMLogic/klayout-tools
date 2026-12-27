@@ -27,7 +27,8 @@ not `klt --version`, if you need to detect this kind of drift. See
   itself where it carries a `job_id`, else no records — available as
   `klayout_tools.sim_batch_fleet_rollups.job_records`. Zero records, a
   `null` slot or a record without `netlist_closure_verified_by` each mean
-  *not verified*, never *passed*. Report bytes are unchanged.
+  *not verified*, never *passed*; the key vouches for the staged inputs only,
+  not for an include the worker reads for itself. Report bytes are unchanged.
 
 - **`klt lvs` inherits the deck that extracted a pre-extracted
   `layout.netlist`** (#11045, additive — `schema_version` unchanged). A new
