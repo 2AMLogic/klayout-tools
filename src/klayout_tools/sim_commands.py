@@ -45,9 +45,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import _batch_approvals, _batch_common, _batch_tree, _provenance, sim_batch
-from ._jsonnum import is_number
 from .sim_case_names import claim_unit_id
-from .sim_errors import SimError, ensure_fresh_dir, ensure_outdir, request_options
+from .sim_errors import (
+    SimError,
+    ensure_fresh_dir,
+    ensure_outdir,
+    positive_seconds,
+    request_options,
+)
 from .sim_scratch import ScratchDirectory
 
 #: Top-level request field and report ``mode`` of a command-list request.
@@ -330,7 +335,7 @@ def _plan_unit(
         "steps": steps,
         "inputs": inputs,
         "outputs": outputs,
-        "timeout_s": _timeout(
+        "timeout_s": positive_seconds(
             entry.get("timeout_s"), f"{where}.timeout_s", default_timeout
         ),
     }
@@ -349,7 +354,7 @@ def plan_command_units(
 
     commands = _validate_request_shape(request)
     options = request_options(request)  # issue #7720
-    default_timeout = _timeout(
+    default_timeout = positive_seconds(
         options.get("timeout_s"), "request.options.timeout_s", DEFAULT_TIMEOUT_S
     )
     seen_ids: dict[str, tuple[str, str]] = {}
@@ -364,12 +369,6 @@ def plan_command_units(
         )
         for index, entry in enumerate(commands)
     ]
-
-
-def _timeout(value: Any, where: str, default: float) -> float:
-    if value is not None and (not is_number(value) or value <= 0):
-        raise _error(f"{where} must be a positive number of seconds")
-    return float(default if value is None else value)
 
 
 # --------------------------------------------------------------------------- #

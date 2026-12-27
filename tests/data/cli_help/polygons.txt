@@ -1,0 +1,16 @@
+Report the flattened, boolean-merged polygons of a GDSII or OASIS layout --
+the geometry behind `klt stats`' merged_area_um2 -- for one or more layers of
+one top cell, each polygon as a hull plus holes in micrometres. Read-only. An
+optional --region cuts the geometry to a window. See docs/cli/polygons.md.
+
+positional arguments:
+  file path to a GDSII or OASIS layout file
+
+options:
+  -h, --help show this help message and exit
+  --top CELL top cell to report when the stream has more than one; omit to require exactly one top cell
+  --layer L/D report only this layer/datatype, e.g. 68/20 (repeatable); default: every layer with merged geometry. A layer the stream does not carry exits 1; one it carries without geometry is reported empty
+  --region X0,Y0,X1,Y1 cut the geometry to this micrometre window, e.g. 0,0,10,10 (or '[0, 0, 10, 10]'), in the top cell's frame; a polygon crossing an edge is cut at the edge
+  --max-polygons N cap on the polygons returned per layer, the smallest in sort order, counts staying exact; default 10000, 0 for no cap
+  --max-vertices N leave out any polygon with more than this many vertices (hull plus holes), counts and area staying exact; default 10000, 0 for no cap
+  --format {text,json} output format (default: text)

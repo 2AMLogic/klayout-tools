@@ -182,7 +182,7 @@ from . import sim_stepping_narration as sim_stepping_narration
 from . import sim_supply_targets as sim_supply_targets
 from . import sim_transient_noise as sim_tn
 from . import sim_transient_startup as sim_transient_startup
-from ._jsonnum import is_int, is_number, require_finite_number
+from ._jsonnum import is_int, require_finite_number
 from ._paths import (
     load_request_json,
     resolve_relative,
@@ -404,6 +404,7 @@ from .sim_analysis_overrides import (  # isort: skip
 
 #: Moved to `sim_validate.py` / `sim_errors.py` (issue #3689); re-exported self-aliased.
 from . import sim_errors, sim_population_limits, sim_regrade, sim_xspice_bridge
+from .sim_errors import DEFAULT_TIMEOUT_S as DEFAULT_TIMEOUT_S
 from .sim_errors import SimError as SimError
 from .sim_meas_lint import (  # noqa: F401 -- keep lint imports working
     _attach_meas_lint,
@@ -554,11 +555,6 @@ from .sim_window import parse_tran_window as _parse_tran_window
 #: request -- the absolute client artifacts directory it used to carry
 #: leaked into every committed copy of those reports.
 SCHEMA_VERSION = 4
-
-#: Per-corner wall-clock budget applied when the request omits
-#: ``options.timeout_s``.
-DEFAULT_TIMEOUT_S = 120
-
 
 #: The selectable vocabulary for ``options.fail_on_diagnostic`` (issue #2492).
 #: The "Failure classification" table in ``docs/cli/sim.md`` documents these
@@ -1472,6 +1468,7 @@ def run_sim(
         os.path.abspath(artifacts_dir) if artifacts_dir is not None else None
     )
     refuse_corner_only_flags(request, pdk_root, timeout_s, collect_partial)
+    sim_errors.refuse_non_finite_remote(request)  # issue #10405, every mode
     if sim_commands.COMMANDS_FIELD in request:
         return _dispatch_command_request(
             request,
@@ -1724,7 +1721,7 @@ def _dispatch_deck_request(
         report_out=report_out,
     )
     settle_deck_engine_version_pin(
-        engine_version_pin, resolved_backend, report, dry_run, submit_only
+        engine_version_pin, resolved_backend, report, dry_run, submit_only, request_dir
     )
     return sim_list_report.scope_list_outdir(report, outdir, request_dir)
 
@@ -2055,6 +2052,7 @@ def _prepare_sim_request(
     # the last yield, so a host default cannot refuse a valid local run.
     check_pdk_version_pin_early(models, backend, backend_from_host_default)
     timeout_s = options.get("timeout_s", DEFAULT_TIMEOUT_S)
+    sim_errors.refuse_non_finite(timeout_s, "options.timeout_s")  # issue #10405
     # Issue #3337: the complex-vector sidecar is the result, so declared
     # vectors force artifacts on (validated in full below).
     keep_artifacts = sim_complex_vectors.forces_artifacts(
@@ -2110,10 +2108,7 @@ def _prepare_sim_request(
 
     budget_s = budget_s if budget_s is not None else options.get("wall_clock_budget_s")
     if budget_s is not None:
-        if not is_number(budget_s) or budget_s <= 0:
-            raise SimError(
-                "options.wall_clock_budget_s must be a positive number of seconds"
-            )
+        sim_errors.positive_seconds(budget_s, "options.wall_clock_budget_s")
         request = _with_forwarded_budget(request, options, backend, budget_s)
     request = with_forwarded_max_workers(request, backend, max_workers)  # #8348
 
@@ -2351,9 +2346,8 @@ def _prepare_sim_request(
     )
     # Issue #3035: the same for a `corners.params` name no `.param` declares.
     _validate_param_targets(netlist_path, corner_points)
-    # Issue #10179: per-instance mismatch slopes. After the caller's own names
-    # are checked, each point fans out into its nominal unit plus a +/- pair
-    # per probe -- ordinary `params` points against a rewritten closure copy.
+    # Issue #10179: per-instance mismatch slopes, after the caller's own names
+    # are checked. Each point becomes a nominal unit plus a +/- pair per probe.
     dispatch_netlist_path, corner_points, sensitivity_plan = (
         sim_mismatch_sensitivity.prepare(
             request,
@@ -2366,6 +2360,7 @@ def _prepare_sim_request(
             measurements_spec=measurements_spec,
             library_context=library_context,
             repo_root=repo_root,
+            pdk_root=(provenance_pdk or {}).get("root"),
         )
     )
     # Issue #8279: the same for an XSPICE bridge card wider than ngspice-47 survives.
@@ -3115,7 +3110,7 @@ def _run_sim_corners(
     # selection field and runs the whole matrix -- refuse that by id.
     sim_regrade.require_regrade_echo(request, dispatch_points, corners_new, backend)
     corners = sim_batch_resume.reassemble_corners(
-        bool(resume), corner_points, corners_new, pre_completed
+        bool(resume), corner_points, corners_new, pre_completed, remote_environment
     )
     _attach_meas_lint(corners, analysis, per_corner_specs)
     engine_version = (
@@ -3669,6 +3664,7 @@ def _build_dry_run_report(
                 unit[key] = point.mc_seed[key]
         units.append(unit)
     warnings = unknown_key_warnings(request, _KNOWN_REQUEST_KEYS)
+    warnings += staged_model_environment.get("closure_warnings", [])
     report: dict[str, Any] = {
         "dry_run": True,
         "status": "valid",
@@ -3681,6 +3677,7 @@ def _build_dry_run_report(
         "units": units,
         "monte_carlo": monte_carlo_info,
         "staged_files": staged_model_environment.get("staged_model_inputs", []),
+        "staged_includes": staged_model_environment.get("staged_includes", []),
         "warnings": warnings,
     }
     if batch_fields:
@@ -3724,7 +3721,8 @@ def _preflight_staged_model_inputs(
 
     A dry run stages the netlist closure even with the option off, so it
     reports the same netlist refusals the real submit would, before any run
-    directory exists.
+    directory exists, and previews the includes it would ship (issue #11335;
+    :func:`klayout_tools.sim_provenance.staged_environment` owns the keys).
     """
     if backend not in OFFHOST_BACKENDS or not (enabled or dry_run):
         return {}
@@ -3736,12 +3734,9 @@ def _preflight_staged_model_inputs(
         reserved_names=(remote_transport.REMOTE_REQUEST_FILENAME,),
         backend=backend,
     )
-    if not enabled:
-        return {}
-    return {
-        "staged_model_inputs": [asset.to_json() for asset in staged_job.model_assets],
-        **sim_provenance.pdk_revision_environment(request),
-    }
+    return sim_provenance.staged_environment(
+        staged_job, request, enabled=enabled, dry_run=dry_run
+    )
 
 
 def _model_resolution_models(

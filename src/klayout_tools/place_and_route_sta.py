@@ -55,6 +55,7 @@ from .place_and_route_base import (
     _SPEF_NET_CHECK_RE,
     PlaceAndRouteError,
     _require_extract_deck_for_cell_library,
+    reported_violation_count,
 )
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_library_limits import library_limit_fields, prepare_reports
@@ -975,12 +976,12 @@ def _run_corner_sweep(
     tns_hold = round(tns_hold_raw, 5) if tns_hold_raw is not None else None
 
     # Issue #1709: the effective design-rule verdict, worst case across loaded corners.
-    max_transition_violations = count_violations(
+    max_transition_violations = reported_violation_count(
         completed.stdout,
         _MAX_TRANSITION_VIOLATIONS_BEGIN,
         _MAX_TRANSITION_VIOLATIONS_END,
     )
-    max_capacitance_violations = count_violations(
+    max_capacitance_violations = reported_violation_count(
         completed.stdout,
         _MAX_CAPACITANCE_VIOLATIONS_BEGIN,
         _MAX_CAPACITANCE_VIOLATIONS_END,
@@ -1083,13 +1084,12 @@ def _run_corner_sweep(
                 ),
                 # Issue #1865: see the single-corner branch above.
                 "timing_status": timing_status((corner_setup, corner_hold)),
-                # Per-corner Liberty verdicts in docs/cli/place-and-route.md (#1709).
-                "max_transition_violation_count": count_violations(
+                "max_transition_violation_count": reported_violation_count(
                     corner_completed.stdout,
                     _MAX_TRANSITION_VIOLATIONS_BEGIN,
                     _MAX_TRANSITION_VIOLATIONS_END,
                 ),
-                "max_capacitance_violation_count": count_violations(
+                "max_capacitance_violation_count": reported_violation_count(
                     corner_completed.stdout,
                     _MAX_CAPACITANCE_VIOLATIONS_BEGIN,
                     _MAX_CAPACITANCE_VIOLATIONS_END,
