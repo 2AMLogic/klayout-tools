@@ -25,7 +25,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from .resistor_mesh import _polygon_cut_coordinates, decomposition_grid
+from .resistor_mesh import decomposition_grid, polygon_cut_coordinates
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -130,7 +130,7 @@ def reference_mesh_cuts(
     """
     xs, ys = set(extra[0]), set(extra[1])
     for polygon in polygons:
-        px, py = _polygon_cut_coordinates(polygon)
+        px, py = polygon_cut_coordinates(polygon)
         xs.update(px)
         ys.update(py)
     for patch in patches:
