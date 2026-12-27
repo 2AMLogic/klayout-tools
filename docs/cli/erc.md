@@ -105,8 +105,10 @@ run in CI.
 ## Generate a supply spec from a routed block
 
 Save the JSON response from a successful Sky130A or Sky130B HD standard-cell
-route with an explicit PDN. Generate and validate an editable spec offline,
-then run ERC on the GDS from that route.
+route with an explicit PDN. Both `ok` and `ok_partial` qualify. A skipped
+technology-LEF rule is recorded in the route's `lef_rule_coverage.skipped_rules`
+and does not change the supply spec. Generate and validate an editable spec
+offline, then run ERC on the GDS from that route.
 
 ```sh
 klt erc --pnr-response run.json --format json > supply.json

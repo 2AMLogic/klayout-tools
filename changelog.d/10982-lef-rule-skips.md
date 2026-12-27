@@ -7,9 +7,10 @@
   `lef_rule_coverage`, a version 1 checked-work block for the `lef_rule_skips`
   scope: each skipped rule is listed once by layer, property and warning code,
   deduplicated across stages and recovered from the retained `openroad-logs` on
-  `--resume`. `status` is `ok_partial` (exit `0`, not the unconditional success
-  word; `klt signoff` grades it `partial_coverage`) when a rule was skipped and
-  `ok` otherwise, and a `warnings` entry names the rules. The new
+  `--resume`. When a rule was skipped, `status` is `ok_partial` (exit `0`)
+  and a `warnings` entry names the rules. Successful runs without skips keep
+  `ok`. An `ok_partial` route can seed an ERC supply spec, but cannot satisfy
+  signoff item 11. The new
   `request.fail_on_skipped_lef_rule` (default `false`) makes a skipped rule an
   error instead: exit `1`, `error.code: "lef_rule_skipped"`, naming each rule.
   `klt eval`'s default `place-and-route` gate, which the digital fleet now

@@ -67,7 +67,7 @@ from .place_and_route_warnings import engine_log_texts
 #: The three ``status`` tokens ``klt place-and-route`` reports, and the two
 #: that exit ``0``. ``ok_partial`` is what :func:`coverage_rollup` maps its
 #: ``partial`` row onto for this verb -- the token `klt signoff` already
-#: reads as ``partial_coverage``.
+#: recognizes as a partial result.
 STATUS_OK = "ok"
 STATUS_OK_PARTIAL = "ok_partial"
 STATUS_FAILED = "failed"
