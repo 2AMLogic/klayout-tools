@@ -175,10 +175,12 @@ def unfinished_leg(
     ``environment.remote.unfinished_shards``. ``corner_ids`` names exactly
     the affected corners; the ``resumable`` / ``shard_map`` /
     ``unfinished_shards`` data comes from `klt sim`'s own environment,
-    transported unchanged -- a single-job leg reports no ``resumable`` /
-    ``shard_map`` (``false`` / ``null``) although its job id, in
-    ``testbenches[].sides.<side>.environment.remote``, can still be
-    collected with ``klt sim --attach``."""
+    transported unchanged. A single-job leg with no retained state reports
+    ``false`` / ``null`` although its job id, in
+    ``testbenches[].sides.<side>.environment.remote`` (``<side>`` spelled
+    ``device_only`` there), can still be collected with ``klt sim --attach``;
+    under ``--resume`` its ``shard_map`` is a ``checkpoint.json``, which only
+    ``--resume`` reads."""
     if sim_report is None:
         return None
     environment = sim_report.get("environment") or {}

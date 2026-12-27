@@ -8,6 +8,8 @@ Split out of ``test_pex.py`` to keep that file under its size ceiling.
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from klayout_tools.pex import run_pex
@@ -130,9 +132,9 @@ def test_unfinished_legs_unit_cases():
 @pytest.mark.parametrize("code", ["batch_poll_timeout", "batch_job_interrupted"])
 def test_unfinished_legs_list_a_leg_whose_job_may_still_be_running(code):
     """Issue #10811: the two codes select ``corner_ids`` like a lost shard
-    does, on every side. A single-job leg carries no shard map, so the entry
-    reads ``resumable: false`` / ``shard_map: null`` although the job, named
-    in the side's evidence, can still be collected."""
+    does, on every side. A leg whose report carries no retained state reads
+    ``resumable: false`` / ``shard_map: null`` although the job, named in the
+    side's evidence, can still be collected."""
     waiting = {
         "corners": [
             {"corner_id": "c1", "diagnostics": [{"code": code}]},
@@ -181,13 +183,16 @@ def test_unfinished_legs_omit_a_leg_whose_job_is_terminal(code):
     assert leg["corner_ids"] == ["c2"]
 
 
+@pytest.mark.parametrize("resume", [False, True], ids=["no-resume", "resume"])
 def test_blocking_run_lists_a_single_job_leg_that_hit_the_poll_timeout(
-    tmp_path, resistor_layout, monkeypatch
+    tmp_path, resistor_layout, monkeypatch, resume
 ):
     """Issue #10811: an unsharded leg (one job) whose poll gave up is listed
-    too, in a blocking run. `klt sim` records no shard map for it, so the
-    entry reads ``resumable: false`` / ``shard_map: null``; the job id to
-    collect with ``klt sim --attach`` is in the side's evidence."""
+    too, in a blocking run. `klt sim` records no shard map for it, so without
+    ``--resume`` the entry reads ``resumable: false`` / ``shard_map: null``;
+    with it, from the first run on, the leg keeps a checkpoint and names that.
+    Either way the job id to collect with ``klt sim --attach`` is in the
+    side's evidence."""
     from helpers.subprocess_fakes import fake_completed
     from klayout_tools import sim_batch as sb
     from test_pex_sharded_async import _fleet_request
@@ -215,6 +220,7 @@ def test_blocking_run_lists_a_single_job_leg_that_hit_the_poll_timeout(
         "sky130",
         artifacts_dir=str(tmp_path / "art"),
         backend="batch",
+        resume=resume,
     )
 
     corners = ["default/novdd/0C", "default/novdd/1C"]
@@ -225,7 +231,11 @@ def test_blocking_run_lists_a_single_job_leg_that_hit_the_poll_timeout(
     (sides,) = [tb["sides"] for tb in report["testbenches"]]
     job_ids = {}
     for leg in report["unfinished"]:
-        assert (leg["resumable"], leg["shard_map"]) == (False, None)
+        assert leg["resumable"] is resume
+        if resume:
+            assert os.path.basename(leg["shard_map"]) == "checkpoint.json"
+        else:
+            assert leg["shard_map"] is None
         remote = sides[leg["side"]]["environment"]["remote"]
         assert remote["state"] == "running"
         job_ids[leg["side"]] = remote["job_id"]
@@ -235,3 +245,48 @@ def test_blocking_run_lists_a_single_job_leg_that_hit_the_poll_timeout(
         job_ids["schematic"]
     }
     assert report["status"] == "error"
+
+
+def test_repeated_attach_keeps_listing_a_shard_that_left_no_outputs(
+    tmp_path, resistor_layout, monkeypatch
+):
+    """Issue #10811: why ``docs/cli/pex.md`` does not say to re-run
+    ``--attach`` until ``unfinished[]`` is empty. A shard still running is
+    collected by a later attach; one whose job left no outputs stays listed
+    as ``lost_shard`` on every attach, and nothing is launched again."""
+    from test_pex_sharded_async import _fake_fleet, _fleet_request
+
+    state_of: dict[str, str] = {}
+    runner, job_ids = _fake_fleet(monkeypatch, state_of)
+    request = _fleet_request(tmp_path, poll_timeout_s=0.0)
+    common = dict(artifacts_dir=str(tmp_path / "art"), backend="batch", hosts=2)
+    submitted = run_pex(
+        resistor_layout, [request], "sky130", submit_only=True, **common
+    )
+    common["attach"] = submitted["manifest_path"]
+    launches = len(runner.argvs_matching("launch", "--apply"))
+
+    # The extracted leg's two shards: one still running, one without outputs.
+    state_of[job_ids[2]] = "running"
+    runner.outputs_by_job[job_ids[3]] = {}
+    codes = []
+    for _ in range(3):
+        report = run_pex(resistor_layout, [request], "sky130", **common)
+        (leg,) = report["unfinished"]
+        side = report["testbenches"][0]["sides"][leg["side"]]
+        codes.append(
+            [
+                diagnostic["code"]
+                for corner in side["corners"]
+                if corner["corner_id"] in leg["corner_ids"]
+                for diagnostic in corner["diagnostics"]
+            ]
+        )
+        state_of.clear()
+
+    assert codes == [
+        ["batch_poll_timeout", "lost_shard"],
+        ["lost_shard"],
+        ["lost_shard"],
+    ]
+    assert len(runner.argvs_matching("launch", "--apply")) == launches

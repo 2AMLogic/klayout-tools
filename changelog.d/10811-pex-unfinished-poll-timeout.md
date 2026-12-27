@@ -11,10 +11,15 @@
   blocking and an `--attach` run alike. A leg whose only failures are
   `batch_job_failed` or `batch_job_timeout` gets no entry; `status`, the
   `delta[]` rows and the exit codes are unchanged. A sharded leg's entry
-  carries `resumable: true` and its `shard_map`; a single-job leg reports
-  neither (`resumable: false`, `shard_map: null`), which does not mean the
-  work is lost — its job id is in
-  `testbenches[].sides.<side>.environment.remote.job_id`. Continue an
-  `--attach` run by re-running the same `--attach` until `unfinished[]` is
-  empty (`--resume` is refused with `--attach`), and a blocking run with
-  `--resume`. See `docs/cli/pex.md`, "Recovery" under `--hosts`, `--resume`.
+  carries `resumable: true` and its `shard_map`. A single-job leg with no
+  retained state (no `--resume`) reports `resumable: false`,
+  `shard_map: null`, which does not mean the work is lost — its job id is in
+  `testbenches[].sides.<side>.environment.remote.job_id` (the key is
+  `device_only` for the device-only leg); with `--resume` it reports
+  `resumable: true` and its `checkpoint.json`, which `--resume` reads and
+  `--attach` does not. Continue an `--attach` run by re-running the same
+  `--attach` while a listed corner carries `batch_poll_timeout` or
+  `batch_job_interrupted` — not until `unfinished[]` is empty, since a
+  `lost_shard` can be permanent (`--resume` is refused with `--attach`) — and
+  a blocking run with `--resume`. See `docs/cli/pex.md`, "Recovery" under
+  `--hosts`, `--resume`.
