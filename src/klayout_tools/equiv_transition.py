@@ -277,8 +277,8 @@ def _analyze(
 ) -> _Outcome:
     """Run the analysis script and map the registers:
     ``("planned", plan, elapsed)`` or ``(status, reason, elapsed)``. The
-    design JSON load and the register map are charged against ``budget``
-    as they end."""
+    design JSON load and a failed register map are charged against
+    ``budget`` as they end; :func:`_prove` charges an established one."""
 
     script = os.path.join(output_dir, ANALYSIS_SCRIPT)
     try:
@@ -312,11 +312,9 @@ def _analyze(
     if problem:
         return "inconclusive", problem, budget.elapsed
     mapped = plan(document)
-    expired = budget.spent("mapping the registers")
     if isinstance(mapped, str):
+        budget.spent("mapping the registers")
         return "unsupported", mapped, budget.elapsed
-    if expired:
-        return "inconclusive", expired, budget.elapsed
     return "planned", mapped, budget.elapsed
 
 
@@ -371,6 +369,9 @@ def _prove(
     message names the separator normalisation when it mapped (issue #11218)."""
 
     gold, gate, pairs, normalised = mapped
+    expired = budget.spent("mapping the registers")
+    if expired:
+        return _fallback("inconclusive", expired, budget.elapsed, paths)
     miter, comparisons = build_miter(gold, gate, pairs)
     expired = budget.spent("building the comparison circuit")
     if not comparisons:
