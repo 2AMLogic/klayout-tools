@@ -9,7 +9,8 @@ from klayout_tools.cli import main
 from klayout_tools.erc import ErcError, run_erc, validate_erc_spec
 
 
-def _spec(tmp_path, **net_fields):
+def _spec(tmp_path, *, wire="wire", **net_fields):
+    """A spec whose conductor the footprint is measured on is named ``wire``."""
     path = tmp_path / "spec.json"
     path.write_text(
         json.dumps(
@@ -21,12 +22,10 @@ def _spec(tmp_path, **net_fields):
                         "layer": "1/0",
                         "active_layer": "4/0",
                     },
-                    {"name": "wire", "layer": "2/0", "label_layer": "2/5"},
+                    {"name": wire, "layer": "2/0", "label_layer": "2/5"},
                     {"name": "bridge", "layer": "3/0"},
                 ],
-                "vias": [
-                    {"name": "via", "layer": "5/0", "between": ["wire", "bridge"]}
-                ],
+                "vias": [{"name": "via", "layer": "5/0", "between": [wire, "bridge"]}],
                 "nets": [{"name": "P", "kind": "supply", **net_fields}],
             }
         )
@@ -212,3 +211,86 @@ def test_footprint_reaches_all_matching_instances_in_top_coordinates(tmp_path):
     )
     assert report["nets"][0]["matched_islands"] == 2
     assert report["erc_findings"] == []
+
+
+#: A ``stackup[].name`` a spec may hold (issue #10818): an erase-line escape
+#: code, a carriage return and two line breaks, each followed by a row a
+#: reader of the error line could take for a report's own.
+_FORGED = "wire\x1b[2K\r1\nerc_status: clean\nerc_findings: 0"
+
+#: How the text error line shows ``_FORGED``: each control character as the
+#: escape ``repr`` gives it.
+_SHOWN = "wire\\x1b[2K\\r1\\nerc_status: clean\\nerc_findings: 0"
+
+#: Each footprint the layout's grid refuses, and what the error then says
+#: after the role's name.
+_GRID_REFUSED = [
+    pytest.param(
+        [[0.0, 0.0, 1e12, 1e12]],
+        "[0]: box [0.0, 0.0, 1000000000000.0, 1000000000000.0] um exceeds the "
+        "layout grid range (dbu 0.001 um); shrink it to coordinates the layout "
+        "can hold",
+        id="overflow",
+    ),
+    pytest.param(
+        [[0, 0, 1, 1], [0, 0.0101, 1, 0.0102]],
+        "[1] collapses on the layout grid",
+        id="collapse",
+    ),
+]
+
+
+def _grid_error(wire: str, said: str) -> str:
+    """The error for a box of the role ``wire`` the grid refuses."""
+    return f"net 'P' expected_conductor_boxes.{wire}{said}"
+
+
+@pytest.mark.parametrize("fmt", ["text", "json"])
+@pytest.mark.parametrize("mode", ["run", "--rerun"])
+@pytest.mark.parametrize(("boxes", "said"), _GRID_REFUSED)
+def test_box_the_grid_refuses_shows_the_role_escaped(
+    tmp_path, capsys, monkeypatch, boxes, said, mode, fmt
+):
+    """An expected box the layout's grid cannot hold names the role as the
+    spec wrote it. In text each control character in the name shows as one
+    escape on the one line the error is printed on; the JSON message holds
+    the name as the spec does. ``--rerun`` reaches the error through a
+    committed report whose spec changed since to one the grid refuses."""
+    (tmp_path / ".git").mkdir()
+    monkeypatch.chdir(tmp_path)
+    _layout(tmp_path, severed=False)
+    if mode == "--rerun":
+        _spec(tmp_path, expected_conductor_boxes={"wire": [[0, 0, 0.020, 0.002]]})
+        # ``not_checked``: no gate in the cell, and a report is committed.
+        assert main(["erc", "fixture.gds", "spec.json", "-o", "report.json"]) == 4
+        capsys.readouterr()
+    for wire, shown in (("wire", "wire"), (_FORGED, _SHOWN)):
+        _spec(tmp_path, wire=wire, expected_conductor_boxes={wire: boxes})
+        target = {
+            "run": ["fixture.gds", "spec.json"],
+            "--rerun": ["--check", "report.json", "--rerun"],
+        }[mode]
+        assert main(["erc", *target, "--format", fmt]) == 1
+        streams = capsys.readouterr()
+        assert streams.out == ""
+        if fmt == "text":
+            assert streams.err == f"klt erc: {_grid_error(shown, said)}\n"
+        else:
+            assert json.loads(streams.err) == {
+                "schema_version": 1,
+                "error": {"command": "erc", "message": _grid_error(wire, said)},
+            }
+
+
+@pytest.mark.parametrize(("boxes", "said"), _GRID_REFUSED)
+def test_grid_error_carries_the_role(tmp_path, boxes, said):
+    """A library caller gets the message as composed, and the error carries
+    the role name it shows for the text error line."""
+    gds = _layout(tmp_path, severed=False)
+    spec = _spec(tmp_path, wire=_FORGED, expected_conductor_boxes={_FORGED: boxes})
+
+    with pytest.raises(ErcError) as excinfo:
+        run_erc(gds, spec)
+
+    assert str(excinfo.value) == _grid_error(_FORGED, said)
+    assert excinfo.value.carried == (_FORGED,)

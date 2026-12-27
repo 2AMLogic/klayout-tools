@@ -74,6 +74,13 @@ REPO_ROOT = GOLDEN_DECK_DIR.parent.parent
 sys.path[0:0] = [str(REPO_ROOT / "src"), str(GOLDEN_DECK_DIR)]
 
 from _allowed_checks import ALLOWED_CHECKS  # noqa: E402  (data table; see below)
+from _gf180mcu_esd_gr_fixtures import GF180MCU_ESD_GR_FIXTURES  # noqa: E402
+from _golden_exemptions import (  # noqa: E402
+    _COMP_COVERAGE_RULE_ID,
+    _exempt_comp_from_df12,
+    _exempt_comp_from_tap_distance,
+    _exempt_guard_ring_from_gr11,
+)
 
 from klayout_tools.decks import (  # noqa: E402
     DrcRule,
@@ -860,6 +867,9 @@ _DERIVED_LAYER_FIXTURES: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
 }
 
 
+_DERIVED_LAYER_FIXTURES.update(GF180MCU_ESD_GR_FIXTURES)
+
+
 def _add_cut_landings(
     rule: DrcRule,
     deck_rules: list[DrcRule],
@@ -892,89 +902,6 @@ def _add_cut_landings(
         ]
         for conductor in conductors:
             fixture["shapes"].append({"layer": list(conductor), "box": list(box)})
-
-
-#: gf180mcu's `comp.coverage.1` (DF.12, issue #3587) flags any `Comp` not under
-#: an implant, so every other rule's bare-`Comp` fixture would trip it and no
-#: longer be "clean for the whole deck". The Schottky-diode marker is DF.12's
-#: own whole-polygon exemption and is read by no other rule, so drawing it over
-#: such a fixture's `Comp` leaves that fixture's rule under test unaffected.
-_COMP_LAYER = (22, 0)
-_COMP_COVERAGE_RULE_ID = "comp.coverage.1"
-_SCHOTTKY_MARKER_LAYER = (241, 0)
-_SCHOTTKY_PAD_DBU = 100
-
-
-def _exempt_comp_from_df12(*fixtures: dict[str, Any]) -> None:
-    for fixture in fixtures:
-        comps = [
-            shape["box"]
-            for shape in fixture["shapes"]
-            if tuple(shape["layer"]) == _COMP_LAYER
-        ]
-        already = any(
-            tuple(shape["layer"]) == _SCHOTTKY_MARKER_LAYER
-            for shape in fixture["shapes"]
-        )
-        if not comps or already:  # idempotent: hand-authored fixtures are shared
-            continue
-        pad = _SCHOTTKY_PAD_DBU
-        fixture["shapes"].append(
-            {
-                "layer": list(_SCHOTTKY_MARKER_LAYER),
-                "box": [
-                    min(c[0] for c in comps) - pad,
-                    min(c[1] for c in comps) - pad,
-                    max(c[2] for c in comps) + pad,
-                    max(c[3] for c in comps) + pad,
-                ],
-            }
-        )
-
-
-#: gf180mcu's `DF.13_LV`/`DF.14_LV` tap-distance rules (`check="tap_distance"`,
-#: issue #3607) flag any implanted `Comp` with no tap within reach, so an
-#: implanted-`Comp` fixture authored for another rule would trip them and stop
-#: being "clean for the whole deck". `v5_xtor` is the rules' own LV exclusion
-#: marker and is read by no other rule, so drawing it over such a fixture's
-#: `Comp` removes it from their LV active region without touching the rule
-#: under test.
-_V5_XTOR_MARKER_LAYER = (112, 1)
-_IMPLANT_LAYERS = ((32, 0), (31, 0))
-
-
-def _exempt_comp_from_tap_distance(
-    rule: DrcRule, deck_rules: list[DrcRule], *fixtures: dict[str, Any]
-) -> None:
-    if rule.check == "tap_distance" or not any(
-        r.check == "tap_distance" for r in deck_rules
-    ):
-        return
-    for fixture in fixtures:
-        layers = [tuple(shape["layer"]) for shape in fixture["shapes"]]
-        if _V5_XTOR_MARKER_LAYER in layers or not any(
-            layer in layers for layer in _IMPLANT_LAYERS
-        ):
-            continue  # idempotent; unimplanted Comp is never active
-        comps = [
-            shape["box"]
-            for shape in fixture["shapes"]
-            if tuple(shape["layer"]) == _COMP_LAYER
-        ]
-        if not comps:
-            continue
-        pad = _SCHOTTKY_PAD_DBU
-        fixture["shapes"].append(
-            {
-                "layer": list(_V5_XTOR_MARKER_LAYER),
-                "box": [
-                    min(c[0] for c in comps) - pad,
-                    min(c[1] for c in comps) - pad,
-                    max(c[2] for c in comps) + pad,
-                    max(c[3] for c in comps) + pad,
-                ],
-            }
-        )
 
 
 def build_manifest(
@@ -1047,6 +974,7 @@ def build_manifest(
         ):
             _exempt_comp_from_df12(violate, clean)
         _exempt_comp_from_tap_distance(rule, deck_rules, violate, clean)
+        _exempt_guard_ring_from_gr11(deck_rules, violate, clean)
         prior = existing.get(rule.id, {})
         manifest[rule.id] = {
             "check": rule.check,

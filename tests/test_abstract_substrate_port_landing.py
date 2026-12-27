@@ -6,8 +6,11 @@ landing when the abstracted instance draws its own conductor under the
 point. A sky130 antenna diode's ``VNB`` declares two ``pwell`` boxes whose
 centres lie over the cell's own ``DIODE`` pad and over its own ``VGND``
 rail, so both probes landed and the join merged the protected net into the
-ground rail. The pin is still bound to the net it probes; only the landing,
-and with it the join, is withdrawn.
+ground rail. A pin whose every box is on a substrate layer is bound to the
+substrate net without probing at all (issue #10972, covered in
+``test_abstract_substrate_pin_binding.py``). In a pin that also declares a
+routing box the substrate box is still probed: only the landing, and with
+it the join, is withdrawn.
 """
 
 import klayout.db as kdb
@@ -45,9 +48,8 @@ def _dio_lef(*ports: tuple[str, str]) -> str:
 
 
 def _diode_like_layout() -> kdb.Layout:
-    """A diode-like abstracted cell with no MOS body, so its LEF-merged
-    ``VNB`` is probed like a routed pin, beside a sink its ``DIODE`` pad
-    reaches by a route that touches neither rail."""
+    """A diode-like abstracted cell with no MOS body, beside a sink its
+    ``DIODE`` pad reaches by a route that touches neither rail."""
     layout = kdb.Layout()
     top = layout.create_cell("TOP")
     dio = layout.create_cell("SC_DIO")
@@ -68,23 +70,16 @@ def _diode_like_layout() -> kdb.Layout:
 
 
 @pytest.mark.parametrize("layer_map", [False, True], ids=["no-map", "mapped"])
-@pytest.mark.parametrize(
-    "ports",
-    [
-        (_PWELL_OVER_DIODE, _PWELL_OVER_RAIL),
-        (_PWELL_OVER_DIODE, _PWELL_OVER_RAIL, _LI1_ON_RAIL),
-    ],
-    ids=["pwell-only", "pwell-and-li1"],
-)
 def test_substrate_box_over_own_pads_does_not_join_the_signal_into_the_rail(
-    tmp_path, ports, layer_map
+    tmp_path, layer_map
 ):
     """Both ``pwell`` probes hit the instance's own li1 -- the ``DIODE`` pad
     under the large box, the ``VGND`` rail under the small one -- which
-    #9969's own-conductor test took as a landing on both sides."""
+    #9969's own-conductor test took as a landing on both sides. The ``li1``
+    box keeps the pin a probed one."""
     path = _write_gds(_diode_like_layout(), tmp_path / "diode.gds")
     lef_path = tmp_path / "diode.lef"
-    lef_path.write_text(_dio_lef(*ports))
+    lef_path.write_text(_dio_lef(_PWELL_OVER_DIODE, _PWELL_OVER_RAIL, _LI1_ON_RAIL))
     pdk = {}
     if layer_map:
         tech = tmp_path / "pdk" / "sky130A" / "libs.tech" / "klayout" / "tech"

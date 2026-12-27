@@ -631,10 +631,17 @@ behind compile-time `` `ifdef ``s the caller is expected to define -- e.g.
 `USE_POWER_PINS` (whether cell modules carry supply pins at all) and
 `FUNCTIONAL` (zero-delay behavioural models vs. SDF-annotatable timing models
 under the same guard). `options.defines`, `options.build_args`, and
-`options.includes` forward straight through to cocotb's own
-`Runner.build(defines=..., includes=...)` (and the accumulated `build_args`
-list) -- exactly the knobs Icarus/Verilator's own compile-time invocation
-already exposes, with no translation in between.
+`options.includes` map onto the knobs Icarus/Verilator's own compile-time
+invocation already exposes.
+
+**`options.defines` values are raw macro text** (issue #11146). Each entry
+becomes one `-DNAME=VALUE` argument, unquoted and unescaped, so
+`{"UNIT_DELAY": "#0.05"}` is a delay and `{"WIDTH": "8"}` is a number. For a
+string macro, put the double quotes in the value:
+`{"INIT_FILE": "\"data.hex\""}`. Earlier releases handed these values to cocotb's
+`Runner.build(defines=...)`, whose handling depends on the cocotb version:
+2.0.x quoted every value as a string literal, while 2.1.x passed it raw. A
+request that relied on the 2.0.x quoting must now supply the quotes.
 
 Without these fields, the only way to define such a macro was a tiny
 "defines" Verilog file listed *first* in `request.sources`, relying on the
@@ -645,7 +652,10 @@ afterward (no per-file preprocessor scoping unless something calls
 accident -- the defines file must sort/list before anything that consumes
 the macro, and the requirement is invisible from the request schema itself.
 `options.defines` makes the same thing an explicit, order-independent request
-field.
+field. A defines file in `sources` also does **not** precede the models a
+`request.pdk` block resolves, because those are prepended ahead of every
+caller source: the models see the macro as undefined. Use `options.defines`
+for any macro the PDK models read, such as sky130's `UNIT_DELAY`.
 
 `options.build_args` **composes with**, rather than replaces, the fixed
 `--coverage --trace` args a `options.coverage: true` run already adds (see
@@ -654,6 +664,12 @@ already adds (see "SDF back-annotation" below): the effective build args are
 always `[<coverage args>] + [<sdf args>] + options.build_args`, in that
 order, so a user-supplied flag is appended last and can still override an
 earlier default if the two conflict.
+
+The `-D` arguments from `options.defines` bracket that list: entries with a
+value go first, so a `-D` of the same name in `options.build_args` overrides
+them, and `null` entries go last. Verilator reports a redefinition with a
+different value as a `REDEFMACRO` warning, which fails the build unless
+`options.build_args` relaxes it (for example `-Wno-fatal`).
 
 The exception is the SDF delay corner (issue #10476). With `options.sdf` set,
 a `-T` in `options.build_args` is exit 1 at request validation, before
@@ -2277,7 +2293,7 @@ per-mutant builds do not resolve the block's models) — the same posture as
 | `options.coverage` | boolean | Defaults to `false`. `true` requires `engine: "verilator"` (see "Coverage"). |
 | `options.timescale` | `[string, string]` | `[unit, precision]`, defaulting to `["1ns", "1ps"]`. Passed to **both** the build and test steps — Icarus elaboration otherwise fails the moment a testbench's `Clock(..., unit="ns")` meets an unset (default 1 s) simulator precision. |
 | `options.random_seed` | integer \| null | Optional. Pinned to `Runner.test()`'s own `seed` parameter (`COCOTB_RANDOM_SEED`) when given; omitted/`null` lets cocotb generate its own. Either way the seed actually used is echoed in `environment.random_seed` (see "Reproducibility: `random_seed`"). |
-| `options.defines` | object | Optional. String key -> string \| null value, forwarded unchanged to `Runner.build(defines=...)`. A `null` value defines the macro with no value (e.g. `` `define USE_POWER_PINS ``); it is passed to the simulator as a `-DNAME` build arg, because cocotb 2.x cannot serialise a `null` define value itself (issue #2884). Defaults to `{}` (see "Compile-time defines, build args, and includes"). |
+| `options.defines` | object | Optional. String key -> string \| null value. A string value is raw macro text, passed to the simulator as a `-DNAME=VALUE` build arg with no quoting or escaping (issue #11146); a string macro needs its own double quotes in the value. A `null` value defines the macro with no value (e.g. `` `define USE_POWER_PINS ``), passed as `-DNAME`. Defaults to `{}` (see "Compile-time defines, build args, and includes"). |
 | `env` | object | Optional (issue #4338). String key -> string value, forwarded to `Runner.test(extra_env=...)` so each entry is visible in `os.environ` inside the cocotb test process (the test step only, not the build). Keys must be non-empty and contain no `=`; `PYTHONPATH` is exit 1 (cocotb overwrites it from `sys.path`, so it could never apply — use `testbench.search_path`); any non-string value is exit 1 naming `request.env`. Echoed verbatim as `environment.env` (`{}` when absent), so **never put credentials in it**. Applied to `--mutations` runs and `options.initial_state` runs too. Non-empty together with `testbench.verilog_top` is exit 1 (no cocotb process to apply it to). A key that collides with a `COCOTB_*` variable is not special-cased; cocotb's own `Runner` decides which wins. The ambient host environment is not filtered or allow-listed. |
 | `requires_tools` | array | Optional (issue #4473), default `[]`. Build-time tools the suite needs beyond cocotb and the simulator, each `{"name": str, "version": str\|null, "sha256": str\|null}`. Before any build, each `name` is resolved with `shutil.which` on `request.env["PATH"]` when set (else the ambient `PATH`). `version` (optional) is a substring match on the first line of the tool's version probe — `--version` for every executable except `iverilog`, which rejects `--version` and is probed with `-V` instead (issue #7094), so a pin such as `{"name": "iverilog", "version": "13.0"}` matches its `Icarus Verilog version 13.0 (stable) …` banner; `sha256` (optional) is compared with the resolved binary's digest. A bad shape (non-array, entry without `name`, non-string fields, unknown fields) is exit 1 naming `request.requires_tools`; any unmet tool is exit 1 with `error.code: "missing_tool"` (see "Exit codes"). Applied to `--mutations` runs too. See "External toolchains". |
 | `options.source_defines` | object | Optional (issue #3290). Key = an entry of `request.sources` (matched after the same path resolution; an unknown key is exit 1), value = a defines object with the same `string -> string \| null` rules as `options.defines`. For each named source a wrapper is generated under the output directory (`` `define K [V] `` / `` `include "<abs path>" `` / `` `undef K ``) and substituted for that source in the same list position, so the defines reach that one file and cannot leak into later sources; the source's own directory is added to the include path for nested relative `` `include ``s. If a name is also in `options.defines`, the scoped value wins inside that source. Echoed as `environment.source_defines` (schema_version 3, #5784): a list of
