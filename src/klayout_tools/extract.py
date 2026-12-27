@@ -673,7 +673,6 @@ def run_extract(
     resistance_graph: bool = False,
     resistance_graph_r_cut_ohm: float | None = None,
     resistance_graph_caps: Mapping[str, int] | None = None,
-    resistance_ports: Sequence[Mapping[str, Any] | str] | None = None,
     emit_selected_resistance: bool = False,
     emit_resistance_network: bool = False,
     distributed_rc: bool = False,
@@ -708,6 +707,8 @@ def run_extract(
     klayout_binary: str | None = None,
     lvs_report: str | None = None,
     parasitics_delay: Sequence[str] | None = None,
+    *,
+    resistance_ports: Sequence[Mapping[str, Any] | str] | None = None,
 ) -> dict[str, Any]:
     """Extract a schematic-equivalent netlist from the layout at ``path``.
 
@@ -1227,10 +1228,8 @@ def run_extract(
     ``resistance_graph_caps`` (#6964) accepts positive per-net limits keyed by
     builder argument. The ``--resistance-graph-max-*`` options override the
     defaults of 64 terminals, 4096 mesh cells, 5000 nodes and 20000 edges.
-    An exceeded cap reports ``graph_too_large`` and its value, retaining the
-    legacy scalar. Omitted caps use the builder defaults. Requires a graph.
-    ``resistance_ports`` (``--resistance-port``, #10675) replaces the graph's own
-    terminals on each net it names. See :mod:`klayout_tools.extract_declared_ports`.
+    An exceeded cap reports ``graph_too_large`` and its value, keeping the legacy
+    scalar. Requires a graph. See :mod:`.extract_declared_ports` for the ports.
 
     ``distributed_rc`` (``klt extract --distributed-rc``, issue #977, Epic
     #709 Phase 2b) replaces the single-lumped-element star/Gamma-shunt R/C
@@ -3139,7 +3138,6 @@ def extract_netlist_from_layout(
     resistance_graph: bool = False,
     resistance_graph_r_cut_ohm: float | None = None,
     resistance_graph_caps: Mapping[str, int] | None = None,
-    resistance_ports: Sequence[ResistancePort] = (),
     emit_resistance_network: bool = False,
     def_pins: frozenset[str] | None = None,
     pin_source_cells: frozenset[str] | None = None,
@@ -3163,6 +3161,8 @@ def extract_netlist_from_layout(
     ignore_devices_in_cells: tuple[str, ...] = (),
     ignored_device_cells_out: list[dict[str, Any]] | None = None,
     extractor_out: list[kdb.LayoutToNetlist] | None = None,
+    *,
+    resistance_ports: Sequence[ResistancePort] = (),
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -4912,7 +4912,6 @@ def _extract_netlist(
     resistance_graph: bool = False,
     resistance_graph_r_cut_ohm: float | None = None,
     resistance_graph_caps: Mapping[str, int] | None = None,
-    resistance_ports: Sequence[ResistancePort] = (),
     emit_resistance_network: bool = False,
     def_pins: frozenset[str] | None = None,
     pin_source_cells: frozenset[str] | None = None,
@@ -4929,6 +4928,7 @@ def _extract_netlist(
     ignore_devices_in_cells: tuple[str, ...] = (),
     ignored_device_cells_out: list[dict[str, Any]] | None = None,
     extractor_out: list[kdb.LayoutToNetlist] | None = None,
+    resistance_ports: Sequence[ResistancePort] = (),
 ) -> tuple[
     kdb.Netlist,
     list[str],

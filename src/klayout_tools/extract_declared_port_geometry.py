@@ -76,9 +76,12 @@ def _port_patches(
     box = _grid_box(port, dbu)
     sides = (box.left, box.bottom, box.right, box.top)
     selector = {"box_um": [round(v * dbu, 6) for v in sides]}
-    if (region & kdb.Region(box)).is_empty():
+    metal = region & kdb.Region(box)
+    if metal.is_empty():
         return [], selector
-    return [box & region.bbox()], selector
+    # The patch is the bounds of the metal inside the box, never the box: empty
+    # space must not move a mesh line or make a second electrode of the same metal.
+    return [metal.bbox()], selector
 
 
 def declared_electrodes(

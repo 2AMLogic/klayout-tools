@@ -1,17 +1,30 @@
 """``--resistance-port`` declarations that coincide, outnumber the terminal cap
-or fall outside the database grid (issue #10675)."""
+or fall outside the database grid, and the Python call shape (issue #10675)."""
 
 from __future__ import annotations
 
+import inspect
 import json
 
 import klayout.db as kdb
 import pytest
 
 from klayout_tools.cli import main
-from klayout_tools.extract import ExtractError
+from klayout_tools.extract import (
+    ExtractError,
+    extract_netlist_from_layout,
+    run_extract,
+)
 from klayout_tools.extract_declared_ports import ResistancePort, declared_port_report
-from test_extract_resistance_ports import EAST, WEST, _graphs, _pairs
+from test_extract_resistance_ports import (
+    EAST,
+    M1,
+    VDD,
+    WEST,
+    _graphs,
+    _pairs,
+    _write,
+)
 from test_extract_resistance_ports import rail as rail
 
 
@@ -128,3 +141,42 @@ def test_a_box_as_wide_as_the_grid_still_measures(rail):
     wide = "name=far,net=VDD,layer=metal0,box=9:-2000000:2000000:2000000"
     graph = _graphs(rail, [WEST, wide])["VDD"]
     assert _pairs(graph) == {("west", "far"): pytest.approx(0.81)}
+
+
+def test_empty_space_in_a_box_changes_nothing(tmp_path):
+    """A 1 µm wire opening into a tall pour: the pour, not the wire, sets the
+    bounds of the net's Metal1. Both left boxes cover the same 1 × 1 µm."""
+    shapes = [(M1, (0, 0, 5, 1)), (M1, (5, 0, 12, 10))]
+    path = _write(tmp_path / "pour.gds", shapes, [VDD])
+    tight = "name=a,net=VDD,layer=metal0,box=0:0:1:1"
+    tall = "name=a,net=VDD,layer=metal0,box=0:0:1:5"
+    right = "name=r,net=VDD,layer=metal0,edge=right"
+
+    expected = _graphs(path, [tight, right])["VDD"]
+    other = _graphs(path, [tall, right])["VDD"]
+    assert other["pair_resistance_ohm"] == expected["pair_resistance_ohm"]
+    assert other["nodes"] == expected["nodes"]
+
+    # Two names, two spellings: still one electrode, under the same node cap.
+    also = tall.replace("name=a,", "name=b,")
+    caps = {"resistance_graph_caps": {"max_nodes": expected["nodes"]}}
+    graph = _graphs(path, [tight, also, right], **caps)["VDD"]
+    assert graph["status"] == "ok"
+    assert graph["nodes"] == expected["nodes"]
+    ohm = _pairs(expected)[("a", "r")]
+    assert _pairs(graph) == {("a", "b"): 0.0, ("a", "r"): ohm, ("b", "r"): ohm}
+
+
+def test_old_positional_calls_still_bind(rail):
+    """Arguments passed by position keep their slots: ``resistance_ports`` is
+    keyword-only. This call ends at ``emit_selected_resistance``, the 33rd."""
+    for function in (run_extract, extract_netlist_from_layout):
+        parameter = inspect.signature(function).parameters["resistance_ports"]
+        assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+
+    defaults = [p.default for p in inspect.signature(run_extract).parameters.values()]
+    args = [rail, "gf180mcu", *defaults[2:33]]
+    args[6] = args[29] = True  # parasitics, resistance_graph
+    args[32] = False  # emit_selected_resistance
+    report = run_extract(*args)
+    assert [net["net"] for net in report["parasitics"]["nets"]] == ["VDD"]

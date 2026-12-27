@@ -10522,7 +10522,8 @@ A request document carries the same ports as a `resistance_ports` array, with
 - A box port holds all of the net's metal on that layer inside the box at one
   potential. Metal of any other net in the box, or against its border, is not
   part of the port. A box that only touches the net's metal along a side
-  covers none of it.
+  covers none of it. Only the covered metal counts: growing a box into empty
+  space changes nothing.
 - An edge port is the net's metal on that layer that ends on the cell edge,
   all tied together. The cell edge is that side of the bounding box of all
   metal drawn in the top cell, on every level the deck has a sheet resistance

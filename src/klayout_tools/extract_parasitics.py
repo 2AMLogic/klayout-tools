@@ -574,9 +574,10 @@ def _measure_ground_roles(
     resistance_graph: bool,
     resistance_graph_r_cut_ohm: float | None,
     resistance_graph_caps: Mapping[str, int] | None,
-    resistance_ports: Sequence[ResistancePort],
     pin_labels: PinLabelScope | None,
     parasitics_top_cell_only: bool,
+    *,
+    resistance_ports: Sequence[ResistancePort],
 ) -> tuple[_GroundMeasurements, ResistanceGraphCollector, dict[str, kdb.Region]]:
     """Pass 1 over ``nets``, in order: each net's non-metal ground R/C
     (unaffected by coupling) plus, per net, each metal level's raw region/
@@ -683,8 +684,9 @@ def _compute_parasitics(
     resistance_graph: bool = False,
     resistance_graph_r_cut_ohm: float | None = None,
     resistance_graph_caps: Mapping[str, int] | None = None,
-    resistance_ports: Sequence[ResistancePort] = (),
     pin_labels: PinLabelScope | None = None,
+    *,
+    resistance_ports: Sequence[ResistancePort] = (),
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     """Compute one first-order lumped ``(R, C)`` per net, plus net-to-net
     vertical-overlap coupling capacitance, from the extracted per-net/
