@@ -19,6 +19,7 @@ from .lvs_runset_ideal_passives import bind_ideal_passives
 from .lvs_runset_label_scope import refuse_unsupported_scope
 from .lvs_runset_net_ties import refuse_unsupported_fields, request_net_ties
 from .lvs_runset_passthrough import Passthrough
+from .lvs_runset_rf_mos import with_rf_mos_classes
 from .lvs_runset_sg13g2_cards import PASSIVE_CARD_SHAPES, sg13g2_model_name
 from .lvs_runset_top import (
     prepare_reference_top,
@@ -303,7 +304,9 @@ def reference_spice_reader(
     import klayout.db as kdb
 
     if deck_file and is_sg13g2_runset(deck_file):
-        return tolerant_spice_reader(card_names, mos_modes=mos_modes)
+        return tolerant_spice_reader(
+            card_names, deck_file=deck_file, mos_modes=mos_modes
+        )
     return kdb.NetlistSpiceReader()
 
 
@@ -349,11 +352,8 @@ def _create_generic_device(
     nets: Sequence[Any],
     registry: dict[str, Any],
 ) -> None:
-    """Add ``name`` to ``circuit`` as a device of a class named ``model`` with
-    one terminal per net: the shape KLayout's own ``C``/``R``/``L`` handler
-    refuses (a three-net ``L``, a four-net ``C``). One class object per
-    ``model`` (``registry``); a card with another net count than the class's
-    first card raises, so the reference stays unreadable rather than guessed."""
+    """Share a generic class per model for shapes the stock reader refuses
+    (three-net L, four-net C). Mismatched net counts raise."""
     import klayout.db as kdb
 
     from .netlist_class_registry import shared_device_class
@@ -380,15 +380,17 @@ def _create_generic_device(
 
 
 def tolerant_spice_reader(
-    card_names: bool = False, *, mos_modes: dict[tuple[str, str], float] | None = None
+    card_names: bool = False,
+    *,
+    deck_file: str | None = None,
+    mos_modes: dict[tuple[str, str], float] | None = None,
 ) -> Any:
     """Keep valueless R/C/L cards with the deck's stand-in value (#7855).
     Read model-last terminals as nets, including numeric substrates, and
     recover valued poly substrates from CDL SUB. Use generic classes for
     unsupported RF inductors, varactors and three-terminal clamps (#9814).
-
-    For the census, card_names preserves the element letter (#11168) and
-    mos_modes collects evaluated RF modes before MOS4 drops them."""
+    CMOS5L names MOS cards by their RF class (#11169). For the census,
+    card_names keeps the element letter (#11168), mos_modes the RF modes."""
     import klayout.db as kdb
 
     from .lvs_runset_sg13g2_cards import stand_in_card, with_card_names, with_esd_clamps
@@ -407,8 +409,7 @@ def tolerant_spice_reader(
                 model = sg13g2_model_name(model, element)
                 params = parts.parameters
                 value = params.get(element, 0.0)
-                # CDL can put a resistance in the third field. Let KLayout
-                # parse that value before connecting a named substrate below.
+                # Parse any CDL resistance before connecting a named substrate.
                 if (
                     PASSIVE_CARD_SHAPES.get(model) == (element, len(nets))
                     and not {"$SUB", "SUB", "MODEL"}.intersection(params)
@@ -448,7 +449,8 @@ def tolerant_spice_reader(
             return True
 
     clamps = with_esd_clamps(_Delegate, _create_generic_device, registry)
-    delegate = with_card_names(clamps, mos_modes) if card_names else clamps
+    rf_mos = with_rf_mos_classes(clamps, deck_file)
+    delegate = with_card_names(rf_mos, mos_modes) if card_names else rf_mos
     return kdb.NetlistSpiceReader(delegate())
 
 

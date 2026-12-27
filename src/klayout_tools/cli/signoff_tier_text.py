@@ -431,9 +431,11 @@ def print_citation_disclosures(citation: dict, item: dict | None = None) -> None
     from :func:`..signoff_coverage_disclosure.drc_citation_lines`, the one
     renderer the ``detail.cited_evidence`` echo of a refusal shares.
 
-    ``deck_drift:`` prints one line per stale report. List members include
-    their position and evidence label. Compound citations identify each
-    stale part by its artifact. The JSON carries all three deck states.
+    ``deck_drift:`` prints one line per stale report (none under
+    ``--reproducible``, which records no stale deck, issue #11337). List
+    members include their position and evidence label. Compound citations
+    identify each stale part by its artifact. The JSON carries the state of
+    every deck, stale or not.
     """
     members = (item or {}).get("citations") or []
     if len(members) < 2:
