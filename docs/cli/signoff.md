@@ -2978,8 +2978,8 @@ klt signoff --attest 1 --inventory attest/item1.json \
   that file's line, and the separator keeps PRs that renew neighboring
   members mergeable: git's line merge conflicts on adjacent changes.
 - **The envelope** records what was audited and against which claim: the
-  same `generic` envelope without the counts, the combined digest and the
-  per-file `present` checks. Every remaining check -- commands, pins, metric
+  `generic` envelope under `"kind": "generic-records"`, without the counts,
+  the combined digest and the per-file `present` checks. Every remaining check -- commands, pins, metric
   and citation checks -- carries an `id` (its kind, role and `key=value`
   identity fields, `%` and `:` percent-encoded inside a value, e.g.
   `command:audit:name=ci-run`) and the list is sorted by `id`.
@@ -3011,6 +3011,12 @@ the selected subtree (issue #5862) and no `raw_content_hash`; an `attest:
 "presence"` line (issue #5615) records no digest, because a presence-only
 entry pins nothing. A pinned Git source is `{"path": {"scope": "git",
 "repo", "commit", "path"}, "role": "source", "sha256"}`.
+
+**A grader that predates record format refuses the envelope.** Its
+`kind` is `"generic-records"`, not `"generic"`, so a `klt` that cannot read
+the records file renders the item `unmet` / `unrecognized_envelope` instead
+of verifying the inventory alone. Upgrade every pin that grades the block
+before adopting `--records`.
 
 **The manifest pin is the inventory's own hash, for every item.**
 `provenance.input` is `{"path": {"path": "<inventory>", "scope": "repo"},
@@ -3058,7 +3064,10 @@ edit to a covered file changes neither the envelope nor the manifest's
 envelope is checked exactly as before. `--records` requires `--output`, is
 refused with `--check`, `--update-tool-pin`, `--record-run`, `--bound-by`,
 `--diff-reports`, `--repin` and item 2, and must name a different file than
-the inventory and the envelope.
+the inventory and the envelope. An empty name or a directory is refused, and
+so is a records file or `--output` path that matches an inventory glob, even
+before git tracks it: once tracked, the file would be an input of its own
+attestation.
 `--skip-local-only` and a `takes_candidate` command work as for a classic
 envelope; the candidate such a command is handed is the envelope that gets
 committed, and `$KLT_ATTEST_CANDIDATE_RECORDS` names a scratch copy of the

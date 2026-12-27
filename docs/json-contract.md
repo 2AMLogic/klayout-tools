@@ -3911,6 +3911,10 @@ Issue #5945 adds an opt-in second committed shape, **record format**
 (`klt signoff --attest {1,8,9,10} --records FILE -o ENVELOPE`). Additive,
 no `schema_version` bump, and the classic envelope is unchanged:
 
+- The envelope's `kind` is `"generic-records"` (a classic one stays
+  `"generic"`), so a grader that predates records files refuses it as
+  `unrecognized_envelope` rather than verifying the inventory alone. It
+  grades as generic evidence, and citations report `kind: "generic"`.
 - The envelope carries `attestation.record_format: 2` and no `check_count`,
   `passed_count` or per-file `present` check; `summary` states no count.
   Every remaining `attestation.checks[]` entry carries an `id` (its kind,

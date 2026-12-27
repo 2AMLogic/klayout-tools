@@ -264,6 +264,8 @@ def _normalize_repo_path(raw: Any, field: str, root: str) -> str:
             f"'{field}' path '{raw}' is absolute -- inventory paths are "
             "repository-relative"
         )
+    if records_format.path_bytes(raw) is None:
+        raise AttestationError(f"'{field}' path {raw!r} is not a possible file name")
     normalized = os.path.normpath(raw).replace(os.sep, "/")
     if normalized == "." or normalized == ".." or normalized.startswith("../"):
         raise AttestationError(
@@ -760,7 +762,7 @@ def build_attestation(
         status = "pass" if passed_count == len(checks) else "fail"
         envelope: dict[str, Any] = {
             "schema_version": SCHEMA_VERSION,
-            "kind": "generic",
+            "kind": records_format.envelope_kind(records_rel),
             "status": status,
             "t1_item": item,
             "summary": (
@@ -883,7 +885,8 @@ def check_attestation(
 
 def _load_committed_attestation(committed_path: str) -> dict[str, Any]:
     committed = load_committed_report(committed_path, AttestationError)
-    if committed.get("kind") != "generic" or "attestation" not in committed:
+    kinds = ("generic", records_format.RECORDS_ENVELOPE_KIND)
+    if committed.get("kind") not in kinds or "attestation" not in committed:
         raise AttestationError(
             f"committed envelope '{committed_path}' is not a klt signoff --attest "
             'envelope (no "kind": "generic" with an \'attestation\' block) -- '

@@ -17,7 +17,8 @@ committed evidence in two:
   "presence"}`` binds existence alone (issue #5615) and pins nothing. A PR
   that edits the content of an existing member renews that member's line.
   Edits to distinct members merge when the membership and judgments stay fixed.
-* the **judgment envelope** -- the ordinary ``generic`` envelope with the
+* the **judgment envelope** -- the ordinary ``generic`` envelope under
+  ``"kind": "generic-records"`` (so an older grader refuses it), with the
   aggregates removed and every per-file ``present`` check moved to the
   records file. What remains (commands, pins, metric and citation checks) is
   keyed by a stable ``id`` and sorted by it. ``attestation.covered`` lists the
@@ -48,7 +49,7 @@ from typing import Any
 
 from .env_provenance import find_repo_root
 from .signoff_attest_binding import CHECK_IDENTITY_KEYS
-from .signoff_base import AttestationError
+from .signoff_base import RECORDS_ENVELOPE_KIND, AttestationError
 from .signoff_git_source import git_scoped, member_label
 
 #: ``attestation.record_format`` of an envelope whose per-file pins live in a
@@ -68,10 +69,17 @@ _ID_KEYS = (*CHECK_IDENTITY_KEYS, "tool", "key")
 # --------------------------------------------------------------------------- #
 
 
+def envelope_kind(records_rel: str | None) -> str:
+    """The ``kind`` of an envelope attested with (or without) a records file."""
+    return "generic" if records_rel is None else RECORDS_ENVELOPE_KIND
+
+
 def relative_path(records: str, root: str) -> str:
     """``records`` (a filesystem path) as a ``/``-separated path relative to
-    the repository ``root``; refused (``ValueError``) for a symlink or a path
-    outside it."""
+    the repository ``root``; refused (``ValueError``) for an empty name, a
+    directory, a symlink or a path outside it."""
+    if not records or os.path.isdir(records):
+        raise ValueError(f"records file '{records}' is not a file name")
     if os.path.islink(records):
         raise ValueError(
             f"records file '{records}' is a symlink -- write the real path "
@@ -189,13 +197,23 @@ def key_judgment_checks(checks: list[dict[str, Any]]) -> None:
 # --------------------------------------------------------------------------- #
 
 
+def path_bytes(path: str) -> bytes | None:
+    """The filesystem bytes of ``path`` -- a non-UTF-8 name keeps the bytes
+    its surrogate escapes stand for -- or ``None`` for a string no file name
+    decodes to."""
+    try:
+        return path.encode("utf-8", "surrogateescape")
+    except UnicodeEncodeError:
+        return None
+
+
 def sort_key(line: Mapping[str, Any]) -> tuple[Any, ...]:
     """Local lines by UTF-8 path bytes, then pinned Git lines by locator --
     the order the classic item-1 input set binds its members in."""
     path = line["path"]
     if git_scoped(path):
         return (1, path["repo"], path["commit"], path["path"])
-    return (0, path.encode("utf-8"))
+    return (0, path_bytes(path))
 
 
 def member_line(check: Mapping[str, Any]) -> dict[str, Any]:
@@ -258,6 +276,8 @@ def render_records(lines: Sequence[Mapping[str, Any]]) -> str:
 
 def _valid_local_path(value: Any) -> bool:
     if not isinstance(value, str) or not value or "\0" in value:
+        return False
+    if path_bytes(value) is None:
         return False
     return not value.startswith("/") and not any(
         part in ("", ".", "..") for part in value.split("/")
@@ -424,8 +444,9 @@ def declared_records(envelope: Mapping[str, Any]) -> str | None:
     provenance = envelope.get("provenance")
     block = provenance.get("input") if isinstance(provenance, Mapping) else None
     block = block if isinstance(block, Mapping) else {}
+    records_kind = envelope.get("kind") == RECORDS_ENVELOPE_KIND
     if "record_format" not in attestation:
-        if "records" in block or "covered" in attestation:
+        if records_kind or "records" in block or "covered" in attestation:
             raise ValueError("carries records-format keys but no record_format")
         return None
     declared = attestation["record_format"]
@@ -433,6 +454,10 @@ def declared_records(envelope: Mapping[str, Any]) -> str | None:
         raise ValueError(
             f"declares record_format {declared!r}; this build reads "
             f"{RECORD_FORMAT} -- upgrade klt or check the path"
+        )
+    if not records_kind:
+        raise ValueError(
+            f'declares record_format without "kind": "{RECORDS_ENVELOPE_KIND}"'
         )
     ref = block.get("records")
     ref = ref if isinstance(ref, Mapping) else {}
