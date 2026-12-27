@@ -1248,7 +1248,8 @@ a compared circuit, say) still yields `mismatch`, and a run with a
   name in `{...}`), an `rf*` name stays RF and a base name stays base. A word
   or a comparison's boolean is read as 0.
   Cards that land in one class this way also fold together, whether `rfmode`
-  was written or implied by the name. `sg13g2.lvs` keeps one class per model
+  was written or implied by the name. The fold ignores whitespace between
+  tokens in MOS parameter expressions. `sg13g2.lvs` keeps one class per model
   plus an `rfmode` parameter, so its census is keyed by the model as written.
   For the IHP `sg13g2.lvs` and `sg13cmos5l.lvs`, duplicate parallel cards are
   folded the way the runset folds its reference (issue #9753). When

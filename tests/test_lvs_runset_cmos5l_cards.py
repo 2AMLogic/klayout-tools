@@ -33,6 +33,7 @@ import test_lvs_runset_sg13g2_cards as sg
 from klayout_tools._spice_number import parse
 from klayout_tools.lvs import LvsError, rerun_lvs_report, run_lvs
 from klayout_tools.signoff_runset import PINNED_RUNSETS, unrecognised_device_gaps
+from test_signoff_runset import _item_4
 
 pytestmark = pytest.mark.skipif(
     shutil.which("klayout") is None, reason="klayout binary absent"
@@ -164,6 +165,38 @@ def test_cmos5l_rf_mos_cards_are_counted_under_the_runset_class(
     assert census["layout"] == census["reference"] == {cls: count}
     assert census["reference_source"] == {cls.upper(): count}
     assert unrecognised_device_gaps(report) == []
+
+
+@pytest.mark.parametrize(
+    ("width", "fingers"),
+    [("{0.5u * 1}", "{1 * 1}"), ("{0.5u *1}", "{1 * 1}"), ("{0.5u * 1}", "{1* 1}")],
+    ids=["same-text", "width-spacing", "ng-spacing"],
+)
+def test_cmos5l_split_rf_mos_expression_spacing_passes_signoff(
+    runset, tmp_path, width, fingers
+):
+    sg13g2 = _pinned_runset("ihp-sg13g2")
+    gds, cdl = _control(sg13g2, tmp_path, "rfmos_devices", "rfnmos")
+    original = "MN1 D1 G1 S1 sub rfnmos w=1.0u l=0.72u ng=1 m=1"
+    assert original in cdl.splitlines()
+    split = (
+        "MN1 D1 G1 S1 sub rfnmos w={0.5u * 1} l=0.72u ng={1 * 1} m=1\n"
+        f"MN1B D1 G1 S1 sub rfnmos w={width} l=0.72u ng={fingers} m=1"
+    )
+    report = _lvs(
+        runset,
+        tmp_path,
+        gds,
+        cdl.replace(original, split, 1),
+        deck_vars={"ignore_top_ports_mismatch": "true"},
+    )
+
+    assert report["status"] == "match"
+    census = report["device_census"]
+    assert census["layout"] == census["reference"] == {"rfnmos": 15}
+    assert census["reference_source"] == {"RFNMOS": 15}
+    item = _item_4(tmp_path, report)
+    assert item["status"] == "met", item
 
 
 def test_cmos5l_rppd_calls_pair_with_the_layout(runset, tmp_path):

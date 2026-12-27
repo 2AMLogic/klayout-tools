@@ -20,10 +20,17 @@ if TYPE_CHECKING:
 
 _CardSignature = tuple[str, tuple[str, ...]]
 
-#: One ``key=value`` assignment of a card, however its ``=`` is spaced; a braced
-#: or quoted stretch of the value keeps its spaces.
+#: Braced expressions, single-quoted expressions and double-quoted literals
+#: can contain whitespace within one assignment.
+_VALUE_SPAN = re.compile(r"""(?:\{[^}]*\}|'[^']*'|"[^"]*")""")
 _ASSIGNMENT = re.compile(
-    r"""([^\s=]+)\s*=\s*((?:\{[^}]*\}|'[^']*'|"[^"]*"|[^\s{'"]+)+)"""
+    rf"""([^\s=]+)\s*=\s*((?:{_VALUE_SPAN.pattern}|[^\s{{'"]+)+)"""
+)
+
+# Keep signed exponents and multi-character operators together. For example,
+# 1e-3 and 1e - 3 are different expressions after tokenization.
+_EXPRESSION_TOKEN = re.compile(
+    r"(?:\d+(?:\.\d*)?|\.\d+)[eE][+-]\d+[\w.]*|[\w.$]+|[!<>=]=|<>|\*\*|&&|\|\||\S"
 )
 
 _DEVICE_LIST_RE = re.compile(r"^\s*DEVICE_LIST\s*=\s*\[(.*?)\]", re.S | re.M)
@@ -102,6 +109,26 @@ def _deck_combines_reference_devices(
     return not flag("no_simplify") or flag("combine_devices")
 
 
+def _normalize_expression_spacing(match: re.Match[str]) -> str:
+    """Give each token boundary one space while preserving the delimiters."""
+    span = match[0]
+    if span.startswith('"'):
+        return span
+    tokens = _EXPRESSION_TOKEN.findall(span[1:-1])
+    return span[0] + " ".join(tokens) + span[-1]
+
+
+def _mos_card_tokens(line: str) -> tuple[str, ...]:
+    # KLayout joins continuations before a semicolon ends the card.
+    assignments = _ASSIGNMENT.findall(line.partition(";")[0])
+    tokens = []
+    for name, value in assignments:
+        if name.lower() != "rfmode":
+            value = _VALUE_SPAN.sub(_normalize_expression_spacing, value)
+            tokens.append(f"{name}={value}".lower())
+    return tuple(sorted(tokens))
+
+
 def _card_signatures(
     reference_path: str, *, rfmode_in_class: bool = False
 ) -> dict[tuple[str, str], _CardSignature | None]:
@@ -109,8 +136,8 @@ def _card_signatures(
     and its sorted, lower-cased ``key=value`` tokens. Store ``None``
     where two cards share one name. With ``rfmode_in_class``
     (:func:`.lvs_runset_rf_mos.names_rf_mos_by_class`) an ``M`` card is read
-    as whole assignments (:data:`_ASSIGNMENT`) and its ``rfmode`` left out: the
-    reader has put it in the device class.
+    as whole assignments with normalized expression spacing. Its ``rfmode``
+    is already represented by the device class.
 
     The reader drops what a card carries beyond its class's parameters (a
     valueless ``C``/``R``/``L`` card keeps no ``w``/``l``/``m``, a generic RF
@@ -145,15 +172,7 @@ def _card_signatures(
         elif head[0].isalpha() and head[0] != "x":
             key = (scope, words[0].upper())
             if rfmode_in_class and head[0] == "m":
-                # KLayout joins continuations before a semicolon ends the card.
-                card_text = line.partition(";")[0]
-                tokens = tuple(
-                    sorted(
-                        f"{name}={value}".lower()
-                        for name, value in _ASSIGNMENT.findall(card_text)
-                        if name.lower() != "rfmode"
-                    )
-                )
+                tokens = _mos_card_tokens(line)
             else:
                 tokens = tuple(sorted(w.lower() for w in words[1:] if "=" in w))
             cards[key] = None if key in cards else (head[0].upper(), tokens)

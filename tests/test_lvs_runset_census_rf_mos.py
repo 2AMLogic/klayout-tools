@@ -130,8 +130,39 @@ def test_cmos5l_folds_rf_cards_however_their_assignments_are_spaced(tmp_path, pa
 
 @pytest.mark.parametrize(
     ("first", "second"),
-    [(" ng = 1", " ng = 2"), (" ng={1}*2", " ng={1}*3")],
-    ids=["spaced", "braced"],
+    [
+        ("w={0.5u * 1} ng=1", "w={0.5u * 1} ng=1"),
+        ("w={0.5u * 1} ng=1", "w={0.5u *1} ng=1"),
+        ("w=0.5u ng={1 * 1}", "w=0.5u ng={1* 1}"),
+        ("w=0.5u ng={1 *1}", "w=0.5u ng={1\n+ * 1}"),
+        ("w=0.5u ng='1 * 1'", "w=0.5u ng=' 1*1 '"),
+    ],
+    ids=["same-text", "width-spacing", "ng-spacing", "continued-ng", "quoted-ng"],
+)
+def test_cmos5l_expression_spacing_preserves_signoff_census(tmp_path, first, second):
+    deck = _write_spice(tmp_path / "sg13cmos5l.lvs", _DECK_TEXT)
+    ref = _write_spice(
+        tmp_path / "ref.spice",
+        f"M1 d g s b rfnmos l=0.72u {first}\nM2 d g s b rfnmos l=0.72u {second}\n",
+    )
+    kept = {"rfnmos": 1}
+    verdict = {"coverage": {}, "device_census": {"layout": kept, "reference": kept}}
+
+    lvs_runset_census._attach_reference_source(verdict, ref, deck, {})
+
+    assert verdict["device_census"]["reference_source"] == {"RFNMOS": 1}
+    assert unrecognised_device_gaps(verdict) == []
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (" ng = 1", " ng = 2"),
+        (" ng={1}*2", " ng={1}*3"),
+        (" ng={ 1 *1 }", " ng={1 * 2}"),
+        (" ng={1e-3}", " ng={1e - 3}"),
+    ],
+    ids=["spaced", "braced-suffix", "different-expressions", "exponent-vs-subtraction"],
 )
 def test_cmos5l_keeps_cards_apart_by_their_other_parameters(tmp_path, first, second):
     """``ng`` is no parameter of the MOS class: only the card tells them apart."""
