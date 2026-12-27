@@ -4961,11 +4961,13 @@ internal to the reduction. The flag adds the following fields.
   `spreading_mesh_reduced`, `point_label_spreading`, `point_probe_unavailable`,
   `name_unavailable`, `subcircuit_pins` or a `fallback_reason` value. For
   point-attached labels, the split checks every terminal pair, including device
-  terminals, against a finer mesh with 0.5 µm square probes (issue #10739).
-  Both meshes must identify the same open paths. The isolated-device-face
-  rule above applies to the split, and a disconnected pin stays joined.
+  terminals, against lower and upper resistance bounds for centred 0.5 µm
+  square probes (issue #10739). All solves must identify the same open paths.
+  The isolated-device-face rule above applies to the split, and a disconnected
+  pin stays joined.
   `spreading_mesh_reduced` means a mesh was cut back to fit the budget.
-  `point_label_spreading` means a solved pair differed by more than 30 %.
+  `point_label_spreading` means a solved pair differs from at least one probe
+  bound by more than 30 %, so the split cannot be verified.
   `point_probe_unavailable` means a distinct probe cannot fit the grid and
   conductor, or the split would short device paths that were checked separately.
   Solve failures retain their graph reasons. A refused split keeps any

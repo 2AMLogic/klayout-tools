@@ -1,7 +1,7 @@
 """Nets with a label on a square pad in ``klt pex --resistance-network`` (#10739).
 
 A label on metal with equal spans attaches at a 2 x 2 DBU point. The split
-checks every terminal pair against a finer mesh with 0.5 um square probes.
+checks every terminal pair against bounds for 0.5 um square probes.
 The independent references are four-neighbour sheet solutions with those
 probes: 4.70 ohm for the routed pad and 0.1415 ohm for the pad alone (#10739).
 """
@@ -16,15 +16,23 @@ from klayout_tools import extract_graph_mesh, extract_pin_split
 from klayout_tools.extract_graph_ports import PinSite
 from klayout_tools.extract_network_mapping import TerminalMapping
 from klayout_tools.extract_pin_split import (
-    POINT_TOLERANCE,
     SplitPin,
     SplitPins,
     _point_reason,
     _probe_box,
     split_pin_plan,
 )
+from klayout_tools.extract_probe_bounds import POINT_TOLERANCE
 from klayout_tools.extract_resistance_graph import RoleInput
-from test_extract_pin_split import DECK, METAL1, _draw, _label, _nmos, _Run
+from test_extract_pin_split import (
+    DECK,
+    METAL1,
+    _draw,
+    _label,
+    _nmos,
+    _Run,
+    joined_deck,  # noqa: F401 (pytest fixture)
+)
 from test_extract_resistance_network_plates import _bottom_plate_bus
 
 #: What the independent sheet solution gives for the routed pad, and for the
@@ -82,18 +90,90 @@ def test_a_small_pad_stays_joined_at_50_nm_dbu(tmp_path, cross_check):
     assert probe["pair_resistance_ohm"][0][1] == pytest.approx(PAD_OHM, rel=0.05)
 
 
+@pytest.mark.parametrize(
+    ("make_layout", "sheet_ohm"),
+    [
+        pytest.param(lambda: _pad_only(dbu=1 / 6), 0.141520, id="three-dbu-probe"),
+        pytest.param(
+            lambda: _pad_and_wire(60000, wire_length=19000), 1.048966, id="19um-route"
+        ),
+    ],
+)
+@pytest.mark.parametrize("tied", [False, True], ids=["joined", "declared-tie"])
+def test_reference_mesh_error_cannot_consume_the_physical_tolerance(
+    tmp_path,
+    cross_check,
+    make_layout,
+    sheet_ohm,
+    tied,
+    joined_deck,  # noqa: F811
+):
+    # Independent cell-centred sheet with 0.0625 um cells and 0.5 um pad
+    # probes. At 0.125 um spacing the references were 0.144989 / 1.051051 ohm.
+    options = (
+        dict(declared_pins=frozenset({"AIN", "PAD"}), tie_declared_pins=True)
+        if tied
+        else {}
+    )
+    run = _Run(tmp_path, make_layout(), **options)
+    assert run.ports == (["AIN", "PAD"] if tied else ["AIN|PAD"])
+    assert run.labels("AIN" if tied else "AIN|PAD") == {
+        "labels": ["AIN", "PAD"],
+        "separate_pins": False,
+        "reason": "point_label_spreading",
+        "pins": [],
+    }
+    assert run.ties() == ([["Rtie_PAD", "PAD", "AIN", "1u"]] if tied else [])
+    assert run.deck == joined_deck(make_layout(), **options)
+    candidate, upper, lower = (
+        graph["pair_resistance_ohm"][0][1] for graph in cross_check
+    )
+    assert lower < sheet_ohm < upper
+    assert (
+        (1 + POINT_TOLERANCE) * sheet_ohm < candidate <= (1 + POINT_TOLERANCE) * upper
+    )
+
+
+def test_probe_lower_bound_must_fit_the_graph_cap(tmp_path, cross_check):
+    run = _Run(
+        tmp_path, _pad_and_wire(60000), resistance_graph_caps={"max_nodes": 2250}
+    )
+    assert run.ports == ["AIN|PAD"]
+    assert run.labels("AIN|PAD")["reason"] == "graph_too_large"
+    candidate, upper, lower = cross_check
+    assert candidate["status"] == upper["status"] == "ok"
+    (diagnostic,) = lower["diagnostics"]
+    assert diagnostic["detail"]["nodes"] > diagnostic["detail"]["max_nodes"] == 2250
+
+
 def test_square_pad_stays_joined_when_probe_is_smaller_than_the_grid(tmp_path):
     run = _Run(tmp_path, _pad_only(dbu=5.0))
     assert run.ports == ["AIN|PAD"]
     assert run.labels("AIN|PAD")["reason"] == "point_probe_unavailable"
 
 
-def test_probe_box_keeps_the_full_odd_dbu_width():
-    metal = RoleInput("metal0", 0.09, (kdb.Polygon(kdb.Box(-20, -20, 20, 20)),))
-    box = _probe_box(PinSite("A", "metal0", -10, 10), 5, metal)
-    assert box == kdb.Box(-12, 8, -7, 13)
+def test_probe_meshes_enclose_a_centred_five_dbu_square():
+    metal = RoleInput(
+        "metal0",
+        0.09,
+        (kdb.Polygon(kdb.Box(-20, -20, 20, 20)), kdb.Polygon(kdb.Box(20, -8, 80, -4))),
+    )
+    pad, wire = PinSite("PAD", "metal0", -10, 10), PinSite("AIN", "metal0", 60, -6)
+    footprints = {}
+
+    def build(*, add_pins, probe_bound):
+        ports = []
+        add_pins(ports, [metal])
+        footprints[probe_bound] = [p.patches[0][1] for p in ports]
+        return _solved(1.0), []
+
+    assert _point_reason(build, (_solved(1.0), []), [pad, wire], 0.1, False) is None
+    # The physical pad edges fall on half DBUs. The inner/outer squares
+    # bracket them about the label. The wire's ideal section is inside its sleeve.
+    assert footprints["upper"] == [kdb.Box(-12, 8, -8, 12), kdb.Box(60, -8, 60, -4)]
+    assert footprints["lower"] == [kdb.Box(-13, 7, -7, 13), kdb.Box(59, -8, 61, -4)]
     with pytest.raises(extract_pin_split._StaysJoined, match="point_probe_unavailable"):
-        _probe_box(PinSite("A", "metal0", -19, 10), 5, metal)
+        _probe_box(PinSite("A", "metal0", -19, 10), 6, metal)
 
 
 def test_a_long_route_cannot_hide_an_unresolved_device_to_pad_path(tmp_path):
@@ -116,7 +196,7 @@ def test_unsolved_point_graph_preserves_the_solver_reason(tmp_path):
 
 @pytest.fixture
 def cross_check(monkeypatch):
-    """Capture the candidate and, if built, the reference graph."""
+    """Capture the candidate, followed by each probe bound built."""
     seen = []
     check = extract_pin_split._point_reason
 
@@ -255,6 +335,9 @@ def _solved(apart, diagnostics=(), status="ok"):
     ("point", "probe", "diagnostics", "reason"),
     [
         (1.2, 1.0, (), None),
+        (0.7, 1.0, (), None),
+        (1.3, 1.0, (), None),
+        (0.699, 1.0, (), "point_label_spreading"),
         (1.4, 1.0, (), "point_label_spreading"),
         (None, 1.0, (), "pair_resistance_unavailable"),
         (1.2, None, (), "pair_resistance_unavailable"),
@@ -265,6 +348,9 @@ def _solved(apart, diagnostics=(), status="ok"):
     ],
     ids=[
         "within",
+        "lower-edge",
+        "upper-edge",
+        "below",
         "beyond",
         "point-unsolved",
         "probe-unsolved",

@@ -597,14 +597,16 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
     share one pin (`BOND|PAD`).
   - A label on metal exactly as wide as it is tall (a square bond pad) has no
     cross section and attaches at a point. The split checks every terminal
-    pair, including device terminals, against a reference with 0.5 µm square
-    probes rounded to the nearest layout unit. The reference mesh is finer
-    around electrode edges and conductor corners, where current spreads into
-    the pad. Both solves must agree on which paths are open. An isolated
-    device face can be left out when its terminal has another connected face.
-    Every connected pair must agree within 30 % and both meshes must fit
-    their grading budget (issue #10739). A 60 µm pad with a 2 × 100 µm wire gives
-    5.02 Ω where an independent sheet solution gives 4.70 Ω.
+    pair, including device terminals, against lower and upper resistance bounds
+    for a centred 0.5 µm square probe. A voltage solve at mesh corners gives
+    the lower bound and a current solve through cell centres gives the upper
+    bound. If a probe edge falls between layout units, the two solves round the
+    square outward and inward, respectively. Every connected pair must be
+    within 30 % of both bounds, and all meshes must fit their budgets. All
+    solves must agree on which paths are open. An isolated device face can
+    be left out when its terminal has another connected face. A 60 µm pad
+    with a 2 × 100 µm wire gives 5.02 Ω against bounds of 4.684–4.704 Ω
+    (issue #10739).
   - With `--tie-declared-pins`, the route resistance replaces the 1 µΩ tie.
     A declared pin without a position of its own keeps its tie.
   - Coupling capacitance attaches to the first pin.
@@ -622,7 +624,7 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   | `coincident_labels` | All the labels are at one position, or two pins would be 0 Ω apart (issue #10576). |
   | `unplaced_label` | A name in the joined pin is not drawn on the net (a DEF, LVS or substrate name), or a label has no single cross section on a solved conductor. |
   | `spreading_mesh_reduced` | The candidate or reference mesh for a point-attached label was cut back to fit its cell or graph budget. |
-  | `point_label_spreading` | A solved terminal pair differs by more than 30 % from the refined 0.5 µm probe reference. Two labels on one 20 µm pad read 0.34 Ω against 0.15 Ω. |
+  | `point_label_spreading` | The probe bounds cannot verify a solved pair within 30 %. For example, a 19 µm route reads 1.376 Ω against bounds of 1.039–1.059 Ω. |
   | `point_probe_unavailable` | The layout grid cannot fit a distinct probe, the probe extends outside the conductor, or writing the split would short device ports whose paths were checked separately. |
   | `name_unavailable` | Another net already carries the name, or the name contains `.`. |
   | `subcircuit_pins` | The net also connects to an abstracted cell. |

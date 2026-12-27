@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from itertools import combinations
-from math import inf
+from functools import partial
+from math import ceil, floor
 from typing import TYPE_CHECKING, Any
 
 from .extract_base import SPICE_HIERARCHY_SEPARATOR, spice_safe_net_name
@@ -39,7 +39,6 @@ _RESERVED = 0
 #: 2 x 2 dbu point. The reference resolves spreading both at the probe and
 #: where a narrow wire opens into the pad.
 POINT_PROBE_UM = 0.5
-POINT_TOLERANCE = 0.3
 
 
 @dataclass(frozen=True)
@@ -85,11 +84,8 @@ class PinLabelScope:
         dbu: float,
         build: Callable[..., tuple[dict[str, Any], list[PortOwner]]],
     ) -> None:
-        """Record a :class:`SplitPins` on ``entry`` for a pin net with two or
-        more admitted labels. ``build`` is the net's own graph builder; its
-        ``add_pins`` hook gets the port and role lists before the graph is
-        built, so a refused placement costs no solve. A label placed at a
-        point costs a second solve, which cross-checks the first."""
+        """Solve the split for an admitted net with multiple labels. Verify
+        point-attached labels against the finite-probe bounds before emission."""
         if not net.cluster_id or net.pin_count() != 1:
             return
         sites = pin_label_sites(l2n, net, label_layers, None)
@@ -280,6 +276,7 @@ def _place_pins(
     dbu: float,
     tied: bool,
     probe_side: int | None = None,
+    edge_contact: bool = False,
 ) -> tuple[tuple[SplitPin, ...], bool]:
     """Place label ports, merging shared cross sections and flagging points."""
     labels_at: dict[str, list[str]] = {}
@@ -287,7 +284,7 @@ def _place_pins(
     pointed = False
     for site in sites:
         count = len(ports)
-        add_promoted_pin_port(ports, roles, site, dbu)
+        add_promoted_pin_port(ports, roles, site, dbu, edge_contact=edge_contact)
         if len(ports) == count:
             if tied:
                 continue
@@ -326,63 +323,59 @@ def _point_graph_refusal(graph: Mapping[str, Any]) -> str | None:
     return None
 
 
-def _point_pair_reason(
-    graph: Mapping[str, Any], probe: Mapping[str, Any]
-) -> str | None:
-    terminals = graph["terminals"]
-    if terminals != probe["terminals"]:
-        return "terminal_mismatch"
-    for i, j in combinations(range(len(terminals)), 2):
-        point = graph["pair_resistance_ohm"][i][j]
-        reference = probe["pair_resistance_ohm"][i][j]
-        if point is None and reference is None:
-            # Both solves agree the path is open. Reduction decides whether
-            # the disconnected port is an isolated face of a connected device.
-            continue
-        if (
-            point is None
-            or reference is None
-            or not (0 <= point < inf and 0 <= reference < inf)
-        ):
-            return "pair_resistance_unavailable"
-        if abs(point - reference) > POINT_TOLERANCE * reference:
-            return "point_label_spreading"
-    return None
+def _place_probe(
+    sites: Iterable[PinSite],
+    dbu: float,
+    tied: bool,
+    side: int,
+    upper: bool,
+    ports: list[PortInput],
+    roles: list[RoleInput],
+) -> None:
+    _place_pins(ports, roles, sites, dbu, tied, side, edge_contact=upper)
+    for index, role in enumerate(roles):
+        patches = (
+            box for port in ports for name, box in port.patches if name == role.name
+        )
+        x, y = reference_mesh_cuts(
+            role.polygons,
+            patches,
+            (role.extra_cut_x, role.extra_cut_y),
+            max(1, side // 4),
+        )
+        roles[index] = replace(role, extra_cut_x=x, extra_cut_y=y)
 
 
 def _point_reason(
     build: Callable[..., tuple[dict[str, Any], list[PortOwner]]],
     candidate: tuple[dict[str, Any], list[PortOwner]],
-    sites: Iterable[PinSite],
+    sites: Sequence[PinSite],
     dbu: float,
     tied: bool,
 ) -> str | None:
-    """Check all terminal paths against a finite probe on a finer mesh."""
+    """Check the candidate against both bounds for the centred 0.5 µm probe."""
+    from .extract_probe_bounds import probe_pair_reason
+
     graph, owners = candidate
     if reason := _point_graph_refusal(graph):
         return reason
-    side = round(POINT_PROBE_UM / dbu)
-    if side <= 2:
+    radius = POINT_PROBE_UM / (2 * dbu)
+    if round(2 * radius) <= 2:
         return "point_probe_unavailable"
-    pitch = max(1, side // 4)
-
-    def widen(ports: list[PortInput], roles: list[RoleInput]) -> None:
-        _place_pins(ports, roles, sites, dbu, tied, side)
-        for index, role in enumerate(roles):
-            patches = (
-                box for port in ports for name, box in port.patches if name == role.name
-            )
-            x, y = reference_mesh_cuts(
-                role.polygons, patches, (role.extra_cut_x, role.extra_cut_y), pitch
-            )
-            roles[index] = replace(role, extra_cut_x=x, extra_cut_y=y)
-
-    probe, probe_owners = build(add_pins=widen)
-    if reason := _point_graph_refusal(probe):
-        return reason
-    if set(owners) != set(probe_owners):
-        return "terminal_mismatch"
-    return _point_pair_reason(graph, probe)
+    # Smaller equipotential patches raise resistance and larger ones lower it.
+    # Round each edge outward for the lower bound and inward for the upper.
+    for bound, side in (("upper", 2 * floor(radius)), ("lower", 2 * ceil(radius))):
+        probe, probe_owners = build(
+            add_pins=partial(_place_probe, sites, dbu, tied, side, bound == "upper"),
+            probe_bound=bound,
+        )
+        if reason := _point_graph_refusal(probe):
+            return reason
+        if set(owners) != set(probe_owners):
+            return "terminal_mismatch"
+        if reason := probe_pair_reason(graph, probe):
+            return reason
+    return None
 
 
 def split_pin_names(entries: Iterable[Mapping[str, Any]]) -> set[str]:
