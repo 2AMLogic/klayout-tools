@@ -202,6 +202,29 @@ def merge_parasitics(
     return len(cards)
 
 
+def _adopt_written_names(report: dict[str, Any], renames: Mapping[str, str]) -> None:
+    """Name the nodes the merged netlist writes in ``devices[]``/``nets[]``.
+
+    The labels ``renames`` lets an anonymous runset net adopt are the
+    netlist's node names, so the report has to carry the same ones -- a
+    body-bias verdict must not name a node the written leg does not have
+    (issue #11088). ``bind_declared_ports`` already does this for a leg with
+    declared ports, the ports included."""
+    from .extract_report_canonicalize import normalized_netlist_sha256
+
+    for net in report["nets"]:
+        net["name"] = renames.get(net["name"], net["name"])
+    report["nets"].sort(key=lambda net: net["name"])
+    for device in report["devices"]:
+        device["nets"] = {
+            terminal: None if net is None else renames.get(net, net)
+            for terminal, net in device["nets"].items()
+        }
+    report["netlist_normalized_sha256"] = normalized_netlist_sha256(
+        report["devices"], report["nets"]
+    )
+
+
 def _circuit_bounds(lines: Sequence[str], top: str) -> tuple[int, int]:
     start = None
     for i, line in enumerate(lines):
@@ -414,7 +437,7 @@ def merged_runset_extract(
         if "runset_node_renames" in report:
             corr["runset_node_renames"] = report.pop("runset_node_renames")
         runset_nets = [entry["name"] for entry in report["nets"]]
-        renames = None
+        renames = preferred_renames(corr["matched"], runset_nets)
         if options.declared_pins is not None:
             report["rename_declared_pins"] = curated["rename_declared_pins"]
             renames = bind_declared_ports(
@@ -425,6 +448,8 @@ def merged_runset_extract(
                 report,
                 runset_nets,
             )
+        else:
+            _adopt_written_names(report, renames)
         corr["attached_card_count"] = merge_parasitics(
             str(staged),
             top=str(report["top"]),

@@ -295,11 +295,18 @@ def test_routed_feedback_and_adjacent_path_match_standalone_sta(tmp_path, monkey
     path.write_text(json.dumps(request))
     routed = run_place_and_route(str(path))
     assert routed["status"] == "ok"
+    # Issue #11159: the replayed session times the built clock tree, while
+    # `klt sta` defaults to an ideal clock. Compare the two in the same mode.
+    assert routed["spef_sta"]["clock_mode"] == "propagated"
     script = Path(routed["def_path"]).parent / "pnr_top_route_spef.tcl"
     results = {}
     for enabled in (False, True):
         observed = _checkpoint_slacks(tmp_path, script, apply_exception=enabled)
-        constraints = {**CLOCK, "report_instances": ["ff_fb", "ff_adj"]}
+        constraints = {
+            **CLOCK,
+            "propagated_clock": True,
+            "report_instances": ["ff_fb", "ff_adj"],
+        }
         if enabled:
             constraints["multicycle_paths"] = [FEEDBACK]
         sta = {
@@ -310,7 +317,9 @@ def test_routed_feedback_and_adjacent_path_match_standalone_sta(tmp_path, monkey
         }
         comparison = tmp_path / f"sta_{enabled}.json"
         comparison.write_text(json.dumps(sta))
-        paths = run_sta(str(comparison), pdk_variant="sky130A")["instance_paths"]
+        report = run_sta(str(comparison), pdk_variant="sky130A")
+        assert report["clock_mode"] == "propagated"
+        paths = report["instance_paths"]
         for dest in ("ff_fb", "ff_adj"):
             for side, kind in (("max", "setup"), ("min", "hold")):
                 path_record = paths[dest]["into"][kind]
