@@ -155,6 +155,10 @@ from .sim_batch_launch import (
     _classify_launch_failure,
     _verify_launch_limit,
 )
+from .sim_batch_launch_seen import (
+    _remote_state_note,  # noqa: F401 - re-exported
+    lost_shard_error,
+)
 from .sim_batch_log import read_collected_log
 from .sim_batch_netlist import BatchNetlist, fleet_netlist, job_netlist
 from .sim_batch_pdk import _client_pdk_stamp as _client_pdk_stamp
@@ -191,7 +195,7 @@ from .sim_batch_transport import (
     BATCH_LAUNCH_CREDENTIALS_CODE,
     LAUNCH_LIMIT_EXHAUSTED,
     LAUNCH_LIMIT_UNSUPPORTED,
-    _read_status,
+    _read_status,  # noqa: F401 - imported from here by split modules
     _run_checked,
 )
 from .sim_batch_unstarted import (
@@ -1300,20 +1304,6 @@ def launch_job(
             tally.slept(monotonic() - before)
 
 
-def _remote_state_note(config: BatchConfig, job_id: str) -> str:
-    """Issue #4721: a one-shot ``status.json`` read appended to a lost
-    shard's reason, so the caller can tell whether the remote job reached a
-    terminal state (``finished`` / ``failed`` / ``timeout``: re-attaching can
-    collect it) or is still ``running`` / ``unknown`` (status unreadable)."""
-    try:
-        status = _read_status(config, job_id, _run_subprocess)
-    except Exception:  # - a diagnostic probe must never raise
-        status = None
-    state = status.get("state") if status else None
-    label = {"done": "finished"}.get(str(state), str(state)) if state else "unknown"
-    return f" [remote job {job_id}: {label}]"
-
-
 #: Coarse cadence of the stderr heartbeat :func:`poll_status` prints while a
 #: job's state is unchanged (issue #2978). A state change prints at once.
 BATCH_HEARTBEAT_INTERVAL_S = 300.0
@@ -2208,7 +2198,7 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-def _write_batch_receipt(path: str, receipt: dict[str, Any]) -> None:
+def _write_batch_receipt(path: str, receipt: dict[str, Any]) -> bool:
     """Atomically (temp + rename) write the submit receipt. A failure to
     write is a stderr warning, never a failed sweep: the receipt is
     provenance, not part of the result."""
@@ -2218,6 +2208,8 @@ def _write_batch_receipt(path: str, receipt: dict[str, Any]) -> None:
         sim_batch_shard_map._publish_batch_json(path, receipt)
     except OSError as exc:
         _warn.warn(f"klt sim: warning: could not write batch receipt {path}: {exc}")
+        return False
+    return True
 
 
 def _manifest_difference(stored_fingerprint: Any, fingerprint: str) -> str:
@@ -2268,6 +2260,7 @@ class _ShardManifest:
         self.hosts = hosts
         self._location = location or {}
         self._lock = threading.Lock()
+        self.unsaved = False  # whether the last write of the map failed
         self.prior: dict[str, dict[str, Any]] = prior or {}
         self._entries: dict[str, dict[str, Any]] = {}
         self._retained: list[dict[str, Any]] = []
@@ -2429,7 +2422,8 @@ class _ShardManifest:
     def _flush_locked(self, entries: dict[str, dict[str, Any]] | None = None) -> None:
         from . import sim_batch_shard_map
 
-        _write_batch_receipt(self.path, sim_batch_shard_map.map_document(self, entries))
+        document = sim_batch_shard_map.map_document(self, entries)
+        self.unsaved = not _write_batch_receipt(self.path, document)
 
 
 def _remove_shard_manifest(artifacts_dir: str) -> None:
@@ -3305,7 +3299,7 @@ class _BatchFleetRun:
                 attach=attach,
                 launch_if_unlaunched=launch_if_unlaunched,
                 on_phase=self._phase_hook(index, job_id, shard_points),
-                on_state=_interrupted_state_hook(self.manifest, index),
+                on_state=_interrupted_state_hook(self.manifest, index, job_id),
                 sleep=self.abortable_sleep,
                 launch_kwargs=self._launch_kwargs(shard_config, index),
                 admit_dispatch=self.version_refusal.admit,
@@ -3329,11 +3323,7 @@ class _BatchFleetRun:
             raise exc
         if index is not None and exc.code in _RETRYABLE_LAUNCH_CODES:
             self.watch.launch_abandoned(index, job_id, exc, self.config)
-        raise BatchError(
-            f"shard {index}: {exc.detail}{_remote_state_note(shard_config, job_id)}",
-            code=exc.code,
-            recovery_hint=exc.recovery_hint,
-        ) from exc
+        raise lost_shard_error(exc, shard_config, job_id, self.manifest, index) from exc
 
     def start_retry_pass(self) -> list[int]:
         """Reset the wait budget and pending count for the capacity-refused shards."""
