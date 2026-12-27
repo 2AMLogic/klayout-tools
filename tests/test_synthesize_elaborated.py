@@ -125,11 +125,6 @@ def _lines(path) -> list[str]:
         return [line for line in handle.read().splitlines() if not line.startswith("#")]
 
 
-# ---------------------------------------------------------------------------
-# Offline unit tests
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize("value", ["yes", 1, 0, None, [], {}])
 def test_non_boolean_is_rejected_before_any_engine_work(tmp_path, monkeypatch, value):
     request = _stubbed_env(tmp_path, monkeypatch, outputs={"elaborated_design": value})
@@ -265,7 +260,11 @@ def test_side_invocation_engine_error_fails_the_run(tmp_path, monkeypatch):
 
 
 def test_interface_port_numbers_are_local_to_each_module(tmp_path):
-    ports = "  wire width 4 offset 2 upto inout 3 \\bus\n  wire input 1 \\clk\n  wire output 2 \\q\n"
+    ports = (
+        "  wire width 4 offset 2 upto inout 3 \\bus\n"
+        "  wire input 1 \\clk\n"
+        "  wire output 2 \\q\n"
+    )
     modules = "".join(f"module \\{name}\n{ports}end\n" for name in ("ram", "rom"))
     source, combined = tmp_path / "library.il", tmp_path / "combined.il"
     source.write_text("autoidx 42\n" + modules)

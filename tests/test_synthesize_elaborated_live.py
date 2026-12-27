@@ -394,6 +394,7 @@ def test_unused_cell_preserves_interface_and_production_connections(
 
     artifacts = []
     interfaces = []
+    bindings = []
     for extra in ("", spare):
         liberty.write_text(shipped[:first_cell] + extra + shipped[first_cell:])
         report = run_synthesize(request)
@@ -407,6 +408,7 @@ def test_unused_cell_preserves_interface_and_production_connections(
         netlist = (tmp_path / report["netlist_path"]["path"]).read_text()
         connections = dict(re.findall(r"\.(HI|LO)\((hi|lo)\)", netlist))
         assert connections.keys() == {"HI", "LO"}
+        bindings.append(connections)
         assert design["top"]["cells"]["u"]["connections"] == {
             pin: design["top"]["ports"][wire]["bits"]
             for pin, wire in connections.items()
@@ -414,7 +416,8 @@ def test_unused_cell_preserves_interface_and_production_connections(
         artifacts.append(data)
     assert interfaces[0] == interfaces[1]
     if not positional:
-        assert artifacts[0] == artifacts[1]
+        assert bindings[0] == bindings[1]
+    assert (artifacts[0] == artifacts[1]) == (bindings[0] == bindings[1])
 
 
 @_needs_real_toolchain[0]
