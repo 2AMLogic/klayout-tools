@@ -274,6 +274,7 @@ def _run_sequential(
         port_map=port_map,
         effective_timeout_s=effective_timeout_s,
         engine=engine,
+        engine_version=engine_version,
         induction_depth=induction_depth,
         sim_backend=sim_backend,
     )
@@ -284,6 +285,7 @@ def _run_sequential(
         fingerprint,
         log_path=str(workspace.checkpoint / "equiv_seq_stage1.log"),
         netlist_path=str(workspace.checkpoint / "equiv_seq_netlist.v"),
+        sides={"gold": gold, "gate": gate},
     )
 
     # Stage 1, run as a bounded cut-point refinement loop: each pass drops

@@ -251,6 +251,7 @@ def prepare(
     measurements_spec: list[dict[str, Any]],
     library_context: tuple[Any, ...],
     repo_root: str | None,
+    pdk_root: str | None = None,
 ) -> tuple[str, list[CornerPoint], Plan | None]:
     """Apply ``request.mismatch_sensitivity``: returns ``(netlist_to_dispatch,
     corner_points, plan)`` -- all three unchanged/``None`` when the block is
@@ -258,7 +259,8 @@ def prepare(
 
     ``library_context`` is :func:`sim_mismatch_declarations.gate_context`'s
     ``(points, models.lib ref, resolve)``, so a wrapper is read from exactly
-    the ``.lib`` sections this run's decks select."""
+    the ``.lib`` sections this run's decks select. ``pdk_root`` is what the
+    corners expand a body ``$PDK_ROOT`` include with."""
     from . import env_provenance
 
     spec = request.get(REQUEST_KEY)
@@ -305,14 +307,11 @@ def prepare(
         )
         copies = sim_subckt_override.write_closure_copies(
             netlist_path,
-            closure,
             edits,
             work_dir=sim_subckt_override.scratch_dir(),
-            roots=roots,
             top_name="netlist.mismatch-sensitivity.cir",
+            pdk_root=pdk_root or sim_staging.client_pdk_root(),
         )
-        for origin, copy in copies.items():
-            rewrite.absolutize_lib_refs(copy, origin)
     except (sim_subckt_override.OverrideError, model.ModelError) as exc:
         raise SimError(f"{_WHERE}: {exc}") from exc
     probes = []
@@ -339,7 +338,7 @@ def prepare(
         cards=cards,
         bases=bases,
     )
-    return copies[closure[0][0]], expanded, plan
+    return copies[netlist_path], expanded, plan
 
 
 def attach(

@@ -33,6 +33,7 @@ from collections.abc import Callable
 from typing import Any
 
 from . import _batch_common, _provenance, output_lock, remote_transport, sim, sim_batch
+from . import place_and_route_lef_warnings as _lef_warnings
 from ._batch_collect import remote_stderr_tail, runner_error
 from ._jsonnum import is_number
 from ._report_verify import get_path
@@ -230,7 +231,7 @@ def _read_unit_report(collected: str, job_id: str) -> dict[str, Any]:
             code=BATCH_JOB_FAILED_CODE,
             job_id=job_id,
         ) from exc
-    if report.get("status") != "ok":
+    if report.get("status") not in _lef_warnings.SUCCESS_STATUSES:
         raw_error = report.get("error")
         error: dict[str, Any] = raw_error if isinstance(raw_error, dict) else {}
         what = (
@@ -470,20 +471,17 @@ def run_rebuild_corners_batch(
                 )
             )
 
-    failed = [run["corner"] for run in corner_runs if run["status"] != "ok"]
+    succeeded = _lef_warnings.successful_units(corner_runs)
     return {
         "schema_version": SCHEMA_VERSION,
         "engine": request.get("engine", "openroad"),
-        "engine_version": next(
-            (run.get("engine_version") for run in corner_runs if run["status"] == "ok"),
-            None,
-        ),
+        "engine_version": next((run.get("engine_version") for run in succeeded), None),
         "hdl_toplevel": request.get("hdl_toplevel"),
-        "status": "failed" if failed else "ok",
+        "status": _lef_warnings.aggregate_status(run["status"] for run in corner_runs),
         "target_stage": request.get("target_stage", "route"),
         "seed": request.get("seed"),
         "rebuild_corners": list(corners),
-        "failed_corners": failed,
+        "failed_corners": _lef_warnings.failed_corners(corner_runs),
         "corner_runs": corner_runs,
         "environment": {
             "backend": "batch",
