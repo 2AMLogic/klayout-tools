@@ -43,13 +43,11 @@ def _floorplan_lines(
     power=_SKY130_POWER,
     layouts: dict[str, str] | None = None,
     preamble: str = "",
+    postamble: str = "",
     macro_edit: tuple[str, str] | None = None,
 ) -> list[str]:
-    """Run the floorplan stage (OpenROAD stubbed) with one halo'd macro whose
-    supplies are on ``pg_layer``, and return the generated script. ``layouts``
-    overrides how individual layers are spelled in the tech LEF,
-    ``preamble`` precedes the first layer, and ``macro_edit`` replaces text in
-    the macro LEF."""
+    """Run a stubbed floorplan for one macro. Wrap the tech LEF layers in
+    ``preamble`` and ``postamble``, and apply ``macro_edit`` to the macro LEF."""
     _write_macro_lef_with_power_pins(tmp_path / "sram.lef", pg_layer=pg_layer)
     if macro_edit:
         macro_lef = tmp_path / "sram.lef"
@@ -77,6 +75,7 @@ def _floorplan_lines(
         + "".join(
             (layouts or {}).get(name, _ONE_PER_LINE).format(name=name) for name in stack
         )
+        + postamble
     )
     _stub_openroad_success(monkeypatch, stages=("floorplan",))
 
@@ -402,6 +401,35 @@ def test_a_property_value_does_not_close_the_layer(
     assert connect in lines
 
 
+@pytest.mark.parametrize("value", ['"rev#2"', "rev#2", '"BEGINEXT"', "BEGINEXT"])
+@_NEAREST_STRAP_CASES
+def test_layer_property_keeps_the_nearest_strap(
+    tmp_path, monkeypatch, value, pg_layer, nearest, stack, setup, power
+):
+    lines = _floorplan_lines(
+        tmp_path,
+        monkeypatch,
+        pg_layer=pg_layer,
+        stack=stack,
+        setup=setup,
+        power=power,
+        preamble=(
+            "PROPERTYDEFINITIONS\n  LAYER revision STRING ;\nEND PROPERTYDEFINITIONS\n"
+        ),
+        layouts={
+            nearest: "LAYER {name}\n"
+            f"  PROPERTY revision {value} ;\n"
+            "  TYPE ROUTING ;\nEND {name}\n"
+        },
+        postamble='BEGINEXT "vendor"\nENDEXT\n',
+    )
+
+    assert (
+        f"add_pdn_connect -grid {{macro_u_sram}} -layers {{{pg_layer} {nearest}}}"
+        in lines
+    )
+
+
 @pytest.mark.parametrize(
     "statement",
     [
@@ -409,6 +437,8 @@ def test_a_property_value_does_not_close_the_layer(
         'PROPERTY use "local mesh" ;',
         'PROPERTY target "PORT" use signal ;',
         "PROPERTY target PORT use signal ;",
+        'PROPERTY revision "rev#2" ;',
+        "PROPERTY revision rev#2 ;",
     ],
 )
 def test_a_property_is_not_read_as_the_pin_use(tmp_path, monkeypatch, statement):
@@ -422,6 +452,9 @@ def test_a_property_is_not_read_as_the_pin_use(tmp_path, monkeypatch, statement)
         stack=_SG13G2_STACK,
         setup=_setup_sg13g2_success_env,
         power={"preset": "sg13g2"},
+        preamble=(
+            "PROPERTYDEFINITIONS\n  PIN revision STRING ;\nEND PROPERTYDEFINITIONS\n"
+        ),
         macro_edit=(
             f"{ground}Metal2 ;",
             f"{statement}\n    {ground}Metal3 ;",

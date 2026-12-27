@@ -109,6 +109,23 @@ def test_a_property_statement_is_removed_through_its_terminator(before):
     assert statements == f"{before} \n X ;"
 
 
+@pytest.mark.parametrize("value", ["rev#2", "rev;2", "rev;", "rev;#2"])
+def test_only_a_whole_token_terminates_property_data(value):
+    text = (
+        f'LAYER M#1\n  PROPERTY revision {value} end M#1 # ignore this ; and quote "\n'
+        '    BEGINEXT "vendor" ; TYPE ROUTING ; END M#1\n'
+        'BEGINEXT "vendor"\n  LAYER phantom TYPE CUT ; END phantom\n'
+        "  PROPERTY unfinished vendor data\n  # vendor text ENDEXT\n"
+        "LAYER M2 TYPE ROUTING ; END M2\n"
+    )
+
+    layers = parse_lef_header(text, sort_layers=False)["layers"]
+    assert [(layer["name"], layer["type"]) for layer in layers] == [
+        ("M#1", "ROUTING"),
+        ("M2", "ROUTING"),
+    ]
+
+
 def test_a_property_value_does_not_count_as_a_port():
     text = (
         "MACRO m\n  PIN A\n    PROPERTY target PORT ;\n"

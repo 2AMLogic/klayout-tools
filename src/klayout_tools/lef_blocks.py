@@ -11,24 +11,18 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_left
+from collections import deque
 from collections.abc import Iterator
 
-#: A quoted string, a ``#`` comment or a ``BEGINEXT ... ENDEXT`` extension. One
-#: left-to-right pass, so a ``#`` inside a string starts no comment and a quote
-#: inside a comment opens no string. Here and in :data:`_CLOSING_RE`, each
-#: pattern starts with its first character and looks back afterwards, so ``re``
-#: can skip to candidates: macro LEFs run to tens of megabytes.
-_NOT_A_STATEMENT_RE = re.compile(
-    r'("[^"\\]*(?:\\[\s\S][^"\\]*)*")'
-    r"|#.*"
-    r"|[Bb](?<![^\s;].)(?i:EGINEXT)(?!\S)[\s\S]*?(?<!\S)(?i:ENDEXT)(?!\S)"
-)
-
-#: A ``PROPERTY name value ... ;`` statement, through its terminator. The names
-#: and values are the LEF author's own words: an ``END``, ``PORT`` or ``use``
-#: among them closes, opens and declares nothing.
-_PROPERTY_RE = re.compile(
-    r"([Pp](?<![^\s;].)(?i:ROPERTY))(?=\s+[^\s;]+\s+[^\s;])[^;]*;"
+#: Each match starts a token. A hash or semicolon embedded in a bare word is
+#: part of that word. Quoted values can span lines and contain escaped quotes.
+_QUOTED = r'"[^"\\]*(?:\\[\s\S][^"\\]*)*"'
+_LITERAL = rf"#.*|{_QUOTED}"
+_TOKEN_RE = re.compile(rf"{_LITERAL}|\S+")
+# Skip ordinary geometry in bulk. Only these complete tokens need handling.
+_SPECIAL_RE = re.compile(rf"(?<!\S)(?:{_LITERAL}|(?i:PROPERTY|BEGINEXT)(?!\S))")
+_EXTENSION_BODY_RE = re.compile(
+    rf"\s+{_QUOTED}(?=\s).*?(?<!\S)ENDEXT(?!\S)", re.IGNORECASE | re.DOTALL
 )
 
 #: After one of these keywords comes a name, even one spelled ``property``.
@@ -65,44 +59,66 @@ _NESTED = {
 _STATEMENT_FOLLOWS = (";", "PORT", "OBS", "UNITS")
 
 
-def _is_name(text: str, match: re.Match[str], names: set[str]) -> bool:
+def _is_name(previous: deque[str], spelling: str, names: set[str]) -> bool:
     """Whether this ``property`` names a block, after ``LAYER`` and the like or
     after their ``END``, instead of opening a statement."""
-    tokens = [token.upper() for token in _tokens_before(text, match.start())]
+    tokens = [token.upper() for token in previous]
     third, second, last = ["", "", "", *tokens][-3:]
     if last == "END":
-        return match[1] in names
+        return spelling in names
     if last not in _NAME_FOLLOWS:
         return False
     # In ``LAYER via``, or ``END via``, ``via`` is a name and takes none itself.
     return third == "END" or second not in (*_NAME_FOLLOWS, "END")
 
 
-def _without_properties(text: str) -> str:
-    """``text`` without its ``PROPERTY`` statements. Their line breaks stay,
-    because ``PIN`` and ``PORT`` blocks are still matched line by line."""
-    kept: list[str] = []
-    names: set[str] = set()  # of blocks spelled like the keyword
-    copied = position = 0
-    while match := _PROPERTY_RE.search(text, position):
-        if _is_name(text, match, names):
-            names.add(match[1])
-            position = match.end(1)
-            continue
-        kept += text[copied : match.start()], "\n" * match[0].count("\n")
-        copied = position = match.end()
-    return "".join(kept) + text[copied:]
+def _property_end(text: str, start: int) -> re.Match[str] | None:
+    """A property has at least a name and a value. Only a whole semicolon
+    token ends it: punctuation within an unquoted argument belongs to it."""
+    argument_count = 0
+    for word in _TOKEN_RE.finditer(text, start):
+        if word[0] == ";":
+            return word if argument_count >= 2 else None
+        if not word[0].startswith("#"):
+            argument_count += 1
+    return None
 
 
 def lef_statements(text: str) -> str:
     """``text`` without comments, extensions or ``PROPERTY`` statements, and
     with every quoted string emptied: whatever a value says, it declares
     nothing."""
-    return _without_properties(
-        _NOT_A_STATEMENT_RE.sub(
-            lambda match: '""' if match[1] else "", "\n".join(text.splitlines())
-        )
-    )
+    text = "\n".join(text.splitlines())
+    kept: list[str] = []
+    previous: deque[str] = deque(maxlen=3)
+    names: set[str] = set()
+    copied = position = 0
+    while token := _SPECIAL_RE.search(text, position):
+        previous.extend(_tokens_before(text, token.start(), position))
+        value = token[0]
+        position = token.end()
+        if value.startswith("#"):
+            replacement = ""
+        elif value.startswith('"'):
+            replacement = '""'
+            previous.append(replacement)
+        else:
+            if value.upper() == "PROPERTY":
+                closing = _property_end(text, position)
+                if closing and _is_name(previous, value, names):
+                    names.add(value)
+                    closing = None
+            else:  # BEGINEXT
+                closing = _EXTENSION_BODY_RE.match(text, position)
+            if closing is None:
+                previous.append(value)
+                continue
+            position = closing.end()
+            replacement = "\n" * text.count("\n", token.start(), position)
+            previous.append(";")
+        kept.extend((text[copied : token.start()], replacement))
+        copied = position
+    return "".join(kept) + text[copied:]
 
 
 def _closing_name(name: str) -> str:
@@ -153,13 +169,13 @@ def top_level_blocks(statements: str) -> Iterator[tuple[str, str, str]]:
         position = end.end(1)
 
 
-def _tokens_before(text: str, index: int) -> list[str]:
+def _tokens_before(text: str, index: int, start: int = 0) -> list[str]:
     """Up to three tokens before ``index``, a ``;`` being a token of its own."""
     size = 64
     while True:
-        tokens = text[max(0, index - size) : index].replace(";", " ; ").split()
+        tokens = text[max(start, index - size) : index].replace(";", " ; ").split()
         # A fourth shows that the window did not cut one of the last three.
-        if len(tokens) > 3 or size >= index:
+        if len(tokens) > 3 or size >= index - start:
             return tokens[-3:]
         size *= 2
 
