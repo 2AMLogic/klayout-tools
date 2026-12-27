@@ -1578,6 +1578,7 @@
         "klayout_tools.signoff_attest_shape",
         "klayout_tools.signoff_attest_stream",
         "klayout_tools.signoff_attest_text",
+        "klayout_tools.signoff_attest_warnings",
         "klayout_tools.signoff_base",
         "klayout_tools.signoff_bound_by",
         "klayout_tools.signoff_bound_by_tree",
