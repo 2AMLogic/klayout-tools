@@ -90,8 +90,8 @@ NAMED_RULE_LIMIT = 5
 
 _LEF_RULE_SKIP_RE = re.compile(
     r"\[(?P<level>WARNING|INFO) (?P<code>ODB-\d+)\] "
-    r"(?:unsupported (?P<unsupported>LEF58_\w+) property"
-    r"|parse mismatch in layer property (?P<mismatch>LEF58_\w+)(?: \S+)*?)"
+    r"(?:unsupported (?P<unsupported>LEF58_\S+) property"
+    r"|parse mismatch in layer property (?P<mismatch>LEF58_\S+)(?: \S+)*?)"
     r" for layer(?:[ \t]+(?P<layer>[^:\s]+))?[ \t]*(?::|$)"
 )
 
