@@ -293,13 +293,17 @@ def is_sg13g2_runset(deck_file: str) -> bool:
     return os.path.basename(deck_file) in ("sg13g2.lvs", "sg13cmos5l.lvs")
 
 
-def reference_spice_reader(deck_file: str | None, card_names: bool = False) -> Any:
-    """Use the SG13G2-family reader for its census and unresolved-call scan.
-    All other decks use the plain SPICE reader, whatever ``card_names``."""
+def reference_spice_reader(
+    deck_file: str | None,
+    card_names: bool = False,
+    *,
+    mos_modes: dict[tuple[str, str], float] | None = None,
+) -> Any:
+    """Use the tolerant reader for SG13G2-family decks, plain SPICE otherwise."""
     import klayout.db as kdb
 
     if deck_file and is_sg13g2_runset(deck_file):
-        return tolerant_spice_reader(card_names)
+        return tolerant_spice_reader(card_names, mos_modes=mos_modes)
     return kdb.NetlistSpiceReader()
 
 
@@ -375,18 +379,16 @@ def _create_generic_device(
         device.connect_terminal(terminal.name, net)
 
 
-def tolerant_spice_reader(card_names: bool = False) -> Any:
-    """A ``NetlistSpiceReader`` that keeps the valueless ``R``/``C``/``L``
-    cards ``sg13g2.lvs``'s own reader keeps (issue #7855).
+def tolerant_spice_reader(
+    card_names: bool = False, *, mos_modes: dict[tuple[str, str], float] | None = None
+) -> Any:
+    """Keep valueless R/C/L cards with the deck's stand-in value (#7855).
+    Read model-last terminals as nets, including numeric substrates, and
+    recover valued poly substrates from CDL SUB. Use generic classes for
+    unsupported RF inductors, varactors and three-terminal clamps (#9814).
 
-    Read model-last terminals as net names, including numeric substrates.
-    Valued poly resistors take their substrate from the CDL SUB parameter.
-    Other valueless cards use the deck's stand-in value. RF inductor and
-    varactor cards that KLayout still refuses use a generic device class, as
-    do the native three-terminal ESD clamp ``D`` cards (issue #9814).
-
-    ``card_names`` names each device after its whole card (``M1``, not ``1``),
-    for the source census (issue #11168)."""
+    For the census, card_names preserves the element letter (#11168) and
+    mos_modes collects evaluated RF modes before MOS4 drops them."""
     import klayout.db as kdb
 
     from .lvs_runset_sg13g2_cards import stand_in_card, with_card_names, with_esd_clamps
@@ -446,17 +448,13 @@ def tolerant_spice_reader(card_names: bool = False) -> Any:
             return True
 
     clamps = with_esd_clamps(_Delegate, _create_generic_device, registry)
-    delegate = with_card_names(clamps) if card_names else clamps
+    delegate = with_card_names(clamps, mos_modes) if card_names else clamps
     return kdb.NetlistSpiceReader(delegate())
 
 
 def _converted_call_names(declared: dict[str, Any], deck_file: str) -> set[str]:
-    """Upper-cased callees the runset's own reader is known to turn into
-    devices, which the unresolved-call scan therefore must not report: the
-    classes either side declares plus the deck's ``DEVICE_LIST``.
-
-    The IHP readers convert no ``X`` card (issues #7836, #9437): declaring a
-    class cannot prove a call to it survived, so nothing is exempt."""
+    """Exempt declared classes and DEVICE_LIST from the unresolved-call scan.
+    IHP readers convert no X cards, so nothing is exempt (#7836, #9437)."""
     if is_sg13g2_runset(deck_file):
         return set()
     from .lvs_runset import _deck_device_list
