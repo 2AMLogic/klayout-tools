@@ -6053,6 +6053,11 @@ On `layout.netlist` the field is an error: a pre-extracted netlist has already
 been extracted. The report echoes the applied opt-in as `"hierarchical": true`
 and a rerun replays it.
 
+**No layout locations.** A hierarchical extraction does not record where each
+net is drawn. Its report omits `layout_locations` on `net.merged` / `net.split`
+entries, `net_correspondence[].layout_anchor` is `null`, and `--markers` gets no
+locations to write. To locate a mismatch, rerun without `layout.hierarchical`.
+
 **Stages.** The progress timer reports `region_preparation`,
 `l2n_extract_netlist`, `occurrence_resolution` (the occurrence reconciliation,
 hierarchical only) and `netlist_postprocess` in both modes, so the native

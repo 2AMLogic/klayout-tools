@@ -3144,8 +3144,8 @@ def extract_netlist_from_layout(
     ignore_devices_in_cells: tuple[str, ...] = (),
     ignored_device_cells_out: list[dict[str, Any]] | None = None,
     extractor_out: list[kdb.LayoutToNetlist] | None = None,
-    deck: ExtractionDeck | None = None,
     hierarchical: bool = False,
+    deck: ExtractionDeck | None = None,
 ) -> tuple[
     kdb.Netlist,
     str,
