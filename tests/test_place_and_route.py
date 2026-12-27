@@ -437,7 +437,7 @@ def test_load_request_rejects_unknown_top_level_key(tmp_path, key):
 def test_load_request_accepts_comment_and_every_allowed_key(tmp_path):
     from klayout_tools.place_and_route import _ALLOWED_REQUEST_KEYS
 
-    assert len(_ALLOWED_REQUEST_KEYS) == 35
+    assert len(_ALLOWED_REQUEST_KEYS) == 36
     request = _base_request(_comment="note", schema="klt.place_and_route.request/1")
     for key in _ALLOWED_REQUEST_KEYS:
         request.setdefault(key, {} if key in ("backend", "batch", "outputs") else 1)
@@ -7307,7 +7307,6 @@ def test_congestion_and_density_knobs_default_to_prior_tcl(tmp_path, monkeypatch
     request_path = _setup_success_env(tmp_path, monkeypatch)
     _stub_openroad_success(monkeypatch)
     _stub_merge_def_to_gds(monkeypatch)
-
     report = run_place_and_route(request_path)
 
     place_lines = _script_lines(_stage_script(request_path, "place"))
@@ -7320,6 +7319,7 @@ def test_congestion_and_density_knobs_default_to_prior_tcl(tmp_path, monkeypatch
         "placement_density": 0.6,
         "route_congestion_iterations": None,
         "route_allow_congestion": False,
+        "antenna_repair_ratio_margin": 0,
         "signal_layers": "met1-met5",
     }
 
@@ -7334,7 +7334,6 @@ def test_congestion_and_density_knobs_emitted_when_requested(tmp_path, monkeypat
     )
     _stub_openroad_success(monkeypatch)
     _stub_merge_def_to_gds(monkeypatch)
-
     report = run_place_and_route(request_path)
 
     place_lines = _script_lines(_stage_script(request_path, "place"))
@@ -7350,6 +7349,7 @@ def test_congestion_and_density_knobs_emitted_when_requested(tmp_path, monkeypat
         "placement_density": 0.45,
         "route_congestion_iterations": 60,
         "route_allow_congestion": True,
+        "antenna_repair_ratio_margin": 0,
         "signal_layers": "met1-met5",
     }
 

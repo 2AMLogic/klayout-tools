@@ -19,7 +19,7 @@ from ._dont_use import effective_patterns
 from ._openroad_engine import timing_violation_report_lines
 from ._sta_multicycle import multicycle_lines
 from ._tcl import tcl_literal as _tcl_literal
-from .place_and_route_antenna import antenna_check_lines
+from .place_and_route_antenna import antenna_check_lines, repair_antennas_call
 from .place_and_route_base import (
     _GLOBAL_PLACEMENT_DENSITY,
     _HOLD_VIOLATIONS_BEGIN,
@@ -690,6 +690,7 @@ def _stage_script_lines(
     instance_groups: list[dict[str, Any]] | None = None,
     multicycle: list[dict[str, Any]] | None = None,
     timing_margins: TimingRepairMargins | None = None,
+    antenna_repair_ratio_margin: int = 0,
 ) -> list[str]:
     from ._power_activity import power_activity_lines
 
@@ -863,8 +864,10 @@ def _stage_script_lines(
         # inactive/single-pass, in ORFS's own default flow).
         # Record each pass's candidates in the preceding route's metrics (#10015).
         # Recheck detour guides before reporting final antenna violations (#10002).
+        margin = antenna_repair_ratio_margin
         for pass_index in range(1, max_antenna_repair_iterations + 1):
-            lines += [f"repair_antennas {diode_cell}", *reroute_detour_lines()]
+            assert diode_cell is not None  # no diode: zero passes
+            lines += [repair_antennas_call(diode_cell, margin), *reroute_detour_lines()]
             lines += route_pass(output_dir, hdl_toplevel, seed, pass_index)
         lines += finish_detour_lines(max_antenna_repair_iterations)
         lines += antenna_check_lines(output_dir, hdl_toplevel)
@@ -884,8 +887,7 @@ def _stage_script_lines(
         # `flow/scripts/final_connect.tcl`, whose own comment states
         # exactly why: "Ensure all OR created (rsz/cts) instances are
         # connected". Fillers carry no signal nets, so this insertion point
-        # (before the parasitics re-estimate below) does not affect any
-        # signal-net RC.
+        # (before the parasitics re-estimate below) does not affect any signal-net RC.
         #
         # Issue #1442: `row_rail_active` runs this same `filler_placement`/
         # `global_connect` pair too, using the row-rail fallback's own
@@ -903,8 +905,7 @@ def _stage_script_lines(
         # `nwell.width.1`/`nwell.space.1` violations open (the row gaps
         # this fallback deliberately does not fill), while row-rail +
         # `filler_placement` closes them (0 `klt drc` violations) with
-        # zero `klt extract` `merged_net_labels[]` power/signal shorts
-        # either way.
+        # zero `klt extract` `merged_net_labels[]` power/signal shorts either way.
         #
         # Issue #10894: the macro placement blockages are dropped for this
         # one call and restored right after it (`_filler_blockage_lines`'s
@@ -930,8 +931,7 @@ def _stage_script_lines(
         include_power=True,
         # A clock tree only exists from `"cts"` onward -- `"place"` runs
         # before `clock_tree_synthesis`, so `report_clock_skew_metric`
-        # there would report on an ideal (zero-latency) clock, not a real
-        # tree (#783).
+        # there would report on an ideal (zero-latency) clock, not a real tree (#783).
         include_clock_skew=stage in ("cts", "route"),
     )
     lines += clocks.timing_inventory_lines()

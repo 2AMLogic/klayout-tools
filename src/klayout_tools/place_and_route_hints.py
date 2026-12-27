@@ -180,7 +180,8 @@ def _repair_loop_step(
 ) -> tuple[str, str, int, int] | None:
     """``(step, diode_cell, pass_index, pass_count)`` for the 1-based
     ``line_number`` of a route script when it is a call *inside* the
-    antenna-repair loop -- a ``repair_antennas <diode>`` call, or the
+    antenna-repair loop -- a ``repair_antennas <diode> [-ratio_margin m]``
+    call (``diode_cell`` is the cell alone, issue #11366), or the
     ``detailed_route`` reroute that follows one; ``None`` for every other
     line, so a failure elsewhere keeps its existing diagnostics."""
     if not 1 <= line_number <= len(script_lines):
@@ -198,7 +199,7 @@ def _repair_loop_step(
         # The line is itself the (passes_before + 1)-th repair call.
         return (
             _REPAIR_STEP,
-            repairs[passes_before].split(" ", 1)[1],
+            repairs[passes_before].split()[1],
             passes_before + 1,
             len(repairs),
         )
@@ -206,7 +207,7 @@ def _repair_loop_step(
         # The reroute that closes repair pass `passes_before`.
         return (
             _REROUTE_STEP,
-            repairs[passes_before - 1].split(" ", 1)[1],
+            repairs[passes_before - 1].split()[1],
             passes_before,
             len(repairs),
         )
