@@ -24,6 +24,7 @@ of the layout.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 
@@ -46,32 +47,27 @@ class DbuReconcileError(Exception):
 #: and near-equals such as ``0.0009999999998`` vs ``0.001`` (``2e-10``).
 _STREAM_DBU_REL_TOL = 1e-14
 
-# Region.grid_check takes signed 32-bit grid spacings in database units.
+# KLayout coordinates and Region.grid_check grid spacings are signed 32-bit.
 _MAX_GRID_SPACING = 2**31 - 1
 
 
 def dbu_matches(a: float, b: float) -> bool:
     """Whether two positive DBUs agree up to stream-encoding / float noise."""
-    if a <= 0 or b <= 0:
+    if not (0 < a < math.inf and 0 < b < math.inf):
         return False
     return abs(a - b) <= _STREAM_DBU_REL_TOL * max(a, b)
 
 
-def _integer_ratio(coarse_dbu: float, fine_dbu: float) -> int | None:
-    """Whether ``coarse_dbu`` is an exact whole-number multiple of
-    ``fine_dbu`` up to stream-encoding / floating-point noise -- returning
-    that integer multiplier, or ``None`` when it is not (issues #1514/#5721)."""
-    if fine_dbu <= 0 or coarse_dbu <= 0:
+def integer_dbu_ratio(coarse_dbu: float, fine_dbu: float) -> int | None:
+    """Return the supported whole-number multiplier, up to stream precision."""
+    if not 0 < fine_dbu <= coarse_dbu:
         return None
     ratio = coarse_dbu / fine_dbu
+    # Check the unrounded quotient first, allowing float noise at the limit.
+    if not 1 <= ratio < _MAX_GRID_SPACING + 0.5:
+        return None
     nearest = round(ratio)
-    if nearest < 1:
-        return None
-    if abs(coarse_dbu - nearest * fine_dbu) > _STREAM_DBU_REL_TOL * max(
-        coarse_dbu, nearest * fine_dbu
-    ):
-        return None
-    return int(nearest)
+    return nearest if dbu_matches(coarse_dbu, nearest * fine_dbu) else None
 
 
 def _reachable_cells(layout: Any, top_cell: Any) -> list[Any]:
@@ -121,12 +117,6 @@ def _shape_vertex_offender(
             region.merged_semantics = False
             if region.is_empty():
                 continue
-            if ratio > _MAX_GRID_SPACING:
-                raise DbuReconcileError(
-                    f"cannot check vertices on {layer_name} in cell '{cell.name}': "
-                    f"factor {ratio} exceeds the maximum grid spacing of "
-                    f"{_MAX_GRID_SPACING} dbu"
-                )
             offenders = region.grid_check(ratio, ratio)
             if not offenders.is_empty():
                 point = next(iter(offenders.each())).first.p1
@@ -277,7 +267,7 @@ def reconcile_block_dbu(src_layout: Any, top_cell: Any, target_dbu: float) -> in
         src_layout.dbu = target_dbu
         return 1
     if original_dbu > target_dbu:
-        ratio = _integer_ratio(original_dbu, target_dbu)
+        ratio = integer_dbu_ratio(original_dbu, target_dbu)
         if ratio is None:
             raise DbuReconcileError(
                 f"has dbu={original_dbu}, which does not evenly divide the "
@@ -289,7 +279,7 @@ def reconcile_block_dbu(src_layout: Any, top_cell: Any, target_dbu: float) -> in
 
         src_layout.transform(kdb.ICplxTrans(float(ratio)))
     else:
-        ratio = _integer_ratio(target_dbu, original_dbu)
+        ratio = integer_dbu_ratio(target_dbu, original_dbu)
         if ratio is None:
             raise DbuReconcileError(
                 f"has dbu={original_dbu}, which the composed cell's "
@@ -348,7 +338,7 @@ def rescale_stream(layout: Any, target_dbu: float) -> int:
             "multiple of its own dbu, so the request is refused and no output "
             "is written"
         )
-    factor = _integer_ratio(target_dbu, source_dbu)
+    factor = integer_dbu_ratio(target_dbu, source_dbu)
     if factor is None:
         raise DbuReconcileError(
             f"has dbu={source_dbu}, which the target dbu={target_dbu} is not "

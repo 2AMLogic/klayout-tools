@@ -7,6 +7,7 @@ native deck's ``DBU`` rule demands, exactly or not at all."""
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 import klayout.db as kdb
@@ -215,6 +216,8 @@ def test_step_rules():
     assert _output_dbu_step(0.001, 0.00025) == 4
     assert _output_dbu_step(0.001, 0.002) == -2
     assert _output_dbu_step(0.0005, 0.001) == -2
+    assert _output_dbu_step(0.0005, math.nextafter(0.001, math.inf)) == -2
+    assert _output_dbu_step(0.0005, math.nextafter(0.000125, 0.0)) == 4
     for bad in (0.0003, 0.0007):
         with pytest.raises(PlaceAndRouteError, match="whole number"):
             _output_dbu_step(0.001, bad)
@@ -380,7 +383,7 @@ def _build_gf180mcu_from_def_env(tmp_path, monkeypatch) -> Path:
     return def_path
 
 
-def _from_def_report(capsys, tmp_path, def_path: Path, name: str, **request) -> dict:
+def _invoke_from_def(tmp_path, def_path: Path, name: str, **request) -> int:
     request_path = tmp_path / f"{name}.json"
     request_path.write_text(
         json.dumps(
@@ -393,11 +396,14 @@ def _from_def_report(capsys, tmp_path, def_path: Path, name: str, **request) -> 
         ),
         encoding="utf-8",
     )
-    exit_code = main(
+    return main(
         ["place-and-route", str(request_path), "--from-def", str(def_path)]
         + ["--format", "json"]
     )
-    assert exit_code == 0
+
+
+def _from_def_report(capsys, tmp_path, def_path: Path, name: str, **request) -> dict:
+    assert _invoke_from_def(tmp_path, def_path, name, **request) == 0
     return json.loads(capsys.readouterr().out)
 
 
@@ -414,6 +420,30 @@ def test_from_def_reports_the_required_stream_dbu(tmp_path, monkeypatch, capsys)
         capsys, tmp_path, def_path, "native", output_dbu_um=0.0005
     )
     assert report["gds_dbu_um"] == pytest.approx(0.0005)
+
+
+@pytest.mark.parametrize(
+    "target", [0.0010000001, 0.00016666667, 1e308, 5e-324, 0.0005 * 2**31]
+)
+def test_from_def_rejects_invalid_dbu_ratio_before_repairs(
+    tmp_path, monkeypatch, capsys, target
+):
+    def_path = _build_gf180mcu_from_def_env(tmp_path, monkeypatch)
+    assert _invoke_from_def(tmp_path, def_path, "bad_dbu", output_dbu_um=target) == 1
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    error = json.loads(captured.err[captured.err.rindex("\n{") + 1 :])["error"]
+    assert error["command"] == "place-and-route"
+    assert "whole number" in error["message"]
+    artifacts = tmp_path / "bad_dbu"
+    progress = json.loads(
+        (artifacts / "top_from_def_post_route_progress.json").read_text()
+    )
+    assert progress["status"] == "failed"
+    assert progress["current_pass"] == "library_merge"
+    assert [entry["pass"] for entry in progress["passes"]] == ["def_read"]
+    assert not (artifacts / "top_from_def.gds").exists()
 
 
 def _gf180mcu_full_flow_env(tmp_path, monkeypatch, **request_fields) -> str:

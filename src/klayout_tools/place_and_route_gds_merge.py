@@ -18,7 +18,12 @@ from typing import Any
 
 from ._c_stdout import native_stdout_to_stderr, read_layout
 from ._layout import write_layout
-from .gen_compose_dbu import DbuReconcileError, dbu_matches, rescale_stream
+from .gen_compose_dbu import (
+    DbuReconcileError,
+    dbu_matches,
+    integer_dbu_ratio,
+    rescale_stream,
+)
 from .pdk_output_dbu import required_stream_dbu
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_def_syntax import _reject_def_empty_statements
@@ -127,14 +132,12 @@ def _output_dbu_step(current_dbu_um: float, output_dbu_um: float | None) -> int:
     if output_dbu_um is None or dbu_matches(current_dbu_um, output_dbu_um):
         return 0
     finer, coarser = sorted((current_dbu_um, output_dbu_um))
-    ratio = coarser / finer
-    step = round(ratio)
-    if step < 1 or abs(ratio - step) > 1e-6 * step:
+    step = integer_dbu_ratio(coarser, finer)
+    if step is None:
         raise PlaceAndRouteError(
             f"the output dbu {output_dbu_um} um and the merged GDS's native "
-            f"dbu {current_dbu_um} um must be related by a whole number (a "
-            "lossless refinement or an exact rescale); a non-integer ratio "
-            "would snap geometry"
+            f"dbu {current_dbu_um} um must be related by a whole number "
+            "within KLayout's database-unit range for an exact rescale or refinement"
         )
     return -step if output_dbu_um > current_dbu_um else step
 
@@ -381,6 +384,7 @@ def _merge_def_to_gds(
             def_path=def_path,
             lef_paths=[cell_lef, *(macro["lef"] for macro in macros)],
             net_layers=net_layers,
+            coarsen_grid=-dbu_step if dbu_step < 0 else None,
         )
 
     with post_route_pass("merge_checks"):
