@@ -531,7 +531,7 @@ def _linked_trees(pdk: dict[str, Any], deck_path: str | None) -> list[dict[str, 
     ]
 
 
-#: Bumped whenever :func:`_deck_options_hash`'s canonical serialisation below
+#: Bumped whenever :func:`deck_options_hash`'s canonical serialisation below
 #: changes shape, so an ``options_hash`` computed by an older klt build can
 #: never be mistaken for one computed by a newer build over the same resolved
 #: option set (the two would differ for reasons that have nothing to do with
@@ -540,7 +540,7 @@ def _linked_trees(pdk: dict[str, Any], deck_path: str | None) -> list[dict[str, 
 _DECK_OPTIONS_DIGEST_VERSION = "klt-deck-options-digest/1"
 
 
-def _deck_options_hash(options: Mapping[str, str]) -> str:
+def deck_options_hash(options: Mapping[str, str]) -> str:
     """A ``sha256:``-prefixed digest of a **resolved** deck-option mapping
     (issue #2394) -- the sibling of ``deck.content_hash`` that pins *which
     flavour of the deck* a run resolved, rather than which deck source.
@@ -678,7 +678,7 @@ def deck_block(
       default. Without it a consumer could not tell "pinned ``poly_res=1k``"
       from "defaulted to ``1k``", and a ``--rerun`` could not replay a record
       without over-pinning it (see :func:`explicit_deck_options`).
-    - ``options_hash`` -- :func:`_deck_options_hash` over the resolved values,
+    - ``options_hash`` -- :func:`deck_options_hash` over the resolved values,
       so option-for-option equality is a string compare.
 
     Passed by ``klt extract``/``klt lvs`` (and ``klt pex`` through the
@@ -719,7 +719,7 @@ def deck_block(
         if options:
             block["options"] = options
             block["options_explicit"] = explicit
-            block["options_hash"] = _deck_options_hash(options)
+            block["options_hash"] = deck_options_hash(options)
     elif deck_options:
         block["options"] = dict(deck_options)
     if path_envelope is not None:

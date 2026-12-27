@@ -1,4 +1,5 @@
-"""Batch-set shard failures whose status file cannot be read (#9649)."""
+"""Batch-set shard failures whose status file cannot be read (#9649), and the
+error a pinned member reports when its job was refused (#11029)."""
 
 import json
 import subprocess
@@ -134,8 +135,16 @@ def test_batch_set_surfaces_failed_shards_without_status(
     )
 
     (entry,) = envelope["requests"]
-    assert entry["error"]["code"] == "engine_version_unmet"
+    # Issue #11029: a recovered runner envelope naming the pin keeps
+    # `engine_version_unmet`. A job known failed from its receipt alone
+    # recovered no envelope, so nothing says the pin was refused: that is
+    # `engine_version_unreported`, with the job's failure carried.
+    expected = (
+        "engine_version_unreported" if evidence == "receipt" else "engine_version_unmet"
+    )
+    assert entry["error"]["code"] == expected
     assert "requires ngspice 47" in entry["error"]["message"]
+    assert "finished 'failed'" in entry["error"]["message"]
     assert len(entry["shards"]) == 2
     assert {shard["last_state"] for shard in entry["shards"]} == {"failed"}
     if evidence == "receipt":
@@ -155,6 +164,53 @@ def test_batch_set_surfaces_failed_shards_without_status(
             for shard in entry["shards"]
         )
         assert all(_CAUSE in line for line in sim_set.shard_text_lines(entry))
+
+
+@pytest.mark.parametrize("pin_refusal", [None, "job-first", "job-second"])
+def test_pinned_member_prioritizes_a_recovered_pin_refusal_on_either_shard(
+    tmp_path, monkeypatch, pin_refusal
+):
+    out = tmp_path / "out"
+    runner = _FakeRunner()
+    runner.default = fake_completed(_status("failed", exit_code="87"))
+    monkeypatch.setattr(
+        sim_batch, "new_job_id", iter(["job-first", "job-second"]).__next__
+    )
+    if pin_refusal:
+        runner.outputs_by_job[pin_refusal] = {
+            "report.json": _envelope(_CAUSE, code="engine_version_unmet")
+        }
+    _install_fake_batch_transport(monkeypatch, runner=runner)
+    monkeypatch.setattr(sim_set, "SET_POLL_INTERVAL_S", 0.01)
+    _write_body(tmp_path)
+    request = _batch_request(tmp_path, engine_version="47")
+    request["corners"] = {"temperature_c": [25, 27]}
+    request["batch"].update(poll_interval_s=0.02, poll_timeout_s=3.0)
+    path = _write_request(tmp_path, request)
+
+    # No `capacity_wait_s`: a set also uses it as the wall-clock launch budget
+    # (#5324). A shard still unlaunched past it, with its sibling failed, closes
+    # the member `batch_job_failed` before any report is collected.
+    envelope = sim_set.run_sim_set([str(path)], outdir=str(out), max_units_per_job=1)
+
+    (entry,) = envelope["requests"]
+    assert entry["status"] == "error"
+    assert {shard["last_state"] for shard in entry["shards"]} == {"failed"}
+    message = entry["error"]["message"]
+    if pin_refusal:
+        assert entry["error"]["code"] == "engine_version_unmet"
+        assert f"batch job {pin_refusal} finished 'failed'" in message
+        assert _CAUSE in message and message.endswith(
+            "(runner_code: engine_version_unmet)"
+        )
+    else:
+        assert entry["error"]["code"] == "engine_version_unreported"
+        assert (
+            "batch job job-first finished 'failed' without a usable report" in message
+        )
+        assert "[exit 87 is the runner preflight reject" in message
+        assert "runner_code" not in message
+    assert "job command exited 87" in message
 
 
 def test_absent_status_and_outputs_keep_scheduler_and_worker_timeouts(

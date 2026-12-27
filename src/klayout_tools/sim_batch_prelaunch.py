@@ -14,7 +14,7 @@ merge ``8370dd954``) is forwarded to the runner unchanged, and a runner ``klt``
 built before the form existed rejects it as an invalid ``engine_version`` --
 on the instance, after launch, before any corner simulates -- so the submitter
 pays for a job whose units report ``batch_job_failed`` and whose missing
-version then fails the post-run check with ``engine_version_unmet``. Neither
+version then fails the post-run check with ``engine_version_unreported``. Neither
 earlier pre-submit check sees that coming: the engine-pin refusal
 (:func:`klayout_tools.sim_pin_settle._enforce_published_engine_version_pin`)
 compares *ngspice* versions, and the runner gate compares ``klt`` major.minor
@@ -49,7 +49,7 @@ from .sim_batch_features import _feature_diagnostic, warn_unverified_features
 from .sim_batch_image import separate_image_profile
 from .sim_batch_runner_version import _UNKNOWN_RUNNER_CAUSES
 from .sim_engine_version import (
-    ENGINE_VERSION_UNMET_CODE,
+    ENGINE_VERSION_UNREPORTED_CODE,
     MinimumVersion,
     format_pin,
     validate_engine_version_pin,
@@ -299,7 +299,7 @@ def engine_minimum_diagnostic(
     consequence = (
         "a runner without the form would reject the pin as invalid after "
         "launch, before any corner simulates, and the run would still fail "
-        f"closed with {ENGINE_VERSION_UNMET_CODE}"
+        f"closed with {ENGINE_VERSION_UNREPORTED_CODE}"
     )
     names = "; ".join(_running(image) for image, _ in risk)
     if any(found == _PREDATES for _, found in risk):

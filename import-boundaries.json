@@ -432,6 +432,7 @@
         "klayout_tools.extract_parasitics_cross",
         "klayout_tools.extract_parasitics_drawn",
         "klayout_tools.extract_parasitics_delay",
+        "klayout_tools.extract_parasitics_ground_c",
         "klayout_tools.extract_parasitics_emit",
         "klayout_tools.extract_parasitics_slim",
         "klayout_tools.extract_parasitics_unmodelled_overlap",
@@ -501,7 +502,11 @@
         "klayout_tools.spice_safe_names",
         "klayout_tools.cli._extract_request",
         "klayout_tools.extract_net_renames",
-        "klayout_tools.extract_dotted_rename_warnings"
+        "klayout_tools.extract_dotted_rename_warnings",
+        "klayout_tools.parasitics_file",
+        "klayout_tools.parasitics_file_schema",
+        "klayout_tools.cli._extract_flag_parsing",
+        "klayout_tools.extract_subcircuit_flags"
       ]
     },
     "formal": {
@@ -937,6 +942,9 @@
         "klayout_tools.lvs_supply",
         "klayout_tools.lvs_supply_universe",
         "klayout_tools.lvs_timeout",
+        "klayout_tools.lvs_tolerance_evidence",
+        "klayout_tools.lvs_tolerance_pairing",
+        "klayout_tools.lvs_tolerance_passes",
         "klayout_tools.lvs_unmerged_fingers"
       ]
     },
@@ -1003,7 +1011,9 @@
         "klayout_tools.netlist_reader_parameters",
         "klayout_tools.netlist_record_braces",
         "klayout_tools.netlist_resistor_recovery",
+        "klayout_tools.netlist_schematic_records",
         "klayout_tools.netlist_search_path",
+        "klayout_tools.netlist_short_records",
         "klayout_tools.netlist_subckt",
         "klayout_tools.netlist_symbol_content",
         "klayout_tools.netlist_unopened_include",
@@ -1161,6 +1171,7 @@
         "klayout_tools.pex_multi_top_flags",
         "klayout_tools.pex_multi_top_report",
         "klayout_tools.pex_artifact_root",
+        "klayout_tools.pex_dry_run_report",
         "klayout_tools.pex_report_check",
         "klayout_tools.cli.pex_check_cmd",
         "klayout_tools.cli.parsers.pex_check"
@@ -1774,6 +1785,7 @@
         "klayout_tools.sim_param_file",
         "klayout_tools.sim_passes",
         "klayout_tools.sim_op_check",
+        "klayout_tools.sim_outdir",
         "klayout_tools.sim_osdi_pin",
         "klayout_tools.sim_osdi_settle",
         "klayout_tools.sim_pdk_ambiguity",
@@ -2651,6 +2663,11 @@
     },
     {
       "consumer": "rescale",
+      "exporter": "draw",
+      "reason": "Issue #10534: `klt rescale` holds every cell of an OASIS copy to the same coordinate-span rule `klt draw` applies (`draw_validation._OasisBounds` / `_oasis_cell_extent`), instead of a second measure that could drift from it."
+    },
+    {
+      "consumer": "rescale",
       "exporter": "gen_compose",
       "reason": "Issue #10340: `klt rescale` runs the same exact refuse-don't-round dbu measurement and rescale `klt gen-compose` applies per block (`gen_compose_dbu.rescale_stream`), over a whole existing stream."
     },
@@ -2957,6 +2974,18 @@
       "exporter": "klayout_tools.drc_deck_includes",
       "symbol": "_deck_script_files",
       "reason": "Issue #9438: the runset engine's text-layer disclosure must follow the same deck include closure (Ruby require/load and KLayout `# %include`, breadth-first, bounded) the DRC engine and its preflight already resolve; a second walker would drift from it. Retire this entry if the walker is promoted to a public or shared name."
+    },
+    {
+      "consumer": "klayout_tools.rescale",
+      "exporter": "klayout_tools.draw_validation",
+      "symbol": "_OasisBounds",
+      "reason": "Issue #10534: an OASIS copy of a cell spanning more than 2**31 - 1 database units reads back wrong or not at all, so `klt rescale` refuses it by `klt draw`'s own coordinate-span accumulator. Retire this entry if the rule is promoted to a public or shared name."
+    },
+    {
+      "consumer": "klayout_tools.rescale",
+      "exporter": "klayout_tools.draw_validation",
+      "symbol": "_oasis_cell_extent",
+      "reason": "Issue #10534: `klt rescale` measures each cell's shapes, path points and placement origins with `klt draw`'s per-cell walk, so the two verbs refuse the same streams. Retire this entry if the rule is promoted to a public or shared name."
     }
   ]
 }

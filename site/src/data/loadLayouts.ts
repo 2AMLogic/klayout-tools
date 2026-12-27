@@ -66,6 +66,16 @@ function isDir(path: string): boolean {
   }
 }
 
+/** Byte size of a regular file at `path`, or `undefined` when there is none. */
+function fileSizeIfExists(path: string): number | undefined {
+  try {
+    const stats = statSync(path);
+    return stats.isFile() ? stats.size : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Enumerate block directories under `root`.
  *
@@ -180,11 +190,21 @@ export function loadLayout(blockPath: string): Layout {
   const layout = validateLayout(parsed, slug);
   if (!layout) return makeStub(slug);
 
+  let record: Layout = layout;
+
   const emExportName = `${slug}.em-export.json`;
   if (existsSync(join(blockPath, "output", emExportName))) {
-    return { ...layout, em_export_file: emExportName };
+    record = { ...record, em_export_file: emExportName };
   }
-  return layout;
+
+  if (typeof record.layout_file === "string") {
+    const bytes = fileSizeIfExists(join(blockPath, "output", record.layout_file));
+    if (bytes !== undefined) {
+      record = { ...record, layout_file_bytes: bytes };
+    }
+  }
+
+  return record;
 }
 
 /**

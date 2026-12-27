@@ -15,6 +15,9 @@ from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_prelaunch as prelaunch
 from klayout_tools.sim_batch_features import pop_remote_diagnostics
 from klayout_tools.sim_batch_plan import prelaunch_diagnostics_field
+from klayout_tools.sim_engine_version import validate_engine_version_pin
+from klayout_tools.sim_errors import SimError
+from klayout_tools.sim_pin_settle import check_offhost_engine_version_pin
 from test_sim_batch import (
     _batch_request,
     _image,
@@ -163,11 +166,26 @@ def test_an_older_runner_is_named_with_the_boundary_and_the_remedy(capsys, pin):
         "first supporting release was pending",
         "update the runner image",
         "rebuild it",
-        "engine_version_unmet",
+        "engine_version_unreported",
         "docs/cli/sim.md",
     ):
         assert text in err
     assert "ami-" not in err
+
+
+def test_the_line_names_the_code_the_post_run_check_raises():
+    """A runner without the form rejects the pin as an invalid request, so no
+    version comes back and the rejection carries no pin ``runner_code``."""
+    request = _pinned(">=47")
+    units = [{"diagnostics": [{"code": "batch_job_failed", "message": "bad pin"}]}]
+    with pytest.raises(SimError) as raised:
+        check_offhost_engine_version_pin(
+            validate_engine_version_pin(request), "batch", "ngspice", None, units
+        )
+
+    message = _find(request, _assessment([_old()]))["message"]
+
+    assert f"fail closed with {raised.value.code}" in message
 
 
 def test_a_pinned_release_names_the_boundary_in_both_directions(monkeypatch, capsys):

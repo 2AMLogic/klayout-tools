@@ -36,6 +36,12 @@ this document (and the code) win.
   as `<outdir>/report.unvouched.json`
   ([#10833](https://github.com/2AMLogic/klayout-tools/issues/10833)); see
   "Pinning the simulator version".
+
+  Requests in the same directory share one default `.klt/sim/`. One run owns
+  it at a time, and a later batch submit can overwrite an earlier job's
+  receipt. Give each request its own `-o` when you start it, and keep that
+  `-o` to resume or attach it. See "Sibling requests in one directory" below
+  ([#11323](https://github.com/2AMLogic/klayout-tools/issues/11323)).
 - `--backend` — execution backend for the corner matrix, overriding the
   request's own `backend` field when given. See "Execution backends" below.
 - `--max-workers` — worker-pool size for the `local-parallel` backend,
@@ -508,8 +514,8 @@ from that merge on has it. A local run says so at once. Off-host the request is
 forwarded unchanged, so a runner image carrying such a `klt` rejects it *on the
 runner, after launch*: no corner simulates and the run still fails closed (on
 `batch`, each unit reports `batch_job_failed` quoting the runner's error, and
-the submitter's post-run check raises `engine_version_unmet` because no version
-came back).
+the submitter's post-run check raises `engine_version_unreported` because the
+runner rejected the request syntax before reporting an engine version).
 
 On `batch`, `klt sim` warns first ([#11264](https://github.com/2AMLogic/klayout-tools/issues/11264)).
 For a request whose pin is a minimum, it reads the runner `klt` identities the
@@ -607,7 +613,9 @@ fails closed with a top-level `engine_version_unmet`. That submit-side
 comparison against the report's `environment.engine_version` stays as the
 backstop: a pre-0.8.0 runner ignores the pin silently but reports no
 version either, so it still fails closed after the run (never a
-wrong-solver report), the default `batch.runner_version_check: enforce`
+wrong-solver report) — as `engine_version_unreported`, because a report
+carrying no version is not evidence of a mismatch
+([#11029](https://github.com/2AMLogic/klayout-tools/issues/11029)) — the default `batch.runner_version_check: enforce`
 gate refuses such a version-skewed runner at submit, and everything the
 pre-submit manifest check let through is still compared once the run
 returns. Which of the two applies is decided by the backend that
@@ -619,7 +627,9 @@ before that fix neither half ran and the pin passed silently.
 Unset, behaviour is unchanged. The pin applies to
 deck-list requests (see "Pre-composed decks") the same way — decks always run
 on `ngspice`, and an off-host runner that reports no `engine_version` fails
-closed — but `unsupported_analysis` does not, as decks have no `analysis`
+closed under the same two codes as a corner request, a failed deck job's
+units naming the cause the same way — but `unsupported_analysis` does not,
+as decks have no `analysis`
 block. On a deck list that submit-side comparison is made only where a
 report was collected — a blocking run, or `--attach` on `batch`.
 `--submit-only` returns its receipt and `--dry-run` its plan (listing the
@@ -634,10 +644,11 @@ comparison runs after the job is collected: a blocking run or `--attach` has
 already downloaded every unit tree under `outdir` when the pin refuses the
 report, and the refusal used to leave the report nowhere -- the units on disk
 and readable only through each `<outdir>/<id>/unit.json`, a runner record
-that is no documented contract. The refusal is unchanged -- exit `1`,
-`error.code: "engine_version_unmet"`, nothing on stdout, whether the collected
-version mismatches the pin or is missing -- and the report a satisfied pin
-would have returned is now kept beside the units, as
+that is no documented contract. The refusal exits `1` with nothing on stdout.
+It uses `engine_version_unmet` for a mismatch or a recovered runner pin
+refusal, and `engine_version_unreported` when the version is missing and no
+pin refusal was recovered. The report a satisfied pin would have returned is
+kept beside the units as
 `<outdir>/report.unvouched.json`. The envelope names it in the additive
 string field `error.collected_report` (a `--batch-set` member's `error`
 carries the same key), and `error.message` ends with the path, which is where
@@ -668,21 +679,46 @@ timed out). `null` remains only for a unit whose engine never launched
 report.
 
 **Reading `the batch runner's report reported no ngspice version`
-([#9700](https://github.com/2AMLogic/klayout-tools/issues/9700)).** That
-top-level `engine_version_unmet` means the submit-side check had no
-`environment.engine_version` to compare. This can happen when the engine
-cannot report its version or when a runner refusal or crash prevents a normal
-report. If recovery finds a runner error envelope, each unit's
-`batch_job_failed` includes the message and exposes the envelope's
-`error.code` as `runner_code` when present. Look for the envelope in the
-job's `outputs/report.json` or `outputs/stderr.log`. If recovery finds no
-envelope, check the exit code in the `batch_job_failed` diagnostic and read
-`harness.log` under the job's S3 prefix. For a deck list (`decks[]`), the
-report klt collected before refusing -- the worker's own, or the synthesized
-failure report of a job that left none -- is kept locally as
-`<outdir>/report.unvouched.json` and named by `error.collected_report` ("A
-refused deck report is kept", above), so the job's failure and whichever unit
-streams came back are read from there.
+([#9700](https://github.com/2AMLogic/klayout-tools/issues/9700),
+[#11029](https://github.com/2AMLogic/klayout-tools/issues/11029)).** The
+submit-side check had no `environment.engine_version` to compare. That is
+not by itself an engine mismatch, so since #11029 the top-level code says
+which of two things happened, and both exit 1:
+
+- `engine_version_unmet` — the pin was checked and failed, or the job's own
+  `klt` refused *the pin* on the runner. In the second case its error
+  envelope was recovered and a unit's `batch_job_failed` carries
+  `runner_code: "engine_version_unmet"`; a version the pin excludes says
+  `found ngspice <version>` instead.
+- `engine_version_unreported` — nothing reported a version, and no unit
+  names the pin as the reason. The common case is a job the runner refused
+  or that crashed before `klt sim` wrote a report: a client/runner `klt`
+  version skew refused by the runner's preflight (exit 87), for instance.
+  A runner too old to know the field finishing normally lands here too.
+  The pin could not be checked; it is not known to be unmet.
+
+When a job failed, `error.message` includes the job state, the exit code
+when the harness supplied one, and any recovered runner message and
+`runner_code` (`(runner_code: <code>)`). If several shards failed, the
+error names the first recovered pin refusal on any shard. Otherwise it
+names the first job failure in report order. Under `--batch-set` that is the
+member's `error.message` and `error.code`. For a deck list, the kept report
+also contains the per-unit diagnostics and any streams that were collected.
+If recovery found a runner error envelope,
+each unit's `batch_job_failed` includes the message and exposes the
+envelope's `error.code` as `runner_code` when present. Look for the envelope
+in the job's `outputs/report.json` or `outputs/stderr.log`. If recovery finds
+no envelope, the exit code is in the `batch_job_failed` diagnostic and the
+reason is in `harness.log` under the job's S3 prefix.
+
+**Callers matching `engine_version_unmet` to detect this case
+([#11029](https://github.com/2AMLogic/klayout-tools/issues/11029)).**
+Before #11029 a missing version was reported as `engine_version_unmet`,
+so a caller that matched that code to learn "the runner reported no
+version" — as opposed to "the engine is not the pinned build" — now sees
+`engine_version_unreported` for it. `engine_version_unmet` now means the
+pin was checked and failed, or that the runner's own `klt` refused it.
+`error.message` is not part of the contract; match the code.
 
 On 2026-12-10, 46 shards across four requests failed within about 90 seconds
 of launch ([#9649](https://github.com/2AMLogic/klayout-tools/issues/9649)).
@@ -2295,6 +2331,78 @@ or `--plot`. Combining it with `--batch-set` is a usage error instead (exit
 `--hosts`/`remote.hosts` greater than the unit count is refused by name
 before any S3 write.
 
+**Sibling requests in one directory**
+([#11323](https://github.com/2AMLogic/klayout-tools/issues/11323)). Without
+`-o`, every request in a directory defaults to the same `.klt/sim`, and a
+corner or `decks` request that submits to batch owns that directory until it
+exits — a `--submit-only` through its `--wait-for-capacity` wait included —
+because that is where a submit keeps its receipt or shard map, under a fixed
+name (`batch-receipt.json`; a sharded or split submit, `batch-shards.json`; an
+unsplit `decks` submit writes a receipt only under `-o`, but owns the
+directory all the same). Two sibling requests submitted at once from one
+directory therefore do not both go through. Run these in two terminals,
+starting the second while the first is still waiting for capacity (run one
+after the other, both are accepted; see below):
+
+```bash
+# terminal 1: accepted, and still waiting for capacity
+klt sim a.json --backend batch --submit-only --wait-for-capacity 600
+```
+
+```bash
+# terminal 2, before terminal 1 returns: outdir_locked
+klt sim b.json --backend batch --submit-only --wait-for-capacity 600
+```
+
+The second exits `1` before any S3 write with `error.code: "outdir_locked"`
+and a message that names the remedy for starting a different request:
+
+```
+klt sim: output directory '/work/.klt/sim' is owned by another run (pid 4242 since 2026-10-12T10:00:00+00:00); wait for it to finish and retry, or, when starting a different request, pass a distinct -o/--outdir (every request in one directory defaults to the same .klt/sim; --attach takes the same -o)
+```
+
+Give each request its own `-o` when you start it, and pass the same `-o` when
+attaching it — `--attach` owns and collects into that directory too:
+
+```bash
+klt sim a.json --backend batch --submit-only -o out/a --format json
+klt sim b.json --backend batch --submit-only -o out/b --format json
+klt sim a.json --backend batch --attach <job_id of a> -o out/a --format json
+klt sim b.json --backend batch --attach <job_id of b> -o out/b --format json
+```
+
+Each directory then holds its own request's receipt, so `--attach <job_id>`
+checks the request digest as described under "Waiting, job id, and
+re-attaching", and a blocking run's `--resume` finds its checkpoint there.
+Submits made one after the other into the shared default are each accepted,
+but each overwrites the previous receipt, so an earlier job's
+`--attach <job_id>` finds a receipt for another job and proceeds without that
+check. To submit siblings in one invocation, use `--batch-set`: every member
+gets its own directory named after its request's stem (under `-o`, or beside
+the others under the default; see "Submitting a set of requests"). The same
+remedy is named when a blocking run that starts new work is refused on the
+shared default, shaped to what the request can do:
+
+- a `commands` request has no `--attach`, so the message leaves that clause
+  out;
+- a `--plot` run adds `, and a --plot directory of its own outside that
+  .klt/sim`, since the plot directory is owned too and one inside the shared
+  default would still be refused under a new `-o`.
+
+**Continuing a job: wait, do not move `-o`.** A `--resume` (or
+`options.resume`), an `--attach` (of a job id or a shard map), and a `decks`
+`--submit-only` rerun beside the shard map of its own earlier submit keep the
+plain message, `wait for it to finish and retry`. They pick up a checkpoint,
+receipt or shard map kept where the work was submitted. Under a new `-o` a
+resume or rerun would launch that work again, a job-id attach would find no
+receipt to check the request against, and a shard map kept in or under the
+held directory would still be refused there. A deck rerun whose map cannot be
+read is treated the same way.
+
+A run refused on a directory it chose with `-o`, or on an ancestor or
+descendant of another run's, also keeps the plain message. `error.code` is
+`outdir_locked` in every case.
+
 **Sharded form** ([#4620](https://github.com/2AMLogic/klayout-tools/issues/4620),
 [#5281](https://github.com/2AMLogic/klayout-tools/issues/5281)).
 When the batch config splits the request (`--max-units-per-job N` /
@@ -2443,7 +2551,8 @@ Changing the contents of a deck, a declared input or a staged include counts
 as a different request, even if the request JSON and file paths stay the same.
 `--submit-only` refuses the different request with `resume_fingerprint_mismatch`
 and leaves the first map untouched. Use a distinct `-o` even after collecting
-the first run with `--attach`.
+the first run with `--attach`. For directory ownership, which unsharded
+requests are subject to as well, see "Sibling requests in one directory" above.
 
 For a sharded corner request, a retry that changes only client settings such
 as `batch.poll_timeout_s` can reuse the map and records the updated request
@@ -2829,8 +2938,14 @@ the deck at the same path raises `resume_fingerprint_mismatch` before
 collection. The receipt's include closure is checked the same way, and a deck
 with an include the worker reads from its own PDK collects with those entries
 reported as unverified (see [Netlist digest
-scope](#environmentnetlist_closure_scope-issue-8400)). Older receipts verify the request JSON only. No receipt, or a receipt for another job id, proceeds unchanged
-([#4971](https://github.com/2AMLogic/klayout-tools/issues/4971)).
+scope](#environmentnetlist_closure_scope-issue-8400)). Older receipts verify
+the request JSON only. No receipt, or a receipt for another job id, proceeds
+unchanged
+([#4971](https://github.com/2AMLogic/klayout-tools/issues/4971)). That is also
+what an `--attach` sees when sibling requests shared one artifacts directory
+and a later submit overwrote the receipt: give each request its own `-o` so
+its receipt survives
+([#11323](https://github.com/2AMLogic/klayout-tools/issues/11323)).
 
 The wait for a batch job is bounded by **`batch.poll_timeout_s`** (table
 above). Its default is the fully-serial worst case, so a many-unit request
@@ -3523,11 +3638,22 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   verified. Against a provisioner whose parser answers `unknown argument:
   cancel-queued` (error code `batch_cancel_unsupported`) a member whose run
   raised a capacity refusal is still re-submitted, as before this verb, and
-  the refused job stays queued for `klt sim --cancel <job id>`. Cleanup of
-  that earlier job does not consume or veto a later retry. A returned
+  the refused job stays queued for `klt sim <request> --cancel <job id>`.
+  Cleanup of that earlier job does not consume or veto a later retry. A returned
   report that carried a refusal or a poll timeout ends the pass instead. Either
   way a notice on stderr names the jobs left queued, and the member retains
-  the outstanding IDs.
+  the outstanding IDs. A re-submit there *adds* a job; it does not replace
+  the one refused, which the fleet may still launch and bill
+  ([#11029](https://github.com/2AMLogic/klayout-tools/issues/11029)). So the
+  notice is followed by one stderr line per job left behind, each naming the
+  job, saying it is still queued (pending) and may still hold a launch
+  reservation, and giving the command that clears it:
+  `klt sim: notice: <request>: batch job <id> is still queued (pending) and
+  may still hold a launch reservation -- clear it with klt sim <request> --cancel <id>`.
+  The member request selects the fleet profile and region for cancellation.
+  On a fleet whose launch reservations are already over-subscribed, each
+  retry adds another; cancel the jobs named, or run without
+  `--capacity-retries` until the provisioner supports the verb.
   After confirmed withdrawal, the worker announces the pass on stderr
   (`klt sim: <request>: batch job <id> did not launch within <N>s (still
   pending); cancelled <id> and re-submitting the member (retry 1 of 3) in
@@ -17100,6 +17226,9 @@ not a directory -- a regular file, or a symlink whose target is missing --
 is refused for a deck-list or command-list request the same way (exit `1`,
 empty stdout, the error envelope naming the path, the path left untouched); a
 fresh path, or a symlink to an existing directory, is accepted (issue #9320).
+When the refused directory is the run's default, the message ends with the
+remedy — a distinct `-o` per request, since every request in that directory
+shares the default (issue #11323; see "Sibling requests in one directory").
 Full policy, library exceptions and platform scope:
 [json-contract.md](../json-contract.md) "Output-directory ownership".
 

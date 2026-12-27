@@ -21,7 +21,7 @@ not `klt --version`, if you need to detect this kind of drift. See
   pin (#11215) is forwarded unchanged, and a runner `klt` built before the
   form rejects it as an invalid request after launch: the job is paid for, no
   corner simulates, and the post-run check fails closed with
-  `engine_version_unmet`. The submit now reads the runner identities the batch
+  `engine_version_unreported`. The submit now reads the runner identities the batch
   image pointer already published (no second read) and, under either
   `batch.runner_version_check`, warns on stderr before any S3 write or
   launch (under `--format json` the line is deferred until the report, as
