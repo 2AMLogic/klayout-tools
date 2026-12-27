@@ -242,6 +242,8 @@ _EMPTY_GLOB = "Dir[File.join(__dir__, 'extra', '*.rb')].each { |p| load p }\n"
         "files.each { |f| load f }\n",
         "files = Dir[File.join(__dir__, 'extra', '*.rb')]\nfiles << aliases\n"
         "files.each { |f| load f }\n",
+        "files = Dir[File.join(__dir__, 'extra', '*.rb')]\n  .push(aliases)\n"
+        "files.each { |f| load f }\n",
     ],
 )
 def test_an_unaccounted_load_leaves_the_runset_incomplete(

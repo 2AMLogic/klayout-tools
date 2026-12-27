@@ -15139,7 +15139,8 @@ both statically — parsed or matched, never imported, executed or evaluated:
 
    The deck's own default (`POLY_RES = $poly_res || '1k'`) is the selection,
    reported through the deck file instead, only when the variant ships no
-   runner or the runner never names the option outside a comment. Otherwise an
+   runner, or a runner whose flags are traced never names the option outside a
+   comment. Otherwise an
    option with no literal binding read is `unknown`
    (`runner_binding_unreadable`): the runner overrides the deck's defaults, so
    a default is no evidence.

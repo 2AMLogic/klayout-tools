@@ -34,7 +34,8 @@ clause that is not a literal list, or a selection the deck does not list,
 makes that option unknown. So does a runner that is present and may bind the
 option without a literal binding having been read for the variant: the runner
 overrides the deck's defaults, so a default is no evidence then. It stands
-only for a variant with no runner, or a runner that never names the option. A
+only for a variant with no runner, or a runner whose ``-rd`` flags are traced
+and that never names the option. A
 runset with an included file that is missing or unreadable is unknown as a
 whole (:mod:`klayout_tools.pdk_option_closure`). A variant nobody named --
 :func:`~klayout_tools.pdk.find_pdk` picking the first of several installed

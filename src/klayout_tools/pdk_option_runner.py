@@ -7,7 +7,7 @@ arguments["--variant"] == "D":``). The file is PDK code: it is parsed
 
 A mapping is read only when :mod:`klayout_tools.pdk_option_trace` follows the
 runner's ``-rd`` flags back to the scope that builds it; otherwise every option
-the runner may bind is unknown.
+is unknown.
 
 The evidence is scoped to the mapping that supplies the switches: a dict a
 function builds *and returns*; a module returns nothing, so there it is what the
@@ -46,9 +46,9 @@ class Runner:
     bindings: dict[str, str] = field(default_factory=dict)
     #: The runner's text without its comment lines.
     code: str = ""
-    #: The runner is not readable Python, it has a branch selecting the
-    #: variant from which not one literal binding was read, or it merges keys
-    #: it does not list.
+    #: The runner is not readable Python, its ``-rd`` flags are not traced to
+    #: a mapping, it has a branch selecting the variant from which not one
+    #: literal binding was read, or it merges keys it does not list.
     opaque: bool = False
 
     def hides(self, key: str) -> bool:

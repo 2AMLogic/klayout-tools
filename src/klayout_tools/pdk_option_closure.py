@@ -150,8 +150,11 @@ def _glob_loads(code: str) -> set[int]:
         if var:
             name = rf"(?<![\w.:$@]){re.escape(var)}\b"
             # The variable must hold the glob alone: assigned it and iterated.
+            rest = code[glob.end() :]
             alone = (
-                not code[glob.end() :].split("\n", 1)[0].strip()
+                not rest.split("\n", 1)[0].strip()
+                # A leading dot on a later line continues the assignment.
+                and not rest.lstrip().startswith((".", "&."))
                 and len(re.findall(name, strings_masked(code))) == 2
             )
             receiver = re.compile(name + _EACH_LOAD)
