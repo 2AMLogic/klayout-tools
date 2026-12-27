@@ -159,6 +159,8 @@ def _resolve_layout_stage(
         apply_resistor_fixed_offset=opts.apply_resistor_fixed_offset,
         deck_missing_findings_out=deck_missing_warnings,
     )
+    if net_locations is not None:
+        net_locations.label_positions = layout_net_label_positions
     extraction_deck = read_extraction_deck(opts.extract_report, layout_hash_source)
     ignored_warnings = ignore_devices_warnings(
         opts.ignore_devices_in_cells, ignored_device_cells
