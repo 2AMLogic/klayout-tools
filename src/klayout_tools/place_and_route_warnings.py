@@ -60,6 +60,7 @@ from ._openroad_engine import openroad_version
 from ._openroad_io import openroad_banner_version
 from .place_and_route_blockage_audit import blockage_overlap_warning
 from .place_and_route_clock import ClockConstraints
+from .place_and_route_macro_gap_probe import PROBE_SCRIPT_SUFFIX
 from .place_and_route_power_audit import (
     power_delivery_warnings as power_delivery_warnings,
 )
@@ -255,9 +256,17 @@ def liberty_warning_lines_from_resumed(
 ) -> list[str]:
     """Issue #7411: ``lines`` extended by one resumed stage's retained-log
     warning lines -- the ``--resume`` counterpart of
-    :func:`liberty_warning_lines_after_stage`."""
+    :func:`liberty_warning_lines_after_stage`.
+
+    The macro pin gap probe's run (issue #11124) times nothing, and the live
+    path does not scan it, so it is skipped here too."""
+    timed = [
+        record
+        for record in records
+        if not str(record.get("script_name", "")).endswith(PROBE_SCRIPT_SUFFIX)
+    ]
     return _liberty_warnings.merge_liberty_model_warning_lines(
-        lines, *engine_log_texts(records, output_dir)
+        lines, *engine_log_texts(timed, output_dir)
     )
 
 

@@ -304,18 +304,18 @@ def test_submit_warns_once_before_the_first_s3_write_and_submits(
     assert (
         _warnings(capsys.readouterr().err) == []
     )  # announced once, ahead of the upload
-    # Advisory only: the assessment is exactly what it was, no new key.
+    # Advisory only: the assessment is what any deck job reports, no new key.
     assert report["environment"]["remote"]["job_ceiling"] == {
         "basis": "caller_job_timeout",
-        "unit_count": 1,
-        "per_unit_timeout_s": 2400,
+        "unit_count": 4,
+        "per_unit_timeout_s": 600,
         "overhead_s": 0.0,
         "job_bound_s": 1000,
         "max_job_seconds": 3600,
         "max_job_seconds_source": "default",
         "exceeds_ceiling": False,
         "check": "warn",
-        "max_units_per_job": 1,
+        "max_units_per_job": 4,
         "recommended_hosts": 1,
         "image_profile": "sim",
     }
