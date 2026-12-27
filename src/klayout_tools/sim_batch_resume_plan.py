@@ -299,6 +299,13 @@ class LateReplacements:
             ):
                 return
             self._largest = unit_count
+            if "warning" in assessment:
+                # Regrouping cannot help here, so no host count is suggested.
+                assessment["warning"] = (
+                    f"--resume is replacing a job with one of {unit_count} units "
+                    f"bounded at {assessment['job_bound_s']:g}s, over the fleet's "
+                    f"whole-job ceiling of {assessment['max_job_seconds']:g}s"
+                )
             sim_batch._enforce_job_ceiling(assessment)
             report.pop("warning", None)
             for key in ("job_unit_count", "job_bound_s", "exceeds_ceiling", "warning"):

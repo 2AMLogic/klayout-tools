@@ -434,6 +434,7 @@ def test_an_interrupted_job_is_not_left_for_a_plan_that_would_keep_it(
     assert (report["job_unit_count"], report["job_bound_s"]) == (2, 360)
     assert report["exceeds_ceiling"] is True
     assert report["warning"] in capsys.readouterr().err
+    assert "remote.hosts" not in report["warning"]
 
 
 @pytest.mark.usefixtures("bare_name_ngspice_resolution")
