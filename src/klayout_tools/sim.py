@@ -146,6 +146,7 @@ from . import (
     sim_transfer_meas,
     sim_transition,
     sim_twoport,
+    sim_values_artifact,
     sim_waveform_artifact,
     sim_waveform_opts,
     sim_xyce_refusals,
@@ -515,6 +516,8 @@ from .sim_request_overrides import _with_timeout_override as _with_timeout_overr
 from .sim_request_overrides import with_pdk_root_override as with_pdk_root_override
 from .sim_slug import _slugify_corner_id as _slugify_corner_id
 from .sim_slug import _slugify_signal as _slugify_signal
+from .sim_slug import refuse_shared_corner_dirs
+from .sim_slug import write_corner_manifest as _write_corner_manifest
 from .sim_supply_targets import (
     SUPPLY_V_NEAR_MISS_CODE,
     _validate_supply_override_targets,
@@ -672,6 +675,7 @@ _GRADING_MARKER_CODES: frozenset[str] = frozenset(
         WAVEFORM_VECTORS_UNSUPPORTED_WORKER_CODE,
         CONVERGENCE_RETRY_DIAGNOSTIC_CODE,
         "engine_log_not_retained",  # sim_batch_kept_artifacts (#7905)
+        sim_values_artifact.WRITE_FAILED_CODE,  # issue #11324
         sim_batch_launch_fields.BATCH_CAPACITY_NOT_HONOURED_CODE,
         *sim_batch_reuse.REUSE_CODES,
     }
@@ -2363,6 +2367,7 @@ def _prepare_sim_request(
             pdk_root=(provenance_pdk or {}).get("root"),
         )
     )
+    refuse_shared_corner_dirs(corner_points, keep_artifacts)
     # Issue #8279: the same for an XSPICE bridge card wider than ngspice-47 survives.
     sim_xspice_bridge.validate_netlist(dispatch_netlist_path, engine=engine)
     supply_maps = [point.supply_v for point in corner_points]
@@ -2732,6 +2737,8 @@ def _run_sim_corners(
         request_dir=request_dir,
         pre_completed=pre_completed,
     )
+    # A saved result can outlive its file, or a later run can overwrite that file.
+    sim_values_artifact.retain_unchanged(pre_completed.values())
     if loaded_engine_version is None or not pre_completed:
         # A checkpoint can vouch for an engine only if we use its corners.
         loaded_engine_version = harvested_version
@@ -3049,7 +3056,7 @@ def _run_sim_corners(
             shard_kwargs = {
                 "config": config,
                 "job_ceiling": job_ceiling,
-                "shard_fingerprint": shard_fingerprint(),
+                "shard_fingerprint": shard_fingerprint,
                 "resume": bool(resume),
                 "batch_netlist": netlist_digests,
             }
@@ -5014,19 +5021,6 @@ def _effective_threads_per_worker(
     return None
 
 
-def _write_corner_manifest(corner_dir: str, point: CornerPoint) -> None:
-    """Record the full ``corner_id`` in ``corner.json`` when the directory
-    slug is not the readable form (bounded or parameter-axis slugs)."""
-    if point.slug == point.readable_slug:
-        return
-    with open(os.path.join(corner_dir, "corner.json"), "w", encoding="utf-8") as handle:
-        json.dump(
-            {"corner_id": point.corner_id, "readable_slug": point.readable_slug},
-            handle,
-            indent=2,
-        )
-
-
 def _mc_seed_optional_echo(mc_seed: dict[str, Any]) -> dict[str, Any]:
     """The per-sample ``monte_carlo`` fields that are echoed only when the
     request declared them: ``seed_scope`` (issue #2899), ``seed_mode``
@@ -5493,6 +5487,12 @@ def _run_corner(
             )
             if os.path.isfile(deck_path):
                 artifacts["deck"] = deck_path
+            # Issue #11324: the values without the log's runner-dependent framing.
+            artifacts.update(
+                sim_values_artifact.persist(
+                    corner_dir, measurement_results, diagnostics
+                )
+            )
 
     monte_carlo: dict[str, Any] | None = None
     if point.sample_index is not None:

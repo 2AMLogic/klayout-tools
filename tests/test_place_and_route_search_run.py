@@ -6,6 +6,7 @@ budget cutoffs, refinement, aspect ratios and the no-winner publication.
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,8 @@ from helpers.place_and_route_search_fakes import (
     _stage_root,
     _stub_search_openroad,
 )
+from helpers.subprocess_fakes import patch_openroad_run
+from klayout_tools.cli import main
 from klayout_tools.place_and_route import run_place_and_route
 from klayout_tools.place_and_route_search import REPORT_FILENAME, TRIALS_DIRNAME
 
@@ -152,6 +155,45 @@ def test_search_recovers_from_a_failed_point_then_a_passing_neighbour(
     }
     assert search["winner"]["next_denser_grid_point"]["status"] == "out_of_bounds"
     assert any("reached max_pct=50" in warning for warning in report["warnings"])
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_search_applies_the_lef_skip_policy(tmp_path, monkeypatch, capsys, strict):
+    request = _setup(
+        tmp_path,
+        monkeypatch,
+        {"min_pct": 30, "max_pct": 35, "step_pct": 5},
+        fail_on_skipped_lef_rule=strict,
+    )
+    _stub_search_openroad(monkeypatch)
+    inner = subprocess.run
+    diagnostic = (
+        '[INFO ODB-0388] unsupported LEF58_EOLENCLOSURE property for layer Via1 :"x"'
+    )
+    floorplans = []
+
+    def disclose(cmd, **kwargs):
+        completed = inner(cmd, **kwargs)
+        if cmd[-1].endswith("_floorplan.tcl"):
+            floorplans.append(cmd[-1])
+            completed.stdout = f"{diagnostic}\n{completed.stdout}"
+        return completed
+
+    patch_openroad_run(monkeypatch, disclose)
+
+    assert main(["place-and-route", request, "--format", "json"]) == int(strict)
+    captured = capsys.readouterr()
+    if strict:
+        assert captured.out == ""
+        error = json.loads(captured.err)["error"]
+        assert error["code"] == "lef_rule_skipped"
+        assert error["stage"] == "floorplan"
+        assert len(floorplans) == 1
+    else:
+        report = json.loads(captured.out)
+        assert report["status"] == "ok_partial"
+        assert report["utilization_search"]["winner"]["trial"] == "ar0_u35"
+        assert report["lef_rule_coverage"]["skipped_rules"][0]["message"] == diagnostic
 
 
 def test_hard_place_failure_cuts_the_scan_off_and_skips_the_rest(tmp_path, monkeypatch):

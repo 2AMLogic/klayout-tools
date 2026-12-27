@@ -57,7 +57,6 @@ from .sim_batch_plan import plan_batch_job, prelaunch_diagnostics_field
 from .sim_batch_shards import (  # noqa: F401
     ShardFingerprint,
     request_sha256,
-    resolve_fingerprint,
     shard_map_request_fields,
     shard_scoped_points,
 )
@@ -181,7 +180,7 @@ def submit_only(
             request_dir=request_dir,
             artifacts_dir=artifacts_dir,
             runner=runner,
-            shard_fingerprint=resolve_fingerprint(shard_fingerprint),
+            shard_fingerprint=shard_fingerprint,
             hosts=hosts,
             job_ceiling=job_ceiling,
             batch_netlist=batch_netlist,
@@ -243,7 +242,7 @@ def _submit_sharded(
     request_dir: str | None,
     artifacts_dir: str | None,
     runner: remote_transport.CommandRunner | None,
-    shard_fingerprint: str | None,
+    shard_fingerprint: ShardFingerprint | None,
     hosts: int,
     job_ceiling: dict[str, Any],
     batch_netlist: BatchNetlist | None = None,
