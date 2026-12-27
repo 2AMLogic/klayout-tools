@@ -65,7 +65,8 @@ class CutError(Exception):
     path that is the input under any name that denotes its file or whose name
     selects Magic output, a request naming no layer, an unknown
     ``cell``/``top``/layer, a malformed or degenerate ``box_um``, rules that
-    removed nothing, or a write failure.
+    removed nothing, an OASIS output with a cell whose coordinate span OASIS
+    cannot carry, or a write failure.
     ``code`` is the envelope's ``error.code`` -- set only for the
     removed-nothing case. The CLI turns this into a clean stderr message +
     exit code 1, never a traceback.
@@ -112,7 +113,11 @@ def run_cut(
     The name of ``output_path`` selects the stream format. Use ``.gds`` for
     GDSII or ``.oas`` for OASIS. A name that selects KLayout's Magic writer
     (such as ``.mag``, ``.MAG`` or ``.mag.gz``) raises :class:`CutError` before
-    the input is read.
+    the input is read. For OASIS output, every cell of the copy -- those the
+    rules did not edit included -- must fit the coordinate span OASIS carries,
+    the rule ``klt draw`` and ``klt rescale`` apply (issue #10539); one that
+    does not raises :class:`CutError` before anything is written, while GDS2
+    carries every coordinate and is not held to it.
 
     Returns a dict matching the schema ``docs/cli/cut.md`` documents::
 

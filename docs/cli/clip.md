@@ -145,6 +145,33 @@ primitives for region-clip mode, `Cell.copy_tree()` for cell-extraction mode
 -- no GUI, no Qt, and no dependency on the standalone `klayout` application
 binary.
 
+## A cell OASIS cannot carry
+
+KLayout's OASIS writer does not refuse a cell whose x or y span exceeds
+**2,147,483,647 database units**, the cell origin included. It writes the
+stream and reports nothing wrong: a rectangle 2,200,000,000 dbu wide at
+`0.001` µm comes back with other corners, and an 8-dbu box at the far end of
+the coordinate range comes back as a file KLayout cannot read. Both modes of
+`klt clip` used to exit `0` and replace `-o` with that stream (issue #10539).
+For OASIS output -- `.oas` or `.oas.gz` -- the shared writer now holds every
+cell written, the one flat `CLIP` cell or the copied subtree, to the rule
+[`klt draw`](draw.md#oasis-coordinate-span) and
+[`klt rescale`](rescale.md#a-cell-oasis-cannot-carry) apply, and `klt clip`
+exits `1` instead of writing:
+
+```bash
+$ klt clip wide.gds --cell TOP -o cell.oas
+klt clip: could not write output 'cell.oas': cell 'TOP' layer 66/20 shape[0] makes the OASIS x span 2200000000 database units (maximum 2147483647, including the cell origin)
+```
+
+Nothing in the output directory changes: no file is created at `-o`, an
+existing `-o` file is left as it was, and the input is untouched. The rule
+is deliberately conservative, as it is for `klt draw`: a window that
+contains the whole rectangle reads it back correctly as a four-point
+polygon, and is refused all the same. GDS2 output is not held to the limit,
+since it carries every coordinate KLayout read: the same requests are
+clipped exactly to `-o cell.gds`.
+
 ## JSON schema (the contract)
 
 **JSON is the API.** Human-readable text output is a courtesy; the JSON
@@ -205,7 +232,7 @@ exit codes).
 | Code | Meaning                                                              |
 | ---- | -------------------------------------------------------------------- |
 | `0`  | Ran successfully -- the clipped/extracted stream was written.        |
-| `1`  | Failed to run -- bad layout file, unknown `--cell`, malformed/degenerate `--region`, a `--region` matching no geometry, an ambiguous top cell with no `--top`, an `-o` that names the input file, or an unwritable output path. |
+| `1`  | Failed to run -- bad layout file, unknown `--cell`, malformed/degenerate `--region`, a `--region` matching no geometry, an ambiguous top cell with no `--top`, an `-o` that names the input file, an OASIS `-o` with a cell exceeding the [OASIS coordinate span](#a-cell-oasis-cannot-carry), or an unwritable output path. |
 | `2`  | Usage error (missing argument, both or neither of `--region`/`--cell`, missing `-o`, bad `--format` value) -- from argparse. |
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive

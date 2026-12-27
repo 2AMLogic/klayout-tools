@@ -59,8 +59,9 @@ REGION_CLIP_CELL_NAME = "CLIP"
 class ClipError(Exception):
     """Raised when a clip cannot be produced: a bad input/output path, a
     named ``cell`` not present in the stream, a ``region_um`` that is
-    degenerate at the layout's own database unit, or a region that matches
-    no geometry.
+    degenerate at the layout's own database unit, a region that matches
+    no geometry, an OASIS output with a cell whose coordinate span OASIS
+    cannot carry, or a write failure.
 
     The CLI turns this into a clean stderr message + exit code 1, never a
     traceback.
@@ -117,6 +118,13 @@ def run_clip(
     input in place, so such a request raises :class:`ClipError` before the
     input is read (:func:`~klayout_tools._c_stdout.require_distinct_output`,
     the check ``klt cut`` and ``klt fill`` make, issue #10764).
+
+    The name of ``output_path`` selects the stream format. For OASIS output,
+    every cell written -- the one flat ``CLIP`` cell, or the copied subtree --
+    must fit the coordinate span OASIS carries, the rule ``klt draw`` and
+    ``klt rescale`` apply (issue #10539); one that does not raises
+    :class:`ClipError` before anything is written. GDS2 carries every
+    coordinate and is not held to it.
 
     Returns a dict matching the documented JSON schema (see
     ``docs/cli/clip.md``)::

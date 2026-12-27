@@ -2,8 +2,9 @@
 
 The OASIS coordinate-span rule here (:class:`_OasisBounds`,
 :func:`_oasis_cell_extent`, limit :data:`_OASIS_MAX_SPAN`) is also the one
-``klt rescale`` holds every cell of an OASIS copy to (issue #10534), so the
-two verbs refuse the same streams.
+``klt rescale`` holds every cell of an OASIS copy to (issue #10534) and the
+one the shared writer holds every OASIS stream of every other ``klt`` verb
+to (issue #10539), so all of them refuse the same streams.
 """
 
 from __future__ import annotations
@@ -289,6 +290,24 @@ def _oasis_cell_extent(bounds: _OasisBounds, layout, cell, source: str) -> None:
             anchor.x + max(0, ax) + max(0, bx),
             anchor.y + max(0, ay) + max(0, by),
             f"{source} instance[{i}]",
+        )
+
+
+def require_oasis_span(
+    layout, output_format: str, error_cls: type[Exception], refusal: str = ""
+) -> None:
+    """Hold every cell of ``layout`` to :data:`_OASIS_MAX_SPAN` when the stream
+    is written as OASIS; any other format is not checked, since it carries
+    every coordinate KLayout's reader held.
+
+    Each cell is measured in its own coordinates. ``refusal`` closes each
+    message, as it does for :class:`_OasisBounds`.
+    """
+    if output_format != "OASIS":
+        return
+    for cell in layout.each_cell():
+        _oasis_cell_extent(
+            _OasisBounds(error_cls, refusal), layout, cell, f"cell '{cell.name}'"
         )
 
 
