@@ -1476,7 +1476,8 @@ item-6 claim for the full ratified spec row.
     "netlist": null,
     "monte_carlo": null,
     "provenance": null,
-    "sample_count": 600
+    "sample_count": 600,
+    "native": {"module": "klt_yield_native", "version": "0.2.0"}
   },
   "schema_version": 1,
   "confidence": 0.95,
@@ -1586,7 +1587,7 @@ worked example declares no `sampling` strategy — see "Sampling strategies
 | `limits` | string \| null | Echo of `--limits`, or `null`. |
 | `samples_sha256` | string | `sha256:`-prefixed SHA-256 of the **exact bytes** of the `<samples>` file that were parsed — the file as stored, so a gzip-compressed input is hashed compressed. What [`--check`](#verifying-a-committed-report---check) re-hashes. Additive, no `schema_version` bump; a report written before [#10807](https://github.com/2AMLogic/klayout-tools/issues/10807) carries neither digest. |
 | `limits_sha256` | string \| null | The same for the `--limits` file, or `null` when none was given. |
-| `source` | object | `kind` (`"sim-report"` or `"sample-set"`), `netlist` (string \| `null`), `monte_carlo` (echoed from a sim report, else `null`), `provenance` (the echoed [run provenance](#run-provenance-and-spec_row) block, else `null`), `sample_count` (usable samples analysed across every reported measurement, plus the `denominator` of every count criterion), and `native` (`{"module": "klt_yield_native", "version": <installed `klt-yield-native` distribution version, or `null` when no distribution metadata exists, e.g. a `maturin develop` build>}` -- which native build produced the report; additive, no `schema_version` bump). |
+| `source` | object | `kind` (`"sim-report"` or `"sample-set"`), `netlist` (string \| `null`), `monte_carlo` (echoed from a sim report, else `null`), `provenance` (the echoed [run provenance](#run-provenance-and-spec_row) block, else `null`), `sample_count` (usable samples analysed across every reported measurement, plus the `denominator` of every count criterion), and `native` (e.g. `{"module": "klt_yield_native", "version": "0.2.0"}`). The version comes from the loaded extension, including for source builds without distribution metadata. |
 | `confidence` | number | Effective two-sided confidence level. |
 | `target_ci_halfwidth` | number | Effective sample-size target. |
 | `min_samples` | integer | Effective per-measurement minimum. |
@@ -1781,13 +1782,20 @@ crate (standardized-regression/correlation numerics, still dependency-free).
 extra**: `pip install 'klayout-tools[yield]'`, `uv tool install
 'klayout-tools[yield]'`, or `uvx --from "klayout-tools[yield]" klt yield ...`.
 
-As of 2026-11-06 the prebuilt `klt-yield-native` 0.1.0 wheel (Linux x86_64 and
-macOS arm64; release pipeline in
-[`docs/releasing-native.md`](../releasing-native.md)) is on PyPI, and the extra
-resolves for klayout-tools 0.9.1 and later (issue #2900, #5018). No Rust
-toolchain is needed on those platforms. The extension is an **extra**, not a
-hard dependency, so every other `klt` verb stays installable with no Rust in
-sight.
+This version requires `klt-yield-native>=0.2.0,<0.3`. The 0.1.0 wheel can
+silently ignore count entries alongside samples or pool corners despite
+`target_sigma_scope: "per_corner"`. Re-run affected reports after upgrading.
+`klt yield`, `klt yield-campaign`, and `klt yield-sensitivity` reject an
+incompatible or unversioned extension before analysis with exit code `1`.
+`yield-campaign` checks before it dispatches the simulation. A local build
+label such as `0.2.0+local.1` is accepted when its release number is in range.
+With `--format json`, the error on stderr includes the required and found
+versions and upgrade instructions.
+
+Upgrade with `pip install --upgrade 'klayout-tools[yield]'`. The
+[release workflow](../releasing-native.md) builds wheels for Linux x86_64
+and macOS arm64. If a compatible wheel is unavailable, build from the
+checkout as shown below.
 
 > **What the extra does and does not reach.** A bare `uv tool install
 > klayout-tools`/`pip install klayout-tools`, `uvx --from "klayout-tools==X"`
@@ -1796,9 +1804,7 @@ sight.
 > pure-Python package and fail with "the klt_yield_native extension is not
 > installed"; add `[yield]`. Other platforms (Linux aarch64, Windows, Intel
 > macOS) have no wheel: use the **full repo checkout** build shown below.
-> `klt yield`, `klt yield-campaign`, and
-> `klt yield-sensitivity` all share this requirement (same crate). `klt mom` and
-> `klt synthesize --restructure-timing` have the same from-source gap
+> `klt mom` and `klt synthesize --restructure-timing` have the same from-source gap
 > for their own Rust extensions — see [`docs/cli/mom.md`](mom.md).
 
 To build it:
