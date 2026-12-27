@@ -5183,9 +5183,7 @@ def _extract_netlist(
 
     # Keep every island’s DEF identity for the abstract-pin short check.
     def_net_name_probes = (
-        _def_net_name_probes(
-            layout, top_cell, deck.metals, all_islands=bool(abstract_instances)
-        )
+        _def_net_name_probes(layout, top_cell, deck.metals, abstract_instances)
         if def_net_names
         else {}
     )
