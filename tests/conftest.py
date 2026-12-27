@@ -37,7 +37,6 @@ from klayout_tools import (
     equiv_transition_budget,
     sim_batch_image,
     sim_batch_launch,
-    sim_batch_launch_process,
     sim_batch_runner_version,
     yield_campaign,
 )
@@ -232,9 +231,6 @@ def _no_host_sim_backend_default(monkeypatch):
     # refusal in one test must not serialize the concurrent launches of the
     # next, so every test starts with the gate open.
     monkeypatch.setattr(sim_batch_launch, "_launch_gate", sim_batch_launch.LaunchGate())
-    # So is the launcher stop latch (issue #11158): a signal handled in one
-    # test must not interrupt the launches and shard sleeps of the next.
-    monkeypatch.setattr(sim_batch_launch_process, "_stop_signum", None)
     # A worker that has its own `openroad` on PATH must not leak its build
     # string into the error text of a failed run (issue #9763): the formatter
     # probes `openroad -version`, so the tests that pin that text would

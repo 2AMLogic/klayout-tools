@@ -38,6 +38,11 @@ while [ $# -gt 0 ]; do [ "$1" = --job ] && job="$2"; shift; done
 echo "$job" >> "$FAKE_DIR/launches"
 case "${FAKE_MODE:-hang}" in
     ok) echo "out $job"; echo "err $job" >&2; exit 0 ;;
+    orphan*)  # a child that closes both capture streams and outlives its leader
+        [ "$FAKE_MODE" = orphan-stubborn ] && trap '' TERM
+        sleep 300 </dev/null >/dev/null 2>&1 &
+        echo $$ $! > "$FAKE_DIR/pids.$job"
+        exit 0 ;;
     flood) head -c 300000 /dev/zero | tr '\\0' x; exit 0 ;;
     refuse)
         echo "error: no capacity in any of the 30 pools after 3 attempt(s) -- this" \\
@@ -66,13 +71,6 @@ sim_batch._SPAWN_SEMAPHORE = threading.BoundedSemaphore(2)
 from klayout_tools.cli import main
 sys.exit(main(sys.argv[2:]))
 """
-
-
-@pytest.fixture(autouse=True)
-def _launches_allowed():
-    launch_process.reset_stop()
-    yield
-    launch_process.reset_stop()
 
 
 class _Fleet:
@@ -381,13 +379,6 @@ def test_launch_timeout_ends_the_whole_group(fleet, monkeypatch):
     assert fleet.exit_traps() == ["job-1"]
 
 
-def test_no_launcher_starts_after_a_stop(fleet):
-    launch_process.stop_launchers(signal.SIGTERM)
-    with pytest.raises(launch_process.LaunchNotStarted, match="job-1"):
-        _run(fleet, "ok")
-    assert fleet.launches() == []
-
-
 def test_a_launcher_never_started_leaves_its_phase_unlaunched():
     phases: list[str] = []
     with pytest.raises(launch_process.LaunchNotStarted):
@@ -437,6 +428,27 @@ def test_supervisor_relays_a_finished_launcher(fleet, lifeline, monkeypatch, cap
 def test_supervisor_starts_nothing_for_a_client_already_gone(fleet, lifeline):
     read_fd, close = lifeline
     close()
+    assert supervisor.supervise(read_fd, GRACE_S, fleet.argv()) == "not-started"
+    assert fleet.launches() == []
+
+
+@pytest.mark.parametrize("stop", ["lifeline", "signal"])
+def test_supervisor_starts_nothing_withdrawn_just_before_the_spawn(
+    fleet, lifeline, monkeypatch, stop
+):
+    """The stop lands after every check the supervisor itself can make and
+    before the launcher exists."""
+    read_fd, close = lifeline
+    spawn = subprocess.Popen
+
+    def stopped_first(*args, **kwargs):
+        if stop == "lifeline":
+            close()
+        else:
+            os.kill(os.getpid(), signal.SIGTERM)
+        return spawn(*args, **kwargs)
+
+    monkeypatch.setattr(supervisor.subprocess, "Popen", stopped_first)
     assert supervisor.supervise(read_fd, GRACE_S, fleet.argv()) == "not-started"
     assert fleet.launches() == []
 

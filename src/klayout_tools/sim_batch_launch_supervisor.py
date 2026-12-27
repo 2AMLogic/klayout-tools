@@ -14,6 +14,11 @@ SIGTERM to the launcher's group, ``grace-s`` for its exit handlers (2am's
 provisioner releases its capacity reservation in one), then SIGKILL.
 SIGINT, SIGTERM and SIGHUP sent to this process mean the same.
 
+The launcher is admitted by the forked child itself, as its last step before
+``exec`` (:func:`_admit`): a stop seen by then means it never runs. A launcher
+that exits leaves nothing behind either -- what is still in its group is ended
+the same way before the result is reported.
+
 The launcher's output is relayed rather than inherited, so that a launcher
 whose client is gone does not die of SIGPIPE half-way through its cleanup.
 
@@ -24,7 +29,9 @@ outside the package.
 
 from __future__ import annotations
 
+import functools
 import os
+import select
 import selectors
 import signal
 import subprocess
@@ -101,6 +108,7 @@ def _watch(
     grace_s: float,
 ) -> str:
     sinks: dict[int, int | None] = {}
+    status = "stopped"
     for stream, sink in ((launcher.stdout, 1), (launcher.stderr, 2)):
         assert stream is not None
         selector.register(stream.fileno(), selectors.EVENT_READ)
@@ -109,15 +117,18 @@ def _watch(
     kill_at: float | None = None
     while True:
         closed = _turn(selector, sinks, lifeline)
-        if (closed or signalled) and kill_at is None:
-            selector.unregister(lifeline)
-            _signal_group(launcher.pid, signal.SIGTERM)
-            kill_at = time.monotonic() + grace_s
-        if kill_at is not None:
-            if _ended(launcher, kill_at):
-                return "stopped"
-        elif launcher.poll() is not None and not sinks:
-            return f"done {launcher.returncode}"
+        if kill_at is None:
+            exited = not sinks and launcher.poll() is not None
+            if exited:
+                # The result stands, but is reported only once the group is
+                # gone: a descendant that closed both streams may be in it.
+                status = f"done {launcher.returncode}"
+            if exited or closed or signalled:
+                selector.unregister(lifeline)
+                _signal_group(launcher.pid, signal.SIGTERM)
+                kill_at = time.monotonic() + grace_s
+        if kill_at is not None and _ended(launcher, kill_at):
+            return status
 
 
 def _catch_signals() -> list[int]:
@@ -130,20 +141,32 @@ def _catch_signals() -> list[int]:
     return signalled
 
 
+def _admit(lifeline: int, signalled: list[int]) -> None:
+    """Refuse a launch that was withdrawn: ``preexec_fn``, so this runs in the
+    forked launcher as its last step before ``exec``. A lifeline cut by now is
+    ordered before the launch, which then never runs; one cut later stops a
+    launcher that had started."""
+    poller = select.poll()
+    poller.register(lifeline, select.POLLIN)
+    if signalled or poller.poll(0):
+        raise RuntimeError("launch withdrawn")
+
+
 def supervise(lifeline: int, grace_s: float, argv: list[str]) -> str:
     """Run ``argv`` until it ends or the lifeline closes; return the status."""
     signalled = _catch_signals()
     selector = selectors.DefaultSelector()
     selector.register(lifeline, selectors.EVENT_READ)
-    if selector.select(0):  # the client gave up before anything started
-        return "not-started"
     try:
         launcher = subprocess.Popen(
             argv,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             start_new_session=True,
+            preexec_fn=functools.partial(_admit, lifeline, signalled),
         )
+    except subprocess.SubprocessError:  # what a raising ``preexec_fn`` becomes
+        return "not-started"
     except OSError as exc:
         return f"error {exc.errno}"
     return _watch(launcher, selector, lifeline, signalled, grace_s)

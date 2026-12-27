@@ -305,7 +305,8 @@ class _MemberScheduler:
         index = self._next_index()
         if index is None:
             return
-        threading.Thread(target=self._worker, args=(index,), daemon=True).start()
+        worker = launch_process.scoped(self._worker)
+        threading.Thread(target=worker, args=(index,), daemon=True).start()
 
     def _held_job(self) -> str | None:
         """A pending job or an unwithdrawn live shard still occupying a slot."""

@@ -10,12 +10,13 @@ whole process group (SIGTERM, :data:`TERM_GRACE_S`, SIGKILL) when:
 * the client goes away, by any signal -- the supervisor sees a pipe close; or
 * the client stops waiting (the launch timeout, ``KeyboardInterrupt``); or
 * :func:`stop_launchers` runs for a handled SIGINT/SIGTERM, which also refuses
-  every later launch in this process.
+  every later launch of the interrupted run (:func:`stop_scope`).
 """
 
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import functools
 import io
 import os
@@ -25,7 +26,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
-from typing import Any
+from typing import Any, ParamSpec, TypeVar
 
 from ._broken_pipe import print_diagnostic
 from .remote_launcher import _signal_handlers_install, _signal_handlers_restore
@@ -41,12 +42,24 @@ _SUPERVISOR = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "sim_batch_launch_supervisor.py"
 )
 
-#: The signal that asked this process to stop its launchers, else ``None``.
-_stop_signum: int | None = None
+
+class _StopScope:
+    """One interruptible run's stop latch."""
+
+    #: The signal that asked the run to stop its launchers, else ``None``.
+    signum: int | None = None
+
+
+#: The run this thread launches for, ``None`` outside every run.
+_scope: contextvars.ContextVar[_StopScope | None] = contextvars.ContextVar(
+    "klt_sim_batch_stop_scope", default=None
+)
 #: The lifeline write end of each launcher running now.
 _lifelines: set[io.IOBase] = set()
 
 _Handler = Callable[[int, Any], None]
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
 
 
 class LaunchNotStarted(BatchClientInterrupted):
@@ -56,21 +69,49 @@ class LaunchNotStarted(BatchClientInterrupted):
     not_launched = True
 
 
+def _stop_signum() -> int | None:
+    scope = _scope.get()
+    return None if scope is None else scope.signum
+
+
 def stop_requested() -> bool:
-    return _stop_signum is not None
+    return _stop_signum() is not None
 
 
-def reset_stop() -> None:
-    """Allow launches again, in a process that outlives an interrupt."""
-    global _stop_signum
-    _stop_signum = None
+@contextlib.contextmanager
+def stop_scope() -> Iterator[None]:
+    """One interruptible run: a stop requested inside it refuses every later
+    launch of that run, on its threads too (:func:`scoped`), and of no later
+    one. Joins the run this thread already belongs to."""
+    if _scope.get() is not None:
+        yield
+        return
+    token = _scope.set(_StopScope())
+    try:
+        yield
+    finally:
+        _scope.reset(token)
+
+
+def scoped(target: Callable[_P, _R]) -> Callable[_P, _R]:
+    """``target``, for another thread to run as part of the caller's run."""
+    scope = _scope.get()
+
+    def _target(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        token = _scope.set(scope)
+        try:
+            return target(*args, **kwargs)
+        finally:
+            _scope.reset(token)
+
+    return _target
 
 
 def stop_launchers(signum: int) -> None:
-    """Stop every running launcher and start no other. Safe in a signal
-    handler: it takes no lock."""
-    global _stop_signum
-    _stop_signum = signum
+    """Stop every running launcher; the current run starts no other. Safe in
+    a signal handler: it takes no lock."""
+    if (scope := _scope.get()) is not None:
+        scope.signum = signum
     for lifeline in _lifelines.copy():
         lifeline.close()
 
@@ -112,11 +153,12 @@ def interrupts(describe: Callable[[str], str], job_id: str = "") -> Iterator[Non
             raise BatchClientInterrupted(describe(name), job_id=job_id, signum=signum)
 
     previous: dict[int, Any] = {}
-    _signal_handlers_install(previous, stops_launchers(_raise))
-    try:
-        yield
-    finally:
-        _signal_handlers_restore(previous)
+    with stop_scope():
+        _signal_handlers_install(previous, stops_launchers(_raise))
+        try:
+            yield
+        finally:
+            _signal_handlers_restore(previous)
 
 
 def interruptible(launch: Callable[..., Any]) -> Callable[..., Any]:
@@ -186,8 +228,8 @@ def _run_launcher(
             try:
                 # Registered before the check: a signal from here on closes it.
                 _lifelines.add(lifeline)
-                if _stop_signum is not None:
-                    raise _interrupted(job_id, _stop_signum, started=False)
+                if (signum := _stop_signum()) is not None:
+                    raise _interrupted(job_id, signum, started=False)
                 supervisor = subprocess.Popen(
                     [
                         sys.executable,
@@ -222,8 +264,8 @@ def _run_launcher(
         returncode = int(value)
     else:  # stopped from outside, or the supervisor itself died
         returncode = supervisor.returncode or -signal.SIGTERM
-    if _stop_signum is not None and returncode != 0:
-        raise _interrupted(job_id, _stop_signum, started=kind != "not-started")
+    if (signum := _stop_signum()) is not None and returncode != 0:
+        raise _interrupted(job_id, signum, started=kind != "not-started")
     return subprocess.CompletedProcess(argv, returncode, stdout, stderr)
 
 

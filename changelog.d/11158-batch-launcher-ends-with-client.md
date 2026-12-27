@@ -4,6 +4,7 @@
   budget. On POSIX every launcher now runs under a supervisor that ends its
   whole process group (SIGTERM, 20 s for its exit handlers, then SIGKILL) when
   the client is signalled, dies (SIGKILL included) or times the launch out.
+  A process a finished launcher left in its group is ended the same way.
   After SIGINT or SIGTERM `klt sim` starts no further launcher, names the job
   ids on stderr and reports `batch_client_interrupted`, the partial report of
   a sharded run, or `set_interrupted` entries under `--batch-set`, for launches

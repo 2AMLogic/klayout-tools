@@ -3079,7 +3079,8 @@ it started share a process group that lives no longer than the client:
 - **SIGINT or SIGTERM to the client** sends that group SIGTERM, gives its exit
   handlers 20 seconds (the provisioner releases its capacity reservation in
   one), then sends SIGKILL. The client waits for this, not for the 900-second
-  launch timeout, and no further launcher starts. It names the job ids on
+  launch timeout, and no further launcher of that run starts (a later run in
+  the same Python process is unaffected). It names the job ids on
   stderr and exits nonzero: a single job (also `--submit-only` or a re-attach)
   with `error.code: "batch_client_interrupted"`, a sharded run with its partial
   report, `--batch-set` with its envelope of `set_interrupted` entries. The
@@ -3088,6 +3089,10 @@ it started share a process group that lives no longer than the client:
   group included, ends the group the same way within 20 seconds, with nothing
   printed. A small supervisor process in its own session does this. Killing
   only that supervisor with `SIGKILL` leaves the launcher running.
+- **A launcher that exits** takes its group with it: a process it left behind
+  there, even one that closed its output streams, gets SIGTERM, the same 20
+  seconds and SIGKILL before the launch is reported. A process that moved to
+  another process group or session is out of reach.
 - **Other verbs** that launch a fleet job get the same cleanup of the
   launcher; how they report an interrupt is unchanged.
 

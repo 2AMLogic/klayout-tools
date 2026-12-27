@@ -3358,6 +3358,7 @@ class _BatchFleetRun:
         return "interrupted by client before this shard finished"
 
 
+@launch_process.stop_scope()
 def _run_batch_fleet(
     *,
     corner_points: list[CornerPoint],
@@ -3463,7 +3464,7 @@ def _run_batch_fleet(
         _signal_handlers_install(prev_handlers, _raise_client_interrupted)
     try:
         corners, engine_version, environment = _run_sharded(
-            shard_runner=fleet.run_shard_points,
+            shard_runner=launch_process.scoped(fleet.run_shard_points),
             corner_points=corner_points,
             hosts=hosts,
             measurements_spec=measurements_spec,
