@@ -366,13 +366,15 @@ from .sky130_offgrid import (  # noqa: F401
     OFFGRID_UNCHECKED_LAYERS,
     offgrid_rules,
 )
-from .sky130_tap import apply as apply_well_tap_rule
+from .sky130_resistor import apply as apply_resistor_rules
+from .sky130_tap import LATCHUP_MARKER_NAMES, apply_well_tap_rule
 from .sky130_unmodeled import UNMODELED_RULES, native_output_id  # noqa: F401
 
 DRC_RULE_SOURCES = (
     "sky130_cuts",
     "sky130_inductor",
     "sky130_offgrid",
+    "sky130_resistor",
     "sky130_unmodeled",
     "sky130_tap",
 )
@@ -520,9 +522,8 @@ DECK: list[DrcRule] = [
         check="space",
         threshold_dbu=210,  # 0.21 um
         # sky130A_mr.drc rule "poly.2": poly.not(areaid_ce).space(0.21,
-        # euclidian) -> "poly.2 : min. poly spacing : 0.21um". The deck is
-        # areaid-marker-blind (MARKER_BLIND_LAYERS), so the 0.21 um general
-        # value is applied everywhere, including inside areaid:core where the
+        # euclidian) -> "poly.2 : min. poly spacing : 0.21um". This spacing
+        # check applies the 0.21 um general value inside areaid:core, where the
         # runset relaxes it to poly.3's 0.16 um (listed in UNMODELED_RULES).
         scope="poly",  # sky130.lydrc "poly.*" rule-id family (#566)
         provenance=_sky130_provenance(_MR_DRC_PATH, "poly.2"),
@@ -1462,9 +1463,8 @@ DECK: list[DrcRule] = [
         provenance=_sky130_provenance(_MR_DRC_PATH, "m5.7"),
     ),
     # capm (met3 MiM-cap top plate) rule coverage (issue #776). capm.3's
-    # commented-out compound variant and capm.2b/capm.2b_a/capm.11 (each
-    # defined on a compound boolean layer expression) are not modelled --
-    # see the module docstring's own #776 note.
+    # commented-out compound variant and capm.2b/capm.2b_a/capm.11 (compound
+    # boolean layers) are not modelled -- see the docstring's #776 note.
     DrcRule(
         id="capm.width.1",
         description="minimum capm (met3 MiM-cap top plate) width",
@@ -1497,8 +1497,7 @@ DECK: list[DrcRule] = [
         # sky130A_mr.drc rule "capm.3": m3.enclosing(capm, 0.14, euclidian)
         # -> "capm.3 : min. m3 enclosure of capm : 0.14um"
         # (the source deck's own commented-out compound variant,
-        # `capm.and(m3).enclosing(m3, 0.14, euclidian)`, is not the shipped
-        # rule and is not transcribed here.)
+        # `capm.and(m3).enclosing(m3, 0.14, euclidian)`, is not transcribed.)
         scope="capm",  # sky130A_mr.drc "capm.*" rule-id family (#566)
     ),
     DrcRule(
@@ -1521,14 +1520,12 @@ DECK: list[DrcRule] = [
         threshold_dbu=140,  # 0.14 um
         # sky130A_mr.drc rule "capm.5": capm.separation(via3, 0.14, euclidian)
         # -> "capm.5 : min. capm spacing to via3 : 0.14um"
-        # (unlike this deck's other enclosing/space rules, this transcribes
-        # exactly: the source rule is a plain, uncompounded two-layer check.)
+        # The distinct via2-under-met3 check (capm.8) remains unmodeled.
         scope="capm",  # sky130A_mr.drc "capm.*" rule-id family (#566)
     ),
     # capm2 (met4 MiM-cap top plate, official rule-id prefix "cap2m") rule
     # coverage (issue #776), mirroring the capm rule shapes just above.
-    # cap2m.3's compound variant and cap2m.2b/cap2m.2b_a/cap2m.11 are not
-    # modelled -- same reasons as capm's own compound-expression siblings.
+    # cap2m.3's compound variant and cap2m.2b/cap2m.2b_a/cap2m.11: as capm's above.
     DrcRule(
         id="capm2.width.1",
         description="minimum capm2 (met4 MiM-cap top plate) width",
@@ -1561,9 +1558,8 @@ DECK: list[DrcRule] = [
         # sky130A_mr.drc rule "cap2m.3_a": m4.enclosing(cap2m, 0.14, euclidian)
         # -> "cap2m.3_a : min. m4 enclosure of cap2m : 0.14um"
         # (the source deck's own compound variant, "cap2m.3" --
-        # `cap2m.and(m4).enclosing(m4, 0.14, euclidian)` -- is not
-        # transcribed here; same choice as capm.3/met3.enclosing.capm.1
-        # above.)
+        # `cap2m.and(m4).enclosing(m4, 0.14, euclidian)`, is not transcribed;
+        # same choice as capm.3/met3.enclosing.capm.1 above.)
         scope="cap2m",  # sky130A_mr.drc "cap2m.*" rule-id family (#566)
     ),
     DrcRule(
@@ -1669,26 +1665,24 @@ DECK: list[DrcRule] = [
         # `rdl` (74/20), `uhvi` (74/22) and `vhvi` (74/21) terms of
         # `hvmarker` are NOT modelled (a single `other_layer`): a well
         # inside one of those markers but touching hvi would be flagged.
-        # Those layers are not drawn by this curated deck, and a well
-        # touching hvi while sitting in another marker is not a layout this
-        # deck's PDK-cell inputs produce. The margin half (`threshold_dbu`)
-        # is 0 because the runset checks containment only.
+        # Those layers are not drawn by this deck, and a well touching hvi
+        # inside another marker is not a layout its PDK-cell inputs produce.
+        # The margin half (`threshold_dbu`) is 0: the runset checks containment only.
         scope="nwell",  # sky130A_mr.drc "nwell.*" rule-id family (#566)
         provenance=_sky130_provenance(_MR_DRC_PATH, "nwell.9"),
     ),
 ]
 
-# Manufacturing-grid / corner-angle rules live in `sky130_offgrid` (pure move,
-# file-size ceiling; issue #2642).
+# The OFFGRID group lives in `sky130_offgrid` (pure move, size ceiling; #2642).
 DECK += offgrid_rules(_sky130_provenance)
 apply_well_tap_rule(DECK, _sky130_provenance)  # difftap.10, issue #9037
 apply_adjacent_cut_rules(DECK, _sky130_provenance)  # li.5/licon.7/m1.5, #10366
+apply_resistor_rules(DECK, _sky130_provenance)  # rpm.3/.7, issue #10367
 
 
-# (layer, datatype) -> "name.purpose" string, from sky130.lyt's layer-map,
-# used only to render violations[].layer as e.g. "poly.drawing" instead of
-# the bare "66/20" fallback.
+# sky130.lyt layer-map names for violations, `klt layers` and `klt deck rules`.
 LAYER_NAMES: dict[tuple[int, int], str] = {
+    **LATCHUP_MARKER_NAMES,  # areaid.ld/.sf/.sl/.sr/.ed (issue #10385)
     (64, 20): "nwell.drawing",
     (65, 20): "diff.drawing",
     (65, 44): "tap.drawing",
@@ -1710,18 +1704,16 @@ LAYER_NAMES: dict[tuple[int, int], str] = {
     (72, 20): "met5.drawing",
     (89, 44): "capm.drawing",
     (97, 44): "capm2.drawing",
-    # High-voltage identification marker (issue #1369) -- see the
-    # `UNMODELED_VOLTAGE_MARKERS`/`EXTRACTION_DECK.mos_flavours` notes below
-    # for the layer/datatype provenance and what this deck now models with it.
+    # High-voltage identification marker (issue #1369) -- provenance and what
+    # this deck models with it: `UNMODELED_VOLTAGE_MARKERS`, `mos_flavours` below.
     (75, 20): "hvi.drawing",
     # Layers this deck first reads for the OFFGRID grid/angle group (issue
     # #2642, see `_OFFGRID_ROWS` above). Names are `sky130.lyt`'s own
-    # layer-map entries wherever it carries one -- note three that differ
-    # from the source DRC script's variable name (`vpp` is
-    # `capacitor.drawing`, `mf` is `target.drawing`, `pwell_rs` is
-    # `pwell.res`) -- and `<source variable>.drawing` for the three the
-    # sky130A layer-map does not name at all (`pwbm`, `pwde`, `uhvi`),
-    # which would otherwise render as a bare "19/44".
+    # layer-map entries wherever it carries one -- three differ from the
+    # source DRC script's variable name (`vpp` is `capacitor.drawing`, `mf`
+    # is `target.drawing`, `pwell_rs` is `pwell.res`) -- and `<source
+    # variable>.drawing` for the three sky130A's layer-map does not name at
+    # all (`pwbm`, `pwde`, `uhvi`), which would render as a bare "19/44".
     (64, 18): "dnwell.drawing",
     (19, 44): "pwbm.drawing",
     (124, 20): "pwde.drawing",
@@ -1742,6 +1734,7 @@ LAYER_NAMES: dict[tuple[int, int], str] = {
     (74, 21): "vhvi.drawing",
     (74, 22): "uhvi.drawing",
     (64, 13): "pwell.res",
+    (66, 13): "poly.res",
     (81, 125): "areaid.rfdiode",
 }
 
@@ -1790,17 +1783,15 @@ LAYER_NAMES: dict[tuple[int, int], str] = {
 # 0.15um column here, which is why registering this marker still produces
 # `klt drc`'s `voltage_domain_warnings` diagnostic (issue #552) even though
 # the *extraction*-side binding gap is now closed.
-#: Process area-marker layers (``areaid.*``) whose rule-switching this deck
-#: does not model (issue #3815): apart from the cut rules that subtract the
-#: marker themselves (``mcon.width.1`` and the ``li.5`` / ``licon.7`` /
-#: ``m1.5`` ``enclosing_adjacent`` rules), the deck evaluates every rule
-#: uniformly, so a marker such as ``areaid.ce`` (81/2) -- which the foundry
-#: runsets use to narrow or relax rules inside/outside the marked area --
-#: changes nothing else here. ``klt drc`` lists those present in the stream as
-#: ``coverage.marker_blind_layers_in_stream`` and ``klt deck rules`` as
-#: ``marker_blind_layers``, so identical results with and without the marker
-#: are not misread as marker-aware behaviour.
-MARKER_BLIND_LAYERS: tuple[tuple[int, int], ...] = ((81, 2),)
+#: Area markers whose foundry rules have incomplete coverage (issues #3815, #10385).
+#: The five latch-up / ESD markers in :mod:`.sky130_tap` affect no curated rule.
+#: The core marker ``areaid.ce`` (81/2) excludes core contacts from the three
+#: adjacent-enclosure rules (li.5, licon.7, m1.5) and from the non-ring mcon
+#: size check (mcon.width.1). Other core rules, such as the relaxed
+#: poly spacing, are unmodeled. ``klt deck rules`` lists these layers in
+#: ``marker_blind_layers``. DRC lists the subset present in the selected layout
+#: in ``coverage.marker_blind_layers_in_stream``.
+MARKER_BLIND_LAYERS: tuple[tuple[int, int], ...] = ((81, 2), *LATCHUP_MARKER_NAMES)
 
 UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
     (75, 20): (

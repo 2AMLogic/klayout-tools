@@ -19,7 +19,9 @@ from __future__ import annotations
 import klayout.db as kdb
 import pytest
 
+from klayout_tools import drc
 from klayout_tools.decks import get_deck
+from klayout_tools.decks.history import deck_rules
 from klayout_tools.decks.rules import DrcRule
 from klayout_tools.decks.sky130 import (
     _OFFGRID_ROWS,
@@ -28,10 +30,7 @@ from klayout_tools.decks.sky130 import (
 )
 from klayout_tools.decks.sky130_cuts import INSIDE_EN_UHVI, OUTSIDE_EN_UHVI
 from klayout_tools.decks.sky130_unmodeled import _NATIVE_OUTPUT_ID_STEMS
-from klayout_tools.drc import (
-    INAPPLICABLE_REASON_EMPTY_CHECKED_REGION as _EMPTY_REGION,
-)
-from klayout_tools.drc import DrcError, _run_grid_check, run_drc
+from klayout_tools.drc import DrcError, _run_grid_check, list_deck_rules, run_drc
 
 
 def _write(path, shapes, dbu: float = 0.001) -> str:
@@ -54,6 +53,117 @@ def _met1_wire(right_dbu: int) -> dict:
     enough and spaced far enough to trip no other sky130 met1 rule, so the
     only thing the fixture varies is whether its vertices are on-grid."""
     return {(68, 20): [kdb.Box(0, 0, right_dbu, 300)]}
+
+
+def _chamfer(cut_x=1000):
+    return kdb.Polygon(
+        [
+            kdb.Point(0, 0),
+            kdb.Point(4000, 0),
+            kdb.Point(4000, 3000),
+            kdb.Point(4000 - cut_x, 4000),
+            kdb.Point(0, 4000),
+        ]
+    )
+
+
+def _orientation_rule(step):
+    return DrcRule(
+        id="metal.direction",
+        description="Allowed metal edge directions",
+        layer=(68, 20),
+        check="edge_orientation",
+        threshold_dbu=0,
+        orientation_step_deg=step,
+    )
+
+
+@pytest.mark.parametrize("step", [45, 90])
+def test_edge_orientation_reports_merged_boundary_segments(tmp_path, monkeypatch, step):
+    rule = _orientation_rule(step)
+    monkeypatch.setattr("klayout_tools.drc.get_deck", lambda name: [rule])
+    # Only the chamfer and the chamfered hole can contribute markers.
+    # The shared diagonal is inside the square formed by the triangles.
+    shared = [kdb.Point(0, 0), kdb.Point(4000, 4000)]
+    plate = kdb.Polygon(kdb.Box(9500, -500, 14500, 4500))
+    plate.insert_hole(list(_chamfer(2000).moved(10000, 0).each_point_hull()))
+    path = _write(
+        tmp_path / "edges.gds",
+        {
+            rule.layer: [
+                kdb.Box(-6500, 0, -5000, 1500),
+                kdb.Polygon([*shared, kdb.Point(0, 4000)]),
+                kdb.Polygon([*shared, kdb.Point(4000, 0)]),
+                _chamfer().moved(5000, 0),
+                plate,
+            ]
+        },
+    )
+
+    report = run_drc(path, "sky130")
+    expected = [[[12000, 4000], [14000, 3000]]]
+    if step == 90:
+        expected.insert(0, [[8000, 4000], [9000, 3000]])
+    assert report["rule_counts"] == {rule.id: len(expected)}
+    assert sorted(sorted(v["polygon"]) for v in report["violations"]) == expected
+    assert {v["check"] for v in report["violations"]} == {"edge_orientation"}
+
+
+def test_edge_orientation_clips_an_edge_covered_by_an_overlapping_box():
+    region = kdb.Region(_chamfer())
+    region.insert(kdb.Box(2500, 3500, 4000, 4000))
+    region.merged_semantics = False  # Supply the two original polygons.
+    (marker,) = drc._run_edge_orientation_check(region, _orientation_rule(90))
+    assert {marker.first.p1, marker.first.p2} == {
+        kdb.Point(3500, 3500),
+        kdb.Point(4000, 3000),
+    }
+
+
+@pytest.mark.parametrize("step", [45, 90])
+def test_edge_orientation_preserves_narrow_tip(tmp_path, monkeypatch, step):
+    rule = _orientation_rule(step)
+    monkeypatch.setattr("klayout_tools.drc.get_deck", lambda name: [rule])
+    # The sides meet at the tip but are only one database unit apart at the base.
+    outline = [
+        (0, 0),
+        (4000, 0),
+        (4000, 1000),
+        (2000, 1000),
+        (3340, 2829),
+        (1999, 1000),
+        (0, 1000),
+    ]
+    polygon = kdb.Polygon([kdb.Point(x, y) for x, y in outline])
+    path = _write(tmp_path / "tip.gds", {rule.layer: [polygon]})
+
+    report = run_drc(path, "sky130")
+    assert sorted(sorted(v["polygon"]) for v in report["violations"]) == [
+        [[1999, 1000], [3340, 2829]],
+        [[2000, 1000], [3340, 2829]],
+    ]
+
+
+def test_edge_orientation_catalog_reports_a_step_in_degrees(monkeypatch):
+    step = 45
+    rule = _orientation_rule(step)
+    monkeypatch.setattr("klayout_tools.decks.get_deck", lambda name: [rule])
+    monkeypatch.setattr("klayout_tools.drc.get_deck", lambda name: [rule])
+    (row,) = deck_rules("sky130")["rules"]
+    assert row["limits"] == {"orientation_step_deg": step}
+    assert row["value_um"] is row["value_dbu"] is None
+    assert list_deck_rules("sky130")["rules"][0]["threshold_um"] is None
+
+
+@pytest.mark.parametrize("step", [None, 30, "90"])
+def test_edge_orientation_rejects_invalid_step(tmp_path, monkeypatch, step):
+    rule = _orientation_rule(step)
+    monkeypatch.setattr("klayout_tools.drc.get_deck", lambda name: [rule])
+    path = _write(tmp_path / "bad_step.gds", _met1_wire(1500))
+    with pytest.raises(
+        DrcError, match=rf"metal\.direction.*orientation_step_deg.*got {step!r}$"
+    ):
+        run_drc(path, "sky130")
 
 
 def test_offgrid_vertex_on_met1_is_flagged(tmp_path):
@@ -377,88 +487,3 @@ def test_mim_top_plate_stays_unchecked_as_the_source_block_leaves_it(tmp_path):
         for rule in get_deck("sky130")
         if rule.layer == (89, 44) and rule.check in ("ongrid", "angle")
     ]
-
-
-# --- diff/tap `x.2` / `x.2c` split by `areaid_en & uhvi` (issue #10366) ------
-
-_AREAID_EN, _UHVI = (81, 57), (74, 22)
-# Two 45-degree corners: legal at a 45-degree limit, two findings at 90.
-_WEDGE = kdb.Polygon([kdb.Point(0, 0), kdb.Point(2000, 0), kdb.Point(2000, 2000)])
-# One 30-degree corner (under both limits) and one 60-degree corner.
-_SLIVER = kdb.Polygon([kdb.Point(0, 0), kdb.Point(2000, 0), kdb.Point(2000, 1155)])
-_MARKER = kdb.Box(-1000, -1000, 4000, 4000)
-
-
-def _angle_counts(tmp_path, shapes) -> tuple[dict, dict]:
-    report = run_drc(_write(tmp_path / "corner.gds", shapes), "sky130")
-    counts = {k: v for k, v in report["rule_counts"].items() if ".angle." in k}
-    return counts, report["coverage"]
-
-
-@pytest.mark.parametrize(("stem", "layer"), [("diff", (65, 20)), ("tap", (65, 44))])
-def test_diff_tap_corner_under_90_degrees_is_flagged_outside_the_marker(
-    tmp_path, stem, layer
-):
-    """The reported gap: a 45-degree diff/tap corner with neither marker drawn
-    passed the 45-degree floor the deck applied everywhere. `x.2` is 90
-    degrees there, so both corners of the wedge are findings, as in
-    `sky130A_mr.drc` (`diff_angle`/`tap_angle`: 2 on the same layout)."""
-    counts, coverage = _angle_counts(tmp_path, {layer: [_WEDGE]})
-
-    assert counts == {f"{stem}.angle.1": 2}
-    assert {"id": f"{stem}.angle.2", "reason": _EMPTY_REGION} in coverage[
-        "inapplicable"
-    ]
-
-
-@pytest.mark.parametrize(("stem", "layer"), [("diff", (65, 20)), ("tap", (65, 44))])
-def test_diff_tap_keep_the_45_degree_limit_inside_areaid_en_and_uhvi(
-    tmp_path, stem, layer
-):
-    """Inside `areaid_en & uhvi` the limit stays `x.2c`'s 45 degrees: the
-    wedge is legal and only a sharper corner is a finding. 90 degrees is not
-    applied there -- the outside rule's checked region is empty."""
-    marked = {_AREAID_EN: [_MARKER], _UHVI: [_MARKER]}
-
-    counts, coverage = _angle_counts(tmp_path, {layer: [_WEDGE], **marked})
-    assert counts == {}
-    assert f"{stem}.angle.2" in coverage["rules_checked"]
-    assert {"id": f"{stem}.angle.1", "reason": _EMPTY_REGION} in coverage[
-        "inapplicable"
-    ]
-
-    counts, _ = _angle_counts(tmp_path, {layer: [_SLIVER], **marked})
-    assert counts == {f"{stem}.angle.2": 1}
-
-
-@pytest.mark.parametrize("marker", [_AREAID_EN, _UHVI])
-def test_one_marker_alone_does_not_relax_the_diff_tap_limit(tmp_path, marker):
-    """The 45-degree scope is the *intersection* of the two markers, so
-    either one drawn alone leaves the geometry under the 90-degree limit."""
-    counts, _ = _angle_counts(tmp_path, {(65, 44): [_WEDGE], marker: [_MARKER]})
-
-    assert counts == {"tap.angle.1": 2}
-
-
-def test_corner_angle_limit_does_not_select_a_45_degree_chamfer(tmp_path):
-    """Recorded limit of the primitive (#10366): `with_angle` bounds the
-    interior corner angle, and an octagon's corners are 135 degrees, so its
-    45-degree *edges* are not findings at a 90-degree limit -- here or in the
-    PDK runsets. Magic rejects such an edge; that is not modelled."""
-    octagon = kdb.Polygon(
-        [
-            kdb.Point(500, 0),
-            kdb.Point(1500, 0),
-            kdb.Point(2000, 500),
-            kdb.Point(2000, 1500),
-            kdb.Point(1500, 2000),
-            kdb.Point(500, 2000),
-            kdb.Point(0, 1500),
-            kdb.Point(0, 500),
-        ]
-    )
-
-    counts, coverage = _angle_counts(tmp_path, {(65, 44): [octagon]})
-
-    assert counts == {}
-    assert "tap.angle.1" in coverage["rules_checked"]

@@ -12,10 +12,11 @@ docs/cli/yield.md#building-the-native-extension for the input/output schema
 and install/build options.
 
 positional arguments:
-  samples path to a `klt sim --format json` Monte Carlo report, or a sample-set document ({'measurements': [{'name', 'samples', 'limits'}, ...]}) -- auto-detected; see docs/cli/yield.md
+  samples path to a `klt sim --format json` Monte Carlo report, or a sample-set document ({'measurements': [{'name', 'samples', 'limits'}, ...]}) -- auto-detected; see docs/cli/yield.md. Required unless --check is given
 
 options:
   -h, --help show this help message and exit
+  --check REPORT instead of analysing, re-verify a finished 'klt yield --format json' report (REPORT): re-hash the samples file and --limits file it names and compare each with the sha256 digest it recorded (issue #10807). No statistics run, so no native extension, PDK or network; nothing is written. A relative recorded path resolves from the working directory. Exit 0 match, 3 drifted (an input edited or missing, or a report written before the digests existed), 1 unreadable report. See docs/cli/yield.md, '--check'
   --limits LIMITS path to a spec-limits file supplying (or overriding) each measurement's min/max/target_yield, plus optional run-level confidence/target_ci_halfwidth/min_samples defaults. Required when the sample document carries no limits of its own
   --confidence CONFIDENCE two-sided confidence level for every reported interval, strictly between 0 and 1 (default: 0.95). A value of 1 admits no finite interval and is rejected
   --target-ci-halfwidth TARGET_CI_HALFWIDTH half-width, in absolute yield, the sample-size verdict is measured against (default: 0.01, i.e. +/-1 percentage point)

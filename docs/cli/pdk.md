@@ -603,6 +603,79 @@ Resolves one install/variant.
 | `ambiguous_roots` | array | Later candidate roots in the search order that **also** hold a variant of the resolved name (issue #2564) — `[{"root", "resolved_via"}]`, in search order, one entry per distinct install (identified by its variant directory itself, issues #10153 and #10161). `[]` for the common single-install case, and always `[]` when `--pdk-root` pinned the root (the search is disabled). See below. |
 | `alternative_variants` | array | Additive (issue #3814): sorted names of the *other* variants in the chosen root when no variant was selected (no `--pdk`, no `$PDK`) and the first variant was taken as the default. `[]` when a variant was pinned or the root holds only one. See below. |
 | `compatibility` | object | Additive (issue #2759): whether the install's version identity matches the one a klt technology package declares. See "Package compatibility" below. |
+| `portable_paths` | boolean | Present only under `--portable-paths` (issue #11261), always `true`: the paths above were rewritten to the committable forms below. See "Committable paths". |
+
+### Committable paths (`--portable-paths`, issue #11261)
+
+By default the report names the producing host's directories: `root`, every
+`assets.*` entry and each `broken_symlinks[].path` are absolute, so a report
+saved as the PDK stamp of an evidence bundle fails `klt env-provenance
+lint-envelope` (exit `3`) and cannot be committed as it stands. The
+opt-in `--portable-paths` — the flag `klt drc`, `klt lvs` and `klt
+place-and-route` already honour — rewrites the returned report only:
+
+```bash
+$ klt pdk find --pdk sky130A --portable-paths --format json > pdk-stamp.json
+$ klt env-provenance lint-envelope pdk-stamp.json && echo committable
+```
+
+```json
+{
+  "root": "$PDK_ROOT",
+  "variant": "sky130A",
+  "resolved_via": "search root: ~/.ciel",
+  "assets": {
+    "ngspice": "$PDK_ROOT/sky130A/libs.tech/ngspice",
+    "magic": null,
+    "...": "..."
+  },
+  "broken_symlinks": [
+    {"asset": "xschem", "path": "$PDK_ROOT/sky130A/libs.tech/xschem/sg13_hv_pmos.sym"}
+  ],
+  "ambiguous_roots": [
+    {"root": "~/.volare", "resolved_via": "search root: ~/.volare"}
+  ],
+  "portable_paths": true
+}
+```
+
+| Field | Portable form |
+| ----- | ------------- |
+| `root` | `$PDK_ROOT` |
+| `assets.*` | `$PDK_ROOT/<relative>` for targets inside the store, `~/...` for external targets under `$HOME`, and `null` for other external or missing assets |
+| `broken_symlinks[].path` | The dangling link's own location, using the same rules for its containing directory |
+| `ambiguous_roots[].root` | `~/...` under `$HOME`, else `null`: another install's root, which `$PDK_ROOT` does not place; its `resolved_via` still names the search step |
+| `resolved_via` (top level and per `ambiguous_roots[]` entry) | Unchanged, unless its search root is spelled as an absolute path: then `~/...` under `$HOME`, else the step alone (`search root`) |
+
+On a `ciel` store, `<root>/sky130A` links into
+`<root>/ciel/sky130/versions/<rev>/sky130A`. Both directories are inside
+the store, so `assets.ngspice` keeps the short spelling
+`$PDK_ROOT/sky130A/libs.tech/ngspice`. If `libs.tech/xschem` links to
+`$HOME/shared/xschem` outside the store, `assets.xschem` reads
+`~/shared/xschem`. A target outside both the store and home gives `null`.
+
+Nothing else changes: the identity fields (`variant`, `version`, `commit`,
+`install`, `store_layout`, `compatibility`, `version_expectation`) are
+carried as is, `schema_version` stays `1`, exit codes and `--expect-version`
+behave the same, and `--format text` prints the same portable values (a
+`null` shadowed root as `-`). The report gains `portable_paths: true` and
+passes `klt env-provenance lint-envelope` with an empty allow-list.
+
+**Expanding `$PDK_ROOT`.** A reader expands each token against the root they
+resolve the same variant to: `$PDK_ROOT` when set, else the install `klt pdk
+find` resolves for the variant the token's path names. That is
+`klayout_tools._report_verify.resolve_committed_path`, the rule `klt drc
+--check` / `klt lvs --check` apply to their own tokens; a reader who already
+holds the root only needs
+`klayout_tools.pdk_root_token.expand_pdk_root_token(value, root)`. On the
+shell, `eval "$(klt pdk env --pdk sky130A)"` exports the absolute `PDK_ROOT`
+of the same install, and `$PDK_ROOT/<relative>` is then the asset's
+directory.
+
+**`klt pdk env` keeps absolute paths.** It exists for `eval`, so its two
+`export` lines and its JSON payload are always the expanded host paths and it
+takes no `--portable-paths`. `pdk list`, `pdk check` and the other `pdk`
+subcommands are unchanged too.
 
 ### Package compatibility (`compatibility`, issue #2759)
 
@@ -1023,6 +1096,11 @@ frozen exception** to the "text is unstable" rule. Specifically:
 
 Use `--format json` when you want the full asset map for scripting; use the
 default text form only for `eval`.
+
+`env` takes no `--portable-paths`: both of its forms carry the expanded host
+paths on purpose, since a shell cannot `eval` `$PDK_ROOT`. For a committable
+report of the same install, run
+[`klt pdk find --portable-paths`](#committable-paths---portable-paths-issue-11261).
 
 ## `klt pdk check`
 
@@ -1609,14 +1687,18 @@ pdk: gf180mcuD
 status: ok
 model_lib: /usr/share/pdk/gf180mcuD/libs.tech/ngspice/sm141064.ngspice
 
-corner    complete  families
---------  --------  ------------------------------------------------------------------------------
-typical   yes       mos=typical bjt=typical diode=typical resistor=typical mim_cap=typical mos_cap=typical
-ff        yes       mos=skewed bjt=param diode=param resistor=param mim_cap=param mos_cap=param
-ss        yes       mos=skewed bjt=param diode=param resistor=param mim_cap=param mos_cap=param
-fs        no        mos=skewed bjt=- diode=- resistor=- mim_cap=- mos_cap=-
-sf        no        mos=skewed bjt=- diode=- resistor=- mim_cap=- mos_cap=-
+corner   complete  families
+-------  --------  ----------------------------------------------------------------------------------------------------------
+typical       yes  mos=typical bjt=typical diode=typical resistor=typical mim_cap=typical mos_cap=typical
+ff            yes  mos=03v3:skewed,06v0:param,06v0_nvt:param bjt=param diode=param resistor=param mim_cap=param mos_cap=param
+ss            yes  mos=03v3:skewed,06v0:param,06v0_nvt:param bjt=param diode=param resistor=param mim_cap=param mos_cap=param
+fs             no  mos=03v3:skewed,06v0:param,06v0_nvt:param bjt=- diode=- resistor=- mim_cap=- mos_cap=-
+sf             no  mos=03v3:skewed,06v0:param,06v0_nvt:param bjt=- diode=- resistor=- mim_cap=- mos_cap=-
 ```
+
+The table lists each flavour's skew when flavours in a family differ. A dash
+beside a flavour means the corner omits it. When the flavours agree or the
+family has no per-flavour data, the table shows the family-level skew.
 
 ```json
 {
@@ -2082,7 +2164,7 @@ successful "this PDK ships no PyCell library", not an error.
 
 ### The `reason` string: missing dependency vs. empty vendored directory
 
-`unavailable[].reason` distinguishes three causes, rather than reporting every
+`unavailable[].reason` distinguishes four causes, rather than reporting every
 failure with the same generic import-error text:
 
 - **A genuinely missing third-party dependency** (issue #1535,
@@ -2112,8 +2194,21 @@ failure with the same generic import-error text:
   `sys.path` before importing the package that needs it (no manual step
   required once it is populated) — this reason only fires when that
   directory is still missing or empty afterward.
+- **A package that reads `USER` when it is imported, with no `USER` set and
+  no account entry for the process's uid** (issue #10500) — open_pdks
+  gf180mcu's `klayout_api_cells`, whose eFuse module evaluates
+  `os.environ["USER"]` at module scope: `"KeyError: 'USER' -- the package
+  reads the USER environment variable when it is imported, USER is unset, and
+  no account name could be looked up for this process to supply one; set USER
+  to the local service account name and retry"`. The fix is the one it names.
+  This is the fallback: when `USER` is unset, klt supplies the process's
+  account name (Python's `getpass.getuser()`) while each vendor package loads
+  and removes it again afterwards, so a service or CI environment loads the
+  library as a login shell does. The reason appears only where that lookup
+  fails, such as a container running under a uid with no passwd entry. A
+  `USER` the caller sets is passed through unchanged.
 
-Both of the latter two cases have the same fix, distinct from the
+The second and third cases have the same fix, distinct from the
 missing-dependency case: re-fetch the PDK with its submodules initialized
 (`git submodule update --init --recursive`, or use a checksum-verified clone
 script like [`scripts/fetch-ihp-sg13g2.sh`](../../pdks/README.md) rather than

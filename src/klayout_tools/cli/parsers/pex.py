@@ -180,6 +180,22 @@ def add_pex_parser(
         ),
     )
     pex_parser.add_argument(
+        "--bind-pins-by-name",
+        dest="bind_pins_by_name",
+        action="store_true",
+        default=False,
+        help=(
+            "bind the DUT's ports by name (case-insensitive) instead of by "
+            "position (issue #11157): each extracted leg simulates a copy of "
+            "its netlist whose top .SUBCKT header lists the schematic's "
+            "ports in the schematic's order, so one testbench written in "
+            "that order drives both legs. A parasitic substrate reference "
+            "port (vsubs) the schematic does not declare is tied to node 0; "
+            "any other port on one side only is an error (error.code "
+            "pin_name_mismatch). Reported as port_binding. Off by default."
+        ),
+    )
+    pex_parser.add_argument(
         "--flatten-schematic",
         dest="flatten_schematic",
         action="store_true",
@@ -264,7 +280,11 @@ def add_pex_parser(
             "the reference sets that the extracted cards do not, and "
             "device_delta (issue #9409), naming per shared model the shared "
             "parameter values the two netlists disagree on; status and "
-            "the exit code are unchanged by any of them. Off by default."
+            "the exit code are unchanged by any of them. Without -o the "
+            "netlist goes to <outdir>/<layout-stem>_pex.spice (default: "
+            ".klt/pex/ beside <layout>), never to the <layout>.spice a "
+            "committed klt extract netlist occupies (issue #10369). Off by "
+            "default."
         ),
     )
     add_pex_digital_in_place_args(pex_parser)
@@ -286,7 +306,11 @@ def add_pex_parser(
         default=None,
         help=(
             "path to write the extracted SPICE netlist "
-            "(default: <layout> with its extension replaced by .spice)"
+            "(default: <layout> with its extension replaced by .spice). "
+            "With --extract-only and no -o that default would overwrite a "
+            "committed `klt extract` netlist beside the layout, so the "
+            "extraction-only netlist is written to "
+            "<outdir>/<layout-stem>_pex.spice instead (issue #10369)"
         ),
     )
     pex_parser.add_argument(
@@ -320,7 +344,9 @@ def add_pex_parser(
             "override where this command writes its own generated "
             "artifacts (the extracted-side testbench body/request copies, "
             "and each `klt sim` call's own `options.keep_artifacts` "
-            "output, namespaced per testbench and per side) -- default: a "
+            "output, namespaced per testbench and per side), plus the "
+            "netlist an --extract-only run writes when -o is omitted "
+            "(<layout-stem>_pex.spice) -- default: a "
             "`.klt/pex/` directory next to <layout>"
         ),
     )

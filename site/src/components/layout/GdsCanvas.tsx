@@ -70,6 +70,26 @@ function formatMicrons(valueDbu: number, dbuMicrons: number): string {
   return microns >= 100 ? microns.toFixed(0) : microns.toFixed(2);
 }
 
+function srgbLuminance(hex: string): number {
+  const clean = hex.replace(/^#/, "");
+  if (clean.length !== 6) return 1;
+  const toLinear = (offset: number) => {
+    const c = parseInt(clean.slice(offset, offset + 2), 16) / 255;
+    return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * toLinear(0) + 0.7152 * toLinear(2) + 0.0722 * toLinear(4);
+}
+
+/**
+ * Ensures GDS text labels remain crisp and legible over the dark `#0b0e13`
+ * canvas and overlapping polygon fills: lifts low-luminance PDK `.lyp` frame
+ * colors (designed for white KLayout backgrounds, such as sky130 `li1.label`)
+ * to high-contrast `#c6cdd6`.
+ */
+export function legibleLabelFill(frameHex: string): string {
+  return srgbLuminance(frameHex) < 0.42 ? "#c6cdd6" : frameHex;
+}
+
 /**
  * Draws one frame. Kept as a free function (not a hook) so it can be reasoned
  * about — and exercised — independently of React's render cycle.
@@ -86,7 +106,7 @@ export function drawLayout(
 ): void {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, cssWidth, cssHeight);
-  ctx.fillStyle = "#0b0d12";
+  ctx.fillStyle = "#0b0e13";
   ctx.fillRect(0, 0, cssWidth, cssHeight);
 
   const visibleShapes = data.layers
@@ -150,16 +170,20 @@ export function drawLayout(
 
   if (drawTexts) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.font = "11px ui-monospace, monospace";
+    ctx.font = "600 11px ui-monospace, monospace";
     ctx.textBaseline = "middle";
+    ctx.lineJoin = "round";
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = "#0b0e13";
     for (const layer of data.layers) {
       if (!visible.has(layer.key) || layer.texts.length === 0) continue;
       const style = styles.get(layer.key);
       if (!style) continue;
-      ctx.fillStyle = style.frame;
+      ctx.fillStyle = legibleLabelFill(style.frame);
       for (const label of layer.texts) {
         const [x, y] = worldToScreen(view, label.x, label.y);
         if (x < -50 || y < -20 || x > cssWidth + 50 || y > cssHeight + 20) continue;
+        ctx.strokeText(label.text, x + 3, y);
         ctx.fillText(label.text, x + 3, y);
       }
     }
@@ -406,21 +430,21 @@ export default function GdsCanvas({
           <button
             type="button"
             onClick={() => zoomBy(ZOOM_STEP)}
-            className="rounded-lg border border-border bg-panel px-[0.7rem] py-[0.3rem] font-mono text-[0.8rem] text-fog hover:border-cyan focus-visible:border-cyan focus-visible:outline-none"
+            className="rounded-[3px] border border-border bg-panel px-[0.7rem] py-[0.3rem] font-mono text-[0.78rem] text-fog hover:border-cyan focus-visible:border-cyan focus-visible:outline-none"
           >
             Zoom in
           </button>
           <button
             type="button"
             onClick={() => zoomBy(1 / ZOOM_STEP)}
-            className="rounded-lg border border-border bg-panel px-[0.7rem] py-[0.3rem] font-mono text-[0.8rem] text-fog hover:border-cyan focus-visible:border-cyan focus-visible:outline-none"
+            className="rounded-[3px] border border-border bg-panel px-[0.7rem] py-[0.3rem] font-mono text-[0.78rem] text-fog hover:border-cyan focus-visible:border-cyan focus-visible:outline-none"
           >
             Zoom out
           </button>
           <button
             type="button"
             onClick={resetView}
-            className="rounded-lg border border-border bg-panel px-[0.7rem] py-[0.3rem] font-mono text-[0.8rem] text-fog hover:border-cyan focus-visible:border-cyan focus-visible:outline-none"
+            className="rounded-[3px] border border-border bg-panel px-[0.7rem] py-[0.3rem] font-mono text-[0.78rem] text-fog hover:border-cyan focus-visible:border-cyan focus-visible:outline-none"
           >
             Fit
           </button>
@@ -429,7 +453,7 @@ export default function GdsCanvas({
               aria-label="PDK layer palette"
               value={pdkOverride}
               onChange={(e) => setPdkOverride(e.target.value as PdkFamily | "fallback" | "auto")}
-              className="rounded-lg border border-border bg-panel px-2 py-[0.3rem] font-mono text-[0.75rem] text-cyan focus-visible:border-cyan focus-visible:outline-none"
+              className="rounded-[3px] border border-border bg-panel px-2 py-[0.3rem] font-mono text-[0.75rem] text-cyan focus-visible:border-cyan focus-visible:outline-none"
             >
               <option value="auto">
                 Auto palette ({autoDetectedPdk ? PDK_FAMILY_LABELS[autoDetectedPdk] : "Golden-angle"})
@@ -451,7 +475,7 @@ export default function GdsCanvas({
         <div
           ref={containerRef}
           data-testid="gds-canvas-surface"
-          className={`min-h-0 flex-1 cursor-grab touch-none overflow-hidden rounded-lg border border-border bg-night active:cursor-grabbing ${compact ? "min-h-[16rem]" : ""}`}
+          className={`min-h-0 flex-1 cursor-grab touch-none overflow-hidden rounded-[3px] border border-border bg-night active:cursor-grabbing ${compact ? "min-h-[16rem]" : ""}`}
           onWheel={handleWheel}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
@@ -473,7 +497,7 @@ export default function GdsCanvas({
       <div
         data-testid="gds-canvas-layers"
         aria-label="Layer visibility"
-        className={`flex shrink-0 flex-col gap-1 overflow-y-auto rounded-lg border border-border bg-panel p-2 ${compact ? "w-[10.5rem] max-sm:max-h-36 max-sm:w-full" : "w-[13rem]"}`}
+        className={`flex shrink-0 flex-col gap-1 overflow-y-auto rounded-[3px] border border-border bg-panel p-2 ${compact ? "w-[10.5rem] max-sm:max-h-36 max-sm:w-full" : "w-[13rem]"}`}
       >
         <div className="flex gap-2 pb-1">
           <button
@@ -506,7 +530,7 @@ export default function GdsCanvas({
               <span
                 aria-hidden="true"
                 className="inline-block h-3 w-3 shrink-0 rounded-[2px] border border-border"
-                style={{ backgroundColor: style?.fill ?? "#888" }}
+                style={{ backgroundColor: style?.fill ?? "#8d97a5" }}
               />
               <span className="truncate" title={`${style?.name ?? layer.key} (${layer.key})`}>
                 {style?.name ?? layer.key}

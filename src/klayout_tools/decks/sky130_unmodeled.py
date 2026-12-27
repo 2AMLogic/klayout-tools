@@ -41,8 +41,8 @@ def native_output_id(stem: str, suffix: str, fallback: str) -> str:
 #: deck gives only ongrid/angle rules. A layout can be ``klt drc --deck
 #: sky130`` clean yet fail the foundry runset on exactly these, so
 #: ``coverage.unmodeled_rules`` lists them rather than let a clean verdict read
-#: as full coverage. The open ``sky130A_mr.drc`` defines no latch-up or ESD
-#: rules, so there is no id to list for those (see ``docs/cli/drc.md``).
+#: as full coverage. See ``sky130_tap.LATCHUP_NOTES`` for the published W11
+#: enclosure and the remaining latch-up and ESD source gaps.
 #: Remove an id here when its rule is added.
 _CORE_UNMODELED_RULES: tuple[str, ...] = (
     # Sorted (tests/test_drc_sky130_spacing.py enforces it), so per-group
@@ -79,6 +79,12 @@ _CORE_UNMODELED_RULES: tuple[str, ...] = (
     #   copper-flow-only slotting (m*.11, m4.15), cell-restricted m1.4a/_a,
     #   floating-metal m*.x, via-without-metal m*.via*/m*.*_a/_b, large-metal
     #   m3.3cd, and mf/nsm/pwres/rfdiode/rpm width/spacing/enclosure checks.
+    # - capm.8: the legacy lydrc checks via1 below a met2 plate. For the met3
+    #   stack, Magic checks via2 spacing and forbids overlap, including a cut
+    #   fully under capm. A facing-edge separation alone misses that case.
+    # - rpm.3 and rpm.7 are transcribed (decks/sky130_resistor.py,
+    #   issue #10367); poly.9, licon.1b/c and hvnwell.8 stay here for the
+    #   operand, edge-length and net capabilities that module records.
     "MR_li.WID.4",
     "MR_licon.SP.1",
     "MR_lvtn.OVL.2",
@@ -264,11 +270,9 @@ _CORE_UNMODELED_RULES: tuple[str, ...] = (
     "rfdiode.2",
     "rpm.10",
     "rpm.2",
-    "rpm.3",
     "rpm.4",
     "rpm.5",
     "rpm.6",
-    "rpm.7",
     "rpm.8",
     "rpm.9",
     "thkox.1",
@@ -448,7 +452,8 @@ _HV_WELL_UNMODELED_RULES: tuple[str, ...] = (
 )
 
 UNMODELED_RULES: tuple[str, ...] = tuple(
-    sorted(_CORE_UNMODELED_RULES + _HV_WELL_UNMODELED_RULES)
+    # W11 periphery table, hvntm row 7. Neither open KLayout runset emits this id.
+    sorted(_CORE_UNMODELED_RULES + _HV_WELL_UNMODELED_RULES + ("hvntm.7",))
 )
 
 

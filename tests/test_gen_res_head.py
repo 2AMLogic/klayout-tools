@@ -188,7 +188,9 @@ def _assert_mask_grid(gds, layer, *, merged_count=None):
     assert layout.dbu == 0.001
     assert drawn.grid_check(5, 5).is_empty(), layer
     if merged_count is not None:
-        assert drawn.merged().count() == merged_count
+        merged = drawn.merged()
+        assert merged.count() == merged_count, layer
+        assert merged.space_check(10).is_empty(), layer
 
 
 @pytest.mark.parametrize(
@@ -252,6 +254,58 @@ def test_sky130_precision_masks_on_grid_at_odd_grid_spacing(tmp_path, pdk_root, 
     )
     for layer in ((86, 20), (94, 20), (95, 20)):
         _assert_mask_grid(output, layer, merged_count=1)
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"num": 3, "width_um": 0.35, "length_um": 5, "spacing_um": 0.445},
+        {
+            "num": 2,
+            "rows": 2,
+            "width_um": 0.69,
+            "length_um": 5.005,
+            "spacing_um": 0.435,
+        },
+    ],
+    ids=["one-row", "two-rows"],
+)
+def test_sky130_xhigh_masks_on_grid_without_a_urpm_ongrid_rule(
+    tmp_path, pdk_root, params
+):
+    """Issue #10431: neither the curated deck nor ``sky130A_mr.drc`` grid-checks
+    urpm, so its facing edges used to be rounded to the dbu one by one and left
+    a 1 nm gap. ``dummy: 2`` puts dummy boundaries in the merged mask too."""
+    import klayout.db as kdb
+
+    output, _ = _gen_sky130_res(tmp_path, pdk_root, "xhigh", {"dummy": 2, **params})
+    for layer in ((79, 20), (94, 20), (95, 20)):  # urpm, psdm, npc
+        _assert_mask_grid(output, layer, merged_count=1)
+    # The mask grew, not the bar pitch: poly keeps the requested spacing.
+    boxes, dbu = _drawn_boxes_dbu(output, (66, 20))
+    bars = [bar.bbox() for bar in kdb.Region(boxes).merged().each()]
+    assert len(bars) == params["num"] + 4  # two dummies at each end
+    rows = {b.bottom for b in bars}
+    assert len(rows) == params.get("rows", 1)
+    for row in rows:
+        spans = sorted((b.left, b.right) for b in bars if b.bottom == row)
+        assert len(spans) > 1
+        for (_, right), (left, _) in pairwise(spans):
+            assert left - right == round(params["spacing_um"] / dbu)
+
+
+def test_every_whole_unit_mask_resolves_a_manufacturing_grid():
+    """Issue #10431: a mask that must merge across the column gap always has a
+    grid to round outward to, declared by the curated deck or not."""
+    from klayout_tools.gen_res_head import (
+        _PDK_RES_FLAVOR_MASK_ENCLOSURE_UM,
+        _res_mask_grid_um,
+    )
+
+    for family, masks in _PDK_RES_FLAVOR_MASK_ENCLOSURE_UM.items():
+        for pair in masks:
+            assert _res_mask_grid_um(family, pair) == 0.005, (family, pair)
+    assert _res_mask_grid_um("sky130", None) == 0.0  # an unused mask slot
 
 
 @pytest.mark.parametrize(

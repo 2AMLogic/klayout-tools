@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.sta_register_nets import without_register_net_lookup
 from helpers.subprocess_fakes import patch_openroad_run
 from klayout_tools import post_route_sta
 from klayout_tools.post_route_sta import run_sta
@@ -204,9 +205,8 @@ def test_violating_endpoint_lines_query_each_distinct_group_once_per_side():
 def test_capture_used_the_shipped_tcl():
     """Fixture drift guard: the capture must come from the Tcl this module
     emits today (the ask-11 block is the knob-10 request)."""
-    assert _VIOLATING_ENDPOINT_CAPTURES[
-        "violating_endpoints_tcl_ask_11"
-    ] == post_route_sta._violating_endpoint_lines(10)
+    emitted = without_register_net_lookup(post_route_sta._violating_endpoint_lines(10))
+    assert _VIOLATING_ENDPOINT_CAPTURES["violating_endpoints_tcl_ask_11"] == emitted
 
 
 # -- run_sta integration ---------------------------------------------------- #

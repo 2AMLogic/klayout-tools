@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 
+import klayout.db as kdb
 import pytest
 
 from helpers.rescale_fixture import (
@@ -109,6 +110,38 @@ def test_cli_lossy_rescale_is_an_error_envelope_without_an_output_file(
         "and no output is written"
     )
     assert not out_path.exists()
+
+
+def test_cli_refuses_a_box_grid_beyond_the_grid_check_limit(tmp_path, capsys):
+    fixture, out_path = tmp_path / "box.gds", tmp_path / "rescaled.gds"
+    layout = kdb.Layout()
+    layout.dbu = SOURCE_DBU
+    top = layout.create_cell("TOP")
+    top.shapes(layout.layer(1, 0)).insert(kdb.Box(0, 0, 100, 100))
+    layout.write(str(fixture))
+    out_path.write_bytes(b"existing output")
+    factor = 2**31
+
+    exit_code = main(
+        [
+            "rescale",
+            str(fixture),
+            "--dbu",
+            str(SOURCE_DBU * factor),
+            "-o",
+            str(out_path),
+            "--format",
+            "json",
+        ]
+    )
+
+    assert exit_code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    error = json.loads(captured.err)["error"]
+    assert error["command"] == "rescale"
+    assert f"factor {factor} exceeds the maximum grid spacing" in error["message"]
+    assert out_path.read_bytes() == b"existing output"
 
 
 @pytest.mark.parametrize(

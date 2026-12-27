@@ -30,19 +30,11 @@ The instance scan that follows (:func:`klayout_tools.sim_mismatch_gate.gate_netl
 then needs no knowledge of files: it walks one text, and its ``.subckt``
 tracking spans the spliced content exactly as ngspice's does.
 
-A file reference that is kept cannot stay relative. The flattened text is
-written to a gated copy in a temporary directory, and ngspice looks a relative
-reference up in the working directory, then the deck's directory, then the
-directories of the files that include the carrying file, and only then beside
-the carrying file itself (measured on ngspice 46 and 47). Left relative in the
-copy, a spliced fragment's reference would name nothing (``Could not find
-library file``) or a same-named file elsewhere. Each kept reference whose file
-exists beside the file that carries it is therefore pinned to that file's
-absolute path. ``klt sim`` runs ngspice in the corner directory, which holds
-only files klt generates, so the pin names the file ngspice would have found
-for that line before the splice (in an ungated run, a same-named file elsewhere
-in the lookup order can win: issue #10229). Which file-naming forms are pinned,
-and which are left as written, is enumerated at :func:`pin_file_references`.
+The flattened copy lives in a scratch directory. The closure walk records
+the original target of each include and library reference in ngspice read
+order. The gate pins retained references and relocates dependencies that
+would otherwise load different files. Control-block ``source`` commands
+keep their carrying-file pin.
 
 A pin is a path on this host. A ``remote``/``batch`` job gets the gated copy,
 and the stager ships only a pinned ``.include``/``.inc`` with nothing after its
@@ -61,14 +53,12 @@ from ._spice_text import strip_spice_inline_comment
 from .sim_mismatch_gate import GateError
 from .sim_netlist_includes import (
     _NETLIST_INCLUDE_RE,
-    _split_include_target,
-    absolutize_relative_include,
+    _ClosureWalk,
+    _Reference,
 )
+from .sim_pdk_include_search import check_pdk_include_search
 
 _MIB = 1024 * 1024
-
-#: One argument of a directive: quoted with either quote, or bare.
-_TOKEN_RE = re.compile(r"\"[^\"]*\"|'[^']*'|[^\s\"']+")
 
 #: A ``+`` continuation of the previous card.
 _CONTINUATION_RE = re.compile(r"^\s*\+")
@@ -90,7 +80,11 @@ class _Budget:
 
 
 def flatten(
-    netlist_path: str, *, roots: Sequence[str] = (), offhost: bool = False
+    netlist_path: str,
+    *,
+    roots: Sequence[str] = (),
+    offhost: bool = False,
+    destination: str | None = None,
 ) -> tuple[str, list[str]]:
     """``(text, files)``: ``netlist_path`` as the gate reads it, and the
     files that text came from -- the netlist first, then each spliced file
@@ -107,7 +101,25 @@ def flatten(
     """
     files: list[str] = []
     budget = _Budget(offhost)
-    text = _flatten_file(netlist_path, tuple(roots), frozenset(), budget, files)
+    client_root = sim_staging.client_pdk_root()
+    owned_roots = (*roots, client_root)
+    if destination is not None:
+        check_pdk_include_search(netlist_path, roots, client_root)
+
+    def worker_owned(path: str) -> bool:
+        return any(root and sim_staging._is_under(path, root) for root in owned_roots)
+
+    read_budget = _Budget(offhost)
+
+    def read_dependency(path: str) -> str:
+        _charge(path, read_budget)
+        return _read(path)
+
+    walk = _ClosureWalk(netlist_path, skip=worker_owned, read_file=read_dependency)
+    libs = walk.read(netlist_path, _read(netlist_path), strict=destination is not None)
+    walk.resolve_libs(libs, strict=destination is not None)
+    placed = walk.write_dependencies(*os.path.split(destination)) if destination else {}
+    text = _flatten_file(netlist_path, walk, placed, frozenset(), budget, files)
     return text, files
 
 
@@ -116,26 +128,16 @@ def _read(path: str) -> str:
         return handle.read()
 
 
-def _splice_target(line: str, *, origin: str, roots: Sequence[str]) -> str | None:
-    """The absolute path an ``.include``/``.inc`` line on ``origin`` names and
-    this host may read, or ``None`` for any other line, a directive the
-    executing host resolves, or a target that is not a readable file."""
-    match = _NETLIST_INCLUDE_RE.match(line)
-    if match is None:
+def _splice_target(line: str, ref: _Reference | None, walk: _ClosureWalk) -> str | None:
+    if ref is None or "$" in ref.spelling or not _NETLIST_INCLUDE_RE.match(line):
         return None
-    _quote, target = _split_include_target(match)
-    resolved = sim_staging.resolve_include_target(target, origin=origin, roots=roots)
-    if resolved is None or not os.path.isfile(resolved):
-        return None
-    pdk_root = sim_staging.client_pdk_root()
-    if pdk_root is not None and sim_staging._is_under(resolved, pdk_root):
-        return None
-    return resolved
+    return ref.hit if os.path.realpath(ref.hit) in walk.sources else None
 
 
 def _flatten_file(
     path: str,
-    roots: Sequence[str],
+    walk: _ClosureWalk,
+    placed: dict[str, str],
     active: frozenset[str],
     budget: _Budget,
     files: list[str],
@@ -143,12 +145,14 @@ def _flatten_file(
     if path not in files:
         files.append(path)
     real = os.path.realpath(path)
-    # Where this file's own relative includes resolve (the stager's rule).
+    # Control-block source commands retain the original carrying directory.
     base = os.path.dirname(os.path.abspath(path))
     out: list[str] = []
     in_subckt = 0
     in_control = False
-    lines = _read(path).split("\n")
+    source = walk.sources[real]
+    refs = {ref.card_index: ref for ref in source.refs}
+    lines = source.lines
     index = 0
     while index < len(lines):
         line = lines[index]
@@ -161,15 +165,14 @@ def _flatten_file(
             in_subckt += 1
         elif low.startswith(".ends"):
             in_subckt = max(0, in_subckt - 1)
-        target = (
-            None
-            if in_control or in_subckt
-            else _splice_target(line, origin=path, roots=roots)
-        )
-        if target is None or os.path.realpath(target) in active:
+        ref = refs.get(index)
+        target = None if in_control or in_subckt else _splice_target(line, ref, walk)
+        if target is None or os.path.realpath(target) in active | {real}:
             end = _card_end(lines, index)
             card = lines[index:end]
-            pinned = pin_file_references(card, base, in_control=in_control)
+            pinned = pin_file_references(
+                card, base, in_control=in_control, ref=ref, placed=placed
+            )
             if budget.offhost and pinned != card and not _stager_ships(pinned):
                 raise GateError(_unshippable(path, index + 1, card))
             out.extend(pinned)
@@ -178,17 +181,15 @@ def _flatten_file(
         index += 1
         _charge(target, budget)
         out.extend(
-            _flatten_file(target, roots, active | {real}, budget, files).split("\n")
+            _flatten_file(target, walk, placed, active | {real}, budget, files).split(
+                "\n"
+            )
         )
     return "\n".join(out)
 
 
 def _stager_ships(card: Sequence[str]) -> bool:
-    """Whether the off-host stager uploads the target of this pinned card: an
-    ``.include``/``.inc`` with nothing after the target. It reads a trailing
-    ``$`` comment as part of an environment-variable target and passes the line
-    through. Its ``.lib`` handling ships no file, and it does not read
-    ``source`` at all."""
+    """The off-host gate accepts a simple pinned include directive."""
     match = _NETLIST_INCLUDE_RE.match(card[0])
     return match is not None and not match.group("tail").strip()
 
@@ -218,10 +219,16 @@ def _card_end(lines: Sequence[str], index: int) -> int:
     return end
 
 
-def pin_file_references(card: list[str], base: str, *, in_control: bool) -> list[str]:
+def pin_file_references(
+    card: list[str],
+    base: str,
+    *,
+    in_control: bool,
+    ref: _Reference | None,
+    placed: dict[str, str],
+) -> list[str]:
     """``card`` (one line, or a ``.lib`` line with its ``+`` continuations)
-    with each relative file reference that names a file beside its carrying
-    file (``base``) pinned to that file's absolute path.
+    with its resolved target pinned for a gate running outside the source tree.
 
     Every netlist form that names a file, and what the gated copy does with it
     (resolution measured on ngspice 46 with the reference in an included
@@ -257,34 +264,15 @@ def pin_file_references(card: list[str], base: str, *, in_control: bool) -> list
     any other (off-host, such a ``.lib`` or ``source`` is refused with the
     rest: write the absolute path).
     """
-    head = absolutize_relative_include(card[0], base)
+    if ref is not None and (
+        _NETLIST_INCLUDE_RE.match(card[0]) or not any(c.isspace() for c in ref.hit)
+    ):
+        pinned = card.copy()
+        pinned[ref.index - ref.card_index] = ref.relocated(placed)
+        return pinned
     if in_control:
-        head = _pin_source(head, base)
-    if sim_staging._LIB_RE.match(head) is not None:
-        return _pin_lib([head, *card[1:]], base)
-    return [head, *card[1:]]
-
-
-def _pin_lib(card: list[str], base: str) -> list[str]:
-    """The ``.lib`` card with a two-argument form's file pinned; a section
-    definition, or any other argument count, unchanged."""
-    spans: list[tuple[int, int, int]] = []
-    for row, line in enumerate(card):
-        code = strip_spice_inline_comment(line)
-        if row == 0:
-            start = len(code) - len(code.lstrip()) + len(".lib")
-        else:
-            start = code.index("+") + 1
-        spans.extend((row, m.start(), m.end()) for m in _TOKEN_RE.finditer(code, start))
-    if len(spans) != 2:
-        return card
-    row, start, end = spans[0]
-    pinned = _pinned(card[row][start:end], base)
-    if pinned is None:
-        return card
-    out = list(card)
-    out[row] = card[row][:start] + pinned + card[row][end:]
-    return out
+        return [_pin_source(card[0], base), *card[1:]]
+    return card
 
 
 def _pin_source(line: str, base: str) -> str:

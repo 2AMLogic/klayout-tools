@@ -542,37 +542,24 @@ fn classify_bars(
 }
 
 /// The one current-flow axis and `[lo, hi]` axial span shared by *every*
-/// conductor in `bars`, or `None` when they do not all share one. Each
-/// conductor's own span (its boxes are guaranteed co-axis/co-spanning by
-/// [`classify_bars`]) is represented by its first entry; `bars` being
-/// grouped by conductor, a conductor's later boxes are skipped.
+/// bundle conductor in `spans`, or `None` when they do not all share one.
+/// Each entry is one conductor's own `(axis, lo, hi)`: its first box's, which
+/// [`classify_bars`] guarantees every later box of that conductor matches.
+/// The first conductor's span is the reference the rest are compared to.
 ///
 /// No longer a precondition of the solve itself (see `classify_bars`), but
 /// still the precondition of the derived **transmission-line** quantities in
 /// `fullwave.rs` (characteristic impedance, propagation constant, port
 /// de-embedding), which are only meaningful for conductors running alongside
 /// each other over a common axial span.
-pub(crate) fn shared_axial_span(bars: &[(usize, &str, Bar)]) -> Option<(usize, f64, f64)> {
-    let mut span: Option<(usize, f64, f64)> = None;
-    let mut prev_index: Option<usize> = None;
-    for (conductor_index, _, bar) in bars {
-        if prev_index == Some(*conductor_index) {
-            continue;
-        }
-        prev_index = Some(*conductor_index);
-        match span {
-            None => span = Some((bar.axis, bar.axis_lo_um, bar.axis_hi_um)),
-            Some((axis, lo, hi)) => {
-                if bar.axis != axis
-                    || (bar.axis_lo_um - lo).abs() > EPS_UM
-                    || (bar.axis_hi_um - hi).abs() > EPS_UM
-                {
-                    return None;
-                }
-            }
+pub(crate) fn shared_axial_span(spans: &[(usize, f64, f64)]) -> Option<(usize, f64, f64)> {
+    let (&(axis, lo, hi), rest) = spans.split_first()?;
+    for &(other_axis, other_lo, other_hi) in rest {
+        if other_axis != axis || (other_lo - lo).abs() > EPS_UM || (other_hi - hi).abs() > EPS_UM {
+            return None;
         }
     }
-    span
+    Some((axis, lo, hi))
 }
 
 /// Map a bar-local `(axial, u, v)` coordinate triple back to request
@@ -883,61 +870,118 @@ pub(crate) fn subdivide_1d(lo: f64, hi: f64, panel_size: f64) -> Vec<(f64, f64)>
 // wire per conductor, refined only along its own axial direction, is this
 // MVP's tractable scope.
 
-/// One conductor's geometry as seen by the full-wave solve: its equivalent
-/// thin wire's centreline (start/end, um, in request `(x, y, z)`
-/// coordinates) and total cross-sectional area (um^2, used to derive an
-/// equivalent thin-wire radius `sqrt(area / pi)`).
+/// A parallel bundle's equivalent thin wire: its centreline (start/end, um,
+/// in request `(x, y, z)` coordinates) and total cross-sectional area (um^2,
+/// used to derive an equivalent thin-wire radius `sqrt(area / pi)`).
 ///
 /// Before issue #1842 this was a transverse-plane centroid only, valid
 /// because every conductor was guaranteed parallel and co-spanning. With
 /// that restriction relaxed, the retarded kernel needs each wire's full 3-D
 /// centreline.
 #[derive(Debug, Clone, Copy)]
-pub struct FullWaveConductorGeom {
+pub struct EquivalentWire {
     pub start_um: [f64; 3],
     pub end_um: [f64; 3],
     pub area_um2: f64,
 }
 
-/// The bar geometry the full-wave solve discretises every conductor into:
-/// each conductor's [`FullWaveConductorGeom`], in the same order as the
-/// request's `conductors`, plus the `[lo, hi]` axial span they all share
-/// **if** they share one.
+/// One conductor's geometry as seen by the full-wave solve: exactly one of
+/// the two shapes [`plan_conductor`] routes a conductor to.
+#[derive(Debug)]
+pub enum FullWaveConductorGeom {
+    /// A parallel bundle, combined into one equivalent straight wire.
+    Wire(EquivalentWire),
+    /// A series winding (issue #2730): the solve meshes the path's legs
+    /// individually, so it has no straight-wire reduction.
+    Winding(oriented_path::OrientedPath),
+}
+
+impl FullWaveConductorGeom {
+    /// A bundle's equivalent wire; `None` for a series winding. Only the
+    /// tests ask: the solve matches on the variant.
+    #[cfg(test)]
+    pub fn wire(&self) -> Option<&EquivalentWire> {
+        match self {
+            Self::Wire(wire) => Some(wire),
+            Self::Winding(_) => None,
+        }
+    }
+
+    /// A series winding's oriented path; `None` for a bundle's wire.
+    pub fn winding(&self) -> Option<&oriented_path::OrientedPath> {
+        match self {
+            Self::Winding(path) => Some(path),
+            Self::Wire(_) => None,
+        }
+    }
+}
+
+/// The geometry the full-wave solve discretises every conductor into: each
+/// conductor's [`FullWaveConductorGeom`], in the same order as the request's
+/// `conductors`, plus the `[lo, hi]` axial span they all share **if** they
+/// share one.
 ///
 /// `shared_axial_span` is `None` for cross-axis or axially-offset requests,
 /// and always for a request containing a series winding. The retarded
 /// impedance fill itself does not need it (issue #1842), but the derived
 /// transmission-line quantities and port de-embedding do -- see
 /// `fullwave::solve_full_wave_sweep`.
-///
-/// `windings[i]` is `Some` exactly when conductor `i` is a series winding
-/// (issue #2730): the solve then meshes the path's legs individually instead
-/// of the one equivalent straight wire `conductors[i]` describes (for a
-/// winding that entry only records the terminal-to-terminal chord and the
-/// volume-equivalent area, for diagnostics).
 pub struct FullWaveBarLayout {
     pub shared_axial_span: Option<(f64, f64)>,
     pub conductors: Vec<FullWaveConductorGeom>,
-    pub windings: Vec<Option<oriented_path::OrientedPath>>,
 }
 
-/// Classify every conductor's box(es) into the bar geometry the full-wave
+/// Combine one bundle's bars (in box order) into its equivalent thin wire:
+/// total cross-sectional area is the sum of each box's transverse rectangle
+/// area, and the transverse centroid is that same area-weighted average.
+/// Returns the bundle's own `(axis, lo, hi)` beside the wire.
+///
+/// `classify_bars` guarantees the boxes share one axis and axial span, so
+/// their box-local `(u, v)` transverse coordinates are comparable and one
+/// centreline is well-defined; the first box supplies the axis and span.
+/// Every box passed `classify_bar`'s non-zero-extent check and there is at
+/// least one, so the area dividing the centroid is strictly positive.
+fn equivalent_wire(bars: &[(usize, &str, Bar)]) -> ((usize, f64, f64), EquivalentWire) {
+    let (_, _, first) = bars
+        .first()
+        .expect("classify_bars rejects zero-box conductors");
+    let (axis, lo, hi) = (first.axis, first.axis_lo_um, first.axis_hi_um);
+    let mut area_um2 = 0.0_f64;
+    let mut weighted_centroid_um = [0.0_f64; 2];
+    for (_, _, bar) in bars {
+        let (u0, u1) = bar.transverse_um[0];
+        let (v0, v1) = bar.transverse_um[1];
+        let area = (u1 - u0) * (v1 - v0);
+        area_um2 += area;
+        weighted_centroid_um[0] += area * 0.5 * (u0 + u1);
+        weighted_centroid_um[1] += area * 0.5 * (v0 + v1);
+    }
+    let uc = weighted_centroid_um[0] / area_um2;
+    let vc = weighted_centroid_um[1] / area_um2;
+    let wire = EquivalentWire {
+        start_um: to_xyz_on_axis(axis, lo, uc, vc),
+        end_um: to_xyz_on_axis(axis, hi, uc, vc),
+        area_um2,
+    };
+    ((axis, lo, hi), wire)
+}
+
+/// Classify every conductor's box(es) into the geometry the full-wave
 /// retarded solve needs. Each conductor is routed by [`plan_conductor`] --
 /// the same adapter the static PEEC solve (`discretize_bars`) uses, so the
 /// two meshers cannot drift on topology routing, index attribution or
 /// rejection text: a parallel bundle goes through
 /// `classify_bars` (every box individually bar-shaped; a multi-box
 /// conductor's own boxes co-axis and co-spanning) and is combined into the
-/// single equivalent thin wire this module's docs describe -- total
-/// cross-sectional area is the sum of each box's transverse rectangle area,
-/// and the transverse centroid is that same area-weighted average, the
-/// natural generalisation of "one equivalent wire per conductor" from one
-/// box to several (e.g. a coax shield's wall segments combine into one
-/// effective shield wire); a connected non-branching mixed-axis chain is kept
-/// as its [`oriented_path::OrientedPath`] (issue #2730). The shared axis index
-/// itself is not part of [`FullWaveBarLayout`] -- unlike PEEC's `BarLayout`,
-/// `fullwave.rs` never needs to name it (its error messages only reference
-/// axial positions/distances, already axis-agnostic).
+/// single equivalent thin wire this module's docs describe
+/// ([`equivalent_wire`]), the natural generalisation of "one equivalent wire
+/// per conductor" from one box to several (e.g. a coax shield's wall segments
+/// combine into one effective shield wire); a connected non-branching
+/// mixed-axis chain is kept as its [`oriented_path::OrientedPath`] (issue
+/// #2730). The shared axis index itself is not part of [`FullWaveBarLayout`]
+/// -- unlike PEEC's `BarLayout`, `fullwave.rs` never needs to name it (its
+/// error messages only reference axial positions/distances, already
+/// axis-agnostic).
 pub fn classify_full_wave_bars(
     conductors: &[ConductorRequest],
 ) -> Result<FullWaveBarLayout, String> {
@@ -945,79 +989,31 @@ pub fn classify_full_wave_bars(
         return Err("at least one conductor is required".to_string());
     }
 
-    // Keep per-box bars in request and box order, and one winding slot per conductor.
-    let mut bars: Vec<(usize, &str, Bar)> = Vec::new();
-    let mut windings: Vec<Option<oriented_path::OrientedPath>> =
-        Vec::with_capacity(conductors.len());
+    // One geometry per conductor, in request order, and each bundle's own
+    // axis and axial span for the common-span check.
+    let mut geoms = Vec::with_capacity(conductors.len());
+    let mut bundle_spans = Vec::with_capacity(conductors.len());
     for (conductor_index, c) in conductors.iter().enumerate() {
-        match plan_conductor(conductor_index, c)? {
-            ConductorTopology::ParallelBundle(one) => {
-                bars.extend(one);
-                windings.push(None);
+        geoms.push(match plan_conductor(conductor_index, c)? {
+            ConductorTopology::ParallelBundle(bars) => {
+                let (span, wire) = equivalent_wire(&bars);
+                bundle_spans.push(span);
+                FullWaveConductorGeom::Wire(wire)
             }
-            ConductorTopology::OrientedPath(path) => windings.push(Some(path)),
-        }
+            ConductorTopology::OrientedPath(path) => FullWaveConductorGeom::Winding(path),
+        });
     }
-    let any_winding = windings.iter().any(Option::is_some);
-    let shared_axial_span = if any_winding {
+    // A winding has no axial span, so a request containing one has no common
+    // span however its bundles line up.
+    let shared_axial_span = if geoms.iter().any(|g| g.winding().is_some()) {
         None
     } else {
-        shared_axial_span(&bars).map(|(_axis, lo, hi)| (lo, hi))
+        shared_axial_span(&bundle_spans).map(|(_axis, lo, hi)| (lo, hi))
     };
-
-    // Per-conductor aggregation over the per-box bars. `classify_bars`
-    // guarantees a conductor's boxes share one axis and axial span, so their
-    // box-local `(u, v)` transverse coordinates are comparable and one
-    // equivalent-wire centreline per conductor is well-defined.
-    let mut area_um2 = vec![0.0_f64; conductors.len()];
-    let mut weighted_centroid_um = vec![[0.0_f64; 2]; conductors.len()];
-    let mut first_bar: Vec<Option<&Bar>> = vec![None; conductors.len()];
-    for (conductor_index, _, bar) in &bars {
-        if first_bar[*conductor_index].is_none() {
-            first_bar[*conductor_index] = Some(bar);
-        }
-        let (u0, u1) = bar.transverse_um[0];
-        let (v0, v1) = bar.transverse_um[1];
-        let area = (u1 - u0) * (v1 - v0);
-        area_um2[*conductor_index] += area;
-        weighted_centroid_um[*conductor_index][0] += area * 0.5 * (u0 + u1);
-        weighted_centroid_um[*conductor_index][1] += area * 0.5 * (v0 + v1);
-    }
-
-    // For a bundle conductor `area_um2[i]` is a sum of strictly-positive
-    // per-box areas (every box passed `classify_bar`'s non-zero-extent
-    // check), and it contributed at least one box (`classify_bars` rejects
-    // zero boxes) -- so this division is never by zero.
-    let geoms: Vec<FullWaveConductorGeom> = (0..conductors.len())
-        .map(|i| {
-            if let Some(path) = &windings[i] {
-                let length_um = path.total_length_um();
-                let volume_um3: f64 = path
-                    .segments
-                    .iter()
-                    .map(|s| s.length_um() * s.area_um2())
-                    .sum();
-                return FullWaveConductorGeom {
-                    start_um: path.start_terminal_um(),
-                    end_um: path.end_terminal_um(),
-                    area_um2: volume_um3 / length_um,
-                };
-            }
-            let bar = first_bar[i].expect("classify_bars rejects zero-box conductors");
-            let uc = weighted_centroid_um[i][0] / area_um2[i];
-            let vc = weighted_centroid_um[i][1] / area_um2[i];
-            FullWaveConductorGeom {
-                start_um: to_xyz_on_axis(bar.axis, bar.axis_lo_um, uc, vc),
-                end_um: to_xyz_on_axis(bar.axis, bar.axis_hi_um, uc, vc),
-                area_um2: area_um2[i],
-            }
-        })
-        .collect();
 
     Ok(FullWaveBarLayout {
         shared_axial_span,
         conductors: geoms,
-        windings,
     })
 }
 

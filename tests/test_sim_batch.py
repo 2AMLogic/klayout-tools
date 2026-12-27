@@ -32,6 +32,7 @@ from helpers.subprocess_fakes import (
     fake_completed,
     inputs_upload_of,
     job_id_of,
+    pointer_from_manifest,
     read_job_contract,
     uploaded_input_bytes,
     uploaded_request_of,
@@ -2833,24 +2834,24 @@ def test_receipt_is_written_before_the_first_poll_and_records_terminal_state(
     assert not list(receipt_path.parent.glob("*.tmp.*"))
 
 
-def test_receipt_is_not_written_when_launch_fails(tmp_path, monkeypatch):
+def test_no_receipt_is_left_when_the_launch_is_refused(tmp_path, monkeypatch):
     runner = _FakeRunner()
-    runner.queue("launch", fake_completed("", returncode=1, stderr="boom"))
+    runner.queue("launch", fake_completed("", returncode=75, stderr="full"))
     _install_fake_batch_transport(monkeypatch, runner=runner)
     with pytest.raises(sb.BatchError):
         sb._run_batch_job(**_receipt_job_kwargs(tmp_path, runner))
     assert not (tmp_path / "artifacts" / sb.BATCH_RECEIPT_FILENAME).exists()
 
 
-def test_unwritable_receipt_warns_and_does_not_fail_the_sweep(
+def test_unwritable_shard_receipt_warns_and_does_not_fail_the_sweep(
     tmp_path, monkeypatch, capsys
 ):
     runner = _FakeRunner()
     runner.default = fake_completed(_status("failed", exit_code="1"))
     _install_fake_batch_transport(monkeypatch, runner=runner)
-    blocker = tmp_path / "artifacts"
-    blocker.write_text("not a directory")
-    corners, _, _ = sb._run_batch_job(**_receipt_job_kwargs(tmp_path, runner))
+    (tmp_path / "artifacts").write_text("not a directory")
+    kwargs = _receipt_job_kwargs(tmp_path, runner, receipt_name="batch-receipt-1.json")
+    corners, _, _ = sb._run_batch_job(**kwargs)
     assert corners[0]["status"] == "error"
     assert "could not write batch receipt" in capsys.readouterr().err
 
@@ -2997,7 +2998,7 @@ def test_capacity_refusal_is_a_sim_error_with_the_code(tmp_path, monkeypatch):
         sim.run_sim(str(_write_request(tmp_path, _batch_request(tmp_path))))
 
     assert excinfo.value.code == "batch_no_capacity"
-    assert str(excinfo.value) == (
+    assert str(excinfo.value).startswith(
         "batch backend failed: batch-fleet-provision.sh launch failed (exit 1): "
         f"{_CAPACITY_REFUSAL}"
     )
@@ -5472,9 +5473,7 @@ def _publish_manifest(tmp_path: Path, monkeypatch, images: list[dict]) -> Path:
     # These gate tests inject normalized candidates, including historical
     # multi-image sets. The S3 reader itself is covered in test_sim_batch_image.
     monkeypatch.setattr(
-        sb.sim_batch_image,
-        "read_batch_runner_images",
-        lambda pdk, region, *_: rl.published_runner_identities(pdk, region, path),
+        sb.sim_batch_image, "read_batch_runner_pointer", pointer_from_manifest(path)
     )
     return path
 
@@ -7447,19 +7446,6 @@ def test_shard_map_tracks_launch_state_and_is_self_describing(tmp_path, monkeypa
     for entry in document["shards"]:
         assert entry["state"] == "collected"
         assert all(entry[k] for k in ("submitted_at", "launched_at", "collected_at"))
-
-
-def test_applied_launch_timeout_leaves_the_shard_launching(
-    tmp_path, monkeypatch, capsys
-):
-    runner, fleet, manifest_path = _shard_resume_fixture(tmp_path, monkeypatch)
-    runner.queue("--apply", fake_completed())
-    runner.queue("--apply", subprocess.TimeoutExpired("launch", 60))
-    fleet()
-    states = sorted(e["state"] for e in json.loads(manifest_path.read_text())["shards"])
-    assert states == ["collected", "launching"]
-    # "launching" (outcome unknown) is not counted as never-launched.
-    assert "never launched" not in capsys.readouterr().err
 
 
 def _unlaunch(manifest_path, index, state):

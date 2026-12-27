@@ -47,4 +47,14 @@ def add_version_parser(
             "separate names with commas. Exit 3 if any is missing"
         ),
     )
+    version_parser.add_argument(
+        "--require-option",
+        action="append",
+        metavar="QUERY",
+        help=(
+            "option this install must accept, as the command path followed by "
+            'the option, e.g. "artifact put --name-prefix"; repeat the flag. '
+            "Exit 3 if any is missing"
+        ),
+    )
     version_parser.set_defaults(func=version_cmd.run)

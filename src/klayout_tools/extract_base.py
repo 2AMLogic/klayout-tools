@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -167,58 +167,59 @@ def substrate_tie_mode(requested_ohms: float) -> str:
     return "hard" if requested_ohms == 0 else "shunt"
 
 
-#: Machine-readable declaration of what `--parasitics` does and does not
-#: model (issue #728, updated by #760). Most `C` cards `_inject_parasitics`
-#: emits hang off the deck's ground/substrate net; since issue #760 a net
-#: pair with vertical-overlap (crossover) coupling also gets a direct
-#: net-to-net `C` card between their hub nodes -- but nothing in the emitted
-#: netlist or JSON said what *was* and was not modelled before this field
-#: existed. This is a static description of the model itself (it does not
-#: vary net-to-net, deck-to-deck, or run-to-run), so it is a single
-#: module-level constant reused verbatim by both the `parasitics.model` JSON
-#: field (`run_extract`) and the written SPICE netlist's header comment
-#: (`_parasitic_model_header_comment`) -- one statement of the model's
-#: limits, not two that could drift apart. See "Parasitic model scope
-#: (`parasitics.model`)" in docs/cli/extract.md.
+#: Machine-readable declaration of what `--parasitics` does and does not model (issue
+#: #728, updated by #760 and #10571). Most `C` cards `_inject_parasitics` emits hang off
+#: the deck's ground/substrate net; since issue #760 a net pair with vertical-overlap
+#: (crossover) coupling also gets a direct net-to-net `C` card between their hub nodes
+#: -- but nothing in the emitted netlist or JSON said what *was* and was not modelled
+#: before this field existed. This is a static description of the model itself (it does
+#: not vary net-to-net, deck-to-deck, or run-to-run), so it is a single module-level
+#: constant reused verbatim by both the `parasitics.model` JSON field (`run_extract`)
+#: and the written SPICE netlist's header comment (`_parasitic_model_header_comment`) --
+#: one statement of the model's limits, not two that could drift apart. See "Parasitic
+#: model scope (`parasitics.model`)" in docs/cli/extract.md.
 PARASITIC_MODEL_SCOPE: dict[str, str] = {
     "capacitance": (
-        "net-to-ground for every net's own (non-coupled) area/perimeter, "
-        "plus net-to-net for the vertical-overlap coupling `coupling` "
-        "describes below -- a coupled net pair gets a direct capacitor "
-        "between their two hub nodes, not just capacitors to the deck's "
-        "ground/substrate net"
+        "net-to-ground for every net's own (non-coupled) area/perimeter, plus "
+        "net-to-net for the vertical-overlap coupling `coupling` describes below -- a "
+        "coupled net pair gets a direct capacitor between their two hub nodes, not "
+        "just capacitors to the deck's ground/substrate net"
     ),
     "coupling": (
-        "vertical overlap (crossover) unconditionally -- where one net's "
-        "conductor on an adjacent metal level sits directly over another "
-        "*distinct* net's conductor, that overlap area is charged between "
-        "the two nets instead of to ground (issue #760) -- plus lateral "
-        "(same-layer, sidewall) coupling, but only for a net pair naming "
-        "one of the caller's declared `--critical-net` nets (issue #976): "
-        "facing-edge length within that layer's own minimum-spacing "
-        "lookback is charged between the two nets, *additively* (not "
-        "deducted from either net's substrate fringe term, unlike the "
-        "vertical case -- a known simplification). Any same-layer pair "
-        "with neither side named `--critical-net`, and fringe shielding in "
-        "general, are still not modelled"
+        "vertical overlap (crossover) unconditionally -- where one net's conductor on "
+        "an adjacent metal level sits directly over another *distinct* net's "
+        "conductor, that overlap area is charged between the two nets instead of to "
+        "ground (issue #760) -- plus lateral (same-layer, sidewall) coupling, but only "
+        "for a net pair naming one of the caller's declared `--critical-net` nets "
+        "(issue #976): facing-edge length within that layer's own minimum-spacing "
+        "lookback is charged between the two nets, *additively* (not deducted from "
+        "either net's substrate fringe term, unlike the vertical case -- a known "
+        "simplification). Any same-layer pair with neither side named "
+        "`--critical-net`, and fringe shielding in general, are still not modelled"
     ),
     "resistance": (
-        "single lumped series resistance per net, distributed as a star "
-        "across that net's device terminals (issue #592) -- not a "
-        "per-segment, distributed RC ladder, *unless* `--distributed-rc` "
-        "names this net via `--critical-net` (issue #977, Epic #709 Phase "
-        "2b): then the net's terminals are ordered along their approximate "
-        "physical spread and its total R/C is broken into a chain of "
-        "per-segment resistors (segment length proportional to inter-"
-        "terminal distance) with a ground capacitor at each terminal node "
-        "(proportional to its adjacent segment length/2), instead of one "
-        "star hub -- still an approximation (terminal position is a "
-        "device-placement proxy, not true per-segment routing geometry), "
-        "but a strictly finer-grained one than the single-hub star"
+        "single lumped series resistance per net, counted from the sheet resistance of "
+        "the net's conductor fragments (poly and the metal stack) only -- contact and "
+        "via (cut) resistance is not part of the written star or ladder, although a "
+        "terminal's own contact or via stack sits in series with its leg: each net's "
+        "`cut_landings[]` lists the landings left out with the deck's per-cut ohms "
+        "(`null` where it curates none), `unlisted_cut_count` counts the net's other "
+        "cuts, and `--resistance-graph` prices the landings between conductor roles it "
+        "models into its terminal-pair matrix (issue #10571). The total is distributed "
+        "as a star across that net's device terminals (issue #592) -- not a "
+        "per-segment, distributed RC ladder, *unless* `--distributed-rc` names this "
+        "net via `--critical-net` (issue #977, Epic #709 Phase 2b): then the net's "
+        "terminals are ordered along their approximate physical spread and its total "
+        "R/C is broken into a chain of per-segment resistors (segment length "
+        "proportional to inter-terminal distance) with a ground capacitor at each "
+        "terminal node (proportional to its adjacent segment length/2), instead of one "
+        "star hub -- still an approximation (terminal position is a device-placement "
+        "proxy, not true per-segment routing geometry), but a strictly finer-grained "
+        "one than the single-hub star"
     ),
     "frequency": (
-        "quasi-static -- one frequency-independent R and C per net; no "
-        "skin effect, no distributed transmission-line behavior"
+        "quasi-static -- one frequency-independent R and C per net; no skin effect, no "
+        "distributed transmission-line behavior"
     ),
 }
 
@@ -261,8 +262,7 @@ def _parasitic_model_header_comment(
     the scope of.
     """
     lines = ["* parasitic model (--parasitics):"]
-    for key, value in PARASITIC_MODEL_SCOPE.items():
-        lines.append(f"* - {key}: {value}")
+    lines += [f"* - {key}: {value}" for key, value in PARASITIC_MODEL_SCOPE.items()]
     lines.append(_substrate_tie_header_line(substrate_tie_ohms))
     return "\n".join(lines)
 
@@ -285,16 +285,13 @@ def _build_metrics(
 ) -> dict[str, int | float]:
     """Assemble the additive ``metrics`` block (issue #1848)."""
     metrics: dict[str, int | float] = {
-        field_metric_name: result[field_name]
-        for field_name, field_metric_name in _METRIC_NAME_BY_FIELD.items()
+        metric: result[field] for field, metric in _METRIC_NAME_BY_FIELD.items()
     }
     if parasitics_report is not None:
         metrics.update(
             {
-                field_metric_name: parasitics_report[field_name]
-                for field_name, field_metric_name in (
-                    _PARASITICS_METRIC_NAME_BY_FIELD.items()
-                )
+                metric: parasitics_report[field]
+                for field, metric in _PARASITICS_METRIC_NAME_BY_FIELD.items()
             }
         )
     return metrics
@@ -461,6 +458,8 @@ class ExtractError(Exception):
     ``--backend batch`` path (:mod:`klayout_tools.extract_batch`), exactly as
     :class:`klayout_tools.netlist.NetlistError` carries them: ``code`` becomes
     the error envelope's ``error.code``, ``details`` is merged into it.
+    ``carried`` names the caller-supplied strings the message interpolates,
+    for the ``--format text`` error line to show as escapes (issue #10766).
     """
 
     def __init__(
@@ -469,11 +468,13 @@ class ExtractError(Exception):
         code: str | None = None,
         job_id: str | None = None,
         details: dict[str, Any] | None = None,
+        carried: Sequence[str] = (),
     ) -> None:
         super().__init__(*args)
         self.code = code
         self.job_id = job_id
         self.details = details
+        self.carried = tuple(carried)
 
 
 def instantiated_device_counts(circuit: Any) -> dict[str, int]:

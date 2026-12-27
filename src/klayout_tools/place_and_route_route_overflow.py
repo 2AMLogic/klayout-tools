@@ -7,7 +7,10 @@ boxes congestion regions are attributed to, and parses the report. Issue
 that exits nonzero leaves behind, exposed as ``PlaceAndRouteError.details``.
 Issue #10002 adds the fully-blocked-GCell diagnostic: the segments the global
 router assigned to GCells with no capacity on any signal routing layer, named
-per net and refused whichever way the engine exited.
+per net and refused whichever way the engine exited. Issue #10486 names the
+macro pin edge behind each of those nets and sums the overflow per edge.
+It also composes the floorplan stage's two macro probes (issues #10486 and
+#10922), for the stage script, the stage loop and the response's warnings.
 """
 
 from __future__ import annotations
@@ -16,14 +19,26 @@ import os
 from typing import Any
 
 from .place_and_route_base import PlaceAndRouteError
-from .place_and_route_macro_halo import merge_macro_margins
+from .place_and_route_layers import RouteLayerSettings
+from .place_and_route_macro_gaps import (
+    gap_probe_lines,
+    macro_gap_fields,
+    macro_gap_warnings,
+    net_macro_pins,
+    pin_net_path,
+)
+from .place_and_route_macro_halo import _macro_footprint, merge_macro_margins
+from .place_and_route_macro_pin_tracks import (
+    pin_track_fields,
+    pin_track_probe_lines,
+    pin_track_warnings,
+)
 from .place_and_route_reports import (
     build_congestion,
     parse_congestion_report_records,
     parse_global_route_congestion,
     rank_overflow_regions,
 )
-from .place_and_route_script import _macro_footprint
 
 #: Issue #6949: the region frame `overflow_by_region` always carries -- a
 #: group with no record reads as all-zero counters, never as a missing key.
@@ -45,6 +60,39 @@ BLOCKED_GCELL_CODE = "route_blocked_gcell_overflow"
 BLOCKED_GCELL_NETS_TOP_N = 20
 #: Nets the message names before pointing at the block for the rest.
 _BLOCKED_GCELL_NAMED = 5
+
+
+def floorplan_probes(
+    macros: list[dict[str, Any]],
+    route_layers: RouteLayerSettings | None,
+    cell_library: str,
+    library: dict[str, Any] | None,
+) -> list[str]:
+    """The macro probes appended to the floorplan script after its
+    checkpoint: pin tracks first (issue #10922), then pin gaps (issue
+    #10486). The gap probe empties the design, so the read-only one must run
+    before it. ``[]`` without macros."""
+    return [
+        *pin_track_probe_lines(macros),
+        *gap_probe_lines(macros, route_layers, cell_library, library),
+    ]
+
+
+def probe(stage: str, completed: Any, macros: list[dict[str, Any]]) -> dict[str, Any]:
+    """The floorplan stage entry's fields from both macro probes, pin tracks
+    then pin gaps; ``{}`` for every other stage. Each warns to stderr here;
+    the pin track one fails the stage when ``require_pins_on_track`` is set.
+    ``completed`` is duck-typed on ``stdout``."""
+    return {
+        **pin_track_fields(stage, completed, macros),
+        **macro_gap_fields(stage, completed),
+    }
+
+
+def probe_warnings(stages: list[dict[str, Any]]) -> list[str]:
+    """The response ``warnings`` slice of both probes, from the floorplan
+    stage entry a resumed run replays from its record."""
+    return [*pin_track_warnings(stages), *macro_gap_warnings(stages)]
 
 
 def congestion_report_path(output_dir: str, hdl_toplevel: str) -> str:
@@ -100,20 +148,62 @@ def overflow_by_region(records: list[dict[str, Any]]) -> dict[str, Any]:
     return groups
 
 
-def blocked_gcell_segments(records: list[dict[str, Any]]) -> dict[str, Any]:
+def _by_macro_edge(
+    blocked: list[dict[str, Any]], macro_pins: dict[str, list[dict[str, Any]]]
+) -> list[dict[str, Any]]:
+    """Blocked edges and their overflow per macro pin edge (issue #10486),
+    worst first. A record counts once for each distinct ``(instance, side)``
+    a net on it has a pin on, however many of its nets share that edge."""
+    edges: dict[tuple[str, str], dict[str, Any]] = {}
+    for record in blocked:
+        touched: dict[tuple[str, str], set[str]] = {}
+        for net in set(record["nets"]):
+            for pin in macro_pins.get(net, ()):
+                if pin["side"] is not None:
+                    touched.setdefault((pin["instance"], pin["side"]), set()).add(net)
+        for key, nets in touched.items():
+            entry = edges.setdefault(
+                key, {"nets": set(), "edge_count": 0, "overflow_sum": 0}
+            )
+            entry["nets"] |= nets
+            entry["edge_count"] += 1
+            entry["overflow_sum"] += record["overflow"]
+    return [
+        {
+            "instance": instance,
+            "side": side,
+            "net_count": len(entry["nets"]),
+            "edge_count": entry["edge_count"],
+            "overflow_sum": entry["overflow_sum"],
+        }
+        for (instance, side), entry in sorted(
+            edges.items(), key=lambda item: (-item[1]["overflow_sum"], item[0])
+        )
+    ]
+
+
+def blocked_gcell_segments(
+    records: list[dict[str, Any]],
+    macro_pins: dict[str, list[dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
     """Summarize directional edges with zero aggregate signal capacity.
 
     The pinned engine reports the aggregate as ``on Layer -`` (``layer=None``).
     A violation on a named layer cannot establish capacity on the other
     layers. Count each aggregate record once. For each named net, sum the
     overflow of the edges it uses, including overflow shared with other nets.
+
+    ``macro_pins`` (issue #10486) maps a net to the macro pins on it and the
+    footprint side each sits on. Each listed net then carries its
+    ``macro_pins``, and ``by_macro_edge`` aggregates every blocked record,
+    before the list is capped, by the pin edges of its nets. ``None`` -- no
+    pin record for this attempt -- leaves both ``null``.
     """
     nets: dict[str, dict[str, Any]] = {}
+    blocked = [r for r in records if r["capacity"] == 0 and r["layer"] is None]
     edge_count = 0
     overflow_sum = 0
-    for record in records:
-        if record["capacity"] != 0 or record["layer"] is not None:
-            continue
+    for record in blocked:
         edge_count += 1
         overflow_sum += record["overflow"]
         for net in set(record["nets"]):
@@ -143,9 +233,15 @@ def blocked_gcell_segments(records: list[dict[str, Any]]) -> dict[str, Any]:
                 "macros": {
                     where: sorted(names) for where, names in entry["macros"].items()
                 },
+                "macro_pins": (
+                    None if macro_pins is None else macro_pins.get(entry["net"], [])
+                ),
             }
             for entry in ranked[:BLOCKED_GCELL_NETS_TOP_N]
         ],
+        "by_macro_edge": (
+            None if macro_pins is None else _by_macro_edge(blocked, macro_pins)
+        ),
     }
 
 
@@ -162,16 +258,25 @@ def grt_overflow(
     )
     if records is None:
         return None
+    macro_pins = net_macro_pins(output_dir, hdl_toplevel, macros)
     return {
         "overflow_regions": rank_overflow_regions(records),
         "overflow_by_region": overflow_by_region(records),
-        "blocked_gcell_segments": blocked_gcell_segments(records),
+        "blocked_gcell_segments": blocked_gcell_segments(records, macro_pins),
+        "null_reasons": {} if macro_pins is not None else _NO_PIN_RECORD,
     }
 
 
 _NO_REPORT_REASON = (
     "the route exited before `global_route -congestion_report_file` wrote a report"
 )
+#: Issue #10486: why a macro-bearing attempt has no pin-edge attribution.
+_NO_PIN_RECORD = {
+    "global_route.blocked_gcell_segments.by_macro_edge": (
+        "the route stage wrote no macro pin net record before `global_route`; "
+        "`nets[].macro_pins` is null for the same reason"
+    )
+}
 
 
 def clear_congestion_report(
@@ -179,14 +284,16 @@ def clear_congestion_report(
 ) -> str | None:
     """Remove any pre-existing ``*_route_congestion.rpt`` before the route
     stage launches OpenROAD, so a leftover report in a reused output directory
-    can never be mistaken for this attempt's evidence (issue #6952)."""
+    can never be mistaken for this attempt's evidence (issue #6952). The
+    macro pin net record goes with it (issue #10486)."""
     if stage != "route":
         return None
     path = congestion_report_path(output_dir, hdl_toplevel)
-    try:
-        os.unlink(path)
-    except FileNotFoundError:
-        pass
+    for stale in (path, pin_net_path(output_dir, hdl_toplevel)):
+        try:
+            os.unlink(stale)
+        except FileNotFoundError:
+            pass
     return path
 
 
@@ -284,11 +391,18 @@ def blocked_gcell_hint(block: dict[str, Any]) -> str:
     if omitted:
         shown.append(f"{omitted} omitted from the detail list")
     named = "; ".join(shown) or "the engine named no nets"
+    # Issue #10486: the pin edges those nets leave from name the undersized gap.
+    pin_edges = "; ".join(
+        f"{edge['instance']}.{edge['side']} ({edge['net_count']} net(s), "
+        f"overflow {edge['overflow_sum']})"
+        for edge in (block.get("by_macro_edge") or [])[:_BLOCKED_GCELL_NAMED]
+    )
     return (
         f"{BLOCKED_GCELL_CODE}: {block['edge_count']} blocked edge(s), "
         f"{block['net_count']} named net(s). These edges have zero capacity on "
         f"every signal routing layer: {named}. "
-        "`route_allow_congestion` cannot waive it."
+        + (f"Their macro pins sit on {pin_edges}. " if pin_edges else "")
+        + "`route_allow_congestion` cannot waive it."
     )
 
 

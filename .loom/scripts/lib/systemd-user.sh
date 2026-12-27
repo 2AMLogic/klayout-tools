@@ -42,41 +42,29 @@
 # therefore require `loginctl enable-linger "$USER"` once; without it the unit is
 # still installed + supervised for the life of the login session, but does not
 # come back after a reboot. systemd_user_manager_reachable() below is the
-# per-user-manager reachability probe (is XDG_RUNTIME_DIR present and does the
-# manager answer): when it is false — a bare SSH login with no lingering and no
-# active graphical/systemd user session — the start script warns and falls back
-# to the nohup path rather than failing with a cryptic bus/bootstrap error.
+# per-user-manager reachability probe. A bare SSH login with neither a
+# lingering manager nor an active user session falls back to the nohup path.
 
-# is_linux_systemd — return 0 when the systemd --user service path should drive
-# the daemon lifecycle. Requires Linux, `systemctl` on PATH, and a reachable
-# per-user manager.
-#
-# LOOM_SYSTEMD_FORCE=1 is a TEST-ONLY seam: it forces the platform + manager
-# checks to pass (so the lifecycle tests can exercise the systemd branch on a
-# Darwin CI runner behind a stub `systemctl` on PATH), while still requiring
-# `systemctl` to be resolvable — so a test that forgets to install its stub does
-# not silently take the branch.
+# Let callers probe the operation they need with the available client.
+# LOOM_SYSTEMD_FORCE=1 bypasses the platform and manager checks in tests.
+# The client must still resolve so a test can provide a stub on PATH.
+systemd_user_client_available() {
+    [[ "${LOOM_SYSTEMD_FORCE:-}" == "1" || "$(uname -s)" == "Linux" ]] &&
+        command -v "$1" >/dev/null 2>&1
+}
+
+# Use the systemd lifecycle when systemctl can reach a Linux user manager.
 is_linux_systemd() {
-    if [[ "${LOOM_SYSTEMD_FORCE:-}" == "1" ]]; then
-        command -v systemctl >/dev/null 2>&1
-        return
-    fi
-    [[ "$(uname -s)" == "Linux" ]] || return 1
-    command -v systemctl >/dev/null 2>&1 || return 1
-    systemd_user_manager_reachable
+    systemd_user_client_available systemctl && systemd_user_manager_reachable
 }
 
 # systemd_user_manager_reachable — return 0 when `systemctl --user` can reach the
-# per-user manager. A bare SSH login with no lingering and no active user session
-# has no user manager to bootstrap into: XDG_RUNTIME_DIR is unset and
-# `systemctl --user is-system-running` reports "offline" (or fails to connect to
-# the bus). Both cases return non-zero here so the caller can warn + fall back to
-# nohup instead of surfacing a cryptic "Failed to connect to bus" error.
+# per-user manager. systemctl resolves the session bus, including an explicit
+# DBUS_SESSION_BUS_ADDRESS when XDG_RUNTIME_DIR is unset.
 systemd_user_manager_reachable() {
     [[ "${LOOM_SYSTEMD_FORCE:-}" == "1" ]] && return 0
-    [[ -n "${XDG_RUNTIME_DIR:-}" ]] || return 1
     local state
-    state="$(systemctl --user is-system-running 2>/dev/null)"
+    state="$(systemctl --user is-system-running 2>/dev/null)" || :
     # is-system-running exits non-zero when "degraded", but the manager is still
     # reachable then — key on the reported STATE, not the exit code. Only
     # "offline" (or an empty answer = no bus) means unreachable.

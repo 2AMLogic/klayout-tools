@@ -69,6 +69,9 @@ def _anchor_nets(l2n: Any, tie: dict[str, Any], dbu: float) -> list[Any]:
     conductor of the role asserts nothing, and a box whose conductor belongs
     to more than one net leaves "the conductor in the box" undefined --
     choosing one would grade the class against a net the caller never named.
+    An error that shows ``role`` as the spec wrote it carries the name, for
+    the text error line to escape (issue #10818); the rest show it through
+    ``repr()``.
     """
     import klayout.db as kdb
 
@@ -84,7 +87,8 @@ def _anchor_nets(l2n: Any, tie: dict[str, Any], dbu: float) -> list[Any]:
         raise ErcError(
             f"tie {tie['name']!r}: anchor box {list(box)} overlaps no {role!r} "
             f"conductor; place it on the {role} conductor that is net "
-            f"{tie['net']!r}"
+            f"{tie['net']!r}",
+            role,
         )
     nets: dict[int, Any] = {}
     for piece in inside.decompose_trapezoids_to_region().each():

@@ -25,7 +25,10 @@ design, `constraints.clocks` (a list of {port, period_ns}; the first is
 primary) instead, with optional `constraints.clock_groups` declaring
 asynchronous clock groups (issue #4241). With `pdk.corners`, a
 `constraints.clocks[].period_ns` may be a {corner: period} map whose keys
-equal `pdk.corners` exactly (issue #5240). A per-port
+equal `pdk.corners` exactly (issue #5240). An optional
+`constraints.clock_duty_pct` -- or a per-entry `duty_pct` -- states the
+clock's high time as a percentage of its period, emitted as `create_clock
+-waveform` (issue #11013). A per-port
 `constraints.input_delays`/`.output_delays` entry may name the declared clock
 it is relative to via an optional `clock` key (issue #7399) -- e.g. a data pin
 against a secondary strobe clock -- defaulting to the primary clock. An

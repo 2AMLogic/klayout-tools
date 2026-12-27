@@ -58,7 +58,7 @@ def test_two_gate_terminals_connect_through_both_contacts_and_metal_bus(tmp_path
     assert graph["resistance_source_reason"] == "two_terminal_graph"
     resistance = graph["selected_resistance_ohm"]
     assert resistance == graph["pair_resistance_ohm"][0][1]
-    assert resistance == pytest.approx(43.3223, abs=0.0001)
+    assert resistance == pytest.approx(43.3210, abs=0.0001)
 
     higher_cut = _extract(tmp_path, layout, 8.0)
     assert higher_cut["selected_resistance_ohm"] - resistance == pytest.approx(

@@ -1417,7 +1417,7 @@ retain exit 1 and the stderr error envelope.
 | Exit code | Meaning                                                                                              |
 | --------- | ------------------------------------------------------------------------------------------------------ |
 | `0` | EM verdict is `pass` or the existing `pass_partial`. |
-| `1`       | Failed to run: layout/spec file not found or unreadable, a malformed `power_nets`/`stackup`/`vias`/`pads`/`current_model` declaration, an ambiguous top cell (pass `--top`), or **every** requested power net matched no geometry at all. |
+| `1`       | Failed to run: layout/spec file not found or unreadable, a malformed `power_nets`/`stackup`/`vias`/`pads`/`current_model` declaration, an ambiguous top cell (pass `--top`), or **every** requested power net matched no geometry at all. Also an imported `klayout` module below the supported floor (issue #10842; see [Engine version compatibility](../design/klayout-engine-version-pin.md#engine-version-compatibility)). |
 | `2`       | Usage error (argparse) — missing/invalid arguments.                                                    |
 | `3` | An EM limit was exceeded. |
 | `4` | No actual electromigration checks; `status: "not_checked"`. |

@@ -150,6 +150,12 @@ def test_collect_partial_reports_the_cancellation_as_terminal(
         "batch_shard_unfinished",
     ]
     remote = report["environment"]["remote"]
+    cancelled = remote["shards"][1]["remote"]
+    assert cancelled["client_status_terminal_at"] is not None
+    assert cancelled["client_collected_at"] is None
+    unfinished = remote["shards"][2]["remote"]
+    assert unfinished["client_status_terminal_at"] is None
+    assert unfinished["client_collected_at"] is None
     assert [s["state"] for s in remote["unfinished_shards"]] == ["running"]
     assert remote["unfinished_shards"][0]["unit_ids"] == ["d4", "d5"]
     assert remote["resumable"] is True

@@ -95,15 +95,7 @@ def test_includes_inside_a_subckt_or_control_block_stay_directives(tmp_path, wra
     assert files == [str(tmp_path / "body.spice")]
 
 
-def test_a_kept_directive_in_a_nested_fragment_is_absolute_from_its_own_file(
-    tmp_path,
-):
-    """ngspice resolves a relative include against the executing directory
-    first (measured on ngspice-47: a same-named file beside the working
-    directory wins over the one beside the including file), so a directive
-    the gate keeps cannot stay relative once its file's text moves into the
-    gated copy. It is pinned to the file it named: the one beside the
-    fragment that carried it."""
+def test_a_kept_directive_pins_the_first_file_in_ngspice_search_order(tmp_path):
     _entry(tmp_path, '.include "sub/dut.spice"\n')
     _write(tmp_path, "sub/inner.spice", "R9 a b 1\n")
     _write(
@@ -115,7 +107,7 @@ def test_a_kept_directive_in_a_nested_fragment_is_absolute_from_its_own_file(
 
     text, files = closure.flatten(str(tmp_path / "body.spice"))
 
-    assert f'.include "{tmp_path / "sub" / "inner.spice"}"' in text
+    assert f'.include "{tmp_path / "inner.spice"}"' in text
     assert files == [str(tmp_path / "body.spice"), str(tmp_path / "sub" / "dut.spice")]
 
 

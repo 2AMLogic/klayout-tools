@@ -35,10 +35,11 @@ def kept_deck(tmp_path, monkeypatch, attach, scaled):
     shared = tmp_path / "shared"
     shared.mkdir()
     (shared / "dut.spice").write_text("* shared model\n")
-    monkeypatch.setenv("KLT_TEST_LIB", str(shared))
+    # A worker-owned PDK include makes the worker generate the expanded copy.
+    monkeypatch.setenv("PDK_ROOT", str(shared))
     source = tmp_path / "bench.cir"
     source.write_text(
-        '* divider\n.include "$KLT_TEST_LIB/dut.spice"\n'
+        '* divider\n.include "$PDK_ROOT/dut.spice"\n'
         '.include "high side/dut.spice"\n.inc "low/dut.spice"\n'
         "Vdd in 0 PWL(0 1.8 1u 1.8)\n"
     )

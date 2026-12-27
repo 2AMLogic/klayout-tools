@@ -66,10 +66,11 @@ below.
 3. **Check comparability before reading the deltas.** `pin_count_mismatch`,
    `flat_dut_mismatch`, `model_mismatch`, `body_bias`, and
    `extraction.parasitic_integrity` each describe a way the two legs can
-   fail to be the same circuit. Several are reported but never folded into
-   `status` — a `"pass"` with a non-null `model_mismatch` or an `"unbiased"`
-   `body_bias` is not a valid post-layout pass. Fix the cause (pin list,
-   device flavour, well ties) and re-run.
+   fail to be the same circuit. A `model_mismatch` of kind `model_set`
+   reports `status: "not_checked"` with a `warnings[]` entry instead of a
+   pass. Several others are reported but never folded into `status` — a
+   `"pass"` with an `"unbiased"` `body_bias` is not a valid post-layout
+   pass. Fix the cause (pin list, device flavour, well ties) and re-run.
 4. **Gate on `status`, not the exit code**, and report the `delta[]` rows —
    a measured degradation per spec row — rather than a bare "post-layout
    OK". Worked examples: `examples/design-pipeline/` README, "S10 pex delta

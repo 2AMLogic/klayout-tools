@@ -167,8 +167,11 @@ def test_run_sta_omitted_and_empty_leave_tcl_and_response_unchanged(
     empty = run_sta(empty_path)
 
     assert scripts_plain[0] == scripts_empty[0]
-    assert "request_sha256" not in plain["provenance"]
-    assert "request_sha256" not in empty["provenance"]
+    # Issue #11143: every report carries the request digest, and `null` and
+    # `[]` are two different request documents; all else is identical.
+    assert plain["provenance"].pop("request_sha256") != empty["provenance"].pop(
+        "request_sha256"
+    )
     assert "multicycle_paths" not in empty
     assert "multicycle_engine_sessions" not in plain
     assert "multicycle_engine_sessions" not in empty
@@ -303,7 +306,9 @@ endmodule
 """
 
 
-def _feedback_request(tmp_path, multicycle: bool, *, entry=_ENTRY) -> str:
+def _feedback_request(tmp_path, multicycle: bool, *, entry=_ENTRY, **extra) -> str:
+    """A request over :func:`_feedback_netlist`; ``extra`` joins its
+    ``constraints`` (#10679 masks the loop's hold path with I/O delays)."""
     _write(tmp_path / "fb.v", _feedback_netlist())
     constraints = {
         "clock_port": "clk",
@@ -312,6 +317,7 @@ def _feedback_request(tmp_path, multicycle: bool, *, entry=_ENTRY) -> str:
     }
     if multicycle:
         constraints["multicycle_paths"] = [entry]
+    constraints.update(extra)
     return _write_request(
         tmp_path / "request.json",
         {

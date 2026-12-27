@@ -248,7 +248,8 @@ def test_merged_envelope_only_reports_integrity_for_an_assessed_network(
     assert extraction["net_correspondence"]["attached_card_count"] == expected_cards
     assert extraction["parasitic_integrity"] is None
     assert extraction["model"]
-    assert (tmp_path / "inv.spice").exists()
+    assert (tmp_path / ".klt" / "pex" / "inv_pex.spice").exists()
+    assert not (tmp_path / "inv.spice").exists()
 
 
 def test_merged_leg_pins_the_curated_deck_under_its_own_key(tmp_path, fake_klayout):

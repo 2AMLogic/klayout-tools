@@ -208,16 +208,14 @@ def _layer_name_registry() -> dict[str, dict[tuple[int, int], str]]:
     }
 
 
-def get_deck(name: str) -> list[DrcRule]:
-    """Return the rule list for a registered deck name.
-
-    Raises :class:`UnknownDeckError` (which the caller in ``drc.py`` turns
-    into a :class:`~klayout_tools.drc.DrcError`) if ``name`` is not a
-    registered deck.
+def get_deck(name: str, pdk_variant: str | None = None) -> list[DrcRule]:
+    """Return deck ``name``'s rules, rebound to PDK variant ``pdk_variant`` where the
+    deck defines ``deck_for_variant`` (issue #10758; ``None``: the static deck).
+    Raises :class:`UnknownDeckError` (``drc.py`` maps it to a DrcError) if unknown.
     """
     decks = _registry()
     try:
-        return decks[name]
+        deck = decks[name]
     except KeyError:
         available = ", ".join(sorted(decks))
         if name in _extraction_registry():
@@ -229,6 +227,8 @@ def get_deck(name: str) -> list[DrcRule]:
         raise UnknownDeckError(
             f"unknown deck '{name}' (available: {available})"
         ) from None
+    hook = getattr(import_module(f"{__package__}.{name}"), "deck_for_variant", None)
+    return deck if pdk_variant is None or hook is None else hook(deck, pdk_variant)
 
 
 def get_layer_names(name: str) -> dict[tuple[int, int], str]:
@@ -353,12 +353,12 @@ def get_unchecked_rules(name: str) -> dict[str, tuple[tuple[int, int], str]]:
 
 def get_marker_blind_layers(name: str) -> list[tuple[int, int]]:
     """Return the sorted ``(layer, datatype)`` area-marker layers whose
-    rule-switching ``name``'s deck does not model (issue #3815).
+    foundry rules the deck models only partially or omits (issue #3815).
 
-    A marker such as sky130's ``areaid.ce`` (81/2) is accepted in a stream but
-    changes no rule's result; ``drc.py`` and ``klt deck rules`` surface the
-    declaration so that is discoverable. Decks that declare none (and
-    unregistered names) return an empty list.
+    Sky130's five latch-up / ESD markers affect no curated rule. Its core
+    marker ``areaid.ce`` (81/2) limits the ordinary mcon size check to the
+    periphery, while other core-specific rules are unmodeled. Decks that
+    declare none (and unregistered names) return an empty list.
     """
     from . import sky130
 
@@ -516,9 +516,13 @@ def _resolve_capacitor_variant(
     variant = next((v for v in deck.capacitor_variants if v.value == value), None)
     if variant is None:
         available = ", ".join(v.value for v in deck.capacitor_variants)
-        raise InvalidDeckOptionError(
-            f"deck '{name}' option '{option}={value}' is not one of this "
-            f"deck's declared values (available: {available})"
+        raise InvalidDeckOptionError.with_fields(
+            "deck '",
+            (name, f"' option '{option}="),
+            (
+                value,
+                f"' is not one of this deck's declared values (available: {available})",
+            ),
         )
     return dataclasses.replace(
         deck, capacitors=variant.capacitors, capacitor_variant_selected=value
@@ -532,14 +536,8 @@ def _resolve_device_flavours(
     ``capacitors`` (issue #1151) -- see :func:`get_extraction_deck` for the
     contract.
 
-    A single combined validation pass runs first, over every
-    ``flavour_option`` declared across *both* device families, so a key
-    that is only valid for a capacitor (say) is never misreported as
-    "unknown" while resolving the unrelated resistor family, or vice versa
-    -- :func:`_resolve_resistor_flavours` (issue #595's original,
-    single-family resolver this generalises) validated only against
-    ``deck.resistors``, which was correct back when capacitors had no
-    ``flavour_option`` field to collide with.
+    Validate keys against both device families before resolving either,
+    so options belonging to one family are recognised in the same pass.
     """
     selectable_keys = {
         device.flavour_option
@@ -552,9 +550,10 @@ def _resolve_device_flavours(
     unknown_keys = sorted(set(deck_options) - selectable_keys)
     if unknown_keys:
         available = ", ".join(sorted(selectable_keys)) or "none"
-        raise InvalidDeckOptionError(
-            f"deck '{name}' has no selectable option(s) named "
-            f"{', '.join(unknown_keys)} (available: {available})"
+        raise InvalidDeckOptionError.with_fields(
+            "deck '",
+            (name, "' has no selectable option(s) named "),
+            (", ".join(unknown_keys), f" (available: {available})"),
         )
 
     resolved_resistors = tuple(
@@ -598,16 +597,9 @@ def _resolve_flavour(
     unchanged when this entry has no ``flavour_option`` or its key was not
     given (issues #595, #1151).
 
-    ``replace_fields`` maps the matched flavour object
-    (:class:`ResistorFlavour`/:class:`CapacitorFlavour`) to the
-    ``dataclasses.replace`` kwargs for ``device``'s own dataclass shape --
-    the one piece the two device families do not share, so this stays a
-    small per-call closure rather than a third dataclass field both families
-    would need to carry. The raised :class:`InvalidDeckOptionError` still
-    names the *matched entry itself* (``device.name``), not a generic
-    "device", preserving the per-device-kind clarity
-    :func:`_resolve_resistor_flavours` (issue #595's original single-family
-    version of this function) had before this generalisation.
+    ``replace_fields`` maps the matched resistor or capacitor flavour to the
+    keyword arguments for that device's dataclass. A refusal names the device
+    and the specific option value it rejected.
     """
     option_key = device.flavour_option
     if option_key is None or option_key not in deck_options:
@@ -616,10 +608,14 @@ def _resolve_flavour(
     flavour = next((f for f in device.flavours if f.value == value), None)
     if flavour is None:
         available = ", ".join(f.value for f in device.flavours) or "none"
-        raise InvalidDeckOptionError(
-            f"deck '{name}' option '{option_key}={value}' is not one of "
-            f"this deck's declared flavours for '{device.name}' "
-            f"(available: {available})"
+        raise InvalidDeckOptionError.with_fields(
+            "deck '",
+            (name, f"' option '{option_key}="),
+            (
+                value,
+                f"' is not one of this deck's declared flavours for '{device.name}' "
+                f"(available: {available})",
+            ),
         )
     return dataclasses.replace(device, **replace_fields(flavour))
 

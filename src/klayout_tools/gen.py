@@ -239,6 +239,7 @@ from .gen_layer_params import (
 from .gen_layer_params import (
     resolve_expected_device_class as resolve_expected_device_class,
 )
+from .gen_mos_gate_contacts import check_gate_contacts, gate_comb
 from .gen_pcells import (
     _build_asap7_pcells,
     _build_bjt_array_pcell,
@@ -268,6 +269,10 @@ from .gen_ring_layout import (
 )
 from .gen_spec import _GeneratorSpec
 from .gen_spiral_inductor_spec import SPIRAL_INDUCTOR_SPEC
+from .gen_tap_pads import (  # noqa: F401 -- re-exported (gen_snap.py pattern)
+    _optional_tap_pads,
+    _tap_pad_layout,
+)
 from .pdk import PdkNotFoundError, find_pdk
 
 if TYPE_CHECKING:
@@ -536,6 +541,7 @@ def _mos_unit_layout(
     top_endcap_um: float = 0.0,
     dogbone_terminals: bool = False,
     gate_pad_growth_um: float = 0.0,
+    gate_contacts: str = "single",
 ) -> dict[str, Any]:
     """One MOS-like unit device: a diffusion strip crossed by ``fingers``
     poly gates, with a contact + local-metal pad in each source/drain
@@ -653,9 +659,12 @@ def _mos_unit_layout(
     (active, contact, local-metal pad) up to ``contact_region_um`` tall while
     the channel keeps ``w_um``; the gate landing pad is lifted clear of the
     head. Series geometry only (``finger_topology='parallel'`` with
-    ``fingers > 1`` raises). ``False`` is a strict no-op.
+    ``fingers > 1`` raises). ``False`` is a strict no-op. ``gate_contacts``
+    (issue #10573) selects how the ``"parallel"`` shape's contacted gate comb
+    is cut -- see :func:`gate_comb` and :func:`check_gate_contacts`.
     """
     _check_dogbone_topology(dogbone_terminals, finger_topology, fingers)
+    check_gate_contacts(gate_contacts, gate_contact, finger_topology, fingers)
     if finger_topology == "parallel" and fingers > 1 and not mos_cap:
         return _mos_unit_strapped_layout(
             w_um,
@@ -665,6 +674,7 @@ def _mos_unit_layout(
             contact_gate_offset_um,
             bottom_endcap_um,
             sd_implant_margin_um,
+            gate_contacts,
         )
 
     contact_region_um = CONTACT_SIZE_UM + 2 * ENCLOSURE_MARGIN_UM
@@ -864,6 +874,7 @@ def _mos_unit_strapped_layout(
     contact_gate_offset_um: float = 0.0,
     bottom_endcap_um: float = 0.0,
     sd_implant_margin_um: float = 0.0,
+    gate_contacts: str = "single",
 ) -> dict[str, Any]:
     """One **parallel** multi-finger MOS unit device (issue #777): the same
     ``fingers``-stripe diffusion :func:`_mos_unit_layout` draws, plus the
@@ -903,10 +914,11 @@ def _mos_unit_strapped_layout(
     device the schematic states. Each gate stripe is simply extended past
     the drain rail into the comb (so the whole gate net stays one connected
     poly region, no per-finger landing pad needed), and the reported gate
-    terminal (with
-    ``gate_contact``, a contact + local-metal pad; without it, bare poly, as
-    ``mos_array``'s pre-#492 default) sits at the comb's centre, a full
-    :data:`MIN_SAME_LAYER_SPACING_UM` clear of the drain rail's metal.
+    terminal sits at the comb's centre, a full
+    :data:`MIN_SAME_LAYER_SPACING_UM` clear of the drain rail's metal. The
+    comb itself -- and, with ``gate_contact``, its cuts and strap for
+    ``gate_contacts`` (issue #10573), else bare poly as in the pre-#492
+    default -- is drawn by :func:`gate_comb`.
 
     Every clearance is :data:`MIN_SAME_LAYER_SPACING_UM`, which already
     exceeds the same-layer rules on the layers drawn here, and every rail and
@@ -964,9 +976,6 @@ def _mos_unit_strapped_layout(
             else []
         ),
     }
-    boxes["poly"].append(
-        (poly_positions[0][0], comb_y0, poly_positions[-1][1], comb_y1)
-    )
 
     contact_half = CONTACT_SIZE_UM / 2.0
     for i, (sx0, sx1) in enumerate(seg_positions):
@@ -992,19 +1001,8 @@ def _mos_unit_strapped_layout(
 
     g_cx = (poly_positions[0][0] + poly_positions[-1][1]) / 2.0
     g_cy = (comb_y0 + comb_y1) / 2.0
-    if gate_contact:
-        pad_half = contact_region_um / 2.0
-        boxes["contact"].append(
-            (
-                g_cx - contact_half,
-                g_cy - contact_half,
-                g_cx + contact_half,
-                g_cy + contact_half,
-            )
-        )
-        boxes["metal"].append(
-            (g_cx - pad_half, g_cy - pad_half, g_cx + pad_half, g_cy + pad_half)
-        )
+    comb_y = (comb_y0, comb_y1)
+    gate_comb(boxes, poly_positions, comb_y, gate_contacts if gate_contact else None)
 
     return {
         "total_len_um": total_len_um,
@@ -1053,67 +1051,6 @@ def _centroid_order(rows: int, cols: int) -> list[tuple[int, int]]:
             ordered.append(mirror)
             seen.add(mirror)
     return ordered
-
-
-def _tap_pad_layout(
-    inner_box_um: tuple[float, float, float, float],
-    pad_um: float,
-    reach_um: float,
-) -> dict[str, Any]:
-    """Tap pads for a family with a tap-distance rule (issue #3648), placed in
-    the band :func:`_ring_layout` would draw around ``inner_box_um`` -- so each
-    pad sits exactly where a ring segment is already DRC-clean against the
-    enclosed devices -- but as separate ``pad_um``-square pads with one contact
-    each, leaving the band open for routing.
-
-    The bottom and top sides carry ``ceil(width / reach_um) + 1`` pads evenly
-    spread *including both ends*, so the pads sit over the footprint's corners
-    rather than its side midpoints, where a routing stub leaves the block
-    (a poly stub crossing a pad's tap ``Comp`` would draw a parasitic gate).
-    The left and right sides carry only the interior pads their height needs
-    (none up to ``reach_um``). Every point of the footprint is then within
-    about ``reach_um / 2`` along its side of a pad; a device deeper than
-    ``sqrt(reach_um**2 - (reach_um / 2)**2)`` from every side is out of reach
-    (the same limit the ring has). Pad origins are snapped to 0.01um so the
-    pad, its contact and its implant all stay on the 0.005um grid.
-
-    Returns ``{"pads": [{"box_um", "contact_um"}, ...], "outer_box_um"}``;
-    ``outer_box_um`` is the box a ring would span (what a pfet well encloses).
-    """
-    x0, y0, x1, y1 = inner_box_um
-    contact_half = CONTACT_SIZE_UM / 2.0
-    grid_um = 0.01
-
-    def _snap(v: float) -> float:
-        return round(v / grid_um) * grid_um
-
-    def _stops(lo: float, hi: float) -> list[float]:
-        n = max(1, math.ceil((hi - lo) / reach_um - 1e-9))
-        return [lo + i * (hi - lo) / n for i in range(n + 1)]
-
-    origins: list[tuple[float, float]] = []
-    for cx in _stops(x0, x1):
-        px = _snap(cx - pad_um / 2.0)
-        origins.append((px, _snap(y0 - pad_um)))  # bottom
-        origins.append((px, _snap(y1)))  # top
-    for cy in _stops(y0, y1)[1:-1]:
-        py = _snap(cy - pad_um / 2.0)
-        origins.append((_snap(x0 - pad_um), py))  # left
-        origins.append((_snap(x1), py))  # right
-
-    pads = []
-    for ox, oy in origins:
-        cx, cy = ox + pad_um / 2.0, oy + pad_um / 2.0
-        pads.append(
-            {
-                "box_um": (ox, oy, ox + pad_um, oy + pad_um),
-                "contact_um": _snap_square_box_um(cx, cy, contact_half, _GRID_DBU_UM),
-            }
-        )
-    return {
-        "pads": pads,
-        "outer_box_um": (x0 - pad_um, y0 - pad_um, x1 + pad_um, y1 + pad_um),
-    }
 
 
 def _mos_array_well_tap_layout(min_y0_um: float, max_x1_um: float) -> dict[str, Any]:
@@ -1222,13 +1159,15 @@ def _mos_array_layout(
     mirror: bool = False,
     tap_reach_um: float = 0.0,
     well_enclosure_um: float = WELL_ENCLOSURE_MARGIN_UM,
+    gate_contacts: str = "single",
+    tap_pad_um: float = GUARD_RING_DEFAULT_WIDTH_UM,
 ) -> dict[str, Any]:
     """A ``rows`` x ``cols`` grid of :func:`_mos_unit_layout` unit devices,
     with ``dummy`` extra unit-device columns flanking each side.
 
     ``finger_topology`` is forwarded to :func:`_mos_unit_layout` and decides
-    whether a ``fingers > 1`` unit is one parallel folded device (the
-    default) or an unstrapped series chain (issue #777).
+    whether a ``fingers > 1`` unit is one parallel folded device (the default)
+    or an unstrapped series chain (issue #777), as is ``gate_contacts`` (#10573).
     ``gate_pad_clearance_um`` (issue #1450) is likewise forwarded; it grows
     each unit's ``bbox_height_um``, so the row pitch and the enclosing well
     follow it without any further arithmetic here (exactly as ``gate_contact``
@@ -1330,7 +1269,13 @@ def _mos_array_layout(
     ring is drawn, ``tap_pads`` carries :func:`_tap_pad_layout`'s pads around
     the same ``ring_padding_um`` box a ring would enclose, so the default
     ring-less output passes the deck's tap-distance rule. ``None`` otherwise,
-    so every other caller keeps byte-for-byte identical geometry."""
+    so every other caller keeps byte-for-byte identical geometry.
+
+    ``tap_pad_um`` (issue #10166) is those pads' side: the family's
+    :func:`~klayout_tools.gen_tap_pads._tap_pad_um`, which the harness
+    resolves to the PCell and the describe path passes the same way. The
+    ring band's width by default, so a ring-less cell that draws no pads
+    and every ring-drawn cell are unchanged."""
     unit = _mos_unit_layout(
         w_um,
         l_um,
@@ -1344,6 +1289,7 @@ def _mos_array_layout(
         mos_cap,
         top_endcap_um=top_endcap_um,
         dogbone_terminals=dogbone_terminals,
+        gate_contacts=gate_contacts,
     )
     min_col_pitch = unit["total_len_um"] + MIN_SAME_LAYER_SPACING_UM
     # Issue #3551: dummy columns keep the isolated-unit pitch under `share_sd`.
@@ -1485,7 +1431,7 @@ def _mos_array_layout(
         ring_offset = _snap_offset_um(inner_x0 - ring_w, inner_y0 - ring_w)
 
     tap_pads = _optional_tap_pads(
-        add_guard_ring, tap_reach_um, well_box, ring_padding_um
+        add_guard_ring, tap_reach_um, well_box, ring_padding_um, tap_pad_um
     )
 
     return {
@@ -2629,25 +2575,6 @@ def _draw_pcell_tap_pads(
         _insert_boxes(pcell.cell, layout.layer(pcell.well_layer), dbu, [outer])
 
 
-def _optional_tap_pads(
-    add_guard_ring: bool,
-    tap_reach_um: float,
-    inner_box_um: tuple[float, float, float, float],
-    padding_um: float,
-) -> dict[str, Any] | None:
-    """:func:`_tap_pad_layout` around ``inner_box_um`` grown by ``padding_um``
-    (the box a ring would enclose), or ``None`` when a ring is drawn instead or
-    ``tap_reach_um`` is ``0.0`` -- see :func:`_mos_array_layout`."""
-    if add_guard_ring or tap_reach_um <= 0.0:
-        return None
-    x0, y0, x1, y1 = inner_box_um
-    return _tap_pad_layout(
-        (x0 - padding_um, y0 - padding_um, x1 + padding_um, y1 + padding_um),
-        GUARD_RING_DEFAULT_WIDTH_UM,
-        tap_reach_um,
-    )
-
-
 def fixed_cut_side_um(side_um: float, fixed_size_um: float) -> float:
     """The cut side (um) actually drawn for a generator-sized ``side_um`` cut
     on a layer whose fixed size is ``fixed_size_um`` (issue #2585, see
@@ -3045,12 +2972,12 @@ def load_params_arg(value: str | None) -> dict[str, Any]:
                 data = json.load(handle)
         except (OSError, UnicodeDecodeError) as exc:
             raise GenError(f"could not read params file '{value}': {exc}") from exc
-        except ValueError as exc:  # incl. json's over-long-int error (#10421)
+        except (ValueError, RecursionError) as exc:  # long int #10421, deep JSON #10428
             raise GenError(f"params file '{value}' is not valid JSON: {exc}") from exc
     else:
         try:
             data = json.loads(value)
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             raise GenError(
                 "--params must be a path to a JSON file or an inline JSON "
                 f"object: {exc}"

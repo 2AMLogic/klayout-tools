@@ -29,6 +29,13 @@ closure entry instead -- a committed snapshot, elsewhere in the tree -- and
 from the caller: the recorded ``sha256`` and ``netlist_identity`` stay the
 sole things compared against, so a named file that differs is ``drifted``.
 
+**Git-ignored entries (issue #10246).** A ``scope: "repo-ignored"`` entry --
+written only by ``klt sim --closure-ignored-paths`` -- is located like a
+``repo`` one (:func:`~klayout_tools.sim_closure_paths.entry_path`) and
+re-hashed by name: present and unchanged it matches with no ``--netlist-at``,
+edited it is a mismatch, and absent (a clone does not carry it) it is a
+non-match whose ``error`` names the recorded path.
+
 **Includes left to the executing host (issue #9462).** Such an entry has no
 recorded hash and nothing here to re-hash, and its run records no
 ``netlist_identity`` (the writer refuses a partial one). A ``pdk_root`` one
@@ -61,8 +68,9 @@ from ._report_verify import (
     get_path,
     hash_check,
     load_committed_report,
-    resolve_committed_path,
 )
+from .sim_closure_paths import entry_path as entry_path
+from .sim_closure_paths import missing_file_error
 from .sim_errors import SimError
 from .sim_staging import (
     _PDK_ROOT_LITERAL_PREFIXES,
@@ -92,34 +100,6 @@ class SimCheckUsageError(SimError):
     ``--netlist-at`` selector for an index the closure does not have, or for
     an entry with no recorded hash. An argument problem the CLI reports as a
     usage error (exit 2) -- never a drift verdict over the report."""
-
-
-def entry_path(
-    entry: dict[str, Any],
-    *,
-    report_path: str,
-    root: str | None,
-    override: str | None = None,
-) -> str | None:
-    """The on-disk path of one closure entry, or ``None`` when unresolvable.
-
-    Public so ``klt signoff`` re-resolves a cited report's closure the same
-    way ``--check`` does (issue #7860), not with a second implementation.
-
-    ``override`` (issue #8865) is a caller-named file for this entry (``klt
-    sim --check --netlist-at INDEX=PATH``). Like ``resolve_committed_path``'s
-    own ``override`` it always wins over the recorded value and is returned
-    verbatim, so a relative path anchors to the cwd."""
-    if override:
-        return override
-    if root and entry.get("scope") == "repo":
-        relative = entry.get("path")
-        return (
-            os.path.join(root, relative)
-            if isinstance(relative, str) and relative
-            else None
-        )
-    return resolve_committed_path(entry, report_path=report_path)
 
 
 def _closure_file_digest(path: str) -> str | None:
@@ -450,7 +430,7 @@ def check_sim_report(
             continue
         check = hash_check(field, entry["sha256"], actual)
         if actual is None:
-            check["error"] = f"closure file not found: {path}"
+            check["error"] = missing_file_error(entry, path)
             readable = False
         raw_ok = raw_ok and check["match"]
         checks.append(check)

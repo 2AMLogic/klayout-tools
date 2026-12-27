@@ -346,7 +346,12 @@ def test_rerun_compares_the_keys_a_report_does_carry(repo, inverters, edit, fiel
     result = rerun_lvs_report(str(path))
 
     assert result["status"] == "drifted"
-    assert [d["field"] for d in result["drift"]] == [f"mismatches.{index}.net.{field}"]
+    fields = [d["field"] for d in result["drift"]]
+    assert fields[0] == f"mismatches.{index}.net.{field}"
+    # A row moved to another circuit scopes the anonymous devices it names
+    # apart from their other rows, so their canonical names move too (issue
+    # #10819); nothing else does.
+    assert all(f.endswith("layout_structural_id") for f in fields[1:])
 
 
 # --------------------------------------------------------------------------- #

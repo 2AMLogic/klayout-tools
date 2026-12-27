@@ -1163,9 +1163,7 @@ def test_expand_corners_bundle_process_entry_validation(entry, match):
 
 
 def test_expand_corners_exclude_matches_bundle_corner_by_name():
-    """`corners.exclude[].process` compares against the bundle's `name`, not
-    the raw `{"name", "sections"}` object -- an object `!=` a bare string
-    would silently never match without this."""
+    """The top-level `exclude[].process` selector matches the bundle's `name`."""
     points = sim.expand_corners(
         {
             "process": [
@@ -6822,10 +6820,10 @@ def test_run_sim_budget_exceeded_skips_remaining_corners(
 
     report = sim.run_sim(str(request))
 
-    # The very first corner always gets a chance to run -- the deadline
-    # check happens before dispatch, not after the budget window opens, so
-    # a budget smaller than one corner's own runtime still attempts (and,
-    # here, completes) the first corner rather than reporting zero.
+    # The first corner always gets a chance to run: the schedulers exempt the
+    # first dispatch slot from the deadline (#10724), so a budget smaller
+    # than one corner's own runtime still attempts (and, here, completes) the
+    # first corner rather than reporting zero.
     assert run_calls == [10]
     statuses = [c["status"] for c in report["corners"]]
     assert statuses == ["pass", "error", "error"]
@@ -10736,7 +10734,7 @@ _DIAGNOSTIC_SOURCE_MODULES = (sim, sim_remote, sim_batch, sbh, expr_hint, sim_st
 _DIAGNOSTIC_SOURCE_MODULES += (smr, sim.sim_noise_mechanism, sim.sim_homotopy, smg)
 _DIAGNOSTIC_SOURCE_MODULES += (sim_batch.corner_recovery,)
 _DIAGNOSTIC_SOURCE_MODULES += (xyce_log, sim.sim_waveform_artifact, echo_checks, sbf)
-_DIAGNOSTIC_SOURCE_MODULES += (sim.sim_batch_launch_fields,)
+_DIAGNOSTIC_SOURCE_MODULES += (sim.sim_batch_launch_fields, sim.sim_batch_reuse)
 
 #: Emission sites whose code comes from the site's *caller* or a table it
 #: iterates, so no literal can be read off the site; each fan-in's vocabulary
@@ -11460,7 +11458,7 @@ def test_run_corner_cwd_is_the_keep_artifacts_corner_dir(tmp_path, monkeypatch):
 def test_run_corner_cwd_is_a_scratch_dir_when_not_keeping_artifacts(
     tmp_path, monkeypatch
 ):
-    """`keep_artifacts=False` corners run from a `_tmp_work_dir()` scratch
+    """`keep_artifacts=False` corners run from a temporary scratch
     directory, not `artifacts_dir` -- the `cwd=` fix must anchor to *that*
     directory too, not just the `keep_artifacts=True` branch (see the
     issue's own implementation guidance)."""
@@ -14956,7 +14954,7 @@ def _engine_build_request(tmp_path, **extra):
 
 
 def test_engine_build_records_version_banner_once_per_sweep(tmp_path, monkeypatch):
-    request = _engine_build_request(tmp_path, corners={"temperature": [0, 27, 85]})
+    request = _engine_build_request(tmp_path, corners={"temperature_c": [0, 27, 85]})
     probes: list = []
     inner = None
 
@@ -14975,6 +14973,7 @@ def test_engine_build_records_version_banner_once_per_sweep(tmp_path, monkeypatc
     build = report["environment"]["engine_build"]
     assert build["version_banner"] == _STUB_VERSION_BANNER.strip()
     assert build["probe"] == "ok" and build["reason"] is None
+    assert [c["temperature_c"] for c in report["corners"]] == [0, 27, 85]
     assert len(probes) == 1  # once per sweep, not per corner
     assert report["environment"]["engine_version"] == "99"  # unchanged
 

@@ -24,6 +24,7 @@ from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from ._layer_spec import parse_layer_datatype_strict
+from ._text import inline_excerpt
 
 
 def resolve_relative(path: str, base_dir: str) -> str:
@@ -485,7 +486,7 @@ def load_request_arg(
         data = json.loads(value)
     except (ValueError, RecursionError) as exc:
         raise error_cls(
-            f"request '{value}' is neither an existing file (file not "
+            f"request '{inline_excerpt(value)}' is neither an existing file (file not "
             f"found) nor valid inline JSON: {exc}"
         ) from exc
     return (

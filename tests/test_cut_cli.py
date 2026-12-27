@@ -10,6 +10,7 @@ import json
 import pytest
 
 from helpers.cut_fixture import build_fixture
+from helpers.output_alias import ALIAS_KINDS, aliased_output, tree
 from klayout_tools.cli import main
 
 
@@ -112,6 +113,56 @@ def test_cli_nothing_removed_is_an_error_envelope(tmp_path, capsys):
     error = json.loads(captured.err)["error"]
     assert (error["command"], error["code"]) == ("cut", "nothing_removed")
     assert not out_path.exists()
+
+
+@pytest.mark.parametrize("kind", ALIAS_KINDS)
+def test_cli_output_naming_the_input_is_one_error_envelope(
+    tmp_path, capsys, monkeypatch, kind
+):
+    """Exit 1, one envelope on stderr, and not a byte of the input changed."""
+    fixture = tmp_path / "fixture.gds"
+    build_fixture(fixture)
+    output = aliased_output(fixture, kind, monkeypatch)
+    before = tree(tmp_path)
+
+    exit_code = main(
+        [*_cut_args(fixture, output, "--remove-layer", "71/20"), "--format", "json"]
+    )
+
+    assert exit_code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    envelope = json.loads(captured.err)
+    assert envelope["schema_version"] == 1
+    assert envelope["error"]["command"] == "cut"
+    assert "must differ from the input" in envelope["error"]["message"]
+    assert tree(tmp_path) == before
+
+
+def test_cli_output_in_other_letter_case_is_one_error_envelope(
+    case_insensitive_fs, capsys
+):
+    fixture = case_insensitive_fs / "fixture.gds"
+    build_fixture(fixture)
+    before = fixture.read_bytes()
+
+    exit_code = main(
+        [
+            *_cut_args(
+                fixture, fixture.with_name("FIXTURE.GDS"), "--remove-layer", "71/20"
+            ),
+            "--format",
+            "json",
+        ]
+    )
+
+    assert exit_code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    envelope = json.loads(captured.err)
+    assert envelope["error"]["command"] == "cut"
+    assert "must differ from the input" in envelope["error"]["message"]
+    assert fixture.read_bytes() == before
 
 
 def test_cli_bad_layer_is_an_application_error_in_text_too(tmp_path, capsys):

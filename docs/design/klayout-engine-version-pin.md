@@ -282,6 +282,33 @@ written by the 0.28.x serializer, issue
   `git grep -nE 'polygons_of_net\([a-z_]+,' -- src`, dropping the two
   docstring/comment mentions it also matches.
 
+  `klt extract` and `klt lvs` refuse such a module up front (issue
+  [#10822](https://github.com/2AMLogic/klayout-tools/issues/10822)): with
+  `klayout==0.28.17.post1` both died mid-run on `Netlist.top_circuits()`,
+  which that module lacks (0.29.x has it, but not the
+  `LayoutToNetlist.polygons_of_net` and `texts_of_net` that extraction
+  calls). Both now check the imported module's version before any
+  engine runs and fail with a minimum-version error naming the installed
+  version, the `klayout>=0.30` floor and `pip install 'klayout>=0.30'` —
+  `ExtractError` for `klt extract`, `LvsError` for `klt lvs`, so exit 1 and
+  the usual error output, never a traceback. The same refusal reaches
+  `klt extract --check <report> --rerun`, `klt lvs --check <report> --rerun`
+  and an extracting `klt pex` (as a `PexError`). Issue
+  [#10842](https://github.com/2AMLogic/klayout-tools/issues/10842) extends
+  the refusal to the other verbs in the list above that call
+  `LayoutToNetlist.polygons_of_net`, each through its own error type:
+  `klt components`, `klt power`, a layout `klt erc` (including
+  `klt erc --check <report> --rerun`), `klt tap-distance` with both
+  `--tap-net` and `--net-spec`, and `klt em` with layout input. Only the
+  paths that reach that API refuse: `klt erc --validate-spec`,
+  `--pnr-response` and a cheap `--check`, a geometry-only `klt
+  tap-distance` (or a `--tap-net` with no `--net-spec`, still
+  `unsupported`), and a mesh-input `klt em` run as before on any module.
+  `klt drc`, `klt gen`, `klt gen-compose` and `klt fill` call no API the
+  0.28.17 module lacks and carry no guard. It refuses only a version
+  known to be below the floor: `0.30` and every later release run as
+  before, and an unresolvable or unparseable version does not block.
+
   Installing an older engine anyway means bypassing the floor
   (`pip install --no-deps klayout-tools==<ver>` next to the older
   `klayout` module, with the remaining runtime dependencies —

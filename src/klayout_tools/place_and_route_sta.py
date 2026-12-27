@@ -55,6 +55,7 @@ from .place_and_route_base import (
     _SPEF_NET_CHECK_RE,
     PlaceAndRouteError,
     _require_extract_deck_for_cell_library,
+    reported_violation_count,
 )
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_library_limits import library_limit_fields, prepare_reports
@@ -137,10 +138,11 @@ def _corner_sweep_script_lines(
     and only time in this session, so no scoping concern applies) writes
     this invocation's own ``-metrics`` dump's ``timing__setup__ws``/
     ``timing__hold__ws`` keys. Each is the worst slack across the loaded
-    ``corners``. The route stage uses descriptor keys for mapped libraries
-    and :func:`klayout_tools.pdk_cells.list_lib_corners` for conventional
-    discovery. A requested ``pdk.sweep_corners`` subset limits both metrics.
-    OpenROAD selects the worst setup and hold corners independently.
+    ``corners``; the caller reads it only when there is one corner (issue
+    #10681, :func:`_worst_corner_slack`). The route stage uses descriptor keys
+    for mapped libraries and :func:`klayout_tools.pdk_cells.list_lib_corners`
+    for conventional discovery. A requested ``pdk.sweep_corners`` subset limits
+    both metrics.
 
     ``report_tns_metric -setup``/``-hold`` (issue #1866) rides alongside the
     two ``report_worst_slack_metric`` calls above, in the same session and
@@ -486,6 +488,7 @@ def _post_route_spef_metrics(
     checkpoint_in: str,
     write_sdf: bool = False,
     sdf_time_unit: str | None = None,
+    trailing_lines: list[str] | tuple[str, ...] = (),
     max_transition_ns: float | None = None,
     max_capacitance_pf: float | None = None,
     max_fanout: float | None = None,
@@ -507,10 +510,7 @@ def _post_route_spef_metrics(
     checkpoint) via ``read_spef`` -- the real-parasitics A/B counterpart to
     that stage's own ``estimate_parasitics -global_routing``-derived
     top-level fields. See ``docs/design/post-route-sta-survey.md`` §4.1 and
-    ``docs/cli/place-and-route.md``'s ``spef_sta`` field for the full
-    contract.
-
-    Returns::
+    ``docs/cli/place-and-route.md``'s ``spef_sta`` field. Returns::
 
         {
             "spef_path": str,
@@ -534,6 +534,7 @@ def _post_route_spef_metrics(
     functional-verification``'s ``options.sdf`` consumes (flags:
     :func:`_spef_sta_script_lines`). ``sdf_time_unit`` (#8332) converts it
     and adds ``sdf_time_unit``/``sdf_converted_from``/``sdf_content_hash``.
+    ``trailing_lines`` (#11141) run in that session after every report.
 
     Two independent coverage ratios are reported, because they answer
     different questions (see :func:`_spef_sta_script_lines`):
@@ -699,7 +700,7 @@ def _post_route_spef_metrics(
         output_delay_ns=output_delay_ns,
         multicycle=multicycle,
     )
-    _write_stage_script(script_path, lines)
+    _write_stage_script(script_path, [*lines, *trailing_lines])
 
     completed = run_openroad(
         script_path,
@@ -779,10 +780,10 @@ def _post_route_spef_metrics(
         **unit_fields,
         "worst_slack_ns": round(worst_slack, 5) if worst_slack is not None else None,
         "total_negative_slack_ns": round(tns, 5) if tns is not None else None,
-        # Additive (issue #1865): whether this block's own `worst_slack_ns`
-        # is a measurement or OpenSTA's unconstrained sentinel (`1e+39`) --
-        # the same field, computed the same way, as the top-level one.
+        # Issue #1865: whether `worst_slack_ns` is a measurement or OpenSTA's
+        # unconstrained sentinel; issue #10681: this session's clock mode.
         "timing_status": timing_status((worst_slack,)),
+        "clock_mode": clocks.clock_mode,
         "setup_violation_count": setup_violation_count,
         "hold_violation_count": hold_violation_count,
         "nets_annotated": nets_annotated,
@@ -792,6 +793,15 @@ def _post_route_spef_metrics(
         "annotation_complete": annotation_complete,
         "annotation_warning": annotation_warning,
     }
+
+
+def _worst_corner_slack(corners: list[dict[str, Any]], key: str) -> float | None:
+    """The lowest ``key`` in ``corners``, each entry timed in its own session, or
+    ``None`` if any corner did not report one. With propagated clocks a session
+    that loads several corners can pair one corner's generated-clock delay with
+    another's data path, a slack no corner has (issue #10681)."""
+    slacks = [corner[key] for corner in corners]
+    return None if None in slacks else min(slacks)
 
 
 def _run_corner_sweep(
@@ -834,11 +844,9 @@ def _run_corner_sweep(
     max_capacitance_violation_count_vs_library, library_limit_report_path)``.
     The first two, each rounded to 5 decimal places (matching
     :func:`~klayout_tools.place_and_route._extract_stage_metrics`'s own
-    ``worst_slack_ns`` rounding) or ``None`` if that invocation's own
-    ``-metrics`` dump didn't populate the corresponding key, are issue #949's
-    original aggregate fields -- unchanged by issue #1092, still sourced from
-    this same combined, every-``corners``-loaded-at-once session's own
-    unscoped ``report_worst_slack_metric -setup``/``-hold`` calls.
+    ``worst_slack_ns`` rounding), are issue #949's aggregate fields: the worst
+    value in ``corners`` (:func:`_worst_corner_slack`), never the combined
+    session's own when several corners are loaded (issue #10681).
     ``(None, None, [], None, None, None, None, None)`` when ``corners`` is empty --
     either the "should not happen in practice" case the original #949
     docstring named (a resolved ``liberty_path`` implies at least one
@@ -894,30 +902,21 @@ def _run_corner_sweep(
     constrained/unconstrained verdict, computed from its own two
     worst-slack values rather than copied from the aggregate, so a corner
     OpenSTA could not time is never mistaken for a clean one. Deliberately
-    **not** derived by adding a
-    ``-corner`` argument to ``report_worst_slack_metric`` inside the
-    existing combined session: this module's own live-verified finding
+    **not** derived by adding a ``-corner`` argument to
+    ``report_worst_slack_metric`` inside the combined session: this module's
+    own live-verified finding
     (``docs/cli/place-and-route.md``'s "Multi-corner setup/hold sweep"
     section) is that ``report_worst_slack_metric`` has no way to scope its
     result back to one corner once more than one is loaded, and
-    ``docs/design/post-route-sta-survey.md`` section 4.2 itself left "N
-    re-runs (or one ``define_corners`` session, whichever a live-verified
-    audit finds cheaper/more correct)" as an explicitly open implementation
-    choice. Absent a real OpenROAD container to re-verify a corner-scoped
-    variant against (not available in this environment either), this
-    resolves that choice conservatively: one lightweight single-corner
-    OpenROAD invocation per swept corner, reusing this exact same
-    single-corner-session shape the combined sweep script already reduces
-    to at ``len(corners) == 1`` -- a mechanism this module has run and
-    tested for years, not new, unverified Tcl surface. The common case
-    (a library with exactly one shipped/scoped corner) needs **no** extra
-    invocation at all: with only one corner loaded, the combined session's
-    own aggregate values already *are* that corner's own values, so the
-    breakdown is built directly from them. Only ``len(corners) > 1`` pays
-    the documented extra wall-clock cost of ``len(corners)`` additional
-    OpenROAD subprocess launches -- see ``docs/cli/place-and-route.md``'s
-    "Multi-corner setup/hold sweep" section for the measured baseline this
-    adds on top of.
+    ``docs/design/post-route-sta-survey.md`` section 4.2 left the choice
+    open. So each swept corner gets its own single-corner OpenROAD
+    invocation, the shape the combined script reduces to at
+    ``len(corners) == 1``. With exactly one corner that needs **no** extra
+    invocation: the combined session's own values already *are* that
+    corner's. Only ``len(corners) > 1`` pays the documented extra wall-clock
+    cost of ``len(corners)`` additional OpenROAD subprocess launches -- see
+    ``docs/cli/place-and-route.md``'s "Multi-corner setup/hold sweep" section
+    for the measured baseline this adds on top of.
 
     Raises :class:`~klayout_tools.place_and_route.PlaceAndRouteError` on an
     OpenROAD engine failure, exactly like every other stage invocation in
@@ -965,23 +964,24 @@ def _run_corner_sweep(
             )
 
         metrics = _read_stage_metrics(metrics_path, "route (corner sweep)")
+    # Read only by the single-corner branch below: see `_worst_corner_slack`.
     worst_setup_raw = metrics.get("timing__setup__ws")
     worst_hold_raw = metrics.get("timing__hold__ws")
     worst_setup = round(worst_setup_raw, 5) if worst_setup_raw is not None else None
     worst_hold = round(worst_hold_raw, 5) if worst_hold_raw is not None else None
-    # Issue #1866: the combined TNS pair, read only by the single-corner branch below.
+    # Issue #1866: the matching TNS pair, read only there too.
     tns_setup_raw = metrics.get("timing__setup__tns")
     tns_hold_raw = metrics.get("timing__hold__tns")
     tns_setup = round(tns_setup_raw, 5) if tns_setup_raw is not None else None
     tns_hold = round(tns_hold_raw, 5) if tns_hold_raw is not None else None
 
     # Issue #1709: the effective design-rule verdict, worst case across loaded corners.
-    max_transition_violations = count_violations(
+    max_transition_violations = reported_violation_count(
         completed.stdout,
         _MAX_TRANSITION_VIOLATIONS_BEGIN,
         _MAX_TRANSITION_VIOLATIONS_END,
     )
-    max_capacitance_violations = count_violations(
+    max_capacitance_violations = reported_violation_count(
         completed.stdout,
         _MAX_CAPACITANCE_VIOLATIONS_BEGIN,
         _MAX_CAPACITANCE_VIOLATIONS_END,
@@ -1084,13 +1084,12 @@ def _run_corner_sweep(
                 ),
                 # Issue #1865: see the single-corner branch above.
                 "timing_status": timing_status((corner_setup, corner_hold)),
-                # Per-corner Liberty verdicts in docs/cli/place-and-route.md (#1709).
-                "max_transition_violation_count": count_violations(
+                "max_transition_violation_count": reported_violation_count(
                     corner_completed.stdout,
                     _MAX_TRANSITION_VIOLATIONS_BEGIN,
                     _MAX_TRANSITION_VIOLATIONS_END,
                 ),
-                "max_capacitance_violation_count": count_violations(
+                "max_capacitance_violation_count": reported_violation_count(
                     corner_completed.stdout,
                     _MAX_CAPACITANCE_VIOLATIONS_BEGIN,
                     _MAX_CAPACITANCE_VIOLATIONS_END,
@@ -1101,8 +1100,8 @@ def _run_corner_sweep(
         )
 
     return (
-        worst_setup,
-        worst_hold,
+        _worst_corner_slack(corner_breakdown, "setup_slack_ns"),
+        _worst_corner_slack(corner_breakdown, "hold_slack_ns"),
         corner_breakdown,
         max_transition_violations,
         max_capacitance_violations,

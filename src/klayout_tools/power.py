@@ -160,6 +160,7 @@ from ._power_spec import (
 )
 from ._power_spec import PowerError as PowerError
 from ._provenance import INPUT_ROLE_LAYOUT, build_provenance, content_hash
+from .build_identity import require_supported_klayout
 
 #: `1` -- the resistive-network extraction (issue #844, Phase 1a of epic
 #: #712), the static IR-drop solve (#845, Phase 1b), and the per-net EM
@@ -323,8 +324,10 @@ def run_power(
     ``worst_case_droop_mv`` are ``None`` when the spec declares neither
     ``pads`` nor a ``current_model`` (extraction only -- there is nothing to
     solve). Raises :class:`PowerError` for a malformed spec, an unresolvable
-    layout/top cell, or a request whose declared power nets match no geometry
-    at all (every requested net individually unmatched is reported in
+    layout/top cell, an imported ``klayout`` module below the supported floor
+    (issue #10842: the per-net geometry each network is built from is 0.30
+    API), or a request whose declared power nets match no geometry at all
+    (every requested net individually unmatched is reported in
     ``warnings`` rather than raised, as long as at least one net resolved
     to at least one island).
     """
@@ -353,6 +356,7 @@ def run_power(
     pads = _validate_pads(spec, spec_path, power_nets)
     instances = _validate_current_model(spec, spec_path, power_nets)
 
+    require_supported_klayout(PowerError)
     layout = load_layout(file, PowerError)
     top_cells = select_top_cells(layout, top, PowerError)
     if len(top_cells) != 1:

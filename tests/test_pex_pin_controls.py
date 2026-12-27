@@ -201,7 +201,9 @@ def test_pin_source_cells_yields_exactly_the_declared_pin_count(
     )
     assert _pins(fixed_netlist)["top"] == ["CLK"]
     assert fixed["pin_count_mismatch"] is None
-    assert fixed["status"] == "pass"
+    # The one-resistor stand-in DUT holds none of the layout's devices, so
+    # the passing row is qualified by the model-set finding (#9443).
+    assert (fixed["status"], fixed["passed"]) == ("not_checked", 1)
     assert calls["n"] == 3  # both sides ran this time
 
 

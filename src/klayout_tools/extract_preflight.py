@@ -3,16 +3,19 @@
 checks the real extraction runs without ever starting the extraction engine.
 
 Everything here is cheap and side-effect-free: file existence, deck
-resolution, the layout read, top-cell resolution, the FinFET option refusal
-and the declared-pin-set requirement. Nothing writes, and no device or
-connectivity extraction happens -- reading the stream to resolve ``--top`` is
-a file read, not an extraction.
+resolution, the RC table's ``parasitic_corner``, the layout read, top-cell
+resolution, the FinFET option refusal and the declared-pin-set requirement.
+Nothing writes, and no device or connectivity extraction happens -- reading
+the stream to resolve ``--top`` is a file read, not an extraction.
 
 One helper, two callers: :func:`klayout_tools.extract.extract_netlist_from_layout`
 (which then goes on to extract) and
 :func:`klayout_tools.pex_dry_run.run_pex_dry_run` (which stops here). The
 split exists so the two can never drift -- a dry run that re-implemented
 these checks would report the same errors only by coincidence.
+:func:`resolve_parasitics_deck` is the same arrangement for the RC table,
+which :func:`klayout_tools.extract.run_extract` resolves before any geometry
+is evaluated.
 """
 
 from __future__ import annotations
@@ -28,13 +31,14 @@ from .decks import (
     InvalidLabelLayerError,
     UnknownExtractionDeckError,
 )
+from .decks.parasitics import resolve_parasitic_corner
 from .extract_progress import stage
 from .extract_spef import ExtractError
 
 if TYPE_CHECKING:  # pragma: no cover -- typing only
     import klayout.db as kdb
 
-    from .decks import ExtractionDeck
+    from .decks import ExtractionDeck, ParasiticsDeck
 
 
 class LayoutPreflight(NamedTuple):
@@ -44,6 +48,22 @@ class LayoutPreflight(NamedTuple):
     deck: ExtractionDeck
     layout: kdb.Layout
     top_cell: kdb.Cell
+
+
+def resolve_extract_top(layout: kdb.Layout, top: str | None, path: str) -> kdb.Cell:
+    """:func:`~klayout_tools._layout.resolve_top_cell` for ``klt extract``
+    (issue #10766): the same cell, or an error whose ``carried`` names the
+    ``--top`` value and the ``path`` its message cites.
+
+    ``resolve_top_cell`` raises whatever ``error_cls`` each verb passes, so it
+    cannot hand those strings to a class that may not read them; both
+    engines resolve their top through here, where the class does.
+    """
+    try:
+        return resolve_top_cell(layout, top, ExtractError, path=path)
+    except ExtractError as exc:
+        exc.carried = tuple(value for value in (top, path) if value)
+        raise
 
 
 def require_declared_set_for_rename(
@@ -63,6 +83,39 @@ def require_declared_set_for_rename(
             "to -- pass --pins <A,B,...> (or --def-pins <def>), the same "
             "set whose reconciliation survives the pins it names"
         )
+
+
+def extraction_deck_error(exc: Exception, deck_name: str) -> ExtractError:
+    """Wrap a registry refusal whose cause retains any positional fields."""
+    if isinstance(exc, InvalidDeckOptionError) and exc.fields:
+        return ExtractError(str(exc))
+    return ExtractError(str(exc), carried=(deck_name,))
+
+
+def resolve_parasitics_deck(
+    deck_name: str, deck_options: Mapping[str, str] | None
+) -> ParasiticsDeck:
+    """The RC table of ``deck_name`` at the ``parasitic_corner`` its
+    ``deck_options`` name: one lookup for ``run_extract`` and the ``klt pex``
+    dry run, raised as the same :class:`ExtractError`.
+
+    The table is read off :mod:`klayout_tools.extract`'s own module
+    attribute ``get_parasitics_deck``, as :func:`preflight_layout` reads the
+    deck factory, so a caller that substitutes a parasitics deck there sees
+    it here too; the module is imported inside the function because `extract`
+    imports this one at load time.
+
+    The registry error preserves the deck name and rejected corner at their
+    positions in the diagnostic, for text rendering (issue #10859).
+    """
+    from . import extract as _extract
+
+    try:
+        return resolve_parasitic_corner(
+            deck_name, _extract.get_parasitics_deck(deck_name), deck_options
+        )
+    except (UnknownExtractionDeckError, InvalidDeckOptionError) as exc:
+        raise extraction_deck_error(exc, deck_name) from exc
 
 
 def preflight_layout(
@@ -86,12 +139,13 @@ def preflight_layout(
 
     Raises :class:`ExtractError` for a missing/unreadable file, an unknown
     deck, an invalid ``deck_options``/``label_layers`` entry, or a
-    missing/ambiguous top cell.
+    missing/ambiguous top cell. Errors identify the layout path, deck name,
+    top cell or rejected deck option for text rendering (issues #10766, #10859).
     """
     if not os.path.exists(path):
-        raise ExtractError(f"file not found: {path}")
+        raise ExtractError(f"file not found: {path}", carried=(path,))
     if os.path.isdir(path):
-        raise ExtractError(f"not a file: {path}")
+        raise ExtractError(f"not a file: {path}", carried=(path,))
 
     # Resolved through :mod:`klayout_tools.extract`'s own module attribute,
     # not a direct ``decks`` import: ``extract.get_extraction_deck`` is the
@@ -108,7 +162,7 @@ def preflight_layout(
         InvalidDeckOptionError,
         InvalidLabelLayerError,
     ) as exc:
-        raise ExtractError(str(exc)) from exc
+        raise extraction_deck_error(exc, deck_name) from exc
 
     # Imported lazily (after the cheap checks above) so `klt --version` and
     # argument parsing never pay the cost of loading the KLayout database
@@ -120,9 +174,11 @@ def preflight_layout(
         with stage("read_layout"):
             read_layout(layout, path)
     except Exception as exc:  # klayout raises RuntimeError for bad/unknown streams
-        raise ExtractError(f"could not read layout '{path}': {exc}") from exc
+        raise ExtractError(
+            f"could not read layout '{path}': {exc}", carried=(path, str(exc))
+        ) from exc
 
-    top_cell = resolve_top_cell(layout, top, ExtractError, path=path)
+    top_cell = resolve_extract_top(layout, top, path)
 
     # Issue #2761: a FinFET deck runs its own recogniser (see
     # `extract_finfet`), which implements none of the planar-only options

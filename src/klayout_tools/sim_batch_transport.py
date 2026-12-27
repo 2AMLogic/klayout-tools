@@ -1,4 +1,4 @@
-"""Checked fleet commands, sharded metadata env policy, and launch classification."""
+"""Checked fleet commands, credential classification, and metadata env policy."""
 
 from __future__ import annotations
 
@@ -16,12 +16,10 @@ from typing import TYPE_CHECKING, Any
 from . import remote_transport
 from .sim_batch_contract import (
     _BATCH_AWS_TIMEOUT_S,
-    _BATCH_LAUNCH_TIMEOUT_S,
-    BATCH_CONCURRENCY_CAP_CODE,
-    BATCH_NO_CAPACITY_CODE,
     BatchClientInterrupted,
     BatchError,
 )
+from .sim_batch_refusal import capacity_error, capacity_limit
 
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig, BatchJobSpec
@@ -31,9 +29,41 @@ LAUNCH_LIMIT_UNSUPPORTED = "batch_launch_attempts_unsupported"
 LAUNCH_LIMIT_EXHAUSTED = "batch_launch_attempts_exhausted"
 BATCH_LAUNCH_CREDENTIALS_CODE = "batch_launch_credentials"
 BATCH_COLLECT_CREDENTIALS_CODE = "batch_collect_credentials"
-_RETRYABLE_LAUNCH_CODES = frozenset(
-    {BATCH_NO_CAPACITY_CODE, BATCH_CONCURRENCY_CAP_CODE}
+BATCH_RESERVATION_UNCONFIRMED_CODE = "batch_reservation_unconfirmed"
+#: Backoff before each replay of a step that only read, or re-sent the same bytes.
+CREDENTIAL_RETRY_DELAYS: tuple[float, ...] = (1.0, 2.0)
+#: Credential failures where the lookup itself failed, so a replay can succeed.
+_TRANSIENT_CREDENTIAL_REASONS = frozenset({"imds", "retrieval"})
+
+# Only the fleet's recognized refusal text is safe to copy to reports. If a
+# path or suffix changes, the short marker still identifies the refusal.
+_RESERVATION_DIAGNOSTIC = re.compile(
+    r"(?:error: )?cannot confirm this launch's (?:vCPU )?reservation(?= under )"
+    r"(?: under _records/_admission/inflight/ \(S3 error, access denial or throttling\)"
+    r"(?: — refusing to launch under BATCH_MAX_VCPU=[0-9]+ "
+    r"\(batch-fleet\.md §vCPU budget\)"
+    r"|, so no other launch would count it while it is in flight and "
+    r"BATCH_MAX_CONCURRENT_INSTANCES=[0-9]+ cannot be held across hosts — "
+    r"refusing to launch: the instance cap refuses in both budget modes)?)?"
 )
+
+#: Appended when reservation text arrives without the launcher's own refusal.
+RESERVATION_OUTCOME_UNKNOWN = (
+    "(not the launcher's own refusal, so this launch may have requested an "
+    "instance and is not repeated; check the job with `klt sim --job-status` "
+    "before launching it again. Other launcher output is omitted)"
+)
+
+
+def _reservation_detail(detail: str, code: str | None) -> str:
+    """The public detail of a launch failure that mentions the reservation:
+    the recognized text only, never the provider output around it. Without the
+    refusal's code the launch outcome is unknown, and the detail says so."""
+    found = _RESERVATION_DIAGNOSTIC.search(detail)
+    if code == BATCH_RESERVATION_UNCONFIRMED_CODE:
+        return found[0] if found else "unconfirmed launch reservation"
+    return f"{found[0]} {RESERVATION_OUTCOME_UNKNOWN}" if found else detail
+
 
 DEFAULT_AWS_METADATA_SERVICE_TIMEOUT = "10"
 DEFAULT_AWS_METADATA_SERVICE_NUM_ATTEMPTS = "10"
@@ -74,16 +104,26 @@ def scope_sharded_metadata_env() -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def apply_sharded_metadata_env() -> Iterator[None]:
-    """Activate :data:`BATCH_METADATA_ENV_DEFAULTS` when sharded dispatch scoped it."""
-    if not _SHARDED_METADATA_ENV.get():
-        yield
-        return
+def apply_launch_metadata_env() -> Iterator[None]:
+    """Activate :data:`BATCH_METADATA_ENV_DEFAULTS` for a provisioner launch.
+
+    Every launch, sharded or not: the script resolves credentials once per AWS
+    call, and one lookup that times out fails the whole step (issue #10485)."""
     token = _SUBPROCESS_ENV_DEFAULTS.set(BATCH_METADATA_ENV_DEFAULTS)
     try:
         yield
     finally:
         _SUBPROCESS_ENV_DEFAULTS.reset(token)
+
+
+@contextlib.contextmanager
+def apply_sharded_metadata_env() -> Iterator[None]:
+    """Activate the same defaults for an upload when sharded dispatch scoped it."""
+    if not _SHARDED_METADATA_ENV.get():
+        yield
+        return
+    with apply_launch_metadata_env():
+        yield
 
 
 def subprocess_env(base: Mapping[str, str] | None = None) -> dict[str, str] | None:
@@ -282,16 +322,21 @@ def _classify_credential_reason(stderr: str) -> str | None:
 class BatchCredentialError(BatchError):
     """The AWS CLI could not obtain or use credentials for this operation."""
 
+    #: The lookup itself failed or timed out; a replayable step may try again.
+    transient = False
+
 
 def _credential_error(
     label: str, returncode: int, category: str
 ) -> BatchCredentialError:
     detail = _CREDENTIAL_FAILURE_DETAILS[category]
-    return BatchCredentialError(
+    error = BatchCredentialError(
         f"AWS credential resolution failed during {label} "
         f"(exit {returncode}): {detail}.",
         code=BATCH_LAUNCH_CREDENTIALS_CODE,
     )
+    error.transient = category in _TRANSIENT_CREDENTIAL_REASONS
+    return error
 
 
 def run_aws(
@@ -301,7 +346,7 @@ def run_aws(
     label: str,
     *,
     before_retry: Callable[[], None] | None = None,
-    retry_delays: tuple[float, ...] = (1.0, 2.0),
+    retry_delays: tuple[float, ...] = CREDENTIAL_RETRY_DELAYS,
 ) -> subprocess.CompletedProcess[str]:
     """Retry only credential retrieval on replayable AWS transfers and probes."""
     delays = iter(retry_delays)
@@ -313,7 +358,7 @@ def run_aws(
         if category is None:
             return result
         delay = next(delays, None)
-        if delay is None or category not in {"imds", "retrieval"}:
+        if delay is None or category not in _TRANSIENT_CREDENTIAL_REASONS:
             raise _credential_error(label, result.returncode, category)
         sleep(delay)
         if before_retry is not None:
@@ -324,17 +369,21 @@ def _read_status(
     config: BatchConfig,
     job_id: str,
     run: remote_transport.CommandRunner,
+    *,
+    retry_delays: tuple[float, ...] = (),
 ) -> dict[str, Any] | None:
     """One ``aws s3 cp <prefix>/status.json -`` read.
 
     Credential failures raise so a one-shot probe cannot infer absence.
-    During polling, a credential failure leaves the status unreadable for this tick."""
+    During polling, a credential failure leaves the status unreadable for this tick:
+    the poll clock owns that wait, so only a one-shot caller passes ``retry_delays``."""
     from .sim_batch import _aws_argv, job_uri
 
     argv = _aws_argv(config, "s3", "cp", f"{job_uri(config, job_id)}/status.json", "-")
+    label = "aws s3 cp (status.json)"
     try:
         result = run_aws(
-            run, argv, _BATCH_AWS_TIMEOUT_S, "aws s3 cp (status.json)", retry_delays=()
+            run, argv, _BATCH_AWS_TIMEOUT_S, label, retry_delays=retry_delays
         )
     except (subprocess.TimeoutExpired, OSError):
         return None
@@ -378,6 +427,7 @@ def _run_checked(
     label: str,
     *,
     classify: Callable[[str, int], str | None] | None = None,
+    launch_profile: str | None = None,
     redact: str | None = None,
     aws_transfer: bool = False,
     before_retry: Callable[[], None] | None = None,
@@ -390,6 +440,7 @@ def _run_checked(
     because the message can reach committed reports (issue #3890).
     A replayable AWS transfer opts into credential retries with ``aws_transfer``.
     Uploads use ``before_retry`` to recheck admission after each backoff.
+    A launch with a submitted image profile includes its capacity refusal evidence.
     Credential failures never copy raw stderr into the error message.
     """
     try:
@@ -402,90 +453,25 @@ def _run_checked(
     except OSError as exc:
         raise BatchError(f"{label} could not be spawned: {exc}") from exc
     if result.returncode != 0:
-        detail = (result.stderr or "").strip()
-        code = classify(detail, result.returncode) if classify is not None else None
+        stderr = (result.stderr or "").strip()
+        code = classify(stderr, result.returncode) if classify is not None else None
         if code == BATCH_LAUNCH_CREDENTIALS_CODE:
             raise _credential_error(
                 label,
                 result.returncode,
-                _classify_credential_reason(detail) or "unresolvable",
+                _classify_credential_reason(stderr) or "unresolvable",
             )
+        detail = stderr
+        if classify is not None and code in (None, BATCH_RESERVATION_UNCONFIRMED_CODE):
+            detail = _reservation_detail(stderr, code)
         if redact:
             detail = detail.replace(redact, "<bucket>")
-        raise BatchError(
-            f"{label} failed (exit {result.returncode}): {detail}",
-            code=code,
-        )
+        message = f"{label} failed (exit {result.returncode}): {detail}"
+        if launch_profile is not None:
+            limit = capacity_limit(stderr, result.returncode)
+            if limit is not None:
+                raise capacity_error(
+                    message, launch_profile, limit, result.stdout or ""
+                )
+        raise BatchError(message, code=code)
     return result
-
-
-#: The fragment of 2am's ``batch-fleet-provision.sh launch`` refusal line
-#: (``fail "no capacity in any of the N pools after K attempt(s) -- this is
-#: the capacity-refusal case, ..."``) that identifies a Spot capacity refusal.
-_CAPACITY_REFUSAL_MARKER = "no capacity in any of the"
-
-#: The fragment of the same script's concurrency-cap refusal (``fail "N
-#: instance(s) already running + K requested exceeds
-#: BATCH_MAX_CONCURRENT_INSTANCES=M"``), checked before any launch record is
-#: opened (issue #2917).
-_CONCURRENCY_CAP_MARKER = "exceeds BATCH_MAX_CONCURRENT_INSTANCES"
-
-#: The fragment of the same script's shared vCPU-budget refusal (``fail "N
-#: vCPU already running + K instance(s) of up to M vCPU exceeds
-#: BATCH_MAX_VCPU=V ... the spot quota is shared with ci-spot"``). Transient
-#: shared-quota exhaustion, so it is classified with the Spot capacity refusal
-#: (issue #4103).
-_VCPU_BUDGET_MARKER = "exceeds BATCH_MAX_VCPU"
-
-
-def _classify_launch_failure(stderr: str, returncode: int) -> str | None:
-    """Exit 76 is terminal. Known refusals keep their stderr-based codes,
-    exit 75 covers temporary capacity refusals with unfamiliar wording, and
-    identifiable credential/IMDS failures get :data:`BATCH_LAUNCH_CREDENTIALS_CODE`."""
-    if returncode == 76:
-        return LAUNCH_LIMIT_EXHAUSTED
-    if _CAPACITY_REFUSAL_MARKER in stderr:
-        return BATCH_NO_CAPACITY_CODE
-    if _CONCURRENCY_CAP_MARKER in stderr:
-        return BATCH_CONCURRENCY_CAP_CODE
-    if _VCPU_BUDGET_MARKER in stderr or returncode == 75:
-        return BATCH_NO_CAPACITY_CODE
-    if _classify_credential_reason(stderr) is not None:
-        return BATCH_LAUNCH_CREDENTIALS_CODE
-    return None
-
-
-def _verify_launch_limit(
-    config: BatchConfig, argv: list[str], run: remote_transport.CommandRunner
-) -> None:
-    limit = config.max_launch_attempts
-    if limit is None:
-        return
-    try:
-        report = _run_checked(
-            run,
-            argv,
-            _BATCH_LAUNCH_TIMEOUT_S,
-            "batch-fleet-provision.sh launch report",
-            classify=_classify_launch_failure,
-            redact=config.bucket,
-        )
-    except (BatchError, UnicodeError) as exc:
-        if isinstance(exc, BatchError) and (
-            exc.code in _RETRYABLE_LAUNCH_CODES
-            or exc.code == BATCH_LAUNCH_CREDENTIALS_CODE
-        ):
-            raise
-        raise BatchError(
-            f"could not verify max_launch_attempts={limit}: {exc}",
-            code=LAUNCH_LIMIT_UNSUPPORTED,
-        ) from exc
-    # The fleet can append a parenthesized explanation after the count.
-    count = rf"launch attempts: [0-9]+ of {limit}(?: \(.*\))?"
-    if not any(
-        re.fullmatch(count, line.strip()) for line in (report.stdout or "").splitlines()
-    ):
-        raise BatchError(
-            f"fleet launch report did not confirm max_launch_attempts={limit}",
-            code=LAUNCH_LIMIT_UNSUPPORTED,
-        )

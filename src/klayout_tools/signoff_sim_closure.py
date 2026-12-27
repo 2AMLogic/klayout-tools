@@ -29,8 +29,8 @@ already does: ``input_verified`` becomes ``false``, and the citation gains a
   ``klt sim --check`` for its ``cosmetic``/``electrical`` diagnosis.
 * ``partial`` -- nothing drifted, but some include could not be judged here
   (host-resolved ``$VAR`` or ``$PDK_ROOT`` target, ``scope: external``, not
-  readable from this grading context, or untracked in a git checkout). The
-  gap is named in ``unverifiable``.
+  readable from this grading context, untracked in a git checkout, or
+  recorded as Git-ignored). The gap is named in ``unverifiable``.
 * ``not_recorded`` -- the report carries no closure (it predates #2799, or
   ``netlist_closure_error`` is set). Top-deck-only behaviour, now said aloud.
 
@@ -43,6 +43,15 @@ reader how far the include check reached.
 The closure's first entry is the top deck itself, which
 :func:`~klayout_tools.signoff._verify_input_artifact` already re-hashes, so it
 is not counted again here.
+
+**Git-ignored includes (issue #10246).** A report written with ``klt sim
+--closure-ignored-paths`` names an include Git ignores as ``{path, scope:
+"repo-ignored", sha256}``. The report itself says the committed checkout
+does not carry that file, so it is ``unverifiable`` with reason ``ignored``
+and its recorded ``path`` -- decided from the entry alone, before any
+filesystem or index lookup. Whatever bytes sit at that path in a working
+tree are never read, so they can make the include neither ``verified`` nor
+``stale``, on the host that has the file and in a clone alike.
 """
 
 from __future__ import annotations
@@ -53,6 +62,7 @@ from typing import Any
 
 from ._git_tracked import is_untracked_working_tree_file
 from ._provenance import sha256_file
+from .sim_closure_paths import is_ignored_entry
 from .sim_report_check import entry_path
 
 _KIND = "sim"
@@ -96,6 +106,9 @@ def _check_entry(
     recorded = entry.get("sha256") if isinstance(entry, Mapping) else None
     if not isinstance(recorded, str) or not recorded:
         return "unverifiable", _unverifiable(entry, "not_hashed")
+    if is_ignored_entry(entry):
+        # The run recorded it as outside the commit; never read those bytes.
+        return "unverifiable", _unverifiable(entry, "ignored")
     path = entry_path(
         entry,
         report_path=evidence_file or "",

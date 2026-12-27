@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from . import sim_closure_paths
 from .sim_echo_checks import OFFHOST_BACKENDS
 from .sim_errors import SimError
 
@@ -174,9 +175,19 @@ def refuse_corner_only_flags(
 ) -> None:
     """Refuse the corner-request-only flags on a command-list or deck-list
     request (``--pdk-root`` #4758, ``--timeout-s`` #5036); ``--collect-partial``
-    is refused on a command list only (a deck list shards since #5378)."""
+    is refused on a command list only (a deck list shards since #5378).
+    ``--closure-ignored-paths`` (#10246) is read from the run's own binding
+    (:func:`~klayout_tools.sim_closure_paths.ignored_paths_requested`): a
+    list report records no ``environment.netlist_closure`` to name a file
+    in, so the opt-in is refused there rather than silently doing nothing."""
     if "commands" not in request and "decks" not in request:
         return
+    if sim_closure_paths.ignored_paths_requested():
+        raise SimError(
+            f"{sim_closure_paths.FLAG} only applies to corner requests: a "
+            "command-list or deck-list report records no "
+            "environment.netlist_closure"
+        )
     if pdk_root is not None:
         raise SimError("--pdk-root only applies to corner requests (with `models`)")
     if timeout_s is not None:

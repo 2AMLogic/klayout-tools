@@ -4,11 +4,13 @@ file-size ratchet ceiling, issue #5407)."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from ._c_stdout import read_netlist
 from .coverage import build_check_coverage
+from .lvs_mismatch import _mismatch
 from .lvs_runset_sg13g2_cards import folds_in_parallel, is_esd_clamp
 from .lvs_runset_sg13g2_cards import sg13g2_model_name as _device_class_key
 
@@ -16,6 +18,29 @@ if TYPE_CHECKING:
     import klayout.db as kdb
 
 _CardSignature = tuple[str, tuple[str, ...]]
+
+_DEVICE_LIST_RE = re.compile(r"^\s*DEVICE_LIST\s*=\s*\[(.*?)\]", re.S | re.M)
+_DEVICE_LIST_ITEM_RE = re.compile(r"""["']([^"']+)["']""")
+
+
+def _deck_device_list(deck_file: str) -> set[str]:
+    """Upper-cased names in the runset's ``DEVICE_LIST = [...]`` -- the
+    subcircuits its SPICE reader delegate converts to devices, including ones
+    it renames (sky130 ``special_nfet_01v8`` -> ``nfet_01v8``). ``set()`` when
+    the deck has no such list or cannot be read.
+
+    Lives here (issue #11284) beside its main caller, the reference-source
+    census; ``lvs_runset`` re-exports it."""
+    try:
+        with open(deck_file, encoding="utf-8", errors="replace") as handle:
+            text = handle.read()
+    except OSError:
+        return set()
+    match = _DEVICE_LIST_RE.search(text)
+    if match is None:
+        return set()
+    body = re.sub(r"#[^\n]*", "", match.group(1))
+    return {n.upper() for n in _DEVICE_LIST_ITEM_RE.findall(body)}
 
 
 def _class_census(
@@ -73,17 +98,18 @@ def _deck_combines_reference_devices(
 def _card_signatures(
     reference_path: str,
 ) -> dict[tuple[str, str], _CardSignature | None]:
-    """Map each ``(circuit, device name)`` to the card's element letter
+    """Map each ``(circuit, card name)`` to the card's element letter
     and its sorted, lower-cased ``key=value`` tokens. Store ``None``
-    where two cards would read under one name.
+    where two cards share one name.
 
     The reader drops what a card carries beyond its class's parameters (a
     valueless ``C``/``R``/``L`` card keeps no ``w``/``l``/``m``, a generic RF
     class none at all), so the netlist alone cannot tell two unit cards from
-    two different ones. KLayout names a device after its card minus the
-    element letter (``C1a`` -> ``1A``) and a flat file's circuit ``.TOP``.
-    A card read some other way is simply absent, and an absent card is never
-    folded: this lookup can only make the census stricter, never looser."""
+    two different ones. The census reader names a device after its whole card,
+    element letter included (``C1a`` -> ``C1A``), so ``M1`` and ``C1`` stay
+    apart (issue #11168), and a flat file's circuit ``.TOP``. A card read some
+    other way is simply absent, and an absent card is never folded: this
+    lookup can only make the census stricter, never looser."""
     try:
         with open(reference_path, encoding="utf-8", errors="replace") as handle:
             text = handle.read()
@@ -107,7 +133,7 @@ def _card_signatures(
         elif head.startswith(".ends"):
             scope = outer.pop() if outer else ".TOP"
         elif head[0].isalpha() and head[0] != "x":
-            key = (scope, words[0][1:].upper())
+            key = (scope, words[0].upper())
             tokens = tuple(sorted(w.lower() for w in words[1:] if "=" in w))
             cards[key] = None if key in cards else (head[0].upper(), tokens)
     return cards
@@ -232,12 +258,12 @@ def _reference_source_census(
         return None
     import klayout.db as kdb
 
-    from .lvs_runset import _deck_device_list
     from .lvs_runset_reference import is_sg13g2_runset, reference_spice_reader
 
     netlist = kdb.Netlist()
     try:
-        read_netlist(netlist, reference_path, reference_spice_reader(deck_file))
+        reader = reference_spice_reader(deck_file, card_names=True)
+        read_netlist(netlist, reference_path, reader)
     except Exception:
         return None
     fold = _deck_combines_reference_devices(deck_file, deck_vars)
@@ -286,13 +312,37 @@ def _attach_reference_source(
         census["reference_source_subcircuits"] = subcircuits
 
 
+def nothing_compared(hierarchical: bool = False) -> dict[str, Any]:
+    """The ``coverage.no_devices_recognized`` error of an empty compare: the
+    runset recognized no device on either side -- and, for a gate-level
+    Verilog reference (issue #11284), paired no cell instance either. Built
+    here, beside :func:`_build_coverage`: ``lvs_runset``'s file-size ratchet
+    admits no growth."""
+    from .lvs_runset import CATEGORY_NO_DEVICES
+
+    what = "paired no cell instance and " if hierarchical else ""
+    return _mismatch(
+        CATEGORY_NO_DEVICES,
+        "error",
+        f"the runset {what}recognized no devices on either side -- an empty "
+        "compare is not a verdict",
+        "both",
+    )
+
+
 def _build_coverage(
     layout_declared: list[str],
     ref_declared: list[str],
     layout_counts: dict[str, int],
     ref_counts: dict[str, int],
     unnamed_instances: int = 0,
+    compared_cells: Sequence[str] = (),
 ) -> dict[str, Any]:
+    """The runset's ``coverage`` block over the device classes both sides
+    declare and recognize. ``compared_cells`` (issue #11284) adds the library
+    cell types whose instances a gate-level Verilog reference had compared:
+    they are checked work in their own right, listed again under
+    ``compared_cell_types`` so the device lists keep their meaning."""
     recognized = sorted(set(layout_counts) | set(ref_counts))
     not_recognized = sorted(
         c for c in set(layout_declared) | set(ref_declared) if c not in recognized
@@ -300,7 +350,11 @@ def _build_coverage(
     skipped = [{"id": c, "reason": "declared_not_recognized"} for c in not_recognized]
     if unnamed_instances:
         skipped.append({"id": "<unnamed>", "reason": "unnamed_device_class"})
-    coverage = build_check_coverage(checked=recognized, skipped=skipped)
+    coverage = build_check_coverage(
+        checked=sorted({*recognized, *compared_cells}), skipped=skipped
+    )
+    if compared_cells:
+        coverage["compared_cell_types"] = sorted(compared_cells)
     if unnamed_instances:
         coverage["unnamed_device_instances"] = unnamed_instances
     coverage["declared_device_classes"] = {

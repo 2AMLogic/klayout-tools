@@ -62,7 +62,9 @@ def test_real_resistor_measures_both_sides(tmp_path, design, flatten, pin_list):
     assert row["measurement"] == "vout"
     assert row["schematic_value"] == pytest.approx(1.39621, rel=1e-4)
     assert row["extracted_value"] == pytest.approx(1.11626, rel=1e-4)
-    assert report["status"] == "pass"
+    # The DUT nests `leaf`: unflattened, that is a hierarchy-shaped
+    # `model_set` finding, which cannot pass (#9443).
+    assert report["status"] == ("pass" if flatten else "not_checked")
     for path, contents in original.items():
         assert path.read_bytes() == contents
     if flatten:
@@ -195,8 +197,9 @@ def test_real_private_subckt_of_the_dut_name_keeps_its_own_definition(
             flatten_schematic=flatten,
             **_kwargs(tmp_path),
         )
-        assert report["status"] == "pass"
+        assert report["status"] == ("pass" if flatten else "not_checked")
         (row,) = report["delta"]
+        assert row["status"] == "pass"
         measured[private] = (row["schematic_value"], row["extracted_value"])
     assert measured["rEs"] == pytest.approx(measured["AUX_R"], rel=1e-9)
 

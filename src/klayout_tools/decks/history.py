@@ -399,16 +399,19 @@ def deck_info(name: str | None = None) -> dict[str, Any]:
     return {"schema_version": 1, "decks": decks}
 
 
-#: Check kinds whose threshold is *not* ``DrcRule.threshold_dbu`` -- see
-#: :class:`~klayout_tools.decks.rules.DrcRule`'s own field notes. Rules of
-#: these kinds author ``threshold_dbu=0`` as an unused placeholder, so
-#: :func:`deck_rules` must report ``value_um: null`` for them rather than a
-#: fabricated ``0.0`` (issue #2308).
-#: ``"ongrid"``/``"angle"`` (issue #2642) are the vertex check kinds: a grid
-#: in micrometres and a minimum interior corner angle in degrees, neither of
-#: them a ``threshold_dbu`` distance either.
+#: Rules with a kind-specific limit instead of a distance in ``threshold_dbu``.
+#: Their catalog entries expose ``value_um: null`` and the relevant ``limits``.
 _NON_DISTANCE_CHECKS = frozenset(
-    {"area", "density", "antenna", "ongrid", "angle", "comp_coverage", "tap_distance"}
+    {
+        "area",
+        "density",
+        "antenna",
+        "ongrid",
+        "angle",
+        "edge_orientation",
+        "comp_coverage",
+        "tap_distance",
+    }
 )
 
 
@@ -458,16 +461,10 @@ def deck_rules(name: str, rule_id: str | None = None) -> dict[str, Any]:
       reads (``"poly.drawing"``; ``"<layer>/<datatype>"`` when the deck
       publishes no name for the pair), and its DRM scope (``None`` when
       unscoped).
-    - ``value_um`` / ``value_dbu`` -- the rule's distance threshold in
-      micrometres and in the deck's nominal dbu. Both are ``None`` for the
-      check kinds that do not use ``threshold_dbu`` (``area``, ``density``,
-      ``antenna``) rather than reporting the unused ``0`` those rules author
-      as a placeholder.
-    - ``limits`` -- the kind-specific numerics for exactly those kinds
-      (``area_min_um2``/``area_max_um2``, ``density_window_um``/
-      ``density_min``/``density_max``, ``antenna_ratio_max``). Always
-      present; empty (``{}``) for a plain distance check, whose number is
-      ``value_um``.
+    - ``value_um`` / ``value_dbu`` -- the distance threshold in micrometres
+      and nominal dbu, both ``None`` for non-distance checks.
+    - ``limits`` -- kind-specific values such as ``orientation_step_deg``
+      for ``edge_orientation``. A plain distance check reports ``{}``.
     - ``provenance`` -- the rule's structured upstream citation
       (:class:`~klayout_tools.decks.rules.RuleProvenance` as a dict), or
       ``None`` when the rule carries no structured provenance yet (its
@@ -485,9 +482,9 @@ def deck_rules(name: str, rule_id: str | None = None) -> dict[str, Any]:
       static list as ``klt drc``'s ``coverage.unmodeled_rules``. Not narrowed
       by ``rule_id``.
     - ``marker_blind_layers`` -- ``["<layer>/<datatype>", ...]`` area-marker
-      layers (sky130: ``81/2`` ``areaid.ce``) the deck accepts but does not
-      model rule-switching for (issue #3815); ``[]`` for a deck declaring
-      none. Deck-static, so it is not narrowed by ``rule_id``.
+      layers with incomplete rule coverage. Sky130 reads ``areaid.ce`` (81/2)
+      for the ordinary mcon size check and ignores its five latch-up / ESD
+      markers. The list is deck-static, including when filtering by ``rule_id``.
     - ``layer_table`` -- every ``{"name", "layer", "datatype"}`` the deck
       names, sorted by ``(layer, datatype)``.
     - ``ambiguous_names`` -- ``[{"name", "pairs": [{"layer", "datatype"}]}]``
@@ -1153,6 +1150,8 @@ def _rule_limits(rule: DrcRule, nominal_dbu: float) -> dict[str, Any]:
         return {"grid_um": rule.grid_um}
     if rule.check == "angle":
         return {"angle_limit_deg": rule.angle_limit_deg}
+    if rule.check == "edge_orientation":
+        return {"orientation_step_deg": rule.orientation_step_deg}
     if rule.check == "tap_distance" and rule.region_spec is not None:
         spec: Any = rule.region_spec
         # Physical micrometres already, like `grid_um` -- no dbu conversion.

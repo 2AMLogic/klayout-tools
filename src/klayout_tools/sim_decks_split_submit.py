@@ -18,7 +18,6 @@ from typing import Any
 from . import (
     sim_batch,
     sim_batch_async,
-    sim_batch_plan,
     sim_batch_shard_map,
     sim_batch_shards,
     sim_batch_transport,
@@ -280,6 +279,30 @@ def _verify_location(
         raise _mismatch(path, "the resolved batch job location differs from the map")
 
 
+def _verify_inputs(
+    prepared: list[_Slice],
+    manifest: sim_decks_shard_map.DeckShardManifest,
+    staging: str,
+) -> dict[int, str]:
+    """Check every shard before looking up jobs. The request digest covers
+    file paths, so even a collected job can belong to an earlier edit."""
+    roots = {}
+    for item in prepared:
+        expected = manifest.prior[str(item.index)].get("inputs_sha256")
+        if not expected:
+            raise _mismatch(
+                manifest.path,
+                f"cannot verify the staged inputs for shard {item.index} "
+                "(missing inputs_sha256)",
+            )
+        roots[item.index], digest = _stage_inputs(item, staging)
+        if digest != expected:
+            raise _mismatch(
+                manifest.path, f"staged inputs for shard {item.index} have changed"
+            )
+    return roots
+
+
 def _record(
     request: dict[str, Any],
     prepared: list[_Slice],
@@ -287,7 +310,7 @@ def _record(
     document: dict[str, Any] | None,
     staging: str,
 ) -> tuple[sim_decks_shard_map.DeckShardManifest, dict[int, str]]:
-    """Verify every pending upload before allowing any shard to launch."""
+    """Record a new plan or verify the entire recorded plan before dispatch."""
     try:
         location = _location(prepared[0].config)
         if any(_location(item.config) != location for item in prepared):
@@ -295,6 +318,7 @@ def _record(
         if document is None:
             return _new_plan(request, prepared, path, location, staging)
         manifest = sim_decks_shard_map.DeckShardManifest.from_document(path, document)
+        roots = _verify_inputs(prepared, manifest, staging)
         _verify_location(request, document, prepared[0].config, path)
         uploads = {}
         for item in prepared:
@@ -302,11 +326,7 @@ def _record(
             if entry["state"] == "pending" and not sim_batch.job_exists(
                 item.config, entry["job_id"]
             ):
-                uploads[item.index], digest = _stage_inputs(item, staging)
-                if digest != entry.get("inputs_sha256"):
-                    raise _mismatch(
-                        path, f"cannot verify the staged inputs for shard {item.index}"
-                    )
+                uploads[item.index] = roots[item.index]
         if any(e["state"] in ("pending", "submitted") for e in manifest.prior.values()):
             manifest.flush()
         return manifest, uploads
@@ -378,7 +398,7 @@ def _launch(
             errors = dict(zip(indices, results, strict=True))
     # All workers settled. Report every unfinished job in stable shard order.
     failures = []
-    code = None
+    first_error = None
     for entry in manifest._merged_entries():
         error = errors.get(entry["index"])
         state = entry["state"]
@@ -389,16 +409,18 @@ def _launch(
             f"shard {entry['index']} (job {entry['job_id']}): {reason}"
             + (f" ({error})" if error else "")
         )
-        if error and code is None:
-            code = error.code or "batch_error"
+        if first_error is None:
+            first_error = error
     if failures:
         raise SimError(
             "--submit-only: "
             + "\n".join(failures)
             + f"\nShard map '{manifest.path}' retained. Re-run the same --submit-only "
             "to retry eligible shards, or use --attach with --collect-partial.",
-            code=code or "batch_launch_unknown",
-        )
+            code=(first_error.code or "batch_error")
+            if first_error
+            else "batch_launch_unknown",
+        ) from first_error
 
 
 def _launch_shard(
@@ -470,4 +492,4 @@ def _receipt(
         "request_sha256": sim_batch_shards.request_sha256(request),
         "unit_count": unit_start,
         "job_ceiling": largest.ceiling,
-    } | sim_batch_plan.prelaunch_diagnostics_field(config0)
+    } | sim_decks_batch.prelaunch_diagnostics_field(request, config0)

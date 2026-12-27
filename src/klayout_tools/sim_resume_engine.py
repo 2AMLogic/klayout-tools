@@ -7,7 +7,10 @@ another -- an upgrade, a rebuild, a changed ``options.ngspice_binary``,
 while the report named the second. A local ngspice checkpoint therefore also
 records its executable (:func:`local_engine_identity`), and
 :func:`open_resume_checkpoint` reuses a recorded corner only under the same
-one. Off-host workers and ``xyce`` are judged by the fingerprint alone.
+one. Off-host workers and ``xyce`` have no local executable to compare.
+
+A ``batch`` checkpoint must also name this request (issue #10546): its corners
+end up in a completion record that vouches for the whole sweep.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import _warn
 from .ngspice_build import engine_version, probe_engine_build
+from .sim_batch_shards import resume_request_sha256
 from .sim_checkpoint import _Checkpoint, restore_checkpoint
 from .sim_echo_checks import OFFHOST_BACKENDS
 
@@ -60,16 +64,52 @@ def open_resume_checkpoint(
     if run.backend not in OFFHOST_BACKENDS and run.engine == "ngspice":
         identity = local_engine_identity(run.ngspice_binary)
     completed, engine_version, checkpoint = restore_checkpoint(
-        checkpoint_path, fingerprint(), engine_identity=identity
+        checkpoint_path,
+        fingerprint(),
+        engine_identity=identity,
+        request_sha256=resume_request_sha256(run.request),
+        match_request=run.backend == "batch",
     )
     if checkpoint.discarded_corners:
         _notice_discarded(
             checkpoint.discarded_corners, checkpoint.recorded_engine_identity, identity
         )
+    if checkpoint.superseded_corners:
+        _warn.warn(
+            f"klt sim: notice: --resume discarded {checkpoint.superseded_corners} "
+            "checkpointed corner(s) recorded for a different request "
+            "(request_sha256) -- re-running every corner"
+        )
     return completed, engine_version, checkpoint
 
 
+def close_resume_checkpoint(checkpoint: _Checkpoint | None, outstanding: int) -> bool:
+    """Finish a run's checkpoint: with ``outstanding`` units still unrun it is
+    kept for the next ``--resume``, otherwise it is cleared. Returns whether
+    it was kept; ``False`` when the run opened no checkpoint."""
+    if checkpoint is None:
+        return False
+    if outstanding:
+        return True
+    # Nothing left to resume -- remove the checkpoint rather than leave a
+    # stale file a future --resume could misread (its fingerprint guard
+    # makes that safe even if left behind, but a completed sweep has no
+    # reason to leave one).
+    checkpoint.clear()
+    return False
+
+
+_NOTICE_FIELD_MAX = 300
+
+
 def _describe_engine(identity: Any) -> str:
+    """``identity`` as the notice prints it: each field cut to
+    :data:`_NOTICE_FIELD_MAX` characters (a longer one ends in ``...``), then
+    its control characters shown as escapes. A ``checkpoint.json`` may be
+    edited or written by anything, so a recorded path must neither drive the
+    terminal nor flood the log (issue #10359)."""
+    from .cli._stdout_encoding import escaped
+
     if not isinstance(identity, dict):
         return "an executable the checkpoint does not record (written before #10329)"
 
@@ -77,9 +117,14 @@ def _describe_engine(identity: Any) -> str:
         value = identity.get(name)
         return value if isinstance(value, str) and value else "?"
 
-    build = engine_version(field("version_banner")) or "?"
-    digest = field("binary_sha256")[:12]
-    return f"{field('ngspice_binary')} ngspice-{build} sha256 {digest}"
+    def shown(text: str) -> str:
+        if len(text) > _NOTICE_FIELD_MAX:
+            text = text[: _NOTICE_FIELD_MAX - 3] + "..."
+        return escaped(text)
+
+    build = shown(engine_version(field("version_banner")) or "?")
+    digest = shown(field("binary_sha256")[:12])
+    return f"{shown(field('ngspice_binary'))} ngspice-{build} sha256 {digest}"
 
 
 def _notice_discarded(completed: int, recorded: Any, current: Any) -> None:

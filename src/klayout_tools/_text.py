@@ -17,6 +17,15 @@ non-UTF-8 file.
 
 from __future__ import annotations
 
+INLINE_EXCERPT_LIMIT = 200
+
+
+def inline_excerpt(value: str) -> str:
+    """Quote a short inline argument whole and mark longer ones with an ellipsis."""
+    if len(value) <= INLINE_EXCERPT_LIMIT:
+        return value
+    return value[:INLINE_EXCERPT_LIMIT] + "..."
+
 
 def read_text(path: str) -> str | None:
     """``path``'s text as UTF-8 (undecodable bytes replaced), or ``None`` if
