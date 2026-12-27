@@ -31,7 +31,7 @@ _REFERENCE = Path(__file__).resolve().parents[1] / "docs" / "cli" / "fill.md"
 _BAD_FILES = [
     ("[]", "must decode to a JSON object, got an array"),
     ('{"Process": "x"}', "--rules: unknown key(s) Process"),
-    ("{}", "--rules needs a non-empty 'layers' array"),
+    ("{}", "--rules needs a non-empty 'layers' or 'patterns' array"),
     ('{"layers": []}', "--rules needs a non-empty 'layers' array"),
     ('{"layers": [5]}', "layers[0] must be a JSON object, got 5"),
     (
@@ -152,7 +152,7 @@ def test_an_entry_may_name_its_own_fill_layer(tmp_path):
         gate_entry(exclude_layers=[[20, 4]]),
     )
 
-    assert [r.fill_layer for r in load_fill_rules(path)] == [(10, 0), (20, 4)]
+    assert [r.fill_layer for r in load_fill_rules(path).layers] == [(10, 0), (20, 4)]
 
 
 @pytest.mark.parametrize(("key", "value", "message"), _BAD_ENTRIES)

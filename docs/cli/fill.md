@@ -74,9 +74,11 @@ klt fill <file> --rules <rules.json> (--boundary prBoundary | --extent x0,y0,x1,
 ```
 
 A process without a built-in table takes its layer map from a JSON file of
-the user's, one entry per drawing layer. No process data is added to the
-repo, and the file's rules are the user's own: `klt fill` applies them as
-given. A small file:
+the user's: `layers` holds one entry per drawing layer, and `patterns` holds
+units of shapes on several fill layers that are placed as one tile (see
+[Patterns](#patterns)). A file needs one array or the other. No process data
+is added to the repo, and the file's rules are the user's own: `klt fill`
+applies them as given. A small file:
 
 ```json
 {
@@ -117,10 +119,12 @@ given. A small file:
   as its `fill_layer`, its `layer` or in its `exclude_layers`. Each entry is
   filled from the input layout, so it would not see the fill the other one
   adds, and could pass a maximum or enter that fill. An entry may name its own
-  `fill_layer` (fill on the drawing layer itself).
+  `fill_layer` (fill on the drawing layer itself). A pattern's level owns its
+  fill layer the same way against every entry and every other level.
 - `--exclude` boxes and `--top` apply as above. `--layers` is optional here:
   it narrows the run to those drawing layers of the file, and a layer the
-  file does not map exits `1`.
+  file does not map exits `1`. A pattern is placed only when the filter names
+  every drawing layer of its levels (below).
 - `--spacing`, `--fill-size`, `--fill-gap` and `--target-density` are refused
   with `--rules`: each would apply to every layer, where the file gives each
   layer its own. `--window` (default 100 um) stays a command-line value.
@@ -134,7 +138,88 @@ it overlaps, so a maximum is never exceeded by added fill, whatever the tile
 size. A window already above the maximum from its drawn shapes gets no fill
 and is reported. After filling, each window still below the minimum, or above
 the maximum, is listed in that layer's `misses`: by window, and with the
-limit missed.
+limit missed. A pattern's levels keep the same window semantics
+([below](#patterns)).
+
+### Patterns
+
+Some levels are filled not with free rectangles but with a fixed unit of
+shapes on several fill layers, repeated on a lattice: stripes that alternate
+between two fill layers from one column to the next, for instance. A
+`patterns` entry is such a unit. Placed as one tile, it closes [need 7 of
+#11048](https://github.com/2AMLogic/klayout-tools/issues/11048#7-a-pattern-unit):
+
+```json
+{
+  "patterns": [
+    {
+      "pitch_um": [5.0, 5.0],
+      "levels": [
+        {"layer": [10, 0], "fill_layer": [10, 4], "spacing_um": 0.0, "max_density": 0.3},
+        {"layer": [20, 0], "fill_layer": [20, 4], "spacing_um": 0.0}
+      ],
+      "members": [
+        {"fill_layer": [10, 4], "offset_um": [0, 0], "size_um": [2.0, 2.0]},
+        {"fill_layer": [20, 4], "offset_um": [3.0, 0], "size_um": [2.0, 2.0]}
+      ]
+    }
+  ]
+}
+```
+
+| Key | Required | Meaning |
+|---|---|---|
+| `pitch_um` | yes | `[x, y]` lattice pitch of the tile, counted from the layout origin |
+| `levels` | yes | the fill layers the tile writes, each with an entry's per-layer values |
+| `members` | yes | the tile's rectangles, each on one of its `levels` |
+
+Each `levels` entry takes `layer`, `fill_layer` and `spacing_um` (required),
+and may take `exclude_layers`, `min_density` and `max_density`, with the same
+meaning and limits as in a `layers` entry; it has no rectangle or grid of its
+own. Each `members` entry takes:
+
+| Key | Required | Meaning |
+|---|---|---|
+| `fill_layer` | yes | `[layer, datatype]` of a `levels` entry of the same pattern |
+| `offset_um` | no | `[x, y]` offset of the rectangle from the tile origin; default `[0, 0]` |
+| `size_um` | yes | `[width, height]` of the rectangle |
+
+- **Lattice.** The tile origin sits at `i*x, j*y` for `pitch_um` `[x, y]`,
+  counted from the layout origin as `grid_um` is, so a fixed pattern lands at
+  the same place whatever the boundary. Every member is written at the tile
+  origin plus its `offset_um`.
+- **Placed as a whole.** A site is used only if every member lies in its
+  level's free area: inside the boundary, clear of `--exclude` boxes, of that
+  level's keep-out layers, and of its drawing layer's shapes and any fill
+  already on its fill layer by `spacing_um`. One member kept out rejects the
+  tile at that site, so a member never crosses the boundary on its own, and
+  a free site gets every member.
+- **Density.** Each level accounts for its pre-existing geometry and the
+  clipped area of its members in every window they touch; a member that
+  straddles a window edge counts in both. If the tile's summed addition would
+  pass a level's `max_density` in any window, the whole tile is skipped
+  there: an empty 10 x 10 um window capped at 10% takes either of two
+  disjoint 6 um^2 members on one level, but not their tile. A window already
+  over its maximum gets no tile and is reported in that level's `misses`, as
+  above.
+- **Minimums.** A site is placed while any level with a `min_density` still
+  has a window it touches below that minimum, and the other levels go with
+  it: with 10/4 already at its minimum in a window and 20/4 at 0, the tile is
+  placed for 20/4's sake and 10/4 rises above its minimum. A site whose
+  windows are at their minimums on every level that has one gets no tile, so
+  a level without a minimum follows the pattern and is filled only where the
+  pattern is placed. With no minimums at all, every eligible site is filled,
+  subject to the maximums.
+- **`--layers`.** A pattern runs when the filter names every drawing layer of
+  its levels, or when there is no filter. A filter naming only some of them
+  places none of it and leaves its fill layers as they were: a tile is never
+  split. A drawing layer that only a level names counts as mapped.
+- **Legal repeats only.** A nonpositive pitch or size, a member whose
+  `fill_layer` is not a level of its pattern, a level without a member, and a
+  pitch at which two replicas of the tile overlap on one fill layer (or two
+  members of one tile on one layer) are refused, naming the pattern, the
+  member and the lattice offset at fault. Members may touch, and members on
+  different fill layers may overlap.
 
 ## JSON
 
@@ -182,17 +267,74 @@ window, in micrometres), `missed` (`min` or `max`) and the window's
 `density_after`. `target_reached` is `null` for a layer with neither limit,
 else `false` when it has a miss.
 
+### Patterns in the report
+
+With `--rules` the report also carries `patterns`, one entry per pattern
+of the run, in file order. For the [file above](#patterns) over a `0,0,10,5`
+extent of 5 um windows, with 10/4 already drawn at `8,3,10,5`:
+
+```json
+{
+  "pitch_um": [5.0, 5.0],
+  "placement_count": 1,
+  "members": [
+    {"fill_layer": "10/4", "offset_um": [0.0, 0.0], "size_um": [2.0, 2.0]},
+    {"fill_layer": "20/4", "offset_um": [3.0, 0.0], "size_um": [2.0, 2.0]}
+  ],
+  "levels": [
+    {
+      "layer": "10/0",
+      "fill_layer": "10/4",
+      "fill_shape_count": 1,
+      "density_before": {"min": 0.0, "max": 0.16, "mean": 0.08},
+      "density_after": {"min": 0.16, "max": 0.16, "mean": 0.16},
+      "target_reached": true,
+      "spacing_um": 0.0,
+      "exclude_layers": [],
+      "min_density": null,
+      "max_density": 0.3,
+      "misses": []
+    },
+    {
+      "layer": "20/0",
+      "fill_layer": "20/4",
+      "fill_shape_count": 1,
+      "density_before": {"min": 0.0, "max": 0.0, "mean": 0.0},
+      "density_after": {"min": 0.0, "max": 0.16, "mean": 0.08},
+      "target_reached": null,
+      "spacing_um": 0.0,
+      "exclude_layers": [],
+      "min_density": null,
+      "max_density": null,
+      "misses": []
+    }
+  ]
+}
+```
+
+`placement_count` is the number of sites that took the tile;
+`fill_shape_count` of a level is the rectangles written on it, so the
+members of one level per placement. A `levels` entry is a `layers` entry
+without `fill_size_um`, `fill_gap_um` and `grid_um`: the pattern's `members`
+carry the geometry. A pattern skipped by `--layers` is not listed.
+
 ## Errors
 
 Exit `1` with the shared error envelope on stderr, nothing written:
 
 - a malformed or incomplete rules file: missing or unreadable, not JSON, not
-  an object, an unknown key, a missing `spacing_um` or `fill_size_um`, a pair
-  of the wrong shape, a pitch too small for its rectangle, a density outside
-  `(0, 1]`, a minimum above the maximum, a drawing layer named twice, or an
-  entry's `fill_layer` named by another entry. This is checked over the whole
-  file, even when `--layers` narrows the run. The message names the entry or
-  the layer: `--rules layers[0]: missing fill_size_um`.
+  an object, an unknown key, neither a `layers` nor a `patterns` array, a
+  missing `spacing_um` or `fill_size_um`, a pair of the wrong shape, a pitch
+  too small for its rectangle, a density outside `(0, 1]`, a minimum above
+  the maximum, a drawing layer named twice, or a fill layer named by another
+  entry. A pattern is refused the same way: a missing `pitch_um`, `levels`
+  or `members`, a member on a fill layer that is not one of its levels, a
+  level without a member, or a pitch at which same-layer replicas overlap.
+  This is checked over the whole file, even when `--layers` narrows the run.
+  The message names the entry, the pattern or the level: `--rules layers[0]:
+  missing fill_size_um`, `--rules patterns[0]: pitch_um [0.4, 4.2] is too
+  small: members[0] overlaps itself on fill layer 10/4 at lattice offset
+  [-1, 0]`.
 - `--pdk`, `--spacing`, `--fill-size`, `--fill-gap` or `--target-density`
   with `--rules`; or neither `--pdk` nor `--rules`.
 - a `--layers` entry the rules file does not map.
