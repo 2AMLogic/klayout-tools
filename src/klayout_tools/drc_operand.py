@@ -30,9 +30,11 @@ do (:mod:`klayout_tools.drc_two_mask`):
   other, and with it each slot is also spaced from the operand's non-slots.
 
 Every layer the operand reads must be present for the rule to run; absent
-input layers are recorded like any other rule's skip. An operand empty in
-every selected top cell is inapplicable. Distances rescale
-with the layout's database unit, a half unit rounding up as in KLayout DRC.
+input layers are recorded like any other rule's skip. A rule with nothing to
+measure in any selected top cell (an empty operand, no edge of the selected
+length for ``"edge_length_space"``, no slot for slot-to-slot separation) is
+inapplicable. Distances rescale with the layout's database unit, a half unit
+rounding up as in KLayout DRC.
 
 Split out of :mod:`klayout_tools.drc` to respect its per-file size ratchet,
 and following :mod:`klayout_tools.drc_via_side_overlap` (#10348) in keeping
@@ -302,6 +304,19 @@ def _separation_pairs(operand: Any, neighbor: Any, distance: int, length: int | 
     )
 
 
+def _measured(
+    rule: Any, operand: Any, other: Any, length: int | None, slot_length: int | None
+) -> Any:
+    """What ``rule`` actually measures of ``operand``: the edges of the
+    selected length, the slots, or the whole region. An empty result means
+    the rule has nothing to check in this cell."""
+    if rule.check == EDGE_LENGTH_SPACE:
+        return operand.edges().with_length(length, False)
+    if slot_length is not None and other is None:
+        return _slots(operand, slot_length)  # slot to slot only
+    return operand
+
+
 def _findings(
     rule: Any,
     operand: Any,
@@ -310,7 +325,9 @@ def _findings(
     length: int | None,
     slot_length: int | None,
 ):
-    """Yield edge-pair markers and, for enclosure, each uncovered polygon."""
+    """Yield edge-pair markers and, for enclosure, each uncovered polygon.
+
+    ``operand`` is :func:`_measured`'s result."""
     import klayout.db as kdb
 
     if rule.check == EDGE_STRADDLE:
@@ -321,7 +338,7 @@ def _findings(
     elif rule.check == OPERAND_ENCLOSED:
         pairs = operand.enclosed_check(other, distance).each()
     elif rule.check == EDGE_LENGTH_SPACE:
-        pairs = operand.edges().with_length(length, False).space_check(distance).each()
+        pairs = operand.space_check(distance).each()
     else:
         pairs = (
             pair
@@ -360,8 +377,7 @@ def run_operand_rule(rule: Any, setup: Any, state: Any, record: Any) -> None:
     any_checked = False
     for cell in setup.top_cells:
         operand, other = _checked_regions(cell, layout, rule)
-        if slot_length is not None and other is None:
-            operand = _slots(operand, slot_length)  # slot to slot only
+        operand = _measured(rule, operand, other, length, slot_length)
         if operand.is_empty():
             continue
         any_checked = True

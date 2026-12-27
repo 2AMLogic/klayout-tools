@@ -326,7 +326,7 @@ SKIP_REASON_GRID_NOT_REPRESENTABLE = "grid_not_representable"
 #: is the actionable one: it is what says "look for the sibling rule family
 #: that *does* cover the geometry class this stream actually draws".
 #:
-#: An empty boolean clip (#11358) reaches it, as do these region selectors:
+#: A clip with nothing to measure (#11358) reaches it, as do these selectors:
 #:
 #: - a ``"comp_coverage"`` rule's marker exemption (issue #3587): every COMP
 #:   polygon sits under an exempting marker -- see

@@ -2793,6 +2793,9 @@ every other distance.
 - **`"edge_length_space"`**: the operand's edges of length
   `edge_length_um` keep `threshold_dbu` from each other. KLayout applies
   the exact length selector after conversion to stream database units.
+  Applicability is graded on those edges: if no selected top cell has one,
+  the rule is `inapplicable_empty_checked_region` even when the operand
+  itself is non-empty.
 - **`"operand_separation"`**: the operand keeps `threshold_dbu` from
   `other_layer` minus the operand, or from its other polygons when
   `other_layer` is unset. With `edge_length_um` set, a pair whose two complete

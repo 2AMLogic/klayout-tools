@@ -28,7 +28,7 @@ from helpers.sky130_resistor_fixtures import (
     slot,
     square,
 )
-from klayout_tools.drc import list_deck_rules
+from klayout_tools.drc import list_deck_rules, run_drc
 
 pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
@@ -53,6 +53,31 @@ def test_slot_short_edges_keep_035um_apart(tmp_path, second, expected):
     assert outcomes(
         tmp_path, f"licon2b_{expected}_{second[1].bottom}", boxes, [SHORT_EDGE_RULE]
     ) == {SHORT_EDGE_RULE: ("checked", expected)}
+
+
+def test_one_slot_gives_the_short_edge_rule_something_to_measure(tmp_path):
+    boxes = resistor([slot(0, 0)])
+
+    assert outcomes(tmp_path, "licon2b_one_slot", boxes, [SHORT_EDGE_RULE]) == {
+        SHORT_EDGE_RULE: ("checked", 0)
+    }
+
+
+@pytest.mark.parametrize("slot_first", [True, False], ids=["first", "last"])
+def test_a_190nm_edge_in_any_top_cell_keeps_licon_2b_checked(tmp_path, slot_first):
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    cuts = [slot(0, 0), square(0, 0)]
+    for name, cut in zip("AB", cuts if slot_first else cuts[::-1], strict=True):
+        top = layout.create_cell(name)
+        for layer, box in resistor([cut]):
+            top.shapes(layout.layer(*layer)).insert(box)
+    path = tmp_path / "two_tops.gds"
+    layout.write(str(path))
+
+    report = run_drc(str(path), "sky130", rules=[SHORT_EDGE_RULE])
+
+    assert report["coverage"]["rules_checked"] == [SHORT_EDGE_RULE]
 
 
 def test_whole_poly_polygon_selects_the_resistor_licon(tmp_path):
@@ -126,7 +151,9 @@ def test_only_exact_190nm_slot_ends_get_the_short_edge_rule(
     rules = [SHORT_EDGE_RULE, SLOT_RULE]
     report = run_boxes(tmp_path, "exact_length", resistor(cuts), dbu=dbu, rules=rules)
 
-    assert set(report["coverage"]["rules_checked"]) == set(rules)
+    # An off-width slot has no 0.19um edge, so licon.2b measures nothing.
+    checked = set(rules) if width == 190 else {SLOT_RULE}
+    assert set(report["coverage"]["rules_checked"]) == checked
     assert report["rule_counts"] == ({expected: 1} if expected else {})
 
 
@@ -152,14 +179,21 @@ def test_slot_keeps_051um_from_an_ordinary_licon(tmp_path, gap):
 
 def test_squares_in_the_marked_body_are_no_slots(tmp_path):
     """Two 0.17 um licons 0.4um apart under ``rpm``: neither is a
-    ``slotted_licon``, so licon.2c has no operand and licon.2d no finding."""
+    ``slotted_licon`` or has a 0.19um edge, so licon.2b and licon.2c measure
+    nothing and licon.2d has no finding."""
     boxes = resistor([square(0, 0), square(570, 0)])
-    rules = [OTHER_LICON_RULE, SLOT_RULE]
 
-    assert outcomes(tmp_path, "licon2_squares", boxes, rules) == {
-        OTHER_LICON_RULE: ("checked", 0),
+    assert outcomes(tmp_path, "licon2_squares", boxes, SLOT_RULES) == {
+        SHORT_EDGE_RULE: INAPPLICABLE,
         SLOT_RULE: INAPPLICABLE,
+        OTHER_LICON_RULE: ("checked", 0),
     }
+    alone = run_boxes(tmp_path, "licon2b_squares", boxes, rules=[SHORT_EDGE_RULE])
+    assert alone["status"] == "not_checked"
+    assert {
+        "id": SHORT_EDGE_RULE,
+        "reason": "inapplicable_empty_checked_region",
+    } in alone["coverage"]["inapplicable"]
     full_deck = run_boxes(tmp_path, "licon2_squares_all", boxes)["rule_counts"]
     assert not [rule for rule in full_deck if rule.startswith("licon.slot")]
 
