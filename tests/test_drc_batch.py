@@ -58,7 +58,7 @@ CORPUS = (
 #: `decks/sky130_resistor.py`, and issue #10997 the published hvntm.6b and
 #: hvntm.10 disclosures.
 SKY130_DECK_HASH = (
-    "sha256:736fba7727c0e81d76c99a3907927a793ebefb25eeeacbd2ca0de59b18b2c529"
+    "sha256:07e66ee9438e3ac0f43bf231b6a54e5df55bd6681143e585cc8aecd2d99bbcfb"
 )
 WRONG_HASH = "sha256:" + "0" * 64
 

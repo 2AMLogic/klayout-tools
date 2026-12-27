@@ -7,7 +7,7 @@ per-file size ratchet. Each target must exist in the deck.
 from __future__ import annotations
 
 from klayout_tools.decks.sky130 import DECK
-from klayout_tools.decks.sky130_unmodeled import native_offgrid_aliases
+from klayout_tools.decks.sky130_offgrid import native_offgrid_aliases
 
 #: Native output ids the deck implements under a different citation (#5252):
 #: native id -> deck rule id. ``<layer>_OFFGRID`` / ``<layer>_angle`` are the
