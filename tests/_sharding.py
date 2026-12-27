@@ -32,7 +32,7 @@ ENV = "KLT_TEST_SHARD"
 TESTS_DIR = Path(__file__).resolve().parent
 WEIGHTS_FILE = TESTS_DIR / "shard-weights.txt"
 # Files cheaper than this are left to the hash.
-REPORT_FLOOR_S = 10.0
+REPORT_FLOOR_S = 2.0
 
 
 def parse_shard(value: str) -> tuple[int, int]:
