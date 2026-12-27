@@ -59,7 +59,13 @@ DEFAULT_SDF_CORNER = "typ"
 #: on a timing-clean sky130A design (positive setup/hold slack, TNS 0), where
 #: ``INTERCONNECT``-only annotation simulates correctly while any SDF
 #: carrying ``IOPATH`` entries kills the design even at a 10x-relaxed clock
-#: period -- an annotation-mechanism kill, not a timing outcome.
+#: period -- an annotation-mechanism kill, not a timing outcome. With no
+#: ``IOPATH`` to override them, the cell models' own ``specify`` path delays
+#: would then be the only cell delay in force (issue #11383: gf180mcu's are
+#: ``(1.0,1.0)`` per arc), so the mode also compiles each ``request.sources``
+#: file carrying a non-zero one from a build-dir copy with them zeroed
+#: (:mod:`functional_verification_sdf_model_delays`) and reports what it did
+#: as ``environment.sdf.model_path_delays``.
 SDF_ENTRIES_MODES = ("all", "interconnect")
 
 #: See :data:`SDF_ENTRIES_MODES`; the explicit default keeps the response's

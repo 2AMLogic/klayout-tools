@@ -1822,6 +1822,7 @@ def run_functional_verification(
             output_dir=output_dir,
             pre_dropped_counts=sdf_pre_dropped_counts,
             pre_dropped_arcs=sdf_pre_dropped_arcs,
+            include_dirs=includes,
         )
         sources = prepared.sources
         build_hdl_toplevel = prepared.build_hdl_toplevel

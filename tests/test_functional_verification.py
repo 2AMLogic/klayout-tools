@@ -2562,6 +2562,8 @@ def test_stubbed_sdf_defaults_to_the_typ_corner(tmp_path, monkeypatch):
         "annotated": True,
         "partial": False,
         "dropped": {},
+        # Issue #11383: no INTERCONNECT entry, so nothing to count.
+        "interconnect_delays": {"total": 0, "non_zero": 0},
         # Issue #7983: a header-only SDF states a unit but applies no delay.
         "timescale": "1ns",
         "time_unit": None,

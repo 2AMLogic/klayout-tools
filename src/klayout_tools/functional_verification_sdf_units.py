@@ -345,7 +345,28 @@ def _sdf_annotation_report(
     the same length of time, which is what the run verified -- or ``None``
     when the SDF carries no delay entry (issue #7983). Both are ``None`` when
     the preflight could not read the SDF, which cannot produce this report.
+
+    ``interconnect_delays`` (issue #11383) counts, over the files
+    ``$sdf_annotate`` reads, the ``INTERCONNECT`` entries and how many of
+    them carry a non-zero delay at any corner; ``model_path_delays`` (the
+    same issue) is present only under ``entries: "interconnect"`` and
+    reports what the mode did about the cell models' own ``specify`` path
+    delays, its ``remaining`` paths as envelopes.
     """
+    model_delays = sdf.get("model_delays")
+    if model_delays is not None:
+        model_delays = {
+            "zeroed_path_delays": model_delays["zeroed_path_delays"],
+            "zeroed_sources": model_delays["zeroed_sources"],
+            "remaining": [
+                {
+                    **_hashed_path_envelope(entry["path"], repo_root=repo_root),
+                    "name": entry["name"],
+                    "reason": entry["reason"],
+                }
+                for entry in model_delays["remaining"]
+            ],
+        }
     return {
         "file": _hashed_path_envelope(sdf["file"], repo_root=repo_root),
         "corner": sdf["corner"],
@@ -357,6 +378,8 @@ def _sdf_annotation_report(
         **_sdf_renamed_report(renamed),
         # The rewritten sources are outputs: they follow the request's directory.
         **_sdf_output_concat_report(output_concat or [], output_root(repo_root)),
+        "interconnect_delays": sdf.get("interconnect_delays"),
+        **({"model_path_delays": model_delays} if model_delays is not None else {}),
         "timescale": sdf.get("timescale"),
         "time_unit": sdf.get("time_unit"),
     }

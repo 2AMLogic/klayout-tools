@@ -28,6 +28,93 @@ TIMESCALE_RE = re.compile(r"\(\s*TIMESCALE\b([^)]*)\)", re.IGNORECASE)
 _SDF_DELAYFILE_RE = re.compile(r"\(\s*DELAYFILE\b", re.IGNORECASE)
 
 
+#: An SDF real number: signed, decimal or exponent form, as ``rvalue`` and
+#: ``rtriple`` members are written.
+NUMBER = r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
+_NUMBER_RE = re.compile(NUMBER)
+#: An ``rvalue`` or ``rtriple`` body: ``()``, ``(4.4)``, ``(1:2:3)``, ``(::)``.
+VALUE_BODY_RE = re.compile(
+    rf"\s*({NUMBER})?\s*(?::\s*({NUMBER})?\s*:\s*({NUMBER})?\s*)?"
+)
+_CELL_RE = re.compile(r"\(\s*CELL\b", re.IGNORECASE)
+_DELAY_RE = re.compile(r"\(\s*DELAY\b", re.IGNORECASE)
+_INTERCONNECT_RE = re.compile(r"\(\s*INTERCONNECT\b", re.IGNORECASE)
+
+
+def is_value_list(syntax: str, start: int, end: int) -> bool:
+    """Whether the clause at ``syntax[start:end]`` is an SDF value list --
+    ``(4.4)``, ``(1:2:3)``, ``(::)`` -- or a parenthesized group of them
+    (``((1:2:3) (4:5:6))``). A port spec never is: its body names a port."""
+    if VALUE_BODY_RE.fullmatch(syntax, start + 1, end - 1):
+        return True
+    children = list(child_clauses(syntax, start + 1))
+    bounds = [start + 1, *(edge for child in children for edge in child), end - 1]
+    gaps = (syntax[lo:hi] for lo, hi in zip(bounds[::2], bounds[1::2], strict=True))
+    return (
+        bool(children)
+        and not any(gap.strip() for gap in gaps)
+        and all(
+            VALUE_BODY_RE.fullmatch(syntax, child + 1, child_end - 1)
+            for child, child_end in children
+        )
+    )
+
+
+def delay_is_zero(delay_text: str) -> bool:
+    """Whether every number in ``delay_text`` -- the value lists of one SDF
+    delay entry -- is zero, whatever ``min:typ:max`` member or corner a
+    simulator would select. A value list that carries no number at all
+    annotates nothing and is zero by the same reasoning; one that names a
+    number through an identifier is not, since its value is not known here.
+    """
+    if re.search(r"[A-Za-z_$`]", _NUMBER_RE.sub("", delay_text)):
+        return False
+    return all(Decimal(value) == 0 for value in _NUMBER_RE.findall(delay_text))
+
+
+def interconnect_delay_counts(text: str) -> tuple[int, int]:
+    """``(total, non_zero)`` over the ``INTERCONNECT`` delay entries of
+    ``text``: how many the file carries, and how many of those carry a
+    non-zero delay at any corner (:func:`delay_is_zero` inverted).
+
+    Walks ``(DELAY ...)`` -> ``(ABSOLUTE|INCREMENT ...)`` structurally on the
+    masked text -- inside each ``CELL`` and at the annotation root, the two
+    places a retained delay can sit -- so an ``INTERCONNECT`` inside a
+    comment or a quoted ``CELLTYPE`` is not counted, and reads the entry's
+    value lists only: never its endpoint names, whose bit-select digits are
+    not delays.
+    """
+    syntax = mask_syntax(text)
+    delays: list[int] = []
+    for start, _ in file_clauses(syntax):
+        if _CELL_RE.match(syntax, start):
+            delays.extend(
+                child
+                for child, _ in child_clauses(syntax, start + 1)
+                if _DELAY_RE.match(syntax, child)
+            )
+        elif _DELAY_RE.match(syntax, start):
+            delays.append(start)
+    total = non_zero = 0
+    for delay in delays:
+        for group, _ in child_clauses(syntax, delay + 1):
+            for entry, entry_end in child_clauses(syntax, group + 1):
+                if not _INTERCONNECT_RE.match(syntax, entry):
+                    continue
+                first_value = next(
+                    (
+                        child
+                        for child, child_end in child_clauses(syntax, entry + 1)
+                        if is_value_list(syntax, child, child_end)
+                    ),
+                    entry_end - 1,
+                )
+                total += 1
+                if not delay_is_zero(syntax[first_value : entry_end - 1]):
+                    non_zero += 1
+    return total, non_zero
+
+
 def mask_syntax(text: str) -> str:
     def mask(match: re.Match[str]) -> str:
         value = match.group()

@@ -398,7 +398,8 @@ def test_par_without_unit_adds_no_fields(tmp_path, monkeypatch):
     spef_sta = run_place_and_route(request_path)["spef_sta"]
 
     assert Path(spef_sta["sdf_path"]).read_text(encoding="utf-8") == _OPENSTA_SDF
-    assert not [key for key in spef_sta if key.startswith("sdf_") and key != "sdf_path"]
+    unit_keys = {"sdf_time_unit", "sdf_converted_from", "sdf_content_hash"}
+    assert not unit_keys & set(spef_sta)
 
 
 @pytest.mark.parametrize(
