@@ -1,0 +1,13 @@
+- **`klt fill --rules` takes an ordered list of fill sizes** (#11049). An
+  entry's `fill_size_um` may be an array of `[width, length]` pairs,
+  `[[0.20, 2.0], [0.10, 0.5]]`, tried in the order written, so the largest is
+  listed first: where a rectangle does not fit, the next one is used, so fill
+  near dense design can be thinner or shorter than fill in open areas. A
+  later rectangle keeps `fill_gap_um` from the fill already chosen on each
+  axis, never overlaps it, sits on the same lattice and counts toward the
+  same `min_density` / `max_density` totals; every listed rectangle must fit
+  `grid_um` with its gap. Each layer's report keeps `fill_size_um` as the
+  first listed rectangle and adds `fill_sizes_used`, the rectangles that
+  added fill with their shape counts. A number or a flat `[width, length]`
+  behaves exactly as before; a size list of the wrong shape, or a pitch too
+  small for a listed rectangle, exits `1` with the error envelope.

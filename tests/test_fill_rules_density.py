@@ -1,7 +1,8 @@
-"""``klt fill --rules``: the per-layer minimum and maximum density (issue
-#10983). Every tile counts its clipped area in each window it overlaps, so
-the edge-crossing tests use 4 x 4 um tiles over 5 um windows. The process is
-invented (``tests/helpers/fill_rules_fixture.py``).
+"""``klt fill --rules``: the per-layer minimum and maximum density (issues
+#10983, #11049). Every tile counts its clipped area in each window it
+overlaps, so the edge-crossing tests use 4 x 4 um tiles over 5 um windows;
+the totals carry from one listed size to the next. The process is invented
+(``tests/helpers/fill_rules_fixture.py``).
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from helpers.fill_rules_fixture import (
     density,
     entry,
     fill_in,
+    gap_holds,
     gate_entry,
     region,
     rules,
@@ -127,3 +129,55 @@ def test_misses_are_listed_per_layer_by_window_and_limit(tmp_path):
     ]
     assert fin["target_reached"] is False
     assert (gate["misses"], gate["target_reached"]) == ([], True)
+
+
+def test_the_maximum_carries_from_one_listed_size_to_the_next(tmp_path):
+    """The 4 x 4 tile fills a window to the maximum exactly. The 2 x 2 tiles
+    listed after it count toward the same total, so none goes into that
+    window, and no window passes the maximum."""
+    e, out = _square(tmp_path, size=[[4, 4], [2, 2]], max_density=0.64)
+
+    fill, _ = fill_in(out, FIN_FILL)
+    tiles = corners(out, FIN_FILL)
+    assert e["fill_sizes_used"] == [
+        {"fill_size_um": [4.0, 4.0], "fill_shape_count": 1},
+        {"fill_size_um": [2.0, 2.0], "fill_shape_count": 12},
+    ]
+    assert e["fill_shape_count"] == len(tiles) == 13
+    assert (fill & region(0, 0, 5, 5)).area() == 16 * 10**6
+    assert gap_holds(tiles, 0, 0)
+    densities = [density(fill, x, y, x + 5, y + 5) for y in (0, 5) for x in (0, 5)]
+    assert densities == pytest.approx([0.64] * 4)
+    assert e["density_after"] == {"min": 0.64, "max": 0.64, "mean": 0.64}
+    assert (e["misses"], e["target_reached"]) == ([], True)
+
+
+def test_a_smaller_size_reaches_the_minimum_where_the_larger_cannot(tmp_path):
+    """Alone, 4 x 4 tiles leave the last window at 0.36, below the minimum.
+    The 2 x 2 tiles listed after them go where the 4 x 4 ones left room and
+    bring it past the minimum, and only there: the totals carry, so windows
+    already at the minimum get no more."""
+    alone, _out = _square(tmp_path, size=4, min_density=0.5)
+    assert alone["fill_sizes_used"] == [
+        {"fill_size_um": [4.0, 4.0], "fill_shape_count": 4}
+    ]
+    assert alone["misses"] == [
+        {"window_um": window(5, 5, 10, 10), "missed": "min", "density_after": 0.36}
+    ]
+
+    e, out = _square(tmp_path, size=[[4, 4], [2, 2]], min_density=0.5)
+
+    assert corners(out, FIN_FILL) == [
+        (0, 0, 4, 4),
+        (0, 4, 4, 8),
+        (4, 0, 8, 4),
+        (4, 4, 8, 8),
+        (8, 4, 10, 6),
+        (8, 6, 10, 8),
+    ]
+    assert e["fill_sizes_used"] == [
+        {"fill_size_um": [4.0, 4.0], "fill_shape_count": 4},
+        {"fill_size_um": [2.0, 2.0], "fill_shape_count": 2},
+    ]
+    assert e["density_after"] == {"min": 0.6, "max": 1.0, "mean": 0.72}
+    assert (e["misses"], e["target_reached"]) == ([], True)

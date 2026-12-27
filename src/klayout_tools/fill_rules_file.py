@@ -25,11 +25,16 @@ Per entry (``docs/cli/fill.md`` is the reference):
   and ``fill_size_um`` are required; a size or a gap may be a number or an
   ``[x, y]`` pair, so the fill is a rectangle of width ``x`` and length
   ``y``. ``fill_gap_um`` defaults to ``spacing_um``.
+- ``fill_size_um`` may instead list several rectangles, as
+  ``[[0.20, 2.0], [0.10, 0.5]]``: they are tried in the order written, so
+  list the largest first. Where a rectangle does not fit, the next one is
+  used, keeping ``fill_gap_um`` from the fill already chosen. A flat
+  ``[x, y]`` stays one rectangle.
 - ``grid_um`` -- optional ``[x, y]`` alignment pitch: the rectangles then sit
   on lattice points ``i*x, j*y`` counted from the layout origin, so they line
   up with a regular gate or fin pattern. Without it the lattice starts at the
   boundary's lower-left corner, as the built-in fill does. A pitch must be at
-  least the rectangle plus its gap on that axis.
+  least each listed rectangle plus its gap on that axis.
 - ``exclude_layers`` -- keep-out marker layers: this drawing layer's fill
   never enters their shapes (as gf180mcu's ``NDMY`` / ``PMNDMY`` do).
 - ``min_density`` / ``max_density`` -- optional density targets per window,
@@ -67,7 +72,7 @@ class FillRule:
     layer: tuple[int, int]
     fill_layer: tuple[int, int]
     spacing_um: float
-    fill_size_um: tuple[float, float]
+    fill_sizes_um: tuple[tuple[float, float], ...]
     fill_gap_um: tuple[float, float]
     grid_um: tuple[float, float] | None
     exclude_layers: tuple[tuple[int, int], ...]
@@ -78,6 +83,15 @@ class FillRule:
     def name(self) -> str:
         """``layer/datatype`` of the drawing layer, for report rows and errors."""
         return f"{self.layer[0]}/{self.layer[1]}"
+
+    @property
+    def fill_size_um(self) -> tuple[float, float]:
+        """The first listed rectangle, the one fill is tried with first."""
+        return self.fill_sizes_um[0]
+
+    def size_name(self, index: int) -> str:
+        """How an error names the ``index``-th listed rectangle."""
+        return _size_name(len(self.fill_sizes_um), index)
 
 
 def load_fill_rules(path: str) -> list[FillRule]:
@@ -171,14 +185,14 @@ def _parse_rule(entry: Any, where: str) -> FillRule:
     missing = [key for key in _REQUIRED if key not in entry]
     if missing:
         raise FillError(f"--rules {where}: missing {', '.join(missing)}")
-    size = _pair(entry["fill_size_um"], where, "fill_size_um", False)
+    sizes = _sizes(entry["fill_size_um"], where)
     gap = _pair(
         entry.get("fill_gap_um", entry["spacing_um"]), where, "fill_gap_um", True
     )
     grid = entry.get("grid_um")
     if grid is not None:
         grid = _pair(grid, where, "grid_um", False)
-        _check_grid(grid, size, gap, where)
+        _check_grid(grid, sizes, gap, where)
     low = _limit(entry.get("min_density"), where, "min_density")
     high = _limit(entry.get("max_density"), where, "max_density")
     if low is not None and high is not None and low > high:
@@ -189,7 +203,7 @@ def _parse_rule(entry: Any, where: str) -> FillRule:
         layer=_layer(entry["layer"], where, "layer"),
         fill_layer=_layer(entry["fill_layer"], where, "fill_layer"),
         spacing_um=_number(entry["spacing_um"], where, "spacing_um", True),
-        fill_size_um=size,
+        fill_sizes_um=sizes,
         fill_gap_um=gap,
         grid_um=grid,
         exclude_layers=_layers(entry.get("exclude_layers", []), where),
@@ -210,6 +224,23 @@ def _pair(value: Any, where: str, name: str, allow_zero: bool) -> tuple[float, f
             _number(value[1], where, f"{name}[1]", allow_zero),
         )
     return (_number(value, where, name, allow_zero),) * 2
+
+
+def _size_name(count: int, index: int) -> str:
+    """``fill_size_um`` when one rectangle is listed, else ``fill_size_um[i]``."""
+    return "fill_size_um" if count == 1 else f"fill_size_um[{index}]"
+
+
+def _sizes(value: Any, where: str) -> tuple[tuple[float, float], ...]:
+    """``fill_size_um``: one rectangle (a number or an ``[x, y]`` pair) or an
+    ordered array of ``[x, y]`` pairs, largest first. An array of arrays is
+    the list form; a flat ``[x, y]`` is one rectangle, as before."""
+    if isinstance(value, list) and value and all(isinstance(v, list) for v in value):
+        return tuple(
+            _pair(v, where, _size_name(len(value), index), False)
+            for index, v in enumerate(value)
+        )
+    return (_pair(value, where, _size_name(1, 0), False),)
 
 
 def _layer(value: Any, where: str, name: str) -> tuple[int, int]:
@@ -245,15 +276,18 @@ def _limit(value: Any, where: str, name: str) -> float | None:
 
 def _check_grid(
     grid: tuple[float, float],
-    size: tuple[float, float],
+    sizes: tuple[tuple[float, float], ...],
     gap: tuple[float, float],
     where: str,
 ) -> None:
-    """Each axis of the alignment pitch fits the rectangle plus its gap."""
-    for axis in (0, 1):
-        needed = size[axis] + gap[axis]
-        if grid[axis] < needed - 1e-9:
-            raise FillError(
-                f"--rules {where}: grid_um[{axis}] {grid[axis]} is below "
-                f"fill_size_um[{axis}] + fill_gap_um[{axis}] ({needed})"
-            )
+    """Each axis of the alignment pitch fits every listed rectangle plus its
+    gap."""
+    for index, size in enumerate(sizes):
+        name = _size_name(len(sizes), index)
+        for axis in (0, 1):
+            needed = size[axis] + gap[axis]
+            if grid[axis] < needed - 1e-9:
+                raise FillError(
+                    f"--rules {where}: grid_um[{axis}] {grid[axis]} is below "
+                    f"{name}[{axis}] + fill_gap_um[{axis}] ({needed})"
+                )

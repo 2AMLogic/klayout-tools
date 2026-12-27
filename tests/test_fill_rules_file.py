@@ -1,7 +1,7 @@
-"""``klt fill --rules``: the rules file and the CLI flags (issue #10983). A
-malformed or incomplete file is refused before anything is written; with
-``--rules`` neither ``--pdk`` nor the single-valued fill flags apply. The
-process is invented (``tests/helpers/fill_rules_fixture.py``).
+"""``klt fill --rules``: the rules file and the CLI flags (issues #10983,
+#11049). A malformed or incomplete file is refused before anything is
+written; with ``--rules`` neither ``--pdk`` nor the single-valued fill flags
+apply. The process is invented (``tests/helpers/fill_rules_fixture.py``).
 """
 
 from __future__ import annotations
@@ -69,6 +69,29 @@ _BAD_ENTRIES = [
     ("fill_size_um", [1], "fill_size_um must be a finite number, got [1]"),
     ("fill_size_um", [1, "a"], "fill_size_um[1] must be a finite number"),
     ("fill_size_um", [0.5, -1], "fill_size_um[1] must be > 0, got -1"),
+    ("fill_size_um", [], "fill_size_um must be a finite number, got []"),
+    ("fill_size_um", [[]], "fill_size_um must be a finite number, got []"),
+    (
+        "fill_size_um",
+        [[1, 1], [0.5]],
+        "fill_size_um[1] must be a finite number, got [0.5]",
+    ),
+    (
+        "fill_size_um",
+        [[1, 1], 1],
+        "fill_size_um[0] must be a finite number, got [1, 1]",
+    ),
+    (
+        "fill_size_um",
+        [[1, 1], [2, 2], [3]],
+        "fill_size_um[2] must be a finite number, got [3]",
+    ),
+    ("fill_size_um", [[1, 1], [1, -1]], "fill_size_um[1][1] must be > 0, got -1"),
+    (
+        "fill_size_um",
+        [[1, 1], ["a", 1]],
+        "fill_size_um[1][0] must be a finite number",
+    ),
     ("fill_gap_um", -0.1, "fill_gap_um must be >= 0"),
     (
         "grid_um",
@@ -194,6 +217,55 @@ def test_a_fill_size_too_small_for_the_dbu_is_refused(tmp_path):
     assert not out.exists()
 
 
+def test_a_listed_size_too_small_for_the_dbu_is_refused_and_named(tmp_path):
+    src = write(tmp_path / "in.gds")
+    path = rules(tmp_path, entry(fill_size_um=[[1, 1], [0.0004, 0.0004]]))
+    out = tmp_path / "out.gds"
+
+    with pytest.raises(
+        FillError,
+        match=re.escape("--rules layer 10/0: fill_size_um[1] too small to represent"),
+    ):
+        run(src, path, out)
+    assert not out.exists()
+
+
+def test_a_list_of_sizes_is_read_in_order_and_a_flat_pair_is_one_size(tmp_path):
+    [rule] = load_fill_rules(
+        rules(tmp_path, entry(fill_size_um=[[2, 0.5], [1, 0.25], [0.5, 0.25]]))
+    )
+    assert rule.fill_sizes_um == ((2.0, 0.5), (1.0, 0.25), (0.5, 0.25))
+    assert rule.fill_size_um == (2.0, 0.5)
+
+    [rule] = load_fill_rules(rules(tmp_path, entry(fill_size_um=[2, 0.5])))
+    assert rule.fill_sizes_um == ((2.0, 0.5),)
+
+    [rule] = load_fill_rules(rules(tmp_path, entry(fill_size_um=2)))
+    assert rule.fill_sizes_um == ((2.0, 2.0),)
+
+
+@pytest.mark.parametrize(
+    ("sizes", "grid", "message"),
+    [
+        (
+            [[1, 1], [0.5, 0.5]],
+            [0.5, 0.4],
+            "grid_um[0] 0.5 is below fill_size_um[0][0] + fill_gap_um[0] (1.0)",
+        ),
+        (
+            [[1, 0.2], [0.5, 1]],
+            [1, 0.4],
+            "grid_um[1] 0.4 is below fill_size_um[1][1] + fill_gap_um[1] (1.0)",
+        ),
+    ],
+)
+def test_the_grid_must_fit_every_listed_size(tmp_path, sizes, grid, message):
+    bad = entry(fill_size_um=sizes, grid_um=grid)
+
+    with pytest.raises(FillError, match=re.escape(f"--rules layers[0]: {message}")):
+        load_fill_rules(rules(tmp_path, bad))
+
+
 def _reference_json(heading):
     """The first ``json`` block under ``heading`` in ``docs/cli/fill.md``."""
     section = _REFERENCE.read_text(encoding="utf-8").split(f"\n{heading}\n", 1)[1]
@@ -279,6 +351,22 @@ def test_cli_takes_rules_without_a_pdk(tmp_path, capsys):
     data = json.loads(capsys.readouterr().out)
     assert (data["pdk"], data["rules"]) == (None, path)
     assert [(e["layer"], e["fill_layer"]) for e in data["layers"]] == [("20/0", "20/4")]
+
+
+def test_cli_reports_which_listed_sizes_were_used(tmp_path, capsys):
+    src = write(tmp_path / "in.gds", [(FIN, (0, 0, 4, 10))])
+    path = rules(tmp_path, entry(fill_size_um=[[2, 2], [1, 1]]))
+    out = tmp_path / "out.gds"
+
+    rc = _cli(str(src), "--rules", path, "--extent", "0,0,13,10", "-o", str(out))
+
+    assert rc == 0
+    [e] = json.loads(capsys.readouterr().out)["layers"]
+    assert e["fill_size_um"] == [2.0, 2.0]
+    assert e["fill_sizes_used"] == [
+        {"fill_size_um": [2.0, 2.0], "fill_shape_count": 20},
+        {"fill_size_um": [1.0, 1.0], "fill_shape_count": 10},
+    ]
 
 
 @pytest.mark.parametrize(

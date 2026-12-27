@@ -100,7 +100,7 @@ given. A small file:
 |---|---|---|
 | `layer`, `fill_layer` | yes | `[layer, datatype]` of the drawing layer and of the layer its fill goes on |
 | `spacing_um` | yes | fill-to-drawing spacing, as `--spacing` |
-| `fill_size_um` | yes | a number (both edges), or `[width, length]` |
+| `fill_size_um` | yes | a number (both edges), `[width, length]`, or an ordered array of those, `[[w, l], ...]` (below) |
 | `fill_gap_um` | no | a number, or `[gap_x, gap_y]`; default `spacing_um` |
 | `grid_um` | no | `[x, y]` alignment pitch (below) |
 | `exclude_layers` | no | keep-out marker layers, `[[layer, datatype], ...]`; fill never enters their shapes |
@@ -108,11 +108,19 @@ given. A small file:
 
 - A size or a gap may be `[x, y]`, so the fill is a rectangle: a process with
   long, thin fill uses `[0.05, 0.30]` where a square would do.
+- `fill_size_um` may list several rectangles instead, as
+  `[[0.20, 2.0], [0.10, 0.5]]`. They are tried in the order written, so list
+  the largest first: where a rectangle does not fit, the next one is used, so
+  fill near dense design can be thinner or shorter than fill in open areas.
+  A later rectangle keeps `fill_gap_um` from the fill already chosen on each
+  axis and never overlaps it, sits on the same lattice, and counts toward the
+  same `min_density` / `max_density` totals. Every listed rectangle must fit
+  `grid_um` with its gap. One rectangle, however written, behaves as before.
 - `grid_um` puts the rectangles on a lattice counted from the layout origin:
   each sits at `i*x, j*y`, so it lines up with a regular gate or fin pattern.
-  Each pitch must be at least the rectangle plus its gap on that axis. Without
-  a grid the lattice starts at the boundary's lower-left corner, as the
-  built-in fill's does.
+  Each pitch must be at least each listed rectangle plus its gap on that
+  axis. Without a grid the lattice starts at the boundary's lower-left
+  corner, as the built-in fill's does.
 - An entry's `fill_layer` is that entry's alone: no other entry may name it,
   as its `fill_layer`, its `layer` or in its `exclude_layers`. Each entry is
   filled from the input layout, so it would not see the fill the other one
@@ -147,9 +155,11 @@ on success, `1` on a failure to run.
 With `--rules` the report is the same envelope with `pdk`, `spacing_um`,
 `fill_size_um`, `fill_gap_um` and `target_density` `null` (each layer carries
 its own) and `rules` naming the file. Each layer adds `spacing_um`,
-`fill_size_um` `[w, l]`, `fill_gap_um` `[gx, gy]`, `grid_um` (`[x, y]` or
-`null`), `exclude_layers`, `min_density` and `max_density` (`null` when
-unset), and `misses`:
+`fill_size_um` `[w, l]` (the first listed rectangle), `fill_sizes_used` (each
+listed rectangle that added fill, in the order listed, with its
+`fill_shape_count`; their sum is the layer's), `fill_gap_um` `[gx, gy]`,
+`grid_um` (`[x, y]` or `null`), `exclude_layers`, `min_density` and
+`max_density` (`null` when unset), and `misses`:
 
 ```json
 {
@@ -161,6 +171,7 @@ unset), and `misses`:
   "target_reached": false,
   "spacing_um": 0.0,
   "fill_size_um": [1.0, 1.0],
+  "fill_sizes_used": [{"fill_size_um": [1.0, 1.0], "fill_shape_count": 10}],
   "fill_gap_um": [0.0, 0.0],
   "grid_um": null,
   "exclude_layers": ["90/5"],
@@ -188,9 +199,10 @@ Exit `1` with the shared error envelope on stderr, nothing written:
 
 - a malformed or incomplete rules file: missing or unreadable, not JSON, not
   an object, an unknown key, a missing `spacing_um` or `fill_size_um`, a pair
-  of the wrong shape, a pitch too small for its rectangle, a density outside
-  `(0, 1]`, a minimum above the maximum, a drawing layer named twice, or an
-  entry's `fill_layer` named by another entry. This is checked over the whole
+  or a size list of the wrong shape, a pitch too small for any listed
+  rectangle, a density outside `(0, 1]`, a minimum above the maximum, a
+  drawing layer named twice, or an entry's `fill_layer` named by another
+  entry. This is checked over the whole
   file, even when `--layers` narrows the run. The message names the entry or
   the layer: `--rules layers[0]: missing fill_size_um`.
 - `--pdk`, `--spacing`, `--fill-size`, `--fill-gap` or `--target-density`
