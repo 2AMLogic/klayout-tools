@@ -23,13 +23,14 @@ from helpers.batch_submit_fakes import (
     install,
     no_capacity,
     records,
+    submit_prepared,
 )
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_async as sba
 from klayout_tools import sim_batch_submit_record as sbr
 from klayout_tools.cli import main
-from test_sim_batch import FAKE_BUCKET, _sim_report, _status
+from test_sim_batch import FAKE_BUCKET, _batch_request, _sim_report, _status
 
 _RECORD_FIELDS = {
     "schema_version",
@@ -59,6 +60,32 @@ def _control_digest(tmp_path, monkeypatch, case) -> str:
     with monkeypatch.context() as patch:
         install(patch, FakeBucket())
         return _submit(case(tmp_path), tmp_path / "control")["request_sha256"]
+
+
+@pytest.mark.parametrize("job_id", ["", "nightly batch", "nightly\n", "a/b", "a\\b"])
+def test_prepared_submit_rejects_invalid_job_id_before_any_side_effect(
+    tmp_path, bucket, job_id
+):
+    with pytest.raises(sim.SimError) as err:
+        submit_prepared(tmp_path, job_id=job_id)
+
+    assert err.value.code == sba.BATCH_JOB_ID_INVALID_CODE
+    assert bucket.calls == []
+    assert not (tmp_path / "out").exists()
+
+
+def test_prepared_submit_keeps_a_valid_job_id_for_status_lookup(tmp_path, bucket):
+    job_id = "nightly.Batch_42-1"
+    bucket.launches = [no_capacity()]
+
+    with pytest.raises(sim.SimError) as err:
+        submit_prepared(tmp_path, job_id=job_id)
+
+    assert err.value.code == sb.BATCH_NO_CAPACITY_CODE
+    [record] = records(tmp_path / "out")
+    assert record["job_id"] == job_id
+    status = sba.read_job_status(_batch_request(tmp_path), job_id)
+    assert status["state"] == sba.PENDING_STATE
 
 
 # --------------------------------------------------------------------------- #

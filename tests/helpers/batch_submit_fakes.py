@@ -133,12 +133,15 @@ def deck_case(tmp_path: Path, **overrides) -> Path:
 CASES = [corner_case, deck_case]
 
 
-def submit_prepared(tmp_path: Path, token: str) -> dict:
+def submit_prepared(
+    tmp_path: Path, token: str | None = None, *, job_id: str | None = None
+) -> dict:
     """The boundary both forms share, called with an already-built job spec."""
     return sba.launch_prepared_job(
         request=_batch_request(tmp_path),
         config=_config(tmp_path),
         spec=sb.BatchJobSpec(cmd="true"),
+        job_id=job_id,
         unit_count=1,
         job_ceiling=None,
         artifacts_dir=str(tmp_path / "out"),

@@ -117,6 +117,15 @@ _MISSING_HEAD_ERROR = re.compile(
 )
 
 
+def _check_job_id(job_id: str) -> None:
+    if not _JOB_ID_RE.fullmatch(job_id):
+        raise SimError(
+            f"invalid batch job id {job_id!r} "
+            "(allowed: letters, digits, '.', '_', '-')",
+            code=BATCH_JOB_ID_INVALID_CODE,
+        )
+
+
 def submit_only(
     *,
     request: dict[str, Any],
@@ -312,7 +321,8 @@ def launch_prepared_job(
     sim_batch_submit_record.check_submit_token(  # a caller may hand over a spec
         submit_token, submit_only=True, dry_run=False
     )
-    job_id = job_id or new_job_id()
+    job_id = new_job_id() if job_id is None else job_id
+    _check_job_id(job_id)
     if receipt_identity is None:  # deck-list jobs retain their own digest format
         receipt_identity = {"request_sha256": request_sha256(request)}
     digest = receipt_identity["request_sha256"]
@@ -415,12 +425,7 @@ def read_job_status(
     A job staged with a ``--submit-token`` carries it as ``submit_token``.
     ``now`` is for tests.
     """
-    if not _JOB_ID_RE.match(job_id):
-        raise SimError(
-            f"invalid batch job id {job_id!r} "
-            "(allowed: letters, digits, '.', '_', '-')",
-            code=BATCH_JOB_ID_INVALID_CODE,
-        )
+    _check_job_id(job_id)
     # Resolved at call time so a patched default transport is honoured.
     run = runner if runner is not None else sim_batch._run_subprocess
     config = resolve_batch_config(
