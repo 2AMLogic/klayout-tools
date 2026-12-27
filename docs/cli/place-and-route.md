@@ -5236,7 +5236,8 @@ live re-measurement above.
 | `pin_abutment` (response) | array\<object\> \| null | Additive field (issue #4156). Facing-pin abutment check over `pins[]`; see "Pin placement". `[]` without opposite-edge `io.pin_constraints` entries; `null` at `target_stage: "floorplan"`. |
 | `instance_groups` | array\<object\> \| omitted | Additive field (issue #4344). Names sets of instances whose final proximity the response reports. Each entry: `name` (unique non-empty string), `instances` (non-empty array of instance names or globs; `[`/`]` are literal), `max_extent_um` (optional number `> 0`), `region_um` (optional `[x0, y0, x1, y1]`, finite, `x0 < x1`, `y0 < y1`), `order` (optional `{axis: "x"\|"y", pitch_um?: number > 0, fixed_origin_um?: [x, y]}`; requires exact instance names, no globs, listed in the expected order). Groups measure final placement by default. Supplying `fixed_origin_um` and `pitch_um` fixes the listed standard cells before global placement. See [Fixed instance groups](#fixed-instance-groups). Set `enforce_region: true` with `region_um` to apply an OpenROAD placement region to the listed instances, named exactly or by glob; `region_type` (optional, `"fence"` or `"guide"`, default `"fence"`; requires `enforce_region: true`) selects a hard fence or an advisory guide -- see [Placement regions](#placement-regions). Globs match the instance names in the written DEF: the post-synthesis (yosys/ABC-renamed) names visible in `verilog_path`, or `<child instance>/<cell>` (`u_child_0/_01_`) for a netlist that keeps its module hierarchy. Omitted or `[]`, the request and response are unchanged apart from `instance_groups: []`. |
 | `utilization_search` | object \| omitted | Additive field (issue #11291). Opt-in density-frontier search: inclusive requested-utilization bounds (`min_pct`/`max_pct`, `0 < min <= max <= 100`), a `step_pct > 0`, an optional `tolerance_pct <= step_pct` cliff refinement, optional positive `aspect_ratios`, an optional `max_trials` budget and configurable route-DRC / overflow / setup / hold / max-transition / max-capacitance gate limits (defaults: zero violations and overflow, `0` ns slack). Each grid point runs the whole flow into its own `trials/<name>/` directory; the report lists every trial, each aspect ratio's highest observed passing utilization and the winner (smallest measured core area), whose DEF, GDS and Verilog are published under the stage root. Requires `floorplan.method: "utilization"` and `target_stage: "route"`; exclusive with `pdk.rebuild_corners`; not supported with `--backend batch`, `--resume` or `--rerun`. Malformed values are a `PlaceAndRouteError` before OpenROAD starts. See [Density-frontier search](#density-frontier-search-utilization_search-issue-11291) below. |
-| `instance_groups` (response) | array\<object\> \| null | Additive field (issue #4344). One entry per request group, read from the DEF `COMPONENTS` section: `name`, `matched` (instances matching any glob), `bbox` (`x_min_um`/`x_max_um`/`y_min_um`/`y_max_um` over the matched instances' placed **origins** (COMPONENTS carries no master size, so this is not a cell-extent box); `null` when nothing matched, never a fabricated box), `max_extent_um` (echo, or `null`), `within_extent` (`max(x-span, y-span) <= max_extent_um`; `null` without a bound or without a `bbox`). With `region_um`: echo plus `within_region` (every placed origin inside the closed rectangle; for measurement-only groups, `null` if no member is placed, any matched member is unplaced, or a listed instance pattern matches nothing; with `enforce_region: true`, every requested member must match and satisfy `within_region: true` or the run fails). With `order`: `order` block `{axis, members, ordered, pitch_um_measured, pitch_ok}` where `ordered` is strictly monotonic along the axis (either direction), `pitch_um_measured` the successive deltas and `pitch_ok` whether each `abs(delta)` matches `pitch_um` within 0.01 um; `ordered`/`pitch_ok` are `null` (and the deltas `[]`) when a member is unplaced. All additive. An infeasible fixed placement fails the place stage. Measurement-only checks never fail the run on a violated extent, region or order (assert on them from the envelope); `enforce_region: true` fence groups fail the run (`PlaceAndRouteError`, exit 1) when fence installation, placement, or final-DEF verification (`within_region: true` with every unique requested member matched, or for a glob every matched cell inside) is not satisfied (issue #7034, #11289). A `region_type: "guide"` group instead echoes `region_type` and adds `inside_fraction` -- the share of its matched, placed instances whose origin lies inside `region_um`, `null` when none is placed -- and never fails the run for an outside cell (issue #11289). `[]` when no groups were requested; `null` at `target_stage: "floorplan"`. |
+| `instance_groups` (response) | array\<object\> \| null | Additive field (issue #4344). One entry per request group, read from the DEF `COMPONENTS` section: `name`, `matched` (instances matching any glob; for a hard fence, the members recorded when the fence was installed, never a cell a repair inserted later whose name happens to match -- issue #11303), `bbox` (`x_min_um`/`x_max_um`/`y_min_um`/`y_max_um` over the matched instances' placed **origins** (COMPONENTS carries no master size, so this is not a cell-extent box); `null` when nothing matched, never a fabricated box), `max_extent_um` (echo, or `null`), `within_extent` (`max(x-span, y-span) <= max_extent_um`; `null` without a bound or without a `bbox`). With `region_um`: echo plus `within_region` (every placed origin inside the closed rectangle; for measurement-only groups, `null` if no member is placed, any matched member is unplaced, or a listed instance pattern matches nothing; with `enforce_region: true`, every requested member must match and satisfy `within_region: true` or the run fails). With `order`: `order` block `{axis, members, ordered, pitch_um_measured, pitch_ok}` where `ordered` is strictly monotonic along the axis (either direction), `pitch_um_measured` the successive deltas and `pitch_ok` whether each `abs(delta)` matches `pitch_um` within 0.01 um; `ordered`/`pitch_ok` are `null` (and the deltas `[]`) when a member is unplaced. All additive. An infeasible fixed placement fails the place stage. Measurement-only checks never fail the run on a violated extent, region or order (assert on them from the envelope); `enforce_region: true` fence groups fail the run (`PlaceAndRouteError`, exit 1) when fence installation, placement, or final-DEF verification (`within_region: true` with every unique requested member matched, or for a glob every matched member inside) is not satisfied (issue #7034, #11289, #11303). A `region_type: "guide"` group instead echoes `region_type` and adds `inside_fraction` -- the share of its matched, placed instances whose origin lies inside `region_um`, `null` when none is placed -- and never fails the run for an outside cell (issue #11289). `[]` when no groups were requested; `null` at `target_stage: "floorplan"`. |
+| `fence_audit` (response) | array\<object\> \| omitted | Additive field (issue #11303), present only with a hard fence (`enforce_region: true`, `region_type` `"fence"`). One entry per fence: `name` and `stages[]`, one per completed `place`/`cts`/`route` stage with `stage` and `escaped[]` -- the inserted repeaters the fence qualified for whose placed origin ended the stage outside `region_um`: `name`, `master`, `x_um`/`y_um` (the origin), `group` (the OpenDB group it ended in, `null` for none), `qualified_by` (`["driver"]`, `["loads"]` or both: whether an upstream member driver or a nonempty set of downstream member loads qualified it, traced through inserted repeaters), `driver` (that traced driver, `null` for a top-level port) and `loads` (the traced loads). `escaped: []` is a checked, clean stage; stages beyond `target_stage` are omitted. Before each legalization klt binds every qualifying repeater to the fence's group so the legalizer keeps it inside, so `[]` is the normal result. Measurement only: it never fails the run. See [Inserted repeaters](#inserted-repeaters). |
 | `macros` | array\<object\> \| omitted | Hard-macro instances to fix at a caller-given location — see "Hard-macro placement" above. `[]`/omitted when the design has none. |
 | `power` | object \| omitted | Power delivery (tapcell/PDN/fillers) — see "Power delivery" below. Omitted (the default) preserves prior behavior exactly for this full PDN: no tapcells/fillers. `sky130_fd_sc_hd` runs still emit a small, separate row-rail obstruction regardless (issue #1442) — see "Row-rail fallback" below. |
 | `power.power_net` / `.ground_net` | string \| omitted | Power/ground net names. Default `"VDD"`/`"VSS"`. Must differ from each other. |
@@ -9107,6 +9108,78 @@ cell its patterns match.
 
 A request with neither a glob nor a guide emits the script it did before
 issue #11289.
+
+#### Inserted repeaters
+
+`repair_design`, `repair_timing` and `clock_tree_synthesis` run after the
+fences are installed (issue #11303), and on OpenROAD
+`26Q3-1510-g6cb3f2b704` none of them adds its new buffers to a fence's group,
+even when the buffered net runs between two of the fence's cells. A buffer
+the timing-driven global placement inserts on a child's own net is even
+named under the child (`u_child_0/place125`), so it matches the child's glob.
+Such a buffer is legalized like any other cell and can end up beside a full
+fence. For a request with a hard fence, every stage from `place` on
+therefore does two things; a request with none (guides included) emits the
+Tcl it did before and gets no `fence_audit` field.
+
+Which cells the netlist linked, and which of them are members, is recorded at
+`floorplan`, right after the fences are installed, in
+`<hdl_toplevel>_fence_members.txt`. A cell's DEF `+ SOURCE` does not decide
+it: a `floorplan.method: "def"` input can tag a linked cell `USER` or
+`TIMING`, OpenROAD keeps the tag, and that cell is still a member.
+
+1. Before `detailed_placement`, `klt_fence_bind` adds each inserted repeater
+   the fence qualifies for to the fence's OpenDB group, so the legalizer keeps
+   it inside `region_um` (measured on the same build: bound repeaters that sat
+   outside the fence move in). A repeater qualifies when its upstream driver,
+   traced through inserted repeaters, is a cell the fence's patterns resolved
+   to at install time, or when its downstream loads, traced the same way, are
+   nonempty and all such cells. A bidirectional (`INOUT`) pin, such as a
+   macro's, is a load. A top-level port is an external endpoint: a buffer
+   that also drives an output or `inout` port, directly or through further
+   repeaters, does not qualify by its loads (the port is not listed in
+   `loads`). A name inserted later that happens to match a glob is not a
+   member, and repeaters the netlist already had, antenna diodes, taps and
+   fill are not audited. The hard check (`within_region`) stays about the
+   members alone.
+   A fence with no site left for its repeaters would leave the legalizer
+   unconverged (`DPL-0701`); when that happens the stage runs once more
+   without the binder, the response says so in `warnings[]`, and
+   `fence_audit` reports the repeaters instead. Measured: with the left fence
+   shrunk to 13 x 50 um for 40 cells plus 38 repeaters, the `place` and `cts`
+   stages each ran twice and the run completed with the escapes reported.
+2. After placement, `klt_fence_dump` writes the stage's connectivity model to
+   `<hdl_toplevel>_<stage>_fence_audit.txt`, which the response reads into
+   `fence_audit`: per fence, one entry per completed `place`/`cts`/`route`
+   stage listing the qualifying repeaters whose placed origin ended up
+   outside `region_um`.
+
+```json
+"fence_audit": [
+  {"name": "left", "stages": [
+    {"stage": "place", "escaped": [
+      {"name": "u_child_0/place125", "master": "sky130_fd_sc_hd__buf_4",
+       "x_um": 60.72, "y_um": 27.2, "group": null,
+       "qualified_by": ["driver", "loads"],
+       "driver": "u_child_0/_57_", "loads": ["u_child_0/_35_"]}
+    ]},
+    {"stage": "cts", "escaped": []},
+    {"stage": "route", "escaped": []}
+  ]}
+]
+```
+
+`escaped: []` means the stage was checked and found clean, never that it was
+skipped. `qualified_by` says whether the member `driver`, the member `loads`
+or both qualified, and `group` is the OpenDB group the repeater ended in
+(`null` when it is in none). Stages beyond `target_stage` are omitted, and
+at `target_stage: "floorplan"` the list is empty. A surviving repeater
+appears under every stage it is still outside, and `--resume` reports the
+same findings as a fresh run: the installation record and each stage's model
+are artifacts a resumed stage must keep. The `warnings[]` entry for a stage that ran again
+without the binder comes only from the run that executed it, so a `--resume`
+that reuses the stage does not repeat it. `fence_audit` reports and never
+fails the run; a member itself outside its fence still does.
 
 ### Fixed instance groups
 
