@@ -17,6 +17,7 @@ import pytest
 
 from klayout_tools import sim, sim_checkpoint
 from klayout_tools import sim_batch as sb
+from klayout_tools.sim_batch_shards import resume_request_sha256
 from test_sim_batch_resume_harvest_run import _harvest_run_fixture
 
 FIXTURES = Path(__file__).parent / "fixtures" / "sim_resume_include_closure"
@@ -197,9 +198,10 @@ def test_missing_include_is_never_answered_from_recorded_measurements(
     ],
 )
 def test_pre_change_checkpoints(tmp_path, fixture, load_ohms, resumed_corners):
-    """A pre-#10329 record names no executable, so it would be rerun for
-    that alone (test_sim_resume_engine_identity.py); each fixture is stamped
-    with this run's to leave the fingerprint as the only thing under test."""
+    """A pre-#10329 record names no executable, and one from before #11270 no
+    proof of its init lines, so it would be rerun for either alone; each
+    fixture is stamped with this run's executable and request to leave the
+    fingerprint as the only thing under test."""
     _write_divider(tmp_path, load_ohms or 1000)
     if load_ohms is None:
         (tmp_path / "body.spice").write_text(
@@ -213,6 +215,7 @@ def test_pre_change_checkpoints(tmp_path, fixture, load_ohms, resumed_corners):
     document["engine_identity"] = sim.local_engine_identity(
         sim._resolve_ngspice_binary({}, str(tmp_path))
     )
+    document["request_sha256"] = resume_request_sha256(sim.load_request(str(request)))
     (artifacts / "checkpoint.json").write_text(json.dumps(document))
 
     resumed = sim.run_sim(str(request), artifacts_dir=str(artifacts), resume=True)
