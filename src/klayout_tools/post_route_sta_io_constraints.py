@@ -1,9 +1,14 @@
-"""Emit I/O timing constraints for ``klt sta``."""
+"""Emit I/O timing constraints for ``klt sta``, and echo them in the report.
+
+:func:`_io_constraints_block` is the response half (issue #11279): the I/O
+delays and output loads every analyzed corner applied, hoisted once to the
+top level of both response shapes.
+"""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Protocol
 
 from ._openroad_io_delay import io_delay_lines
 from ._sta_false_paths import _false_path_edge_lines, _false_path_lines
@@ -22,6 +27,54 @@ from .post_route_sta_port_check import (  # noqa: F401 -- re-exported
     port_check_error_message as _port_check_error_message,
 )
 from .post_route_sta_port_check import port_check_lines as _port_check_lines
+
+
+class _IoConstraintValues(Protocol):
+    """What :func:`_io_constraints_block` reads off the ``klt sta``
+    constraints record (:class:`klayout_tools.post_route_sta._StaConstraints`,
+    a frozen dataclass -- hence read-only properties)."""
+
+    @property
+    def input_delay_ns(self) -> float | None: ...
+
+    @property
+    def output_delay_ns(self) -> float | None: ...
+
+    @property
+    def input_delays(self) -> IoDelayMap | None: ...
+
+    @property
+    def output_delays(self) -> IoDelayMap | None: ...
+
+    @property
+    def boundary(self) -> dict[str, Any] | None: ...
+
+
+def _io_constraints_block(constraints: _IoConstraintValues) -> dict[str, Any]:
+    """Issue #11279: the ``io_constraints`` response block -- the I/O delays
+    and output loads every analyzed corner applied, in the request's own
+    shape, so a committed report states its boundary conditions without the
+    request beside it.
+
+    Six keys, always present. ``input_delay_ns``/``output_delay_ns`` are the
+    all-port defaults and ``input_delays``/``output_delays`` the per-port
+    maps, each entry exactly as validated -- only the ``min_ns``/``max_ns``
+    bounds and the ``clock`` the request gave, since an omitted bound stays
+    unconstrained and is never filled from the scalar default.
+    ``output_load_pf``/``output_loads`` are the output load and its per-port
+    overrides. A field the request omitted (or gave as an empty map) is
+    ``null``; an explicit zero is ``0.0``. Driving cells and input
+    transitions are not part of this block.
+    """
+    boundary = constraints.boundary or {}
+    return {
+        "input_delay_ns": constraints.input_delay_ns,
+        "output_delay_ns": constraints.output_delay_ns,
+        "input_delays": constraints.input_delays,
+        "output_delays": constraints.output_delays,
+        "output_load_pf": boundary.get("output_load_pf"),
+        "output_loads": boundary.get("output_loads"),
+    }
 
 
 def _io_delay_lines(

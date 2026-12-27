@@ -61,6 +61,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from . import signoff_check_members as check_members
 from .signoff_generator_batch import GeneratorExecution
 
 #: The only T1 items composition may satisfy in v1 (rule 1): 3 ("DRC
@@ -199,18 +200,14 @@ def _read_sub_blocks(
                 f"composed_of[{index}] (block {name!r}) declares its own "
                 "'composed_of' -- nested composition is not supported in v1"
             )
-        subs.append(
-            (
-                name,
-                source,
-                build_tier_report(
-                    sub,
-                    tiers_doc=tiers_doc,
-                    repo_root=repo_root,
-                    generator_exec=generator_exec,
-                ),
+        with check_members.sub_block(name):  # issue #11186
+            report = build_tier_report(
+                sub,
+                tiers_doc=tiers_doc,
+                repo_root=repo_root,
+                generator_exec=generator_exec,
             )
-        )
+        subs.append((name, source, report))
     return subs
 
 

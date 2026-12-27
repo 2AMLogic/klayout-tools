@@ -7308,7 +7308,7 @@ Output is additive:
 
 | Field | Meaning |
 |---|---|
-| `parasitics.nets[].coupled[]` | Per net, its coupling counterparts: `{"net", "net_id", "capacitance_ff", "levels", "lateral_levels"}`, sorted by counterpart name then `net_id`. `net_id` (additive, issue #9516) is the counterpart's own `parasitics.nets[].net_id` — the field that tells same-labelled islands apart, since `net` alone can name several. `levels` is the list of `[lower_metal_index, upper_metal_index]` deck-`metals` index pairs that contributed vertical coupling; `lateral_levels` (issue #976, see below) is the list of same-`metal_index` levels that contributed lateral coupling — `capacitance_ff` is their sum when a pair has both. Each pair appears from **both** sides, so summing `coupled[].capacitance_ff` across `nets[]` double-counts — use `total_coupling_capacitance_ff`. |
+| `parasitics.nets[].coupled[]` | Per net, its coupling counterparts: `{"net", "net_id", "capacitance_ff", "levels", "lateral_levels"}`, sorted by counterpart name then `net_id`. `net_id` (additive, issue #9516) is the counterpart's own `parasitics.nets[].net_id` — the field that tells same-labelled islands apart, since `net` alone can name several. `levels` is the list of `[lower_metal_index, upper_metal_index]` deck-`metals` index pairs that contributed vertical coupling; `lateral_levels` (issue #976, see below) is the list of same-`metal_index` levels that contributed lateral coupling; `cross_layer_pairs` (issue #11237, see below, present only where that pass fed) is the list of `[role, role]` pairs that contributed cross-layer coupling — `capacitance_ff` is their sum when a pair has more than one. Each pair appears from **both** sides, so summing `coupled[].capacitance_ff` across `nets[]` double-counts — use `total_coupling_capacitance_ff`. |
 | `parasitics.cc_count` | Number of coupled net **pairs** (equivalently, coupling `C` cards emitted) — vertical and lateral combined; a pair with both kinds still gets exactly one card. |
 | `parasitics.total_coupling_capacitance_ff` | Sum over distinct pairs, each counted once. |
 | `parasitics.overlap_pairs_without_coefficient[]` | Gap report — adjacent metal-level pairs the deck declares with no curated overlap coefficient. See below. |
@@ -7610,6 +7610,57 @@ for every requested net, `parasitics.lateral_coupling` reads `"unmodelled"`,
 and a `warnings` entry names the gap (mirroring
 `overlap_pairs_without_coefficient`'s gap-reporting discipline rather than
 silently zeroing).
+
+### Cross-layer (side-by-side) coupling capacitance for critical nets (issue #11237)
+
+The two passes above are blind to two conductors on *different* layers that
+run side by side without overlapping — a gate poly line next to a
+local-interconnect (`li1`) line in a transistor-level cell, one of the
+tightest spacings a standard cell has. Vertical overlap charges only what
+overlaps, and the same-layer pass compares nets within one metal level.
+`PARASITICS.cross_layer_sidewalls` closes that gap with one `CrossLayerRC`
+row per unordered pair of conductor roles — `"poly"` or a `metals` index
+against another — each with its own fF/µm coefficient and lookback in µm:
+
+- **Scope.** The same as the same-layer pass: a pair is considered only when
+  at least one side is named `--critical-net`, and only between two
+  *distinct* nets. Without a critical-net selection nothing runs and the
+  report is unchanged.
+- **Geometry.** `Region.separation_check` at the row's lookback, the
+  primitive the same-layer pass uses: the summed facing-edge length between
+  the two nets' shapes on the two roles, times the row's coefficient.
+- **Poly is field poly.** The poly side is the gate-subtracted region the
+  ground pass already measures (issue #226), so a poly edge running along a
+  transistor's gate over diffusion is never a facing edge.
+- **Zero from this pass** for a separation at or beyond the lookback, the
+  same net, two nets neither of which is critical, and shapes that overlap
+  (a separation check reports only edges that do not overlap).
+- **Additive.** Like the same-layer pass, the charge is not deducted from
+  either net's ground term.
+
+A pair that couples across layers *and* vertically or on one layer gets one
+`C` card with the sum — the pass folds into the coupled-pair list the other
+passes built — and its `coupled[]` entry names the cross-layer role pairs
+that fed it in `cross_layer_pairs`.
+
+**No built-in deck curates a coefficient.** The decks transcribe magic's
+`defaultsidewall` (same plane) and `defaultoverlap`; there is no verified
+public value for the side-by-side term between two planes (whether
+`defaultsideoverlap`, the roadmap's Stage 2c, covers it was not checked). On
+a built-in deck the result is therefore zero, and the report says so rather
+than reading as "no coupling": a run with a critical-net selection carries
+`parasitics.cross_layer_pairs_without_coefficient`, listing every role pair
+the pass can couple but the deck does not (see "Curated-coefficient gaps"
+below). No `warnings[]` entry mirrors it — with no built-in coefficient it
+would fire on every such run. Until the coefficient file of #11236 lands, a
+row can only be set on a `ParasiticsDeck` object.
+
+Output, additive:
+
+| Field | Meaning |
+|---|---|
+| `parasitics.cross_layer_pairs_without_coefficient` | Present only when a critical-net selection was requested: one `{"role_a", "role_b", "layer_a", "datatype_a", "layer_b", "datatype_b"}` entry per uncurated role pair, `"poly"` first and then ascending metal indices. See below. |
+| `parasitics.nets[].coupled[].cross_layer_pairs` | Present only on the pairs this pass fed: the sorted list of `[role, role]` pairs (`["poly", 0]` is poly against `metals[0]`) whose rows contributed to `capacitance_ff`. |
 
 ### Selecting a net by probe (`probe:<name>`, issue #10207)
 
@@ -8558,7 +8609,8 @@ carry. Per `parasitics.nets[]` entry it drops:
 - `coupled[]` — the per-side copy of every coupling capacitor (the SPEF's
   two-terminal `*CAP` rows carry the same values, bit-for-bit). The global
   `parasitics.coupling_by_layer_pair` histogram summarizes the vertical
-  `levels` and same-layer `lateral_levels` from those entries.
+  `levels`, same-layer `lateral_levels` and cross-layer `cross_layer_pairs`
+  from those entries.
 - `hub_net` — the net's hub node spelling, which the SPEF's own
   `*D_NET`/`*CONN` node naming already encodes.
 - `terminals[]`/`segments[]`/`pin_order` — **only when empty/constant**
@@ -8583,7 +8635,7 @@ shape it is looking at:
 | Field | Meaning |
 |---|---|
 | `parasitics.report_shape` | Always `"slim"` on a slimmed report; a `full` report carries no `report_shape` key at all (its shape is the documented default). |
-| `parasitics.coupling_by_layer_pair` | Maps `"<lower_metal_index>/<upper_metal_index>"` to `{"count", "capacitance_ff"}`. For same-layer coupling, both indices equal the level from `lateral_levels` (for example, `"1/1"`). The histogram is `{}` when no coupling was measured. |
+| `parasitics.coupling_by_layer_pair` | Maps `"<lower_metal_index>/<upper_metal_index>"` to `{"count", "capacitance_ff"}`. For same-layer coupling, both indices equal the level from `lateral_levels` (for example, `"1/1"`); for cross-layer coupling (issue #11237) the key spells the two roles the same way, for example `"poly/0"`. The histogram is `{}` when no coupling was measured. |
 
 Each capacitor contributes one count and its full measured capacitance to
 every layer pair it spans, after deduplicating the two `coupled[]` entries
@@ -9126,6 +9178,34 @@ This is additive and opt-in: no `schema_version` bump, and a run without the
 flag emits exactly the `dead_metal[]` and `warnings[]` it did before — the
 same contract `klt erc --omit-antenna-tables` set.
 
+### Nets joined to the substrate (`nets[].substrate_globals`, issue #11145)
+
+A net that reaches a drawn substrate tap (a p+ tap outside every n-well) is
+tied to the substrate, whatever it is labelled: `VSS` on an ordinary tapped
+layout, for example. It keeps its own label, and its ground capacitor still
+returns to the synthesized `vsubs` node, which the netlist writes as a separate
+node. When no second label shares the substrate, nothing else in the report
+shows the join.
+
+`--parasitics` therefore reports it, read from the extracted connectivity and
+not from any net name:
+
+- Every `parasitics.nets[]` entry has a `substrate_globals` list. It names the
+  substrate globals the net is joined to (`["vsubs"]`, or `["vsubs_iso0"]` for
+  a tap inside an isolation island), and is `[]` for every other net. A tap
+  inside an n-well ties the well, not the substrate, and is not listed.
+- `warnings[]` gains **one** entry per run when any net is joined, giving the
+  count and naming up to five of them.
+- The ground capacitor is **flagged, not omitted**. `capacitance_ff`, the
+  totals and the netlist cards are the same as before. To remove the card for
+  one net, use `--parasitic-variant drop-c-ground:<net>`.
+
+A net labelled with the substrate global's own name (`vsubs`) is the capacitors'
+return node. It has no ground capacitor, no `nets[]` entry and no warning. A
+second label on the substrate (`merged_net_labels`) is not needed for the
+marking and does not replace it. ASAP7 FinFET extraction connects no drawn
+substrate tap, so every entry there reports `[]`.
+
 ### Substrate DC reference (issue #1263, node scope: issue #1503)
 
 Every ground capacitor `--parasitics` injects hangs off the deck's
@@ -9558,6 +9638,12 @@ nothing to flag carries neither the field nor its `warnings` entry, so its
 output is byte-identical to before this feature existed. A consumer must
 treat the key as optional.
 
+**Additive field, no `schema_version` bump (issue #11145):** each `nets[]`
+entry gains `substrate_globals` (see "Nets joined to the substrate" above),
+and a run with a non-empty one carries one new `warnings[]` entry. No
+documented field is renamed or retyped, no extraction number or netlist card
+moves, and `model_revision` is unchanged.
+
 ```json
 "parasitics": {
   "r_count": 6,
@@ -9623,7 +9709,8 @@ treat the key as optional.
           "reason": null,
           "tolerance": { "absolute_ff": 1e-06, "relative": 1e-09 }
         }
-      }
+      },
+      "substrate_globals": []
     }
   ],
   "metals_without_coefficient": [],
@@ -9674,6 +9761,7 @@ treat the key as optional.
 | `nets`                 | array\<object\> | One entry per net carrying parasitics, sorted by `net` for deterministic output. See below.       |
 | `metals_without_coefficient` | array\<object\> | Metal stack levels the deck declares for connectivity but its `PARASITICS.metals` table has no coefficient for (issue #547). See below. Empty for both shipped decks. |
 | `overlap_pairs_without_coefficient` | array\<object\> | Adjacent metal-level pairs the deck declares but its `PARASITICS.metal_overlaps` table has no vertical-overlap coefficient for (issue #760). See below. Empty for both shipped decks. |
+| `cross_layer_pairs_without_coefficient` | array\<object\> | Additive field (issue #11237), **present only when a critical-net selection was requested**: conductor role pairs — `"poly"` against a metal level, or two metal levels — whose side-by-side coupling the deck's `PARASITICS.cross_layer_sidewalls` table has no coefficient for. See below. Every pair is listed for each built-in deck. |
 | `unmodelled_overlaps` | array\<object\> | Additive field (issue #10570). One finding per net pair and non-adjacent level pair whose conductors overlap with no metal drawn between them, at or above 10 µm² — geometry the coupling pass does not charge. `[]` when there is none. See "Non-adjacent metal overlap" above. |
 | `unmodelled_overlap_by_layer_pair` | object | Additive field (issue #10570). `{"<lo>/<hi>": {"count", "area_um2"}}` for every non-adjacent level pair with any exposed overlap, listed or not. `{}` when there is none. |
 | `critical_nets`        | array\<string\> | The `--critical-net` request, echoed back verbatim (issue #976). `[]` when the flag was never given. Once the list uses a selector (a glob, `--critical-net-all`, a `probe:` name or a `literal:` escape): the resolved concrete names, sorted. |
@@ -9769,6 +9857,7 @@ Each `nets[]` entry:
 | `by_layer`       | array\<object\> | Additive field (issue #1701). This net's `resistance_ohm`/`capacitance_ff` totals broken down by contributing conductor: `{"layer", "resistance_ohm", "capacitance_ff"}` per role/level with non-zero geometry on this net. See below. |
 | `cut_landings`   | array\<object\> | Additive field (issue #10571). The contact/via landings this net's star leaves unpriced: `{"lower_role", "upper_role", "cut_count", "ohm_per_cut"}` per landing type, sorted by role pair -- `[]` when the net has none. A count and the deck's per-cut ohms, never a term of `resistance_ohm`. See below. |
 | `unlisted_cut_count` | integer | Additive field (issue #10571). The net's cuts that `cut_landings` does not list, such as a well tap or a MiM top-plate via. The star leaves them out too. `0` with an empty `cut_landings` means the net has no cuts. See below. |
+| `substrate_globals` | array\<string\> | Additive field (issue #11145). The substrate globals a drawn substrate tap joins this net to: the deck's `substrate_net` (`vsubs`) and/or an isolation island's `vsubs_iso<n>`. `[]` for a net that is not joined. When non-empty, do not read `capacitance_ff` as this net's capacitance against the substrate. See "Nets joined to the substrate" above. |
 | `resistance_ohm_top_cell` | number \| `null` | Additive field (issue #1704). This net's series resistance attributable to geometry drawn directly in the top cell (as opposed to inside an instantiated sub-block) — `null` unless `--parasitics-top-cell-only` was given. See "Top-cell-only hierarchy split" below. |
 | `capacitance_ff_top_cell` | number \| `null` | Additive field (issue #1704). This net's ground capacitance attributable to geometry drawn directly in the top cell — `null` unless `--parasitics-top-cell-only` was given. See "Top-cell-only hierarchy split" below. |
 | `delay_ps` | number \| `null` | Additive field (issue #9674), **present only under `--parasitics-delay`**. The worst (largest) Elmore driver-to-sink delay on this net, in picoseconds — an **estimate**; see "Driver-to-sink delay" below. `null` when it cannot be computed for this net (no requested driver on it, more than one, no sink, or a network Elmore does not describe), with a `warnings[]` entry saying which. |
@@ -10012,20 +10101,22 @@ the written SPICE.
 klt extract top.gds --deck sky130 --parasitics --resistance-graph --format json
 ```
 
-The graph pass can take far longer than plain parasitic extraction. On
-2026-12-23, `klt extract blocks/gf180-comparator/output/comparator.gds
+The graph pass costs more than plain parasitic extraction. On
+2026-12-25, `klt extract blocks/gf180-comparator/output/comparator.gds
 --deck gf180mcu --parasitics --format json` took the following wall times
 (one run per row, pinned to one CPU on a shared host).
 
 | Additional flags | Nets visited | Wall time |
 | --- | ---: | ---: |
-| None | 20 | 3.3 s |
-| `--resistance-graph` | 20 | 92.3 s |
-| `--resistance-graph --parasitics-net vdd` | 1 | 66.7 s |
+| None | 20 | 1.8 s |
+| `--resistance-graph` | 20 | 3.1 s |
+| `--resistance-graph --parasitics-net vdd` | 1 | 1.9 s |
 
-A few large nets can dominate the solve. Here `vdd` alone had 18 terminals,
-1,665 nodes and 2,680 edges. Use `--parasitics-net NET` or
-`--parasitics-net-pattern GLOB` to build graphs only for the selected nets.
+The last two rows took 278 s and 132 s on the same host when each terminal was
+solved iteratively from zero (before issue #11174). Large nets cost the most;
+here `vdd` has 18 terminals, 2,399 nodes and 3,962 edges. Use
+`--parasitics-net NET` or `--parasitics-net-pattern GLOB` to build graphs only
+for the selected nets.
 `klt pex` currently has no equivalent graph selector.
 
 Each `parasitics.nets[]` entry gains one key, `resistance_graph` (absent
@@ -10363,10 +10454,16 @@ limits: raising them costs time and output size, never a different model.
   per port attachment and per via landing; `--resistance-graph-max-nodes` and
   `--resistance-graph-max-edges` bound the assembled graph of one net.
 - *Terminal matrix.* `pair_resistance_ohm` is `T x T`, quadratic in the
-  terminal count, and the solve is `sum(T_c - 1)` injection solves per net
-  over its terminal-bearing components (a 65-terminal connected rail costs 64
-  solves, a two-terminal net one). Three or more terminals never select a
-  scalar (`terminal_count_not_two`); the matrix is the result.
+  terminal count, from `sum(T_c - 1)` unit injections per net over its
+  terminal-bearing components (64 for a 65-terminal connected rail, one for a
+  two-terminal net). Each net's graph is factorised once and every injection
+  is then a substitution over the terminal block (issue #11174), so solve
+  time is mostly the factorisation and depends little on the terminal count.
+  Factorisation time and memory grow faster than the node count, and depend
+  on the shape: narrow conductors stay sparse, while several wide levels
+  joined by a dense via lattice fill in and cost the most. Three or more
+  terminals never select a scalar (`terminal_count_not_two`); the matrix is
+  the result.
 - `klt extract` adds no field for the caps: the diagnostics above carry the
   applied values. `klt pex` records all four effective caps under
   `extraction.resistance_graph.caps` when any cap flag was given.
@@ -10419,6 +10516,23 @@ tuple; pair index 0 is between the bottom two levels), sorted by
 `defaultoverlap` coefficient per adjacent pair its stack declares — and
 trivially empty for a deck with fewer than two metal levels. A non-empty list
 is mirrored into top-level `warnings[]` the same way.
+
+### Curated-coefficient gaps: `cross_layer_pairs_without_coefficient` (issue #11237)
+
+The cross-layer lateral coupling family (`PARASITICS.cross_layer_sidewalls`)
+gets the same treatment, gated on the only runs its pass makes: the field is
+present only when a critical-net selection was requested. It names each
+uncurated pair among the roles the pass can couple — `"poly"` when the deck
+curates a poly coefficient, and every metal level with one; a role with no
+coefficient has no measured geometry and is never a pair. One entry per gap,
+`{"role_a", "role_b", "layer_a", "datatype_a", "layer_b", "datatype_b"}`
+(roles in canonical order, `"poly"` first as the lowest conductor, then
+ascending metal indices; the list sorted the same way). A deck-level
+statement independent of the layout, like its two siblings — and unlike
+them it is **not** mirrored into `warnings[]`: every built-in deck leaves
+every pair uncurated, so a warning would fire on every `--critical-net`
+run. sky130 lists 21 pairs (poly and six metal levels); a deck that curates
+a row drops that pair from the list.
 
 ### Driver-to-sink delay and matched-set statistics (`--parasitics-delay`, `parasitics.set_statistics`, issue #9674)
 

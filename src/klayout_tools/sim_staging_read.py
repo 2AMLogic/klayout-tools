@@ -6,10 +6,11 @@ the engine expands only the library sections a deck selects (issue #10324).
 
 from __future__ import annotations
 
+import os
 import re
 from collections import deque
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ._spice_text import spice_lib_section, spice_lib_tokens
 from .sim_staging import (
@@ -63,6 +64,7 @@ class _Library:
     target: re.Match[str]
     target_index: int
     section: str
+    library: str | None = None  # the library this card is expanded from
 
     def rewrite(self, stager: _Stager, spelling: str) -> None:
         stager._require_decodable(
@@ -128,8 +130,8 @@ def _scan(
     frames: list[_FileRead],
     directives: list[_Directive],
 ) -> Iterator[_Pending]:
-    stager.search.visit(item.local_path)
     text, decodable, raw_bytes = _read_source(item.local_path)
+    stager.search.visit(item.search_origin, shipped=item.depth > 0)
     frame = _FileRead(item, label, text.splitlines(keepends=True), decodable, raw_bytes)
     frames.append(frame)
     for index, line in enumerate(frame.lines):
@@ -160,6 +162,7 @@ def _scan(
         child = frame.rewrite(stager, index)
         if child is not None:
             yield child
+            stager.search.finish_include(child.search_origin)
 
 
 def _scan_tree(
@@ -168,8 +171,10 @@ def _scan_tree(
     label: str,
     frames: list[_FileRead],
     includes: dict[str, list[_Directive]],
+    library: str | None = None,
 ) -> list[_Directive]:
     """Splice each inline include's library directives into the caller in read order."""
+    stager.search.library = library
     directives: list[_Directive] = []
     stack: list[tuple[str, Iterator[_Pending], list[_Directive]]] = [
         (item.staged_name, _scan(stager, item, label, frames, directives), directives)
@@ -194,7 +199,10 @@ def _scan_tree(
             )
             stack.append((child.staged_name, reader, nested))
             active.add(child.staged_name)
-    return directives
+    return [
+        replace(entry, library=library) if isinstance(entry, _Library) else entry
+        for entry in directives
+    ]
 
 
 def _expand_libraries(
@@ -211,26 +219,35 @@ def _expand_libraries(
         entry = deferred.popleft()
         item = entry.frame.item
         card = (item.staged_name, entry.index)
+        stager.search.library = entry.library
         if card in rewritten:
+            stager.search.expanded_before(
+                item.staged_name, item.local_path, entry.index + 1
+            )
             continue
         rewritten.add(card)
         target = _unquote(entry.target.group())
-        path, worker_name = stager.netlist_library(target, item, entry.index + 1)
+        with stager.search.card(item.local_path, entry.index + 1, include=False):
+            path, worker_name = stager.netlist_library(target, item, entry.index + 1)
         if path is None:
             if worker_name is not None:
                 entry.rewrite(stager, worker_name)
             continue
+        stager.search.record(item.local_path, entry.index + 1, copy=item.staged_name)
         name = stager._read_include(
             item,
             path,
             mode=_MODE_LIBRARY,
             where=f"library in '{item.local_path}' line {entry.index + 1}",
+            written=os.path.realpath(path),
         )
         entry.rewrite(stager, name)
         child = stager.inline_pending
         stager.inline_pending = None
         if child is not None:
-            directives = _scan_tree(stager, child, f"library {name}", frames, includes)
+            directives = _scan_tree(
+                stager, child, f"library {name}", frames, includes, child.search_origin
+            )
             remaining[name] = _first_sections(directives)
         deferred.extendleft(reversed(remaining[name].pop(entry.section, [])))
 
@@ -258,6 +275,7 @@ def read_files(stager: _Stager, item: _Pending, *, label: str) -> StagedFile:
     deferred = deque(card for card in directives if isinstance(card, _Library))
     # The deck is read: a corner's library cards resolve against what the
     # deck's own reads reached, before any library is expanded (#10324).
+    stager.search.finish_include(item.search_origin)
     stager.inline_dirs = list(stager.search.dirs)
     _expand_libraries(stager, frames, deferred, includes)
 

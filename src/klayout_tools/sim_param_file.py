@@ -178,10 +178,10 @@ def refuse_shadowed_targets(
         except _UnsupportedDirectory as exc:
             raise ModelStagingError(
                 "models.param_file: cannot reproduce ngspice's search through "
-                f"directory {str(exc)!r}"
+                f"directory {str(exc)!r} for the netlist target {target!r}"
             ) from exc
         for directory in words:
-            loaded = os.path.abspath(os.path.join(directory, target))
+            loaded = os.path.join(directory, target)
             if not os.path.isfile(loaded):
                 continue
             if os.path.samefile(loaded, staged):
