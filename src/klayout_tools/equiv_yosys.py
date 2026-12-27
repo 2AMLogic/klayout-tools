@@ -236,11 +236,11 @@ def _side_prep_lines(
     that fewer wrongly-paired wires survive to be blacklisted there, so the
     proof that does converge drops fewer obligations.
 
-    ``-noff`` (skip the ``opt_dff`` sub-pass) is deliberate, not incidental:
-    it keeps every flip-flop cell and name **completely untouched** by this
-    normalization -- ``opt_dff`` can merge/retime/remove registers, which
-    would undercut the register-name correspondence ``equiv_make``'s
-    name-based matching (and so this whole engine) depends on.
+    ``-noff`` (skip the ``opt_dff`` sub-pass) is deliberate: ``opt_dff`` can
+    merge/retime/remove registers, undercutting the register-name
+    correspondence ``equiv_make`` depends on. It does not keep flip-flops
+    untouched though (issue #11227): ``opt_merge`` still merges flip-flops
+    whose inputs are visibly identical, and ``opt_clean`` drops unused ones.
 
     Liberty inputs (``liberty``, ``liberty_fallback``, ``blackbox_liberty``)
     reach the engine through :func:`_engine_liberty_path`, i.e. with symbolic

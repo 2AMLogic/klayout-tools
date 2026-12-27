@@ -31,9 +31,9 @@ from klayout_tools.equiv_transition import (
     ANALYSIS_SCRIPT,
     PROOF_SCRIPT,
     TransitionOutcome,
-    _classify,
     run_transition_check,
 )
+from klayout_tools.equiv_transition_miter import classify
 
 #: The fake Yosys claims each run's elapsed time; with the clock the check
 #: measures its post-processing on frozen (#10996), that is all an exact
@@ -408,7 +408,11 @@ def test_driver_reports_a_proven_outcome(tmp_path):
     assert block["elapsed_s"] == 1.0
     assert block["registers"] == {"gold": 1, "gate": 1, "mapped": 1}
     assert block["compared"] == {"output_bits": 1, "register_input_bits": 2}
-    assert block["mapping"] == [{"names": ["q[0]", "state[0]"], "type": "$_DFF_P_"}]
+    # Each side's flip-flops are listed per pair; a one-to-one pair has one.
+    names = [["q[0]", "state[0]"]]
+    assert block["mapping"] == [
+        {"names": names[0], "type": "$_DFF_P_", "gold": names, "gate": names}
+    ]
     assert block["reason"] is None
     assert (tmp_path / ANALYSIS_JSON).is_file()
     assert outcome.terminal_diagnostic() == outcome.diagnostic
@@ -485,7 +489,7 @@ def test_classify_reads_the_violated_bits_off_the_model_table():
         def __init__(self, label: str) -> None:
             self.label, self.wire = label, "klt_cmp." + label
 
-    status, violations, reason = _classify(
+    status, violations, reason = classify(
         _FAIL_TABLE, [_C("out.q[0]"), _C("reg.q[0].D")]
     )
 

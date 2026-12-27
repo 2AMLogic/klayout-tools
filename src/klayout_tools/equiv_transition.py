@@ -15,21 +15,35 @@ a pair that is equivalent. This stage proves such a pair from the
    explains why an alias is a shared bit id there).
 2. **Map.** (:mod:`klayout_tools.equiv_transition_map`.) Two registers
    correspond when a *stable* public name (no auto-generated ``_<n>_``
-   hierarchy component) aliases both Q nets. The map must be total and
-   one-to-one on both sides, with identical cell types, identical input ports
-   and compatible ``init`` values; anything else is unsupported and the
-   existing fallback (stage 2) runs unchanged.
-3. **Prove.** Remove every flip-flop, make each pair's Q one shared input and
-   assert case-equality of every primary output bit and every flip-flop input
-   bit (D, C, R, E, ...). ``sat -set-def-inputs -prove-asserts`` then proves
+   hierarchy component) aliases both Q nets. The map must be total, with
+   identical cell types, identical input ports and compatible ``init``
+   values on each pair, and the primary interfaces identical. It is
+   one-to-one unless a stable name covers several flip-flops on one side
+   only -- synthesis, or the preparation's own ``opt -noff``, merges
+   flip-flops with visibly identical inputs (issue #11227). Such a group
+   counts as one state bit once a SAT check of that side alone, every
+   state bit free and independent, proves each of its input ports equal
+   across the members; a duplicated pipeline stage is proven once the
+   stage before it is one state bit. What is not proven, and anything
+   else the map cannot handle, is unsupported and the existing fallback
+   (stage 2) runs unchanged.
+3. **Prove.** Remove every flip-flop, make each pair's Q one shared input
+   and assert case-equality of every primary output bit and every flip-flop
+   input bit (D, C, R, E, ...). ``sat -set-def-inputs -prove-asserts`` then proves
    them equal for *every* state and input. With matching types, equal inputs
    preserve the correspondence at the next clock edge, so by induction the
    designs are equivalent from every corresponding initial state -- the claim
    stage 1's ``equiv_induct`` makes, established without relying on names.
+   A joined group is one state bit on its side, so "corresponding" there
+   means its members equal, which they stay from any state they are: the
+   members share their ``init`` value, when they have one, and one
+   next-state function.
 
 Soundness: the map is only a *hint*; the SAT proof is the evidence, and a
-wrong or incomplete hint can only fail to prove. A found model (a state and
-input where some compared bit differs) is **not** a mismatch verdict -- it is
+wrong or incomplete hint can only fail to prove. A joined group is not a
+hint: it rests on its own duplicate proof, which quantifies over the
+members' states independently. A found model (a state and input where some
+compared bit differs) is **not** a mismatch verdict -- it is
 reported as ``not_proven`` and the bounded stage-2 search decides as before.
 Unsupported state (latches, memories, formal cells), a timeout or a Yosys
 error all fall back the same way. The proof is two-valued like the rest of
@@ -42,18 +56,23 @@ from __future__ import annotations
 
 import json
 import os
-from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass
 from typing import Any
 
 from ._yosys_error_messages import yosys_error_message
 from .equiv_transition_budget import Budget
-from .equiv_transition_map import plan
-from .equiv_transition_miter import MODULE, Comparison, Plan, Register, build_miter
+from .equiv_transition_duplicate import prove_duplicates
+from .equiv_transition_map import duplicate_groups, plan
+from .equiv_transition_miter import MODULE, Plan, Sharing, build_miter, classify
+from .equiv_transition_outcome import (
+    TransitionOutcome,
+    _block,
+    _details,
+    _diagnostic,
+    _fallback,
+    _outcome,
+)
 from .equiv_yosys import (
-    _classify_sat_result,
-    _parse_signal_table,
     _run_yosys_subprocess,
     _side_prep_lines,
     _write_yosys_log,
@@ -66,34 +85,6 @@ ANALYSIS_JSON = "equiv_seq_transition_design.json"
 MITER_JSON = "equiv_seq_transition_miter.json"
 PROOF_SCRIPT = "equiv_seq_transition.ys"
 PROOF_LOG = "equiv_seq_transition.log"
-
-
-@dataclass(frozen=True)
-class TransitionOutcome:
-    """What the transition stage established. ``status`` is ``proven``,
-    ``not_proven``, ``unsupported`` or ``inconclusive``; ``block`` is the
-    report's ``transition_check`` object, carrying ``elapsed_s`` as well
-    (#8204); ``diagnostic`` is the one ``diagnostics`` entry the stage
-    contributes; a path is ``None`` for whatever the stage never wrote."""
-
-    status: str
-    elapsed_s: float
-    block: dict[str, Any]
-    diagnostic: dict[str, str]
-    miter_path: str | None = None
-    script_path: str | None = None
-    log_path: str | None = None
-
-    def terminal_diagnostic(self) -> dict[str, str]:
-        """Explain a fallback when the stage-1 timeout rules out stage 2; a
-        proven outcome has nothing to explain and keeps its own diagnostic."""
-        if self.status == "proven":
-            return dict(self.diagnostic)
-        summary = _fallback_summary(self.status, self.block["reason"])
-        return {
-            **self.diagnostic,
-            "message": f"{summary}. Stage 2 was skipped after the stage 1 timeout.",
-        }
 
 
 # --------------------------------------------------------------------------- #
@@ -149,106 +140,9 @@ def _write_proof_script(path: str, *, miter_path: str, sat_timeout_s: int) -> No
 # Driver
 # --------------------------------------------------------------------------- #
 
-_Outcome = tuple[str, Plan | str, float]
-
-
-def _diagnostic(severity: str, code: str, message: str) -> dict[str, str]:
-    return {"severity": severity, "code": code, "message": message}
-
-
-def _details(
-    pairs: list[tuple[Register, Register, str]], compared: dict[str, int]
-) -> dict[str, Any]:
-    """The ``transition_check`` fields that describe an established map:
-    register counts, flip-flop types, compared bit counts and the stable
-    names identifying every pair."""
-
-    types = Counter(left.type for left, _, _ in pairs)
-    return {
-        "registers": {"gold": len(pairs), "gate": len(pairs), "mapped": len(pairs)},
-        "register_types": dict(sorted(types.items())),
-        "compared": compared,
-        "mapping": [
-            {
-                "names": [
-                    f"{name}[{index}]" for name, index in sorted(left.keys & right.keys)
-                ],
-                "type": left.type,
-            }
-            for left, right, _ in pairs
-        ],
-    }
-
-
-def _block(
-    status: str,
-    details: dict[str, Any],
-    reason: str | None,
-    violations: list[str] | None,
-) -> dict[str, Any]:
-    block: dict[str, Any] = {
-        "status": status,
-        "registers": None,
-        "register_types": None,
-        "compared": None,
-        "mapping": None,
-        "violations": violations,
-        "reason": reason,
-    }
-    block.update(details)
-    return block
-
-
-def _outcome(
-    status: str,
-    elapsed_s: float,
-    block: dict[str, Any],
-    diagnostic: dict[str, str],
-    paths: dict[str, str | None],
-) -> TransitionOutcome:
-    # The stage's own elapsed time rides on every block (#8204), so a report
-    # can be split between its stages: the envelope's `elapsed_s` is the sum.
-    elapsed_s = round(elapsed_s, 3)
-    block["elapsed_s"] = elapsed_s
-    return TransitionOutcome(
-        status,
-        elapsed_s,
-        block,
-        diagnostic,
-        paths["miter_path"],
-        paths["script_path"],
-        paths["log_path"],
-    )
-
-
-def _fallback_summary(status: str, reason: str) -> str:
-    return (
-        f"register-transition check {status.replace('_', ' ')}: {reason} -- "
-        "not a mismatch verdict by itself"
-    )
-
-
-def _fallback(
-    status: str,
-    reason: str,
-    elapsed_s: float,
-    paths: dict[str, str | None],
-    details: dict[str, Any] | None = None,
-    violations: list[str] | None = None,
-) -> TransitionOutcome:
-    severity, code = {
-        "not_proven": ("info", "equiv_transition_not_proven"),
-        "unsupported": ("info", "equiv_transition_unsupported"),
-    }.get(status, ("warning", "equiv_transition_inconclusive"))
-    summary = _fallback_summary(status, reason)
-    message = f"{summary}; the bounded counterexample search (stage 2) decides"
-    return _outcome(
-        status,
-        elapsed_s,
-        _block(status, details or {}, reason, violations),
-        _diagnostic(severity, code, message),
-        paths,
-    )
+#: ``(status, payload, elapsed)``: ``payload`` is the analysis export after
+#: ``_analyze``, the plan once mapped, or the reason on any other status.
+_Outcome = tuple[str, Any, float]
 
 
 def _load_analysis(path: str) -> tuple[dict[str, Any], str | None]:
@@ -273,10 +167,9 @@ def _analyze(
     run_yosys: Callable[..., Any],
     budget: Budget,
 ) -> _Outcome:
-    """Run the analysis script and map the registers:
-    ``("planned", plan, elapsed)`` or ``(status, reason, elapsed)``. The
-    design JSON load and the register map are charged against ``budget``
-    as they end."""
+    """Run the analysis script and load its design export:
+    ``("planned", document, elapsed)`` or ``(status, reason, elapsed)``.
+    The design JSON load is charged against ``budget`` as it ends."""
 
     script = os.path.join(output_dir, ANALYSIS_SCRIPT)
     try:
@@ -309,46 +202,55 @@ def _analyze(
     problem = problem or expired
     if problem:
         return "inconclusive", problem, budget.elapsed
-    mapped = plan(document)
-    expired = budget.spent("mapping the registers")
-    if isinstance(mapped, str):
-        return "unsupported", mapped, budget.elapsed
-    if expired:
-        return "inconclusive", expired, budget.elapsed
-    return "planned", mapped, budget.elapsed
+    return "planned", document, budget.elapsed
 
 
-def _classify(
-    stdout: str, comparisons: list[Comparison]
-) -> tuple[str, list[str] | None, str | None]:
-    """Map the solver's verdict to ``(status, violations, reason)``. A found
-    model is ``not_proven``, naming the differing bits -- never a mismatch."""
+def _map(
+    document: dict[str, Any],
+    *,
+    output_dir: str,
+    yosys_binary: str,
+    run_yosys: Callable[..., Any],
+    budget: Budget,
+) -> _Outcome:
+    """Map the registers, proving duplicates where one stable name covers
+    several flip-flops on a side (issue #11227): ``("planned", plan,
+    elapsed)`` or ``(status, reason, elapsed)``. A map with nothing left to
+    prove -- every one-to-one design -- runs no solver. Otherwise each round
+    proves what it can with the duplicates joined so far and the map is
+    tried again once anything joined: a duplicated pipeline stage is provable
+    only once the stage before it is one state bit. The register map and the
+    candidate scan are charged against ``budget`` as they end."""
 
-    status, diagnostics = _classify_sat_result(stdout)
-    if status == "equivalent":
-        return status, None, None
-    if status == "counterexample":
-        signals = _parse_signal_table(stdout)
-        failed = [c.label for c in comparisons if signals.get(c.wire) == "0"]
-        return (
-            "not_proven",
-            failed,
-            "found a state and input where compared bits differ: "
-            + (", ".join(failed) or "the solver did not report which"),
+    sharing = Sharing()
+    while True:
+        mapped = plan(document, sharing)
+        candidates = (
+            duplicate_groups(document, sharing) if isinstance(mapped, str) else {}
         )
-    return (
-        "inconclusive",
-        None,
-        "; ".join(d["message"] for d in diagnostics)
-        or "the solver reported no verdict",
-    )
-
-
-def _compared_counts(comparisons: list[Comparison]) -> dict[str, int]:
-    return {
-        "output_bits": sum(c.label.startswith("out.") for c in comparisons),
-        "register_input_bits": sum(c.label.startswith("reg.") for c in comparisons),
-    }
+        expired = budget.spent("mapping the registers")
+        if expired:
+            return "inconclusive", expired, budget.elapsed
+        if not isinstance(mapped, str):
+            return "planned", mapped, budget.elapsed
+        if not candidates:
+            return "unsupported", mapped, budget.elapsed
+        status, note, _ = prove_duplicates(
+            document,
+            candidates,
+            sharing,
+            output_dir=output_dir,
+            yosys_binary=yosys_binary,
+            run_yosys=run_yosys,
+            budget=budget,
+        )
+        if status == "merged":
+            continue
+        return (
+            status,
+            note if status == "inconclusive" else f"{mapped}; {note}",
+            budget.elapsed,
+        )
 
 
 def _prove(
@@ -421,16 +323,28 @@ def _prove(
             elapsed,
             paths,
         )
-    status, violations, reason = _classify(proof.stdout, comparisons)
-    details = _details(pairs, _compared_counts(comparisons))
+    status, violations, reason = classify(proof.stdout, comparisons)
+    compared = {
+        "output_bits": sum(c.label.startswith("out.") for c in comparisons),
+        "register_input_bits": sum(c.label.startswith("reg.") for c in comparisons),
+    }
+    details = _details(pairs, compared)
     if status == "equivalent":
-        compared = details["compared"]
+        joined = sum(
+            len(left.members) > 1 or len(right.members) > 1 for left, right, _ in pairs
+        )
+        how = (
+            "mapped one-to-one by stable RTL names"
+            if not joined
+            else f"mapped by stable RTL names, {joined} of them joining flip-flops "
+            f"proven duplicates ({details['registers']['gold']} gold and "
+            f"{details['registers']['gate']} gate flip-flops)"
+        )
         message = (
             f"register-transition correspondence proof succeeded: {len(pairs)} "
-            "register pair(s) mapped one-to-one by stable RTL names; all "
-            f"{compared['output_bits']} primary output bit(s) and "
-            f"{compared['register_input_bits']} flip-flop input bit(s) proven "
-            "equal for every state and input"
+            f"register pair(s) {how}; all {compared['output_bits']} primary output "
+            f"bit(s) and {compared['register_input_bits']} flip-flop input bit(s) "
+            "proven equal for every state and input"
         )
         return _outcome(
             "proven",
@@ -456,11 +370,11 @@ def run_transition_check(
     raises, since every failure is an outcome the caller falls back from.
     ``timeout_s`` is the stage's own budget (#10996): each Yosys run is
     bounded by what is left of it, and the post-processing between the runs
-    -- the design JSON load, the register map, the comparison circuit build
-    and write -- is charged against it too, so a large design ends
-    ``inconclusive`` with a report instead of running past the budget. The
-    budget is checked between phases, so one uninterruptible phase can
-    overshoot it."""
+    -- the design JSON load, the register map, the duplicate-proof and
+    comparison circuit builds and writes -- is charged against it too, so a
+    large design ends ``inconclusive`` with a report instead of running past
+    the budget. The budget is checked between phases, so one uninterruptible
+    phase can overshoot it."""
 
     paths: dict[str, str | None] = {
         "miter_path": None,
@@ -468,7 +382,7 @@ def run_transition_check(
         "log_path": None,
     }
     budget = Budget(timeout_s)
-    status, mapped, elapsed = _analyze(
+    status, document, elapsed = _analyze(
         gold=gold,
         gate=gate,
         port_map=port_map,
@@ -478,7 +392,16 @@ def run_transition_check(
         run_yosys=run_yosys,
         budget=budget,
     )
-    if isinstance(mapped, str):
+    if status != "planned":
+        return _fallback(status, document, elapsed, paths)
+    status, mapped, elapsed = _map(
+        document,
+        output_dir=output_dir,
+        yosys_binary=yosys_binary,
+        run_yosys=run_yosys,
+        budget=budget,
+    )
+    if status != "planned":
         return _fallback(status, mapped, elapsed, paths)
     return _prove(
         mapped,

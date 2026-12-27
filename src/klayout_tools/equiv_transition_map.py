@@ -2,22 +2,45 @@
 register-transition correspondence proof (issue #8185).
 
 :func:`plan` turns the Yosys JSON export of the two prepared modules into
-``(gold, gate, pairs)`` -- the total, one-to-one register correspondence the
-proof needs -- or into the reason the pair is unsupported. Two registers
+``(gold, gate, pairs)`` -- the total correspondence of state bits the proof
+needs -- or into the reason the pair is unsupported. Two registers
 correspond when a *stable* public name aliases both Q nets: a name that is
 not private and has no auto-generated ``_<n>_`` hierarchy component, i.e. a
 name that comes from the design rather than from the mapper. Each pair must
 have the same flip-flop type and input ports and compatible ``init`` values,
-and the primary interfaces must be identical. The map is only a hint for the
-SAT proof: a wrong hint fails to prove, it cannot prove something false.
+and the primary interfaces must be identical.
+
+One stable name can cover several flip-flops on a side only (issue #11227):
+synthesis, and the engine's own ``opt -noff``, merge flip-flops whose inputs
+are visibly identical and leave ``assign b = a``, so the RTL has two
+registers where the netlist has one under both names. Such a group is not
+paired as it stands -- a plain N-to-1 map would prove two independent
+toggles against one flip-flop. :func:`duplicate_groups` names the groups a
+duplicate proof could still turn into one state bit; what the proof shows
+to be the same register is recorded in :class:`Sharing`, and :func:`plan`
+then pairs it N-to-1. Whatever is not proven stays ``ambiguous register
+map``.
+
+Soundness: the name map is only a *hint* for the SAT proof -- a wrong hint
+fails to prove, it cannot prove something false. The sharing is not a hint:
+it is only ever built from a duplicate proof, and it is what makes a merged
+pair's proof a proof of the designs as they are.
 """
 
 from __future__ import annotations
 
 import re
-from typing import Any
+from collections.abc import Iterable
+from typing import Any, NamedTuple
 
-from .equiv_transition_miter import FF_TYPE_RE, Plan, Register
+from .equiv_transition_miter import (
+    FF_TYPE_RE,
+    DuplicateGroup,
+    Plan,
+    Register,
+    Sharing,
+    StateBit,
+)
 
 #: State this proof does not model, formal cells and identity cells, coarse
 #: and ``simplemap`` form alike: their presence makes the pair unsupported.
@@ -110,10 +133,11 @@ def _registers(module: dict[str, Any]) -> tuple[list[Register], str | None]:
 
 
 def _grouped(
-    gold: list[Register], gate: list[Register]
+    gold: list[Register], gate: list[Register], sharing: Sharing
 ) -> dict[object, dict[str, list[int]]]:
     """Union-find over ``("reg", "gold"|"gate", index)`` nodes joined through
-    every shared stable key: ``{root: {"gold": [...], "gate": [...]}}``.
+    every shared stable key and through ``sharing``: ``{root: {"gold":
+    [...], "gate": [...]}}``.
 
     The ``"reg"`` tag keeps a register node from ever equalling a
     ``(net name, bit index)`` stable key in the shared ``parent`` dict;
@@ -132,6 +156,9 @@ def _grouped(
         for index, register in enumerate(registers):
             for key in register.keys:
                 parent[find(("reg", side, index))] = find(key)
+            parent[find(("reg", side, index))] = find(
+                ("class", *sharing.find(side, register.q))
+            )
     groups: dict[object, dict[str, list[int]]] = {}
     for side, registers in (("gold", gold), ("gate", gate)):
         for index in range(len(registers)):
@@ -140,29 +167,58 @@ def _grouped(
     return groups
 
 
-def _map_registers(
-    gold: list[Register], gate: list[Register]
-) -> list[tuple[Register, Register, str]] | str:
-    """The total one-to-one correspondence as ``(gold, gate, label)``
-    triples, or the reason none exists."""
+def _named_first(register: Register) -> tuple[tuple[str, int], int]:
+    """``register``'s sort key within a state bit: its first stable name,
+    then its Q bit, so a report lists a joined group's flip-flops by the
+    names a reader knows them by."""
 
-    pairs: list[tuple[Register, Register, str]] = []
-    for members in _grouped(gold, gate).values():
-        left, right = members["gold"], members["gate"]
+    return (min(register.keys, default=("", 0)), register.q)
+
+
+def _state_bits(
+    registers: list[Register], indices: list[int], side: str, sharing: Sharing
+) -> list[StateBit]:
+    """``registers`` at ``indices``, one :class:`StateBit` per class
+    ``sharing`` holds them in."""
+
+    classes: dict[object, list[Register]] = {}
+    for index in indices:
+        classes.setdefault(sharing.find(side, registers[index].q), []).append(
+            registers[index]
+        )
+    return [
+        StateBit(tuple(sorted(members, key=_named_first)))
+        for members in classes.values()
+    ]
+
+
+def _map_registers(
+    gold: list[Register], gate: list[Register], sharing: Sharing
+) -> list[tuple[StateBit, StateBit, str]] | str:
+    """The total correspondence as ``(gold, gate, label)`` triples -- one
+    state bit per side wherever ``sharing`` joined flip-flops -- or the
+    reason none exists."""
+
+    pairs: list[tuple[StateBit, StateBit, str]] = []
+    for members in _grouped(gold, gate, sharing).values():
+        left = _state_bits(gold, members["gold"], "gold", sharing)
+        right = _state_bits(gate, members["gate"], "gate", sharing)
         if not left or not right:
             continue  # unmatched on one side: the completeness check below reports it
-        if len(left) != 1 or len(right) != 1:
+        if len(left) > 1 or len(right) > 1:
             return (
-                f"ambiguous register map: {len(left)} gold and {len(right)} "
-                "gate registers share a stable name"
+                f"ambiguous register map: {len(members['gold'])} gold and "
+                f"{len(members['gate'])} gate registers share a stable name"
             )
-        shared = sorted(gold[left[0]].keys & gate[right[0]].keys)
-        pairs.append((gold[left[0]], gate[right[0]], f"{shared[0][0]}[{shared[0][1]}]"))
-    if len(pairs) != len(gold) or len(pairs) != len(gate):
+        shared = sorted(left[0].keys & right[0].keys)
+        pairs.append((left[0], right[0], f"{shared[0][0]}[{shared[0][1]}]"))
+    gold_mapped = sum(len(left.members) for left, _, _ in pairs)
+    gate_mapped = sum(len(right.members) for _, right, _ in pairs)
+    if gold_mapped != len(gold) or gate_mapped != len(gate):
         nameless = sum(1 for register in gold + gate if not register.keys)
         hint = _EXTRA_GATE_REGISTERS_HINT if len(gate) > len(gold) else ""
         return (
-            f"incomplete register map: {len(pairs)} of {len(gold)} gold and "
+            f"incomplete register map: {gold_mapped} of {len(gold)} gold and "
             f"{len(gate)} gate registers are paired by a shared stable RTL "
             f"name ({nameless} carry no stable name at all){hint}"
         )
@@ -190,26 +246,70 @@ def _init_index(module: dict[str, Any]) -> dict[Any, set[str]]:
     return index
 
 
+def _difference(
+    label: str,
+    before: Register,
+    after: Register,
+    before_init: dict[Any, set[str]],
+    after_init: dict[Any, set[str]],
+    before_side: str,
+    after_side: str,
+) -> str | None:
+    """Why ``before`` and ``after`` cannot be the same register: a different
+    flip-flop type or input-port set, or incompatible initial values."""
+
+    if before.type != after.type or set(before.inputs) != set(after.inputs):
+        return (
+            f"register {label} is {before.type} in {before_side} "
+            f"but {after.type} in {after_side}"
+        )
+    first = before_init.get(before.q, _NO_INIT)
+    second = after_init.get(after.q, _NO_INIT)
+    if len(first) > 1 or len(second) > 1 or first != second:
+        return (
+            f"register {label} has initial value {sorted(first) or 'none'} in "
+            f"{before_side} but {sorted(second) or 'none'} in {after_side}"
+        )
+    return None
+
+
+def _alike(registers: Iterable[Register], init: dict[Any, set[str]]) -> bool:
+    """Whether ``registers`` could all be the same one: the same flip-flop
+    type and input ports, and one ``init`` value agreeing across them."""
+
+    first, *others = registers
+    return all(
+        _difference("", first, other, init, init, "gold", "gold") is None
+        for other in others
+    )
+
+
 def _pair_problem(
     label: str,
-    left: Register,
-    right: Register,
+    left: StateBit,
+    right: StateBit,
     gold_init: dict[Any, set[str]],
     gate_init: dict[Any, set[str]],
 ) -> str | None:
-    """Why ``left``/``right`` cannot be paired: a different flip-flop type or
-    input-port set, or incompatible initial values."""
+    """Why ``left``/``right`` cannot be paired: the representatives' flip-flop
+    type, input ports or ``init`` differ, or a state bit joins flip-flops
+    that are not alike -- so not the duplicates a shared name needs."""
 
-    if left.type != right.type or set(left.inputs) != set(right.inputs):
-        return f"register {label} is {left.type} in gold but {right.type} in gate"
-    before = gold_init.get(left.q, _NO_INIT)
-    after = gate_init.get(right.q, _NO_INIT)
-    if len(before) > 1 or len(after) > 1 or before != after:
-        return (
-            f"register {label} has initial value {sorted(before) or 'none'} in "
-            f"gold but {sorted(after) or 'none'} in gate"
-        )
-    return None
+    for state_bit, side, init in (
+        (left, "gold", gold_init),
+        (right, "gate", gate_init),
+    ):
+        if not _alike(state_bit.members, init):
+            return f"register {label} joins {side} flip-flops that are not duplicates"
+    return _difference(
+        label,
+        left.representative,
+        right.representative,
+        gold_init,
+        gate_init,
+        "gold",
+        "gate",
+    )
 
 
 def _ports_problem(gold: dict[str, Any], gate: dict[str, Any]) -> str | None:
@@ -230,26 +330,99 @@ def _ports_problem(gold: dict[str, Any], gate: dict[str, Any]) -> str | None:
     return None
 
 
-def plan(document: dict[str, Any]) -> Plan | str:
-    """Validate the exported design and return ``(gold, gate, pairs)``, or
-    the reason the pair is unsupported."""
+class _Scanned(NamedTuple):
+    """Both modules of an export with their flip-flops and ``init`` index,
+    or the reason the pair is unsupported."""
 
+    gold: dict[str, Any]
+    gate: dict[str, Any]
+    left: list[Register]
+    right: list[Register]
+    gold_init: dict[Any, set[str]]
+    gate_init: dict[Any, set[str]]
+    problem: str | None
+
+
+def _scan(document: dict[str, Any]) -> _Scanned:
     try:
         gold, gate = document["modules"]["gold"], document["modules"]["gate"]
         problem = _ports_problem(gold, gate)
         left, problem_left = _registers(gold)
         right, problem_right = _registers(gate)
-        inits = _init_index(gold), _init_index(gate)
+        gold_init, gate_init = _init_index(gold), _init_index(gate)
     except (KeyError, TypeError, AttributeError) as exc:
-        return f"the analysis export is not a Yosys design ({exc!r})"
-    problem = problem or problem_left or problem_right
-    if problem:
-        return problem
-    pairs = _map_registers(left, right)
+        gold = gate = {}
+        left, right = [], []
+        gold_init = gate_init = {}
+        problem = f"the analysis export is not a Yosys design ({exc!r})"
+    return _Scanned(
+        gold,
+        gate,
+        left,
+        right,
+        gold_init,
+        gate_init,
+        problem or problem_left or problem_right,
+    )
+
+
+def duplicate_groups(
+    document: dict[str, Any], sharing: Sharing
+) -> dict[str, list[DuplicateGroup]]:
+    """Per side, the groups a duplicate proof could yet turn into one state
+    bit (issue #11227): registers sharing stable names with a counterpart
+    on the other side, more than one state bit among them on this side, and
+    all of the same flip-flop type, input ports and ``init`` value -- which
+    is what a proof could equate. A group that fails any of that is not
+    worth a solver run and stays ambiguous."""
+
+    scanned = _scan(document)
+    if scanned.problem:
+        return {}
+    registers = {"gold": scanned.left, "gate": scanned.right}
+    inits = {"gold": scanned.gold_init, "gate": scanned.gate_init}
+    found: dict[str, list[DuplicateGroup]] = {}
+    for members in _grouped(scanned.left, scanned.right, sharing).values():
+        for side in ("gold", "gate"):
+            other = "gate" if side == "gold" else "gold"
+            if not members[other]:
+                continue
+            bits = _state_bits(registers[side], members[side], side, sharing)
+            if len(bits) < 2 or not _alike(
+                (bit.representative for bit in bits), inits[side]
+            ):
+                continue
+            ours = set().union(*(bit.keys for bit in bits))
+            theirs = set().union(
+                *(registers[other][index].keys for index in members[other])
+            )
+            name, index = min(ours & theirs)
+            found.setdefault(side, []).append(
+                DuplicateGroup(
+                    tuple(
+                        sorted((bit.representative for bit in bits), key=_named_first)
+                    ),
+                    f"{name}[{index}]",
+                )
+            )
+    return found
+
+
+def plan(document: dict[str, Any], sharing: Sharing | None = None) -> Plan | str:
+    """Validate the exported design and return ``(gold, gate, pairs)``, or
+    the reason the pair is unsupported. ``sharing`` is the duplicate proofs'
+    result so far (issue #11227): none maps one-to-one."""
+
+    scanned = _scan(document)
+    if scanned.problem:
+        return scanned.problem
+    pairs = _map_registers(scanned.left, scanned.right, sharing or Sharing())
     if isinstance(pairs, str):
         return pairs
-    for left_reg, right_reg, label in pairs:
-        problem = _pair_problem(label, left_reg, right_reg, *inits)
+    for left, right, label in pairs:
+        problem = _pair_problem(
+            label, left, right, scanned.gold_init, scanned.gate_init
+        )
         if problem:
             return problem
-    return gold, gate, pairs
+    return scanned.gold, scanned.gate, pairs
