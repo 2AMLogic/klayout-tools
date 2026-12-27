@@ -129,7 +129,9 @@ grid = build_row_grid(
     dbu_um=0.001,
     bounds_dbu=[0, 0, 5000, 3300],
     access=[{"net": "Z", "layer": "met1.drawing", "box_dbu": [2300, 1500, 2700, 1800]}],
-    obstacles=[{"layer": "met1.drawing", "box_dbu": [0, 3000, 5000, 3300], "net": "Vp"}],
+    obstacles=[
+        {"layer": "met1.drawing", "box_dbu": [0, 3000, 5000, 3300], "net": "Vp"}
+    ],
     net="Z",
 )
 ```
@@ -140,9 +142,11 @@ box. `access` entries are `{net, layer, box_dbu}` on M1 or M2; their other keys
 are ignored. `obstacles` entries are `{layer, box_dbu, net}` on M1, M2 or the
 cut, with `net` null for an unowned obstruction. Layers are named as the deck
 names them: `met1.drawing`, `met2.drawing`, `via.drawing`; `Metal1`, `Metal2`,
-`Via1`. `net` names the net being routed, so obstacles it owns do not block;
-omit it and every obstacle blocks. `wire_width_dbu` overrides the wire width per
-layer name, at least the rule minimum.
+`Via1`. `net` names the net being routed. An access box is metal owned by its
+net, so it blocks every other net on its own layer exactly as an obstacle does,
+and need not be repeated in `obstacles`. Obstacles and access boxes owned by
+`net` do not block; omit `net` and all of them block. `wire_width_dbu` overrides
+the wire width per layer name, at least the rule minimum.
 
 The result is JSON-serializable and depends only on the input sets. `xs` and
 `ys` are the track coordinates: access-box centres first, then a uniform grid
@@ -152,12 +156,15 @@ box and clears every blocking obstacle on its layer. `wire_edges` lists `{a, b}`
 between adjacent nodes whose wire rectangle is legal as well. `via_edges` lists
 `{lower, upper}` at the crossings where both landing pads and the cut are legal.
 `access` repeats each entry with the nodes strictly inside its box, in input
-order. `rules` cites every modelled rule with its official id, its value in
-micrometres and in DBU, the curated deck rule it is read from or null, its
-source, the variant and, for the wide-metal rules, the width threshold.
+order. An empty `nodes` list means the grid has no access to that terminal for
+this `net`; every entry owned by another net is empty. `rules` cites every
+modelled rule with its official id, its value in micrometres and in DBU, the
+curated deck rule it is read from or null, its source, the variant and, for the
+wide-metal rules, the width threshold.
 
-The grid takes its dimensions from the rules, not from a requested pitch. `klayout_tools.cmos_row_rules` holds the cited table and resolves it for one scale
-(`resolve_row_rules`); `build_row_grid` adds the geometry:
+The grid takes its dimensions from the rules, not from a requested pitch.
+`klayout_tools.cmos_row_rules` holds the cited table and resolves it for one
+scale (`resolve_row_rules`); `build_row_grid` adds the geometry:
 
 - The pitch is the largest `pad + space` over the two metals, where the landing
   pad is the fixed via grown on every side by the largest enclosure-family value
@@ -174,7 +181,7 @@ The grid takes its dimensions from the rules, not from a requested pitch. `klayo
   below its rule. The via has a fixed size, so a scale that cannot express it
   exactly is `unsupported_scale`.
 - Wires on different metals never connect; via edges are the only M1–M2 links.
-  A same-net obstacle does not block, and the grid makes no claim about the
+  Same-net geometry does not block, and the grid makes no claim about the
   merged same-net shape beyond the grid shape's own legality.
 - Minimum area (`m1.6`, `m2.6`), same-net merging and via arrays are cited or
   named but left to the router. Access, obstacles and widths on any other layer

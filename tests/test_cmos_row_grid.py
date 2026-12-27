@@ -369,7 +369,7 @@ def test_access_terminals(pdk):
             "role": "vdd",
         },
     ]
-    grid = build(pdk, access=access)
+    grid = build(pdk, access=access, net="A")
     ids = points(grid)
     inside_x = [
         cx + k * pitch for k in range(-2, 3) if cx - 500 < cx + k * pitch < cx + 500
@@ -383,19 +383,44 @@ def test_access_terminals(pdk):
         "layer": m1,
         "nodes": sorted(ids[(m1, x, y)] for x in inside_x for y in inside_y),
     }
-    assert grid["access"][1] == {"net": "B", "layer": m2, "nodes": [ids[(m2, cx, cy)]]}
+    assert grid["access"][1] == {"net": "B", "layer": m2, "nodes": []}
+    grid = build(pdk, access=access, net="B")
+    assert grid["access"][0]["nodes"] == []
+    assert grid["access"][1]["nodes"] == [points(grid)[(m2, cx, cy)]]
     # a narrow off-grid box gets tracks at its centre, still a pitch apart
     narrow = {"net": "C", "layer": m1, "box_dbu": [3300, 700, 3470, 870]}
-    grid = build(pdk, access=[narrow])
+    grid = build(pdk, access=[narrow], net="C")
     assert 3385 in grid["xs"] and 785 in grid["ys"]
     assert grid["access"][0]["nodes"] == [points(grid)[(m1, 3385, 785)]]
     for axis in (grid["xs"], grid["ys"]):
         assert all(b - a >= pitch for a, b in zip(axis, axis[1:], strict=False))
     # a foreign conductor over the box leaves the terminal unreachable
     over = {"layer": m1, "box_dbu": [3200, 600, 3600, 1000], "net": "D"}
-    assert build(pdk, access=[narrow], obstacles=[over])["access"][0]["nodes"] == []
+    blocked = build(pdk, access=[narrow], obstacles=[over], net="C")
+    assert blocked["access"][0]["nodes"] == []
     same = build(pdk, access=[narrow], obstacles=[dict(over, net="C")], net="C")
     assert same["access"][0]["nodes"] == [points(same)[(m1, 3385, 785)]]
+
+
+@pytest.mark.parametrize("pdk", FAMILIES)
+def test_another_nets_terminal_blocks_like_an_obstacle(pdk):
+    fam = FAMILIES[pdk]
+    m1, m2, _ = fam["layers"]
+    cx, cy = CENTRE
+    box = [cx - 200, cy - 200, cx + 200, cy + 200]
+    terminal = {"net": "A", "layer": m1, "box_dbu": box}
+    for net in ("Z", None):
+        grid = build(pdk, net=net, access=[terminal])
+        as_obstacle = build(pdk, net=net, obstacles=[terminal])
+        for key in ("nodes", "wire_edges", "via_edges"):
+            assert grid[key] == as_obstacle[key], (net, key)
+        assert (m1, cx, cy) not in points(grid)
+        assert (m2, cx, cy) in points(grid)  # only the terminal's own layer
+        assert (cx, cy) not in via_points(grid)
+        assert grid["access"][0]["nodes"] == []
+    own = build(pdk, net="A", access=[terminal])
+    assert points(own) == points(build(pdk))
+    assert points(own)[(m1, cx, cy)] in own["access"][0]["nodes"]
 
 
 def _geometry_rejections(pdk):

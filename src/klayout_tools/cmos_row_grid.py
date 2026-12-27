@@ -20,9 +20,10 @@ Model
 * **Via.** A via edge joins the M1 and M2 nodes at one crossing when both
   landing pads and the cut are inside the bounds and clear.
 * **Obstacles.** A conductor owned by another net, or with ``net: null``,
-  blocks on its own layer only (M1, M2 or the cut). A same-net obstacle never
-  blocks; the grid makes no claim about the merged same-net shape beyond the
-  grid shape's own legality.
+  blocks on its own layer only (M1, M2 or the cut). An access box is a
+  conductor owned by its net, so another net's terminal blocks the same way.
+  Same-net geometry never blocks; the grid makes no claim about the merged
+  same-net shape beyond the grid shape's own legality.
 * **Crossings.** Wires on different metals never connect; the only M1-M2
   links are via edges.
 * **Not enforced.** Minimum area over a routed path (cited, for the router),
@@ -388,10 +389,12 @@ def build_row_grid(
     DBU. ``access`` holds the geometry handoff's ``{net, layer, box_dbu}``
     entries on M1 or M2; ``obstacles`` holds its ``{layer, box_dbu, net}``
     conductors on M1, M2 or the cut, with ``net`` null for an unowned
-    obstruction. ``net`` names the net being routed: obstacles it owns do not
-    block. ``wire_width_dbu`` overrides the wire width per PDK layer name (at
-    least the rule minimum). Layers are named as the deck names them. Raise
-    :class:`RowError` with a code from the contract's error table.
+    obstruction. ``net`` names the net being routed: obstacles and access
+    boxes it owns do not block. With ``net`` None all of them block, so no
+    access entry reaches a node. ``wire_width_dbu`` overrides the wire width
+    per PDK layer name (at least the rule minimum). Layers are named as the
+    deck names them. Raise :class:`RowError` with a code from the contract's
+    error table.
     """
     family = ROW_RULE_FAMILIES.get(pdk)
     if family is None:
@@ -410,6 +413,8 @@ def build_row_grid(
     rules = resolve_row_rules(family, pdk, dbu, variant, names, roles, wire_width_dbu)
     entries = _access(access, roles, bounds)
     static = _obstacles(obstacles, roles, bounds)
+    # A terminal's access box is metal its net owns: foreign to every other net.
+    static += [_Obstacle(role=a.role, box=a.box, net=a.net) for a in entries]
     blocking = {
         role: [
             o.box for o in static if o.role == role and (o.net is None or o.net != net)

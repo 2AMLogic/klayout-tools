@@ -12,6 +12,7 @@
   gf180mcu `M1.2b` / `M2.2b` (0.30 um over 10 um in length and width) replace
   the plain space, which the curated decks list as unmodelled. Distances round
   up to whole DBU, a scale that cannot express the fixed via is
-  `unsupported_scale`, and obstacles owned by another net or null block on
-  their own layer while same-net geometry passes. See
+  `unsupported_scale`, and obstacles owned by another net or null, and other
+  nets' terminal access boxes, block on their own layer while same-net
+  geometry passes. See
   `docs/design/cmos-row-contract.md`.
