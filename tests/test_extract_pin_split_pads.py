@@ -429,12 +429,21 @@ def test_a_label_on_a_nearly_square_pad_is_a_pin(tmp_path):
     assert run.ohms("AIN", "PAD")["AIN", "PAD"] == pytest.approx(4.70, rel=0.3)
 
 
-def test_unattached_capacitor_plate_keeps_the_joined_pin(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "plate_in_stack, reason",
+    [(False, "terminal_mismatch"), (True, "sheet_resistance_unknown")],
+    ids=["outside-stack", "unknown-sheet"],
+)
+def test_unattached_capacitor_plate_keeps_the_joined_pin(
+    tmp_path, monkeypatch, plate_in_stack, reason
+):
     """A plate that does not attach (#10577) must not be placed on a landing by
     distance just because its net's labels could be separate pins."""
     deck = extract_module.get_parasitics_deck(DECK)
-    # Without a Metal4 sheet resistance the bottom plate gets no graph port.
-    deck = replace(deck, metals=(*deck.metals[:3], None, *deck.metals[4:]))
+    # A table ending below Metal4 gives the bottom plate no graph port. A
+    # ``None`` Metal4 entry leaves the whole graph unsupported (#11236).
+    metals = deck.metals[:3] + ((None, *deck.metals[4:]) if plate_in_stack else ())
+    deck = replace(deck, metals=metals)
     monkeypatch.setattr(extract_module, "get_parasitics_deck", lambda name: deck)
     layout = _bottom_plate_bus()
     _label(layout.top_cell(), "AIN", 1000, 1650)
@@ -444,4 +453,4 @@ def test_unattached_capacitor_plate_keeps_the_joined_pin(tmp_path, monkeypatch):
     assert run.net("AIN|G")["network"]["written"] == "legacy"
     report = run.labels("AIN|G")
     assert report["separate_pins"] is False
-    assert report["reason"] == "terminal_mismatch"
+    assert report["reason"] == reason

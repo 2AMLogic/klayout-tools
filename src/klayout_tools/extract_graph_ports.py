@@ -189,8 +189,8 @@ def _graph_landings_and_ports(
 
     A contact/via polygon whose two sides are both modelled roles becomes a
     landing; one with a single modelled side is where current leaves the
-    modelled conductor (into a device diffusion, or a level the deck has no
-    coefficient for), so it becomes a terminal on that side. Device-body cut
+    modelled conductor (into a device diffusion, or a level past the deck's
+    coefficient table), so it becomes a terminal on that side. Device-body cut
     edges (drawn-layer interfaces) are terminals too. Every ordering is by
     integer geometry, so repeated equivalent requests are byte-identical.
     ``r_cut_for`` resolves each landing's per-cut resistance from the deck
