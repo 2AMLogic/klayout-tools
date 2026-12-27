@@ -46,6 +46,7 @@
       "79/20",
       "80/20",
       "81/2",
+      "81/57",
       "81/125",
       "82/64",
       "86/20",
@@ -97,6 +98,7 @@
       "capm2.separation.via4.1",
       "capm2.space.1",
       "capm2.width.1",
+      "diff.angle.2",
       "diff.enclosing.licon.1",
       "dnwell.angle.1",
       "dnwell.ongrid.1",
@@ -109,6 +111,7 @@
       "hvtr.angle.1",
       "hvtr.ongrid.1",
       "li1.enclosing.licon1.1",
+      "li1.enclosing_adjacent.licon1.1",
       "licon1.angle.1",
       "licon1.ongrid.1",
       "licon1.width.1",
@@ -120,6 +123,7 @@
       "mcon.width.1",
       "met1.enclosing.mcon.1",
       "met1.enclosing.via.1",
+      "met1.enclosing_adjacent.mcon.1",
       "met1.enclosing_adjacent.via.1",
       "met2.angle.1",
       "met2.area.1",
@@ -195,8 +199,10 @@
       "rpm.separation.poly.1",
       "rpm.width.1",
       "tap.angle.1",
+      "tap.angle.2",
       "tap.enclosed.nwell.1",
       "tap.enclosing.licon.1",
+      "tap.enclosing_adjacent.licon.1",
       "tap.ongrid.1",
       "tap.space.1",
       "tap.width.1",
@@ -232,7 +238,8 @@
       "capm.width.1": "capm.1",
       "capm2.space.1": "cap2m.2a",
       "capm2.width.1": "cap2m.1",
-      "diff.angle.1": "x.2c",
+      "diff.angle.1": "x.2",
+      "diff.angle.2": "x.2c",
       "diff.enclosing.licon.1": "licon.5",
       "diff.ongrid.1": "x.1b",
       "diff.space.1": "difftap.3",
@@ -248,6 +255,7 @@
       "hvtr.angle.1": "hvtr_angle",
       "hvtr.ongrid.1": "hvtr_OFFGRID",
       "li1.angle.1": "x.3a",
+      "li1.enclosing_adjacent.licon1.1": "li.5",
       "li1.ongrid.1": "x.1b",
       "li1.space.1": "li.3",
       "li1.width.1": "li.1",
@@ -263,6 +271,7 @@
       "met1.angle.1": "x.3a",
       "met1.area.1": "m1.6",
       "met1.enclosing.via.1": "via.4a",
+      "met1.enclosing_adjacent.mcon.1": "m1.5",
       "met1.enclosing_adjacent.via.1": "via.5a",
       "met1.holes_area.1": "m1.7",
       "met1.ongrid.1": "x.1b",
@@ -340,8 +349,10 @@
       "rpm.ongrid.1": "x.1b",
       "rpm.separation.poly.1": "rpm.7",
       "rpm.width.1": "rpm.1a",
-      "tap.angle.1": "x.2c",
+      "tap.angle.1": "x.2",
+      "tap.angle.2": "x.2c",
       "tap.enclosed.nwell.1": "difftap.10",
+      "tap.enclosing_adjacent.licon.1": "licon.7",
       "tap.ongrid.1": "x.1b",
       "tap.space.1": "difftap.3",
       "tap.width.1": "difftap.1",
@@ -523,7 +534,6 @@
       "ldntm.2",
       "li.1a",
       "li.3a",
-      "li.5",
       "li.6",
       "li.7",
       "li.8",
@@ -547,7 +557,6 @@
       "licon.2d",
       "licon.4",
       "licon.6",
-      "licon.7",
       "licon.8a",
       "lvtn.1",
       "lvtn.12",
@@ -562,7 +571,6 @@
       "m1.3ab",
       "m1.4a",
       "m1.4a_a",
-      "m1.5",
       "m1.x",
       "m2.11",
       "m2.3ab",
@@ -865,6 +873,10 @@
         "reason": "no_applicable_geometry"
       },
       {
+        "id": "diff.angle.2",
+        "reason": "inapplicable_empty_checked_region"
+      },
+      {
         "id": "diff.enclosing.licon.1",
         "reason": "no_applicable_geometry"
       },
@@ -913,6 +925,10 @@
         "reason": "no_applicable_geometry"
       },
       {
+        "id": "li1.enclosing_adjacent.licon1.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
         "id": "licon1.angle.1",
         "reason": "no_applicable_geometry"
       },
@@ -954,6 +970,10 @@
       },
       {
         "id": "met1.enclosing.via.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "met1.enclosing_adjacent.mcon.1",
         "reason": "no_applicable_geometry"
       },
       {
@@ -1257,11 +1277,19 @@
         "reason": "no_applicable_geometry"
       },
       {
+        "id": "tap.angle.2",
+        "reason": "no_applicable_geometry"
+      },
+      {
         "id": "tap.enclosed.nwell.1",
         "reason": "no_applicable_geometry"
       },
       {
         "id": "tap.enclosing.licon.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "tap.enclosing_adjacent.licon.1",
         "reason": "no_applicable_geometry"
       },
       {
@@ -1384,12 +1412,12 @@
       {
         "rule": "diff.angle.1",
         "class": "edge_orientation",
-        "description": "Only the 45-degree corner bound ran on diff (65/20). sky130A_mr.drc uses polygon corner checks for x.2 outside areaid_en & uhvi and x.2c inside. Magic sky130A.tech x.2 checks 90-degree edge directions (`angles allactive 90`), which this rule leaves unchecked."
+        "description": "Only the 90-degree corner bound ran on diff (65/20). sky130A_mr.drc uses polygon corner checks for x.2 outside areaid_en & uhvi. Magic sky130A.tech x.2 checks 90-degree edge directions (`angles allactive 90`), which this rule leaves unchecked."
       },
       {
         "rule": "li1.angle.1",
         "class": "edge_orientation",
-        "description": "Only the 45-degree corner bound ran on li1 (67/20). sky130A_mr.drc uses polygon corner checks for x.3a across local interconnect. Magic sky130A.tech x.2 checks 90-degree edge directions (`angles *locali,rli 90`), which this rule leaves unchecked."
+        "description": "Only the 45-degree corner bound ran on li1 (67/20). sky130A_mr.drc uses polygon corner checks for x.3a. Magic sky130A.tech x.2 checks 90-degree edge directions (`angles *locali,rli 90`), which this rule leaves unchecked."
       },
       {
         "rule": "met1.angle.1",
@@ -1411,7 +1439,7 @@
     "pdk": null,
     "deck": {
       "name": "sky130",
-      "content_hash": "sha256:d6c7c6ede1bea9e2884a79f5dcd428264b046c3358b1a6400430d78e716593ab",
+      "content_hash": "sha256:1895f3f68f1e08a73075095dacb45f20ceb70d302f4ca7a48e309172a0a537ac",
       "released": null
     },
     "input": {

@@ -186,6 +186,9 @@ def test_deck_recovery_attaches_only_the_submitted_decks(
     error = _stderr_json(capsys)["error"]
     assert error["code"] == "batch_launch_unknown"
     job_id = error["job_id"]
+    command = _collect_command(error)
+    selectors = [arg for arg in command if arg.startswith("--attach-deck")]
+    assert selectors == (["--attach-deck=tt_27c"] if reuses_unit else [])
     if reuses_unit:
         # The original full request still cannot collect this job by bare ID.
         assert main([*args, "--attach", job_id]) == 1
@@ -204,7 +207,7 @@ def test_deck_recovery_attaches_only_the_submitted_decks(
             }
         )
     }
-    assert main(_collect_command(error)) == 0
+    assert main(command) == 0
     report = json.loads(capsys.readouterr().out)
     assert [unit["id"] for unit in report["units"]] == ["tt_27c"]
     assert [argv[3] for argv in fleet.argvs_matching("--apply")] == [job_id]

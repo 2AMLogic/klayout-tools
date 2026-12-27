@@ -24,6 +24,7 @@ from klayout_tools import sim_batch_shard_map as sbm
 from klayout_tools import sim_decks_split_submit as split_submit
 from klayout_tools.cli import main
 from klayout_tools.sim_batch_knobs import CAPACITY_WAIT_ENV
+from klayout_tools.sim_decks_shard_map import BLOCKING_RUN_KEY
 from test_sim_decks import TestBatchAsync, write_request
 from test_sim_decks_batch_split import (
     _MultiFleet,
@@ -157,7 +158,7 @@ def test_every_shard_is_recorded_in_the_map_before_the_first_upload(
     assert len(seen) == 3
 
 
-def test_the_map_is_the_one_the_blocking_split_run_writes(tmp_path, monkeypatch):
+def test_submit_only_and_blocking_maps_share_shard_identity(tmp_path, monkeypatch):
     _install(monkeypatch)
     request = _request(tmp_path)
     _submit(tmp_path, request)
@@ -170,17 +171,16 @@ def test_the_map_is_the_one_the_blocking_split_run_writes(tmp_path, monkeypatch)
     )
 
     submitted, blocking = _map(tmp_path / "out"), _map(tmp_path / "blocking")
-    assert len(submitted.pop("bucket_sha256")) == 64
-    assert {k: v for k, v in submitted.items() if k != "shards"} == {
-        k: v for k, v in blocking.items() if k != "shards"
-    }
+    assert len(submitted["bucket_sha256"]) == 64
+    assert blocking.pop(BLOCKING_RUN_KEY) is True
+    submitted_shards, blocking_shards = submitted.pop("shards"), blocking.pop("shards")
+    assert submitted == blocking
     assert submitted["deck_slices"] == [["d0", "d1"], ["d2", "d3"], ["d4"]]
-    for entry in submitted["shards"]:
-        assert len(entry.pop("inputs_sha256")) == 64
-    assert [set(e) for e in submitted["shards"]] == [set(e) for e in blocking["shards"]]
-    assert [e["units_sha256"] for e in submitted["shards"]] == [
-        e["units_sha256"] for e in blocking["shards"]
-    ]
+    for entry, other in zip(submitted_shards, blocking_shards, strict=True):
+        assert entry.keys() == other.keys()
+        assert entry["units_sha256"] == other["units_sha256"]
+        assert len(entry["inputs_sha256"]) == 64
+        assert entry["inputs_sha256"] == other["inputs_sha256"]
 
 
 def test_without_o_the_map_goes_where_the_blocking_run_writes_it(tmp_path, monkeypatch):
@@ -452,7 +452,7 @@ def test_the_receipt_reports_the_largest_shards_ceiling(tmp_path, monkeypatch, s
     """One slice holds the 300 s deck: its serial bound (330 s of decks plus
     the overhead) is the greatest -- the other slice's is 60 s plus the
     overhead -- so the receipt carries that slice's assessment, whichever
-    of the two it is."""
+    of the two it is, described at the slice's larger timeout (#11342)."""
     _fleet, _calls = _install(monkeypatch)
     request = _request(tmp_path)
     request["decks"][slow]["timeout_s"] = 300
@@ -460,7 +460,7 @@ def test_the_receipt_reports_the_largest_shards_ceiling(tmp_path, monkeypatch, s
     receipt = _submit(tmp_path, request)
 
     ceiling = receipt["job_ceiling"]
-    assert ceiling["per_unit_timeout_s"] == 30 + 300
+    assert ceiling["per_unit_timeout_s"] == 300
     assert ceiling["job_bound_s"] == 30 + 300 + 120
     assert ceiling["basis"] == sb.JOB_CEILING_BASIS
 

@@ -3,7 +3,8 @@
 Where the gap report and the pin-edge attribution land in a run: the
 floorplan stage entry and ``warnings``, the generated stage scripts, the
 resume record, and the ``route_blocked_gcell_overflow`` envelope. OpenROAD is
-stubbed; ``test_place_and_route_macro_gaps.py`` covers the geometry and
+stubbed; ``test_place_and_route_macro_gaps.py`` covers the geometry,
+``test_place_and_route_macro_gap_probe_flow.py`` a probe that fails and
 ``test_place_and_route_macro_gaps_live.py`` the real engine.
 """
 
@@ -35,9 +36,9 @@ from test_place_and_route_macro_gaps import (
     _FIXTURE,
     _lef,
     _macro,
-    _printed,
     _stack,
 )
+from test_place_and_route_power_connections import _probe_stdout
 from test_place_and_route_resume import _record_stage_runs
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
@@ -60,13 +61,15 @@ def _stack_request(tmp_path, monkeypatch, **overrides):
     )
 
 
-def _answer_probe(monkeypatch, engine_lines="", pin_nets=None):
+def _answer_probe(
+    monkeypatch, engine_lines="", pin_nets=None, returncode=0, *, floorplan_stdout=""
+):
     """Wrap the installed engine stub the way the real engine behaves.
 
-    The floorplan stage prints the gap records its own script carries, then
-    ``engine_lines``. The route stage first writes ``pin_nets`` where its
-    script opens the pin net record. Returns the script lines of each stage
-    that ran.
+    The pin gap probe's own run prints ``engine_lines`` and exits
+    ``returncode``. The route stage first writes ``pin_nets`` where its
+    script opens the pin net record. Returns the script lines of each run,
+    keyed by stage, ``"gaps"`` for the probe.
     """
     inner = place_and_route.subprocess.run
     scripts: dict[str, list[str]] = {}
@@ -77,22 +80,28 @@ def _answer_probe(monkeypatch, engine_lines="", pin_nets=None):
         lines = Path(cmd[-1]).read_text(encoding="utf-8").splitlines()
         stage = Path(cmd[-1]).stem.rsplit("_", 1)[-1]
         scripts[stage] = lines
+        if stage == "gaps":
+            return fake_completed(stdout=engine_lines, returncode=returncode)
         if stage == "route" and pin_nets is not None:
             opened = next(line for line in lines if line.startswith("set klt_pin_nets"))
             path = re.sub(r"\\(.)", r"\1", opened.split()[3])
             Path(path).write_text(pin_nets, encoding="utf-8")
         completed = inner(cmd, **kwargs)
-        if stage != "floorplan":
-            return completed
-        printed = [
-            _printed(line) for line in lines if line.startswith("puts KLT_MACRO_")
-        ]
-        return fake_completed(
-            stdout="\n".join([*printed, engine_lines, completed.stdout])
-        )
+        if stage == "floorplan":
+            completed.stdout += floorplan_stdout
+        return completed
 
     patch_openroad_run(monkeypatch, run)
     return scripts
+
+
+def _ran(report):
+    """The script of every engine run the response retains, in order."""
+    return [log["script_name"] for log in report["engine_logs"]]
+
+
+_PROBE_SCRIPT = "pnr_gcd_floorplan_macro_gaps.tcl"
+_STA_1311 = "[WARNING STA-1311] {}.lib line 9, no table models found in timing group.\n"
 
 
 # -- before routing: the floorplan stage ------------------------------------ #
@@ -119,21 +128,35 @@ def test_floorplan_only_run_reports_the_undersized_channel(
     assert (channel["tracks"], channel["pins_exceed_tracks"]) == (62, True)
     assert _CHANNEL_WARNING in report["warnings"]
     assert f"warning: {_CHANNEL_WARNING}\n" in capsys.readouterr().err
-    # The probe empties the design: it may only follow the checkpoint.
+    # The probe empties the design, in its own run over the checkpoint the
+    # floorplan stage wrote (issue #11124).
+    assert _ran(report) == ["pnr_gcd_floorplan.tcl", _PROBE_SCRIPT]
     floorplan = scripts["floorplan"]
-    checkpoint = next(i for i, line in enumerate(floorplan) if "write_db " in line)
-    assert floorplan.index("klt_macro_gap_grid") > checkpoint
-    assert not any("klt_macro_gap" in line for line in floorplan[:checkpoint])
+    checkpoint_line = next(line for line in floorplan if line.startswith("write_db "))
+    assert floorplan.index(checkpoint_line) < floorplan.index(
+        "  klt_pin_track_terms [list u0 u1]"
+    )
+    assert not any("klt_macro_gap" in line for line in floorplan)
+    checkpoint = checkpoint_line.removeprefix("write_db ")
+    assert scripts["gaps"][0] == f"read_db {checkpoint}"
+    assert "klt_macro_gap_grid" in scripts["gaps"]
+    assert not any("klt_pin_track" in line for line in scripts["gaps"])
 
 
+@pytest.mark.parametrize("stage_stdout", ["", _STA_1311.format("stage")])
 def test_resume_replays_the_gap_report_without_rerunning_floorplan(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, stage_stdout
 ):
     request_path = _stack_request(
         tmp_path, monkeypatch, target_stage="floorplan", outputs={"dir": "artifacts"}
     )
     _stub_openroad_success(monkeypatch)
-    _answer_probe(monkeypatch, _ENGINE_LINES)
+    # The probe times nothing: its own Liberty warning is in neither report.
+    _answer_probe(
+        monkeypatch,
+        _ENGINE_LINES + _STA_1311.format("probe"),
+        floorplan_stdout=stage_stdout,
+    )
     first = run_place_and_route(request_path)
 
     ran = _record_stage_runs(monkeypatch)
@@ -144,6 +167,8 @@ def test_resume_replays_the_gap_report_without_rerunning_floorplan(
         resumed["stages"][0]["macro_pin_gaps"] == first["stages"][0]["macro_pin_gaps"]
     )
     assert _CHANNEL_WARNING in resumed["warnings"]
+    assert resumed["warnings"] == first["warnings"]
+    assert sum("STA-1311" in w for w in first["warnings"]) == bool(stage_stdout)
 
 
 def test_a_probe_the_engine_rejects_costs_the_measurement_not_the_stage(
@@ -151,7 +176,7 @@ def test_a_probe_the_engine_rejects_costs_the_measurement_not_the_stage(
 ):
     request_path = _stack_request(tmp_path, monkeypatch, target_stage="floorplan")
     _stub_openroad_success(monkeypatch)
-    _answer_probe(monkeypatch, "KLT_MACRO_GAPS_FAILED GRT-0010 not placed")
+    _answer_probe(monkeypatch, "KLT_MACRO_GAPS_FAILED GRT-0010 not placed\n")
 
     report = run_place_and_route(request_path)
 
@@ -164,6 +189,39 @@ def test_a_probe_the_engine_rejects_costs_the_measurement_not_the_stage(
     )
 
 
+def test_required_supply_check_runs_before_the_gap_probe(tmp_path, monkeypatch):
+    request_path = _stack_request(
+        tmp_path,
+        monkeypatch,
+        target_stage="floorplan",
+        power={"preset": "sky130hd", "require_connected_supplies": True},
+    )
+    _stub_openroad_success(monkeypatch)
+    scripts = _answer_probe(
+        monkeypatch, floorplan_stdout=_probe_stdout(1, ["u0/VDDMAC"])
+    )
+
+    with pytest.raises(
+        PlaceAndRouteError, match=r"require_connected_supplies: .*u0/VDDMAC"
+    ):
+        run_place_and_route(request_path)
+
+    assert list(scripts) == ["floorplan"]
+
+
+def test_a_macro_with_no_pin_on_an_edge_launches_no_probe(tmp_path, monkeypatch):
+    request_path = _stack_request(tmp_path, monkeypatch, target_stage="floorplan")
+    _lef(tmp_path / "blk.lef", {"inner": ("SIGNAL", [(5, 4, 6, 5)])})
+    _stub_openroad_success(monkeypatch)
+    scripts = _answer_probe(monkeypatch)
+
+    report = run_place_and_route(request_path)
+
+    assert report["stages"][0]["macro_pin_gaps"] is None
+    assert _ran(report) == ["pnr_gcd_floorplan.tcl"]
+    assert "gaps" not in scripts
+
+
 def test_a_run_without_macros_carries_no_probe(tmp_path, monkeypatch):
     request_path = _setup_success_env(tmp_path, monkeypatch, target_stage="floorplan")
     _stub_openroad_success(monkeypatch)
@@ -173,8 +231,8 @@ def test_a_run_without_macros_carries_no_probe(tmp_path, monkeypatch):
 
     assert report["stages"][0]["macro_pin_gaps"] is None
     assert not any("macro pin gap" in warning for warning in report["warnings"])
-    assert scripts["floorplan"][-1].startswith("write_db ")
-    assert not any("klt_macro_gap" in line for line in scripts["floorplan"])
+    assert _ran(report) == ["pnr_gcd_floorplan.tcl"]
+    assert "gaps" not in scripts
 
 
 # -- which net each macro pin is on (route stage) --------------------------- #
