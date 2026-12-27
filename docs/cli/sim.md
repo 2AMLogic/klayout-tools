@@ -4430,9 +4430,18 @@ under the available hosts. Under `max_units_per_job` or
 larger than the planned largest shard is put to the ceiling policy and reported
 in `job_ceiling`: `"enforce"` refuses it with `batch_job_ceiling_exceeded`
 before any upload (raise `remote.hosts`, which counts each shard still running,
-or wait for those shards), and `"warn"` warns. If a shard becomes unavailable
-after planning and its replacement would violate the current limits, it
-stays outstanding for another `--resume` to plan a replacement.
+or wait for those shards), and `"warn"` warns. `recommended_hosts` then gives
+the same host count as that message. A shard held by a failed lookup also keeps
+its host slot while its job may be running.
+
+A job the plan kept can be found gone or finished later, at dispatch. It is
+replaced there only if the kept jobs fit `remote.hosts` and the replacement fits
+`max_units_per_job` and the whole-job ceiling, under `"warn"` too (except a
+single unit or a stated `batch.job_timeout_s`, which no regrouping can shrink).
+Otherwise its units are reported as `lost_shard` and another `--resume` plans
+them with the rest. A job that stayed `interrupted` would be kept again, so its
+replacement is refused only by the unit cap or by `"enforce"` or `"split"`.
+`job_ceiling` reports a larger admitted replacement.
 
 The invocation's `environment.remote.fleet[]` includes harvested jobs and jobs
 observed during dispatch. Harvested entries carry `resumed: true`; the
