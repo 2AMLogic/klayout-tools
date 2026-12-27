@@ -234,6 +234,7 @@ from .lvs_combine import (
     _validate_combine_device_classes,
 )
 from .lvs_combine_lineage import FoldLineage
+from .lvs_committed_verdict import with_committed_verdict
 from .lvs_compare_parameters import apply_compare_parameters  # noqa: F401
 from .lvs_composite_reference import read_netlist
 from .lvs_coverage import _coverage_kind, _geometry_disclosure_kind
@@ -359,6 +360,7 @@ from .lvs_replay import (
     _omit_mismatches_replay,
     _reference_conversion_echo,  # noqa: F401 (re-export: lvs_report)
     _reference_conversion_replay,
+    _strict_top_level_pin_count_replay_options,
     _supply_nets_replay_options,
     _validate_omit_mismatches,
     rerun_with_conversion_paths,
@@ -1653,7 +1655,10 @@ def check_lvs_report(
     ``environment.*_netlist_closure`` (#8424, #9551).
     ``--layout`` (#2699), ``--reference`` (#5845) and the #9886 pin-order options
     override or waive recorded inputs. Raises :class:`LvsError` for a missing or
-    unparseable report or bad override; ``advisories`` (#1373) never affects ``status``.
+    unparseable report or bad override; ``advisories`` (#1373) never affects ``status``,
+    which is the *check's* verdict -- a reproducing ``mismatch`` report is ``"match"``.
+    That report's own verdict is echoed as ``report_status``/``report_error_count``
+    (:func:`~klayout_tools.lvs_committed_verdict.with_committed_verdict`, #11112).
     """
     committed = _load_committed_report(report_path, LvsError)
     pin_checks, skipped = pin_order_source_checks(
@@ -1699,18 +1704,7 @@ def check_lvs_report(
     overrides = layout_path, reference_path
     result = closure_check_result(committed, report_path, checks, overrides, skipped)
     result["advisories"] = version_drift_advisories(committed)
-    return result
-
-
-def _strict_top_level_pin_count_replay_options(
-    echoed: Mapping[str, Any],
-) -> dict[str, Any]:
-    """Issue #2845: re-assert ``strict_top_level_pin_count`` only when it was
-    on (``false`` is the default). A helper keeps
-    :func:`_reconstruct_lvs_request` within its complexity baseline."""
-    # Issues #2845/#3650/#5125: each is re-asserted only when it was on.
-    keys = ("strict_top_level_pin_count", "compare_mos_flavour", "ignore_mos_bulk")
-    return {key: True for key in keys if echoed.get(key) is True}
+    return with_committed_verdict(result, committed)
 
 
 def _reconstruct_runset_request(
@@ -2086,6 +2080,11 @@ def rerun_lvs_report(
     ``layout_path`` (#2699, ``--layout``) / ``reference_path`` (#5845, ``--reference``)
     override the recorded inputs unconditionally -- for an external or mis-anchored one.
 
+    ``status`` is the check's own verdict here too (issue #11112): a committed
+    ``mismatch`` report whose re-run mismatches again is ``"match"``, the fresh
+    verdict being only inside ``fresh``. The *committed* report's own verdict is
+    echoed beside it as ``report_status``/``report_error_count``.
+
     Raises :class:`LvsError` for a missing/unparseable committed report, a
     report with no layout/reference to rerun (both sides tested
     post-override, issue #6461, so either flag rescues a missing echo), one
@@ -2167,9 +2166,10 @@ def rerun_lvs_report(
         _combine_lineage_rerun_excludes(committed, fresh),
         net_location_rerun_excludes(committed, fresh),
     )
-    return rerun_result_for(
+    result = rerun_result_for(
         "lvs", report_path, committed=committed, fresh=fresh, extra_exclude=exclude
     )
+    return with_committed_verdict(result, committed)
 
 
 # --------------------------------------------------------------------------- #

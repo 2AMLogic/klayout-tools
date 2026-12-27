@@ -3551,6 +3551,23 @@ All eight share one contract:
   report only names (`klt lvs`, `klt extract`, `klt synthesize`) adds a third
   value, `"unverifiable"` (exit `4`): a recorded digest whose file cannot be
   read, with no drift among the checks that could be made (issue #10946).
+- **`klt lvs --check` echoes the committed report's own verdict (issue
+  #11112).** `klt lvs` is the one verb whose fresh report reuses the check's
+  own `status` token for a different question: a committed `mismatch`
+  report that still reproduces is `status: "match"` (exit `0`), which reads
+  as a verified clean compare. Its `--check` payload — in both modes —
+  therefore carries two additive, optional top-level fields copied from the
+  **committed** report: `report_status` (its `status`) and
+  `report_error_count` (its `error_count`), placed directly after `status`;
+  each key is omitted when the committed report lacks its field, so a report
+  predating either verifies exactly as before. `status` and the exit code
+  are unchanged: they answer only whether the record reproduces. A consumer
+  gating on the LVS verdict reads `report_status`, never `status`. Under
+  `--rerun` the fresh run's verdict stays in `fresh.status`, as before. No
+  other verb carries the keys, so every other `--check` payload — and every
+  text render — is byte-identical. Additive by the envelope rules above; no
+  `schema_version` bump. See [`cli/lvs.md`](cli/lvs.md)'s "`--check` /
+  `--rerun`".
 - **A `{path, scope}` input field re-hashes from any checkout (issue
   #2659).** `drc`/`extract`'s `file` and `lvs`'s `layout` are the
   `{path, scope}` envelope, and both modes resolve `scope: "repo"` against

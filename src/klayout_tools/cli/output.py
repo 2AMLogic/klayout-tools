@@ -58,7 +58,7 @@ from uuid import uuid4
 
 from .. import _warn
 from .._broken_pipe import ignore_closed_stdout
-from ._check_row_text import print_check_heading
+from ._check_row_text import print_check_heading, print_report_verdict
 from ._error_envelope import write_error
 from ._stdout_encoding import encodable_on_stdout, escaped
 
@@ -290,6 +290,10 @@ def render_rerun_drift(result: dict) -> None:
     entries -- so this renderer is not verb-specific formatting that happens
     to coincide, but one shared drift-report shape across the three verbs.
 
+    ``klt lvs`` additionally carries ``report_status``/``report_error_count``,
+    the committed report's own verdict (issue #11112), rendered only when
+    present -- the "print it only when present" pattern of ``doc_drift`` below.
+
     ``klt signoff --check`` additionally carries ``doc_drift``/
     ``doc_drift_fields`` (issue #2526) -- fields that moved but do not bear
     on the verdict, so ``status`` can stay ``"match"`` while the caller is
@@ -318,6 +322,7 @@ def render_rerun_drift(result: dict) -> None:
     """
     print(f"report: {escaped(result['report'])}")
     print(f"status: {escaped(result['status'])}")
+    print_report_verdict(result)
     if "doc_drift" in result:
         print(f"doc_drift: {str(result['doc_drift']).lower()}")
     _print_shape_mismatch(result.get("shape_mismatch"))
@@ -414,9 +419,12 @@ def render_check_text(result: dict) -> None:
     Shared across the ``klt`` verbs that verify a stored report (issue #4139);
     the ``input_not_found`` and ``advisories`` branches only fire when those
     keys are present, so verbs without them print the plain hash-check list.
+    The same holds for ``klt lvs``' ``report_status``/``report_error_count``
+    (issue #11112): printed right after ``status:`` only when carried.
     """
     print(f"report: {escaped(result['report'])}")
     print(f"status: {escaped(result['status'])}")
+    print_report_verdict(result)
     for check in result["checks"]:
         print_check_heading(check)
         if not check["match"]:

@@ -9960,6 +9960,8 @@ ignored, and a second entry would only report the same drift twice.
   "mode": "check",
   "report": "design.lvs.json",
   "status": "match",
+  "report_status": "mismatch",
+  "report_error_count": 3,
   "checks": [
     {
       "field": "environment.layout_sha256",
@@ -9987,6 +9989,35 @@ deck that extracted its `layout.netlist` — `layout.extract_report`, issue
 every `checks[]` entry's `match` is `true` — a report with no recorded hash
 to compare against always renders that check `match: false`, never a false
 pass.
+
+**`status` is the check's verdict, not the LVS verdict (issue #11112).**
+`"match"` above means *the committed report still holds*; it says nothing
+about what that report concluded. The example is a committed `mismatch`
+report whose inputs re-hash cleanly, and it verifies as `status: "match"`,
+exit 0. So `status` reuses the token a fresh `klt lvs` uses for its **LVS**
+verdict, where `match` means the layout matches the reference. Committed
+mismatch reports are normal — negative controls and diagnosis probes are
+recorded precisely so that `--check` can attest they still reproduce — so
+the report's own verdict is echoed beside the check's: `report_status` and
+`report_error_count` are copied from the committed report's top-level
+`status` and `error_count`, and each key is omitted when the report lacks
+that field. A script gating a build on the LVS verdict must read
+`report_status`, never `status`. Text output prints both lines directly
+under `status:` in both modes (the shorter snippets below omit them):
+
+```text
+$ klt lvs --check control-report.json
+report: control-report.json
+status: match
+report_status: mismatch
+report_error_count: 3
+  [OK] environment.layout_sha256
+  [OK] environment.reference_sha256
+```
+
+A drifted report shows its committed verdict the same way (`status: drifted`
+beside `report_status: match`): the echo is what the record said, not what the
+check concluded about it.
 
 **Included files of a pre-extracted `layout.netlist` (issue #8424).**
 `environment.layout_sha256` pins only the top-level file, but the reader
@@ -10380,6 +10411,8 @@ and the raw report keeps its handles, which `klt extract
   "mode": "rerun",
   "report": "design.lvs.json",
   "status": "drifted",
+  "report_status": "match",
+  "report_error_count": 0,
   "drift": [
     { "field": "status", "committed": "match", "fresh": "mismatch" },
     { "field": "mismatch_count", "committed": 0, "fresh": 1 }
@@ -10387,6 +10420,15 @@ and the raw report keeps its handles, which `klt extract
   "fresh": { "...": "the freshly produced klt lvs report, full shape" }
 }
 ```
+
+`report_status`/`report_error_count` are the **committed** report's own
+`status`/`error_count` (issue #11112), exactly as in cheap mode: the echo is
+the record's verdict, not the fresh run's and not the check's. The fresh
+run's verdict is in `fresh.status`. So a committed `mismatch` report whose
+re-run mismatches again is `status: "match"` (exit 0) with
+`report_status: "mismatch"` and `fresh.status: "mismatch"` — three fields,
+and only `report_status` and `fresh.status` are LVS verdicts. `status` and
+the exit code answer one question: did the committed report reproduce?
 
 For a pre-extracted SPICE layout with a deck, `--rerun` reopens the
 recorded netlist and reapplies the deck. The report identifies this input
@@ -10507,11 +10549,17 @@ A missing or unparseable report is a command error (exit 1).
 pin-order digests are checked (see "Cheap mode" above); an invalid
 `--pin-order-file` selector is a command error (exit 1).
 
+The exit code, like `status`, is about the *check*, never the LVS verdict:
+exit 0 means the committed report reproduces, whether it recorded `match` or
+`mismatch` (issue #11112). A gate that must fail on a mismatching layout
+reads `report_status` — in JSON, or the `report_status:` line in text — and
+treats exit 0 as "the record is trustworthy", not "the layout is clean".
+
 ## Exit codes
 
 | Code | Meaning |
 | ---- | ------- |
-| `0` | LVS clean — layout matches reference (`status: "match"`). Under `--check`: the committed report still holds (`status: "match"`). |
+| `0` | LVS clean — layout matches reference (`status: "match"`). Under `--check`: the committed report still holds (`status: "match"`), whatever its own verdict was — read `report_status` for that (issue #11112). |
 | `1` | Failed to run — bad request, unresolvable layout/reference input, unknown `--deck`, unparseable reference netlist, unsupported engine, or an engine error (including a KLayout comparer-internal failure such as a `bt_count != failed_match` assertion — an application error with no verdict, never reported as `mismatch`). Under `--check`: a missing/unparseable committed report. |
 | `2` | Usage error (missing argument, bad `--format` value, or combining `<request>` with `--check`) — from argparse. |
 | `3` | Ran successfully; mismatches found (`status: "mismatch"`); the documented payload is on stdout. Under `--check`: drifted (`status: "drifted"`) — see "`--check` / `--rerun`" above. |

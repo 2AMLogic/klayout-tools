@@ -1,6 +1,8 @@
-"""The heading of one cheap-mode ``--check`` row under ``--format text``.
+"""Text pieces of a ``--check`` render under ``--format text``: the heading
+of one cheap-mode row, and the committed report's own verdict lines.
 
-Used by :func:`klayout_tools.cli.output.render_check_text`.
+Used by :func:`klayout_tools.cli.output.render_check_text` and
+:func:`klayout_tools.cli.output.render_rerun_drift`.
 """
 
 from __future__ import annotations
@@ -24,3 +26,19 @@ def print_check_heading(check: dict) -> None:
     status = check.get("status")
     if status == "not_checked" or (status == "unverifiable" and check.get("reason")):
         print(f"      reason:   {escaped(check['reason'])}")
+
+
+def print_report_verdict(result: dict) -> None:
+    """Print the ``report_status:``/``report_error_count:`` lines of a
+    ``--check`` text render: the committed report's *own* verdict, which only
+    ``klt lvs --check`` carries beside the check's ``status`` (issue #11112),
+    so a reproducing ``mismatch`` report no longer reads as a clean compare.
+
+    Each line prints only when its key is present, so every other verb's
+    output is byte-identical. Both values come from a committed file, so
+    each is escaped like every other report-derived string.
+    """
+    if "report_status" in result:
+        print(f"report_status: {escaped(result['report_status'])}")
+    if "report_error_count" in result:
+        print(f"report_error_count: {escaped(result['report_error_count'])}")
