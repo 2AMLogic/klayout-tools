@@ -1,11 +1,8 @@
 """``macros[].lef_content_hash`` and ``macro_liberties`` under ``klt sta
 ``--check`` / ``--rerun`` (issue #11038).
 
-Cheap mode re-hashes the geometry, the standard-cell liberty and the SPEF
-only -- no macro file is among them -- while full mode diffs the fresh report
-against the committed one field by field, where an edited macro view is
-drift. The shared ``--check`` helpers are imported from
-``tests/test_sta_check_rerun.py``.
+Cheap mode hashes the request, including its macro paths. Full mode also
+detects changes to the contents of the macro files used in the run.
 """
 
 from __future__ import annotations
@@ -35,7 +32,6 @@ from test_sta_check_rerun import _commit_report, _edit_report, _verify
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
 _SETUPS = [_setup_success_env, _setup_multi_corner_env]
-_CHEAP_CHECKS = ["provenance.input.content_hash", "provenance.deck.content_hash"]
 
 
 def _liberty_field(prefix: str) -> str:
@@ -67,8 +63,7 @@ def _macro_request(tmp_path, monkeypatch, setup) -> str:
 
 
 def test_cheap_check_does_not_read_macro_files(tmp_path, monkeypatch, capsys):
-    """Macro digests are report evidence; the cheap check re-hashes the
-    geometry, the standard-cell liberty and the SPEF only."""
+    """Editing macro liberty bytes leaves a cheap check of the same request green."""
     request = _macro_request(tmp_path, monkeypatch, _setup_success_env)
     report = _commit_report(tmp_path, capsys, request)
     _rewrite(tmp_path / ANY_LIB, "410.0")
@@ -77,7 +72,27 @@ def test_cheap_check_does_not_read_macro_files(tmp_path, monkeypatch, capsys):
     code, out = _verify(capsys, request, report)
 
     assert code == 0 and out["status"] == "match"
-    assert [check["field"] for check in out["checks"]] == _CHEAP_CHECKS
+    assert [check["field"] for check in out["checks"]] == [
+        "provenance.input.content_hash",
+        "provenance.deck.content_hash",
+        "provenance.request_sha256",
+    ]
+
+
+def test_cheap_check_detects_a_respelled_macro_path(tmp_path, monkeypatch, capsys):
+    request = _macro_request(tmp_path, monkeypatch, _setup_success_env)
+    report = _commit_report(tmp_path, capsys, request)
+    _edit_report(
+        request, lambda d: d["macros"][0]["lib"].update(default=f"./{ANY_LIB}")
+    )
+    _forbid_openroad(monkeypatch)
+
+    code, out = _verify(capsys, request, report)
+
+    assert code == 3 and out["status"] == "drifted"
+    assert [c["field"] for c in out["checks"] if not c["match"]] == [
+        "provenance.request_sha256"
+    ]
 
 
 @pytest.mark.parametrize("setup", _SETUPS, ids=["one_corner", "corners"])

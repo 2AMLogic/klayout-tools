@@ -17,7 +17,7 @@ import pytest
 
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
-from klayout_tools.sim_batch_image import read_batch_runner_images
+from klayout_tools.sim_batch_image import read_batch_runner_pointer
 from test_sim_batch import (
     _PRELAUNCH_CLIENT,
     FAKE_BUCKET,
@@ -184,7 +184,7 @@ def test_unreadable_image_pointer_warns_on_batch_dry_run(tmp_path, monkeypatch, 
         return subprocess.CompletedProcess(argv, 254, "", "AccessDenied")
 
     monkeypatch.setattr(
-        sb.sim_batch_image, "read_batch_runner_images", read_batch_runner_images
+        sb.sim_batch_image, "read_batch_runner_pointer", read_batch_runner_pointer
     )
     monkeypatch.setattr(sb, "_run_subprocess", denied)
     path = _write_request(tmp_path, _overrides_request(tmp_path, policy))
