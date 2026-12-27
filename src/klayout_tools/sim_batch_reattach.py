@@ -211,7 +211,7 @@ def _launch_attached_if_unlaunched(
     now: Callable[[], str],
     notify: Callable[[str], None],
     record: tuple[str, tuple[_ShardManifest, int] | None],
-    admit_dispatch: Callable[[], None] | None = None,
+    admit_dispatch: Callable[..., None] | None = None,
     confirm_queued: bool = False,
     launch_kwargs: dict[str, Any] | None = None,
 ) -> tuple[str | None, CapacityWaitObserved | None]:
@@ -234,7 +234,7 @@ def _launch_attached_if_unlaunched(
     try:
         job.confirm_unstarted()
         if admit_dispatch is not None:
-            admit_dispatch()
+            admit_dispatch(job.confirm_unstarted)
         with sim_batch_observer.guard_attached_launch(job.check_allocation):
             observed = launch_single_job(
                 config,

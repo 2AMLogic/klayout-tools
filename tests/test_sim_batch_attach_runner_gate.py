@@ -1,9 +1,8 @@
 """Issue #11251: collection skips the published runner gates.
 
 The collected runner identity and post-run ``engine_version`` comparison
-still grade the report. A plain corner-grid shard-map attach can also recover
-an interrupted submit. Only a shard that still needs a launch triggers the
-version, feature, engine and PDK checks.
+still grade the report. Recovery launches from a shard-map attach are covered
+in ``test_sim_batch_attach_recovery_gate``.
 
 Offline only -- the fake S3 transport and the published-runner fixtures of
 ``test_sim_batch``; no fleet is reached.
@@ -30,12 +29,10 @@ from test_sim_batch import (
     _publish_manifest,
     _sim_report,
     _status,
-    _unlaunch,
     _write_body,
     _write_request,
 )
-from test_sim_batch_async import _launch_dies_on
-from test_sim_batch_resume_attach_map import HOSTS, UNITS, _fleet
+from test_sim_batch_resume_attach_map import UNITS, _fleet
 from test_sim_decks import TestBatchAsync as _TestBatchAsync
 from test_sim_decks_batch_split import _MultiFleet
 from test_sim_decks_batch_split import _request as _deck_request
@@ -126,102 +123,6 @@ def test_corner_grid_attach_by_shard_map_collects_under_enforce(tmp_path, monkey
     assert len(world.submitted) == jobs
     assert len(_launches(world.runner)) == launches
     assert reads == []
-
-
-def _interrupted_submit(tmp_path, monkeypatch, **request):
-    world = _fleet(tmp_path, monkeypatch, **request)
-    _publish(tmp_path, monkeypatch, _image(klt_version=RUNNER))
-    _launch_dies_on(monkeypatch, nth=HOSTS)
-    with pytest.raises(sim.SimError, match="killed during launch"):
-        world.run(submit_only=True)
-    shards = world.read_map()["shards"]
-    assert [s["state"] for s in shards] == ["launched"] * (HOSTS - 1) + ["submitted"]
-    return world, shards[-1]["job_id"]
-
-
-@pytest.mark.parametrize(
-    ("image", "code", "reason"),
-    [
-        (_image(klt_version=SKEWED), sb.BATCH_RUNNER_MISMATCH_CODE, "major.minor"),
-        (
-            _image(klt_version=RUNNER, ngspice_version="47"),
-            sim.ENGINE_VERSION_UNMET_CODE,
-            "ngspice 47",
-        ),
-        (_image(klt_version=RUNNER, pdk_variants=["sky130B"]), None, "sky130A"),
-    ],
-    ids=["version", "engine-pin", "pdk-variant"],
-)
-def test_attach_refuses_recovery_launch_under_enforce(
-    tmp_path, monkeypatch, image, code, reason
-):
-    world, job_id = _interrupted_submit(tmp_path, monkeypatch, engine_version="46")
-    world.runner.queue(f"{job_id}/status.json", fake_completed(returncode=1))
-    reads = _publish(tmp_path, monkeypatch, image)
-    launches = _launches(world.runner)
-
-    with pytest.raises(sim.SimError) as exc:
-        world.run(attach_job_id=str(world.map_path))
-
-    assert exc.value.code == code
-    assert reason in str(exc.value)
-    assert "no recovery instance was launched" in str(exc.value)
-    assert "not submitted" not in str(exc.value)
-    assert len(reads) == 1
-    assert _launches(world.runner) == launches
-    assert len(world.submitted) == HOSTS
-    assert world.read_map()["shards"][-1]["state"] == "submitted"
-
-
-@pytest.mark.parametrize("compatible", [False, True], ids=["refused", "launched"])
-def test_recovery_shards_share_one_runner_check(tmp_path, monkeypatch, compatible):
-    world, job_id = _interrupted_submit(tmp_path, monkeypatch)
-    # Model a second submitted shard still waiting for its first launch.
-    other = _unlaunch(world.map_path, 0, "submitted")
-    for job in (job_id, other):
-        world.runner.queue(f"{job}/status.json", fake_completed(returncode=1))
-    image = _image(klt_version=RUNNER if compatible else SKEWED)
-    reads = _publish(tmp_path, monkeypatch, image)
-    launches = _launches(world.runner)
-
-    if compatible:
-        report = world.run(attach_job_id=str(world.map_path))
-        assert [c["status"] for c in report["corners"]] == ["pass"] * UNITS
-        assert len(_launches(world.runner)) == len(launches) + 2
-    else:
-        with pytest.raises(sim.SimError) as exc:
-            world.run(attach_job_id=str(world.map_path))
-        assert exc.value.code == sb.BATCH_RUNNER_MISMATCH_CODE
-        assert _launches(world.runner) == launches
-    assert len(reads) == 1
-    assert len(world.submitted) == HOSTS
-
-
-@pytest.mark.parametrize("mode", ["status-present", "allocation-confirmed", "partial"])
-def test_attach_skips_gates_when_submitted_shard_needs_no_launch(
-    tmp_path, monkeypatch, mode
-):
-    world, job_id = _interrupted_submit(tmp_path, monkeypatch)
-    if mode == "allocation-confirmed":
-        document = world.read_map()
-        document["shards"][-1]["allocation_confirmed"] = True
-        world.map_path.write_text(json.dumps(document))
-        world.runner.queue(f"{job_id}/status.json", fake_completed(returncode=1))
-    reads = _publish(tmp_path, monkeypatch, _image(klt_version=SKEWED))
-    launches = _launches(world.runner)
-
-    report = world.run(
-        attach_job_id=str(world.map_path), collect_partial=mode == "partial"
-    )
-
-    if mode == "partial":
-        assert report["environment"]["remote"]["unfinished_shards"] == [
-            {"index": HOSTS - 1, "job_id": job_id, "state": "unlaunched"}
-        ]
-    else:
-        assert [c["status"] for c in report["corners"]] == ["pass"] * UNITS
-    assert reads == []
-    assert _launches(world.runner) == launches
 
 
 @pytest.mark.parametrize("ran", ["46", "99"], ids=["pin-unmet", "pin-met"])

@@ -6,6 +6,7 @@ per-file size ratchet.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from threading import Lock
 from typing import TYPE_CHECKING, Any
@@ -54,9 +55,15 @@ class RecoveryPreflight:
         self._config = config
         self._lock = Lock()
         self._checked = False
+        self._error: SimError | None = None
+        #: Set only once a shard that still needs its launch has been refused.
         self.refusal: SimError | None = None
 
-    def admit(self) -> None:
+    def admit(self, confirm_unstarted: Callable[[], None]) -> None:
+        """Assess the pointer once, then probe this shard again: the read, or
+        the wait for another shard's, outdates the earlier probe. A shard that
+        started meanwhile leaves through ``confirm_unstarted`` to be collected,
+        neither launched nor refused."""
         from .sim_batch import _check_published_runner
 
         with self._lock:
@@ -64,12 +71,14 @@ class RecoveryPreflight:
                 try:
                     _check_published_runner(self._request, self._config, RECOVERY)
                 except SimError as exc:
-                    self.refusal = exc
+                    self._error = exc
                 self._checked = True
-            if self.refusal is not None:
-                # Each worker stops here. The fleet raises the original error
-                # after the shard collector has joined the workers.
-                raise SimError(str(self.refusal), code=self.refusal.code)
+        confirm_unstarted()
+        if self._error is not None:
+            # Each such worker stops here. The fleet raises the original error
+            # after the shard collector has joined the workers.
+            self.refusal = self._error
+            raise SimError(str(self._error), code=self._error.code)
 
 
 #: For each :attr:`~klayout_tools.sim_batch_image.PointerRead.reason`, how
@@ -246,7 +255,8 @@ class FleetVersionRefusal:
         with self._lock:
             return self._message
 
-    def admit(self) -> None:
+    def admit(self, confirm_unstarted: Callable[[], None] | None = None) -> None:
+        """This never waits, so the caller's probe holds and is not repeated."""
         message = self.message
         if message is not None:
             raise ShardHeldBack(message)

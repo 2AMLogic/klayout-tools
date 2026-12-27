@@ -5498,19 +5498,25 @@ re-run the request or raise the budget rather than to update the image.
   published pointer and all pre-launch gates. This also applies to
   `--collect-partial`, which reports a shard recorded as `submitted` as
   `unlaunched` ([#11251](https://github.com/2AMLogic/klayout-tools/issues/11251)).
-  The job's `runner_identity.json` supplies `runner_klt_version`,
-  `runner_compatibility`, `runner_compatibility_warning` and any feature
-  diagnostic (`source: "runner"`). The post-run `engine_version` comparison
-  still refuses a report whose engine the pin excludes.
+  The job's `runner_identity.json` supplies `runner_klt_version` and any
+  feature diagnostic (`source: "runner"`). `client_klt_version` is the
+  **collecting** client's, not the submitter's, so `runner_compatibility`
+  and `runner_compatibility_warning` compare the job's runner with the client
+  running `--attach`: collecting with another major.minor reports `mismatch`
+  for a job whose submitter matched its runner. The post-run
+  `engine_version` comparison still refuses a report whose engine the pin
+  excludes.
 - **Recovery with `--attach <batch-shards.json>`.** A plain corner-grid
   attach probes a shard recorded as `submitted`. If the job has no status
   or recorded allocation, the client checks the published runner before
   launching it. All recovery launches share one pointer read and the same
   version, request-feature, engine-pin and PDK-variant checks as a submit.
+  Each shard is probed again after that read: one that started meanwhile is
+  collected, neither launched nor refused.
   Under `enforce`, a known version mismatch returns
-  `batch_runner_version_mismatch` before any recovery launch. The shard
-  stays submitted. Use `--collect-partial` to collect finished shards
-  independently of the published image.
+  `batch_runner_version_mismatch` before any recovery launch, if a shard
+  still needs one. That shard stays submitted. Use `--collect-partial` to
+  collect finished shards independently of the published image.
 - **Unknown.** A missing or unreadable pointer, a malformed record, or a
   different region yields `published_runner.status: "unknown"`. Submission
   proceeds to the existing runner-side checks. A pointer whose klt

@@ -411,13 +411,12 @@ def attach_split(
     outdir: str,
     collect_partial: bool,
 ) -> dict[str, Any]:
-    """``--attach <shard map>`` for a split deck list: collect every shard the
-    map records and merge them like the blocking run. The map must belong to this
-    request; with ``collect_partial`` each shard's ``status.json`` is read once
-    and a non-terminal shard's decks are reported unfinished, not waited for. A
-    cancelled job is one failed shard among the others (#9906). Each report gets
-    the submit's launch facts from the map (#10200) before the merge. No
-    pre-launch runner gate runs: every shard is already submitted (#11251)."""
+    """``--attach <shard map>`` for a split deck list: collect every mapped shard
+    and merge them like the blocking run. The map must belong to this request;
+    with ``collect_partial`` each ``status.json`` is read once and a non-terminal
+    shard's decks are reported unfinished, not waited for. A cancelled job is one
+    failed shard among the others (#9906). Reports get the submit's launch facts
+    from the map (#10200). No pre-launch runner gate runs (#11251)."""
     document = _load_shard_map(request, manifest_path)
     manifest = DeckShardManifest.from_document(manifest_path, document)
     slices = document[SLICES_KEY]
