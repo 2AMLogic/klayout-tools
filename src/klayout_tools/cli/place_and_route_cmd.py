@@ -49,6 +49,7 @@ from ..place_and_route_merge_only import run_merge_from_def
 from ._batch_parser_args import add_wait_for_capacity_arg
 from .output import emit_error, emit_success, render_check_text, render_rerun_drift
 from .place_and_route_async_cmd import add_async_arguments, handle_async_flags
+from .place_and_route_search_cmd import print_search_text
 from .sta_cmd import FMAX_CAVEAT
 
 #: Aliases for the --check/--rerun outcome (issue #2224) -- the same 0/3
@@ -331,6 +332,10 @@ def _print_corner_runs_text(report: dict) -> None:
 def _print_text(report: dict) -> None:
     if "corner_runs" in report:
         _print_corner_runs_text(report)
+        return
+    if "utilization_search" in report:
+        # Issue #11291: a `request.utilization_search` report.
+        print_search_text(report)
         return
     print(f"engine: {report['engine']} {report['engine_version'] or ''}".rstrip())
     print(f"hdl_toplevel: {report['hdl_toplevel']}")

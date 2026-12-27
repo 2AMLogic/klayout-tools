@@ -58,7 +58,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, TypedDict
 
 from .coverage import build_check_coverage, coverage_rollup, rollup_status, work_id
-from .place_and_route_base import PlaceAndRouteError
+from .place_and_route_base import PlaceAndRouteError, RequestRejectedError
 
 #: The three ``status`` tokens ``klt place-and-route`` reports, and the two
 #: that exit ``0``. ``ok_partial`` is what :func:`coverage_rollup` maps its
@@ -240,7 +240,7 @@ def refuse_skipped_lef_rules(records: Iterable[LefRuleSkip], *, stage: str) -> N
     if not rules:
         return
     plural = "" if len(rules) == 1 else "s"
-    raise PlaceAndRouteError(
+    raise RequestRejectedError(
         f"openroad skipped {len(rules)} technology LEF rule{plural} at the "
         f"'{stage}' stage ({_named(rules)}): the block would be placed and "
         "routed without a rule its LEF states "

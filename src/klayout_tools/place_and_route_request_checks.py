@@ -101,6 +101,8 @@ _ALLOWED_REQUEST_KEYS = (
     "outputs",
     "instance_groups",
     "macro_views",
+    # Issue #11291: the opt-in density-frontier search.
+    "utilization_search",
 )
 
 
