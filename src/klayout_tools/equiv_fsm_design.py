@@ -279,6 +279,32 @@ def _initialized(module: dict[str, Any]) -> bool:
     )
 
 
+def _start(module: dict[str, Any]) -> tuple[dict[int, str], dict[int, str]] | str:
+    """``(contract, resets)``: the reset inputs to hold and every asynchronous
+    reset net of the pair; or why no corresponding start can be established."""
+
+    resets = _reset_nets(module)
+    if isinstance(resets, str):
+        return resets
+    contract = _reset_contract(module)
+    if isinstance(contract, str):
+        return contract
+    if resets and not contract:
+        return (
+            "no reset contract can be established: no asynchronous reset of the "
+            "gold design is a primary input (directly or inverted), and holding "
+            "an internal reset net active could exclude legal input values"
+        )
+    if not resets and not _initialized(module):
+        return (
+            "no corresponding start can be established: no flip-flop has an "
+            "asynchronous reset and no register declares an initial value (a "
+            "synchronous reset is folded into the next-state logic and cannot "
+            "be identified)"
+        )
+    return contract, resets
+
+
 def plan_proof(
     document: dict[str, Any], signals: tuple[str, ...], encoders: list[str]
 ) -> ProofPlan | NoPlan:
@@ -308,25 +334,10 @@ def plan_proof(
             "the pairing re-encodes a state register it does not compare with "
             "the gold's"
         )
-    resets = _reset_nets(module)
-    if isinstance(resets, str):
-        return "inconclusive", resets
-    contract = _reset_contract(module)
-    if isinstance(contract, str):
-        return "inconclusive", contract
-    if resets and not contract:
-        return "inconclusive", (
-            "no reset contract can be established: no asynchronous reset of the "
-            "gold design is a primary input (directly or inverted), and holding "
-            "an internal reset net active could exclude legal input values"
-        )
-    if not resets and not _initialized(module):
-        return "inconclusive", (
-            "no corresponding start can be established: no flip-flop has an "
-            "asynchronous reset and no register declares an initial value (a "
-            "synchronous reset is folded into the next-state logic and cannot "
-            "be identified)"
-        )
+    start = _start(module)
+    if isinstance(start, str):
+        return "inconclusive", start
+    contract, resets = start
     isolated = _map_module(module, recoded)
     if isolated is None:
         return "inconclusive", (
