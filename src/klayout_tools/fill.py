@@ -33,7 +33,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ._c_stdout import require_distinct_output
+from ._c_stdout import magic_output_problem, require_distinct_output
 from ._jsonnum import is_finite_number, is_number
 from ._layout import bbox_um_dict, clip_box, load_layout, resolve_top_cell, write_layout
 
@@ -92,8 +92,8 @@ _EXCLUDE_MARKERS: dict[str, list[tuple[int, int]]] = {
 
 class FillError(Exception):
     """Raised when fill cannot be attempted (bad request, unreadable layout,
-    unmapped layer, an output path that is the input, ...). The CLI turns
-    this into exit code 1."""
+    unmapped layer, an output name that selects Magic output, an output path
+    that is the input, ...). The CLI turns this into exit code 1."""
 
 
 def _finite_positive(value: Any, name: str, allow_zero: bool = False) -> float:
@@ -326,8 +326,10 @@ def _fill_layer(
     return report, fill_lay, chosen
 
 
-def _require_separate_output(layout_path: str, output_path: str) -> None:
-    """Refuse an ``output_path`` that names the input (issue #10764)."""
+def _require_safe_output(layout_path: str, output_path: str) -> None:
+    """Refuse a Magic (issue #10748) or input-naming (#10764) ``output_path``."""
+    if problem := magic_output_problem(output_path):
+        raise FillError(problem)
     require_distinct_output(
         layout_path,
         output_path,
@@ -411,6 +413,10 @@ def run_fill(
             ],
         }
 
+    The name of ``output_path`` selects the format; ``.gds`` (GDSII) and
+    ``.oas`` (OASIS) are recommended. A Magic name (``.mag``, ``.mag.gz``) is
+    refused before the input is read, since its cell files can overwrite others.
+
     ``spacing_um`` is required: no PDK fill-to-drawing spacing is encoded in
     this repo with a citable source.
 
@@ -426,7 +432,7 @@ def run_fill(
     table, spacing, window, size, gap = _validate_params(
         pdk, layers, spacing_um, window_um, fill_size_um, fill_gap_um, target_density
     )
-    _require_separate_output(layout_path, output_path)
+    _require_safe_output(layout_path, output_path)
 
     layout, kdb, dbu, top_cell, bounds = _load_scene(
         layout_path, top, boundary, extent_um

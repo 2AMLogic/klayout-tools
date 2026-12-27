@@ -9,6 +9,8 @@ Issue #10002 adds the fully-blocked-GCell diagnostic: the segments the global
 router assigned to GCells with no capacity on any signal routing layer, named
 per net and refused whichever way the engine exited. Issue #10486 names the
 macro pin edge behind each of those nets and sums the overflow per edge.
+It also composes the floorplan stage's two macro probes (issues #10486 and
+#10922), for the stage script, the stage loop and the response's warnings.
 """
 
 from __future__ import annotations
@@ -17,10 +19,20 @@ import os
 from typing import Any
 
 from .place_and_route_base import PlaceAndRouteError
-from .place_and_route_macro_gaps import macro_gap_fields as gap_fields  # noqa: F401
-from .place_and_route_macro_gaps import macro_gap_warnings as gap_warnings  # noqa: F401
-from .place_and_route_macro_gaps import net_macro_pins, pin_net_path
+from .place_and_route_layers import RouteLayerSettings
+from .place_and_route_macro_gaps import (
+    gap_probe_lines,
+    macro_gap_fields,
+    macro_gap_warnings,
+    net_macro_pins,
+    pin_net_path,
+)
 from .place_and_route_macro_halo import _macro_footprint, merge_macro_margins
+from .place_and_route_macro_pin_tracks import (
+    pin_track_fields,
+    pin_track_probe_lines,
+    pin_track_warnings,
+)
 from .place_and_route_reports import (
     build_congestion,
     parse_congestion_report_records,
@@ -48,6 +60,39 @@ BLOCKED_GCELL_CODE = "route_blocked_gcell_overflow"
 BLOCKED_GCELL_NETS_TOP_N = 20
 #: Nets the message names before pointing at the block for the rest.
 _BLOCKED_GCELL_NAMED = 5
+
+
+def floorplan_probes(
+    macros: list[dict[str, Any]],
+    route_layers: RouteLayerSettings | None,
+    cell_library: str,
+    library: dict[str, Any] | None,
+) -> list[str]:
+    """The macro probes appended to the floorplan script after its
+    checkpoint: pin tracks first (issue #10922), then pin gaps (issue
+    #10486). The gap probe empties the design, so the read-only one must run
+    before it. ``[]`` without macros."""
+    return [
+        *pin_track_probe_lines(macros),
+        *gap_probe_lines(macros, route_layers, cell_library, library),
+    ]
+
+
+def probe(stage: str, completed: Any, macros: list[dict[str, Any]]) -> dict[str, Any]:
+    """The floorplan stage entry's fields from both macro probes, pin tracks
+    then pin gaps; ``{}`` for every other stage. Each warns to stderr here;
+    the pin track one fails the stage when ``require_pins_on_track`` is set.
+    ``completed`` is duck-typed on ``stdout``."""
+    return {
+        **pin_track_fields(stage, completed, macros),
+        **macro_gap_fields(stage, completed),
+    }
+
+
+def probe_warnings(stages: list[dict[str, Any]]) -> list[str]:
+    """The response ``warnings`` slice of both probes, from the floorplan
+    stage entry a resumed run replays from its record."""
+    return [*pin_track_warnings(stages), *macro_gap_warnings(stages)]
 
 
 def congestion_report_path(output_dir: str, hdl_toplevel: str) -> str:
