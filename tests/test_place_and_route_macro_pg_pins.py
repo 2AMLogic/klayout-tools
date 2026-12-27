@@ -25,6 +25,7 @@ from klayout_tools.place_and_route_macro_pg_pins import (
 )
 from klayout_tools.place_and_route_power_supplies import supply_probe_lines
 from test_place_and_route import _setup_success_env, _stub_openroad_success
+from test_place_and_route_macro_pin_tracks import stdout as track_stdout
 
 
 def _pin(name: str, use: str, layer: str, rect: tuple) -> str:
@@ -312,12 +313,25 @@ def _run(tmp_path, monkeypatch, stage: str, stdout: str, **stub_kwargs) -> dict:
 
 
 def test_a_floorplan_run_reports_the_stubs_and_no_measurement(tmp_path, monkeypatch):
-    report = _run(tmp_path, monkeypatch, "floorplan", f"{_DRAWN}\n{_FAILED}")
+    tracks = track_stdout(
+        [("u_blk", "blk", "BLOCK", {"A": True})],
+        grid=[
+            "KLT_PIN_TRACKS UNITS 1000 5",
+            "KLT_PIN_TRACKS LAYER met2 VERTICAL 0",
+            "KLT_PIN_TRACKS PATTERN met2 X 50000 2 680",
+        ],
+        location=(40000, 40000),
+        figures={"A": "met2 10000 0 10300 600"},
+    )
+    report = _run(tmp_path, monkeypatch, "floorplan", f"{_DRAWN}\n{_FAILED}\n{tracks}")
 
     block = report["power"]["macro_pg_pins"]
     assert (block["status"], block["untouched"]) == ("unmeasured", None)
     assert [entry["outcome"] for entry in block["stubs"]] == ["drawn", "failed"]
-    assert report["stages"][0]["macro_pg_stubs"] == block["stubs"]
+    floorplan = report["stages"][0]
+    assert floorplan["macro_pg_stubs"] == block["stubs"]
+    assert floorplan["macro_pin_tracks"]["off_track_pin_count"] == 0
+    assert "macro_pin_gaps" in floorplan
     assert any(
         "could not connect u_blk.VSS (the path on Metal2" in warning
         for warning in report["warnings"]
