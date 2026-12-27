@@ -7,6 +7,8 @@ predicate it exercises.
 
 from __future__ import annotations
 
+import json
+
 import klayout.db as kdb
 import pytest
 
@@ -14,9 +16,11 @@ from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from helpers.sky130_resistor_fixtures import (
     INAPPLICABLE,
     LICON,
+    NPC,
     OTHER_LICON_RULE,
     POLY,
     POLY_RS,
+    PSDM,
     RPM,
     SHORT_EDGE_RULE,
     SLOT_RULE,
@@ -130,6 +134,155 @@ def test_slots_keep_051um_apart_except_across_their_short_edges(
         "checked",
         expected,
     )
+
+
+@pytest.mark.parametrize("rpm_in_gap_only", ["none", "l_shape", "inside_gap"])
+def test_slot_waiver_reaches_only_the_pair_drawn_by_the_waived_cell(
+    tmp_path, rpm_in_gap_only
+):
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("TOP")
+    finger = layout.create_cell("FINGER")
+    gap_only = layout.create_cell("GAP_ONLY")
+    licon = layout.layer(*LICON)
+    finger.shapes(licon).insert(slot(0, 0)[1])
+    top.insert(
+        kdb.CellInstArray(
+            finger.cell_index(), kdb.Trans(), kdb.Vector(695, 0), kdb.Vector(), 2, 1
+        )
+    )
+    top.insert(kdb.CellInstArray(gap_only.cell_index(), kdb.Trans()))
+
+    for x in (0, 10_000):
+        cuts = [slot(x, 0), slot(x + 695, 0)]
+        context = resistor(cuts)[:3]
+        poly = context[0][1]
+        for layer, box in [
+            *context,
+            (NPC, poly.enlarged(200)),
+            (PSDM, poly.enlarged(200)),
+            *(((67, 20), cut.enlarged(80)) for _, cut in cuts),
+        ]:
+            top.shapes(layout.layer(*layer)).insert(box)
+        if x:
+            for _, cut in cuts:
+                gap_only.shapes(licon).insert(cut)
+
+    rpm = gap_only.shapes(layout.layer(*RPM))
+    if rpm_in_gap_only == "l_shape":
+        rpm.insert(
+            kdb.Polygon(
+                [
+                    kdb.Point(x, y)
+                    for x, y in [
+                        (-150, -150),
+                        (1030, -150),
+                        (1030, -100),
+                        (-100, -100),
+                        (-100, 2150),
+                        (-150, 2150),
+                    ]
+                ]
+            )
+        )
+    elif rpm_in_gap_only == "inside_gap":
+        rpm.insert(kdb.Box(300, 0, 400, 2000))
+        rpm.insert(kdb.Box(0, -100, 900, -50))
+
+    path = tmp_path / "slots.gds"
+    layout.write(str(path))
+    waiver_path = tmp_path / "waivers.json"
+    waiver = {
+        "cell": "GAP_ONLY",
+        "rule": SLOT_RULE,
+        "justification": "spacing of this cell's own slots",
+    }
+    waiver_path.write_text(json.dumps({"waivers": [waiver]}))
+
+    unwaived = run_drc(str(path), "sky130")
+    assert unwaived["rule_counts"] == {SLOT_RULE: 2}
+
+    report = run_drc(str(path), "sky130", waivers_file=str(waiver_path))
+    assert report["status"] == "violations"
+    assert report["rule_counts"] == {SLOT_RULE: 1}
+    (finding,) = report["violations"]
+    assert finding["bbox"] == {"left": 190, "bottom": 0, "right": 695, "top": 2000}
+    assert (finding["source_cell"], finding["source_path"]) == (None, None)
+    assert report["waived_count"] == 1
+    (waived,) = report["waived"]
+    assert waived["bbox"]["left"] == 10_190
+    assert (waived["source_cell"], waived["source_path"]) == ("GAP_ONLY", ["GAP_ONLY"])
+
+
+@pytest.mark.parametrize("clip_in_module", [True, False], ids=["common_owner", "split"])
+@pytest.mark.parametrize(
+    ("rule", "first", "second", "marker"),
+    [
+        (
+            SLOT_RULE,
+            kdb.Box(0, 0, 240, 2000),
+            slot(695, 0)[1],
+            kdb.Box(-300, -300, 190, 2300),
+        ),
+        (
+            SHORT_EDGE_RULE,
+            kdb.Box(0, 0, 190, 2050),
+            slot(0, 2345)[1],
+            kdb.Box(-300, -300, 490, 2000),
+        ),
+        (
+            OTHER_LICON_RULE,
+            kdb.Box(0, 0, 240, 2000),
+            square(695, 500)[1],
+            kdb.Box(-300, -300, 190, 2300),
+        ),
+    ],
+    ids=["slot_slot", "short_edges", "slot_cut_by_rpm"],
+)
+def test_spacing_attribution_includes_the_clip_boundary(
+    tmp_path, clip_in_module, rule, first, second, marker
+):
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("TOP")
+    module = layout.create_cell("MODULE")
+    cuts = layout.create_cell("CUTS")
+    clip = layout.create_cell("CLIP")
+    top.insert(kdb.CellInstArray(module.cell_index(), kdb.Trans()))
+    module.insert(kdb.CellInstArray(cuts.cell_index(), kdb.Trans()))
+    clip_parent = module if clip_in_module else top
+    clip_parent.insert(kdb.CellInstArray(clip.cell_index(), kdb.Trans()))
+
+    licon = cuts.shapes(layout.layer(*LICON))
+    licon.insert(first)
+    licon.insert(second)
+    body = (first + second).enlarged(400)
+    for layer in (POLY, POLY_RS):
+        top.shapes(layout.layer(*layer)).insert(body)
+    rpm_index = layout.layer(*RPM)
+    clip.shapes(rpm_index).insert(marker)
+    if rule != OTHER_LICON_RULE:
+        rpm = top.shapes(rpm_index)
+        rpm.insert(second.enlarged(100))
+        # An internal boundary can coincide with the measured edge without
+        # supplying any of it to the merged RPM layer.
+        rpm.insert(second)
+
+    path = tmp_path / "clipped.gds"
+    layout.write(str(path))
+    report = run_drc(str(path), "sky130", rules=[rule])
+
+    (finding,) = report["violations"]
+    if rule == OTHER_LICON_RULE:
+        # The clip leaves a strip of the first cut outside the operand. The
+        # clip draws both sides of that zero-gap marker, with opposite directions.
+        assert finding["bbox"]["left"] == finding["bbox"]["right"] == 190
+        expected_path = ["MODULE", "CLIP"] if clip_in_module else ["CLIP"]
+    else:
+        expected_path = ["MODULE"] if clip_in_module else None
+    assert finding["source_path"] == expected_path
+    assert finding["source_cell"] == (expected_path[-1] if expected_path else None)
 
 
 @pytest.mark.parametrize("dbu", [0.001, 0.005], ids=["1nm", "5nm"])

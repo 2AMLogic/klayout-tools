@@ -5601,11 +5601,9 @@ additionally mapped back to the originating placed instance.
 
 For a hierarchical, machine-generated layout — an OpenROAD place-and-route
 run with hundreds of placed standard cells, say — knowing only that a
-violation is "somewhere under the top cell" is rarely actionable. So, after
-each violation's `bbox` is computed on the flattened geometry, `klt drc`
-maps that bbox back to the **innermost placed instance that owns the
-violation** (via `Cell.begin_instances_rec_touching`, spatially restricted
-so it stays cheap even for very large macros):
+violation is "somewhere under the top cell" is rarely actionable. After
+checking the flattened geometry, `klt drc` looks for the **innermost placed
+instance that owns the violation** and reports:
 
 - `source_cell` — the cell-definition name of that instance (e.g.
   `"sky130_fd_sc_hd__inv_2"`).
@@ -5616,10 +5614,10 @@ so it stays cheap even for very large macros):
 **A placement owns a violation when it drew part of it** (issue #9548): a
 shape on one of the layers the rule measures — the checked layer, a derived
 layer's inputs, the `other_layer` of a two-layer rule — touches the
-violation's `bbox`. For an `OperandSpec`, each `clip` layer and the polygons
-from `select[0]` contribute geometry. The marker in `select[1]` only selects
-those polygons. Containment alone only says where the marker *landed*,
-so it is applied to owners only:
+violation's `bbox`. For a clipped-operand enclosure, each `clip` layer and
+the polygons from `select[0]` contribute geometry. The marker in `select[1]`
+selects those polygons. The instance search is limited to placements whose
+bounding boxes touch the marker, and containment is applied to owners only:
 
 - Among the instances whose own bounding box fully contains the `bbox`, the
   innermost one (deepest instance path; smallest bbox, then lexicographic
@@ -5656,6 +5654,13 @@ placement's violations fall inside only that placement's world bounding box,
 so they attribute to the correct occurrence — the shared
 `source_cell`/`source_path` name the reused definition, while the distinct
 `bbox` locates the specific placement.
+
+**Clipped-operand spacing (`edge_length_space`, `operand_separation`) follows
+both measured edges.** Each edge must be traceable to the drawn layer
+boundaries that form it, including boundaries created by clipping. The
+engine names the deepest placement containing the sources of both edges.
+Both fields are `null` when the sources cannot be established or their
+placements share no ancestor below the checked cell.
 
 **Grid markers (`check: "ongrid"`) are attributed by geometry, not by
 bounding box** (issue #6447). `ongrid` runs on the *merged* layer, so when a
@@ -5695,9 +5700,8 @@ the bare marker in the checked block and compares the rule, bounding box
 and polygon when reported
 ([signoff.md](signoff.md), "Foundry-cell DRC exceptions").
 
-Detection is unchanged — the same markers are reported at the same
-coordinates; only who they are filed under differs. Spacing, enclosure and
-other rule kinds, and derived-layer rules, use the ownership rule above.
+Attribution determines the owner of a detected marker at its reported
+coordinates.
 
 These two fields are **purely additive** to the JSON contract — the existing
 `cell` field keeps its meaning (the top cell) and the sort key is unchanged

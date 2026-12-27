@@ -78,8 +78,8 @@ from .decks import (
 from .decks.sky130_cuts import CUT_SELECTION_LAYERS
 from .decks.unmodeled_notes import unmodeled_coverage
 from .drc_antenna import run_antenna_check as _run_antenna_check
+from .drc_attribution import Attribution, attribute_violation
 from .drc_attribution import attribute_to_instance as _attribute_to_instance  # noqa: F401 -- re-exported
-from .drc_attribution import attribute_violation
 from .drc_butted_diffusion import butted_fields, select_not_butted, validate_butted
 from .drc_check_kinds import (
     _ANTENNA_CHECKS,
@@ -1485,9 +1485,13 @@ def _record_violation(
     cell: Any,
     bbox: Any,
     points: list[list[int]] | None,
+    *,
+    attribution: Attribution | None = None,
 ) -> None:
     """Append one ``violations[]`` entry for ``rule`` and bump its count."""
-    source_cell, source_path = attribute_violation(rule, cell, bbox)
+    source_cell, source_path = (
+        attribute_violation(rule, cell, bbox) if attribution is None else attribution
+    )
     state.violations.append(
         {
             "rule": rule.id,

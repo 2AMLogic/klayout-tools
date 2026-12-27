@@ -42,3 +42,10 @@ class OperandSpec:
     def layers(self) -> tuple[tuple[int, int], ...]:
         """Every layer this spec reads, in declaration order."""
         return (*self.clip, *self.select) if self.select else self.clip
+
+    def geometry_layers(self) -> set[tuple[int, int]]:
+        """Layers whose boundaries can form the operand."""
+        layers = set(self.clip)
+        if self.select is not None:
+            layers.add(self.select[0])
+        return layers

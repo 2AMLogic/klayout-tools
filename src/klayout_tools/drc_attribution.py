@@ -8,7 +8,7 @@ the ``"source_cell"`` / ``"source_path"`` pair (both ``None`` when no single
 placement can be named; the caller's top-cell attribution is then the only
 honest answer).
 
-Three attribution rules live here:
+The curated engine uses these attribution rules:
 
 - :func:`attribute_to_instance` -- the containment lookup: the innermost
   placement whose bounding box wholly contains the violation's ``bbox``. Right
@@ -17,11 +17,12 @@ Three attribution rules live here:
   can land on a child's boundary without the child having drawn anything
   there, and a marker on a *derived* polygon can leave the bbox of the
   placement that drew it altogether.
-- :func:`attribute_marker` -- the rule for every non-``"ongrid"`` marker of the
-  curated engine (issue #9548): the innermost containing placement that owns a
-  source shape of the marker, unless a deeper placement owns all of them --
-  which is also the answer when no containing placement owns any. A marker is
-  thereby filed under nobody that drew none of it.
+- :func:`attribute_marker` -- the rule for other markers (issue #9548): the
+  innermost containing placement that owns a source shape of the marker,
+  unless a deeper placement owns all of them. That placement is also the
+  answer when no containing placement owns any.
+- clipped-operand spacing -- the deepest placement enclosing the
+  source shapes of both measured edges in a clipped-operand spacing pair.
 - :func:`attribute_grid_marker` -- the rule for ``"ongrid"`` point markers on a
   physical layer (issue #6447). The check runs on the *merged* region, whose
   boundary gains T-vertices where one shape's edge crosses another's. A
@@ -42,7 +43,7 @@ from collections.abc import Callable, Iterator
 from typing import Any
 
 from .drc_check_kinds import _GRID_CHECKS
-from .drc_operand import OperandSpec
+from .drc_operand_spec import OperandSpec
 
 #: ``(source_cell, source_path)`` -- both ``None`` when unattributed.
 Attribution = tuple[str | None, list[str] | None]
@@ -228,9 +229,7 @@ def _source_layers(rule: Any) -> tuple[tuple[int, int], ...]:
     derived = rule.derived_layer
     operand = rule.region_spec
     if isinstance(operand, OperandSpec):
-        layers = set(operand.clip)
-        if operand.select is not None:
-            layers.add(operand.select[0])  # the selected polygons supply geometry
+        layers = set(operand.geometry_layers())
     elif derived is None or derived.mode == "scope_other":
         layers = {rule.layer}
     else:

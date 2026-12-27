@@ -44,9 +44,11 @@ at runtime, and is re-exported here.
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Iterator
 from typing import Any
 
 from ._drc_edge_pair_hull import _edge_pair_hull_points
+from .drc_attribution import Attribution
 from .drc_check_kinds import (
     _OPERAND_CHECKS as OPERAND_CHECKS,
 )
@@ -58,6 +60,10 @@ from .drc_check_kinds import (
 )
 from .drc_edge_band import _foundry_dbu
 from .drc_operand_spec import OperandSpec
+
+#: Each step carries the cell name and the transform relative to its parent,
+#: including offsets for array members.
+_PlacementPath = tuple[tuple[str, str], ...]
 
 #: Kinds whose checked region is built from an :class:`OperandSpec`.
 _SPEC_CHECKS = frozenset({OPERAND_ENCLOSED, EDGE_LENGTH_SPACE, OPERAND_SEPARATION})
@@ -227,20 +233,20 @@ def _slots(region: Any, slot_length: int) -> Any:
 
 
 def _separation_inputs(operand: Any, other: Any, slot_length: int | None):
-    """Yield the ``(region, neighbor)`` pairs ``"operand_separation"``
-    measures; a region that is its own neighbor is spaced polygon to polygon.
+    """Yield the two regions ``"operand_separation"`` measures, and whether
+    the neighbor is the drawn other layer minus the operand.
 
     With ``other`` set, a slot length adds the operand's slots against its
     non-slots. The two yields never share a pair of shapes: the first leaves
     the operand, the second stays inside it.
     """
     if other is None:
-        yield operand, operand
+        yield operand, operand, False
         return
-    yield operand, other - operand
+    yield operand, other - operand, True
     if slot_length is not None:
         slots = _slots(operand, slot_length)
-        yield slots, operand - slots
+        yield slots, operand - slots, False
 
 
 def _separation_pairs(operand: Any, neighbor: Any, distance: int, length: int | None):
@@ -285,7 +291,7 @@ def _measured(
     return operand
 
 
-def _findings(
+def _edge_pairs(
     rule: Any,
     operand: Any,
     other: Any,
@@ -293,11 +299,16 @@ def _findings(
     length: int | None,
     slot_length: int | None,
 ):
-    """Yield edge-pair markers and, for enclosure, each uncovered polygon.
-
-    ``operand`` is :func:`_measured`'s result."""
+    """Yield measured edge pairs and the kind of boundary on the second side."""
     import klayout.db as kdb
 
+    if rule.check == OPERAND_SEPARATION:
+        for region, neighbor, difference in _separation_inputs(
+            operand, other, slot_length
+        ):
+            for pair in _separation_pairs(region, neighbor, distance, length):
+                yield pair, difference
+        return
     if rule.check == EDGE_STRADDLE:
         pairs = (
             kdb.EdgePair(edge, edge)
@@ -305,20 +316,129 @@ def _findings(
         )
     elif rule.check == OPERAND_ENCLOSED:
         pairs = operand.enclosed_check(other, distance).each()
-    elif rule.check == EDGE_LENGTH_SPACE:
-        pairs = operand.space_check(distance).each()
     else:
-        pairs = (
-            pair
-            for region, neighbor in _separation_inputs(operand, other, slot_length)
-            for pair in _separation_pairs(region, neighbor, distance, length)
-        )
+        pairs = operand.space_check(distance).each()
     for pair in pairs:
-        yield pair.bbox(), _edge_pair_hull_points(pair)
+        yield pair, False
+
+
+def _attribute_spacing(
+    rule: Any, cell: Any, pair: Any, *, other_is_difference: bool
+) -> Attribution:
+    """Find the deepest placement common to the source boundaries of both edges.
+
+    Clipping can form an edge on any operand input. On the boundary of
+    ``other - operand``, the drawn other layer faces the measured direction,
+    and the edges cut out by the operand face the opposite direction.
+    """
+    layers = rule.region_spec.geometry_layers()
+    first = _spacing_edge_origins(
+        cell, pair.first, [(layer, False) for layer in layers]
+    )
+    peer_layers = [(layer, other_is_difference) for layer in layers]
+    if other_is_difference:
+        peer_layers.append((rule.other_layer, False))
+    second = _spacing_edge_origins(cell, pair.second, peer_layers)
+    if not first or not second:
+        return None, None
+
+    path: list[str] = []
+    for hops in zip(*(first | second), strict=False):
+        if len(set(hops)) != 1:
+            break
+        path.append(hops[0][0])
+    return (path[-1], path) if path else (None, None)
+
+
+def _spacing_edge_origins(
+    cell: Any,
+    edge: Any,
+    layers: list[tuple[tuple[int, int], bool]],
+) -> set[_PlacementPath]:
+    """Find source placements only when their boundaries cover the measured edge."""
+    import klayout.db as kdb
+
+    layout = cell.layout()
+    uncovered = kdb.Edges(edge)
+    reversed_edge = kdb.Edge(edge.p2, edge.p1)
+    origins: set[_PlacementPath] = set()
+    for layer, reverse in layers:
+        index = layout.find_layer(*layer)
+        facing = reversed_edge if reverse else edge
+        for origin, segment in _layer_edge_evidence(cell, index, facing):
+            uncovered -= segment
+            origins.add(origin)
+    return origins if uncovered.is_empty() else set()
+
+
+def _layer_edge_evidence(
+    cell: Any, layer_index: int, edge: Any
+) -> Iterator[tuple[_PlacementPath, Any]]:
+    """Yield overlaps with the measured edge on the merged layer boundary.
+
+    The iterator limits the search to shapes touching the edge's box. Merge
+    those shapes to discard internal edges, then trace surviving segments
+    back to the drawn polygons in their actual placements.
+    """
+    import klayout.db as kdb
+
+    region = kdb.Region()
+    sources: list[tuple[Any, _PlacementPath]] = []
+    it = kdb.RecursiveShapeIterator(cell.layout(), cell, layer_index, edge.bbox())
+    while not it.at_end():
+        polygon = it.shape().polygon
+        if polygon is not None:
+            polygon = polygon.transformed(it.trans())
+            region.insert(polygon)
+            path = tuple(
+                (hop.inst().cell.name, hop.specific_cplx_trans().to_s())
+                for hop in it.path()
+            )
+            sources.append((polygon, path))
+        it.next()
+
+    boundary = kdb.Edges(edge) & _facing_edges(region.edges().each(), edge)
+    if boundary.is_empty():
+        return
+    for polygon, path in sources:
+        overlap = boundary & _facing_edges(polygon.each_edge(), edge)
+        if not overlap.is_empty():
+            yield path, overlap
+
+
+def _facing_edges(edges: Iterable[Any], measured: Any) -> Any:
+    """Keep the direction of the measured side; a corner marker has no direction."""
+    import klayout.db as kdb
+
+    dx, dy = measured.dx(), measured.dy()
+    if dx == dy == 0:
+        return kdb.Edges(list(edges))
+    return kdb.Edges([edge for edge in edges if edge.dx() * dx + edge.dy() * dy > 0])
+
+
+def _findings(
+    rule: Any,
+    cell: Any,
+    operand: Any,
+    other: Any,
+    distance: int,
+    length: int | None,
+    slot_length: int | None,
+):
+    """Yield marker geometry and spacing attribution before serializing the pair."""
+    for pair, difference in _edge_pairs(
+        rule, operand, other, distance, length, slot_length
+    ):
+        attribution = (
+            _attribute_spacing(rule, cell, pair, other_is_difference=difference)
+            if rule.check in (EDGE_LENGTH_SPACE, OPERAND_SEPARATION)
+            else None
+        )
+        yield pair.bbox(), _edge_pair_hull_points(pair), attribution
     if rule.check == OPERAND_ENCLOSED:
         # Marginal edge shortfalls and uncovered polygons can both be present.
         for polygon in (operand - other).each_merged():
-            yield polygon.bbox(), _hull(polygon)
+            yield polygon.bbox(), _hull(polygon), None
 
 
 def run_operand_rule(rule: Any, setup: Any, state: Any, record: Any) -> None:
@@ -349,9 +469,9 @@ def run_operand_rule(rule: Any, setup: Any, state: Any, record: Any) -> None:
         if operand.is_empty():
             continue
         any_checked = True
-        found = _findings(rule, operand, other, distance, length, slot_length)
-        for bbox, points in found:
-            record(state, rule, label, cell, bbox, points)
+        found = _findings(rule, cell, operand, other, distance, length, slot_length)
+        for bbox, points, attribution in found:
+            record(state, rule, label, cell, bbox, points, attribution=attribution)
     if any_checked:
         state.rules_checked.append(rule.id)
     else:

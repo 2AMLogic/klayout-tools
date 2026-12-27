@@ -370,7 +370,8 @@ def test_separation_against_other_layer_excludes_the_operand(monkeypatch, tmp_pa
     }
     deck = [OTHER_SEPARATION_RULE, SLOT_SEPARATION_RULE]
     for name, (layers, expected) in cases.items():
-        report = _run(monkeypatch, tmp_path, deck, layers)
+        report = _run(monkeypatch, tmp_path, deck, layers, subcell=True)
+        assert all(v["source_path"] == ["CHILD"] for v in report["violations"])
 
         assert (
             _outcome(report, OTHER_SEPARATION_RULE.id),
