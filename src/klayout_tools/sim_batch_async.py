@@ -61,7 +61,6 @@ from .sim_batch_shards import (  # noqa: F401
     corner_request_sha256,
     refuse_capped_submit,
     request_sha256,
-    resolve_fingerprint,
     shard_map_request_fields,
     shard_scoped_points,
 )

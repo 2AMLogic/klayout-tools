@@ -243,8 +243,39 @@ def _installed_routing_stack(
     tech_lef = lefs["tech_lef"]
     if tech_lef is None:
         raise PdkNotFoundError(f"no {corner} tech LEF for '{cell_library}'")
+    return _tech_lef_routing_stack(tech_lef)
+
+
+def _tech_lef_routing_stack(tech_lef: str) -> tuple[str, ...]:
+    """``tech_lef``'s ``TYPE ROUTING`` layers, bottom to top (the order the
+    LEF declares them in). Raises :class:`OSError` if it cannot be read."""
     layers = read_lef_header(tech_lef, sort_layers=False)["layers"]
     return tuple(layer["name"] for layer in layers if layer["type"] == "ROUTING")
+
+
+def _pdn_routing_stack(tech_lef: str) -> tuple[str, ...]:
+    """The routing-layer order a macro PDN connect reads "above" from. ``()``
+    when the tech LEF cannot be read, which the macro grid emitter turns into
+    a named error if it needs the order."""
+    try:
+        return _tech_lef_routing_stack(tech_lef)
+    except OSError:
+        return ()
+
+
+def _lowest_strap_above(
+    lower: str, strap_layers: list[str], routing_stack: tuple[str, ...]
+) -> str | None:
+    """The lowest strap layer stacked above ``lower``, a macro P/G layer that
+    is not itself a strap layer (issue #4703): only the *upper* layer of
+    ``add_pdn_connect`` must carry a core strap. "Above" is position in
+    ``routing_stack`` (bottom to top), never the layer's name (issue #11123:
+    sg13g2's ``TopMetal1`` sits above ``Metal5``). ``None`` when ``lower`` is
+    not in the stack or no strap lies above it."""
+    if lower not in routing_stack:
+        return None
+    higher = routing_stack[routing_stack.index(lower) + 1 :]
+    return next((layer for layer in higher if layer in strap_layers), None)
 
 
 @dataclass(frozen=True)

@@ -5,15 +5,19 @@ same names, to keep those modules under their file-size ceilings."""
 
 from __future__ import annotations
 
+import json
 import os
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
+from . import sim_batch_pdk
 from .sim_batch_launch_fields import set_shared_selection
 from .sim_batch_launch_seen import publish_shard_map
+from .sim_errors import SimError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
-    from .sim_batch import _ShardManifest
+    from . import remote_transport
+    from .sim_batch import BatchConfig, _ShardManifest
     from .sim_batch_shards import ShardFingerprint
 
 _ShardResult = tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]
@@ -111,6 +115,116 @@ def resumes_a_recorded_shard(
         for entry in manifest.prior.values()
         if (units := sim_batch_shard_map.recorded_units(entry))
     )
+
+
+def read_shard_map(
+    path: str,
+    fingerprint: str,
+    *,
+    attach: bool,
+    submit_only: bool,
+    request: dict[str, Any] | None,
+) -> tuple[dict[str, Any], int, dict[str, dict[str, Any]]]:
+    """The retained map at ``path``, its host count and its active entries by
+    shard index, admitted for the run keyed by ``fingerprint``. An unreadable
+    map (a duplicate slot or job ID included), or one written for a different
+    request, raises :class:`SimError` -- never a silent restart that would
+    re-bill every shard (the shard count is not compared, issue #4821: resume
+    re-splits under the new count). Attach refusals keep the map (#10900)."""
+    # Deferred: both modules import sim_batch, which imports this one.
+    from . import sim_batch_shard_fingerprint, sim_batch_shard_map
+    from .sim_batch import BATCH_SHARD_MANIFEST_CODE
+
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        stored_hosts = int(data["hosts"])
+        entries = sim_batch_shard_map.active_entries(data, stored_hosts)
+        shards = {str(int(entry["index"])): entry for entry in entries}
+        if len(shards) != len(entries):
+            raise ValueError("duplicate shard index")
+        if len({entry["job_id"] for entry in entries}) != len(entries):
+            raise ValueError("duplicate shard job id")
+        stored_fingerprint = data["fingerprint"]
+        if data.get("schema_version") != 1:
+            raise ValueError("unsupported schema_version")
+        for entry in shards.values():
+            str(entry["units_sha256"])
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise SimError(
+            sim_batch_shard_fingerprint.unreadable_message(path, exc, attach=attach),
+            code=BATCH_SHARD_MANIFEST_CODE,
+        ) from exc
+    # Issue #4821: ``hosts`` is not identity; resume re-splits remaining units.
+    if stored_fingerprint != fingerprint:
+        raise sim_batch_shard_fingerprint.mismatch_error(
+            path, data, fingerprint, submit_only, attach=attach
+        )
+    if submit_only and request is not None:
+        sim_batch_shard_fingerprint.check_submit_request(path, data, request)
+    return data, stored_hosts, shards
+
+
+def open_shard_manifest(
+    artifacts_dir: str,
+    shard_fingerprint: ShardFingerprint | None,
+    hosts: int,
+    *,
+    resume: bool,
+    config: BatchConfig,
+    request: dict[str, Any],
+    submit_only: bool = False,
+    attach: bool = False,
+    runner: remote_transport.CommandRunner | None = None,
+) -> _ShardManifest | None:
+    """Open the run's shard map, recording where the jobs live (issue #3896);
+    ``None`` when the run has no fingerprint to key it by. A gated, unpinned
+    run that submits jobs also records the PDK requirement its fingerprint was
+    keyed with (issue #10900). On a resumed map the recorded jobs are verified
+    against ``request`` and the resolved location before any reuse."""
+    # Deferred: these modules import sim_batch, which imports this one.
+    from . import sim_batch_shard_map, sim_batch_shards, sim_batch_submit_plan
+    from .sim_batch import _ShardManifest
+    from .sim_batch_shard_fingerprint import RunFingerprint
+
+    fingerprint = sim_batch_shards.resolve_fingerprint(shard_fingerprint)
+    if fingerprint is None:
+        return None
+    identity = (
+        sim_batch_shards.shard_map_request_fields(request)
+        if submit_only
+        else {
+            sim_batch_shard_map.DISPATCH_DIGEST_FIELD: (
+                sim_batch_shards.dispatched_request_sha256(request)
+            )
+        }
+    )
+    location = {**sim_batch_submit_plan.job_location(config), **identity}
+    from_host = not attach and sim_batch_pdk.requirement_read_from_host(request)
+    if from_host and isinstance(shard_fingerprint, RunFingerprint):
+        location["pdk_requirement"] = shard_fingerprint.requirement
+    manifest = _ShardManifest.open(
+        artifacts_dir,
+        fingerprint,
+        hosts,
+        resume=resume,
+        location=location,
+        submit_only=submit_only,
+        attach=attach,
+        request=request,
+    )
+    manifest.pinned_launches = not attach and not from_host
+    if resume:
+        sim_batch_submit_plan.verify_recorded_jobs(
+            manifest,
+            request,
+            config,
+            identity,
+            submit_only=submit_only,
+            attach=attach,
+            runner=runner,
+        )
+    return manifest
 
 
 def merge_resume_environment(

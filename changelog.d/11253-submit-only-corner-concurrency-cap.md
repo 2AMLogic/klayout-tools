@@ -19,7 +19,7 @@
   `klt pex --submit-only --max-concurrent-jobs N` passes the
   cap to each leg, so a leg that splits into more than `N` shards now fails
   that submit. A corner submit-only retry also requires a matching request
-  digest. A blocking run records `dispatch_request_sha256` so a retry can
+  digest, or one that differs only in `batch` settings. A blocking run records `dispatch_request_sha256` so a retry can
   recover its job IDs after an attach or a resume with the same settings.
   When model staging is enabled, a retry also verifies the original staged
   inputs for each recorded shard before submitting or launching any job.

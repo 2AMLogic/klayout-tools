@@ -123,9 +123,10 @@ DISPATCH_DIGEST_FIELD = "dispatch_request_sha256"
 
 
 def retained_identity(stored: dict[str, Any]) -> dict[str, Any]:
-    """Read the job location and request identity from the same map as its rows.
-    Keep legacy digests verbatim. Missing fields must be verified before a
-    caller can add them to a rewritten map."""
+    """Read the job location and request identity from the same map as its rows,
+    so ``--attach`` and ``--resume`` rewrites keep them (#9983). Legacy digests
+    stay verbatim; ``pdk_requirement`` says how the jobs were submitted (#10900).
+    Missing fields must be verified before a caller adds them to the map."""
     fields = (
         "jobs_prefix",
         "region",
@@ -133,6 +134,7 @@ def retained_identity(stored: dict[str, Any]) -> dict[str, Any]:
         "bucket_sha256",
         "request_sha256",
         "request_sections",
+        "pdk_requirement",
         DISPATCH_DIGEST_FIELD,
     )
     return {key: stored[key] for key in fields if key in stored}

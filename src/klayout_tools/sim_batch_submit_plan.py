@@ -26,11 +26,9 @@ from .sim_batch_shards import (
     SUBMIT_ONLY_UNSUPPORTED_CODE,
     ShardFingerprint,
     _canonical_sha256,
-    corner_request_sha256,
     refuse_capped_submit,
     resolve_fingerprint,
     shard_map_mismatch,
-    shard_map_request_fields,
 )
 from .sim_batch_verified_input import VerifiedBatchInput
 from .sim_corner_point import CornerPoint
@@ -151,49 +149,34 @@ def verify_corner_location(
         )
 
 
-def open_corner_manifest(
-    artifacts_dir: str,
-    fingerprint: str | None,
-    hosts: int,
-    config: sim_batch.BatchConfig,
+def verify_recorded_jobs(
+    manifest: sim_batch._ShardManifest,
     request: dict[str, Any],
+    config: sim_batch.BatchConfig,
+    identity: dict[str, Any],
     *,
-    resume: bool,
-    operation: str,
+    submit_only: bool,
+    attach: bool,
     runner: remote_transport.CommandRunner | None = None,
-) -> sim_batch._ShardManifest | None:
-    """Initialize a fresh map or verify the identity accompanying the loaded rows;
-    ``None`` when the request has no fingerprint to key a map by."""
-    if fingerprint is None:
-        return None
-    submit = operation == "--submit-only"
-    location = job_location(config)
-    dispatch_digest = sim_batch_shard_map.DISPATCH_DIGEST_FIELD
-    identity = (
-        shard_map_request_fields(request)
-        if submit
-        else {dispatch_digest: corner_request_sha256(request)}
-    )
-    manifest = sim_batch._ShardManifest.open(
-        artifacts_dir,
-        fingerprint,
-        hosts,
-        resume=resume,
-        location={**location, **identity},
-        submit_only=submit,
-    )
-    if not resume:
-        return manifest
+) -> None:
+    """Verify the identity accompanying a resumed map's loaded rows before any
+    of its jobs is reused, then record where they were found."""
+    operation = "--submit-only" if submit_only else "--attach" if attach else "--resume"
     stored = manifest._location
-    mismatch = shard_map_mismatch(stored, request, require_digest=submit)
-    if mismatch is not None:
+    mismatch = shard_map_mismatch(stored, request, require_digest=submit_only)
+    # The map's reader already refused a submit whose recorded digest differs in
+    # more than batch settings (issue #10900); an attach or resume has no such
+    # allowance, and a submit needs some digest to compare.
+    if mismatch is not None and (
+        not submit_only or stored.get("request_sha256") is None
+    ):
         raise SimError(
             f"{operation}: shard map {manifest.path}: {mismatch}. "
             "Use the original request to collect with --attach or finish with "
             "--resume, or use a distinct -o directory for this request",
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         )
-    if submit:
+    if submit_only:
         refuse_capped_submit(manifest.hosts, config.max_concurrent_jobs, "a request")
     verify_corner_location(
         manifest.path,
@@ -203,16 +186,17 @@ def open_corner_manifest(
         operation,
         runner,
     )
-    stored.update(location)
-    if submit and stored.get("request_sha256") is None:
-        stored.update(identity)  # verified via the blocking dispatch digest
+    stored.update(job_location(config))
+    dispatch_digest = sim_batch_shard_map.DISPATCH_DIGEST_FIELD
+    if submit_only and (mismatch is not None or stored.get("request_sha256") is None):
+        # A batch-only change, or jobs verified by the blocking dispatch digest.
+        stored.update(identity)
     elif (
         operation == "--resume"
         and stored.get(dispatch_digest) != identity[dispatch_digest]
     ):
         # A replacement can use different settings from jobs the resume kept.
         stored.pop(dispatch_digest, None)
-    return manifest
 
 
 def open_submit_manifest(
@@ -230,21 +214,20 @@ def open_submit_manifest(
     )
     if hosts is None and not recorded:
         return None
-    fingerprint = resolve_fingerprint(shard_fingerprint)
-    if artifacts_dir is None or fingerprint is None:
+    if artifacts_dir is None or resolve_fingerprint(shard_fingerprint) is None:
         raise SimError(
             "--submit-only on a sharded request needs an artifacts dir and a "
             "request fingerprint to write the shard map",
             code=SUBMIT_ONLY_UNSUPPORTED_CODE,
         )
-    return open_corner_manifest(
+    return sim_batch.open_shard_manifest(
         artifacts_dir,
-        fingerprint,
+        shard_fingerprint,
         hosts or 1,
-        config,
-        request,
         resume=True,
-        operation="--submit-only",
+        config=config,
+        request=request,
+        submit_only=True,
         runner=runner,
     )
 

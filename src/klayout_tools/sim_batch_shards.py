@@ -8,13 +8,19 @@ import os
 from collections.abc import Callable
 from typing import Any
 
-from . import _batch_common, sim_batch, sim_batch_shard_map
+from . import (
+    _batch_common,
+    sim_batch,
+    sim_batch_shard_fingerprint,
+    sim_batch_shard_map,
+)
 from ._broken_pipe import print_diagnostic
 from .sim_batch_launch_seen import observed_state, record_observed_launch
 from .sim_batch_request_identity import (  # noqa: F401 - partly re-exported
     _canonical_sha256,
     corner_request_sha256,
     differing_request_fields,
+    dispatched_request_sha256,
     legacy_request_sha256,
     receipt_request_sha256,
     request_section_digests,
@@ -23,6 +29,7 @@ from .sim_batch_request_identity import (  # noqa: F401 - partly re-exported
     shard_map_request_fields,
     without_submission_only,
 )
+from .sim_batch_shard_fingerprint import mismatch_error
 from .sim_errors import SimError
 
 #: ``error.code`` of a ``--submit-only`` whose effective concurrency cap is
@@ -91,10 +98,9 @@ def shard_map_mismatch(
     recorded = document.get("request_sha256")
     current = corner_request_sha256(request)
     if recorded is None:
-        if (
-            require_digest
-            and document.get(sim_batch_shard_map.DISPATCH_DIGEST_FIELD) != current
-        ):
+        if require_digest and document.get(
+            sim_batch_shard_map.DISPATCH_DIGEST_FIELD
+        ) != dispatched_request_sha256(request):
             return "cannot verify that the jobs match (no matching request digest)"
         return None
     if recorded in (current, legacy_request_sha256(request)):
@@ -158,28 +164,6 @@ def shard_scoped_points(resolved: Any, attach_job_id: str | None) -> list[Any]:
     return points if shard is None else shard
 
 
-def mismatch_error(
-    path: str, stored: dict[str, Any], fingerprint: str, submit_only: bool
-) -> Exception:
-    """Refusal for a shard map written for a different request. Issue #4979:
-    a ``--submit-only`` caller passed no ``--resume``, so name what they ran
-    and keep the first request's map (and its ``--attach`` path) intact."""
-    difference = sim_batch._manifest_difference(stored["fingerprint"], fingerprint)
-    if submit_only:
-        message = (
-            f"--submit-only: shard map {path} belongs to a different request "
-            f"({difference}); use a distinct -o directory for this request, or "
-            "finish/attach the first one (deleting the map would lose its "
-            "--attach path)"
-        )
-    else:
-        message = (
-            f"--resume: shard map {path} was written for a different request "
-            f"({difference}); delete it or drop --resume"
-        )
-    return SimError(message, code=sim_batch.BATCH_SHARD_MANIFEST_CODE)
-
-
 def refuse_capped_submit(shard_count: int, cap: int | None, subject: str) -> None:
     """Refuse a ``--submit-only`` whose effective ``batch.max_concurrent_jobs``
     is below the ``shard_count`` jobs it would launch; ``subject`` names what
@@ -203,38 +187,6 @@ def refuse_capped_submit(shard_count: int, cap: int | None, subject: str) -> Non
         f"{shard_count}, unset it, or run without --submit-only",
         code=SUBMIT_ONLY_CONCURRENCY_CAP_CODE,
     )
-
-
-def read_shard_manifest(
-    path: str, fingerprint: str, submit_only: bool
-) -> tuple[dict[str, Any], int, dict[str, dict[str, Any]]]:
-    """Read active dispatch slots and validate identity before reusing any job."""
-    try:
-        with open(path, encoding="utf-8") as handle:
-            data = json.load(handle)
-        stored_hosts = int(data["hosts"])
-        entries = sim_batch_shard_map.active_entries(data, stored_hosts)
-        shards = {str(int(entry["index"])): entry for entry in entries}
-        if len(shards) != len(entries):
-            raise ValueError("duplicate shard index")
-        if len({entry["job_id"] for entry in entries}) != len(entries):
-            raise ValueError("duplicate shard job id")
-        stored_fingerprint = data["fingerprint"]
-        if data.get("schema_version") != 1:
-            raise ValueError("unsupported schema_version")
-        for entry in shards.values():
-            str(entry["units_sha256"])
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise SimError(
-            f"--resume: shard map {path} is unreadable ({exc}); delete it "
-            "or drop --resume (resuming would otherwise re-submit shards "
-            "that may already have finished)",
-            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
-        ) from exc
-    # Issue #4821: ``hosts`` is not identity; resume re-splits remaining units.
-    if stored_fingerprint != fingerprint:
-        raise mismatch_error(path, data, fingerprint, submit_only)
-    return data, stored_hosts, shards
 
 
 def check_shard_map_filename(manifest_path: str) -> None:
@@ -410,17 +362,19 @@ def attach_batch_shards(
     """``--attach <shard map>`` (issue #4620): wait for every shard a
     sharded ``--submit-only`` recorded and merge them exactly as the blocking
     sharded run does. The map must belong to this request (digest and
-    fingerprint); a shard whose job is gone is reported lost, never
-    resubmitted."""
+    fingerprint; only the PDK requirement changing is tolerated, issue
+    #10900); a shard whose job is gone is reported lost, never resubmitted."""
     check_shard_map_filename(manifest_path)
     try:
         with open(manifest_path, encoding="utf-8") as handle:
             document = json.load(handle)
         hosts = int(document["hosts"])
-        fingerprint = str(document["fingerprint"])
+        stored = str(document["fingerprint"])
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise SimError(
-            f"--attach: shard map {manifest_path} is unreadable ({exc})",
+            sim_batch_shard_fingerprint.unreadable_message(
+                manifest_path, exc, attach=True
+            ),
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         ) from exc
     mismatch = shard_map_mismatch(document, request)
@@ -431,6 +385,9 @@ def attach_batch_shards(
             "were submitted from",
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         )
+    fingerprint = sim_batch_shard_fingerprint.attach_fingerprint(
+        manifest_path, document, request, shard_fingerprint
+    )
     try:
         return sim_batch._run_batch_fleet(
             corner_points=corner_points,
@@ -444,7 +401,7 @@ def attach_batch_shards(
             measurements_spec=measurements_spec,
             request_dir=request_dir,
             config=config,
-            shard_fingerprint=resolve_fingerprint(shard_fingerprint) or fingerprint,
+            shard_fingerprint=fingerprint or stored,
             resume=True,
             attach_only=True,
             collect_partial=collect_partial,

@@ -46,6 +46,26 @@ def corner_request_sha256(request: dict[str, Any]) -> str:
 
 receipt_request_sha256 = corner_request_sha256
 
+
+def dispatched_request_sha256(request: dict[str, Any]) -> str:
+    """What a blocking run records as ``dispatch_request_sha256``:
+    :func:`corner_request_sha256` without ``models.pdk_expect`` and
+    ``options.require_pdk_match``. Those select the PDK requirement, which the
+    resume fingerprint already keys (issue #10900), so a retry that drops an
+    equivalent pin still names the same jobs."""
+    kept = dict(request)
+    for section, field in (
+        ("models", "pdk_expect"),
+        ("options", "require_pdk_match"),
+    ):
+        block = kept.get(section)
+        if isinstance(block, dict):
+            kept[section] = {k: v for k, v in block.items() if k != field}
+            if not kept[section]:
+                del kept[section]
+    return corner_request_sha256(kept)
+
+
 #: Request fields that decide where a corner runs, for how long and what is
 #: kept afterwards, never what it measures. A resume may change them (raise a
 #: timeout, ask for another instance) and still reuse finished corners.
