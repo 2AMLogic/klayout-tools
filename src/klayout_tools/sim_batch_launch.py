@@ -172,13 +172,14 @@ class RefusalWait:
         on_phase: Callable[[str], None],
         run: remote_transport.CommandRunner,
         sleep: Callable[[float], None],
+        abort: Callable[[], None] | None = None,
     ) -> None:
         self._budget_s = config.capacity_wait_s
         self._monotonic = monotonic
         self._on_phase = on_phase
         self._started = monotonic()
         self._unconfirmed = 0
-        self._headroom = HeadroomWait(config, run, sleep, monotonic)
+        self._headroom = HeadroomWait(config, run, sleep, monotonic, abort)
 
     def remaining_s(self, exc: BatchError, attempts: int) -> float:
         """The budget left to sleep in before launching the same job again.
@@ -211,12 +212,14 @@ class RefusalWait:
             recovery_hint=hint,
         ) from exc
 
-    def backoff(self, exc: BatchError, delay: float) -> None:
+    def backoff(self, exc: BatchError, delay: float) -> float:
         """Sleep ``delay`` before the next launch of the same job, or less:
         after a refusal for the shared vCPU budget that names its hold, the
         sleep ends once a reading of the fleet's headroom leaves room for it
-        (:class:`~klayout_tools.sim_batch_headroom.HeadroomWait`, #11399)."""
-        self._headroom.backoff(exc, delay)
+        (:class:`~klayout_tools.sim_batch_headroom.HeadroomWait`, #11399).
+        Returns the seconds slept; ``abort`` raises instead once the client
+        was interrupted, so no launch follows."""
+        return self._headroom.backoff(exc, delay)
 
 
 # --------------------------------------------------------------------------- #

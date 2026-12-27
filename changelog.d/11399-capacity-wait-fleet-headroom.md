@@ -12,9 +12,11 @@
   15 s -- and launches the same job as soon as a reading reports
   `vcpu_headroom` at least that hold (the figure `--list-jobs` prints). A
   reading takes no reservation and launches nothing; while it reports no
-  room the launches come at the backoff's end as before, so no launch is
-  tried later than without the readings and the wait still ends within its
-  budget. A null `vcpu_headroom`, a status command that fails, times out or
+  room the launches come at the backoff's end as before. A reading is part
+  of the backoff, not added to it (the status command is given only what is
+  left of it, and `capacity_wait.waited_s` still counts sleep alone), so the
+  wait still ends within its budget, and a client interrupted during a
+  reading launches nothing afterwards. A null `vcpu_headroom`, a status command that fails, times out or
   is unsupported, and a refusal worded without the figures each leave the
   wait on the timer (a status failure never ends it); every other refusal
   (`spot_pools`, `instance_cap`, `profile_vcpu_slice`, `unidentified`)

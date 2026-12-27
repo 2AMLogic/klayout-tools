@@ -7,7 +7,9 @@ job asleep in a backoff was seldom asking when the fleet's shared vCPU budget
 freed a reservation. After a refusal for that budget the wait now reads
 ``batch-fleet-provision.sh status --json`` between the sleeps it would have
 slept whole, and launches as soon as a reading leaves room for the hold the
-refusal named. Fakes come from ``test_sim_batch`` (the runner and the clock).
+refusal named. Fakes come from ``test_sim_batch`` (the runner and the clock);
+the readings the launches of one process share are tested in
+``test_sim_batch_headroom_readings``.
 """
 
 from __future__ import annotations
@@ -16,8 +18,7 @@ import json
 import subprocess
 import threading
 from collections import Counter
-from concurrent.futures import Future, ThreadPoolExecutor
-from concurrent.futures import TimeoutError as FutureTimeout
+from functools import partial
 from itertools import pairwise
 
 import pytest
@@ -112,7 +113,8 @@ class _Fleet(_FakeRunner):
     itself, a ``CompletedProcess`` goes back as is and an exception is
     raised. ``launches`` counts paid launches by job and ``reads`` status
     reads; with a ``clock``, ``launched_at`` and ``read_at`` are when each
-    command started and a status read takes ``read_takes`` of its time.
+    command started and a status read takes ``read_takes`` of its time, or
+    times out once it has taken the timeout it was given (``timeouts``).
     """
 
     def __init__(
@@ -134,6 +136,7 @@ class _Fleet(_FakeRunner):
         self.reads = 0
         self.launched_at: list[float] = []
         self.read_at: list[float] = []
+        self.timeouts: list[float] = []
 
     def _at(self, log: list[float]) -> None:
         if self.clock is not None:
@@ -154,8 +157,11 @@ class _Fleet(_FakeRunner):
         assert argv[1:3] == ["status", "--json"], argv
         self.reads += 1
         self._at(self.read_at)
+        self.timeouts.append(timeout_s)
         if self.clock is not None:
-            self.clock.now += self.read_takes
+            self.clock.now += min(self.read_takes, timeout_s)
+            if self.read_takes > timeout_s:
+                raise subprocess.TimeoutExpired(argv, timeout_s)
         answer = self.answers[min(self.reads, len(self.answers)) - 1]
         if isinstance(answer, BaseException):
             raise answer
@@ -182,15 +188,6 @@ def _exhausted(tmp_path, fleet, clock, budget: float) -> sb.BatchError:
     with pytest.raises(sb.BatchError) as excinfo:
         _launch(tmp_path, fleet, clock, budget)
     return excinfo.value
-
-
-def _fits(run, clock, *, hold=HOLD, tmp_path=None, readings=None, **config):
-    """``HeadroomReadings.fits`` for a launch holding ``hold`` vCPU, on a
-    fresh set of readings unless ``readings`` is given."""
-    readings = readings if readings is not None else HeadroomReadings()
-    return readings.fits(
-        _config(tmp_path, image_profile="sim", **config), run, clock.monotonic, hold
-    )
 
 
 def test_the_shared_budget_refusal_names_its_hold():
@@ -306,17 +303,92 @@ def test_the_wait_ends_within_the_budget_however_often_the_room_fits(tmp_path):
     )
 
 
-def test_a_read_that_outlasts_the_backoff_ends_the_wait_at_once(tmp_path):
+@pytest.mark.parametrize(
+    ("budget", "launched_at", "read_timeout"),
+    [
+        (65.0, [0.0, 30.0, 65.0], 5.0),
+        (100.0, [0.0, 30.0, 90.0, 100.0], 30.0),
+    ],
+    ids=["budget-end", "backoff-end"],
+)
+def test_a_slow_read_is_cut_off_at_the_scheduled_retry(
+    tmp_path, budget, launched_at, read_timeout
+):
     clock = _FakeClock()
-    # The read at 60 s takes 40 s: past the backoff's end at 90 s and up to
-    # the budget, so nothing more is slept before the launch.
-    fleet = _Fleet(clock, refused=10, status=[HOLD - 1], read_takes=40.0)
-    error = _exhausted(tmp_path, fleet, clock, 100.0)
+    # The status command would take far longer than what is left.
+    fleet = _Fleet(clock, refused=10, status=[HOLD], read_takes=500.0)
+    error = _exhausted(tmp_path, fleet, clock, budget)
 
-    assert fleet.read_at == [60.0]
-    assert clock.sleeps == [30.0, 30.0]
-    assert fleet.launched_at == [0.0, 30.0, 100.0]
-    assert "exhausted after 3 launch attempt(s)" in str(error)
+    # The launches of the timer alone, and the budget is not overrun.
+    assert fleet.launched_at == launched_at
+    assert fleet.timeouts == [read_timeout]
+    assert clock.now == budget
+    assert f"exhausted after {len(launched_at)} launch attempt(s)" in str(error)
+
+
+def test_a_read_is_given_no_longer_than_the_command_s_own_timeout(tmp_path):
+    clock = _FakeClock()
+    fleet = _Fleet(clock, refused=4, status=[0])
+    _launch(tmp_path, fleet, clock, 600.0)
+
+    # The backoffs longer than the floor end at 90, 210 and 450 s: each read
+    # gets what is left of its own, and never more than the 90 s every status
+    # read is allowed.
+    ends = (90.0, 210.0, 450.0)
+    assert fleet.timeouts == [
+        min(90.0, next(end for end in ends if end > at) - at) for at in fleet.read_at
+    ]
+    assert fleet.timeouts[0] == 30.0 and max(fleet.timeouts) == 90.0
+
+
+def test_the_time_reads_take_is_no_part_of_the_wait_reported(tmp_path):
+    clock = _FakeClock()
+    fleet = _Fleet(clock, refused=2, status=[HOLD], read_takes=7.0)
+    observed = _launch(tmp_path, fleet, clock, 600.0)
+
+    assert fleet.launched_at == [0.0, 30.0, 67.0]
+    assert observed == CapacityWaitObserved(waited_s=60.0, attempts=2, allocated=True)
+
+
+def test_the_time_reads_take_is_part_of_the_backoff(tmp_path):
+    clock = _FakeClock()
+    fleet = _Fleet(clock, refused=2, status=[0], read_takes=5.0)
+    observed = _launch(tmp_path, fleet, clock, 600.0)
+
+    # The third launch is on schedule; 10 of the 90 s went in two reads.
+    assert fleet.launched_at == [0.0, 30.0, 90.0]
+    assert clock.sleeps == [30.0, FLOOR, POLL, 5.0]
+    assert observed == CapacityWaitObserved(waited_s=80.0, attempts=2, allocated=True)
+
+
+@pytest.mark.parametrize(
+    ("headroom", "read_takes"),
+    [(HOLD, 0.0), (0, 30.0)],
+    ids=["fits", "late-and-does-not"],
+)
+def test_an_interrupt_during_a_read_leaves_the_job_unlaunched(
+    tmp_path, headroom, read_takes
+):
+    clock, abort = _FakeClock(), threading.Event()
+    fleet = _Fleet(clock, refused=2, status=[headroom], read_takes=read_takes)
+
+    def run(argv, timeout_s):
+        if argv[1:3] == ["status", "--json"]:
+            abort.set()
+        return fleet(argv, timeout_s)
+
+    with pytest.raises(sb.BatchClientInterrupted):
+        sb.launch_job(
+            _config(tmp_path, capacity_wait_s=600.0, image_profile="sim"),
+            "job-1",
+            runner=run,
+            sleep=clock.sleep,
+            monotonic=clock.monotonic,
+            jitter=lambda: 1.0,
+            abort=partial(sb._client_interrupted, abort),
+        )
+
+    assert fleet.launched_at == [0.0, 30.0] and fleet.reads == 1
 
 
 def test_a_fitting_headroom_with_persistent_refusals_is_no_tight_loop(tmp_path):
@@ -357,120 +429,6 @@ def test_a_shared_budget_refusal_without_figures_waits_on_the_timer(tmp_path):
     assert observed == CapacityWaitObserved(waited_s=210.0, attempts=3, allocated=True)
 
 
-def test_a_reading_is_taken_once_an_interval_and_spent_by_the_launch_it_fits(
-    tmp_path,
-):
-    clock = _FakeClock()
-    fleet = _Fleet(refused=10, status=[HOLD])
-    readings = HeadroomReadings()
-
-    assert _fits(fleet, clock, tmp_path=tmp_path, readings=readings) is True
-    # The same reading, still fresh: the room it announced is spent.
-    clock.sleep(POLL - 1)
-    assert _fits(fleet, clock, tmp_path=tmp_path, readings=readings) is False
-    # Stale now: read again.
-    clock.sleep(1)
-    assert _fits(fleet, clock, tmp_path=tmp_path, readings=readings) is True
-    assert fleet.reads == 2 and fleet.launches == {}
-
-
-def test_a_reading_with_room_for_two_launches_both(tmp_path):
-    clock = _FakeClock()
-    fleet = _Fleet(refused=10, status=[2 * HOLD])
-    readings = HeadroomReadings()
-
-    assert _fits(fleet, clock, tmp_path=tmp_path, readings=readings) is True
-    assert _fits(fleet, clock, tmp_path=tmp_path, readings=readings) is True
-    assert _fits(fleet, clock, tmp_path=tmp_path, readings=readings) is False
-    assert fleet.reads == 1
-
-
-def test_a_waiter_finding_a_read_in_progress_takes_its_result(tmp_path):
-    fleet = _Fleet(refused=10, status=[HOLD])
-    entered, release = threading.Event(), threading.Event()
-
-    def held(argv, timeout_s):
-        """The fleet, with its status command held until ``release``."""
-        if argv[1:3] == ["status", "--json"]:
-            entered.set()
-            assert release.wait(10), "the reading was never released"
-        return fleet(argv, timeout_s)
-
-    readings = HeadroomReadings()
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        reader = pool.submit(
-            _fits, held, _FakeClock(), tmp_path=tmp_path, readings=readings
-        )
-        assert entered.wait(10), "the reading never began"
-        waiter = pool.submit(
-            _fits, held, _FakeClock(), tmp_path=tmp_path, readings=readings
-        )
-        try:
-            assert _still_running(waiter)
-        finally:
-            release.set()
-        assert reader.result(timeout=10) is True
-        # The reading the waiter waited for was spent by the launch that
-        # took it; the waiter polls again after its slice.
-        assert waiter.result(timeout=10) is False
-    assert fleet.reads == 1
-
-
-def _still_running(future: Future) -> bool:
-    try:
-        future.result(timeout=0.2)
-    except FutureTimeout:
-        return True
-    return False
-
-
-def test_a_read_that_raises_leaves_no_waiter_stuck(tmp_path):
-    fleet = _Fleet(refused=10, status=[KeyboardInterrupt(), HOLD])
-    readings = HeadroomReadings()
-
-    with pytest.raises(KeyboardInterrupt):
-        _fits(fleet, _FakeClock(), tmp_path=tmp_path, readings=readings)
-    assert _fits(fleet, _FakeClock(), tmp_path=tmp_path, readings=readings) is True
-    assert fleet.reads == 2
-
-
-def test_readings_of_one_fleet_are_never_served_to_another(tmp_path):
-    fleet = _Fleet(refused=10, status=[HOLD])
-    clock, readings = _FakeClock(), HeadroomReadings()
-
-    assert _fits(fleet, clock, tmp_path=tmp_path, readings=readings) is True
-    assert (
-        _fits(fleet, clock, tmp_path=tmp_path, readings=readings, profile="other")
-        is True
-    )
-    assert fleet.reads == 2
-
-
-def test_one_opening_launches_one_of_two_waiters(tmp_path):
-    """Two jobs refused together for the shared budget: the reading that
-    finds the room launches one of them, and the other keeps its schedule."""
-    fleet = _Fleet(refused=2, status=[HOLD, 0])
-    clocks = {job: _FakeClock() for job in ("job-a", "job-b")}
-
-    def launch(job):
-        try:
-            return _launch(tmp_path, fleet, clocks[job], 600.0, job=job)
-        except sb.BatchError as exc:  # pragma: no cover - the launch must succeed
-            return exc
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        results = dict(zip(clocks, pool.map(launch, clocks), strict=True))
-    # One job launched at its floor (30 s + 30 s of sleep); the other waited
-    # for the next reading, found the room gone, and launched on schedule.
-    assert sorted(len(clock.sleeps) for clock in clocks.values()) == [2, 4]
-    assert fleet.launches == {"job-a": 3, "job-b": 3}
-    assert sorted(results.values(), key=lambda r: r.waited_s) == [
-        CapacityWaitObserved(waited_s=60.0, attempts=2, allocated=True),
-        CapacityWaitObserved(waited_s=90.0, attempts=2, allocated=True),
-    ]
-    assert fleet.reads == 2
-
-
 @pytest.mark.parametrize("delay", [FLOOR, FLOOR - 1, 0.0])
 def test_a_backoff_no_longer_than_the_floor_is_slept_whole(tmp_path, delay):
     clock = _FakeClock()
@@ -480,7 +438,7 @@ def test_a_backoff_no_longer_than_the_floor_is_slept_whole(tmp_path, delay):
         fleet,
         clock.sleep,
         clock.monotonic,
-        HeadroomReadings(),
+        readings=HeadroomReadings(),
     )
 
     wait.backoff(_refused(), delay)

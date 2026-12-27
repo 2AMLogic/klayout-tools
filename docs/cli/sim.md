@@ -2878,9 +2878,13 @@ made. Things worth knowing:
   the rest of the sleep and launches the same job as soon as a reading
   reports `vcpu_headroom` at least that hold -- the figure `--list-jobs`
   prints. A reading takes no reservation and launches nothing. While it
-  reports no room the launches come at the backoff's end as before, so no
-  launch is tried later than without the readings, and the wait still ends
-  within `capacity_wait_s`. A fleet that sets no budget or reports no
+  reports no room the launches come at the backoff's end as before, and the
+  wait still ends within `capacity_wait_s`: a reading is part of the backoff,
+  not added to it. The status command is given only what is left of the
+  backoff (90 s at most; like every command it first queues for one of the
+  process's subprocess slots), and a launch waiting on another's reading
+  stops waiting at its own backoff's end. A client interrupted during a
+  reading launches nothing afterwards. A fleet that sets no budget or reports no
   reservations (a null `vcpu_headroom`), a status command that fails, times
   out or prints something else, and a refusal worded without the figures
   each leave the wait on the timer alone: a status failure never ends it.
@@ -2892,8 +2896,9 @@ made. Things worth knowing:
   brought forward that the fleet refuses anyway (the room was taken in
   between) is not made again sooner than the 30 s floor, so a figure that
   keeps fitting cannot make a tight launch loop. The `capacity_wait` fields
-  count a launch brought forward like any other attempt (`attempts`,
-  `waited_s`); nothing new is printed for it.
+  count a launch brought forward like any other: `attempts` counts it, and
+  `waited_s` counts the sleeps before it, not the time the readings took.
+  Nothing new is printed for it.
 - **The budget is per `launch` call for a single job, and per shard or per
   run for a sharded one** ([#4018](https://github.com/2AMLogic/klayout-tools/issues/4018),
   [#8558](https://github.com/2AMLogic/klayout-tools/issues/8558)). Which one
