@@ -9,7 +9,9 @@ at its ``file-size-baseline.json`` ceiling, so this feature's additions land
 here and ``post_route_sta`` keeps only call-site changes (with
 :func:`_worst_path_lines` moved here unchanged and re-imported under the same
 name, so ``post_route_sta._worst_path_lines`` references keep working).
-``post_route_sta`` re-imports every name it uses.
+``post_route_sta`` re-imports every name it uses. The ``-fields`` columns of
+issue #11198 (``fanout`` / ``cap_pf`` / ``slew_ns``) and the session's unit
+scales are read in :mod:`klayout_tools.post_route_sta_stage_fields`.
 
 The engine mechanism, verified live (OpenROAD 26Q3-1510, 2026-11-16): the
 worst-path block (:func:`_worst_path_lines`) and the stage query below both
@@ -38,6 +40,14 @@ from .post_route_sta_path_groups import (
     _WORST_PATHS_END,
 )
 from .post_route_sta_register_nets import note_path_pins
+from .post_route_sta_stage_fields import (
+    STAGE_FIELDS,
+    _column_ends,
+    _row_fields,
+    _stage_fields,
+    parse_stage_units,
+    units_lines,
+)
 
 #: Issue #5783: brackets the per-side worst-path stage reports
 #: (:func:`_worst_path_stage_lines`), emitted only when the request set
@@ -50,49 +60,6 @@ _PATH_STAGES_END = "===KLT_STA_PATH_STAGES_END==="
 #: Tab-delimited row bracketing one side's ``report_checks`` output inside
 #: the stage block: ``PATH_STAGES\t<max|min>\tBEGIN`` / ``...\tEND``.
 _PATH_STAGES_ROW = "PATH_STAGES"
-
-#: Issue #11198: the row every stage block opens with, the engine's own
-#: unit scales (``::sta::unit_scale``, Farads and seconds) as the two
-#: strings that command printed, empty when it is unavailable:
-#: ``UNITS\t<capacitance_scale_F>\t<time_scale_s>``.
-STAGE_UNITS_ROW = "UNITS"
-
-#: The ``-fields`` every stage query asks ``report_checks`` for (issue
-#: #11198): the three extra leading columns ``fanout``, ``capacitance`` and
-#: ``slew``. Blank on rows they do not apply to; a blank column is ``null``.
-STAGE_FIELDS = "fanout capacitance slew"
-
-
-def units_lines() -> list[str]:
-    """The ``UNITS`` row with the session's unit scales (issue #11198):
-    ``::sta::unit_scale`` in Farads and seconds, or empty strings when the
-    engine does not expose it -- never a guessed scale."""
-    return [
-        "if {[catch {::sta::unit_scale capacitance} klt_cap_scale]} { "
-        'set klt_cap_scale "" }',
-        "if {[catch {::sta::unit_scale time} klt_time_scale]} { "
-        'set klt_time_scale "" }',
-        'puts "UNITS\\t$klt_cap_scale\\t$klt_time_scale"',
-    ]
-
-
-def parse_stage_units(text: str) -> tuple[float | None, float | None]:
-    """``(capacitance_scale_F, time_scale_s)`` from the first
-    :data:`STAGE_UNITS_ROW` row in ``text``, either ``None`` when absent or
-    blank."""
-    for line in text.splitlines():
-        parts = line.split("\t")
-        if len(parts) == 3 and parts[0] == STAGE_UNITS_ROW:
-            return _scale_or_none(parts[1]), _scale_or_none(parts[2])
-    return None, None
-
-
-def _scale_or_none(text: str) -> float | None:
-    try:
-        value = float(text)
-    except ValueError:
-        return None
-    return value if value > 0 and abs(value) != float("inf") else None
 
 
 def _worst_path_lines() -> list[str]:
@@ -245,14 +212,6 @@ _STAGE_ROW_RE = re.compile(
     r"(?P<pin>\S+)\s+\((?P<cell>[^)]+)\)$"
 )
 
-#: The table's header row: ``[Fanout  Cap  Slew]  Delay  Time  Description``.
-_HEADER_RE = re.compile(
-    r"^\s*(?:(?P<fields>Fanout\s+Cap\s+Slew)\s+)?Delay\s+Time\s+Description\s*$"
-)
-#: Header word -> its width; a numeric column is right-aligned to the end of
-#: its header word (verified live, OpenROAD 26Q3-1510, sky130A and sg13g2).
-_HEADER_WORDS = (("Fanout", 6), ("Cap", 3), ("Slew", 4), ("Delay", 5), ("Time", 4))
-
 #: The table's own arrival/required summary rows; the first match of each
 #: is the table-internal value (``data required time`` repeats in the
 #: closing summary with the same value, and ``data arrival time``'s
@@ -302,70 +261,6 @@ def _parse_path_stage_block(
         if current is not None:
             regions[current].append(line)
     return regions, None
-
-
-def _column_ends(region: list[str]) -> dict[str, int] | None:
-    """``{header word: column end}`` from the table's header row, or
-    ``None`` when the region has none. ``Fanout``/``Cap``/``Slew`` are
-    present only for a ``-fields`` table (issue #11198)."""
-    for line in region:
-        if _HEADER_RE.match(line):
-            return {
-                word: line.index(word) + width
-                for word, width in _HEADER_WORDS
-                if word in line
-            }
-    return None
-
-
-def _row_fields(line: str, ends: dict[str, int] | None) -> dict[str, Any]:
-    """The three ``-fields`` columns of one raw stage row by their header
-    positions (issue #11198): ``{fanout, cap, slew}`` as the engine printed
-    them, each ``None`` where the column is blank or the table has no
-    ``-fields`` header. A slice that is not a clean number is ``None`` too --
-    a column is never guessed."""
-    blank: dict[str, Any] = {"fanout": None, "cap": None, "slew": None}
-    if ends is None or not {"Fanout", "Cap", "Slew"} <= ends.keys():
-        return blank
-    fields: dict[str, Any] = {}
-    for name, start, stop in (
-        ("fanout", 0, ends["Fanout"]),
-        ("cap", ends["Fanout"], ends["Cap"]),
-        ("slew", ends["Cap"], ends["Slew"]),
-    ):
-        text = line[start:stop].strip()
-        try:
-            fields[name] = float(text) if text else None
-        except ValueError:
-            fields[name] = None
-    if fields["fanout"] is not None:
-        fields["fanout"] = int(fields["fanout"])
-    return fields
-
-
-def _stage_fields(
-    fields: dict[str, Any], units: tuple[float | None, float | None]
-) -> dict[str, Any]:
-    """The three stage fields as reported (issue #11198): ``fanout`` is the
-    engine's own count; ``cap_pf`` scales the engine's column, which is in
-    its Liberty's capacitance unit, to pF through the session's unit scale
-    and is ``null`` when that scale is unknown; ``slew_ns`` scales the time
-    column the same way, and without a scale is read as ns exactly as
-    ``incr_ns`` / ``path_ns`` are. A blank column stays ``null``, never 0."""
-    cap_scale, time_scale = units
-    return {
-        "fanout": fields["fanout"],
-        "cap_pf": (
-            round(fields["cap"] * cap_scale / 1e-12, 6)
-            if fields["cap"] is not None and cap_scale is not None
-            else None
-        ),
-        "slew_ns": (
-            round(fields["slew"] * (time_scale or 1e-9) / 1e-9, 6)
-            if fields["slew"] is not None
-            else None
-        ),
-    }
 
 
 def _stage_rows(
