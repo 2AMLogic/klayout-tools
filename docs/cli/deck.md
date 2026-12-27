@@ -363,7 +363,8 @@ The example uses a placeholder hash and shows selected device classes.
   `coverage.unmodeled_rules`; `[]` for a deck that declares none. Sky130
   qualifies the legacy MiM checks `capm.3`–`capm.5` with `(sky130A.lydrc)`
   because their met2/via2 definitions differ from the transcribed met3/via3
-  checks in `sky130A_mr.drc`. For gf180mcu
+  checks in `sky130A_mr.drc`. It also lists the published W11 ESD tap enclosure
+  `hvntm.7`, which neither open KLayout runset checks. For gf180mcu
   this is the thick-MetalTop `MT30.*`, `MT.2b`/`MT.3`/`MT.4` and `MSLOT.*`
   families, plus the Metal1–5 wide-metal `M1.2b`–`M5.2b` and the narrow-line
   end-of-line `CO.6a`/`CO.6b`/`Vn.3c`/`Vn.4b` ids (issue #3968) (the example above is abbreviated; the conditional via side overlap `Vn.3d`/`Vn.4c` is enforced since issue #10348). A clean `klt drc` result covers only the
@@ -481,15 +482,21 @@ uses `sha256:...` for this build's deck hash.
   `null` when the deck publishes none (the `layers` entry is then the raw
   `"<layer>/<datatype>"` string). Additive: `layers` is unchanged, so no
   `schema_version` bump.
-- `marker_blind_layers` (top-level) — `["<layer>/<datatype>", ...]` area-marker
-  layers (sky130: `81/2`, `areaid.ce`) the deck accepts but does **not** model
-  rule-switching for (issue #3815), so a result identical with and without the
-  marker is not mistaken for marker-aware behaviour. Deck-static (not narrowed
-  by `--rule`); `[]` for a deck that declares none. `klt drc` reports the subset
-  present in a stream as `coverage.marker_blind_layers_in_stream`. Additive: no
-  `schema_version` bump.
+- `marker_blind_layers` (top-level) lists area-marker pairs with incomplete
+  rule coverage. In sky130, the five latch-up and ESD markers (`81/6`, `81/7`,
+  `81/8`, `81/14`, `81/19`) affect no curated rule. The core marker
+  `areaid.ce` (`81/2`) limits the ordinary mcon size check (`mcon.width.1`)
+  to contacts outside the core. Other core-specific rules remain unmodeled.
+  The list covers the whole deck even with `--rule` and is empty for a deck
+  that declares none. `klt drc` reports the pairs present in scope in
+  `coverage.marker_blind_layers_in_stream` (issues #3815, #10385).
 - `layer_table` (top-level) — every `{"name", "layer", "datatype"}` the deck
   names, sorted by `(layer, datatype)`; pinned by the report's `content_hash`.
+  sky130 names its latch-up / ESD area markers as the published layer table
+  does (issue #10385): `areaid.sf` 81/6, `areaid.sl` 81/7, `areaid.sr` 81/8,
+  `areaid.ld` 81/14, `areaid.ed` 81/19. Look one up by its numeric pair: the
+  published table also spells the seal-ring row (81/1, not named here)
+  `areaid.sl`.
 - `ambiguous_names` (top-level) — `[{"name", "pairs": [{"layer", "datatype"}]}]`
   for each name the deck gives to more than one pair (those pairs also appear
   individually in `layer_table`); `[]` when every name is unique.

@@ -208,7 +208,9 @@ def test_admitted_resume_replacement_is_mapped_before_upload(tmp_path, monkeypat
     runner, fleet, path = _shard_resume_fixture(tmp_path, monkeypatch)
     fleet()
     old = json.loads(path.read_text())["shards"][1]
-    runner.queue(f"/{old['job_id']}/job.json", fake_completed(returncode=1))
+    runner.queue(
+        f"/{old['job_id']}/job.json", fake_completed(returncode=254, stderr="404")
+    )
     at_upload = []
     submit = sb.submit_job
 
