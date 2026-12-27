@@ -1250,11 +1250,26 @@ a compared circuit, say) still yields `mismatch`, and a run with a
   `schottky` diodes. The exception is `isolbox`: the pinned deck's isolbox class
   turns parallel combination off, so each of its cards counts whatever these
   options say.
+  Two kinds of card also count once at different sizes (issue #11149):
+  - **MOS** (`M` cards): same model, gate and bulk nets, source and drain
+    nets in either order, equal `L` and equal `rfmode`, whatever `W` is.
+    The census reads the mode as the pinned runsets' SPICE reader does. An
+    evaluated `rfmode` of `0.5` or more is on and a lower one is off. An
+    omitted mode is off, except on the RF model names (`rfnmos`, `rfnmoshv`,
+    `rfpmos`, `rfpmoshv`), where it is on. Cards with an unresolved or
+    non-finite mode count separately.
+  - **Taps** (two-node `R` cards whose model contains `tap`, such as `ptap1`
+    and `ntap1`): same model and the same nets *in card order*, whatever
+    `w`/`l` or `A`/`P` are. With `deck_vars.no_parallel_res` set to `true`
+    the deck keeps taps apart, identical ones included, and so does the count.
+
   Set `deck_vars.no_simplify` to `true` and leave `deck_vars.combine_devices`
-  disabled to count each card separately. Series chains, cards that differ
-  in a parameter, generic RF varactors and inductors, and calls the runset
-  cannot convert keep their individual counts. Every other deck counts
-  each card separately.
+  disabled to count each card separately. Series chains, other cards that
+  differ in a parameter (resistors, MIM capacitors, diodes, bipolars),
+  generic RF varactors and inductors, and calls the runset cannot convert keep
+  their individual counts. Every other deck counts each card separately. A
+  per-class count cannot show a card lost from *inside* a folded group; the
+  runset's own device parameter comparison is what covers that.
   `reference_source_subcircuits` counts the subset read as in-scope
   subcircuit calls, using the same upper-cased names. This distinguishes a
   model the pinned SKY130 delegate renames on an X card from a primitive
@@ -4916,6 +4931,8 @@ for tens of minutes with no output, which looks identical to a hang.
   The passes after the last instance -- `abstract_cell_pin_joins` and
   `abstract_cell_tied_pin_check` -- are stages of their own, so the heartbeat
   never shows the full count while they run (issue #11432).
+  For measured sky130 stage times on repeated cells, see the
+  [hierarchical extraction benchmark](extract.md#hierarchical-sky130-extraction-benchmark).
 - **Deadline.** Set `options.compare_timeout_s` to bound the compare. On
   expiry the report is `status: "inconclusive"` with a `compare.timeout`
   entry, and the exit code is 4 (the same as `klt equiv` timeouts). Treat it

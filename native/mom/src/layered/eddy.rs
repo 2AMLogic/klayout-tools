@@ -50,6 +50,18 @@
 //! and `R ~ -j omega mu0 sigma / (4 k^2)` while `k^2 >> omega mu0 sigma`,
 //! the `f^2 sigma` loss law of a closed loop at low frequency.
 //!
+//! ## Endpoints
+//!
+//! Both endpoints must lie in lossless layers: the source is a prescribed
+//! current, and inside a conductor the current is the unknown eddy current
+//! this formulation does not carry. Both entry points
+//! ([`super::LayeredMedium::eddy_greens_function`] and its numerical
+//! reference) reject an endpoint in a layer of positive conductivity with an
+//! error naming it -- the condition `eddy/fill.rs` checks for a mesh before
+//! any call. A point exactly on an interface belongs to the layer above it,
+//! so the surface of a conductive substrate is admissible and the bottom
+//! face of a conductive slab is not.
+//!
 //! ## Reflection coefficients
 //!
 //! Same recursion as the scalar kernel, with `gamma_j` in place of `k` in
@@ -77,6 +89,7 @@ use num_complex::Complex64;
 use super::sommerfeld::{bessel_j0, gl16, J0_FIRST_ZERO};
 use super::{Layer, LayeredMedium};
 
+mod check;
 mod fill;
 
 pub(crate) use fill::attach_sweep;
@@ -170,16 +183,18 @@ impl LayeredMedium {
     /// Zero without a ground plane or a conductive layer; the closed-form
     /// image when every layer is lossless; integrated numerically
     /// otherwise.
+    ///
+    /// An endpoint in a layer of positive conductivity is an error naming
+    /// it, the precondition `fill.rs` checks for a mesh before any call. A
+    /// point exactly on an interface belongs to the layer above it: the
+    /// surface of a conductive substrate is admissible, the bottom face of
+    /// a conductive slab is not.
     pub fn eddy_greens_function(
         &self,
         frequency_hz: f64,
         source: [f64; 3],
         field: [f64; 3],
     ) -> Result<Complex64, String> {
-        self.eddy_check(frequency_hz, source, field)?;
-        if self.ground_z_um.is_none() && self.is_lossless() {
-            return Ok(Complex64::new(0.0, 0.0));
-        }
         if !self.is_lossless() {
             return self.eddy_greens_numerical(
                 &EddyQuadrature::DEFAULT,
@@ -188,10 +203,11 @@ impl LayeredMedium {
                 field,
             );
         }
+        self.eddy_check(frequency_hz, source, field)?;
+        let Some(ground) = self.ground_z_um else {
+            return Ok(Complex64::new(0.0, 0.0));
+        };
         // No dielectric interface reflects a magnetic field: one image.
-        let ground = self
-            .ground_z_um
-            .expect("a lossless stack that reflects has a ground plane");
         let path = (source[2] - ground) + (field[2] - ground);
         let rho = (source[0] - field[0]).hypot(source[1] - field[1]);
         Ok(Complex64::new(-1.0 / rho.hypot(path), 0.0))
@@ -199,7 +215,7 @@ impl LayeredMedium {
 
     /// [`Self::eddy_greens_function`] always integrated on an explicit
     /// quadrature grid -- the reference the closed form and the default
-    /// grid are checked against.
+    /// grid are checked against -- under the same endpoint checks.
     pub(super) fn eddy_greens_numerical(
         &self,
         quadrature: &EddyQuadrature,
@@ -282,34 +298,6 @@ impl LayeredMedium {
         } else {
             Err("non-finite eddy-current kernel -- check the layer stack and frequency".into())
         }
-    }
-
-    /// Errors for a non-positive frequency, non-finite points and points on
-    /// or below the ground plane, as [`Self::greens_function_with`] does.
-    fn eddy_check(
-        &self,
-        frequency_hz: f64,
-        source: [f64; 3],
-        field: [f64; 3],
-    ) -> Result<(), String> {
-        if !(frequency_hz.is_finite() && frequency_hz > 0.0) {
-            return Err(
-                "the eddy-current kernel needs an explicit positive frequency in Hz".to_string(),
-            );
-        }
-        for (label, point) in [("source", source), ("field", field)] {
-            if !point.iter().all(|c| c.is_finite()) {
-                return Err(format!("{label} point must have finite coordinates"));
-            }
-            if let Some(ground) = self.ground_z_um.filter(|&ground| point[2] <= ground) {
-                return Err(format!(
-                    "{label} point at z = {} um lies on or below the ground plane at z = {ground} \
-                     um",
-                    point[2]
-                ));
-            }
-        }
-        Ok(())
     }
 
     /// The waves of the correction: the reflections of `terms`, and what its
