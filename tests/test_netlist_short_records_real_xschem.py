@@ -283,22 +283,29 @@ def test_xschem_agrees_with_the_table(tmp_path, rcfile, monkeypatch, name):
 def test_a_short_record_in_a_subcircuit_sheet_fails_the_run(
     tmp_path, rcfile, monkeypatch, header
 ):
-    _schematic(tmp_path, _CHILD_SYMBOL, "child.sym")
-    child = _schematic(tmp_path, header + _then_resistors(LINE), "child.sch")
+    # Only --symbol-path can locate this child. Its drawing also needs the
+    # layer count from --command to distinguish a rejected layer from a short line.
+    library = tmp_path / "library"
+    library.mkdir()
+    _schematic(library, _CHILD_SYMBOL, "child.sym")
+    records = "L 9999\n" + LINE
+    child = _schematic(library, header + _then_resistors(records), "child.sch")
     top = _schematic(tmp_path, HEADER + "C {child.sym} 0 0 0 0 {name=x1}\n")
     output = tmp_path / "block.spice"
     with monkeypatch.context() as patch:
         _without_the_gate(patch)
-        run_netlist(top, str(tmp_path / "lost.spice"), rcfile=rcfile)
+        run_netlist(
+            top, str(tmp_path / "lost.spice"), rcfile=rcfile, symbol_path=[str(library)]
+        )
     assert [card[:2] for card in _cards(tmp_path / "lost.spice")] == ["R2"]
 
     with pytest.raises(NetlistError) as excinfo:
-        run_netlist(top, str(output), rcfile=rcfile)
+        run_netlist(top, str(output), rcfile=rcfile, symbol_path=[str(library)])
 
     (found,) = excinfo.value.details["short_drawing_records"]
     assert Path(found["schematic"]).samefile(child)
     assert (found["line"], found["record"], found["discarded"]) == (
-        7 if header else 1,
+        8 if header else 2,
         LINE,
         R1,
     )

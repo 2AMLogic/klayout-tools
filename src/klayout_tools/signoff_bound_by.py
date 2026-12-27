@@ -15,8 +15,8 @@ attestation hashes or records -- each reported under the ``lists`` value
 named here -- and nothing else. Item 1: ``sources``, ``derived[].path``.
 Item 2: ``inputs``. Item 8: ``report``, ``citations``, ``external_records``.
 Item 9: ``testbenches``, ``testbenches[].sources``,
-``testbenches[].depends_on``. Item 10: ``hygiene``. And every inventory
-binds itself (``inventory``): attestation hashes its bytes.
+``testbenches[].depends_on``, ``documentation``. Item 10: ``hygiene``. And
+every inventory binds itself (``inventory``): attestation hashes its bytes.
 
 Three things deliberately do not. A pinned Git source (item 1) is read from
 the commit it names, so an edit to the checkout does not drift it. A path
@@ -67,7 +67,7 @@ from ._jsonnum import is_int
 from .env_provenance import find_repo_root
 from .signoff_attest import INVENTORY_KIND, SUPPORTED_INVENTORY_SCHEMA_VERSIONS
 from .signoff_attest_glob import _validated_pattern, is_glob_entry
-from .signoff_attest_presence import ATTEST_VALUES
+from .signoff_attest_presence import accepted_modes
 from .signoff_base import (
     ATTESTABLE_ITEMS,
     CHARACTERIZATION_ITEM,
@@ -121,16 +121,14 @@ def _norm(raw: Any) -> str | None:
     return os.path.normpath(raw).replace(os.sep, "/")
 
 
-def _mode(entry: Mapping[str, Any], modes: bool) -> tuple[str, str | None]:
+def _mode(entry: Mapping[str, Any], modes: Sequence[str]) -> tuple[str, str | None]:
     """``(mode, select)`` of a ``{"path", ...}`` entry: its declared ``attest``
-    where a mode applies (an item 10 ``hygiene`` entry), else ``content`` --
-    elsewhere the file's bytes are the attested property whatever the entry
-    says. An unknown value, which ``--attest`` refuses, reads as ``content``:
-    the mode that treats an edit as drift."""
-    if not modes:
-        return CONTENT, None
+    where its list takes that mode (``modes``, the list's
+    :func:`~.signoff_attest_presence.accepted_modes`), else ``content``. A
+    value the list does not take, which ``--attest`` refuses, reads as
+    ``content``: the mode that treats an edit as drift."""
     mode = entry.get("attest", CONTENT)
-    if mode not in ATTEST_VALUES:
+    if mode not in modes:
         return CONTENT, None
     if mode != YAML:
         return mode, None
@@ -138,7 +136,7 @@ def _mode(entry: Mapping[str, Any], modes: bool) -> tuple[str, str | None]:
     return YAML, select if isinstance(select, str) and select.strip() else None
 
 
-def _member(raw: Any, lists: str, *, modes: bool = False) -> _Entry | None:
+def _member(raw: Any, lists: str, *, modes: Sequence[str] = ()) -> _Entry | None:
     """One path-list member as an entry, or ``None`` when it names no
     working-tree file: a ``{"glob": ...}`` object is a pattern, a pinned Git
     source is read from its commit, and any other shape is not a path."""
@@ -161,7 +159,7 @@ def _member(raw: Any, lists: str, *, modes: bool = False) -> _Entry | None:
     return _Entry(path, lists, mode, select)
 
 
-def _path_list(raw: Any, lists: str, *, modes: bool = False) -> list[_Entry]:
+def _path_list(raw: Any, lists: str, *, modes: Sequence[str] = ()) -> list[_Entry]:
     """A field whose members are literal paths, ``{"path", "attest"}``
     objects or ``{"glob": ...}`` objects. A container that is not a list
     (which ``--attest`` refuses) names nothing."""
@@ -237,11 +235,13 @@ def _entries(item: int, inventory: Mapping[str, Any]) -> list[_Entry]:
             *_strings(get("external_records"), "external_records"),
         ]
     if item == 9:
+        docs = accepted_modes(9, "documentation")
         return [
             *_path_list(get("testbenches"), "testbenches"),
             *_bench_edges(get("testbenches")),
+            *_path_list(get("documentation"), "documentation", modes=docs),
         ]
-    return _path_list(get("hygiene"), "hygiene", modes=True)
+    return _path_list(get("hygiene"), "hygiene", modes=accepted_modes(10, "hygiene"))
 
 
 # --------------------------------------------------------------------------- #
