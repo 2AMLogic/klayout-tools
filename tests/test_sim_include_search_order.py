@@ -310,3 +310,31 @@ def test_sim_staging_docstring_states_the_measured_search_order():
     assert "ngspice 46/47" in doc
     assert "searches sourcepath words in textual depth-first order" in doc
     assert "IncludeSearchPath" in doc
+
+
+@pytest.mark.parametrize("backend", ["batch", "remote"])
+def test_symlinked_model_library_keeps_its_staged_name(tmp_path, backend):
+    """The staged name is the written path's, not the real file's (#10636)."""
+    body = _write(tmp_path, "body.spice", "R1 a b 1k\n")
+    _write(tmp_path, "shared/models.lib", ".lib tt\n.param RVAL=1000\n.endl tt\n")
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib/selected.lib").symlink_to("../shared/models.lib")
+    request = {
+        "netlist": "body.spice",
+        "models": {"lib": "lib/selected.lib"},
+        "corners": {"process": ["tt"]},
+        "options": {"stage_model_inputs": True},
+    }
+
+    job = st.stage_sim_job(
+        request,
+        str(body),
+        request_dir=str(tmp_path),
+        netlist_staged_name="netlist.cir",
+        backend=backend,
+    )
+
+    assert [(f.staged_name, f.source_path) for f in job.model_files] == [
+        ("selected.lib", str(tmp_path / "lib/selected.lib"))
+    ]
+    assert job.request["models"]["lib"] == "selected.lib"

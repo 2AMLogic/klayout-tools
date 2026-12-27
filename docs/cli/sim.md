@@ -260,8 +260,9 @@ this document (and the code) win.
   **The flag does not make every report safe to commit.** On a `local` or
   `local-parallel` single-request report the engine path is the only field it
   rewrites. Other fields keep absolute paths, among them:
-  - `corners[].artifacts.*` (log, deck, rawfile, waveform) when artifacts are
-    kept, by `options.keep_artifacts` or by `--plot`, which forces it.
+  - `corners[].artifacts.*` (log, deck, rawfile, waveform, values) when
+    artifacts are kept, by `options.keep_artifacts` or by `--plot`, which
+    forces it.
     `options.portable_artifacts` rewrites paths inside the deck and log
     files, not these report fields.
   - `environment.netlist_closure_error` and
@@ -1124,6 +1125,101 @@ When a step result needs more than seven significant digits:
 - Build a derived figure that has to resolve a small difference from `expr`
   results, not from cards.
 
+### Values artifact (`artifacts.values`, [#11324](https://github.com/2AMLogic/klayout-tools/issues/11324))
+
+**The bytes of `ngspice.log` / `xyce.log` depend on the runner's `klt`
+version, not only on the circuit and the engine.** 0.10.0 frames every `expr`
+measurement with `klt_expr_begin <name>` / `klt_expr_end` lines
+([#7794](https://github.com/2AMLogic/klayout-tools/issues/7794)); the report
+behind #11324 counted 16 more log lines from 8 `expr` measurements on a
+0.10.0 runner than on 0.9.0 -- same request, ngspice, model library and PDK
+stamp -- while all 256 sampled values stayed identical. A manifest that pins
+a log by sha256 therefore stops reproducing, and once the original object is
+gone verifying, at the next runner upgrade. An engine log is the diagnostic
+read of a run; do not make it the only long-term pinned evidence.
+
+**Pin `values.json` instead.** With `options.keep_artifacts`, every corner
+that has measurements writes `values.json` beside its log and lists it under
+`corners[].artifacts.values` (an additive key like `log` or `deck`). It is
+the corner's measurement table reduced to names and values, taken from the
+graded results and never from the log, so the same values give the same
+bytes however the log was framed:
+
+```json
+{
+  "format": "klt_sim_values",
+  "format_version": 1,
+  "values": {
+    "vddq": 2.5e-06,
+    "vout": 0.5,
+    "vss_q": null
+  }
+}
+```
+
+Format 1 is fixed byte for byte:
+
+- UTF-8 JSON: one object, two-space indent, keys sorted by Unicode code point
+  (so measurements are sorted by name, upper case before lower case), ASCII
+  escapes only, one trailing newline and no other whitespace.
+- `values` maps each measurement's `name`, spelled as the report spells it,
+  to its `value`. A finite number is written exactly as the report writes it
+  (the shortest decimal that reads back as the same double, e.g.
+  `0.09999999999999998`), so no digit the report carries is lost and none is
+  added. `null` marks a measurement with no value. A non-finite float, which
+  strict JSON cannot hold, becomes the report's own token as a string:
+  `"NaN"`, `"Infinity"` or `"-Infinity"`.
+- Nothing else is written: no unit, status or margin, no path, pid,
+  timestamp, runtime, hostname, `klt` or engine version, no banner text.
+- `format_version` changes whenever anything above does, and the bytes under
+  an existing version never change; a reader should refuse a version it does
+  not know.
+
+The artifact is stable only as far as the engine's numbers are. Another
+ngspice build, PDK revision, model library or machine can change a value, and
+the bytes then change with it, as they should. It records what was measured,
+not what it means: `status`, limits and diagnostics stay in the report.
+
+Use the current report's `corners[].artifacts.values` to find the file. A
+kept corner without measurements omits the key. A reused output directory
+may still contain a previous run's `values.json`. When writing fails, the
+corner reports `artifacts.values: null` and a post-grading
+`values_artifact_failed` warning.
+
+Each kept corner needs its own artifact directory, and the directory name is a
+simplified spelling of the `corner_id` (`/` becomes `_`, `.` becomes `p`, `-`
+becomes `n`), so different IDs can share one: process corners `rev.1` and
+`revp1` both give `revp1_…`. A sweep that keeps artifacts
+(`options.keep_artifacts`, or an option that forces it, such as `--plot`) is
+refused before any corner is dispatched when two of its IDs would share a
+directory; the error names both. Rename one.
+
+A later run into the same output directory can overwrite a corner's
+`values.json`. So `--resume`, on any backend, lists a reused corner's saved
+path only while the file is byte for byte the values document of that
+corner's `measurements`. A file that is missing or holds anything else is
+reported as `null`, and is left as it is.
+
+**Reproducing a pinned run.** For a batch run, compare
+`environment.remote.runner_klt_version` with the recorded runner version
+before hashing (use `environment.remote.fleet[].runner_klt_version` for
+shards). Local runs record `provenance.klt_version`. The SSH `remote`
+backend omits the runner version from `environment.remote`. A runner upgrade
+can change log framing. Equal format-1 values files establish that the
+listed measurements agree. Logs may still differ in framing, diagnostics
+or both. If the values files differ, compare the measurement tables and
+consult the logs to investigate.
+
+**Batch and `remote`.** A worker that predates the feature accepts the
+request and omits the `values` key. For a newer batch worker, a blocking
+collection, `--attach` or a `--resume` harvest lists the local copy only
+when that job's collection installed the file. If collection skips
+retention or the file is missing, the reported path is `null`, even if an
+earlier job left a file at the same location. A unit recovered from its
+completion record after a whole-job timeout brings its hash-verified
+`values.json` with it when artifacts are kept. The SSH `remote` backend
+pulls the worker's artifact tree and rewrites the path to the local copy.
+
 ## Xyce engine
 
 `engine: "xyce"` runs the same corner matrix through Sandia's
@@ -1863,7 +1959,7 @@ same on `local` and `batch`. An include that cannot be found yields a
 `missing_include` diagnostic naming the file, not only per-measurement
 "no value" errors.
 
-**A nested relative include follows ngspice's search order** ([#10229](https://github.com/2AMLogic/klayout-tools/issues/10229)).
+<a id="nested-include-search-order"></a>**A nested relative include follows ngspice's search order** ([#10229](https://github.com/2AMLogic/klayout-tools/issues/10229)).
 ngspice searches its working directory and then its `sourcepath` in read order.
 Each file contributes its directory as ngspice reads it. With ordinary names,
 a copy beside the netlist or in an earlier sibling's directory wins over a
@@ -1886,6 +1982,17 @@ includes. The off-host stager, relocated deck copies and resume keys follow
 this order. A comma or semicolon inside brackets does not split a name, so
 `"b[b,c]/common.cir"` adds that directory whole.
 
+**Symlinked libraries and parameter files** ([#10636](https://github.com/2AMLogic/klayout-tools/issues/10636)).
+The request's `models.lib` and `corners.process[].sections[].lib` are read
+through `.lib`, and `models.param_file` through `.include`. So under
+`options.stage_model_inputs`, a symlinked model library ships the files beside
+its real file, and a symlinked parameter file ships the files beside the link.
+A file that exists only beside a library's link is not found, unless an
+earlier-read file put that directory on the search list. A symlinked library
+is still staged under the name of the path as written. The local `--resume`
+key follows the same search, so editing the file beside the real library makes
+`--resume` recompute a finished corner.
+
 If staging encounters search-path syntax it cannot reproduce, it reports the
 card, line and directory before upload. A relocated deck copy on a local run
 searches such a directory by its whole name instead, and leaves a `.lib` card
@@ -1902,9 +2009,16 @@ absolute. A file below it is referenced where it lies unless the move could
 change what it loads (its target is not simply beside it, or another searched
 directory holds the same name); such a file, and each file including it, is
 copied beside the deck as `<deck stem>.<n>_<name>`. Absolute and `~` includes
-are followed too. A non-PDK `$VAR` include in the netlist body must resolve
-on the submitting host. The stager ships its file and nested design inputs
-under job-relative names. An unresolved target stops the job before upload.
+are followed too. In a file below the netlist, ngspice itself expands a
+`$NAME` that starts a target (up to the first `/`; not `${NAME}`, and not a
+`$` further in). The include-expanded copy and the `netlist_overrides` and
+`mismatch_sensitivity` copies follow such a target with the environment the
+corner runs with, where `$PDK_ROOT` is `models.pdk_root` when that is set. The
+`supply_waveforms` and gated copies leave it as written and do not check what
+the file it names includes. A non-PDK `$VAR` include in the netlist body must
+resolve on the submitting host. The stager ships its file and nested design
+inputs under job-relative names. An unresolved target stops the job before
+upload.
 Worker-owned PDK references resolve against the worker's installation. When
 a readable PDK file has a relative reference that resolves to a design file,
 gating and staging report both paths and stop before dispatch. Relocating the
@@ -5733,7 +5847,8 @@ symlink-resolved form is replaced too. The same substitution is applied to
 `.spiceinit` in the corner directory. Paths outside every root are left as written.
 
 The persisted `corner.cir` is **a record, not a re-runnable input**: ngspice
-does not expand `$VAR` in include paths, so klt executes the real-path deck
+expands only a `$NAME` that starts an include path, from its own environment,
+where most of these tokens are not set. So klt executes the real-path deck
 and rewrites it only after the engine has exited. With the option off, deck
 and log bytes are unchanged.
 
@@ -5761,7 +5876,8 @@ including failed corners and exit-3/4 jobs.
 
 What comes back for a kept corner, per corner directory: `corner.cir`, the
 engine log (`ngspice.log` / `xyce.log`) and, when the request needs them,
-`.spiceinit`, a generated netlist and the waveform files. Two things are made usable on
+`.spiceinit`, a generated netlist, the waveform files and, for a corner
+with measurements, `values.json` (see "Values artifact"). Two things are made usable on
 the submitting host ([#7905](https://github.com/2AMLogic/klayout-tools/issues/7905)):
 
 - **The deck's netlist include.** A kept `corner.cir` points to the submitted
@@ -7985,15 +8101,29 @@ copy of the included file:
 netlist itself included) that defines `.subckt <name>`, writes a copy with
 only that `.subckt` … `.ends` block removed and `.include <replacement>` in
 its place, and re-points the `.include` chain down to it at the copies. The
-caller's files are never edited, and a copied file's own relative `.include`
-targets are made absolute. Matching is lexical (`.subckt`/`.ends` with
+caller's files are never edited. Matching is lexical (`.subckt`/`.ends` with
 nesting depth), and `.include`s under `$VAR` or the PDK root are left to the
 executing host and are not searched. Neither are the netlist's `.lib` sections:
 a definition that exists only in a library cannot be replaced.
 
+The copies load the files the original netlist would ([#10288](https://github.com/2AMLogic/klayout-tools/issues/10288)).
+Each relative `.include`/`.inc` and `.lib <file> <section>` in a copy is made
+absolute, naming the file ngspice finds for it in the run without the
+override (see
+["A nested relative include follows ngspice's search order"](#nested-include-search-order)).
+A file the override does not edit is read where it lies, or copied too when
+the move would change what it loads: the netlist's directory is no longer
+searched, and the replacement's is. Relative includes inside the replacement
+file itself are left as written.
+
+These copies are never built on a guess. A relative include that resolves
+nowhere, or a directory whose search klt cannot reproduce, stops the request
+with an error before any copy is written.
+
 The request is refused with a `SimError` (nonzero exit, nothing run) when the
 name is defined nowhere in the closure, is defined more than once, the
-replacement file is missing or does not define the name, or the field is
+replacement file is missing or does not define the name, the rewritten
+netlist would not read the file holding the definition, or the field is
 malformed. Without the field, requests and reports are unchanged.
 
 It is also refused when ngspice would use another definition than the
@@ -14439,8 +14569,9 @@ wrappers:
    reads `delvto='klt_delvto' mulu0='1+klt_mulu0'` instead of the model's
    random terms. The instance wires them to one generated top-level `.param`
    per probe (`klt_msens_<instance>_<parameter>`, default `0`). The caller's
-   files are never written; a copied file's relative `.include` and `.lib`
-   references are made absolute.
+   files are never written; a copy's relative `.include` and `.lib` references
+   are made absolute, and name the files the original netlist loads (see
+   ["A nested relative include follows ngspice's search order"](#nested-include-search-order)).
 3. **Random variation off.** The copy redefines the PDK's statistical
    switches — `sw_stat_global` and `sw_stat_mismatch` for gf180mcu — to `0`
    as its last cards, so neither global nor local random variation runs, even
@@ -15466,6 +15597,7 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `inconclusive` | **Emitted, never selectable.** The marker this command attaches to a corner it graded `status: "inconclusive"` because `options.fail_on_diagnostic` named a code the corner emitted (issue #2492) — the message names those code(s), so the report says *why* a corner whose numbers look fine is not being reported as a pass. `severity: "warning"`. See "Grading a recovered diagnostic as inconclusive" below. |
 | `implausible_solution` | **Emitted, never selectable.** A measurement was graded `inconclusive` because its value fell outside its declared `options.node_voltage_bounds`/`measurements[].plausible_range` (issue #2493); see "Plausibility bounds" above. `severity: "warning"`, never `"error"`. |
 | `margin_ambiguous` | **Emitted, never selectable.** A third route to `status: "inconclusive"` (issue #3088): a `measurements[].transfer` or `measurements[].tian` margin metric met its limit but the AC band cannot support a pass (`ambiguity[]` in the entry's `transfer.margins` / `tian.margins`); see "Margins at every crossing". `severity: "warning"`, never `"error"`. |
+| `values_artifact_failed` | **Emitted, never selectable.** With `options.keep_artifacts`, the corner's `values.json` could not be written, so `artifacts.values` is `null` ([#11324](https://github.com/2AMLogic/klayout-tools/issues/11324)). The message carries the operating system error. `severity: "warning"`; measurements and `status` are unaffected. See "Values artifact" above. |
 | `engine_log_not_retained` | **Emitted, never selectable.** With `--backend batch` and `options.keep_artifacts`, the corner reported no log or its reported log was absent from this job's collected files ([#7905](https://github.com/2AMLogic/klayout-tools/issues/7905)). Added by the client after collection, so it never reaches `options.fail_on_diagnostic` matching. `severity: "info"`, never regrades the corner; additive `job_id` names the job (one per shard) whose `outputs/` prefix to inspect. Not emitted for a unit that never started an engine. See "Getting the per-corner deck and ngspice log through klt". |
 
 **The `measurement` code's lookup is case-insensitive** (issue #2546): a
@@ -15487,7 +15619,7 @@ are already inconclusive when corner grading begins. Grading adds
 The recovery, retry and waveform records marked **Emitted, never selectable**
 arrive after the corner's status is settled (`dc_homotopy_recovery`,
 `convergence_retry`, `waveform_too_large`, `waveform_vectors_missing`,
-`waveform_vectors_unsupported_worker`). Naming any of these records or the
+`waveform_vectors_unsupported_worker`, `values_artifact_failed`). Naming any of these records or the
 three grading markers in `options.fail_on_diagnostic` raises an application
 error (exit 1). The message identifies the selected code and lists the
 emitted-only vocabulary (issue #8552).

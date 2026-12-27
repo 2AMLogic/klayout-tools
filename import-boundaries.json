@@ -312,6 +312,7 @@
         "klayout_tools.equiv_aux",
         "klayout_tools.equiv_counterexample",
         "klayout_tools.equiv_errors",
+        "klayout_tools.equiv_flatten",
         "klayout_tools.equiv_opaque",
         "klayout_tools.equiv_pdk",
         "klayout_tools.equiv_replay",
@@ -335,6 +336,7 @@
       "description": "`klt erc` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.erc_cmd",
+        "klayout_tools.cli.erc_short_text",
         "klayout_tools.cli.parsers.erc",
         "klayout_tools.erc",
         "klayout_tools.erc_antenna",
@@ -353,6 +355,7 @@
         "klayout_tools.erc_provenance",
         "klayout_tools.erc_rerun",
         "klayout_tools.erc_same_net_groups",
+        "klayout_tools.erc_short_location",
         "klayout_tools.erc_spec",
         "klayout_tools.erc_spec_boxes",
         "klayout_tools.erc_substrate",
@@ -850,6 +853,7 @@
         "klayout_tools.lvs_device_class_pairs",
         "klayout_tools.lvs_device_correspondence",
         "klayout_tools.lvs_device_identity",
+        "klayout_tools.lvs_extraction_deck",
         "klayout_tools.lvs_finfet",
         "klayout_tools.lvs_finfet_bulk",
         "klayout_tools.lvs_finfet_flatten",
@@ -1000,6 +1004,7 @@
         "klayout_tools.netlist_resistor_recovery",
         "klayout_tools.netlist_search_path",
         "klayout_tools.netlist_subckt",
+        "klayout_tools.netlist_symbol_content",
         "klayout_tools.netlist_unopened_include",
         "klayout_tools.netlist_xschem"
       ]
@@ -1134,6 +1139,7 @@
         "klayout_tools.pex_model_mismatch",
         "klayout_tools.pex_net_map",
         "klayout_tools.pex_merged_leg",
+        "klayout_tools.pex_merged_names",
         "klayout_tools.pex_merged_pins",
         "klayout_tools.pex_net_correspondence",
         "klayout_tools.pex_netlist_text",
@@ -1153,7 +1159,10 @@
         "klayout_tools.pex_multi_top",
         "klayout_tools.pex_multi_top_flags",
         "klayout_tools.pex_multi_top_report",
-        "klayout_tools.pex_artifact_root"
+        "klayout_tools.pex_artifact_root",
+        "klayout_tools.pex_report_check",
+        "klayout_tools.cli.pex_check_cmd",
+        "klayout_tools.cli.parsers.pex_check"
       ]
     },
     "place_and_route": {
@@ -1192,6 +1201,7 @@
         "klayout_tools.place_and_route_hints",
         "klayout_tools.place_and_route_io_delays",
         "klayout_tools.place_and_route_layer_map",
+        "klayout_tools.place_and_route_lef_warnings",
         "klayout_tools.place_and_route_library_limits",
         "klayout_tools.place_and_route_multicycle",
         "klayout_tools.place_and_route_layers",
@@ -1712,6 +1722,8 @@
         "klayout_tools.sim_forms",
         "klayout_tools.sim_homotopy",
         "klayout_tools.sim_form_signals",
+        "klayout_tools.sim_closure_copies",
+        "klayout_tools.sim_include_env",
         "klayout_tools.sim_include_digest",
         "klayout_tools.sim_batch_fleet_rollups",
         "klayout_tools.sim_checkpoint_keys",
@@ -1824,6 +1836,7 @@
         "klayout_tools.sim_transition",
         "klayout_tools.sim_twoport",
         "klayout_tools.sim_validate",
+        "klayout_tools.sim_values_artifact",
         "klayout_tools.sim_waveform_artifact",
         "klayout_tools.sim_waveform_opts",
         "klayout_tools.sim_window",
@@ -1908,6 +1921,7 @@
         "klayout_tools.post_route_sta_io_constraints",
         "klayout_tools.post_route_sta_path_groups",
         "klayout_tools.post_route_sta_port_check",
+        "klayout_tools.post_route_sta_reg_to_reg",
         "klayout_tools.post_route_sta_register_nets",
         "klayout_tools.post_route_sta_selected_paths",
         "klayout_tools.post_route_sta_stages",
@@ -1953,11 +1967,14 @@
         "klayout_tools.synthesize_order_sensitivity",
         "klayout_tools.synthesize_preplacement",
         "klayout_tools.synthesize_preplacement_library",
+        "klayout_tools.synthesize_preplacement_names",
         "klayout_tools.synthesize_preplacement_netlist",
         "klayout_tools.synthesize_preplacement_verify",
+        "klayout_tools.synthesize_report_check",
         "klayout_tools.synthesize_script",
         "klayout_tools.synthesize_structural",
         "klayout_tools.synthesize_timeout",
+        "klayout_tools.synthesize_unused_sources",
         "klayout_tools.synthesize_x_scan"
       ]
     },
@@ -2666,7 +2683,7 @@
     {
       "consumer": "signoff",
       "exporter": "pex",
-      "reason": "Item 7 checks the cited digital-in-place boundary paths using the producer's report-only scope and critical-net reach helpers (#10244)."
+      "reason": "Item 7 checks the cited digital-in-place boundary paths using the producer's report-only scope and critical-net reach helpers (#10244), and enumerates a cited pex envelope's schematic-side content identities with the same reader `klt pex --check` uses (#10806)."
     },
     {
       "consumer": "signoff",

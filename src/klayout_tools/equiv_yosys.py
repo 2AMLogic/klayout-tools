@@ -9,7 +9,7 @@ directly instead of back through the ``equiv`` facade, which is what broke the
 ``equiv`` <-> ``equiv_sequential`` import cycle. Behaviour and JSON output are
 unchanged; ``equiv.py`` re-exports every name moved here.
 
-This module imports nothing from the ``equiv`` group except ``equiv_errors``.
+Its only imports from the ``equiv`` group are two leaves: errors and flatten.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from ._engine_proc import run_in_group
 from ._paths import resolve_tool_binary
 from ._verilog_params import chparam_lines, equiv_source_lines, equiv_stub_lines
 from .equiv_errors import EquivError
+from .equiv_flatten import flatten_command
 
 #: Environment-variable overrides for this module's three wrapped engine
 #: binaries (issue #2423, the ``equiv.py``/``sim.py`` port of
@@ -278,8 +279,10 @@ def _side_prep_lines(
     lines += chparam_lines(side.get("parameters") or {}, side["top"])
     hierarchy = f"hierarchy -check -top {side['top']}"
     if extra_opt:
-        # Module-qualified overrides defer elaboration. Materialize the design
-        # before lowering processes and memories for equiv_make.
+        # Sequential engine only: stage 1, stage 2 and the transition check pass
+        # extra_opt=True. `hierarchy` first: overrides defer elaboration (#9770).
+        # `memory_map` (#5369) attempts to lower memories to flops, latches or
+        # logic; mixed write clocks/edges can leave one, which equiv_make refuses.
         lines += [hierarchy, "proc", "memory_map", "opt_clean"]
     else:
         # Issue #9770: elaborate before lowering. A module-qualified override
@@ -297,7 +300,7 @@ def _side_prep_lines(
     # source whose inputs and body are never compared. Clear the attribute
     # on modules and on cells so `flatten` inlines it on both sides.
     lines += ["setattr -mod -unset keep_hierarchy", "setattr -unset keep_hierarchy */*"]
-    lines += ["flatten", "opt_clean"]
+    lines += [flatten_command(side), "opt_clean"]
     if extra_opt:
         lines.append("opt -noff")
     if label == "gate" and port_map:

@@ -2723,15 +2723,14 @@ def _poll_and_collect(
         # Issue #5593: the surfaced modelname abort names the fleet's own
         # PDK stamp from this job's worker capture, not the submitter's.
         _surface_log_fatal(corners, collected, identity.get("worker_environment"))
-        if keep_artifacts:
-            _install_batch_artifacts(
-                corners,
-                collected_dir=collected,
-                artifacts_dir=artifacts_dir,
-                client_netlist=client_netlist,
-                include_sources=include_sources,
-                job_id=job_id,
-            )
+        _install_batch_artifacts(
+            corners,
+            collected_dir=collected,
+            artifacts_dir=artifacts_dir if keep_artifacts else None,
+            client_netlist=client_netlist,
+            include_sources=include_sources,
+            job_id=job_id,
+        )
     worker = identity["worker_environment"]
     comparison = worker["pdk_stamp_comparison"]
     if not failed and comparison.get("required") and comparison["status"] != "match":
