@@ -937,6 +937,7 @@ def _run_single_corner(
         route_allow_congestion,
         route_layers,
         max_antenna_repair_iterations,
+        antenna_repair_ratio_margin,
         post_route_spef,
         portable_paths,
         output_dbu_um,
@@ -1068,6 +1069,7 @@ def _run_single_corner(
             route_allow_congestion=route_allow_congestion,
             route_layers=route_layers,
             max_antenna_repair_iterations=max_antenna_repair_iterations,
+            antenna_repair_ratio_margin=antenna_repair_ratio_margin,
             route_pin_access=route_pin_access,
             macro_liberty_paths=macro_liberty_paths,
             library=library,
@@ -1439,9 +1441,8 @@ def _run_single_corner(
         ground_net=(
             power["ground_net"] if power is not None else row_rail_info["ground_net"]
         ),
-        # `filler_placement` is a `"route"`-stage-only call -- a `"place"`/
-        # `"cts"` DEF legitimately has no fillers, and grading it for them
-        # would be a false alarm.
+        # `filler_placement` is a `"route"`-stage-only call -- a `"place"`/`"cts"`
+        # DEF legitimately has no fillers, and grading it for them is a false alarm.
         expect_fillers=target_stage == "route",
     )
     _split_cuts.attach(power_info, cell_library, power, gds_path, hdl_toplevel)
@@ -1506,6 +1507,7 @@ def _run_single_corner(
             "placement_density": placement_density,
             "route_congestion_iterations": route_congestion_iterations,
             "route_allow_congestion": route_allow_congestion,
+            "antenna_repair_ratio_margin": antenna_repair_ratio_margin,
             **route_layers.applied_fields(_signal_layer_range(cell_library, library)),
         },
         # Additive field (issue #2781): see `_coverage_declaration`.
@@ -1564,28 +1566,25 @@ def _run_single_corner(
         # PDK source map and its resolution; null before route (#1029).
         # No map means sequential default layer numbers, not PDK assignments.
         "layer_map": layer_map_info,
-        # Additive field (issue #1488): what the DEF->GDS merge's own
-        # single-pin net-name marker pass did, so a caller can tell an
-        # unrouted tie-cell-style net that *did* get its real DEF name back
-        # from one that silently kept extraction's synthesized `$<id>`.
-        # `single_pin_markers` counts the marker shapes synthesized;
-        # `unresolved_single_pin_nets` names every single-pin net the pass
-        # could not resolve pin geometry for (no layer map, an undeclared
-        # LEF macro/pin, a pin centre not covered by drawn conductor) --
-        # those keep the pre-#1488 fallback rather than failing the merge.
-        # `null` unless `stage_reached` is `"route"`.
+        # Additive field (issue #1488): what the DEF->GDS merge's own single-pin
+        # net-name marker pass did, so a caller can tell an unrouted tie-cell-style
+        # net that *did* get its real DEF name back from one that silently kept
+        # extraction's synthesized `$<id>`. `single_pin_markers` counts the marker
+        # shapes synthesized; `unresolved_single_pin_nets` names every single-pin
+        # net the pass could not resolve pin geometry for (no layer map, an
+        # undeclared LEF macro/pin, a pin centre not covered by drawn conductor) --
+        # those keep the pre-#1488 fallback rather than failing the merge. `null`
+        # unless `stage_reached` is `"route"`.
         "def_net_names": def_net_names_info,
-        # Additive field (issue #2139): what the DEF->GDS merge's own
-        # post-route minimum-*area* repair pass did, so a caller can tell a
-        # routed GDS that genuinely clears the PDK's own `*.area.*` rules
-        # from one that merely was not measured. `status` is `"clean"`,
-        # `"violations"` (see `unrepaired`) or `"skipped"` (with a
-        # `reason`); `patches`/`repaired`/`remaining` count what was drawn
-        # and what is left; `rules[]` the per-rule before/after detail. A
-        # `"skipped"` pass is deliberately NOT reported as clean -- an
-        # unmeasured layer and a measured-and-clean one are different
-        # answers. `null` unless `stage_reached` is `"route"`, mirroring
-        # `layer_map`.
+        # Additive field (issue #2139): what the DEF->GDS merge's own post-route
+        # minimum-*area* repair pass did, so a caller can tell a routed GDS that
+        # genuinely clears the PDK's own `*.area.*` rules from one that merely was
+        # not measured. `status` is `"clean"`, `"violations"` (see `unrepaired`) or
+        # `"skipped"` (with a `reason`); `patches`/`repaired`/`remaining` count what
+        # was drawn and what is left; `rules[]` the per-rule before/after detail. A
+        # `"skipped"` pass is deliberately NOT reported as clean -- an unmeasured
+        # layer and a measured-and-clean one are different answers. `null` unless
+        # `stage_reached` is `"route"`, mirroring `layer_map`.
         "min_area_repair": min_area_repair_info,
         # Additive field (issue #4495): what the DEF->GDS merge's ASAP7-only
         # `VIA_*` M1 landing-pad trim did. `status` is `"trimmed"`, `"clean"`
