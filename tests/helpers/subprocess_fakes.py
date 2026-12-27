@@ -27,7 +27,8 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 
-from klayout_tools import _openroad_engine, sim, sim_batch, synthesize
+from klayout_tools import _openroad_engine, remote_launcher, sim, sim_batch, synthesize
+from klayout_tools.sim_batch_image import PointerRead
 
 
 def fake_completed(
@@ -363,6 +364,16 @@ def job_id_of(s3_uri: str) -> str:
     """The ``<job-id>`` segment of an ``s3://<bucket>/<jobs>/<job-id>/...``
     key -- how a fake tells one job apart from another's."""
     return s3_uri.partition("/jobs/")[2].split("/")[0]
+
+
+def pointer_from_manifest(path) -> Callable:
+    """A stand-in for ``sim_batch_image.read_batch_runner_pointer`` that
+    answers every read with the identities of the AMI manifest at ``path``
+    (no read failure, so no ``reason``), whatever PDK, region or budget it is
+    asked for -- for gate tests that inject normalized candidates."""
+    return lambda *args, **_kw: PointerRead(
+        remote_launcher.published_runner_identities(args[0], args[1], path), None
+    )
 
 
 def fail_shard_uploads(
