@@ -5,7 +5,8 @@ precedent that split SPEF export into ``extract_spef.py``): the geometry
 helpers for inter-layer ports, masks and net area/perimeter, the fragment
 square measurements in :mod:`klayout_tools.extract_fragment_resistance`, the lumped
 R/C model (:func:`_compute_parasitics`, its net-to-net coupling passes in
-:mod:`klayout_tools.extract_parasitics_coupling` since issue #8256, and its
+:mod:`klayout_tools.extract_parasitics_coupling` since issue #8256 and
+:mod:`klayout_tools.extract_parasitics_cross` since issue #11237, and its
 non-adjacent-overlap diagnostic in
 :mod:`klayout_tools.extract_parasitics_unmodelled_overlap`, issue #10570) and
 its dead-metal cross-check (:func:`_detect_dead_metal`), the star/distributed-ladder
@@ -93,7 +94,8 @@ from .extract_parasitic_body import (
     star_hub_only_indices as star_hub_only_indices,
 )
 from .extract_parasitics_coupling import compute_coupling
-from .extract_parasitics_drawn import _drawn_region
+from .extract_parasitics_cross import add_cross_layer_coupling
+from .extract_parasitics_drawn import _role_drawn_regions
 from .extract_parasitics_emit import (
     EmitContext,
     NetEmission,
@@ -187,43 +189,6 @@ def _metal_port_regions(
     if 0 <= level < len(vias):
         ports.append(vias[level])
     return ports
-
-
-def _role_drawn_regions(
-    layout: kdb.Layout | None,
-    top_cell: kdb.Cell | None,
-    deck: ExtractionDeck,
-    non_metal_role_names: set[str],
-) -> dict[str, kdb.Region]:
-    """One :func:`_drawn_region` per conductor role, keyed by the role name
-    :func:`_compute_parasitics` uses (``"poly"``/``"diffusion"``, and
-    ``"metal<i>"`` per metal level) -- the device-interface half of the
-    per-fragment square count's port question (issue #2359).
-
-    Built once per *role*, never per net: one recursive shape scan per
-    conductor layer, independent of net count. Every level of
-    ``deck.metals`` is read, coefficient or not: the non-adjacent-overlap
-    diagnostic (issue #10570) needs each intervening level's drawn union as
-    its shield, and the square count simply never looks a coefficient-less
-    level up. Returns an empty dict when ``layout``/``top_cell`` are absent
-    (``_compute_parasitics`` is callable without them), in which case no
-    fragment anywhere acquires a device-interface port, every fragment falls
-    back to the whole-fragment fit, and no overlap finding is reported.
-    """
-    if layout is None or top_cell is None:
-        return {}
-    role_drawn_layer = {"diffusion": deck.active, "poly": deck.poly}
-    drawn = {
-        role_name: _drawn_region(layout, top_cell, role_drawn_layer.get(role_name))
-        for role_name in non_metal_role_names
-    }
-    drawn.update(
-        {
-            f"metal{i}": _drawn_region(layout, top_cell, layer)
-            for i, layer in enumerate(deck.metals)
-        }
-    )
-    return drawn
 
 
 def _instance_drawn_mask(
@@ -352,6 +317,10 @@ class _GroundMeasurements:
     # pre-existing `metals_without_coefficient` gap semantics). Also the one
     # field the coupling pass (`extract_parasitics_coupling`) consumes.
     metal_regions: list[dict[kdb.Net, kdb.Region]] = field(init=False)
+    # role_regions[role]: {net: Region} for every non-metal role with
+    # non-empty geometry -- the counterpart of `metal_regions` that the
+    # cross-layer coupling pass (`extract_parasitics_cross`) reads for poly.
+    role_regions: dict[str, dict[kdb.Net, kdb.Region]] = field(default_factory=dict)
     net_metal_area_um2: dict[tuple[kdb.Net, int], float] = field(default_factory=dict)
     net_metal_perim_um: dict[tuple[kdb.Net, int], float] = field(default_factory=dict)
     # Per-(net, role-name)/(net, metal-index) R/C, retained past the
@@ -484,7 +453,10 @@ def _measure_non_metal_roles(
     handed to ``graph_collector``.
 
     The two trailing accumulators come back so :func:`_measure_metal_roles`
-    carries the same running top-cell sums on through the metal levels."""
+    carries the same running top-cell sums on through the metal levels.
+    Each role's region is also kept on ``state.role_regions`` for the
+    cross-layer coupling pass (issue #11237), as ``metal_regions`` keeps the
+    metal levels'."""
     r_ohm = 0.0
     c_ff = 0.0
     top_r_ohm = 0.0
@@ -509,6 +481,7 @@ def _measure_non_metal_roles(
         )
         if area_um2 <= 0.0:
             continue
+        state.role_regions.setdefault(role_name, {})[net] = role_region
         role_c_ff = (
             area_um2 * layer_rc.cap_area_ff_um2 + perim_um * layer_rc.cap_perim_ff_um
         )
@@ -786,8 +759,8 @@ def _compute_parasitics(
     That split also knows which *direction* current crosses a fragment, from
     two sources: ``via_index`` (the registered via layers, index-aligned with
     ``deck.vias``) supplies each fragment's contact/via landings, and each
-    role's full **drawn** layer -- re-read here off ``layout``/``top_cell``
-    via :func:`_drawn_region` -- identifies the cut edges where a fragment
+    role's full **drawn** layer -- re-read off ``layout``/``top_cell`` via
+    :func:`_role_drawn_regions` -- identifies the cut edges where a fragment
     abuts a device body that is not part of the net's conductor region.
     Both are optional: without ``via_index``, or without
     ``layout``/``top_cell``, every fragment falls back to the whole-fragment
@@ -802,19 +775,18 @@ def _compute_parasitics(
     cards' ``AS``/``AD``/``PS``/``PD`` already feed the device model's
     junction capacitance, so a diffusion cap term would double-count it.
 
-    **Net-to-net coupling:** two passes run over the metal geometry Pass 1
-    measured, both in :mod:`klayout_tools.extract_parasitics_coupling`:
-    vertical overlap between adjacent metal levels (issue #760), whose
-    charge is *moved* from both nets' ground area term to the coupling term
-    -- the correction above, applied as the **geometric union** of every
-    partner's overlap, with a recognised capacitor's top plate cut out first
-    so the device's own capacitance is not double-counted (issue #3021) --
-    and lateral (same-layer, sidewall) coupling, computed for
-    ``critical_nets`` only (issue #976) and, as a known simplification, *not*
-    deducted from either net's ground term. The exact geometry, the edge
-    cases each pass skips and why the lateral pass is scoped to a
-    caller-declared net set rather than run unconditionally are documented on
-    that module's ``compute_vertical_coupling``/``compute_lateral_coupling``.
+    **Net-to-net coupling:** three passes run over the geometry Pass 1 measured:
+    vertical overlap between adjacent metal levels (issue #760), whose charge is
+    *moved* from both nets' ground area term to the coupling term -- the correction
+    above, applied as the **geometric union** of every partner's overlap, with a
+    recognised capacitor's top plate cut out first so the device's own capacitance
+    is not double-counted (issue #3021) -- and two lateral passes, each for
+    ``critical_nets`` only and *not* deducted from either net's ground term:
+    same-layer sidewall coupling (issue #976) and cross-layer coupling between
+    two conductor roles (issue #11237), in the coupling and cross modules named
+    above. The exact geometry, the edge cases each pass skips and why the
+    lateral passes are scoped to a caller-declared net set rather than run
+    unconditionally are documented on each module's ``compute_*`` functions.
 
     **Scoping the ground pass itself (issue #1700, the cost half of issue
     #1699):** ``parasitics_nets`` (``klt extract --parasitics-net``,
@@ -917,7 +889,7 @@ def _compute_parasitics(
       "net_b_id", "capacitance_ff", "levels", "lateral_levels"}`` for every
       distinct net pair with non-zero vertical-overlap and/or
       (critical-net-scoped) lateral coupling -- **one entry per pair**, even
-      when both kinds contribute, so :func:`_inject_parasitics`'s "one
+      when every kind contributes, so :func:`_inject_parasitics`'s "one
       two-terminal `C` card per pair" invariant holds regardless of how many
       geometry passes fed it. ``net_a``/``net_b`` are the nets' identity
       names ordered by name and ``net_a_id``/``net_b_id`` their ``net_id``s
@@ -930,10 +902,13 @@ def _compute_parasitics(
       coupling (issue #760, empty if none); ``lateral_levels`` (issue #976)
       is the sorted list of same-``metal_index`` levels that contributed
       lateral coupling (empty if none, and always empty when
-      ``critical_nets`` is not given). Empty when neither
-      ``parasitics_deck.metal_overlaps`` nor (``critical_nets``-scoped)
-      ``parasitics_deck.metal_sidewalls`` curates a coefficient, or the
-      layout has no qualifying coupling geometry between distinct nets.
+      ``critical_nets`` is not given); ``cross_layer_pairs`` (issue #11237)
+      is the sorted ``[role, role]`` list (``"poly"`` or a metal index) of
+      cross-layer rows that contributed, present only on the pairs that pass
+      fed. Empty when none of ``parasitics_deck.metal_overlaps``,
+      ``metal_sidewalls`` and ``cross_layer_sidewalls`` -- the latter two
+      ``critical_nets``-scoped -- curates a coefficient, or the layout has no
+      qualifying coupling geometry between distinct nets.
     - Unmodelled-overlap fields (issue #10570, **diagnostic only** -- they
       feed no R or C, so the two lists above and ``model_revision`` are
       unchanged): the ``parasitics`` block's additive
@@ -1010,6 +985,16 @@ def _compute_parasitics(
         net_ids=net_ids,
         critical_nets=critical_nets,
         capacitor_top_regions=capacitor_top_regions,
+    )
+    coupled_pairs = add_cross_layer_coupling(
+        coupled_pairs,
+        state.metal_regions,
+        state.role_regions.get("poly", {}),
+        net_ids,
+        net_names,
+        parasitics_deck,
+        dbu,
+        critical_nets,
     )
     results = _build_ground_entries(
         nets,
@@ -1696,7 +1681,8 @@ def _build_coupled_by_net(
     nets sharing a label each list only their own pairs (issue #9516), and
     each net's counterparts are sorted by ``(name, net_id)``. Names stay in
     the unescaped identity spelling (issue #1162) and are escaped only when
-    the report entry is built."""
+    the report entry is built. A pair the cross-layer pass fed (issue #11237)
+    also carries its ``cross_layer_pairs``; no other entry does."""
     coupled_by_net: dict[int, list[dict[str, Any]]] = {}
     for pair in coupled_pairs:
         for this_id, other_id, other_name in (
@@ -1715,6 +1701,12 @@ def _build_coupled_by_net(
                     # contributed lateral coupling to this pair. Always `[]`
                     # unless `--critical-net` named one side of the pair.
                     "lateral_levels": pair["lateral_levels"],
+                    # Additive field (issue #11237): only where this pass fed.
+                    **(
+                        {"cross_layer_pairs": pair["cross_layer_pairs"]}
+                        if "cross_layer_pairs" in pair
+                        else {}
+                    ),
                 }
             )
     for entries in coupled_by_net.values():
