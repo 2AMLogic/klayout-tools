@@ -1255,8 +1255,8 @@ jobs:
         #   pull_request  3.10 and 3.12, two shards each. 3.11, 3.13 and 3.14
         #                 run in the merge group.
         #   merge_group   all five versions, sharded. 3.12 also collects
-        #                 coverage, which costs it about half as much time
-        #                 again, so it gets four shards and the others two.
+        #                 coverage, which makes it the slowest version, so it
+        #                 gets four shards and the others two.
         #   push (uncovered), schedule  all five versions, unsharded. The daily
         #                 run is the one that still sees interactions between
         #                 tests in different shards (CI principles rule 10).
@@ -1264,12 +1264,12 @@ jobs:
         # shards of one version run every file exactly once.
         # tests/test_ci_test_sharding.py checks these lists.
         include: >-
-          ${{ fromJSON(github.event_name == 'TEMP-pull_request' && '[
+          ${{ fromJSON(github.event_name == 'pull_request' && '[
           {"python-version": "3.10", "shard": 1, "shards": 2},
           {"python-version": "3.10", "shard": 2, "shards": 2},
           {"python-version": "3.12", "shard": 1, "shards": 2},
           {"python-version": "3.12", "shard": 2, "shards": 2}
-          ]' || github.event_name == 'pull_request' && '[
+          ]' || github.event_name == 'merge_group' && '[
           {"python-version": "3.10", "shard": 1, "shards": 2},
           {"python-version": "3.10", "shard": 2, "shards": 2},
           {"python-version": "3.11", "shard": 1, "shards": 2},
@@ -1788,11 +1788,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PDK_ROOT: ${{ github.workspace }}/pdks/sky130-liberty
           PDK: sky130A
-          COV_ARGS: ${{ matrix.python-version == '3.12' && github.event_name != 'TEMP-pull_request' && '--cov --cov-report=' || '' }}
+          COV_ARGS: ${{ matrix.python-version == '3.12' && github.event_name != 'pull_request' && '--cov --cov-report=' || '' }}
           KLT_TEST_SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
           # The 3.14 pilot keeps each file's module-scoped fixtures on one worker.
           # Use that scheduling on the other four Python versions as well.
-          XDIST_ARGS: -n auto --dist=loadfile --durations=50 --deselect tests/test_check_coverage_baseline.py::test_ci_collects_coverage_off_pull_requests_only --deselect tests/test_ci_combine_coverage.py::test_only_a_green_shard_uploads_its_data_and_the_names_match --deselect tests/test_ci_merge_group_coverage.py::test_every_job_except_the_unconditional_ones_skips_through_the_probe --deselect tests/test_ci_test_gate.py::test_the_gate_needs_the_probe_the_test_matrix_and_the_coverage_job --deselect tests/test_ci_test_sharding.py::test_every_event_runs_every_shard_of_its_versions_once --deselect tests/test_ci_test_sharding.py::test_the_sv2v_assertion_runs_on_exactly_one_leg_of_every_event --deselect tests/test_ci_test_sharding.py::test_the_weights_name_real_files_and_balance_them
+          XDIST_ARGS: -n auto --dist=loadfile --durations=50
 
       - name: Cache save native/wave cargo build (debug, main only)
         if: github.ref == 'refs/heads/main' && steps.cargo-wave-debug-cache.outputs.cache-hit != 'true'
@@ -1831,11 +1831,11 @@ jobs:
         # No `!cancelled()`: a red shard's data is partial, so it uploads
         # nothing and `test-coverage` fails on the missing shard. Moved out of
         # the checkout, and to a name upload-artifact does not treat as hidden.
-        if: matrix.python-version == '3.12' && github.event_name != 'TEMP-pull_request'
+        if: matrix.python-version == '3.12' && github.event_name != 'pull_request'
         run: mv .coverage "$RUNNER_TEMP/coverage-shard-${{ matrix.shard }}-of-${{ matrix.shards }}.data"
 
       - name: Upload this shard's coverage data
-        if: matrix.python-version == '3.12' && github.event_name != 'TEMP-pull_request'
+        if: matrix.python-version == '3.12' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7
         with:
           name: coverage-data-shard-${{ matrix.shard }}
@@ -1861,7 +1861,7 @@ jobs:
     # 3.12 leg failed. A PR collects no coverage (#8489), so it skips there;
     # `Tests (gate)` accepts that skip on pull_request only.
     needs: [main-coverage, test]
-    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true' && github.event_name != 'TEMP-pull_request'"
+    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true' && github.event_name != 'pull_request'"
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -1941,7 +1941,7 @@ jobs:
           COVERED: ${{ needs.main-coverage.outputs.covered }}
           TEST_RESULT: ${{ needs.test.result }}
           COVERAGE_RESULT: ${{ needs.test-coverage.result }}
-          EVENT_NAME: merge_group
+          EVENT_NAME: ${{ github.event_name }}
         run: scripts/ci-test-gate.sh
 
   test-numerical:

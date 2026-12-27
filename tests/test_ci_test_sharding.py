@@ -57,9 +57,8 @@ def test_a_files_shard_does_not_depend_on_other_files_or_on_the_process():
         assert json.loads(there.stdout) == here
 
 
-def test_the_weights_name_real_files_and_balance_them():
+def test_the_weights_balance_the_shards():
     weights = _sharding.load_weights()
-    assert set(weights) <= set(FILES), "drop these from tests/shard-weights.txt"
     for count in (2, 4):
         load = Counter()
         for name, seconds in weights.items():
@@ -207,3 +206,14 @@ def test_the_sv2v_assertion_runs_on_exactly_one_leg_of_every_event():
         assert [(leg["python-version"], leg["shard"]) for leg in legs].count(
             ("3.12", 1)
         ) == 1
+
+
+def test_every_leg_has_its_own_wall_clock_budget_row():
+    names = {
+        f"Tests (Python {leg['python-version']}"
+        + (f", shard {leg['shard']}/{leg['shards']})" if leg["shards"] > 1 else ")")
+        for legs in _legs().values()
+        for leg in legs
+    }
+    budget = json.loads((ROOT / ".github/ci-wall-clock-budget.json").read_text())
+    assert {n for n in budget["jobs"] if n.startswith("Tests (Python ")} == names

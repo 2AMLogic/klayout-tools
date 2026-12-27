@@ -32,7 +32,7 @@ ENV = "KLT_TEST_SHARD"
 TESTS_DIR = Path(__file__).resolve().parent
 WEIGHTS_FILE = TESTS_DIR / "shard-weights.txt"
 # Files cheaper than this are left to the hash.
-REPORT_FLOOR_S = 2.0
+REPORT_FLOOR_S = 5.0
 
 
 def parse_shard(value: str) -> tuple[int, int]:
@@ -90,6 +90,8 @@ class ShardPlugin:
         self.seconds[report.nodeid.split("::")[0]] += report.duration
 
     def pytest_terminal_summary(self, terminalreporter) -> None:
+        if not self.seconds:
+            return
         total = sum(self.seconds.values())
         terminalreporter.section(f"shard-weights {self.index}/{self.count}")
         terminalreporter.write_line(
