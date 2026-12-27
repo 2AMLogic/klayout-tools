@@ -149,6 +149,11 @@ def _reset_on_second_read(monkeypatch: pytest.MonkeyPatch) -> list[int]:
             self._response = response
             self.status = response.status
 
+        @property
+        def length(self) -> int | None:
+            """What is still unread, counted down by the real response."""
+            return self._response.length
+
         def read(self, amt: int) -> bytes:
             if served:
                 raise ConnectionResetError(

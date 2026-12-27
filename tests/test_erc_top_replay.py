@@ -1,6 +1,7 @@
 """Record and replay the cell selected for an ERC run (#7022)."""
 
 import json
+import os
 
 import klayout.db as kdb
 import pytest
@@ -83,3 +84,54 @@ def test_malformed_saved_cell_is_a_report_error(tmp_path):
     saved.write_text(json.dumps({**run_erc(*inputs), "top": 0}))
     with pytest.raises(ErcError, match="'top' must name a cell"):
         rerun_erc_report(str(saved))
+
+
+#: The strings the rerun hands up for a recorded one, by where they came
+#: from: the layout a repo-scoped ``file`` resolves to, the spec as recorded.
+_LAYOUT, _SPEC = "LAYOUT", "SPEC"
+
+_RECORDED = [
+    ("file", "gone.gds", "file not found: gone.gds", ("gone.gds", _SPEC, "ONLY")),
+    (
+        "spec",
+        "gone.json",
+        "spec file not found: gone.json",
+        (_LAYOUT, "gone.json", "ONLY"),
+    ),
+    (
+        "top",
+        "MISSING",
+        "top cell not found in stream: MISSING",
+        (_LAYOUT, _SPEC, "MISSING"),
+    ),
+    ("deck", "nope", "unknown deck 'nope'", (_LAYOUT, _SPEC, "ONLY", "nope")),
+]
+
+
+@pytest.mark.parametrize(("field", "recorded", "message", "handed_up"), _RECORDED)
+def test_rerun_error_carries_the_recorded_inputs(
+    tmp_path, field, recorded, message, handed_up
+):
+    """A rerun names its inputs as the committed report recorded them,
+    which the CLI cannot know from its own arguments, so the error it
+    raises hands them up in ``carried``: the text error line shows the
+    control characters of each as an escape, and ``str(exc)`` stays the
+    message as composed (issue #10771)."""
+    layout, spec = _inputs(tmp_path, ["ONLY"])
+    report = run_erc(layout, spec, top="ONLY")
+    if field == "deck":
+        report["provenance"]["deck"] = {"name": recorded}
+    else:
+        report[field] = recorded
+    saved = tmp_path / "report.json"
+    saved.write_text(json.dumps(report))
+
+    with pytest.raises(ErcError) as caught:
+        rerun_erc_report(str(saved))
+
+    resolved = os.path.join(os.path.realpath(tmp_path), "cells.gds")
+    assert str(caught.value).startswith(message)
+    assert caught.value.carried == tuple(
+        {_LAYOUT: resolved, _SPEC: spec}[value] if value in (_LAYOUT, _SPEC) else value
+        for value in handed_up
+    )

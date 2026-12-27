@@ -8,9 +8,11 @@ import subprocess
 from typing import Any
 
 from . import klayout_app
+from ._magic_input import refuse_magic_input
 from ._paths import resolve_tool_binary
 from ._provenance import build_provenance, sha256_file
 from .klayout_app import KLAYOUT_BINARY_ENV_VAR as KLAYOUT_BINARY_ENV_VAR
+from .netlist_normalize_scan import check_spice_reader_parameters
 
 _ERROR_LINE_RE = re.compile(r"^\s*ERROR\b", re.IGNORECASE)
 
@@ -62,8 +64,9 @@ def run_runset(
     timeout_knob: str = "options.runset_timeout_s",
 ) -> tuple[str, subprocess.CompletedProcess[str]]:
     """Return the database path and process result, including non-zero exits
-    that produced a database. Raise the caller's error on launch failure,
-    timeout, or a missing database.
+    that produced a database. Raise the caller's error on a Magic layout
+    (issue #10749 -- the standalone application would read it at an unknown
+    scale), a launch failure, a timeout, or a missing database.
     """
 
     # cwd=work_dir below: path arguments must not depend on klt's own cwd.
@@ -71,6 +74,14 @@ def run_runset(
     deck_file, layout, reference = (
         os.path.abspath(p) for p in (deck_file, layout, reference)
     )
+    # The standalone runset reads its schematic without going through read_netlist.
+    try:
+        check_spice_reader_parameters(reference)
+    except (OSError, ValueError) as exc:
+        raise error_cls(
+            f"could not parse reference netlist '{reference}': {exc}"
+        ) from exc
+    refuse_magic_input(layout, error_cls)
     report_path = os.path.join(work_dir, "report.lvsdb")
     cmd = [
         binary,
@@ -156,7 +167,7 @@ def application_version(binary: str) -> str | None:
 
 
 def runset_provenance(
-    input_path: str, application_version: str | None
+    input_path: str, application_version: str | None, pdk: dict[str, Any] | None = None
 ) -> dict[str, Any]:
     """The shared ``provenance`` block of a ``klayout-runset`` report (issue
     #9670). The runset runs under the standalone application, so
@@ -166,9 +177,12 @@ def runset_provenance(
     moves to ``klayout_module_version``: the rule ``klt drc --engine klayout``
     follows since #5660, so one report never names two KLayouts. ``None`` (a
     failed probe) stays ``null``; the wheel is never passed off as the engine.
+    ``pdk`` is a resolved ``find_pdk`` record to pin (issue #11284), or
+    ``None``.
     """
     return build_provenance(
         input_path=input_path,
+        pdk=pdk,
         klayout_version_override=application_version,
         klayout_version_override_active=True,
     )

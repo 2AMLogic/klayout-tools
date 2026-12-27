@@ -13,9 +13,9 @@ import math
 import klayout.db as kdb
 import pytest
 
+from klayout_tools._stream_dbu import OASIS_DBU_UM_MAX, OASIS_RESOLUTION_MIN
 from klayout_tools.cli import main
 from klayout_tools.draw import DEFAULT_DBU_UM, REQUEST_SCHEMA, DrawError, draw
-from klayout_tools.draw_validation import OASIS_DBU_UM_MAX, OASIS_RESOLUTION_MIN
 
 #: The unit in microns corresponding to the reader's resolution floor.
 _BOUND = 1e6

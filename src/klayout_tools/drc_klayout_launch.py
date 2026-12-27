@@ -8,6 +8,7 @@ Split out of :mod:`klayout_tools.drc_klayout_engine` so the verdict run
 share **one** ``klayout -b -r`` invocation shape rather than two copies that
 can drift -- the deck-var ordering, the ``input``/``report`` pair and the
 three launch failure modes are a contract, not an implementation detail.
+:func:`deck_input` names the stream the deck reads;
 :func:`launch_klayout_deck` starts the process; :func:`_check_klayout_run`
 judges the result and :func:`_klayout_deck_output` keeps its scrubbed stdout
 (issue #8696, the completion half split out of the engine).
@@ -22,6 +23,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from ._c_stdout import output_dbu_problem
 from .drc import CODE_KLAYOUT_UNAVAILABLE, DrcError
 from .drc_klayout_abort import (
     _KLAYOUT_DECK_ERROR_DETAIL_MAX_LINES,
@@ -31,6 +33,32 @@ from .drc_klayout_abort import (
 )
 from .drc_klayout_artifacts import run_with_raw_logs
 from .pdk_native_drc import gf180_main_path
+
+
+def deck_input(
+    work_dir: str, path: str, layout: Any, top_cells: list, top: str | None
+) -> str:
+    """The stream the deck reads for ``path``: the file itself, or -- for a
+    ``top`` that is not the stream's sole top cell (one of several tops, or a
+    child of a single top) -- a temporary GDS2 stream holding only that
+    cell's subtree (issue #3788). The caller's file is untouched.
+
+    Raises :class:`DrcError` before that stream is written for a database
+    unit GDS2 cannot carry (issue #10527): KLayout's writer accepts one and
+    leaves a stream that reads back at a zero unit, which the deck would
+    then check.
+    """
+    if top is None or [cell.name for cell in layout.top_cells()] == [top]:
+        return path
+    input_path = os.path.join(work_dir, "input-top.gds")
+    problem = output_dbu_problem(input_path, layout.dbu)
+    if problem:
+        raise DrcError(
+            f"cannot write the '{top}' subtree of '{path}' for the deck: "
+            f"the database unit ({layout.dbu!r} um) {problem}"
+        )
+    top_cells[0].write(input_path)
+    return input_path
 
 
 def launch_klayout_deck(
@@ -100,14 +128,40 @@ def launch_klayout_deck(
         ) from exc
 
 
-_SIGNAL_NUMBER_RE = re.compile(r"Signal number:\s*(\d+)")
+#: KLayout died by a signal before writing a report (issue #11340): a crash
+#: in the klayout application, not a deck-script error, and the one
+#: ``--engine klayout`` failure a caller may reasonably rerun unchanged.
+CODE_KLAYOUT_CRASHED = "klayout_crashed"
+
+#: Appended to every crash message (issue #11340). The report's backtrace sat
+#: in a worker thread of a deep-mode boolean operation and the identical
+#: invocation succeeded on a retry, so a rerun and a lower deck thread count
+#: are each worth trying. Both stay hedged: the race is an inference from that
+#: backtrace, not a diagnosis, and the thread-count global belongs to the deck
+#: (``$thr`` in ``sky130A_mr.drc``, ``threads`` in gf180mcu's, hardcoded
+#: ``threads(4)`` in ``sky130A.lydrc``), so klt names neither the variable
+#: nor a cause, and never claims a value took effect.
+_KLAYOUT_CRASH_HINT = (
+    "Such a crash can be intermittent, so the same invocation may succeed "
+    "on a rerun. If it repeats, one lever to try is a lower thread count "
+    "for the deck's DRC operations, passed with --deck-var under the deck's "
+    "own global name. That name is the deck's to choose -- some decks "
+    "hardcode the count -- so klt names neither the variable nor a "
+    "confirmed cause, and does not confirm that a value took effect (see "
+    "docs/cli/drc.md, 'Machine-readable failure codes')."
+)
+
+_SIGNAL_NUMBER_RE = re.compile(
+    r"^ERROR: Signal number:[ \t]+([0-9]+)[ \t]*$", re.MULTILINE
+)
 
 
 def _klayout_crash_signal(returncode: int, output: str) -> str | None:
     """Name the signal that killed klayout, or None when it did not crash.
 
     POSIX reports death by signal as a negative return code; klayout's own
-    crash handler instead prints ``Signal number: N`` and exits normally.
+    crash handler can instead print the line ``ERROR: Signal number: N`` and
+    exit normally.
     """
     number = -returncode if returncode < 0 else None
     if number is None:
@@ -152,6 +206,10 @@ def _check_klayout_run(
 
     ``deck_errored`` is true only when the run failed but ``allow_deck_errors``
     let the partial report through.
+
+    A klayout that died by signal with no report at all is coded
+    :data:`CODE_KLAYOUT_CRASHED` (issue #11340). A run that left a report
+    file is judged by the deck-abort checks below.
     """
     if not os.path.isfile(report_path):
         # klayout -b -r can exit 0 even when the deck script errored out
@@ -165,10 +223,13 @@ def _check_klayout_run(
         crash = _klayout_crash_signal(completed.returncode, output)
         if crash is not None:
             # A crash (#3811) is a klayout/deck bug, not a deck script
-            # error: name it so it is not mistaken for a mistyped deck.
+            # error: name it so it is not mistaken for a mistyped deck, and
+            # code it (#11340) so a caller can tell it from a deck error, a
+            # timeout or bad input without parsing the message.
             raise DrcError(
                 f"klayout crashed ({crash}) before producing a report "
-                f"file. klayout's own output:\n{output}"
+                f"file. {_KLAYOUT_CRASH_HINT} klayout's own output:\n{output}",
+                code=CODE_KLAYOUT_CRASHED,
             )
         raise DrcError(
             "klayout did not produce a report file -- the deck script "

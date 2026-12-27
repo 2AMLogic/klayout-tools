@@ -2,6 +2,8 @@
 `scripts/ci-apt-install.sh` (issue #8869): the configured mirror answered
 its index probe and `apt-get update` succeeded, yet every `install` stalled
 on it, because the wrapper had chosen its mirror once, before the retry loop.
+The same one switch also follows an `apt-get update` that the wrapper's cap
+ends on a mirror that answered its probe (issue #10491).
 
 These tests reproduce the real runner's `mirror+file:` layout with a fake
 `apt-get` whose package fetch depends on which mirror the list names, and
@@ -287,6 +289,104 @@ def test_update_lock_preserves_the_switch_for_a_later_package_failure(
         expected.extend([f"update {_url(_ARCHIVE)}", f"install {_url(_ARCHIVE)}"])
     assert run.apt_calls == expected
     assert run.probes == ([_AZURE, _ARCHIVE] if stalled == _AZURE else [_AZURE])
+
+
+@pytest.mark.parametrize("slow", [_AZURE, _ARCHIVE], ids=["azure", "archive"])
+def test_switches_to_the_alternate_mirror_when_an_index_refresh_is_capped(
+    tmp_path: Path, slow: str
+):
+    """The issue #10491 incident, with the default budget's deadlines shrunk.
+    The configured mirror answers the reachability probe, so the sources stay
+    on it, and then serves its index so slowly that `apt-get update` is still
+    downloading when its cap ends it. apt reports no error and `install`
+    never runs. The wrapper used to keep the switch for a failed install, so
+    it refreshed against that same mirror until the budget was gone (four
+    updates with caps 60s / 60s / 60s / 51s: `failed to install ngspice
+    after 4 attempt(s) in 250s`), never probing the alternate.
+
+    The retry was going to refresh the index anyway, so it must do so on the
+    other candidate once that one answers its probe, and install from there
+    inside the existing deadline -- with either mirror as the slow one."""
+    alternate = _ARCHIVE if slow == _AZURE else _AZURE
+    deadline = int(_SWITCH_BUDGET["CI_APT_DEADLINE"])
+    started = time.monotonic()
+    run = _run_on_runner_layout(
+        tmp_path,
+        "ngspice",
+        mirror=slow,
+        mode="slow_mirror_update",
+        FAKE_CURL_MODE="all_ok",
+        FAKE_APT_STALLED_MIRRORS=slow,
+        **_SWITCH_BUDGET,
+    )
+    elapsed = time.monotonic() - started
+    out = run.proc.stdout + run.proc.stderr
+    assert run.proc.returncode == 0, out
+    assert run.apt_calls == [
+        f"update {_url(slow)}",
+        f"update {_url(alternate)}",
+        f"install {_url(alternate)}",
+    ], out
+    assert "apt-get update was ended by its cap" in run.proc.stdout, out
+    assert f"switching {slow} -> {alternate}" in run.proc.stdout, out
+    assert run.mirror_list.read_text() == f"{_url(alternate)}\n"
+    assert elapsed < deadline, f"the switch did not fit the deadline ({elapsed:.1f}s)"
+    assert run.probes == [slow, alternate], out
+
+
+def test_a_capped_index_refresh_keeps_its_mirror_when_the_alternate_is_down(
+    tmp_path: Path,
+):
+    """A capped refresh switches only to an alternate that answers its probe
+    (issue #1665). With the alternate down it is probed once, the sources are
+    left as they were, every retry refreshes against the configured mirror
+    and the run exits non-zero inside the budget."""
+    deadline = int(_SWITCH_BUDGET["CI_APT_DEADLINE"])
+    started = time.monotonic()
+    run = _run_on_runner_layout(
+        tmp_path,
+        "ngspice",
+        mode="slow_mirror_update",
+        FAKE_CURL_MODE="flaky_only",
+        CI_APT_MAX_ATTEMPTS="3",
+        **_SWITCH_BUDGET,
+    )
+    elapsed = time.monotonic() - started
+    out = run.proc.stdout + run.proc.stderr
+    assert run.probes == [_AZURE, _ARCHIVE], out
+    assert f"keeping {_AZURE} for the retry" in run.proc.stdout, out
+    assert run.proc.returncode != 0
+    assert run.apt_calls == [f"update {_url(_AZURE)}"] * 3, out
+    assert run.mirror_list.read_text() == f"{_url(_AZURE)}\n"
+    assert "rewriting" not in run.proc.stdout, out
+    assert "after 3 attempt(s)" in run.proc.stderr, out
+    assert elapsed < deadline, f"the run overshot its deadline ({elapsed:.1f}s)"
+
+
+def test_a_capped_index_refresh_spends_the_one_switch(tmp_path: Path):
+    """A slow index on the alternate as well must not ping-pong between the
+    two: the capped refresh there gets no second switch and no further probe,
+    and the run fails non-zero after the configured attempts."""
+    run = _run_on_runner_layout(
+        tmp_path,
+        "ngspice",
+        mode="slow_mirror_update",
+        # The index is slow on whichever of the two mirrors the list names.
+        FAKE_APT_STALLED_MIRRORS=f"{_AZURE} {_ARCHIVE}",
+        FAKE_CURL_MODE="all_ok",
+        CI_APT_MAX_ATTEMPTS="3",
+        **_SWITCH_BUDGET,
+    )
+    out = run.proc.stdout + run.proc.stderr
+    assert run.probes == [_AZURE, _ARCHIVE], out
+    assert run.proc.returncode != 0
+    assert run.apt_calls == [
+        f"update {_url(_AZURE)}",
+        f"update {_url(_ARCHIVE)}",
+        f"update {_url(_ARCHIVE)}",
+    ], out
+    assert run.mirror_list.read_text() == f"{_url(_ARCHIVE)}\n"
+    assert "after 3 attempt(s)" in run.proc.stderr, out
 
 
 @pytest.mark.parametrize("direct_archive", [True, False])

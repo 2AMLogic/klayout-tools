@@ -38,6 +38,7 @@ from ._mos_array_shapes import (
     _mos_cap_enabled,
 )
 from ._ring_frame_params import declare_ring_gap_params
+from ._tap_pad_params import declare_tap_pad_param
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -59,6 +60,7 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
     from klayout_tools.gen import (
         GATE_LENGTH_SAFE_MIN_UM,
         GUARD_RING_DEFAULT_PADDING_UM,
+        GUARD_RING_DEFAULT_WIDTH_UM,
         WELL_ENCLOSURE_MARGIN_UM,
         _clamp_cut_boxes,
         _draw_pcell_tap_pads,
@@ -82,7 +84,10 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         of width ``fingers * w_um``; ``"series"`` draws the bare, unstrapped
         stripes -- a chain of transistors whose interior terminals are
         neither reported nor contactable (warned about by
-        :func:`_mos_array_describe`).
+        :func:`_mos_array_describe`). ``gate_contacts`` (issue #10573) then
+        decides how a contacted parallel unit's gate comb is cut: once at its
+        centre (``"single"``, the default) or once above every finger under
+        one strap (``"per_finger"``).
 
         ``voltage_flavor`` (issue #1054) optionally draws a PDK
         medium-voltage/thick-oxide device-class marker (e.g. gf180mcu's
@@ -192,6 +197,17 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 default=False,
             )
             self.param(
+                "gate_contacts",
+                self.TypeString,
+                "How a contacted parallel unit's gate comb is contacted: "
+                "'single' (default -- one contact at the comb's centre) or "
+                "'per_finger' (one contact on the comb above each finger, all "
+                "enclosed by one continuous local-metal strap). Requires "
+                "gate_contact=true, finger_topology='parallel' and fingers "
+                "> 1; anything else is rejected",
+                default="single",
+            )
+            self.param(
                 "dummy_ports",
                 self.TypeBoolean,
                 "Report the dummy units' S/D/G as D<k>_S/D<k>_D/D<k>_G ports "
@@ -270,6 +286,7 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 hidden=True,
             )
             declare_ring_implant_params(self, kdb)
+            declare_tap_pad_param(self, GUARD_RING_DEFAULT_WIDTH_UM)
             self.param(
                 "interior_channel_um",
                 self.TypeDouble,
@@ -380,9 +397,11 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 top_endcap_um=self.top_endcap_um,
                 well_enclosure_um=self.device_well_enclosure_um,
                 tap_reach_um=_pcell_tap_reach_um(self),
+                tap_pad_um=self.tap_pad_um,
                 share_sd=self.share_sd,
                 mirror=self.mirror,
                 dogbone_terminals=self.dogbone_terminals,
+                gate_contacts=self.gate_contacts,
             )
             unit_boxes = info["unit"]["boxes_um"]
             _insert_unit_shapes(

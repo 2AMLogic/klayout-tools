@@ -347,6 +347,7 @@ from . import (
     RuleProvenance,
 )
 from .sg13cmos5l_inductor import INDUCTOR, INDUCTOR3
+from .sg13cmos5l_unmodeled import UNMODELED_RULES  # noqa: F401  (re-export)
 
 DRC_RULE_SOURCES = ("sg13cmos5l_inductor",)
 
@@ -1378,10 +1379,9 @@ DECK = [
     for _rule in DECK
 ]
 
-# Foundry rules this curated deck knows about but cannot evaluate (issue
-# #3012): `{rule id: (layer, description)}`. `drc.py` reports each one under
-# `coverage.unchecked_rules` whenever its layer is present in the stream, so
-# a `clean` verdict cannot be read as "this rule was checked".
+# Layer-scoped counterpart of `UNMODELED_RULES` (issue #3012), `{rule id:
+# (layer, description)}`: `drc.py` lists each one under
+# `coverage.unchecked_rules` only when its layer is present in the stream.
 UNCHECKED_RULES: dict[str, tuple[tuple[int, int], str]] = {}
 
 # `(layer, datatype) -> "name.purpose"` display names for every layer this

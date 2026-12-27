@@ -211,6 +211,35 @@ def test_wrapper_from_the_netlist_closure_is_probed_without_a_sigma(tmp_path):
     assert len(points) == 2 * 3
 
 
+@pytest.mark.parametrize("card", [".lib {lib} tt", ".lib {lib}\n+ tt"])
+@pytest.mark.parametrize("override", [False, True])
+def test_netlist_may_name_a_library_by_absolute_path(
+    tmp_path, monkeypatch, card, override
+):
+    """Alone and on the copy ``netlist_overrides`` writes (issue #10617)."""
+    monkeypatch.delenv("PDK_ROOT", raising=False)
+    lib = tmp_path / "elsewhere" / "m.lib"
+    lib.parent.mkdir()
+    lib.write_text(".lib tt\n.param rload=1k\n.endl tt\n")
+    (tmp_path / "light.spice").write_text(".subckt load a b\nR9 a b {4*rload}\n.ends\n")
+    card = card.format(lib=lib)
+    extra = f"{card}\n.subckt load a b\nR1 a b {{rload}}\n.ends\nXL da 0 load"
+    replace = {"subckt": [{"name": "load", "replacement": "light.spice"}]}
+    request = {"netlist_overrides": replace} if override else {}
+    path = fx.build(tmp_path, block=_BLOCK, extra=extra, **request)
+    decks: list[dict] = []
+    fx.linear_engine(monkeypatch, decks)
+
+    report = sim.run_sim(path, backend="local")
+
+    assert report["status"] == "pass"
+    assert len(report["mismatch_sensitivity"]["points"]) == 2
+    dispatched = Path(decks[0]["netlist"]).read_text()
+    assert f"{card}\n" in dispatched
+    assert ("light.spice" in dispatched) is override
+    assert ("R1 a b {rload}" in dispatched) is not override
+
+
 def test_expanded_units_keep_each_base_points_identity(tmp_path):
     _netlist, points, plan = _prepare(tmp_path)
 

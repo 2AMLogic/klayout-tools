@@ -6,7 +6,7 @@ was built from, and whether that commit is this version's release tag
 version this build/commit was tested against (issue #1490).
 
 ```
-klt version [--format text|json] [--require COMMAND[,COMMAND]...]
+klt version [--format text|json] [--require COMMAND[,COMMAND]...] [--require-option QUERY]
 klt --version            # same one-line string as `klt version --format text`
 ```
 
@@ -177,13 +177,20 @@ PEP 610 file in the installed `.dist-info` directory for URL/VCS installs).
   drift from what `klt <cmd>` actually accepts; a verb hidden from
   `klt --help` (`help=argparse.SUPPRESS`) is hidden here too. Top-level
   verbs only — nested subcommands (`klt pdk find`, `klt deck …`) are not
-  listed. Additive; `schema_version` stays `1`, and `--format text` still
-  prints only the one-line version string.
+  listed, and no option is: to ask whether a command path accepts one, use
+  `--require-option` (next section but one). Additive; `schema_version`
+  stays `1`, and `--format text` still prints only the one-line version
+  string.
 - `required_commands` (issue #7331) — present **only** when `--require` is
   passed: `{"required": [...], "missing": [...]}`, the requested top-level
   verbs (de-duplicated, input order) and the subset this install does not
   provide. Additive; `schema_version` stays `1`. See "Requiring commands:
   `--require`" below.
+- `required_options` (issue #10459) — present **only** when
+  `--require-option` is passed: `{"required": [...], "missing": [...]}`, the
+  requested `<command path> --<option>` queries (de-duplicated, input order)
+  and the subset this install does not accept. Additive; `schema_version`
+  stays `1`. See "Requiring an option: `--require-option`" below.
 
 **`version`/`git_commit`/`git_tag`/`dirty`/`is_release` identify the
 *install*, not only the commit it came from** — two byte-legitimate installs
@@ -192,10 +199,11 @@ of the same pinned `<sha>` can report different values for all five (issue
 fresh re-render; see "These fields describe the install, not only the commit"
 under "Gating a build before doing work" below.
 
-Without `--require`, always exits `0`. Identifying the running build cannot
-fail — an unrecoverable identity is reported as `X.Y.Z.dev0+unknown` with
-`is_release: null`, never as an error. With `--require`, exits `3` when a
-required verb is missing (next section); the report is still emitted.
+Without `--require`/`--require-option`, always exits `0`. Identifying the
+running build cannot fail — an unrecoverable identity is reported as
+`X.Y.Z.dev0+unknown` with `is_release: null`, never as an error. With either
+flag, exits `3` when a required verb, or a required option on its command
+path, is missing (next two sections); the report is still emitted.
 
 ## Requiring commands: `--require` (issue #7331)
 
@@ -268,6 +276,98 @@ mismatch — see [`pdk.md`](pdk.md)). `klt version` deliberately reads no pin
 file, because every consumer's pin document has its own format and each
 extracts its command list to pass as `--require`; and it carries no
 PDK-asset flags, because that check already belongs to `klt pdk check`.
+
+## Requiring an option: `--require-option` (issue #10459)
+
+`--require` asks whether this install provides a verb. A script that drives
+`klt` often needs the finer question — *does `<verb> <subverb>` accept
+`--<option>`?* — because an option a later release added is exactly what it
+depends on, and it wants to stop before the expensive step, not after. Ask
+the parser:
+
+```
+klt version --require-option 'artifact put --name-prefix' --format json
+```
+
+The value is one query: the command path (one word per level — a verb, or a
+verb and its subcommand) followed by the option under test. Quote it, since
+the option starts with a dash; the first word that does is the option, so
+neither half needs marking. The flag repeats, and the normal payload is
+emitted as usual plus one additive field that is present **only** when the
+flag is passed:
+
+```json
+"required_options": {
+  "required": ["artifact put --name-prefix"],
+  "missing": []
+}
+```
+
+`required` is the requested queries (words single-spaced, de-duplicated, in
+input order); `missing` is the subset this install does not accept, in the
+same order.
+
+**This is the supported way to feature-detect an option.** Do not compare
+version strings: a dev build reports e.g. `0.10.1.dev734+g…`, which sorts
+*before* `0.10.1` whether or not it already carries the option, and a host
+that installs from git only ever runs dev builds. Do not search `--help`
+text either: that rendering is not a contract — re-wrapping, a renamed
+metavar or an option hidden from help changes it without the capability
+moving, and a caller that guesses wrong either refuses a capable build or
+fails after the step it meant to protect.
+
+The answer comes from the live parser, so it cannot drift from what
+`klt <command path> --<option>` actually accepts:
+
+- The path is walked one word per `<subcommand>` level; an unknown verb, an
+  unknown subcommand, or one hidden from `--help` counts as missing, exactly
+  as for `--require`.
+- The option is matched **exactly** against the option strings registered on
+  that path's parser. An abbreviation (`--name-pref`) does not count, even
+  though argparse happens to accept one: it resolves against whatever options
+  exist, so a later option can rebind it — name the option. A single-dash
+  misspelling (`-name-prefix`) does not count; `klt` rejects it too. An
+  option hidden from `--help` does count, since it is accepted.
+- Only the path's own options count: `artifact get --prefix` is accepted;
+  `artifact put --prefix` and `artifact --name-prefix` are not.
+
+**Exit codes.** `0` when every required option is accepted, **`3`**
+otherwise — the same "ran fine, the answer is no" convention as `--require`,
+so the documented payload is still on stdout and a script can tell "no"
+apart from a broken install (`1`) or a malformed query (`2`). On exit `3`,
+stderr carries one line naming the missing options and, when
+`reinstall_spec` is not `null`, the command that re-obtains the running
+build:
+
+```
+klt: missing required option(s): artifact get --name-prefix
+klt: this build can be reinstalled with: uvx --from "klayout-tools==X.Y.Z" klt ...
+```
+
+That command re-obtains *this* build — the fix for a partial or aborted
+install. If the build simply predates the option, install a release that
+provides it instead. A missing option and a missing verb (from `--require`
+on the same call) each get their own line; the install line prints once.
+`--format text` still prints only the one-line version string; the gate
+speaks through stderr and the exit code.
+
+**An unknown name is the signal, not a usage error**, as for `--require`. A
+query that names nothing checkable is one (exit `2`, no report): an empty
+value or one with no `-`-prefixed word (*names no option*), a value that is
+only an option (*names no command*), or words after the option (*takes one
+option*). A value that itself starts with `-` reaches `klt` only in the `=`
+form (`--require-option=--name-prefix`); as a separate word argparse
+rejects it first, also with exit `2`.
+
+### Preflight recipe
+
+```bash
+klt version --require artifact --require-option 'artifact put --name-prefix' --format json \
+  && klt artifact put --name-prefix evidence report.json
+```
+
+The first line exits `3` unless the install provides the verb *and* the
+option — answered from the parser, before any file is read.
 
 ## Reproducing a recorded pin (issue #3985)
 
@@ -456,7 +556,10 @@ klt deck hash --deck sky130 --format json \
 
 To gate on command presence as well, add `--require drc,lvs` to the first
 line (exit `3` on a miss) — see "Requiring commands: `--require`" above for
-the two-command pin check it forms with `klt pdk check`.
+the two-command pin check it forms with `klt pdk check`. To gate on an
+option a command path accepts, add `--require-option 'artifact put
+--name-prefix'` — see "Requiring an option: `--require-option`" above for
+the supported way to feature-detect an option.
 
 `provenance.klt_version` in a report carries the same build identity as
 `version` above (issue #2090) — see

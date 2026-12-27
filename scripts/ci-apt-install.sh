@@ -42,7 +42,9 @@
 #     land. "Sized to fit" is now arithmetic the script checks and reports
 #     rather than an assertion -- see the issue #2662 note below.
 #   - Switches mirrors once, mid-loop, when the mirror it kept passes its
-#     index probe but a package fetch from it stalls (issue #8869).
+#     index probe but then does not deliver: a package fetch from it stalls
+#     (issue #8869), or its index refresh is still running at its cap
+#     (issue #10491).
 #
 # A genuine packaging failure (typo'd/nonexistent package) is NOT retried
 # and NOT masked: it is detected and fails immediately, non-zero.
@@ -138,6 +140,25 @@
 # as they were. A retry that keeps its mirror still reuses the successful
 # `update` as before.
 #
+# Update (issue #10491): that switch was kept for a failed *install* with a
+# current index, so a failed `update` always retried on the mirror it had.
+# On 2026-12-22 (PR #10489, run 51143559418, `Tests (Python 3.12)`) the
+# Azure mirror answered its startup probe and then served its index so
+# slowly that all four `apt-get update` attempts were still downloading when
+# their caps -- 60s, 60s, 60s and 51s -- ended them. apt reported no error,
+# `install` never ran, the alternate was never probed, and the 250s budget
+# was gone (`failed to install ngspice after 4 attempt(s) in 250s`) while
+# the other four matrix legs finished the same step in 10-13s. An `update`
+# ended by its cap is now a second trigger for that same one switch. It is
+# told apart by exit status: `timeout` exits 124, which `pipefail` carries
+# through `run_apt`'s `tee`. The retry was going to refresh the index
+# anyway, so switching there costs only the probe: at the default budget a
+# capped update, the backoff, the probe, a full update and a full install
+# total 220s of the 250s. An `update` that fails any other way still retries
+# on the mirror it has and leaves the switch for a later package failure --
+# an apt lists-lock error on the first update must not spend it before any
+# package fetch (PR #8886 review).
+#
 # The apt-mirror selection -- which of the two candidate mirrors apt talks
 # to, both the startup probe-and-rewrite and that mid-loop switch -- lives
 # in `_ci_apt_mirror.sh`, sourced below; it was split out of this file at
@@ -228,6 +249,10 @@ source "$(dirname "${BASH_SOURCE[0]}")/_ci_apt_mirror.sh"
 # enough contiguous time, and letting an index refresh claim the same share
 # of the deadline is what left the Yosys step unable to afford a second full
 # install attempt.
+#
+# Returns apt-get's own status, or TIMED_OUT when the cap ended the call:
+# `pipefail` carries `timeout`'s status through the `tee`.
+TIMED_OUT=124
 run_apt() {
     local rem cap
     rem="$(remaining)"
@@ -319,11 +344,17 @@ need_update=1
 while ((attempt < MAX_ATTEMPTS)); do
     attempt=$((attempt + 1))
     : >"$LOG"
+    # Set when this attempt's `apt-get update` was still running at its cap,
+    # as opposed to failing with an apt error (issue #10491).
+    update_capped=0
 
     if ((need_update)); then
         log "attempt ${attempt}/${MAX_ATTEMPTS}: update + install ${PACKAGES[*]}"
         if run_apt update; then
             need_update=0
+        elif (($? == TIMED_OUT)); then
+            update_capped=1
+            log "apt-get update was ended by its cap, not by an apt error"
         fi
     else
         log "attempt ${attempt}/${MAX_ATTEMPTS}: install ${PACKAGES[*]}" \
@@ -364,9 +395,12 @@ while ((attempt < MAX_ATTEMPTS)); do
     log "transient failure; retrying in ${BACKOFF}s"
     sleep "$BACKOFF"
 
-    # An update failure (or a stale index) needs a fresh update on retry.
-    # Keep the one mirror switch for a failed install with a current index.
-    if ((need_update == 0 && mirror_switch_attempted == 0)); then
+    # A stale index, or an update that failed with an apt error (the lists
+    # lock, a fetch error), needs a fresh update on the mirror it has. Keep
+    # the one mirror switch for a mirror that answered its probe and then
+    # did not deliver: a failed install with a current index (issue #8869),
+    # or an update still running at its cap (issue #10491).
+    if ((mirror_switch_attempted == 0 && (need_update == 0 || update_capped))); then
         mirror_switch_attempted=1
         if switch_mirror; then
             need_update=1

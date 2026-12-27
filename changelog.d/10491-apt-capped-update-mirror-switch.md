@@ -1,0 +1,1 @@
+- `scripts/ci-apt-install.sh` also spends its one mirror switch when `apt-get update` is still running at its cap on a mirror that answered its probe, instead of refreshing against that slow mirror until the budget is gone. An update that fails with an apt error still retries on the mirror it has (#10491).

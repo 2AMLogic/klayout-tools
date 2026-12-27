@@ -117,6 +117,7 @@ def _plan_entry() -> dict:
             "status": "ok",
             "resistance_source": "legacy",
             "resistance_source_reason": "terminal_count_not_two",
+            "legacy_resistance_ohm": 12.0,
             "terminals": list(GRAPH),
             "pair_resistance_ohm": [[0.0, 4.0, 8.0], [4.0, 0.0, 4.0], [8.0, 4.0, 0.0]],
         }
@@ -151,6 +152,22 @@ def test_plan_reports_terminal_mismatch_for_co_located_terminals():
     network, mapping = _plan(control, [(1.0, 1.5), (5.0, 1.5), (9.0, 1.5)])
     assert network is not None and mapping is not None
     assert control["resistance_graph"]["network"]["written"] == "reduced"
+
+
+@pytest.mark.parametrize("disconnected", [False, True])
+def test_legacy_star_comparison_requires_every_pair(disconnected):
+    entry = _plan_entry()
+    graph = entry["resistance_graph"]
+    if disconnected:
+        # The first and last terminal are still connected.
+        graph["pair_resistance_ohm"] = [[0, None, 8], [None, 0, None], [8, None, 0]]
+    _plan(entry, [(3.0, 1.5), (3.0, 1.5), (9.0, 1.5)])
+    expected = {
+        "terminal_pair": [GRAPH[0], GRAPH[2]],
+        "max_pair_resistance_ohm": 8.0,
+        "legacy_resistance_ohm": 12.0,
+    }
+    assert graph["legacy_star_comparison"] == (None if disconnected else expected)
 
 
 def test_reduction_refuses_a_terminal_with_no_surviving_resistor():
@@ -300,6 +317,7 @@ def test_pex_resistance_network_off_is_byte_identical(tmp_path, graph):
             echo = result["resistance_graph"]
             assert "resistance_network" not in echo
             assert all("network" not in net for net in echo["nets"])
+            assert all("legacy_star_comparison" not in net for net in echo["nets"])
         else:
             assert "resistance_graph" not in result
 

@@ -227,3 +227,196 @@ def test_permute_moves_only_movable_lines_and_keeps_the_multiset():
     assert decl.permute(lines, movable, tuple(range(len(movable)))) == lines
     assert not decl.same_line_multiset(lines, lines[:-1])
     assert not decl.same_line_multiset(lines, [*lines[:-1], "reg [7:0] other;"])
+
+
+_HIER_RTL = """\
+module unused (input wire clk);
+    reg [7:0] u1;
+    reg [7:0] u2;
+endmodule
+module top (input wire clk);
+    reg [7:0] t1;
+    leaf u_leaf (.clk(clk), .q(q));
+endmodule
+module leaf (input wire clk, output q);
+    reg [7:0] l1;
+    reg [3:0] l2;
+    reg l3;
+    always @(posedge clk) q <= l1 ^ l2;
+endmodule
+"""
+
+
+def _plan(text: str, used: list[str], seed: int = 0, *, top: str = "top"):
+    lines = text.split("\n")
+    return decl.reorderings(
+        [decl.SourceText("top.v", lines, decl.comment_free_lines(text))],
+        used,
+        seed,
+        top=top,
+    )
+
+
+def test_top_level_modules_lists_each_module_once_with_its_span():
+    lines, code, span = _lines()
+
+    listed = decl.top_level_modules(code)
+
+    assert listed == [("decoy", decl.find_module(code, "decoy")), ("top", span)]
+    assert lines[span[0]].startswith("module top") and lines[span[2]] == "endmodule"
+    nested = (
+        "module outer;\nmodule inner; endmodule\nendmodule\nmodule after; endmodule\n"
+    )
+    assert [
+        name for name, _ in decl.top_level_modules(decl.comment_free_lines(nested))
+    ] == [
+        "outer",
+        "after",
+    ]
+
+
+def test_source_module_name_recognises_plain_and_parameter_derived_keys():
+    declared = {"top", "leaf"}
+
+    assert decl.source_module_name("\\leaf", declared) == "leaf"
+    assert (
+        decl.source_module_name(
+            "$paramod\\leaf\\W=s32'00000000000000000000000000001000", declared
+        )
+        == "leaf"
+    )
+    assert decl.source_module_name("$paramod\\W=8\\leaf", declared) == "leaf"
+    assert decl.source_module_name("\\counter", declared) is None
+    assert decl.source_module_name("$genmodule\\leaf\\g", declared) is None
+    assert decl.source_module_name("$paramod\\W=8", declared) is None
+
+
+def test_split_used_modules_permutes_only_what_is_declared_exactly_once():
+    text = (
+        "module top;\nendmodule\nmodule leaf;\nendmodule\n"
+        "`ifdef A\nmodule twice;\nendmodule\n"
+        "`else\nmodule twice;\nendmodule\n`endif\n"
+    )
+    source = decl.SourceText("top.v", text.split("\n"), decl.comment_free_lines(text))
+    keys = [
+        "\\twice",
+        "\\leaf",
+        "\\leaf.x",
+        "$paramod\\inc\\W=s32'1000",
+        "$paramod\\W=8\\old",
+        "$paramod$0a1b\\hashed",
+        "$paramod\\W=8",
+    ]
+
+    assert decl.split_used_modules(keys, [source], "top") == (
+        ["top", "leaf"],
+        ["$paramod\\W=8", "hashed", "inc", "leaf.x", "old", "twice"],
+    )
+
+
+def test_module_seed_keeps_the_top_on_the_seed_and_streams_each_other_module():
+    assert decl.module_seed(5, "top", "top") == 5
+
+    leaf = decl.module_seed(5, "leaf", "top")
+
+    assert leaf == decl.module_seed(5, "leaf", "top")
+    assert leaf not in (
+        5,
+        decl.module_seed(5, "mid", "top"),
+        decl.module_seed(6, "leaf", "top"),
+    )
+
+
+def test_a_design_whose_only_module_is_the_top_is_permuted_as_before():
+    lines, code, span = _lines()
+    movable = decl.movable_reg_lines(code, span)
+    (entry,) = _plan(_RTL, ["top"], 4)
+
+    for index in range(3):
+        assert entry.variant(index) == decl.permute(
+            lines, movable, decl.variant_permutation(4, index, len(movable))
+        )
+
+
+def test_reorderings_move_each_used_module_within_its_own_body_only():
+    lines = _HIER_RTL.split("\n")
+    (entry,) = _plan(_HIER_RTL, ["top", "leaf"])
+
+    assert entry.source == "top.v"
+    assert [module.name for module in entry.modules] == ["top", "leaf"]
+    assert entry.count() == 4
+    assert entry.permutable()
+    seen = set()
+    for index in range(6):
+        variant = entry.variant(index)
+        assert decl.same_line_multiset(lines, variant)
+        assert variant[0:4] == lines[0:4]
+        assert variant[4:8] == lines[4:8]
+        assert sorted(variant[8:14]) == sorted(lines[8:14])
+        seen.add(tuple(variant[8:14]))
+    assert seen != {tuple(lines[8:14])}
+
+
+def test_reorderings_list_neither_an_unused_module_nor_one_without_eligible_lines():
+    text = (
+        "module top;\n    reg [7:0] a;\n    reg [7:0] b;\n    sub u ();\nendmodule\n"
+        "module sub;\n    wire w;\nendmodule\n"
+        "module idle;\n    reg [7:0] i1;\n    reg [7:0] i2;\nendmodule\n"
+    )
+    (entry,) = _plan(text, ["top", "sub"])
+    assert [module.name for module in entry.modules] == ["top"]
+    assert (entry.count(), entry.permutable()) == (2, True)
+
+    (alone,) = _plan(_HIER_RTL, ["top"])
+    assert [module.name for module in alone.modules] == ["top"]
+    assert (alone.count(), alone.permutable()) == (1, False)
+
+
+def test_a_variant_reorders_every_module_of_the_file():
+    text = (
+        "module top;\n    reg a1;\n    reg a2;\n    reg a3;\nendmodule\n"
+        "module leaf;\n    reg b1;\n    reg b2;\n    reg b3;\nendmodule\n"
+    )
+    lines = text.split("\n")
+    (entry,) = _plan(text, ["top", "leaf"])
+    variants = [entry.variant(index) for index in range(6)]
+
+    assert any(variant[1:4] != lines[1:4] for variant in variants)
+    assert any(variant[6:9] != lines[6:9] for variant in variants)
+    for index, variant in enumerate(variants):
+        for module in entry.modules:
+            order = decl.variant_permutation(module.stream, index, 3)
+            assert [variant[slot] for slot in module.movable] == [
+                lines[module.movable[source]] for source in order
+            ]
+
+
+def test_equal_sized_modules_do_not_move_in_lockstep():
+    text = (
+        "module a;\n"
+        "    reg [7:0] a1;\n    reg [7:0] a2;\n    reg [7:0] a3;\nendmodule\n"
+        "module b;\n"
+        "    reg [7:0] b1;\n    reg [7:0] b2;\n    reg [7:0] b3;\nendmodule\n"
+    )
+    (entry,) = _plan(text, ["a", "b"])
+
+    def names(lines: list[str]) -> list[str]:
+        return [line.strip()[-2:] for line in lines]
+
+    assert any(
+        names(entry.variant(index)[1:4])
+        != [name.replace("b", "a") for name in names(entry.variant(index)[5:8])]
+        for index in range(4)
+    )
+
+
+def test_copy_names_keep_the_extension_and_never_collide():
+    names = decl.copy_names(["a/top.v", "b/top.v", "c/top.v", "d/1_top.v", "e/leaf.sv"])
+
+    assert names == {
+        "a/top.v": "top.v",
+        "b/top.v": "1_top.v",
+        "c/top.v": "2_top.v",
+        "d/1_top.v": "3_1_top.v",
+        "e/leaf.sv": "leaf.sv",
+    }

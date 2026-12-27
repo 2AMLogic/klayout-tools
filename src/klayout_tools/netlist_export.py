@@ -179,10 +179,21 @@ def _validate_run_inputs(
     ignore_comments: bool,
     timeout_s: float,
     rcfile: str | None,
+    *,
+    block: bool = False,
+    subckt: str | None = None,
 ) -> None:
     _validate_schematic(schematic)
     if ignore_comments and not check:
         raise NetlistError("--ignore-comments only applies with --check")
+    if subckt is not None and not (check and block):
+        raise NetlistError("--subckt only applies with --block --check")
+    if subckt is not None and not subckt:
+        raise NetlistError("--subckt requires a subcircuit name")
+    try:
+        (subckt or "").encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise NetlistError("--subckt name is not valid UTF-8") from exc
     if timeout_s <= 0:
         raise NetlistError(f"--timeout-s must be positive (got {timeout_s})")
     if rcfile is not None and not os.path.isfile(rcfile):
@@ -243,8 +254,14 @@ def publish_split_netlists(
     top_data: bytes,
     siblings: list[str],
     check_content: Callable[[bytes], list[dict[str, Any]]],
+    check_run: Callable[[], None],
 ) -> tuple[list[str], list[dict[str, Any]]]:
-    """Stage every file before publishing and restore prior outputs on write failure."""
+    """Stage every file before publishing and restore prior outputs on write failure.
+
+    ``check_content`` gates each sibling deck. ``check_run`` gates the xschem
+    run as a whole. It runs after every sibling has passed, so an error in a
+    deck names that deck, and before any destination file is replaced.
+    """
     names = sorted([top, *siblings])
     warnings: list[dict[str, Any]] = []
     destination = Path(output_dir)
@@ -262,6 +279,7 @@ def publish_split_netlists(
                     warnings.extend(
                         _stage_sibling(Path(work_dir) / name, incoming, check_content)
                     )
+                check_run()
                 for name in names:
                     target = destination / name
                     if target.is_symlink() or target.exists() and not target.is_file():

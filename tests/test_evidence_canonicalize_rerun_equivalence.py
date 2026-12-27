@@ -8,7 +8,8 @@ kind mean that kind's ``--rerun`` reports no drift -- asserted here over a
 mutation matrix in both comparison directions, with the directional
 exceptions pinned explicitly: ``match`` from ``--rerun`` with unequal views
 for committed-only provenance (#5866), DRC's #5660 boundary, and the ``lvs``
-pair tolerance.
+pair tolerance. Issue #10819's anonymous device handles in
+``layout_structural_id`` get the same two-directional check.
 """
 
 from __future__ import annotations
@@ -21,6 +22,14 @@ from helpers.evidence_reports import KINDS
 from helpers.evidence_reports import base_report as _base_report
 from helpers.evidence_reports import rerun_drift as _rerun_drift
 from helpers.evidence_reports import set_path as _set_path
+from helpers.lvs_structural_id_fixtures import (
+    DRIVER,
+    GATE,
+    inverter_rows,
+    renumber,
+    structural_id_report,
+    structural_id_rows,
+)
 from klayout_tools import evidence_canonicalize as ec
 
 # --- Equivalence with --rerun ---
@@ -112,6 +121,35 @@ def test_fresh_only_provenance_leaf_drifts_and_is_unequal(kind: str) -> None:
     assert [entry["field"] for entry in result["drift"]] == ["provenance.gds_sha256"]
     assert "not_compared" not in result
     assert ec.canonicalize(committed, kind) != ec.canonicalize(fresh, kind)
+
+
+# --- LVS anonymous device handles (issue #10819) ---
+
+
+@pytest.mark.parametrize("rewired", [False, True])
+@pytest.mark.parametrize("reversed", [False, True])
+def test_lvs_renumbered_device_handles_agree_in_both_interfaces(
+    rewired: bool, reversed: bool
+) -> None:
+    """Issue #10819: a consistent renumbering of the anonymous layout devices
+    in ``layout_structural_id`` is no change in either interface, in both
+    comparison directions; a terminal moved onto another device is a change
+    in both."""
+    saved = structural_id_report(inverter_rows())
+    fresh = renumber(saved, {DRIVER: "$10", GATE: "$3"})
+    if rewired:
+        for row in structural_id_rows(fresh):
+            row["layout_structural_id"] = row["layout_structural_id"].replace(
+                "$3.g", "$10.g"
+            )
+    if reversed:
+        saved, fresh = fresh, saved
+
+    equal = ec.canonicalize(saved, "lvs") == ec.canonicalize(fresh, "lvs")
+    drift = _rerun_drift("lvs", saved, fresh)
+
+    assert equal is not rewired
+    assert bool(drift) is rewired
 
 
 def test_drc_mismatch_flag_across_5660_boundary_is_match_but_unequal() -> None:

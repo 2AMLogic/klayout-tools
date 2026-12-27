@@ -1043,17 +1043,15 @@ def _failed_lvs_verdict(
     Issue #6903: a failing report carrying the pinned IHP runset's
     mirrored-``inductor2`` terminal-order limitation instead renders that
     named reason (both branches), its details under
-    ``detail.inductor_terminal_order``.
+    ``detail.inductor_terminal_order``. Issue #10608: a label-scoped runset
+    report renders ``runset_label_scoped`` the same way.
     """
     from .signoff import _critical_metric_detail
-    from .signoff_runset import (
-        REASON_RUNSET_INDUCTOR_TERMINAL_ORDER,
-        mirrored_inductor_limitation,
-    )
+    from .signoff_runset import mirrored_inductor_limitation, named_runset_limit
 
     detail = _critical_metric_detail(envelope)
     limit = mirrored_inductor_limitation(envelope)
-    named = REASON_RUNSET_INDUCTOR_TERMINAL_ORDER if limit is not None else None
+    named = named_runset_limit(envelope)
     if limit is not None:
         detail["inductor_terminal_order"] = limit.get("details") or {}
     if supply_spec is None:

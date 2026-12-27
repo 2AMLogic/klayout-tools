@@ -35,7 +35,6 @@ leaves the issue uncurated. The rubric is in `.loom/docs/story-points.md`.
 - [Fact-based de-escalation of a Champion `proposal-escalated` hold (#7650, retired by #11861)](#fact-based-de-escalation-of-a-champion-proposal-escalated-hold-7650-retired-by-11861)
 - [PR verdict-label mutual exclusion: three independent layers (#8112)](#pr-verdict-label-mutual-exclusion-three-independent-layers-8112)
 - [CI-gate recovery (#10178)](#ci-gate-recovery-10178)
-- [Follow-up work](#follow-up-work)
 - [Label registry: the source of truth (#10013)](#label-registry-the-source-of-truth-10013)
 - [No-op hold (#10156)](#no-op-hold-10156)
 - [Partial-increment remainder hold (#9264)](#partial-increment-remainder-hold-9264)
@@ -47,7 +46,7 @@ Loom has three hold labels, each with one meaning:
 
 | Label | Meaning | Release |
 |---|---|---|
-| `loom:blocked` | Waiting on something outside the item: another change merging, a capability, a dependency. The park record or a `Blocked by #N` line says what. Also Champion's own merge-risk and critical-file PR holds (#11861, "Champion's PR holds" below) | A role or a human, once the blocker resolves. Nothing lifts it automatically, with one carve-out (#13331): `merge-pr.sh`'s cleared-blocker notice (`notify-cleared-blockers`) swaps `loom:blocked` for `loom:curated` on an issue whose park records are all `by=curator`, name a blocker, and whose every blocker has merged or closed (no unticked dependency, no `loom:operator`/`loom:frozen`/hard-exclusion label); it never adds `loom:issue`, and on a split tracker whose children are all closed it also removes the one already there (#17222, "Split tracker" below). The daemon's release pass stays retired (#11301). `check-stale-blocked` and `merge-pr.sh`'s cleared-blocker notice report cleared blockers; see [`park-record.md`](park-record.md). Champion releases its own PR holds |
+| `loom:blocked` | Waiting on something outside the item: another change merging, a capability, a dependency. The park record or a `Blocked by #N` line says what. Also Champion's own merge-risk and critical-file PR holds (#11861, "Champion's PR holds" below) | A role or a human, once the blocker resolves. Nothing lifts it automatically, with one carve-out (#13331): `merge-pr.sh`'s cleared-blocker notice (`notify-cleared-blockers`) unparks an issue whose park records are all `by=curator`, name a blocker, and whose every blocker has merged or closed (no unticked dependency, no `loom:operator`/`loom:frozen`/hard-exclusion label) and leaves it on exactly one stage label. `loom:triage` stays wherever the issue still carries it — the park preceded a finished curation pass, or Champion sent the issue back — so the issue returns to Curator and no `loom:curated` is added (a `loom:curated` beside `loom:triage` is removed, #17441); otherwise `loom:blocked` is swapped for `loom:curated`. It never adds `loom:issue`, and on a split tracker whose children are all closed it also removes the one already there (#17222, "Split tracker" below). The daemon's release pass stays retired (#11301). `check-stale-blocked` and `merge-pr.sh`'s cleared-blocker notice report cleared blockers; see [`park-record.md`](park-record.md). Champion releases its own PR holds |
 | `loom:operator` | A human must act or decide. The body says which: a ```` ```decision ```` block is a ruling ([`operator-decision.md`](operator-decision.md)); otherwise the comment names the step; a `Blocked by #N` line says the human action waits on something named | A human removes it. Nothing else does, with one exception: the daemon's own per-head hold (#15967, a `<!-- loom:no-change-hold … -->` comment), which it also lifts itself on a new head, a change in the head's CI state or `lease pr backstop-clear` ([`lease-record.md`](lease-record.md) § "The per-head bound") |
 | `loom:frozen` | Not now; don't touch (#11743). No agent or daemon path reads it as work, comments on it or relabels it | A human removes it |
 
@@ -82,10 +81,7 @@ moves open items (closed items keep their labels):
 | `loom:operator-blocked` | `loom:operator`; the named blocker stays in the body as a `Blocked by #N` line |
 | `loom:needs-capability` | `loom:blocked` + a capability marker |
 
-Three queue labels sit next to the holds and are not holds:
-`loom:blocked-unnamed` (the Curator's queue of `loom:blocked` issues naming no
-blocker, [`unnamed-block-review.md`](unnamed-block-review.md); no longer
-applied since #11301, drained where it remains),
+Two queue labels sit next to the holds and are not holds:
 `loom:decision-malformed` (the Curator's repair queue for a bad decision
 block, below) and `loom:sequenced` (PR merge ordering, #11708).
 
@@ -343,8 +339,26 @@ the operator inbox with `loom:operator`.
 - **Eligibility.** The PR must have `loom:changes-requested` and `loom:blocked`
   at a trusted cap on a GitHub repository with exclusive PR leases. A sweep
   park with `by=sweep` and reason `doctor cycle exhausted` or `doctor cap`
-  qualifies with or without a Champion hold. Independent parks, frozen labels
-  and linked-issue holds keep their authority.
+  qualifies with or without a Champion hold. A Champion hold qualifies whether
+  it still stands or the trusted thread has since released it (#17778): the
+  park record a release leaves in the PR body is retired by the release or
+  clear marker of its own kind — a person's or the keys' release, the ee key's
+  routing to Doctor, a cleared hold, the merge-risk reversal — but only when
+  that marker postdates the record, so the PR needs no `by=sweep` park beside
+  it. The body is author-editable: a hold record no trusted release covers, an
+  undated one, or `loom:blocked` with neither a hold nor a sweep park still
+  refuses the grant. Independent parks, frozen labels and linked-issue holds
+  keep their authority.
+- **The review after the pass.** The same rule covers the handback: at the
+  head the receipt names, with `loom:review-requested` and `loom:blocked`, the
+  step engine and Judge's queue both admit the review over that leftover
+  record.
+- **A refused grant.** A grant that stands at the PR's current head and
+  admits no Doctor step is reported instead of passing only as `blocked`:
+  one `doctor_grant.refused` span and one daemon warning per grant and reason
+  per daemon, with the draw's reason (`independent_park`,
+  `unreleased_hold_record`, `no_sweep_park`, `operator_hold`, `frozen_label`
+  or `labels_not_grantable`).
 - **Consumption.** With the Doctor lease held, the dispatcher checks the current
   grant ID, operator, scope, head, PR and linked-issue holds. Removing inbox
   routing requires a live label application attributable to the recovery record.
@@ -382,9 +396,19 @@ the operator inbox with `loom:operator`.
   restores the inbox once. Another pass needs a fresh grant. Champion checks
   this cycle before applying its forward-progress exception, including on a
   sweep-capped PR that never carried a Champion hold or an inbox label.
+- **Capped again with the routing kept.** A consumption that found
+  `loom:operator` already off (`routing=kept`: the person cleared the inbox
+  item, then granted) took nothing off, so the close restores nothing. The
+  cap record that ends such a cycle opens a new cap episode, and the
+  Capped-PR Recovery Pass routes it: `loom:operator` and a new
+  recommendation, once per cap episode (#17616, below). While the close
+  still owes a label it took off, the pass waits for it
+  (`champion-hold capped-routing` answers `restoring`), so an episode never
+  gets both.
 
 Each lifecycle transition is one span (`telemetry-schema.md`:
-`doctor_grant.issued`, `doctor_grant.consumed`, `doctor_grant.expired`).
+`doctor_grant.issued`, `doctor_grant.consumed`, `doctor_grant.expired`), and
+a standing grant the draw refuses is `doctor_grant.refused`.
 
 ### The stale-PR route out of `loom:pr` (#5802, #6720, #6852)
 
@@ -427,6 +451,39 @@ close it or remove the hold, and adds `loom:operator` (the inbox, #11905). Only
 a human removes that label (`labels migrate --holds` leaves it); removing it
 releases nothing. Find such PRs with
 `gh pr list --label loom:blocked --label loom:changes-requested`.
+
+The routing is once per cap episode (#17616), not once per PR.
+`loom-daemon champion-hold capped-routing --pr <N>` reads the trusted thread
+and answers `route` for a first cap, and again when a cap record follows the
+newest routing **and** Doctor was admitted in between: by an operator's
+cycle grant (its receipt) or by a fresh hold notice. Three things are never a
+new episode: a second cap record for the same park (they can land seconds
+apart), a human's removal of `loom:operator`, and a cap record an
+operator has since answered with a grant (`granted`). A routing is the
+recommendation comment or a grant receipt the close marked
+`routing=restored`, so the pass and the grant close route each episode once
+between them. A restoration answers only the episode its cycle closed: the
+next admission after the cycle's end (a grant receipt or a fresh hold notice)
+bounds it, so a later edit of the old receipt answers no newer cap.
+`champion-hold classify` and
+`labels migrate --holds` read `loom:operator` by the same boundary: it is the
+inbox routing while Doctor has not been admitted again since the newest
+routing, and stray once it has. So the restored label is never stray, and an
+earlier episode's routing never covers a later cap or a label applied since.
+The migration takes such a label off only when the fleet App applied it: a
+person's `loom:operator`, or one whose events name no actor, stays on.
+A routing whose comment fails or is deferred asks `classify` before it takes
+its label back, and only `stray-operator` removes it: a recommendation saved
+behind a lost response, another pass's routing and a person's own label all
+keep it. The verb re-reads the live PR before it answers: one that is
+closed, frozen, released, already under an operator label, or no longer a
+Champion hold at the cap answers `ineligible`, whatever the discovery query
+saw. The pass adds the label first and takes it back off when the
+recommendation fails or is deferred, so a half-written routing is retried
+whole on the next pass. Overlapping passes are serialized by the PR's Champion
+lease (`lease pr claim --role champion`): the pass claims it after a `route`
+answer, reads the answer again under it, and releases it after its last write,
+so a second pass finds the episode routed and writes nothing.
 
 ### The out-of-band AC hold on an issue (#6883)
 
@@ -683,7 +740,13 @@ release (`restore_label_to_ready`) removes the stale `loom:building` and does
 not re-arm `loom:issue` on a finished tracker, and `notify-cleared-blockers`'
 unpark also drops the `loom:issue` the tracker still carries. Each logs one
 line naming the writer, and a child list or parent body that could not be
-read fails open to the write. Not covered: the other restore writers (the
+read fails open to the write — with one exception. The unpark's release either
+drops `loom:issue` or leaves it, and without the children neither is known to
+be right, so there an unreadable split state keeps the hold (#17729). The
+unpark reads the children again before it posts its notice: a child that
+reopened after the split check gets `loom:issue` put back, and the notice says
+so instead of calling the tracker finished. Not covered:
+the other restore writers (the
 quarantine release, the no-op hold lift, the claim reconciliation's reclaim),
 the Champion-promote step's release and the broker's own unpark on the fleet
 route, which still restore `loom:issue` — and the step draw still spends a
@@ -1018,12 +1081,6 @@ doctor-handback` read the re-anchored same-head marker as a *fresh* rejection an
 withdrew its own `loom:review-requested`, and the PR sat on
 `loom:changes-requested` alone with green CI and no Judge ever queued (PR #13593).
 A verdict carrying a real review still re-anchors.
-
-## Follow-up work
-
-- Derive `loom:blocked-unnamed` from "blocked without a park record" instead
-  of labelling it; that needs a new demand trigger for the Curator queue, so
-  #11795 kept the label.
 
 ## Label registry: the source of truth (#10013)
 

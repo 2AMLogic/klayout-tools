@@ -17,11 +17,12 @@ This is the enclosing-top route, and it adds no extraction engine:
 - **Declaration.** ``--digital-in-place CELL`` names the routed digital cell
   and ``--digital-switch-source NAME`` (repeatable) the testbench sources that
   switch it. :func:`placement_count` checks the cell is instantiated under the
-  extracted top, and :func:`switching_sources` that every testbench drives
+  extracted top, and :func:`switching_sources` that every testbench's request
+  is a readable transient (:func:`tran_stop_s`, issue #10445) and drives
   every named source with a time-varying card -- one that changes value
-  before the request's transient stop time (:func:`tran_stop_s`, issue
-  #10301). Either failing is a
-  :class:`~klayout_tools.pex_errors.PexError` before anything simulates.
+  before that transient's stop time (issue #10301). Either failing is a
+  :class:`~klayout_tools.pex_errors.PexError` before anything simulates, so a
+  declared run is never graded on a bench that could not switch.
 - **Stimulus.** The same testbench runs on both legs -- the schematic DUT
   declares the enclosing top's pins and contains both blocks -- so the
   exactly-one-``.include`` rule is untouched and nothing is injected into the
@@ -30,7 +31,17 @@ This is the enclosing-top route, and it adds no extraction engine:
   block: the cell and its instance count, the source cards verbatim, and a
   modelled / not-modelled entry for each boundary path, with the parasitic
   model's own scope statement (``PARASITIC_MODEL_SCOPE``) quoted rather than
-  restated.
+  restated. On the merged runset route (``--engine klayout-runset --deck``,
+  issue #11089) the entries describe the cards that leg wrote instead
+  (:func:`~klayout_tools.pex_boundary_paths.merged_boundary_paths`), read off
+  its ``net_correspondence`` block.
+
+**Which engines can carry it.** The plain runset leg has no parasitics, so no
+boundary path exists to disclose and the declaration is refused by name. The
+merged leg has them only when its correspondence attached at least one card:
+a declared merged run that attached none makes no claim, and
+:func:`require_parasitics` refuses it once the extraction has shown
+that, before any leg simulates.
 
 **What the check proves.** A time-varying source on a digital input is a
 declaration with a static check. It does not prove the logic toggled, and
@@ -62,7 +73,11 @@ from ._spice_voltage_source import (
 )
 from .extract_subcircuit import cell_placement_count
 from .netlist_block_wrapper import DeckScope
-from .pex_boundary_paths import boundary_paths, critical_net_reach
+from .pex_boundary_paths import (
+    boundary_paths,
+    critical_net_reach,
+    merged_boundary_paths,
+)
 from .pex_errors import PexError
 
 __all__ = [
@@ -71,8 +86,10 @@ __all__ = [
     "TIME_VARYING_SOURCE_FUNCTIONS",
     "boundary_paths",
     "extraction_top",
+    "merged_boundary_paths",
     "placement_count",
     "report_block",
+    "require_parasitics",
     "switching_sources",
     "tran_stop_s",
     "validate_declaration",
@@ -230,10 +247,11 @@ def _stimulus_spec(card: str) -> str:
 
 def _window_stop_s(kind: object, args: object) -> float | None:
     """The stop time of one ``tran <tstep> <tstop> ...`` window in seconds,
-    or ``None`` for another analysis or a stop that is not a plain number."""
+    or ``None`` for another analysis or a stop that is not a plain number.
+    A comma separates arguments as a space does, as ``ngspice`` reads them."""
     if not (isinstance(kind, str) and kind.lower() == "tran" and isinstance(args, str)):
         return None
-    tokens = args.split()
+    tokens = args.replace(",", " ").split()
     stop = _spice_number.parse(tokens[1]) if len(tokens) > 1 else None
     if stop is None or not math.isfinite(stop) or stop <= 0:
         return None
@@ -243,7 +261,8 @@ def _window_stop_s(kind: object, args: object) -> float | None:
 def tran_stop_s(request: Mapping[str, Any] | None) -> float | None:
     """The transient stop time a switching card's first edge is held to
     (issue #10301): the longest window the request declares, in seconds --
-    or ``None`` when it states none this check can read.
+    or ``None`` when the request states none this check can read, which a
+    declared run refuses (issue #10445).
 
     Read off a scalar ``analysis`` of kind ``tran`` and every
     ``analysis_overrides`` rule, which replaces its ``args`` for the corners
@@ -251,8 +270,9 @@ def tran_stop_s(request: Mapping[str, Any] | None) -> float | None:
     for every corner: a first edge at or past it is static in all of them.
     ``None`` for any other analysis kind, an ``analysis_steps`` /
     ``commands`` / ``decks`` request (no single window), and a stop time or
-    an override that is not readable -- the card's levels are still checked
-    then, and its delay is not compared.
+    an override that is not readable. A declared run refuses such a request
+    (issue #10445, :func:`switching_sources`), so this is ``None`` only for
+    a bench no declared run carried.
     """
     if not isinstance(request, Mapping):
         return None
@@ -292,15 +312,38 @@ def switching_sources(
     So is a card of the right form that provably never switches during the
     run (issue #10301, :func:`static_waveform_reason`): equal ``PULSE``
     levels, all-equal ``PWL`` values, or a first edge at or past
-    ``tran_stop_s`` (:func:`tran_stop_s`), which each entry then carries so
-    ``klt signoff`` can hold the quoted card to the same window. Without
-    ``requests`` no stop time is known and only the levels are compared.
+    ``tran_stop_s``, which each entry then carries so ``klt signoff`` can
+    hold the quoted card to the same window.
+
+    And so is a testbench whose request states no readable transient stop
+    time (issue #10445), refused before its cards are read: an ``ac``,
+    ``dc`` or ``op`` request holds a ``PULSE`` card at its initial value for
+    the whole analysis, and a request with no single window -- a step
+    sequence, a ``commands`` / ``decks`` list, a stop time that is not a
+    plain positive number -- has nothing to hold a first edge against.
+    Either way the bench cannot have switched the digital block, so a
+    declared run carries transient benches only and every entry reports a
+    numeric ``tran_stop_s``. The message names the request, so a mixed
+    suite can be split: the transient benches under the declaration, the
+    other analyses in a separate ordinary run. Without ``requests`` no stop
+    time is known and only the levels are compared.
     """
     if declaration is None:
         return None
     found: list[dict[str, Any]] = []
     for index, (request_path, body_path) in enumerate(bodies):
         stop = tran_stop_s(requests[index]) if requests is not None else None
+        if requests is not None and stop is None:
+            raise PexError(
+                f"--digital-in-place: testbench '{request_path}' states no "
+                "readable transient stop time -- a declared bench requires a "
+                "scalar `tran` analysis with a readable, finite, positive "
+                "stop time (the longest `analysis_overrides` window when "
+                "corners differ). An `ac`, `dc` or `op` request never "
+                "switches the source, and `analysis_steps`, `commands` and "
+                "`decks` requests state no single window: run such a bench "
+                "in a separate `klt pex` without the declaration"
+            )
         with open(body_path, encoding="utf-8") as handle:
             cards = _source_cards(handle.read(), declaration.sources, request_path)
         for name in declaration.sources:
@@ -349,6 +392,7 @@ def report_block(
     status: str = "pass",
     device_only_complete: bool = True,
     parasitics: Mapping[str, Any],
+    correspondence: Mapping[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """The report's ``digital_in_place`` block, or ``None`` when the run
     declared nothing (every other field then byte-identical to before this
@@ -360,6 +404,11 @@ def report_block(
     report says what each leg was given rather than leaving it to be
     inferred. For incomplete or failed runs, ``planned_legs`` records the
     requested configuration because some legs may have been skipped.
+
+    ``correspondence`` is a merged runset leg's ``net_correspondence``
+    block; given, the boundary paths are that leg's own statement (issue
+    #11089) rather than the curated engine's, which describes a network the
+    merged writer did not write.
     """
     if declaration is None:
         return None
@@ -380,10 +429,48 @@ def report_block(
             leg_field: legs,
             "verification": STIMULUS_VERIFICATION,
         },
-        "boundary_paths": boundary_paths(
-            lateral_coupling=matched
-            and parasitics.get("lateral_coupling") == "computed",
-            distributed_rc=ladder,
-            substrate_dc_tie=parasitics.get("substrate_dc_tie"),
+        "boundary_paths": (
+            merged_boundary_paths(correspondence)
+            if correspondence is not None
+            else boundary_paths(
+                lateral_coupling=matched
+                and parasitics.get("lateral_coupling") == "computed",
+                distributed_rc=ladder,
+                substrate_dc_tie=parasitics.get("substrate_dc_tie"),
+            )
         ),
     }
+
+
+def require_parasitics(
+    declaration: DigitalInPlace | None, extract_report: Mapping[str, Any]
+) -> None:
+    """Refuse a declared merged run whose leg attached no parasitic card
+    (issue #11089), before any leg simulates.
+
+    The boundary-path statement is about the parasitic network the extracted
+    leg carries; a merged leg with no cards has none, so there is no path to
+    disclose and the block would describe a model the run did not run. Which
+    nets matched is known only after the correspondence, so this runs once
+    the extraction has returned, unlike the declaration refusals. Nothing is
+    checked for a curated-engine report or an undeclared run; the plain
+    runset leg never reaches here with a declaration, ``refuse_unsupported``
+    having refused it.
+    """
+    if declaration is None:
+        return
+    correspondence = extract_report.get("net_correspondence")
+    if correspondence is None:
+        return
+    if not correspondence.get("attached_card_count"):
+        raise PexError(
+            "--digital-in-place: the merged runset leg attached no parasitic "
+            "card ("
+            f"{len(correspondence.get('unmatched_runset_nets') or [])} runset "
+            "net(s) unmatched, "
+            f"{len(correspondence.get('disagreements') or [])} disagreement(s)"
+            ") -- with no parasitics no boundary path between the blocks is "
+            "modelled, so the digital-in-place claim cannot be made; re-run "
+            "without --digital-in-place for the device-level comparison, whose "
+            "report lists the nets in extraction.net_correspondence"
+        )

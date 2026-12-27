@@ -174,7 +174,7 @@ def test_link_directory_is_not_a_fallback_for_a_library_include(tmp_path):
 @pytest.mark.parametrize(
     ("root", "target"),
     [
-        *((".", f"b{char}b") for char in "\t\x16\x1b &',;<>\\{"),
+        *((".", f"b{char}b") for char in "\t &',;<>\\{"),
         ("p,q", "bb"),  # an ancestor of the netlist
         (".", "sub"),  # found through "b b/", which first.cir brought
         (".", "b b/../bb"),
@@ -215,6 +215,30 @@ def test_stager_skips_a_repeated_include_directory_ngspice_drops(
     os.remove(later)
     with pytest.raises(SimError, match="'params.cir' does not resolve"):
         staged_params()
+
+
+@pytest.mark.parametrize("backend", ["batch", "remote"])
+@pytest.mark.parametrize("char", ["\x16", "\x1b"])
+def test_stager_refuses_a_repeated_include_directory_it_cannot_reproduce(
+    tmp_path, backend, char
+):
+    body = _write(
+        tmp_path,
+        "body.cir",
+        f'.include a/common.cir\n.include "b{char}b/common.cir"\n.include params.cir\n',
+    )
+    common = _write(tmp_path, "a/common.cir", "* common\n")
+    params = _write(tmp_path, f"b{char}b/params.cir", ".param RVAL=1k\n")
+    (params.parent / "common.cir").symlink_to(common)
+
+    with pytest.raises(SimError, match="cannot reproduce ngspice's sourcepath search"):
+        st.stage_sim_job(
+            {},
+            str(body),
+            request_dir=str(tmp_path),
+            netlist_staged_name="netlist.cir",
+            backend=backend,
+        )
 
 
 def test_staged_closure_is_reported_breadth_first(tmp_path):
@@ -284,8 +308,5 @@ def test_model_dependency_follows_the_same_order(tmp_path):
 def test_sim_staging_docstring_states_the_measured_search_order():
     doc = " ".join(st.__doc__.split())
     assert "ngspice 46/47" in doc
-    assert (
-        "the working directory, then the directory of every file read so far in "
-        "textual depth-first order, first existing file wins" in doc
-    )
+    assert "searches sourcepath words in textual depth-first order" in doc
     assert "IncludeSearchPath" in doc

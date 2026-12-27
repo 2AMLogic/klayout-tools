@@ -132,6 +132,16 @@ def _print_text(report: dict, args: argparse.Namespace) -> None:
     name_width = max(len("conductor"), max(len(name) for name in conductors))
     _print_matrix(conductors, matrix, name_width, "femtofarads")
 
+    for point in report.get("shunt_sweep", []):
+        print(f"\nlayered shunt at {point['frequency_hz']:.6g} Hz")
+        for field, unit in (
+            ("capacitance_matrix_real_ff", "Re C*, fF"),
+            ("capacitance_matrix_imag_ff", "Im C*, fF"),
+            ("admittance_matrix_real_s", "Re Y, S"),
+            ("admittance_matrix_imag_s", "Im Y, S"),
+        ):
+            _print_matrix(conductors, point[field], name_width, unit)
+
     _print_inductance(report, conductors, name_width)
 
     if "ports" in report:

@@ -109,16 +109,15 @@ def test_label_scope_top_compares_a_hierarchical_reference_once_flattened(tmp_pa
 def test_label_scope_is_rejected_where_it_cannot_apply(tmp_path):
     """A value other than the string ``"top"``, the pre-extracted
     ``layout.netlist`` shape (its names were fixed when it was extracted), a
-    layout without ``deck``, and the ``klayout-runset`` engine (the runset
-    owns its extraction) are all request errors, never silently dropped. An
-    explicit ``null`` is the unset default: accepted, and not echoed."""
+    layout without ``deck`` are all request errors, never silently dropped. An
+    explicit ``null`` is the unset default: accepted, and not echoed. The
+    ``klayout-runset`` engine takes the field without a ``deck`` (issue #10608,
+    ``tests/test_lvs_runset_label_scope.py``)."""
     gds = write_buf_gds(tmp_path / "buf.gds")
     reference_path = _write(tmp_path / "ref.spice", BUF2_FLAT_REFERENCE)
 
-    def _run(layout: dict, engine: str = "klayout") -> dict:
+    def _run(layout: dict) -> dict:
         request = {"layout": layout, "reference": {"netlist": reference_path}}
-        if engine != "klayout":
-            request["engine"] = engine
         return run_lvs(_write_request(tmp_path / "request.json", request))
 
     for value in ("recursive", "TOP", True, ["top"]):
@@ -130,8 +129,6 @@ def test_label_scope_is_rejected_where_it_cannot_apply(tmp_path):
         _run({"netlist": reference_path, "deck": "sky130", "label_scope": "top"})
     with pytest.raises(LvsError, match="label_scope requires request.layout.deck"):
         _run({"file": gds, "label_scope": "top"})
-    with pytest.raises(LvsError, match="layout.label_scope is not supported by engine"):
-        _run({"file": gds, "label_scope": "top"}, engine="klayout-runset")
 
     unscoped = _run({"file": gds, "deck": "sky130", "label_scope": None})
     assert "label_scope" not in unscoped

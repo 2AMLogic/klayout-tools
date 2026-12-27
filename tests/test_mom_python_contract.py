@@ -206,3 +206,58 @@ def test_stackup_reads_exact_outlines_in_top_cell_coordinates():
         (23, 19),
     }
     assert outlines["box"] == []
+
+
+def test_cli_shunt_only_renders_the_native_report(tmp_path, monkeypatch, capsys):
+    """The report adapter must accept a sweep with no full-wave fields."""
+    import klayout_tools.mom as mom
+    from klayout_tools.cli import main
+
+    layout = kdb.Layout()
+    top = layout.create_cell("TOP")
+    top.shapes(layout.layer(1, 0)).insert(kdb.Box(0, 0, 1000, 1000))
+    gds = tmp_path / "pad.gds"
+    layout.write(str(gds))
+    spec = tmp_path / "pad.json"
+    spec.write_text(
+        json.dumps(
+            {
+                "background_permittivity": 1,
+                "frequencies_hz": [1e9],
+                "shunt_only": True,
+                "stackup": [
+                    {"z0_um": -1, "z1_um": 0, "permittivity": 3.9},
+                    {"layer": "1/0", "conductor": "pad", "z0_um": 0, "z1_um": 0},
+                ],
+            }
+        )
+    )
+
+    class Native:
+        @staticmethod
+        def solve_mom_json(payload):
+            request = json.loads(payload)
+            assert request["shunt_only"] and request["frequencies_hz"] == [1e9]
+            return json.dumps(
+                {
+                    "panel_count": 4,
+                    "conductors": ["pad"],
+                    "capacitance_matrix_ff": [[1]],
+                    "warnings": [],
+                    "shunt_sweep": [
+                        {
+                            "frequency_hz": 1e9,
+                            "capacitance_matrix_real_ff": [[1]],
+                            "capacitance_matrix_imag_ff": [[0]],
+                            "admittance_matrix_real_s": [[0]],
+                            "admittance_matrix_imag_s": [[6.2831853e-6]],
+                        }
+                    ],
+                }
+            )
+
+    monkeypatch.setattr(mom, "_load_native", lambda: Native)
+    assert main(["mom", str(gds), str(spec)]) == 0
+    text = capsys.readouterr().out
+    assert "layered shunt at 1e+09 Hz" in text
+    assert "6.28319e-06" in text

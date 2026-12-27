@@ -28,7 +28,7 @@ Identify issues in `loom:triage` (and Priority 0/1 queues), enrich them with con
 |---|---|
 | [`curator-finding-work.md`](./references/curator-finding-work.md) | Landed-routed issues (keep or close), Priority 0/1/2 discovery queries, re-curating approved issues, and Stale `loom:curating` Claim Check |
 | [`curator-activities.md`](./references/curator-activities.md) | Premise gate (`premise-check.sh`), enrichment activities, reproduction playbook, duplicate detection, and out-of-band AC rules (#6883) |
-| [`curator-dependencies.md`](./references/curator-dependencies.md) | Dependency resolution/idempotency, `loom:decision-malformed` repair, Champion send-backs, and `loom:blocked-unnamed` drain |
+| [`curator-dependencies.md`](./references/curator-dependencies.md) | Dependency resolution/idempotency, `loom:decision-malformed` repair, and Champion send-backs |
 | [`curator-estimate.md`](./references/curator-estimate.md) | Body estimate, points marker, and `loom-daemon curation-complete` |
 | [`curator-rate-budget.md`](./references/curator-rate-budget.md) | REST rate budget notes |
 | [`comment-body-literal-path.md`](./references/comment-body-literal-path.md) | Posting comments from scratch files (never `--body @path`) |
@@ -100,9 +100,8 @@ No number: use "Finding Work" below.
 
 ## Finding & Claiming Work
 
-1. Drain `loom:blocked-unnamed` (max 3/pass, [`curator-dependencies.md`](./references/curator-dependencies.md)).
-2. Check Priority 0 (`loom:very-important`/`loom:important`, red-main, Champion send-backs), Priority 1 (approved `loom:issue` without `loom:curated`), then Priority 2 (`loom:triage` oldest first) using the REST queries in [`curator-finding-work.md`](./references/curator-finding-work.md).
-3. Run the pool gate and kind probe (Argument Handling), then claim:
+1. Check Priority 0 (`loom:very-important`/`loom:important`, red-main, Champion send-backs), Priority 1 (approved `loom:issue` without `loom:curated`), then Priority 2 (`loom:triage` oldest first) using the REST queries in [`curator-finding-work.md`](./references/curator-finding-work.md).
+2. Run the pool gate and kind probe (Argument Handling), then claim:
 ```bash
 # Pool gate and kind probe (Argument Handling) first, then claim
 gh api repos/{owner}/{repo}/issues/<number>/labels -f 'labels[]=loom:curating'
@@ -196,4 +195,4 @@ For acceptance criteria requiring out-of-band verification (`live run`, `real ru
 
 **Work completion is detected automatically.**
 
-When you complete your task (issue enhanced and labeled with `loom:curated`, or the drain and queues found nothing and you said so), the orchestration layer detects this and terminates the session automatically. No explicit exit command is needed.
+When you complete your task (issue enhanced and labeled with `loom:curated`, or the queues found nothing and you said so), the orchestration layer detects this and terminates the session automatically. No explicit exit command is needed.

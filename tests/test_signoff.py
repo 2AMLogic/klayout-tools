@@ -16700,7 +16700,7 @@ def test_sta_repo_scoped_input_that_changed_reports_false(tmp_path):
 
     item = _sta_item_5(evidence)
 
-    assert item["citation"]["input_verified"] is False
+    assert item["citations_graded"][0]["input_verified"] is False
 
 
 def test_sta_external_scope_input_is_not_verifiable(tmp_path):

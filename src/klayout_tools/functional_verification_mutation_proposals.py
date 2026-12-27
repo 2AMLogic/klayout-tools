@@ -96,11 +96,11 @@ def _load_mutation_proposals_json(path: str) -> Any:
     the error text says "mutation proposals file", not "request file"."""
     if not os.path.exists(path):
         raise _fv.FunctionalVerificationError(
-            f"mutation proposals file not found: {path}"
+            f"mutation proposals file not found: {path}", carried=(path,)
         )
     if os.path.isdir(path):
         raise _fv.FunctionalVerificationError(
-            f"mutation proposals path is not a file: {path}"
+            f"mutation proposals path is not a file: {path}", carried=(path,)
         )
     try:
         with open(path, encoding="utf-8") as handle:
@@ -187,7 +187,8 @@ def parse_mutation_proposals(
     document = _load_mutation_proposals_json(path)
     if not isinstance(document, dict):
         raise _fv.FunctionalVerificationError(
-            f"mutation proposals file must contain a JSON object: {path}"
+            f"mutation proposals file must contain a JSON object: {path}",
+            carried=(path,),
         )
     errors = [
         f"mutation proposals file is missing required field: {field}"
@@ -336,6 +337,11 @@ def _load_request_and_proposals(
         # than hiding them behind the request's own. `_raise_all_collected`
         # always raises here (`str(exc)` keeps the list non-empty).
         _raise_all_collected([*errors, *_index_errors(indices), str(exc)])
+    bench = request_doc["testbench"]
+    if isinstance(bench, dict) and "command" in bench:
+        raise _fv.FunctionalVerificationError(
+            "testbench.command cannot be combined with --mutations"
+        )
     _fv._reject_verilog_top_mutations(request_doc.get("testbench"))
     raw_sources = request_doc.get("sources")
     errors.extend(_index_errors(indices))

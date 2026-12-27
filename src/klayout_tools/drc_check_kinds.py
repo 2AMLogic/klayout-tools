@@ -56,32 +56,18 @@ _DENSITY_CHECKS = {"density"}
 # antenna check.
 _ANTENNA_CHECKS = {"antenna"}
 
-# Single-layer *vertex* check kinds (issue #2642): where a polygon's corners
-# sit, rather than how far apart its edges are. Both return `EdgePairs` like
-# every distance check above, so `run_drc()` reports them through the same
-# edge-pair path -- but neither reads `threshold_dbu` (see `DrcRule.grid_um`/
-# `angle_limit_deg`), so they are dispatched ahead of `_run_check` rather
-# than inside it. `_run_vertex_check` likewise takes the layout's own `dbu`
-# rather than a scale: `"ongrid"` measures against it, and `_run_check`'s
-# `dbu_scale` has already divided it out.
-#
-# `"ongrid"` is the manufacturing-grid check the open PDKs' own shipped
-# KLayout decks declare as an on-by-default rule group (sky130's
-# `OFFGRID = true`, emitting `layer.ongrid(0.005)` per layer) --
-# `_run_grid_check`. `"angle"` is that group's other half
-# (`layer.with_angle(0 .. limit)`), a minimum interior-corner-angle bound --
-# `_run_angle_check`.
+# Single-layer checks on merged polygon boundaries. Only the grid check
+# needs the layout dbu. Both angle measurements are dimensionless.
 _GRID_CHECKS = {"ongrid"}
-_ANGLE_CHECKS = {"angle"}
-# Their union, the set `run_drc` actually branches on -- one dispatch site for
-# both kinds (`_run_vertex_check`), so adding a third vertex check kind does
-# not add another branch to `run_drc` itself.
-_VERTEX_CHECKS = _GRID_CHECKS | _ANGLE_CHECKS
+_BOUNDARY_CHECKS = _GRID_CHECKS | {"angle", "edge_orientation"}
 # Region rules (issues #3587, #3607): a typed `DrcRule.region_spec` descriptor
 # evaluated by `_run_comp_coverage_check` / `_run_tap_distance_check`, not a
 # distance primitive.
 _COMP_COVERAGE_CHECKS = {"comp_coverage"}
 _TAP_DISTANCE_CHECKS = {"tap_distance"}
+# Two-mask checks (issue #10984), run by `drc_two_mask.run_mask_rule`: they
+# resolve their own layers, and `threshold_dbu` is a spacing in all three.
+_MASK_CHECKS = {"same_mask_space", "diff_mask_space", "mask_split"}
 
 # Check kinds that do not read ``DrcRule.threshold_dbu`` as a distance:
 # ``--list-rules`` reports ``threshold_um: null`` for these rather than the
@@ -90,7 +76,7 @@ _NON_DISTANCE_CHECKS = (
     _AREA_CHECKS
     | _DENSITY_CHECKS
     | _ANTENNA_CHECKS
-    | _VERTEX_CHECKS
+    | _BOUNDARY_CHECKS
     | _COMP_COVERAGE_CHECKS
     | _TAP_DISTANCE_CHECKS
 )

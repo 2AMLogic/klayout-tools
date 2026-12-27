@@ -24,7 +24,10 @@ view and macro views through the same request-driven resolution the full
 flow uses. No OpenROAD process is ever launched, no stage ODB or commit
 record is read, and the merged GDS is written to its own
 ``<hdl_toplevel>_from_def.gds`` name so a re-merge can never clobber the
-committed ``<hdl_toplevel>.gds`` it is being compared against.
+committed ``<hdl_toplevel>.gds`` it is being compared against, and narrates
+its passes on stderr and in its own record file
+(``<hdl_toplevel>_from_def_post_route_progress.json``, issue #10927) the
+same way the flow's merge does.
 
 Request shape: the same request document the full flow takes, with only the
 fields the merge actually consumes required (``hdl_toplevel`` and ``pdk``
@@ -58,6 +61,7 @@ from .place_and_route import (
 )
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_gds_merge import _merge_def_to_gds
+from .place_and_route_macro_views import validate_macro_views
 from .place_and_route_portable import portable_response
 from .place_and_route_request import (
     _resolve_gds_view,
@@ -148,6 +152,11 @@ def _merge_request_fields(
             "needs the route stage's OpenSTA checkpoint a placement run "
             "produces"
         )
+    if validate_macro_views(request.get("macro_views")):
+        raise PlaceAndRouteError(
+            "--from-def runs only the DEF->GDS merge; request.macro_views "
+            "needs the routed OpenROAD database a placement run produces"
+        )
     return {
         "hdl_toplevel": hdl_toplevel,
         "cell_library": cell_library,
@@ -187,7 +196,9 @@ def run_merge_from_def(
     them. The merged GDS is written to ``<stage_root>/<top>_from_def.gds``
     (``outputs.dir`` honored, populated directories allowed -- the whole
     point is re-merging into a directory of committed evidence), under the
-    same advisory output-dir lock every cooperating ``klt`` writer takes.
+    same advisory output-dir lock every cooperating ``klt`` writer takes, and
+    leaves the merge's pass record beside it
+    (:func:`~klayout_tools.place_and_route_post_route.record_path_for`).
 
     Returns the JSON-schema response (see ``docs/cli/place-and-route.md``,
     "--from-def"): the merge's own repair/scan report fields

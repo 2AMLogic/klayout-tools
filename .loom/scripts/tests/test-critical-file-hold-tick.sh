@@ -133,6 +133,13 @@ case "\$1 \$2" in
   "forge trusted-comments")
     [ -e "\$S/trust_down" ] && { echo "forge trusted-comments: --fetch failed" >&2; exit 1; }
     jq -c --arg bot "$BOT" '[.[] | select(.author.login == \$bot or .author.login == "rjwalters")]' "\$S/comments.json" ;;
+  "config get")   # #17695: "<tier> <digest>" in \$S/auth; absent = no answer
+    [ -e "\$S/auth" ] || exit 1
+    read -r tier digest <"\$S/auth"
+    case "\$4" in
+      --json) echo "{\"found\":true,\"value\":[],\"tier\":\"\$tier\"}" ;;
+      --digest) echo "\$digest" ;;
+    esac ;;
   "forge merge-queue")
     [ "\$3" = mode ] || exit 0
     case "\$(cat "\$S/qmode" 2>/dev/null)" in
@@ -210,8 +217,9 @@ chmod +x "$T/bin/gh" "$T/bin/loom-daemon" "$T/bin/paste" "$T/w/.loom/scripts/"*.
 # --- harness -------------------------------------------------------------------
 reset() { # <head>
     echo '[]' >"$T/comments.json"; echo '[]' >"$T/events.json"; : >"$T/labels"; echo "$1" >"$T/head"
-    echo repo >"$T/mode"; echo direct >"$T/qmode"; rm -f "$T/trust_down" "$T/last_why" "$T/ve.argv" "$T/triggers"
+    echo repo >"$T/mode"; echo direct >"$T/qmode"; rm -f "$T/trust_down" "$T/last_why" "$T/ve.argv" "$T/triggers" "$T/auth"
 }
+unset LOOM_PRIVATE_WORKSPACE   # this test can itself run in a Codex seat (#17695)
 tick() { # [FAIL|PASS] — sets WRITES (";"-joined) and OUT
     : >"$T/writes"
     OUT=$(cd "$T/w" && env -u LOOM_DAEMON_BIN PATH="$T/bin:$PATH" CRITICAL_FILES_RESULT="${1:-FAIL}" bash "$T/tick.sh" 2>&1)
@@ -245,6 +253,26 @@ check_no_equivalence_call "no equivalence call — the label's presence is the o
 check 1 "$(jq -r --arg h "$B" '[.[] | select(.body | startswith("<!-- champion:critical-file-hold -->")) | select(.body | contains("hold-state head=" + $h))] | length' "$T/comments.json")" "exactly one hold notice records head B"
 tick; check "LABEL+:loom:blocked" "$WRITES" "repeat tick at B: hold stands, no second notice for B"
 check 1 "$(jq -r --arg h "$B" '[.[] | select(.body | startswith("<!-- champion:critical-file-hold -->")) | select(.body | contains("hold-state head=" + $h))] | length' "$T/comments.json")" "still exactly one notice for B"
+
+echo "--- #17695: a private-clone seat records only its dispatching host's digest ---"
+last_body() { jq -r 'last | .body' "$T/comments.json"; }
+UNRESOLVED='<!-- champion:standing-auth state=unresolved -->'
+export LOOM_PRIVATE_WORKSPACE=1
+reset "$A"
+echo "committed 542c7f5ddba394e7" >"$T/auth"
+tick; check "COMMENT:hold;LABEL+:loom:blocked" "$WRITES" "unresolved seat: the hold is placed"
+check "<!-- champion:hold-state head=$A -->
+$UNRESOLVED" "$(last_body | sed -n 2,3p)" "it records the head and no digest, and says the set is unresolved"
+tick; check "LABEL+:loom:blocked" "$WRITES" "a second unresolved run records nothing"
+check 1 "$(grep -c 'Standing authorizations unresolved in this seat' <<<"$OUT")" "and its output says why"
+echo "dispatcher f2045b9eba13d482" >"$T/auth"
+tick; check "COMMENT:other;LABEL+:loom:blocked" "$WRITES" "the first run that knows the set records its digest"
+check "<!-- champion:hold-state head=$A auth=f2045b9eba13d482 -->" "$(last_body | head -1)" "the digest is the dispatching host's"
+echo "committed 542c7f5ddba394e7" >"$T/auth"
+tick; check "LABEL+:loom:blocked" "$WRITES" "a later unresolved run does not replace it"
+unset LOOM_PRIVATE_WORKSPACE
+echo "fleet-repo f2045b9eba13d482" >"$T/auth"
+tick; check "LABEL+:loom:blocked" "$WRITES" "bare metal with the same set: nothing to record"
 
 echo "--- release survives repository-proven tree-identical moves; a real change re-arms ---"
 reset "$A"

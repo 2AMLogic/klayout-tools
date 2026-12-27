@@ -108,6 +108,8 @@ def attach_process_leg_check(
 
 def print_value_table(measurement: str, corners: list[dict[str, Any]]) -> None:
     """Text-mode per-corner value rows (multi-corner runs only)."""
+    from .cli._stdout_encoding import escaped
+
     if len(corners) > 1:
         for cid, val in value_table(measurement, corners):
-            print(f"    {cid}: {val!r}")
+            print(f"    {escaped(cid)}: {val!r}")

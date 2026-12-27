@@ -30,6 +30,7 @@ from . import (
     sim_twoport,
 )
 from .sim_batch_contract import REQUEST_FEATURE_MIN_RUNNER_VERSION
+from .sim_corner_axes import declares_params
 from .sim_crossings_reduce import pulse_width_measurements
 
 # job.json (2am's shell-command contract)
@@ -408,9 +409,8 @@ def _uses_option(name: str) -> Any:
 _RELEASED_FEATURE_DETECTORS: dict[str, Any] = {
     "measurements[].expr": _uses_measurement_expr,
     "corners.process[].sections[]": _uses_process_section_objects,
-    "corners.params": lambda request: bool(
-        (request.get("corners") or {}).get("params")
-    ),
+    # Either form: the crossed axis or a `corners.units[].params` map (#10667).
+    "corners.params": lambda request: declares_params(request.get("corners") or {}),
     "corners.units": lambda request: "units" in (request.get("corners") or {}),
     "corners.temperature_param": lambda request: (
         "temperature_param" in (request.get("corners") or {})

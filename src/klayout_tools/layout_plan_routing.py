@@ -1,12 +1,16 @@
-"""Per-net routing hints for ``klt layout-plan-execute`` (issue #5094).
+"""The ``request.routing`` object of ``klt layout-plan-execute``.
 
 Split out of :mod:`klayout_tools.layout_plan_execute` to keep that module
-under its file-size ratchet. ``request.routing.nets`` maps a net name to
-``{layer_role?, width_um?, waypoints_um?, legs?}``; :func:`apply_net_routing`
-copies each entry onto the matching derived ``connectivity[]`` entry
-(``gen_compose``'s per-net override, issue #1655). Validation errors are
-raised as the ``error`` class the caller passes in, so the caller keeps its
-own exception type.
+under its file-size ratchet. :func:`resolve_routing_spec` validates the whole
+object (issues #1502, #1620 and #11244): ``enabled: false`` is a
+placement-only request, otherwise ``layer_role``/``width_um`` (with defaults)
+and the optional ``cross_block_*`` keys are what ``gen_compose.compose()``
+receives. ``request.routing.nets`` maps a net name to
+``{layer_role?, width_um?, waypoints_um?, legs?}`` (issue #5094);
+:func:`apply_net_routing` copies each entry onto the matching derived
+``connectivity[]`` entry (``gen_compose``'s per-net override, issue #1655).
+Validation errors are raised as the ``error`` class the caller passes in, so
+the caller keeps its own exception type.
 """
 
 from __future__ import annotations
@@ -16,8 +20,126 @@ from typing import Any
 from ._jsonnum import is_number
 from .gen_compose import GenComposeError, parse_legs, parse_waypoints_um
 
+#: Default routing spec applied when ``request.routing`` is omitted and
+#: derived connectivity is non-empty. ``0.17`` is the same "narrowest legal
+#: metal" default value used throughout this project's own gen-compose
+#: examples/docs (``docs/cli/gen-compose.md``).
+DEFAULT_ROUTING = {"layer_role": "metal", "width_um": 0.17}
+
+#: Allowed keys in ``request.routing`` -- mirrors
+#: ``klayout_tools.layout_plan_fields._ALLOWED_PDK_KEYS``/``_ALLOWED_NETLIST_KEYS``:
+#: an unrecognised key is a usage error rather than a silent drop. Kept in
+#: sync with ``gen_compose.compose()``'s own ``routing`` field handling, plus
+#: ``enabled``, which the executor consumes and never forwards.
+ALLOWED_ROUTING_KEYS = {
+    "enabled",
+    "layer_role",
+    "width_um",
+    "cross_block_layer_role",
+    "cross_block_width_um",
+    "nets",
+}
+
 #: Allowed keys in one ``request.routing.nets[<net>]`` entry.
 ALLOWED_NET_ROUTING_KEYS = {"layer_role", "width_um", "waypoints_um", "legs"}
+
+
+def placement_only(raw: dict[str, Any], error: type[Exception]) -> bool:
+    """``True`` when ``request.routing`` asks for placement only (#11244).
+
+    ``enabled`` must be a boolean. ``false`` means the executor generates and
+    places every group and derives ``connectivity[]`` but draws no route, via
+    or landing pad, so it cannot be combined with any other ``routing`` key:
+    a request that routes nothing has no layer, width or per-net hint to
+    apply, and silently ignoring such a key would hide a stale field.
+    ``true`` and an omitted ``enabled`` both route.
+    """
+    enabled = raw.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise error("request.routing.enabled must be a boolean when given")
+    if enabled:
+        return False
+    others = sorted(set(raw) - {"enabled"})
+    if others:
+        raise error(
+            "request.routing.enabled: false (placement only) cannot be combined "
+            "with "
+            + ", ".join(f"request.routing.{key}" for key in others)
+            + " -- nothing is routed, so there is no layer, width or per-net "
+            "hint to apply"
+        )
+    return True
+
+
+def resolve_routing_spec(raw: Any, error: type[Exception]) -> dict[str, Any] | None:
+    """Validate ``request.routing`` and return what :func:`gen_compose.compose`
+    receives -- or ``None`` for a placement-only request (#11244), which
+    routes nothing and so forwards no ``routing`` at all.
+
+    An omitted object (``None``) is the default spec (:data:`DEFAULT_ROUTING`,
+    see the executor's scope decision 7). ``layer_role``/``width_um`` are
+    shape-checked here; ``gen_compose.compose()`` re-validates them against
+    the resolved PDK deck. ``cross_block_layer_role`` (#1502) is forwarded
+    through unchanged, ``cross_block_width_um`` (#1620) only as a positive
+    number, and ``nets`` (:func:`resolve_net_routing`) is returned under
+    ``"nets"`` for the caller to fold into its derived ``connectivity[]``
+    before the compose request is built.
+    """
+    if raw is None:
+        return dict(DEFAULT_ROUTING)
+    if not isinstance(raw, dict):
+        raise error("request.routing must be a JSON object when given")
+
+    unknown = set(raw) - ALLOWED_ROUTING_KEYS
+    if unknown:
+        allowed = ", ".join(sorted(ALLOWED_ROUTING_KEYS))
+        raise error(
+            "request.routing has unknown field(s): "
+            f"{', '.join(sorted(unknown))} -- allowed: {allowed}"
+        )
+    if placement_only(raw, error):
+        return None
+
+    layer_role = raw.get("layer_role", DEFAULT_ROUTING["layer_role"])
+    if not isinstance(layer_role, str) or not layer_role:
+        raise error("request.routing.layer_role must be a non-empty string when given")
+    width_um = require_positive_number(
+        raw.get("width_um", DEFAULT_ROUTING["width_um"]),
+        "request.routing.width_um",
+        error,
+    )
+    resolved = {"layer_role": layer_role, "width_um": width_um}
+
+    # cross_block_layer_role (#1502): forwarded through unchanged --
+    # gen_compose.compose() re-validates its type/non-emptiness itself
+    # (see the executor's scope decision 7), so this module only
+    # checks presence, not meaning.
+    if "cross_block_layer_role" in raw:
+        cross_block_layer_role = raw["cross_block_layer_role"]
+        if not isinstance(cross_block_layer_role, str) or not cross_block_layer_role:
+            raise error(
+                "request.routing.cross_block_layer_role must be a non-empty "
+                "string when given"
+            )
+        resolved["cross_block_layer_role"] = cross_block_layer_role
+
+    # cross_block_width_um (#1620): a second, optional width knob scoped to
+    # legs that actually fall back to cross_block_layer_role -- forwarded
+    # through unchanged (shape-only validation, mirroring width_um above);
+    # gen_compose.compose() re-validates it against the cross-block layer's
+    # own deck minimum and defaults it to that layer's own minimum when
+    # omitted, so it need not be given at all to get correct behavior.
+    if "cross_block_width_um" in raw:
+        resolved["cross_block_width_um"] = require_positive_number(
+            raw["cross_block_width_um"],
+            "request.routing.cross_block_width_um",
+            error,
+        )
+
+    if "nets" in raw:
+        resolved["nets"] = resolve_net_routing(raw["nets"], error)
+
+    return resolved
 
 
 def require_positive_number(value: Any, name: str, error: type[Exception]) -> float:

@@ -193,7 +193,7 @@ def add_erc_parser(
             "with status 'valid', or 1 with the usual field-path error. "
             "Mutually exclusive with 'file' and --check; the layout-only "
             "flags (--output, --top, --pdk, --deck, --findings-only, "
-            "--omit-antenna-tables, --compact, --rerun) are rejected"
+            "--omit-antenna-tables, --compact, --rerun, --progress) are rejected"
         ),
     )
     erc_parser.add_argument(
@@ -206,6 +206,18 @@ def add_erc_parser(
             "excluding provenance.klt_version/klayout_version/pdk.version. "
             "--top is not echoed in the report, so it is not replayed. "
             "Requires --check; a clean error (exit 1) otherwise"
+        ),
+    )
+    erc_parser.add_argument(
+        "--progress",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "write stage start/finish lines and a periodic heartbeat to "
+            "stderr (stdout stays the pure response). Default: heartbeat "
+            "lines only (every 30s of a long stage) when stderr is not a "
+            "TTY, nothing on a TTY; --no-progress forces off. Ignored with "
+            "--check"
         ),
     )
     _add_format_arg(erc_parser)

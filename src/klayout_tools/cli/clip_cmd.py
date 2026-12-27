@@ -8,8 +8,9 @@ every other ``klt`` subcommand -- see ``docs/json-contract.md``.
 Exit codes (see ``docs/cli/clip.md`` for the full table):
     0 - the clipped/extracted stream was written successfully
     1 - failed to run (bad file, unknown --cell, malformed/degenerate
-        --region, a region matching no geometry, or an unwritable output
-        path) -- returned by ``emit_error`` as ``output.ERROR_EXIT_CODE``
+        --region, a region matching no geometry, an --output that names the
+        input, or an unwritable output path) -- returned by ``emit_error``
+        as ``output.ERROR_EXIT_CODE``
 (2 is reserved for argparse usage errors -- including passing both or
 neither of --region/--cell -- as with every other ``klt`` subcommand.)
 """

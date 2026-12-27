@@ -20,7 +20,7 @@ import pytest
 
 from klayout_tools import lvs_netgen
 from klayout_tools.cli import main
-from klayout_tools.decks import deck_content_hash
+from klayout_tools.decks import deck_content_hash, get_extraction_deck
 from klayout_tools.lvs import check_lvs_report, rerun_lvs_report, run_lvs
 from test_lvs_layout_form_netgen import (
     MINI_NETGEN_SETUP,
@@ -123,12 +123,18 @@ def test_legacy_report_replays_with_only_deck_drift_on_real_netgen(
     assert main(args) == 3
     replay = json.loads(capsys.readouterr().out)
     assert replay["status"] == "drifted"
+    committed = json.loads(legacy_report.read_text(encoding="utf-8"))
     assert replay["drift"] == [
+        {
+            "field": "device_classes",
+            "committed": committed["device_classes"],
+            "fresh": list(get_extraction_deck("sky130").device_classes),
+        },
         {
             "field": "provenance.deck.content_hash",
             "committed": FIXTURE_DECK_HASH,
             "fresh": deck_content_hash("sky130"),
-        }
+        },
     ]
     # The replay reproduced the old verdict; it did not take the new route's.
     assert replay["fresh"]["status"] == "mismatch"

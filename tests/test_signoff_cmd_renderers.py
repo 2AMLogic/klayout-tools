@@ -339,8 +339,8 @@ def test_coverage_undisclosed_cited_evidence_without_coverage_skips_that_line(
     capsys,
 ):
     cited = {
-        "file": "block/drc.json",
-        "command": None,
+        "file": None,
+        "command": "klt drc\tblock.gds",
         "kind": "drc",
         "check_status": "clean",
         "content_hash": HASH,
@@ -356,7 +356,10 @@ def test_coverage_undisclosed_cited_evidence_without_coverage_skips_that_line(
     )
 
     lines = _out(capsys)
-    assert lines[0].startswith("        cite: block/drc.json (kind=drc")
+    assert lines[0] == (
+        r"        cite: klt drc\tblock.gds (kind=drc, status=clean, "
+        f"content_hash={HASH}, exit_status=0)"
+    )
     assert not any("        coverage: " in line for line in lines)
     assert lines[-1] == "        coverage undisclosed: layers: missing met5"
 

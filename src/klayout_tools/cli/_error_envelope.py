@@ -15,10 +15,12 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Sequence
 from typing import Any
 
 from .. import _warn
 from .._broken_pipe import ignore_closed_stderr
+from ._stdout_encoding import escaped_within
 
 
 def write_error(
@@ -27,11 +29,31 @@ def write_error(
     format: str,
     code: str | None,
     details: dict[str, Any] | None,
+    carried: Sequence[str] = (),
 ) -> None:
     """Write ``klt <command>: <message>`` to stderr: the documented envelope
-    under ``json``, the plain line under ``text`` (the shape is
-    :func:`~klayout_tools.cli.output.emit_error`'s). A stderr whose reader
-    has gone (:data:`errno.EPIPE`) is silenced rather than raised from."""
+    under ``json``, the plain line under ``text``. This is the write of
+    :func:`~klayout_tools.cli.output.emit_error`, whose arguments these are.
+
+    ``code`` is an optional machine-readable classification (issue #2721),
+    emitted as ``error.code`` **only when set** -- the envelope of every
+    error without one is byte-for-byte unchanged. It does not appear in the
+    ``--format text`` line, which stays the plain message.
+
+    ``details`` is an optional mapping of extra structured fields merged into
+    ``error`` (after the standard keys, which it cannot override); like
+    ``code`` it appears only in the JSON envelope and only when set.
+
+    ``carried`` names the caller-supplied strings ``message`` interpolates
+    verbatim, such as a path a failed write names (issue #10481). Under
+    ``--format text`` each of their control characters is shown as an escape
+    -- the line stays one line -- and the rest of the message, its own line
+    breaks included, is untouched; the JSON envelope is handed ``message`` as
+    composed. Empty by default, so every other error renders as before.
+
+    A stderr whose reader has gone (:data:`errno.EPIPE`) makes the envelope
+    undeliverable, nothing more: the write is silenced rather than raised
+    from, and the caller's exit code stands (issue #10317)."""
     with ignore_closed_stderr():
         if format == "json":
             # Issue #6935: stderr belongs to this one document -- warnings
@@ -49,7 +71,8 @@ def write_error(
             # Text is not the contract, but the advisory stays visible ahead of
             # the plain-text error line (issue #6935).
             _warn.flush()
-            print(f"klt {command}: {message}", file=sys.stderr)
+            shown = escaped_within(message, carried)
+            print(f"klt {command}: {shown}", file=sys.stderr)
         # The line-buffered stderr of a CLI run has written every newline
         # already; a block-buffered stream leaves its reader's absence to here.
         sys.stderr.flush()
