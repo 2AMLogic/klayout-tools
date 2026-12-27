@@ -271,7 +271,10 @@ def _side_prep_lines(
         lines = _side_read_lines(side)
         # Module-qualified overrides defer elaboration until hierarchy (#9770).
         lines += [f"hierarchy -check -top {side['top']}", "proc"]
-        # Combinational proofs lower ROMs and still reject writable memories.
+        # Sequential stages (extra_opt): `memory_map` (#5369) attempts to lower
+        # memories to flops, latches or logic; mixed write clocks/edges can
+        # leave one, which equiv_make refuses. Combinational proofs lower ROMs
+        # only (#11164) and still reject writable memories.
         lines.append("memory_map" if extra_opt else "memory_map -rom-only")
         # A retained instance can hide differences from equiv_make (#10919).
         lines += [
