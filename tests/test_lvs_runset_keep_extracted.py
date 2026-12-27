@@ -120,7 +120,9 @@ def test_off_writes_nothing_and_leaves_the_report_unchanged(
     baseline = json.loads(path.read_text())
     baseline["options"] = {}
     path.write_text(json.dumps(baseline))
-    assert report == run_lvs(str(path))
+    unset = run_lvs(str(path))
+    report.pop("timing"), unset.pop("timing")
+    assert report == unset
 
 
 def test_option_is_not_echoed_so_a_rerun_writes_nothing_and_reports_no_drift(
