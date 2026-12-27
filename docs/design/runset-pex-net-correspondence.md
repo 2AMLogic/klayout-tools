@@ -186,11 +186,31 @@ itself is disclosed on the citation and grades `met`, bounded by it.
 
 - Measured device parameters on runset `X` cards (#5513, `--device-param`)
   — orthogonal; declare them as on the parasitic-free route.
-- The richer curated parasitic models (`--critical-net`, `--distributed-rc`,
+- The richer curated parasitic models (`--distributed-rc`,
   `--resistance-graph*`, `--mom-rlc-*`, `--parasitic-variant`,
-  `--substrate-tie-ohms`, `--deck-option`, `--pins`) are refused by name
-  under the merged route too: the merged writer serves the default lumped
-  model only.
+  `--substrate-tie-ohms`, `--deck-option`, and the three pin-promotion
+  controls `--top-cell-pins` / `--def-pins` / `--pin-source-cells` of issue
+  #9556) are refused by name under the merged route too: the merged writer
+  serves the default lumped model only.
+- `--critical-net` and its pattern/all forms are the exception (issue
+  #11075). The lateral pass is computed on the curated side, scoped to the
+  **curated** net names the selectors resolve to, and each pair it finds is
+  carried like a vertical pair: summed into the one coupling capacitor
+  between the two matched hubs. A pair with an endpoint that has no unique
+  matched hub is listed in `omitted_couplings` (`unmatched_endpoint` or
+  `ambiguous_label`) and gets no card; a selector that matches no net is
+  reported in the `klt pex` warnings. Only the lateral term crosses: a named
+  runset net keeps its own name, so a selector spelled with that name
+  resolves to nothing, and `--distributed-rc`, which also keys on
+  `--critical-net`, stays refused. The plain runset leg (no `--deck`) and
+  `klt extract --engine klayout-runset` refuse every `--critical-net*`
+  option as before. So does a `probe:<name>` selector: `klt pex` takes no
+  `--probe`, and the correspondence's own probes are not caller inputs.
+- Added cards get instance names unique in SPICE's case-insensitive
+  namespace (a `_<n>` suffix on a repeat), because joining two node names
+  with `_` can spell the same name for two different pairs. The names are
+  compared with the other cards of the selected subcircuit only, apart from
+  node names, so a net labelled like a card does not rename that card.
 - `klt extract` itself still extracts devices-and-connectivity only under
   the runset engine; the merged leg is a `klt pex` concern (the leg `klt
   pex` re-simulates), and `klt extract --engine klayout-runset --deck`

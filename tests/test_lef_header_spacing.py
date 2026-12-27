@@ -72,6 +72,8 @@ def test_tab_separated_plain_spacing_is_parsed():
         "  ACCURRENTDENSITY PEAK\n    FREQUENCY 1 100 ;\n    CUTAREA 0.04 ;\n"
         "    TABLEENTRIES 1.0 0.9 ;\n",
         "  DCCURRENTDENSITY AVERAGE\n    WIDTH 0.05 ;\n    TABLEENTRIES 1.0 ;\n",
+        # LEF keywords ignore case, in a table as anywhere else (issue #11123).
+        "  accurrentdensity rms frequency 100 ; width 0.05 ; tableentries 1.0 ;\n",
     ],
 )
 def test_current_density_table_axes_are_not_layer_rules(table):

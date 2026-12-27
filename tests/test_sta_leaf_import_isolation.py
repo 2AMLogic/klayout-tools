@@ -56,6 +56,14 @@ CASES = {
     "_sta_work_dir": ("resolve_work_dir", [".", "/dev/null/klt-sta"]),
     "post_route_sta_clock_propagation": None,
     "post_route_sta_completeness": None,
+    "post_route_sta_derived_input_delay": (
+        "check",
+        [
+            "===KLT_STA_DERIVED_BEGIN===\n"
+            "DERIVEDERR\td_in\tnope\tafter_port_not_found\n"
+            "===KLT_STA_DERIVED_END===\n"
+        ],
+    ),
     "post_route_sta_electrical": None,
     "post_route_sta_errors": None,
     "post_route_sta_instance_paths": (
@@ -66,6 +74,10 @@ CASES = {
     "post_route_sta_multicycle": None,
     "post_route_sta_path_groups": None,
     "post_route_sta_port_check": None,
+    "post_route_sta_reg_to_reg": (
+        "_validate_report_reg_to_reg",
+        [{"report_reg_to_reg": "yes"}],
+    ),
     "post_route_sta_register_nets": None,
     "post_route_sta_selected_paths": (
         "validate_report_paths",
