@@ -697,8 +697,9 @@ A report capped by `--max-violations` (`violations_truncated: true`;
 serialized, so the dropped ones cannot be checked against the excepted
 cells — and lapses as `violations_truncated`; cite an uncapped report (or
 one capped at `N >= violation_count`) instead.
-A `bare_cell_report` that cannot be read as that report — not valid JSON,
-not a `violations` report, or one whose `provenance` block is malformed (a
+A `bare_cell_report` that cannot be read as that report — invalid JSON,
+a status other than `violations`, a supplied `violations` value other than
+an array of marker objects, or a malformed `provenance` block (a
 non-object `provenance` or `provenance.input`, or a non-string
 `input.content_hash`; issue #9569) — lapses as `bare_cell_report_unreadable`
 instead of being graded.
@@ -723,12 +724,32 @@ non-integer, boolean or `null`) makes the item `invalid_evidence`. The same
 cell may still be listed as N identical records without the field; that form
 grades as before.
 
-**Attribution.** Violations that carry a `source_cell` -- the curated
-engine, and (since the `klayout` engine's per-instance attribution) RDB
-markers that fall inside a placed instance (`drc.md`) -- must be an excepted
-cell or lie beneath one (an excepted cell appears in its `source_path`).
-Markers with `source_cell: null` (e.g. top-level geometry) are graded by
-per-rule counts alone. A clean report grades as before and ignores the list.
+**Attribution.** A violation is covered when its `source_cell` names an
+excepted cell or its `source_path` contains one. Markers with
+`source_cell: null` (e.g. top-level geometry) are graded by per-rule counts
+alone. A clean report ignores the exception list.
+
+On `--engine klayout`, `source_cell` identifies the innermost placed
+instance whose bounding box contains the marker
+([Per-instance attribution](drc.md#per-instance-attribution-source_cell--source_path)).
+A via over a pin can therefore receive a stock cell's marker even when the
+via contributes no geometry to the rule. For
+markers filed outside the excepted cells, signoff looks for a **bare-cell
+match** in a bare report that names the excepted cell as the marker's frame
+(issue #11092). It applies the cell's placement transform to the bare
+marker, including for magnified, mirrored, arrayed and nested placements. The rule and bounding
+box must match exactly in the block marker's coordinate frame. If either
+report supplies a polygon, both must describe the same transformed polygon.
+For markers such as lines with no reported polygon, the rule and bounding
+box provide the match.
+
+Signoff takes the placement from the exception's `layout`, or from the
+block report's `file` when the exception omits `layout`. Its bytes must
+match the block DRC report's `provenance.input.content_hash`, so a relocated
+copy qualifies. An unreadable layout or missing or mismatched hash supplies
+no placement evidence. Each bare marker covers at most one block marker per
+placement, even when several records name the cell or copies of the layout.
+An outside marker without a match lapses as `violation_outside_excepted_cell`.
 
 Applied exceptions appear in item 3's `citation.foundry_cell_exceptions`
 (JSON; each with `cell`, `cell_hash`, `rules`, `bare_cell_report`, and
@@ -4037,7 +4058,7 @@ an inventory the author did not write.
 | | `spec_rows`: list of row ids | yes, non-empty | each row outside `uncited_rows` has at least one citation (`citation`, role `spec_row`) and every envelope it cites exists (`present`, role `evidence`) **and is a recognised evidence envelope** (`envelope`, role `evidence`, with the recognised `kind`, `null` on failure; issue #5688). A refusal of a document that parsed as JSON also carries an additive `reason`, the one `--manifest` grading gives it ([reason values](#reason-values), issue #5986): `"envelope_version_skew"` — a response from an older `klt`, so re-run the check under the current `klt` — or `"unrecognized_envelope"` — not an object, no recognised shape, or malformed for one, so cite a different artifact. The text line names the skew and its remedy. A recognised envelope carries no `reason`, so a passing attestation is byte-identical to before; a file that cannot be read or parsed as JSON at all (missing, bad gzip, nonfinite literal) carries none either |
 | | `citations`: `{row: [envelope path, ...]}` | yes | keys must be declared rows; a declared row with no citation fails its `citation` check unless it is listed in `uncited_rows` |
 | | `uncited_rows`: list of `{"row": "<id>", "issue": <positive int>}` | no | one `uncited_row` check per entry (role `row`), **passing**: the known, owned gap and the issue that owns closing it are visible to the grader instead of the row being dropped from `spec_rows` — item 8's counterpart of item 9's `unbenched_rows`. The `row` must be declared in `spec_rows` and have no cited paths: a row that is both listed and cited, a row not in `spec_rows`, or a malformed entry is refused (exit `1`). Whether an uncited row should fail T1 item 8 is a grading-policy decision this producer does not make. *First ships in `klt 0.10.0`; `v0.9.2` refuses `uncited_rows` as an unknown field.* |
-| | `envelope_checks`: `{envelope path: command}` | yes, one per cited envelope | each command exits `0` (`command`, role `freshness`) — e.g. the cited verb's own `--check`: `klt yield --check <report>` for a cited `klt yield` report (it re-hashes the `samples`/`limits` files the report names, resolving a relative recorded path from the command's working directory — so write the `cwd` of the entry, or run the attest, where those paths resolve; see [`yield.md`](yield.md#verifying-a-committed-report---check)), `klt sim --check <report>` for a sim report, `klt drc --check <report>` for a DRC one. Recognition uses the same classifier as `--manifest` grading (valid JSON with `schema_version`, a self-declared `kind: generic` or a native verb shape); it does not check kind, verdict or hashes -- all content verification beyond recognition is this command's job |
+| | `envelope_checks`: `{envelope path: command}` | yes, one per cited envelope | each command exits `0` (`command`, role `freshness`) — e.g. the cited verb's own `--check`: `klt yield --check <report>` for a cited `klt yield` report (it re-hashes the `samples`/`limits` files the report names, resolving a relative recorded path from the command's working directory — so write the `cwd` of the entry, or run the attest, where those paths resolve; see [`yield.md`](yield.md#verifying-a-committed-report---check)), `klt sim --check <report>` for a sim report ([`sim.md`](sim.md)), `klt drc --check <report>` for a DRC report, or `klt pex --check <report>` for a PEX report ([`pex.md`](pex.md)). The PEX check exits `3` when a recorded input has changed or cannot be verified. Recognition uses the same classifier as `--manifest` grading (valid JSON with `schema_version`, a self-declared `kind: generic` or a native verb shape); it does not check kind, verdict or hashes -- all content verification beyond recognition is this command's job |
 | | `external_records`: list of repo paths | no | the citation path for records produced **outside klt** (issue #6939) — an ORFS result collect, a vendor tool report, a lab measurement sheet. A listed path skips recognition: its `envelope` check records `kind: "external"` and passes on presence alone, its bytes are hashed by its `present` check like any citation, and the caller's `envelope_checks` command stays the freshness proof. Every listed path must be cited by at least one spec row (an uncited one is refused, exit `1`, the same refusal an `envelope_checks` entry naming an uncited path gets); a non-list, empty list or non-string member is refused (exit `1`), as is any path under the ordinary rules (absolute, `..`, symlink). A path that *is* a recognised klt envelope may also be listed — recognition is still skipped, `kind` reads `"external"`. An unlisted non-klt citation fails exactly as before (#5688). klt records the record's hash and runs the freshness command; it did not produce the numbers and does not verify them — an external record's *content* is the claimant's word. A `.json.gz` record is read gzip-transparent, so it can be metric-bound too |
 | | `corners`: list of names, with `metrics`: `{corner: {fmax\|area\|power: {"envelope": path, "field": "dotted.path"}}}` | digital partitions only (both or neither) | for every corner and each of `area`, `fmax`, `power`, the named field of the named cited envelope is a finite number (`metric`, role `digital`; the value is recorded). A missing binding or non-numeric field is a **failed check**. Digit segments index lists, e.g. `result.0.fmax_mhz`. A binding may additionally declare `"transform": "reciprocal"` with `"scale": <finite number > 0>` (issue #6939): the metric value is `scale / raw`, so a record carrying a minimum period binds the frequency metric — `{"field": "min_period_ns", "transform": "reciprocal", "scale": 1000}` turns a 2.5 ns period into a 400 MHz Fmax. The check additively records `raw_value`, `transform` and `scale`. Both keys or neither, any other transform, or a `scale` that is `<= 0`, non-finite or not a number is refused (exit `1`); a raw value of `0`, missing, non-numeric or one the division cannot consume is a **failed metric check**, not a malformed inventory. Allowed on any cited envelope, not only an `external_records` one |
 | | `unmeasured_metrics`: list of `{"corner": "<declared corner>", "metric": "area\|"fmax\|"power", "reason": "<non-blank text>"}` | no (digital partitions only) | one `unmeasured_metric` check per entry (role `digital`), **passing**, in the corner/metric position its `metric` check would have held: the gap is disclosed to the grader with its corner, metric and reason instead of failing the attestation or being hidden by dropping the `corners`/`metrics` block (issue #7259). A **declared** gap is a passing disclosure; an *undeclared* missing binding is still a **failed check**. Refused (exit `1`): a non-list value, an entry that is not exactly `{corner, metric, reason}`, a `corner` not in `corners`, a `metric` other than `area`/`fmax`/`power`, a blank or non-string `reason`, the same pair declared twice, a pair that `metrics` also binds (measured and unmeasured is a contradiction), and the field on an inventory with no `corners`/`metrics` block (even an empty list). An empty list on a digital inventory is accepted and adds no check. An invalid bound value and a failed citation or freshness command still fail. *First ships in `klt 0.10.0`; earlier builds refuse `unmeasured_metrics` as an unknown field.* See "A declared gap" below. |
@@ -4781,7 +4802,10 @@ and a `... ok|FAILED|skipped in N.Ns` line to **stderr**, regardless of
 `--format`. The `<name>` segment appears only for a member of a `cold_start`
 list. Each launched command also reports its wall time as `duration_s` in
 live JSON and on its text check line (issue #5817). The envelope written by
-`--output` omits timing, keeping the `--check` comparison reproducible.
+`--output` omits timing, keeping the `--check` comparison reproducible. The
+lines are never waited for (issue #10881): while stderr is a pipe that is
+full and not being read they are skipped, and the attestation keeps the
+envelope and the exit code it has when stderr is read.
 
 **Several cold starts over one file: `cold_start` as a list (issue #5641).**
 When several testbenches are implemented by one shared module — invoked with
@@ -9257,6 +9281,12 @@ citation of one would reopen the "cannot fail, therefore always passes" hole
 issue #1987 closed for `klt extract` on items 3 and 4. In particular it can
 never satisfy item 5: the corner set that response sweeps is the PDK's full
 shipped list, not a declared one — `klt sta` is item 5's timing evidence.
+
+When OpenROAD skips a technology-LEF rule, the route reports `ok_partial`.
+In an otherwise passing item 11 evidence set, that route leaves the item
+`unmet` with reason `check_failed`. For example, when OpenROAD skips
+`LEF58_EOLENCLOSURE` on gf180mcu's `Via1`–`Via4`, the route lists all four
+layers in `lef_rule_coverage.skipped_rules`.
 
 ### Item 11 port accessibility: edge power ports + LEF abstract (issue #2839, provisional)
 
