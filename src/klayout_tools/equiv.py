@@ -37,9 +37,9 @@ Invariants that live only in code, and must be preserved:
 - Cut-point refinement only removes assumptions and never blacklists a
   top-level port, so a genuinely different design cannot be laundered into
   ``"equivalent"``. That depends on ``equiv_sequential._parse_module_ports``
-  seeing every port, including Verilog escaped identifiers (``\\q.x ;``)
-  and ``signed`` ports (#10963): ``equiv_sequential._PORT_DECL_RE`` matches
-  them, and a header name with no readable declaration is an error.
+  seeing every port. Its ``_PORT_DECL_RE`` matches signed and escaped ports
+  (``\\q.x ;``). A header name without a readable declaration raises (#10963).
+- ``request.fsm_encoding`` (issue #10176): see ``equiv_fsm_reset``.
 - Stage 2 uses ``-set-init-zero`` to avoid false positives from an
   unconstrained initial register state, and a bounded search that finds
   nothing is ``"inconclusive"``, never ``"equivalent"``.
@@ -75,7 +75,9 @@ from ._provenance import yosys_version
 from ._yosys_error_messages import yosys_error_message
 from .equiv_artifacts import artifact_workspace
 from .equiv_aux import _equiv_aux_hash  # noqa: F401 -- re-exported: test hook
+from .equiv_elaboration import _validate_port_map
 from .equiv_errors import EquivError
+from .equiv_fsm_encoding import resolve_fsm_encoding
 from .equiv_opaque import opaque_cell_diagnostic
 from .equiv_pdk import _PdkLiberty, _resolve_request_sides
 from .equiv_replay import (  # noqa: F401 -- sim-backend constants stay public here
@@ -195,22 +197,6 @@ def _effective_timeout_s(timeout_s: float | None, request_doc: dict[str, Any]) -
     return effective_timeout_s
 
 
-def _validate_port_map(request_doc: dict[str, Any]) -> dict[str, str] | None:
-    """``request.port_map`` (``{gate_port_name: gold_port_name}``) or ``None``
-    when absent; :class:`EquivError` for any other shape."""
-    port_map = request_doc.get("port_map")
-    if port_map is not None:
-        if not isinstance(port_map, dict) or not all(
-            isinstance(k, str) and isinstance(v, str) and k and v
-            for k, v in port_map.items()
-        ):
-            raise EquivError(
-                "request.port_map must be a JSON object of "
-                "{gate_port_name: gold_port_name} string pairs"
-            )
-    return port_map
-
-
 def run_equiv(
     request: str,
     *,
@@ -294,6 +280,7 @@ def run_equiv(
         request_doc, request_dir, _resolve_side
     )
     port_map = _validate_port_map(request_doc)
+    fsm_encoding = resolve_fsm_encoding(request_doc, request_dir, engine)
 
     with artifact_workspace(request_dir, engine) as workspace:
         resume_block = _build_resume_block(engine, str(workspace.root), resume)
@@ -318,6 +305,7 @@ def run_equiv(
                 pdk_liberty=pdk_liberty,
                 request_doc=request_doc,
                 request_dir=request_dir,
+                fsm_encoding=fsm_encoding,
             )
         else:
             report = _run_combinational(
@@ -459,10 +447,10 @@ def _run_combinational(
 def check_equiv_report(report_path: str, request: str) -> dict[str, Any]:
     """``klt equiv <request> --check <report>`` (cheap mode, issues #2224 +
     #2280): verify a committed ``klt equiv --format json`` report still
-    reproduces from ``request`` by re-resolving and re-hashing its sources,
-    without invoking Yosys. Returns the shared ``--check`` payload (``status:
-    "match"`` / ``"drifted"``); raises :class:`EquivError` for a missing/
-    unparseable report or an unresolvable request -- never a traceback.
+    reproduces from ``request`` by re-hashing its sources and, for mapped
+    proofs, checking its Yosys elaboration. Returns the shared ``--check``
+    payload (``status: "match"`` / ``"drifted"``); raises :class:`EquivError`
+    for a missing/unparseable report or an unresolvable request.
 
     The full contract lives on
     :func:`~klayout_tools.equiv_report.check_equiv_report_with`, which this

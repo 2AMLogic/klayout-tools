@@ -101,6 +101,7 @@ def test_absent_key_is_byte_identical(tmp_path):
     empty = run_lvs(_request(tmp_path, {}))
     for report in (absent, empty):
         report.pop("hints", None)
+        report.pop("timing", None)  # each run's wall seconds (#11432)
     assert absent == empty
 
 

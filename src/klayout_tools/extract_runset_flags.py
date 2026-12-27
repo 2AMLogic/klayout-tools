@@ -19,6 +19,7 @@ from typing import Any
 
 from ._digest import content_hash
 from ._report_verify import get_path, hash_check, resolve_committed_path
+from .deck_module_replay import check_file_deck
 from .extract_resistance_graph_caps import RESISTANCE_GRAPH_CAP_FLAGS
 from .extract_spef import ExtractError
 from .runset_deck_vars import (
@@ -132,6 +133,7 @@ REFUSED_FLAG_BY_PARAM: dict[str, str | dict[str, str]] = {
     "pdk_variant": "--pdk",
     "pdk_root": "--pdk-root",
     "parasitics": "--parasitics",
+    "parasitics_file": "--parasitics-file",
     "top_cell_pins_only": "--top-cell-pins",
     "declared_pins": "--pins",
     "apply_resistor_fixed_offset": "--defer-resistor-fixed-offset",
@@ -197,6 +199,63 @@ def _is_unset(value: Any) -> bool:
     # False` (and `0.0 == False`) in Python, and a literal zero the caller
     # *did* give must be refused, not read as "not given".
     return value is None or any(value == unset for unset in _UNSET_VALUES)
+
+
+def is_user_deck_run(engine: str, deck_file: str | None) -> bool:
+    """Whether ``deck_file`` names a **deck module** (issue #11060): under the
+    default engine it is a Python file defining ``EXTRACTION_DECK``, run on
+    the pip engine like a built-in deck; only the runset engine reads it as
+    a runset."""
+    return engine == DEFAULT_ENGINE and deck_file is not None
+
+
+#: ``run_extract`` keyword -> the CLI flag a deck module cannot honour
+#: (issue #11060): a user-supplied deck supplies devices and connectivity
+#: only. It has no parasitics table and no curated PDK model binding, so a
+#: caller who passed those would otherwise read a device-only netlist as a
+#: parasitic-annotated or PDK-bound one.
+USER_DECK_REFUSED_FLAG_BY_PARAM: dict[str, str] = {
+    "parasitics": "--parasitics",
+    "parasitics_file": "--parasitics-file",
+    "pdk_variant": "--pdk",
+    "pdk_root": "--pdk-root",
+    "device_models": "--device-model",
+}
+
+
+def refuse_user_deck_unsupported(given: Mapping[str, Any]) -> None:
+    """Raise :class:`ExtractError` naming every flag of ``given`` a deck
+    module cannot honour (issue #11060); ``given`` maps ``run_extract``
+    keyword names to the caller's values, and a value that means "not
+    given" is never refused."""
+    refused = [
+        flag
+        for param, flag in USER_DECK_REFUSED_FLAG_BY_PARAM.items()
+        if not _is_unset(given.get(param))
+    ]
+    if refused:
+        raise ExtractError(
+            f"a --deck-file deck module cannot be combined with "
+            f"{', '.join(refused)} under --engine '{DEFAULT_ENGINE}': it "
+            "supplies devices and connectivity only, with no parasitics "
+            "table and no PDK model binding -- see docs/cli/extract.md, "
+            "'Deck modules'"
+        )
+
+
+def refuse_batch(engine: str, deck_file: str | None) -> None:
+    """``--backend batch`` cannot run either kind of ``deck_file``: the
+    runset engine (:func:`refuse_batch_for_runset_engine`) or a deck module
+    (issue #11060), whose file would have to be imported on the executing
+    host. The CLI calls it with the argv engine and again with the engine a
+    request document declares."""
+    refuse_batch_for_runset_engine(engine)
+    if is_user_deck_run(engine, deck_file):
+        raise ExtractError(
+            "--backend batch cannot run a --deck-file deck module: the "
+            "runner would have to import the file on the executing host. "
+            "Run it locally (--backend local)"
+        )
 
 
 def _flag_spellings(flags: str | Mapping[str, str], value: Any) -> list[str]:
@@ -273,17 +332,23 @@ def provenance_hash_check(
     ``check_lvs_report`` has carried since issue #2849: a changed runset
     changes the extraction exactly as a changed deck does.
 
-    ``deck_content_hash`` is injected so this module, whose engine never
-    resolves a curated deck, stays free of the ``decks`` import."""
+    ``deck_content_hash`` is injected for the curated-deck lookup.
+
+    A deck-module report (issue #11060: ``deck_file`` without the runset
+    engine) hashes the recorded file instead -- bytes only, never imported
+    -- under the same ``provenance.deck.content_hash`` field a built-in
+    deck's check uses, so a consumer reads one field for both.
+    """
+    deck_file = committed.get("deck_file")
     if committed.get("engine") == RUNSET_ENGINE:
-        deck_file = resolve_committed_path(
-            committed.get("deck_file"), report_path=report_path
-        )
+        resolved = resolve_committed_path(deck_file, report_path=report_path)
         return hash_check(
             "provenance.runset.content_hash",
             get_path(committed, ("provenance", "runset", "content_hash")),
-            content_hash(deck_file),
+            content_hash(resolved),
         )
+    if deck_file is not None:
+        return check_file_deck(committed, report_path=report_path)
     deck_name = get_path(committed, ("provenance", "deck", "name"))
     return hash_check(
         "provenance.deck.content_hash",
@@ -293,7 +358,13 @@ def provenance_hash_check(
 
 
 def require_deck_file(engine: str, deck_file: str | None) -> None:
-    """``--deck-file`` is required by, and exclusive to, the runset engine."""
+    """``--deck-file`` is required by, and exclusive to, the runset engine.
+
+    The one exception is not this function's caller to refuse: under the
+    default engine ``deck_file`` is a deck module (:func:`is_user_deck_run`),
+    which ``run_extract`` handles before the body reaches this check. Every
+    other caller (``klt pex``, which needs parasitics a module cannot
+    supply) keeps the refusal."""
     if engine == RUNSET_ENGINE and not deck_file:
         raise ExtractError(
             f"engine '{RUNSET_ENGINE}' requires --deck-file <runset.lvs> (the "

@@ -31,8 +31,6 @@ from ._digest import matches_legacy_source_hash
 from ._provenance import (
     INPUT_ROLE_SOURCE,
     build_provenance,
-    combined_content_hash,
-    content_hash,
 )
 from ._report_verify import (
     build_check_result,
@@ -41,10 +39,12 @@ from ._report_verify import (
     load_committed_report,
 )
 from ._verilog_params import validate_defines, validate_parameters
-from .equiv_aux import _equiv_aux_check, _equiv_aux_provenance
-from .equiv_coverage import coverage_block, input_hashes
+from .equiv_aux import _equiv_aux_check, _equiv_input_hash, _equiv_input_provenance
+from .equiv_coverage import coverage_block
+from .equiv_elaboration import check_elaboration
 from .equiv_errors import EquivError
 from .equiv_flatten import flatten_option, separator_checks
+from .equiv_fsm_encoding import FSM_ENCODING_ENGINE, FSM_ENCODING_FIELD
 from .equiv_pdk import _pdk_provenance_kwargs, _PdkLiberty, _resolve_request_sides
 from .equiv_rerun import tolerated_absent_paths
 from .equiv_stage import stage_record_path
@@ -220,6 +220,8 @@ def _build_report(
     resume: dict[str, Any] | None = None,
     induction_depth: int | None = None,
     extra_artifacts: dict[str, str | None] | None = None,
+    fsm_encoding_digest: str | None = None,
+    input_hashes: dict[str, Any] | None = None,
     pdk_liberty: _PdkLiberty | None = None,
     stage_coverage: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -228,15 +230,15 @@ def _build_report(
     provenance = build_provenance(**_pdk_provenance_kwargs(pdk_liberty))
     # Issue #2027: `klt equiv`'s inputs are HDL sources (the golden and
     # gate-level designs), never a layout stream -- see
-    # `docs/json-contract.md`'s `provenance.input.role`. Issue #11252 adds
-    # one `{path, sha256}` per `sources` file of each side beside the one
-    # combined `content_hash`, whose recipe is frozen.
+    # `docs/json-contract.md`'s `provenance.input.role`. A mapped proof
+    # passes the hashes it captured before elaborating (#10176).
+    if input_hashes is None:
+        input_hashes = _equiv_input_provenance(gold, gate, fsm_encoding_digest)
     provenance["input"] = {
-        "content_hash": _equiv_input_hash(gold, gate),
+        "content_hash": input_hashes["content_hash"],
         "role": INPUT_ROLE_SOURCE,
-        "source_hashes": input_hashes(gold, gate),
+        **input_hashes,
     }
-    provenance["input"].update(_equiv_aux_provenance(gold, gate))
 
     report: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -311,17 +313,6 @@ def _build_resume_block(
 # --------------------------------------------------------------------------- #
 
 
-def _equiv_input_hash(gold: dict[str, Any], gate: dict[str, Any]) -> str | None:
-    """The ``provenance.input.content_hash`` a fresh run of this request
-    would record -- the one recipe :func:`_build_report` writes for both
-    engines and :func:`check_equiv_report` re-derives **without invoking
-    Yosys**, so a committed report can never drift from its own ``--check``."""
-    all_sources = gold["sources"] + gate["sources"]
-    if len(all_sources) == 1:
-        return content_hash(all_sources[0])
-    return combined_content_hash(all_sources)
-
-
 #: The per-side request values a run echoes into its ``gold``/``gate`` block
 #: and cheap mode compares directly (issue #9668): unlike ``sources`` and
 #: ``liberty`` they are values, not files, so no content hash covers them.
@@ -361,7 +352,8 @@ def check_equiv_report_with(
     """``klt equiv <request> --check <report>`` (cheap mode, issues #2224 +
     #2280): verify a previously committed ``klt equiv --format json``
     report at ``report_path`` still reproduces from the request at
-    ``request``, without invoking Yosys at all.
+    ``request``. A mapped proof also checks its elaboration, without running
+    the solver.
 
     Re-resolves the gold and gate sources with :func:`_resolve_side` (and a
     top-level ``pdk`` selector the way the run did, issue #10194, so the
@@ -382,14 +374,8 @@ def check_equiv_report_with(
     ``provenance.input.aux_content_hash`` too (issue #9665), one more entry
     after those four (:func:`klayout_tools.equiv_aux._equiv_aux_check`).
 
-    Because the hash is content-derived and path-independent, this is the
-    verification step for a **retrieved remote-run envelope** (issue
-    #2280's remote round-trip): the committed report may carry the remote
-    host's absolute source paths, and ``--check`` still verifies it against
-    the local copies of the same sources.
-
-    Raises :class:`EquivError` for a missing/unparseable committed report
-    or an unresolvable request -- never a traceback.
+    Mapless file checks support relocated inputs. The RTLIL pin of a mapped
+    proof can include the tool version and source paths.
 
     This is the body of :func:`klayout_tools.equiv.check_equiv_report`; the
     request loader is injected so this module never imports ``equiv`` (#8630).
@@ -410,8 +396,16 @@ def check_equiv_report_with(
     for field in _SIDE_VALUE_FIELDS:
         for label, side in (("gold", gold), ("gate", gate)):
             checks.append(_side_value_check(committed, label, field, side[field]))
-    aux_checks, skipped = _equiv_aux_check(committed, gold, gate)
-    checks.extend(aux_checks + separator_checks(committed, gold, gate))
+    aux, skipped = _equiv_aux_check(committed, gold, gate, (request_doc, request_dir))
+    checks.extend(aux + separator_checks(committed, gold, gate))
+    if (
+        request_doc.get("engine") == FSM_ENCODING_ENGINE
+        and request_doc.get(FSM_ENCODING_FIELD) is not None
+        and all(check["match"] for check in checks)
+    ):
+        checks.append(
+            check_elaboration(committed, gold, gate, request_doc, request_dir)
+        )
     return build_check_result(report_path=report_path, checks=checks, skipped=skipped)
 
 

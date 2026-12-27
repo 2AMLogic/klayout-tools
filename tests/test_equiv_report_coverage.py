@@ -285,3 +285,25 @@ def test_committed_stage1_coverage_reads_the_log_and_blacklist(tmp_path):
         "equiv_cells": None,
         "registers": None,
     }
+
+
+def test_register_name_that_keeps_its_backslash_is_still_compared():
+    """Yosys 0.67+post on ``reg \\0sig ;``: a name starting with a digit
+    keeps its backslash in the pairing line and in the blacklist, so the
+    flip-flop's Q has to be spelled the same way to be matched."""
+    log = "\n".join(
+        (
+            "3. Executing EQUIV_MAKE pass (creating equiv checking module).",
+            r"Presumably equivalent wires: \0sig_gold (\0sig_gold), "
+            r"\0sig_gate (\0sig_gate) -> \0sig",
+            "5. Executing CLK2FFLOGIC pass (convert clocked FFs to generic $ff cells).",
+            r"Replacing equiv.$procdff$4_gate ($dff): CLK=\clk_gate, "
+            r"D=\d_gate, Q=\0sig_gate",
+            r"Replacing equiv.$procdff$2_gold ($dff): CLK=\clk_gold, "
+            r"D=\d_gold, Q=\0sig_gold",
+        )
+    )
+    registers = coverage.stage1_coverage(log, set())["registers"]
+    assert registers == {"gold": 1, "gate": 1, "compared": 1, "names": [r"\0sig"]}
+    dropped = coverage.stage1_coverage(log, {r"\0sig"})["registers"]
+    assert dropped["compared"] == 0 and dropped["names"] == []

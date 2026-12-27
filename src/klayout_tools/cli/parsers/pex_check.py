@@ -18,10 +18,10 @@ def add_pex_check_args(pex_parser: argparse.ArgumentParser) -> None:
         help=(
             "instead of extracting and simulating, re-verify a finished klt "
             "pex report's recorded input digests (the layout, each "
-            "testbench's request, netlist and schematic netlist, and the "
-            "reference netlist) against the working tree -- no engine, PDK "
-            "or network. Takes the report as its own argument: no layout, "
-            "testbench or --deck. Exit 0 match, 3 drifted, 1 unreadable "
-            "report. See docs/cli/pex.md."
+            "testbench's request, netlist and schematic netlist, the "
+            "reference netlist, and any --parasitics-file) against the "
+            "working tree -- no engine, PDK or network. Takes the report "
+            "as its own argument: no layout, testbench or --deck. Exit 0 "
+            "match, 3 drifted, 1 unreadable report. See docs/cli/pex.md."
         ),
     )

@@ -34,12 +34,16 @@ The flattened copy lives in a scratch directory. The closure walk records
 the original target of each include and library reference in ngspice read
 order. The gate pins retained references and relocates dependencies that
 would otherwise load different files. Control-block ``source`` commands
-keep their carrying-file pin.
+keep their carrying-file pin. A file below the netlist that includes
+``$NAME/...`` is followed as ngspice follows it (issue #10629), so what that
+file includes is pinned to what the netlist loads; only the spliced files
+count against the stager's caps.
 
 A pin is a path on this host. A ``remote``/``batch`` job gets the gated copy,
 and the stager ships only a pinned ``.include``/``.inc`` with nothing after its
 target, so :func:`flatten` refuses every other pin in a copy that is going to be
-uploaded.
+uploaded, and every include of a spliced file named through a variable other
+than ``$PDK_ROOT``.
 """
 
 from __future__ import annotations
@@ -50,11 +54,14 @@ from collections.abc import Sequence
 
 from . import sim_staging
 from ._spice_text import strip_spice_inline_comment
+from .sim_include_env import engine_env
 from .sim_mismatch_gate import GateError
 from .sim_netlist_includes import (
     _NETLIST_INCLUDE_RE,
+    _PDK_ROOT_VAR,
     _ClosureWalk,
     _Reference,
+    _split_include_target,
 )
 from .sim_pdk_include_search import check_pdk_include_search
 
@@ -68,9 +75,12 @@ _SOURCE_RE = re.compile(r"^(?P<lead>\s*source\s+)(?P<target>[^\s\"']+)\s*$", re.
 
 
 class _Budget:
-    """The files and bytes flattened so far, against the stager's own caps:
-    what the gate reads is bounded by what an off-host job may ship.
-    ``offhost``: the flattened text is going to be uploaded."""
+    """The files and bytes spliced so far, against the stager's own caps: the
+    gate scans the spliced text, so a gate that spliced part of a closure
+    would report rows for that part alone. A file the walk only reads, to
+    follow a reference a copy must pin, is not counted: ngspice reads it too,
+    and an off-host stager bounds what it ships. ``offhost``: the flattened
+    text is going to be uploaded."""
 
     files = 0
     bytes = 0
@@ -85,6 +95,7 @@ def flatten(
     roots: Sequence[str] = (),
     offhost: bool = False,
     destination: str | None = None,
+    pdk_root: str | None = None,
 ) -> tuple[str, list[str]]:
     """``(text, files)``: ``netlist_path`` as the gate reads it, and the
     files that text came from -- the netlist first, then each spliced file
@@ -92,12 +103,15 @@ def flatten(
 
     ``roots`` are the executing host's own directories
     (:func:`klayout_tools.sim_staging.host_resolved_roots`). ``offhost``
-    says the text is going to be uploaded. Raises
-    :class:`~klayout_tools.sim_mismatch_gate.GateError` for a closure past
-    the stager's file or byte cap (a gate that read part of a closure would
-    report rows for that part while the rest of the design stayed
-    randomised), and, with ``offhost``, for a pinned reference the stager
-    cannot ship, naming its file and line.
+    says the text is going to be uploaded. ``pdk_root`` is the corner's
+    ``$PDK_ROOT``: a file below the netlist that includes ``$NAME/...``
+    is followed as ngspice follows it, with the corner's environment, so a
+    reference that file carries is pinned to the file the netlist loads.
+    Raises :class:`~klayout_tools.sim_mismatch_gate.GateError` for a closure
+    past the stager's file or byte cap, counted over the spliced files, and,
+    with ``offhost``, for a pinned reference the stager cannot ship and for
+    an include of a spliced file named through a variable other than
+    ``$PDK_ROOT``, each naming its file and line.
     """
     files: list[str] = []
     budget = _Budget(offhost)
@@ -109,13 +123,11 @@ def flatten(
     def worker_owned(path: str) -> bool:
         return any(root and sim_staging._is_under(path, root) for root in owned_roots)
 
-    read_budget = _Budget(offhost)
-
-    def read_dependency(path: str) -> str:
-        _charge(path, read_budget)
-        return _read(path)
-
-    walk = _ClosureWalk(netlist_path, skip=worker_owned, read_file=read_dependency)
+    # The runner's environment is not this host's: an off-host copy names no
+    # file through a variable of this host (_refuse_host_variable).
+    walk = _ClosureWalk(
+        netlist_path, skip=worker_owned, env=None if offhost else engine_env(pdk_root)
+    )
     libs = walk.read(netlist_path, _read(netlist_path), strict=destination is not None)
     walk.resolve_libs(libs, strict=destination is not None)
     placed = walk.write_dependencies(*os.path.split(destination)) if destination else {}
@@ -173,6 +185,8 @@ def _flatten_file(
             pinned = pin_file_references(
                 card, base, in_control=in_control, ref=ref, placed=placed
             )
+            if budget.offhost and path != walk.netlist_path:
+                _refuse_host_variable(path, index + 1, card[0])
             if budget.offhost and pinned != card and not _stager_ships(pinned):
                 raise GateError(_unshippable(path, index + 1, card))
             out.extend(pinned)
@@ -204,6 +218,28 @@ def _unshippable(path: str, number: int, card: Sequence[str]) -> str:
         "target (klt splices or ships it), name a PDK library by its absolute "
         "path under `$PDK_ROOT` on a one-line `.lib` with no comment, or run "
         "with --backend local"
+    )
+
+
+def _refuse_host_variable(path: str, number: int, line: str) -> None:
+    """Refuse, in a copy that is going to be uploaded, an include of a file
+    below the netlist whose target names a variable other than ``$PDK_ROOT``.
+    In the netlist as written the stager refuses such a card and the runner
+    would expand it (``_DirectiveRewriter._include_spelling``). Spliced into
+    the gated copy it sits in the top-level file, where the stager would
+    expand it with this host's variable and ship whatever it names."""
+    match = _NETLIST_INCLUDE_RE.match(line)
+    if match is None:
+        return
+    _, target = _split_include_target(match)
+    if "$" not in target or _PDK_ROOT_VAR.search(target):
+        return
+    raise GateError(
+        f"netlist '{path}' line {number}: `{line.strip()}` names a file "
+        "through an environment variable that the executing host expands. "
+        "monte_carlo.instances splices this file into the gated copy, where "
+        "the submitting host would resolve it instead and the job could load "
+        "another file. Name the file by its path, or run with --backend local"
     )
 
 
@@ -310,10 +346,11 @@ def _charge(path: str, budget: _Budget) -> None:
     if budget.files >= limit:
         raise GateError(
             f"netlist include closure exceeds {limit} files (at '{path}') -- "
-            "monte_carlo.instances reads every top-level design-owned "
-            "include; reference a library tree that already exists on the "
-            "executing host under the PDK root or through an environment "
-            "variable (e.g. `$PDK_ROOT/...`) so it is not read"
+            "monte_carlo.instances splices every top-level design-owned "
+            "include into the gated copy; reference a library tree that "
+            "already exists on the executing host under the PDK root or "
+            "through an environment variable (e.g. `$PDK_ROOT/...`) so it "
+            "is not spliced"
         )
     limit = sim_staging.MAX_STAGED_BYTES
     if budget.bytes + size > limit:

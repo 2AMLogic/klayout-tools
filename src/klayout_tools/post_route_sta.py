@@ -322,6 +322,7 @@ from ._sta_io_delay_clock import IoDelayMap
 from ._sta_io_delay_clock import (
     check_port_delay_key as _check_port_delay_key,
 )
+from ._sta_io_delay_clock import delays_for_corner as _delays_for_corner
 from ._sta_io_delay_clock import (
     validate_port_delay_maps as _validate_delay_maps,
 )
@@ -666,7 +667,7 @@ def run_sta(
     )
     declared_clocks = _domains.declared_clock_names(clock_port, clock_extras)
     input_delays, output_delays = _validate_port_delay_maps(
-        request["constraints"], clock_port, declared_clocks
+        request["constraints"], clock_port, declared_clocks, requested_corners
     )
     input_transition_ns, input_transitions = _validate_input_transitions(
         request["constraints"], clock_port
@@ -975,13 +976,7 @@ class _ReportPaths:
 
 @dataclass(frozen=True)
 class _StaConstraints:
-    """Issue #7023: the validated port/path constraint values carried
-    unchanged, inside :class:`_StaRunConfig`, from :func:`run_sta` into every
-    corner session, where the Tcl script and the response are assembled.
-
-    The clock-period resolution and the SPEF choice are resolved per corner,
-    so they stay explicit arguments.
-    """
+    """Validated run constraints. Each session resolves its own I/O delay bounds."""
 
     input_delay_ns: float | None
     output_delay_ns: float | None
@@ -1346,6 +1341,9 @@ def _run_corner_session(
             wire_load_model=run.wire_load_model,
             wire_load_mode=run.wire_load_mode,
         )
+    input_delays, output_delays = _delays_for_corner(
+        constraints.input_delays, constraints.output_delays, corner_name
+    )
     lines = _build_sta_session_lines(
         design,
         tech_lef=tech_lef,
@@ -1358,8 +1356,8 @@ def _run_corner_session(
         output_delay_ns=constraints.output_delay_ns,
         macro_lefs=macro_files.lefs,
         macro_liberty_paths=macro_files.liberty_paths,
-        input_delays=constraints.input_delays,
-        output_delays=constraints.output_delays,
+        input_delays=input_delays,
+        output_delays=output_delays,
         input_transition_ns=constraints.input_transition_ns,
         input_transitions=constraints.input_transitions,
         boundary=constraints.boundary,
@@ -2157,12 +2155,11 @@ def _validate_port_delay_maps(
     constraints: dict[str, Any],
     clock_port: str,
     declared_clocks: set[str] | None = None,
+    corners: list[str] | None = None,
 ) -> tuple[IoDelayMap | None, IoDelayMap | None]:
-    """``constraints.input_delays``/``.output_delays`` (issue #2740), validated
-    by :mod:`._sta_io_delay_clock`, which owns the entry rules (bounds, key
-    form, optional ``clock``, and the ``after_port`` form this verb opts into)."""
+    """STA also accepts input delays derived from an output arrival."""
     return _validate_delay_maps(
-        constraints, clock_port, declared_clocks, derived_inputs=True
+        constraints, clock_port, declared_clocks, corners, derived_inputs=True
     )
 
 
@@ -2859,12 +2856,12 @@ def _unescape_spef_name(name: str) -> str:
     (:func:`extract_spef._spef_name`'s own docstring: "Reading tools strip
     the backslashes back off, so the name an STA session matches against its
     own netlist is the unescaped one"). :func:`_spef_net_names` must apply
-    this before a recovered name is used as an OpenSTA ``get_nets``/Tcl
-    array-key value, or every name containing a SPEF-reserved character
-    (bus-index brackets, hierarchical-path slashes, ...) silently fails to
-    correlate against the design's real, unescaped net names (issue #1422:
-    measured ~51% vs. a true ~99.5% structural agreement on a real routed
-    design, split exactly along "name contains `[`/`]`/`/`")."""
+    this before a recovered name keys the Tcl array behind
+    :func:`_spef_net_check_lines`'s correlation check, or every name with a
+    SPEF-reserved character (bus-index brackets, hierarchical-path slashes,
+    ...) silently fails to correlate against the design's real, unescaped
+    net names (issue #1422: ~51% vs. a true ~99.5% structural agreement on
+    a real routed design, split exactly along "name contains `[`/`]`/`/`")."""
     return _SPEF_ESCAPED_CHAR_RE.sub(r"\1", name)
 
 

@@ -9,7 +9,7 @@ scratch; ``provenance.input.content_hash`` was one digest over every gold and
 gate source, so a committed report could not say which side changed. This
 leaf fills both gaps, additively:
 
-- :func:`input_hashes`: one ``{path, sha256}`` entry per ``sources`` file of
+- :func:`source_hashes_by_side`: one ``{path, sha256}`` entry per ``sources`` file of
   each side, beside ``content_hash`` in ``provenance.input``.
 - :func:`coverage_block`: the ``coverage`` envelope block. ``output_bits``
   is the top-level output bits both engines compare, read from the flattened
@@ -29,7 +29,7 @@ register pairing; a log line this parser cannot read costs the whole value
 rather than part of it.
 
 Leaf module of the ``equiv`` group: it imports only ``_digest``,
-``equiv_errors`` and ``equiv_seq_ports``.
+``equiv_errors``, ``equiv_fsm_encoding`` and ``equiv_seq_ports``.
 """
 
 from __future__ import annotations
@@ -40,6 +40,7 @@ from typing import Any
 
 from ._digest import sha256_file
 from .equiv_errors import EquivError
+from .equiv_fsm_encoding import yosys_signal_name
 from .equiv_seq_ports import _parse_module_port_decls
 
 #: A top-level Yosys pass header, e.g. ``23. Executing EQUIV_STATUS pass``.
@@ -88,7 +89,7 @@ def source_hashes(side: dict[str, Any]) -> list[dict[str, Any]]:
     return [{"path": path, "sha256": sha256_file(path)} for path in side["sources"]]
 
 
-def input_hashes(gold: dict[str, Any], gate: dict[str, Any]) -> dict[str, Any]:
+def source_hashes_by_side(gold: dict[str, Any], gate: dict[str, Any]) -> dict[str, Any]:
     """``provenance.input.source_hashes``: :func:`source_hashes` of each side
     under its ``gold``/``gate`` key."""
     return {"gold": source_hashes(gold), "gate": source_hashes(gate)}
@@ -182,7 +183,9 @@ def _flip_flop_names(clk2fflogic_lines: list[str] | None) -> dict[str, set[str]]
         if not wires:
             return None
         for name, side in wires:
-            names[side].add(name)
+            # The spelling `equiv_make` and the blacklist use: a name
+            # starting with a digit or `$` keeps its backslash there.
+            names[side].add(yosys_signal_name("\\" + name))
     return names
 
 
