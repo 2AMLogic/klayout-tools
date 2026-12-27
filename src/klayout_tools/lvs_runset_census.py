@@ -144,16 +144,18 @@ def _card_signatures(
             scope = outer.pop() if outer else ".TOP"
         elif head[0].isalpha() and head[0] != "x":
             key = (scope, words[0].upper())
-            tokens = tuple(sorted(w.lower() for w in words[1:] if "=" in w))
             if rfmode_in_class and head[0] == "m":
-                # Split on spaces, ``rfmode = 1`` would leave ``=`` behind.
+                # KLayout joins continuations before a semicolon ends the card.
+                card_text = line.partition(";")[0]
                 tokens = tuple(
                     sorted(
                         f"{name}={value}".lower()
-                        for name, value in _ASSIGNMENT.findall(line)
+                        for name, value in _ASSIGNMENT.findall(card_text)
                         if name.lower() != "rfmode"
                     )
                 )
+            else:
+                tokens = tuple(sorted(w.lower() for w in words[1:] if "=" in w))
             cards[key] = None if key in cards else (head[0].upper(), tokens)
     return cards
 

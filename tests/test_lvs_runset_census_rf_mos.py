@@ -140,6 +140,29 @@ def test_cmos5l_keeps_cards_apart_by_their_other_parameters(tmp_path, first, sec
     assert _census_of(tmp_path, cards) == {"RFNMOS": 2}
 
 
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        (" ng=1 ; finger = 1", " ng=1; finger = 2", 1),
+        (" ng=1 ; ng = 2", " ng=2 ; ng = 1", 2),
+        ("\n+ ng = 1 ; finger = 1", "\n+ ng = 1 ; finger = 2", 1),
+        ("\n+ ng = 1 ; ng = 2", "\n+ ng = 2 ; ng = 1", 2),
+        (" ; finger = 1\n+ ng = 1", " ; finger = 2\n+ ng = 2", 1),
+    ],
+    ids=[
+        "different-comments",
+        "different-parameters",
+        "continued-same-parameter",
+        "continued-different-parameters",
+        "continued-comment",
+    ],
+)
+def test_cmos5l_parallel_mos_fold_ignores_comments(tmp_path, first, second, expected):
+    cards = _card("rfnmos", first) + _card("sg13_lv_nmos", " rfmode = 1" + second, "M2")
+
+    assert _census_of(tmp_path, cards) == {"RFNMOS": expected}
+
+
 def test_cmos5l_keeps_an_rf_card_apart_from_its_base_twin(tmp_path):
     cards = _card("sg13_lv_nmos") + _card("sg13_lv_nmos", " rfmode=1", name="M2")
 
