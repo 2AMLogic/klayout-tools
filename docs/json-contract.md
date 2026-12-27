@@ -289,6 +289,16 @@ the same one-status-many-reasons shape as `implausible_solution`, so the
 `--batch-set` aggregate, which only references per-request reports by path) is
 unchanged. See [`docs/cli/sim.md`](cli/sim.md)'s "AC return-ratio metrics".
 
+`measurements[].tian` (issue #11163) gains four `metric` tokens:
+`unity_crossing_count` (an ordinary scalar; `0` when a valid sweep has no 0 dB
+crossing) and the same three all-crossing tokens as `transfer`,
+`phase_margin_min_deg`, `gain_margin_min_db` and `encirclement_count`. Additive
+only: the earlier tokens and their entries are unchanged. An all-crossing
+entry's `tian` member gains optional `margins` and `verdict` members, with the
+shapes, grading, `status: "inconclusive"` and `margin_ambiguous` diagnostic
+described for `transfer` above. No `schema_version` bump. See
+[`docs/cli/sim.md`](cli/sim.md)'s "Dual-injection stability metrics".
+
 `klt sim --check <report>` (issue #5821) is the reader half of the two netlist fields below: it emits the shared `--check` payload plus additive `diagnosis`/`note` members. Issue #9462 adds, additively, a `checks[]` row `status: "not_recorded"`, a `skipped[]` row `accepted_by`, and a top-level `pdk_stamp` (see "A PDK-root include is accepted on the report's PDK stamp" below).
 
 `klt sim` also gains an additive `environment.netlist_identity` (normalised,
@@ -3692,8 +3702,12 @@ klayout` DRC report carries a top-level `deck_output` object —
 the deck's own captured stdout (tail-capped at 500 lines, temp work-dir
 paths scrubbed to a placeholder; `line_count` counts the whole stdout).
 Like `coverage_assertion` it is additive and optional from a consumer's
-perspective, but unlike it the field is always present on a klayout-engine
-report that produced a verdict. It is execution evidence to cite, never a
+perspective, but unlike it the field is present on every klayout-engine
+report that produced a verdict, unless the caller passed
+`--omit-deck-output` (request field `omit_deck_output`, issue #11117), which
+leaves it out (from `reports.native` under `--engine both`) so that runs
+whose logs differ only in timing and memory values write identical reports.
+It is execution evidence to cite, never a
 status upgrade: a zero-finding, zero-category run stays `coverage_unknown`
 (exit 4) and `--expect-rule-categories 0` remains rejected. `--rerun`
 excludes `deck_output` from the drift diff.

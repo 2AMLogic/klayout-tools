@@ -106,6 +106,7 @@ def assess_deck_list(
     *,
     check_runner: bool,
     for_launch: bool,
+    check_budget_ceiling: bool = True,
 ) -> tuple[sim_batch.BatchConfig, dict[str, Any]]:
     """Check every planned job and return the largest bound, as submit-only does."""
     config = sim_batch.resolve_batch_config(
@@ -114,6 +115,7 @@ def assess_deck_list(
         timeout_s=sim_batch_plan.deck_serial_worst_s(units),
         check_runner=check_runner,
         for_launch=for_launch,
+        check_budget_ceiling=check_budget_ceiling,
     )
     sim_batch._assess_deck_support(request, config)
     slices = balanced_slices(config, units)
@@ -134,6 +136,7 @@ def preflight_deck_member(
     request_path: str,
     *,
     for_launch: bool,
+    check_budget_ceiling: bool,
     plan_out: dict[str, Any] | None,
 ) -> dict[str, Any]:
     """Check the image and each planned job for a deck-list ``--batch-set``
@@ -146,7 +149,11 @@ def preflight_deck_member(
         allow_worker_form=False,
     )
     config, largest = assess_deck_list(
-        request, units, check_runner=False, for_launch=for_launch
+        request,
+        units,
+        check_runner=False,
+        for_launch=for_launch,
+        check_budget_ceiling=check_budget_ceiling,
     )
     if plan_out is not None:
         plan_out.update(deck_plan(units, config, largest))

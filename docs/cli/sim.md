@@ -1850,7 +1850,7 @@ fails before the simulator writes a report, inspect the per-corner
 | `batch.runner_version_check` | `"enforce"` \| `"warn"` | Runner/client `klt` version-skew policy (default `"enforce"`), applied both to the pre-launch check against the batch image pointer's published runner version and to the runner-side preflight; see "Runner/client `klt` version skew" below. Any other value is rejected before any S3 write. |
 | `batch.capacity_wait_s` | number ≥ 0 | Wall-clock budget, per `launch` call, for waiting out a Spot capacity, vCPU budget, or fleet concurrency-cap refusal ([#2721](https://github.com/2AMLogic/klayout-tools/issues/2721)), or a launch refused for an unconfirmed reservation (at most 3 re-launches, [#10485](https://github.com/2AMLogic/klayout-tools/issues/10485)). Per `launch` call for a single job. For a sharded run: under a `batch.max_concurrent_jobs` cap below the shard count the budget applies to **each shard's launch from when that shard starts launching** ([#8558](https://github.com/2AMLogic/klayout-tools/issues/8558)); with every shard in flight at once (no cap, or a cap ≥ the shard count) it is one run-wide deadline instead ([#4018](https://github.com/2AMLogic/klayout-tools/issues/4018)). Defaults to `0`: one launch attempt, exactly as before. Resolution order: `--wait-for-capacity` (which wins, even at `0`; a command-list request refuses the flag, so this field decides there), this field, then `$KLT_BATCH_CAPACITY_WAIT_S` (an environment-wide default for `klt sim` launches, [#9930](https://github.com/2AMLogic/klayout-tools/issues/9930)), else `0`. See "Capacity refusal and `batch_no_capacity`" below. A negative, non-finite, or non-numeric value from any of the three is rejected before any S3 write. |
 | `batch.image_profile` | `"sim"` or `"simlong"` | Selects the fleet profile for this simulation. Omitting it or selecting `"sim"` preserves default job selection. With `"simlong"`, the fleet runs the sim image with its longer whole-job ceiling. The client requires `BATCH_SIMLONG_MAX_JOB_SECONDS` in the provision script’s adjacent `batch-fleet.env` and sends `image_profile` in every job. |
-| `batch.max_job_seconds` | number > 0 | The **whole-job ceiling** the pre-submit check compares the job's bound against ([#2833](https://github.com/2AMLogic/klayout-tools/issues/2833)). Resolution order: this field, then `$KLT_BATCH_MAX_JOB_SECONDS`, then the selected profile’s fleet setting (`BATCH_SIMLONG_MAX_JOB_SECONDS` for `simlong`, otherwise `BATCH_MAX_JOB_SECONDS`) in the `batch-fleet.env` beside the provision script, else `3600` (the harness's own fallback when its `MaxJobSeconds` tag is absent). The value used and its source are reported; see "Three budgets, and the fleet's whole-job ceiling" below. **This field is the client's pre-submit budget, not the fleet's kill** ([#10328](https://github.com/2AMLogic/klayout-tools/issues/10328)): the harness kills the job at the selected `image_profile`'s `MaxJobSeconds`, which the fleet sets from that profile's `batch-fleet.env` key, so a value above it never raises the ceiling. A request value above the selected profile's configured limit is therefore refused before any S3 write or launch, under every `job_ceiling_check`, with `error.code: "batch_image_profile_invalid"` and a message naming the request value, the profile and its limit; a `--dry-run` on a host with the fleet config refuses the same way. An equal or lower value is accepted and is the budget the bound is compared with. Only the request field is held to the profile's limit: `$KLT_BATCH_MAX_JOB_SECONDS`, the other batch verbs and a host without the fleet config (which assumes no limit) are unchanged. The budget from the selected source must be a positive, finite number. When the request supplies the budget, the client compares it with the profile’s fleet setting only if that setting gives a positive, finite number. The `simlong` profile still requires its fleet key to be present and nonblank. |
+| `batch.max_job_seconds` | number > 0 | The **whole-job ceiling** the pre-submit check compares the job's bound against ([#2833](https://github.com/2AMLogic/klayout-tools/issues/2833)). Resolution order: this field, then `$KLT_BATCH_MAX_JOB_SECONDS`, then the selected profile’s fleet setting (`BATCH_SIMLONG_MAX_JOB_SECONDS` for `simlong`, otherwise `BATCH_MAX_JOB_SECONDS`) in the `batch-fleet.env` beside the provision script, else `3600` (the harness's own fallback when its `MaxJobSeconds` tag is absent). The value used and its source are reported; see "Three budgets, and the fleet's whole-job ceiling" below. **This field is the client's pre-submit budget, not the fleet's kill** ([#10328](https://github.com/2AMLogic/klayout-tools/issues/10328)): the harness kills the job at the selected `image_profile`'s `MaxJobSeconds`, which the fleet sets from that profile's `batch-fleet.env` key, so a value above it never raises the ceiling. A request value above the selected profile's configured limit is therefore refused before any S3 write or launch, under every `job_ceiling_check`, with `error.code: "batch_image_profile_invalid"` and a message naming the request value, the profile and its limit; a `--dry-run` on a host with the fleet config refuses the same way. An equal or lower value is accepted and is the budget the bound is compared with. `$KLT_BATCH_MAX_JOB_SECONDS` is held to the same limit when it supplies the budget ([#10357](https://github.com/2AMLogic/klayout-tools/issues/10357)): a value above the selected profile's configured limit is refused the same way, with a message naming the variable, its value, the profile and its limit, and an equal or lower one is the budget, reported with source `"env"`. A valid request value is used before the variable is read, so it takes precedence even when the variable is above the limit. The other batch verbs and a host without the fleet config (which assumes no limit) are unchanged. The budget from the selected source must be a positive, finite number. When the request or the environment supplies the budget, the client compares it with the profile’s fleet setting only if that setting gives a positive, finite number. The `simlong` profile still requires its fleet key to be present and nonblank. Only a submission or a dry run is compared: `--attach` and collection are not, and a `--resume` with units still to dispatch is refused (see "Only a submission or a dry run is compared" below). |
 | `batch.job_ceiling_check` | `"warn"` \| `"enforce"` \| `"split"` | What the pre-submit check does when the job's conservative bound exceeds `max_job_seconds`: `"warn"` (default) submits and warns, `"enforce"` refuses before any S3 write with `error.code: "batch_job_ceiling_exceeded"`, `"split"` ([#3446](https://github.com/2AMLogic/klayout-tools/issues/3446)) submits the request as the fewest balanced jobs that each fit (each holds at most `max_units_per_job = floor((max_job_seconds - 120) / options.timeout_s)` units). A split reports `environment.remote` as a `fleet[]` array (one block per job, even with `remote.hosts: 1`) plus the top-level `job_ids` / `runner_compatibility` roll-ups, so per-job fields must be read from `fleet[]` -- see "Fleet sharding" below. Any other value is rejected before any S3 write. |
 | `batch.max_units_per_job` | integer ≥ 1 | Opt-in cap on the units of one job ([#3446](https://github.com/2AMLogic/klayout-tools/issues/3446)); `--max-units-per-job` overrides it. The request is split into balanced jobs of at most `N` units each, even when it would have fit one: `ceil(units / N)` jobs with `remote.hosts: 1`. The cap applies to an explicit `remote.hosts > 1` as well (`job_ceiling_check: "warn"` and `"split"` alike): the request then runs as `max(remote.hosts, ceil(units / N))` jobs, so the launched job count can exceed the requested hosts -- 45 units with `remote.hosts: 5` and `N: 5` run as nine 5-unit jobs. The launched count is reported as `environment.remote.job_ceiling.effective_hosts`, and the assessment's bound (`job_bound_s`, `job_unit_count`, `exceeds_ceiling`) is that of the largest shard of *that* count, never of the whole request as one job ([#9355](https://github.com/2AMLogic/klayout-tools/issues/9355)). That split reports `environment.remote.fleet[]` (one block per job) with only the `job_ids` / `runner_compatibility` roll-ups at the top level, so per-job fields must be read from `fleet[]` (see "Fleet sharding" below). The ceiling bound is a fully-serial upper bound, not a runtime estimate, so an explicit cap is honored even when `timeout_s x shard units + 120` exceeds `max_job_seconds` ([#4982](https://github.com/2AMLogic/klayout-tools/issues/4982)); a stderr warning states the bound is a serial upper bound, and the harness still kills a job that actually runs past the ceiling. A request that should be sized automatically should omit the cap and use `job_ceiling_check: "split"` (largest shard `floor((max_job_seconds - 120) / options.timeout_s)`). Rejected before any S3 write with `error.code: "batch_max_units_per_job_invalid"` when not a positive integer, or when combined with `job_ceiling_check: "enforce"`. |
 | `batch.max_concurrent_jobs` | integer ≥ 1 | Opt-in bound on the shard jobs in flight at once for a sharded run (`remote.hosts > 1`, or a split) ([#3914](https://github.com/2AMLogic/klayout-tools/issues/3914)); `--max-concurrent-jobs` overrides it. Unset submits every shard at once, as before. With a cap of K, at most K jobs sit between submit and collected; the remaining shards start as earlier ones finish, and the merge order, `fleet[]`, `batch-shards.json` and `--resume` are unchanged. The effective value is echoed as `environment.remote.max_concurrent_jobs` only when set. Use it to stay under the fleet's instance cap (`BATCH_MAX_CONCURRENT_INSTANCES`) instead of letting refused shards come back as `lost_shard`; it composes with `capacity_wait_s` (a retry of a refused launch, each shard drawing on its own budget under a cap, [#8558](https://github.com/2AMLogic/klayout-tools/issues/8558)) and with `--resume`, which re-submits only the `lost_shard` / failed units. A cap also lowers the default `batch.interrupted_grace_s` for the run's shards to 300 s, so a Spot-interrupted shard does not hold the member's slot for the full window ([#8518](https://github.com/2AMLogic/klayout-tools/issues/8518)). Rejected before any S3 write with `error.code: "batch_max_concurrent_jobs_invalid"` when not a positive integer. A split deck-list `--submit-only` is likewise refused before any S3 write, with `error.code: "submit_only_concurrency_cap"`, when the effective cap is below the slice count ([#9978](https://github.com/2AMLogic/klayout-tools/issues/9978)): a submit-only client launches every job before it exits and collects nothing, so it could never start a queued slice. On retry the same minimum applies to the full recorded slice count. After this check the client launches all eligible slices subject to profile capacity. |
@@ -3567,9 +3567,42 @@ or launch, under every `job_ceiling_check`, with `error.code:
 "batch_image_profile_invalid"` and a message naming the request value, the
 profile and its limit. A `--dry-run` on a host with the fleet config refuses
 the same way; an equal or lower value is accepted and is the budget the bound
-is compared with. Only the request field is held to the profile's limit:
-`$KLT_BATCH_MAX_JOB_SECONDS` and the other batch verbs are unchanged, and a
-host without the fleet config assumes no limit.
+is compared with.
+
+**The environment fallback is held to the same limit**
+([#10357](https://github.com/2AMLogic/klayout-tools/issues/10357)).
+`$KLT_BATCH_MAX_JOB_SECONDS` changes the same client-side number and nothing
+on the fleet. When it supplies the budget -- the request sets no
+`batch.max_job_seconds` -- and it is above the selected profile's configured
+limit, the submission and a `--dry-run` on a host with the fleet config are
+refused the same way, with the same `error.code` and a message naming the
+variable, its value, the profile and its limit. An equal or lower value is
+the budget, reported with `max_job_seconds_source: "env"`. A valid request
+value is used before the variable is read, so it takes precedence even when
+the variable is above the limit.
+
+**The comparison needs a usable fleet limit.** That is the selected
+profile's key in the `batch-fleet.env` beside the provision script
+(`BATCH_MAX_JOB_SECONDS` for `sim`, `BATCH_SIMLONG_MAX_JOB_SECONDS` for
+`simlong`) giving a positive, finite number. Where there is none -- a host
+without the fleet config, a `sim` profile whose key is absent, or a key whose
+value is not a positive, finite number -- a request or environment budget is
+compared with no limit and accepted (`simlong` still requires its key to be
+present and nonblank). The other batch verbs select no `klt sim` profile and
+are unchanged.
+
+**Only a submission or a dry run is compared.** A job already submitted stays
+collectable from a shell whose budget is above the limit. `--attach` (a job id
+or a shard map), `--job-status`, `--cancel`, `--list-jobs`, the members
+`--batch-set --collect-partial` attaches to, and `--resume`'s collection of
+finished shards are not refused for it, from the variable or the request.
+**A `--resume` with units still to dispatch is a submission and is refused**
+before it uploads or launches anything. That includes units whose jobs are
+still running, which it would only have re-attached to: the comparison happens
+before the client chooses between re-attaching and re-launching. Lower or
+unset the variable, or collect those jobs with `--attach`. A `--resume` with
+nothing left to dispatch runs as usual. `--batch-set` preflights each member it
+is not attaching to as a submission, so `--batch-set --resume` is refused too.
 
 **Pre-submit check.** Before the first S3 write, a fresh or resumed batch
 dispatch checks its outstanding units against the ceiling. The check
@@ -10894,11 +10927,26 @@ request:
   only with `peak_above_crossover_db`; declaring both is a request error.
   `max_gain_above_crossover_db` and the five earlier metrics are unchanged.
 
-  All-crossing margins and Nyquist encirclement (#3088) are not offered for
-  `tian`.
+  The crossing count and the all-crossing tokens
+  ([#11163](https://github.com/2AMLogic/klayout-tools/issues/11163)), from the
+  same `T` vector:
+
+  | `metric` | Unit | Definition |
+  | -------- | ---- | ---------- |
+  | `unity_crossing_count` | count | Number of rising plus falling 0 dB crossings of `T`. A valid sweep with none is `value: 0`, graded against `limits`. A 0 dB plateau or an invalid sample (`T = 0`) makes the count unavailable: `tian_metric_unavailable`, `value: null`, never `0`. |
+  | `phase_margin_min_deg` | deg | Smallest phase margin over every 0 dB crossing. |
+  | `gain_margin_min_db` | dB | Smallest gain margin over every -180 deg (mod 360) crossing. |
+  | `encirclement_count` | count | Net clockwise Nyquist encirclements of -1; `null` when the band cannot decide it. |
+
+  The last three mean and grade exactly what they do for `transfer` (#3088; see
+  "AC return-ratio metrics"): a clean band with no such crossing is a vacuous
+  `pass` of a limit, an ambiguous band never passes (`status: "inconclusive"`,
+  diagnostic `margin_ambiguous`), and the entry's `tian` member also carries
+  `margins` and `verdict`.
 - **Errors never pass a limit.** Each is `status: "error"`, `value: null`, no
-  `tian` member, and a `code: "measurement"` diagnostic starting with a
-  `[<reason>]` token: `tian_pass_missing` (a named pass failed or is absent),
+  `tian` member (except an unavailable all-crossing token once `T` was formed,
+  which keeps `margins` / `verdict` there, as `transfer` does), and a
+  `code: "measurement"` diagnostic starting with a `[<reason>]` token: `tian_pass_missing` (a named pass failed or is absent),
   `tian_vector_missing` (selector not in that pass's saved vectors),
   `tian_grid_invalid` (frequencies not finite, positive and strictly
   increasing), `tian_grid_mismatch` (the two passes' grids differ in length or
@@ -10906,9 +10954,10 @@ request:
   `tian_invalid_samples` (a non-finite `Tv`/`Ti`/`T` sample),
   `tian_singular_denominator` (`|Tv + Ti + 2| <= 1e-9 * (|Tv| + |Ti| + 2)` at
   any sample; the first index is reported) and `tian_metric_unavailable` (no
-  falling crossing / no -180 deg crossing, or, for
-  `max_gain_above_crossover_db`, an invalid sample above the crossover; the
-  reason follows in parentheses).
+  falling crossing / no -180 deg crossing; for `max_gain_above_crossover_db`,
+  an invalid sample above the crossover; for `unity_crossing_count`, a 0 dB
+  plateau or an invalid sample; for an all-crossing token without `limits`, no
+  value; the reason follows in parentheses).
 - **Cache.** Within a corner, `T` is formed and reduced once per
   `(voltage_pass, current_pass, tv, ti)` tuple (selectors case-folded; a
   `series_injection` entry is a different tuple even when its names coincide)
@@ -10917,7 +10966,8 @@ request:
 The response entry is an ordinary `corners[].measurements[]` object plus an
 additive `tian` member echoing `{voltage_pass, current_pass, tv, ti, metric}`
 (`series_injection` in place of `tv`/`ti` for that form; plus `from_ratio` /
-`from_hz` when given; no `schema_version` bump -- new tokens and echo keys are
+`from_hz` when given, and `margins` / `verdict` for the all-crossing tokens;
+no `schema_version` bump -- new tokens and echo keys are
 additive per `docs/json-contract.md`). An off-host runner older than the
 release carrying the new tokens rejects them as an unknown `tian.metric`. Limits, `plausible_range`, rollups and Monte Carlo
 statistics apply to `value` as for any scalar.
@@ -14674,7 +14724,7 @@ counted in that block's `inconclusive` field.
 | Reason | Declared by | Diagnostic `code` | Graded onto |
 | --- | --- | --- | --- |
 | The solve narrated trouble the caller does not trust | `options.fail_on_diagnostic` (issue #2492) | `inconclusive` | the whole corner (each measurement keeps its own `pass`/`fail`) |
-| The measurement is inconclusive | A plausibility bound (`measurements[].plausible_range` / `options.node_voltage_bounds`, issue #2493), or ambiguous AC margin coverage (`measurements[].transfer`, issue #3088) | `implausible_solution` or `margin_ambiguous` | the measurement (and so, by precedence, its corner) |
+| The measurement is inconclusive | A plausibility bound (`measurements[].plausible_range` / `options.node_voltage_bounds`, issue #2493), or ambiguous AC margin coverage (`measurements[].transfer`, issue #3088; `measurements[].tian`, issue #11163) | `implausible_solution` or `margin_ambiguous` | the measurement (and so, by precedence, its corner) |
 
 Both say exactly the same thing about the report — *a number exists and must
 not be graded against `limits` as if it were a result* — so they share one
@@ -14814,7 +14864,7 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `convergence_retry` | **Emitted, never selectable.** The record of an opt-in retry (`options.retry_on_convergence_error`, issue #2973): the unit's first attempt ended in a `nonconvergence` error, so it was re-run with tighter solver options. The message names the `.options` card used and whether the retry recovered. `severity: "warning"` for a retry; `severity: "info"` (`not retried: ...`) when the option was set but the unit's error class is not a nonconvergence failure. Informational, it never changes the unit's status: it is attached after the unit is graded, so naming it in `options.fail_on_diagnostic` is an application error (exit 1), not an accepted no-op (issue #8552). See "Retrying a non-converged unit" above. |
 | `inconclusive` | **Emitted, never selectable.** The marker this command attaches to a corner it graded `status: "inconclusive"` because `options.fail_on_diagnostic` named a code the corner emitted (issue #2492) — the message names those code(s), so the report says *why* a corner whose numbers look fine is not being reported as a pass. `severity: "warning"`. See "Grading a recovered diagnostic as inconclusive" below. |
 | `implausible_solution` | **Emitted, never selectable.** A measurement was graded `inconclusive` because its value fell outside its declared `options.node_voltage_bounds`/`measurements[].plausible_range` (issue #2493); see "Plausibility bounds" above. `severity: "warning"`, never `"error"`. |
-| `margin_ambiguous` | **Emitted, never selectable.** A third route to `status: "inconclusive"` (issue #3088): a `measurements[].transfer` margin metric met its limit but the AC band cannot support a pass (`ambiguity[]` in the entry's `transfer.margins`); see "Margins at every crossing". `severity: "warning"`, never `"error"`. |
+| `margin_ambiguous` | **Emitted, never selectable.** A third route to `status: "inconclusive"` (issue #3088): a `measurements[].transfer` or `measurements[].tian` margin metric met its limit but the AC band cannot support a pass (`ambiguity[]` in the entry's `transfer.margins` / `tian.margins`); see "Margins at every crossing". `severity: "warning"`, never `"error"`. |
 | `engine_log_not_retained` | **Emitted, never selectable.** With `--backend batch` and `options.keep_artifacts`, the corner reported no log or its reported log was absent from this job's collected files ([#7905](https://github.com/2AMLogic/klayout-tools/issues/7905)). Added by the client after collection, so it never reaches `options.fail_on_diagnostic` matching. `severity: "info"`, never regrades the corner; additive `job_id` names the job (one per shard) whose `outputs/` prefix to inspect. Not emitted for a unit that never started an engine. See "Getting the per-corner deck and ngspice log through klt". |
 
 **The `measurement` code's lookup is case-insensitive** (issue #2546): a
