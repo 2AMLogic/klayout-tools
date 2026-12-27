@@ -27,6 +27,8 @@ from klayout_tools import (
     equiv_transition,
 )
 from klayout_tools.equiv_yosys import _side_prep_lines
+from test_equiv_resume import _commit_record
+from test_equiv_resume_inputs import _discard_diagnostic
 from test_synthesize_equiv_gate import _write, _write_request
 
 needs_yosys = pytest.mark.skipif(
@@ -226,6 +228,32 @@ def test_differing_whitebox_logic_ends_in_a_counterexample(
 
     assert report["status"] == "counterexample"
     assert report["counterexample"] is not None
+
+
+@needs_yosys
+def test_resume_rechecks_an_all_proven_record_from_before_nowb(tmp_path, monkeypatch):
+    request = _request(
+        tmp_path,
+        _side_rtl(body="d + 1", feed="d", nested=False),
+        _side_rtl(body="d + 2", feed="d", nested=False),
+        "yosys-sequential",
+    )
+    # 4bb12079 committed this fingerprint and a successful proof log for
+    # this pair. Pin the version probe so the recipe alone invalidates it.
+    monkeypatch.setattr(equiv_sequential, "yosys_version", lambda _: "0.67+post")
+    _commit_record(
+        tmp_path,
+        fingerprint="a24c2c1acfc8d6c92b9262dbef2f43f8784e2b8da594f1a5eb81739bc227e77a",
+    )
+
+    upgraded = equiv.run_equiv(request, resume=True)
+    assert upgraded["status"] == "counterexample"
+    assert upgraded["resume"]["resumed_stage"] == 0
+    assert "fingerprint mismatch" in _discard_diagnostic(upgraded)["message"]
+
+    resumed = equiv.run_equiv(request, resume=True)
+    assert resumed["status"] == "counterexample"
+    assert resumed["resume"]["resumed_stage"] == 1
 
 
 @needs_yosys
