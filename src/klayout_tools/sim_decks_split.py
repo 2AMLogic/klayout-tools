@@ -164,7 +164,8 @@ def _run_prepared(
     refusal = RunnerVersionRefusal()
     interrupted = Event()
     watch = sim_batch._CapacityWatch(len(prepared))
-    # Ends a backoff or poll wait once the run is stopped (issue #11158).
+    # Ends a backoff or poll wait once a handled signal stops the run (issue
+    # #11158). Its event is never set: a bare KeyboardInterrupt drains collectors.
     watch.sleep = sim_batch._abortable_sleep(Event())
 
     observer = sim_batch_observer.current_job_observer()

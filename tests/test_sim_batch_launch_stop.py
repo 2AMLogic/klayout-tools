@@ -13,15 +13,20 @@ from pathlib import Path
 import pytest
 
 import test_sim_batch_launch_process as fake_fleet
+from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_launch_process as launch_process
 from klayout_tools import sim_batch_launch_supervisor as supervisor
 from klayout_tools.sim_set import run_sim_set
+from test_sim_batch_capacity_retry import _NO_CAPACITY
 from test_sim_batch_launch_process import (
     GRACE_S,
     WAIT_S,
     _assert_launchers_end,
     _run,
 )
+from test_sim_decks_batch_split import _request, _staged_ids
+from test_sim_decks_batch_split import _run as _run_decks
+from test_sim_decks_split_capacity import _fleet
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="process groups")
 
@@ -93,6 +98,26 @@ def test_no_launcher_starts_after_a_stop(fleet):
             _run(fleet, "ok")
     assert fleet.launches() == []
     assert _run(fleet, "ok").returncode == 0  # the stop ended with its run
+
+
+def test_a_handled_signal_ends_the_split_deck_retry_backoff(tmp_path, monkeypatch):
+    decks, clock = _fleet(monkeypatch)
+    request = _request(tmp_path, count=2, max_units_per_job=1)
+    decks.launcher.refuse = lambda job, attempt: (
+        _NO_CAPACITY if "d0" in _staged_ids(decks.specs[job]) else None
+    )
+
+    def terminate_while_asleep(seconds):
+        clock.sleep(seconds)
+        signal.raise_signal(signal.SIGTERM)
+
+    # The only wait here is the backoff before the retry pass.
+    monkeypatch.setattr(sb.time, "sleep", terminate_while_asleep)
+    remote = _run_decks(tmp_path, request)["environment"]["remote"]
+    assert clock.sleeps == [1.0]  # one slice, not the whole backoff
+    assert remote["interrupted"]
+    assert remote["capacity_retry_passes"] == {"0": 0, "1": 0}
+    assert list(decks.launcher.attempts.values()) == [1, 1]
 
 
 def test_an_interrupted_job_is_named_on_stderr_once(capsys):

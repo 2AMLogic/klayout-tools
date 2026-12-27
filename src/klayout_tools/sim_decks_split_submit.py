@@ -371,6 +371,7 @@ def _launch(
         watch = sim_batch._CapacityWatch(len(prepared))
         indices = [item.index for item in eligible]
         watch.start_retry_pass(indices)
+        # The event is never set: a handled signal's stop latch ends the wait.
         watch.sleep = sim_batch._abortable_sleep(threading.Event())
         results, _ = sim_batch_launch_process.stoppable_map(
             partial(_launch_shard, manifest, watch, uploads), eligible, len(eligible)
