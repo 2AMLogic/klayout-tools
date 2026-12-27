@@ -2250,7 +2250,9 @@ klt sim --job-status klt-sim-0123456789ab --format json
 With no request, the bucket/region/profile resolve from the `$KLT_BATCH_*`
 environment and the fleet `batch-fleet.env` (see "Batch backend"); with no
 bucket in any of those sources, the same `requires a job bucket` error as a
-bucket-less request fires.
+bucket-less request fires. A job submitted with a `batch.bucket` or
+`batch.jobs_prefix` set only in its request is not found this way; pass that
+request file.
 
 `--submit-only` runs the same pre-submit gates as the blocking path (bucket
 and runner-version resolution, the whole-job ceiling), uploads the job,
@@ -2275,15 +2277,43 @@ or `--plot`. Combining it with `--batch-set` is a usage error instead (exit
 `--hosts`/`remote.hosts` greater than the unit count is refused by name
 before any S3 write.
 
+**Naming the submission** ([#10745](https://github.com/2AMLogic/klayout-tools/issues/10745)).
+`--submit-token TOKEN` stores a name of the caller's choosing with the job, so
+the job can be tied to the submission that staged it from the fleet's own copy:
+
+```bash
+klt sim request.json --backend batch --submit-only --submit-token nightly-42 --format json
+klt sim request.json --job-status klt-sim-0123456789ab --format json   # "submit_token": "nightly-42"
+```
+
+The token is 1 to 128 letters, digits, `.`, `_` or `-`; anything else fails
+before any S3 write with `error.code: "batch_submit_token_invalid"`. Use a new
+token for each submission: `klt` does not check that it is unique, and a retry
+that repeats it cannot be told from the first attempt. It is
+stored as object metadata (`submit-token`) by the upload of `job.json`, the
+write that stages the job, so a job that was staged and never launched already
+carries it. The `job.json` body, `request_sha256`, the submit receipt and the
+payload above are the same with and without a token.
+
+A token names **one** job. A request that is split into several
+(`--hosts`, `--max-units-per-job`, a `split` ceiling check), corners or decks,
+refuses it before any S3 write with
+`error.code: "batch_submit_token_unsupported"`; its shard map already holds
+every job id before that job is uploaded. A deck list whose `-o` directory
+already holds a `batch-shards.json` refuses it the same way, even when the map
+lists one job, because a retry from the map does not store it. Without `--submit-only`, or with
+`--batch-set`, `--dry-run`, `--attach`, `--job-status`, `--cancel`,
+`--list-jobs`, `--op-lint`, `--check` or `--regrade`, the token is a usage
+error (exit `2`) that names the flag. It is never accepted and then dropped.
+
 **Sibling requests in one directory**
 ([#11323](https://github.com/2AMLogic/klayout-tools/issues/11323)). Without
 `-o`, every request in a directory defaults to the same `.klt/sim`, and a
 corner or `decks` request that submits to batch owns that directory until it
 exits — a `--submit-only` through its `--wait-for-capacity` wait included —
 because that is where a submit keeps its receipt or shard map, under a fixed
-name (`batch-receipt.json`; a sharded or split submit, `batch-shards.json`; an
-unsplit `decks` submit writes a receipt only under `-o`, but owns the
-directory all the same). Two sibling requests submitted at once from one
+name (`batch-receipt.json` for one job, `batch-shards.json` for a sharded or
+split submit). Two sibling requests submitted at once from one
 directory therefore do not both go through. Run these in two terminals,
 starting the second while the first is still waiting for capacity (run one
 after the other, both are accepted; see below):
@@ -2635,7 +2665,12 @@ job. A read that fails on a transient credential lookup is repeated up to
 twice, 1 and then 2 seconds apart, with no flag needed; if it still fails the
 command exits `1` with `error.code: "batch_launch_credentials"` rather than
 reporting the job as `pending` or missing
-([#10485](https://github.com/2AMLogic/klayout-tools/issues/10485)). An old `running` / `executing` record adds one bounded, best-effort read
+([#10485](https://github.com/2AMLogic/klayout-tools/issues/10485)). One
+`head-object` of the job's `job.json` finds its submit token
+([#10745](https://github.com/2AMLogic/klayout-tools/issues/10745)); a `pending`
+job makes that read anyway. For any other job, a token read that still fails
+only prints a warning. An old `running` / `executing` record adds one bounded,
+best-effort read
 of the job's `job.json` to bound its `stale` verdict (see `stale` below,
 [#9712](https://github.com/2AMLogic/klayout-tools/issues/9712)). The
 positional request is optional
@@ -2651,6 +2686,7 @@ backend" for the resolution order and the no-bucket error):
 | `detail`, `started_at`, `updated_at`, `elapsed_seconds`, `exit_code`, `tool` | As written by the fleet harness; absent ones are omitted |
 | `stale`, `stale_seconds` | Derived by `klt`, present only when a non-terminal job's `updated_at` is older than its staleness threshold: `stale: true` and the age of `updated_at` in seconds — the age itself, never the amount past the threshold. The threshold is 900 s (`STALE_AFTER_S`, three heartbeat periods), except for a `running` / `executing` record. The harness writes that record right before it starts the job command, and nothing rewrites it until the command ends, so a unit that legitimately outlives 900 s is the normal reading of a healthy job; for that record — and only once the 900 s rule would already flag it — `klt` reads the job's `job.json` once (bounded, best-effort) and uses the later of 900 s and the submitted `timeout_seconds` plus the harness's 30 s kill grace ([#9712](https://github.com/2AMLogic/klayout-tools/issues/9712)). The budget counts from the record's own `updated_at`, so time spent in the queue, an earlier attempt or a long input fetch spends none of it. A missing, unreadable or malformed `job.json`, or one whose `timeout_seconds` is not a positive integer, keeps the 900 s rule and never fails the status read. `state` is never rewritten — it stays the runner's own value. Absent for terminal and `pending` jobs and when `updated_at` is missing or unparseable; additive, so callers must treat both as optional ([#4616](https://github.com/2AMLogic/klayout-tools/issues/4616)) |
 | `never_started`, `unstarted_seconds`, `diagnostic` | Derived by `klt`, present only on a `pending` job (no `status.json`) whose `job.json` is older than 1800 s (`_BATCH_PROVISION_SLACK_S`): `never_started: true`, the `job.json` age in seconds, and the same "never started" message `--attach` prints. Additive; treat all three as optional ([#5332](https://github.com/2AMLogic/klayout-tools/issues/5332)) |
+| `submit_token` | The `--submit-token` the job was staged with, for a job in any state, `pending` included. Additive: absent for a job staged without one. A token read that fails does not fail the status read; the field is then absent too, and a stderr warning (`could not read the submit token of batch job ...`) tells the two apart ([#10745](https://github.com/2AMLogic/klayout-tools/issues/10745)) |
 | `progress` | Optional object the runner publishes into `status.json` while a job runs, e.g. `{"sim_time_s": 1.5e-6, "stop_time_s": 1e-5}` (simulated time reached, and the target stop time when known). Passed through verbatim and additive: omitted when the runner publishes none, so callers must treat it as optional ([#4291](https://github.com/2AMLogic/klayout-tools/issues/4291)) |
 | `instance` | `instance_type`, `region`, `lifecycle`, `spot`, ... when published. The instance's cloud identity (`instance_id`, `availability_zone`, `ami_id`) is never forwarded, and there is no `instance` block at all when `status.json` carries none of these fields ([#9187](https://github.com/2AMLogic/klayout-tools/issues/9187)) |
 | `exit_reason` | Additive (#4964). Present only when the job ended with a `klt sim` verdict exit (3 or 4) and its `report.json` was collected (on `--attach`/blocking runs, and on `--job-status` via one bounded read of `outputs/report.json`; skipped for non-terminal jobs and when the report is unreadable): `{exit_code, report_status, nothing_checked, nothing_checked_reasons, message, units}`. `units` (#5019) is `{total, by_status, first_not_passed}` — counts by unit status and the first 5 non-passing units with their first diagnostic `code`/`message`. `message` states the cause was the `klt sim` verdict, not the whole-job ceiling (a ceiling kill reports `state: timeout`, exit 124). Explains e.g. an op-only request (no measurements) whose corners pass but whose job state is `failed` / `job command exited 4`. |
@@ -2870,7 +2906,8 @@ continues to its normal timeout.
 `--submit-only` also writes the [submit receipt](#submit-receipt-and-client-termination-3065)
 (`batch-receipt.json`, `state: null`) into the artifacts directory, so the job
 id survives the caller; a sharded submit, corners or a split deck list alike,
-writes the shard map instead, which holds every shard's job id. Collecting a
+writes the shard map instead, which holds every shard's job id. A single-job
+submit writes a [submit record](#submit-record) before upload. Collecting a
 finished `--submit-only` job's report is
 `--attach`, below: the full flow is `--submit-only` → `--job-status` (repeat) →
 `--attach <job_id>`, and an `interrupted` job is reported, never re-launched.
@@ -3340,6 +3377,66 @@ What the receipt says after a launch that did not succeed:
 | Refused for capacity or for an unconfirmed reservation (also between the attempts of `batch.capacity_wait_s`), or the command could not be started | As it was before: the earlier receipt, or none | As if this run had not been made |
 | Failed any other way, timed out, or the client was interrupted | `state: "launching"` with `launch_ended_at` (UTC). The fleet may have started an instance before the failure | Settles whether the job runs, see below |
 | The client was killed | `state: "launching"`, no `launch_ended_at` | The same, allowing for a `launch` command that outlived the client |
+
+<a id="submit-record"></a>
+**Submit record for a single-job `--submit-only`**
+([#10745](https://github.com/2AMLogic/klayout-tools/issues/10745)). A corner
+submit writes its receipt after launch, which can take minutes under
+`--wait-for-capacity`. A deck submit writes its receipt after upload and before
+launch. Both write `batch-submit-<job-id>.json` into the artifacts directory
+before the first upload. After a successful launch, `klt` removes that record
+once the receipt names the same job. The record holds
+`schema_version` (`1`), `job_id`, `jobs_prefix`, `region`, `profile`,
+`request_sha256` (the digest the receipt would record), `started_at` (UTC) and,
+when one was given, `submit_token`.
+
+| What happened | What is in the directory |
+| ------------- | ------------------------ |
+| The launch succeeded and the receipt names this job | `batch-receipt.json` |
+| The client stopped during upload, or the upload failed | The record |
+| The client stopped during launch or the capacity wait, or the launch failed with an error such as `batch_no_capacity` | The record, plus the pre-launch receipt for a deck list |
+| A deck receipt could not be written before launch | The record. The job was staged and the launch was refused with `batch_receipt_unwritable` |
+| The launch succeeded but no receipt names the job | The record. A receipt write failure prints a warning |
+| The record cannot be written, or it or its directory entry cannot be synced to disk | Nothing. The submit is refused with `error.code: "batch_submit_record_unwritable"` before any upload. A file system that has no directory sync is accepted |
+
+A record says that a submission got as far as choosing this job id, not that the
+job was staged or launched. To look the job up, give `--job-status` the request
+file that was submitted, in the same environment:
+
+```bash
+klt sim request.json --job-status <job_id> --format json
+```
+
+The lookup reads one location, the bucket and `jobs_prefix` it resolves. The
+record holds `jobs_prefix`, `region` and `profile` but not the bucket, whose name
+carries the cloud account id. So the lookup must resolve its settings from the
+same sources as the submit: the request's `batch` block, the `KLT_BATCH_*`
+environment and the fleet `batch-fleet.env`. Leave the request file out only when
+the other two give the same settings by themselves.
+
+| Answer | What the lookup established there | What it leaves open |
+| ------ | --------------------------------- | ------------------- |
+| `error.code: "batch_job_not_found"` | No `job.json` was found when the lookup ran | Whether the job was staged elsewhere (other settings than the submit's), or an upload that outlived the client is still to finish |
+| `state: "pending"` | The job is staged there: `job.json` is there and no `status.json` could be read, or `status.json` itself says `pending` | Whether an instance has started: a failed `status.json` read, such as `ServiceUnavailable`, also reads `pending` |
+| Any other `state` | The fleet's `status.json` for the job | |
+
+**Neither `batch_job_not_found` nor `pending` shows that the earlier submit
+launched nothing, and submitting again can launch a second job.** A `launch`
+command that outlived the client can still start an instance after the lookup.
+Repeat the lookup before deciding. `klt sim request.json --list-jobs` shows jobs
+that have instances, so a job missing from it may still be waiting for one.
+
+`--resume` and `--attach` use the usual receipt and shard map rules. They
+ignore the submit record. With only the record present, `--resume` submits
+afresh. Each job has its own file, so a retry into the same directory keeps
+the earlier job's record. Delete it once the job is accounted for.
+
+A deck list submitted without `-o` uses `.klt/sim` beside the request file.
+Blocking runs write no submit record. Each leg of a
+`klt pex --submit-only` is submitted this way, so a single-job leg writes its
+record in that leg's own artifacts directory. A sharded submit
+does not need one, because `batch-shards.json` names every job before that job is
+uploaded.
 
 A **deck list** that runs as one job writes the receipt too ([#10669](https://github.com/2AMLogic/klayout-tools/issues/10669)),
 in the output directory (`-o`, default `<request dir>/.klt/sim`), with or

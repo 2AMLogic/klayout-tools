@@ -8,9 +8,10 @@ output. Two small entry points here let a caller hand the run off:
 * :func:`submit_only` -- the same upload + launch as the blocking path
   (:func:`sim_batch.submit_job`, :func:`sim_batch.launch_job`), then return
   the job's identity **without polling or collecting**.
-* :func:`read_job_status` -- one ``status.json`` read by job id (plus, for
-  an old ``running`` / ``executing`` record, one ``job.json`` read that
-  bounds its ``stale`` verdict, issue #9712).
+* :func:`read_job_status` -- one ``status.json`` read by job id (plus one
+  ``job.json`` head for its submit token, issue #10745, and, for an old
+  ``running`` / ``executing`` record, one ``job.json`` read that bounds its
+  ``stale`` verdict, issue #9712).
 
 What a status read can report is bounded by what the fleet publishes: the
 harness writes ``status.json`` at state transitions only and carries **no
@@ -31,7 +32,7 @@ import subprocess
 from datetime import datetime, timezone
 from typing import Any
 
-from . import remote_transport, sim_batch, sim_batch_receipt
+from . import remote_transport, sim_batch, sim_batch_receipt, sim_batch_submit_record
 from .sim_batch import (
     BATCH_RECEIPT_FILENAME,
     BATCH_TERMINAL_STATES,
@@ -64,6 +65,7 @@ from .sim_batch_stale import stale_fields
 from .sim_batch_transport import CREDENTIAL_RETRY_DELAYS, run_aws
 from .sim_batch_unstarted import unstarted_fields
 from .sim_errors import SimError
+from .sim_exit_reason import failed_job_exit_reason
 
 #: Schema version of the two payloads this module builds. They are new
 #: documents (not a field on the sim report), so they start at 1.
@@ -114,6 +116,15 @@ _MISSING_HEAD_ERROR = re.compile(
 )
 
 
+def _check_job_id(job_id: str) -> None:
+    if not _JOB_ID_RE.fullmatch(job_id):
+        raise SimError(
+            f"invalid batch job id {job_id!r} "
+            "(allowed: letters, digits, '.', '_', '-')",
+            code=BATCH_JOB_ID_INVALID_CODE,
+        )
+
+
 def submit_only(
     *,
     request: dict[str, Any],
@@ -129,6 +140,7 @@ def submit_only(
     hosts: int | None = None,
     netlist_sha256: str | None = None,
     batch_netlist: BatchNetlist | None = None,
+    submit_token: str | None = None,
 ) -> dict[str, Any]:
     """Upload and launch one batch job, then return its identity at once.
 
@@ -142,6 +154,8 @@ def submit_only(
     ``state: null``, so the job id survives the caller; like the blocking
     path's, it records the include-closure key (issue #8400). The receipt is
     best-effort: a write failure is a stderr warning, never a failed submit.
+    Until then :mod:`sim_batch_submit_record` keeps the id, and it stores
+    ``submit_token`` with the job (issue #10745).
 
     A request the batch config splits (``max_units_per_job`` / ``split``
     ceiling check) submits **every shard** instead (issue #4620): the payload
@@ -157,6 +171,9 @@ def submit_only(
     ``batch.runner_version_check: "warn"`` both payloads carry the pre-launch
     request-feature diagnostic as a top-level ``diagnostics[]`` (#9040).
     """
+    sim_batch_submit_record.check_submit_token(  # before anything is staged
+        submit_token, submit_only=True, dry_run=False
+    )
     config = resolve_batch_config(
         request, corner_count=len(corner_points), timeout_s=timeout_s, for_launch=True
     )
@@ -168,6 +185,7 @@ def submit_only(
         runner=runner,
         request=request,
     )
+    sim_batch_submit_record.refuse_sharded_token(submit_token, hosts)
     if hosts > 1:
         return _submit_sharded(
             request=request,
@@ -216,17 +234,8 @@ def submit_only(
         job_ceiling=job_ceiling,
         artifacts_dir=artifacts_dir,
         runner=runner,
+        submit_token=submit_token,
     ) | prelaunch_diagnostics_field(config)
-
-
-def refuse_sharded_deck_submit(hosts: int | None) -> None:
-    """Deck lists stay one job; only corner requests shard (#5281)."""
-    if hosts not in (None, 1):
-        raise SimError(
-            "--submit-only submits one job; --hosts sharding is not "
-            "supported for deck-list requests",
-            code=SUBMIT_ONLY_UNSUPPORTED_CODE,
-        )
 
 
 def _submit_sharded(
@@ -301,14 +310,30 @@ def launch_prepared_job(
     runner: remote_transport.CommandRunner | None = None,
     submit_extra: dict[str, Any] | None = None,
     launch_extra: dict[str, Any] | None = None,
+    submit_token: str | None = None,
 ) -> dict[str, Any]:
-    """Upload and launch an already-built job spec; return the ``submitted``
-    payload. Shared by the corner and deck-list paths (issue #3958);
-    ``job_ceiling`` is each path's pre-submit assessment (#8243), and
-    ``receipt_identity`` holds ``request_sha256`` plus its other fields."""
-    job_id = job_id or new_job_id()
+    """Submit a prepared corner or deck job (#3958). The record and payload
+    use the receipt's digest. Keep the record until launch succeeds and the
+    receipt names this job (#10745)."""
+    sim_batch_submit_record.check_submit_token(
+        submit_token, submit_only=True, dry_run=False
+    )
+    job_id = new_job_id() if job_id is None else job_id
+    _check_job_id(job_id)
+    digest = receipt_identity["request_sha256"]
+    record = sim_batch_submit_record.write_submit_record(
+        artifacts_dir, config, job_id, digest, submit_token
+    )
+    stored = sim_batch_submit_record.token_upload_args(submit_token)
     try:
-        submit_job(config, job_id, spec, runner=runner, **(submit_extra or {}))
+        submit_job(
+            config,
+            job_id,
+            spec,
+            runner=runner,
+            job_json_args=stored,
+            **(submit_extra or {}),
+        )
         observed = launch_single_job(
             config, job_id, runner=runner, **(launch_extra or {})
         )
@@ -333,6 +358,7 @@ def launch_prepared_job(
                 "state": None,
             },
         )
+    sim_batch_submit_record.drop_submit_record(record, job_id)
     return {
         "schema_version": ASYNC_SCHEMA_VERSION,
         "status": "submitted",
@@ -342,7 +368,7 @@ def launch_prepared_job(
         "jobs_prefix": config.jobs_prefix,
         "job_uri": job_uri(config, job_id),
         "launched_at": launched_at,
-        "request_sha256": receipt_identity["request_sha256"],
+        "request_sha256": digest,
         "unit_count": unit_count,
         "job_ceiling": job_ceiling,
     }
@@ -358,9 +384,9 @@ def _job_head(
     or ``None`` on a 404; any other failure is a transport error."""
     what = f"aws s3api head-object ({name})"
     bucket_key = f"{config.jobs_prefix}/{job_id}/{name}"
-    argv = _aws_argv(
-        config, "s3api", "head-object", "--bucket", config.bucket, "--key", bucket_key
-    )
+    # A profile can default to text even when we need the metadata as JSON.
+    argv = _aws_argv(config, "--output", "json", "s3api", "head-object")
+    argv += ["--bucket", config.bucket, "--key", bucket_key]
     try:
         result = run_aws(run, argv, 60.0, what)
     except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError) as exc:
@@ -379,33 +405,6 @@ def _job_head(
         f"{what} failed (exit {result.returncode}): "
         f"{detail.replace(config.bucket, '<bucket>')}"
     )
-
-
-def _failed_job_exit_reason(
-    config: BatchConfig,
-    job_id: str,
-    status: dict[str, Any],
-    run: remote_transport.CommandRunner,
-) -> dict[str, Any]:
-    """``{"exit_reason": ...}`` for a terminal ``failed`` job with a verdict
-    exit (3/4), from one bounded read of ``outputs/report.json``. Any read or
-    parse failure yields ``{}`` -- never turns a good status read into an
-    error (issue #5019)."""
-    from .sim_exit_reason import exit_reason_env, status_exit_code
-
-    if status_exit_code(status) not in (3, 4):
-        return {}
-    argv = _aws_argv(
-        config, "s3", "cp", f"{job_uri(config, job_id)}/outputs/report.json", "-"
-    )
-    try:
-        result = run(argv, 60.0)
-        if result.returncode != 0:
-            return {}
-        report = json.loads(result.stdout or "")
-    except Exception:  # - best-effort enrichment
-        return {}
-    return exit_reason_env(status, report) if isinstance(report, dict) else {}
 
 
 def read_job_status(
@@ -431,14 +430,10 @@ def read_job_status(
     STALE_AFTER_S`, or for an old ``running`` / ``executing`` record the
     job's own submitted timeout when that is longer (one bounded, best-effort
     ``job.json`` read, issue #9712). ``state`` stays the runner's own value.
+    A job staged with a ``--submit-token`` carries it as ``submit_token``.
     ``now`` is for tests.
     """
-    if not _JOB_ID_RE.match(job_id):
-        raise SimError(
-            f"invalid batch job id {job_id!r} "
-            "(allowed: letters, digits, '.', '_', '-')",
-            code=BATCH_JOB_ID_INVALID_CODE,
-        )
+    _check_job_id(job_id)
     # Resolved at call time so a patched default transport is honoured.
     run = runner if runner is not None else sim_batch._run_subprocess
     config = resolve_batch_config(
@@ -471,9 +466,12 @@ def read_job_status(
         if key in document:
             payload[key] = document[key]
     if state == "failed":
-        payload.update(_failed_job_exit_reason(config, job_id, document, run))
+        payload.update(failed_job_exit_reason(config, job_id, document, run))
     payload.update(stale_fields(config, job_id, state, document, run, now))
     payload.update(unstarted_fields(job_id, status, job_head, now))
+    payload.update(
+        sim_batch_submit_record.submit_token_field(config, job_id, job_head, run)
+    )
     instance = {k: document[k] for k in _STATUS_INSTANCE_FIELDS if k in document}
     if instance:
         payload["instance"] = instance
