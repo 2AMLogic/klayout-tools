@@ -13,7 +13,8 @@ that layer's own values, so a process without a built-in table
           "spacing_um": 0.05,
           "fill_size_um": [0.05, 0.30], "fill_gap_um": 0.05,
           "grid_um": [0.46, 0.35],
-          "exclude_layers": [[90, 5]],
+          "exclude_layers": [[90, 5], {"layer": [95, 5], "spacing_um": 0.5}],
+          "spacing_to": {"20/0": 0.30},
           "min_density": 0.05, "max_density": 0.70
         }
       ]
@@ -31,13 +32,19 @@ Per entry (``docs/cli/fill.md`` is the reference):
   boundary's lower-left corner, as the built-in fill does. A pitch must be at
   least the rectangle plus its gap on that axis.
 - ``exclude_layers`` -- keep-out marker layers: this drawing layer's fill
-  never enters their shapes (as gf180mcu's ``NDMY`` / ``PMNDMY`` do).
+  never enters their shapes (as gf180mcu's ``NDMY`` / ``PMNDMY`` do). An item
+  is ``[layer, datatype]``, which fill may touch, or ``{"layer": [l, d],
+  "spacing_um": f}`` to keep the fill ``f`` away as well.
+- ``spacing_to`` -- optional ``{"layer/datatype": f}`` distances to
+  neighbouring drawing layers: the fill keeps ``f`` from their shapes, drawn
+  and fill (``fill_rules.py`` says which). Not the entry's own ``layer``.
 - ``min_density`` / ``max_density`` -- optional density targets per window,
   in ``(0, 1]``, with the minimum not above the maximum.
 
 Across entries, a drawing layer is named once, and an entry's ``fill_layer``
 is that entry's alone: no other entry may name it as its ``fill_layer``,
-``layer`` or keep-out layer.
+``layer``, keep-out layer or ``spacing_to`` key. A neighbour is named by its
+drawing layer, which is allowed where that is also its ``fill_layer``.
 
 Every other key, a missing required one, or a value of the wrong shape is
 refused. ``fill_rules.py`` applies the rules; this module only reads them.
@@ -47,6 +54,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -56,13 +64,24 @@ from .fill import FillError, _finite_positive
 #: Largest layer number and datatype a GDSII or OASIS stream carries.
 MAX_LAYER = 65535
 
+_LAYER_KEY = re.compile(r"([0-9]+)/([0-9]+)")
+_KEEP_OUT = ("layer", "spacing_um")
 _REQUIRED = ("layer", "fill_layer", "spacing_um", "fill_size_um")
-_OPTIONAL = ("fill_gap_um", "grid_um", "exclude_layers", "min_density", "max_density")
+_OPTIONAL = (
+    "fill_gap_um",
+    "grid_um",
+    "exclude_layers",
+    "spacing_to",
+    "min_density",
+    "max_density",
+)
 
 
 @dataclass(frozen=True)
 class FillRule:
-    """One validated ``layers`` entry of a rules file."""
+    """One validated ``layers`` entry of a rules file. ``exclude_spacing_um``
+    is per ``exclude_layers`` marker, in order; ``spacing_to`` is per
+    neighbouring drawing layer, in file order."""
 
     layer: tuple[int, int]
     fill_layer: tuple[int, int]
@@ -71,6 +90,8 @@ class FillRule:
     fill_gap_um: tuple[float, float]
     grid_um: tuple[float, float] | None
     exclude_layers: tuple[tuple[int, int], ...]
+    exclude_spacing_um: tuple[float, ...]
+    spacing_to: dict[tuple[int, int], float]
     min_density: float | None
     max_density: float | None
 
@@ -122,9 +143,12 @@ def parse_fill_rules(data: Any) -> list[FillRule]:
 
 
 def _check_fill_layers(rules: list[FillRule]) -> None:
-    """No entry names another entry's fill layer, in any role. Each entry is
-    filled from the input layout alone, so it would not see the fill the other
-    one adds: it could pass a maximum, or enter that fill."""
+    """No entry names another entry's fill layer, in any role. Another
+    entry's fill is not counted in this one's density, so a shared fill layer
+    could pass a maximum without a miss; and an entry keeps off another
+    entry's fill only where a ``spacing_to`` distance says so, so it could
+    enter it. A ``spacing_to`` key may still name a neighbour whose fill
+    layer is its own drawing layer."""
     writers: dict[tuple[int, int], int] = {}
     for index, rule in enumerate(rules):
         first = writers.setdefault(rule.fill_layer, index)
@@ -143,6 +167,14 @@ def _check_fill_layers(rules: list[FillRule]) -> None:
                 raise FillError(
                     f"--rules layers[{index}]: {key} {layer}/{datatype} is the "
                     f"fill_layer of layers[{writer}]"
+                )
+        for lay, _spacing in rule.spacing_to.items():
+            writer = writers.get(lay, index)
+            if writer != index and rules[writer].layer != lay:
+                layer, datatype = lay
+                raise FillError(
+                    f"--rules layers[{index}]: spacing_to['{layer}/{datatype}'] "
+                    f"{layer}/{datatype} is the fill_layer of layers[{writer}]"
                 )
 
 
@@ -185,14 +217,24 @@ def _parse_rule(entry: Any, where: str) -> FillRule:
         raise FillError(
             f"--rules {where}: min_density {low} is above max_density {high}"
         )
+    layer = _layer(entry["layer"], where, "layer")
+    spacing_to = _spacing_to(entry.get("spacing_to", {}), where)
+    if layer in spacing_to:
+        raise FillError(
+            f"--rules {where}: spacing_to names the entry's own layer "
+            f"{layer[0]}/{layer[1]}"
+        )
+    keep_outs = _keep_outs(entry.get("exclude_layers", []), where)
     return FillRule(
-        layer=_layer(entry["layer"], where, "layer"),
+        layer=layer,
         fill_layer=_layer(entry["fill_layer"], where, "fill_layer"),
         spacing_um=_number(entry["spacing_um"], where, "spacing_um", True),
         fill_size_um=size,
         fill_gap_um=gap,
         grid_um=grid,
-        exclude_layers=_layers(entry.get("exclude_layers", []), where),
+        exclude_layers=tuple(marker for marker, _spacing in keep_outs),
+        exclude_spacing_um=tuple(spacing for _marker, spacing in keep_outs),
+        spacing_to=spacing_to,
         min_density=low,
         max_density=high,
     )
@@ -222,16 +264,63 @@ def _layer(value: Any, where: str, name: str) -> tuple[int, int]:
     )
 
 
-def _layers(value: Any, where: str) -> tuple[tuple[int, int], ...]:
-    """``exclude_layers``: an array of ``[layer, datatype]`` pairs."""
+def _keep_outs(value: Any, where: str) -> tuple[tuple[tuple[int, int], float], ...]:
+    """``exclude_layers``: an array of ``(marker, distance)`` keep-outs, each
+    a ``[layer, datatype]`` pair or a ``{"layer", "spacing_um"}`` object."""
     if not isinstance(value, list):
         raise FillError(
             f"--rules {where}: exclude_layers must be an array of "
-            f"[layer, datatype] pairs, got {value!r}"
+            f"[layer, datatype] pairs or {{layer, spacing_um}} objects, got {value!r}"
         )
     return tuple(
-        _layer(marker, where, f"exclude_layers[{index}]")
-        for index, marker in enumerate(value)
+        _keep_out(item, where, f"exclude_layers[{index}]")
+        for index, item in enumerate(value)
+    )
+
+
+def _keep_out(item: Any, where: str, name: str) -> tuple[tuple[int, int], float]:
+    """One ``exclude_layers`` item and the distance its marker keeps fill
+    at: zero for a plain ``[layer, datatype]`` pair, so fill may touch it."""
+    if not isinstance(item, dict):
+        return _layer(item, where, name), 0.0
+    _refuse_unknown(item, f"--rules {where}: {name}", set(_KEEP_OUT))
+    missing = [key for key in _KEEP_OUT if key not in item]
+    if missing:
+        raise FillError(f"--rules {where}: {name}: missing {', '.join(missing)}")
+    return (
+        _layer(item["layer"], where, f"{name}.layer"),
+        _number(item["spacing_um"], where, f"{name}.spacing_um", True),
+    )
+
+
+def _spacing_to(value: Any, where: str) -> dict[tuple[int, int], float]:
+    """``spacing_to``: per neighbouring drawing layer (``"l/d"`` key, in file
+    order), the distance this entry's fill keeps from it."""
+    if not isinstance(value, dict):
+        raise FillError(
+            f"--rules {where}: spacing_to must be an object of "
+            '"layer/datatype": spacing, got '
+            f"{value!r}"
+        )
+    distances: dict[tuple[int, int], float] = {}
+    for key, spacing in value.items():
+        lay = _layer_key(key, where)
+        if lay in distances:
+            raise FillError(
+                f"--rules {where}: spacing_to names {lay[0]}/{lay[1]} twice"
+            )
+        distances[lay] = _number(spacing, where, f"spacing_to[{key!r}]", True)
+    return distances
+
+
+def _layer_key(value: Any, where: str) -> tuple[int, int]:
+    """A ``"layer/datatype"`` string, the key form of ``spacing_to``."""
+    match = _LAYER_KEY.fullmatch(value) if isinstance(value, str) else None
+    if match and all(int(part) <= MAX_LAYER for part in match.groups()):
+        return int(match[1]), int(match[2])
+    raise FillError(
+        f'--rules {where}: spacing_to key {value!r} must be "layer/datatype" '
+        f"with integers in 0..{MAX_LAYER}"
     )
 
 

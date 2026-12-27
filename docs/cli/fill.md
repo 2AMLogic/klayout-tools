@@ -88,7 +88,8 @@ given. A small file:
       "fill_size_um": [0.05, 0.30],
       "fill_gap_um": 0.05,
       "grid_um": [0.46, 0.35],
-      "exclude_layers": [[90, 5]],
+      "exclude_layers": [[90, 5], {"layer": [95, 5], "spacing_um": 0.5}],
+      "spacing_to": {"20/0": 0.30},
       "min_density": 0.05,
       "max_density": 0.70
     }
@@ -103,7 +104,8 @@ given. A small file:
 | `fill_size_um` | yes | a number (both edges), or `[width, length]` |
 | `fill_gap_um` | no | a number, or `[gap_x, gap_y]`; default `spacing_um` |
 | `grid_um` | no | `[x, y]` alignment pitch (below) |
-| `exclude_layers` | no | keep-out marker layers, `[[layer, datatype], ...]`; fill never enters their shapes |
+| `exclude_layers` | no | keep-out marker layers, `[[layer, datatype], ...]`; fill never enters their shapes. An item may be `{"layer": [l, d], "spacing_um": f}` to keep fill `f` away as well |
+| `spacing_to` | no | `{"layer/datatype": f}`, the distances to keep from neighbouring drawing layers (below) |
 | `min_density`, `max_density` | no | density targets per window, each in `(0, 1]`, with minimum ≤ maximum |
 
 - A size or a gap may be `[x, y]`, so the fill is a rectangle: a process with
@@ -114,16 +116,45 @@ given. A small file:
   a grid the lattice starts at the boundary's lower-left corner, as the
   built-in fill's does.
 - An entry's `fill_layer` is that entry's alone: no other entry may name it,
-  as its `fill_layer`, its `layer` or in its `exclude_layers`. Each entry is
-  filled from the input layout, so it would not see the fill the other one
-  adds, and could pass a maximum or enter that fill. An entry may name its own
-  `fill_layer` (fill on the drawing layer itself).
+  as its `fill_layer`, its `layer`, in its `exclude_layers` or as a
+  `spacing_to` key. Another entry's fill is not counted in this one's
+  density, so a shared fill layer could pass a maximum without a miss; and
+  an entry keeps off another entry's fill only where a `spacing_to` distance
+  says so, so it could enter it. A neighbour is named by its drawing layer,
+  which is also allowed where that is its `fill_layer`. An entry may name its
+  own `fill_layer` (fill on the drawing layer itself).
 - `--exclude` boxes and `--top` apply as above. `--layers` is optional here:
   it narrows the run to those drawing layers of the file, and a layer the
-  file does not map exits `1`.
+  file does not map exits `1`. The whole file is still read for
+  `spacing_to`: a neighbour's shapes count whether or not its entry is in
+  the run.
 - `--spacing`, `--fill-size`, `--fill-gap` and `--target-density` are refused
   with `--rules`: each would apply to every layer, where the file gives each
   layer its own. `--window` (default 100 um) stays a command-line value.
+
+### Keep-out distances and neighbour spacing
+
+Each distance is measured from the edges of the shapes it names, with square
+corners, and a fill rectangle may sit exactly at the distance. What counts
+for each:
+
+- `spacing_um`: the entry's own drawing layer, and the fill already on its
+  fill layer.
+- An `exclude_layers` marker: the marker's shapes, in any cell. A plain
+  `[layer, datatype]` keeps fill out of them and no further, so fill may
+  touch the marker; `{"layer": ..., "spacing_um": f}` keeps fill `f` away.
+- A `spacing_to` neighbour: its drawn shapes; the fill on its fill layer,
+  when the file has an entry for the neighbour; and the fill that entry
+  received earlier in the same run. A neighbour without an entry counts its
+  drawn shapes alone.
+
+A `spacing_to` distance holds in both directions. When only one entry names
+the other, the fill of both keeps the distance, whichever entry the file
+lists first; when both name each other, the larger distance applies. A
+`spacing_to` key may not be the entry's own `layer` (`spacing_um` is for
+that). These distances only limit where fill goes: a neighbour's shapes are
+not added to the entry's density, and each `misses` entry still counts the
+entry's own layers alone.
 
 ### Minimum and maximum density
 
@@ -148,8 +179,9 @@ With `--rules` the report is the same envelope with `pdk`, `spacing_um`,
 `fill_size_um`, `fill_gap_um` and `target_density` `null` (each layer carries
 its own) and `rules` naming the file. Each layer adds `spacing_um`,
 `fill_size_um` `[w, l]`, `fill_gap_um` `[gx, gy]`, `grid_um` (`[x, y]` or
-`null`), `exclude_layers`, `min_density` and `max_density` (`null` when
-unset), and `misses`:
+`null`), `exclude_layers`, `exclude_spacing_um` (per keep-out marker),
+`spacing_to` (per neighbouring layer), `min_density` and `max_density`
+(`null` when unset), and `misses`:
 
 ```json
 {
@@ -164,6 +196,8 @@ unset), and `misses`:
   "fill_gap_um": [0.0, 0.0],
   "grid_um": null,
   "exclude_layers": ["90/5"],
+  "exclude_spacing_um": {"90/5": 0.0},
+  "spacing_to": {"20/0": 0.3},
   "min_density": 0.2,
   "max_density": 0.3,
   "misses": [
@@ -189,10 +223,14 @@ Exit `1` with the shared error envelope on stderr, nothing written:
 - a malformed or incomplete rules file: missing or unreadable, not JSON, not
   an object, an unknown key, a missing `spacing_um` or `fill_size_um`, a pair
   of the wrong shape, a pitch too small for its rectangle, a density outside
-  `(0, 1]`, a minimum above the maximum, a drawing layer named twice, or an
-  entry's `fill_layer` named by another entry. This is checked over the whole
-  file, even when `--layers` narrows the run. The message names the entry or
-  the layer: `--rules layers[0]: missing fill_size_um`.
+  `(0, 1]`, a minimum above the maximum, a keep-out item that is neither a
+  pair nor a `layer` / `spacing_um` object or whose distance is negative, a
+  `spacing_to` that is not an object, whose key is not `"layer/datatype"`,
+  whose distance is negative, or that names the entry's own `layer`, a
+  drawing layer named twice, or an entry's `fill_layer` named by another
+  entry. This is checked over the whole file, even when `--layers` narrows
+  the run. The message names the entry or the layer: `--rules layers[0]:
+  missing fill_size_um`.
 - `--pdk`, `--spacing`, `--fill-size`, `--fill-gap` or `--target-density`
   with `--rules`; or neither `--pdk` nor `--rules`.
 - a `--layers` entry the rules file does not map.

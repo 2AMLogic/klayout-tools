@@ -7,6 +7,17 @@ blockers are the drawn shapes and any fill already on the fill layer, free
 area is the boundary minus the blockers, the exclusion boxes and the rule's
 keep-out layers, and fill goes into the top cell.
 
+A rule's fill keeps three kinds of distance, each from the edges of the
+shapes it names (:func:`_fill_rule`). ``spacing_um`` is from the entry's own
+drawing and fill layer. An ``exclude_layers`` marker keeps fill out of its
+shapes, and its own distance further away when it carries one (a plain
+marker: fill may touch). ``spacing_to`` is from a neighbouring layer's
+shapes: its drawn shapes, the fill on its fill layer when the file has an
+entry for it, and the fill an earlier entry of the same run added. That
+distance holds both ways between two entries, the larger where both name
+each other, whichever is listed first. None of those shapes count towards
+the entry's own density.
+
 With ``min_density`` / ``max_density`` a window is filled until it reaches the
 minimum and never past the maximum, counting every tile's clipped area in
 each window it overlaps: a tile that crosses a window edge is one tile for
@@ -83,6 +94,8 @@ def run_fill_rules(
                  "spacing_um": f, "fill_size_um": [w, l],
                  "fill_gap_um": [gx, gy], "grid_um": [x, y] | None,
                  "exclude_layers": ["l/d", ...],
+                 "exclude_spacing_um": {"l/d": f, ...},
+                 "spacing_to": {"l/d": f, ...},
                  "min_density": f | None, "max_density": f | None,
                  "misses": [{"window_um": {"left","bottom","right","top",
                                             "width","height"},
@@ -91,15 +104,18 @@ def run_fill_rules(
         }
 
     ``target_reached`` is ``None`` for a layer with neither density limit,
-    else ``False`` when it has a miss. The output is refused when its name
-    selects Magic output or when it names the input, exactly as
+    else ``False`` when it has a miss. ``exclude_spacing_um`` is per
+    ``exclude_layers`` marker and ``spacing_to`` per neighbouring layer, as
+    the file gives them. The output is refused when its name selects Magic
+    output or when it names the input, exactly as
     :func:`~klayout_tools.fill.run_fill` refuses it.
 
     Raises :class:`~klayout_tools.fill.FillError` for a malformed or
     incomplete rules file, a ``layers`` entry the file does not map, a bad
     boundary or an unreadable layout.
     """
-    rules = _chosen_rules(load_fill_rules(rules_path), layers)
+    file_rules = load_fill_rules(rules_path)
+    rules = _chosen_rules(file_rules, layers)
     window = _finite_positive(window_um, "--window")
     _require_safe_output(layout_path, output_path)
 
@@ -114,12 +130,23 @@ def run_fill_rules(
 
     new_shapes: list[tuple[tuple[int, int], list[Any]]] = []
     reports: list[dict[str, Any]] = []
+    placed: dict[tuple[int, int], Any] = {}
     for rule in rules:
-        report, chosen = _fill_rule(
-            kdb, layout, top_cell, rule, bounds, excluded, tiling, dbu
+        report, chosen, added = _fill_rule(
+            kdb,
+            layout,
+            top_cell,
+            rule,
+            bounds,
+            excluded,
+            tiling,
+            dbu,
+            file_rules,
+            placed,
         )
         reports.append(report)
         new_shapes.append((rule.fill_layer, chosen))
+        placed[rule.layer] = added
 
     _write_fill(layout, top_cell, new_shapes, output_path)
 
@@ -214,17 +241,37 @@ def _fill_rule(
     excluded: Any,
     tiling: _Tiling,
     dbu: float,
-) -> tuple[dict[str, Any], list[Any]]:
-    """Fill one rule's drawing layer; return ``(report entry, boxes)``."""
+    file_rules: list[FillRule],
+    placed: dict[tuple[int, int], Any],
+) -> tuple[dict[str, Any], list[Any], Any]:
+    """Fill one rule's drawing layer; return ``(report entry, boxes, new
+    fill)``.
+
+    Fill keeps ``spacing_um`` from the entry's own drawn shapes, each
+    ``exclude_layers`` distance from that marker, and each neighbour
+    distance (:func:`_neighbours`) from the neighbour's shapes
+    (:func:`_neighbour_shapes`). ``file_rules`` is every entry of the file,
+    not only the ``--layers`` subset, and ``placed`` the new fill of the
+    entries filled before this one, by drawing layer.
+    """
     drawn = _layer_region(kdb, layout, top_cell, rule.layer) + _layer_region(
         kdb, layout, top_cell, rule.fill_layer
     )
     drawn.merge()
     blocked = excluded
-    for marker in rule.exclude_layers:
-        blocked = blocked + _layer_region(kdb, layout, top_cell, marker)
-    spacing_dbu = round(rule.spacing_um / dbu)
-    keep_off = drawn.sized(spacing_dbu) if spacing_dbu else drawn
+    for marker, spacing in zip(
+        rule.exclude_layers, rule.exclude_spacing_um, strict=True
+    ):
+        blocked = blocked + _sized(
+            _layer_region(kdb, layout, top_cell, marker), spacing, dbu
+        )
+    keep_off = _sized(drawn, rule.spacing_um, dbu)
+    fill_layers = {other.layer: other.fill_layer for other in file_rules}
+    for neighbour, spacing in _neighbours(rule, file_rules).items():
+        shapes = _neighbour_shapes(
+            kdb, layout, top_cell, neighbour, fill_layers, placed
+        )
+        keep_off = keep_off + _sized(shapes, spacing, dbu)
     free = bounds - blocked - keep_off
     free.merge()
 
@@ -238,7 +285,58 @@ def _fill_rule(
     after = drawn + added
     after.merge()
     covered = tiling.covered(after)
-    return _entry(rule, chosen, before, covered, tiling, floors, caps, dbu), chosen
+    return (
+        _entry(rule, chosen, before, covered, tiling, floors, caps, dbu),
+        chosen,
+        added,
+    )
+
+
+def _sized(region: Any, spacing_um: float, dbu: float) -> Any:
+    """``region`` grown by ``spacing_um`` on every side (square corners):
+    what fill keeps out of. A spacing of zero leaves it as it is, so fill
+    may touch."""
+    spacing_dbu = round(spacing_um / dbu)
+    return region.sized(spacing_dbu) if spacing_dbu else region
+
+
+def _neighbours(
+    rule: FillRule, rules: Sequence[FillRule]
+) -> dict[tuple[int, int], float]:
+    """Per neighbouring drawing layer, how far ``rule``'s fill keeps from
+    its shapes: the rule's own ``spacing_to``, and what another entry that
+    names ``rule``'s drawing layer asks for. Where both name each other,
+    the larger distance applies."""
+    distances = dict(rule.spacing_to)
+    for other in rules:
+        if other.layer != rule.layer:
+            back = other.spacing_to.get(rule.layer, 0.0)
+            if back > distances.get(other.layer, 0.0):
+                distances[other.layer] = back
+    return distances
+
+
+def _neighbour_shapes(
+    kdb: Any,
+    layout: Any,
+    top_cell: Any,
+    lay: tuple[int, int],
+    fill_layers: dict[tuple[int, int], tuple[int, int]],
+    placed: dict[tuple[int, int], Any],
+) -> Any:
+    """A neighbour's shapes: its drawn shapes, the fill on its entry's fill
+    layer when the file has an entry for it, and the fill this run has
+    already added for it. A neighbour without an entry counts its drawn
+    shapes alone."""
+    shapes = _layer_region(kdb, layout, top_cell, lay)
+    fill_layer = fill_layers.get(lay)
+    if fill_layer is not None:
+        shapes = shapes + _layer_region(kdb, layout, top_cell, fill_layer)
+    new = placed.get(lay)
+    if new is not None:
+        shapes = shapes + new
+    shapes.merge()
+    return shapes
 
 
 def _dims(rule: FillRule, dbu: float) -> _Dims:
@@ -367,6 +465,16 @@ def _entry(
         "exclude_layers": [
             f"{layer}/{datatype}" for layer, datatype in rule.exclude_layers
         ],
+        "exclude_spacing_um": {
+            f"{layer}/{datatype}": spacing
+            for (layer, datatype), spacing in zip(
+                rule.exclude_layers, rule.exclude_spacing_um, strict=True
+            )
+        },
+        "spacing_to": {
+            f"{layer}/{datatype}": spacing
+            for (layer, datatype), spacing in rule.spacing_to.items()
+        },
         "min_density": rule.min_density,
         "max_density": rule.max_density,
         "misses": misses,
