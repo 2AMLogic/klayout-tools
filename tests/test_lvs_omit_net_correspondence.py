@@ -74,6 +74,11 @@ def _compacted(tmp_path, request: str, **flags) -> tuple[dict, dict]:
     return run_lvs(request), run_lvs(request, omit_net_correspondence=True, **flags)
 
 
+def _untimed(report: dict) -> dict:
+    """``report`` minus its per-run ``timing`` object (issue #11432)."""
+    return {k: v for k, v in report.items() if k != "timing"}
+
+
 # --------------------------------------------------------------------------- #
 # The flag and the request key
 # --------------------------------------------------------------------------- #
@@ -98,8 +103,8 @@ def test_omit_net_correspondence_blanks_list_keeps_everything_else(tmp_path):
     assert flagged["net_correspondence_count"] == len(plain["net_correspondence"])
     for field in _UNCHANGED_FIELDS:
         assert flagged[field] == plain[field], field
-    assert {k: v for k, v in flagged.items() if k not in _CHANGED_FIELDS} == {
-        k: v for k, v in plain.items() if k not in _CHANGED_FIELDS
+    assert {k: v for k, v in _untimed(flagged).items() if k not in _CHANGED_FIELDS} == {
+        k: v for k, v in _untimed(plain).items() if k not in _CHANGED_FIELDS
     }
 
 
@@ -111,13 +116,13 @@ def test_omit_net_correspondence_request_field_matches_flag(tmp_path):
     flagged = run_lvs(json.dumps(request), omit_net_correspondence=True)
 
     from_request = run_lvs(json.dumps({**request, "omit_net_correspondence": True}))
-    assert from_request == flagged
+    assert _untimed(from_request) == _untimed(flagged)
 
     from_both = run_lvs(
         json.dumps({**request, "omit_net_correspondence": True}),
         omit_net_correspondence=True,
     )
-    assert from_both == flagged
+    assert _untimed(from_both) == _untimed(flagged)
 
     assert run_lvs(json.dumps(request))["net_correspondence_omitted"] is False
 
