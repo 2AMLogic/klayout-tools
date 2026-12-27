@@ -20,6 +20,7 @@ from helpers.subprocess_fakes import fake_completed, patch_openroad_run
 from klayout_tools import post_route_sta as sta
 from klayout_tools import post_route_sta_electrical as electrical
 from klayout_tools.post_route_sta import PostRouteStaError, run_sta
+from klayout_tools.post_route_sta_limit_census import _empty_census
 from test_post_route_sta import (
     _LIVE_ONLY,
     _STA_METRICS,
@@ -172,6 +173,7 @@ def test_netlist_run_reports_violators_and_the_wire_load_in_effect(
         "net_count": 1,
         "worst_excess": 0.4335,
         "worst_pin": "u_drv/Y",
+        "limit_census": _empty_census("pins"),
     }
     for name in ("max_transition", "min_pulse_width"):
         assert block[name]["coverage"] == "checked", name

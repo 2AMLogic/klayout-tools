@@ -136,10 +136,12 @@ def test_input_set_names_only_the_members_that_did_not_verify(tmp_path):
     ]
 
 
-def test_attested_present_file_is_named(tmp_path, capsys):
+@pytest.mark.parametrize("records", [False, True], ids=["classic", "records"])
+def test_attested_present_file_is_named(tmp_path, capsys, records):
     repo = _attest_repo(tmp_path)
     output = repo / "evidence" / "item9.json"
-    assert _attest_cli(9, _write_inventory(repo, 9), "-o", str(output)) == 0
+    extra = ["--records", str(output.with_suffix(".ndjson"))] if records else []
+    assert _attest_cli(9, _write_inventory(repo, 9), "-o", str(output), *extra) == 0
     capsys.readouterr()
     pin = json.loads(output.read_text())["provenance"]["input"]["content_hash"]
     manifest = _manifest(evidence={"9": {"file": str(output), "content_hash": pin}})
