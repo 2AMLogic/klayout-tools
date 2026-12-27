@@ -269,6 +269,7 @@ from . import _macros_blackbox as macro_blackbox
 from . import _sta_clock_domains as _domains
 from . import _sta_clock_transition as _transition
 from . import _sta_generated_clocks as _generated
+from . import _sta_power_report as _power_report
 from . import _sta_timing_derate as _derate
 from . import macros as macro_spec
 from . import post_route_sta_clock_propagation as _propagation
@@ -292,11 +293,9 @@ from ._openroad_mount_hint import mount_namespace_hint
 from ._paths import (
     count_spef_nets_annotated,
     load_request_json,
-    tcl_net_list,
     validate_request_shape,
 )
 from ._power_activity import power_activity_lines as _power_activity_lines
-from ._power_activity import power_basis_block as _power_basis_block
 from ._power_activity import validate_sta_power_activity
 from ._provenance import (
     INPUT_ROLE_LAYOUT,
@@ -341,12 +340,23 @@ from ._sta_request_diag import (
     KNOWN_REQUEST_FIELDS,
     SPEF_NAME_MISMATCH_HINT,
     SPEF_NO_PIN_ATTACH_HINT,
-    SPEF_SKIP_DRIVER_ONLY,
+    SPEF_SKIP_DRIVER_ONLY,  # noqa: F401 -- re-exported name
 )
-from ._sta_request_diag import SPEF_MISSING_NETS_BEGIN as _SPEF_MISSING_NETS_BEGIN
-from ._sta_request_diag import SPEF_MISSING_NETS_END as _SPEF_MISSING_NETS_END
+from ._sta_request_diag import (  # noqa: F401 -- re-exported names
+    SPEF_MISSING_NETS_BEGIN as _SPEF_MISSING_NETS_BEGIN,
+)
+from ._sta_request_diag import (  # noqa: F401 -- re-exported names
+    SPEF_MISSING_NETS_END as _SPEF_MISSING_NETS_END,
+)
+from ._sta_request_diag import SPEF_NET_CHECK_BEGIN as _SPEF_NET_CHECK_BEGIN
+from ._sta_request_diag import SPEF_NET_CHECK_END as _SPEF_NET_CHECK_END
 from ._sta_request_diag import extract_block as _extract_block
+from ._sta_request_diag import full_annotation_lists as _full_annotation_lists
 from ._sta_request_diag import parse_spef_missing_nets as _parse_spef_missing_nets
+from ._sta_request_diag import pin_key as _pin_key
+from ._sta_request_diag import spef_net_check_lines as _spef_net_check_lines
+from ._sta_request_diag import timed_pins as _timed_pins
+from ._sta_request_diag import validate_full_lists as _validate_full_lists
 from ._sta_sdc_check import attach_sdc_drift, resolve_sdc_check
 from ._sta_sdf_request import validate_sdf_request
 from ._sta_work_dir import resolve_work_dir
@@ -450,8 +460,6 @@ _SETUP_VIOLATIONS_BEGIN = "===KLT_STA_SETUP_VIOLATIONS_BEGIN==="
 _SETUP_VIOLATIONS_END = "===KLT_STA_SETUP_VIOLATIONS_END==="
 _HOLD_VIOLATIONS_BEGIN = "===KLT_STA_HOLD_VIOLATIONS_BEGIN==="
 _HOLD_VIOLATIONS_END = "===KLT_STA_HOLD_VIOLATIONS_END==="
-_SPEF_NET_CHECK_BEGIN = "===KLT_STA_SPEF_NET_CHECK_BEGIN==="
-_SPEF_NET_CHECK_END = "===KLT_STA_SPEF_NET_CHECK_END==="
 _SPEF_NET_CHECK_RE = re.compile(r"(\d+)\s+(\d+)\s+(\d+)\s+(\d+)")
 #: ``*D_NET <name> <total_cap>`` -- the SPEF net-declaration line every
 #: writer (including this repo's own ``extract.py::_write_spef``) emits one
@@ -468,12 +476,6 @@ _LIBERTY_IDENT_RE = re.compile(r"[A-Za-z0-9_$.]+")
 #: A ``*NAME_MAP`` entry (``*12 data\[0\]``) and a ``*<n>`` index reference.
 _SPEF_NAME_MAP_ENTRY_RE = re.compile(r"^(\*\d+)\s+(\S+)", re.MULTILINE)
 _SPEF_HEADER_DIVIDER_RE = re.compile(r"^\*DIVIDER\s+(\S)", re.MULTILINE)
-
-#: Upper bound on how many uncorrelated design-side net names
-#: :func:`_spef_net_check_lines` collects into ``klt_design_missing`` -- a
-#: diagnostic sample, not an exhaustive list, so a design with thousands of
-#: misnamed nets doesn't balloon the OpenSTA stdout this module parses.
-_SPEF_MISSING_NETS_SAMPLE_LIMIT = 20
 
 #: Brackets the ``read_spef`` call itself, so every diagnostic OpenSTA's own
 #: SPEF *reader* emits while parsing the file lands in one delimited stdout
@@ -732,6 +734,9 @@ def run_sta(
         has_spef=spef_path is not None,
         has_spef_map=spef_map is not None,
     )
+    full_lists = _validate_full_lists(
+        request, has_spef=spef_path is not None or spef_map is not None
+    )
 
     assert _ownership is not None
     output_dir = resolve_work_dir(request_dir, work_dir, ownership=_ownership)
@@ -790,6 +795,7 @@ def run_sta(
         basename=basename,
         write_sdf=write_sdf,
         sdf_time_unit=sdf_unit,
+        spef_full_lists=full_lists,
     )
     with (
         report_paths.scrubbing_errors(),
@@ -1030,6 +1036,7 @@ class _StaRunConfig:
     basename: str
     write_sdf: bool
     sdf_time_unit: str | None
+    spef_full_lists: bool
 
 
 def _response_header(
@@ -1181,6 +1188,7 @@ def _dispatch_sta(
         "clock_skew_ns": corner_fields["clock_skew_ns"],
         "estimated_power_mw": corner_fields["estimated_power_mw"],
         "power_basis": corner_fields["power_basis"],
+        "power_breakdown_mw": corner_fields["power_breakdown_mw"],
         "provenance": provenance,
     }
 
@@ -1315,6 +1323,7 @@ def _run_corner_session(
             spef_net_names=spef_net_names,
             propagated_clock=run.propagated_clock,
             sdf_path=sdf_path,
+            spef_full_lists=run.spef_full_lists,
         )
     else:
         spef_net_names = None
@@ -1396,7 +1405,6 @@ def _run_corner_session(
     worst_hold_slack = metrics.get("timing__hold__ws")
     hold_tns = metrics.get("timing__hold__tns")
     fmax_hz = metrics.get("timing__fmax")
-    power_w = metrics.get("power__total")
     clock_skew = metrics.get("clock__skew__setup")
     worst_setup_path, worst_hold_path = _worst_paths(
         completed.stdout or "", worst_slack, worst_hold_slack
@@ -1440,12 +1448,12 @@ def _run_corner_session(
         # single records cannot carry. See `_worst_paths_by_group`.
         "worst_paths_by_group": _worst_paths_by_group(completed.stdout or ""),
         "clock_skew_ns": round(clock_skew, 5) if clock_skew is not None else None,
-        "estimated_power_mw": (
-            round(power_w * 1000, 4) if power_w is not None else None
-        ),
-        # Additive field (issue #3744): the assumptions behind that figure.
-        "power_basis": _power_basis_block(run.power_activity, spef_path is not None),
     }
+    corner_fields.update(  # issues #3744, #11113: total, its basis and breakdown
+        _power_report.response_fields(
+            metrics, stdout, run.power_activity, spef_path is not None
+        )
+    )
     corner_fields.update(
         _sta_wire_load.corner_fields(
             stdout, run.wire_load_model, run.wire_load_mode, has_def=has_def
@@ -1472,7 +1480,9 @@ def _run_corner_session(
         )
     )
     if spef_path is not None:
-        spef_annotation = _spef_annotation_block(completed, spef_net_names)
+        spef_annotation = _spef_annotation_block(
+            completed, spef_net_names, full_lists=run.spef_full_lists
+        )
         # Issue #2879: an OpenSTA reader warning quoting the SPEF (or DEF)
         # by its resolved absolute path is persisted with that input's
         # report identity instead -- bounded to the three known input
@@ -1662,6 +1672,8 @@ def _run_multi_corner(
 def _spef_annotation_block(
     completed: OpenRoadResult,
     spef_net_names: list[str] | None,
+    *,
+    full_lists: bool = False,
 ) -> dict[str, Any]:
     """Assemble the ``spef_annotation`` response block from one completed
     OpenROAD run's own output.
@@ -1783,7 +1795,7 @@ def _spef_annotation_block(
             "missing."
         )
 
-    return {
+    block: dict[str, Any] = {
         "nets_annotated": nets_annotated,
         "nets_total": nets_total,
         "design_nets_annotated": design_nets_annotated,
@@ -1812,6 +1824,19 @@ def _spef_annotation_block(
         "annotation_complete": annotation_complete,
         "annotation_warning": annotation_warning,
     }
+    if full_lists:  # additive (issue #11187): only when requested
+        block["full_lists"] = _full_annotation_lists(
+            stdout,
+            design_missing_count=(
+                design_nets_total - design_nets_annotated
+                if nets_check is not None
+                else None
+            ),
+            unannotated_count=unannotated_drivers,
+            unannotated_pins=unannotated_pins,
+            floating=floating_unannotated,
+        )
+    return block
 
 
 # --------------------------------------------------------------------------- #
@@ -2524,47 +2549,6 @@ def _port_path_lines(report_ports: list[str] | None) -> list[str]:
     return lines
 
 
-def _spef_net_check_lines(net_names: list[str]) -> list[str]:
-    """Correlate SPEF names with the linked design before reading parasitics.
-
-    ``net_names`` uses the unescaped design spelling returned by
-    :func:`_spef_net_names` and OpenSTA's ``get_full_name`` (issue #1422).
-    The SPEF side counts every listed name found in the design. The design
-    side skips empty or driver-only internal nets and samples missing names."""
-    return [
-        f"set klt_spef_nets [list {tcl_net_list(net_names)}]",
-        "set klt_spef_annotated 0",
-        "foreach klt_spef_net $klt_spef_nets {",
-        "    set klt_spef_have($klt_spef_net) 1",
-        "    if {[llength [get_nets -quiet $klt_spef_net]] > 0} {",
-        "        incr klt_spef_annotated",
-        "    }",
-        "}",
-        "set klt_design_total 0",
-        "set klt_design_annotated 0",
-        "set klt_design_missing {}",
-        f"set klt_design_missing_limit {_SPEF_MISSING_NETS_SAMPLE_LIMIT}",
-        "foreach klt_design_net [get_nets -quiet *] {",
-        *SPEF_SKIP_DRIVER_ONLY,
-        "    incr klt_design_total",
-        "    if {[info exists klt_spef_have([get_full_name $klt_design_net])]} {",
-        "        incr klt_design_annotated",
-        "    } elseif {[llength $klt_design_missing] < $klt_design_missing_limit} {",
-        "        lappend klt_design_missing [get_full_name $klt_design_net]",
-        "    }",
-        "}",
-        f'puts "{_SPEF_NET_CHECK_BEGIN}"',
-        'puts "$klt_spef_annotated [llength $klt_spef_nets]"',
-        'puts "$klt_design_annotated $klt_design_total"',
-        f'puts "{_SPEF_NET_CHECK_END}"',
-        f'puts "{_SPEF_MISSING_NETS_BEGIN}"',
-        "foreach klt_missing_net $klt_design_missing {",
-        "    puts $klt_missing_net",
-        "}",
-        f'puts "{_SPEF_MISSING_NETS_END}"',
-    ]
-
-
 def _delay_fingerprint_lines(begin: str, end: str) -> list[str]:
     """A marker-delimited ``report_checks`` block, emitted once *before* and
     once *after* ``read_spef`` (issue #1624).
@@ -2684,6 +2668,7 @@ class _DefStaInput:
     spef_net_names: list[str] | None
     propagated_clock: bool
     sdf_path: str | None
+    spef_full_lists: bool = False
 
     def load_lines(self, lefs: list[str], liberties: list[str]) -> list[str]:
         if self.sdf_path is not None and self.spef_path is None:
@@ -2699,7 +2684,9 @@ class _DefStaInput:
         """
         lines: list[str] = []
         if self.spef_path is not None:
-            lines += _spef_net_check_lines(self.spef_net_names or [])
+            lines += _spef_net_check_lines(
+                self.spef_net_names or [], full_lists=self.spef_full_lists
+            )
             lines += _delay_fingerprint_lines(_DELAY_PRE_BEGIN, _DELAY_PRE_END)
             lines.append(f'puts "{_SPEF_READ_BEGIN}"')
             lines.append(f"read_spef {_tcl_literal(self.spef_path)}")  # issue #5708
@@ -2864,10 +2851,8 @@ def _build_sta_session_lines(
         "report_fmax_metric",
     ]
     lines += _power_activity_lines(power_activity)
-    lines += [
-        "report_power_metric",
-        "report_clock_skew_metric -setup",
-    ]
+    lines += _power_report.report_lines()
+    lines += ["report_clock_skew_metric -setup"]
     lines += _violation_count_lines()
     lines += _register_nets.path_pin_note_setup_lines()  # issue #10689
     lines += _worst_path_lines()
@@ -3120,12 +3105,6 @@ def _parse_floating_drivers(stdout: str) -> list[str] | None:
     ]
 
 
-def _pin_key(pin: str) -> str:
-    """Spelling-insensitive pin key: ``report_parasitic_annotation`` may print
-    escaped bus brackets (``a\\[0\\]/Z``) where ``get_full_name`` does not."""
-    return pin.replace("\\", "")
-
-
 def _parse_driver_nets(stdout: str) -> dict[str, tuple[int, str]] | None:
     """``{pin_key: (net_pin_count, net_name)}`` for output pins on a net with
     at most one instance pin (issue #3668), or ``None`` when the block is
@@ -3150,12 +3129,8 @@ def _timed_sample(
 ) -> list[str] | None:
     """Capped sample of the unannotated drivers that are *not* floating -- the
     ones that gate. ``None`` when the pin listing is unavailable."""
-    if unannotated_pins is None:
-        return None
-    skip = {_pin_key(p) for p in floating or []}
-    return [p for p in unannotated_pins if _pin_key(p) not in skip][
-        :_DRIVER_SAMPLE_LIMIT
-    ]
+    pins = _timed_pins(unannotated_pins, floating)
+    return None if pins is None else pins[:_DRIVER_SAMPLE_LIMIT]
 
 
 def _driver_detail(
