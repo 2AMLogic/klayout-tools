@@ -78,15 +78,14 @@ def test_engine_version_pin_fails_closed_when_the_batch_runner_reports_none(
 ):
     """Issue #5853: a runner-side pin refusal fails the job before any
     corner, so no report -- and no ``environment.engine_version`` -- comes
-    back; the submit-side off-host check fails closed on exactly that, so
-    the submitter's own error is ``engine_version_unmet`` too. The per-unit
-    ``batch_job_failed``/``runner_code`` detail is in the collected job
-    outputs, not in this error envelope."""
+    back; the submit-side off-host check fails closed on exactly that. With
+    no unit naming a failed job that is ``engine_version_unreported``
+    (#11029, ``tests/test_sim_engine_version_unreported.py``)."""
     monkeypatch.setitem(sim._BACKENDS, "batch", lambda **kwargs: ([], None, None))
     request = _pin_request(tmp_path, engine_version="44")
     with pytest.raises(sim.SimError, match="reported no ngspice version") as exc:
         sim.run_sim(str(request), backend="batch")
-    assert exc.value.code == "engine_version_unmet"
+    assert exc.value.code == sim.ENGINE_VERSION_UNREPORTED_CODE
 
 
 def test_failed_job_runner_side_pin_refusal_names_engine_version_unmet(
@@ -256,7 +255,9 @@ def test_floor_after_the_run_fails_closed(tmp_path, monkeypatch, found, detail):
     request = _pin_request(tmp_path, engine_version=">=47")
     with pytest.raises(sim.SimError, match=f"requires ngspice >=47; .*{detail}") as exc:
         sim.run_sim(str(request), backend="batch")
-    assert exc.value.code == "engine_version_unmet"
+    assert exc.value.code == (
+        "engine_version_unreported" if found is None else "engine_version_unmet"
+    )
 
 
 def test_floor_on_a_deck_list_dry_run_is_deferred_and_shown_as_a_floor():
@@ -284,4 +285,6 @@ def test_floor_on_a_collected_deck_report(found):
         sim_pin_settle.settle_deck_engine_version_pin(
             pin, "batch", report, dry_run=False, submit_only=False
         )
-    assert exc.value.code == "engine_version_unmet"
+    assert exc.value.code == (
+        "engine_version_unreported" if found is None else "engine_version_unmet"
+    )

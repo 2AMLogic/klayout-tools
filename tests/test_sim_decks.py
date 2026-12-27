@@ -1123,7 +1123,7 @@ class _FakeFleet:
         if self.fail_collect:
             raise sb.BatchError("s3 collect failed")
         assert self.spec is not None
-        job_dir = os.path.join(local_dir, "..", "jobdir")
+        job_dir = os.path.join(local_dir, "jobdir")  # not shared between jobs
         os.makedirs(job_dir, exist_ok=True)
         worker_request = None
         for item in self.spec.inputs:
@@ -1207,7 +1207,7 @@ class TestBatchDispatch:
             assert unit["status"] == "error"
             diagnostic = unit["diagnostics"][0]
             assert diagnostic["code"] == "batch_job_failed"
-            assert "finished 'failed' (boom)" in diagnostic["message"]
+            assert "boom; job command exited 1" in diagnostic["message"]
             assert "output recovery" in diagnostic["message"]
 
     def test_failed_job_prefers_a_collected_deck_report(self, tmp_path, monkeypatch):
@@ -1500,14 +1500,14 @@ class TestBatchAsync:
         assert receipt["job_id"] == result["job_id"]
         assert receipt["request_sha256"] == result["request_sha256"]
 
-    def test_submit_only_without_artifacts_dir_writes_no_receipt(
+    def test_submit_only_without_artifacts_dir_records_the_job_by_default(
         self, tmp_path, monkeypatch
     ):
         write_stub_engine(tmp_path)
         self.install(monkeypatch, _FakeFleet({"state": "done"}))
-        self.run(tmp_path, batch_deck_request(tmp_path), submit_only=True)
-        assert not list(tmp_path.rglob(sb.BATCH_RECEIPT_FILENAME))
-        assert not (tmp_path / ".klt").exists()
+        result = self.run(tmp_path, batch_deck_request(tmp_path), submit_only=True)
+        receipt = tmp_path / ".klt" / "sim" / sb.BATCH_RECEIPT_FILENAME
+        assert json.loads(receipt.read_text())["job_id"] == result["job_id"]
 
     def test_attach_collects_the_submitted_job_like_a_blocking_run(
         self, tmp_path, monkeypatch
@@ -2171,24 +2171,24 @@ class TestEngineVersionPin:
         assert report["unit_count"] == 2
 
     @pytest.mark.parametrize(
-        ("reported", "ok"), [("46.1", True), ("42", False), (None, False)]
+        ("reported", "refusal"), [("46.1", None), ("42", "unmet"), (None, "unreported")]
     )
     def test_offhost_pin_checked_against_report(
-        self, tmp_path, monkeypatch, reported, ok
+        self, tmp_path, monkeypatch, reported, refusal
     ):
         def fake_run(request, **_):
             return {"environment": {"engine_version": reported}}
 
         monkeypatch.setattr(sim, "run_deck_request", fake_run)
         request = batch_deck_request(tmp_path, engine_version="46")
-        if ok:
+        if refusal is None:
             assert run_local(tmp_path, request)["environment"] == {
                 "engine_version": reported
             }
             return
         with pytest.raises(sim.SimError) as exc:
             run_local(tmp_path, request)
-        assert exc.value.code == sim.ENGINE_VERSION_UNMET_CODE
+        assert exc.value.code == f"engine_version_{refusal}"  # no version: #11029
 
 
 class TestDecksRequestFeatureReport:

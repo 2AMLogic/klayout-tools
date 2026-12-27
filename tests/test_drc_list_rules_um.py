@@ -33,6 +33,7 @@ def test_list_rules_exposes_thresholds_in_um(capsys, deck_name):
         "angle",
         "comp_coverage",
         "tap_distance",
+        "edge_straddle",
     }
     for rule in get_deck(deck_name):
         entry = by_id[rule.id]

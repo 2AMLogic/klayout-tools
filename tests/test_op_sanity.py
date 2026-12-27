@@ -160,7 +160,7 @@ def _install_fake_ngspice(
     A None entry simulates a corner that fails to converge.
     """
 
-    def fake_run(cmd, capture_output, text, timeout):
+    def fake_run(cmd, capture_output, text, timeout, env=None):
         if side_effect is not None:
             raise side_effect
         deck_path = cmd[cmd.index("-b") + 1]

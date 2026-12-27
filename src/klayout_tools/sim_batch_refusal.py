@@ -125,3 +125,31 @@ def one_line_reason(detail: str) -> str:
         return reason
     half = REASON_LIMIT // 2
     return f"{reason[:half]} ... [{omitted} characters omitted] ... {reason[-half:]}"
+
+
+#: The shared-budget refusal names the hold its launch asked for: ``+ <want>
+#: instance(s) of up to <largest configured vCPU> vCPU exceeds
+#: BATCH_MAX_VCPU=<limit>`` (2am's ``cmd_launch``). The hold is what every
+#: other launch counts while this one decides, so it is the room the fleet
+#: needs before the same launch can be admitted.
+_SHARED_BUDGET_HOLD = re.compile(
+    r"\+ (\d+) instance\(s\) of up to (\d+) vCPU exceeds BATCH_MAX_VCPU="
+)
+
+
+def shared_budget_hold(exc: BatchError) -> int | None:
+    """The vCPU a launch refused for the shared budget reserves, else ``None``.
+
+    Read from the refusal's own message, for a refusal whose limit is
+    ``shared_vcpu_budget`` (issue #11399): the fleet's own figure for this
+    launch, which the client could not otherwise know -- the hold is the
+    instance count times the largest type of the fleet's configured pool.
+    ``None`` for any other refusal and for a shared-budget refusal worded
+    without the figures: nothing is guessed then, and the capacity wait
+    stays on its timer."""
+    if refusal_fields(exc).get("limit") != "shared_vcpu_budget":
+        return None
+    hold = _SHARED_BUDGET_HOLD.search(exc.detail)
+    if hold is None:
+        return None
+    return int(hold[1]) * int(hold[2])

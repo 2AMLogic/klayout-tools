@@ -249,3 +249,33 @@ def test_default_dbu_large_rectangle(tmp_path, capsys):
     message = json.loads(captured.err)["error"]["message"]
     assert "shape[0]" in message and "2200000000 database units" in message
     assert not output.exists()
+
+
+@pytest.mark.parametrize("keep_hierarchy", [False, True])
+def test_base_polygon_wider_than_int32(tmp_path, capsys, keep_hierarchy):
+    """Read from GDS2, a polygon whose box is too wide for int32 reports an
+    empty box; it is measured by the polygon's own box."""
+    base = tmp_path / "base.gds"
+    layout = kdb.Layout()
+    layout.dbu = 1
+    layout.create_cell("TOP").shapes(layout.layer(66, 20)).insert(
+        kdb.Polygon(
+            [kdb.Point(-(2**31), 0), kdb.Point(_LIMIT, 3), kdb.Point(-(2**31), 10)]
+        )
+    )
+    layout.write(str(base))
+    output = tmp_path / "out.oas"
+    assert (
+        _run(
+            output,
+            [_shape("rect_um", "x", 0, 1)],
+            base_gds=str(base),
+            keep_hierarchy=keep_hierarchy,
+        )
+        == 1
+    )
+    assert json.loads(capsys.readouterr().err)["error"]["message"] == (
+        "base cell 'TOP' layer 66/20 shape[0] makes the OASIS x span 4294967295 "
+        "database units (maximum 2147483647, including the cell origin)"
+    )
+    assert not output.exists()
