@@ -108,7 +108,7 @@ def _append_route_outputs(lines, metrics_path, final_records):
                 ]
             )
             pass_index += 1
-        elif line in ("check_antennas", "check_antennas -verbose"):
+        elif line.startswith("check_antennas "):
             remaining_nets = len(calls) - pass_index
             metric_pairs.extend(
                 [

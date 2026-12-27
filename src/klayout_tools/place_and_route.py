@@ -39,8 +39,10 @@ import subprocess  # noqa: F401 -- tests patch place_and_route.subprocess.run
 from typing import Any
 
 from . import env_provenance_repo, output_lock
+from . import place_and_route_antenna as _antenna  # issue #11119
 from . import place_and_route_library_limits as _library_limits
 from . import place_and_route_multicycle as _multicycle
+from . import place_and_route_power_supplies as _power_supplies
 from . import place_and_route_rerun as _place_and_route_rerun
 from . import place_and_route_resume as _resume
 from . import place_and_route_route_overflow as _route_overflow
@@ -147,13 +149,12 @@ from .place_and_route_layers import _ROUTING_LAYER_RANGE as _ROUTING_LAYER_RANGE
 from .place_and_route_layers import _ROUTING_LAYER_STACK as _ROUTING_LAYER_STACK
 from .place_and_route_layers import _signal_layer_range
 from .place_and_route_layers import _signal_routing_layers as _signal_routing_layers
+from .place_and_route_macro_lib import check_output_transition_tables
 
 # The joint preflight compares the PDN strap minimum with the requested core.
 from .place_and_route_pdn_fit import check_request as check_pdn_core_fit
 
-# Issue #10010: the standard-cell pin-access pre-flight (LEF evidence against
-# the signal range), announced before the first stage runs and echoed in
-# `warnings`, kept out of this file to hold its size ceiling.
+# Issue #10010: check standard-cell LEF pin access before the first stage.
 from .place_and_route_pin_access import preflight_pin_access
 from .place_and_route_pin_connectivity import (
     apply_pin_connectivity,
@@ -391,21 +392,16 @@ _TOP_LEVEL_METRIC_KEYS = (
     "fmax_mhz",
     "setup_violation_count",
     "hold_violation_count",
-    # Issue #1826: the single, nominal-corner hold WNS -- `null` before the
-    # `"place"` stage, matching `hold_violation_count`'s own gating just
-    # above. Distinct from `worst_hold_slack_ns` below (the corner-swept,
-    # `"route"`-stage-only aggregate); this one exists specifically so a
-    # pre-route caller can get a hold slack *number*, not just a violation
-    # count.
+    # Issue #1826: the nominal-corner hold WNS, `null` before `"place"`; see
+    # `_POST_FLOORPLAN_SCALED_METRICS` for how it differs from the swept one.
     "nominal_hold_slack_ns",
     "antenna_violation_count",
-    # Additive (issue #938, native-routing survey #935 section 4.5) --
-    # never replaces an existing field; `null` on any stage before
-    # `"route"` (only the `"route"` stage runs `detailed_route`).
+    *_antenna.RESPONSE_KEYS,  # issue #11119: violating pins; `null` pre-route
+    # Additive (issue #938, native-routing survey #935 section 4.5); `null`
+    # before `"route"` (only that stage runs `detailed_route`).
     "route_drc_violation_count",
     "estimated_power_mw",
-    # Additive (issue #783, P&R survey #735 section 3.4) -- never replaces an
-    # existing field; `null` on any stage that hasn't run CTS yet.
+    # Additive (issue #783, P&R survey #735 section 3.4); `null` before CTS.
     "clock_skew_ns",
     # Additive (issue #949, post-route-sta-survey #944/#945 section 4.2) --
     # never replaces `worst_slack_ns` (which stays the nominal-corner-only
@@ -958,13 +954,14 @@ def _run_single_corner(
     exclusions = cell_exclusion_fields(
         cell_library, library, liberty_path, error_cls=PlaceAndRouteError
     )
-    # Select hard-macro Liberties for the resolved corner.
     macro_liberty_paths = _sweep_macro_libs(macros, corner)
     corners = list_sweep_corners(
         cell_library, pdk_info, PlaceAndRouteError, sweep_corners
     )
-    for swept in corners:
-        _sweep_macro_libs(macros, swept["name"])
+    swept_macro_libs = [
+        path for swept in corners for path in _sweep_macro_libs(macros, swept["name"])
+    ]
+    check_output_transition_tables(macro_liberty_paths + swept_macro_libs)
     validate_tech_lef_track_offsets(floorplan, tech_lef)
 
     output_dir = _stage_root(request_dir, request)
@@ -1168,6 +1165,7 @@ def _run_single_corner(
         )
         congestion: dict[str, Any] | None = None
         antenna_count = None
+        antenna: dict[str, Any] | None = None
         route_drc_count = None
         worst_setup_slack_ns = None
         worst_hold_slack_ns = None
@@ -1180,6 +1178,7 @@ def _run_single_corner(
         library_limit_report_path: str | None = None
         if stage == "route":
             antenna_count = _count_antenna_violations(completed.stdout)
+            antenna = _antenna.antenna_fields(output_dir, hdl_toplevel, antenna_count)
             # Same deterministic path `_stage_script_lines` built for
             # `detailed_route -output_drc` -- recomputed here (not threaded
             # back out) as the naming is a fixed convention (issue #938).
@@ -1259,10 +1258,12 @@ def _run_single_corner(
                 ),
                 library_limit_report_path=library_limit_report_path,
                 congestion=congestion,
+                antenna=antenna,
             )
         )
         stages[-1]["threads"] = actual_threads
         stages[-1].update(inventory, **_route_overflow.gap_fields(stage, completed))
+        stages[-1].update(_power_supplies.finish_stage(stage, completed, power))
         checkpoint_path = next_checkpoint
         previous_hash = stage_hash
         _resume.write_commit(
@@ -1271,7 +1272,8 @@ def _run_single_corner(
             stage,
             input_hash=stage_hash,
             artifacts=stage_artifacts
-            + _library_limits.retained_artifacts(output_dir, stages[-1]),
+            + _library_limits.retained_artifacts(output_dir, stages[-1])
+            + _antenna.retained_artifacts(output_dir, stages[-1]),
             stage_entry=stages[-1],
             engine_logs=engine_logs[logs_before:],
             placement_routability=placement_routability,
@@ -1378,7 +1380,7 @@ def _run_single_corner(
     # and what the row-rail fallback emitted -- is built in
     # :mod:`klayout_tools.place_and_route_power_echo`; `power.placed` follows here.
     power_info, row_rail_info = power_response_block(
-        power, cell_library, library, target_stage, macros
+        power, cell_library, library, target_stage, macros, stages
     )
 
     # Additive field (issue #2086): what this run's own DEF says was
@@ -1431,12 +1433,7 @@ def _run_single_corner(
     )
     _split_cuts.attach(power_info, cell_library, power, gds_path, hdl_toplevel)
     last_stage = stages[-1]
-    warnings = _response_warnings(
-        power_info["placed"],
-        power_requested=power is not None,
-        row_rail_emitted=row_rail_info["emitted"],
-        row_rail_layer=row_rail_info["layer"],
-    )
+    warnings = _response_warnings(power_info, stages=stages)
     warnings.extend(_antenna_repair_warnings(target_stage, library))
     warnings.extend(_pnr_warnings.clock_warnings(target_stage, clocks, stages))
     warnings.extend(_layer_map_warnings(layer_map_info))
@@ -1607,13 +1604,13 @@ def _run_single_corner(
         "spef_sta": spef_sta,
         # Additive field (issue #1091) -- see the construction comment above.
         "power": power_info,
-        # Additive field (issue #2086): non-fatal conditions a caller must
-        # see before trusting this run's numbers. Always present (`[]` when
-        # there is nothing to say), never `null`, mirroring the same
-        # `warnings: [str, ...]` shape `klt extract`/`klt pdk`/`klt
-        # lef-abstract` already use. Each `extend` above adds one producer
-        # (the first was the power-delivery audit). A warning, not a refusal:
-        # `request.power` stays optional, so `status`/exit codes are unchanged.
+        # Additive field (issue #2086): non-fatal conditions a caller must see
+        # before trusting this run's numbers. Always present (`[]` when there is
+        # nothing to say), never `null`, mirroring the same `warnings: [str, ...]`
+        # shape `klt extract`/`klt pdk`/`klt lef-abstract` already use. Each statement
+        # above is one producer. A warning, not a refusal: `request.power` is optional,
+        # and `status`/exit codes are unchanged unless its `require_connected_supplies`
+        # opt-in (issue #10923) fails the floorplan stage.
         "warnings": warnings,
         "provenance": {**provenance, **bindings},
     }

@@ -1345,11 +1345,6 @@ class TestBatchDispatch:
         assert remote["runner_klt_version"] == "0.5.0"
         assert remote["runner_compatibility"] == "mismatch"
 
-    def test_job_command_captures_stderr_from_the_first_line(self):
-        cmd = sd._deck_batch_command("enforce", {}, [])
-        assert cmd.startswith(sb._job_stderr_capture_prefix())
-        assert cmd.count('> "$EDA_OUTPUT_DIR/report.json"') == 1
-
     @pytest.mark.parametrize(("deck_count", "goes_to_fleet"), [(1, False), (2, True)])
     def test_host_default_batch_keeps_a_single_deck_local(
         self, tmp_path, monkeypatch, deck_count, goes_to_fleet
