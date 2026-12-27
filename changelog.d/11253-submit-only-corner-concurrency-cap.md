@@ -22,10 +22,17 @@
   digest, or one that differs only in `batch` settings. A blocking run records `dispatch_request_sha256` so a retry can
   recover its job IDs after an attach or a resume with the same settings.
   When model staging is enabled, a retry also verifies the original staged
-  inputs for each recorded job before submitting or launching any job; a
-  pending shard that never uploaded is staged like a new one. A retry refuses,
-  with `batch_job_ceiling_exceeded`, to launch an already-uploaded job whose
-  `timeout_seconds` exceeds the bound the retry assesses.
+  inputs for each recorded job before submitting or launching any job; while
+  any job of the plan exists, a digest recorded for a shard that never uploaded
+  binds too, and one without a digest is staged like a new one. All shards are
+  read twice when some still need uploading, so one receipt never combines
+  revisions of an input. A retry refuses, with `batch_job_ceiling_exceeded`, to
+  launch an already-uploaded job whose `timeout_seconds` exceeds the bound the
+  retry assesses. A retry that changes `batch` settings also refuses when an
+  uploaded job's `job.json` (capacity, image profile, runner version check,
+  launch limit or job bound) differs from what it would upload. A failed
+  `job.json` read is retried for transient credential failures and keeps its
+  own error code.
   Submit, attach and resume verify the jobs prefix, region, profile and
   bucket before using recorded jobs. The map stores the bucket as
   `bucket_sha256`.

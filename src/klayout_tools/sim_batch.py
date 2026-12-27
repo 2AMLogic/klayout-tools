@@ -435,6 +435,12 @@ class BatchConfig:
     capacity: str | None = None  #: Resolved ``request.batch.capacity`` (#10198).
     staged_capacity: str | None = None  #: As the request named it, for job.json.
 
+    def job_document(self, spec: BatchJobSpec) -> dict[str, Any]:
+        """``job.json`` as this configuration uploads ``spec``."""
+        if self.image_profile not in (None, "sim"):
+            spec = replace(spec, image_profile=self.image_profile)
+        return replace(spec, capacity=self.staged_capacity).to_job_json()
+
     def launch_environment(
         self,
         *,
@@ -1158,10 +1164,7 @@ def submit_job(
             )
         job_json_path = os.path.join(staging, "job.json")
         with open(job_json_path, "w", encoding="utf-8") as handle:
-            if config.image_profile not in (None, "sim"):
-                spec = replace(spec, image_profile=config.image_profile)
-            spec = replace(spec, capacity=config.staged_capacity)
-            json.dump(spec.to_job_json(), handle)
+            json.dump(config.job_document(spec), handle)
         spec_copy = ("s3", "cp", job_json_path, f"{prefix}/job.json")
         with sim_batch_observer.publication(job_id):
             _run_checked(
@@ -2192,6 +2195,7 @@ class _ShardManifest:
         self._location = location or {}
         self._lock = threading.Lock()
         self.unsaved = False  # whether the last write of the map failed
+        self.request_changed = False  # a submit retry with a revised request
         self.prior: dict[str, dict[str, Any]] = prior or {}
         self._entries: dict[str, dict[str, Any]] = {}
         self._retained: list[dict[str, Any]] = []

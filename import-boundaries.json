@@ -1695,6 +1695,7 @@
         "klayout_tools.sim_batch_shard_fingerprint",
         "klayout_tools.sim_batch_shards",
         "klayout_tools.sim_batch_submit_plan",
+        "klayout_tools.sim_batch_submit_contract",
         "klayout_tools.sim_batch_shard_map",
         "klayout_tools.sim_batch_unstarted",
         "klayout_tools.sim_batch_features",

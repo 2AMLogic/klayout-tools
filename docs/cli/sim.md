@@ -2400,7 +2400,17 @@ it exceeds the retry's `job_ceiling.job_bound_s`, the retry is refused with
 `error.code: "batch_job_ceiling_exceeded"` before anything is uploaded or
 launched; restore the timeout and ceiling settings it was submitted with, or
 use a distinct `-o` directory. A `job.json` whose bound cannot be read is
-refused with `error.code: "resume_fingerprint_mismatch"`.
+refused with `error.code: "resume_fingerprint_mismatch"`. A failed read keeps
+the transport's own error: transient credential failures get the usual bounded
+retries, and persistent ones report `batch_launch_credentials`.
+When the request differs from the map's in `batch` settings, every recorded
+job, launched or not, must have the `job.json` this request would upload, apart
+from the command's identity line. So a retry cannot change `capacity`,
+`image_profile`, `runner_version_check`, `max_launch_attempts` or
+`job_timeout_s` once a job is uploaded
+(`error.code: "resume_fingerprint_mismatch"`, naming the differing fields).
+Scheduling settings such as the cap, the capacity wait and the split size may
+change.
 `--attach <manifest_path>` accepts a cap below the recorded shard count and
 uses it to limit how many jobs it collects concurrently.
 
@@ -2417,8 +2427,11 @@ an unchanged retry can return the original job IDs. If a map has no verifiable d
 `--attach`, finish it with `--resume`, or give the new submission its own
 `-o` directory. With `options.stage_model_inputs: true`, a submit-only retry
 also checks each recorded job's staged inputs, including model dependencies.
-A pending shard whose `job.json` was never uploaded has no job to check and is
-staged like a new one. Restore the original inputs if they changed. For older maps that lack this
+While any job of the plan exists, a digest recorded for a pending shard whose
+`job.json` was never uploaded binds too; such a shard without a digest is staged
+like a new one. A submit that has shards to upload reads every shard's inputs
+twice, so an edit between two reads is refused and one receipt never combines
+revisions. Restore the original inputs if they changed. For older maps that lack this
 evidence, collect the existing jobs with `--attach` or submit into a distinct
 `-o` directory. Submit, attach and resume all check the resolved jobs prefix,
 region, profile and bucket before using recorded jobs. An older map

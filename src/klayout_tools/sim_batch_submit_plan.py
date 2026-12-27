@@ -6,7 +6,6 @@ submitted to; the location check is shared with the split deck-list retry."""
 from __future__ import annotations
 
 import json
-import math
 import os
 from collections.abc import Callable, Collection
 from dataclasses import replace
@@ -31,7 +30,7 @@ from .sim_batch_shards import (
     resolve_fingerprint,
     shard_map_mismatch,
 )
-from .sim_batch_stale import _read_job_spec, _submitted_timeout_s
+from .sim_batch_submit_contract import verify_uploaded_contracts
 from .sim_batch_verified_input import VerifiedBatchInput
 from .sim_corner_point import CornerPoint
 from .sim_decks_shard_map import job_location
@@ -85,39 +84,6 @@ def uploaded_unlaunched(
     }
 
 
-def verify_uploaded_bounds(
-    path: str,
-    uploaded: dict[str, str],
-    config: sim_batch.BatchConfig,
-    job_bound_s: float,
-    *,
-    runner: remote_transport.CommandRunner | None = None,
-) -> None:
-    """Refuse to launch an uploaded job that this retry's assessment does not
-    cover. The fleet enforces the ``timeout_seconds`` in the job's ``job.json``,
-    which a retry's timeout or ceiling settings cannot change."""
-    allowed = math.ceil(job_bound_s)
-    run = runner if runner is not None else sim_batch._run_subprocess
-    for key, job_id in uploaded.items():
-        bound = _submitted_timeout_s(_read_job_spec(config, job_id, run))
-        shard = f"--submit-only: shard map {path}: shard {key} (job {job_id})"
-        if bound is None:
-            raise SimError(
-                f"{shard}: cannot verify the uploaded job bound from its "
-                "job.json; retry once it can be read, or use a distinct -o "
-                "directory",
-                code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
-            )
-        if bound > allowed:
-            raise SimError(
-                f"{shard} was uploaded with a {bound:g}s job bound, but this "
-                f"request admits at most {allowed}s and a retry cannot change an "
-                "uploaded job; restore the timeout and ceiling settings it was "
-                "submitted with, or use a distinct -o directory",
-                code=sim_batch.BATCH_JOB_CEILING_CODE,
-            )
-
-
 def prepare_model_uploads(
     path: str,
     reusable: dict[str, dict[str, Any]],
@@ -125,27 +91,41 @@ def prepare_model_uploads(
     prepare: Callable[[int, str], BatchJobSpec],
     never_uploaded: Collection[str] = (),
 ) -> dict[int, BatchJobSpec]:
-    """Seal new shards and verify every reused job before publishing the plan.
+    """Seal every shard and verify its inputs before publishing the plan.
 
-    A ``never_uploaded`` row has no job whose inputs could differ, so it is
-    sealed like a new one. Each pending spec verifies its actual upload copies
-    against this check.
+    One receipt must not combine revisions of a shared input. While any job of
+    the plan exists, each recorded digest stays binding, including a shard that
+    never uploaded; only a row without a job or a digest is sealed afresh. When
+    several shards include new ones, all are read a second time, so an edit
+    between two reads is refused. Each pending spec verifies its actual upload
+    copies against this check.
     """
-    uploads = {}
-    for key, entry in {**reusable, **pending}.items():
+    uploads: dict[int, BatchJobSpec] = {}
+    entries = {**reusable, **pending}
+    jobs = set(reusable) - set(never_uploaded)
+
+    def refusal(index: int) -> SimError:
+        return SimError(
+            f"--submit-only: shard map {path}: cannot verify the staged inputs "
+            f"for shard {index}; restore the original inputs, collect the "
+            "recorded jobs with --attach, or use a distinct -o directory",
+            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+        )
+
+    for key, entry in entries.items():
         index = int(key)
         spec, digest = seal_shard_inputs(prepare(index, entry["job_id"]))
-        has_job = key in reusable and key not in never_uploaded
-        if has_job and entry.get("inputs_sha256") != digest:
-            raise SimError(
-                f"--submit-only: shard map {path}: cannot verify the staged inputs "
-                f"for shard {index}; restore the original inputs, collect the "
-                "recorded jobs with --attach, or use a distinct -o directory",
-                code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
-            )
+        recorded = entry.get("inputs_sha256")
+        if jobs and (key in jobs or recorded is not None) and recorded != digest:
+            raise refusal(index)
         if entry.get("state") == "pending":
             uploads[index] = spec
         entry["inputs_sha256"] = digest
+    if uploads and len(entries) > 1:
+        for key, entry in entries.items():
+            spec = prepare(int(key), entry["job_id"])
+            if seal_shard_inputs(spec)[1] != entry["inputs_sha256"]:
+                raise refusal(int(key))
     return uploads
 
 
@@ -236,6 +216,7 @@ def verify_recorded_jobs(
         runner,
     )
     stored.update(job_location(config))
+    manifest.request_changed = submit_only and mismatch is not None
     dispatch_digest = sim_batch_shard_map.DISPATCH_DIGEST_FIELD
     if submit_only and (mismatch is not None or stored.get("request_sha256") is None):
         # A batch-only change, or jobs verified by the blocking dispatch digest.
@@ -371,8 +352,14 @@ def submit_batch_shards(
         reusable: sim_batch._ShardEntries, pending: sim_batch._ShardEntries
     ) -> None:
         uploaded.update(uploaded_unlaunched(reusable, config, runner=runner))
-        verify_uploaded_bounds(
-            manifest.path, uploaded, config, job_bound_s, runner=runner
+        verify_uploaded_contracts(
+            manifest.path,
+            reusable,
+            uploaded,
+            config,
+            job_bound_s,
+            prepare=prepare if manifest.request_changed else None,
+            runner=runner,
         )
         if sim_staging.stage_model_inputs_requested(request):
             never_uploaded = {
