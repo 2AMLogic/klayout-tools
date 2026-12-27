@@ -27,7 +27,12 @@ from test_place_and_route import (
     _stub_run_extract_for_post_route_spef,
     _write_request,
 )
-from test_place_and_route_feedback import FAKE_ENGINE, _under_tclsh
+from test_place_and_route_feedback import (
+    EVENTS,
+    FAKE_ENGINE,
+    NO_PATH_EVENTS,
+    _under_tclsh,
+)
 from test_place_and_route_feedback import PATH as FEEDBACK_PATH
 from test_post_route_sta import _LIVE_ONLY
 
@@ -126,6 +131,9 @@ def test_sessions_after_cts_use_the_mode_cts_measured(
     ideal, propagated = scripts["ideal"], scripts["propagated"]
     assert set(ideal) == set(propagated) == {"floorplan", "place", "cts"} | POST_CTS
     assert CLOCK_MODE_LINE in ideal["cts"]
+    # Only a generated clock's own `cts` script switches the mode before its
+    # repair (issue #10707); root-clock scripts carry no such line.
+    assert (PROPAGATE in ideal["cts"]) == bool(constraints.get("generated_clocks"))
     for session, lines in propagated.items():
         if session not in POST_CTS:
             # The mode is not known yet: identical scripts whatever it will be.
@@ -273,21 +281,24 @@ def test_a_resumed_cts_stage_carries_its_mode_forward(tmp_path, monkeypatch, dro
 
 
 # --------------------------------------------------------------------------- #
-# The feedback measurement's own switch (issue #10098)
+# A generated clock without a tree (issue #10707)
 # --------------------------------------------------------------------------- #
 
 
-def test_the_feedback_measurement_does_not_pass_for_a_tree(tmp_path):
-    """When CTS skips every net, setup and hold repair still need the
-    divider's CLK->Q delay. Restore ideal clocks for the stage report."""
-    result = _under_tclsh(tmp_path, FAKE_ENGINE.replace("set tree 1", "set tree 0"))
+@pytest.mark.parametrize("feedback", [True, False], ids=["feedback", "no-feedback"])
+def test_a_generated_clock_stays_propagated_when_cts_builds_no_tree(tmp_path, feedback):
+    """A generated clock is late by its source flop's CLK->Q delay whether or
+    not CTS built it a tree, so a treeless ``cts`` script now runs, measures
+    and reports exactly like one that built a tree; before, it ended
+    ``ideal|clock__propagated 0``."""
+    engine = FAKE_ENGINE.replace("set tree 1", "set tree 0")
+    if not feedback:
+        engine = engine.replace("{return DETECTED}", "return {}")
+    result = _under_tclsh(tmp_path, engine)
     assert result.returncode == 0, result.stderr
-    assert "|".join(result.stderr.splitlines()) == (
-        "estimate|propagate|measure before|getNet inv/A |disconnect inv/A |ideal|"
-        "cts|connect inv/A div_q|estimate|propagate|measure after|repair |"
-        "repair -hold|propagate|measure residual|ideal|clock__propagated 0"
-    )
-    assert parse_feedback_paths(result.stdout) == {"feedback_paths": [FEEDBACK_PATH]}
+    assert result.stderr.splitlines() == (EVENTS if feedback else NO_PATH_EVENTS)
+    paths = [FEEDBACK_PATH] if feedback else []
+    assert parse_feedback_paths(result.stdout) == {"feedback_paths": paths}
 
 
 # --------------------------------------------------------------------------- #

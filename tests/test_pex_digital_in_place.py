@@ -5,7 +5,9 @@ Unit tests, no ngspice needed: the declaration refusals, the placement
 check, the switching-source check and the report block. Through the entry
 points and the committed example:
 `tests/test_pex_digital_in_place_example.py`. The signoff side of the opt-in
-is `tests/test_signoff_digital_in_place.py`.
+is `tests/test_signoff_digital_in_place.py`; the merged runset route's
+statement is `tests/test_pex_boundary_paths.py` and its end-to-end run
+`tests/test_pex_digital_in_place_merged.py`.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import pytest
 
 from klayout_tools.extract_base import PARASITIC_MODEL_SCOPE
 from klayout_tools.pex import PexError
+from klayout_tools.pex_boundary_paths import merged_boundary_paths
 from klayout_tools.pex_digital_in_place import (
     STIMULUS_VERIFICATION,
     DigitalInPlace,
@@ -22,6 +25,7 @@ from klayout_tools.pex_digital_in_place import (
     extraction_top,
     placement_count,
     report_block,
+    require_parasitics,
     switching_sources,
     validate_declaration,
 )
@@ -93,7 +97,7 @@ def test_declaration_is_normalised_and_deduplicated_in_declaration_order():
     ) == DigitalInPlace(cell="DIGI", sources=("Vclk", "vdata"))
 
 
-def test_runset_engine_refuses_the_declaration_by_name():
+def test_runset_engine_refuses_the_declaration_by_name_on_a_plain_leg():
     with pytest.raises(PexError, match="--digital-in-place"):
         refuse_unsupported(
             object.__new__(PexRunset),
@@ -101,6 +105,35 @@ def test_runset_engine_refuses_the_declaration_by_name():
             tie_nets=None,
             digital_in_place=True,
         )
+
+
+def test_the_plain_leg_refusal_names_the_merged_route_as_the_one_that_carries_it():
+    with pytest.raises(PexError, match="merged route \\(--deck <curated>\\)"):
+        refuse_unsupported(
+            object.__new__(PexRunset),
+            device_only_leg=False,
+            tie_nets=None,
+            digital_in_place=True,
+        )
+
+
+def test_the_merged_route_carries_the_declaration_and_still_refuses_the_rest():
+    """``--deck <curated>`` attaches the curated parasitic network, so the
+    declaration has something to disclose (issue #11089); the three options
+    the merged writer cannot serve are refused on both shapes."""
+    runset = object.__new__(PexRunset)
+    refuse_unsupported(
+        runset, device_only_leg=False, tie_nets=None, digital_in_place=True, merged=True
+    )
+    with pytest.raises(PexError) as refused:
+        refuse_unsupported(
+            runset,
+            device_only_leg=True,
+            tie_nets=[("a", "b")],
+            digital_in_place=True,
+            merged=True,
+        )
+    assert "cannot honour --device-only-leg, --tie-net -- " in str(refused.value)
 
 
 # --- Placement: the cell must be under the extracted top ------------------- #
@@ -379,3 +412,52 @@ def test_a_selected_lumped_net_never_claims_a_ladder(capability, lateral):
     paths = block["boundary_paths"]
     assert paths["inter_block_coupling"]["lateral"] is lateral
     assert paths["shared_supply_ground"]["distributed_rc"] is False
+
+
+# --- The merged runset leg (issue #11089) ----------------------------------- #
+
+
+def test_report_block_quotes_the_merged_statement_when_given_the_correspondence():
+    """AC 1: given a merged leg's correspondence the block's boundary paths
+    are that leg's own statement, whatever the curated inputs beside it."""
+    correspondence = {"matched": [], "omitted_couplings": [], "attached_card_count": 3}
+    block = report_block(
+        _DECL,
+        top="MIXED_TOP",
+        instance_count=1,
+        cards=[],
+        device_only_leg=False,
+        parasitics={
+            "critical_nets": ["A"],
+            "nets": [{"net": "A", "rc_model": "distributed"}],
+            "lateral_coupling": "computed",
+        },
+        correspondence=correspondence,
+    )
+
+    assert block["boundary_paths"] == merged_boundary_paths(correspondence)
+    assert block["boundary_paths"]["inter_block_coupling"]["lateral"] is False
+
+
+def test_require_parasitics_refuses_only_a_declared_leg_that_attached_nothing():
+    """AC 5: the refusal is the declared merged run's alone."""
+    attached = {
+        "unmatched_runset_nets": ["\\$7"],
+        "disagreements": [],
+        "attached_card_count": 3,
+    }
+
+    require_parasitics(
+        None, {"net_correspondence": {**attached, "attached_card_count": 0}}
+    )
+    require_parasitics(_DECL, {"parasitics": {"model": "curated"}})
+    require_parasitics(_DECL, {"engine": "klayout-runset"})  # a plain leg
+    require_parasitics(_DECL, {"net_correspondence": attached})
+    with pytest.raises(PexError, match="attached no parasitic card") as refused:
+        require_parasitics(
+            _DECL, {"net_correspondence": {**attached, "attached_card_count": 0}}
+        )
+    message = str(refused.value)
+    assert message.startswith("--digital-in-place: the merged runset leg")
+    assert "1 runset net(s) unmatched, 0 disagreement(s)" in message
+    assert "re-run without --digital-in-place" in message

@@ -310,12 +310,12 @@ def _script_lines(tmp_path, **kwargs):
 
 def test_script_is_unchanged_without_the_arithmetic_field(tmp_path):
     lines = _script_lines(tmp_path)
-    assert lines[:4] == [
-        "read_liberty -lib /abs/lib.lib",
-        "read_verilog /abs/design.v",
-        "hierarchy -check -top top",
-        "synth -top top",
-    ]
+    assert "\n".join(lines[:6]) == (
+        "read_liberty -lib /abs/lib.lib\nread_verilog /abs/design.v\n"
+        "hierarchy -check -top top\nproc\n"
+        "setattr -set keep 1 w:* a:keep %i %ci1:+[Q] c:* %i\n"
+        "synth -top top"
+    )
     assert not any("techmap -map" in line for line in lines)
 
 

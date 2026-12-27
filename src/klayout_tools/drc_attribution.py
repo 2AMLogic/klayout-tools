@@ -218,11 +218,14 @@ def _source_layers(rule: Any) -> tuple[tuple[int, int], ...]:
     from -- ``base``, plus ``intersect_with`` where the mode clips or joins
     it -- and not ``rule.layer``, which on a derived rule is only the
     reporting name. A layer that merely *selects* whole polygons or edges (a
-    voltage marker, the poly that scopes ``gate_endcap``, a well context)
-    forms no part of a marker and is deliberately absent.
+    voltage marker, the poly that scopes ``gate_endcap``, a well context,
+    the zone a ``"scope_other"`` rule selects with, issue #11285) forms no
+    part of a marker and is deliberately absent; a ``"scope_other"`` marker
+    is made of the raw ``layer`` shapes its selected polygons are measured
+    against.
     """
     derived = rule.derived_layer
-    if derived is None:
+    if derived is None or derived.mode == "scope_other":
         layers = {rule.layer}
     else:
         layers = {derived.base}

@@ -387,7 +387,8 @@ make_input() {
 # into every fixture and make results depend on whether the suite was launched
 # from an interactive or a headless session. Strip them all, then pin the mode
 # explicitly per invocation.
-HOOK_ENV_BASE=(-u LOOM_SESSION_MODE -u LOOM_HEADLESS_SESSION -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_PID)
+HOOK_ENV_BASE=(-u LOOM_SESSION_MODE -u LOOM_HEADLESS_SESSION -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_PID
+    -u LOOM_SWEEP_ID -u LOOM_ROLE)
 
 # Default invocation: mode pinned HEADLESS, so every pre-#6645 expectation in
 # this suite (block/allow) is asserted against the blocking branch exactly as
@@ -1389,6 +1390,71 @@ S_ORCH2="$S_ROOT/nodir.jsonl"
 write_transcript "$S_ORCH2" "$FG_FINAL_TURN"
 result=$(run_hook "$S_ORCH2" false)
 assert_allow "(s9081d) no subagents dir -> allow (fail open)" "$result"
+
+# --- finished daemon step (issue #17837) -------------------------------------
+# The observed sequence: a Judge step starts `wait-checks` in the background,
+# posts its verdict, and ends its reply with the outcome line. A block here
+# forces a second reply that replaces it, so the step closes `class=none`.
+LINE_17837='LOOM_STEP_OUTCOME role=judge target=17530 class=verdict reason=changes_requested'
+reply_17837() {
+    jq -cn --arg t "$1" '{type:"assistant",message:{role:"assistant",content:[{type:"text",text:$t}]}}'
+}
+STEP_17837=(LOOM_SWEEP_ID=step-judge-17530-1797835484 LOOM_ROLE=judge)
+F17837="$TMPROOT/t17837.jsonl"
+
+write_transcript "$F17837" "$BG_USE_UNRESOLVED" "$BG_ACK_UNRESOLVED" \
+    "$(reply_17837 "Posted changes-requested."$'\n\n'"$LINE_17837")"
+result=$(run_hook "$F17837" false "${STEP_17837[@]}")
+assert_allow "(o17837a) step reply carries its outcome line -> no extra turn" "$result"
+
+write_transcript "$F17837" "$BG_USE_UNRESOLVED" "$BG_ACK_UNRESOLVED" "$(reply_17837 "\`$LINE_17837\`")"
+result=$(run_hook "$F17837" false "${STEP_17837[@]}")
+assert_allow "(o17837b) backticked line -> allow" "$result"
+
+write_transcript "$F17837" "$MON_USE_UNRESOLVED" "$MON_ACK_UNRESOLVED" "$(reply_17837 "$LINE_17837")"
+result=$(run_hook "$F17837" false "${STEP_17837[@]}")
+assert_allow "(o17837c) outstanding Monitor + outcome line -> allow" "$result"
+
+# A roll-resumed step's id carries `-r<n>` (roll_resume.rs).
+write_transcript "$F17837" "$BG_USE_UNRESOLVED" "$BG_ACK_UNRESOLVED" "$(reply_17837 "$LINE_17837")"
+result=$(run_hook "$F17837" false "${STEP_17837[@]}" LOOM_SWEEP_ID=step-judge-17530-1797835484-r1)
+assert_allow "(o17837n) roll-resumed step id + outcome line -> allow" "$result"
+
+# The harness's `last_assistant_message` is read when the transcript lags.
+write_transcript "$F17837" "$BG_USE_UNRESOLVED" "$BG_ACK_UNRESOLVED"
+out=$(cd "$TMPROOT" && make_input "$F17837" false | jq -c --arg m "$LINE_17837" '. + {last_assistant_message:$m}' \
+    | env "${HOOK_ENV_BASE[@]}" LOOM_SESSION_MODE=headless "${STEP_17837[@]}" bash "$HOOK" 2>/dev/null) && code=0 || code=$?
+assert_allow "(o17837d) line in last_assistant_message only -> allow" "$code|$out"
+
+# Negatives: each keeps the block.
+block_17837() {
+    local desc="$1"; shift
+    write_transcript "$F17837" "$BG_USE_UNRESOLVED" "$BG_ACK_UNRESOLVED" "$@"
+    assert_block "$desc" "$(run_hook "$F17837" false "${STEP_17837[@]}")"
+}
+block_17837 "(o17837e) reply with no line -> block" "$(reply_17837 "Posted the review.")"
+block_17837 "(o17837f) line only in an earlier reply -> block" \
+    "$(reply_17837 "$LINE_17837")" "$BG_ACK_UNRESOLVED" "$(reply_17837 "Still waiting.")"
+block_17837 "(o17837g) another item's line -> block" "$(reply_17837 "${LINE_17837/17530/17531}")"
+block_17837 "(o17837h) another role's line -> block" "$(reply_17837 "${LINE_17837/judge/builder}")"
+block_17837 "(o17837i) the prompt's template -> block" \
+    "$(reply_17837 "LOOM_STEP_OUTCOME role=judge target=17530 class=<verdict|noop> reason=<token>")"
+block_17837 "(o17837j) line quoted inside prose -> block" "$(reply_17837 "I will end with $LINE_17837 later.")"
+
+write_transcript "$F17837" "$BG_USE_UNRESOLVED" "$BG_ACK_UNRESOLVED" "$(reply_17837 "$LINE_17837")"
+result=$(run_hook "$F17837" false)
+assert_block "(o17837k) not a daemon step session -> block" "$result"
+
+# An outstanding subagent still blocks, and the reason asks for the line again.
+write_transcript "$F17837" "$AGENT5086_USE_UNRESOLVED" "$AGENT5086_ACK_UNRESOLVED" "$(reply_17837 "$LINE_17837")"
+result=$(run_hook "$F17837" false "${STEP_17837[@]}")
+assert_block "(o17837l) outstanding subagent + outcome line -> block" "$result"
+reason=$(echo "${result#*|}" | jq -r '.reason // empty')
+if [[ "$reason" == *"end your next reply with that line again: $LINE_17837"* ]]; then
+    pass "(o17837m) block reason asks for the line again"
+else
+    fail "(o17837m) block reason does not ask for the line again: $reason"
+fi
 
 # --- jq absent -> allow (fail-open) -----------------------------------------
 NOJQ_DIR="$(mktemp -d)"

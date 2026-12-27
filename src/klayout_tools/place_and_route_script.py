@@ -19,9 +19,8 @@ from ._dont_use import effective_patterns
 from ._openroad_engine import timing_violation_report_lines
 from ._sta_multicycle import multicycle_lines
 from ._tcl import tcl_literal as _tcl_literal
+from .place_and_route_antenna import antenna_check_lines
 from .place_and_route_base import (
-    _ANTENNA_VIOLATIONS_BEGIN,
-    _ANTENNA_VIOLATIONS_END,
     _GLOBAL_PLACEMENT_DENSITY,
     _HOLD_VIOLATIONS_BEGIN,
     _HOLD_VIOLATIONS_END,
@@ -65,7 +64,7 @@ from .place_and_route_macro_halo import _macro_footprint as _macro_footprint
 from .place_and_route_pdn_script import _pdn_connects_applied as _pdn_connects_applied
 from .place_and_route_pdn_script import _standard_cell_pdn_lines
 from .place_and_route_pin_access import PinAccessSettings
-from .place_and_route_power_pins import applied_power_pins
+from .place_and_route_power_supplies import global_connection_lines, supply_probe_lines
 from .place_and_route_preplaced_pins import place_pins_lines
 from .place_and_route_reports import detailed_route_lines, routing_completeness_lines
 from .place_and_route_row_cut_halo import (
@@ -292,20 +291,6 @@ def _design_rule_check_lines(
     ]
 
 
-def _antenna_check_lines() -> list[str]:
-    """``"route"`` stage only, run right after `repair_antennas`'s own
-    reroute -- reports the post-repair antenna-violation count via
-    `check_antennas`'s own stdout summary line ("Found N net violations."),
-    isolated the same `puts` marker way :func:`_violation_count_lines` isolates
-    the setup/hold blocks."""
-
-    return [
-        f'puts "{_ANTENNA_VIOLATIONS_BEGIN}"',
-        "check_antennas",
-        f'puts "{_ANTENNA_VIOLATIONS_END}"',
-    ]
-
-
 def _filler_masters(
     cell_library: str, library: dict[str, Any] | None = None
 ) -> tuple[str, ...]:
@@ -410,6 +395,12 @@ def _power_delivery_lines(
     the sequence starts at ``add_global_connection``. Every other line below
     is identical either way.
 
+    The ``add_global_connection`` rules are the pin table's, then the
+    caller's ``power.global_connections[]`` (issue #10923); behind ``pdngen``
+    a probe counts the supply pins still without a net, and those on the
+    opposite rail. Both are
+    :mod:`klayout_tools.place_and_route_power_supplies`'s.
+
     See :func:`_standard_cell_pdn_lines` for the standard-cell grid.
     """
     power_net = power["power_net"]
@@ -427,15 +418,7 @@ def _power_delivery_lines(
         _effective_row_cut_halo(cell_library, library, macros or []),
     )
 
-    for net_role, pin_pattern, is_primary in applied_power_pins(cell_library, library):
-        net = power_net if net_role == "power" else ground_net
-        flag = ""
-        if is_primary:
-            flag = " -power" if net_role == "power" else " -ground"
-        lines.append(
-            f"add_global_connection -net {{{net}}} -inst_pattern {{.*}} "
-            f"-pin_pattern {{{pin_pattern}}}{flag}"
-        )
+    lines += global_connection_lines(power, cell_library, library)
     lines.append("global_connect")
     lines.append(
         f"set_voltage_domain -name {{CORE}} -power {{{power_net}}} "
@@ -451,6 +434,7 @@ def _power_delivery_lines(
     # module's docstring has carried since issue #1091.
     lines += _macro_pdn_grid_lines(macros or [], power, routing_stack)
     lines.append("pdngen")
+    lines += supply_probe_lines(power)
     return lines
 
 
@@ -884,7 +868,7 @@ def _stage_script_lines(
             lines += [f"repair_antennas {diode_cell}", *reroute_detour_lines()]
             lines += route_pass(output_dir, hdl_toplevel, seed, pass_index)
         lines += finish_detour_lines(max_antenna_repair_iterations)
-        lines += _antenna_check_lines()
+        lines += antenna_check_lines(output_dir, hdl_toplevel)
         # Issue #2994: unrouted-net count, over the routing the antenna
         # check above just reported on.
         lines += routing_completeness_lines()

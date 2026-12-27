@@ -19,9 +19,9 @@
 #   1. Stops (and, on systemd, disables) the daemon itself via
 #      loom-daemon-stop.sh, so nothing NEW gets dispatched while step 2 runs.
 #   2. Enumerates surviving agent processes and stops them:
-#        - Linux systemd --user: every active `loom-agent-*.scope` unit
-#          (the predictable per-spawn naming spawn-claude.sh assigns under
-#          `loom-agents.slice` as of #6129) via `systemctl --user stop`.
+#        - Linux systemd --user: stop active `loom-agent-*.scope` units
+#          and scopes with the launchers' exact description, `Loom agent`.
+#          The description identifies workers even when systemd assigns the name.
 #        - EVERY platform (belt-and-braces, and the ONLY mechanism on
 #          launchd, where there is no scope/unit construct): any process
 #          whose command line names both a `claude`/`claude-wrapper.sh`
@@ -62,7 +62,7 @@
 # Exit codes:
 #   0  quiesce completed (daemon stopped or already down; zero or more agent
 #      processes/scopes were stopped)
-#   1  the daemon-stop step failed, or an agent process survived SIGKILL
+#   1  daemon stop or scope discovery/stop failed, or a process survived SIGKILL
 
 set -uo pipefail
 
@@ -154,21 +154,47 @@ if [[ -r "$_LOOM_LIB_DIR/systemd-user.sh" ]]; then
 fi
 
 SCOPES_STOPPED=0
-if declare -f is_linux_systemd >/dev/null 2>&1 && is_linux_systemd; then
-    info "== loom-daemon-quiesce: step 2/2 -- enumerating loom-agent-*.scope units =="
-    while IFS= read -r _unit; do
-        [[ -z "$_unit" ]] && continue
+SCOPE_ERRORS=0
+# Try scope discovery directly. Check manager reachability only to classify a failed listing.
+if declare -f systemd_user_client_available >/dev/null 2>&1 &&
+    systemd_user_client_available systemctl &&
+    scope_ids=$(systemctl --user show --state=active --property=Id '*.scope' 2>/dev/null); then
+    info "== loom-daemon-quiesce: step 2/2 -- enumerating active Loom agent scopes =="
+    while IFS= read -r _id; do
+        [[ "$_id" == Id=*.scope ]] || continue
+        _unit=${_id#Id=}
+        # Older named scopes predate the fixed description.
+        if [[ "$_unit" != loom-agent-*.scope ]]; then
+            _description=$(systemctl --user show --property=Description -- "$_unit") || {
+                [[ $? == 4 ]] && continue  # No such unit: it exited after the listing.
+                err "Could not identify scope $_unit."
+                SCOPE_ERRORS=1
+                continue
+            }
+            [[ "$_description" == 'Description=Loom agent' ]] || continue
+        fi
         if [[ "$DRYRUN" == "true" ]]; then
             echo "DRY-RUN: would systemctl --user stop $_unit"
         else
             echo "Stopping scope: $_unit"
-            systemctl --user stop "$_unit" >/dev/null 2>&1 || true
+            if ! systemctl --user stop -- "$_unit"; then
+                # Transient scopes may disappear between enumeration and stop.
+                case "$(systemctl --user is-active -- "$_unit")" in
+                    inactive|failed) continue ;;
+                esac
+                err "Could not stop scope $_unit."
+                SCOPE_ERRORS=1
+                continue
+            fi
         fi
         SCOPES_STOPPED=$((SCOPES_STOPPED + 1))
-    done < <(systemctl --user list-units --state=active --no-legend --plain 'loom-agent-*.scope' 2>/dev/null | awk '{print $1}')
-    if [[ "$SCOPES_STOPPED" -eq 0 ]]; then
-        echo "No active loom-agent-*.scope units found."
+    done <<<"$scope_ids"
+    if [[ "$SCOPES_STOPPED" -eq 0 && "$SCOPE_ERRORS" -eq 0 ]]; then
+        echo "No active Loom agent scopes found."
     fi
+elif declare -f is_linux_systemd >/dev/null 2>&1 && is_linux_systemd; then
+    err "Could not list active user scopes."
+    SCOPE_ERRORS=1
 else
     info "== loom-daemon-quiesce: step 2/2 -- no reachable systemd --user manager; using the cross-platform process scan =="
 fi
@@ -265,6 +291,11 @@ else
             exit 1
         fi
     fi
+fi
+
+if [[ "$SCOPE_ERRORS" -ne 0 ]]; then
+    err "Quiesce incomplete: could not verify all user scopes were handled."
+    exit 1
 fi
 
 if [[ "$DRYRUN" == "true" ]]; then
