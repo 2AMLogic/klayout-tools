@@ -46,9 +46,14 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from .extract_device_corrections import _apply_device_parameter_corrections
+from .extract_hierarchical_layers import prepare_hierarchical_layers
 from .extract_label_scope import LABEL_SCOPE_TOP, label_inventory
+from .extract_netlist_cleanup import (
+    _promote_orphan_named_nets,
+    _purge_preserving_named_nets,
+)
 from .extract_progress import advance, stage
-from .extract_top_cell_pins import _label_probe_targets, _reconcile_top_pins
+from .extract_top_cell_pins import _reconcile_top_pins
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -78,20 +83,19 @@ HIERARCHY_PROPERTY = "klt_hierarchical_extraction"
 
 def _core_layers(deck: ExtractionDeck) -> frozenset[tuple[int, int]]:
     """The layers this path derives and connects, from ``deck``."""
-    return frozenset(
-        (
-            deck.active,
-            deck.poly,
-            deck.nwell,
-            deck.tap,
-            deck.contact,
-            *deck.metals,
-            *deck.vias,
-            deck.well_label,
-            deck.poly_label,
-            *deck.metal_labels,
-        )
+    layers = (
+        deck.active,
+        deck.poly,
+        deck.nwell,
+        deck.tap,
+        deck.contact,
+        *deck.metals,
+        *deck.vias,
+        deck.well_label,
+        deck.poly_label,
+        *deck.metal_labels,
     )
+    return frozenset(layer for layer in layers if layer is not None)
 
 
 def _unmodelled_markers(deck: ExtractionDeck) -> frozenset[tuple[int, int]]:
@@ -246,30 +250,6 @@ class OccurrenceResolver:
         return None
 
 
-def _deep_empty(
-    l2n: kdb.LayoutToNetlist,
-    layout: kdb.Layout,
-    top_cell: kdb.Cell,
-    fallback: tuple[int, int],
-) -> Any:
-    """An empty hierarchical layer for ``l2n``.
-
-    Derived from any layer the stream holds under ``top_cell`` (itself minus
-    itself), so it is of deep kind like every other input layer -- a device
-    terminal must be, and a flat empty ``Region`` is refused. When the top
-    cell draws nothing at all, an empty ``fallback`` index is added to the
-    layout for the purpose: there is nothing left in that case for the
-    extra index to perturb."""
-    for index in layout.layer_indexes():
-        if not top_cell.begin_shapes_rec(index).at_end():
-            seed = l2n.make_polygon_layer(index, f"klt_seed{len(l2n.layer_indexes())}")
-            return seed - seed
-    seed = l2n.make_polygon_layer(
-        layout.layer(*fallback), f"klt_seed{len(l2n.layer_indexes())}"
-    )
-    return seed - seed
-
-
 def bind_unbound_pins(netlist: kdb.Netlist, only_pin: int | None = None) -> int:
     """Give every unbound subcircuit pin a private net of its parent circuit.
 
@@ -393,13 +373,9 @@ def extract_hierarchical_netlist(
     options, and the report-only ones are recomputed by the caller from
     the layout.
     """
-    import klayout.db as kdb
-
     from .extract import (
         _apply_declared_pins,
         _device_instance_paths,
-        _promote_orphan_named_nets,
-        _purge_preserving_named_nets,
         _rename_declared_pin_nets,
         _rewrite_dotted_net_names,
     )
@@ -407,102 +383,9 @@ def extract_hierarchical_netlist(
     from .extract_net_locations import extracted_netlist
 
     advance("region_preparation")
-    l2n = kdb.LayoutToNetlist(kdb.RecursiveShapeIterator(layout, top_cell, []))
-
-    def polygons(layer: tuple[int, int] | None, name: str) -> Any:
-        index = layout.find_layer(*layer) if layer is not None else None
-        if index is None or top_cell.begin_shapes_rec(index).at_end():
-            # An absent or empty layer is still derived hierarchically: a
-            # device terminal must be of deep kind, so a flat empty
-            # `Region` cannot stand in for one.
-            return _deep_empty(l2n, layout, top_cell, deck.active)
-        # The role names are what `conductor_layers` looks registered
-        # layers up by, so `LayoutNetLocations` keeps working.
-        return l2n.make_polygon_layer(index, name)
-
-    active = polygons(deck.active, "active")
-    poly = polygons(deck.poly, "poly")
-    nwell = polygons(deck.nwell, "nwell")
-    tap = polygons(deck.tap, "tap")
-    contact = polygons(deck.contact, "contact")
-    metals = [
-        polygons(layer, f"metal{index}") for index, layer in enumerate(deck.metals)
-    ]
-    vias = [polygons(layer, f"via{index}") for index, layer in enumerate(deck.vias)]
-
-    def texts(layer: tuple[int, int] | None, name: str) -> Any:
-        index = layout.find_layer(*layer) if layer is not None else None
-        if index is None:
-            return kdb.Texts()
-        if label_scope == LABEL_SCOPE_TOP:
-            # Only text drawn directly in the top cell may name a net
-            # (issue #9298); a flat collection belongs to that cell alone.
-            return kdb.Texts(top_cell.shapes(index))
-        return l2n.make_text_layer(index, name)
-
-    well_label = texts(deck.well_label, "well_label")
-    poly_label = texts(deck.poly_label, "poly_label")
-    metal_labels = [
-        texts(layer, f"metal{index}_label")
-        for index, layer in enumerate(deck.metal_labels)
-    ]
-
-    # The flat path's NMOS-outside-the-well / PMOS-inside-it split.
-    nfet_active = active - nwell
-    pfet_active = active & nwell
-    nfet_gate, pfet_gate = nfet_active & poly, pfet_active & poly
-    nfet_sd, pfet_sd = nfet_active - poly, pfet_active - poly
-    for name, region in (
-        ("nfet_sd", nfet_sd),
-        ("nfet_gate", nfet_gate),
-        ("pfet_sd", pfet_sd),
-        ("pfet_gate", pfet_gate),
-    ):
-        l2n.register(region, name)
-    nfet_body = _deep_empty(l2n, layout, top_cell, deck.active)
-    l2n.register(nfet_body, "nfet_body")
-    tap_substrate = tap - nwell
-    l2n.register(tap_substrate, "tap_substrate")
-
-    l2n.extract_devices(
-        kdb.DeviceExtractorMOS4Transistor(deck.nfet_class),
-        {"SD": nfet_sd, "G": nfet_gate, "W": nfet_body},
+    l2n, label_targets = prepare_hierarchical_layers(
+        layout, top_cell, deck, label_scope=label_scope
     )
-    l2n.extract_devices(
-        kdb.DeviceExtractorMOS4Transistor(deck.pfet_class),
-        {"SD": pfet_sd, "G": pfet_gate, "W": nwell},
-    )
-
-    # The flat path's connectivity, transcribed verbatim.
-    l2n.connect(nfet_sd)
-    l2n.connect(pfet_sd)
-    l2n.connect(nfet_gate)
-    l2n.connect(pfet_gate)
-    l2n.connect(poly)
-    l2n.connect(nfet_gate, poly)
-    l2n.connect(pfet_gate, poly)
-    l2n.connect(nwell)
-    l2n.connect(tap)
-    l2n.connect(nwell, tap)
-    l2n.connect(tap, contact)
-    l2n.connect(nwell, well_label)
-    l2n.connect(poly, poly_label)
-    l2n.connect(contact)
-    l2n.connect(nfet_sd, contact)
-    l2n.connect(pfet_sd, contact)
-    l2n.connect(poly, contact)
-    if metals:
-        l2n.connect(contact, metals[0])
-        l2n.connect(metals[0])
-        l2n.connect(metals[0], metal_labels[0])
-        for index in range(len(vias)):
-            l2n.connect(metals[index], vias[index])
-            l2n.connect(vias[index])
-            l2n.connect(vias[index], metals[index + 1])
-            l2n.connect(metals[index + 1])
-            l2n.connect(metals[index + 1], metal_labels[index + 1])
-    l2n.connect_global(nfet_body, deck.substrate_net)
-    l2n.connect_global(tap_substrate, deck.substrate_net)
 
     # Every instance must survive to the flatten, including one whose nets
     # are all private: the flat purge below then judges each net exactly as
@@ -521,7 +404,7 @@ def extract_hierarchical_netlist(
         layout,
         top_cell,
         label_scope=label_scope,
-        conductors=dict(_label_probe_targets(deck, poly, nwell, tap, metals)),
+        conductors=label_targets,
         resolver=resolver,
     )
     _reconcile_occurrence_names(records)

@@ -15,7 +15,8 @@ import pytest
 
 from klayout_tools.extract import extract_netlist_from_layout
 from klayout_tools.extract_progress import StageTimer, active_timer
-from klayout_tools.lvs import LvsError, run_lvs
+from klayout_tools.lvs import LvsError, rerun_lvs_report, run_lvs
+from klayout_tools.lvs_batch_echo import echo_problems, expected_echo
 
 ACTIVE, POLY, NWELL, TAP, LICON, LI, LABEL = (
     (65, 20),
@@ -209,3 +210,36 @@ def test_hierarchical_must_be_boolean(tmp_path: Path):
     )
     with pytest.raises(LvsError, match="must be a boolean"):
         run_lvs(str(request))
+
+
+def test_hierarchical_echo_binds_batch_request_and_survives_rerun(tmp_path: Path):
+    (tmp_path / ".git").mkdir()
+    gds = tmp_path / "chain.gds"
+    write_chain(gds, broken=False)
+    reference = tmp_path / "ref.spice"
+    reference.write_text(REFERENCE)
+    request = {
+        "layout": {
+            "file": str(gds),
+            "deck": "sky130",
+            "top": TOP,
+            "hierarchical": True,
+        },
+        "reference": {"netlist": str(reference), "top": TOP},
+    }
+
+    report = run_lvs(json.dumps(request))
+    assert report["status"] == "match"
+    expected = expected_echo(request, str(tmp_path))
+    assert echo_problems(report, expected, str(tmp_path)) == []
+    flat_report = {key: value for key, value in report.items() if key != "hierarchical"}
+    assert echo_problems(flat_report, expected, str(tmp_path)) == [
+        "hierarchical is None, not the staged request's True"
+    ]
+    report_path = tmp_path / "report.json"
+    report_path.write_text(json.dumps(report))
+
+    rerun = rerun_lvs_report(str(report_path))
+    assert rerun["status"] == "match", rerun["drift"]
+    assert rerun["drift"] == []
+    assert rerun["fresh"]["hierarchical"] is True

@@ -282,6 +282,7 @@ from .lvs_include_closure import (
 )
 from .lvs_known_limits import note_known_limit
 from .lvs_label_coverage import REFERENCE_PORT_ALIAS_CATEGORY  # noqa: F401
+from .lvs_layout_connectivity import layout_connectivity_replay
 from .lvs_mismatch import (
     _apply_tolerance_snaps,  # noqa: F401
     _build_mismatches,  # noqa: F401
@@ -1839,7 +1840,7 @@ def _reconstruct_lvs_request(
         # roles included; a report without the echo replays without one.
         layout_spec.update(_label_layers_replay(committed))
         # Replay the applied connectivity and DEF naming options.
-        layout_spec.update(_layout_connectivity_replay(committed))
+        layout_spec.update(layout_connectivity_replay(committed))
         # Issue #2853: replay the cell-level black-box abstraction too.
         layout_spec.update(_layout_abstraction_replay(committed))
         layout_spec.update(ignore_devices_replay(committed))
@@ -2253,22 +2254,6 @@ def _parse_layout_label_layers(
     if overrides and not layout_spec.get("deck"):
         raise LvsError("request.layout.label_layers requires request.layout.deck")
     return overrides
-
-
-def _layout_connectivity_replay(committed: dict[str, Any]) -> dict[str, Any]:
-    """Rebuild the layout-side DEF and implicit-connect options for replay.
-    ``join_same_named_nets`` and ``def_pins`` pass through verbatim, so a
-    malformed recorded value is rejected by the request parsers on replay."""
-    replay: dict[str, Any] = {}
-    if "join_same_named_nets" in committed:
-        replay["join_same_named_nets"] = committed["join_same_named_nets"]
-    if committed.get("def_net_names") is True:
-        replay["def_net_names"] = True
-    if committed.get("hierarchical") is True:
-        replay["hierarchical"] = True
-    if committed.get("def_pins") is not None:
-        replay["def_pins"] = committed["def_pins"]
-    return replay
 
 
 def _label_layers_echo(
@@ -3939,26 +3924,6 @@ def _parse_layout_def_net_names(layout_spec: Mapping[str, Any]) -> bool:
             "request.layout.netlist already carries its net names -- "
             "re-extract it with `klt extract --def-net-names`, or give "
             "request.layout.file instead"
-        )
-    return value
-
-
-def _parse_layout_hierarchical(layout_spec: Mapping[str, Any]) -> bool:
-    """``request.layout.hierarchical`` (issue #11418): the opt-in that keeps
-    the layout hierarchy through inline extraction and flattens afterwards,
-    so a repeated device-bearing cell is extracted once per definition;
-    default ``False`` (flat). Inline extraction only: ``true`` on the
-    pre-extracted ``layout.netlist`` shape is an error, as for
-    ``layout.def_net_names``."""
-    value = layout_spec.get("hierarchical", False)
-    if not isinstance(value, bool):
-        raise LvsError("request.layout.hierarchical must be a boolean")
-    if value and "netlist" in layout_spec:
-        raise LvsError(
-            "request.layout.hierarchical applies only to inline extraction "
-            "(request.layout.file + request.layout.deck): a pre-extracted "
-            "request.layout.netlist has already been extracted -- re-extract "
-            "it with the opt-in by giving request.layout.file instead"
         )
     return value
 

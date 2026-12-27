@@ -117,6 +117,7 @@ def test_hierarchical_cells_output_format_is_independent(side4):
     "kwargs, field",
     [
         ({"def_net_names": True}, "def_net_names"),
+        ({"def_pins": frozenset({"A"})}, "def_pins"),
         ({"top_cell_pins_only": True}, "top_cell_pins_only"),
         ({"pin_source_cells": frozenset({"pmos"})}, "pin_source_cells"),
         ({"abstract_cell_patterns": ("pmos",)}, "abstract_cells"),
