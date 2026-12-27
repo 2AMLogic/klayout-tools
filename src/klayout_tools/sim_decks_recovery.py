@@ -234,6 +234,7 @@ def recovered_report(
     environment: dict[str, Any],
     runner_code: str | None,
     partial: dict[int, list[str]] | None = None,
+    pool: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The report of a job that wrote no deck report. With nothing in
     ``recovered`` or ``partial`` it is exactly
@@ -247,7 +248,10 @@ def recovered_report(
     names, :func:`install_partial_streams`) marks each recovered transcript on its
     unit (:func:`mark_partial_streams`). ``environment.remote.unit_recovery``
     then says which units came from where (:func:`note_recovery`), in the
-    terms of ``base_message`` (the job's own failure)."""
+    terms of ``base_message`` (the job's own failure). ``pool`` is the
+    worker's pool block recovered from its record (issue #10710), whether
+    or not any unit was: it is the width the decks ran at, and a job killed
+    under its first deck leaves that record and nothing else."""
     report = sim_decks._synthesized_deck_report(
         worker_request,
         code=code,
@@ -256,6 +260,8 @@ def recovered_report(
         environment=environment,
         runner_code=runner_code,
     )
+    if pool:
+        report["environment"].update(pool)
     partial = partial or {}
     if not recovered and not partial:
         return report
@@ -396,3 +402,30 @@ def mark_partial_streams(report: dict[str, Any], partial: dict[int, list[str]]) 
             + " -- completion was not verified for this collection, so a stream "
             "may be incomplete; not a completed result)"
         )
+
+
+def failure_message(
+    base_message: str,
+    runner_error: dict[str, Any] | None,
+    note: str | None,
+    not_installed: str | None,
+) -> str:
+    """The diagnostic of a failed job's unrun units: the job's failure, with
+    what its own ``klt`` reported -- else why its output could not be read
+    (``note``) -- and any stream recovery could not install
+    (``not_installed``)."""
+    message = base_message
+    if runner_error is not None:
+        message += f": the job's klt reported: {runner_error['message']}"
+        if "missing required field: netlist" in str(runner_error["message"]):
+            message += (
+                " -- a deck-list request read as a corner request: the fleet "
+                "runner's klt predates decks[] support (rebuild the runner image)"
+            )
+    elif note:
+        message += (
+            f" [output recovery: {note} -- see harness.log under the job's S3 prefix]"
+        )
+    if not_installed:
+        message += f" [output recovery: {not_installed}]"
+    return message
