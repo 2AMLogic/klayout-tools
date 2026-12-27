@@ -137,12 +137,12 @@ def _reused(report: dict) -> int:
     return report["environment"]["resume"]["resumed_corners"]
 
 
-def _refused_resume(run, runner, submitted) -> str:
+def _refused_resume(run, runner, submitted, **kwargs) -> str:
     """The message of a ``--resume`` refused before it touched the fleet."""
     runner.calls.clear()
     submitted.clear()
     with pytest.raises(SimError) as error:
-        run(resume=True)
+        run(resume=True, **kwargs)
     assert error.value.code == REFUSED
     assert runner.calls == [] and submitted == []
     return str(error.value)
@@ -278,7 +278,10 @@ def test_resume_sets_aside_a_checkpoint_it_cannot_verify(
 
 
 @pytest.mark.parametrize("form", WORKER + VERIFIED)
-def test_resume_of_a_finished_single_job(tmp_path, monkeypatch, capsys, form):
+@pytest.mark.parametrize("resume_hosts", [1, 2], ids=["one-host", "more-hosts"])
+def test_resume_of_a_finished_single_job(
+    tmp_path, monkeypatch, capsys, form, resume_hosts
+):
     runner, run, submitted, artifacts, named = _fleet(
         tmp_path, monkeypatch, form, hosts=1
     )
@@ -287,14 +290,20 @@ def test_resume_of_a_finished_single_job(tmp_path, monkeypatch, capsys, form):
     capsys.readouterr()
 
     if named is None:
-        report = run(resume=True)
-        assert report["environment"]["remote"]["job_id"] == old_job
+        report = run(resume=True, hosts=resume_hosts)
+        remote = report["environment"]["remote"]
+        job = remote if resume_hosts == 1 else remote["fleet"][0]
+        assert job["job_id"] == old_job and _finished(report)
         assert _launches(runner) == []
         assert f"re-attaching to batch job {old_job}" in capsys.readouterr().err
         return
 
-    message = _refused_resume(run, runner, submitted)
+    receipt = artifacts / sb.BATCH_RECEIPT_FILENAME
+    original = receipt.read_bytes()
+    message = _refused_resume(run, runner, submitted, hosts=resume_hosts)
     assert named in message and f"--attach {old_job}" in message
+    assert receipt.read_bytes() == original
+    assert not (artifacts / sb.BATCH_SHARDS_FILENAME).exists()
     old = run(attach_job_id=old_job)
     assert old["environment"]["remote"]["job_id"] == old_job
     assert _launches(runner) == []

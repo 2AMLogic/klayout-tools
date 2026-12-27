@@ -24,7 +24,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from . import _warn, sim_batch_observer, sim_batch_receipt
+from . import _warn, sim_batch_observer
 from .sim_batch_netlist import BatchNetlist
 from .sim_checkpoint import _Checkpoint, restore_checkpoint
 from .sim_errors import SimError
@@ -127,38 +127,32 @@ def refuse_retained_results(
     )
 
 
-def may_reattach(checkpoint: Any, netlist: BatchNetlist, artifacts_dir: str) -> bool:
-    """Refuse an unverifiable receipt before polling or submitting a job."""
-    from . import sim_batch
+def refuse_unverified_receipt(
+    netlist: BatchNetlist | None, receipt: dict[str, Any], job_id: str
+) -> None:
+    """Refuse automatic reuse of a receipt on either dispatch path."""
+    from .sim_batch import BATCH_SHARD_MANIFEST_CODE
 
-    if checkpoint is None:
-        return False
+    if netlist is None:
+        return
     staged = netlist.staged
-    if staged is not None and not (
-        staged.worker_libraries or staged.host_resolved_includes
-    ):
-        return True
-    receipt = sim_batch_receipt._read_receipt(artifacts_dir) or {}
     if staged is None:
         # Legacy receipts have no closure key to compare against the new nonce.
         error = netlist.closure["netlist_closure_error"]
         reason = f"this host cannot verify the netlist closure: {error}"
+    elif sim_batch_observer.owns_retry_job(job_id):
+        return
     elif staged.worker_libraries:
         reason = _describe(staged.worker_libraries)
-    elif "netlist_closure" in receipt:
-        # Modern receipts with these includes have their own resume policy.
-        return True
-    else:
+    elif staged.host_resolved_includes and "netlist_closure" not in receipt:
         targets = ", ".join(target for target, _ in staged.host_resolved_includes)
         reason = f"this host cannot verify the netlist include closure ({targets})"
-    job_id = receipt.get("job_id")
-    if staged is not None and sim_batch_observer.owns_retry_job(job_id):
-        return True
-    if isinstance(job_id, str) and job_id:
-        raise SimError(
-            f"--resume: cannot reuse batch job {job_id}: {reason}; "
-            f"use --attach {job_id} with the original request to collect it, "
-            "or drop --resume to submit a new job",
-            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
-        )
-    return False
+    else:
+        # Modern receipts with these includes have their own resume policy.
+        return
+    raise SimError(
+        f"--resume: cannot reuse batch job {job_id}: {reason}; "
+        f"use --attach {job_id} with the original request to collect it, "
+        "or drop --resume to submit a new job",
+        code=BATCH_SHARD_MANIFEST_CODE,
+    )
