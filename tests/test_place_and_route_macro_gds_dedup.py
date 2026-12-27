@@ -198,6 +198,66 @@ def test_a_library_cell_the_macro_carries_is_not_laid_over_the_library_copy(
     }
 
 
+def _write_boxed(path: Path, master: str, private: str, width: int) -> None:
+    """A macro view whose ``master`` places its own ``private`` cell, one box
+    ``width`` dbu wide."""
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top, leaf = layout.create_cell(master), layout.create_cell(private)
+    leaf.shapes(layout.layer(*_M1)).insert(kdb.Box(0, 0, width, 40))
+    top.insert(kdb.CellInstArray(leaf.cell_index(), kdb.Trans(10, 10)))
+    layout.write(str(path))
+
+
+def _widths(layout, master: str) -> dict[str, int]:
+    """``{child name: width}`` of every cell ``master`` places."""
+    return {
+        inst.cell.name: inst.cell.bbox().width()
+        for inst in layout.cell(master).each_inst()
+    }
+
+
+def test_private_cells_that_share_a_name_keep_their_own_definitions(tmp_path):
+    """Two macros with different ``via_local`` cells, plus a third agreeing
+    with the second: neither geometry is bound to the other's instances."""
+    cells = tmp_path / "cells.gds"
+    _write_cell_gds(cells, "testcell")
+    macros = []
+    for name, width in (("A", 20), ("B", 60), ("C", 60)):
+        path = tmp_path / f"{name}.gds"
+        _write_boxed(path, name, "via_local", width)
+        macros.append({"gds": str(path), "cell_name": name})
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+
+    merge._merge_library_views(kdb, layout, str(cells), macros)
+
+    assert _widths(layout, "A") == {"via_local": 20}
+    assert _widths(layout, "B") == {"via_local$1": 60}
+    assert _widths(layout, "C") == {"via_local$1": 60}
+    assert layout.cell("via_local$2") is None
+
+
+def test_two_definitions_of_one_placed_macro_are_refused(tmp_path):
+    cells, first, second = (tmp_path / n for n in ("cells.gds", "1.gds", "2.gds"))
+    _write_cell_gds(cells, "testcell")
+    _write_boxed(first, "A", "leaf", 20)
+    _write_boxed(second, "A", "leaf", 60)
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+
+    with pytest.raises(PlaceAndRouteError) as excinfo:
+        merge._merge_library_views(
+            kdb,
+            layout,
+            str(cells),
+            [{"gds": str(path), "cell_name": "A"} for path in (first, second)],
+        )
+
+    for part in ("macro cell 'A'", str(first), str(second)):
+        assert part in str(excinfo.value)
+
+
 def test_each_distinct_macro_gds_is_imported_once_in_declaration_order(
     tmp_path, monkeypatch
 ):

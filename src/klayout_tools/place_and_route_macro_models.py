@@ -106,6 +106,7 @@ def write_timing_models(
         return []
     lef_path = view_paths(views.output_dir, views.hdl_toplevel)["lef"]
     require_view(lef_path)
+    views.claim_corner_models()
     models: list[dict[str, Any]] = []
     for corner in views.corners:
         name = corner["name"]

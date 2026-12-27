@@ -138,9 +138,9 @@ own `PIN D[0]`). A bundle adds none, since its members are already pins.
 A Liberty cell with no `MACRO` in the LEF is not a finding: the LEF may
 deliberately cover a subset of the library.
 
-`klt place-and-route` runs this comparison on itself: every per-corner
-timing model it emits with `request.macro_views` is checked against the
-abstract LEF it wrote beside it, and the verdict is reported as
+`klt place-and-route` runs this comparison on itself: every timing model it
+emits with `request.macro_views` is checked against the abstract LEF it wrote
+beside it, and the verdict is reported as `macro_views.lib.liberty_check` and
 `macro_views.timing_models[].liberty_check` (issue #11290; see
 [place-and-route.md](place-and-route.md#per-corner-timing-models-timing_models-issue-11290)).
 

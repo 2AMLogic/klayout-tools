@@ -7,5 +7,9 @@
   with a `klt liberty check --lef` verdict each, `--check` re-hashes every
   one, and `--resume` regenerates them. Every Liberty file the command writes
   is finished first (the `area` attribute's missing `;`, `pg_pin` groups for
-  the LEF's power pins), and a parent merging a block's GDS twice no longer
-  lays the block's copies of the library masters over the library's own.
+  the LEF's power pins) and checked, `macro_views.lib` included; that file now
+  declares `library (<hdl_toplevel>.timing)` to match its stem. When a parent
+  merges a macro's GDS, a same-named cell is reused only if it is defined the
+  same way; a different definition is kept as `<name>$<n>`, and two
+  definitions of one declared macro master are an error. Per-corner models are
+  removed only by the design that wrote them.

@@ -9,6 +9,7 @@ report keys, ``--resume`` and ``--check`` that follow. Shares the fakes of
 
 from __future__ import annotations
 
+import json
 import os
 
 import pytest
@@ -24,6 +25,7 @@ from helpers.place_and_route_macro_view_fakes import (
     _lib,
     _setup,
     _stage_dir,
+    _stub_view_writers,
     _timing_model,
     _timing_script,
 )
@@ -197,8 +199,83 @@ def test_a_model_that_fails_its_check_is_reported_not_raised(tmp_path, monkeypat
     warned = [
         w for w in report["warnings"] if w.startswith("macro_views: the timing model")
     ]
-    assert [w.split("'")[1] for w in warned] == SWEPT
-    assert "lef_only_pins" in warned[0]
+    assert "written at pdk.corner" in warned[0]
+    assert [w.split("'")[1] for w in warned[1:]] == SWEPT
+    assert all("lef_only_pins" in w for w in warned)
+
+
+def test_the_run_corner_model_is_checked_when_nothing_is_swept(tmp_path, monkeypatch):
+    request_path, _calls = _setup(
+        tmp_path,
+        monkeypatch,
+        macro_views=True,
+        pdk={**SWEEP, "sweep_corners": []},
+        lef=_LEF.replace("  PIN z\n", _LEF_EXTRA_PIN + "  PIN z\n"),
+    )
+
+    report = run_place_and_route(request_path)
+
+    check = report["macro_views"]["lib"]["liberty_check"]
+    # The pin finding, and no `library_name_mismatch` beside it.
+    assert [f["code"] for f in check["findings"]] == ["lef_only_pins"]
+    assert any(
+        "written at pdk.corner" in w and "macro_views.lib.liberty_check" in w
+        for w in report["warnings"]
+    )
+
+
+def test_another_designs_prefixed_views_survive_cleanup(tmp_path, monkeypatch):
+    """``gcd__tile``'s files start with ``gcd__``; they are not ``gcd``'s."""
+    request_path, _calls = _setup(tmp_path, monkeypatch, macro_views=True, pdk=SWEEP)
+    stage_dir = _stage_dir(tmp_path)
+    stage_dir.mkdir(parents=True)
+    sibling = {
+        "gcd__tile.timing.lib": "library",
+        f"gcd__tile__{CORNERS[0]}.lib": "library",
+        "gcd__tile.timing_models.json": f'["gcd__tile__{CORNERS[0]}.lib"]',
+    }
+    for name, text in sibling.items():
+        (stage_dir / name).write_text(text)
+
+    run_place_and_route(request_path)
+    _write_request(tmp_path / "request.json", _base_request(pdk=SWEEP))
+    run_place_and_route(request_path)
+
+    assert {name: (stage_dir / name).read_text() for name in sibling} == sibling
+    assert not list(stage_dir.glob("gcd__ss_*.lib"))
+    assert not (stage_dir / "gcd.timing_models.json").exists()
+
+
+def test_resume_never_certifies_an_earlier_runs_model(tmp_path, monkeypatch):
+    """``--resume`` skips the route-stage cleanup, so a session that reports
+    success without writing must not find the previous file in its place."""
+    request_path, _calls = _setup(
+        tmp_path, monkeypatch, macro_views=True, post_route_spef=True, pdk=SWEEP
+    )
+    run_place_and_route(request_path)
+    stale = _stage_dir(tmp_path) / f"gcd__{SWEPT[0]}.lib"
+    stale.write_text(stale.read_text().replace("0.28301", "8.00000"))
+    _stub_view_writers(monkeypatch, omit="write_timing_model")
+
+    with pytest.raises(place_and_route.PlaceAndRouteError, match="wrote no file"):
+        run_place_and_route(request_path, resume=True)
+
+    assert not stale.exists()
+
+
+def test_a_corner_the_writer_accepts_is_one_check_can_read(tmp_path, monkeypatch):
+    request_path, _calls = _setup(
+        tmp_path,
+        monkeypatch,
+        macro_views=True,
+        pdk={**SWEEP, "sweep_corners": [CORNERS[0], "_cold"]},
+    )
+    report = run_place_and_route(request_path)
+    assert (_stage_dir(tmp_path) / "gcd___cold.lib").exists()
+
+    result = check_place_and_route_report(_commit(tmp_path, report), request_path)
+
+    assert result["status"] == "match", _drifted(result)
 
 
 def test_rerouting_removes_a_model_for_a_corner_no_longer_swept(tmp_path, monkeypatch):
@@ -284,22 +361,21 @@ def test_check_reports_a_delay_only_output_arc(tmp_path):
     assert "rise_transition missing" in verdict["findings"][0]["message"]
 
 
-def test_corner_lib_paths_match_the_top_and_separator_only(tmp_path):
-
-    for name in (
-        "gcd__tt.lib",
-        "gcd__ss_100C_1v60.lib",
-        "gcd.timing.lib",
-        "other__x.lib",
-        "gcd___x.lib",
-    ):
+def test_corner_lib_paths_are_the_ones_the_design_recorded(tmp_path):
+    names = ["gcd__tt.lib", "gcd___x.lib", "gcd__tile__tt.lib", "other__x.lib"]
+    for name in names:
         (tmp_path / name).write_text("")
-    (tmp_path / "gcd__sub").mkdir()
-    (tmp_path / "gcd__sub" / "gcd__deep.lib").write_text("")
+    assert corner_lib_paths(str(tmp_path), "gcd") == []  # no record owns nothing
+
+    # A record cannot name anything outside the design's own `<top>__*.lib`.
+    (tmp_path / "gcd.timing_models.json").write_text(
+        json.dumps(
+            ["gcd__tt.lib", "gcd___x.lib", "gcd__gone.lib", "other__x.lib", "../x", 1]
+        )
+    )
 
     assert [os.path.basename(p) for p in corner_lib_paths(str(tmp_path), "gcd")] == [
         "gcd___x.lib",
-        "gcd__ss_100C_1v60.lib",
         "gcd__tt.lib",
     ]
 

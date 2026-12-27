@@ -1447,7 +1447,8 @@ def _run_single_corner(
     warnings.extend(split_cuts_warnings)
     warnings.extend(deck_warnings(cell_library, power, power_info))
     warnings.extend(well_overlap_warnings(well_overlap_info))  # issue #10203
-    warnings.extend(views.warnings(spef_sta, timing_models))
+    lib_model = views.run_corner_model(target_stage)
+    warnings.extend(views.warnings(spef_sta, timing_models, lib_model))
     warnings.extend([*pin_access, *tap_gap, *_route_overflow.probe_warnings(stages)])
     # Additive producer (issue #7411): one entry when any stage's Liberty read
     # discarded a timing model (STA-1253/STA-1311); a clean deck adds nothing.
@@ -1606,7 +1607,7 @@ def _run_single_corner(
         # The as-built LVS reference includes CTS and route-stage repairs (#996).
         "verilog_path": verilog_path,
         # Additive key (issues #11141, #11290), present only with `request.macro_views`.
-        **views.response_fields(target_stage, corner, timing_models),
+        **views.response_fields(target_stage, corner, timing_models, lib_model),
         # Additive field (issue #948): `null` unless `post_route_spef` was `true` *and*
         # `stage_reached` is `"route"` -- the real-parasitics A/B counterpart to the
         # top-level timing fields; opt-in: `sdf_path` (#1002), `sdf_time_unit` (#8332).

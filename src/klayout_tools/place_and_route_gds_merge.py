@@ -16,6 +16,7 @@ from ._c_stdout import native_stdout_to_stderr, read_layout
 from ._layout import write_layout
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_def_syntax import _reject_def_empty_statements
+from .place_and_route_gds_cells import resolve_shared_cells
 from .place_and_route_m4_grid import repair_m4_grid
 from .place_and_route_merge_checks import (
     check_die_area_bounds,
@@ -41,7 +42,12 @@ from .place_and_route_via_pad import trim_via_pads
 
 
 def _merge_gds_view(
-    kdb: Any, main_layout: Any, gds_path: str, *, skip_populated: bool = False
+    kdb: Any,
+    main_layout: Any,
+    gds_path: str,
+    *,
+    provides: frozenset[str] | None = None,
+    sources: dict[str, str] | None = None,
 ) -> None:
     """Merge a GDS view (the standard-cell library GDS, or a macro's own
     declared ``gds``) into ``main_layout``, preserving ``main_layout``'s own
@@ -65,22 +71,26 @@ def _merge_gds_view(
 
     A Magic view is refused (issue #10749) through the shared guarded reader.
 
-    With ``skip_populated``, a cell the view shares with ``main_layout``
-    that already carries geometry or instances there is emptied in the
-    scratch copy first, so the read adds nothing to it: the earlier view's
-    definition stands and the instances reaching it from this view are kept.
-    The standard-cell view needs neither (it is read first); a macro view
-    does (issue #11290) -- a routed block used as a hard macro carries the
-    library masters it placed, and ``Layout.read`` would otherwise lay a
-    second copy of each onto the library's own.
+    ``provides`` marks a macro view (the standard-cell view, read first,
+    passes none): its cells are first settled against those the stream
+    already defines (:func:`~klayout_tools.place_and_route_gds_cells.
+    resolve_shared_cells`, issue #11290), so ``Layout.read`` never lays one
+    definition over another.
     """
     scratch = kdb.Layout()
     read_layout(scratch, gds_path)
     if scratch.dbu != main_layout.dbu:
         scratch.transform(kdb.ICplxTrans(scratch.dbu / main_layout.dbu))
         scratch.dbu = main_layout.dbu
-    if skip_populated:
-        _drop_populated(main_layout, scratch)
+    if provides is not None:
+        resolve_shared_cells(
+            kdb,
+            main_layout,
+            scratch,
+            gds_path=gds_path,
+            provides=provides,
+            sources={} if sources is None else sources,
+        )
 
     # Temp-file round trip rather than ``Layout.write_bytes``/``read_bytes``:
     # the in-memory byte API is 0.30-only (issue #5768).
@@ -89,24 +99,6 @@ def _merge_gds_view(
         write_layout(scratch, scratch_path, PlaceAndRouteError)
         with native_stdout_to_stderr():
             main_layout.read(scratch_path, kdb.LoadLayoutOptions())
-
-
-def _drop_populated(main_layout: Any, scratch: Any) -> None:
-    """Empty every ``scratch`` cell whose name ``main_layout`` already holds
-    with shapes or child instances. The empty cells a DEF/LEF read leaves for
-    masters are not populated, so a macro view still fills its own master's
-    placeholder."""
-    populated = {
-        cell.name
-        for cell in main_layout.each_cell()
-        if cell.child_instances()
-        or any(cell.shapes(index).size() for index in main_layout.layer_indexes())
-    }
-    for cell in scratch.each_cell():
-        if cell.name in populated:
-            for index in scratch.layer_indexes():
-                cell.shapes(index).clear()
-            cell.clear_insts()
 
 
 def _merge_library_views(
@@ -126,9 +118,9 @@ def _merge_library_views(
     # placement piles its geometry into the shared master again each time
     # (issue #9682). Key on the canonical path so a relative, absolute or
     # symlinked spelling of one file counts once; the first declaration's own
-    # path is the one imported, and views stay in declaration order. Each
-    # view leaves alone the cells an earlier view already populated.
+    # path is the one imported, and views stay in declaration order.
     imported: set[str] = set()
+    sources: dict[str, str] = {}
     for macro in macros:
         gds = macro["gds"]
         if gds is None:
@@ -137,7 +129,14 @@ def _merge_library_views(
         if canonical in imported:
             continue
         imported.add(canonical)
-        merge_view(gds, "macro", skip_populated=True)
+        provides = frozenset(
+            other["cell_name"]
+            for other in macros
+            if other.get("cell_name")
+            and other["gds"] is not None
+            and os.path.realpath(other["gds"]) == canonical
+        )
+        merge_view(gds, "macro", provides=provides, sources=sources)
 
 
 def _output_dbu_factor(current_dbu_um: float, output_dbu_um: float | None) -> int:

@@ -78,7 +78,7 @@ def test_field_only_appends_two_route_lines(tmp_path, monkeypatch):
         # After the checkpoint, so neither command can perturb it or a report.
         assert lines[-3].startswith("write_db ")
         assert lines[-2].startswith("write_abstract_lef ")
-        assert lines[-1].startswith("write_timing_model -library_name gcd ")
+        assert lines[-1].startswith("write_timing_model -library_name gcd.timing ")
         assert "-cell_name gcd " in lines[-1]
 
 
@@ -92,7 +92,12 @@ def test_report_lists_both_views(tmp_path, monkeypatch):
     assert report["macro_views"] == {
         "cell_name": "gcd",
         "lef": {"path": str(lef), "content_hash": _sha(lef)},
-        "lib": {"path": str(lib), "content_hash": _sha(lib)},
+        # Checked like every other model, under a library named for its file.
+        "lib": {
+            "path": str(lib),
+            "content_hash": _sha(lib),
+            "liberty_check": {"status": "pass", "finding_count": 0, "findings": []},
+        },
         "liberty_corner": CORNERS[0],
         "parasitics_source": "global_routing_estimate",
         # Issue #11290: the install ships one corner, so one model, and it is

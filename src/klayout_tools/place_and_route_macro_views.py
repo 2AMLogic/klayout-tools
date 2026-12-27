@@ -15,7 +15,10 @@ the cell after ``hdl_toplevel``:
   covers, each from its own single-corner session
   (:mod:`klayout_tools.place_and_route_macro_models`). The file stem is the
   ``library`` it declares, so ``klt liberty check`` accepts it; together they
-  are the ``{corner: path}`` map a parent's ``macros[].lib`` takes.
+  are the ``{corner: path}`` map a parent's ``macros[].lib`` takes;
+- ``<hdl_toplevel>.timing_models.json``, naming the per-corner models this
+  design wrote there. Only those are ever removed or published: another
+  design's name may start with ``<hdl_toplevel>__``.
 
 This module is the plan (which session writes what, where), the finishing of
 each written file, its check against the abstract LEF, and the report /
@@ -23,13 +26,11 @@ each written file, its check against the abstract LEF, and the report /
 ``docs/cli/place-and-route.md``.
 
 Without the field nothing here adds a script line or a response key.
-
-Without the field nothing here adds a script line or a response key.
 """
 
 from __future__ import annotations
 
-import glob
+import json
 import os
 import re
 from collections.abc import Mapping
@@ -41,23 +42,19 @@ from ._tcl import tcl_literal
 from .lef_header import read_lef_header
 from .liberty_parse import LibertyParseError, parse_liberty_text
 from .place_and_route_base import PlaceAndRouteError
+from .place_and_route_macro_files import (
+    CORNER_LIB_SEPARATOR,
+    corner_lib_path,
+    corner_lib_paths,
+    corner_record_path,
+    is_corner_name,
+    view_paths,
+)
 from .place_and_route_macro_lib import delay_only_output_arc_findings
 
 #: ``macro_views.parasitics_source`` values.
 PARASITICS_SPEF = "post_route_spef"
 PARASITICS_ESTIMATE = "global_routing_estimate"
-
-#: View key (as in the response and ``request.macros[]``) -> file name suffix.
-_SUFFIXES = {"lef": ".abstract.lef", "lib": ".timing.lib"}
-
-#: Between ``hdl_toplevel`` and the corner in a per-corner model's file name.
-#: The sky130 convention (``sky130_fd_sc_hd__tt_025C_1v80.lib``), and what
-#: keeps such a name apart from the ``<hdl_toplevel>.<suffix>`` views.
-CORNER_LIB_SEPARATOR = "__"
-
-#: A corner name as the shipped decks spell it, so a committed report's
-#: ``timing_models[].corner`` can only name a file in the run's own directory.
-_CORNER_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]*\Z")
 
 #: Header text that varies from run to run, removed before a view is hashed:
 #: without this a re-run of an unchanged block would report drift.
@@ -85,29 +82,6 @@ def validate_macro_views(value: Any) -> bool:
     if not isinstance(value, bool):
         raise PlaceAndRouteError("request.macro_views must be a boolean")
     return value
-
-
-def view_paths(directory: str, hdl_toplevel: str) -> dict[str, str]:
-    """Where a run writing into ``directory`` puts each view."""
-    return {
-        key: os.path.join(directory, f"{hdl_toplevel}{suffix}")
-        for key, suffix in _SUFFIXES.items()
-    }
-
-
-def corner_lib_path(directory: str, hdl_toplevel: str, corner: str) -> str:
-    """Where the timing model characterised at ``corner`` is written."""
-    return os.path.join(directory, f"{hdl_toplevel}{CORNER_LIB_SEPARATOR}{corner}.lib")
-
-
-def corner_lib_paths(directory: str, hdl_toplevel: str) -> list[str]:
-    """Every per-corner timing model under ``directory``, sorted -- this
-    run's and whatever corners an earlier run swept."""
-    pattern = os.path.join(
-        glob.escape(directory),
-        f"{glob.escape(hdl_toplevel)}{CORNER_LIB_SEPARATOR}*.lib",
-    )
-    return sorted(glob.glob(pattern))
 
 
 def _discard(path: str) -> None:
@@ -230,22 +204,29 @@ def check_timing_model(path: str, lef_path: str) -> dict[str, Any]:
     }
 
 
-def check_warnings(timing_models: list[dict[str, Any]]) -> list[str]:
-    """One ``warnings[]`` entry per emitted model whose check found something.
-    The run still succeeds -- OpenROAD reads its own output -- but the
-    verdict must not sit unnoticed in ``timing_models[]``."""
-    return [
-        "macro_views: the timing model written for corner "
-        f"'{model['corner']}' has {model['liberty_check']['finding_count']} "
-        "finding(s) against the abstract LEF: "
-        + "; ".join(
-            f"{found['code']}: {found['message']}"
-            for found in model["liberty_check"]["findings"]
+def check_warnings(models: list[dict[str, Any]]) -> list[str]:
+    """One ``warnings[]`` entry per emitted model whose check found something;
+    a model without a ``corner`` is ``macro_views.lib``. The run still
+    succeeds -- OpenROAD reads its own output -- but the verdict must not sit
+    unnoticed in the report."""
+    warnings = []
+    for model in models:
+        check = model["liberty_check"]
+        if check["status"] == "pass":
+            continue
+        corner = model.get("corner")
+        which, where = (
+            (f"for corner '{corner}'", "timing_models[]")
+            if corner is not None
+            else ("at pdk.corner", "lib")
         )
-        + ". See macro_views.timing_models[].liberty_check."
-        for model in timing_models
-        if model["liberty_check"]["status"] != "pass"
-    ]
+        found = "; ".join(f"{f['code']}: {f['message']}" for f in check["findings"])
+        warnings.append(
+            f"macro_views: the timing model written {which} has "
+            f"{check['finding_count']} finding(s) against the abstract LEF: "
+            f"{found}. See macro_views.{where}.liberty_check."
+        )
+    return warnings
 
 
 class MacroViews(NamedTuple):
@@ -267,9 +248,11 @@ class MacroViews(NamedTuple):
         )
 
     def _timing_model_line(self) -> str:
-        name = self.hdl_toplevel
+        # The library is the file stem (``<top>.timing``), as `klt liberty
+        # check` requires; the cell stays ``<top>``.
+        path = view_paths(self.output_dir, self.hdl_toplevel)["lib"]
         return self._write_timing_model(
-            name, view_paths(self.output_dir, self.hdl_toplevel)["lib"]
+            os.path.splitext(os.path.basename(path))[0], path
         )
 
     def corner_library_name(self, corner: str) -> str:
@@ -319,17 +302,65 @@ class MacroViews(NamedTuple):
         That includes a per-corner model for a corner this run does not
         sweep."""
         if stage == "route":
-            stale = [
-                *view_paths(self.output_dir, self.hdl_toplevel).values(),
-                *corner_lib_paths(self.output_dir, self.hdl_toplevel),
-            ]
-            for path in stale:
+            for path in view_paths(self.output_dir, self.hdl_toplevel).values():
                 _discard(path)
+            self._discard_corner_models()
+
+    def _discard_corner_models(self) -> None:
+        for path in corner_lib_paths(self.output_dir, self.hdl_toplevel):
+            _discard(path)
+        _discard(corner_record_path(self.output_dir, self.hdl_toplevel))
+
+    def claim_corner_models(self) -> None:
+        """Before the per-corner sessions run: remove every model this design
+        wrote earlier and whatever sits at a path about to be written, so a
+        model found afterwards is this invocation's (``--resume`` skips
+        :meth:`discard_stale`), then record the new ones as this design's."""
+        paths = []
+        for corner in self.corners:
+            if not is_corner_name(corner["name"]):
+                raise PlaceAndRouteError(
+                    f"request.macro_views: corner name '{corner['name']}' cannot "
+                    "be part of a timing model's file name"
+                )
+            paths.append(
+                corner_lib_path(self.output_dir, self.hdl_toplevel, corner["name"])
+            )
+        self._discard_corner_models()
+        if not paths:
+            return
+        for path in paths:
+            _discard(path)
+        record = corner_record_path(self.output_dir, self.hdl_toplevel)
+        try:
+            with open(record, "w", encoding="utf-8") as handle:
+                json.dump([os.path.basename(path) for path in paths], handle)
+        except OSError as exc:
+            raise PlaceAndRouteError(
+                f"request.macro_views: could not write '{record}': {exc}"
+            ) from exc
+
+    def run_corner_model(self, target_stage: str) -> dict[str, Any] | None:
+        """``macro_views.lib``: the ``pdk.corner`` model, finished and checked
+        like the per-corner ones; ``None`` unless the views were requested and
+        ``route`` was reached."""
+        if not self.requested or target_stage != "route":
+            return None
+        paths = view_paths(self.output_dir, self.hdl_toplevel)
+        require_view(paths["lef"])
+        require_view(paths["lib"])
+        finalize_timing_model(paths["lib"], paths["lef"], self.hdl_toplevel)
+        return {
+            "path": paths["lib"],
+            "content_hash": content_hash(paths["lib"]),
+            "liberty_check": check_timing_model(paths["lib"], paths["lef"]),
+        }
 
     def warnings(
         self,
         spef_sta: Mapping[str, Any] | None,
         timing_models: list[dict[str, Any]] | None = None,
+        run_corner: dict[str, Any] | None = None,
     ) -> list[str]:
         """``warnings[]`` entries: incomplete SPEF annotation behind the
         models, and each model that failed its check."""
@@ -340,13 +371,15 @@ class MacroViews(NamedTuple):
             "sessions with incomplete annotation, so they are not complete "
             "post-route measurements; see spef_sta.annotation_warning."
         ] * bool(spef_sta and not spef_sta["annotation_complete"])
-        return [*incomplete, *check_warnings(timing_models or [])]
+        models = [run_corner] if run_corner else []
+        return [*incomplete, *check_warnings([*models, *(timing_models or [])])]
 
     def response_fields(
         self,
         target_stage: str,
         liberty_corner: str,
         timing_models: list[dict[str, Any]] | None = None,
+        run_corner: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """The additive ``macro_views`` response key: absent when the views
         were not requested, ``null`` when ``route`` was not reached."""
@@ -354,15 +387,14 @@ class MacroViews(NamedTuple):
             return {}
         if target_stage != "route":
             return {"macro_views": None}
-        block: dict[str, Any] = {"cell_name": self.hdl_toplevel}
+        assert run_corner is not None  # `run_corner_model` at "route"
         lef_path = view_paths(self.output_dir, self.hdl_toplevel)["lef"]
-        for key, path in view_paths(self.output_dir, self.hdl_toplevel).items():
-            require_view(path)
-            if key == "lib":
-                finalize_timing_model(path, lef_path, self.hdl_toplevel)
-            else:
-                _strip_run_dependent_text(path, key)
-            block[key] = {"path": path, "content_hash": content_hash(path)}
+        _strip_run_dependent_text(lef_path, "lef")
+        block: dict[str, Any] = {
+            "cell_name": self.hdl_toplevel,
+            "lef": {"path": lef_path, "content_hash": content_hash(lef_path)},
+            "lib": run_corner,
+        }
         block["liberty_corner"] = liberty_corner
         block["parasitics_source"] = (
             PARASITICS_SPEF if self.post_route_spef else PARASITICS_ESTIMATE
@@ -408,7 +440,7 @@ def check_entries(
         # A corner that is not a plain name cannot be turned into a path.
         model_path: str | None = (
             corner_lib_path(unit_dir, hdl_toplevel, corner)
-            if isinstance(corner, str) and _CORNER_NAME_RE.match(corner)
+            if is_corner_name(corner)
             else None
         )
         entry = hash_check(

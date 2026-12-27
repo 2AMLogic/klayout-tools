@@ -1,14 +1,15 @@
-"""Live (real OpenROAD + real sky130A) two-level composition (issue #11290).
+"""Live (real OpenROAD + real sky130A) hierarchical composition (issue #11290).
 
-One small block is hardened once -- routed, its SPEF extracted, and a
-Liberty timing model written per swept corner -- and the result is stamped
+A leaf block is hardened; a child places it as a hard macro beside logic of
+its own and is hardened in turn -- routed, its SPEF extracted, and a Liberty
+timing model written per swept corner; and that one child layout is stamped
 twice into a parent through ``request.macros[]``: the one ``gds``, the one
 abstract LEF, and the per-corner ``lib`` map the child's report hands over.
-The parent sweeps the same two corners and merges its DEF with the child's
-GDS twice. Checked on the real engine: every model passes ``klt liberty
-check`` against the LEF, the parent times both corners, its GDS holds the
-child master once with two instances, and the standard cells the child's
-GDS carries are not laid over the library's own copies.
+Checked on the real engine: every model passes ``klt liberty check`` against
+the LEF and its tables differ between corners, the child's LEF carries
+obstructions, the parent times both corners, its GDS holds each hardened
+master once, and no library cell the child's GDS carries is laid over, or
+split from, the library's own copy.
 
 Gated like the other real-toolchain tests: ``_LIVE_ONLY`` skips without a
 live ``openroad`` and a ``PDK_ROOT`` sky130A install, and registers the test
@@ -17,6 +18,7 @@ in the ``post-route-sta-live`` CI lane (``-m live_openroad``).
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import klayout.db as kdb
@@ -38,7 +40,7 @@ pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 _CORNERS = ["tt_025C_1v80", "ss_100C_1v60"]
 _CELL = "sky130_fd_sc_hd"
 
-_CHILD = """\
+_LEAF = """\
 module ctr8 (
     input  wire       clk,
     input  wire       rst_n,
@@ -56,18 +58,38 @@ module ctr8 (
 endmodule
 """
 
+_CHILD = """\
+module wrap8 (
+    input  wire       clk,
+    input  wire       rst_n,
+    input  wire       en,
+    output reg  [7:0] q,
+    output wire       zero
+);
+    wire [7:0] count;
+    ctr8 u_core (.clk(clk), .rst_n(rst_n), .en(en), .q(count), .zero(zero));
+    always @(posedge clk) q <= count ^ {8{en}};
+endmodule
+"""
+
 _PARENT = """\
-module ctr2 (
+module top2 (
     input  wire       clk,
     input  wire       rst_n,
     input  wire       start,
-    output wire [7:0] q0,
-    output wire [7:0] q1,
+    output reg  [7:0] q0,
+    output reg  [7:0] q1,
     output wire       done
 );
     wire zero0;
-    ctr8 u_lo (.clk(clk), .rst_n(rst_n), .en(start), .q(q0), .zero(zero0));
-    ctr8 u_hi (.clk(clk), .rst_n(rst_n), .en(zero0 & start), .q(q1), .zero(done));
+    wire [7:0] d0, d1;
+    wrap8 u_lo (.clk(clk), .rst_n(rst_n), .en(start), .q(d0), .zero(zero0));
+    wrap8 u_hi (.clk(clk), .rst_n(rst_n), .en(zero0 & start), .q(d1), .zero(done));
+    // Logic of the parent's own: global placement diverges on a single gate.
+    always @(posedge clk) begin
+        q0 <= d0 ^ {8{start}};
+        q1 <= d1 ^ d0;
+    end
 endmodule
 """
 
@@ -75,7 +97,8 @@ endmodule
 def _synthesize(work: Path, name: str, **request: object) -> str:
     """``klt synthesize`` ``<name>.v`` in ``work``; the mapped netlist path."""
     rtl = work / f"{name}.v"
-    rtl.write_text({"ctr8": _CHILD, "ctr2": _PARENT}[name], encoding="utf-8")
+    sources = {"ctr8": _LEAF, "wrap8": _CHILD, "top2": _PARENT}
+    rtl.write_text(sources[name], encoding="utf-8")
     synth_request = _write_request(
         work / f"{name}_synth.json",
         {
@@ -103,6 +126,65 @@ def _shapes(layout: kdb.Layout, cell: kdb.Cell) -> int:
     return sum(cell.shapes(index).size() for index in layout.layer_indexes())
 
 
+def _harden(work: Path, name: str, **request: object) -> dict:
+    """One routed block with its SPEF and per-corner views."""
+    netlist = _synthesize(
+        work,
+        name,
+        **(
+            {"macros": [_blackbox(macro) for macro in request["macros"]]}
+            if "macros" in request
+            else {}
+        ),
+    )
+    report = run_place_and_route(
+        _write_request(
+            work / f"{name}_pnr.json",
+            _base_request(
+                netlist=netlist,
+                hdl_toplevel=name,
+                pdk=_pdk(),
+                macro_views=True,
+                post_route_spef=True,
+                **request,
+            ),
+        )
+    )
+    assert report["status"] == "ok", report["warnings"]
+    complete = report["spef_sta"]["annotation_complete"]
+    # Extraction over an embedded macro can leave a net on one of its pins
+    # unannotated. That is never silent: the report must say the models were
+    # not written from a fully annotated session.
+    assert complete or "macros" in request
+    assert complete != any("incomplete annotation" in w for w in report["warnings"])
+    assert not [w for w in report["warnings"] if "finding(s)" in w]
+    return report
+
+
+def _blackbox(macro: dict) -> dict:
+    return {key: macro[key] for key in ("lef", "lib", "gds")}
+
+
+def _as_macro(report: dict) -> dict:
+    """A hardened block's views as a ``macros[]`` entry, less its placement."""
+    views = report["macro_views"]
+    return {
+        "lef": views["lef"]["path"],
+        "gds": report["gds_path"],
+        "lib": {m["corner"]: m["lib"]["path"] for m in views["timing_models"]},
+        "halo": 2,
+    }
+
+
+def _floorplan(width: float, height: float) -> dict:
+    return {
+        "method": "explicit",
+        "die_area_um": [0, 0, width, height],
+        "core_area_um": [2, 2, width - 2, height - 2],
+        "site": "unithd",
+    }
+
+
 @_LIVE_ONLY
 @pytest.mark.skipif(
     _REAL_SKY130_PNR_VARIANT is None,
@@ -115,65 +197,47 @@ def test_child_timing_models_stamp_twice_into_a_multicorner_parent(
     root, variant = _REAL_SKY130_PNR_VARIANT
     monkeypatch.setenv("PDK_ROOT", root)
     monkeypatch.setenv("PDK", variant)
-    work = tmp_path / "child"
+    work = tmp_path / "work"
     work.mkdir()
 
-    # The child: one routed layout, one SPEF, one timing model per corner.
-    child = run_place_and_route(
-        _write_request(
-            work / "pnr.json",
-            _base_request(
-                netlist=_synthesize(work, "ctr8"),
-                hdl_toplevel="ctr8",
-                pdk=_pdk(),
-                macro_views=True,
-                post_route_spef=True,
-            ),
-        )
+    leaf = _harden(work, "ctr8")
+    inner = _macro_size(leaf["macro_views"]["lef"]["path"])
+    # The child: its own logic beside the leaf, hardened the same way.
+    child = _harden(
+        work,
+        "wrap8",
+        floorplan=_floorplan(inner + 40, inner + 14),
+        macros=[{**_as_macro(leaf), "instance": "u_core", "x_um": 5, "y_um": 5}],
     )
-    assert child["status"] == "ok", child["warnings"]
-    assert child["spef_sta"]["annotation_complete"]
     views = child["macro_views"]
     assert [model["corner"] for model in views["timing_models"]] == sorted(_CORNERS)
     assert {model["parasitics_source"] for model in views["timing_models"]} == {
         "post_route_spef"
     }
-    assert not [w for w in child["warnings"] if w.startswith("macro_views:")]
-    for model in views["timing_models"]:
+    for model in [views["lib"], *(m | m["lib"] for m in views["timing_models"])]:
         assert model["liberty_check"]["status"] == "pass"
-        verdict = check_liberty([model["lib"]["path"]], lef=views["lef"]["path"])
+        verdict = check_liberty([model["path"]], lef=views["lef"]["path"])
         assert verdict["status"] == "pass", verdict["findings"]
-    # The models differ by the Liberty each was built with, nothing else.
-    hashes = {model["lib"]["content_hash"] for model in views["timing_models"]}
-    assert len(hashes) == len(_CORNERS)
+    # Characterised per corner: the delays differ, not only the library names.
+    tables = {
+        tuple(re.findall(r'"([^"]*)"', Path(m["lib"]["path"]).read_text()))
+        for m in views["timing_models"]
+    }
+    assert len(tables) == len(_CORNERS)
+    assert re.search(r"^\s*OBS\b", Path(views["lef"]["path"]).read_text(), re.M)
 
     # The parent: the child's three views, as a `macros[]` entry per instance.
-    lib = {model["corner"]: model["lib"]["path"] for model in views["timing_models"]}
-    macro = {
-        "lef": views["lef"]["path"],
-        "gds": child["gds_path"],
-        "lib": lib,
-        "halo": 2,
-    }
+    macro = _as_macro(child)
     width = _macro_size(views["lef"]["path"])
-    parent_netlist = _synthesize(
-        work,
-        "ctr2",
-        macros=[{key: macro[key] for key in ("lef", "lib", "gds")}],
-    )
+    height = _macro_size(views["lef"]["path"], "height_um")
     parent = run_place_and_route(
         _write_request(
             work / "parent_pnr.json",
             _base_request(
-                netlist=parent_netlist,
-                hdl_toplevel="ctr2",
+                netlist=_synthesize(work, "top2", macros=[_blackbox(macro)]),
+                hdl_toplevel="top2",
                 pdk=_pdk(),
-                floorplan={
-                    "method": "explicit",
-                    "die_area_um": [0, 0, 2 * width + 14, width + 14],
-                    "core_area_um": [2, 2, 2 * width + 12, width + 12],
-                    "site": "unithd",
-                },
+                floorplan=_floorplan(2 * width + 14, height + 40),
                 macros=[
                     {**macro, "instance": "u_lo", "x_um": 5, "y_um": 5},
                     {**macro, "instance": "u_hi", "x_um": width + 9, "y_um": 5},
@@ -186,32 +250,35 @@ def test_child_timing_models_stamp_twice_into_a_multicorner_parent(
     assert [corner["name"] for corner in parent["corners"]] == sorted(_CORNERS)
     assert all(corner["setup_slack_ns"] is not None for corner in parent["corners"])
 
-    # DEF-to-GDS merge: the child master once, placed twice, its leaf
-    # library cells carrying the library's geometry exactly once -- not the
-    # library's and the copy the child's own GDS brought along.
+    # DEF-to-GDS merge: the child master once, placed twice, the leaf once
+    # inside it, and each library cell carrying its geometry exactly once.
     merged = kdb.Layout()
     merged.read(parent["gds_path"])
-    top = merged.cell("ctr2")
-    placed = [inst for inst in top.each_inst() if inst.cell.name == "ctr8"]
+    top = merged.cell("top2")
+    placed = [inst for inst in top.each_inst() if inst.cell.name == "wrap8"]
     assert sorted(str(inst.trans) for inst in placed) == sorted(
         [str(kdb.Trans(5000, 5000)), str(kdb.Trans(round((width + 9) * 1000), 5000))]
     )
+    assert [i.cell.name for i in merged.cell("wrap8").each_inst()].count("ctr8") == 1
     child_gds = kdb.Layout()
     child_gds.read(child["gds_path"])
-    shared = [
-        cell
-        for cell in merged.each_cell()
-        if cell.name.startswith(f"{_CELL}__") and child_gds.cell(cell.name) is not None
+    carried = [
+        cell.name
+        for cell in child_gds.each_cell()
+        if cell.name == "ctr8" or cell.name.startswith(f"{_CELL}__")
     ]
-    assert shared
-    for cell in shared:
-        assert _shapes(merged, cell) == _shapes(child_gds, child_gds.cell(cell.name))
+    assert carried
+    for name in carried:
+        assert merged.cell(f"{name}$1") is None, name
+        assert _shapes(merged, merged.cell(name)) == _shapes(
+            child_gds, child_gds.cell(name)
+        )
 
 
-def _macro_size(lef_path: str) -> float:
-    """The abstract LEF's ``SIZE``, square blocks only: width in micrometres."""
+def _macro_size(lef_path: str, side: str = "width_um") -> float:
+    """One side of the abstract LEF's ``SIZE``, in micrometres."""
     from klayout_tools.lef_header import read_lef_header
 
     macro = read_lef_header(lef_path)["macros"][0]
-    assert macro["width_um"] is not None
-    return float(macro["width_um"])
+    assert macro[side] is not None
+    return float(macro[side])

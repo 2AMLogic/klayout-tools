@@ -13,7 +13,12 @@ from collections.abc import Sequence
 from typing import Any
 
 from .place_and_route_base import STAGE_ORDER, PdnCoreFitError, PlaceAndRouteError
-from .place_and_route_macro_views import corner_lib_path, corner_lib_paths, view_paths
+from .place_and_route_macro_views import (
+    corner_lib_path,
+    corner_lib_paths,
+    corner_record_path,
+    view_paths,
+)
 
 #: Per-trial directories live under ``<stage root>/trials/<trial name>/``.
 TRIALS_DIRNAME = "trials"
@@ -64,7 +69,9 @@ def clear_previous_run(
             REPORT_FILENAME,
             *(f"{hdl_toplevel}.{suffix}" for suffix in PUBLISHED_SUFFIXES),
         )
-    ] + corner_lib_paths(stage_root, hdl_toplevel)
+    ]
+    files += corner_lib_paths(stage_root, hdl_toplevel)
+    files.append(corner_record_path(stage_root, hdl_toplevel))
     doomed = {os.path.realpath(path) for path in files}
     prefix = os.path.realpath(trials) + os.sep
     for path in map(os.path.realpath, inputs):
@@ -99,7 +106,9 @@ def artifact_paths(
         source = os.path.join(trial_output_dir, name)
         if os.path.isfile(source):
             paths[suffix] = (source, os.path.join(stage_root, name))
-    for source in corner_lib_paths(trial_output_dir, hdl_toplevel):
+    record = corner_record_path(trial_output_dir, hdl_toplevel)
+    records = [record] if os.path.isfile(record) else []
+    for source in [*corner_lib_paths(trial_output_dir, hdl_toplevel), *records]:
         name = os.path.basename(source)
         paths[name] = (source, os.path.join(stage_root, name))
     return paths
