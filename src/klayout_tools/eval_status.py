@@ -18,9 +18,8 @@ adapters alone:
   :func:`evaluate_metrics` -- which reach a check's report only through the
   :data:`RunCheck` callback ``eval.py`` hands them.
 
-The module's sole internal dependency is :func:`klayout_tools.drc.drc_exit_code`,
-already covered by the ``eval -> drc`` group edge in ``import-boundaries.json``,
-so ``eval -> eval_status -> drc`` is acyclic.
+The module uses :func:`klayout_tools.drc.drc_exit_code` and the place-and-route
+LEF rule identity through existing group edges in ``import-boundaries.json``.
 
 **These outputs are the JSON contract** (``docs/cli/eval.md``): every
 ``gates[]`` entry's ``check``/``name``/``status``/``exit_code``/``count``, the
@@ -36,6 +35,7 @@ from collections.abc import Callable
 from typing import Any
 
 from .drc import drc_exit_code
+from .place_and_route_lef_warnings import lef_rule_id
 
 #: ``run_check(check, raw_args, label)`` -- ``eval.py``'s per-run check runner
 #: (``_run_cached_check``): validates ``check`` against ``_INVOKE_FNS``,
@@ -195,12 +195,11 @@ def skipped_lef_rules(report: dict[str, Any]) -> list[dict[str, Any]]:
     """The technology-LEF rules a `klt place-and-route` report discloses as
     skipped, each listed once; a `pdk.rebuild_corners` report's are collected
     from its `corner_runs[]`."""
-    rules: list[dict[str, Any]] = []
+    rules: dict[str, dict[str, Any]] = {}
     for run in (report, *report.get("corner_runs", ())):
         for rule in run.get("lef_rule_coverage", {}).get("skipped_rules", ()):
-            if rule not in rules:
-                rules.append(rule)
-    return rules
+            rules.setdefault(lef_rule_id(rule), rule)
+    return list(rules.values())
 
 
 # Excludes "layout-metrics"/"synthesize": no "ran but found a problem" outcome

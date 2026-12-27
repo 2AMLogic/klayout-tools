@@ -155,10 +155,31 @@ def test_clean_run_gate_has_no_skipped_rules_field(tmp_path, monkeypatch):
 
 def test_rebuild_corners_gate_collects_each_skipped_rule_once(tmp_path, monkeypatch):
     corners = {"status": "ok_partial", "worst_slack_ns": 0.4}
-    corners["corner_runs"] = [dict(_PARTIAL, corner="tt"), dict(_PARTIAL, corner="ss")]
+    respaced = dict(_SKIPPED[0], message=_SKIPPED[0]["message"].replace(':"', ': "'))
+    other_coverage = dict(_PARTIAL["lef_rule_coverage"], skipped_rules=[respaced])
+    corners["corner_runs"] = [
+        dict(_PARTIAL, corner="tt"),
+        dict(_PARTIAL, corner="ss", lef_rule_coverage=other_coverage),
+    ]
     report, _ = _run(tmp_path, monkeypatch, corners, [_gate()])
     assert report["valid"] is True
     assert report["gates"][0]["skipped_rules"] == _SKIPPED
+
+
+def test_eval_text_discloses_an_unknown_layer(tmp_path, monkeypatch, capsys):
+    coverage = lef_rule_coverage(
+        [{"name": "floorplan"}],
+        lef_rule_skip_records(
+            "[WARNING ODB-0281] parse mismatch in layer property LEF58_Pitch for layer"
+        ),
+    )
+    report = dict(_PARTIAL, lef_rule_coverage=coverage)
+    _run(tmp_path, monkeypatch, report, [_gate()])
+
+    assert main(["eval", str(tmp_path / "descriptor.json")]) == 0
+    assert (
+        "skipped LEF rule: LEF58_Pitch on an unknown layer" in capsys.readouterr().out
+    )
 
 
 def test_status_gate_plus_timing_gate_runs_the_flow_once(tmp_path, monkeypatch):

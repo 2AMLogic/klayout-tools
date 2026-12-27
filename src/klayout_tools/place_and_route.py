@@ -1101,8 +1101,8 @@ def _run_single_corner(
             liberty_warning_lines = _pnr_warnings.liberty_warning_lines_from_resumed(
                 liberty_warning_lines, record["engine_logs"], output_dir
             )
-            lef_rule_skips = _lef_warnings.resumed(
-                lef_rule_skips, stage, record["engine_logs"], output_dir, strict_lef
+            _lef_warnings.collect_stage(
+                lef_rule_skips, record["lef_rule_skips"], stage, strict_lef
             )
             placement_routability = record["placement_routability"]
             resumed_stages.append(stage)
@@ -1159,9 +1159,6 @@ def _run_single_corner(
         # Deduplicate this stage's Liberty warnings across stages (#7411).
         liberty_warning_lines = _pnr_warnings.liberty_warning_lines_after_stage(
             liberty_warning_lines, completed.stdout or "", completed.stderr or ""
-        )
-        lef_rule_skips = _lef_warnings.after_stage(
-            lef_rule_skips, stage, completed, strict_lef
         )
         setup_count, hold_count = (None, None)
         if stage != "floorplan":
@@ -1277,6 +1274,9 @@ def _run_single_corner(
         stages[-1].update(_power_supplies.finish_stage(stage, completed, power))
         checkpoint_path = next_checkpoint
         previous_hash = stage_hash
+        stage_lef_skips = _lef_warnings.lef_rule_skip_records(
+            completed.stdout, completed.stderr
+        )
         _resume.write_commit(
             output_dir,
             hdl_toplevel,
@@ -1288,7 +1288,9 @@ def _run_single_corner(
             stage_entry=stages[-1],
             engine_logs=engine_logs[logs_before:],
             placement_routability=placement_routability,
+            lef_rule_skips=stage_lef_skips,
         )
+        _lef_warnings.collect_stage(lef_rule_skips, stage_lef_skips, stage, strict_lef)
 
     gds_path: str | None = None
     verilog_path: str | None = None

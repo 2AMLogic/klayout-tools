@@ -5,7 +5,7 @@ cannot parse, saying so on stdout/stderr and exiting ``0`` -- so a block
 could be routed without a rule its own LEF states while the response said
 ``status: "ok"``. These tests pin the scan point: both disclosure shapes on
 either stream, at ``WARNING`` and ``INFO`` level; one record per rule however
-many sessions repeat it, including a ``--resume``d stage's retained logs; the
+many sessions repeat it; the
 ``lef_rule_coverage`` block as a valid version 1 block that reads ``partial``
 with a rule and ``full`` without one; ``status`` ``ok_partial``/``ok``/
 ``failed`` as the common rollup's own rows; and the refusal
@@ -27,7 +27,6 @@ from pathlib import Path
 import jsonschema
 import pytest
 
-from helpers.subprocess_fakes import fake_completed
 from klayout_tools import place_and_route_lef_warnings as lef_warnings
 from klayout_tools.coverage import (
     RESULT_FULL,
@@ -130,16 +129,14 @@ def test_records_keep_each_rule_once_across_streams():
         f"{_ODB_0254}\n", "", f"{_ODB_0254}\n{_ODB_0279}\n"
     )
     assert [(r["property"], r["code"]) for r in records] == [
-        ("LEF58_SPACING", "ODB-0254"),
         ("LEF58_MINSTEP", "ODB-0279"),
+        ("LEF58_SPACING", "ODB-0254"),
     ]
 
 
-def test_merge_keeps_the_first_message_of_a_repeated_rule():
+def test_scan_keeps_the_first_message_of_a_repeated_rule():
     respaced = _ODB_0254.replace('metA :"', 'metA : "')
-    records = lef_warnings.merge_lef_rule_skip_records(
-        _records(_ODB_0254), respaced, _ODB_0256
-    )
+    records = lef_warnings.lef_rule_skip_records(_ODB_0254, respaced, _ODB_0256)
     assert [r["message"] for r in records] == [_ODB_0254, _ODB_0256]
 
 
@@ -235,7 +232,7 @@ def test_warning_names_each_rule_or_says_nothing():
     (warning,) = lef_warnings.lef_rule_response_warnings(_records(_ODB_0254))
     assert "1 technology LEF rule " in warning
     assert "metA LEF58_SPACING [ODB-0254]" in warning
-    assert "ok_partial" in warning
+    assert "lef_rule_coverage.skipped_rules" in warning
     both = lef_warnings.lef_rule_warning(_records(_ODB_0254, _ODB_0279))
     assert "2 technology LEF rules" in both
     assert "metA LEF58_MINSTEP [ODB-0279]" in both
@@ -253,24 +250,7 @@ def test_warning_and_refusal_name_a_bounded_number_of_rules():
     assert "and 1 more" in str(refused.value)
 
 
-# --- Stage-loop entry points and the refusal. ---
-
-
-def test_after_stage_collects_and_refuses_only_when_asked():
-    clean = fake_completed(stdout="no rule here\n")
-    records = lef_warnings.after_stage(
-        None, "floorplan", fake_completed(stderr=_ODB_0254), False
-    )
-    assert [r["property"] for r in records] == ["LEF58_SPACING"]
-    assert lef_warnings.after_stage(None, "floorplan", clean, True) == []
-    with pytest.raises(PlaceAndRouteError):
-        lef_warnings.after_stage(
-            None, "floorplan", fake_completed(stdout=_ODB_0254), True
-        )
-    with pytest.raises(PlaceAndRouteError):
-        # a rule an earlier stage disclosed still refuses the later one
-        lef_warnings.after_stage(records, "place", clean, True)
-    assert len(lef_warnings.after_stage(records, "place", clean, False)) == 1
+# --- Strict acceptance. ---
 
 
 def test_refusal_names_each_rule_with_a_code_and_details():
@@ -288,33 +268,6 @@ def test_refusal_names_each_rule_with_a_code_and_details():
         "lef_rule_skips": _records(_ODB_0254),
     }
     assert lef_warnings.refuse_skipped_lef_rules([], stage="floorplan") is None
-
-
-def test_resumed_recovers_retained_logs(tmp_path):
-    """A `--resume`d stage's disclosures survive only in the retained
-    `openroad-logs` -- both streams are read, a missing log contributes
-    nothing, and the strict flag refuses from them."""
-    logs_root = tmp_path / "openroad-logs" / "abc123"
-    logs_root.mkdir(parents=True)
-    (logs_root / "stdout.log").write_text(f"{_ODB_0254}\n", encoding="utf-8")
-    (logs_root / "stderr.log").write_text(f"{_ODB_0279}\n", encoding="utf-8")
-    logs = [{"invocation_id": "abc123"}, {"invocation_id": "gone"}]
-
-    records = lef_warnings.resumed(None, "floorplan", logs, str(tmp_path), False)
-
-    assert sorted(r["property"] for r in records) == [
-        "LEF58_MINSTEP",
-        "LEF58_SPACING",
-    ]
-    assert (
-        lef_warnings.resumed(
-            None, "floorplan", [{"invocation_id": "gone"}], str(tmp_path), False
-        )
-        == []
-    )
-    with pytest.raises(PlaceAndRouteError) as refused:
-        lef_warnings.resumed(None, "floorplan", logs, str(tmp_path), True)
-    assert refused.value.details["stage"] == "floorplan"
 
 
 def test_request_flag_is_a_boolean_defaulting_to_false():

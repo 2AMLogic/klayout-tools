@@ -6,8 +6,8 @@
   while the response said `status: "ok"`. Every response now carries
   `lef_rule_coverage`, a version 1 checked-work block for the `lef_rule_skips`
   scope: each skipped rule is listed once by layer, property and warning code,
-  deduplicated across stages and recovered from the retained `openroad-logs` on
-  `--resume`. When a rule was skipped, `status` is `ok_partial` (exit `0`)
+  deduplicated across stages and recovered from their committed scans on
+  `--resume`. A successful run with a skipped rule returns `ok_partial` (exit `0`)
   and a `warnings` entry names the rules. Successful runs without skips keep
   `ok`. An `ok_partial` route can seed an ERC supply spec, but cannot satisfy
   signoff item 11. The new

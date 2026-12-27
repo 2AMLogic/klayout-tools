@@ -8,7 +8,7 @@ rule once, on either stream, with the metal-density ``coverage`` declaration
 untouched; an unchanged ``ok`` and empty ``warnings`` without a skipped rule;
 exit ``0`` in both formats; ``request.fail_on_skipped_lef_rule`` off by
 default and, when set, the standard error envelope naming the rule after the
-first stage that discloses it; recovery from the retained ``openroad-logs``
+first stage that discloses it; recovery from the committed scan
 on ``--resume``; and the ``pdk.rebuild_corners`` aggregate on the local and
 batch backends.
 """
@@ -207,7 +207,12 @@ def test_fail_on_skipped_lef_rule_refuses_naming_the_rule(tmp_path, monkeypatch)
 
 
 def test_fail_on_skipped_lef_rule_stops_after_the_first_stage(tmp_path, monkeypatch):
-    request_path = _setup_env(tmp_path, monkeypatch, fail_on_skipped_lef_rule=True)
+    request_path = _setup_env(
+        tmp_path,
+        monkeypatch,
+        fail_on_skipped_lef_rule=True,
+        outputs={"dir": "artifacts"},
+    )
     _stub_skipping_pnr(monkeypatch)
     ran = _record_stage_runs(monkeypatch)
 
@@ -215,6 +220,61 @@ def test_fail_on_skipped_lef_rule_stops_after_the_first_stage(tmp_path, monkeypa
         run_place_and_route(request_path)
 
     assert ran == ["floorplan"]
+    commit = tmp_path / "artifacts" / "gcd_floorplan.commit.json"
+    assert json.loads(commit.read_text())["lef_rule_skips"] == _records(_ODB_0254)
+
+
+@pytest.mark.parametrize(
+    ("message", "layer", "property_name", "code"),
+    [
+        (
+            "[WARNING ODB-0255] parse mismatch in layer property LEF58_SPACING "
+            'ENDOFLINE for layer met1 :"SPACING 0.09 ENDOFLINE BROKEN ; "',
+            "met1",
+            "LEF58_SPACING",
+            "ODB-0255",
+        ),
+        (
+            "[WARNING ODB-0355] parse mismatch in layer property LEF58_SPACING "
+            "WRONGDIRECTION for layer met2",
+            "met2",
+            "LEF58_SPACING",
+            "ODB-0355",
+        ),
+        (
+            "[WARNING ODB-0281] parse mismatch in layer property LEF58_Pitch for layer",
+            None,
+            "LEF58_Pitch",
+            "ODB-0281",
+        ),
+    ],
+)
+def test_openroad_parse_mismatches_warn_or_refuse(
+    tmp_path, monkeypatch, message, layer, property_name, code
+):
+    request_path = _setup_env(tmp_path, monkeypatch)
+    _stub_skipping_pnr(monkeypatch, [message])
+
+    report = run_place_and_route(request_path)
+
+    assert report["status"] == "ok_partial"
+    record = {
+        "layer": layer,
+        "property": property_name,
+        "code": code,
+        "kind": "parse_mismatch",
+        "level": "warning",
+        "message": message,
+    }
+    assert report["lef_rule_coverage"]["skipped_rules"] == [record]
+    request = Path(request_path)
+    request.write_text(
+        json.dumps(dict(json.loads(request.read_text()), fail_on_skipped_lef_rule=True))
+    )
+    with pytest.raises(PlaceAndRouteError) as refused:
+        run_place_and_route(request_path)
+    assert refused.value.code == "lef_rule_skipped"
+    assert refused.value.details == {"stage": "floorplan", "lef_rule_skips": [record]}
 
 
 def test_cli_refusal_is_the_standard_error_envelope(tmp_path, monkeypatch, capsys):
@@ -269,7 +329,7 @@ def test_non_boolean_flag_is_a_request_error(tmp_path, monkeypatch):
 # --- `--resume` and `pdk.rebuild_corners`. ---
 
 
-def test_resume_recovers_the_rule_from_retained_logs_once(tmp_path, monkeypatch):
+def test_resume_recovers_the_rule_from_committed_scans_once(tmp_path, monkeypatch):
     request_path = _setup_env(tmp_path, monkeypatch, outputs={"dir": "artifacts"})
     _stub_skipping_pnr(monkeypatch)
     first = run_place_and_route(request_path)
@@ -286,12 +346,15 @@ def test_resume_recovers_the_rule_from_retained_logs_once(tmp_path, monkeypatch)
     assert resumed["lef_rule_coverage"] == first["lef_rule_coverage"]
 
 
-def test_strict_resume_refuses_from_retained_logs_without_rerunning(
-    tmp_path, monkeypatch
-):
+def test_strict_resume_refuses_after_stdout_is_archived(tmp_path, monkeypatch):
     request_path = _setup_env(tmp_path, monkeypatch, outputs={"dir": "artifacts"})
     _stub_skipping_pnr(monkeypatch)
-    assert run_place_and_route(request_path)["status"] == "ok_partial"
+    first = run_place_and_route(request_path)
+    assert first["status"] == "ok_partial"
+    invocation = first["engine_logs"][0]["invocation_id"]
+    logs = tmp_path / "artifacts" / "openroad-logs" / invocation
+    (logs / "stdout.log").rename(logs / "stdout.archived")
+    assert (logs / "stderr.log").is_file()
     request = json.loads(Path(request_path).read_text(encoding="utf-8"))
     request["fail_on_skipped_lef_rule"] = True
     Path(request_path).write_text(json.dumps(request), encoding="utf-8")
@@ -306,6 +369,46 @@ def test_strict_resume_refuses_from_retained_logs_without_rerunning(
         "stage": "floorplan",
         "lef_rule_skips": _records(_ODB_0254),
     }
+
+
+def test_resume_replays_a_legacy_stage_then_reuses_its_clean_scan(
+    tmp_path, monkeypatch
+):
+    request_path = _setup_env(tmp_path, monkeypatch, outputs={"dir": "artifacts"})
+    _stub_skipping_pnr(monkeypatch, [])
+    first = run_place_and_route(request_path)
+    output = tmp_path / "artifacts"
+    commit = output / "gcd_floorplan.commit.json"
+    record = json.loads(commit.read_text())
+    assert record.pop("lef_rule_skips") == []
+    record["schema"] = "klt.place_and_route.stage_commit/1"
+    commit.write_text(json.dumps(record))
+    stdout = (
+        output
+        / "openroad-logs"
+        / first["engine_logs"][0]["invocation_id"]
+        / "stdout.log"
+    )
+    stdout.unlink()
+    ran = _record_stage_runs(monkeypatch)
+
+    replayed = run_place_and_route(request_path, resume=True)
+
+    assert ran == ["floorplan", "place"]
+    assert replayed["resume"]["resumed_stages"] == []
+    assert json.loads(commit.read_text())["lef_rule_skips"] == []
+    stdout = (
+        output
+        / "openroad-logs"
+        / replayed["engine_logs"][0]["invocation_id"]
+        / "stdout.log"
+    )
+    stdout.unlink()
+    ran.clear()
+    resumed = run_place_and_route(request_path, resume=True)
+    assert ran == []
+    assert resumed["resume"]["resumed_stages"] == ["floorplan", "place"]
+    assert resumed["lef_rule_coverage"] == first["lef_rule_coverage"]
 
 
 def _warn_corner(monkeypatch, corner: str, lines: list[str]) -> None:

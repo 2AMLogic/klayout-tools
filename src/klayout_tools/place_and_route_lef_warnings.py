@@ -29,11 +29,8 @@ This module is the single scan point:
 
 - :func:`lef_rule_skip_records` builds one record per skipped rule from a
   session's streams;
-- :func:`merge_lef_rule_skip_records` accumulates them across the stage
-  loop, deduplicated by ``(layer, property, code)``;
-- :func:`after_stage` and :func:`resumed` are the stage loop's two
-  entry points (a live session's output; a ``--resume``d stage's retained
-  ``openroad-logs``), and refuse the run for
+- :func:`collect_stage` takes the scan from a newly committed or resumed
+  stage and refuses the run for
   ``request.fail_on_skipped_lef_rule``, whose request validation
   (:func:`validate_fail_on_skipped_lef_rule`) lives here too;
 - :func:`lef_rule_coverage` builds the response's ``lef_rule_coverage``
@@ -58,11 +55,10 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any, Protocol, TypedDict
+from typing import Any, TypedDict
 
 from .coverage import build_check_coverage, coverage_rollup, rollup_status, work_id
 from .place_and_route_base import PlaceAndRouteError
-from .place_and_route_warnings import engine_log_texts
 
 #: The three ``status`` tokens ``klt place-and-route`` reports, and the two
 #: that exit ``0``. ``ok_partial`` is what :func:`coverage_rollup` maps its
@@ -94,16 +90,16 @@ NAMED_RULE_LIMIT = 5
 
 _LEF_RULE_SKIP_RE = re.compile(
     r"\[(?P<level>WARNING|INFO) (?P<code>ODB-\d+)\] "
-    r"(?:unsupported (?P<unsupported>LEF58_\S+) property"
-    r"|parse mismatch in layer property (?P<mismatch>LEF58_\S+))"
-    r" for layer (?P<layer>\S+)\s*:"
+    r"(?:unsupported (?P<unsupported>LEF58_\w+) property"
+    r"|parse mismatch in layer property (?P<mismatch>LEF58_\w+)(?: \S+)*?)"
+    r" for layer(?:[ \t]+(?P<layer>[^:\s]+))?[ \t]*(?::|$)"
 )
 
 
 class LefRuleSkip(TypedDict):
     """One technology-LEF rule the engine disclosed skipping."""
 
-    layer: str
+    layer: str | None
     property: str
     code: str
     kind: str
@@ -145,26 +141,14 @@ def skipped_lef_rules(records: Iterable[LefRuleSkip]) -> list[LefRuleSkip]:
     return [by_id[identity] for identity in sorted(by_id)]
 
 
-def merge_lef_rule_skip_records(
-    accumulated: Sequence[LefRuleSkip] | None, *streams: str
-) -> list[LefRuleSkip]:
-    """``accumulated`` (a previous return value, or ``None`` to start)
-    extended by the records of these streams, each rule kept once however
-    many sessions repeat its disclosure."""
-    records = list(accumulated or [])
-    seen = {lef_rule_id(record) for record in records}
-    for stream in streams:
-        for line in stream.splitlines():
-            record = parse_lef_rule_skip(line)
-            if record is not None and lef_rule_id(record) not in seen:
-                seen.add(lef_rule_id(record))
-                records.append(record)
-    return records
-
-
-def lef_rule_skip_records(*streams: str) -> list[LefRuleSkip]:
+def lef_rule_skip_records(*streams: str | None) -> list[LefRuleSkip]:
     """The deduplicated records across the given streams."""
-    return merge_lef_rule_skip_records(None, *streams)
+    return skipped_lef_rules(
+        record
+        for stream in streams
+        for line in (stream or "").splitlines()
+        if (record := parse_lef_rule_skip(line)) is not None
+    )
 
 
 def lef_rule_coverage(
@@ -220,7 +204,7 @@ def aggregate_status(statuses: Iterable[str]) -> str:
 
 def _named(rules: Sequence[LefRuleSkip]) -> str:
     named = "; ".join(
-        f"{rule['layer']} {rule['property']} [{rule['code']}]"
+        f"{rule['layer'] or '(unknown layer)'} {rule['property']} [{rule['code']}]"
         for rule in rules[:NAMED_RULE_LIMIT]
     )
     if len(rules) > NAMED_RULE_LIMIT:
@@ -237,9 +221,8 @@ def lef_rule_warning(records: Sequence[LefRuleSkip]) -> str | None:
     plural = "" if len(rules) == 1 else "s"
     return (
         f"OpenROAD skipped {len(rules)} technology LEF rule{plural} it does not "
-        f"support or could not parse ({_named(rules)}), so this run placed and "
-        "routed the block without them; status is ok_partial -- see "
-        "lef_rule_coverage.skipped_rules"
+        f"support or could not parse ({_named(rules)}). "
+        "See lef_rule_coverage.skipped_rules."
     )
 
 
@@ -267,58 +250,17 @@ def refuse_skipped_lef_rules(records: Iterable[LefRuleSkip], *, stage: str) -> N
     )
 
 
-class _StageOutput(Protocol):
-    """What :func:`after_stage` reads off a completed engine session (an
-    ``_openroad_engine.OpenRoadResult``)."""
-
-    @property
-    def stdout(self) -> str | None: ...
-
-    @property
-    def stderr(self) -> str | None: ...
-
-
-def _collect(
-    records: Sequence[LefRuleSkip] | None,
+def collect_stage(
+    records: list[LefRuleSkip],
+    stage_rules: Sequence[LefRuleSkip],
     stage: str,
-    streams: Sequence[str],
     fail_on_skip: bool,
-) -> list[LefRuleSkip]:
-    merged = merge_lef_rule_skip_records(records, *streams)
+) -> None:
+    """Apply the acceptance policy to a committed stage's scan and collect
+    its disclosures for the response."""
     if fail_on_skip:
-        refuse_skipped_lef_rules(merged, stage=stage)
-    return merged
-
-
-def after_stage(
-    records: Sequence[LefRuleSkip] | None,
-    stage: str,
-    completed: _StageOutput,
-    fail_on_skip: bool,
-) -> list[LefRuleSkip]:
-    """``records`` extended by one live stage's own session output, refusing
-    the run first when ``fail_on_skip`` is set and a rule was skipped."""
-    return _collect(
-        records,
-        stage,
-        [completed.stdout or "", completed.stderr or ""],
-        fail_on_skip,
-    )
-
-
-def resumed(
-    records: Sequence[LefRuleSkip] | None,
-    stage: str,
-    engine_logs: Sequence[dict[str, Any]],
-    output_dir: str,
-    fail_on_skip: bool,
-) -> list[LefRuleSkip]:
-    """:func:`after_stage` for a ``--resume``d stage, whose engine session
-    never ran in this process: its disclosures survive only in the retained
-    ``openroad-logs`` of ``engine_logs`` under ``output_dir``."""
-    return _collect(
-        records, stage, engine_log_texts(list(engine_logs), output_dir), fail_on_skip
-    )
+        refuse_skipped_lef_rules(stage_rules, stage=stage)
+    records.extend(stage_rules)
 
 
 def validate_fail_on_skipped_lef_rule(value: Any) -> bool:

@@ -83,9 +83,9 @@ def _print_text(report: dict, args: argparse.Namespace, logged: bool) -> None:
             f"exit_code={gate['exit_code']}{count}"
         )
         for rule in gate.get("skipped_rules", ()):
+            layer = rule["layer"] or "an unknown layer"
             print(
-                f"    skipped LEF rule: {rule['property']} on {rule['layer']} "
-                f"({rule['code']})"
+                f"    skipped LEF rule: {rule['property']} on {layer} ({rule['code']})"
             )
 
     objective = report["objective"]
