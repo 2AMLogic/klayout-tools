@@ -173,7 +173,10 @@ def _stage(candidate: Mapping[str, Any]) -> None:
         stage_candidate(render_envelope(candidate))
         return
     lines = lines_from_checks(candidate["attestation"]["checks"])
-    stage_candidate(render_envelope(committed_view(candidate)), render_records(lines))
+    stage_candidate(
+        render_envelope(committed_view(candidate)),
+        render_records(lines, candidate["source"]),
+    )
 
 
 def build_envelope(

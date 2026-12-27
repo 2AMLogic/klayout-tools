@@ -8,6 +8,7 @@ the records file ``provenance.input.records`` names (issue #5945,
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 from collections.abc import Mapping, Sequence
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from ._digest import content_hash_bytes, sha256_file
+from ._jsonnum import is_int
 from .env_provenance import find_repo_root
 from .signoff_artifact import (
     evidence_dir_of,
@@ -24,7 +26,7 @@ from .signoff_artifact import (
 from .signoff_attest_canonical_yaml import rehash_members
 from .signoff_base import AttestationError, input_set_digest
 from .signoff_git_source import GitPath, git_scoped
-from .signoff_records import declared_records, parse_records
+from .signoff_records import declared_records, parse_records, records_owner
 
 
 def member_identity(path: Any) -> tuple[str, ...] | None:
@@ -248,8 +250,8 @@ def _read_records(
     spec: Mapping[str, Any],
     evidence_dir: str | None,
     repo_root: str | Path | None,
-) -> list[dict[str, Any]] | None:
-    """The parsed lines of the records file ``records``, or ``None`` when it
+) -> tuple[str | None, list[dict[str, Any]]] | None:
+    """``(owner, member lines)`` of the records file ``records``, or ``None`` when it
     names nothing this context can read inside the checkout (symlinks
     resolved) or the file is malformed or empty --
     each is a records file that pins nothing, never a pass."""
@@ -258,11 +260,12 @@ def _read_records(
             continue
         try:
             with open(candidate, encoding="utf-8") as handle:
-                lines = parse_records(handle.read())
+                text = handle.read()
+            lines = parse_records(text)
         except (OSError, UnicodeDecodeError, ValueError):
             # ValueError: a name no filesystem call can represent (#7195).
             continue
-        return lines or None
+        return (records_owner(text), lines) if lines else None
     return None
 
 
@@ -340,6 +343,35 @@ def _uncovered(envelope: Mapping[str, Any], lines: list[Any]) -> list[dict[str, 
     ]
 
 
+def _item1_gaps(
+    lines: list[dict[str, Any]], inventory: Mapping[str, Any]
+) -> list[dict[str, Any]]:
+    """The pinned item-1 inventory against the records lines, both ways: every
+    declared member has a line, a declared Git digest is that line's, and no
+    line names a member the inventory neither declares nor globs."""
+    from .signoff_attest_input import declared_item1_members
+
+    declared, patterns = declared_item1_members(inventory)
+    required = {member_identity(path): (path, digest) for path, digest in declared}
+    listed = {member_identity(line["path"]) for line in lines}
+    gaps = [
+        _unverifiable(path, None, "records_incomplete")
+        for identity, (path, _digest) in required.items()
+        if identity not in listed
+    ]
+    for line in lines:
+        path = line["path"]
+        declaration = required.get(member_identity(path))
+        if declaration is None:
+            if not isinstance(path, str) or not any(
+                fnmatch.fnmatchcase(path, pattern) for pattern in patterns
+            ):
+                gaps.append(_unverifiable(path, None, "records_surplus"))
+        elif declaration[1] is not None and line.get("sha256") != declaration[1]:
+            gaps.append(_unverifiable(path, None, "record_pin_mismatch"))
+    return gaps
+
+
 def _inventory_gaps(
     lines: list[dict[str, Any]],
     resolution: Mapping[str, Any],
@@ -348,7 +380,6 @@ def _inventory_gaps(
     """Validate records against the inventory bytes the manifest pins."""
     # These inventory helpers import this module for member identities and digests.
     from .signoff_attest_glob import pinned_inventory
-    from .signoff_attest_input import explicit_item1_members
     from .signoff_attest_presence import rule_mismatches
 
     envelope = resolution["envelope"]
@@ -356,23 +387,21 @@ def _inventory_gaps(
     inventory = pinned_inventory(resolution, repo_root, resolve_input_artifact_value)
     if inventory is None or inventory.get("t1_item") != envelope.get("t1_item"):
         return unreadable
+    # Glob re-expansion reads the envelope's copy of this; it must be the pin's.
+    stated = envelope["attestation"].get("inventory_schema_version")
+    if not is_int(stated) or stated != inventory.get("schema_version"):
+        source = envelope.get("source")
+        return [_unverifiable(source, None, "inventory_schema_mismatch")]
     wrong_rules = rule_mismatches(lines, inventory)
     if wrong_rules is None:
         return unreadable
     try:
-        required = (
-            explicit_item1_members(inventory) if inventory["t1_item"] == 1 else []
-        )
+        member_gaps = _item1_gaps(lines, inventory) if inventory["t1_item"] == 1 else []
     except AttestationError:
         return unreadable
-    listed = {member_identity(line["path"]) for line in lines}
     return [
         *(_unverifiable(path, None, "record_rule_mismatch") for path in wrong_rules),
-        *(
-            _unverifiable(path, None, "records_incomplete")
-            for path in required
-            if member_identity(path) not in listed
-        ),
+        *member_gaps,
     ]
 
 
@@ -400,16 +429,23 @@ def fold_records(
     empty is ``unverifiable``, never a pass; a stale line is ``False``. The
     envelope states its own coverage: a records file that does not cover
     exactly ``attestation.covered`` is unverifiable, each disagreement named
-    (:func:`_uncovered`). The pinned inventory also determines each line's
-    hashing rule and requires a line for each explicit item-1 member
-    (:func:`_inventory_gaps`)."""
+    (:func:`_uncovered`). The records file's owner line must name the
+    inventory the envelope binds, and that pinned inventory determines the
+    schema version, each line's hashing rule and item 1's members and declared
+    Git digests (:func:`_inventory_gaps`)."""
     envelope = resolution["envelope"]
     input_verified = resolution["input_verified"]
     spec = resolution["spec"]
     evidence_dir = evidence_dir_of(resolution)
-    lines = _read_records(records, spec, evidence_dir, repo_root)
-    if lines is None:
+    read = _read_records(records, spec, evidence_dir, repo_root)
+    if read is None:
         return [_unverifiable(records, None, "records_unreadable")], _unverified(
+            input_verified
+        )
+    owner, lines = read
+    bound = envelope["provenance"]["input"].get("path")
+    if member_identity(bound) != ("path", owner):
+        return [_unverifiable(records, None, "records_owner_mismatch")], _unverified(
             input_verified
         )
     gap = _uncovered(envelope, lines)

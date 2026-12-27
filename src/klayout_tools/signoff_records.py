@@ -7,8 +7,10 @@ two PRs that touch *different* covered files still collide textually. **Record
 format** (opt in with ``--attest ... --records FILE -o ENVELOPE``) splits the
 committed evidence in two:
 
-* a **records file** -- NDJSON, one line per covered member (blank lines
-  between them), sorted by UTF-8 path bytes (pinned Git sources follow the
+* a **records file** -- NDJSON, an owner line ``{"inventory"}`` naming the
+  audit the pins belong to (so no other audit can publish over them), then
+  one line per covered member (blank lines between them), sorted by UTF-8
+  path bytes (pinned Git sources follow the
   local lines): ``{"path", "role", "sha256"}``; ``role`` is a sorted list
   when one member is attested under several (an item-9 dependency that is
   also a bench). The line carries its own hashing rule, so the grader can
@@ -274,15 +276,31 @@ def lines_from_checks(checks: Sequence[Mapping[str, Any]]) -> list[dict[str, Any
     return [lines[key] for key in sorted(lines)]
 
 
-def render_records(lines: Sequence[Mapping[str, Any]]) -> str:
-    """The exact bytes of a records file: one compact, key-sorted JSON object
-    per line (ASCII, so no path can break a line), sorted, with a blank line
-    between neighbors -- git's line merge conflicts on adjacent changes, so
-    the separator is what lets two PRs renew neighboring members."""
+def render_records(lines: Sequence[Mapping[str, Any]], inventory: str) -> str:
+    """The exact bytes of a records file: the owner line naming ``inventory``,
+    then the member lines, sorted -- each one compact, key-sorted JSON object
+    (ASCII, so no path can break a line), with a blank line between neighbors
+    -- git's line merge conflicts on adjacent changes, so the separator is
+    what lets two PRs renew neighboring members."""
     return "\n".join(
-        json.dumps(line, sort_keys=True, separators=(",", ":")) + "\n"
-        for line in sorted(lines, key=sort_key)
+        json.dumps(entry, sort_keys=True, separators=(",", ":")) + "\n"
+        for entry in ({"inventory": inventory}, *sorted(lines, key=sort_key))
     )
+
+
+def records_owner(text: str) -> str | None:
+    """The inventory path a records file's owner line -- its first non-blank
+    one -- names, or ``None``. Reads that line alone, so a file left with
+    merge conflicts further down still says whose it is."""
+    first = next((raw for raw in text.splitlines() if raw.strip()), "")
+    try:
+        header = json.loads(first)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(header, dict) or set(header) != {"inventory"}:
+        return None
+    owner = header["inventory"]
+    return owner if _valid_local_path(owner) else None
 
 
 def _valid_local_path(value: Any) -> bool:
@@ -345,62 +363,36 @@ def _valid_line(line: Any) -> bool:
     return _valid_rule(line)
 
 
+def _unique_key(line: Mapping[str, Any]) -> tuple[Any, ...]:
+    """The member a line pins, as the grader identifies it: a Git commit ID
+    is one commit in either letter case."""
+    path = line["path"]
+    if git_scoped(path):
+        return (1, path["repo"], path["commit"].lower(), path["path"])
+    return sort_key(line)
+
+
 def parse_records(text: str) -> list[dict[str, Any]] | None:
-    """The lines of a records file, or ``None`` when it is malformed: a
-    non-object or ill-typed line, an unknown key, a non-hex digest, a
-    ``select`` outside a yaml line, or a member listed twice. Blank lines are
-    ignored. Closed like the inventory: an unknown key is a typo, never
-    intent."""
+    """The member lines of a records file, or ``None`` when it is malformed:
+    no owner line first (:func:`records_owner`), a non-object or ill-typed
+    line, an unknown key, a non-hex digest, a ``select`` outside a yaml line,
+    or a member listed twice. Blank lines are ignored. Closed like the
+    inventory: an unknown key is a typo, never intent."""
     lines: list[dict[str, Any]] = []
     seen: set[tuple[Any, ...]] = set()
-    for raw in text.splitlines():
-        if not raw.strip():
-            continue
+    entries = [raw for raw in text.splitlines() if raw.strip()]
+    if entries and records_owner(entries[0]) is None:
+        return None
+    for raw in entries[1:]:
         try:
             line = json.loads(raw)
         except (ValueError, RecursionError):
             return None
-        if not _valid_line(line) or sort_key(line) in seen:
+        if not _valid_line(line) or _unique_key(line) in seen:
             return None
-        seen.add(sort_key(line))
+        seen.add(_unique_key(line))
         lines.append(line)
     return lines
-
-
-def overlap_problem(
-    result: Mapping[str, Any], records_file: str, output: str
-) -> str | None:
-    """Why writing a live record-format ``result`` would destroy something it
-    attests, else ``None``: the records file and ``--output`` must be two
-    files, neither of them the inventory or a file a check read -- by any
-    spelling, symlink or hard link."""
-    real = os.path.realpath(os.path.abspath(records_file))
-    root = real[: -len(result["records"]["path"])]
-    inputs = [result["source"]]
-    for check in result["attestation"]["checks"]:
-        owners = check.get("resolved_from", {}).values()  # item-9 pin owners
-        inputs += [check.get("path"), *(owner["from"] for owner in owners)]
-    destinations = (("--records", records_file), ("--output", output))
-    for flag, destination in destinations:
-        for name in inputs:
-            if isinstance(name, str) and _same_file(destination, root + name):
-                return (
-                    f"{flag} '{destination}' is the attested input '{name}' -- "
-                    "writing it would destroy what was just attested; name "
-                    "another file"
-                )
-    if _same_file(records_file, output):
-        return f"--records and --output name the same file ('{records_file}')"
-    return None
-
-
-def _same_file(first: str, second: str) -> bool:
-    if os.path.realpath(first) == os.path.realpath(second):
-        return True
-    try:
-        return os.path.samefile(first, second)
-    except (OSError, ValueError):
-        return False
 
 
 # --------------------------------------------------------------------------- #

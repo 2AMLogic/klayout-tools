@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 import secrets
 import stat
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -35,7 +35,8 @@ def _previous_bytes(target: Path) -> bytes | None:
 def _stage(files: ExitStack, target: Path, data: bytes) -> Path:
     """``data`` in a scratch file beside ``target``, with ``target``'s mode
     (or the umask's default for a new file), removed when ``files`` closes."""
-    staged = target.with_name(f".{target.name}.{secrets.token_hex(8)}.tmp")
+    # Not built from the target's name, which may already be at the limit.
+    staged = target.with_name(f".klt-{secrets.token_hex(8)}.tmp")
     descriptor = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
     files.callback(staged.unlink, missing_ok=True)
     with os.fdopen(descriptor, "wb") as handle:
@@ -70,15 +71,23 @@ def _lock_directories(files: ExitStack, artifacts: Sequence[tuple[str, bytes]]) 
             raise OSError(exc.errno, exc.strerror or str(exc), path) from exc
 
 
-def publish_together(artifacts: Sequence[tuple[str, bytes]]) -> None:
+def publish_together(
+    artifacts: Sequence[tuple[str, bytes]],
+    refusal: Callable[[], str | None] | None = None,
+) -> str | None:
     """Write every ``(path, bytes)`` or none: stage each changed file and a
     copy of what it replaces, then rename into place in the order given,
     restoring the files already renamed if a later one fails. An unchanged
     file is left alone, mtime included; a symlink is written through.
     Waits for any other publisher into the same directories first, and holds
-    them until done. Raises ``OSError`` naming the path as given."""
+    them until done. ``refusal`` is asked once the directories are held, so no
+    other publisher can change its answer; a reason it returns is returned
+    here with nothing written. Raises ``OSError`` naming the path as given."""
     with ExitStack() as files:
         _lock_directories(files, artifacts)
+        problem = None if refusal is None else refusal()
+        if problem is not None:
+            return problem
         staged: list[tuple[str, Path, Path, Path | None]] = []
         for path, data in artifacts:
             try:
@@ -106,3 +115,4 @@ def publish_together(artifacts: Sequence[tuple[str, bytes]]) -> None:
                 else:
                     os.replace(backup, target)
             raise
+    return None

@@ -15,7 +15,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from . import signoff_attest_retry as retry
-from . import signoff_records
+from . import signoff_records, signoff_records_guard
 from .signoff_attest import (
     _PATH_LISTS,
     STREAM_ATTESTABLE_ITEM,
@@ -33,6 +33,7 @@ from .signoff_attest_drift import SKIPPED_CHECK_KEYS
 from .signoff_attest_glob import _inventory_globs
 from .signoff_attest_stream import build_stream_attestation, check_stream_attestation
 from .signoff_attest_text import documented_suffix
+from .signoff_input_set import uses_record_format
 from .signoff_publish import publish_together
 
 
@@ -184,6 +185,14 @@ def compute_attestation(
     signoff --attest``; with ``--skip-local-only`` carry ``local_only``
     outcomes from ``--output``. The flag combination was validated by the CLI."""
     if getattr(args, "skip_local_only", False):
+        if getattr(args, "records", None) is None and uses_record_format(
+            _load_committed_attestation(args.output)
+        ):
+            raise AttestationError(
+                f"--output '{args.output}' is in record format; refreshing it "
+                "without --records would orphan its records file -- pass "
+                "--records <file>. Nothing was written"
+            )
         return attest_carrying(
             args.output,
             lambda **kw: _compute(args, inventory, stream, None, **kw),
@@ -269,18 +278,20 @@ def write_result(
         if records_file is None:
             write_attestation(envelope, output)
             return None
-        problem = signoff_records.overlap_problem(
+        problem = signoff_records_guard.overlap_problem(
             envelope, records_file, output
         ) or destination_glob_problem(envelope, records_file, output)
         if problem is not None:
             return problem
-        lines = signoff_records.render_records(envelope["records"]["lines"])
+        owner = envelope["source"]
+        lines = signoff_records.render_records(envelope["records"]["lines"], owner)
         view = signoff_records.committed_view(envelope)
-        publish_together(
+        return publish_together(
             [
                 (records_file, lines.encode("utf-8")),
                 (output, render_envelope(view).encode("utf-8")),
-            ]
+            ],
+            lambda: signoff_records_guard.ownership_problem(records_file, owner),
         )
     except OSError as exc:
         named = f"'{exc.filename or output}'"

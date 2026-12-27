@@ -23,6 +23,7 @@ from test_signoff_attest_record_format import (
     _committed,
     _lines,
     _records_path,
+    _rewrite_lines,
 )
 from test_signoff_attest_record_grading import _graded, _verdict
 from test_signoff_manifest_glob import _commit, _hygiene_repo
@@ -248,7 +249,7 @@ def test_null_record_fields_are_malformed_for_check_and_grader(
     [line] = _lines(repo, 10)
     assert field not in line
     line[field] = None
-    _records_path(repo, 10).write_text(rec.render_records([line]))
+    _rewrite_lines(repo, 10, [line])
 
     code, result = _check(10, inventory, envelope, capsys)
 
@@ -273,7 +274,7 @@ def test_the_grader_refuses_a_rule_the_inventory_does_not_declare(
     repo, _inventory_path, envelope = _minted(tmp_path, capsys)
     lines = _lines(repo, 10)
     mutate(next(line for line in lines if line["path"] == "README.md"))
-    _records_path(repo, 10).write_text(rec.render_records(lines))
+    _rewrite_lines(repo, 10, lines)
     _commit(repo, "weakened line")
 
     row = _graded(repo, envelope, 10)
@@ -296,7 +297,7 @@ def test_the_grader_holds_a_yaml_line_to_its_declared_select(tmp_path, capsys, c
         del line["attest"], line["select"]
     else:
         line["select"] = "jobs.lint"
-    _records_path(repo, 10).write_text(rec.render_records(lines))
+    _rewrite_lines(repo, 10, lines)
 
     row = _graded(repo, envelope, 10)
 
@@ -338,7 +339,7 @@ def test_an_item9_dependency_that_is_also_a_bench_is_one_line(tmp_path, capsys):
 )
 def test_a_malformed_role_is_a_malformed_records_file(role):
     line = {"path": "a", "role": role, "sha256": "0" * 64}
-    assert rec.parse_records(json.dumps(line)) is None
+    assert rec.parse_records(rec.render_records([line], "inv.json")) is None
 
 
 # --- a candidate audit reads the pins --------------------------------------- #
@@ -347,7 +348,7 @@ _PIN_AUDIT = """
 import hashlib, json, os, sys
 doc = json.load(open(os.environ["KLT_ATTEST_CANDIDATE"]))
 with open(os.environ["KLT_ATTEST_CANDIDATE_RECORDS"]) as handle:
-    lines = [json.loads(line) for line in handle if line.strip()]
+    lines = [json.loads(line) for line in handle if line.strip()][1:]  # owner
 assert doc["attestation"]["covered"] == [line["path"] for line in lines]
 for line in lines:
     digest = hashlib.sha256(open(line["path"], "rb").read()).hexdigest()

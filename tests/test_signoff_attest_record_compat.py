@@ -174,4 +174,4 @@ def test_a_string_no_file_name_decodes_to_is_a_diagnostic(tmp_path):
         build_attestation(10, inventory, records=str(repo / "attest" / "r"))
 
     line = {"path": "bad\ud800", "role": "hygiene", "attest": "presence"}
-    assert rec.parse_records(json.dumps(line)) is None
+    assert rec.parse_records(rec.render_records([line], "inv.json")) is None

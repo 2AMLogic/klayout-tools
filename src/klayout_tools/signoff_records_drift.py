@@ -13,6 +13,7 @@ from .signoff_records import (
     member_line,
     parse_records,
     read_text,
+    records_owner,
     render_records,
     sort_key,
 )
@@ -78,6 +79,10 @@ def diff_records(
         if check.get("check") == "present" and check.get("passed")
     }
     drift = []
+    owner = records_owner(committed_text)
+    if owner != fresh["source"]:
+        field = f"records.{records_rel}.inventory"
+        drift.append(_line_drift(field, owner, fresh["source"], None))
     for key in sorted(old.keys() | new.keys()):
         before, after = old.get(key), new.get(key)
         source = after if after is not None else before
@@ -88,7 +93,8 @@ def diff_records(
                 member_label(source["path"]), before, after, identities.get(key)
             )
         )
-    if not drift and committed_text.replace("\r\n", "\n") != render_records(committed):
+    canonical = render_records(committed, str(owner))
+    if not drift and committed_text.replace("\r\n", "\n") != canonical:
         drift.append(_file_drift(records_rel, "non-canonical bytes"))
     return drift
 

@@ -3113,7 +3113,10 @@ klt signoff --attest 1 --inventory attest/item1.json \
 - **The records file** is one line per covered member, sorted by UTF-8 path
   bytes (pinned Git sources follow the local lines), each line a compact
   JSON object with sorted keys, with a **blank line between entries** (a
-  reader skips blank lines). A PR that edits a covered file rewrites exactly
+  reader skips blank lines). The first line, `{"inventory": "<path>"}`, names
+  the audit the file belongs to: `--records` will not replace another audit's
+  records, or a non-empty file that is no records file (exit `1`, nothing
+  written). After renaming an inventory, delete its old records file. A PR that edits a covered file rewrites exactly
   that file's line, and the separator keeps PRs that renew neighboring
   members mergeable: git's line merge conflicts on adjacent changes.
 - **The envelope** records what was audited and against which claim: the
@@ -3144,6 +3147,7 @@ The line carries its own hashing rule, so the grader recomputes the same
 digest:
 
 ```json
+{"inventory":"attest/item1.json"}
 {"path":"design/ota.sch","role":"source","sha256":"4f6b1ec7…"}
 {"path":"netlist/ota.spice","role":"derived","sha256":"453b503b…"}
 {"attest":"yaml","path":".github/workflows/ci.yml","role":"hygiene","select":"jobs.signoff","sha256":"…"}
@@ -3194,9 +3198,13 @@ edit to a covered file changes neither the envelope nor the manifest's
   graded checkout through a symlink is not read. The grader requires the
   same members in the records file and the envelope's coverage list. For
   item 1, the pinned inventory also requires a line for every explicitly
-  declared local source, pinned Git source and derived artifact. A coverage
-  disagreement grades `unverifiable_provenance` with `records_incomplete`
-  naming the member. Inventory globs are re-expanded from the git index.
+  declared local source, pinned Git source and derived artifact, allows no
+  line it neither declares nor globs, and holds a Git line to its declared
+  `sha256`. A disagreement grades `unverifiable_provenance`, naming the member
+  (`records_incomplete`, `records_surplus`, `record_pin_mismatch`). The same
+  refusal covers a records file owned by another inventory and an envelope
+  that restates the inventory's `schema_version`. Inventory globs are
+  re-expanded from the git index.
   The grader checks each line's `attest` / `select` against the pinned
   inventory, so a line edited to a weaker rule is refused
   (`record_rule_mismatch`). It also
@@ -3218,8 +3226,10 @@ the inventory and the envelope. An empty name or a directory is refused, and
 so is a records file or `--output` path that matches an inventory glob, even
 before git tracks it: once tracked, the file would be an input of its own
 attestation.
-`--skip-local-only` and a `takes_candidate` command work as for a classic
-envelope; the candidate such a command is handed is the envelope that gets
+`--skip-local-only` (with `--records` again) and a `takes_candidate` command
+work as for a classic envelope. A refresh that would write a classic envelope
+over a record-format one -- `--skip-local-only` without `--records`, or
+`--update-tool-pin --output` -- is refused with nothing written; the candidate such a command is handed is the envelope that gets
 committed, and `$KLT_ATTEST_CANDIDATE_RECORDS` names a scratch copy of the
 records file that goes with it. An audit of per-file pins reads that copy:
 the committed records file is written only after the audit passes.

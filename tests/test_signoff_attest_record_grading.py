@@ -35,8 +35,10 @@ from test_signoff_attest_record_format import (
     _check,
     _git,
     _item1_inventory,
+    _line_text,
     _lines,
     _records_path,
+    _rewrite_lines,
 )
 from test_signoff_manifest_glob import _commit, _hygiene_repo, _sources_repo
 
@@ -129,7 +131,7 @@ def test_glob_match_requires_its_role_in_the_records_file(tmp_path, capsys):
     assert code == 0
     lines = _lines(repo, 10)
     lines[0]["role"] = "testbench_dependency"
-    _records_path(repo, 10).write_text(rec.render_records(lines))
+    _rewrite_lines(repo, 10, lines)
     _commit(repo, "misclassified record")
 
     row = _graded(repo, envelope, 10)
@@ -211,7 +213,7 @@ def _drop_record(repo, envelope, member) -> None:
     body["attestation"]["covered"].remove(member)
     envelope.write_text(json.dumps(body))
     rows = [row for row in _lines(repo, 1) if row["path"] != member]
-    _records_path(repo, 1).write_text(rec.render_records(rows))
+    _rewrite_lines(repo, 1, rows)
 
 
 def test_presence_only_deletion_is_not_graded_under_either_format(tmp_path, capsys):
@@ -472,7 +474,7 @@ def test_records_that_do_not_match_the_attested_coverage_are_refused(
         name = "design/ota.sch"
     else:
         stray = {"path": "zz/extra.txt", "role": "source", "sha256": "0" * 64}
-        records.write_text(records.read_text() + rec.render_records([stray]))
+        records.write_text(records.read_text() + _line_text(stray))
         name = "zz/extra.txt"
 
     graded = _graded(repo, envelope, 1)

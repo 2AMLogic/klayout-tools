@@ -4026,16 +4026,22 @@ no `schema_version` bump, and the classic envelope is unchanged:
   Every remaining `attestation.checks[]` entry carries an `id` (its kind,
   role and identity keys, e.g. `command:audit:name=ci-run`) and the list is
   sorted by `id`. `attestation.covered` lists the member paths after glob
-  expansion. The records file must contain the same members. For item 1,
-  it must also contain every explicit local source, pinned Git source and
-  derived artifact declared in the pinned inventory. A disagreement grades
-  `unverifiable_provenance` with `records_incomplete` naming the member.
+  expansion. The records file must contain the same members. For item 1 the
+  pinned inventory is authoritative in both directions: every explicit local
+  source, pinned Git source and derived artifact it declares has a line
+  (else `records_incomplete`), no line names a member it neither declares nor
+  matches with a source glob (`records_surplus`), and a Git line's `sha256`
+  is the declared one (`record_pin_mismatch`). Each grades
+  `unverifiable_provenance`, naming the member.
   It refuses the same way, naming the `reason` in
   `detail.artifact_binding.members[]`: `record_format_unsupported` (an unread
   `record_format`, no records reference, or records-format keys without a
   format), `records_coverage_unstated` (`covered` absent or malformed),
-  `records_unreadable`, `records_incomplete`, and `record_rule_mismatch` (a
-  line's `attest`/`select` is not what the pinned inventory declares).
+  `records_unreadable`, `records_owner_mismatch` (the records file's owner
+  line names another inventory), `inventory_schema_mismatch`
+  (`attestation.inventory_schema_version` is not the pinned inventory's
+  `schema_version`), and `record_rule_mismatch` (a line's `attest`/`select`
+  is not what the pinned inventory declares).
 - `provenance.input` is `{"path": {"path", "scope": "repo"},
   "content_hash", "records": {"path", "scope": "repo"}}` for every item:
   `content_hash` is the inventory's own SHA-256 -- what a manifest pins --
@@ -4043,7 +4049,11 @@ no `schema_version` bump, and the classic envelope is unchanged:
   is not committed in this format.
 - The records file is one compact, key-sorted JSON object per line, with a
   blank line between entries (readers skip blank lines, so split on newlines
-  and ignore empty ones), sorted by UTF-8 path bytes -- `{"path", "role", "sha256"}` (`role` is a
+  and ignore empty ones). The first is the owner line, `{"inventory": "<path>"}`,
+  naming the inventory whose audit the pins belong to; `--records` refuses
+  (exit `1`, nothing written) to replace a non-empty file owned by another
+  inventory or having no owner line. The member lines follow, sorted by UTF-8
+  path bytes -- `{"path", "role", "sha256"}` (`role` is a
   sorted list when one member is attested under several), with
   `"attest": "yaml"` and an optional `"select"` (the line's `sha256` is then
   the `sha256-canonical-yaml-v1` digest of that subtree),
@@ -4057,9 +4067,10 @@ no `schema_version` bump, and the classic envelope is unchanged:
   percent-encoded (`%25`, `%3A`), so distinct checks have distinct ids.
 - A record-format envelope is held to its records verdict on every item that
   cites it, item 8 included.
-- A met citation discloses `artifact_binding.attestation.record_format: 2`;
-  its `check_count` / `passed_count` there are `null`, because the envelope
-  commits none.
+- A met citation discloses `record_format: 2` -- under
+  `artifact_binding.attestation` for items 1, 9 and 10, under
+  `citation.attestation` for item 8. Its `check_count` / `passed_count` there
+  are `null`, because the envelope commits none.
 - `klt signoff --attest --check` of a record-format envelope adds `drift[]`
   entries whose `field` is `records.<path>.<field>` (or
   `records.<records file>` for a whole-file failure), each carrying the

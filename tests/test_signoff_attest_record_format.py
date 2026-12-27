@@ -80,6 +80,17 @@ def _lines(repo: Path, item: int) -> list[dict]:
     return rec.parse_records(_records_path(repo, item).read_text()) or []
 
 
+def _rewrite_lines(repo: Path, item: int, lines: list[dict]) -> None:
+    """Replace the minted records file's member lines, keeping its owner."""
+    path = _records_path(repo, item)
+    path.write_text(rec.render_records(lines, rec.records_owner(path.read_text())))
+
+
+def _line_text(line: dict) -> str:
+    """One more member line, as appended to an existing records file."""
+    return "\n" + json.dumps(line, sort_keys=True, separators=(",", ":")) + "\n"
+
+
 def _committed(envelope: Path) -> dict:
     return json.loads(envelope.read_text())
 
@@ -128,8 +139,9 @@ def test_records_file_has_one_sorted_line_per_covered_file(item1):
     assert all(set(line) == {"path", "role", "sha256"} for line in lines)
     assert lines[1]["sha256"] == _hash_of(repo / "design" / "ota.sch").split(":")[1]
     text = _records_path(repo, 1).read_text()
-    assert text == rec.render_records(lines)
-    assert len(text.split("\n\n")) == len(lines)
+    assert rec.records_owner(text) == _committed(item1[2])["source"]
+    assert text == rec.render_records(lines, rec.records_owner(text))
+    assert len(text.split("\n\n")) == len(lines) + 1
     assert text.endswith("}\n")
     assert text.isascii()
 
@@ -328,9 +340,9 @@ def test_missing_extra_or_noncanonical_lines_fail_check(item1, capsys, damage):
         records.write_text("".join(lines[:-1]))
     elif damage == "extra":
         stray = {"path": "zz/extra.txt", "role": "source", "sha256": "0" * 64}
-        records.write_text(records.read_text() + rec.render_records([stray]))
+        records.write_text(records.read_text() + _line_text(stray))
     elif damage == "unsorted":
-        records.write_text("".join(reversed(lines)))
+        records.write_text("".join(lines[:2] + lines[2:][::-1]))
     else:
         records.write_text(lines[0] + "\n" + "".join(lines[1:]))
 
