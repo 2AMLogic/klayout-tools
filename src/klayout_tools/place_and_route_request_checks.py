@@ -24,6 +24,7 @@ from __future__ import annotations
 import os
 from typing import Any, NamedTuple
 
+from ._paths import reject_unknown_keys
 from ._power_activity import validate_power_activity
 from .pdk_root_token import lazy_pdk_root_for_cell_library
 from .place_and_route_clock import ClockConstraints
@@ -62,6 +63,27 @@ from .place_and_route_request import (
 from .place_and_route_threads import resolve_threads
 from .place_and_route_timing_repair import TimingRepairMargins, validate_margins
 from .sdf_time_unit import validate_unit as _validate_sdf_unit
+
+#: Keys allowed inside the optional request ``outputs`` object (issue #4231,
+#: mirroring ``klt synthesize``'s ``outputs.dir``, issue #3795).
+_ALLOWED_OUTPUTS_KEYS = frozenset({"dir"})
+
+
+def _validate_outputs(request: dict[str, Any], request_path: str) -> None:
+    """Reject a malformed ``outputs`` object before any engine work (#4231)."""
+    if "outputs" not in request:
+        return
+    outputs = request["outputs"]
+    if not isinstance(outputs, dict):
+        raise PlaceAndRouteError("request.outputs must be an object")
+    reject_unknown_keys(
+        outputs, _ALLOWED_OUTPUTS_KEYS, request_path, "outputs", PlaceAndRouteError
+    )
+    if "dir" in outputs:
+        out_dir = outputs["dir"]
+        if not isinstance(out_dir, str) or not out_dir.strip():
+            raise PlaceAndRouteError("request.outputs.dir must be a non-empty string")
+
 
 # All top-level keys accepted by the local and batch paths (#4230). Lives
 # with the request-level checks that enforce the contract and is re-exported

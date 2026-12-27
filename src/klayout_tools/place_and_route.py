@@ -244,6 +244,7 @@ from .place_and_route_request import (
 from .place_and_route_request_checks import (
     _ALLOWED_REQUEST_KEYS as _ALLOWED_REQUEST_KEYS,
 )
+from .place_and_route_request_checks import _validate_outputs as _validate_outputs
 from .place_and_route_request_checks import (
     _validate_request_level as _validate_request_level,
 )
@@ -469,27 +470,6 @@ def load_request(
         _positive_number(request["stage_timeout_s"], "request.stage_timeout_s")
     _validate_outputs(request, request_path)
     return request
-
-
-#: Keys allowed inside the optional request ``outputs`` object (issue #4231,
-#: mirroring ``klt synthesize``'s ``outputs.dir``, issue #3795).
-_ALLOWED_OUTPUTS_KEYS = frozenset({"dir"})
-
-
-def _validate_outputs(request: dict[str, Any], request_path: str) -> None:
-    """Reject a malformed ``outputs`` object before any engine work (#4231)."""
-    if "outputs" not in request:
-        return
-    outputs = request["outputs"]
-    if not isinstance(outputs, dict):
-        raise PlaceAndRouteError("request.outputs must be an object")
-    reject_unknown_keys(
-        outputs, _ALLOWED_OUTPUTS_KEYS, request_path, "outputs", PlaceAndRouteError
-    )
-    if "dir" in outputs:
-        out_dir = outputs["dir"]
-        if not isinstance(out_dir, str) or not out_dir.strip():
-            raise PlaceAndRouteError("request.outputs.dir must be a non-empty string")
 
 
 def _validate_pdn_core_fit(
