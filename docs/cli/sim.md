@@ -2794,7 +2794,9 @@ the other shards' results ("Collecting a partial result",
 which jobs have pending or running instances and how much of the fleet's instance
 cap and shared vCPU budget remains. Both are fleet-wide figures. A job that fits
 both budgets can still exceed its profile's vCPU slice or find no instance in
-the requested Spot pools.
+the requested Spot pools. After a shared vCPU budget refusal, `--wait-for-capacity`
+reads the same `vcpu_headroom` to bring a waiting launch forward ("Capacity
+refusal and `batch_no_capacity`").
 
 The provisioner also counts unreleased launch reservations against both limits,
 so a fleet with no instances can still refuse a launch. `vcpu_headroom` subtracts
@@ -3021,10 +3023,11 @@ Its vCPU figure subtracts launch reservations, or is null when the provisioner
 does not report them. Its instance figure never accounts for them. It also
 reports how much of the reserved vCPU is held by launches still waiting for
 admission (`fleet.vcpus_waiting`, `fleet.waiting_launch_count`; see "List jobs
-on the fleet"). `--wait-for-capacity` does not read that split: it waits out
-its window the same way whether the fleet is busy or the room is held with no
-launch waiting, so a caller that wants to stop waiting or escalate reads it
-from `--list-jobs`.
+on the fleet"). `--wait-for-capacity` reads `vcpu_headroom` alone, after a
+shared vCPU budget refusal ("Capacity refusal and `batch_no_capacity`"), and
+never that split: it cannot tell a busy fleet from the room being held with
+no launch waiting, so a caller that wants to stop waiting or escalate reads
+the split from `--list-jobs`.
 Spot availability and the profile's vCPU slice are assessed separately at
 launch. A `WARNING: stale image for profile=…` line alongside a refusal is a
 pin-digest advisory. At 2am revision `b9cab8d26`, the provisioner compares the
@@ -3107,6 +3110,41 @@ made. Things worth knowing:
   orders one client's own launches and does not order launches across `klt`
   processes or hosts, which is the fleet's own admission. While the gate is
   closed, a hung launch command delays the others for up to its own timeout.
+- **A shared vCPU budget refusal also watches the fleet's headroom**
+  ([#11399](https://github.com/2AMLogic/klayout-tools/issues/11399)). The
+  backoff above is a schedule for asking again, not a condition for being
+  admitted: on a fleet whose shared budget frees one reservation every few
+  minutes, a job asleep in a 10 min backoff is seldom asking when the room
+  appears, while a fresh submission is. So a refusal with
+  `limit: shared_vcpu_budget` whose message names the hold its launch asked
+  for (`+ 1 instance(s) of up to 32 vCPU exceeds BATCH_MAX_VCPU=...`) is
+  waited out against the fleet's own figure. After 30 s of the backoff (the
+  schedule's base; the first backoff is never longer, so it is never cut),
+  the client reads `batch-fleet-provision.sh status --json` every 15 s for
+  the rest of the sleep and launches the same job as soon as a reading
+  reports `vcpu_headroom` at least that hold -- the figure `--list-jobs`
+  prints. A reading takes no reservation and launches nothing. While it
+  reports no room the launches come at the backoff's end as before, and the
+  wait still ends within `capacity_wait_s`: a reading is part of the backoff,
+  not added to it. The status command is given only what is left of the
+  backoff (90 s at most; like every command it first queues for one of the
+  process's subprocess slots), and a launch waiting on another's reading
+  stops waiting at its own backoff's end. A client interrupted during a
+  reading launches nothing afterwards. A fleet that sets no budget or reports no
+  reservations (a null `vcpu_headroom`), a status command that fails, times
+  out or prints something else, and a refusal worded without the figures
+  each leave the wait on the timer alone: a status failure never ends it.
+  Every other refusal (`spot_pools`, `instance_cap`, `profile_vcpu_slice`,
+  `unidentified`) reads nothing and keeps its schedule. One reading serves
+  every launch the process has waiting on that fleet, and is spent at the
+  rate of the holds it brings forward: an opening launches one waiter, and
+  the others wait for the next reading rather than racing for it. A launch
+  brought forward that the fleet refuses anyway (the room was taken in
+  between) is not made again sooner than the 30 s floor, so a figure that
+  keeps fitting cannot make a tight launch loop. The `capacity_wait` fields
+  count a launch brought forward like any other: `attempts` counts it, and
+  `waited_s` counts the sleeps before it, not the time the readings took.
+  Nothing new is printed for it.
 - **The budget is per `launch` call for a single job, and per shard or per
   run for a sharded one** ([#4018](https://github.com/2AMLogic/klayout-tools/issues/4018),
   [#8558](https://github.com/2AMLogic/klayout-tools/issues/8558)). Which one
