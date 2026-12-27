@@ -273,6 +273,36 @@ def test_check_reproduces_a_committed_record_on_a_host_without_the_runset(
     ]
 
 
+def test_check_of_a_default_record_drifts_on_a_host_without_the_runset(
+    tmp_path, runset, capsys
+):
+    """``--check`` leaves ``deck_drift`` out but compares
+    ``runset_rehash_status``: a record rendered without the flag where the
+    runset is readable does not verify where it is missing."""
+    envelope = _runset_envelope(LVS_MATCH_SUPPLY_CORRESPONDENCE_ENVELOPE, runset)
+    parts = _power_delivery_evidence(tmp_path, lvs_envelope=envelope)
+    manifest_path = _write(
+        tmp_path, "manifest.json", _manifest(evidence={"4": parts[1], "11": parts})
+    )
+    committed = tmp_path / "signoff.json"
+    argv = ["signoff", "--manifest", manifest_path, "--format", "json"]
+
+    assert main([*argv, "-o", str(committed)]) == 3
+    capsys.readouterr()
+    assert main([*argv, "--check", str(committed)]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "match"
+
+    runset.unlink()
+
+    assert main([*argv, "--check", str(committed)]) == 3
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "drifted"
+    assert [entry["field"] for entry in payload["drift"]] == [
+        "items.3.citation.runset_rehash_status",
+        "items.10.citation.parts.1.runset_rehash_status",
+    ]
+
+
 def test_a_fleet_roll_up_accepts_the_flag(tmp_path, runset, capsys):
     """``--fleet`` takes the flag; its reduced item views carry no runset
     citation, so the roll-up renders as it does without it."""

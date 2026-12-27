@@ -4713,11 +4713,12 @@ from host to host. Each deck retains its `cited_deck_content_hash` and
 `cited_klt_version`. With all states tied, the top-level fields come from
 `engines.curated` for a DRC cross-check or `decks.extraction` for two-deck
 LVS. A default render can select a different member. Read `engines` or
-`decks` for a particular deck's provenance. `"not_recorded"` is
-distinct from `"unverifiable"`: the latter says a comparison was attempted
-and could not be completed; neither confirms a match. The live comparison
-is the cited verb's own `--check` (`klt drc --check <report>`), which the
-mode does not touch.
+`decks` for a particular deck's provenance. `"not_recorded"` is the
+deliberate omission of the comparison under the flag. It is distinct from
+`"unverifiable"`, which says the default mode lacks the inputs or the
+readable deck needed to establish a comparison; neither confirms a match.
+The live comparison is the cited verb's own `--check`
+(`klt drc --check <report>`), which the mode does not touch.
 
 An `lvs` citation whose report records `provenance.extraction_deck`
 (issue #11045: a pre-extracted `layout.netlist` request that named its

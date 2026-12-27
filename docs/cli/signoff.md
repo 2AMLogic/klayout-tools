@@ -1239,8 +1239,10 @@ tie, so a DRC cross-check takes those fields from `engines.curated` and a
 two-deck LVS citation takes them from `decks.extraction`. Read the member
 under `engines` or `decks` for a particular deck's provenance. The flag
 preserves the item's `status`, `reason` and `input_verified`.
-`"not_recorded"` is deliberately distinct from `"unverifiable"`, which says the comparison *was
-attempted* and could not be completed; neither confirms a deck match.
+`"not_recorded"` is the deliberate omission of the comparison under the flag.
+It is distinct from `"unverifiable"`, which says the default mode lacks the
+inputs or the readable deck needed to establish a comparison. Neither confirms
+a deck match.
 
 The live deck comparison is not lost, only moved out of the record:
 
@@ -6256,13 +6258,13 @@ record *says* about a live comparison, never a verdict:
   check to keep and no deck is resolved or hashed. A drifted deck changes
   nothing in the record — the same `not_recorded` as a current one.
 - **What it gives up is the positive statement.** `"not_recorded"` means
-  *this record does not say whether the live comparison was made or could
-  not be completed*. It is deliberately distinct from `"unverifiable"`,
-  which means the comparison *was attempted* and could not be completed.
-  Neither confirms a match. The live deck comparison lives in the cited
-  verb's own `--check` — `klt drc --check <report>` exits `0` on the cited
-  bytes, `3` on others and `3` with a `deck_not_found` diagnostic when no
-  deck resolves — and a reader who needs the live statement in the record
+  *this record deliberately does not say how the live comparison would have
+  gone*. It is distinct from `"unverifiable"`, which means the default mode
+  lacks the inputs or the readable runset or deck needed to establish a
+  comparison. Neither confirms a match. The live deck comparison lives in the
+  cited verb's own `--check` — `klt drc --check <report>` exits `0` on the
+  cited bytes, `3` on others and `3` with a `deck_not_found` diagnostic when
+  no deck resolves — and a reader who needs the live statement in the record
   renders without the flag on a host that has the deck.
 
 **The contract for committed records.** Render and verify a record in the
@@ -6276,10 +6278,14 @@ same mode on every host:
   than reading past the drift.
 - A record rendered without the flag is not host-independent when it cites a
   runset report or any `drc`, `lvs` or `erc` report whose deck this host may
-  not hold. `--check` still reads `match` across such hosts, because
-  `deck_drift` is excluded from its comparison; a raw byte comparison does
-  not. Verify it without the flag on a host with the PDK installed, or
-  re-render it with `--reproducible`.
+  not hold. Where only `deck_drift` differs, `--check` still reads `match`,
+  because that field is excluded from its comparison; a raw byte comparison
+  does not. `runset_rehash_status` is compared: a record rendered where a
+  pinned LVS runset is readable and matches reads `drifted` (exit `3`) under
+  `--check` where that runset is missing, and the reverse. Rendering **and**
+  checking with `--reproducible` reads `match` between those two hosts. To
+  keep a default record, verify it on a host provisioned like the one that
+  rendered it.
 - The flag is refused by every other mode — envelope aggregation,
   `--describe-grader`, `--attest`, `--repin`, `--diff-reports` and
   `--record-run` — none of which grades a citation. `--fleet` accepts it; a
