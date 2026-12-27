@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from ._jsonnum import is_int
+from .mcp_deck_path import consumed_value
 from .mcp_doc_links import cli_docs_url, link_cli_docs
 
 TOOL_PREFIX = "klt_"
@@ -396,6 +397,7 @@ def build_argv(
         if value is None:
             continue
         action = actions[dest]
+        value = consumed_value(dest, value, ToolCallRefused)
         _check_shape(tool, dest, value)
         items = value if isinstance(value, list) else [value]
         _check_safety(tool, dest, items, policy)

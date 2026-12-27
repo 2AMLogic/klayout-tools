@@ -12,13 +12,13 @@ options:
   -h, --help show this help message and exit
   --pdk {sky130,gf180mcu} PDK whose fill layer table to use (required unless --rules is given)
   --layers LAYERS drawing layers to fill: JSON file or inline [[layer, datatype], ...] (required with --pdk; with --rules, a subset of its layers)
-  --rules RULES fill rules JSON file for any process, in place of --pdk: per drawing layer its fill layer, spacing, fill size and gap, alignment grid, keep-out layers and density limits (docs/cli/fill.md)
+  --rules RULES fill rules JSON file for any process, in place of --pdk: per drawing layer one or two fill destinations, spacing, fill size and gap, alignment grid, keep-out layers and density limits with their own windows, exempt layers and a summed minimum (docs/cli/fill.md)
   --boundary {prBoundary} fill inside the drawn prBoundary (235/4) of the top cell
   --extent EXTENT explicit fill extent 'x0,y0,x1,y1' (or JSON array) in micrometres
   --exclude EXCLUDE exclusion boxes: JSON file or inline [[x0,y0,x1,y1], ...] (um)
   --spacing SPACING fill-to-drawing spacing in um (required; no cited PDK default)
   --target-density TARGET_DENSITY stop filling each window at this density (0-1); default fill all
-  --window WINDOW density window in um (default 100)
+  --window WINDOW density window in um (default 100); with --rules, the window of every limit the file does not give its own
   --fill-size FILL_SIZE fill square edge in um (default 1)
   --fill-gap FILL_GAP gap between fill squares in um (default: --spacing)
   --top TOP top cell when the stream has several

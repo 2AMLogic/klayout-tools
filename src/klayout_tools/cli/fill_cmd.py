@@ -138,8 +138,7 @@ def _print_text(report: dict) -> None:
     rows: list[tuple[str, ...]] = [
         (
             str(e["layer"]),
-            str(e["fill_layer"]),
-            str(e["fill_shape_count"]),
+            *_fill_columns(e),
             f"{e['density_before']['mean']:.4f}",
             f"{e['density_after']['mean']:.4f}",
             str(e["target_reached"]),
@@ -161,6 +160,17 @@ def _print_text(report: dict) -> None:
                 f"density_after={miss['density_after']} "
                 f"window={e[f'{limit}_window_um']} step={e[f'{limit}_step_um']}"
             )
+
+
+def _fill_columns(entry: dict) -> tuple[str, str]:
+    """PDK and single-destination rules show the total. Split rules also
+    show the count for each destination in the order the rule lists them."""
+    destinations = entry["fill_layer"]
+    total = str(entry["fill_shape_count"])
+    if isinstance(destinations, str):
+        return destinations, total
+    counts = ", ".join(str(entry["fill_counts"][layer]) for layer in destinations)
+    return ", ".join(destinations), f"{total} ({counts})"
 
 
 def add_parser(
@@ -201,8 +211,8 @@ def add_parser(
         default=None,
         help=(
             "fill rules JSON file for any process, in place of --pdk: per "
-            "drawing layer its fill layer, spacing, fill size and gap, "
-            "alignment grid, keep-out layers and density limits with their "
+            "drawing layer one or two fill destinations, spacing, fill size and "
+            "gap, alignment grid, keep-out layers and density limits with their "
             "own windows, exempt layers and a summed minimum "
             "(docs/cli/fill.md)"
         ),

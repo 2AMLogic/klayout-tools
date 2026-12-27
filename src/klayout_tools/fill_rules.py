@@ -16,11 +16,18 @@ moved by a step, starting at the boundary's lower-left corner and clipped
 where they overhang it. A window that touches one of the entry's
 ``exempt_layers`` is held to none of its limits. A ``sum_min_density`` is a
 minimum over the entry's own density plus that of other layers, fill added in
-this run included; its fill goes to the entry's own fill layer, and the entry
-is filled after the others so that it sees theirs. Afterwards a window still
+this run included. Its fill goes to the entry's own destinations. Entries
+with summed minimums run last, in file order. Afterwards a window still
 below a minimum, or above the maximum from drawn geometry alone, is listed in
 that layer's ``misses``. The built-in path keeps its own selection and
 accounting, which this module does not touch.
+
+A rule with two fill layers splits its level's fill over the two
+destinations: the sites are selected once, over the drawing geometry and the
+fill already on either destination, and the lattice columns then alternate
+between them (an even column goes to the first, an odd one to the second),
+so every tile keeps the rule's gap from every other, whichever destination
+each goes to.
 
 Not a sign-off density check either (see ``fill.py``). Headless invariant:
 only ``klayout.db`` (``Region`` booleans) is used.
@@ -57,6 +64,15 @@ class _Dims(NamedTuple):
     anchored: bool
 
 
+class _Placement(NamedTuple):
+    """Boxes by destination and the level geometry used for the final report."""
+
+    split: list[list[Any]]
+    before: list[float]
+    after: Any
+    limits: list[Limit]
+
+
 def run_fill_rules(
     layout_path: str,
     rules_path: str,
@@ -79,6 +95,7 @@ def run_fill_rules(
             "fill_gap_um": None, "target_density": None, "status": "filled",
             "layers": [
                 {"layer": "l/d", "fill_layer": "l/d", "fill_shape_count": n,
+                 "fill_counts": {"l/d": n},
                  "density_before": {"min","max","mean"},
                  "density_after": {"min","max","mean"},
                  "target_reached": bool | None,
@@ -97,6 +114,9 @@ def run_fill_rules(
             ],
         }
 
+    A rule with two fill layers reports ``fill_layer`` as the list of the two
+    ``"l/d"`` names and ``fill_counts`` holds, per destination, how many of
+    the ``fill_shape_count`` new shapes went there, zero included.
     The densities are measured over the ``--window`` tiling, whatever windows
     the limits use; each limit's window and step are the entry's own, else
     ``--window`` stepping by its own size. ``missed`` is ``sum_min`` for a
@@ -120,35 +140,33 @@ def run_fill_rules(
     )
     tilings = Tilings(kdb, bounds, window, dbu)
     excluded = _exclusion_region(kdb, exclude_um, dbu)
-    added: dict[tuple[int, int], Any] = {}
+    placements: dict[tuple[int, int], _Placement] = {}
 
     def coverage(lay: tuple[int, int]) -> Any:
-        """``lay``'s drawing and, where the file maps it, its fill layer as
-        the output will hold them: what the input has, plus what the run has
-        added so far when the layer's entry is in it."""
+        """Union the drawing and its fill destinations, including placements so far."""
+        if lay in placements:
+            return placements[lay].after
         region = _layer_region(kdb, layout, top_cell, lay)
         rule = in_file.get(lay)
         if rule is not None:
-            region = region + _layer_region(kdb, layout, top_cell, rule.fill_layer)
-            if rule.fill_layer in added:
-                region = region + added[rule.fill_layer]
+            for destination in rule.fill_layers:
+                region = region + _layer_region(kdb, layout, top_cell, destination)
         region.merge()
         return region
 
-    reports: dict[int, dict[str, Any]] = {}
     new_shapes: list[tuple[tuple[int, int], list[Any]]] = []
     # An entry with a summed minimum goes after the others, in file order, so
     # that it sees the fill they add.
-    order = sorted(range(len(rules)), key=lambda i: rules[i].sum_min is not None)
-    for index in order:
-        rule = rules[index]
-        report, chosen, fill = _fill_rule(
+    for rule in sorted(rules, key=lambda r: r.sum_min is not None):
+        placed = _fill_rule(
             kdb, layout, top_cell, rule, bounds, excluded, tilings, dbu, coverage
         )
-        reports[index] = report
-        added[rule.fill_layer] = fill
-        new_shapes.append((rule.fill_layer, chosen))
+        placements[rule.layer] = placed
+        new_shapes.extend(zip(rule.fill_layers, placed.split, strict=True))
 
+    reports = [
+        _entry(rule, placements[rule.layer], tilings, coverage) for rule in rules
+    ]
     _write_fill(layout, top_cell, new_shapes, output_path)
 
     return {
@@ -166,7 +184,7 @@ def run_fill_rules(
         "fill_gap_um": None,
         "target_density": None,
         "status": "filled",
-        "layers": [reports[index] for index in range(len(rules))],
+        "layers": reports,
     }
 
 
@@ -196,10 +214,8 @@ def _fill_rule(
     tilings: Tilings,
     dbu: float,
     coverage: Callable[[tuple[int, int]], Any],
-) -> tuple[dict[str, Any], list[Any], Any]:
-    """Fill one rule's drawing layer; return ``(report entry, boxes, the
-    boxes as a region)``. ``coverage`` gives a layer's drawing and fill as
-    the output will hold them."""
+) -> _Placement:
+    """Choose sites against the current layout and group them by destination."""
     drawn = coverage(rule.layer)
     blocked = excluded
     for marker in rule.exclude_layers:
@@ -229,17 +245,16 @@ def _fill_rule(
                 "max",
             )
         )
-    cands = _candidates(kdb, free, _dims(rule, dbu))
+    dims = _dims(rule, dbu)
+    cands = _candidates(kdb, free, dims)
     chosen = _select(cands, limits)
     fill = kdb.Region()
     for box in chosen:
         fill.insert(box)
     after = drawn + fill
     after.merge()
-    report = _entry(
-        rule, chosen, before, measuring.covered(after), limits, dbu, tilings
-    )
-    return report, chosen, fill
+    split = _split(rule, chosen, dims, free)
+    return _Placement(split, before, after, limits)
 
 
 def _minimums(
@@ -261,28 +276,52 @@ def _minimums(
     if rule.min_density is not None:
         minimums.append(Limit(tiling, start, rule.min_density, exempt, "min"))
     if rule.sum_min is not None:
-        summed = list(start)
-        for lay in rule.sum_min.layers:
-            for index, area in enumerate(tiling.covered(coverage(lay))):
-                summed[index] += area
+        summed = _summed_areas(tiling, start, rule.sum_min.layers, coverage)
         minimums.append(
             Limit(tiling, summed, rule.sum_min.min_density, exempt, "sum_min")
         )
     return minimums
 
 
+def _summed_areas(
+    tiling: Tiling,
+    own: list[float],
+    layers: tuple[tuple[int, int], ...],
+    coverage: Callable[[tuple[int, int]], Any],
+) -> list[float]:
+    summed = own.copy()
+    for lay in layers:
+        for index, area in enumerate(tiling.covered(coverage(lay))):
+            summed[index] += area
+    return summed
+
+
 def _dims(rule: FillRule, dbu: float) -> _Dims:
-    """The rule's rectangle and lattice in database units."""
+    """The rule's rectangle and lattice in database units.
+
+    Each value is rounded to the dbu on its own, so a ``grid_um`` that holds
+    the rectangle plus its gap in microns can fall short of them afterwards.
+    Such a grid is refused: its tiles would sit closer than ``fill_gap_um``.
+    """
     width, length = (round(value / dbu) for value in rule.fill_size_um)
     if width <= 0 or length <= 0:
         raise FillError(
             f"--rules layer {rule.name}: fill_size_um too small to represent "
             "at this dbu"
         )
+    gap_x, gap_y = (round(value / dbu) for value in rule.fill_gap_um)
+    least = (width + gap_x, length + gap_y)
     if rule.grid_um is None:
-        gap_x, gap_y = (round(value / dbu) for value in rule.fill_gap_um)
-        return _Dims(width, length, width + gap_x, length + gap_y, False)
+        return _Dims(width, length, *least, False)
     pitch_x, pitch_y = (round(value / dbu) for value in rule.grid_um)
+    for axis, pitch in enumerate((pitch_x, pitch_y)):
+        if pitch < least[axis]:
+            raise FillError(
+                f"--rules layer {rule.name}: grid_um[{axis}] {rule.grid_um[axis]} "
+                f"rounds to {pitch} database units (dbu {dbu} um), below the "
+                f"{least[axis]} that fill_size_um[{axis}] + fill_gap_um[{axis}] "
+                "round to"
+            )
     return _Dims(width, length, pitch_x, pitch_y, True)
 
 
@@ -290,13 +329,13 @@ def _candidates(kdb: Any, free: Any, dims: _Dims) -> list[Any]:
     """Fill rectangles on the lattice, fully inside ``free``, in (y, x) order.
 
     With an alignment grid the lattice is counted from the layout origin,
-    else from the boundary's lower-left corner. Tiles stay separate even
+    else from the free area's lower-left corner. Tiles stay separate even
     where they touch.
     """
     box = free.bbox()
     if box.empty():
         return []
-    anchor_x, anchor_y = (0, 0) if dims.anchored else (box.left, box.bottom)
+    anchor_x, anchor_y = _anchor(free, dims)
     rects = kdb.Region()
     rects.merged_semantics = False
     first_row = (box.bottom - anchor_y - dims.length) // dims.pitch_y + 1
@@ -311,6 +350,32 @@ def _candidates(kdb: Any, free: Any, dims: _Dims) -> list[Any]:
     boxes = [polygon.bbox() for polygon in rects.inside(free).each()]
     boxes.sort(key=lambda b: (b.bottom, b.left))
     return boxes
+
+
+def _anchor(free: Any, dims: _Dims) -> tuple[int, int]:
+    """Where the lattice over a non-empty ``free`` is counted from: the
+    layout origin with an alignment grid, else the free area's lower-left
+    corner."""
+    box = free.bbox()
+    return (0, 0) if dims.anchored else (box.left, box.bottom)
+
+
+def _split(
+    rule: FillRule, chosen: list[Any], dims: _Dims, free: Any
+) -> list[list[Any]]:
+    """``chosen`` under each of the rule's fill layers, in file order. With
+    two destinations the lattice columns alternate: an even column's tiles
+    go to the first, an odd column's to the second, whatever sites were
+    chosen, so a tile's destination follows from its position relative to the
+    lattice origin (``_anchor``)."""
+    if len(rule.fill_layers) == 1:
+        return [chosen]
+    groups: list[list[Any]] = [[], []]
+    if chosen:
+        anchor_x, _ = _anchor(free, dims)
+        for box in chosen:
+            groups[((box.left - anchor_x) // dims.pitch_x) % 2].append(box)
+    return groups
 
 
 def _select(cands: list[Any], limits: list[Limit]) -> list[Any]:
@@ -343,25 +408,30 @@ def _densities(covered: Sequence[float], areas: Sequence[float]) -> list[float]:
 
 def _entry(
     rule: FillRule,
-    chosen: list[Any],
-    before: list[float],
-    after: list[float],
-    limits: list[Limit],
-    dbu: float,
+    placed: _Placement,
     tilings: Tilings,
+    coverage: Callable[[tuple[int, int]], Any],
 ) -> dict[str, Any]:
-    """The per-layer report entry of a rule, with the windows it misses."""
-    misses = _misses(limits, dbu)
+    """Report the final layout in file order, including fill placed by later rules."""
+    measuring = tilings.measuring
+    after = measuring.covered(placed.after)
+    summed = None
     sum_min = rule.sum_min
+    if sum_min is not None:
+        tiling = tilings.of(rule, "min")
+        own = after if tiling is measuring else tiling.covered(placed.after)
+        summed = _summed_areas(tiling, own, sum_min.layers, coverage)
+    misses = _misses(placed.limits, tilings.dbu, summed)
+    names = rule.fill_names
+    counts = {name: len(boxes) for name, boxes in zip(names, placed.split, strict=True)}
     return {
         "layer": rule.name,
-        "fill_layer": f"{rule.fill_layer[0]}/{rule.fill_layer[1]}",
-        "fill_shape_count": len(chosen),
-        "density_before": _density_stats_of(
-            _densities(before, tilings.measuring.areas)
-        ),
-        "density_after": _density_stats_of(_densities(after, tilings.measuring.areas)),
-        "target_reached": not misses if limits else None,
+        "fill_layer": names[0] if len(names) == 1 else names,
+        "fill_shape_count": sum(counts.values()),
+        "fill_counts": counts,
+        "density_before": _density_stats_of(_densities(placed.before, measuring.areas)),
+        "density_after": _density_stats_of(_densities(after, measuring.areas)),
+        "target_reached": not misses if placed.limits else None,
         "spacing_um": rule.spacing_um,
         "fill_size_um": list(rule.fill_size_um),
         "fill_gap_um": list(rule.fill_gap_um),
@@ -388,17 +458,20 @@ def _entry(
     }
 
 
-def _misses(limits: list[Limit], dbu: float) -> list[dict[str, Any]]:
+def _misses(
+    limits: list[Limit], dbu: float, summed: list[float] | None
+) -> list[dict[str, Any]]:
     """The misses of ``limits``, one entry per window and limit it fails,
     tiling by tiling: the minimum's windows first, the maximum's after when
     it has others. Within a tiling they follow the windows, a window's
     minimums (``min``, then ``sum_min``) before its maximum."""
-    out: list[dict[str, Any]] = []
-    for tiling in dict.fromkeys(limit.tiling for limit in limits):
-        listed: list[tuple[int, dict[str, Any]]] = []
-        for limit in limits:
-            if limit.tiling is tiling:
-                listed += limit.misses(dbu)
-        listed.sort(key=lambda miss: miss[0])
-        out += [miss for _, miss in listed]
-    return out
+    by_tiling: dict[Tiling, list[tuple[int, dict[str, Any]]]] = {}
+    for limit in limits:
+        covered = summed if limit.missed == "sum_min" else limit.have
+        assert covered is not None
+        by_tiling.setdefault(limit.tiling, []).extend(limit.misses(dbu, covered))
+    return [
+        miss
+        for listed in by_tiling.values()
+        for _, miss in sorted(listed, key=lambda item: item[0])
+    ]

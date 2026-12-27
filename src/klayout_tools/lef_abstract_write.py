@@ -45,6 +45,12 @@ def _fmt_num(value: float) -> str:
     return f"{value:.4f}"
 
 
+def written_units(value_um: float) -> int:
+    """``value_um`` as the LEF states it: the four decimals :func:`_fmt_num`
+    writes, as a whole number of 0.0001 um."""
+    return int(_fmt_num(value_um).replace(".", ""))
+
+
 def _polygon_to_um_shape(polygon: Any, dbu_um: float) -> dict[str, Any]:
     """Convert one merged (dbu-space) ``kdb.Polygon`` into a plain,
     um-scaled shape dict -- ``rect`` for a simple axis-aligned box, else

@@ -15,9 +15,9 @@
   `{"layers": [[l, d], ...], "min": f}`: a minimum on the summed density of
   those layers and the entry's own, each layer counting its drawing and the
   fill the file maps it to, with per-layer areas added rather than their
-  union. The extra fill goes to the stating entry's own fill layer, and
-  entries with a sum are filled after the others so that the sum sees the
-  fill they add in the same run; a named layer left out by `--layers` counts
+  union. The extra fill goes to the stating entry's own fill destinations.
+  Entries with a sum run last, in file order. Reported misses account for
+  fill placed by every entry. A named layer left out by `--layers` counts
   its drawing and the fill already in the input. Each layer's report adds
   `min_window_um`, `min_step_um`, `max_window_um`, `max_step_um` (the entry's
   own, else `--window` stepping by its own size), `exempt_layers` and

@@ -224,12 +224,14 @@ class Limit:
         for i, a in overlaps:
             self.have[i] += a
 
-    def misses(self, dbu: float) -> list[tuple[int, dict[str, Any]]]:
+    def misses(
+        self, dbu: float, covered: Sequence[float]
+    ) -> list[tuple[int, dict[str, Any]]]:
         """The held windows still past the limit, as ``(window index, report
         ``misses`` entry)`` in tiling order."""
         out: list[tuple[int, dict[str, Any]]] = []
         for index, (area, window_area) in enumerate(
-            zip(self.have, self.tiling.areas, strict=True)
+            zip(covered, self.tiling.areas, strict=True)
         ):
             level = self.level[index]
             if level is None or window_area <= 0:
