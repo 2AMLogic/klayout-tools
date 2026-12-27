@@ -21,7 +21,7 @@ def _print_find_text(report: dict) -> None:
     print("\n".join(store_evidence_lines(report)))
     for shadowed in report.get("ambiguous_roots") or []:
         print(
-            f"warning: shadowed same-variant install: {shadowed['root']} "
+            f"warning: shadowed same-variant install: {shadowed['root'] or '-'} "
             f"({shadowed['resolved_via']})"
         )
     print("assets:")

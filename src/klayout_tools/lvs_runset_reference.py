@@ -11,12 +11,13 @@ import re
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
+from . import lvs_runset_gate_level as gate_level
 from ._c_stdout import read_netlist
 from .lvs_base import LvsError
-from .lvs_runset_dropped_cards import ReferenceFilter, reference_filter
+from .lvs_runset_dropped_cards import reference_filter
 from .lvs_runset_ideal_passives import bind_ideal_passives
 from .lvs_runset_label_scope import refuse_unsupported_scope
-from .lvs_runset_net_ties import NetTies, refuse_unsupported_fields, request_net_ties
+from .lvs_runset_net_ties import refuse_unsupported_fields, request_net_ties
 from .lvs_runset_passthrough import Passthrough
 from .lvs_runset_sg13g2_cards import PASSIVE_CARD_SHAPES, sg13g2_model_name
 from .lvs_runset_top import (
@@ -29,9 +30,6 @@ from .lvs_source_cards import filter_source_cards, parse_source_cards
 if TYPE_CHECKING:
     import klayout.db as kdb
 
-#: ``reference.form`` values the runset engine accepts.
-_RUNSET_REFERENCE_FORMS = ("plain-element", "subckt-call")
-
 
 def refuse_unsupported(
     request: dict[str, Any], layout_spec: dict[str, Any], ref_spec: dict[str, Any]
@@ -39,17 +37,14 @@ def refuse_unsupported(
     from .lvs_runset import RUNSET_ENGINE
 
     refuse_unsupported_fields(request, RUNSET_ENGINE)
-    # Only subckt-call conversion consumes deck and device_map.
     ref_form = ref_spec.get("form", "plain-element")
-    if ref_form not in _RUNSET_REFERENCE_FORMS:
+    forms = gate_level.REFERENCE_FORMS
+    if ref_form not in forms:
         raise LvsError(
             f"reference.form {ref_form!r} is not supported by engine "
-            f"'{RUNSET_ENGINE}' (supported: "
-            f"{', '.join(repr(f) for f in _RUNSET_REFERENCE_FORMS)})"
+            f"'{RUNSET_ENGINE}' (supported: {', '.join(repr(f) for f in forms)})"
         )
-    ref_allowed = ["netlist", "top", "form", "source_cards", "ideal_passives"]
-    if ref_form == "subckt-call":
-        ref_allowed.extend(("deck", "device_map"))
+    ref_allowed = gate_level.reference_fields(ref_spec, request)
     if "device_map" in ref_spec and not isinstance(ref_spec["device_map"], dict):
         raise LvsError("request.reference.device_map must be a JSON object")
     # Issue #9316: "open" only on this engine; a malformed policy fails here too.
@@ -66,7 +61,7 @@ def refuse_unsupported(
             ref_spec,
             ref_allowed,
             "the reference must be a SPICE netlist in the runset's own dialect, "
-            'or reference.form "subckt-call" to convert one',
+            'or reference.form "subckt-call" or "gate-level-verilog" to convert one',
         ),
     ):
         extra = [k for k in spec if k not in allowed]
@@ -213,11 +208,15 @@ def _protect_passthrough_calls(
 
 
 def prepare_reference(
-    reference: str, request: dict[str, Any], work_dir: str, deck_file: str
-) -> tuple[str, str | None, str | None, Passthrough, ReferenceFilter, NetTies]:
-    """Prepared path, scan top, source top, DEVICE_LIST passthrough, the card
-    filter (source cards removed and ideal passives dropped), and the applied
-    net ties."""
+    reference: str,
+    request: dict[str, Any],
+    work_dir: str,
+    deck_file: str,
+    request_dir: str = ".",
+) -> gate_level.PreparedReference:
+    """Prepared path, scan and source tops, DEVICE_LIST passthrough, card
+    filter, applied net ties and gate-level evidence (``None`` for SPICE);
+    ``request_dir`` resolves a gate-level ``pin_order_files`` (#11284)."""
     from .lvs_runset import RUNSET_ENGINE, _deck_device_list
     from .netlist_normalize import NormalizeError, convert_reference_netlist
 
@@ -232,6 +231,8 @@ def prepare_reference(
         raise LvsError(
             f"could not read reference netlist '{reference}': {exc}"
         ) from exc
+    if gate_level.is_gate_level(ref_spec):
+        return gate_level.stage(raw_text, reference, request, work_dir, request_dir)
     source_cards = filter_source_cards(raw_text, ref_spec, reference, RUNSET_ENGINE)
     # Bind or drop first so net ties see a binding's substrate node.
     ideal = bind_ideal_passives(source_cards.text, request, reference, deck_file)
@@ -244,7 +245,7 @@ def prepare_reference(
     scan_top = source_top and (layout_top or effective_top)
     passthrough = Passthrough([], 0)
     if not subckt_call and not rename and text == raw_text:
-        return reference, scan_top, source_top, passthrough, filtered, net_ties
+        return reference, scan_top, source_top, passthrough, filtered, net_ties, None
     # The converted copy lives in work_dir: keep relative .include paths valid.
     text = resolve_relative_includes(text, os.path.dirname(os.path.abspath(reference)))
     converted = text
@@ -276,7 +277,7 @@ def prepare_reference(
     out = os.path.join(work_dir, "reference_converted.sp")
     with open(out, "w", encoding="utf-8") as handle:
         handle.write(converted)
-    return out, scan_top, source_top, passthrough, filtered, net_ties
+    return out, scan_top, source_top, passthrough, filtered, net_ties, None
 
 
 def convert_reference(
@@ -292,13 +293,13 @@ def is_sg13g2_runset(deck_file: str) -> bool:
     return os.path.basename(deck_file) in ("sg13g2.lvs", "sg13cmos5l.lvs")
 
 
-def reference_spice_reader(deck_file: str | None) -> Any:
+def reference_spice_reader(deck_file: str | None, card_names: bool = False) -> Any:
     """Use the SG13G2-family reader for its census and unresolved-call scan.
-    All other decks use the plain SPICE reader."""
+    All other decks use the plain SPICE reader, whatever ``card_names``."""
     import klayout.db as kdb
 
     if deck_file and is_sg13g2_runset(deck_file):
-        return tolerant_spice_reader()
+        return tolerant_spice_reader(card_names)
     return kdb.NetlistSpiceReader()
 
 
@@ -374,7 +375,7 @@ def _create_generic_device(
         device.connect_terminal(terminal.name, net)
 
 
-def tolerant_spice_reader() -> Any:
+def tolerant_spice_reader(card_names: bool = False) -> Any:
     """A ``NetlistSpiceReader`` that keeps the valueless ``R``/``C``/``L``
     cards ``sg13g2.lvs``'s own reader keeps (issue #7855).
 
@@ -382,10 +383,13 @@ def tolerant_spice_reader() -> Any:
     Valued poly resistors take their substrate from the CDL SUB parameter.
     Other valueless cards use the deck's stand-in value. RF inductor and
     varactor cards that KLayout still refuses use a generic device class, as
-    do the native three-terminal ESD clamp ``D`` cards (issue #9814)."""
+    do the native three-terminal ESD clamp ``D`` cards (issue #9814).
+
+    ``card_names`` names each device after its whole card (``M1``, not ``1``),
+    for the source census (issue #11168)."""
     import klayout.db as kdb
 
-    from .lvs_runset_sg13g2_cards import stand_in_card, with_esd_clamps
+    from .lvs_runset_sg13g2_cards import stand_in_card, with_card_names, with_esd_clamps
 
     registry: dict[str, kdb.DeviceClass] = {}
 
@@ -442,7 +446,8 @@ def tolerant_spice_reader() -> Any:
             return True
 
     clamps = with_esd_clamps(_Delegate, _create_generic_device, registry)
-    return kdb.NetlistSpiceReader(clamps())
+    delegate = with_card_names(clamps) if card_names else clamps
+    return kdb.NetlistSpiceReader(delegate())
 
 
 def _converted_call_names(declared: dict[str, Any], deck_file: str) -> set[str]:

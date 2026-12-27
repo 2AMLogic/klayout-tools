@@ -237,7 +237,17 @@ written to every block.
    (#10182) widens that comparison to the deck's `unmodeled_rules` and
    `approximated_rules` as well, which this item's text does not name. The
    default remains claimant-enforced; the tool-enforced form is something a
-   project opts into per manifest.
+   project opts into per manifest. **Confidential decks** (operator ruling
+   2026-12-24, #11001): a project whose deck is under a confidentiality
+   agreement may not commit those names, and satisfies this item with the
+   redacted disclosure form instead — per coverage field, a count and a
+   salted SHA-256 digest of the entries, declared under the manifest key
+   `redact_coverage_names` — which `klt signoff` grades by count and digest
+   and marks as redacted in its report. The claimant keeps the full list
+   (the private `klt drc` report) and shows it, with the salt, to every
+   reviewer entitled to the deck; the public record states the size of each
+   gap and no name, and cannot be checked against names without them
+   (`docs/cli/signoff.md` → "DRC coverage is reported, not graded").
    **Disclosed exception for unmodified foundry cells** (operator ruling
    2026-10-28): DRC violations inside an unmodified foundry-library cell
    (a stock I/O pad, a foundry SRAM macro) do not block `met`, provided all
@@ -414,10 +424,10 @@ written to every block.
    verb needs the `yield` extra.** Unlike every other T1 item's
    evidence verb (`drc`, `lvs`, `extract`, `sim`, `pex`, `sta`,
    `functional-verification`, `erc`, `place-and-route`), `klt yield`
-   requires the `klt_yield_native` Rust extension: install it with the
-   `[yield]` extra (`pip install 'klayout-tools[yield]'`). As of 2026-11-06 the
-   prebuilt `klt-yield-native` 0.1.0 wheel (Linux x86_64, macOS arm64) is on
-   PyPI and the extra resolves for klayout-tools 0.9.1 and later. A bare
+   requires the Rust extension `klt-yield-native>=0.2.0,<0.3`. Install it
+   with `pip install --upgrade 'klayout-tools[yield]'`. Regenerate evidence
+   that relied on count entries or per-corner sigma limits with the 0.1.0
+   wheel, which could silently ignore them. A bare
    `pip install klayout-tools` and the git-pinned form do not include it. A
    consumer on another platform (Linux aarch64, Windows, Intel macOS) needs a
    repo checkout with a Rust toolchain; see

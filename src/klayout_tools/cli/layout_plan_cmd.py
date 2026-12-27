@@ -89,6 +89,8 @@ def _print_check_text(response: dict) -> None:
 def _print_text(response: dict) -> None:
     print(f"cell_name: {response['cell_name']}")
     print(f"gds_path: {response['gds_path']}")
+    if response.get("routing_enabled") is False:
+        print("routing: disabled (placement only)")
 
     groups = response.get("device_groups") or []
     if groups:

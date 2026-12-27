@@ -19,6 +19,7 @@ import pytest
 
 import lvs_tmp_repo
 import test_lvs_klayout_runset as base
+from helpers import lvs_runset_fixtures as fx
 from helpers.lvs_runset_fixtures import request as _request
 from klayout_tools import lvs, lvs_runset, lvs_runset_power
 from klayout_tools.cli import main
@@ -376,6 +377,37 @@ def test_report_committed_before_the_option_replays_without_drift(
     the current build would add as drift."""
     report = run_lvs(_two_domain_request(tmp_path, fake_klayout))
     assert "power_connectivity" not in report["options"]
+    committed = tmp_path / "report.json"
+    committed.write_text(json.dumps(report))
+    result = rerun_lvs_report(str(committed))
+    assert result["status"] == "match", result
+    assert not result.get("drift"), result
+
+
+# --- Issue #11284: the same option on a gate-level Verilog reference --------
+
+
+def test_option_grades_a_gate_level_reference_and_replays(tmp_path, fake_klayout):
+    """The reference is Verilog, converted to signal-only stubs, and the walk
+    still grades the runset's extracted cells; the rerun reconstructs the
+    Verilog form beside the option."""
+    fake_klayout["extract"] = False
+    fake_klayout["netlist_options"]["configure_netlists"] = fx.shape_abstract_cell
+    report = run_lvs(
+        fx.gate_level_request(tmp_path, options={"power_connectivity": _EXPECTED_NETS})
+    )
+    assert report["status"] == "match"
+    assert _power(report)["status"] == "match"
+    assert report["options"] == {
+        "power_connectivity": {"expected_nets": {"vpwr": "VPWR"}}
+    }
+    assert report["power_connectivity"]["expected_nets"] == {"VPWR": "VPWR"}
+    replay = lvs._reconstruct_runset_request(report)
+    assert replay["reference"]["form"] == "gate-level-verilog"
+    assert replay["reference"]["pin_order_files"] == [
+        {"path": "cells.sp", "scope": "repo"}
+    ]
+    assert replay["options"] == report["options"]
     committed = tmp_path / "report.json"
     committed.write_text(json.dumps(report))
     result = rerun_lvs_report(str(committed))

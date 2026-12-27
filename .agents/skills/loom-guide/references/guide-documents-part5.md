@@ -120,13 +120,21 @@ update_work_plan() {
   # same config-read pattern and env > config > default precedence as
   # `update_work_log()`'s `workLogDebounceSecs` above (see its #6327 note).
   local debounce_secs last_merged_epoch now_epoch elapsed
-  debounce_secs="${LOOM_WORK_PLAN_DEBOUNCE_SECS:-$(jq -r '.guide.docsMaintenance.workPlanDebounceSecs // 3600' .loom/config.json 2>/dev/null)}"
-  [ -n "$debounce_secs" ] || debounce_secs=3600
+  debounce_secs="${LOOM_WORK_PLAN_DEBOUNCE_SECS:-$(jq -r '.guide.docsMaintenance.workPlanDebounceSecs // 86400' .loom/config.json 2>/dev/null)}"
+  [ -n "$debounce_secs" ] || debounce_secs=86400
   last_merged_epoch="$(last_work_plan_write_epoch)"
   now_epoch="${LOOM_WORK_PLAN_DEBOUNCE_NOW:-$(date -u +%s)}"
   elapsed=$(( now_epoch - last_merged_epoch ))
 
-  if [ "$last_merged_epoch" -gt 0 ] && [ "$elapsed" -lt "$debounce_secs" ]; then
+  # A tick that already wrote WORK_LOG.md (Step 2) files a docs PR regardless,
+  # so the plan rides along instead of needing its own PR later. Read from the
+  # worktree, not a shell variable: Steps 2 and 3 may be separate shells.
+  # Exit 1 means "differs"; any other failure is a git error, not a pending write.
+  local work_log_pending=0
+  git -C "$DOCS_WT" diff --quiet HEAD -- WORK_LOG.md 2>/dev/null
+  [ "$?" -eq 1 ] && work_log_pending=1
+
+  if [ "$work_log_pending" -eq 0 ] && [ "$last_merged_epoch" -gt 0 ] && [ "$elapsed" -lt "$debounce_secs" ]; then
     record_work_plan_receipt "debounced (elapsed ${elapsed}s < window ${debounce_secs}s)"
     echo "WORK_PLAN.md differs, but only ${elapsed}s since WORK_PLAN.md was last written by a merged docs-maintenance PR (< ${debounce_secs}s debounce) — suppressing this tick's rewrite."
     return 1
