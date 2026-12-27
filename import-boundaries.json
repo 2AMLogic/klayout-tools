@@ -1523,6 +1523,7 @@
         "klayout_tools.signoff_fleet_check",
         "klayout_tools.signoff_fleet_reduction",
         "klayout_tools.signoff_foundry_cell",
+        "klayout_tools.signoff_foundry_markers",
         "klayout_tools.signoff_generator_batch",
         "klayout_tools.signoff_git_source",
         "klayout_tools.signoff_grid_axes",
