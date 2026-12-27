@@ -11,6 +11,7 @@ import pytest
 from helpers.fill_rules_fixture import (
     FIN,
     FIN_FILL,
+    FIN_FILL2,
     GATE,
     GATE_FILL,
     corners,
@@ -20,6 +21,7 @@ from helpers.fill_rules_fixture import (
     pattern,
     rules,
     run,
+    split_entry,
     write,
 )
 from klayout_tools import fill_rules_file
@@ -246,6 +248,27 @@ def test_touching_members_and_replicas_are_legal_and_layers_may_overlap(tmp_path
             "--rules names fill layer 10/4 twice (layers[0] and patterns[0].levels[0])",
         ),
         (
+            [split_entry()],
+            [pattern(member(FIN_FILL2))],
+            "--rules names fill layer 10/5 twice (layers[0] and patterns[0].levels[0])",
+        ),
+        (
+            [split_entry()],
+            [pattern(member(GATE_FILL), levels=[level(FIN_FILL2, GATE_FILL)])],
+            "patterns[0].levels[0]: layer 10/5 is the fill_layer of layers[0]",
+        ),
+        (
+            [split_entry()],
+            [
+                pattern(
+                    member(GATE_FILL),
+                    levels=[level(GATE, GATE_FILL, exclude_layers=[[10, 5]])],
+                )
+            ],
+            "patterns[0].levels[0]: exclude_layers[0] 10/5 is the fill_layer "
+            "of layers[0]",
+        ),
+        (
             [],
             [pattern(_A), pattern(_A)],
             "--rules names fill layer 10/4 twice "
@@ -321,7 +344,7 @@ def test_a_level_may_name_its_own_fill_layer_and_share_a_drawing_layer(tmp_path)
     )
     loaded = load_fill_rules(path)
 
-    assert [r.fill_layer for r in loaded.layers] == [(12, 4)]
+    assert [r.fill_layers for r in loaded.layers] == [((12, 4),)]
     assert [lv.fill_layer for lv in loaded.patterns[0].levels] == [(10, 4)]
     report = run(write(tmp_path / "in.gds"), path, tmp_path / "out.gds", layers=[FIN])
     assert [e["fill_layer"] for e in report["layers"]] == ["12/4"]

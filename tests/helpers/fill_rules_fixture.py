@@ -5,7 +5,8 @@ the tests, and no real process's data is in the repo. Layouts are built with
 ``klayout.db`` at a 1 nm database unit.
 
 - ``FIN`` (10/0) fills onto ``FIN_FILL`` (10/4), ``GATE`` (20/0) onto
-  ``GATE_FILL`` (20/4).
+  ``GATE_FILL`` (20/4). ``split_entry`` splits ``FIN`` over ``FIN_FILL`` and
+  ``FIN_FILL2`` (10/5).
 - ``NO_FILL`` (90/5) is a keep-out marker layer a rule may name.
 - ``PRB`` (235/4) is the prBoundary layer.
 - ``entry`` is a rule for ``FIN``: 1 x 1 um tiles that abut each other and
@@ -26,6 +27,7 @@ from klayout_tools.fill_rules import run_fill_rules
 DBU = 0.001
 FIN = (10, 0)
 FIN_FILL = (10, 4)
+FIN_FILL2 = (10, 5)
 GATE = (20, 0)
 GATE_FILL = (20, 4)
 NO_FILL = (90, 5)
@@ -115,6 +117,11 @@ def entry(**overrides):
 
 def gate_entry(**overrides):
     return entry(layer=list(GATE), fill_layer=list(GATE_FILL), **overrides)
+
+
+def split_entry(**overrides):
+    """A rule for the fin layer over its two fill layers."""
+    return entry(fill_layer=[list(FIN_FILL), list(FIN_FILL2)], **overrides)
 
 
 _LEVEL_OF = {FIN_FILL: FIN, GATE_FILL: GATE}

@@ -197,12 +197,14 @@ def test_script_input_files_reads_every_input_command(tmp_path):
 def test_script_input_files_skip_commands_the_invocation_writes_beside(
     tmp_path,
 ):
-    """``read_db`` names a checkpoint in the output directory the same
-    invocation writes to; a relative path is no container-path problem;
-    comments, other commands and mid-line words are not inputs."""
+    """``read_db`` of a checkpoint beside the script names the output
+    directory the same invocation writes to; a relative path is no
+    container-path problem; comments, other commands and mid-line words are
+    not inputs."""
     script = tmp_path / "pnr_top_route.tcl"
     script.write_text(
-        "read_db /w/out/top.odb\n"
+        f"read_db {tcl_literal(str(tmp_path / 'top.odb'))}\n"
+        f"read_guides {tcl_literal(str(tmp_path / 'top.guide'))}\n"
         "read_verilog synth/top.v\n"
         "# read_lef /commented/top.lef\n"
         "puts {read_lef /printed/top.lef}\n"
@@ -247,6 +249,28 @@ def close_logs():
                 handle.close()
 
 
+def test_script_input_files_bind_a_database_read_from_elsewhere(tmp_path):
+    """Issue #11364: a ``read_db``/``read_guides`` of a file that is not the
+    invocation's own checkpoint -- one outside the directory the script was
+    written to -- names a caller's file the container must see."""
+    out = tmp_path / "out"
+    out.mkdir()
+    script = out / "top_eco.tcl"
+    database = tmp_path / "routed" / "top_route.odb"
+    script.write_text(
+        f"read_db {tcl_literal(str(database))}\n"
+        f"read_guides {tcl_literal(str(tmp_path / 'routed' / 'top.guide'))}\n"
+        f"read_db {tcl_literal(str(out / 'top_cts.odb'))}\n"
+        "read_liberty /pdk/lib/top.lib\n",
+        encoding="utf-8",
+    )
+    assert mounts.script_input_files(str(script)) == (
+        str(database),
+        str(tmp_path / "routed" / "top.guide"),
+        "/pdk/lib/top.lib",
+    )
+
+
 def test_wrapper_environment_lists_input_files_one_per_line(tmp_path, close_logs):
     env = close_logs(tmp_path, ("/w/views/a.lef", "/w/my file")).wrapper_environment()
     assert env[mounts.INPUT_FILES_ENV] == "/w/views/a.lef\n/w/my file"
@@ -255,7 +279,7 @@ def test_wrapper_environment_lists_input_files_one_per_line(tmp_path, close_logs
 def test_live_logs_reads_input_files_off_its_script_by_default(tmp_path, close_logs):
     (tmp_path / "stage.tcl").write_text(
         f"read_lef {tcl_literal(str(tmp_path / 'views' / 'sram.lef'))}\n"
-        "read_db /w/out/top.odb\n",
+        f"read_db {tcl_literal(str(tmp_path / 'top.odb'))}\n",
         encoding="utf-8",
     )
     logs = close_logs(tmp_path, None)
@@ -340,7 +364,9 @@ def test_run_openroad_sets_no_input_files_for_a_script_without_inputs(
     monkeypatch.setattr(engine, "Popen", factory)
     monkeypatch.delenv(mounts.INPUT_FILES_ENV, raising=False)
     script = tmp_path / "pnr_top_route.tcl"
-    script.write_text("read_db /w/out/top.odb\nexit\n", encoding="utf-8")
+    script.write_text(
+        f"read_db {tcl_literal(str(tmp_path / 'top.odb'))}\nexit\n", encoding="utf-8"
+    )
     result = engine.run_openroad(
         str(script),
         str(tmp_path / "metrics.json"),

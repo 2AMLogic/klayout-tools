@@ -467,7 +467,7 @@ def run_search(
         "engine": request.get("engine", "openroad"),
         **aggregate_engine_version(search.reports),
         "hdl_toplevel": search.hdl_toplevel,
-        "status": "ok" if winner is not None else "failed",
+        "status": winner_report.get("status", "failed"),
         "stage_reached": "route" if winner is not None else None,
         "seed": request["seed"],
         "def_path": artifacts.get("def", (None, None))[1],

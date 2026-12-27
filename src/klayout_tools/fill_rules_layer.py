@@ -1,5 +1,5 @@
-"""Single-layer rules and the per-layer geometry and density accounting
-shared by single-layer and pattern fill. Only ``klayout.db`` is used.
+"""Ordinary rules and the per-level geometry and density accounting shared
+by ordinary and pattern fill. Only ``klayout.db`` is used.
 """
 
 from __future__ import annotations
@@ -83,11 +83,11 @@ def _free(
     dbu: float,
 ) -> tuple[Any, Any]:
     """``(drawn, free)`` of an entry or a pattern level: its drawing layer
-    and its fill layer merged, and the boundary minus the exclusion boxes,
+    and fill destinations merged, and the boundary minus the exclusion boxes,
     its keep-out layers and the drawn shapes grown by its spacing."""
-    drawn = _layer_region(kdb, layout, top_cell, entry.layer) + _layer_region(
-        kdb, layout, top_cell, entry.fill_layer
-    )
+    drawn = _layer_region(kdb, layout, top_cell, entry.layer)
+    for fill_layer in entry.fill_layers:
+        drawn = drawn + _layer_region(kdb, layout, top_cell, fill_layer)
     drawn.merge()
     blocked = excluded
     for marker in entry.exclude_layers:
@@ -108,13 +108,21 @@ def _fill_rule(
     excluded: Any,
     tiling: _Tiling,
     dbu: float,
-) -> tuple[dict[str, Any], list[Any]]:
-    """Fill one rule's drawing layer; return ``(report entry, boxes)``."""
+) -> tuple[dict[str, Any], list[tuple[tuple[int, int], list[Any]]]]:
+    """Return the report and the new boxes grouped by fill destination.
+
+    Select sites against the drawing and existing fill on every destination
+    before assigning each site to its destination.
+    """
     drawn, free = _free(kdb, layout, top_cell, rule, bounds, excluded, dbu)
     before = tiling.covered(drawn)
     floors, caps = _limits(rule, tiling.areas)
-    cands = _candidates(kdb, free, _dims(rule, dbu))
-    chosen = _select(cands, before, tiling, floors, caps)
+    dims = _dims(rule, dbu)
+    chosen = _select(_candidates(kdb, free, dims), before, tiling, floors, caps)
+    split = _split(rule, chosen, dims, free)
+    fill_counts = dict(
+        zip(rule.fill_names, (len(boxes) for boxes in split), strict=True)
+    )
     added = kdb.Region()
     for box in chosen:
         added.insert(box)
@@ -127,23 +135,36 @@ def _fill_rule(
         "grid_um": list(rule.grid_um) if rule.grid_um is not None else None,
     }
     return (
-        _entry(rule, chosen, before, covered, tiling, floors, caps, dbu, geometry),
-        chosen,
+        _entry(rule, fill_counts, before, covered, tiling, floors, caps, dbu, geometry),
+        list(zip(rule.fill_layers, split, strict=True)),
     )
 
 
 def _dims(rule: FillRule, dbu: float) -> _Dims:
-    """The rule's rectangle and lattice in database units."""
+    """The rule's rectangle and lattice in database units.
+
+    Check that the independently rounded pitch still includes the rounded
+    rectangle and gap on each axis.
+    """
     width, length = (round(value / dbu) for value in rule.fill_size_um)
     if width <= 0 or length <= 0:
         raise FillError(
             f"--rules layer {rule.name}: fill_size_um too small to represent "
             "at this dbu"
         )
+    gap_x, gap_y = (round(value / dbu) for value in rule.fill_gap_um)
+    least = (width + gap_x, length + gap_y)
     if rule.grid_um is None:
-        gap_x, gap_y = (round(value / dbu) for value in rule.fill_gap_um)
-        return _Dims(width, length, width + gap_x, length + gap_y, False)
+        return _Dims(width, length, *least, False)
     pitch_x, pitch_y = (round(value / dbu) for value in rule.grid_um)
+    for axis, pitch in enumerate((pitch_x, pitch_y)):
+        if pitch < least[axis]:
+            raise FillError(
+                f"--rules layer {rule.name}: grid_um[{axis}] {rule.grid_um[axis]} "
+                f"rounds to {pitch} database units (dbu {dbu} um), below the "
+                f"{least[axis]} that fill_size_um[{axis}] + fill_gap_um[{axis}] "
+                "round to"
+            )
     return _Dims(width, length, pitch_x, pitch_y, True)
 
 
@@ -151,13 +172,13 @@ def _candidates(kdb: Any, free: Any, dims: _Dims) -> list[Any]:
     """Fill rectangles on the lattice, fully inside ``free``, in (y, x) order.
 
     With an alignment grid the lattice is counted from the layout origin,
-    else from the boundary's lower-left corner. Tiles stay separate even
+    else from the free area's lower-left corner. Tiles stay separate even
     where they touch.
     """
     box = free.bbox()
     if box.empty():
         return []
-    anchor_x, anchor_y = (0, 0) if dims.anchored else (box.left, box.bottom)
+    anchor_x, anchor_y = _anchor(box, dims)
     rects = kdb.Region()
     rects.merged_semantics = False
     first_row = (box.bottom - anchor_y - dims.length) // dims.pitch_y + 1
@@ -172,6 +193,29 @@ def _candidates(kdb: Any, free: Any, dims: _Dims) -> list[Any]:
     boxes = [polygon.bbox() for polygon in rects.inside(free).each()]
     boxes.sort(key=lambda b: (b.bottom, b.left))
     return boxes
+
+
+def _anchor(box: Any, dims: _Dims) -> tuple[int, int]:
+    """The layout origin with an alignment grid, else the free area's corner."""
+    return (0, 0) if dims.anchored else (box.left, box.bottom)
+
+
+def _split(
+    rule: FillRule, chosen: list[Any], dims: _Dims, free: Any
+) -> list[list[Any]]:
+    """Group the selected boxes by destination, in rules-file order.
+
+    With two destinations, even and odd lattice columns go to the first and
+    second destination, respectively, regardless of which sites were selected.
+    """
+    if len(rule.fill_layers) == 1:
+        return [chosen]
+    groups: list[list[Any]] = [[], []]
+    if chosen:
+        anchor_x, _ = _anchor(free.bbox(), dims)
+        for box in chosen:
+            groups[((box.left - anchor_x) // dims.pitch_x) % 2].append(box)
+    return groups
 
 
 def _limits(
@@ -221,7 +265,7 @@ def _densities(covered: Sequence[float], areas: Sequence[float]) -> list[float]:
 
 def _entry(
     entry: FillRule | PatternLevel,
-    chosen: list[Any],
+    fill_counts: dict[str, int],
     before: list[float],
     after: list[float],
     tiling: _Tiling,
@@ -250,10 +294,12 @@ def _entry(
             }
         )
     targeted = floors is not None or caps is not None
+    names = list(fill_counts)
     return {
         "layer": entry.name,
-        "fill_layer": _layer_name(entry.fill_layer),
-        "fill_shape_count": len(chosen),
+        "fill_layer": names[0] if len(names) == 1 else names,
+        "fill_shape_count": sum(fill_counts.values()),
+        **({"fill_counts": fill_counts} if isinstance(entry, FillRule) else {}),
         "density_before": _density_stats_of(_densities(before, tiling.areas)),
         "density_after": _density_stats_of(_densities(after, tiling.areas)),
         "target_reached": not misses if targeted else None,

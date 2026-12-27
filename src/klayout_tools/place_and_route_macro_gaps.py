@@ -12,15 +12,15 @@ This module reports every such gap from the floorplan alone:
   footprint edge its shapes touch, and by what lies in front of it: the
   nearest other macro, else the die boundary. Two edges that face each other
   share one gap and their pins are summed.
-- :func:`gap_probe_lines` appends a probe to the floorplan script, after the
-  checkpoint is written. It asks the engine for the free tracks FastRoute
-  has in each gap, and for the pins the netlist actually wires. The track
-  count is the engine's, not a pitch estimate, so it includes the tracks
-  lost to the power grid and to the top signal layer beside an obstructed
-  macro.
-- :func:`macro_gap_fields` reads the probe's lines back into the floorplan
-  stage entry's ``macro_pin_gaps`` block and announces each undersized gap;
-  :func:`macro_gap_warnings` restates them in the response's ``warnings``.
+- :func:`gap_probe_lines` is the probe script, which reloads the floorplan
+  checkpoint. It asks the engine for the free tracks FastRoute has in each
+  gap, and for the pins the netlist wires. The track count is the engine's,
+  not a pitch estimate, so it includes the tracks lost to the power grid and
+  to the top signal layer beside an obstructed macro.
+  ``place_and_route_macro_gap_probe`` runs it in its own OpenROAD process.
+- :func:`gap_report` joins the probe's lines with the gap records into the
+  floorplan stage entry's ``macro_pin_gaps`` block;
+  :func:`macro_gap_warnings` restates it in the response's ``warnings``.
 
 For the route stage, :func:`pin_net_dump_lines` records which net each macro
 pin is on, read from OpenDB just before ``global_route``, and
@@ -35,24 +35,21 @@ the route stage, so the floorplan probe does not see them.
 
 from __future__ import annotations
 
-import json
+import copy
 import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import _warn
 from ._tcl import tcl_literal
 from .lef_header import parse_lef_header, parse_lef_macro_pin_ports
-from .place_and_route_base import format_warning_line
-from .place_and_route_layers import RouteLayerSettings, _signal_layer_range
+from .place_and_route_layers import RouteLayerSettings
 from .place_and_route_macro_halo import _macro_footprint
 from .place_and_route_pin_access import _NON_SIGNAL_USES
 
 #: A pin shape this close to the footprint boundary sits on that edge (um).
 _TOUCH_UM = 1e-6
 
-_REPORT_MARKER = "KLT_MACRO_PIN_GAPS"
 _GAP_MARKER = "KLT_MACRO_GAP"
 _WIRED_MARKER = "KLT_MACRO_GAP_WIRED"
 _FAILED_MARKER = "KLT_MACRO_GAPS_FAILED"
@@ -262,33 +259,23 @@ def _probe_calls(gaps: list[MacroGap]) -> list[str]:
 
 
 def gap_probe_lines(
-    macros: list[dict[str, Any]],
+    gaps: list[MacroGap],
+    checkpoint: str,
+    liberty_paths: list[str],
     route_layers: RouteLayerSettings | None,
-    cell_library: str,
-    library: dict[str, Any] | None,
+    signal_range: str,
 ) -> list[str]:
-    """Tcl appended to the floorplan script after ``write_db``: print the
-    gap records, then the wired pins and the free tracks the engine has in
-    each.
+    """The probe's own script: reload the floorplan checkpoint, then print
+    the wired pins and the free tracks the engine has in each gap.
 
-    The probe empties the design to build FastRoute's capacity grid under
-    the route stage's own layer range and adjustments, so it must stay
-    behind the checkpoint. It runs inside ``catch``: a failure costs the
-    measured fields, never the stage. ``[]`` when no macro pin sits on an
-    edge.
+    It writes no database: the probe empties the design to build FastRoute's
+    capacity grid under the route stage's own layer range and adjustments.
+    The ``catch`` keeps the message of an ordinary Tcl error.
     """
-    gaps = macro_pin_gaps(macros)
-    if not gaps:
-        return []
-    records = json.dumps([gap.record for gap in gaps], separators=(",", ":"))
-    lines = [f"puts {tcl_literal(f'{_REPORT_MARKER} {records}')}"]
-    signal_range = _signal_layer_range(cell_library, library)
-    if signal_range is None:
-        reason = f"no verified signal routing range for cell_library '{cell_library}'"
-        return [*lines, f"puts {tcl_literal(f'{_FAILED_MARKER} {reason}')}"]
     helpers = Path(__file__).with_suffix(".tcl").read_text(encoding="utf-8")
     return [
-        *lines,
+        f"read_db {tcl_literal(checkpoint)}",
+        *(f"read_liberty {tcl_literal(path)}" for path in liberty_paths),
         *helpers.splitlines(),
         "if {[catch {",
         *(route_layers or RouteLayerSettings()).script_lines(signal_range),
@@ -300,36 +287,42 @@ def gap_probe_lines(
 
 
 def _measured(record: dict[str, Any], fields: list[str], wired: list[int]) -> None:
+    """Fill the measured fields. The whole of ``fields`` is parsed first, so a
+    malformed record raises ``ValueError`` and assigns nothing."""
     low, high, cells, tracks, *by_layer = fields
-    if record["gap_um"] is None:
-        record["gap_um"] = round(float(high) - float(low), 6)
-    for edge, count in zip(record["edges"], wired, strict=True):
-        edge["connected_pin_count"] = count
-    record["connected_pin_count"] = sum(wired)
-    record["gcell_count"] = int(cells)
-    record["tracks"] = int(tracks)
-    record["tracks_by_layer"] = {
+    extent = round(float(high) - float(low), 6)
+    gcell_count, track_count = int(cells), int(tracks)
+    tracks_by_layer = {
         layer: int(free)
         for layer, _, free in (item.partition("=") for item in by_layer)
     }
+    if record["gap_um"] is None:
+        record["gap_um"] = extent
+    for edge, count in zip(record["edges"], wired, strict=True):
+        edge["connected_pin_count"] = count
+    record["connected_pin_count"] = sum(wired)
+    record["gcell_count"] = gcell_count
+    record["tracks"] = track_count
+    record["tracks_by_layer"] = tracks_by_layer
     # Abutting edges need no wire between them (issue #10154).
     record["pins_exceed_tracks"] = (
         record["gap_um"] > 0 and record["connected_pin_count"] > record["tracks"]
     )
 
 
-def _probe_output(stdout: str) -> tuple[Any, dict[Any, Any], str | None]:
-    """The gap records, the engine's lines keyed by gap (and edge) index,
-    and the probe's failure reason, from a floorplan stage's stdout."""
-    records = None
+def _probe_output(stdout: str) -> tuple[dict[Any, Any], str | None]:
+    """The engine's lines keyed by gap (and edge) index, and the reason the
+    probe script itself gave for failing, from the probe's stdout.
+
+    Only newline-terminated lines count: a process that dies mid-write leaves
+    a last line whose numbers may be cut short.
+    """
     lines: dict[Any, Any] = {}
     reason = None
-    for line in stdout.splitlines():
+    for line in stdout.split("\n")[:-1]:
         marker, _, rest = line.partition(" ")
         try:
-            if marker == _REPORT_MARKER:
-                records = json.loads(rest)
-            elif marker == _GAP_MARKER:
+            if marker == _GAP_MARKER:
                 index, *fields = rest.split()
                 lines[int(index)] = fields
             elif marker == _WIRED_MARKER:
@@ -339,20 +332,24 @@ def _probe_output(stdout: str) -> tuple[Any, dict[Any, Any], str | None]:
                 reason = rest.strip() or "the engine reported no cause"
         except ValueError:
             continue
-    return records, lines, reason
+    return lines, reason
 
 
-def parse_gap_report(stdout: str) -> dict[str, Any] | None:
-    """The ``macro_pin_gaps`` block from a floorplan stage's stdout, or
-    ``None`` when the script carried no probe (no macro pin on an edge).
+def gap_report(
+    gaps: list[MacroGap], stdout: str, failure: str | None = None
+) -> dict[str, Any]:
+    """The ``macro_pin_gaps`` block: ``gaps`` with what the probe's stdout
+    measured. ``failure`` is why the probe's run did not finish, if it did
+    not.
 
-    ``status`` is ``"measured"`` when the engine reported every gap, else
-    ``"unmeasured"`` with a ``reason``; an unmeasured gap keeps its edges
-    and LEF pin counts with ``null`` measured fields.
+    ``status`` is ``"measured"`` when the run finished and the engine
+    reported every gap, else ``"unmeasured"`` with a ``reason``; an
+    unmeasured gap keeps its edges and LEF pin counts with ``null`` measured
+    fields.
     """
-    records, lines, reason = _probe_output(stdout)
-    if records is None:
-        return None
+    lines, reason = _probe_output(stdout)
+    reason = failure or reason
+    records = [copy.deepcopy(gap.record) for gap in gaps]
     for index, record in enumerate(records):
         try:
             wired = [lines[index, edge] for edge in range(len(record["edges"]))]
@@ -402,22 +399,6 @@ def _block_warnings(block: dict[str, Any] | None) -> list[str]:
             "lists each edge's pin count"
         )
     return warnings
-
-
-def macro_gap_fields(stage: str, completed: Any) -> dict[str, Any]:
-    """The floorplan stage entry's ``macro_pin_gaps`` field, from that
-    stage's stdout; ``{}`` for every other stage.
-
-    Each warning is written to stderr here, before placement starts: a
-    route that fails never assembles a response to carry it. ``completed``
-    is duck-typed on ``stdout``.
-    """
-    if stage != "floorplan":
-        return {}
-    block = parse_gap_report(completed.stdout or "")
-    for warning in _block_warnings(block):
-        _warn.warn(format_warning_line(warning))
-    return {"macro_pin_gaps": block}
 
 
 def macro_gap_warnings(stages: list[dict[str, Any]]) -> list[str]:

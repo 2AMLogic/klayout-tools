@@ -399,13 +399,20 @@ def test_layers_never_splits_a_pattern(tmp_path):
     and leaves both fill layers as they were; an ordinary entry named
     alongside still runs."""
     src = write(tmp_path / "in.gds")
-    path = rules(tmp_path, entry(layer=[30, 0], fill_layer=[30, 4]), patterns=[STRIPES])
+    path = rules(
+        tmp_path,
+        entry(layer=[30, 0], fill_layer=[[30, 4], [30, 5]]),
+        patterns=[STRIPES],
+    )
     out = tmp_path / "out.gds"
     extent = dict(extent_um=(0, 0, 2, 4.2))
 
     report = run(src, path, out, **extent)
     assert [e["layer"] for e in report["layers"]] == ["30/0"]
+    assert report["layers"][0]["fill_counts"] == {"30/4": 4, "30/5": 4}
     assert report["patterns"][0]["placement_count"] == 5
+    assert len(corners(out, FIN_FILL)) == len(corners(out, GATE_FILL)) == 5
+    assert len(corners(out, (30, 4))) == len(corners(out, (30, 5))) == 4
 
     report = run(src, path, out, layers=[FIN, GATE], **extent)
     assert (report["layers"], report["patterns"][0]["placement_count"]) == ([], 5)
@@ -420,7 +427,7 @@ def test_layers_never_splits_a_pattern(tmp_path):
     report = run(src, path, out, layers=[FIN, (30, 0)], **extent)
     assert [e["layer"] for e in report["layers"]] == ["30/0"]
     assert report["patterns"] == []
-    assert corners(out, (30, 4))
+    assert len(corners(out, (30, 4))) == len(corners(out, (30, 5))) == 4
     assert (fill_in(out, FIN_FILL)[0] & fill_in(out, GATE_FILL)[0]).is_empty()
     assert fill_in(out, FIN_FILL)[0].is_empty()
     with pytest.raises(

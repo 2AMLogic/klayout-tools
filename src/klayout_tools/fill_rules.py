@@ -1,9 +1,9 @@
 """``klt fill --rules``: fill any process from the rules file the user gives.
 
 Each rule of the file (:mod:`fill_rules_file`) names a drawing layer, its fill
-layer and that layer's own spacing, fill rectangle, alignment grid, keep-out
+destinations and that layer's own spacing, fill rectangle, alignment grid, keep-out
 layers and density limits. Everything else is the built-in fill's (``fill.py``):
-blockers are the drawn shapes and any fill already on the fill layer, free
+blockers are the drawn shapes and any fill already on the fill destinations, free
 area is the boundary minus the blockers, the exclusion boxes and the rule's
 keep-out layers, and fill goes into the top cell.
 
@@ -14,6 +14,13 @@ all of them, refused if any would exceed the maximum. Afterwards a window
 still below the minimum, or above the maximum from drawn geometry alone, is
 listed in that layer's ``misses``. The built-in path keeps its own selection
 and accounting, which this module does not touch.
+
+A rule with two fill layers splits its level's fill over the two
+destinations: the sites are selected once, over the drawing geometry and the
+fill already on either destination, and the lattice columns then alternate
+between them (an even column goes to the first, an odd one to the second),
+so every tile keeps the rule's gap from every other, whichever destination
+each goes to.
 
 A ``patterns`` entry is a unit of rectangles on several fill layers, repeated
 on a lattice of its ``pitch_um`` counted from the layout origin and placed as
@@ -49,11 +56,11 @@ from .fill_rules_file import (
     FillRule,
     FillRules,
     PatternLevel,
-    _check_replicas,
     load_fill_rules,
 )
 from .fill_rules_layer import DENSITY_EPS as DENSITY_EPS
 from .fill_rules_layer import _entry, _fill_rule, _free, _layer_name, _limits, _Tiling
+from .fill_rules_pattern import _check_replicas
 
 
 class _Member(NamedTuple):
@@ -91,6 +98,7 @@ def run_fill_rules(
             "fill_gap_um": None, "target_density": None, "status": "filled",
             "layers": [
                 {"layer": "l/d", "fill_layer": "l/d", "fill_shape_count": n,
+                 "fill_counts": {"l/d": n},
                  "density_before": {"min","max","mean"},
                  "density_after": {"min","max","mean"},
                  "target_reached": bool | None,
@@ -106,11 +114,14 @@ def run_fill_rules(
                 {"pitch_um": [x, y], "placement_count": n,
                  "members": [{"fill_layer": "l/d", "offset_um": [x, y],
                               "size_um": [w, h]}],
-                 "levels": [a layer entry without fill_size_um, fill_gap_um
-                            and grid_um]},
+                 "levels": [a layer entry without fill_counts, fill_size_um,
+                            fill_gap_um and grid_um]},
             ],
         }
 
+    A rule with two fill layers reports ``fill_layer`` as the list of the two
+    ``"l/d"`` names and ``fill_counts`` holds, per destination, how many of
+    the ``fill_shape_count`` new shapes went there, zero included.
     ``target_reached`` is ``None`` for a level with neither density limit,
     else ``False`` when it has a miss. The output is refused when its name
     selects Magic output or when it names the input, exactly as
@@ -136,11 +147,11 @@ def run_fill_rules(
     new_shapes: list[tuple[tuple[int, int], list[Any]]] = []
     reports: list[dict[str, Any]] = []
     for rule in rules:
-        report, chosen = _fill_rule(
+        report, per_layer = _fill_rule(
             kdb, layout, top_cell, rule, bounds, excluded, tiling, dbu
         )
         reports.append(report)
-        new_shapes.append((rule.fill_layer, chosen))
+        new_shapes.extend(per_layer)
 
     pattern_reports: list[dict[str, Any]] = []
     for index, pattern in patterns:
@@ -338,6 +349,7 @@ def _fill_pattern(
     entries: list[dict[str, Any]] = []
     written: list[tuple[tuple[int, int], list[Any]]] = []
     for state in levels:
+        fill_layer = state.level.fill_layer
         region = kdb.Region()
         for box in state.boxes:
             region.insert(box)
@@ -346,7 +358,7 @@ def _fill_pattern(
         entries.append(
             _entry(
                 state.level,
-                state.boxes,
+                {_layer_name(fill_layer): len(state.boxes)},
                 state.before,
                 tiling.covered(after),
                 tiling,
@@ -356,7 +368,7 @@ def _fill_pattern(
                 {},
             )
         )
-        written.append((state.level.fill_layer, state.boxes))
+        written.append((fill_layer, state.boxes))
     report = {
         "pitch_um": list(pattern.pitch_um),
         "placement_count": placed,

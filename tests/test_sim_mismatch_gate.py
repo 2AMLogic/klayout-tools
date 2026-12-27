@@ -334,6 +334,40 @@ def test_run_sim_gates_an_instance_that_lives_in_a_flat_include(tmp_path, monkey
     assert (tmp_path / "body.spice").read_text() == FLAT_ENTRY
 
 
+def test_run_sim_hands_the_gate_the_resolved_pdk_root(tmp_path, monkeypatch):
+    """Issue #10629: the request names ``models.pdk`` and this process has
+    another ``$PDK_ROOT``. The corner runs with the resolved install, so the
+    gate follows a fragment's ``$PDK_ROOT/frag.cir`` there, and pins what it
+    includes to the file the netlist loads: the one beside the netlist."""
+    import re
+    from pathlib import Path
+
+    from helpers.sim_include_search_fixtures import _write
+    from test_sim import _isolate_pdk_search, _make_pdk_store
+
+    pdk = _make_pdk_store(tmp_path, "pdk", stamp="open_pdks aaaa111")
+    _isolate_pdk_search(monkeypatch, [pdk])
+    _write(pdk, "frag.cir", ".include nested.cir\n")
+    _write(pdk, "nested.cir", ".param RVAL=2k\n")
+    _write(tmp_path / "other", "frag.cir", ".param RVAL=3k\n")
+    _write(tmp_path, "nested.cir", ".param RVAL=1k\n")
+    monkeypatch.setenv("PDK_ROOT", str(tmp_path / "other"))
+    included = _capture_included(monkeypatch)
+    request = _included_request(
+        tmp_path,
+        FLAT_ENTRY,
+        ".include $PDK_ROOT/frag.cir\n" + FLAT_DUT,
+        instances={"include": ["xm1"]},
+    )
+
+    sim.run_sim(str(request))
+
+    (gated,) = set(included)
+    copy = Path(re.search(r"^\.include (\S+)", gated, re.MULTILINE).group(1))
+    assert copy.parent != pdk and copy.parent != tmp_path
+    assert f".include {tmp_path / 'nested.cir'}" in copy.read_text()
+
+
 def test_run_sim_globs_reach_both_the_entry_and_the_flat_include(tmp_path, monkeypatch):
     """One selection, applied case-insensitively across the closure."""
     included = _capture_included(monkeypatch)

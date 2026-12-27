@@ -1,8 +1,9 @@
 """A `klt equiv` side's ``flatten_separator`` (issue #11118).
 
 A hierarchical netlist against a flat one whose names are ``inst/object``,
-as OpenROAD writes it, pairs no register below the top unless both sides
-flatten with ``/``. Plumbing first, then live-Yosys runs with no PDK.
+as OpenROAD writes it, pairs no register below the top by stage 1's name
+matching unless both sides flatten with ``/``. Plumbing first, then
+live-Yosys runs with no PDK.
 """
 
 from __future__ import annotations
@@ -83,14 +84,17 @@ def test_only_a_hierarchy_divider_is_accepted(tmp_path, value):
         _side(tmp_path, flatten_separator=value)
 
 
-def test_a_stage_record_does_not_resume_across_a_separator_change(tmp_path):
+@pytest.mark.parametrize("side", ["gold", "gate"])
+def test_a_stage_record_does_not_resume_across_a_separator_change(tmp_path, side):
     def fingerprint(**fields):
+        sides = {"gold": _side(tmp_path), "gate": _side(tmp_path)}
+        sides[side].update(fields)
         return stage_fingerprint(
-            gold=_side(tmp_path, **fields),
-            gate=_side(tmp_path, **fields),
+            **sides,
             port_map={},
             effective_timeout_s=60.0,
             engine="yosys-sequential",
+            engine_version="0.67",
             induction_depth=4,
             sim_backend="iverilog",
         )
@@ -155,13 +159,21 @@ def test_two_levels_of_hierarchy_prove_against_slash_names(tmp_path):
     report = _run(tmp_path, _FLAT, flatten_separator="/")
     assert report["status"] == "equivalent"
     assert report["gold"]["flatten_separator"] == "/"
+    # Stage 1 alone: the names pair without the register-transition check.
+    assert report["transition_check"] is None
 
 
 @needs_yosys
-def test_the_same_pair_is_not_proven_with_the_default_divider(tmp_path):
+def test_the_default_divider_proves_through_the_register_map(tmp_path):
+    """Stage 1 cannot pair ``u_mid.u_bank.r0`` with ``u_mid/u_bank/r0``; the
+    register-transition check reads ``/`` as ``.`` and can (issue #11218)."""
     report = _run(tmp_path, _FLAT)
-    assert report["status"] == "inconclusive"
+    assert report["status"] == "equivalent"
     assert "flatten_separator" not in report["gold"]
+    check = report["transition_check"]
+    assert check["status"] == "proven"
+    assert check["registers"] == {"gold": 2, "gate": 2, "mapped": 2}
+    assert check["hierarchy_separator_normalised"] is True
 
 
 @needs_yosys

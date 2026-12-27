@@ -21,6 +21,9 @@ that layer's own values, so a process without a built-in table
 
 See ``docs/cli/fill.md`` for field types, defaults and placement rules.
 
+A ``layers`` entry can name two fill destinations as a list of two pairs,
+such as ``[[10, 4], [10, 5]]``. The fill is split by lattice column.
+
 A ``patterns`` array adds units of rectangles on several fill layers, each
 repeated on its own lattice and placed as a whole (``FillPattern``)::
 
@@ -40,11 +43,10 @@ repeated on its own lattice and placed as a whole (``FillPattern``)::
       ]
     }
 
-A file needs a ``layers`` array, a ``patterns`` array or both. Across all of
-them, a drawing layer is named once among the ``layers`` entries, and a fill
-layer is written by one entry alone (a ``layers`` entry, or one level of one
-pattern): no other may name it as its ``fill_layer``, its ``layer`` or a
-keep-out layer.
+A file needs a ``layers`` array, a ``patterns`` array or both. A drawing
+layer is named once among the ``layers`` entries. Each fill destination is
+owned by one ``layers`` entry or pattern level, and no other entry or level
+may name it as a fill, drawing or keep-out layer.
 
 Every other key, a missing required one, or a value of the wrong shape is
 refused. ``fill_rules.py`` applies the rules; this module only reads them.
@@ -53,19 +55,16 @@ refused. ``fill_rules.py`` applies the rules; this module only reads them.
 from __future__ import annotations
 
 import json
-import math
 import os
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 from ._jsonnum import is_finite_number, is_int, is_number
 from .fill import FillError, _finite_positive
+from .fill_rules_pattern import PatternMember, _check_replicas
 
 #: Largest layer number and datatype a GDSII or OASIS stream carries.
 MAX_LAYER = 65535
-
-#: Two rectangles this close (um) touch rather than overlap.
-TOUCH_EPS = 1e-9
 
 _REQUIRED = ("layer", "fill_layer", "spacing_um", "fill_size_um")
 _OPTIONAL = ("fill_gap_um", "grid_um", "exclude_layers", "min_density", "max_density")
@@ -78,7 +77,7 @@ class FillRule:
     """One validated ``layers`` entry of a rules file."""
 
     layer: tuple[int, int]
-    fill_layer: tuple[int, int]
+    fill_layers: tuple[tuple[int, int], ...]
     spacing_um: float
     fill_size_um: tuple[float, float]
     fill_gap_um: tuple[float, float]
@@ -91,6 +90,11 @@ class FillRule:
     def name(self) -> str:
         """``layer/datatype`` of the drawing layer, for report rows and errors."""
         return f"{self.layer[0]}/{self.layer[1]}"
+
+    @property
+    def fill_names(self) -> list[str]:
+        """Each fill layer as ``layer/datatype``, in file order."""
+        return [f"{layer}/{datatype}" for layer, datatype in self.fill_layers]
 
 
 @dataclass(frozen=True)
@@ -111,15 +115,10 @@ class PatternLevel:
         """``layer/datatype`` of the drawing layer, for report rows and errors."""
         return f"{self.layer[0]}/{self.layer[1]}"
 
-
-@dataclass(frozen=True)
-class PatternMember:
-    """One rectangle of a pattern: ``size_um`` at ``offset_um`` from the tile
-    origin, on a ``fill_layer`` that is one of the pattern's levels."""
-
-    fill_layer: tuple[int, int]
-    offset_um: tuple[float, float]
-    size_um: tuple[float, float]
+    @property
+    def fill_layers(self) -> tuple[tuple[int, int], ...]:
+        """A pattern level has one fill destination."""
+        return (self.fill_layer,)
 
 
 @dataclass(frozen=True)
@@ -194,22 +193,23 @@ def _check_fill_layers(rules: list[FillRule], patterns: list[FillPattern]) -> No
     input layout alone, so it would not see the fill another one adds: it
     could pass a maximum, or enter that fill. A pattern's level owns its fill
     layer just the same."""
-    writers: list[tuple[str, tuple[int, int], list[tuple[str, tuple[int, int]]]]] = []
-    for index, rule in enumerate(rules):
-        writers.append(_writer(f"layers[{index}]", rule))
-    for index, pattern in enumerate(patterns):
-        for sub, level in enumerate(pattern.levels):
-            writers.append(_writer(f"patterns[{index}].levels[{sub}]", level))
+    writers = [_writer(f"layers[{index}]", rule) for index, rule in enumerate(rules)]
+    writers.extend(
+        _writer(f"patterns[{index}].levels[{sub}]", level)
+        for index, pattern in enumerate(patterns)
+        for sub, level in enumerate(pattern.levels)
+    )
     owners: dict[tuple[int, int], str] = {}
-    for label, fill_layer, _read in writers:
-        if fill_layer in owners:
-            layer, datatype = fill_layer
-            raise FillError(
-                f"--rules names fill layer {layer}/{datatype} twice "
-                f"({owners[fill_layer]} and {label})"
-            )
-        owners[fill_layer] = label
-    for label, _fill_layer, read in writers:
+    for label, fill_layers, _read in writers:
+        for fill_layer in fill_layers:
+            if fill_layer in owners:
+                layer, datatype = fill_layer
+                raise FillError(
+                    f"--rules names fill layer {layer}/{datatype} twice "
+                    f"({owners[fill_layer]} and {label})"
+                )
+            owners[fill_layer] = label
+    for label, _fill_layers, read in writers:
         for key, (layer, datatype) in read:
             owner = owners.get((layer, datatype))
             if owner is not None and owner != label:
@@ -221,11 +221,11 @@ def _check_fill_layers(rules: list[FillRule], patterns: list[FillPattern]) -> No
 
 def _writer(
     label: str, entry: FillRule | PatternLevel
-) -> tuple[str, tuple[int, int], list[tuple[str, tuple[int, int]]]]:
-    """``(label, its fill layer, the layers it reads by key)`` of an entry."""
+) -> tuple[str, tuple[tuple[int, int], ...], list[tuple[str, tuple[int, int]]]]:
+    """``(label, its fill layers, the layers it reads by key)`` of an entry."""
     read = [("layer", entry.layer)]
     read += [(f"exclude_layers[{i}]", m) for i, m in enumerate(entry.exclude_layers)]
-    return label, entry.fill_layer, read
+    return label, entry.fill_layers, read
 
 
 def _kind(value: Any) -> str:
@@ -264,7 +264,7 @@ def _parse_rule(entry: Any, where: str) -> FillRule:
     low, high = _limits_of(entry, where)
     return FillRule(
         layer=_layer(entry["layer"], where, "layer"),
-        fill_layer=_layer(entry["fill_layer"], where, "fill_layer"),
+        fill_layers=_fill_layers(entry["fill_layer"], where),
         spacing_um=_number(entry["spacing_um"], where, "spacing_um", True),
         fill_size_um=size,
         fill_gap_um=gap,
@@ -370,51 +370,6 @@ def _limits_of(entry: dict[str, Any], where: str) -> tuple[float | None, float |
     return low, high
 
 
-def _check_replicas(
-    pitch: tuple[float, float], members: list[PatternMember], where: str
-) -> None:
-    """The pattern can repeat: on no fill layer do two replicas of it
-    overlap. Two members of one tile on one layer count, as does a member
-    and its own neighbour when the pitch is too small for it."""
-    for first, a in enumerate(members):
-        for second in range(first, len(members)):
-            b = members[second]
-            if a.fill_layer != b.fill_layer:
-                continue
-            xs, ys = _overlap_range(a, b, pitch, 0), _overlap_range(a, b, pitch, 1)
-            if xs is None or ys is None:
-                continue
-            (k0, k1), (l0, l1) = xs, ys
-            layer, datatype = a.fill_layer
-            if k0 <= 0 <= k1 and l0 <= 0 <= l1 and first != second:
-                raise FillError(
-                    f"--rules {where}: members[{first}] overlaps "
-                    f"members[{second}] on fill layer {layer}/{datatype}"
-                )
-            if (k0, l0) == (0, 0):
-                continue
-            other = f"members[{second}]" if first != second else "itself"
-            raise FillError(
-                f"--rules {where}: pitch_um [{pitch[0]}, {pitch[1]}] is too "
-                f"small: members[{first}] overlaps {other} on fill layer "
-                f"{layer}/{datatype} at lattice offset [{k0}, {l0}]"
-            )
-
-
-def _overlap_range(
-    a: PatternMember, b: PatternMember, pitch: tuple[float, float], axis: int
-) -> tuple[int, int] | None:
-    """The first and last lattice steps ``n`` by which ``b``'s replica
-    overlaps ``a`` on ``axis`` (touching does not count), or ``None`` when
-    none does. The overlapping steps are one run: ``n * pitch`` falls
-    strictly between ``a``'s two edges as seen from the replica."""
-    base = a.offset_um[axis] - b.offset_um[axis]
-    low, high, step = base - b.size_um[axis], base + a.size_um[axis], pitch[axis]
-    first = math.floor((low + TOUCH_EPS) / step) + 1
-    last = math.ceil((high - TOUCH_EPS) / step) - 1
-    return None if first > last else (first, last)
-
-
 def _number(value: Any, where: str, name: str, allow_zero: bool) -> float:
     return _finite_positive(value, f"--rules {where}: {name}", allow_zero=allow_zero)
 
@@ -454,6 +409,27 @@ def _layer(value: Any, where: str, name: str) -> tuple[int, int]:
         f"--rules {where}: {name} must be a [layer, datatype] pair of "
         f"integers in 0..{MAX_LAYER}, got {value!r}"
     )
+
+
+def _fill_layers(value: Any, where: str) -> tuple[tuple[int, int], ...]:
+    """``fill_layer``: one ``[layer, datatype]`` pair, or a list of exactly
+    two, the level's two fill destinations."""
+    if isinstance(value, list) and value and all(isinstance(v, list) for v in value):
+        if len(value) != 2:
+            raise FillError(
+                f"--rules {where}: fill_layer must be a [layer, datatype] pair or "
+                f"a list of two pairs, got {value!r}"
+            )
+        fill_layers = tuple(
+            _layer(pair, where, f"fill_layer[{i}]") for i, pair in enumerate(value)
+        )
+        if fill_layers[0] == fill_layers[1]:
+            layer, datatype = fill_layers[0]
+            raise FillError(
+                f"--rules {where}: fill_layer names {layer}/{datatype} twice"
+            )
+        return fill_layers
+    return (_layer(value, where, "fill_layer"),)
 
 
 def _layers(value: Any, where: str) -> tuple[tuple[int, int], ...]:

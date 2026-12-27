@@ -14,6 +14,8 @@ _BRACKETS = ("(", ")", "[", "]")
 _SPECIAL = re.compile(r"""[ \t,;&<>'"{\\\n\x16\x1b]""")
 # A relative word that can name something outside the corner directory.
 _ESCAPING_WORD = re.compile(r"~|(?:\./+)*\.\.(?:/|$)")
+#: Stands for a location ngspice splits, in :meth:`IncludeSearchPath.candidates`.
+SPLIT_LOCATION = "/_ _"
 
 
 class _UnsupportedDirectory(ValueError):
@@ -25,14 +27,14 @@ class UnsearchedLibrary(ValueError):
     not look."""
 
 
-def as_written(path: str) -> str:
+def as_written(path: str, base: str | None = None) -> str:
     """Absolute ``path``, normalised only where that keeps its sourcepath words.
 
     ngspice splits the directory of the path it opened, so ``b b/../a`` adds
-    the words of ``b b`` and never ``a``.
+    the words of ``b b`` and never ``a``. Below ``base`` it opens relative paths.
     """
     absolute = path if os.path.isabs(path) else os.path.join(os.getcwd(), path)
-    directory = os.path.dirname(absolute)
+    directory = _opened(os.path.dirname(absolute), base)
     if ".." in directory.split(os.sep) and _SPECIAL.search(directory):
         return absolute
     return _file_path(absolute)
@@ -63,13 +65,26 @@ def _split_words(directory: str) -> list[str]:
     return words
 
 
-@lru_cache(maxsize=512)
-def _sourcepath_words(directory: str) -> tuple[str, ...]:
-    """Absolute words contributed by cp_doglob(cp_lexer(directory)).
+def _opened(directory: str, base: str | None) -> str:
+    """``directory`` as an engine running in ``base`` spells it."""
+    if base is None:
+        return directory
+    if directory == base:
+        return "."
+    prefix = os.path.join(base, "")
+    return directory[len(prefix) :] if directory.startswith(prefix) else directory
 
-    Ordinary relative words name entries inside the klt-owned corner working
-    directory, which holds no design inputs. Never test them in the submitter's
-    working directory. Refuse syntax requiring more of the ngspice interpreter.
+
+@lru_cache(maxsize=512)
+def _sourcepath_words(directory: str, relative: bool = False) -> tuple[str, ...]:
+    """Words contributed by cp_doglob(cp_lexer(directory)): the absolute ones,
+    and with ``relative`` the others too.
+
+    Ordinary relative words name entries inside the engine's working directory.
+    For a netlist that is a klt-owned corner directory, which holds no design
+    inputs: never test them in the submitter's working directory. A deck-list
+    unit's holds the deck's files (``relative``). Refuse syntax requiring more
+    of the ngspice interpreter.
     """
     if not _SPECIAL.search(directory):
         return (directory,)
@@ -82,7 +97,7 @@ def _sourcepath_words(directory: str) -> tuple[str, ...]:
         # With a word that is only a bracket, ngspice reads the list differently.
         if any(word in _BRACKETS or _ESCAPING_WORD.match(word) for word in words):
             raise _UnsupportedDirectory(directory)
-        return tuple(word for word in words if os.path.isabs(word))
+        return tuple(w for w in words if w and (relative or os.path.isabs(w)))
     if "{" in directory:
         if "}" in directory or "'" in directory or "\\" in directory:
             raise _UnsupportedDirectory(directory)
@@ -90,6 +105,14 @@ def _sourcepath_words(directory: str) -> tuple[str, ...]:
     if directory.endswith("\\") or ("\\" in directory and "'" in directory):
         raise _UnsupportedDirectory(directory)
     return (re.sub(r"\\(.)", r"\1", directory).replace("'", ""),)
+
+
+def searched_whole(directory: str) -> bool:
+    """Whether ngspice searches ``directory`` under its own name."""
+    try:
+        return _sourcepath_words(directory) == (directory,)
+    except _UnsupportedDirectory:
+        return False
 
 
 @dataclass(frozen=True)
@@ -123,9 +146,18 @@ class IncludeSearchPath:
         error: type[Exception] = ValueError,
         in_pdk: Callable[[str], bool] | None = None,
         netlist: str | None = None,
+        base: str | None = None,
     ) -> None:
         self.error = error  # raised for a search the caller must not guess
+        #: The engine's working directory, where it holds the design's files.
+        self.base = base
         self.dirs: list[str] = []
+        # With `base`: entries of `dirs` ngspice holds by an absolute name (a
+        # library's real path), so it splits the location above `base` too.
+        self._rooted: set[int] = set()
+        self.rooted = False  # whether ngspice opened `written` by such a name
+        self.origin_rooted = False  # ... or the carrier of the card resolved
+        self.recent_rooted = False  # ... or `last_include`
         self.last_include: str | None = None
         self.target = ""
         self.written = ""
@@ -144,11 +176,16 @@ class IncludeSearchPath:
         self._fallback: str | None = None
         self._cards: dict[str, dict[int, _Card]] = {}
 
-    def visit(self, path: str, *, shipped: bool = False) -> None:
+    def visit(self, path: str, *, shipped: bool = False, rooted: bool = False) -> None:
         """Add the directory of ``path``. ``shipped``: the file is one the
         netlist brings along, so finding it in the PDK means a link led there."""
-        directory = os.path.dirname(as_written(path))
-        if directory not in self.dirs:
+        directory = os.path.dirname(as_written(path, self.base))
+        rooted = rooted and self.base is not None
+        if (directory, rooted) not in (
+            (known, index in self._rooted) for index, known in enumerate(self.dirs)
+        ):
+            if rooted:
+                self._rooted.add(len(self.dirs))
             self.dirs.append(directory)
         if shipped and self.in_pdk and self.in_pdk(os.path.abspath(path)):
             self._linked.add(directory)
@@ -283,8 +320,9 @@ class IncludeSearchPath:
         cards = self._cards.get(copy, {}).values()
         return iter([card for card in cards if card.include])
 
-    def finish_include(self, path: str) -> None:
-        self.last_include = os.path.dirname(as_written(path))
+    def finish_include(self, path: str, *, rooted: bool = False) -> None:
+        self.last_include = os.path.dirname(as_written(path, self.base))
+        self.recent_rooted = rooted
 
     @contextmanager
     def card(
@@ -325,13 +363,45 @@ class IncludeSearchPath:
             self._fallback, self._library_card, self._strict = previous
 
     def words(self) -> Iterator[str]:
-        for directory in self.dirs:
+        return (word for word, _ in self._entries())
+
+    def _entries(self, location: str | None = None) -> Iterator[tuple[str, bool]]:
+        """Each sourcepath word as a path here, and whether ngspice holds it by
+        an absolute name. ``location`` moves what rooted entries have below
+        ``base`` there; ``""`` is a location ngspice does not split."""
+        for index, directory in enumerate(self.dirs):
+            rooted = index in self._rooted
+            opened = _opened(directory, self.base)
+            if rooted:
+                opened = (
+                    directory if location is None else os.path.join(location, opened)
+                )
             try:
-                yield from _sourcepath_words(directory)
+                if self.base is None or (opened == directory and not rooted):
+                    yield from ((w, False) for w in _sourcepath_words(directory))
+                else:
+                    for word in _sourcepath_words(opened, relative=True):
+                        absolute = rooted and os.path.isabs(word)
+                        yield os.path.join(self.base, word), absolute
             except _UnsupportedDirectory:
+                if rooted and location:
+                    continue  # a hypothetical place: count nothing there
                 if self._strict:
                     raise
-                yield directory
+                yield directory, rooted
+
+    def candidates(self, target: str, origin: str, location: str) -> list[str]:
+        """What ngspice would try, in order, for a relative ``target`` of
+        ``origin`` with the design moved to ``location``. Call under
+        :meth:`card`."""
+        expanded = os.path.expanduser(target)
+        if self._library_card and self.library is not None:
+            origin = self.library
+        found = [word for word, _ in self._entries(location)]
+        found.append(os.path.dirname(as_written(origin, self.base)))
+        if self._fallback is not None:
+            found.append(os.fsdecode(os.fsencode(self._fallback)[:511]))
+        return [os.path.join(directory, expanded) for directory in found]
 
     def drop_empty_param_dirs(self) -> None:
         """After reading the parameter file, omit simple unmatched-quote paths
@@ -348,7 +418,7 @@ class IncludeSearchPath:
         ]
 
     def _altered(self) -> list[str]:
-        return [directory for directory in self.dirs if _SPECIAL.search(directory)]
+        return [d for d in self.dirs if _SPECIAL.search(_opened(d, self.base))]
 
     def split_directory_note(self) -> str:
         changed = self._altered()
@@ -363,27 +433,37 @@ class IncludeSearchPath:
         except _UnsupportedDirectory:
             return None
 
-    def resolve(self, target: str, origin: str) -> str:
-        """The local file ``target`` names; ``written`` is how ngspice opens it."""
+    def resolve(
+        self, target: str, origin: str, *, misses: list[str] | None = None
+    ) -> str:
+        """The local file ``target`` names; ``written`` is how ngspice opens it.
+
+        When supplied, ``misses`` collects the candidates tried before the hit.
+        A deck-list unit can put files at those paths when it stages inputs.
+        """
         self.target = target
         expanded = os.path.expanduser(target)
-        self.written = as_written(self._find(expanded, origin))
+        self.written = as_written(self._find(expanded, origin, misses), self.base)
         if not os.path.isabs(expanded) and os.path.isfile(self.written):
             self.hits[expanded] = self.written
         return _file_path(self.written)
 
-    def _find(self, expanded: str, origin: str) -> str:
+    def _find(self, expanded: str, origin: str, misses: list[str] | None) -> str:
         self._base = None
+        self.rooted = True
         if os.path.isabs(expanded):
             return expanded
-        for directory in self.words():
+        for directory, absolute in self._entries():
             candidate = os.path.join(directory, expanded)
             if os.path.isfile(candidate):
-                self._base = directory
+                self._base, self.rooted = directory, absolute
                 return candidate
+            if misses is not None:
+                misses.append(candidate)
+        self.rooted = self.origin_rooted
         if self._library_card and self.library is not None:
-            origin = self.library
-        self._base = os.path.dirname(as_written(origin))
+            origin, self.rooted = self.library, True
+        self._base = os.path.dirname(as_written(origin, self.base))
         own = os.path.join(self._base, expanded)
         if self._library_card and self.library is None and os.path.isfile(own):
             raise UnsearchedLibrary(own)
@@ -392,6 +472,8 @@ class IncludeSearchPath:
             directory = os.fsdecode(os.fsencode(self._fallback)[:511])
             recent = os.path.join(directory, expanded)
             if os.path.isfile(recent):
-                self._base = directory
+                if misses is not None:
+                    misses.append(own)
+                self._base, self.rooted = directory, self.recent_rooted
                 return recent
         return own
