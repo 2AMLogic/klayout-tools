@@ -7,8 +7,10 @@ Every test uses the fake bucket below; nothing here reaches ``aws`` or S3.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
+import stat
 import time
 
 import pytest
@@ -241,6 +243,44 @@ def test_a_record_that_does_not_reach_the_disk_is_refused_and_withdrawn(
     assert err.value.code == sbr.SUBMIT_RECORD_UNWRITABLE_CODE
     assert records(tmp_path / "out") == []
     assert bucket.calls == []
+
+
+def _fail_directory_fsync(monkeypatch, code: int) -> None:
+    """``fsync`` answers ``code`` for a directory and works for a file."""
+    real_fsync = os.fsync
+
+    def fsync(descriptor):
+        if stat.S_ISDIR(os.fstat(descriptor).st_mode):
+            raise OSError(code, os.strerror(code))
+        real_fsync(descriptor)
+
+    monkeypatch.setattr(sbr.os, "fsync", fsync)
+
+
+@pytest.mark.parametrize("case", CASES)
+@pytest.mark.parametrize("code", [errno.EIO, errno.ENOSPC])
+def test_a_failed_directory_sync_refuses_the_submit_before_any_upload(
+    tmp_path, monkeypatch, bucket, case, code
+):
+    path = case(tmp_path)
+    _fail_directory_fsync(monkeypatch, code)
+
+    with pytest.raises(sim.SimError) as err:
+        _submit(path, tmp_path / "out")
+
+    assert err.value.code == sbr.SUBMIT_RECORD_UNWRITABLE_CODE
+    assert records(tmp_path / "out") == []
+    assert bucket.calls == []
+
+
+@pytest.mark.parametrize("code", sorted({errno.EINVAL, errno.ENOTSUP}))
+def test_a_file_system_without_directory_sync_still_submits(
+    tmp_path, monkeypatch, bucket, code
+):
+    path = corner_case(tmp_path)
+    _fail_directory_fsync(monkeypatch, code)
+
+    assert _submit(path, tmp_path / "out")["status"] == "submitted"
 
 
 def test_cli_reports_an_unwritable_record_as_an_error_envelope(

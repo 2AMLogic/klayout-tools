@@ -21,12 +21,19 @@ from helpers.batch_submit_fakes import (
     records,
 )
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim
+from klayout_tools import sim, sim_decks
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_async as sba
 from klayout_tools import sim_batch_submit_record as sbr
 from klayout_tools.cli import main
-from test_sim_batch import FAKE_BUCKET, _status
+from test_sim_batch import (
+    FAKE_BUCKET,
+    _batch_request,
+    _corner_points,
+    _status,
+    _write_body,
+)
+from test_sim_decks import batch_deck_request
 
 TOKEN = "nightly-42.attempt_1"
 
@@ -60,6 +67,17 @@ def test_job_status_returns_the_token(tmp_path, bucket, case, state):
 
     assert status["state"] == (state or sba.PENDING_STATE)
     assert status["submit_token"] == TOKEN
+
+
+@pytest.mark.parametrize("case", CASES)
+@pytest.mark.parametrize("state", [None, "running"])
+def test_a_text_output_profile_does_not_lose_the_token(tmp_path, bucket, case, state):
+    bucket.profile_output = "text"
+    path = case(tmp_path)
+    job_id = _submit(path, tmp_path / "out", submit_token=TOKEN)["job_id"]
+    bucket.status = None if state is None else _status(state)
+
+    assert _job_status(path, job_id)["submit_token"] == TOKEN
 
 
 @pytest.mark.parametrize("case", CASES)
@@ -319,3 +337,86 @@ def test_cli_modes_that_submit_nothing_refuse_the_token_by_name(
     assert "--submit-token" in message
     assert named in message
     assert bucket.calls == []
+
+
+# --------------------------------------------------------------------------- #
+# The Python entry points below `run_sim` hold the same rule
+# --------------------------------------------------------------------------- #
+
+
+def _submit_corners_directly(tmp_path, token):
+    return sba.submit_only(
+        request=_batch_request(tmp_path),
+        corner_points=_corner_points(1),
+        netlist_path=str(_write_body(tmp_path)),
+        timeout_s=120.0,
+        keep_artifacts=False,
+        want_waveforms=False,
+        artifacts_dir=str(tmp_path / "out"),
+        submit_token=token,
+    )
+
+
+def _run_decks_directly(tmp_path, token, *, backend="batch", **mode):
+    return sim_decks.run_deck_request(
+        batch_deck_request(tmp_path),
+        request_dir=str(tmp_path),
+        backend=backend,
+        artifacts_dir=str(tmp_path / "out"),
+        submit_token=token,
+        **mode,
+    )
+
+
+_DIRECT = [
+    _submit_corners_directly,
+    lambda tmp_path, token: _run_decks_directly(tmp_path, token, submit_only=True),
+]
+
+
+@pytest.mark.parametrize("entry", _DIRECT, ids=["corners", "decks"])
+def test_a_direct_submit_stores_a_valid_token(tmp_path, bucket, entry):
+    result = entry(tmp_path, TOKEN)
+
+    assert bucket.jobs[result["job_id"]]["metadata"] == {"submit-token": TOKEN}
+
+
+@pytest.mark.parametrize("entry", _DIRECT, ids=["corners", "decks"])
+@pytest.mark.parametrize("token", ["two words", ""])
+def test_a_direct_submit_refuses_an_invalid_token(tmp_path, bucket, entry, token):
+    with pytest.raises(sim.SimError) as err:
+        entry(tmp_path, token)
+
+    assert err.value.code == sbr.SUBMIT_TOKEN_INVALID_CODE
+    assert bucket.calls == []
+    assert records(tmp_path / "out") == []
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        {},
+        {"dry_run": True},
+        {"dry_run": True, "submit_only": True},
+        {"attach_job_id": "klt-sim-deadbeef"},
+        {"resume": True},
+        {"backend": "local", "submit_only": True},
+        {"backend": "remote", "submit_only": True},
+    ],
+)
+def test_deck_dispatch_refuses_a_token_it_cannot_store(
+    tmp_path, monkeypatch, bucket, mode
+):
+    def dispatched(*args, **kwargs):
+        raise AssertionError("the deck list was dispatched")
+
+    # A missing refusal must fail here, not poll a fake fleet or reach a real host.
+    monkeypatch.setattr(sim_decks, "_run_decks_offhost", dispatched)
+    monkeypatch.setattr(sim_decks, "_run_decks_local", dispatched)
+
+    with pytest.raises(sim.SimError) as err:
+        _run_decks_directly(tmp_path, TOKEN, **mode)
+
+    assert err.value.code == sbr.SUBMIT_TOKEN_UNSUPPORTED_CODE
+    assert bucket.calls == []
+    assert not (tmp_path / "out").exists()

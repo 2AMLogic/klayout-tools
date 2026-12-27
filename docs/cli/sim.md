@@ -2928,7 +2928,7 @@ when one was given, `submit_token`.
 | The client was stopped during the upload, the launch command or the capacity wait | The record |
 | The upload or the launch answered with an error, such as `batch_no_capacity` | The record: the job may be staged, and the error does not name it |
 | The launch succeeded but the receipt could not be written (a warning) | The record, the only trace of a launched job |
-| The record itself cannot be written | Nothing. The submit is refused with `error.code: "batch_submit_record_unwritable"` before any upload |
+| The record cannot be written, or it or its directory entry cannot be synced to disk | Nothing. The submit is refused with `error.code: "batch_submit_record_unwritable"` before any upload. A file system that has no directory sync is accepted |
 
 A record says that a submission got as far as choosing this job id, not that the
 job was staged or launched. `klt sim --job-status <job_id>` answers that:

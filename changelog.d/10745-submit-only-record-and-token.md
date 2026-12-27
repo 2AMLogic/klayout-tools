@@ -4,9 +4,10 @@
   `batch-submit-<job-id>.json` into the artifacts directory with the job id, the
   request digest and the start time, and removes it once `batch-receipt.json`
   names the same job. A submit that ends in an error, such as
-  `batch_no_capacity`, keeps it. A record that cannot be written refuses the
-  submit before any upload (`batch_submit_record_unwritable`); a directory that
-  could not hold the receipt either used to be a warning after the launch.
+  `batch_no_capacity`, keeps it. A record that cannot be written and synced to
+  disk refuses the submit before any upload (`batch_submit_record_unwritable`);
+  a directory that could not hold the receipt either used to be a warning after
+  the launch.
   The legs of `klt pex --submit-only` are submitted the same way.
   The new `--submit-token TOKEN` stores a name of the caller's choosing with the
   staged job, and `--job-status` returns it as `submit_token`, so the job can be

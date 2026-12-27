@@ -44,6 +44,8 @@ class FakeBucket(_FakeRunner):
         self.status: str | None = None
         #: The job id the last upload or launch named.
         self.touched_job: str | None = None
+        #: The profile's ``output`` setting; ``--output`` overrides it.
+        self.profile_output = "json"
 
     def __call__(self, argv: list[str], timeout_s: float) -> object:
         if "launch" in argv and "--apply" in argv:
@@ -94,6 +96,12 @@ class FakeBucket(_FakeRunner):
         job = self.jobs.get(argv[argv.index("--key") + 1].split("/")[-2])
         if job is None:
             return fake_completed("", returncode=254, stderr="Not Found")
+        output = self.profile_output
+        if "--output" in argv:
+            output = argv[argv.index("--output") + 1]
+        if output == "text":
+            pairs = "".join(f"METADATA\t{v}\n" for v in job["metadata"].values())
+            return fake_completed(f"42\tbinary/octet-stream\n{pairs}")
         return fake_completed(json.dumps({"Metadata": job["metadata"]}))
 
 

@@ -163,6 +163,9 @@ def submit_only(
     ``batch.runner_version_check: "warn"`` both payloads carry the pre-launch
     request-feature diagnostic as a top-level ``diagnostics[]`` (#9040).
     """
+    sim_batch_submit_record.check_submit_token(  # before anything is staged
+        submit_token, submit_only=True, dry_run=False
+    )
     config = resolve_batch_config(
         request, corner_count=len(corner_points), timeout_s=timeout_s, for_launch=True
     )
@@ -360,9 +363,9 @@ def _job_head(
     """``head-object`` of ``job.json`` (parsed JSON, ``{}`` if not JSON), or
     ``None`` on a 404; any other failure is a transport error."""
     bucket_key = f"{config.jobs_prefix}/{job_id}/job.json"
-    argv = _aws_argv(
-        config, "s3api", "head-object", "--bucket", config.bucket, "--key", bucket_key
-    )
+    # Pinned: the profile's ``output`` may be text, and this answer is parsed.
+    argv = _aws_argv(config, "--output", "json", "s3api", "head-object")
+    argv += ["--bucket", config.bucket, "--key", bucket_key]
     try:
         result = run_aws(run, argv, 60.0, "aws s3api head-object (job.json)")
     except (OSError, subprocess.TimeoutExpired) as exc:

@@ -26,6 +26,7 @@ the ``job.json`` body, which is 2am's contract, as it is.
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import re
 from datetime import datetime, timezone
@@ -54,6 +55,8 @@ SUBMIT_RECORD_SCHEMA_VERSION = 1
 _TOKEN_RE = re.compile(r"[A-Za-z0-9._-]{1,128}")
 #: S3 stores metadata keys in lower case.
 _TOKEN_METADATA_KEY = "submit-token"
+#: What ``fsync`` answers on a file system that cannot sync a directory.
+_NO_DIRECTORY_SYNC = frozenset({errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP})
 
 
 def record_filename(job_id: str) -> str:
@@ -123,6 +126,19 @@ def _sync(path: str) -> None:
         os.close(descriptor)
 
 
+def _sync_directory(path: str) -> None:
+    """:func:`_sync` a directory, which is what makes the record's name survive
+    a host crash. A file system without directory sync is let through; any
+    other failure is the record not reaching the disk, and propagates."""
+    if os.name == "nt":  # pragma: no cover - a directory cannot be opened there
+        return
+    try:
+        _sync(path)
+    except OSError as exc:
+        if exc.errno not in _NO_DIRECTORY_SYNC:
+            raise
+
+
 def write_submit_record(
     artifacts_dir: str | None,
     config: BatchConfig,
@@ -153,6 +169,7 @@ def write_submit_record(
     try:
         sim_batch_shard_map._publish_batch_json(path, record)
         _sync(path)
+        _sync_directory(artifacts_dir)
     except OSError as exc:
         with contextlib.suppress(OSError):
             os.unlink(path)
@@ -162,8 +179,6 @@ def write_submit_record(
             "directory writable, with free space, and submit again",
             code=SUBMIT_RECORD_UNWRITABLE_CODE,
         ) from exc
-    with contextlib.suppress(OSError):  # not every file system syncs a directory
-        _sync(artifacts_dir)
     return path
 
 
