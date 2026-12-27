@@ -11,7 +11,7 @@ every hint. Under ``engine: klayout-runset`` it stays the PDK's runset
 (:mod:`klayout_tools.lvs_runset`).
 
 Split out of ``lvs.py`` (file-size ratchet). ``lvs.py`` calls
-:func:`merge_deck_flags`, :func:`deck_hash_check` and
+:func:`merge_deck_flags`, :func:`layout_deck_hash_checks` and
 :func:`replay_deck_module`, and wraps ``_run_loaded_lvs`` -- the function that
 runs in ``klt lvs``'s supervised worker process -- in :func:`user_deck_scope`.
 """
@@ -24,15 +24,14 @@ import os
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from ._report_verify import get_path, hash_check
 from .deck_module_replay import check_file_deck, replay_deck_file
-from .decks import deck_content_hash
 from .decks.user_deck import (
     UserDeckError,
     open_user_deck,
     registered_user_deck,
 )
 from .lvs_base import LvsError
+from .lvs_extraction_deck import deck_hash_checks
 from .lvs_runset import RUNSET_ENGINE
 
 #: Issue #5795: the caller-given relative ``--deck-file`` string, so the
@@ -158,22 +157,14 @@ def user_deck_scope(
     return wrapper
 
 
-def deck_hash_checks(
+def layout_deck_hash_checks(
     committed: Mapping[str, Any], report_path: str
 ) -> list[dict[str, Any]]:
-    """Require a check for a file deck, or verify the named built-in deck."""
+    """``--check``'s row for the layout-side deck: the recorded deck file when
+    the report names one, else the built-in deck ``provenance.deck`` names."""
     if committed.get("deck_file") is not None:
         return [check_file_deck(committed, report_path=report_path)]
-    deck = get_path(committed, ("provenance", "deck"))
-    if not isinstance(deck, dict) or deck.get("name") is None:
-        return []
-    return [
-        hash_check(
-            "provenance.deck.content_hash",
-            deck.get("content_hash"),
-            deck_content_hash(deck["name"]),
-        )
-    ]
+    return deck_hash_checks(committed, ("provenance", "deck"))
 
 
 def replay_deck_module(

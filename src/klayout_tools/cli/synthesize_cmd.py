@@ -66,7 +66,11 @@ from .output import (
     render_check_text,
     render_rerun_drift,
 )
-from .synthesize_text import _print_arithmetic, print_sensitivity
+from .synthesize_text import (
+    _print_arithmetic,
+    print_sensitivity,
+    print_unused_sources,
+)
 
 #: Returned when a successful run's `structural.has_critical` is `true` --
 #: see this module's docstring "Exit codes" and `docs/cli/synthesize.md`.
@@ -352,6 +356,7 @@ def _print_text(report: dict) -> None:
             print(f"  {cell_type}: {leakage_by_type_nw[cell_type]}")
 
     _print_cell_exclusions(report)
+    print_unused_sources(report)
 
     structural = report["structural"]
     print()
@@ -442,10 +447,14 @@ def _print_preplacement_repair(stage: dict | None) -> None:
         print(f"  repaired_netlist_path: {render_path_field(path)}")
     if (checks := stage.get("verification")) is not None:
         instances = checks["deltas"]["instances"]
+        proof = checks.get("equivalence", {})
+        proven = "accepted_on" not in proof
         print(
-            "  verified: connectivity, scope, equivalence, determinism; "
-            f"{instances['after'] - instances['before']:+d} instances"
+            f"  verified: connectivity, scope, {'equivalence, ' if proven else ''}"
+            f"determinism; {instances['after'] - instances['before']:+d} instances"
         )
+        if not proven:
+            print(f"  equivalence NOT proven: {proof['reason']}")
     print(f"  {stage['disclosure']}")
 
 

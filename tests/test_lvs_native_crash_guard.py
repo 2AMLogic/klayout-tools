@@ -14,6 +14,7 @@ import time
 import pytest
 
 import test_lvs as base
+import test_lvs_anonymous_net_retry as anonymous
 from klayout_tools.lvs import run_lvs
 
 
@@ -83,6 +84,40 @@ def test_signal_at_compare(tmp_path, anchor, timeout, fail_on, json_mode):
     assert "netlist compare" in message
     assert f"top-level pin anchoring {'enabled' if anchor else 'disabled'}" in message
     assert "no LVS verdict was reached" in message
+
+
+@pytest.mark.parametrize("fail_on", [None, 2, 3], ids=["match", "preflight", "report"])
+def test_anonymous_retry_in_supervised_cli(tmp_path, fail_on):
+    layout = base._write(
+        tmp_path / "layout.spice", anonymous._flat(anonymous._LAYOUT_NUMBERS)
+    )
+    reference = base._write(
+        tmp_path / "ref.spice", anonymous._flat(anonymous._REFERENCE_NUMBERS)
+    )
+    request = base._write_request(
+        tmp_path / "request.json",
+        {"layout": {"netlist": layout}, "reference": {"netlist": reference}},
+    )
+    rc, stdout, stderr, pids = _compare_cli(
+        tmp_path, request, fail_on=fail_on, json_mode=True
+    )
+    # First pass in the report worker, retry preflight in a child, then a
+    # second call in the original worker to populate the retry's logger.
+    assert len(pids) == (fail_on or 3)
+    assert pids[0] != pids[1]
+    if len(pids) == 3:
+        assert pids[2] == pids[0]
+    if fail_on is None:
+        assert rc == 0, stderr
+        report = json.loads(stdout)
+        assert report["status"] == "match"
+        assert len(anonymous._entries(report, anonymous._DISCLOSURE)) == 1
+    else:
+        assert rc == 1, stderr
+        assert stdout == ""
+        message = json.loads(stderr)["error"]["message"]
+        assert "netlist compare (top-level pin anchoring disabled)" in message
+        assert "no LVS verdict was reached" in message
 
 
 @pytest.mark.usefixtures("real_build_identity_git")

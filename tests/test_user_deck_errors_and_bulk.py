@@ -11,7 +11,7 @@ import pytest
 
 from helpers.user_deck_fixtures import VT, draw_finfet_inverter
 from klayout_tools.cli import main
-from klayout_tools.lvs import run_lvs
+from klayout_tools.lvs import LvsError, run_lvs
 from test_user_deck import (
     INVERTER_REFERENCE,
     _checkout,
@@ -65,6 +65,67 @@ def test_deck_import_stdout_is_separate_from_cli_json(tmp_path, verb, import_fai
         assert json.loads(result.stdout)["status"] == (
             "extracted" if verb == "extract" else "match"
         )
+
+
+@pytest.mark.parametrize("verb", ["extract", "lvs"])
+@pytest.mark.parametrize("import_fails", [False, True])
+def test_deck_import_diagnostics_leave_both_json_streams_parseable(
+    tmp_path, verb, import_fails
+):
+    """``print`` alone misses a child process and native writes (both inherit
+    fds 1 and 2) and ``logging`` (stderr, ahead of the error envelope)."""
+    layout, deck, reference = _finfet_inputs(tmp_path)
+    with Path(deck).open("a") as stream:
+        stream.write(
+            "\nimport io, logging, os, subprocess, sys, warnings\n"
+            "sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')\n"
+            "print('python stdout')\n"
+            "print('python stderr', file=sys.stderr)\n"
+            "sys.__stdout__.write('original stdout\\n')\n"
+            "os.write(1, b'fd 1\\n')\n"
+            "os.write(2, b'fd 2\\n')\n"
+            "subprocess.run([sys.executable, '--version'], check=True)\n"
+            "logging.warning('deck warning')\n"
+            "warnings.warn('deck python warning')\n"
+        )
+        if import_fails:
+            stream.write("raise ValueError('bad inverter rules')\n")
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps(_request(layout, reference, deck)))
+    args = (
+        [layout, "--deck-file", deck, "--no-netlist"]
+        if verb == "extract"
+        else [str(request)]
+    )
+    result = subprocess.run(
+        [sys.executable, "-m", "klayout_tools.cli", verb, *args, "--format", "json"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    if import_fails:
+        assert result.returncode == 1, result
+        assert result.stdout == ""
+        assert "bad inverter rules" in json.loads(result.stderr)["error"]["message"]
+    else:
+        assert result.returncode == 0, result
+        assert json.loads(result.stdout)["schema_version"]
+        for leaked in ("python st", "original stdout", "fd ", "Python 3", "deck "):
+            assert leaked not in result.stderr
+
+
+def test_a_deck_module_extract_report_cannot_be_inherited(tmp_path):
+    """``--check`` verifies an inherited deck by a name klt ships (#11045)."""
+    report = tmp_path / "extract.json"
+    report.write_text(json.dumps(_extract_finfet(tmp_path)))
+    netlist = str(tmp_path / "o.spice")
+    request = {
+        "layout": {"netlist": netlist, "extract_report": str(report)},
+        "reference": {"netlist": netlist},
+    }
+    with pytest.raises(LvsError, match="extracted with a deck module"):
+        run_lvs(json.dumps(request))
 
 
 def test_lvs_check_detects_deck_drift_without_a_deck_name(tmp_path, capsys):

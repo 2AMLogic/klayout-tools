@@ -181,6 +181,43 @@ def test_build_argv_rejects_bad_calls(tools, policy):
     build_argv(layers, {"file": "/etc/passwd"}, loose)
 
 
+@pytest.mark.parametrize("name", ["klt_extract", "klt_lvs"])
+def test_deck_file_is_checked_as_the_path_the_loader_opens(
+    tools, tmp_path, monkeypatch, name
+):
+    """A deck file is executable and its loader expands ``~``/``$VAR``: the
+    workspace check must read the expanded path, and klt must receive it."""
+    from klayout_tools.decks.user_deck import resolve_deck_file
+    from klayout_tools.mcp_tools import ToolCallRefused
+
+    root = tmp_path / "ws"
+    root.mkdir()
+    policy = BridgePolicy(workspace_root=root)
+    tool = _tool(tools, name)
+    base = {key: "x" for key in tool.input_schema.get("required", [])}
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("KLT_TEST_OUT", str(tmp_path))
+    monkeypatch.setenv("KLT_TEST_IN", str(root))
+    monkeypatch.setenv("KLT_TEST_NESTED", "$KLT_TEST_OUT")
+
+    for path in ("$KLT_TEST_OUT/d.py", "${KLT_TEST_OUT}/d.py", "~/d.py"):
+        with pytest.raises(ToolCallRefused, match="outside the workspace"):
+            build_argv(tool, {**base, "deck_file": path}, policy)
+    with pytest.raises(ToolCallRefused, match="after one expansion"):
+        build_argv(tool, {**base, "deck_file": "$KLT_TEST_NESTED/d.py"}, policy)
+
+    # ``s/../..`` stays inside through the symlink but leaves it lexically.
+    (root / "a" / "b").mkdir(parents=True)
+    (root / "s").symlink_to(root / "a" / "b")
+    with pytest.raises(ToolCallRefused, match="outside the workspace"):
+        build_argv(tool, {**base, "deck_file": "s/../../d.py"}, policy)
+
+    argv = build_argv(tool, {**base, "deck_file": "$KLT_TEST_IN/d.py"}, policy)
+    forwarded = argv[argv.index("--deck-file") + 1]
+    assert forwarded == str(root / "d.py")
+    assert resolve_deck_file(forwarded, str(root)) == forwarded
+
+
 def test_fleet_backend_refused_by_default(tools, policy):
     from klayout_tools.mcp_tools import ToolCallRefused
 

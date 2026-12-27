@@ -58,6 +58,7 @@ from uuid import uuid4
 
 from .. import _warn
 from .._broken_pipe import ignore_closed_stdout
+from .._c_stdout import process_streams_lock
 from ._check_row_text import print_check_heading
 from ._error_envelope import write_error
 from ._stdout_encoding import encodable_on_stdout, escaped
@@ -115,18 +116,19 @@ def emit_success(
     # Issue #6935: this invocation produced a report, so any warning deferred
     # for it is delivered now -- to stderr, ahead of the payload, leaving
     # both streams exactly as documented (advisory visible, no envelope).
-    _warn.flush()
-    if sys.stdout is None:
-        return
-    with ignore_closed_stdout():
-        if format == "json":
-            json.dump(payload, sys.stdout, indent=2)
-            print()
-        else:
-            with _printable_stdout():
-                text_renderer(payload)
-        # Block-buffered on a pipe: a reader that left is only heard from here.
-        sys.stdout.flush()
+    with process_streams_lock:
+        _warn.flush()
+        if sys.stdout is None:
+            return
+        with ignore_closed_stdout():
+            if format == "json":
+                json.dump(payload, sys.stdout, indent=2)
+                print()
+            else:
+                with _printable_stdout():
+                    text_renderer(payload)
+            # Block-buffered on a pipe: a reader that left is only heard from here.
+            sys.stdout.flush()
 
 
 @contextlib.contextmanager
@@ -466,7 +468,8 @@ def emit_error(
     write and documents each, and the stderr whose reader has gone (issue
     #10317): ``exit_code`` is returned whatever becomes of the write.
     """
-    write_error(command, message, format, code, details, carried)
+    with process_streams_lock:
+        write_error(command, message, format, code, details, carried)
     return exit_code
 
 

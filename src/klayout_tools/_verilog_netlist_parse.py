@@ -335,6 +335,13 @@ def parse_gate_level_verilog(text: str) -> list[ParsedVerilogModule]:
     return _parse_with_names(text)[0]
 
 
+def gate_level_port_directions(text: str) -> list[str]:
+    """The direction (``""`` if undeclared) of each port bit of the one module
+    in ``text``, in :func:`parse_gate_level_verilog`'s ``ports`` order."""
+    module = _parse_module_chunk(split_verilog_modules(text)[0])
+    return [module.port_directions.get(port, "") for port in module.ports]
+
+
 def gate_level_assignments(
     text: str, top: str, cell_inputs: dict[str, set[str]]
 ) -> tuple[dict[str, str], dict[str, str]]:

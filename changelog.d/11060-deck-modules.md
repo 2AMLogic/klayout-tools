@@ -13,5 +13,6 @@
   with `released: false`, and the additive `deck_file` its `{path, scope}`.
   `--check` hashes the module without importing it; `--check --rerun` never
   imports an edited module and reports the drift with a `not_rerun` reason.
-  Loading a deck module runs its Python code. Built-in decks and the
+  Loading a deck module runs its Python code; under `--format json` what the
+  import writes to stdout or stderr is discarded. Built-in decks and the
   `klayout-runset` engine are unchanged.

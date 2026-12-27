@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ._verilog_netlist_parse import gate_level_port_directions
 from .synthesize_abc_stages import SynthesizeError
 from .synthesize_preplacement_library import Library
 from .verilog_cell_models import CONST_NETS
@@ -32,6 +33,7 @@ class FlatNetlist:
     cells: dict[str, str]  # instance -> cell type
     pins: dict[str, dict[str, str]]  # instance -> {pin: net}
     ports: dict[str, str]  # top-level port bit -> net
+    directions: dict[str, str]  # top-level port bit -> declared direction
 
     # Only endpoints whose connected name differs from the Liberty member.
     sta_names: dict[Endpoint, str] = field(default_factory=dict)
@@ -74,7 +76,8 @@ def _connected_pins(
 
 def read_flat_netlist(path: Path, library: Library) -> FlatNetlist:
     try:
-        modules = parse_gate_level_verilog(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+        modules = parse_gate_level_verilog(text)
     except (OSError, UnicodeError, VerilogNetlistError) as exc:
         raise SynthesizeError(f"cannot read netlist '{path}': {exc}") from exc
     if len(modules) != 1:
@@ -105,6 +108,7 @@ def read_flat_netlist(path: Path, library: Library) -> FlatNetlist:
         cells,
         pins,
         {port: aliases.get(port, port) for port in module["ports"]},
+        dict(zip(module["ports"], gate_level_port_directions(text), strict=True)),
         sta_names,
     )
 
@@ -239,6 +243,14 @@ def _require_same_constants(
             )
 
 
+def _require_same_directions(before: FlatNetlist, after: FlatNetlist) -> None:
+    for port in sorted(before.directions.keys() & after.directions.keys()):
+        if before.directions[port] != after.directions[port]:
+            raise SynthesizeError(
+                f"preplacement repair changed the direction of port '{port}'"
+            )
+
+
 def _require_buffer_tree(
     tree: _Tree,
     after: FlatNetlist,
@@ -257,15 +269,20 @@ def _require_buffer_tree(
             "inserted buffers around "
             f"{_examples({tree.original})} are not one tree below a single net"
         )
-    drivers = [
+    # An output port is a load: only an instance output or an input (or inout)
+    # port drives a net.
+    drivers = {
         end
         for end in tree.original
-        if end[0] and library.is_output(after.cells[end[0]], end[1])
-    ]
+        if (
+            library.is_output(after.cells[end[0]], end[1])
+            if end[0]
+            else after.directions.get(end[1]) in ("input", "inout")
+        )
+    }
     root = nets[roots[0]]
-    if (drivers and not set(drivers) <= root) or (
-        not drivers and not any(not end[0] for end in root)
-    ):
+    tie_off = roots[0] in CONST_NETS and any(not end[0] for end in root)
+    if not drivers <= root or not (drivers or tie_off):
         raise SynthesizeError(
             f"the driver of the net joining {_examples({tree.original})} "
             "is not at the root of its inserted buffers"
@@ -299,6 +316,7 @@ def _violating(
 class RepairDiff:
     summary: dict[str, Any]
     resizes: list[dict[str, str]]
+    opaque_resizes: list[dict[str, str]]  # no output function to compare
     sinks: list[str]
     original_sinks: list[str]
 
@@ -340,6 +358,7 @@ def check_repair(
     """Raise unless ``after`` is ``before`` plus buffers and resized drivers
     on the nets ``violations`` name; otherwise describe what changed."""
     added = _inserted(before, after, library)
+    _require_same_directions(before, after)
     original_nets = before.nets()
     trees, nets = _trees(after, added, library)
     _require_same_nets(original_nets, trees)
@@ -386,6 +405,11 @@ def check_repair(
             },
         },
         resizes=resizes,
+        opaque_resizes=[
+            resize
+            for resize in resizes
+            if not library.describes_outputs(resize["from"])
+        ],
         sinks=sorted(after.sta_name(end) for end in sinks),
         original_sinks=sorted(before.sta_name(end) for end in sinks),
     )

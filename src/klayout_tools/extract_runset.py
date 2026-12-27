@@ -89,12 +89,6 @@ from .extract_runset_flags import (
     RUNSET_ENGINE as RUNSET_ENGINE,
 )
 from .extract_runset_flags import (
-    USER_DECK_REFUSED_FLAG_BY_PARAM as USER_DECK_REFUSED_FLAG_BY_PARAM,
-)
-from .extract_runset_flags import (
-    is_user_deck_run as is_user_deck_run,
-)
-from .extract_runset_flags import (
     parse_deck_vars as parse_deck_vars,
 )
 from .extract_runset_flags import (
@@ -108,9 +102,6 @@ from .extract_runset_flags import (
 )
 from .extract_runset_flags import (
     refuse_unsupported as refuse_unsupported,
-)
-from .extract_runset_flags import (
-    refuse_user_deck_unsupported as refuse_user_deck_unsupported,
 )
 from .extract_runset_flags import (
     refused_flags as refused_flags,
@@ -368,7 +359,14 @@ def run_extract_klayout_runset(
             uncarried=uncarried,
         )
 
-        devices, device_counts = _staged("describe_devices", _describe_devices, circuit)
+        devices, device_counts = _staged(
+            "describe_devices",
+            _describe_devices,
+            circuit,
+            # A runset's class may define a parameter no curated table knows
+            # (issue #11061); the curated engine keeps the tables alone.
+            carry_class_params=True,
+        )
         instantiated = instantiated_device_counts(circuit)
         nets = _staged(
             "describe_nets",

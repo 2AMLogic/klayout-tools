@@ -48,6 +48,7 @@ from typing import Any
 from uuid import uuid4
 
 from .. import _warn
+from .._c_stdout import discard_process_output
 from .._digest import content_hash_bytes
 from .extraction import ExtractionDeck
 
@@ -176,10 +177,7 @@ def open_user_deck(
                 # The JSON CLI and its LVS worker both arm warning deferral.
                 # Reserve stdout for the report and stderr for its error envelope.
                 if _warn.is_armed():
-                    discarded = streams.enter_context(
-                        open(os.devnull, "w", encoding="utf-8")
-                    )
-                    streams.enter_context(contextlib.redirect_stdout(discarded))
+                    streams.enter_context(discard_process_output())
                 exec(code, module.__dict__)  # noqa: S102
                 value = getattr(module, DECK_ATTRIBUTE, None)
         except (Exception, SystemExit) as exc:
