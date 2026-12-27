@@ -22,7 +22,8 @@ committed evidence in two:
   aggregates removed and every per-file ``present`` check moved to the
   records file. What remains (commands, pins, metric and citation checks) is
   keyed by a stable ``id`` and sorted by it. ``attestation.covered`` lists the
-  member paths after glob expansion. The manifest pin
+  members after glob expansion (a path string, or a Git locator object).
+  The manifest pin
   ``provenance.input.content_hash`` is the inventory's own hash, and
   ``provenance.input.records`` names the records file.
 
@@ -114,7 +115,9 @@ def requested_path(
 
 def committed_file(records_rel: str | None, inventory_path: str) -> str | None:
     """The filesystem path of the records file a committed envelope names,
-    resolved against the inventory's repository; ``None`` for a classic one."""
+    resolved against the inventory's repository; ``None`` for a classic one.
+    A symlink or a path resolving outside it is refused by the producer's own
+    :func:`requested_path` when ``--check`` re-attests."""
     if records_rel is None:
         return None
     root = find_repo_root(os.path.dirname(os.path.realpath(inventory_path)))
@@ -127,7 +130,8 @@ def read_text(path: str | None) -> str | None:
     if path is None:
         return None
     try:
-        with open(path, encoding="utf-8") as handle:
+        # ``newline=""``: universal newlines would hide a bare-CR file.
+        with open(path, encoding="utf-8", newline="") as handle:
             return handle.read()
     except (OSError, UnicodeDecodeError):
         return None
@@ -240,26 +244,33 @@ def line_roles(line: Mapping[str, Any]) -> list[str]:
     return [role] if isinstance(role, str) else list(role)
 
 
+def _merged_line(first: Mapping[str, Any], second: Mapping[str, Any]) -> dict[str, Any]:
+    """One line for two checks of one member: both roles, under the rule that
+    pins content -- a digest outranks presence-only (an item-9 document that a
+    bench also depends on). Two content rules that disagree are refused."""
+    pins = [line for line in (first, second) if line.get("attest") != "presence"]
+    pins = pins or [first]
+    if any({**line, "role": None} != {**pins[0], "role": None} for line in pins):
+        raise AttestationError(
+            f"two different record lines for {member_label(first['path'])}"
+        )
+    roles = sorted({*line_roles(first), *line_roles(second)})
+    return {**pins[0], "role": roles[0] if len(roles) == 1 else roles}
+
+
 def lines_from_checks(checks: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """The record lines for the passing ``present`` checks in ``checks``,
     sorted: one line -- one digest -- per covered member, carrying every role
-    it is checked under. Checks of one member that disagree on anything but
-    the role are a producer bug (or a file that moved mid-run) and are
+    it is checked under (:func:`_merged_line`). Content pins of one member
+    that disagree are a producer bug (or a file that moved mid-run) and are
     refused with :class:`AttestationError`."""
     lines: dict[tuple[Any, ...], dict[str, Any]] = {}
     for check in checks:
         if check.get("check") != "present" or not check.get("passed"):
             continue
         line = member_line(check)
-        previous = lines.setdefault(sort_key(line), line)
-        if previous is line:
-            continue
-        if {**previous, "role": None} != {**line, "role": None}:
-            raise AttestationError(
-                f"two different record lines for {member_label(line['path'])}"
-            )
-        roles = sorted({*line_roles(previous), *line_roles(line)})
-        previous["role"] = roles[0] if len(roles) == 1 else roles
+        key = sort_key(line)
+        lines[key] = _merged_line(lines[key], line) if key in lines else line
     return [lines[key] for key in sorted(lines)]
 
 
@@ -408,9 +419,8 @@ def _judgment_block(attestation: Mapping[str, Any]) -> dict[str, Any]:
                 (check for check in value if check.get("check") != "present"),
                 key=lambda check: check["id"],
             )
-            block["covered"] = [
-                member_label(line["path"]) for line in lines_from_checks(value)
-            ]
+            # Structured, not labels: a local name can spell a Git locator.
+            block["covered"] = [line["path"] for line in lines_from_checks(value)]
         elif key not in ("check_count", "passed_count", "description"):
             block[key] = value
     if "description" in attestation:
@@ -465,6 +475,11 @@ def declared_records(envelope: Mapping[str, Any]) -> str | None:
     if not isinstance(value, str) or not value or ref.get("scope") != "repo":
         raise ValueError(
             "names no records file (provenance.input.records) -- check the path"
+        )
+    if not _valid_local_path(value):
+        raise ValueError(
+            f"names a records file {value!r} that is not a canonical "
+            "repository-relative path -- check the path"
         )
     if "paths" in block:
         raise ValueError("declares both a paths set and a records file")

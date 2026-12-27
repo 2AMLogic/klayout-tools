@@ -3123,7 +3123,9 @@ klt signoff --attest 1 --inventory attest/item1.json \
   identity fields, `%` and `:` percent-encoded inside a value, e.g.
   `command:audit:name=ci-run`) and the list is sorted by `id`.
   `attestation.record_format` is `2`, and `attestation.covered` lists
-  the paths covered after glob expansion.
+  the members covered after glob expansion, each as its records line spells
+  `path`: a string for a local file, the `{scope, repo, commit, path}` object
+  for a pinned Git source.
 
 Edits to the contents of different existing members merge when the covered
 paths and judgments stay the same. Adding, deleting or renaming a file that
@@ -3135,6 +3137,9 @@ paths at the same sorted position can conflict in both artifacts. The planned
 A content entry is `{"path", "role", "sha256"}`. A member attested under
 more than one role (an item-9 dependency that is also an inventoried bench)
 is still one line with one digest, and its `role` is the sorted list of them.
+So is an item-9 file listed presence-only under `documentation` and also named
+by a bench's `depends_on` or `sources`: the line carries the content digest,
+which the grader requires.
 The line carries its own hashing rule, so the grader recomputes the same
 digest:
 
@@ -3175,7 +3180,8 @@ edit to a covered file changes neither the envelope nor the manifest's
   records file line by line. A changed, missing or extra line is a `drift[]`
   entry whose `field` is `records.<path>.<field>` and whose `check` names the
   member; an absent, empty or malformed records file, or one not written
-  canonically, is one entry naming the file. Each exits 3.
+  canonically, is one entry naming the file. Each exits 3. LF and CRLF line
+  endings are accepted; a bare CR is not canonical.
 - `klt signoff --manifest` re-hashes every pinned line with its own rule --
   raw bytes, the pinned Git blob or the canonical YAML parse -- through the
   verification the classic envelope's pins already go through. An unrenewed
@@ -3183,7 +3189,9 @@ edit to a covered file changes neither the envelope nor the manifest's
   context cannot read is `unverifiable_provenance`, naming the member under
   `detail.artifact_binding.members`. The records file is graded like any
   other bound artifact -- the git index, not the working tree, is the basis
-  (issue #5857) -- so commit it with the envelope. Because the envelope
+  (issue #5857) -- so commit it with the envelope. Its reference must be a
+  canonical repository-relative path, and a file that resolves outside the
+  graded checkout through a symlink is not read. Because the envelope
   states what it covered, a records file that lacks an attested member, or
   vouches for one the attestation never covered, is `unverifiable_provenance`
   naming it: dropping a line is not a way around the pin. The grader also

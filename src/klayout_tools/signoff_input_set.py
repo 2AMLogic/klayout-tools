@@ -23,7 +23,7 @@ from .signoff_artifact import (
 )
 from .signoff_attest_canonical_yaml import rehash_members
 from .signoff_base import AttestationError, input_set_digest
-from .signoff_git_source import GitPath, git_scoped, member_label
+from .signoff_git_source import GitPath, git_scoped
 from .signoff_records import declared_records, parse_records
 
 
@@ -235,6 +235,14 @@ def _records_candidates(
     )
 
 
+def _contained_in_checkout(candidate: str, records_rel: str) -> bool:
+    """Whether ``candidate`` -- a checkout root joined with the canonical
+    ``records_rel`` -- still lies inside that root once every symlink is
+    resolved, so no verdict depends on records held outside the checkout."""
+    root = os.path.realpath(candidate[: -len(records_rel)] or ".")
+    return os.path.realpath(candidate).startswith(os.path.join(root, ""))
+
+
 def _read_records(
     records: str,
     spec: Mapping[str, Any],
@@ -242,9 +250,12 @@ def _read_records(
     repo_root: str | Path | None,
 ) -> list[dict[str, Any]] | None:
     """The parsed lines of the records file ``records``, or ``None`` when it
-    names nothing this context can read or the file is malformed or empty --
+    names nothing this context can read inside the checkout (symlinks
+    resolved) or the file is malformed or empty --
     each is a records file that pins nothing, never a pass."""
     for candidate in _records_candidates(records, spec, evidence_dir, repo_root):
+        if not _contained_in_checkout(candidate, records):
+            continue
         try:
             with open(candidate, encoding="utf-8") as handle:
                 lines = parse_records(handle.read())
@@ -307,21 +318,25 @@ def _folded(input_verified: bool | None, results: list[Any]) -> bool | None:
 
 def _uncovered(envelope: Mapping[str, Any], lines: list[Any]) -> list[dict[str, Any]]:
     """The record format's coverage floor (issue #5945): one unverifiable
-    member per name the envelope's ``attestation.covered`` list and its
-    records lines disagree on -- an attested member with no line, or a line
-    for a member the attestation never covered. ``[]`` when they agree; an
+    member per :func:`member_identity` the envelope's ``attestation.covered``
+    list and its records lines disagree on -- an attested member with no line,
+    or a line for a member the attestation never covered. ``[]`` when they agree; an
     envelope whose coverage list is absent or malformed states none and is
     refused."""
     covered = envelope["attestation"].get("covered")
-    if not (isinstance(covered, list) and covered) or not all(
-        isinstance(name, str) for name in covered
+    stated: dict[Any, Any] = {}
+    if isinstance(covered, list) and all(
+        isinstance(path, str) or git_scoped(path) for path in covered
     ):
+        stated = {member_identity(path): path for path in covered}
+    if not stated or None in stated:
         source = envelope.get("source")
         return [_unverifiable(source, None, "records_coverage_unstated")]
-    listed = {member_label(line["path"]) for line in lines}
+    listed = {member_identity(line["path"]): line["path"] for line in lines}
+    either = {**stated, **listed}
     return [
-        _unverifiable(name, None, "records_incomplete")
-        for name in sorted(set(covered) ^ listed)
+        _unverifiable(either[identity], None, "records_incomplete")
+        for identity in sorted(stated.keys() ^ listed.keys(), key=repr)
     ]
 
 

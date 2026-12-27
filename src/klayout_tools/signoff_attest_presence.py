@@ -200,11 +200,27 @@ def rule_mismatches(
     ]
 
 
+def _dependency_paths(inventory: Mapping[str, Any]) -> set[str]:
+    """Every path an item-9 bench entry pins by content (``depends_on``,
+    ``sources``), which outranks a presence-only listing of the same file."""
+    benches = inventory.get("testbenches")
+    return {
+        os.path.normpath(raw).replace(os.sep, "/")
+        for bench in (benches if isinstance(benches, list) else ())
+        if isinstance(bench, Mapping)
+        for key in ("depends_on", "sources")
+        if isinstance(bench.get(key), list)
+        for raw in bench[key]
+        if isinstance(raw, str)
+    }
+
+
 def _declared_rules(
     inventory: Mapping[str, Any],
 ) -> dict[str, tuple[str, str | None]] | None:
     """``{path: (attest, select)}`` for the inventory's presence and yaml
-    entries (every other member is raw bytes); ``None`` when malformed."""
+    entries (every other member is raw bytes, :func:`_dependency_paths`
+    included); ``None`` when malformed."""
     item = inventory.get("t1_item")
     if not is_int(item):
         return None
@@ -220,7 +236,9 @@ def _declared_rules(
     except (AttestationError, TypeError):
         return None
     return {
-        **{path: ("presence", None) for path in presence},
+        **{
+            path: ("presence", None) for path in presence - _dependency_paths(inventory)
+        },
         **{path: ("yaml", select) for path, select in selects.items()},
     }
 
