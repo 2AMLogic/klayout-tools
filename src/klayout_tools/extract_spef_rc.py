@@ -28,11 +28,11 @@ def _spef_net_topology_nodes(
     spef_net: str, *, hub_differs: bool, port_node_name: str | None = None
 ) -> tuple[str, str, int]:
     """Plan the two SPEF node identifiers one ``*D_NET`` block's own RC star
-    needs -- ``net_node`` (where device-terminal legs, DEF-instance-pin legs,
-    and (when ``hub_differs``) the Gamma-shunt resistor all originate) and
-    ``hub_node`` (where the net's self- and coupling-capacitance attach) --
-    plus the next free internal-node index a caller should continue numbering
-    from for any additional per-block nodes (device-terminal legs).
+    needs -- ``net_node`` (where the DEF-instance-pin legs and (when
+    ``hub_differs``) the Gamma-shunt resistor all originate) and ``hub_node``
+    (where the net's self- and coupling-capacitance attach) -- plus the next
+    free internal-node index a caller should continue numbering from for any
+    additional per-block nodes (a distributed ladder's non-middle legs).
 
     **PR #984's root-cause fix (issue #961), live-verified against a real
     OpenSTA session:** for a *non-port* net, OpenSTA's SPEF reader only
@@ -64,7 +64,8 @@ def _spef_net_topology_nodes(
     the net's capacitance hub is not the net's own node (``hub_differs`` --
     the no-device-terminal Gamma-shunt fallback, ``docs/cli/extract.md``'s
     "The model: a star topology" section); when the hub *is* the net's own
-    node (the common case, at least one device terminal), ``hub_node`` is
+    node (a lumped net with at least one device terminal, whatever its
+    report ``hub_net`` spelling -- issue #11265), ``hub_node`` is
     simply ``net_node`` (the port's own bare name, when ``port_node_name``
     is given). The Gamma-shunt ``<net>:2`` hub itself is unaffected by
     ``port_node_name`` either way -- it is colon-scoped, resolved through
@@ -99,6 +100,25 @@ def _is_unique_port(
     )
 
 
+def _hub_differs_from_net(entry: Mapping[str, Any]) -> bool:
+    """Whether ``entry``'s capacitance hub is planned as a node apart from
+    its primary node (:func:`_spef_net_topology_nodes`'s ``hub_differs``).
+
+    Only the no-device-terminal Gamma-shunt fallback puts the capacitance
+    behind the resistor, so only that shape keeps a separate hub. A lumped
+    net with device terminals joins its pins and its capacitance on one node
+    even when the report's ``hub_net`` spelling differs from ``net`` (a label
+    drawn on several nets, see ``_with_deck_net_names``): the hub is still
+    the net's own object, and a ``<net>:2`` node there would hang the
+    ``*CAP`` off a node nothing else in the block references (issue #11265).
+    A distributed ladder keeps the node numbering it had."""
+    if entry["hub_net"] == entry["net"]:
+        return False
+    if entry.get("rc_model", "lumped") == "distributed":
+        return True
+    return not entry.get("terminals")
+
+
 def _plan_net_nodes(
     entry: Mapping[str, Any],
     spef_net: str,
@@ -113,7 +133,7 @@ def _plan_net_nodes(
     (issue #961's residual fix)."""
     return _spef_net_topology_nodes(
         spef_net,
-        hub_differs=entry["hub_net"] != entry["net"],
+        hub_differs=_hub_differs_from_net(entry),
         port_node_name=(
             _spef_port_node_name(entry["net"])
             if _is_unique_port(entry["net"], port_name_set, name_counts, renamed_ports)
@@ -129,7 +149,14 @@ def _spef_rc_lines(
     hub_node: str,
     next_node_idx: int,
 ) -> tuple[list[str], list[str]]:
-    """Translate ground caps and resistors, preserving the report's RC topology."""
+    """Translate ground caps and resistors, preserving the report's RC topology.
+
+    The lumped model writes one ``*RES`` card that carries resistance: the
+    no-device-terminal Gamma-shunt resistor, which sits in the path between
+    the pins' node and the capacitance. A lumped net's per-device-terminal
+    star legs are not written (issue #11265): nothing sat at their far end,
+    so each card claimed wire resistance that no current crossed. The legs
+    stay in ``parasitics.nets[].terminals[]`` and in the SPICE netlist."""
     rc_model = entry.get("rc_model", "lumped")
     if rc_model not in ("lumped", "distributed"):
         raise ExtractError(f"--spef: unsupported rc_model {rc_model!r}")
@@ -139,7 +166,7 @@ def _spef_rc_lines(
     res_lines: list[str] = []
     if rc_model == "distributed":
         # The middle leg reuses the original net (pin_order); the other
-        # ladder nodes need SPEF-scoped names, just like star legs do.
+        # ladder nodes need SPEF-scoped names, just like the hub node does.
         nodes: dict[str, str] = {}
         for terminal in terminals:
             leg = terminal["leg_net"]
@@ -162,15 +189,10 @@ def _spef_rc_lines(
             )
     else:
         cap_lines.append(f"1 {hub_node} {entry['capacitance_ff']:.6f}")
-        for terminal in terminals:
-            leg_node = f"{spef_net}:{next_node_idx}"
-            next_node_idx += 1
-            res_lines.append(
-                f"{len(res_lines) + 1} {net_node} {leg_node} "
-                f"{terminal['resistance_ohm']:.6f}"
-            )
-        if not terminals and entry["hub_net"] != entry["net"]:
-            # No-device-terminal Gamma-shunt fallback.
+        if hub_node != net_node:
+            # No-device-terminal Gamma-shunt fallback (issue #11265): the
+            # one lumped-model resistor, bridging the pins' node to the
+            # capacitance the planner put behind it.
             res_lines.append(f"1 {net_node} {hub_node} {entry['resistance_ohm']:.6f}")
     return cap_lines, res_lines
 
@@ -280,7 +302,8 @@ def _spef_d_net_block(
     """Format one ``*D_NET`` block through its ``*END``: the ``*CONN``
     section (the caller's ``*P`` lines plus one ``*I`` entry per correlated
     instance pin, omitted when empty), the ``*CAP`` cards (self and coupling)
-    and the ``*RES`` cards (RC legs and zero-ohm pin legs).
+    and the ``*RES`` cards (the Gamma-shunt resistor, when the net has one,
+    then the zero-ohm pin legs; omitted when there are none).
 
     ``nodes`` is :func:`_plan_net_nodes`'s ``(net_node, hub_node,
     next_node_idx)``. ``conn_lines`` holds the port-membership ``*P`` entries

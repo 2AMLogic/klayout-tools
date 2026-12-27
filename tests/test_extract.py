@@ -19315,9 +19315,10 @@ def test_spef_d_net_ports_declared_and_connected(tmp_path):
     assert "*I " not in text
 
 
-def test_spef_cap_and_res_cards_match_parasitics_report(tmp_path):
-    """The `*CAP`/`*RES` numeric values are copied verbatim from
-    `parasitics.nets[]` -- no unit conversion, no re-derivation."""
+def test_spef_cap_cards_match_parasitics_report(tmp_path):
+    """The `*CAP` values are copied verbatim from `parasitics.nets[]`; the
+    per-terminal star legs are not written (issue #11265) -- each ended at an
+    internal node nothing else referenced."""
     gds = CORPUS_DIR / "sky130" / "sky130_fd_sc_hd__inv_1.gds"
     spef_path = tmp_path / "inv1.spef"
     report = run_extract(
@@ -19335,17 +19336,13 @@ def test_spef_cap_and_res_cards_match_parasitics_report(tmp_path):
     y_block_end = text.index("*END", y_block_start)
     y_block = text[y_block_start:y_block_end]
 
-    # `Y` is itself a declared, unambiguously-named port, so its own primary
-    # node is its bare name (`_spef_port_node_name`, issue #961's residual
-    # fix, live-verified against a real OpenSTA `read_spef` session -- a bare
-    # *port* name resolves as a two-node `*RES`/`*CAP` endpoint through
-    # OpenSTA's own pin lookup, unlike a bare *non-port* net name). Each
-    # device-terminal leg still becomes an internal `Y:<N>` node rather than
-    # being referenced by the model's own `leg_net` name. See
-    # `_spef_net_topology_nodes`/`_spef_port_node_name`.
+    # `Y` is a declared, unambiguously-named port, so its own primary node is
+    # its bare name (`_spef_port_node_name`, issue #961's residual fix). The
+    # ground `*CAP` sits there; with no DEF connections the block carries no
+    # `*RES` at all. See `_spef_net_topology_nodes`/`_spef_port_node_name`.
     assert f"1 Y {y_entry['capacitance_ff']:.6f}" in y_block
-    for i, terminal in enumerate(y_entry["terminals"], start=1):
-        assert f"{i} Y Y:{i + 1} {terminal['resistance_ohm']:.6f}" in y_block
+    assert all(t["resistance_ohm"] > 0 for t in y_entry["terminals"])  # in the report
+    assert "*RES" not in y_block
 
 
 def test_spef_coupling_cap_emitted_once_between_hub_nodes(tmp_path):
@@ -19390,8 +19387,8 @@ def test_spef_coupling_cap_emitted_once_between_hub_nodes(tmp_path):
 def test_spef_gamma_shunt_fallback_uses_hub_net_node(tmp_path):
     """A net with no device terminal (the pre-#592 Gamma-shunt fallback,
     `hub_net != net`) writes a single `*RES` card from the net to its own
-    synthesized hub node -- the one case this writer's `*RES` section is not
-    keyed on `terminals[]`."""
+    synthesized hub node -- the one lumped-model `*RES` that carries
+    resistance (issue #11265), kept because it is in the path."""
     import klayout_tools.extract as extract_mod
 
     # Build a layout with a routed, unconnected metal shape (no device
@@ -19622,8 +19619,8 @@ def test_spef_preserves_def_hierarchy_divider_and_escaped_slash(tmp_path):
     text = out.read_text()
     assert "*D_NET sub/n1 " in text
     assert "*I sub/_001_:A B" in text
-    assert "1 sub/n1:1 sub/n1:2 5.000000" in text
-    assert "2 sub/n1:1 sub/_001_:A 0.000000" in text
+    assert "1 sub/n1:1 sub/_001_:A 0.000000" in text
+    assert "2 sub/n1:1 g_slice\\[0\\]\\.u\\/_08_:Y 0.000000" in text
     assert "*I g_slice\\[0\\]\\.u\\/_08_:Y B" in text
     assert "*D_NET flat\\/n2 " in text
 
@@ -19652,7 +19649,9 @@ def test_spef_conn_emits_instance_pin_entries_and_zero_ohm_legs(tmp_path):
     connection (alongside any `*P` port entry) and wires each into the RC
     network with a zero-ohm `*RES` leg from the net's own primary node --
     the fix for issue #961's own root defect (every internal net's `*CONN`
-    section was empty, so OpenSTA had nothing to attach the RC network to)."""
+    section was empty, so OpenSTA had nothing to attach the RC network to).
+    The device-terminal star leg is not written (issue #11265): its far
+    node was a stub, so the pin legs are the block's only `*RES` cards."""
     from klayout_tools.extract_spef import _write_spef
 
     report = {
@@ -19687,15 +19686,12 @@ def test_spef_conn_emits_instance_pin_entries_and_zero_ohm_legs(tmp_path):
     assert "*I u2:Y B" in block
     # `net1` is not a declared port, so its own primary node is the internal
     # `net1:1` node (issue #961's root-cause fix -- a bare, undeclared net
-    # name is not a valid two-node `*RES` endpoint); the device-terminal
-    # leg's own `leg_net` name becomes a further internal `net1:2` node
-    # rather than being referenced directly. The device-terminal leg keeps
-    # its own (non-zero) resistance; the two new connectivity legs are
-    # zero-ohm, appended after it, indices continuing rather than
-    # restarting.
-    assert "1 net1:1 net1:2 5.000000" in block
-    assert "2 net1:1 u1:A 0.000000" in block
-    assert "3 net1:1 u2:Y 0.000000" in block
+    # name is not a valid two-node `*RES` endpoint); the ground `*CAP` sits
+    # there and each connectivity leg is zero-ohm from it.
+    assert "1 net1:1 1.500000" in block
+    assert "1 net1:1 u1:A 0.000000" in block
+    assert "2 net1:1 u2:Y 0.000000" in block
+    assert "net1:2" not in block
 
 
 def test_spef_conn_skips_duplicate_named_nets(tmp_path):
@@ -20085,12 +20081,11 @@ def test_spef_escapes_reserved_characters_in_every_identifier_position(tmp_path)
     # live-verified: a bare *port* name -- unlike a bare *non-port* net name
     # -- resolves as a two-node `*RES`/`*CAP` endpoint through OpenSTA's own
     # pin lookup, but only when a bus-indexed port's brackets stay
-    # un-escaped). The device-terminal leg becomes a further internal
-    # `\$1009:2` node rather than being referenced by its own bare
-    # `leg_net` name.
+    # un-escaped). The device-terminal leg is not written (issue #11265).
     assert r"1 \$1009:1 0.206207" in text  # ground *CAP card on the hub node
     assert r"\$1009:1 a_in[13] 0.011843" in text  # coupling *CAP card
-    assert r"1 \$1009:1 \$1009:2 62.626000" in text  # *RES leg card
+    assert r"\$1009:2" not in text  # no star-leg node; no `*RES` section at all
+    assert "*RES" not in text
     # `a_in[13]`'s own block: `*D_NET`/`*PORTS`/`*P` still escape the
     # brackets (asserted above), but its own primary node -- where its own
     # self-cap attaches -- is the bare, un-escaped port name.

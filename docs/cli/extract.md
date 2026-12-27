@@ -8479,11 +8479,12 @@ klt extract routed.gds --deck sky130 --parasitics --spef routed.spef --format js
 **A format translation of already-computed data, not a new extraction
 pass** (`docs/design/post-route-sta-survey.md` §3.1/§4.1): every SPEF `*CAP`/
 `*RES` value is copied verbatim from `parasitics.nets[]` — the same
-star or distributed-ladder model documented above, re-expressed as SPEF's `*D_NET`/
+distributed-ladder model documented above, re-expressed as SPEF's `*D_NET`/
 `*CONN`/`*CAP`/`*RES` block syntax instead of KLayout SPICE `R`/`C` device
-cards. Units are declared (`*C_UNIT 1 FF`, `*R_UNIT 1 OHM`) to match
-`parasitics`'s own units exactly, so no femtofarad/ohm conversion — and no
-conversion error — is introduced.
+cards. A lumped net's per-device-terminal star legs are the one thing *not*
+translated (see "Parasitic model" below, issue #11265). Units are declared
+(`*C_UNIT 1 FF`, `*R_UNIT 1 OHM`) to match `parasitics`'s own units exactly,
+so no femtofarad/ohm conversion — and no conversion error — is introduced.
 
 With `--distributed-rc --critical-net <net>`, SPEF preserves the selected
 net's ladder: one `*RES` row per `segments[]` entry and one ground `*CAP`
@@ -8492,7 +8493,8 @@ row per terminal node, using `terminals[].capacitance_ff`. The middle node
 `<net>:<N>` identifiers. Ground capacitance is distributed across the nodes
 instead of concentrated at the hub; the `*D_NET` total stays the same.
 Coupling capacitance still attaches at the middle node. Lumped nets keep
-their existing star/Gamma-shunt output. This changes no JSON report fields.
+their lumped capacitance, zero-ohm pin legs and (for a net with no device
+terminal) Gamma-shunt resistor. This changes no JSON report fields.
 
 **Net-name correlation by default; optional device-terminal correlation via
 `--def-net-connections` (issue #948, extended by #961).** Each `*D_NET`
@@ -8614,10 +8616,18 @@ which OpenSTA otherwise discards with `STA-1650`.
 **Parasitic model (default, non-`--distributed-rc`).** The SPEF carries a
 single lumped capacitance per net, hung on the net's hub node, and no wire
 resistance between DEF-level pins: each DEF pin joins the net's primary node
-through a zero-ohm `*RES` leg. Only the per-device-terminal star legs carry
-resistance. Timing from this SPEF therefore sees wire *capacitance* but not
-wire *delay* on pin-to-pin paths. This is the intended model (see "The model:
-a star topology"), not an omission.
+through a zero-ohm `*RES` leg. The per-device-terminal star legs the SPICE
+netlist writes are **not** written to the SPEF (issue #11265): their far
+nodes were internal `<net>:<N>` nodes nothing else in the block referenced,
+so the cards read as wire resistance while no current crossed them. The one
+lumped-model `*RES` that carries resistance is the Gamma-shunt resistor of a
+net with no device terminal, and it sits in the path — between the pins'
+node and the capacitance node. A net with device terminals puts its pins,
+its ground capacitance and its coupling capacitance on that one primary
+node, whatever its `hub_net` spelling. Timing from this SPEF therefore sees
+wire *capacitance* but not wire *delay* on pin-to-pin paths. This is the
+intended model (see "The model: a star topology"), not an omission;
+`parasitics.nets[].terminals[]` and the SPICE netlist keep the star.
 
 A `generate`-block hierarchy's net/instance names are Verilog-*escaped*
 identifiers — the DEF `NETS` section spells them with a backslash before
@@ -8710,11 +8720,14 @@ helper (see "Identifiers are escaped" below).
 
 Given that, every `*D_NET` block plans its own `net_node` — a unique
 port's own bare name (brackets un-escaped) when it qualifies, else the
-internal `<net>:1` node PR #984 planned, where every device-terminal leg,
-`*I <inst>:<pin>` connectivity leg, and the no-device-terminal Gamma-shunt
-resistor all originate — and `hub_node` (a further internal `<net>:2` node
-only in that Gamma-shunt case, otherwise the same as `net_node` — where the
-self- and every coupling `*CAP` attach). `*P <port> B` is still emitted for
+internal `<net>:1` node PR #984 planned, where every `*I <inst>:<pin>`
+connectivity leg and the no-device-terminal Gamma-shunt resistor originate
+— and `hub_node` (a further internal `<net>:2` node only in that
+Gamma-shunt case, otherwise the same as `net_node` — where the self- and
+every coupling `*CAP` attach). A net with device terminals never gets the
+separate `<net>:2` hub, even when its `hub_net` spelling differs from its
+`net` (issue #11265): the capacitance stays on the node the pins join.
+`*P <port> B` is still emitted for
 a declared port as pure block-level "this net is also a port" metadata
 (OpenSTA's own SPEF grammar, `*P`, is a documentation-only production with
 no connectivity effect of its own — the electrical tie-in comes entirely
