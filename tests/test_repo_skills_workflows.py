@@ -1,0 +1,148 @@
+"""Run the installed Repo Skills Bash recipes against temporary Git repositories."""
+
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOLING_BRANCH = "tooling/update-demo-1.2.3"
+
+pytestmark = [
+    pytest.mark.skipif(
+        shutil.which(tool) is None, reason=f"Repo Skills requires {tool}"
+    )
+    for tool in ("bash", "git", "jq")
+]
+
+
+def git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=repo, check=True, capture_output=True, text=True, timeout=15
+    ).stdout.strip()
+
+
+def recipe(runtime: str, reference: str, marker: str) -> str:
+    path = ROOT / runtime / "skills/repo/references" / f"{reference}.md"
+    blocks = re.findall(
+        r"^[ \t]*```bash\n(.*?)^[ \t]*```$", path.read_text(), re.MULTILINE | re.DOTALL
+    )
+    (block,) = [block for block in blocks if marker in block]
+    return block
+
+
+def run_recipe(repo: Path, script: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", "-e", "-c", script],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    directory = tmp_path / "repo"
+    directory.mkdir()
+    git(directory, "init", "-b", "main")
+    git(directory, "config", "user.name", "Repo Skills Test")
+    git(directory, "config", "user.email", "test@example.invalid")
+    git(directory, "commit", "--allow-empty", "-m", "initial")
+    return directory
+
+
+@pytest.mark.parametrize("runtime", [".claude", ".agents"])
+@pytest.mark.parametrize(
+    "returned_branch",
+    ["feature/issue-44", f"feature/{TOOLING_BRANCH}", None],
+    ids=[
+        "existing-issue-worktree",
+        "managed-tooling-worktree",
+        "standalone-tooling-worktree",
+    ],
+)
+def test_update_tools_force_branch(
+    repo: Path, runtime: str, returned_branch: str | None
+) -> None:
+    git(repo, "remote", "add", "origin", str(repo))
+    git(repo, "switch", "-c", "feature/current")
+    original_head = git(repo, "rev-parse", "HEAD")
+    (repo / ".loom/worktrees").mkdir(parents=True)
+    issue = ""
+    worktree = repo / ".loom/worktrees/tooling-update-demo-1.2.3"
+    if returned_branch is not None:
+        issue = "44"
+        worktree = repo.parent / "reported worktree"
+        git(repo, "worktree", "add", "-b", returned_branch, str(worktree), "main")
+        helper = repo / ".loom/scripts/worktree.sh"
+        helper.parent.mkdir()
+        response = shlex.quote(json.dumps({"worktreePath": str(worktree)}))
+        helper.write_text(f"#!/bin/sh\nprintf '%s\\n' {response}\n")
+        helper.chmod(0o755)
+
+    protection = recipe(runtime, "update-tools-update", "default_branch_requires_pr()")
+    selection = recipe(runtime, "update-tools-update", "LAND_SHAPE=")
+    landing = recipe(
+        runtime, "update-tools-landing", 'if [ "$LAND_SHAPE" = "tooling" ]'
+    )
+    update = (
+        'printf "%s\\n" updated > "$LAND/version.txt"\n'
+        'git -C "$LAND" add -- version.txt\n'
+        'MSG="fixture update"\n'
+    )
+    script = "\n".join(
+        (
+            f"FORCE_BRANCH=1\nISSUE_NUMBER={issue}",
+            protection,
+            selection,
+            update,
+            landing,
+        )
+    )
+    result = run_recipe(
+        repo,
+        script.replace("<this-repo>", shlex.quote(str(repo)))
+        .replace("<tool>", "demo")
+        .replace("<new>", "1.2.3"),
+    )
+
+    assert git(repo, "rev-parse", "HEAD") == original_head
+    if returned_branch == "feature/issue-44":
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert f"feature/{TOOLING_BRANCH}" in result.stderr
+        assert git(worktree, "rev-parse", "HEAD") == original_head
+        assert git(worktree, "status", "--porcelain") == ""
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert git(worktree, "branch", "--show-current") == (
+            returned_branch or TOOLING_BRANCH
+        )
+        assert git(worktree, "show", "HEAD:version.txt") == "updated"
+
+
+@pytest.mark.parametrize("runtime", [".claude", ".agents"])
+def test_antigravity_handoff_preflight(repo: Path, runtime: str) -> None:
+    for relative in (
+        ".gitignore",
+        ".agents/hooks.json",
+        ".claude/skills/repo/hooks/guard-agy-bridge.sh",
+        ".claude/skills/repo/hooks/session-start-handoff.sh",
+    ):
+        destination = repo / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / relative, destination)
+
+    preflight = recipe(runtime, "handoff-runtimes", "AGY_CMDS=")
+    result = run_recipe(repo, preflight)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    (repo / ".claude/handoff.md").write_text("Local session context\n")
+    assert git(repo, "status", "--porcelain", "--", ".claude/handoff.md") == ""

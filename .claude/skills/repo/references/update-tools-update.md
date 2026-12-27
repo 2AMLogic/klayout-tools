@@ -162,7 +162,8 @@ else
 fi
 
 if [ "$LAND_SHAPE" = "tooling" ]; then
-  WANT_BRANCH="tooling/update-<tool>-<new>"   # requested name; may be rewritten below
+  WANT_BRANCH="tooling/update-<tool>-<new>"
+  EXPECTED_BRANCH="$WANT_BRANCH"
   git -C <this-repo> fetch origin "$DEFAULT" --quiet
   if [ -x <this-repo>/.loom/scripts/worktree.sh ] && [ -n "${ISSUE_NUMBER:-}" ]; then
     # A Loom-managed repo, and this run is already attached to a real issue
@@ -177,11 +178,9 @@ if [ "$LAND_SHAPE" = "tooling" ]; then
     # as `.loom/worktrees/<repo-basename>/issue-$ISSUE_NUMBER`, and a path
     # reconstructed from the number does not exist (repo#1404).
     #
-    # NOTE: worktree.sh ALWAYS rewrites a custom branch argument to
-    # `feature/<arg>` (BRANCH_NAME="feature/$CUSTOM_BRANCH", and it prints
-    # "Custom branch '…' resolved to '…' (feature/ prefix applied)"), so the
-    # branch this creates is `feature/tooling/update-<tool>-<new>`, NOT the
-    # name passed in — read the real one below, never $WANT_BRANCH.
+    # worktree.sh prefixes custom branch arguments with feature/. A fresh
+    # checkout uses feature/tooling/update-<tool>-<new>.
+    EXPECTED_BRANCH="feature/$WANT_BRANCH"
     if ! WT_JSON="$(<this-repo>/.loom/scripts/worktree.sh --json "$ISSUE_NUMBER" "$WANT_BRANCH")"; then
       echo "ERROR: worktree.sh could not prepare the tooling worktree for issue $ISSUE_NUMBER — stopping before any update." >&2
       exit 1
@@ -207,13 +206,15 @@ if [ "$LAND_SHAPE" = "tooling" ]; then
     echo "ERROR: no usable tooling worktree at '$WT' — stopping before any update." >&2
     exit 1
   fi
-  # The two paths above end up with differently-shaped branch names
-  # (`feature/tooling/update-…` vs. `tooling/update-…`). Never reuse
-  # $WANT_BRANCH for the push or the PR — ask the worktree what it is
-  # actually on, which also covers worktree.sh's "directory already exists"
-  # fast path (it reuses that worktree's current branch, typically
-  # `feature/issue-$ISSUE_NUMBER`, and creates nothing new):
-  BRANCH="$(git -C "$WT" symbolic-ref --short HEAD)"
+  # The helper can return an existing issue checkout on feature/issue-N.
+  # Require the exact tooling branch before selecting the landing checkout.
+  if ! BRANCH="$(git -C "$WT" symbolic-ref --quiet HEAD)" ||
+     [ "$BRANCH" != "refs/heads/$EXPECTED_BRANCH" ]; then
+    printf "ERROR: expected tooling branch '%s' in '%s'. Stopping before any update (HEAD: %s).\n" \
+      "$EXPECTED_BRANCH" "$WT" "${BRANCH:-unavailable}" >&2
+    exit 1
+  fi
+  BRANCH="${BRANCH#refs/heads/}"
   LAND="$WT"
 fi
 ```
@@ -226,11 +227,10 @@ The four shapes, and what each means for the rest of the run:
 - **`feature`** — on a feature branch, and no `--branch`. The update is applied
   and committed right there, on the current branch.
 - **`tooling`** — the default branch is protected, or `--branch` was passed from
-  any checkout. The update is applied and committed on a `tooling/…` branch in
-  a fresh worktree off `origin/$DEFAULT`; `$CUR` and local `$DEFAULT` are never
-  touched. On the managed arm `$WT` is whatever `worktreePath` the helper
-  **reports**, and a failed or unusable answer stops the run *before* any
-  update is applied.
+  any checkout. The update is applied and committed in the verified tooling
+  checkout. On the managed path, the reported `worktreePath` must be on
+  `feature/tooling/update-<tool>-<new>`. A different branch, including a reused
+  issue branch, stops the run before preview or apply.
 - **`default`** — on the default branch, unprotected, and no `--branch`. The
   update is applied and committed in `<this-repo>` and landed on `$DEFAULT` by
   fast-forward.
