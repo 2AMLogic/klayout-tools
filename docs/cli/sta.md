@@ -1463,7 +1463,11 @@ timing numbers that corner's session reports:
   `read_spef` (outside the reader-warning markers, so writer diagnostics are
   never counted as SPEF reader warnings) and before every report command. See
   [`place-and-route.md` "SDF export"](place-and-route.md#sdf-export-post_route_sdf-issue-1002)
-  for why each flag is there. The file's consumer is
+  for why each flag is there, and its
+  [SDF `min:typ:max` members](place-and-route.md#sdf-mintypmax-members-issue-11545)
+  for what each member of a triplet is (`typ` is the mean of `min` and `max`,
+  never a Liberty column) — the same writer and the same rules in both verbs.
+  The file's consumer is
   [`klt functional-verification`](functional-verification.md)'s `options.sdf`.
 - **Requires `spef`, `def` mode only** — for parity with `post_route_sdf`
   requiring `post_route_spef`: an SDF written without the routed parasitics
