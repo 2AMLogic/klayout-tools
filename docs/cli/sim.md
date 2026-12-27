@@ -7545,6 +7545,46 @@ not just equivalent.
   The `fleet[]` entries themselves are unchanged, an unsplit single-job block
   gains neither field, and the SSH `remote` backend — whose `fleet[]` entries
   carry no runner identity at all — gets neither roll-up.
+- <a id="batch-job-records"></a>**Reading the job records: one rule for both
+  shapes**
+  ([#11403](https://github.com/2AMLogic/klayout-tools/issues/11403)). A
+  corner-grid `batch` report writes `environment.remote` two ways.
+  **Unsplit, `environment.remote` is the job record**: `job_id`, `state`,
+  `netlist_closure_verified_by`, `worker_environment` and the rest sit on it
+  directly. **Split** (`hosts > 1`, `batch.max_units_per_job` or
+  `batch.job_ceiling_check: "split"`), **it is a run-level object** with no
+  `job_id` or `state` of its own (absent, not `null`), and the job records
+  are its `fleet[]` entries. A verifier that reads `fleet[]` alone finds no
+  job in an unsplit report, so it checks nothing, and the report reads as
+  verified.
+
+  Read the records by one rule, whichever shape the report has.
+  `environment.remote.fleet` is a list: its entries are the records, in shard
+  order, a `null` slot kept as a shard that returned no record. Otherwise
+  `environment.remote` carries a non-empty string `job_id`: it is the one
+  record. Otherwise the report has no job records.
+  `klayout_tools.sim_batch_fleet_rollups.job_records` is that rule as a
+  function. A verifier judges what it finds like this:
+
+  | Report | Job records | A verifier must read it as |
+  |---|---|---|
+  | Unsplit, one job | `environment.remote` itself | that one job |
+  | Split, every shard returned | every `fleet[]` entry | every job |
+  | Split, a shard never returned | the entries and a `null` slot | **Not verified.** A `null` slot is a shard with no record, so nobody verified the units it was to run. `job_ids` omits the slot, so "every id in `job_ids` verified" is not enough. |
+  | `--resume` that restored every unit from `checkpoint.json` | none: `run`, no `fleet` | **Not verified.** This invocation harvested no record ([Whole-run batch summary](#whole-run-batch-summary)). |
+  | `--resume` that reused some units | the jobs this invocation harvested or dispatched | Every listed job verified is **not** every unit verified. Each record names the units it returned (`corner_ids`). A reused unit, counted in `environment.resume.resumed_corners`, that no record names ran under an earlier job and has no evidence here. |
+  | Deck-list split | none: a third shape, `remote.shards[]`, each job's block under `shards[i].remote` | read every `shards[i].remote` and apply the same test to each |
+  | `local` / `local-parallel`, or no shard returned a remote block | none | **Not verified**: nothing ran on a worker |
+
+  The SSH `remote` backend's `fleet[]` entries come back the same way; they
+  carry none of the keys below, so they too read as not verified. A job is
+  closure-verified only when its record carries
+  `netlist_closure_verified_by` of `"worker"` or `"receipt"`. That key is
+  absent, never `false`, when nothing bound the closure
+  ([below](#environmentnetlist_closure_scope-issue-8400)), so a missing key, a
+  `null` record or zero records all mean **not verified**, never "passed".
+  The same enumeration hands the per-job checks their records: runner skew,
+  PDK stamps, `worker_environment` and the rest.
 - **`local`/`local-parallel`: in-process sharding.** `local` and
   `local-parallel` consume the expanded unit list directly (no separate
   "request document" to slice), so `hosts > 1` fans it across a thread pool
@@ -17482,7 +17522,8 @@ still `client-at-collection` for the top deck even when the closure is
 corroborated, since the digest names the *source* deck, not the staged one).
 
 Additive keys on `environment.remote` carry the evidence, so a later client
-scan cannot overwrite it. The first two repeat on each `fleet[]` member:
+scan cannot overwrite it. The first two repeat on each `fleet[]` member, and
+[one rule](#batch-job-records) enumerates the records of either shape:
 
 - `runner_netlist_closure`: the `environment.netlist_closure` the runner's
   own `klt sim` reported, in its resolution order -- `{"sha256"}` per staged
