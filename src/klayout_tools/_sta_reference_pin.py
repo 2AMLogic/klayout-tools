@@ -397,7 +397,8 @@ def check_errors(stdout: str, objects: dict[str, str]) -> None:
         raise PostRouteStaError(
             "I/O delay reference_pin constraint(s) rejected: " + message
         )
-    objects.update(_rows(stdout, _RESOLVE_BEGIN, _RESOLVE_END, 2, _OBJECT_TAG))
+    rows = _rows(stdout, _RESOLVE_BEGIN, _RESOLVE_END, 2, _OBJECT_TAG)
+    objects.update((name, kind) for name, kind in rows)
 
 
 def response_echo(run: _Run) -> dict[str, Any]:
