@@ -28,6 +28,8 @@ from ._power_activity import validate_power_activity
 from .pdk_root_token import lazy_pdk_root_for_cell_library
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_layers import RouteLayerSettings
+from .place_and_route_macro_pin_tracks import with_require_pins_on_track
+from .place_and_route_macro_views import validate_macro_views
 from .place_and_route_multicycle import validated_entries as validate_multicycle_entries
 from .place_and_route_pin_access import PinAccessSettings
 from .place_and_route_pins import check_io_pin_constraints
@@ -96,6 +98,9 @@ _ALLOWED_REQUEST_KEYS = (
     "batch",
     "outputs",
     "instance_groups",
+    "macro_views",
+    # Issue #11291: the opt-in density-frontier search.
+    "utilization_search",
 )
 
 
@@ -144,6 +149,7 @@ class _RequestLevelChecks(NamedTuple):
     post_route_sdf_time_unit: str | None
     timing_margins: TimingRepairMargins
     route_pin_access: PinAccessSettings
+    macro_views: bool
 
 
 def _validate_request_level(
@@ -253,6 +259,9 @@ def _validate_request_level(
             cell_library, PlaceAndRouteError, variant=pdk_variant, root=pdk_root
         ),
     )
+    macros = with_require_pins_on_track(
+        macros, request.get("macros"), PlaceAndRouteError
+    )
     target_stage = _validate_target_stage(request.get("target_stage", "route"))
     groups = _validate_instance_groups(request.get("instance_groups"), target_stage)
     power = _validate_power(request.get("power"), cell_library, library)
@@ -320,6 +329,7 @@ def _validate_request_level(
     )
     if post_route_spef:
         _require_extract_deck_for_cell_library(cell_library)
+    macro_views = validate_macro_views(request.get("macro_views"))
 
     return _RequestLevelChecks(
         threads=threads,
@@ -359,6 +369,7 @@ def _validate_request_level(
         post_route_sdf_time_unit=post_route_sdf_time_unit,
         timing_margins=timing_margins,
         route_pin_access=route_pin_access,
+        macro_views=macro_views,
     )
 
 

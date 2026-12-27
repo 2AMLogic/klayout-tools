@@ -33,6 +33,7 @@ from .. import _warn as _warn_deferral
 from ..netlist import NetlistError, run_netlist
 from ..netlist_batch import resolve_backend, run_netlist_batch
 from ..netlist_pdk import PDK_VARIANT_UNESTABLISHED_CODE
+from ..netlist_unopened_include import INCLUDE_NOT_OPENED_CODE
 from ._stdout_encoding import escaped, escaped_within
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 
@@ -159,7 +160,11 @@ def run(args: argparse.Namespace) -> int:
         )
 
     for entry in report.get("warnings") or ():
-        if entry["code"] in (PDK_VARIANT_UNESTABLISHED_CODE, "split_netlists_omitted"):
+        if entry["code"] in (
+            PDK_VARIANT_UNESTABLISHED_CODE,
+            "split_netlists_omitted",
+            INCLUDE_NOT_OPENED_CODE,
+        ):
             _warn(entry["message"])
             continue
         source = f"{entry['file']}: " if "file" in entry else ""
