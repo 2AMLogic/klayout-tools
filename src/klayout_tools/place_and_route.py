@@ -43,6 +43,7 @@ from . import place_and_route_antenna as _antenna  # issue #11119
 from . import place_and_route_check as _place_and_route_check
 from . import place_and_route_lef_warnings as _lef_warnings  # issue #10982
 from . import place_and_route_library_limits as _library_limits
+from . import place_and_route_macro_pg_pins as _pg_pins
 from . import place_and_route_macro_views as _macro_views
 from . import place_and_route_multicycle as _multicycle
 from . import place_and_route_power_supplies as _power_supplies
@@ -1383,12 +1384,10 @@ def _run_single_corner(
     )
 
     # Additive field (issue #2086): what this run's own DEF says was
-    # *actually placed*, as opposed to the fields above, which report what
-    # the run was *configured* with. A `request.power`-less run completes,
-    # exits 0 and writes a plausible-looking layout with zero tapcells,
-    # zero PDN and zero fillers; `warnings` below turns an absent or partial
-    # power delivery into a loud, machine-readable statement (see
-    # :mod:`klayout_tools.place_and_route_power_audit`).
+    # *actually placed*, as opposed to the configured fields above. A
+    # `request.power`-less run completes with zero tapcells, PDN and fillers;
+    # `power.placed` counts them and `warnings` below says so in the artifact.
+    # See :mod:`klayout_tools.place_and_route_power_audit`.
     #
     # The masters are the *library's*, not `power_info`'s (which are
     # `None`/`[]` exactly when `request.power` was omitted -- the case that
@@ -1427,6 +1426,7 @@ def _run_single_corner(
         cell_lef=cell_lef,
     )
     _split_cuts.attach(power_info, cell_library, power, gds_path, hdl_toplevel)
+    _pg_pins.attach(power_info, power, macros, stages, audited_def_path, tech_lef)
     last_stage = stages[-1]
     warnings = _response_warnings(power_info, stages=stages)
     warnings.extend(_antenna_repair_warnings(target_stage, library))
