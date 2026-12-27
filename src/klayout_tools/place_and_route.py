@@ -976,7 +976,7 @@ def _run_single_corner(
     pin_access = preflight_pin_access(
         cell_library, library, cell_lef, target_stage, corner_override
     )
-    tap_gap = preflight_tap_gap(
+    tap_gap, tap_gap_risk = preflight_tap_gap(
         cell_library, library, power, cell_lef, tech_lef, corner_override
     )
 
@@ -1097,7 +1097,7 @@ def _run_single_corner(
         )
         _check_request_errors(completed)
         with completed.diagnostics(PlaceAndRouteError):
-            _check_detailed_placement(stage, completed)
+            _check_detailed_placement(stage, completed, tap_gap_risk)
             if completed.returncode != 0:
                 repair = antenna_repair_failure(stage, lines, script_path, completed)
                 raise _route_overflow.route_stage_failure(
