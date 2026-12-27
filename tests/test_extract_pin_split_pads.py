@@ -1,12 +1,9 @@
 """Nets with a label on a square pad in ``klt pex --resistance-network`` (#10739).
 
-A label whose metal is exactly as wide as it is tall attaches to the resistance
-graph at a 2 x 2 nm point. The labels are separate pins only where every solved
-pair is within 30 % of the same graph solved with a 0.5 um square probe at each
-point, about the smallest touch a contact makes. The independent references are
-four-neighbour sheet solutions with those probes: 4.70 ohm for the routed pad and
-0.1415 ohm for the pad alone (#10739). Elsewhere the net keeps its joined pin, as
-does a net with a capacitor plate the graph cannot place.
+A label on metal with equal spans attaches at a 2 x 2 DBU point. The split
+checks every terminal pair against a finer mesh with 0.5 um square probes.
+The independent references are four-neighbour sheet solutions with those
+probes: 4.70 ohm for the routed pad and 0.1415 ohm for the pad alone (#10739).
 """
 
 from dataclasses import replace
@@ -16,12 +13,18 @@ import pytest
 
 from klayout_tools import extract as extract_module
 from klayout_tools import extract_graph_mesh, extract_pin_split
+from klayout_tools.extract_graph_ports import PinSite
+from klayout_tools.extract_network_mapping import TerminalMapping
 from klayout_tools.extract_pin_split import (
     POINT_TOLERANCE,
     SplitPin,
+    SplitPins,
     _point_reason,
+    _probe_box,
+    split_pin_plan,
 )
-from test_extract_pin_split import DECK, METAL1, _draw, _label, _Run
+from klayout_tools.extract_resistance_graph import RoleInput
+from test_extract_pin_split import DECK, METAL1, _draw, _label, _nmos, _Run
 from test_extract_resistance_network_plates import _bottom_plate_bus
 
 #: What the independent sheet solution gives for the routed pad, and for the
@@ -31,55 +34,109 @@ ROUTE_OHM, PAD_OHM = 4.70, 0.1415
 _REDUCED = {"code": "spreading_mesh_reduced", "message": "", "detail": {}}
 
 
-def _pad_and_wire(pad_height, *labels):
+def _pad_and_wire(pad_height, *labels, wire_length=100000):
     """A 60 um wide bond pad, labelled in its centre, with a 2 x 100 um wire
     that leaves near the pad's lower edge, out of line with the label."""
     layout = kdb.Layout()
     layout.dbu = 0.001
     top = layout.create_cell("tiny")
     _draw(top, METAL1, 0, 0, 60000, pad_height)
-    _draw(top, METAL1, 60000, 2000, 160000, 4000)
-    for label in (("PAD", 30000, pad_height // 2), ("AIN", 159000, 3000), *labels):
+    end = 60000 + wire_length
+    _draw(top, METAL1, 60000, 2000, end, 4000)
+    for label in (("PAD", 30000, pad_height // 2), ("AIN", end - 1000, 3000), *labels):
         _label(top, *label)
     return layout
 
 
-def _pad_only():
+def _pad_only(dbu=0.001):
     """A 20 x 20 um Metal1 square, labelled 5 um in from either corner."""
     layout = kdb.Layout()
-    layout.dbu = 0.001
+    layout.dbu = dbu
     top = layout.create_cell("tiny")
-    _draw(top, METAL1, 0, 0, 20000, 20000)
-    _label(top, "PAD", 5000, 5000)
-    _label(top, "AIN", 15000, 15000)
+    edge = round(20 / dbu)
+    _draw(top, METAL1, 0, 0, edge, edge)
+    _label(top, "PAD", edge // 4, edge // 4)
+    _label(top, "AIN", 3 * edge // 4, 3 * edge // 4)
     return layout
+
+
+def test_a_short_route_stays_joined_when_both_coarse_solves_read_high(
+    tmp_path, cross_check
+):
+    # A 0.5 um probe on the independent sheet gives 0.374 ohm. The point
+    # and unrefined probe gave 0.701 and 0.629 ohm, agreeing to within 30%.
+    run = _Run(tmp_path, _pad_and_wire(60000, wire_length=4000))
+    assert run.ports == ["AIN|PAD"]
+    assert run.labels("AIN|PAD")["reason"] == "point_label_spreading"
+    _, probe = cross_check
+    assert probe["pair_resistance_ohm"][0][1] == pytest.approx(0.374, rel=0.05)
+
+
+def test_a_small_pad_stays_joined_at_50_nm_dbu(tmp_path, cross_check):
+    # The same physical sheet and 0.5 um probe still give 0.1415 ohm.
+    # The point had given 0.223 ohm at this coarser layout DBU.
+    run = _Run(tmp_path, _pad_only(dbu=0.05))
+    assert run.ports == ["AIN|PAD"]
+    assert run.labels("AIN|PAD")["reason"] == "point_label_spreading"
+    _, probe = cross_check
+    assert probe["pair_resistance_ohm"][0][1] == pytest.approx(PAD_OHM, rel=0.05)
+
+
+def test_square_pad_stays_joined_when_probe_is_smaller_than_the_grid(tmp_path):
+    run = _Run(tmp_path, _pad_only(dbu=5.0))
+    assert run.ports == ["AIN|PAD"]
+    assert run.labels("AIN|PAD")["reason"] == "point_probe_unavailable"
+
+
+def test_probe_box_keeps_the_full_odd_dbu_width():
+    metal = RoleInput("metal0", 0.09, (kdb.Polygon(kdb.Box(-20, -20, 20, 20)),))
+    box = _probe_box(PinSite("A", "metal0", -10, 10), 5, metal)
+    assert box == kdb.Box(-12, 8, -7, 13)
+    with pytest.raises(extract_pin_split._StaysJoined, match="point_probe_unavailable"):
+        _probe_box(PinSite("A", "metal0", -19, 10), 5, metal)
+
+
+def test_a_long_route_cannot_hide_an_unresolved_device_to_pad_path(tmp_path):
+    layout = _nmos(("PAD", 7000, 5500), ("AIN", 1020900, 500))
+    top = layout.top_cell()
+    _draw(top, METAL1, 1900, -9500, 21900, 10500)
+    _draw(top, METAL1, 21900, 300, 1021900, 700)
+    run = _Run(tmp_path, layout, resistance_graph_caps={"max_cells": 100})
+    assert set(run.ports) == {"AIN|PAD", "G", "S", "vsubs"}
+    assert run.labels("AIN|PAD")["reason"] == "spreading_mesh_reduced"
+
+
+def test_unsolved_point_graph_preserves_the_solver_reason(tmp_path):
+    run = _Run(
+        tmp_path, _pad_and_wire(60000), resistance_graph_caps={"max_terminals": 1}
+    )
+    assert run.ports == ["AIN|PAD"]
+    assert run.labels("AIN|PAD")["reason"] == "graph_too_large"
 
 
 @pytest.fixture
 def cross_check(monkeypatch):
-    """What the cross-check saw, in order: the candidate's solved graph,
-    then the pin-pair resistances with the point and with the probe. The
-    graph itself, since a refusal clears it off the ``SplitPins``."""
+    """Capture the candidate and, if built, the reference graph."""
     seen = []
-    check, between = extract_pin_split._point_reason, extract_pin_split._between_pins
+    check = extract_pin_split._point_reason
 
-    def recording_between(graph, pins):
-        seen.append(between(graph, pins))
-        return seen[-1]
+    def recording_check(build, candidate, sites, dbu, tied):
+        seen.append(candidate[0])
 
-    def recording_check(build, graph, pins, sites, dbu, tied):
-        seen.append(graph)
-        return check(build, graph, pins, sites, dbu, tied)
+        def recording_build(**options):
+            result = build(**options)
+            seen.append(result[0])
+            return result
 
-    monkeypatch.setattr(extract_pin_split, "_between_pins", recording_between)
+        return check(recording_build, candidate, sites, dbu, tied)
+
     monkeypatch.setattr(extract_pin_split, "_point_reason", recording_check)
     return seen
 
 
 def test_a_label_on_a_square_pad_is_a_pin(tmp_path):
     """The point solves 5.02 ohm where the independent 0.5 um probe gives
-    4.70 ohm: 7 % high, and within the 30 % the cross-check allows against
-    its own 4.97 ohm probe solve."""
+    4.70 ohm, within 30 % of both the independent and refined probe solves."""
     run = _Run(tmp_path, _pad_and_wire(60000))
     assert run.ports == ["AIN", "PAD"]
     assert run.ohms("AIN", "PAD")["AIN", "PAD"] == pytest.approx(ROUTE_OHM, rel=0.3)
@@ -119,8 +176,8 @@ def test_a_square_pad_on_a_cut_back_mesh_stays_joined(
     tmp_path, monkeypatch, cross_check
 ):
     """Without a budget to grade the mesh (``SPREAD_CELLS = 0``) the point
-    reads 162 ohm against the probe's 5.8 ohm. The netlist is the one written
-    before labels could be separate pins, and a tie stays."""
+    reads 162 ohm. The netlist is the one written before labels could be
+    separate pins, and a tie stays."""
     monkeypatch.setattr(extract_graph_mesh, "SPREAD_CELLS", 0)
     run = _Run(tmp_path, _pad_and_wire(60000))
     assert run.ports == ["AIN|PAD"]
@@ -131,7 +188,7 @@ def test_a_square_pad_on_a_cut_back_mesh_stays_joined(
         "pins": [],
     }
     # The candidate's mesh budget was cut back to nothing.
-    graph, point, probe = cross_check
+    (graph,) = cross_check
     (note,) = graph["diagnostics"]
     assert (note["code"], note["detail"]["limits"]) == (
         "spreading_mesh_reduced",
@@ -141,7 +198,7 @@ def test_a_square_pad_on_a_cut_back_mesh_stays_joined(
         0,
         1,
     )
-    assert point[0] / probe[0] > 20
+    assert graph["pair_resistance_ohm"][0][1] > 20 * ROUTE_OHM
 
     before = tmp_path / "before"
     before.mkdir()
@@ -164,10 +221,8 @@ def test_a_square_pad_on_a_cut_back_mesh_stays_joined(
 
 
 def test_two_labels_on_a_small_square_pad_stay_joined(tmp_path, cross_check):
-    """Both labels attach at points. The 0.5 um probe solves 0.173 ohm between
-    them (0.1415 ohm independently); the points solve 0.342 ohm, 98 % above
-    the probe, on a mesh that was not cut back. The spreading out of the
-    points is most of what is solved, so the labels share one pin."""
+    """Both labels attach at points and solve 0.342 ohm on the full mesh.
+    The 0.5 um probes give about 0.148 ohm (0.1415 ohm independently)."""
     run = _Run(tmp_path, _pad_only())
     assert run.ports == ["AIN|PAD"]
     assert run.labels("AIN|PAD") == {
@@ -176,11 +231,13 @@ def test_two_labels_on_a_small_square_pad_stay_joined(tmp_path, cross_check):
         "reason": "point_label_spreading",
         "pins": [],
     }
-    graph, point, probe = cross_check
+    graph, reference = cross_check
+    point = graph["pair_resistance_ohm"][0][1]
+    probe = reference["pair_resistance_ohm"][0][1]
     assert graph["diagnostics"] == []
-    assert PAD_OHM < probe[0] < 1.3 * PAD_OHM
-    assert point[0] > 2 * PAD_OHM
-    assert point[0] - probe[0] > POINT_TOLERANCE * probe[0]
+    assert probe == pytest.approx(PAD_OHM, rel=0.05)
+    assert point > 2 * PAD_OHM
+    assert point - probe > POINT_TOLERANCE * probe
 
 
 def _solved(apart, diagnostics=(), status="ok"):
@@ -189,21 +246,9 @@ def _solved(apart, diagnostics=(), status="ok"):
     return {
         "status": status,
         "terminals": ["pin:AIN", "pin:PAD"],
-        "pair_resistance_ohm": [] if apart is None else [[0.0, apart], [apart, 0.0]],
+        "pair_resistance_ohm": [[0.0, apart], [apart, 0.0]],
         "diagnostics": list(diagnostics),
     }
-
-
-_PINS = (SplitPin("AIN", ("AIN",), "pin:AIN"), SplitPin("PAD", ("PAD",), "pin:PAD"))
-
-
-def _builds(apart, status="ok"):
-    """A graph builder whose probe graph solves two pins ``apart`` ohm apart."""
-
-    def build(**_):
-        return _solved(apart, status=status), []
-
-    return build
 
 
 @pytest.mark.parametrize(
@@ -211,10 +256,10 @@ def _builds(apart, status="ok"):
     [
         (1.2, 1.0, (), None),
         (1.4, 1.0, (), "point_label_spreading"),
-        (None, 1.0, (), "point_label_spreading"),
-        (1.2, None, (), "point_label_spreading"),
+        (None, 1.0, (), "pair_resistance_unavailable"),
+        (1.2, None, (), "pair_resistance_unavailable"),
         (27.7, 1.0, (_REDUCED,), "spreading_mesh_reduced"),
-        (1.2, 1.0, (_REDUCED,), None),
+        (1.2, 1.0, (_REDUCED,), "spreading_mesh_reduced"),
     ],
     ids=[
         "within",
@@ -228,17 +273,62 @@ def _builds(apart, status="ok"):
 def test_point_pairs_are_written_within_the_tolerance_of_the_probe(
     point, probe, diagnostics, reason
 ):
-    check = _point_reason
+    def build(**_):
+        return _solved(probe), []
+
     assert (
-        check(_builds(probe), _solved(point, diagnostics), _PINS, (), 0.001, False)
+        _point_reason(build, (_solved(point, diagnostics), []), (), 0.001, False)
         == reason
     )
 
-    # A probe graph that did not solve verifies nothing.
-    unsolved = check(
-        _builds(probe, "unsupported"), _solved(point), _PINS, (), 0.001, False
+
+def test_point_check_preserves_a_probe_build_failure():
+    def build(**_):
+        return _solved(None, ({"code": "graph_too_large"},), "unsupported"), []
+
+    assert (
+        _point_reason(build, (_solved(1.2), []), (), 0.001, False) == "graph_too_large"
     )
-    assert unsolved == "point_label_spreading"
+
+
+def test_point_check_compares_device_pairs_even_when_pin_pair_agrees():
+    terminals = ["device@1.0000,1.0000", "pin:AIN", "pin:PAD"]
+    point = _solved(0.0)
+    point.update(
+        terminals=terminals,
+        pair_resistance_ohm=[[0, 240, 38], [240, 0, 258], [38, 258, 0]],
+    )
+
+    def build(**_):
+        probe = _solved(0.0)
+        probe.update(
+            terminals=terminals,
+            pair_resistance_ohm=[[0, 223, 6.66], [223, 0, 226], [6.66, 226, 0]],
+        )
+        return probe, []
+
+    assert (
+        _point_reason(build, (point, []), (), 0.001, False) == "point_label_spreading"
+    )
+
+
+def test_point_split_stays_joined_if_emission_would_short_verified_paths(monkeypatch):
+    # Two graph ports belong to the same card terminal and are 1 ohm apart.
+    # Emission would short them and invalidate the comparison of raw pairs.
+    monkeypatch.setattr(
+        extract_pin_split,
+        "_map_extracted_terminals",
+        lambda *_, **__: (TerminalMapping(((0, 1),), None), None),
+    )
+    pins = (SplitPin("AIN", ("AIN",), "pin:AIN"), SplitPin("PAD", ("PAD",), "pin:PAD"))
+    graph = {
+        "status": "ok",
+        "terminals": ["device:0", "device:1", "pin:AIN", "pin:PAD"],
+        "pair_resistance_ohm": [[0, 1, 2, 3], [1, 0, 1, 2], [2, 1, 0, 1], [3, 2, 1, 0]],
+    }
+    split = SplitPins(("AIN", "PAD"), pins=pins, graph=graph, pointed=True)
+    assert split_pin_plan({"_split_pins": split}, []) == (None, None)
+    assert split.reason == "point_probe_unavailable"
 
 
 def test_a_label_on_a_nearly_square_pad_is_a_pin(tmp_path):

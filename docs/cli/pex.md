@@ -594,14 +594,13 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   - Labels at the same position, or on the same cross section of the wire,
     share one pin (`BOND|PAD`).
   - A label on metal exactly as wide as it is tall (a square bond pad) has no
-    cross section and attaches at a point. Such labels are separate pins only
-    when every solved pair is within 30 % of the same net solved once more
-    with a 0.5 µm square probe at each point, about the smallest touch a
-    contact makes (issue #10739). The point then reads a few per cent high: a
-    60 µm pad with a 2 × 100 µm wire gives 5.02 Ω where an independent sheet
-    solution gives 4.70 Ω. A pair that moves more than that is mostly the
-    current spreading out of the point, which depends on how wide the touch
-    is, so the net stays joined and `reason` says which check failed.
+    cross section and attaches at a point. The split checks every terminal
+    pair, including device terminals, against a reference with 0.5 µm square
+    probes rounded to the nearest layout unit. The reference mesh is finer
+    around electrode edges and conductor corners, where current spreads into
+    the pad. Every pair must agree within 30 % and both meshes must fit their
+    grading budget (issue #10739). A 60 µm pad with a 2 × 100 µm wire gives
+    5.02 Ω where an independent sheet solution gives 4.70 Ω.
   - With `--tie-declared-pins`, the route resistance replaces the 1 µΩ tie.
     A declared pin without a position of its own keeps its tie.
   - Coupling capacitance attaches to the first pin.
@@ -618,10 +617,14 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   | `repeated_label` | A name is drawn at more than one position, or two names differ only in letter case. |
   | `coincident_labels` | All the labels are at one position, or two pins would be 0 Ω apart (issue #10576). |
   | `unplaced_label` | A name in the joined pin is not drawn on the net (a DEF, LVS or substrate name), or a label has no single cross section on a solved conductor. |
-  | `spreading_mesh_reduced` | A label attaches at a point (a square pad, see above) and the mesh around it was cut back to fit its cell budget, so what the point solved is not reliable. With `--tie-declared-pins`, the whole net keeps its ties. |
-  | `point_label_spreading` | A label attaches at a point on a fully graded mesh, but the current spreading out of the point is too large a part of the solved resistance: a pair changes by more than 30 % against the 0.5 µm probe. Two labels on one 20 µm pad read 0.34 Ω against 0.14 Ω. With `--tie-declared-pins`, the whole net keeps its ties. |
+  | `spreading_mesh_reduced` | The candidate or reference mesh for a point-attached label was cut back to fit its cell or graph budget. |
+  | `point_label_spreading` | A solved terminal pair differs by more than 30 % from the refined 0.5 µm probe reference. Two labels on one 20 µm pad read 0.34 Ω against 0.15 Ω. |
+  | `point_probe_unavailable` | The layout grid cannot fit a distinct probe, the probe extends outside the conductor, or writing the split would short device ports whose paths were checked separately. |
   | `name_unavailable` | Another net already carries the name, or the name contains `.`. |
   | `subcircuit_pins` | The net also connects to an abstracted cell. |
+
+  A graph solve failure keeps its `fallback_reason`, such as `graph_too_large`
+  or `pair_resistance_unavailable`. A refused split keeps any declared-pin ties.
 
   `asap7` extraction keeps the joined pin and reports no `pin_labels`.
 

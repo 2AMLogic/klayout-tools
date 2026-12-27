@@ -1,26 +1,12 @@
 """One ``.SUBCKT`` pin per labelled position on a routed net (issue #10720).
 
-KLayout joins every label drawn on one conductor into one net name, so a wire
-labelled ``PAD`` at one end and ``AIN`` at the other is promoted to the single
-pin ``AIN|PAD``. A testbench then reads 0 ohm between the two, whatever the
-route is. ``klt pex --resistance-network`` solves the route, so there each
-label with a position of its own can be a pin of its own:
-
-1. :func:`pin_label_scope` records, once per circuit, which drawn labels may
-   name a pin (the pin-promotion flags) and which names are already in use.
-2. :meth:`PinLabelScope.attach` solves a second graph for a net with two or more
-   such labels, with one port per label position. A label on metal exactly as
-   wide as tall (a square pad) attaches at a point, so the graph is solved
-   once more with a :data:`POINT_PROBE_UM` probe at every point, and the
-   labels stay joined unless the two agree within :data:`POINT_TOLERANCE`
-   (issue #10739).
-3. :func:`split_pin_plan` maps and reduces that graph. Only a verified result
-   replaces the net's ordinary one, so every refusal writes exactly what the
-   net was written as before, and :meth:`SplitPins.report` says why.
-4. :func:`retie_split_pins` drops the ``--tie-declared-pins`` ties between
-   pins that now have the route between them.
-
-A **private implementation module, not part of the public API**.
+KLayout promotes labels on the same conductor to one pin such as ``AIN|PAD``.
+With ``--resistance-network``, :meth:`PinLabelScope.attach` solves a graph
+with ports for the admitted labels. A point attachment is checked against
+a finer mesh with finite probes (issue #10739). :func:`split_pin_plan` maps
+and reduces the verified graph, and :func:`retie_split_pins` drops the ties
+that the emitted route replaces. Refusals retain the ordinary network and
+:meth:`SplitPins.report` records the reason.
 """
 
 from __future__ import annotations
@@ -31,11 +17,13 @@ from itertools import combinations
 from typing import TYPE_CHECKING, Any
 
 from .extract_base import SPICE_HIERARCHY_SEPARATOR, spice_safe_net_name
+from .extract_graph_mesh import reference_mesh_cuts
 from .extract_graph_ports import PinSite, add_promoted_pin_port, pin_label_sites
 from .extract_network_mapping import (
     PortOwner,
     TerminalMapping,
     _map_extracted_terminals,
+    distinct_ports,
 )
 
 if TYPE_CHECKING:
@@ -49,13 +37,9 @@ if TYPE_CHECKING:
 #: deck's substrate net. ``Net.cluster_id`` of an extracted net is never 0.
 _RESERVED = 0
 
-#: A label on metal exactly as wide as tall attaches through the graph's
-#: 2 x 2 dbu point, whose current-spreading resistance grows as the logarithm
-#: of 1 / size. Its solved pairs are written only within
-#: :data:`POINT_TOLERANCE` of the same graph with every such point widened to
-#: a square probe of this side in um, about the smallest touch a contact makes.
-#: The logarithm makes the side matter little: the comparison decides whether
-#: the spreading out of the point is a large part of the solved resistance.
+#: The side in um of the finite reference electrode that replaces each
+#: 2 x 2 dbu point. The reference resolves spreading both at the probe and
+#: where a narrow wire opens into the pad.
 POINT_PROBE_UM = 0.5
 POINT_TOLERANCE = 0.3
 
@@ -116,22 +100,18 @@ class PinLabelScope:
             return
         split = SplitPins(tuple(sorted(labels)))
         tied = net.expanded_name() in self.tied
-        pointed = False
 
         def add_pins(ports: list[PortInput], roles: list[RoleInput]) -> None:
-            nonlocal pointed
-            split.pins, pointed = _place_pins(ports, roles, usable, dbu, tied)
+            split.pins, split.pointed = _place_pins(ports, roles, usable, dbu, tied)
 
         try:
             usable = _usable_sites(net, sites, self, tied)
-            graph, split.owners = build(add_pins=add_pins)
-            split.graph = graph
-            if pointed:
-                split.reason = _point_reason(
-                    build, graph, split.pins, usable, dbu, tied
-                )
-                if split.reason:
-                    raise _StaysJoined(split.reason)
+            candidate = build(add_pins=add_pins)
+            split.graph, split.owners = candidate
+            if split.pointed and (
+                reason := _point_reason(build, candidate, usable, dbu, tied)
+            ):
+                raise _StaysJoined(reason)
         except _StaysJoined as refusal:
             split.reason = refusal.args[0]
             split.graph, split.pins = None, ()
@@ -228,6 +208,7 @@ class SplitPins:
     pins: tuple[SplitPin, ...] = ()
     graph: dict[str, Any] | None = None
     owners: Sequence[PortOwner] = field(default_factory=tuple)
+    pointed: bool = False
     written: bool = False
 
     def report(self, override: str | None) -> dict[str, Any]:
@@ -284,12 +265,15 @@ def _is_point(port: PortInput) -> bool:
     return all(max(box.width(), box.height()) <= 2 for _role, box in port.patches)
 
 
-def _square(site: PinSite, side: int) -> kdb.Box:
-    """A ``side``-wide square centred on ``site``, in dbu."""
+def _probe_box(site: PinSite, side: int, role: RoleInput) -> kdb.Box:
+    """Place the full ``side``-DBU square on metal, centring to half a DBU."""
     import klayout.db as kdb
 
-    half = side // 2
-    return kdb.Box(site.x - half, site.y - half, site.x + half, site.y + half)
+    x, y = site.x - side // 2, site.y - side // 2
+    box = kdb.Box(x, y, x + side, y + side)
+    if not (kdb.Region(box) - kdb.Region(list(role.polygons))).is_empty():
+        raise _StaysJoined("point_probe_unavailable")
+    return box
 
 
 def _place_pins(
@@ -298,16 +282,9 @@ def _place_pins(
     sites: Iterable[PinSite],
     dbu: float,
     tied: bool,
-    point: int = 2,
+    probe_side: int | None = None,
 ) -> tuple[tuple[SplitPin, ...], bool]:
-    """Add one graph port per label position, and tell whether a label
-    attached at a point. Labels that attach at the same cross section share
-    a port, and so a pin.
-
-    A label on metal exactly as wide as tall has no cross section and
-    attaches through a ``point``-wide square: the graph's own 2 x 2 dbu one,
-    or a wider probe for the cross-check in :func:`_point_reason`. Whether
-    what it solved may be written is that function's to say, ``tied`` or not."""
+    """Place label ports, merging shared cross sections and flagging points."""
     labels_at: dict[str, list[str]] = {}
     port_at: dict[Any, str] = {}
     pointed = False
@@ -321,10 +298,10 @@ def _place_pins(
         port = ports[-1]
         if _is_point(port):
             pointed = True
-            if point > 2:
-                port = replace(
-                    port, patches=((port.patches[0][0], _square(site, point)),)
-                )
+            if probe_side is not None:
+                role = next(role for role in roles if role.name == site.role)
+                box = _probe_box(site, probe_side, role)
+                port = replace(port, patches=((role.name, box),))
                 ports[-1] = port
         holder = port_at.setdefault(port.patches, port.name)
         if holder != port.name:
@@ -339,55 +316,71 @@ def _place_pins(
     return pins, pointed
 
 
-def _between_pins(
-    graph: Mapping[str, Any], pins: Sequence[SplitPin]
-) -> list[float | None] | None:
-    """The solved resistance between every pair of ``pins`` in ``graph``, or
-    ``None`` when the graph did not solve them."""
-    if graph["status"] != "ok":
-        return None
-    at = {name: i for i, name in enumerate(graph["terminals"])}
-    pairs = graph["pair_resistance_ohm"]
-    try:
-        return [pairs[at[a.terminal]][at[b.terminal]] for a, b in combinations(pins, 2)]
-    except (KeyError, IndexError):
-        return None
+def _point_graph_refusal(graph: Mapping[str, Any]) -> str | None:
+    from .extract_resistance_network import _legacy_fallback_reason
+
+    if (
+        graph["status"] != "ok"
+        or graph.get("resistance_source_reason") == "terminal_mismatch"
+    ):
+        return _legacy_fallback_reason(graph) or "pair_resistance_unavailable"
+    if any(d["code"] == "spreading_mesh_reduced" for d in graph["diagnostics"]):
+        return "spreading_mesh_reduced"
+    return None
+
+
+def _point_pair_reason(
+    graph: Mapping[str, Any], probe: Mapping[str, Any]
+) -> str | None:
+    from .extract_resistance_network import _pair_matrix_unavailable
+
+    terminals = graph["terminals"]
+    if terminals != probe["terminals"]:
+        return "terminal_mismatch"
+    point_pairs = graph["pair_resistance_ohm"]
+    probe_pairs = probe["pair_resistance_ohm"]
+    if _pair_matrix_unavailable(point_pairs) or _pair_matrix_unavailable(probe_pairs):
+        return "pair_resistance_unavailable"
+    for i, j in combinations(range(len(terminals)), 2):
+        point, reference = point_pairs[i][j], probe_pairs[i][j]
+        if abs(point - reference) > POINT_TOLERANCE * reference:
+            return "point_label_spreading"
+    return None
 
 
 def _point_reason(
     build: Callable[..., tuple[dict[str, Any], list[PortOwner]]],
-    graph: Mapping[str, Any],
-    pins: Sequence[SplitPin],
+    candidate: tuple[dict[str, Any], list[PortOwner]],
     sites: Iterable[PinSite],
     dbu: float,
     tied: bool,
 ) -> str | None:
-    """Why what ``graph`` solved at its point-attached labels is not written,
-    or ``None`` when it may be: every pair of ``pins`` is within
-    :data:`POINT_TOLERANCE` of the same net solved with each point widened to
-    a :data:`POINT_PROBE_UM` square probe.
-
-    A pair that differs more reads the current spreading out of the point,
-    which overstates the resistance by however much smaller the point is than
-    a real touch. A mesh that was cut back by its budget says so, since that
-    is what left the spreading unresolved."""
+    """Check all terminal paths against a finite probe on a finer mesh."""
+    graph, owners = candidate
+    if reason := _point_graph_refusal(graph):
+        return reason
+    side = round(POINT_PROBE_UM / dbu)
+    if side <= 2:
+        return "point_probe_unavailable"
+    pitch = max(1, side // 4)
 
     def widen(ports: list[PortInput], roles: list[RoleInput]) -> None:
-        _place_pins(ports, roles, sites, dbu, tied, round(POINT_PROBE_UM / dbu))
+        _place_pins(ports, roles, sites, dbu, tied, side)
+        for index, role in enumerate(roles):
+            patches = (
+                box for port in ports for name, box in port.patches if name == role.name
+            )
+            x, y = reference_mesh_cuts(
+                role.polygons, patches, (role.extra_cut_x, role.extra_cut_y), pitch
+            )
+            roles[index] = replace(role, extra_cut_x=x, extra_cut_y=y)
 
-    probe, _owners = build(add_pins=widen)
-    solved, widened = _between_pins(graph, pins), _between_pins(probe, pins)
-    if (
-        solved is not None
-        and widened is not None
-        and all(
-            a is not None and b is not None and abs(a - b) <= POINT_TOLERANCE * b
-            for a, b in zip(solved, widened, strict=True)
-        )
-    ):
-        return None
-    reduced = any(d["code"] == "spreading_mesh_reduced" for d in graph["diagnostics"])
-    return "spreading_mesh_reduced" if reduced else "point_label_spreading"
+    probe, probe_owners = build(add_pins=widen)
+    if reason := _point_graph_refusal(probe):
+        return reason
+    if set(owners) != set(probe_owners):
+        return "terminal_mismatch"
+    return _point_pair_reason(graph, probe)
 
 
 def split_pin_names(entries: Iterable[Mapping[str, Any]]) -> set[str]:
@@ -431,6 +424,15 @@ def split_pin_plan(
         max_pins=len(split.pins),
     )
     if mapping is not None:
+        pairs = graph["pair_resistance_ohm"]
+        if split.pointed and any(
+            len(distinct_ports(pairs, (group,))) > 1
+            for group in mapping.connected_groups
+        ):
+            # Reduction shorts each card's ports together. The verified pair
+            # resistances only apply if it adds no new conducting paths.
+            split.reason = "point_probe_unavailable"
+            return None, None
         hub, *others = (graph["terminals"].index(pin.terminal) for pin in split.pins)
         mapping = replace(
             mapping,
@@ -438,9 +440,7 @@ def split_pin_plan(
             other_pins=tuple(others),
             pin_names=tuple(pin.name for pin in split.pins),
         )
-        network, split.reason = _reduce_mapped_network(
-            graph["pair_resistance_ohm"], mapping
-        )
+        network, split.reason = _reduce_mapped_network(pairs, mapping)
     if network is None:
         return None, None
     entry["resistance_graph"] = graph

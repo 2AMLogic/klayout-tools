@@ -4930,15 +4930,16 @@ internal to the reduction. The flag adds the following fields.
   replaced the joined one first, as `{pin, labels, graph_terminal}`. When it
   is `false`, `pins` is `[]`, the labels share one pin, and `reason` says why:
   `repeated_label`, `coincident_labels`, `unplaced_label`,
-  `spreading_mesh_reduced`, `point_label_spreading`, `name_unavailable`,
-  `subcircuit_pins` or a `fallback_reason` value. The two spreading reasons
-  are for a label on metal exactly as wide as tall (a square pad), which
-  attaches at a point: such labels are separate pins only when every solved
-  pair is within 30 % of the same net solved with a 0.5 µm square probe at
-  each point (issue #10739); `spreading_mesh_reduced` means the mesh around
-  the point was cut back by its cell budget, `point_label_spreading` that the
-  spreading out of the point moved a pair by more than that. Either way
-  `--tie-declared-pins` keeps the net's ties.
+  `spreading_mesh_reduced`, `point_label_spreading`, `point_probe_unavailable`,
+  `name_unavailable`, `subcircuit_pins` or a `fallback_reason` value. For
+  point-attached labels, the split checks every terminal pair, including device
+  terminals, against a finer mesh with 0.5 µm square probes (issue #10739).
+  `spreading_mesh_reduced` means a mesh was cut back to fit the budget.
+  `point_label_spreading` means a solved pair differed by more than 30 %.
+  `point_probe_unavailable` means a distinct probe cannot fit the grid and
+  conductor, or the split would short device paths that were checked separately.
+  Solve failures retain their graph reasons. A refused split keeps any
+  `--tie-declared-pins` ties.
   `parasitics.nets[].net` keeps the joined name; `hub_net` and `spice_name`
   name the first pin.
 - `parasitics.nets[].resistance_graph.legacy_star_comparison`, echoed verbatim
