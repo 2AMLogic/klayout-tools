@@ -36,6 +36,7 @@ from typing import Any
 
 from . import signoff_attest_ledger as ledger
 from . import signoff_attest_retry as retry
+from ._engine_proc import run_with_group_stop
 from .signoff_attest_env import command_env, scratch_argv
 from .signoff_base import _COMMAND_EVIDENCE_TIMEOUT_S
 
@@ -340,7 +341,7 @@ def _launch(
     started = time.monotonic()
     try:
         with scratch_argv(root, spec["argv"]) as argv:
-            completed = subprocess.run(
+            completed = run_with_group_stop(  # issue #11165
                 argv,
                 cwd=cwd,
                 stdin=subprocess.DEVNULL,

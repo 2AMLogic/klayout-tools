@@ -10,7 +10,9 @@ fails the check (and every stage after it) runs normally. The hash chains the
 previous stage's hash, so a changed input invalidates all later stages.
 
 A record is written *last*, so a stage killed mid-way (partial ``.odb``) has
-no record and is never reused. Resuming inside a stage is out of scope.
+no record and is never reused. Version 2 records store the stage's LEF rule
+scan, including an empty result. Older records are replayed once so an
+incomplete set of retained logs cannot pass as a clean scan.
 """
 
 from __future__ import annotations
@@ -22,12 +24,21 @@ from typing import Any
 
 from ._provenance import sha256_file
 from .place_and_route_base import DETAILED_PLACEMENT_STAGES, PlaceAndRouteError
+from .place_and_route_lef_warnings import LefRuleSkip
 
-COMMIT_SCHEMA = "klt.place_and_route.stage_commit/1"
+COMMIT_SCHEMA = "klt.place_and_route.stage_commit/2"
 
 #: Request keys that do not influence what a stage computes; the per-stage
 #: script text and input-file hashes already pin everything that does.
-_REQUEST_HASH_EXCLUDE = ("target_stage", "threads", "stage_timeout_s")
+#: ``fail_on_skipped_lef_rule`` (issue #10982) only decides whether a
+#: completed stage is accepted, so a strict ``--resume`` reuses what a run
+#: without the flag committed and applies the policy to its stored scan.
+_REQUEST_HASH_EXCLUDE = (
+    "target_stage",
+    "threads",
+    "stage_timeout_s",
+    "fail_on_skipped_lef_rule",
+)
 
 # Route acceptance also depends on Python checks that do not change the Tcl.
 _ROUTE_CHECK_VERSION = b"route_blocked_gcell_overflow\0"
@@ -118,6 +129,7 @@ def load_commit(
         or record.get("input_hash") != input_hash
         or not isinstance(record.get("stage_entry"), dict)
         or not isinstance(record.get("engine_logs"), list)
+        or not isinstance(record.get("lef_rule_skips"), list)
     ):
         return None
     # Older route records predate per-pin library reports. Replay the route once.
@@ -142,6 +154,7 @@ def write_commit(
     stage_entry: dict[str, Any],
     engine_logs: list[dict[str, Any]],
     placement_routability: dict[str, Any],
+    lef_rule_skips: list[LefRuleSkip],
 ) -> None:
     """Atomically write the record; a failure to write is non-fatal (the
     stage simply is not resumable)."""
@@ -153,6 +166,7 @@ def write_commit(
         "stage_entry": stage_entry,
         "engine_logs": engine_logs,
         "placement_routability": placement_routability,
+        "lef_rule_skips": lef_rule_skips,
     }
     path = commit_path(output_dir, hdl_toplevel, stage)
     tmp = f"{path}.tmp"

@@ -60,7 +60,9 @@ def _io_constraints_block(constraints: _IoConstraintValues) -> dict[str, Any]:
     all-port defaults and ``input_delays``/``output_delays`` the per-port
     maps, each entry exactly as validated -- only the ``min_ns``/``max_ns``
     bounds and the ``clock`` the request gave, since an omitted bound stays
-    unconstrained and is never filled from the scalar default.
+    unconstrained and is never filled from the scalar default. A derived
+    ``after_port`` input entry (issue #10952) is echoed in that form; its
+    applied bounds are per corner, in ``derived_input_delays``.
     ``output_load_pf``/``output_loads`` are the output load and its per-port
     overrides. A field the request omitted (or gave as an empty map) is
     ``null``; an explicit zero is ``0.0``. Driving cells and input

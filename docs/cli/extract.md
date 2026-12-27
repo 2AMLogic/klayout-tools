@@ -696,6 +696,28 @@ carries every measured value the report has a field for. A block whose MOS or
 resistors are not at their subcircuit's default size therefore needs the
 next section before its netlist is simulated.
 
+**The report carries every parameter the class defines** (issue #11061).
+`devices[].params` names the parameters of the built-in decks' classes by
+keys of its own: `W` is `w_um`, `AS` is `as_um2`, `NFIN` is `nfin` ("devices[]
+entries" below). A runset's class may define a parameter none of those names
+cover — a FinFET deck's finger count `NF` beside its `NFIN` — and the report
+used to skip it, so a reader saw the fin count but never the finger count. Under
+this engine every other parameter is reported too, under its KLayout name in
+lower case (`NF` → `nf`), with the value exactly as KLayout holds it: no unit
+is inferred, so none is rescaled and none is rounded (`3e-14` stays `3e-14`, and
+a count is a whole-numbered float, `nf: 2.0`). An added name never overwrites
+an existing key: a class parameter spelled `W_UM` does not replace `w_um`, and
+is not reported. The junction rule reads differently here. A class that
+defines `NFIN` is a FinFET class ("ASAP7 FinFET extraction" below), and the
+curated decks omit its `as_um2`/`ad_um2`/`ps_um`/`pd_um` rather than report
+zeros; under this engine a **zero** junction value is left out and a measured
+one is kept. A curated-deck report is unchanged: it names
+only what its tables know. `netlist_normalized_sha256` covers
+`devices[].params`, so a runset report whose classes define such a parameter
+has a different digest from one produced before this change for the same
+layout; a pin on it must be re-made. `--device-param NFET:NF=nf` then carries
+the count onto the card like any other parameter (next section).
+
 ### Carrying measured parameters (`--device-param`, issue #5513)
 
 `--device-param CLASS:PARAM=NAME[:SUFFIX]` (repeatable) is the caller's
@@ -748,10 +770,11 @@ currents — so the check does discriminate. The effect of junction asymmetry at
 check as evidence for a different model family.
 
 **Validation.** `PARAM` is the extractor's own name (case-sensitive; the names
-`warnings[]` and `devices[].params` use) and must be one the class defines: an
-unknown one is a clean error (exit 1) listing the class's real parameters, never
-a device silently left at its default size. A `CLASS` the runset's netlist has
-no device class for cannot be checked and carries nothing, so it is a warning.
+`warnings[]` lists, from which `devices[].params` spells its key) and must be
+one the class defines: an unknown one is a clean error (exit 1) listing the
+class's real parameters, never a device silently left at its default size. A
+`CLASS` the runset's netlist has no device class for cannot be checked and
+carries nothing, so it is a warning.
 Two parameters of one class may not target the same `NAME`; a later entry for
 the same `CLASS:PARAM` wins, as for `--device-model`. The flag composes with
 `--device-model`: the rename picks the subcircuit, the declarations its
@@ -915,6 +938,70 @@ regardless of which verb (or how many process boundaries) placed it. See
 [`docs/cli/drc.md`](drc.md) → "Mixed sky130_fd_sc_hd + analog-macro layout"
 and [`docs/cli/lvs.md`](lvs.md) → "Mixed sky130_fd_sc_hd + analog-macro
 netlist" for the same artifact's DRC/LVS findings.
+
+#### Hierarchical sky130 extraction benchmark
+
+On a generated 0.693 mm square array with 284,089 diffusion islands, the
+curated sky130 extractor used by inline `klt lvs` spent 13.55 seconds in the
+native connectivity call. Region preparation and netlist post-processing
+each took longer. The array approximates the dimensions and diffusion count
+of the macro reported to spend over 1,100 seconds inside the native call on
+klt 0.10.8. The original layout was unavailable for comparison. [Macro report](https://github.com/2AMLogic/klayout-tools/issues/11242).
+
+The fixture has one PMOS per leaf, placed in a square GDS array on a 1.3 µm
+pitch with a 1 nm DBU. Each column shares a polysilicon gate, each row
+shares an n-well, and each source and drain is private. The layout has no
+contacts, metal routing or labels. The first three timing columns come
+from the shipped `extract_netlist_from_layout` path with dead-metal detection
+disabled as in inline LVS. The last two time just KLayout’s
+`extract_netlist()` on the same GDS with a prototype that recognizes the
+fixture’s PMOS and connects its three populated layers. Both prototype runs
+use identical rules. The flat control flattens the input layout before
+deriving layers, while the hierarchical run preserves the array through
+`RecursiveShapeIterator` and `make_polygon_layer`.
+
+| Array | Curated `region_preparation` | Curated `l2n_extract_netlist` | Curated `netlist_postprocess` | Prototype native, flat | Prototype native, hierarchical |
+|---|---:|---:|---:|---:|---:|
+| 128 × 128 | 1.311 | 0.412 | 0.900 | 0.419 | 0.062 |
+| 533 × 533 | 30.007 | 13.547 | 20.475 | 13.437 | 2.939 |
+
+Times are median wall seconds across three fresh processes per size,
+2026-12-27 UTC, on an AMD Ryzen AI Max+ 395 (Linux x86-64, Ubuntu 24.04.5),
+Python 3.12.3, KLayout 0.30.14, extractor commit `75ff21b85147`.
+Run the [benchmark](../../scripts/sky130_hierarchical_extract_bench.py)
+from the repository root.
+
+```sh
+for run in 1 2 3; do
+  for side in 128 533; do
+    uv run --locked python scripts/sky130_hierarchical_extract_bench.py "$side"
+  done
+done
+```
+
+**Why the prototype stays out of the CLI.** Hierarchy shortened the native
+call on both arrays. After flattening, all three paths yield 16,384 devices
+and 33,024 nets on the smaller array, and 284,089 devices and 569,244 nets on
+the larger one. Before flattening, the hierarchical top contains zero devices.
+Probing the private left diffusion on two adjacent instances returns the same
+leaf circuit and cluster ID with different instance paths. A rename applied to that leaf net would affect both devices.
+The following passes use a single circuit in top coordinates.
+
+- `orient_asymmetric_mos`, resistor `orient_terminals`, `apportion_shared_sd`
+  and `drop_ignored_cell_devices` inspect devices in the top circuit and use
+  layout geometry to identify the affected terminals or instances.
+- DEF net naming probes top-level coordinates. Abstract-cell wiring binds
+  those physical nets to subcircuit instances in the top circuit.
+- Pin promotion and reconciliation use flat net identities to distinguish
+  top labels from labels inside instances and to select declared or DEF pins.
+  Label-position reporting and device instance-path attribution also walk the
+  final top circuit.
+
+A production mode needs to preserve per-instance net identity and geometry
+through these passes and verify matching and mismatching LVS verdicts on
+routed layouts. [Implementation follow-up](https://github.com/2AMLogic/klayout-tools/issues/11418).
+The existing `--hierarchical-cells` option reconstructs hierarchy for output
+after flat extraction.
 
 ### Minimum `klayout` module version (issue #10822)
 
@@ -11382,7 +11469,7 @@ numbering described in
 | `top`              | string                     | Top cell the netlist was extracted from.                                                               |
 | `dbu_um`           | number (float)             | Database unit in micrometres, same semantics as `klt layers`/`klt drc`.                                |
 | `netlist_path`     | object \| `null`           | The written SPICE netlist (`--output`, or the computed default beside the input) as a `{"path", "scope"}` envelope since `schema_version` 6 (issue #9595; a plain absolute path string in `schema_version` <= 5 reports): `scope: "repo"` with a repo-relative `path` inside the checkout containing the input layout, `{"path": null, "scope": "external"}` outside it or in a git-ignored directory. `null` — not `{"path": null, "scope": "absent"}` — only when `--no-netlist` was passed. Issue #2659 had left it a plain string because the envelope degrades to `path: null` for a netlist written outside the layout's checkout, leaving no handle on the file; that loss is bounded the way it is for `spef_path`: the caller chose `-o` (or knows it defaults beside the layout), `--format text` prints the repo-relative path, and `netlist_sha256`/`netlist_normalized_sha256` bind the report to the written bytes whatever the scope. A default `--spef` report therefore passes `klt env-provenance lint-envelope` without a hand-rolled root-strip. **A caller chaining on the written netlist** (`klt sim`, `klt lvs`) takes the path it passed as `-o`, or `netlist_path.path` resolved against the layout's checkout; the Python `run_extract` return keeps the real path and a library caller emitting it applies `klayout_tools.extract_output_paths.scope_output_paths(report, layout)`. See [`docs/json-contract.md`](../json-contract.md)'s "Path fields: envelope vs. plain string". |
-| `netlist_sha256`   | string \| null             | SHA-256 hex digest of the written netlist file. `null` only when `--no-netlist` was passed, for a report this client derives; under `--backend batch` the report is the runner's, passed through, so the key is always present but may be `null` independently of `--no-netlist` (i.e. with `netlist_path` set) when the runner omits it (e.g. a runner behind the client under a relaxed `batch.runner_version_check`). |
+| `netlist_sha256`   | string \| null             | SHA-256 hex digest of the written netlist file. `null` only when `--no-netlist` was passed, for a report this client derives; under `--backend batch` the report is the runner's, passed through, so the key is always present but may be `null` independently of `--no-netlist` (i.e. with `netlist_path` set) when the runner omits it (e.g. a runner behind the client under a relaxed `batch.runner_version_check`). It is also the join to a later `klt lvs`: a request naming this report with `layout.extract_report` inherits the deck that wrote the netlist into `provenance.extraction_deck`, and refuses the report unless this digest is the compared `layout.netlist`'s (issue #11045 — see [`lvs.md`](lvs.md)). |
 | `netlist_normalized_sha256` | string \| null | Additive (issue #3407). SHA-256 hex digest of the flat `devices[]`/`nets[]` connectivity with anonymous-net numbering normalized away (`net_id` dropped, each `\$N` net rewritten to its sorted `<device>.<terminal>` attachment list, `nets[]` re-sorted — the same canonicalization `--check --rerun` uses), serialized as sorted-key compact JSON. Pin this, not `netlist_sha256`, as cross-build evidence: it is unchanged when only the `$N` numbering differs, and changes on any real connectivity, device-parameter or net-name change. Covers the flat netlist only (not `--subcircuit` decks or `--parasitics` R/C elements). `null` exactly when `netlist_sha256` is, for a report this client derives; under `--backend batch` the report is the runner's, passed through, so the key is always present but may be `null` independently of `netlist_sha256` when the runner omits it (e.g. a runner behind the client under a relaxed `batch.runner_version_check`). Existing `netlist_sha256` values are unchanged. |
 | `timing`           | object                     | Additive (issue #3181): wall-clock `stages` (seconds per stage), `total_seconds`, `unattributed_seconds`. A measurement, ignored by `--check --rerun`. |
 | `status`           | `"extracted"`              | Never `"error"` — a failed run does not emit this envelope at all (see Exit codes).                    |
@@ -11496,7 +11583,7 @@ scope (see [`../design/metric-namespace.md`](../design/metric-namespace.md)'s
 | `spice_name` | string (optional) | Additive field (issue #9207), present only under `--safe-spice-names`. The device's instance name as the written deck now spells it after the class letter: `$1` → `_1` (card `M_1`, vector `@m.m_1[id]`), or equal to `name` when it was already safe. `name` itself is unchanged. See "Safe SPICE names" above. |
 | `class`  | string                      | The deck's device-class name (`"nfet"` / `"pfet"`, a declared bipolar class like `"pnp"` / `"bjt"`, a declared MiM-capacitor class like `"sky130_fd_pr__model__cap_mim"` / `"cap_mim_2f0_m4m5_noshield"`, a declared drawn-resistor class like `"res_generic_po"` on sky130 / `"ppolyf_u"` on gf180mcu — see "Drawn resistors" — or a declared junction-diode class like `"diode_nd2ps_06v0"` on gf180mcu, see "Junction diodes"). |
 | `nets`   | object\<string, string\|null\> | Terminal → net-name map (same `\|`-joined spelling as `nets[].name` for a label-merged net, issue #696). MOS: `"s"`, `"g"`, `"d"`, `"b"`. Bipolar: `"c"`, `"b"`, `"e"` (collector/base/emitter — see "Bipolar (BJT) device recognition" above), plus `"s"` (substrate) only for a deck entry declaring the optional four-terminal `substrate` layer, same section. MiM capacitor: `"a"`, `"b"` (the two plates — see "MiM capacitor device recognition" above). MoM capacitor (`cap_cmomi`/`cap_cmomf`, issue #1466): `"a"`, `"b"`, declared **equivalent** (order is arbitrary — see "MoM capacitor devices" above). Drawn resistor: `"a"`, `"b"` (the two heads), plus `"w"` for a resistor with a bulk terminal (gf180mcu's `ppolyf_u`, `npolyf_u` and `nplus_u`, tied to the deck's substrate global, a `pplus_u` body's Nwell net or a `ppolyf_u_<n>k[_6p0]_dw` body's DNWELL net, issues #8355 and #9403 — see "Drawn resistors"). Junction diode: `"a"`, `"c"` (anode/cathode — see "Junction diodes" above). `null` only if a terminal has no connected net at all (never observed for `s`/`g`/`d` in this deck's extraction; MOS `b`, bipolar `b` and a diode's `Nwell`-side terminal can be `null`-free but anonymous, see "Coverage"). |
-| `params` | object\<string, number\>    | MOS: `"w_um"` / `"l_um"`, the extracted gate width/length in micrometres, plus `"as_um2"` / `"ad_um2"` (source/drain junction area, square micrometres) and `"ps_um"` / `"pd_um"` (source/drain junction perimeter, micrometres) — the same measured junction geometry a `--pdk`-bound `X` card's own `AS`/`AD`/`PS`/`PD` carry (issue #695), present here regardless of `--pdk` since `devices[]` is built from the extracted device objects before the netlist is written. Bipolar: empty (KLayout's `DeviceClassBJT3Transistor` reports area/perimeter parameters this field does not extract — see "SPICE model binding" above for how those measured values are still surfaced, via a `warnings[]` entry, when `--pdk` binds a `pnp` device onto a fixed-geometry target subcircuit). MiM capacitor: `"c_f"` (extracted capacitance, in **Farads**), `"area_um2"` (the plates' overlap area, in square micrometres), and `"perimeter_um"` (the plates' overlap perimeter, in micrometres, issue #512) — `c_f = area_um2 * area_cap + perimeter_um * perim_cap`, see "MiM capacitor device recognition" above (`perim_cap` defaults to `0.0` for a deck that has not set `CapacitorDevice.perim_cap_f_um`, reproducing the pre-#512 area-only formula bit-for-bit). MoM capacitor (`cap_cmomi`/`cap_cmomf`, issue #1466): `"w_um"` / `"l_um"` — the marker's own bounding-box height/width — plus `"mmin"` / `"mmax"` (issue #2435), the **inclusive, 1-based metal-index range** the device's fingers are drawn on (`1` = `Metal1`), measured from the drawn per-metal conductor geometry enclosed by the recognition marker and emitted as integers (dimensionless layer indices, hence no `_um`-style suffix); and deliberately **no** `"c_f"`/`"area_um2"`/`"perimeter_um"` key at all, since the real device's capacitance is supplied by the SPICE/Verilog-A model from `density[N]*active_area + Cfeed`, not computed by LVS extraction; see "MoM capacitor devices" above for the full JSON-contract decision. Drawn resistor: `"w_um"` / `"l_um"` for the resistive segment's own width/length, plus `"r_ohm"` — the extracted resistance, `l_um / w_um * sheet_rho + fixed_offset_ohm` (issue #518; `fixed_offset_ohm` defaults to `0.0` for a deck that has not set `ResistorDevice.fixed_offset_ohm`, reproducing the pre-#518 `l_um / w_um * sheet_rho`-only formula bit-for-bit — see "Drawn resistors" above). Junction diode: `"area_um2"` / `"perimeter_um"`, the recognised junction's own area/perimeter (issue #542) — no I-V model is extracted, see "Junction diodes" above. |
+| `params` | object\<string, number\>    | MOS: `"w_um"` / `"l_um"`, the extracted gate width/length in micrometres, plus `"as_um2"` / `"ad_um2"` (source/drain junction area, square micrometres) and `"ps_um"` / `"pd_um"` (source/drain junction perimeter, micrometres) — the same measured junction geometry a `--pdk`-bound `X` card's own `AS`/`AD`/`PS`/`PD` carry (issue #695), present here regardless of `--pdk` since `devices[]` is built from the extracted device objects before the netlist is written. Bipolar: empty (KLayout's `DeviceClassBJT3Transistor` reports area/perimeter parameters this field does not extract — see "SPICE model binding" above for how those measured values are still surfaced, via a `warnings[]` entry, when `--pdk` binds a `pnp` device onto a fixed-geometry target subcircuit). MiM capacitor: `"c_f"` (extracted capacitance, in **Farads**), `"area_um2"` (the plates' overlap area, in square micrometres), and `"perimeter_um"` (the plates' overlap perimeter, in micrometres, issue #512) — `c_f = area_um2 * area_cap + perimeter_um * perim_cap`, see "MiM capacitor device recognition" above (`perim_cap` defaults to `0.0` for a deck that has not set `CapacitorDevice.perim_cap_f_um`, reproducing the pre-#512 area-only formula bit-for-bit). MoM capacitor (`cap_cmomi`/`cap_cmomf`, issue #1466): `"w_um"` / `"l_um"` — the marker's own bounding-box height/width — plus `"mmin"` / `"mmax"` (issue #2435), the **inclusive, 1-based metal-index range** the device's fingers are drawn on (`1` = `Metal1`), measured from the drawn per-metal conductor geometry enclosed by the recognition marker and emitted as integers (dimensionless layer indices, hence no `_um`-style suffix); and deliberately **no** `"c_f"`/`"area_um2"`/`"perimeter_um"` key at all, since the real device's capacitance is supplied by the SPICE/Verilog-A model from `density[N]*active_area + Cfeed`, not computed by LVS extraction; see "MoM capacitor devices" above for the full JSON-contract decision. Drawn resistor: `"w_um"` / `"l_um"` for the resistive segment's own width/length, plus `"r_ohm"` — the extracted resistance, `l_um / w_um * sheet_rho + fixed_offset_ohm` (issue #518; `fixed_offset_ohm` defaults to `0.0` for a deck that has not set `ResistorDevice.fixed_offset_ohm`, reproducing the pre-#518 `l_um / w_um * sheet_rho`-only formula bit-for-bit — see "Drawn resistors" above). Junction diode: `"area_um2"` / `"perimeter_um"`, the recognised junction's own area/perimeter (issue #542) — no I-V model is extracted, see "Junction diodes" above. Under `--engine klayout-runset` (issue #11061) every other parameter the runset's class defines is added under its lowercased KLayout name, the value exactly as KLayout holds it — no unit inferred, none rescaled, none rounded — and an added name never overwrites one of the keys above; a curated-deck report names only these keys. See "Engine" above. |
 | `instance_path` | array\<object\> | Additive field (issue #1666). The chain of GDS-level cell placements this device's recognition geometry sits inside, **outermost first**: `[{"cell": str, "array_index": [ia, ib] \| null}, ...]`. `array_index` is the element's 0-based position within its `CellInstArray` for a regular array, `null` for a plain single placement. `[]` means the geometry was drawn directly in the top cell, inside no placed sub-cell — the normal result for a flat design. This is the device-level counterpart to `nets[].label_positions_um`/`pin_index`: the only thing in the report that tells otherwise-identical devices from repeated copies of the same leaf cell apart. Resolved positionally after extraction (see "Per-device GDS instance attribution" above for why, and for the caveat that `[ia, ib]`'s axis is the GDS file's rather than your authoring order). |
 
 `devices` is sorted by `name` for deterministic, diff-clean output.

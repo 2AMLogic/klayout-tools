@@ -24,10 +24,13 @@ from __future__ import annotations
 import os
 from typing import Any, NamedTuple
 
+from ._paths import reject_unknown_keys
 from ._power_activity import validate_power_activity
 from .pdk_root_token import lazy_pdk_root_for_cell_library
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_layers import RouteLayerSettings
+from .place_and_route_lef_warnings import validate_fail_on_skipped_lef_rule
+from .place_and_route_macro_pin_tracks import with_require_pins_on_track
 from .place_and_route_macro_views import validate_macro_views
 from .place_and_route_multicycle import validated_entries as validate_multicycle_entries
 from .place_and_route_pin_access import PinAccessSettings
@@ -61,6 +64,27 @@ from .place_and_route_threads import resolve_threads
 from .place_and_route_timing_repair import TimingRepairMargins, validate_margins
 from .sdf_time_unit import validate_unit as _validate_sdf_unit
 
+#: Keys allowed inside the optional request ``outputs`` object (issue #4231,
+#: mirroring ``klt synthesize``'s ``outputs.dir``, issue #3795).
+_ALLOWED_OUTPUTS_KEYS = frozenset({"dir"})
+
+
+def _validate_outputs(request: dict[str, Any], request_path: str) -> None:
+    """Reject a malformed ``outputs`` object before any engine work (#4231)."""
+    if "outputs" not in request:
+        return
+    outputs = request["outputs"]
+    if not isinstance(outputs, dict):
+        raise PlaceAndRouteError("request.outputs must be an object")
+    reject_unknown_keys(
+        outputs, _ALLOWED_OUTPUTS_KEYS, request_path, "outputs", PlaceAndRouteError
+    )
+    if "dir" in outputs:
+        out_dir = outputs["dir"]
+        if not isinstance(out_dir, str) or not out_dir.strip():
+            raise PlaceAndRouteError("request.outputs.dir must be a non-empty string")
+
+
 # All top-level keys accepted by the local and batch paths (#4230). Lives
 # with the request-level checks that enforce the contract and is re-exported
 # by :mod:`klayout_tools.place_and_route` for its existing importers.
@@ -87,6 +111,7 @@ _ALLOWED_REQUEST_KEYS = (
     "route_layer_adjustments",
     "route_pin_access",
     "max_antenna_repair_iterations",
+    "fail_on_skipped_lef_rule",
     "library",
     "post_route_spef",
     "post_route_sdf",
@@ -98,6 +123,8 @@ _ALLOWED_REQUEST_KEYS = (
     "outputs",
     "instance_groups",
     "macro_views",
+    # Issue #11291: the opt-in density-frontier search.
+    "utilization_search",
 )
 
 
@@ -138,6 +165,7 @@ class _RequestLevelChecks(NamedTuple):
     route_allow_congestion: bool
     route_layers: RouteLayerSettings
     max_antenna_repair_iterations: int
+    fail_on_skipped_lef_rule: bool
     post_route_spef: bool
     portable_paths: bool
     output_dbu_um: float | None
@@ -256,6 +284,9 @@ def _validate_request_level(
             cell_library, PlaceAndRouteError, variant=pdk_variant, root=pdk_root
         ),
     )
+    macros = with_require_pins_on_track(
+        macros, request.get("macros"), PlaceAndRouteError
+    )
     target_stage = _validate_target_stage(request.get("target_stage", "route"))
     groups = _validate_instance_groups(request.get("instance_groups"), target_stage)
     power = _validate_power(request.get("power"), cell_library, library)
@@ -308,6 +339,9 @@ def _validate_request_level(
     max_antenna_repair_iterations = _validate_max_antenna_repair_iterations(
         request.get("max_antenna_repair_iterations")
     )
+    fail_on_skipped_lef_rule = validate_fail_on_skipped_lef_rule(
+        request.get("fail_on_skipped_lef_rule")
+    )
     post_route_spef = _validate_post_route_spef(request.get("post_route_spef"))
     portable_paths = _validate_portable_paths(request.get("portable_paths"))
     output_dbu_um = _validate_output_dbu_um(request.get("output_dbu_um"))
@@ -355,6 +389,7 @@ def _validate_request_level(
         route_allow_congestion=route_allow_congestion,
         route_layers=route_layers,
         max_antenna_repair_iterations=max_antenna_repair_iterations,
+        fail_on_skipped_lef_rule=fail_on_skipped_lef_rule,
         post_route_spef=post_route_spef,
         portable_paths=portable_paths,
         output_dbu_um=output_dbu_um,
