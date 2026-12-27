@@ -2408,6 +2408,11 @@ are snapshots mirrored from the downstream canary repos by
 nothing gates on their DRC status. Only the delta attributable to the new rule
 counts, and a delta there is evidence to triage (a true positive belongs
 upstream in the canary repo, not in a waiver here), not an automatic blocker.
+A mirror's known findings are recorded in its own `blocks/<slug>/NOTE.md`
+under "Known DRC findings" (format in `blocks/README.md`, pinned to the
+staged file's sha256 and re-checked by `tests/test_gallery_block_drc_findings.py`);
+the li.5 / licon.7 / m1.5 findings #10413's rules raised on three sky130
+mirrors are kept that way (issue #10427).
 Worked example: opting sg13g2 in (PR #6065) added `metal2.enclosing.via1.1: 0
 -> 12` on `blocks/sg13g2-bandgap/output/bandgap_amp.gds` only; all 12 are true
 positives (250 x 250 dbu Via1 centred on a Metal2 boundary, half outside) and
