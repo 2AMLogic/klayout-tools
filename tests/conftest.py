@@ -8,6 +8,7 @@ Files that were already untracked before the session do not count.
 
 Environment:
     KLT_TESTS_ALLOW_DIRTY_TREE=1  disable the tripwire.
+    KLT_TEST_SHARD=k/N            run one shard of the suite (``_sharding.py``).
 
 The check is skipped outside a git checkout and, under pytest-xdist, runs on
 the controller only.
@@ -36,6 +37,7 @@ from klayout_tools import (
     equiv_transition_budget,
     sim_batch_image,
     sim_batch_runner_version,
+    yield_campaign,
 )
 from klayout_tools import _paths as paths_module
 
@@ -79,6 +81,15 @@ def real_build_identity_git(monkeypatch):
     # #2823), and ``build_identity``'s as well, through its ``_git``
     # (issue #9049).
     monkeypatch.setattr(_version_scheme, "subprocess", real)
+
+
+@pytest.fixture
+def skip_yield_preflight(monkeypatch):
+    """Let mocked `yield-campaign` tests run without the native extension.
+
+    Only the pre-dispatch check is stubbed; a real `run_yield` still checks.
+    """
+    monkeypatch.setattr(yield_campaign, "load_yield_native", lambda *a, **k: None)
 
 
 @pytest.fixture
@@ -250,6 +261,11 @@ def _tripwire_active(config):
 
 
 def pytest_configure(config):
+    # Imported on demand: tests copy this conftest alone into scratch checkouts.
+    if os.environ.get("KLT_TEST_SHARD"):
+        import _sharding
+
+        _sharding.activate(config)
     if config.getoption("cov_source", default=None):
         _save_coverage_from_lvs_worker()
 
