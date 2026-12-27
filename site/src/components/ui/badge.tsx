@@ -3,22 +3,19 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
 /**
- * shadcn/ui-style `Badge` primitive, themed for the dark gallery palette
- * (see `src/index.css`'s `@theme` block). Used for the LayoutCard status
- * chip and metric badges (issue #92 — replaces the Astro `.chip`/`.badge`
- * inline styles with reusable variants).
+ * Crisp hardware-instrument `Badge` primitive aligned to the 11-token 2AM palette.
  */
 const badgeVariants = cva(
-  "inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold tracking-wide",
+  "inline-flex items-center gap-1 rounded-[3px] border px-1.5 py-0.5 font-mono text-[0.68rem] font-semibold tracking-wide",
   {
     variants: {
       variant: {
-        default: "border-border bg-white/[0.04] text-fog",
+        default: "border-border bg-night text-fog",
         outline: "border-fog-dim/60 text-fog-dim",
-        ok: "border-transparent bg-[#3fe082]/90 text-[#04150d]",
-        partial: "border-transparent bg-orange/90 text-[#1a1300]",
-        "no-artifacts": "border-transparent bg-fog-dim/85 text-[#0c1116]",
-        "in-design": "border-transparent bg-cyan/90 text-[#03181a]",
+        ok: "border-[#2aa8b0]/70 bg-[#3ee0e8]/15 text-[#3ee0e8]",
+        partial: "border-[#cc7d1a]/70 bg-[#ffa028]/15 text-[#ffa028]",
+        "no-artifacts": "border-border bg-night text-fog-dim",
+        "in-design": "border-[#2aa8b0]/70 bg-[#3ee0e8]/15 text-[#3ee0e8]",
         warn: "border-red/80 bg-red/10 text-red",
       },
     },

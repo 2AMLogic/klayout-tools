@@ -127,7 +127,10 @@ def attach_single_job(
     serial_worst_s = sim_batch_plan.deck_serial_worst_s(units)
     try:
         config = sim_batch.resolve_batch_config(
-            request, corner_count=1, timeout_s=serial_worst_s
+            request,
+            corner_count=1,
+            timeout_s=serial_worst_s,
+            check_budget_ceiling=False,
         )
         sim_batch.require_recorded_job(config, job_id)
         submitted = sim_batch._submitted_job_config(config, job_id)
