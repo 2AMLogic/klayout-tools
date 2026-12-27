@@ -22,6 +22,7 @@ import tempfile
 import weakref
 from collections.abc import Callable, Iterable
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 from ._verilog_params import yosys_filename
@@ -70,13 +71,33 @@ class InputSnapshot:
             created = tempfile.mkdtemp(prefix="klt-equiv-inputs-", dir=parent)
             self.root = os.path.realpath(created)
             weakref.finalize(self, shutil.rmtree, self.root, True)
-            for path in files:
-                os.makedirs(os.path.dirname(self.path(path)), exist_ok=True)
-                shutil.copyfile(path, self.path(path))
-            for directory in _linked_directories(files):
+            for directory in _linked_directories(self._copy_files(files)):
                 self._link_entries(directory)
         except OSError as exc:
             raise EquivError(f"could not copy equivalence inputs: {exc}") from exc
+
+    def _copy_files(self, files: list[str]) -> list[str]:
+        """Keep directory symlinks inside the mirror so `link/..` stays physical."""
+        copies: dict[str, str] = {}
+        aliases: dict[str, str] = {}
+        for path in files:
+            source = Path(path)
+            parent = source.parent
+            copies.setdefault(str(parent.resolve() / source.name), path)
+            for directory in (parent, *parent.parents):
+                if directory.is_symlink():
+                    alias = directory.parent.resolve() / directory.name
+                    aliases[self.path(str(alias))] = self.path(str(directory.resolve()))
+
+        for physical, original in copies.items():
+            destination = self.path(physical)
+            os.makedirs(os.path.dirname(destination), exist_ok=True)
+            shutil.copyfile(original, destination)
+        for link, target in aliases.items():
+            parent_dir = os.path.dirname(link)
+            os.makedirs(parent_dir, exist_ok=True)
+            os.symlink(os.path.relpath(target, parent_dir), link)
+        return list(copies)
 
     def _link_entries(self, directory: str) -> None:
         try:

@@ -104,6 +104,8 @@ def stage_fingerprint(
     refuse the resume instead. A mapped run passes ``elaboration_hash`` -- the
     digest of the elaborated design every proof stage reads -- which stands in
     for both sides and does cover those files (issue #10176).
+    A side with an ``opaque_cut`` is exempt from the refusal: the digest of
+    the prepared design its proof reads covers those files (issue #10869).
 
     The stage-1 proof version invalidates earlier recipes even when the
     request and Yosys version are identical.
@@ -161,6 +163,15 @@ def _side_fingerprint(
         if side.get(key):
             files = side[key] if isinstance(side[key], list) else [side[key]]
             fields[f"{key}_sha256"] = [content_hash(path) for path in files]
+    # Issue #10869: the cut changes what every stage computes, so a record
+    # made without (or with another) selection must not resume.
+    if side.get("opaque_cut"):
+        # The design the proof consumes, so that anything it was read from
+        # (a header as much as a source) invalidates the record. The cut
+        # evidence is versioned so records from builds that could mix
+        # artifacts from overlapping runs are discarded.
+        fields["opaque_cut_v2"] = side["opaque_cut"]["instance"]
+        fields["opaque_cut_design_sha256"] = side["opaque_cut"].sha256
     return fields
 
 

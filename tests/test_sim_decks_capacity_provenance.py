@@ -77,7 +77,7 @@ def _fleet(monkeypatch, *, refusals: int = 0, status: dict | None = None):
     clock = _FakeClock()
     fleet = _WaitingFleet(refusals, status)
     install_fake_batch(monkeypatch, fleet)
-    monkeypatch.setattr(sb, "job_exists", lambda config, job_id: True)
+    monkeypatch.setattr(sb, "job_exists", lambda config, job_id, *, runner=None: True)
     monkeypatch.setattr(sb, "launch_job", _LAUNCH_JOB)
     monkeypatch.setattr(sb, "_run_subprocess", fleet.read)
     _on_clock(monkeypatch, clock)
