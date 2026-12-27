@@ -5,7 +5,11 @@ The wrapper binds each uncovered regular file at that path, read-only. It also
 needs the path at each symlink hop in case an existing mount contains a link
 whose target lies outside that mount.
 
-``read_db`` uses a checkpoint in the writable output directory.
+``read_db`` uses a checkpoint in the writable output directory, so a
+``read_db`` (or ``read_guides``) of a file beside the script is the
+invocation's own and is not an input; the same command reading a file
+anywhere else names a caller's file (issue #11364: ``klt place-and-route
+--eco`` opens a routed database it never writes).
 ``read_spef`` can name a request-supplied file in another directory.
 """
 
@@ -27,8 +31,13 @@ _TCL_SEPARATORS = " \t\n\v\f\r"
 #: The Tcl commands whose arguments are host-resolved input files, at the
 #: start of a line (Tcl ignores leading whitespace before a command).
 _INPUT_READ_RE = re.compile(
-    rf"(?:read_liberty|read_lef|read_verilog|read_def|read_spef)[{_TCL_SEPARATORS}]"
+    rf"(?:read_liberty|read_lef|read_verilog|read_def|read_spef|read_db"
+    rf"|read_guides)[{_TCL_SEPARATORS}]"
 )
+
+#: The two input commands that usually name the invocation's own checkpoint
+#: rather than a caller's file; see :func:`_names_callers_file`.
+_CHECKPOINT_READS = frozenset({"read_db", "read_guides"})
 
 #: What a backslash introduces in a word :func:`tcl_literal` wrote.
 _TCL_BACKSLASH = {"n": "\n", "r": "\r", "t": "\t", "v": "\v", "f": "\f"}
@@ -113,6 +122,15 @@ def input_files(files: Iterable[str]) -> tuple[str, ...]:
     )
 
 
+def _names_callers_file(command: str, path: str, script_dir: str) -> bool:
+    """Whether a ``read_db``/``read_guides`` of ``path`` reads a caller's
+    file: one that does not sit in the writable directory the script itself
+    was written to, where every invocation's own checkpoint lives."""
+    return command not in _CHECKPOINT_READS or (
+        os.path.dirname(os.path.abspath(path)) != script_dir
+    )
+
+
 def script_input_files(script_path: str) -> tuple[str, ...]:
     """The absolute-path inputs ``script_path`` reads
     (:data:`_INPUT_READ_RE` commands); ``()`` when it cannot be read."""
@@ -121,12 +139,19 @@ def script_input_files(script_path: str) -> tuple[str, ...]:
             lines = handle.read().split(_INPUT_LINE_SEP)
     except (OSError, UnicodeDecodeError):
         return ()
-    paths = [
-        word
-        for line in lines
-        if _INPUT_READ_RE.match(line.lstrip(_TCL_SEPARATORS))
-        for word in tcl_words(line)
-    ]
+    script_dir = os.path.dirname(os.path.abspath(script_path))
+    paths: list[str] = []
+    for line in lines:
+        stripped = line.lstrip(_TCL_SEPARATORS)
+        match = _INPUT_READ_RE.match(stripped)
+        if match is None:
+            continue
+        command = match[0].strip(_TCL_SEPARATORS)
+        paths.extend(
+            word
+            for word in tcl_words(line)
+            if _names_callers_file(command, word, script_dir)
+        )
     return input_files(paths)
 
 

@@ -61,6 +61,7 @@ from .signoff_attest_command import (
     copy_check_evidence,
 )
 from .signoff_attest_env import klt_shim_scope, stage_candidate
+from .signoff_records import committed_view, lines_from_checks, render_records
 
 #: The per-spec callable ``assemble`` calls for every declared command, and
 #: the launcher a mint's one runner hands it: ``(exit_status, error)``.
@@ -151,6 +152,33 @@ def _replay(
     return call
 
 
+def _without_skipped(candidate: Mapping[str, Any]) -> dict[str, Any]:
+    """``candidate`` without the transient ``skipped`` marker of a carried
+    command, which publication strips too
+    (:func:`~.signoff_attest_carry.attest_carrying`)."""
+    attestation = candidate["attestation"]
+    checks = [
+        {key: value for key, value in check.items() if key != "skipped"}
+        for check in attestation["checks"]
+    ]
+    return {**candidate, "attestation": {**attestation, "checks": checks}}
+
+
+def _stage(candidate: Mapping[str, Any]) -> None:
+    """Stage what would be committed. In record format (issue #5945) that is
+    two files: the judgment envelope and the records lines it names, which
+    the repository does not hold until the audit has passed."""
+    candidate = _without_skipped(candidate)
+    if candidate["attestation"].get("record_format") is None:
+        stage_candidate(render_envelope(candidate))
+        return
+    lines = lines_from_checks(candidate["attestation"]["checks"])
+    stage_candidate(
+        render_envelope(committed_view(candidate)),
+        render_records(lines, candidate["source"]),
+    )
+
+
 def build_envelope(
     assemble: Callable[[Command], dict[str, Any]],
     run: Runner,
@@ -177,7 +205,7 @@ def build_envelope(
         candidate, recorded, flagged = _candidate_pass(assemble, command, carrying)
         if not any(flagged):
             return candidate
-        stage_candidate(render_envelope(candidate))
+        _stage(candidate)
         ran: dict[int, dict[str, Any]] = {}
 
         def replay(mode: str) -> Command:

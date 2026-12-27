@@ -14,6 +14,7 @@ from typing import Any
 
 from ._jsonnum import is_int
 from ._report_verify import resolve_committed_path
+from .deck_module_replay import recorded_deck_pin, replay_deck_file
 from .extract_spef import ExtractError
 
 
@@ -209,3 +210,22 @@ def _replay_coefficient_file(
             f"to rerun: {report_path}"
         )
     return {"parasitics": True, "parasitics_file": path}
+
+
+def _replay_deck_args(committed: dict[str, Any], report_path: str) -> dict[str, Any]:
+    """Restore the deck source and any file-backed coefficients for run_extract."""
+    coefficients = _replay_coefficient_file(committed, report_path)
+    deck_name = committed.get("deck")
+    if not deck_name and not coefficients:
+        raise ExtractError(
+            f"committed report has no 'deck' field to rerun: {report_path}"
+        )
+    deck_file = replay_deck_file(committed, report_path, ExtractError)
+    if deck_file is None:
+        return {"deck_name": deck_name, **coefficients}
+    return {
+        "deck_name": None,
+        "deck_file": deck_file,
+        "_deck_pin": recorded_deck_pin(committed),
+        **coefficients,
+    }

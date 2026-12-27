@@ -4,9 +4,11 @@
   listed first: where a rectangle does not fit, the next one is used, so fill
   near dense design can be thinner or shorter than fill in open areas. A
   later rectangle keeps `fill_gap_um` from the fill already chosen on each
-  axis, never overlaps it, sits on the same lattice and counts toward the
+  axis, never overlaps it, shares the lattice origin and counts toward the
   same `min_density` / `max_density` totals; every listed rectangle must fit
-  `grid_um` with its gap. Each layer's report keeps `fill_size_um` as the
+  `grid_um` with its gap, including after rounding to database units. With
+  two fill layers, each size alternates destinations by its own lattice
+  columns. Each layer's report keeps `fill_size_um` as the
   first listed rectangle and adds `fill_sizes_used`, the rectangles that
   added fill with their shape counts. A number or a flat `[width, length]`
   behaves exactly as before; a size list of the wrong shape, or a pitch too

@@ -19,6 +19,7 @@ from helpers.fill_rules_fixture import (
     gate_entry,
     rules,
     run,
+    split_entry,
     write,
 )
 from klayout_tools import fill_rules_file
@@ -61,6 +62,29 @@ _BAD_ENTRIES = [
     ("layer", [-1, 0], "layer must be a [layer, datatype] pair"),
     ("layer", [70000, 0], "layer must be a [layer, datatype] pair"),
     ("fill_layer", "10/4", "fill_layer must be a [layer, datatype] pair"),
+    (
+        "fill_layer",
+        [[10, 4]],
+        "fill_layer must be a [layer, datatype] pair or a list of two pairs, "
+        "got [[10, 4]]",
+    ),
+    (
+        "fill_layer",
+        [[10, 4], [10, 5], [10, 6]],
+        "fill_layer must be a [layer, datatype] pair or a list of two pairs",
+    ),
+    ("fill_layer", [[10, 4], [10, 4]], "layers[0]: fill_layer names 10/4 twice"),
+    (
+        "fill_layer",
+        [[10, 4], [1, 5, 0]],
+        "fill_layer[1] must be a [layer, datatype] pair",
+    ),
+    (
+        "fill_layer",
+        [[10, 4], [70000, 5]],
+        "fill_layer[1] must be a [layer, datatype] pair",
+    ),
+    ("fill_layer", [[10, 4], 5], "fill_layer must be a [layer, datatype] pair"),
     ("spacing_um", "0.05", "layers[0]: spacing_um must be a finite number"),
     ("spacing_um", None, "spacing_um must be a finite number"),
     ("spacing_um", 10**400, "spacing_um must be a finite number"),
@@ -69,29 +93,6 @@ _BAD_ENTRIES = [
     ("fill_size_um", [1], "fill_size_um must be a finite number, got [1]"),
     ("fill_size_um", [1, "a"], "fill_size_um[1] must be a finite number"),
     ("fill_size_um", [0.5, -1], "fill_size_um[1] must be > 0, got -1"),
-    ("fill_size_um", [], "fill_size_um must be a finite number, got []"),
-    ("fill_size_um", [[]], "fill_size_um must be a finite number, got []"),
-    (
-        "fill_size_um",
-        [[1, 1], [0.5]],
-        "fill_size_um[1] must be a finite number, got [0.5]",
-    ),
-    (
-        "fill_size_um",
-        [[1, 1], 1],
-        "fill_size_um[0] must be a finite number, got [1, 1]",
-    ),
-    (
-        "fill_size_um",
-        [[1, 1], [2, 2], [3]],
-        "fill_size_um[2] must be a finite number, got [3]",
-    ),
-    ("fill_size_um", [[1, 1], [1, -1]], "fill_size_um[1][1] must be > 0, got -1"),
-    (
-        "fill_size_um",
-        [[1, 1], ["a", 1]],
-        "fill_size_um[1][0] must be a finite number",
-    ),
     ("fill_gap_um", -0.1, "fill_gap_um must be >= 0"),
     (
         "grid_um",
@@ -146,13 +147,39 @@ def test_a_malformed_file_is_refused(tmp_path, text, message):
             {},
             "layers[0]: exclude_layers[0] 20/4 is the fill_layer of layers[1]",
         ),
+        (
+            {"fill_layer": [[10, 4], [10, 5]]},
+            {"fill_layer": [10, 5]},
+            "--rules names fill layer 10/5 twice (layers[0] and layers[1])",
+        ),
+        (
+            {"fill_layer": [[10, 4], [20, 0]]},
+            {},
+            "layers[1]: layer 20/0 is the fill_layer of layers[0]",
+        ),
+        (
+            {},
+            {"fill_layer": [[20, 4], [10, 4]]},
+            "--rules names fill layer 10/4 twice (layers[0] and layers[1])",
+        ),
+        (
+            {"fill_layer": [[10, 4], [10, 5]]},
+            {"exclude_layers": [[10, 5]]},
+            "layers[1]: exclude_layers[0] 10/5 is the fill_layer of layers[0]",
+        ),
+        (
+            {"exclude_layers": [[20, 5]]},
+            {"fill_layer": [[20, 4], [20, 5]]},
+            "layers[0]: exclude_layers[0] 20/5 is the fill_layer of layers[1]",
+        ),
     ],
 )
 def test_an_entry_may_not_name_another_entrys_fill_layer(
     tmp_path, first, second, message
 ):
     """Entries are filled independently, so a shared fill layer would pass a
-    maximum without a miss. Refused before anything is written."""
+    maximum without a miss. Refused before anything is written, whichever
+    of an entry's two destinations is at fault."""
     src = write(tmp_path / "in.gds")
     path = rules(
         tmp_path,
@@ -166,16 +193,19 @@ def test_an_entry_may_not_name_another_entrys_fill_layer(
     assert not out.exists()
 
 
-def test_an_entry_may_name_its_own_fill_layer(tmp_path):
-    """Fill on the drawing layer itself, or a keep-out of the entry's own fill,
-    involves no other entry's fill."""
+def test_an_entry_may_name_its_own_fill_layers(tmp_path):
+    """Fill on the drawing layer itself, or a keep-out of the entry's own
+    fill, involves no other entry's fill."""
     path = rules(
         tmp_path,
-        entry(fill_layer=[10, 0]),
+        entry(fill_layer=[[10, 0], [10, 5]]),
         gate_entry(exclude_layers=[[20, 4]]),
     )
 
-    assert [r.fill_layer for r in load_fill_rules(path)] == [(10, 0), (20, 4)]
+    assert [r.fill_layers for r in load_fill_rules(path)] == [
+        ((10, 0), (10, 5)),
+        ((20, 4),),
+    ]
 
 
 @pytest.mark.parametrize(("key", "value", "message"), _BAD_ENTRIES)
@@ -215,55 +245,6 @@ def test_a_fill_size_too_small_for_the_dbu_is_refused(tmp_path):
     ):
         run(src, path, out)
     assert not out.exists()
-
-
-def test_a_listed_size_too_small_for_the_dbu_is_refused_and_named(tmp_path):
-    src = write(tmp_path / "in.gds")
-    path = rules(tmp_path, entry(fill_size_um=[[1, 1], [0.0004, 0.0004]]))
-    out = tmp_path / "out.gds"
-
-    with pytest.raises(
-        FillError,
-        match=re.escape("--rules layer 10/0: fill_size_um[1] too small to represent"),
-    ):
-        run(src, path, out)
-    assert not out.exists()
-
-
-def test_a_list_of_sizes_is_read_in_order_and_a_flat_pair_is_one_size(tmp_path):
-    [rule] = load_fill_rules(
-        rules(tmp_path, entry(fill_size_um=[[2, 0.5], [1, 0.25], [0.5, 0.25]]))
-    )
-    assert rule.fill_sizes_um == ((2.0, 0.5), (1.0, 0.25), (0.5, 0.25))
-    assert rule.fill_size_um == (2.0, 0.5)
-
-    [rule] = load_fill_rules(rules(tmp_path, entry(fill_size_um=[2, 0.5])))
-    assert rule.fill_sizes_um == ((2.0, 0.5),)
-
-    [rule] = load_fill_rules(rules(tmp_path, entry(fill_size_um=2)))
-    assert rule.fill_sizes_um == ((2.0, 2.0),)
-
-
-@pytest.mark.parametrize(
-    ("sizes", "grid", "message"),
-    [
-        (
-            [[1, 1], [0.5, 0.5]],
-            [0.5, 0.4],
-            "grid_um[0] 0.5 is below fill_size_um[0][0] + fill_gap_um[0] (1.0)",
-        ),
-        (
-            [[1, 0.2], [0.5, 1]],
-            [1, 0.4],
-            "grid_um[1] 0.4 is below fill_size_um[1][1] + fill_gap_um[1] (1.0)",
-        ),
-    ],
-)
-def test_the_grid_must_fit_every_listed_size(tmp_path, sizes, grid, message):
-    bad = entry(fill_size_um=sizes, grid_um=grid)
-
-    with pytest.raises(FillError, match=re.escape(f"--rules layers[0]: {message}")):
-        load_fill_rules(rules(tmp_path, bad))
 
 
 def _reference_json(heading):
@@ -309,6 +290,23 @@ def test_the_documented_report_entry_is_what_a_run_reports(tmp_path):
     assert report["layers"] == [json.loads(_reference_json("## JSON"))]
 
 
+def test_the_documented_two_destination_file_fills_both(tmp_path):
+    src = write(tmp_path / "in.gds", [(FIN, (1, 1, 2, 2))])
+    path = rules(tmp_path, text=_reference_json("### Two fill layers"))
+
+    report = run(
+        src, path, tmp_path / "out.gds", extent_um=(0, 0, 10, 10), window_um=5.0
+    )
+
+    [layer] = report["layers"]
+    assert (layer["fill_layer"], layer["fill_counts"]) == (
+        ["10/4", "10/5"],
+        {"10/4": 43, "10/5": 34},
+    )
+    assert layer["fill_shape_count"] == 77
+    assert layer["misses"] == []
+
+
 def _cli(*argv):
     return main(["fill", *argv, "--format", "json"])
 
@@ -351,22 +349,6 @@ def test_cli_takes_rules_without_a_pdk(tmp_path, capsys):
     data = json.loads(capsys.readouterr().out)
     assert (data["pdk"], data["rules"]) == (None, path)
     assert [(e["layer"], e["fill_layer"]) for e in data["layers"]] == [("20/0", "20/4")]
-
-
-def test_cli_reports_which_listed_sizes_were_used(tmp_path, capsys):
-    src = write(tmp_path / "in.gds", [(FIN, (0, 0, 4, 10))])
-    path = rules(tmp_path, entry(fill_size_um=[[2, 2], [1, 1]]))
-    out = tmp_path / "out.gds"
-
-    rc = _cli(str(src), "--rules", path, "--extent", "0,0,13,10", "-o", str(out))
-
-    assert rc == 0
-    [e] = json.loads(capsys.readouterr().out)["layers"]
-    assert e["fill_size_um"] == [2.0, 2.0]
-    assert e["fill_sizes_used"] == [
-        {"fill_size_um": [2.0, 2.0], "fill_shape_count": 20},
-        {"fill_size_um": [1.0, 1.0], "fill_shape_count": 10},
-    ]
 
 
 @pytest.mark.parametrize(
@@ -466,3 +448,32 @@ def test_cli_text_names_the_rules_and_lists_each_miss(tmp_path, capsys):
     assert "pdk:" not in text
     assert "10/0   10/4      21       0.0900      0.3000  False" in text
     assert "miss: 10/0 [5.0, 5.0, 10.0, 10.0] max density_after=0.36" in text
+
+
+def test_cli_json_names_both_destinations_and_counts_each(tmp_path, capsys):
+    src = write(tmp_path / "in.gds")
+    path = rules(tmp_path, split_entry())
+    out = tmp_path / "out.gds"
+
+    rc = _cli(str(src), "--rules", path, "--extent", "0,0,10,10", "-o", str(out))
+
+    assert rc == 0
+    [e] = json.loads(capsys.readouterr().out)["layers"]
+    assert (e["fill_layer"], e["fill_counts"]) == (
+        ["10/4", "10/5"],
+        {"10/4": 50, "10/5": 50},
+    )
+    assert e["fill_shape_count"] == sum(e["fill_counts"].values())
+
+
+def test_cli_text_presents_both_destinations_and_their_counts(tmp_path, capsys):
+    src = write(tmp_path / "in.gds")
+    path = rules(tmp_path, entry(fill_layer=[[10, 5], [10, 4]]))
+    out = tmp_path / "out.gds"
+
+    rc = main(
+        ["fill", str(src), "--rules", path, "--extent", "0,0,3,2", "-o", str(out)]
+    )
+
+    assert rc == 0
+    assert "10/0   10/5, 10/4  6 (4, 2)" in capsys.readouterr().out

@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     import klayout.db as kdb
 
 
-def _polygon_cut_coordinates(polygon: kdb.Polygon) -> tuple[list[int], list[int]]:
+def polygon_cut_coordinates(polygon: kdb.Polygon) -> tuple[list[int], list[int]]:
     """The sorted, deduplicated x/y coordinates of every vertex of a merged
     polygon (hull **and** holes) -- the cut lines of the rectangular grid
     :func:`decompose_manhattan_polygon` carves it into."""
@@ -51,7 +51,7 @@ def decomposition_grid(
     Only those strictly inside the polygon's own vertex extent are added, so
     a coordinate that cannot cut it neither adds cells nor changes the grid;
     with none given the grid is exactly the vertex grid."""
-    xs, ys = _polygon_cut_coordinates(polygon)
+    xs, ys = polygon_cut_coordinates(polygon)
     if xs and ys:
         xs = sorted({*xs, *(x for x in extra_x if xs[0] < x < xs[-1])})
         ys = sorted({*ys, *(y for y in extra_y if ys[0] < y < ys[-1])})

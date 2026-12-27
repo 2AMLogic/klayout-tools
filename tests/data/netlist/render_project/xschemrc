@@ -1,0 +1,4 @@
+# Project rc for `klt netlist --render`. The badge symbol is reachable only
+# through this file; its directory is derived from the rc file's own
+# location, so the rc works from any working directory and by a relative path.
+set XSCHEM_LIBRARY_PATH [file dirname [file normalize [info script]]]/symbols
