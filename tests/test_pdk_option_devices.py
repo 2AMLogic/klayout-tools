@@ -203,7 +203,7 @@ def test_a_model_two_values_build_names_them_all_as_required(tmp_path):
     }
 
 
-def test_an_else_branch_is_provided_under_every_selection(tmp_path):
+def test_an_else_no_listed_value_takes_excludes_nothing(tmp_path):
     with_else = MIMCAP_EXTRACTION.replace(
         "end\n",
         "else\n"
@@ -215,10 +215,9 @@ def test_an_else_branch_is_provided_under_every_selection(tmp_path):
         _resolve(tmp_path, rule_decks={"mimcap_extraction.lvs": with_else})
     )
 
-    assert _option(families, "mim_cap")["excluded"] == {
-        "cap_mim_1f0fF": ["1"],
-        "cap_mim_1f5fF": ["1.5"],
-    }
+    mim = _option(families, "mim_cap")
+    assert mim["excluded"] == {"cap_mim_1f0fF": ["1"], "cap_mim_1f5fF": ["1.5"]}
+    assert mim["undecided"] == ["cap_mim_default"]
 
 
 def test_a_selection_the_deck_does_not_list_leaves_that_option_unknown(tmp_path):

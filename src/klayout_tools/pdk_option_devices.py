@@ -49,7 +49,7 @@ from typing import Any
 
 from .pdk import _klayout_lvs_dir, lvs_deck_file, variant_dir_of
 from .pdk_option_closure import runset_closure
-from .pdk_option_deck import ELSE, Family, deck_families, unread_declarations
+from .pdk_option_deck import Family, deck_families, unread_declarations
 from .pdk_option_runner import Runner, read_runner
 
 #: The runner a variant ships beside its LVS runset (gf180mcuD and sky130A
@@ -191,7 +191,9 @@ def _runner_file(klayout_dir: str) -> str | None:
         return None
     for name in LVS_RUNNER_NAMES:
         candidate = os.path.join(lvs_dir, name)
-        if os.path.isfile(candidate):
+        # A dangling link is a runner that is shipped and cannot be read, not
+        # a variant without one.
+        if os.path.lexists(candidate):
             return candidate
     return None
 
@@ -256,49 +258,41 @@ def _option_entry(key: str, family: Family, runner: Runner) -> dict[str, Any]:
 
 def _excluded(family: Family, selected: str) -> dict[str, list[str]]:
     """``{model: values that build it}`` for the models ``selected`` does not.
-    Model names are compared without case, as the simulator reads them, and
-    keep the deck's spelling."""
-    provided = {
-        model.lower() for model in [*family.values[selected], *family.else_models]
-    }
-    builds: dict[str, tuple[str, set[str]]] = {}
-    for value, models in sorted(family.values.items()):
-        for model in sorted(models):
-            builds.setdefault(model.lower(), (model, set()))[1].add(value)
+    A value builds what the arm each ``case`` takes for it declares, so an
+    ``else`` counts only for the values no ``when`` lists. Model names are
+    compared without case, as the simulator reads them, and keep the deck's
+    spelling."""
+    spelled: dict[str, str] = {}
+    branches = [family.values[value] for value in sorted(family.values)]
+    for branch in [*branches, family.else_models]:
+        for model in sorted(branch):
+            spelled.setdefault(model.lower(), model)
+    built = {value: family.taken(value)[0] for value in sorted(family.values)}
+    provided = family.taken(selected)[0] | family.elsewhere
     return {
-        model: sorted(values)
-        for lower, (model, values) in sorted(builds.items())
-        if lower not in provided and lower not in family.elsewhere
+        model: values
+        for lower, model in sorted(spelled.items())
+        if lower not in provided
+        and (values := [value for value, models in built.items() if lower in models])
     }
 
 
 def _unestablished(family: Family, selected: str) -> list[str]:
-    """The models ``selected`` (or the deck outside this option) declares only
-    where it may not run: neither shown built nor excluded."""
-    established = family.anywhere.union(
-        family.plain.get(selected, ()), family.plain.get(ELSE, ())
-    )
-    possible = family.elsewhere.union(
-        model.lower() for model in [*family.values[selected], *family.else_models]
-    )
-    named = set(family.unlisted).union(*family.values.values())
+    """The models neither shown built under ``selected`` nor excluded: declared
+    only where it may not run, or only by an ``else`` no listed value takes."""
+    settled = family.anywhere | family.taken(selected)[1]
+    settled |= {model.lower() for model in _excluded(family, selected)}
     return sorted(
-        (
-            model
-            for model in named
-            if model.lower() in possible and model.lower() not in established
-        ),
+        (model for model in family.models() if model.lower() not in settled),
         key=str.lower,
     )
 
 
 def _undecided(family: Family) -> list[str]:
     """The models an unreadable option controls: all its branches declare,
-    less those the deck builds whatever it selects."""
-    provided = {model.lower() for model in family.else_models} | family.elsewhere
-    controlled = set(family.unlisted).union(*family.values.values())
+    less those the deck also declares outside them."""
     return sorted(
-        (model for model in controlled if model.lower() not in provided),
+        (m for m in family.models() if m.lower() not in family.elsewhere),
         key=str.lower,
     )
 

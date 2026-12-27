@@ -49,10 +49,12 @@ class Scan(NamedTuple):
 
 @dataclass
 class _Scope:
-    """The parameter names one ``.subckt`` body (or the top level) declares."""
+    """The names one ``.subckt`` body (or the top level) declares."""
 
     parent: _Scope | None = None
     params: set[str] = field(default_factory=set)
+    #: ``.model`` names, visible here and in nested bodies only.
+    models: set[str] = field(default_factory=set)
     #: Declared only inside ``.if``, so perhaps not at all.
     maybe: set[str] = field(default_factory=set)
 
@@ -63,21 +65,21 @@ class _Scope:
 
 @dataclass
 class _Names:
-    """What the netlist declares that decides what an identifier is."""
+    """What decides, beside the scopes, what an identifier is."""
 
-    models: set[str] = field(default_factory=set)
     #: An ``.include``/``.lib`` file, not followed, may declare parameters.
     includes: bool = False
 
     def reading(self, token: str, scope: _Scope, *, value_given: bool) -> str:
         """``value``, ``model`` or ``ambiguous`` for a bare identifier."""
         name = token.lower()
-        declared = name in self.models
-        if any(name in outer.params for outer in scope.chain()):
+        chain = scope.chain()
+        if any(name in outer.params for outer in chain):
+            declared = any(name in outer.models for outer in chain)
             return "ambiguous" if declared else "value"
-        if declared:
-            return "model"
-        if any(name in outer.maybe for outer in scope.chain()):
+        # ngspice takes a parameter over a model of the same name, so a
+        # visible `.model` does not settle what may be declared unseen.
+        if any(name in outer.maybe for outer in chain):
             return "ambiguous"
         return "ambiguous" if self.includes and not value_given else "model"
 
@@ -117,7 +119,7 @@ def scan_instances(text: str) -> Scan:
 
 def _scoped_cards(text: str, names: _Names) -> list[tuple[list[str], _Scope, int]]:
     """``(tokens, scope, .if depth)`` per instance card, filling ``names`` and
-    the scopes' parameters -- all of them before any card is judged, since a
+    the scopes' declarations -- all of them before any card is judged, since a
     declaration may follow its use."""
     cards = []
     scope = _Scope()
@@ -138,7 +140,7 @@ def _scoped_cards(text: str, names: _Names) -> list[tuple[list[str], _Scope, int
             _declare(scope, card, depth)
         elif head == ".model" and len(tokens) > 1:
             model = tokens[1].lower()
-            names.models.update((model, model.split(".")[0]))  # binned `name.N`
+            scope.models.update((model, model.split(".")[0]))  # binned `name.N`
         elif head in (".include", ".inc") or (head == ".lib" and len(tokens) > 2):
             names.includes = True
         elif head[0].isalpha():

@@ -34,8 +34,8 @@ card's model position is judged -- the last positional token of an ``X``
 call, the fixed slot after the nodes of an ``M``/``D``/``Q``/``J``/``Z``
 card, and a bare passive's first non-value token after its two nodes. A
 passive's identifier that names a parameter in scope is a value; one that may
-be either (also declared by ``.model``, or alone beside an unfollowed
-``.include``) is not judged. A card
+be either (a visible ``.model`` shares the parameter's name, or no value
+precedes it beside an unfollowed ``.include``) is not judged. A card
 inside ``.if`` is not established as active (conditions are not evaluated), so
 it is never called excluded. Not followed: the
 ``.include``/``.lib`` closure (a model library is never the design), a model

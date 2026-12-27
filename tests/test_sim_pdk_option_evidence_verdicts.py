@@ -92,7 +92,7 @@ def test_the_genuine_instance_still_warns_beside_a_same_named_parameter(
         (".param ar=2\nQ1 c b e highgain ar\n", [("Q1", "highgain")]),
         # A value is already given, so an include cannot make this one.
         (".include x.spice\nR1 a b 4k poly2k\n", [("R1", "poly2k")]),
-        (".include x.spice\n.model poly2k r\nR1 a b poly2k\n", [("R1", "poly2k")]),
+        (".model poly2k r\nR1 a b poly2k\n", [("R1", "poly2k")]),
     ],
 )
 def test_an_identifier_is_resolved_against_the_parameters_in_scope(netlist, active):

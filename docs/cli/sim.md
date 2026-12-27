@@ -15646,20 +15646,27 @@ both statically — parsed or matched, never imported, executed or evaluated:
    A mapping is read only when the runner is shown to pass it to KLayout. The
    one shape followed is a single `f"-rd {k}={v}" for k, v in NAME.items()`
    (no other `-rd` string outside a docstring), whose text reaches every
-   process the runner launches, with `NAME` traced through single
-   assignments, `.copy()` and single-caller function parameters to the module
-   or function that builds it. Anything else (a mapping that is only logged,
-   hand-written flags, a second launch, a builder called as a method) leaves
-   every option the runner names unknown. A write to another mapping on that
-   path (a caller's override) or anything that may change the supplied one
-   unseen leaves the option unread; so does a `return` that may hand back
-   something else, and a dict merge (`.update()`, `|=`) for the keys it
-   writes, or for every key when it does not write them all out.
+   process the runner launches however its conditions turn out, with `NAME`
+   traced through single assignments, `.copy()` and single-caller function
+   parameters to the module or function that builds it. On the way into the
+   command the text may pass through names assigned once, f-strings without a
+   format spec, `+`, list and tuple literals, `str`, `list`, `tuple`,
+   `shlex.split`, a literal's `join`, a bare `split`/`strip`, both arms of a
+   conditional expression, and a function all of whose returns carry it.
+   Anything else (a mapping that is only logged, hand-written flags, a second
+   launch, a builder called as a method, flags added only under a condition or
+   sliced, popped or otherwise droppable) leaves every option the runner names
+   unknown. A write to another mapping on that path (a caller's override) or
+   anything that may change the supplied one unseen leaves the option unread;
+   so does a `return` that may hand back something else, and a dict merge
+   (`.update()`, `|=`) for the keys it writes, or for every key when it does
+   not write them all out.
 
    The deck's own default (`POLY_RES = $poly_res || '1k'`) is the selection,
    reported through the deck file instead, only when the variant ships no
    runner, or a runner whose flags are traced never names the option outside a
-   comment. Otherwise an
+   comment (a runner link whose target is missing is a shipped, unreadable
+   runner, not an absent one). Otherwise an
    option with no literal binding read is `unknown`
    (`runner_binding_unreadable`): the runner overrides the deck's defaults, so
    a default is no evidence. The option's `runner_cause` then says what was
@@ -15692,11 +15699,14 @@ declared under the selected value only behind a guard (the installed
 gf180mcuD's `ppolyf_u_1k_dw`, under `if CONSIDER_DN_DW_FEATURES`) is neither
 built nor excluded: it is listed in the option's `undecided`.
 
-A model is excluded when the deck extracts it under some value of an option
-but not under the selected one. A class the deck also extracts outside that
-option's branches (unconditionally, like `rm1`, or under another option), an
-`else` branch's classes, or a name the deck never declares (the SPICE
-library's own `cap_mim_1f0_m2m3_noshield` wrapper, say) is never excluded.
+A value of an option builds what the arm each `case` on it takes declares:
+the first `when` listing the value, else the `else`. A model is excluded when
+some listed value builds it and the selected one does not. A class the deck
+also extracts outside that option's branches (unconditionally, like `rm1`, or
+under another option), a class only an `else` that no listed value takes
+declares (it is listed in `undecided`), or a name the deck never declares (the
+SPICE library's own `cap_mim_1f0_m2m3_noshield` wrapper, say) is never
+excluded.
 Model names are compared without case. Commented-out declarations (`#`,
 `=begin`/`=end`) and calls quoted in a string or heredoc declare nothing. Nothing is hardcoded per PDK: the installed gf180mcuD runset
 yields the `poly_res` and `mim_cap` families (and `metal_top`'s terminal
@@ -15735,10 +15745,13 @@ non-numeric token of a `Q` card (area factors follow the model), and the first
 non-value token after the two nodes of an `R`/`C`/`L` card (`R a b model
 l=2u` and `R a b 4k model`). A bare identifier there that names a parameter
 in scope (a top-level `.param`, or one of the enclosing `.subckt`) is a value,
-not a model (`.param rv=1k` with `R1 a b rv`). It is left unjudged when a
-`.model` shares the name, when the parameter is declared only inside `.if`,
-or when no value precedes it, no `.model` declares it and the netlist has an
-`.include`/`.lib` that could. A card inside `.if` … `.endif` is never called
+not a model (`.param rv=1k` with `R1 a b rv`). A `.model` is visible where a
+parameter would be: in its own `.subckt` body and those nested in it. The
+identifier is left unjudged when a visible `.model` shares the parameter's
+name, when the parameter is declared only inside `.if`, or when no value
+precedes it and the netlist has an `.include`/`.lib` that could declare it (a
+visible `.model` does not settle that: ngspice takes the parameter).
+A card inside `.if` … `.endif` is never called
 excluded: conditions are not evaluated, so it is not established as active.
 Not followed: the
 `.include`/`.lib` closure (a model library is never the design — an

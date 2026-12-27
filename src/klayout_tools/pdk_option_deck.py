@@ -37,10 +37,6 @@ _EXTRACT_MODEL_RE = re.compile(
 _EXTRACT_WORD_RE = re.compile(r"\bextract_devices\b")
 _QUOTED_RE = re.compile(r"""(['"])([^'"]*)\1""")
 
-#: Branch key for the models a ``case`` extracts under ``else``: provided
-#: under every selection, so never excluded.
-ELSE = "*"
-
 
 def unread_declarations(codes: list[str]) -> bool:
     """Whether some ``extract_devices`` names a class that is not read."""
@@ -56,6 +52,17 @@ def _indent(line: str) -> int:
 
 
 @dataclass
+class Arm:
+    """One ``when``/``else`` arm of an option ``case``."""
+
+    #: The ``when`` literals, ``None`` for ``else``.
+    values: list[str] | None
+    #: Lower-cased model -> whether a declaration of it here is a plain one,
+    #: which runs whenever the arm does.
+    models: dict[str, bool] = field(default_factory=dict)
+
+
+@dataclass
 class Family:
     """One deck option: the device classes its ``case`` branches build."""
 
@@ -64,17 +71,16 @@ class Family:
     defaults: dict[str, list[str]] = field(default_factory=dict)
     #: ``when`` value -> {model -> {rule deck: its declarations there}}.
     values: dict[str, dict[str, Counter[str]]] = field(default_factory=dict)
-    #: The ``else`` branch's models, provided under every selection.
+    #: The ``else`` branches' models.
     else_models: dict[str, Counter[str]] = field(default_factory=dict)
     #: The models of a branch whose ``when`` values could not be read.
     unlisted: Counter[str] = field(default_factory=Counter)
     #: Lower-cased models the deck also declares outside this option's
     #: branches, so no value of it is shown to be exclusive.
     elsewhere: set[str] = field(default_factory=set)
-    #: Lower-cased models with a plain declaration, one that runs whenever its
-    #: branch does: per ``when`` value (and ``else``), and in ``anywhere`` for
-    #: those in no block at all.
-    plain: dict[str, set[str]] = field(default_factory=dict)
+    #: The arms of each ``case`` on the option, in order: one of each runs.
+    cases: list[list[Arm]] = field(default_factory=list)
+    #: Lower-cased models with a plain declaration in no block at all.
     anywhere: set[str] = field(default_factory=set)
     files: set[str] = field(default_factory=set)
     ambiguous: bool = False
@@ -84,6 +90,24 @@ class Family:
         """The deck's default, ``None`` when it declares none or several:
         which assignment runs last is not read."""
         return next(iter(self.defaults)) if len(self.defaults) == 1 else None
+
+    def taken(self, value: str) -> tuple[set[str], set[str]]:
+        """The lower-cased models declared, and those declared plainly, by the
+        arm each ``case`` takes for ``value``: the first ``when`` listing it,
+        else the ``else``."""
+        declared: set[str] = set()
+        plain: set[str] = set()
+        for arms in self.cases:
+            listing = [a for a in arms if a.values is not None and value in a.values]
+            for arm in (listing or [a for a in arms if a.values is None])[:1]:
+                declared.update(arm.models)
+                plain.update(model for model, runs in arm.models.items() if runs)
+        return declared, plain
+
+    def models(self) -> set[str]:
+        """Every model the branches declare, as the deck spells it."""
+        branches = [*self.values.values(), self.else_models]
+        return set(self.unlisted).union(*branches)
 
 
 def deck_families(decks: list[tuple[str, str]]) -> dict[str, Family]:
@@ -176,6 +200,7 @@ def _scan_cases(
             key = _case_option(header["subject"], constants)
             if key is not None:
                 case = _Case(key, families.setdefault(key, Family()))
+                case.family.cases.append(case.arms)
             # A `case` on something else inside a branch is that branch's code.
             elif case is not None and not case.encloses(line):
                 case = None
@@ -204,9 +229,11 @@ class _Case:
     key: str
     family: Family
     when_indent: int | None = None
-    #: The branch's literal values, ``[ELSE]`` for ``else``, ``None`` while
-    #: no ``when`` was met or when a clause's value could not be read.
-    values: list[str] | None = None
+    #: The arm being read, ``None`` while no ``when`` was met or when a
+    #: clause's values could not be read.
+    arm: Arm | None = None
+    #: This block's arms, listed in ``family.cases``.
+    arms: list[Arm] = field(default_factory=list)
     closed: bool = False
 
     def encloses(self, line: str) -> bool:
@@ -226,32 +253,35 @@ class _Case:
             return False
         listed = _WHEN_LIST_RE.match(line)
         if listed is not None:
-            self.values = [value for _, value in _QUOTED_RE.findall(listed["values"])]
+            self._open([value for _, value in _QUOTED_RE.findall(listed["values"])])
             return True
         if _WHEN_ANY_RE.match(line):
-            self.values = None
+            self.arm = None
             self.family.ambiguous = True
             return True
         keyword = _ELSE_OR_END_RE.match(line)
         if keyword is None:
             return False
         self.closed = keyword["keyword"] == "end"
-        self.values = None if self.closed else [ELSE]
+        if not self.closed:
+            self._open(None)
         return True
+
+    def _open(self, values: list[str] | None) -> None:
+        self.arm = Arm(values)
+        self.arms.append(self.arm)
 
     def record(self, model: str, deck_file: str, plain: bool) -> None:
         self.family.files.add(deck_file)
-        if self.values is None:
+        if self.arm is None:
             self.family.unlisted[model] += 1
             return
-        values = self.values
+        lower = model.lower()
+        self.arm.models[lower] = plain or self.arm.models.get(lower, False)
+        if self.arm.values is None:
+            self.family.else_models.setdefault(model, Counter())[deck_file] += 1
+            return
         # One declaration under `when 'a', 'b'` is counted once, in `a`.
-        for index, value in enumerate(values):
-            branch = (
-                self.family.else_models
-                if values == [ELSE]
-                else self.family.values.setdefault(value, {})
-            )
+        for index, value in enumerate(self.arm.values):
+            branch = self.family.values.setdefault(value, {})
             branch.setdefault(model, Counter())[deck_file] += index == 0
-            if plain:
-                self.family.plain.setdefault(value, set()).add(model.lower())
