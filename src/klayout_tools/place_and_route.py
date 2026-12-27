@@ -41,6 +41,7 @@ from typing import Any
 from . import env_provenance_repo, output_lock
 from . import place_and_route_antenna as _antenna  # issue #11119
 from . import place_and_route_check as _place_and_route_check
+from . import place_and_route_lef_warnings as _lef_warnings  # issue #10982
 from . import place_and_route_library_limits as _library_limits
 from . import place_and_route_macro_views as _macro_views
 from . import place_and_route_multicycle as _multicycle
@@ -243,6 +244,7 @@ from .place_and_route_request import (
 from .place_and_route_request_checks import (
     _ALLOWED_REQUEST_KEYS as _ALLOWED_REQUEST_KEYS,
 )
+from .place_and_route_request_checks import _validate_outputs as _validate_outputs
 from .place_and_route_request_checks import (
     _validate_request_level as _validate_request_level,
 )
@@ -468,27 +470,6 @@ def load_request(
         _positive_number(request["stage_timeout_s"], "request.stage_timeout_s")
     _validate_outputs(request, request_path)
     return request
-
-
-#: Keys allowed inside the optional request ``outputs`` object (issue #4231,
-#: mirroring ``klt synthesize``'s ``outputs.dir``, issue #3795).
-_ALLOWED_OUTPUTS_KEYS = frozenset({"dir"})
-
-
-def _validate_outputs(request: dict[str, Any], request_path: str) -> None:
-    """Reject a malformed ``outputs`` object before any engine work (#4231)."""
-    if "outputs" not in request:
-        return
-    outputs = request["outputs"]
-    if not isinstance(outputs, dict):
-        raise PlaceAndRouteError("request.outputs must be an object")
-    reject_unknown_keys(
-        outputs, _ALLOWED_OUTPUTS_KEYS, request_path, "outputs", PlaceAndRouteError
-    )
-    if "dir" in outputs:
-        out_dir = outputs["dir"]
-        if not isinstance(out_dir, str) or not out_dir.strip():
-            raise PlaceAndRouteError("request.outputs.dir must be a non-empty string")
 
 
 def _validate_pdn_core_fit(
@@ -938,6 +919,7 @@ def _run_single_corner(
         route_layers,
         max_antenna_repair_iterations,
         antenna_repair_ratio_margin,
+        strict_lef,
         post_route_spef,
         portable_paths,
         output_dbu_um,
@@ -1030,6 +1012,7 @@ def _run_single_corner(
     # Issue #7411: the deduplicated STA-1253/STA-1311 lines accumulated
     # across the stage loop below, for the response's `warnings` entry.
     liberty_warning_lines: list[str] = []
+    lef_rule_skips: list[_lef_warnings.LefRuleSkip] = []  # issue #10982
 
     for stage in stages_to_run:
         clocks = clocks.timed_after(stages)  # issue #10681
@@ -1109,6 +1092,9 @@ def _run_single_corner(
             # Recover the resumed stage's Liberty warnings from its logs (#7411).
             liberty_warning_lines = _pnr_warnings.liberty_warning_lines_from_resumed(
                 liberty_warning_lines, record["engine_logs"], output_dir
+            )
+            _lef_warnings.collect_stage(
+                lef_rule_skips, record["lef_rule_skips"], stage, strict_lef
             )
             placement_routability = record["placement_routability"]
             resumed_stages.append(stage)
@@ -1280,6 +1266,9 @@ def _run_single_corner(
         stages[-1].update(_power_supplies.finish_stage(stage, completed, power))
         checkpoint_path = next_checkpoint
         previous_hash = stage_hash
+        stage_lef_skips = _lef_warnings.lef_rule_skip_records(
+            completed.stdout, completed.stderr
+        )
         _resume.write_commit(
             output_dir,
             hdl_toplevel,
@@ -1291,7 +1280,9 @@ def _run_single_corner(
             stage_entry=stages[-1],
             engine_logs=engine_logs[logs_before:],
             placement_routability=placement_routability,
+            lef_rule_skips=stage_lef_skips,
         )
+        _lef_warnings.collect_stage(lef_rule_skips, stage_lef_skips, stage, strict_lef)
 
     gds_path: str | None = None
     verilog_path: str | None = None
@@ -1461,6 +1452,8 @@ def _run_single_corner(
     warnings.extend(
         _pnr_warnings.liberty_model_response_warnings(liberty_warning_lines)
     )
+    warnings.extend(_lef_warnings.lef_rule_response_warnings(lef_rule_skips))
+    lef_rule_coverage = _lef_warnings.lef_rule_coverage(stages, lef_rule_skips)
 
     top_metrics = {key: last_stage.get(key) for key in _TOP_LEVEL_METRIC_KEYS}
 
@@ -1494,7 +1487,7 @@ def _run_single_corner(
         # Additive field (issue #3751): the netlist `provenance.input.content_hash`
         # pins, as a `{path, scope}` envelope (an out-of-repo netlist is `external`).
         "netlist": repo_relative_path(netlist_path, repo_root=repo_root),
-        "status": "failed" if route_open else "ok",
+        "status": _lef_warnings.lef_rule_status(lef_rule_coverage, failed=route_open),
         "stage_reached": target_stage,
         "environment": {"threads": last_stage["threads"]},
         "seed": seed,
@@ -1512,6 +1505,7 @@ def _run_single_corner(
         },
         # Additive field (issue #2781): see `_coverage_declaration`.
         "coverage": _coverage_declaration(),
+        "lef_rule_coverage": lef_rule_coverage,  # issue #10982
         # Additive field (issue #1100): the tech-LEF parasitic-extraction
         # corner actually resolved (`"min"`/`"nom"`/`"max"`, request
         # `pdk.interconnect_corner`, default `"nom"`) -- distinct from the
@@ -1742,13 +1736,13 @@ def _run_rebuild_corners(
             entry.update(report)
         corner_runs.append(entry)
 
-    failed = [run["corner"] for run in corner_runs if run["status"] != "ok"]
+    failed = _lef_warnings.failed_corners(corner_runs)
     response: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "engine": request.get("engine", "openroad"),
         **_pnr_warnings.aggregate_engine_version(corner_runs),
         "hdl_toplevel": request.get("hdl_toplevel"),
-        "status": "failed" if failed else "ok",
+        "status": _lef_warnings.aggregate_status(run["status"] for run in corner_runs),
         "target_stage": request.get("target_stage", "route"),
         "seed": request.get("seed"),
         "rebuild_corners": list(corners),
