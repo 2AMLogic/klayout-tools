@@ -16,10 +16,11 @@ from helpers.fill_rules_fixture import DBU, FIN, FIN_FILL, entry, fill_in, rules
 _DEP_FILL = (40, 4)
 
 
-def _written_sites(tmp_path, polygons, size, margin, extent, drawn=()):
+def _written_sites(tmp_path, polygons, size, margin, extent, drawn=(), left=0):
     """Lower-left corners of the ``size`` square tiles written inside the
     group's shapes: ``polygons`` on the producer's fill layer and ``drawn`` on
-    its drawn layer. ``extent`` is the boundary's upper-right corner."""
+    its drawn layer. ``extent`` is the boundary's upper-right corner. The
+    shapes and boundary are moved right by ``left``, and the corners back."""
     src = tmp_path / "in.gds"
     out = tmp_path / "out.gds"
     layout = kdb.Layout()
@@ -28,7 +29,8 @@ def _written_sites(tmp_path, polygons, size, margin, extent, drawn=()):
     for lay, shapes in ((FIN_FILL, polygons), (FIN, drawn)):
         index = layout.layer(*lay)
         for points in shapes:
-            top.shapes(index).insert(kdb.Polygon([kdb.Point(*p) for p in points]))
+            moved = [kdb.Point(x + left, y) for x, y in points]
+            top.shapes(index).insert(kdb.Polygon(moved))
     layout.write(str(src))
     group = {
         "fill_layer": list(FIN_FILL),
@@ -49,12 +51,13 @@ def _written_sites(tmp_path, polygons, size, margin, extent, drawn=()):
         ),
     )
 
-    run(src, path, out, extent_um=(0, 0, extent[0] * DBU, extent[1] * DBU))
+    bounds = (left, 0, left + extent[0], extent[1])
+    run(src, path, out, extent_um=tuple(v * DBU for v in bounds))
 
     fill, _ = fill_in(out, _DEP_FILL)
     boxes = [polygon.bbox() for polygon in fill.each()]
     assert all(b.width() == size and b.height() == size for b in boxes)
-    return sorted((b.left, b.bottom) for b in boxes)
+    return sorted((b.left - left, b.bottom) for b in boxes)
 
 
 def _sites(size, extent, keep):
@@ -184,3 +187,66 @@ def test_a_tile_may_not_cover_a_hole_smaller_than_itself(tmp_path):
     expected = _sites(10, (30, 30), lambda x, y: (x, y) != (10, 10))
 
     assert _written_sites(tmp_path, around, 10, 0, (30, 30)) == expected
+
+
+@pytest.mark.parametrize("same_layer", [True, False])
+def test_overlapping_shapes_keep_their_outline_where_edges_cross_between_units(
+    tmp_path, same_layer
+):
+    """The rectangle's side x = 1 crosses the hypotenuse 7 x + 20 y = 140 at
+    y = 6.65. Snapping that point to 7 would add tiles at (2, 5), (5, 4) and
+    (8, 3)."""
+    triangle = [(0, 0), (20, 0), (0, 7)]
+    rectangle = [(0, 0), (1, 0), (1, 7), (0, 7)]
+    expected = _sites(
+        1, (20, 7), lambda x, y: x == 0 or 7 * (x + 1) + 20 * (y + 1) <= 140
+    )
+    assert len(expected) == 58
+
+    shapes = [triangle, rectangle] if same_layer else [triangle]
+    drawn = [] if same_layer else [rectangle]
+    written = _written_sites(tmp_path, shapes, 1, 0, (20, 7), drawn=drawn)
+
+    assert written == expected
+
+
+@pytest.mark.parametrize(
+    "left",
+    [
+        pytest.param(2**30, id="doubling-overflows"),
+        # Room below 2**31 for the producer's 1000-unit lattice tile, which
+        # is built before enclosure is applied.
+        pytest.param(2**31 - 1022, id="near-highest"),
+        pytest.param(-(2**31) + 1, id="lowest"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("shape", "count"),
+    [
+        pytest.param([(0, 0), (20, 0), (20, 20), (0, 20)], 256, id="square"),
+        pytest.param([(0, 0), (20, 0), (0, 20)], 78, id="triangle"),
+    ],
+)
+def test_a_layout_far_from_the_origin_fills_like_one_at_it(
+    tmp_path, left, shape, count
+):
+    expected = _written_sites(tmp_path, [shape], 1, 2, (20, 20))
+    assert len(expected) == count
+
+    assert _written_sites(tmp_path, [shape], 1, 2, (20, 20), left=left) == expected
+
+
+def test_a_square_apart_from_a_triangle_keeps_its_own_outline(tmp_path):
+    """One group holding both: each is filled as it would be alone."""
+    triangle = [(0, 0), (20, 0), (0, 20)]
+    square = [(30, 0), (50, 0), (50, 20), (30, 20)]
+    alone = _written_sites(tmp_path, [triangle], 1, 2, (50, 20))
+    beside = [(x, y) for x in range(32, 48) for y in range(2, 18)]
+
+    written = _written_sites(tmp_path, [triangle, square], 1, 2, (50, 20))
+
+    assert written == sorted(alone + beside)
+
+
+def test_a_group_with_no_shapes_keeps_nothing(tmp_path):
+    assert _written_sites(tmp_path, [], 1, 0, (20, 20)) == []

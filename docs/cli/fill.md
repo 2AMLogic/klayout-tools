@@ -222,8 +222,9 @@ must sit under fill on the metal levels above and below it is written as:
   when it lies wholly inside the union, at least `margin_um` from the
   union's outline. The distance is Euclidean, on sloped edges and at inside
   corners alike, and is compared exactly: the margin is not rounded to
-  database units. A rectangle exactly at the margin is kept. If no
-  rectangle can keep the margin, the dependent places no fill.
+  database units, nor is a point where sloped edges of two shapes cross. A
+  rectangle exactly at the margin is kept. If no rectangle can keep the
+  margin, the dependent places no fill.
 - Enclosure filters the sites of the entry's own lattice; it moves nothing.
   Spacing, `fill_gap_um`, `grid_um`, keep-outs, `--exclude` and the density
   limits all still apply. A rectangle refused by enclosure adds no density,
