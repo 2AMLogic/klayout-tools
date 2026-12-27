@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from typing import Any
+from itertools import combinations
+from typing import TYPE_CHECKING, Any
 
 from .decks import ExtractionDeck, ParasiticsDeck
+from .decks.parasitics import POLY_ROLE, cross_layer_role_order
+
+if TYPE_CHECKING:
+    from .decks.parasitics import CrossLayerRole
 
 
 def _detect_merged_net_labels(nets: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -390,3 +395,85 @@ def _describe_parasitics_overlap_gaps(
                 }
             )
     return gaps
+
+
+def _describe_parasitics_cross_layer_gaps(
+    deck: ExtractionDeck, parasitics_deck: ParasiticsDeck
+) -> list[dict[str, Any]]:
+    """Build the ``parasitics.cross_layer_pairs_without_coefficient[]`` array
+    (issue #11237) -- the ``overlap_pairs_without_coefficient``-style gap
+    report for the cross-layer lateral coupling coefficient family.
+
+    The cross-layer pass charges facing edges between two nets on two
+    different conductor roles only where ``parasitics_deck.
+    cross_layer_sidewalls`` curates a row for that role pair; every other
+    pair contributes nothing, and nothing else in the JSON says so. The
+    list names each uncurated pair among the roles the pass can couple --
+    ``"poly"`` when the deck curates a poly coefficient, and every metal
+    level with one; a role with no coefficient has no measured geometry and
+    is never a pair.
+
+    Returns one ``{"role_a", "role_b", "layer_a", "datatype_a", "layer_b",
+    "datatype_b"}`` entry per gap, ``role_a``/``role_b`` in canonical order
+    (``"poly"`` first as the lowest conductor, then ascending metal indices,
+    the order :func:`~klayout_tools.decks.parasitics.cross_layer_role_order` defines)
+    and the list sorted the same way. A deck-level statement independent of
+    the layout, like its two siblings; empty only when every pair has a
+    row, which no built-in deck reaches.
+    """
+    layers: dict[CrossLayerRole, tuple[int, int]] = {
+        i: layer
+        for i, layer in enumerate(deck.metals)
+        if i < len(parasitics_deck.metals) and parasitics_deck.metals[i] is not None
+    }
+    if parasitics_deck.poly is not None:
+        layers[POLY_ROLE] = deck.poly
+    roles = sorted(layers, key=cross_layer_role_order)
+    curated = {row.roles for row in parasitics_deck.cross_layer_sidewalls}
+    return [
+        {
+            "role_a": role_a,
+            "role_b": role_b,
+            "layer_a": layers[role_a][0],
+            "datatype_a": layers[role_a][1],
+            "layer_b": layers[role_b][0],
+            "datatype_b": layers[role_b][1],
+        }
+        for role_a, role_b in combinations(roles, 2)
+        if (role_a, role_b) not in curated
+    ]
+
+
+def _critical_net_coupling_fields(
+    deck: ExtractionDeck, parasitics_deck: ParasiticsDeck, critical_nets_requested: bool
+) -> dict[str, Any]:
+    """The ``--critical-net`` coupling passes' deck-level fields, to
+    ``update`` a ``parasitics`` block with.
+
+    ``lateral_coupling`` (issue #5742) is the same-layer lateral pass's
+    machine-readable capability signal: ``"computed"`` when the deck curates
+    a ``metal_sidewalls`` coefficient, ``"unmodelled"`` when it curates none,
+    ``None`` when no critical-net selection was requested (requested-ness,
+    not matched-ness; full contract in docs/cli/extract.md). It reads the
+    same ``any(...)`` predicate as the deck's "no lateral coupling
+    coefficient" warning.
+
+    ``cross_layer_pairs_without_coefficient`` (issue #11237) is
+    :func:`_describe_parasitics_cross_layer_gaps`, present only for a run
+    that requested critical nets -- the only runs the cross-layer pass runs
+    in -- so a run without one keeps its pre-#11237 report exactly. No
+    warning mirrors it: with no built-in deck curating a coefficient, one
+    would fire on every such run.
+    """
+    fields: dict[str, Any] = {
+        "lateral_coupling": (
+            ("computed" if any(parasitics_deck.metal_sidewalls) else "unmodelled")
+            if critical_nets_requested
+            else None
+        )
+    }
+    if critical_nets_requested:
+        fields["cross_layer_pairs_without_coefficient"] = (
+            _describe_parasitics_cross_layer_gaps(deck, parasitics_deck)
+        )
+    return fields
