@@ -562,7 +562,8 @@
         "klayout_tools.cli.fill_cmd",
         "klayout_tools.fill",
         "klayout_tools.fill_rules",
-        "klayout_tools.fill_rules_file"
+        "klayout_tools.fill_rules_file",
+        "klayout_tools.fill_rules_layer"
       ]
     },
     "gen": {

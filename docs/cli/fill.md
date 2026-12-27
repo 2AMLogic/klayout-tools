@@ -187,7 +187,8 @@ own. Each `members` entry takes:
 - **Lattice.** The tile origin sits at `i*x, j*y` for `pitch_um` `[x, y]`,
   counted from the layout origin as `grid_um` is, so a fixed pattern lands at
   the same place whatever the boundary. Every member is written at the tile
-  origin plus its `offset_um`.
+  origin plus its `offset_um`. The member geometry and pitch determine the
+  spacing between newly placed rectangles.
 - **Placed as a whole.** A site is used only if every member lies in its
   level's free area: inside the boundary, clear of `--exclude` boxes, of that
   level's keep-out layers, and of its drawing layer's shapes and any fill

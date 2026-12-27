@@ -19,21 +19,7 @@ that layer's own values, so a process without a built-in table
       ]
     }
 
-Per entry (``docs/cli/fill.md`` is the reference):
-
-- ``layer`` / ``fill_layer`` -- ``[layer, datatype]`` pairs. ``spacing_um``
-  and ``fill_size_um`` are required; a size or a gap may be a number or an
-  ``[x, y]`` pair, so the fill is a rectangle of width ``x`` and length
-  ``y``. ``fill_gap_um`` defaults to ``spacing_um``.
-- ``grid_um`` -- optional ``[x, y]`` alignment pitch: the rectangles then sit
-  on lattice points ``i*x, j*y`` counted from the layout origin, so they line
-  up with a regular gate or fin pattern. Without it the lattice starts at the
-  boundary's lower-left corner, as the built-in fill does. A pitch must be at
-  least the rectangle plus its gap on that axis.
-- ``exclude_layers`` -- keep-out marker layers: this drawing layer's fill
-  never enters their shapes (as gf180mcu's ``NDMY`` / ``PMNDMY`` do).
-- ``min_density`` / ``max_density`` -- optional density targets per window,
-  in ``(0, 1]``, with the minimum not above the maximum.
+See ``docs/cli/fill.md`` for field types, defaults and placement rules.
 
 A ``patterns`` array adds units of rectangles on several fill layers, each
 repeated on its own lattice and placed as a whole (``FillPattern``)::
