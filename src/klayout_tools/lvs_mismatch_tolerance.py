@@ -261,11 +261,15 @@ def _collect_tolerance_snaps(
 
 
 def _apply_tolerance_snaps(
-    reference_netlist: Any, snaps: list[_ToleratedParam]
+    reference_netlist: Any, snaps: list[_ToleratedParam], *, to_layout: bool = True
 ) -> None:
     """Set each snapped reference-side parameter to its layout-side value, so
     the next ``compare()`` sees two netlists that agree within the caller's
     tolerance.
+
+    ``to_layout=False`` (issue #11339) is the reverse: each parameter goes
+    back to the reference-side value :class:`_ToleratedParam` recorded, for a
+    trial snap a re-run of the compare did not confirm.
 
     Re-resolves every device from ``reference_netlist`` by
     ``(circuit name, device id)`` -- see :class:`_ToleratedParam` for why the
@@ -280,7 +284,9 @@ def _apply_tolerance_snaps(
         device = circuit.device_by_id(snap.device_id)
         if device is None:
             continue
-        device.set_parameter(snap.param_id, snap.layout_value)
+        device.set_parameter(
+            snap.param_id, snap.layout_value if to_layout else snap.reference_value
+        )
 
 
 def _tolerance_disclosure(snap: _ToleratedParam, tolerance: float) -> dict[str, Any]:

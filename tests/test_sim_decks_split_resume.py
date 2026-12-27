@@ -8,7 +8,7 @@ from unittest.mock import Mock
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim
+from klayout_tools import sim, sim_decks_shard_map
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_shard_map as shard_map
 from klayout_tools.sim_batch import submit_job as real_submit
@@ -237,15 +237,23 @@ def test_retry_checks_every_shard_before_dispatch(tmp_path, monkeypatch, state, 
     assert calls == [] and path.read_bytes() == before
 
 
-def test_submit_refuses_a_blocking_split_map(tmp_path, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_submit_refuses_a_blocking_split_map(tmp_path, monkeypatch, legacy):
     _, calls = _install(monkeypatch)
     request = _request(tmp_path)
     _run(tmp_path, request, max_units_per_job=2)
     path = tmp_path / "out" / _MAP
+    if legacy:
+        document = json.loads(path.read_bytes())
+        del document[sim_decks_shard_map.BLOCKING_RUN_KEY]
+        for shard in document["shards"]:
+            del shard["inputs_sha256"]
+        path.write_text(json.dumps(document))
     before = path.read_bytes()
     calls.clear()
 
-    with pytest.raises(sim.SimError, match="missing inputs_sha256") as err:
+    reason = "missing inputs_sha256" if legacy else "Recover it with --resume"
+    with pytest.raises(sim.SimError, match=reason) as err:
         _submit(tmp_path, request)
 
     assert err.value.code == sb.BATCH_SHARD_MANIFEST_CODE

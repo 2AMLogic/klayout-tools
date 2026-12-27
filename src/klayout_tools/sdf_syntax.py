@@ -38,6 +38,8 @@ _MAGNITUDE_RE = re.compile(_MAGNITUDE)
 #: ``rvalue`` and ``rtriple`` members as written. The sign is its own token,
 #: so Icarus accepts ``+ 4`` as it does ``+4``.
 NUMBER = rf"(?:[+-]\s*)?{_MAGNITUDE}"
+#: One signed number written as a single token, which ``Decimal`` reads.
+SIGNED_NUMBER_RE = re.compile(rf"[+-]?{_MAGNITUDE}")
 #: An ``rvalue`` or ``rtriple`` body: ``()``, ``(4.4)``, ``(1:2:3)``, ``(::)``.
 VALUE_BODY_RE = re.compile(
     rf"\s*({NUMBER})?\s*(?::\s*({NUMBER})?\s*:\s*({NUMBER})?\s*)?"

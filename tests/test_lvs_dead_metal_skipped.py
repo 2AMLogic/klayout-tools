@@ -123,4 +123,6 @@ def test_klt_lvs_report_is_unchanged_by_skipping_dead_metal(
 
     assert len(dead_metal_calls) == 1
     assert len(dead_metal_calls[0]) == 1, dead_metal_calls[0]
+    # Wall seconds are each run's own (issue #11432); nothing else differs.
+    forced.pop("timing"), skipped.pop("timing")
     assert forced == skipped

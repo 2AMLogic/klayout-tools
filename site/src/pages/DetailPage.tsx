@@ -12,6 +12,21 @@ import { renderInlineMarkdown } from "@/lib/inlineMarkdown";
 
 const GdsCanvas = lazy(() => import("@/components/layout/GdsCanvas"));
 
+/**
+ * Inline workbench auto-load threshold (issue #11073): a detail page fetches
+ * and parses its GDS stream on arrival only when the stream is at or below
+ * this size. Larger streams, and streams whose size is unknown, render a
+ * click-to-load button instead, so a visitor never downloads a multi-MiB
+ * file before asking for it.
+ */
+export const INLINE_WORKBENCH_AUTO_LOAD_MAX_BYTES = 2 * 1024 * 1024;
+
+const BYTES_PER_MIB = 1024 * 1024;
+
+function formatStreamSize(bytes: number): string {
+  return `${(bytes / BYTES_PER_MIB).toFixed(1)} MiB`;
+}
+
 export interface DetailPageProps {
   layout: Layout;
 }
@@ -44,6 +59,7 @@ export function DetailPage({ layout }: DetailPageProps) {
   const isBuilt = layout.status !== "no_artifacts" && !isPreLayout;
 
   const [isViewerOpen, setIsViewerOpen] = useState(false);
+  const [isInlineWorkbenchRequested, setIsInlineWorkbenchRequested] = useState(false);
   const [isClient, setIsClient] = useState(false);
 
   useEffect(() => {
@@ -82,6 +98,10 @@ export function DetailPage({ layout }: DetailPageProps) {
     ? blockAssetUrl(layout.slug, layout.layout_file as string)
     : undefined;
   const canView = canDownload && layoutFileUrl !== undefined;
+  const layoutFileBytes = layout.layout_file_bytes;
+  const autoLoadInlineWorkbench =
+    layoutFileBytes !== undefined && layoutFileBytes <= INLINE_WORKBENCH_AUTO_LOAD_MAX_BYTES;
+  const showInlineCanvas = autoLoadInlineWorkbench || isInlineWorkbenchRequested;
   const viewerPdkFamily = useMemo(
     () => (canView ? resolveViewerPdkFamily(layout.slug, layout.pdk) : undefined),
     [canView, layout.slug, layout.pdk],
@@ -193,26 +213,43 @@ export function DetailPage({ layout }: DetailPageProps) {
             </div>
           </div>
           <div className="flex h-[25rem] flex-col">
-            {isClient ? (
-              <Suspense
-                fallback={
-                  <p className="m-auto font-mono text-[0.8rem] text-fog-dim">
-                    Loading {layout.layout_file} stream…
-                  </p>
-                }
-              >
-                <GdsCanvas
-                  fileUrl={layoutFileUrl}
-                  displayName={displayName}
-                  pdkFamily={viewerPdkFamily}
-                  layerNames={viewerLayerNames}
-                  allowPdkSwitch={true}
-                />
-              </Suspense>
+            {showInlineCanvas ? (
+              isClient ? (
+                <Suspense
+                  fallback={
+                    <p className="m-auto font-mono text-[0.8rem] text-fog-dim">
+                      Loading {layout.layout_file} stream…
+                    </p>
+                  }
+                >
+                  <GdsCanvas
+                    fileUrl={layoutFileUrl}
+                    displayName={displayName}
+                    pdkFamily={viewerPdkFamily}
+                    layerNames={viewerLayerNames}
+                    allowPdkSwitch={true}
+                  />
+                </Suspense>
+              ) : (
+                <p className="m-auto font-mono text-[0.8rem] text-fog-dim">
+                  Interactive client-side GDSII canvas ({layout.layout_file})
+                </p>
+              )
             ) : (
-              <p className="m-auto font-mono text-[0.8rem] text-fog-dim">
-                Interactive client-side GDSII canvas ({layout.layout_file})
-              </p>
+              <div className="m-auto flex flex-col items-center gap-2 text-center">
+                <button
+                  type="button"
+                  onClick={() => setIsInlineWorkbenchRequested(true)}
+                  className="rounded-[3px] border border-orange bg-night px-3.5 py-2 font-mono text-[0.82rem] text-orange hover:border-cyan hover:text-cyan focus-visible:border-cyan focus-visible:outline-none"
+                >
+                  {layoutFileBytes !== undefined
+                    ? `Load ${formatStreamSize(layoutFileBytes)} stream`
+                    : "Load GDS stream"}
+                </button>
+                <p className="font-mono text-[0.75rem] text-fog-dim">
+                  This stream is fetched only on request.
+                </p>
+              </div>
             )}
           </div>
         </section>

@@ -39,6 +39,15 @@ SDF_WRAPPER_DUT_INSTANCE = "klt_sdf_dut"
 SDF_BUILD_ARGS = ("-gspecify", "-ginterconnect", "-s", SDF_ANNOTATE_MODULE)
 
 
+def _specify_paths_disabled(build_args: list[str]) -> bool:
+    """Whether ``build_args`` leave ``iverilog`` compiling ``specify`` path
+    delays out: the last ``-g[no-]specify`` wins."""
+    # `-g specify` is accepted as two arguments too.
+    joined = "\0".join(build_args).replace("-g\0", "-g").split("\0")
+    flags = [arg for arg in joined if arg in ("-gspecify", "-gno-specify")]
+    return flags[-1:] == ["-gno-specify"]
+
+
 def model_path_delays_in_force(
     sdf: dict[str, Any], build_args: list[str]
 ) -> bool | None:
@@ -47,17 +56,14 @@ def model_path_delays_in_force(
     ``entries: "interconnect"`` leaves unannotated; ``None`` in any other
     mode.
 
-    They do unless the caller's ``build_args`` end in ``-gno-specify`` (the
-    last ``-g[no-]specify`` wins). ``klt`` does not add that flag itself:
+    They do unless :func:`_specify_paths_disabled` says the caller's
+    ``build_args`` turn them off. ``klt`` does not add that flag itself:
     ``iverilog`` applies it to the whole compile, which would also change the
     timing of logic outside the annotation scope, such as a testbench's.
     """
     if sdf["entries"] != "interconnect":
         return None
-    # `-g specify` is accepted as two arguments too.
-    joined = "\0".join(build_args).replace("-g\0", "-g").split("\0")
-    flags = [arg for arg in joined if arg in ("-gspecify", "-gno-specify")]
-    return flags[-1:] != ["-gno-specify"]
+    return not _specify_paths_disabled(build_args)
 
 
 #: ``options.sdf.corner`` values, mapping 1:1 onto ``iverilog -T``. Corner

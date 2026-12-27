@@ -29,6 +29,7 @@ from .sim_batch_reattach import followed_job
 from .sim_batch_receipt import receipt_request_sha256
 from .sim_corner_point import CornerPoint
 from .sim_errors import SimError
+from .sim_exit_reason import failed_job_detail
 from .sim_remote import _unrun_corner_report
 
 IDENTITY_ENV = "KLT_BATCH_CORNER_IDENTITY"
@@ -446,7 +447,7 @@ def failure_corners(
     diagnostic derived from it; both are additive."""
     state = str(status.get("state") or "")
     code = "batch_job_timeout" if state == "timeout" else BATCH_JOB_FAILED_CODE
-    detail = str(status.get("detail") or "").strip()
+    detail = failed_job_detail(status)
     if runner_error is not None:
         message = (
             f"batch job {job_id} finished {state!r}"

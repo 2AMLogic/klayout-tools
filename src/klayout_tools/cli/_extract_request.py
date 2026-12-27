@@ -93,6 +93,7 @@ _REQUEST_FIELD_DESTS = {
             "pdk",
             "pdk_root",
             "parasitics",
+            "parasitics_file",
             "mom_net",
             "substrate_spreading",
             "spef",
@@ -161,7 +162,7 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
 
     Relative paths inside the document (``file``, ``output``, ``spef``,
     ``def_pins``, ``def_net_connections``, ``net_names_from_lvs``,
-    ``abstract_cell_lef``, ``subcircuit_output``,
+    ``abstract_cell_lef``, ``subcircuit_output``, ``parasitics_file``,
     ``pdk_root``) resolve against the document's own directory for the file
     form, or the current working directory for the stdin/inline forms --
     ``klt lvs``'s convention, implemented by the same shared helper.
@@ -237,6 +238,7 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
             "pdk": _str("pdk"),
             "pdk_root": _path("pdk_root"),
             "parasitics": _bool("parasitics"),
+            "parasitics_file": _path("parasitics_file"),
             "mom_net": _str("mom_net"),
             "substrate_spreading": _str("substrate_spreading"),
             "spef": _path("spef"),

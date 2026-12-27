@@ -71,6 +71,9 @@ from .functional_verification_sdf import (
     _sdf_split_unescaped,
     _split_sdf_scope,
 )
+from .functional_verification_sdf_cond_wrapper import (
+    _cond_wrapper_report as _sdf_cond_wrapper_report,
+)
 from .functional_verification_sdf_output_concat import _sdf_output_concat_report
 from .functional_verification_sdf_pipeline import _sdf_dropped_report
 from .functional_verification_sdf_rename import _sdf_renamed_report
@@ -334,17 +337,22 @@ def _sdf_annotation_report(
     never of a normalized copy. ``entries`` (issue #2364) echoes the request's
     entry population, ``"all"`` or ``"interconnect"``; ``scope`` is present
     only when ``options.sdf.scope`` was set; ``renamed`` (issue #2897) is one
-    ``{from, to}`` per escaped-divider instance rename, and
+    ``{from, to}`` per escaped-divider instance rename,
     ``output_assign_rewritten`` (issue #7534) one entry per top-level output
     port whose per-bit assigns were folded -- both present only when non-empty.
     ``output_concat`` is the cocotb path's list for the latter; the
-    Verilog-bench path has none.
+    Verilog-bench path has none. ``cond_path_wrappers`` (issue #11246) is one
+    entry per instance whose ``COND``-wrapped delays a generated
+    conditional-path wrapper carries, read from the ``cond_wrappers`` key the
+    pipeline stashed on ``sdf`` -- present only when non-empty too.
 
     ``timescale`` is the SDF file's ``TIMESCALE`` unit and ``time_unit`` the
     unit :func:`_check_sdf_time_units` established for the retained delays --
     the same length of time, which is what the run verified -- or ``None``
-    when the SDF carries no delay entry (issue #7983). Both are ``None`` when
-    the preflight could not read the SDF, which cannot produce this report.
+    when the SDF carries no delay entry (issue #7983); when every delay entry
+    was carried by a wrapper (issue #11246), whose own ``timeunit`` is the
+    SDF's, that unit stands in. Both are ``None`` when the preflight could
+    not read the SDF, which cannot produce this report.
 
     ``interconnect_delays`` and ``model_path_delays_in_force`` (issue #11383)
     are both settled before the run; neither is re-read from disk here.
@@ -360,8 +368,15 @@ def _sdf_annotation_report(
         **_sdf_renamed_report(renamed),
         # The rewritten sources are outputs: they follow the request's directory.
         **_sdf_output_concat_report(output_concat or [], output_root(repo_root)),
+        **_sdf_cond_wrapper_report(
+            sdf.get("cond_wrappers") or [], output_root(repo_root)
+        ),
         "interconnect_delays": sdf.get("interconnect_delays"),
         "model_path_delays_in_force": sdf.get("model_path_delays_in_force"),
         "timescale": sdf.get("timescale"),
-        "time_unit": sdf.get("time_unit"),
+        # A carried delay (#11246) lands in its wrapper's own `timeunit`,
+        # the SDF's TIMESCALE unit by construction: with no retained entry
+        # to establish one, that is the unit the run verified.
+        "time_unit": sdf.get("time_unit")
+        or (sdf.get("timescale") if sdf.get("cond_wrappers") else None),
     }

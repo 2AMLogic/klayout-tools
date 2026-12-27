@@ -305,6 +305,7 @@ def test_the_count_covers_what_the_annotate_calls_read(tmp_path, first, expected
         hdl_toplevel="dly",
         verilog_tb=None,
         parameters={},
+        user_build_args=[],
         output_dir=str(tmp_path / "out"),
         pre_dropped_counts={},
         pre_dropped_arcs={},

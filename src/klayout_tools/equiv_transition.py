@@ -9,16 +9,17 @@ correspondence never forms and the proof stops at ``"inconclusive"`` even for
 a pair that is equivalent. This stage proves such a pair from the
 **transition relation** instead of from names:
 
-1. **Analyze.** Re-run the stage-1 preparation, lower every flip-flop with
+1. **Analyze.** Load the same designs as stage 1, lower every flip-flop with
    ``simplemap`` to a one-bit cell and ``check -assert`` both modules, then
    export them as Yosys JSON (:mod:`klayout_tools.equiv_transition_miter`
    explains why an alias is a shared bit id there).
 2. **Map.** (:mod:`klayout_tools.equiv_transition_map`.) Two registers
    correspond when a *stable* public name (no auto-generated ``_<n>_``
-   hierarchy component) aliases both Q nets. The map must be total and
-   one-to-one on both sides, with identical cell types, identical input ports
-   and compatible ``init`` values; anything else is unsupported and the
-   existing fallback (stage 2) runs unchanged.
+   hierarchy component) aliases both Q nets -- or, failing that, with every
+   ``/`` of a name read as ``.`` (``u_c/q`` is ``u_c.q``, issue #11218), used
+   only if that yields a map. The map must be total and one-to-one on both
+   sides, with identical cell types, identical input ports and compatible
+   ``init`` values; anything else is unsupported and the fallback runs on.
 3. **Prove.** Remove every flip-flop, make each pair's Q one shared input and
    assert case-equality of every primary output bit and every flip-flop input
    bit (D, C, R, E, ...). ``sat -set-def-inputs -prove-asserts`` then proves
@@ -48,6 +49,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ._yosys_error_messages import yosys_error_message
+from .equiv_elaboration import paired_design_lines
 from .equiv_transition_budget import Budget
 from .equiv_transition_map import plan
 from .equiv_transition_miter import MODULE, Comparison, Plan, Register, build_miter
@@ -55,7 +57,6 @@ from .equiv_yosys import (
     _classify_sat_result,
     _parse_signal_table,
     _run_yosys_subprocess,
-    _side_prep_lines,
     _write_yosys_log,
 )
 
@@ -113,6 +114,7 @@ def _write_analysis_script(
     gate: dict[str, Any],
     port_map: dict[str, str],
     json_path: str,
+    elaborated_path: str | None = None,
 ) -> None:
     """Stage 1's own preparation of both sides, then ``simplemap`` (one-bit
     flip-flop cells), ``check -assert`` (no combinational loop, no conflicting
@@ -120,11 +122,7 @@ def _write_analysis_script(
     defined is unsupported, never proven) and the JSON export the mapping is
     computed from. Every path is absolute, like stage 1's own scripts."""
 
-    lines: list[str] = []
-    for label, side in (("gold", gold), ("gate", gate)):
-        lines += _side_prep_lines(label, side, port_map, extra_opt=True)
-    lines.append(f"design -copy-from gold_design -as gold {gold['top']}")
-    lines.append(f"design -copy-from gate_design -as gate {gate['top']}")
+    lines = paired_design_lines(gold, gate, port_map, elaborated_path)
     lines += ["simplemap", "check -assert", f"write_json {json_path}"]
     _write_lines(path, lines)
 
@@ -194,6 +192,7 @@ def _block(
         "mapping": None,
         "violations": violations,
         "reason": reason,
+        "hierarchy_separator_normalised": False,
     }
     block.update(details)
     return block
@@ -272,11 +271,12 @@ def _analyze(
     yosys_binary: str,
     run_yosys: Callable[..., Any],
     budget: Budget,
+    elaborated_path: str | None,
 ) -> _Outcome:
     """Run the analysis script and map the registers:
     ``("planned", plan, elapsed)`` or ``(status, reason, elapsed)``. The
-    design JSON load and the register map are charged against ``budget``
-    as they end."""
+    design JSON load and a failed register map are charged against
+    ``budget`` as they end; :func:`_prove` charges an established one."""
 
     script = os.path.join(output_dir, ANALYSIS_SCRIPT)
     try:
@@ -286,6 +286,7 @@ def _analyze(
             gate=gate,
             port_map=port_map,
             json_path=os.path.join(output_dir, ANALYSIS_JSON),
+            elaborated_path=elaborated_path,
         )
     except OSError as exc:
         return "inconclusive", f"could not write the analysis script ({exc})", 0.0
@@ -310,11 +311,9 @@ def _analyze(
     if problem:
         return "inconclusive", problem, budget.elapsed
     mapped = plan(document)
-    expired = budget.spent("mapping the registers")
     if isinstance(mapped, str):
+        budget.spent("mapping the registers")
         return "unsupported", mapped, budget.elapsed
-    if expired:
-        return "inconclusive", expired, budget.elapsed
     return "planned", mapped, budget.elapsed
 
 
@@ -365,9 +364,13 @@ def _prove(
     comparison list is ``unsupported`` before any proof artifact is written.
     Building and writing the circuit are charged against ``budget``, and the
     proof run gets only what is left: with none left it does not start.
-    Never raises: every failure is an outcome to fall back from."""
+    Never raises: every failure is an outcome to fall back from. The proven
+    message names the separator normalisation when it mapped (issue #11218)."""
 
-    gold, gate, pairs = mapped
+    gold, gate, pairs, normalised = mapped
+    expired = budget.spent("mapping the registers")
+    if expired:
+        return _fallback("inconclusive", expired, budget.elapsed, paths)
     miter, comparisons = build_miter(gold, gate, pairs)
     expired = budget.spent("building the comparison circuit")
     if not comparisons:
@@ -425,9 +428,10 @@ def _prove(
     details = _details(pairs, _compared_counts(comparisons))
     if status == "equivalent":
         compared = details["compared"]
+        names = "stable RTL names" + (" with '/' read as '.'" if normalised else "")
         message = (
             f"register-transition correspondence proof succeeded: {len(pairs)} "
-            "register pair(s) mapped one-to-one by stable RTL names; all "
+            f"register pair(s) mapped one-to-one by {names}; all "
             f"{compared['output_bits']} primary output bit(s) and "
             f"{compared['register_input_bits']} flip-flop input bit(s) proven "
             "equal for every state and input"
@@ -451,6 +455,7 @@ def run_transition_check(
     timeout_s: float,
     yosys_binary: str,
     run_yosys: Callable[..., Any] = _run_yosys_subprocess,
+    elaborated_path: str | None = None,
 ) -> TransitionOutcome:
     """Run the register-transition correspondence proof for one pair; never
     raises, since every failure is an outcome the caller falls back from.
@@ -460,7 +465,8 @@ def run_transition_check(
     and write -- is charged against it too, so a large design ends
     ``inconclusive`` with a report instead of running past the budget. The
     budget is checked between phases, so one uninterruptible phase can
-    overshoot it."""
+    overshoot it. Once a map is established, its block records whether it
+    came from separator normalisation (issue #11218)."""
 
     paths: dict[str, str | None] = {
         "miter_path": None,
@@ -477,10 +483,11 @@ def run_transition_check(
         yosys_binary=yosys_binary,
         run_yosys=run_yosys,
         budget=budget,
+        elaborated_path=elaborated_path,
     )
     if isinstance(mapped, str):
         return _fallback(status, mapped, elapsed, paths)
-    return _prove(
+    outcome = _prove(
         mapped,
         output_dir=output_dir,
         yosys_binary=yosys_binary,
@@ -488,3 +495,5 @@ def run_transition_check(
         budget=budget,
         paths=paths,
     )
+    outcome.block["hierarchy_separator_normalised"] = mapped.separator_normalised
+    return outcome
