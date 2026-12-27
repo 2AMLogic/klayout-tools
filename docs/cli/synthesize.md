@@ -206,13 +206,17 @@ the files still exist; see "Artifacts written to `.klt/synthesize/<run_id>/`"
 below for when that happens and how to locate them from `run_id`.
 
 The generated script is the Yosys survey's own verified pass sequence, with
-the `abc` line carrying the constraint/exclusion flags described below:
+the `abc` line carrying the constraint/exclusion flags described below and
+one `proc`/`setattr` pair carrying `(* keep *)` from a register to its flop
+(see [Fan-out control](#fan-out-control-replicated-drivers-keep_hierarchy)):
 
 ```
 read_verilog <source-1>        # `read_verilog -sv` for .sv/.svh sources
 read_verilog <source-2>
 ...
 hierarchy -check -top <hdl_toplevel>
+proc
+setattr -set keep 1 w:* a:keep %i %ci1:+[Q] c:* %i
 synth -top <hdl_toplevel>
 dfflibmap -liberty <liberty path>
 tee -q -o <abc log path> abc -liberty <liberty path> -constr <constr path> [-D <picoseconds>] [-dont_use <glob> ...]
@@ -376,7 +380,10 @@ a stable, caller-chosen path (an absolute path outside the repo reports
 or must be an empty directory; a non-empty one is an error and nothing in it is
 overwritten. `outputs.dir` together with `run_id` is an error, unknown keys
 inside `outputs` are rejected, and the response `run_id` is the directory's
-basename. Requests without `outputs` behave exactly as above.
+basename. Requests without `outputs` behave exactly as above. The other
+`outputs` key is `elaborated_design` (boolean, default `false`), which opts
+into the pre-mapping design described under
+[`elaborated_design`](#elaborated_design-the-design-before-mapping).
 
 This stable path is the recommended way to wire a committed
 `klt place-and-route` pair: that command's `netlist` request field can name
@@ -425,10 +432,14 @@ and `run_id` still identifies the retained directory next to that request.
 | `<top>_memory_evidence.ys` / `.log` | The side memory-evidence script (`memory_mapping.script_path`) and its captured log (issue #2745). Never the production script; see "`memory_mapping`" below. **Commit-safe** when its sources and `outputs.dir` sit inside the repo: those paths are written repo-relative (anything outside the repo stays absolute). |
 | `<top>_blackboxes.txt` | The evidence script's `select -list =A:blackbox =A:whitebox` output, read for `blackbox_modules`. |
 | `<top>_memory_elaborated.json` / `<top>_memory_pre_lowering.json` | The evidence script's two `stat -json` captures — the `elaborated` and `pre_lowering` stages `memory_mapping` is derived from. |
+| `<top>_elaborated.json` | The design as elaborated, before any mapping — Yosys `write_json` after `hierarchy -check -top` and `proc` (`elaborated_design_path`). Present only when the request sets `outputs.elaborated_design`; see "[`elaborated_design`](#elaborated_design-the-design-before-mapping)". |
+| `<top>_elaborated.ys` / `.run.ys` / `.log` | The elaborated side invocation's script (`elaborated_design_script_path`), its rehydrated runnable sibling and captured log (`<top>_elaborated.run.log`; `<top>_elaborated.log` when no rehydrated sibling was needed). The `.ys` is **commit-safe** like `synth_<top>.ys`. Present only with `outputs.elaborated_design`. |
 
 ### ABC mapping effort
 
 Use the optional top-level `synthesis` object to select ABC mapping effort and a wall-clock budget.
+The same object carries [`memory_nordff`](#keeping-registers-out-of-memory-read-ports-synthesismemory_nordff),
+which is independent of the settings below.
 
 | Request | Generic mapping | Standard-cell mapping |
 | --- | --- | --- |
@@ -618,6 +629,36 @@ has `match: false` because the report has no mapped netlist hash. A full `--reru
 compares the outcome, reason, stage and cell counts across run directories.
 The budget and output paths are bookkeeping. Host load can let an identical
 request finish mapping on a later run, which produces genuine outcome drift.
+
+### Keeping registers out of memory read ports (`synthesis.memory_nordff`)
+
+Yosys `synth` can turn a large `case` table into a ROM, then merge the
+register that addresses it into the ROM's read port. The netlist then holds a
+different set of flip-flops from the RTL: a 4-bit address register in front of
+an 8-bit table can come out as 10 flip-flops. `klt equiv`'s
+[`yosys-sequential`](equiv.md#register-transition-check-issue-8185) engine
+pairs registers one to one by name, so its register-transition check reports
+`unsupported: incomplete register map` for such a netlist.
+
+```json
+{"synthesis": {"memory_nordff": true}}
+```
+
+`memory_nordff` is a boolean, `false` when omitted. `true` adds Yosys's
+`synth -nordff` flag, which stops flip-flops being merged into memory read
+ports. ROM inference itself still happens.
+
+- It applies to **every** memory read port, RAM as well as ROM, so it can
+  change `area_um2`, `instance_count` and timing. Leave it off unless a flow
+  needs register correspondence with the RTL.
+- Every pass that runs `synth` carries it: the mapping script, the
+  `synth -noabc` stage of an
+  [`abc_timeout_s`](#generic-abc-timeout-and-pre-abc-checkpoint) run,
+  arithmetic and declaration-order trials, and the memory-evidence script.
+  It combines with `abc_fast` or `abc_script`.
+- The report's `synthesis` block records `"memory_nordff": true`. The key is
+  absent when the option is off, and so is the flag in the generated script.
+- It does not stop FSM re-encoding, which also changes the register set.
 
 ### ABC constraints, delay target, and cell exclusions
 
@@ -1911,15 +1952,18 @@ separately if it turns out to matter for evidence-record committing.
 | --- | --- | --- |
 | `schema` | string | Request contract identifier + major version. Not validated — user-authored input, never emitted by this tool. |
 | `engine` | string | `"yosys"` (default; only value implemented). |
-| `sources` | array\<string\> | RTL source file paths (`read_verilog` inputs), resolved relative to the request file's own directory. `~` and `$VAR` are expanded. An unset `$VAR` is exit 1 naming the variable. Required, non-empty. Sources with a `.sv` or `.svh` extension (case-insensitive) are read with `read_verilog -sv` so ordinary SystemVerilog (`logic`, `always_ff`) parses; every other extension keeps plain `read_verilog` (Verilog-2005). Supported subset: whatever Yosys's native `-sv` front end parses (known good: `logic`, `always_ff`, per #3797). Known unsupported: unpacked-array module ports (`input logic [31:0] a_i[2]`) -- the failure keeps the raw Yosys `ERROR:` line and appends a hint naming the construct class (message text only, no new JSON fields, issue #4181); workaround: set `sv_frontend` to `"sv2v"` (below), or rewrite as a packed/flattened port. Other constructs beyond the front end surface as a raw Yosys error. The same rule applies in the arithmetic probe, the memory evidence pass and the `--verify-equivalence` gold side (issue #3797). |
-| `sv_frontend` | string \| omitted | SystemVerilog front end (issue #4198): `"yosys"` (default; unchanged behavior, including the #4181 hint on a native-front-end failure) or `"sv2v"`. With `"sv2v"` all `sources` (`.v`/`.sv`, `.svh` as include directories) are converted **once** by a single `sv2v` invocation (resolved from `PATH`) into `<top>_sv2v.v` in the run directory, and that Verilog-2005 file is what the main synthesis script, the arithmetic probe, the memory evidence pass and the `--verify-equivalence` gold side all read, so every number describes one elaboration; `parameters` overrides apply after conversion, and `defines` are passed to `sv2v` itself as `--define=NAME[=VALUE]` (sorted by name) because `sv2v` preprocesses the sources during conversion. `provenance.input.content_hash` still hashes the original `sources`. The route is recorded as `provenance.sv_frontend` = `{"route": "sv2v", "sv2v_version": "<sv2v --version first line>"}` (additive; the field is absent for the default route). A missing `sv2v`, a failed conversion or any other value is a structured error -- never a silent fallback to the native front end. `sv2v` is not provisioned by `klt`; the [project installer](../../scripts/install-sv2v.sh) pins the Linux release to 0.0.13 and checks its SHA-256. |
+| `sources` | array\<string\> | RTL source file paths (`read_verilog` inputs), resolved relative to the request file's own directory. `~` and `$VAR` are expanded. An unset `$VAR` is exit 1 naming the variable. Required, non-empty. Sources with a `.sv` or `.svh` extension (case-insensitive) are read with `read_verilog -sv` so ordinary SystemVerilog (`logic`, `always_ff`) parses; every other extension keeps plain `read_verilog` (Verilog-2005). Supported subset: whatever Yosys's native `-sv` front end parses (known good: `logic`, `always_ff`, per #3797). Known unsupported: unpacked-array module ports (`input logic [31:0] a_i[2]`) -- the failure keeps the raw Yosys `ERROR:` line and appends a hint naming the construct class (message text only, no new JSON fields, issue #4181); workaround: set `sv_frontend` to `"sv2v"` (below), or rewrite as a packed/flattened port. Other constructs beyond the front end surface as a raw Yosys error. The same rule applies in the arithmetic probe, the memory evidence pass, the elaborated-design side invocation and the `--verify-equivalence` gold side (issue #3797). |
+| `sv_frontend` | string \| omitted | SystemVerilog front end (issue #4198): `"yosys"` (default; unchanged behavior, including the #4181 hint on a native-front-end failure) or `"sv2v"`. With `"sv2v"` all `sources` (`.v`/`.sv`, `.svh` as include directories) are converted **once** by a single `sv2v` invocation (resolved from `PATH`) into `<top>_sv2v.v` in the run directory, and that Verilog-2005 file is what the main synthesis script, the arithmetic probe, the memory evidence pass, the elaborated-design side invocation and the `--verify-equivalence` gold side all read, so every number describes one elaboration; `parameters` overrides apply after conversion, and `defines` are passed to `sv2v` itself as `--define=NAME[=VALUE]` (sorted by name) because `sv2v` preprocesses the sources during conversion. `provenance.input.content_hash` still hashes the original `sources`. The route is recorded as `provenance.sv_frontend` = `{"route": "sv2v", "sv2v_version": "<sv2v --version first line>"}` (additive; the field is absent for the default route). A missing `sv2v`, a failed conversion or any other value is a structured error -- never a silent fallback to the native front end. `sv2v` is not provisioned by `klt`; the [project installer](../../scripts/install-sv2v.sh) pins the Linux release to 0.0.13 and checks its SHA-256. |
 | `hdl_toplevel` | string | The design's top module name. Required; must not contain path separators. |
-| `parameters` | object \| omitted | Top-level Verilog `parameter` overrides, `name -> value` (issue #3466), applied with Yosys `chparam -set` after the `read_verilog` lines and before `hierarchy`, so one committed RTL file can be synthesised at several parameterisations without per-point source rewrites. Keys must be Verilog identifiers; values must be integers or plain strings (booleans, floats, and strings containing quotes, backslashes, `;`, `#` or control characters are rejected — values land in a generated `.ys` script). A name the top module does not declare fails the run (`yosys synthesis failed: … Can't find object for defparam`). Unqualified keys target `hdl_toplevel`. A module-qualified key `module.PARAM` (issue #4698) overrides a parameter of another module (e.g. `"sub.INIT_FILE": "init.hex"` for a sub-module `$readmemh(INIT_FILE)`): when any key is qualified every RTL source is read with `read_verilog -defer`, so the override lands before the sub-module is elaborated, and each target module is checked to exist (`select -assert-any`) so an unknown module fails the run with `Assertion failed: selection is empty: $abstract\<module>`. Only one qualification level is accepted (`module.PARAM`); top-only requests keep their script unchanged. The same override is applied to every pass that re-elaborates the sources (arithmetic probe and trial runs, the memory-mapping evidence pass, and the `--verify-equivalence` gold side), so all reported numbers describe one elaboration. Echoed as the response's `parameters` and `provenance.parameters`. |
-| `defines` | object \| omitted | Verilog preprocessor defines, `name -> string \| null` (issue #4196): each is passed as `read_verilog -D NAME[=VALUE]` (`null` = bare `-D NAME`) on every `read_verilog` of the RTL sources, in sorted-name order, so a source that selects a variant with `` `ifdef `` can be synthesised in that variant. Keys must be Verilog identifiers; values may use only letters, digits and `_ . , : / + - = @ %` (quotes, backslashes, whitespace, `;`, `#` and control characters are rejected — values land in a generated `.ys` script). Applied to every pass that re-elaborates the sources (arithmetic probe and trial runs, the memory-mapping evidence pass, and the `--verify-equivalence` gold side via `gold.defines`). Echoed as the response's `defines` and `provenance.defines`. Recorded separately from `provenance.input.content_hash`, so existing committed reports keep their hash. |
+| `parameters` | object \| omitted | Top-level Verilog `parameter` overrides, `name -> value` (issue #3466), applied with Yosys `chparam -set` after the `read_verilog` lines and before `hierarchy`, so one committed RTL file can be synthesised at several parameterisations without per-point source rewrites. Keys must be Verilog identifiers; values must be integers or plain strings (booleans, floats, and strings containing quotes, backslashes, `;`, `#` or control characters are rejected — values land in a generated `.ys` script). A name the top module does not declare fails the run (`yosys synthesis failed: … Can't find object for defparam`). Unqualified keys target `hdl_toplevel`. A module-qualified key `module.PARAM` (issue #4698) overrides a parameter of another module (e.g. `"sub.INIT_FILE": "init.hex"` for a sub-module `$readmemh(INIT_FILE)`): when any key is qualified every RTL source is read with `read_verilog -defer`, so the override lands before the sub-module is elaborated, and each target module is checked to exist (`select -assert-any`) so an unknown module fails the run with `Assertion failed: selection is empty: $abstract\<module>`. Only one qualification level is accepted (`module.PARAM`); top-only requests keep their script unchanged. The same override is applied to every pass that re-elaborates the sources (arithmetic probe and trial runs, the memory-mapping evidence pass, the elaborated-design side invocation, and the `--verify-equivalence` gold side), so all reported numbers describe one elaboration. Echoed as the response's `parameters` and `provenance.parameters`. |
+| `defines` | object \| omitted | Verilog preprocessor defines, `name -> string \| null` (issue #4196): each is passed as `read_verilog -D NAME[=VALUE]` (`null` = bare `-D NAME`) on every `read_verilog` of the RTL sources, in sorted-name order, so a source that selects a variant with `` `ifdef `` can be synthesised in that variant. Keys must be Verilog identifiers; values may use only letters, digits and `_ . , : / + - = @ %` (quotes, backslashes, whitespace, `;`, `#` and control characters are rejected — values land in a generated `.ys` script). Applied to every pass that re-elaborates the sources (arithmetic probe and trial runs, the memory-mapping evidence pass, the elaborated-design side invocation, and the `--verify-equivalence` gold side via `gold.defines`). Echoed as the response's `defines` and `provenance.defines`. Recorded separately from `provenance.input.content_hash`, so existing committed reports keep their hash. |
 | `synthesis.abc_timeout_s` | number \| omitted | Wall-clock budget for the generic ABC stage. See [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-abc-checkpoint). |
+| `synthesis.memory_nordff` | boolean \| omitted | Keep flip-flops out of memory and ROM read ports (`synth -nordff`). Default `false`. See [Keeping registers out of memory read ports](#keeping-registers-out-of-memory-read-ports-synthesismemory_nordff). |
 | `preplacement_repair` | object \| omitted | Requires boolean `enabled` and accepts an optional positive integer `max_fanout` and an optional boolean `structural_fallback` (default `false`, see [the structural fallback](#structural-fallback-for-an-inconclusive-proof)). Omission and `{"enabled": false}` both leave the stage out of the response. See [Pre-placement electrical repair](#pre-placement-electrical-repair). |
 | `yosys_timeout_s` | number \| omitted | Wall-clock budget, in seconds, for each `yosys -s` invocation, including synthesis, trials and evidence passes. The generic ABC stage uses `synthesis.abc_timeout_s` when set. Finite, `> 0` and `<= 3600`; a bool, string, `NaN`, `inf`, non-positive or over-cap value is a structured error naming the field and the cap. Default `300` when omitted. A run that exceeds it fails with `yosys did not complete within <N>s` (an error, exit 1, not a verdict). With `arithmetic: auto` the budget is paid **per trial** (10+ runs), so a raised value multiplies the worst-case wall time. The `help abc` capability probe keeps the default. The request field is the **lowest-precedence** source: `--yosys-timeout-s` and the `KLT_YOSYS_TIMEOUT_S` environment variable override it — see "Yosys budget overrides" below. |
 | `run_id` | string \| omitted | Optional safe identifier for an exclusively created invocation directory; see "Artifacts". Omit to allocate a new ID automatically. Reusing an existing ID fails. |
+| `outputs.dir` | string \| omitted | Names the run directory; see "Artifacts" above. |
+| `outputs.elaborated_design` | boolean \| omitted | Asks the run to also write the design as elaborated, before any mapping (issue #11250): `true` writes `<top>_elaborated.json` next to the netlist and adds `elaborated_design_path`, `elaborated_design_sha256` and `elaborated_design_script_path` to the response. Omitted or `false` adds no file, no field and no extra Yosys invocation. Any other value (`"yes"`, `1`, `null`) is an error naming the field, raised before any engine runs. See "[`elaborated_design`](#elaborated_design-the-design-before-mapping)". |
 | `pdk.cell_library` | string | Standard-cell library name. Required. |
 | `pdk.corner` | string \| omitted | Liberty corner selector; defaults to the nominal corner when omitted. |
 | `macros` | array\<object\> \| omitted | Hard-macro declarations (issue #2635) — pre-characterized blocks this design instantiates but carries no RTL for. See "Hard macros" below for the shared shape and per-verb behaviour. `[]`/omitted (the default) leaves every pre-#2635 request byte-identical. |
@@ -2161,6 +2205,9 @@ see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-ab
 | `netlist_sha256_banner_normalised` | string | Lowercase 64-character SHA-256 of the same final bytes as `netlist_sha256` with one leading line omitted: the file's first line, and only it, when it consists entirely of a single `/* Generated by Yosys … */` comment starting at byte zero (the banner `write_verilog` writes, which names the compiler that built the Yosys binary). The omitted line's LF or CRLF terminator goes with it; every remaining byte — blank lines, other comments, all line endings — is hashed verbatim. Yosys's banner varies with the build of Yosys itself even at a fixed version and git sha, so two hosts with differently-built binaries record different `netlist_sha256` for byte-identical netlist content while this digest agrees: compare it to tell "the design changed" from "the Yosys build changed". Without a matching first line the digest equals `netlist_sha256` (a banner appearing later in the file is ordinary content), and it is computed from the real file even when `netlist_path` is redacted as `external`. The emitted netlist keeps its banner, and `netlist_sha256` remains the exact-file integrity check — a banner-only edit still drifts it, including for reports that predate this field. Additive field (issue #7277); `schema_version` stays 2. |
 | `script_path` | object | The generated `.ys` script, the same `{path, scope}` shape as `netlist_path` — kept as a debuggable artifact. This is the **commit-safe** form: every embedded path is either repo-relative or `$PDK_ROOT`-relative (issue #1870), so `klt env-provenance scan` on it is clean. Because Yosys does not expand environment variables, it is not the file Yosys was run on — see `run_script_path`. With `synthesis.abc_timeout_s` set it is the third (Liberty-mapping) stage only — see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-abc-checkpoint). |
 | `run_script_path` | object | The `.ys` script Yosys was actually handed (issue #1870), same `{path, scope}` shape — the rehydrated `synth_<top>.run.ys` sibling with the real absolute liberty path substituted for `$PDK_ROOT`, or exactly `script_path` when no token was written (a liberty resolving outside the PDK install root). Additive field, no `schema_version` bump. Machine-specific by construction: commit `script_path`, not this. With `synthesis.abc_timeout_s` set it is the runnable form of the third (Liberty-mapping) stage only — see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-abc-checkpoint). |
+| `elaborated_design_path` | object | **Present only when `outputs.elaborated_design` is `true`** (issue #11250) — the design as elaborated, before any mapping, in the same `{path, scope}` shape as `netlist_path`: `<top>_elaborated.json` in the run directory, next to the netlist. Yosys `write_json` output, verbatim. See "[`elaborated_design`](#elaborated_design-the-design-before-mapping)". Additive field; no `schema_version` bump. |
+| `elaborated_design_sha256` | string | Lowercase 64-character SHA-256 of the exact bytes of the file `elaborated_design_path` refers to (issue #11250). A function of the sources, `defines`, `parameters`, library cells and macro declarations, of their locations relative to the repository, and of the **Yosys build** — never of the checkout, the host or the `run_id`, for sources inside the repository. See "Reproducibility" below. Additive field; no `schema_version` bump. |
+| `elaborated_design_script_path` | object | The side invocation's script `<top>_elaborated.ys` (issue #11250), the same `{path, scope}` shape as `script_path`, and like it the **commit-safe** form: the rehydrated `<top>_elaborated.run.ys` sibling is what Yosys ran when the liberty was written as `$PDK_ROOT/…`. Additive field; no `schema_version` bump. |
 | `provenance` | object | The shared envelope block (`docs/json-contract.md`). `deck` names the resolved liberty file (`<cell_library>__<corner>`); `pdk` is `find_pdk()`'s resolved triple; `input` is the pre-execution content hash of declared `sources` (a combined, order-independent hash when more than one source file is given), with `input.role: "source"` (issue #2027 — RTL source, not a layout stream or a netlist); mutation of declared inputs before return is an error. Transitive includes are not snapshotted. |
 | `equivalence` | object \| null | `null` unless `--verify-equivalence` was given. When given and the gate passed: `{status: "equivalent", engine, engine_version, timeout_s, elapsed_s, artifacts}` — `artifacts` is `klt equiv`'s own `{script_path, netlist_path, log_path}` (see [`docs/cli/equiv.md`](equiv.md)). A non-equivalent or inconclusive verdict never reaches this field — it is a `SynthesizeError` instead (see "Equivalence gate" above). |
 | `restructuring` | object \| null | `null` unless `--restructure-timing` was given: `{target_period_ns, max_iterations, initial_worst_path_delay_ns, final_worst_path_delay_ns, converged, iterations_used, gave_up_reason, resizes_applied, restructured_netlist_path, equivalence}` — see "Timing-driven restructuring" above for the full field-by-field description, including the `restructured_netlist_path` netlist-handoff contract for #700 (`klt par`). |
@@ -2221,11 +2268,43 @@ it does not gate netlist production.
 To cap fan-out by duplicating a driver (a flop or gate) in RTL, the copies
 must survive synthesis. The generated script runs `synth -top` without
 `flatten`, then `dfflibmap` and `abc`, and Yosys's `opt_merge` folds
-identical drivers back into one unless they sit in separate modules.
+identical drivers back into one.
 
-- **Does not work:** `(* keep *)` on the registers or wires. Two flops with
-  the same `d` still map to **one** flop.
-- **Works:** put the driver and its loads in a small slice module marked
+- **Registers: mark every copy `(* keep *)`.** Two registers with the same
+  `d` map to two flops, each driving its own loads
+  ([#10908](https://github.com/2AMLogic/klayout-tools/issues/10908)):
+
+  ```verilog
+  (* keep *) reg q0;
+  (* keep *) reg q1;
+  always @(posedge clk) begin q0 <= d; q1 <= d; end
+  assign y = {a[7:4] & {4{q1}}, a[3:0] & {4{q0}}};
+  ```
+
+  `(* keep *)` on a Verilog `reg` lands on its wire, and `proc` gives the
+  flop it creates a `src` attribute only, so the wire's attribute never
+  reached `opt_merge` and both flops folded into one. The generated script
+  therefore runs `proc` itself and copies the attribute onto the flop:
+
+  ```
+  proc
+  setattr -set keep 1 w:* a:keep %i %ci1:+[Q] c:* %i
+  ```
+
+  - **Every copy must be marked.** `keep` protects only the flop that
+    carries it. An unmarked duplicate still folds into a marked one, and
+    the pair maps to **one** flop.
+  - **Mark the register, not a wire that carries its value.** The
+    `setattr` selects the `Q`-ported cell wired to a `keep` wire and stops
+    one step out, so `(* keep *) wire w; assign w = q;` keeps the net `w`
+    and leaves `q`'s flop alone. A `keep` on a module or on an instance
+    marks no flop.
+  - Every register style `proc` emits is covered, clock enable and
+    synchronous or asynchronous reset included, and so is an inferred
+    latch.
+- **Any driver, combinational ones included: `(* keep_hierarchy *)`.**
+  `(* keep *)` on a wire does not stop `opt_merge` folding the gate that
+  drives it. Put the driver and its loads in a small slice module marked
   `(* keep_hierarchy *)` and instantiate it once per copy. Each instance
   keeps its own driver, and the mapped netlist stays hierarchical:
 
@@ -2238,15 +2317,16 @@ identical drivers back into one unless they sit in separate modules.
   endmodule
   ```
 
-Both cases are pinned by `tests/test_synthesize_fanout_keep.py`, which runs
+Both routes are pinned by `tests/test_synthesize_fanout_keep.py`, which runs
 them through `klt synthesize` against sky130 and skips without `yosys` and a
-liberty. There is no request field for this; the RTL attribute is the
-control.
+liberty. The same file reruns a `keep`-free design's script without the
+`proc`/`setattr` pair and gets a byte-identical netlist. There is no request
+field for this; the RTL attribute is the control.
 
 Scope: this covers the `klt synthesize` netlist only. The test checks that
-the mapped netlist keeps one `slice` instance per copy. It does not trace
-the netlist through later P&R steps, so a flatten there could still merge
-the copies; that is out of scope here.
+the mapped netlist keeps one `slice` instance per copy, and one flop per
+marked register. It does not trace the netlist through later P&R steps, so
+a flatten there could still merge the copies; that is out of scope here.
 
 ## `latch_map`: map inferred latches onto a library cell
 
@@ -2719,6 +2799,102 @@ accounting belong to #2635.
   fixtures in `tests/test_synthesize_memory.py`. A Yosys build that lowered
   memories before `fine` would report them as `optimized_away`. Re-run those
   fixtures when changing the pinned Yosys.
+
+## `elaborated_design`: the design before mapping
+
+A structural rule often has to be checked twice: on the elaborated design,
+before technology mapping (which word-level operator cells exist), and on the
+mapped netlist. `netlist_path` is the second. `outputs.elaborated_design`
+(issue #11250) asks the same run for the first, so it comes from the sources,
+`defines` and `parameters` the request used, not from a hand-written `yosys`
+script that can drift from them:
+
+```json
+{ "outputs": { "elaborated_design": true } }
+```
+
+**What it is.** After the production run has succeeded, one more Yosys
+invocation, `<top>_elaborated.ys`, repeats the production script's front end
+and stops:
+
+```
+read_liberty -lib <liberty>            # as synth_<top>.ys writes it
+read_verilog … <each source>           # the same -sv / -defer / -D flags
+read_liberty -lib | read_verilog -lib <each declared macro's blackbox>
+chparam …                              # the request's `parameters`
+hierarchy -check -top <top>
+proc
+write_json <top>_elaborated.json
+```
+
+No `techmap`, `synth`, `abc`, arithmetic substitution or `latch_map` runs, so
+word-level cells such as `$add` are present and the module hierarchy is not
+flattened: a two-module design elaborates to its top module and, under a
+generated name, the specialised copy of its submodule
+(`$paramod\adder\WIDTH=…` for a parameterised `adder`). The file is what
+Yosys's `write_json` writes, verbatim: modules with their `ports`, `cells`,
+`netnames` and attributes, each object carrying the `src` location it came
+from. Two properties matter to a rule that walks it:
+
+- `hierarchy` keeps the library cells `read_liberty -lib` declared, even the
+  ones the design never instantiates, so `modules` also holds one empty
+  module with a `blackbox` attribute per cell of the standard-cell library. A
+  rule over the design skips every module carrying that attribute; an
+  instantiated hard macro or library cell is such a module too, which is
+  what makes it recognisable.
+- `creator` names the Yosys build, so **`elaborated_design_sha256` depends
+  on the Yosys build**: the same design on another build hashes differently,
+  as `netlist_sha256` does. Compare hashes across runs of one build only.
+
+**Reproducibility.** Yosys records the spelling of each path it is given in
+`src` attributes and in auto-generated cell names (`$add$rtl/adder.v:6$4`),
+so the side script names every input the way the production script does —
+repo-relative inside the repository, absolute outside it — and runs from the
+repository root, as the production run does. With sources inside the
+repository the file therefore contains no absolute host path, and two
+checkouts of the same tree give the same `elaborated_design_sha256` on the
+same Yosys build with a defaulted `run_id`.
+
+Files this run *generates into the run directory* are the one exception. An
+`sv2v` conversion (`<top>_sv2v.v`) or a blackbox stub derived from a LEF
+(`<cell>_blackbox.v`) has a path carrying the `run_id`, which would put the
+run into the hash. Whenever the design has such an input the side invocation
+runs from the run directory instead, naming those files bare
+(`top_sv2v.v:12.5-12.9`, resolvable next to the JSON itself) and every other
+in-repository path relative to it (`../../../rtl/top.v`); the same rule
+applies to `elaborated_design_script_path`'s own paths, so that script runs
+from the directory it names files relative to — the repository root, or the
+run directory. The hash stays a function of the inputs.
+
+What the hash still follows, beyond the inputs and the build: the source
+locations *relative to the repository root* (`src` is `rtl/top.v`, so moving
+a file within the repository changes it), and the liberty and macro files'
+content, unused library cells included. A source outside the repository
+keeps its absolute path in `src`, so such a design's hash follows its
+location.
+
+**Failure behaviour.** The field asks for a file, so a run that cannot
+produce it fails: a Yosys error or timeout in the side invocation, or a
+missing, unreadable or module-less `<top>_elaborated.json`, is the usual
+error envelope (exit `1`) — never a `status: "ok"` report without the
+artifact. The production artifacts of that run are retained. The three
+fields are absent from the exit-4 `abc_timeout` response, whose run stopped
+before this stage. With the field absent or `false` there is no extra
+invocation, and `netlist_path`, `script_path`, `netlist_sha256` and every
+other field are what they were. In `--format text` the design prints as one
+`elaborated_design_path:` line.
+
+**Verification.** `--rerun` replays the side invocation too and compares
+`elaborated_design_sha256`, so it verifies that the design reproduces;
+`elaborated_design_path` and `elaborated_design_script_path` are dropped
+from that diff as run-scoped bookkeeping. One caveat follows from the
+run-directory rule above: `--rerun` always writes to
+`.klt/synthesize/run-<uuid>/`, so a committed run that used `outputs.dir` at
+another depth *and* has a generated input names its other in-repository files
+relative to that other directory, and such a pair reports `drifted` on
+`elaborated_design_sha256` alone. Cheap `--check` does not re-hash the file.
+Checking a structural rule against the file is out of scope here: it is an
+input to whatever checker the design repo runs.
 
 ## `modules`: per-module area and cell counts
 
@@ -3193,9 +3369,10 @@ the same relative path sort order reproduce it. The embedded `fresh` report
 carries the current digest. An edited, added or removed source still reports
 drift, as does a change in any other verdict-bearing field.
 
-The `synthesis` check compares the fast flag, reduced passes and custom script
-SHA-256. A legacy report with no block uses default mapping. A malformed block
-or a change in mapping effort or script content reports `drifted`. Full
+The `synthesis` check compares the fast flag, reduced passes, custom script
+SHA-256 and `memory_nordff`. A legacy report with no block uses default mapping.
+A malformed block or a change in mapping effort, script content or
+`memory_nordff` reports `drifted`. Full
 `--rerun` compares both the original and restructured netlist proof verdicts
 and ignores the elapsed time of each proof.
 
@@ -3261,6 +3438,7 @@ drift on `equivalence.engine`.
 
 Run-scoped bookkeeping is dropped from **both** sides before the diff:
 `run_id`, `netlist_path`, `script_path`, `run_script_path`,
+`elaborated_design_path`, `elaborated_design_script_path`,
 `restructuring.restructured_netlist_path`, `preplacement_repair.repaired_netlist_path`,
 `arithmetic.candidates[].measured.{netlist_path,script_path}`,
 `equivalence.artifacts.*`, and
