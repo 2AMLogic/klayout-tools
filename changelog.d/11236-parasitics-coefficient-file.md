@@ -10,3 +10,6 @@
   deck-less report has `deck: null` and `provenance.deck` pinning the file.
   `klt pex --engine klayout-runset` takes the merged route with the flag, where
   the file's ground and overlap terms attach to the runset devices.
+  A metal level whose coefficient is `None` is now a conductor with unknown
+  sheet resistance in the cut inventory and the resistance graph, which reports
+  `sheet_resistance_unknown` for its nets; no shipped deck has such a level.

@@ -10645,6 +10645,17 @@ top-level `warnings[]`, e.g. `"'gf180mcu' deck's PARASITICS.metals has no R/C
 coefficient for Metal3, Metal4 -- ..."`, so a caller checking only
 `warnings[]` still sees it.
 
+The two kinds of gap differ in geometry, for curated decks and
+`--parasitics-file` alike. An explicit `None` (`null` in a file) level with
+shapes on it is still a conductor (issue #11236): it is a plate for the
+coupling terms, the cuts into it are listed in `cut_landings`, and under
+`--resistance-graph` a net that uses it is `unsupported` with
+`sheet_resistance_unknown`, so `terminals` and `pair_resistance_ohm` are `[]`
+and the legacy scalar is selected. The star still has a leg for every device
+terminal. A level past the end of the tuple is not a conductor to any of these:
+a cut into it is where current leaves the modelled conductor. No shipped deck
+has either kind of gap, and a coefficient file cannot express the second.
+
 ### Curated-coefficient gaps: `overlap_pairs_without_coefficient` (issue #760)
 
 The vertical-overlap coefficient family (`PARASITICS.metal_overlaps`) gets the
