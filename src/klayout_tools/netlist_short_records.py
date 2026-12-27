@@ -293,7 +293,7 @@ def check_no_short_record(
     work_dir: str,
     decks: Iterable[str],
     layer_count: int | None = None,
-    symbol_path: Sequence[str] | None = None,
+    search_path: Sequence[dict[str, str]] | None = None,
 ) -> None:
     """Fail when a drawing or text record that is short of its numbers made
     xschem discard the rest of a later line (issues #10586, #10619).
@@ -310,12 +310,12 @@ def check_no_short_record(
     schematic.
 
     The same reading covers the symbol files the instances load
-    (see :func:`symbols`), found on ``symbol_path``, the directories of
-    xschem's symbol search path in order. There the discarded line is a pin,
-    and the port is missing from the subcircuit and from every instance of
-    it. With ``symbol_path=None``, when klt could not read the search path,
-    no symbol file is read. A symbol that no instance names is not loaded
-    and not read, however short its records.
+    (see :func:`symbols`), found using the reported ``search_path`` entries
+    in order. There the discarded line is a pin, and the port is missing
+    from the subcircuit and from every instance of it. With
+    ``search_path=None``, when klt could not read the search path, no symbol
+    file is read. A symbol that no instance names is not loaded and not read,
+    however short its records.
 
     A record that is short but stops on its own line, such as
     ``T {note} 0 0 0 0 0.4 {}``, costs only that record, and the run passes
@@ -372,7 +372,10 @@ def check_no_short_record(
         )
     # A symbol whose definition a sheet embeds is that definition; its file
     # is not what the run used.
-    for path, data in symbols(loaded - defined, symbol_path):
+    directories = (
+        None if search_path is None else [entry["path"] for entry in search_path]
+    )
+    for path, data in symbols(loaded - defined, directories):
         keep(
             "symbol",
             path,

@@ -10,7 +10,6 @@ xschem on the same fixtures.
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from unittest import mock
 
@@ -19,6 +18,7 @@ import pytest
 from klayout_tools import netlist_schematic_records as schematic_records
 from klayout_tools.netlist import NetlistError
 from klayout_tools.netlist_schematic_records import symbols
+from klayout_tools.netlist_search_path import SEARCH_SOURCE_RC_OR_DEFAULT
 from klayout_tools.netlist_short_records import check_no_short_record
 from test_netlist_short_records import (
     CONTROL,
@@ -68,11 +68,18 @@ def _symbol(tmp_path: Path, record: str, name: str = "foo.sym", place=None) -> s
     return str(path)
 
 
+def _search_path(*directories: Path) -> list[dict[str, str]]:
+    return [
+        {"path": str(directory), "source": SEARCH_SOURCE_RC_OR_DEFAULT}
+        for directory in directories
+    ]
+
+
 def _symbol_gate(schematic: str, tmp_path: Path, stderr: str = SYMBOL_LINE_WARNING):
     """The gate as ``run_netlist`` calls it: the sheet's directory is the
     symbol search path, and no deck names a symbol."""
     check_no_short_record(
-        stderr, schematic, str(tmp_path), [], symbol_path=[str(tmp_path)]
+        stderr, schematic, str(tmp_path), [], search_path=_search_path(tmp_path)
     )
 
 
@@ -126,26 +133,32 @@ def test_a_symbol_is_looked_up_on_the_search_path_in_order(tmp_path):
             schematic,
             str(tmp_path),
             [],
-            symbol_path=[str(first), str(second)],
+            search_path=_search_path(first, second),
         )
 
     (found,) = excinfo.value.details["short_drawing_records"]
     assert found["symbol"] == str(first / "foo.sym")
 
 
-def test_the_working_directory_is_searched_last(tmp_path, monkeypatch):
+@pytest.mark.parametrize("directories", [(), ("elsewhere",)])
+def test_the_working_directory_is_searched_last(tmp_path, monkeypatch, directories):
     """xschem's own fallback after the search path."""
-    elsewhere = tmp_path / "elsewhere"
-    _symbol(tmp_path, CONTROL, place=elsewhere)
+    (tmp_path / "elsewhere").mkdir()
     monkeypatch.chdir(tmp_path)
-    _symbol(tmp_path, LINE)
+    symbol = _symbol(tmp_path, LINE)
     schematic = _schematic(tmp_path, HEADER + f"{X1}\n")
 
     with pytest.raises(NetlistError) as excinfo:
-        _symbol_gate(schematic, tmp_path)
+        check_no_short_record(
+            SYMBOL_LINE_WARNING,
+            schematic,
+            str(tmp_path),
+            [],
+            search_path=_search_path(*(tmp_path / name for name in directories)),
+        )
 
     (found,) = excinfo.value.details["short_drawing_records"]
-    assert found["symbol"] == os.path.join(str(tmp_path), "foo.sym")
+    assert found["symbol"] == symbol
 
 
 def test_without_the_search_path_no_symbol_is_read(tmp_path, monkeypatch):
@@ -244,7 +257,9 @@ def test_a_symbol_record_is_attributed_to_the_symbol_reader_only(tmp_path):
     _symbol(tmp_path, LINE)
     schematic = _schematic(tmp_path, HEADER + f"{X1}\n")
 
-    check_no_short_record(LINE_WARNING, schematic, str(tmp_path), [], [str(tmp_path)])
+    check_no_short_record(
+        LINE_WARNING, schematic, str(tmp_path), [], search_path=_search_path(tmp_path)
+    )
 
 
 def test_a_symbol_used_by_a_subcircuit_sheet_is_read(tmp_path):
@@ -260,7 +275,7 @@ def test_a_symbol_used_by_a_subcircuit_sheet_is_read(tmp_path):
             top,
             str(tmp_path),
             ["block.spice"],
-            symbol_path=[str(tmp_path)],
+            search_path=_search_path(tmp_path),
         )
 
     (found,) = excinfo.value.details["short_drawing_records"]

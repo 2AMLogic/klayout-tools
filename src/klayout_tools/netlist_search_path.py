@@ -1,4 +1,4 @@
-"""Capture xschem's library path around klt's own appends (issue #10845)."""
+"""Validate extra symbol directories, capture xschem's path, and resolve symbols."""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ import os
 from binascii import unhexlify
 from collections.abc import Sequence
 from pathlib import Path
+
+from .netlist_export import NetlistError
 
 # Under the private -o directory, but outside the top-level files that klt
 # considers as candidate netlists. Tcl creates the directory inside its catch.
@@ -27,6 +29,22 @@ _SEARCH_SOURCE_LABELS = {
     SEARCH_SOURCE_WORKING_DIRECTORY: "klt: working directory",
     SEARCH_SOURCE_STOCK_LIBRARY: "klt: stock devices library",
 }
+
+
+def resolve_symbol_path(symbol_path: Sequence[str]) -> list[str]:
+    """Resolve the ``--symbol-path`` directories to absolute real paths."""
+    resolved: list[str] = []
+    for entry in symbol_path:
+        if not os.path.isdir(entry):
+            raise NetlistError(f"--symbol-path is not a directory: {entry}")
+        real = os.path.realpath(entry)
+        if os.pathsep in real:  # xschem would split it into other directories.
+            raise NetlistError(
+                f"--symbol-path cannot contain {os.pathsep!r}, which separates "
+                f"the entries of xschem's search path: {real}"
+            )
+        resolved.append(real)
+    return resolved
 
 
 def report_tcl(mode: str) -> str:
@@ -108,6 +126,7 @@ def symbol_file(reference: str, directories: Sequence[str]) -> str | None:
     """
     if os.path.isabs(reference):
         return reference if os.path.isfile(reference) else None
+    # _launch_xschem inherits klt's working directory.
     for directory in (*directories, os.getcwd()):
         candidate = os.path.abspath(
             os.path.join(os.path.expanduser(directory), reference)
