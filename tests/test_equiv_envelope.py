@@ -25,6 +25,7 @@ from klayout_tools import _paths as paths_module
 from klayout_tools import equiv
 from klayout_tools._digest import content_hash, sha256_file
 from klayout_tools.equiv import EquivError, run_equiv
+from klayout_tools.equiv_aux import ProofInputs
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -460,6 +461,7 @@ def test_single_source_digest_is_the_per_file_content_hash(tmp_path):
     gate = {"sources": []}
 
     report = equiv._build_report(
+        input_hashes=ProofInputs.capture(gold, gate).verified_hashes(),
         engine="yosys",
         engine_version=None,
         yosys_binary="yosys",

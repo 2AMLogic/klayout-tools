@@ -22,6 +22,7 @@ from klayout_tools import equiv_fsm_reset, equiv_seq_stage1
 from klayout_tools._digest import sha256_file
 from klayout_tools.cli import main
 from klayout_tools.equiv import check_equiv_report, run_equiv
+from klayout_tools.equiv_aux import ProofInputs
 from klayout_tools.equiv_fsm_encoding import load_fsm_encoding
 from klayout_tools.equiv_verdict import require_equivalence
 from klayout_tools.equiv_yosys import _run_yosys_subprocess
@@ -263,7 +264,8 @@ def test_reset_check_alone_catches_a_mismatched_reset_code(tmp_path, gate):
     report = run_equiv(request)
     assert report["status"] == "inconclusive"
 
-    side = {"sources": [str(tmp_path / "gold.v")], "top": "top", "liberty": None}
+    gold = {"sources": [str(tmp_path / "gold.v")], "top": "top", "liberty": None}
+    gate_side = {**gold, "sources": [str(tmp_path / "gate.v")]}
     encoding = load_fsm_encoding(str(tmp_path / "map.enc"))
     output_dir = str(tmp_path / ".klt" / "equiv")
     outcome = equiv_fsm_reset.run_reset_check(
@@ -272,8 +274,9 @@ def test_reset_check_alone_catches_a_mismatched_reset_code(tmp_path, gate):
             engine_version=None,
             yosys_binary="yosys",
             sim_backend="iverilog",
-            gold=side,
-            gate={"sources": [str(tmp_path / "gate.v")], "top": "top", "liberty": None},
+            gold=gold,
+            gate=gate_side,
+            inputs=ProofInputs.capture(gold, gate_side, encoding.digest),
             port_map=None,
             timeout_s=60.0,
             induction_depth=4,

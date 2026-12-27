@@ -16,12 +16,16 @@ the ``--check`` body import it.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from ._digest import content_hash_bytes, sha256_file
 from ._report_verify import get_path, hash_check
 from .equiv_coverage import source_hashes_by_side
+from .equiv_errors import EquivError
 from .equiv_fsm_encoding import resolve_fsm_encoding
 
 _AUX_FILE_KEYS = ("liberty", "liberty_fallback", "blackbox_verilog", "blackbox_liberty")
@@ -103,8 +107,7 @@ def _equiv_input_provenance(
 ) -> dict[str, Any]:
     """Every input hash ``provenance.input`` records, read in one go:
     ``content_hash``, its per-file breakdown ``source_hashes`` (issue #11252)
-    and the aux digest. A mapped proof captures them before it elaborates, any
-    other run when it builds the report. Each source is read once, and
+    and the aux digest. Each source is read once, and
     ``content_hash`` is derived from the digests ``source_hashes`` records."""
     by_side = source_hashes_by_side(gold, gate)
     return {
@@ -112,6 +115,70 @@ def _equiv_input_provenance(
         "source_hashes": by_side,
         **_equiv_aux_provenance(gold, gate, fsm_encoding_digest),
     }
+
+
+def _link_states(path: str) -> tuple[int, ...]:
+    """Track links that could be retargeted while the file itself stays intact."""
+    pending = [Path(path)]
+    seen: set[Path] = set()
+    states: list[int] = []
+    while pending:
+        target = pending.pop()
+        for part in (target, *target.parents):
+            if part.is_symlink():
+                link = Path(os.path.realpath(part.parent)) / part.name
+                if link not in seen:
+                    seen.add(link)
+                    stat = link.lstat()
+                    states.extend((stat.st_dev, stat.st_ino, stat.st_ctime_ns))
+                    pending.append(link.parent / link.readlink())
+    return tuple(states)
+
+
+def _file_state(path: str) -> tuple[int, ...]:
+    try:
+        stat = os.stat(path)
+        return (
+            stat.st_dev,
+            stat.st_ino,
+            stat.st_size,
+            stat.st_mtime_ns,
+            stat.st_ctime_ns,
+            *_link_states(path),
+        )
+    except OSError as exc:
+        raise EquivError(f"could not verify equivalence input '{path}': {exc}") from exc
+
+
+@dataclass(frozen=True)
+class ProofInputs:
+    """Input hashes and the files Yosys can still reopen by their original paths."""
+
+    hashes: dict[str, Any]
+    file_states: dict[str, tuple[int, ...]]
+
+    @classmethod
+    def capture(
+        cls,
+        gold: dict[str, Any],
+        gate: dict[str, Any],
+        encoding_digest: str | None = None,
+    ) -> ProofInputs:
+        paths = gold["sources"] + gate["sources"] + _equiv_aux_files(gold, gate)
+        states = {path: _file_state(path) for path in dict.fromkeys(paths)}
+        try:
+            hashes = _equiv_input_provenance(gold, gate, encoding_digest)
+        except OSError as exc:
+            raise EquivError(f"could not hash equivalence inputs: {exc}") from exc
+        return cls(hashes, states)
+
+    def verified_hashes(self) -> dict[str, Any]:
+        # Even a write followed by restoration can have supplied different
+        # bytes to Yosys. A matching final digest alone cannot validate it.
+        for path, before in self.file_states.items():
+            if _file_state(path) != before:
+                raise EquivError(f"equivalence input '{path}' changed during the proof")
+        return self.hashes
 
 
 def _equiv_aux_check(

@@ -45,8 +45,7 @@ from ._digest import sha256_file
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import yosys_signal_name
 from .equiv_seq_ports import (
-    _MODULE_END_RE,
-    _module_body_lines,
+    _module_scope,
     _parse_module_port_decls,
 )
 from .equiv_transition_miter import compared_output_ports
@@ -137,14 +136,8 @@ def output_bits(netlist_path: str) -> dict[str, Any] | None:
     ``gold`` module is absent or cut short (a killed run's partial write), or
     its port declarations cannot be read."""
     try:
-        decls = _parse_module_port_decls(netlist_path, "gold")
-        with open(netlist_path, encoding="utf-8") as handle:
-            text = handle.read()
-    except (EquivError, OSError, ValueError):
-        return None
-    start = re.search(r"^\s*module\s+gold\s*\(", text, re.MULTILINE)
-    rest = text[start.end() :].splitlines() if start else []
-    if not any(_MODULE_END_RE.match(line) for line in rest):
+        decls = _parse_module_port_decls(netlist_path, "gold", require_complete=True)
+    except (EquivError, ValueError):
         return None
     return _ports_block(
         {
@@ -159,7 +152,7 @@ def _net_widths(netlist_path: str) -> dict[str, int]:
     """The declared width of each net of the netlist's ``gold`` module, by
     the name Yosys logs it under; empty when it cannot be read."""
     try:
-        lines = _module_body_lines(netlist_path, "gold")
+        _, lines = _module_scope(netlist_path, "gold", require_complete=True)
     except (EquivError, ValueError):
         return {}
     widths = {}

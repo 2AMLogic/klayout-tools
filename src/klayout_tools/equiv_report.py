@@ -39,7 +39,7 @@ from ._report_verify import (
     load_committed_report,
 )
 from ._verilog_params import validate_defines, validate_parameters
-from .equiv_aux import _equiv_aux_check, _equiv_input_hash, _equiv_input_provenance
+from .equiv_aux import _equiv_aux_check, _equiv_input_hash
 from .equiv_coverage import coverage_block
 from .equiv_elaboration import check_elaboration
 from .equiv_errors import EquivError
@@ -220,8 +220,7 @@ def _build_report(
     resume: dict[str, Any] | None = None,
     induction_depth: int | None = None,
     extra_artifacts: dict[str, str | None] | None = None,
-    fsm_encoding_digest: str | None = None,
-    input_hashes: dict[str, Any] | None = None,
+    input_hashes: dict[str, Any],
     pdk_liberty: _PdkLiberty | None = None,
     stage_coverage: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -230,10 +229,7 @@ def _build_report(
     provenance = build_provenance(**_pdk_provenance_kwargs(pdk_liberty))
     # Issue #2027: `klt equiv`'s inputs are HDL sources (the golden and
     # gate-level designs), never a layout stream -- see
-    # `docs/json-contract.md`'s `provenance.input.role`. A mapped proof
-    # passes the hashes it captured before elaborating (#10176).
-    if input_hashes is None:
-        input_hashes = _equiv_input_provenance(gold, gate, fsm_encoding_digest)
+    # `docs/json-contract.md`'s `provenance.input.role`.
     provenance["input"] = {
         "content_hash": input_hashes["content_hash"],
         "role": INPUT_ROLE_SOURCE,

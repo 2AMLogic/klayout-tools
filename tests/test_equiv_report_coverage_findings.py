@@ -14,13 +14,16 @@ import pytest
 
 from klayout_tools import (
     _provenance,
+    equiv,
     equiv_aux,
     equiv_coverage,
+    equiv_sequential,
     equiv_transition_miter,
 )
 from klayout_tools._digest import content_hash_bytes, sha256_file
 from klayout_tools.equiv import rerun_equiv_report, run_equiv
 from klayout_tools.equiv_rerun import tolerated_absent_paths
+from test_equiv_resume import _commit_record
 
 needs_yosys = pytest.mark.skipif(
     shutil.which("yosys") is None, reason="yosys is not installed on this machine"
@@ -67,6 +70,37 @@ def test_register_behind_an_output_alias_is_compared(tmp_path):
         "gate": 1,
         "compared": 1,
         "names": ["r"],
+    }
+
+
+@needs_yosys
+def test_mux_function_argument_cannot_narrow_the_compared_register(tmp_path):
+    rtl = """\
+module top(input clk, input [3:0] d, input [1:0] sel, output y, output reg z);
+  (* keep *) reg [3:0] state_reg;
+  always @(posedge clk) state_reg <= d;
+  assign y = state_reg[0];
+  always @* case (sel)
+    0: z = d[1];
+    1: z = d[2];
+    2: z = d[3];
+    default: z = 0;
+  endcase
+endmodule
+"""
+    report = run_equiv(
+        _request(
+            tmp_path, rtl.replace("state_reg", "a"), rtl.replace("state_reg", "other")
+        )
+    )
+
+    assert report["status"] == "equivalent"
+    assert report["coverage"]["output_bits"]["count"] == 2
+    assert report["coverage"]["registers"] == {
+        "gold": 1,
+        "gate": 1,
+        "compared": 0,
+        "names": [],
     }
 
 
@@ -147,8 +181,16 @@ def test_unplaceable_register_bits_make_registers_null(log):
         "module gold(",
         "module gold(y);\n  output y;\n",
         "module gold(y);\n  output y;\n\nmodule gate(y);\nendmodul",
+        "module gold(y);\n  output y;\nmodule gate(y);\nendmodule\n",
     ],
-    ids=["empty", "gate-only", "header-cut", "no-endmodule", "cut-in-next"],
+    ids=[
+        "empty",
+        "gate-only",
+        "header-cut",
+        "no-endmodule",
+        "cut-in-next",
+        "next-module-ended",
+    ],
 )
 def test_partial_netlist_gives_no_output_bits(tmp_path, text):
     netlist = tmp_path / "netlist.v"
@@ -182,7 +224,6 @@ def test_transition_proof_supplies_the_outputs_a_cut_netlist_lacks(tmp_path):
 def test_timed_out_stage_one_takes_outputs_from_the_proof(tmp_path, monkeypatch):
     """Stage 1 is killed leaving an empty netlist and a log that already holds
     pairing lines; the transition check runs on real Yosys and proves."""
-    from klayout_tools import equiv_sequential
     from klayout_tools.equiv_yosys import _YosysRunResult
 
     real = equiv_sequential._run_yosys_subprocess
@@ -267,6 +308,90 @@ def test_content_hash_is_derived_from_the_recorded_source_hashes(tmp_path, monke
     combined = content_hash_bytes("".join(sorted(recorded)).encode())
     assert block["content_hash"] == combined
     assert reads == [str(gold), str(gate)]
+
+
+@needs_yosys
+@pytest.mark.parametrize(
+    "engine, driver", [("yosys", equiv), ("yosys-sequential", equiv_sequential)]
+)
+def test_source_replaced_after_yosys_cannot_claim_the_verdict(
+    tmp_path, monkeypatch, engine, driver
+):
+    rtl = "module top(input a, output y); assign y = a; endmodule\n"
+    request = _request(tmp_path, rtl, rtl, engine=engine)
+    replacement = tmp_path / "new.v"
+    replacement.write_text(rtl.replace("= a", "= ~a"))
+    run = driver._run_yosys_subprocess
+
+    def replace_after_proof(*args):
+        result = run(*args)
+        assert result.returncode == 0
+        replacement.replace(tmp_path / "gate.v")
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(driver, "_run_yosys_subprocess", replace_after_proof)
+        with pytest.raises(equiv.EquivError, match=r"gate\.v.*changed during"):
+            run_equiv(request)
+
+    assert run_equiv(request, resume=True)["status"] == "counterexample"
+
+
+@needs_yosys
+def test_source_restored_after_stage_one_cannot_seed_a_checkpoint(
+    tmp_path, monkeypatch
+):
+    rtl = "module top(input a, output y); assign y = a; endmodule\n"
+    request = _request(tmp_path, rtl, rtl.replace("= a", "= ~a"))
+    link = tmp_path / "selected"
+    original = tmp_path / "original"
+    temporary = tmp_path / "temporary"
+    original.mkdir()
+    temporary.mkdir()
+    (tmp_path / "gate.v").rename(original / "rtl.v")
+    (temporary / "rtl.v").write_text(rtl)
+    link.symlink_to(original, target_is_directory=True)
+    (tmp_path / "gate.v").symlink_to(link / "rtl.v")
+    launch = equiv_sequential._run_yosys_subprocess
+
+    def prove_temporary_gate(*args):
+        # Only the symlink changes. Both targets and the final bytes of gate.v
+        # are identical to their state before this call.
+        link.unlink()
+        link.symlink_to(temporary, target_is_directory=True)
+        try:
+            result = launch(*args)
+            assert "Equivalence successfully proven!" in result.stdout
+            return result
+        finally:
+            link.unlink()
+            link.symlink_to(original, target_is_directory=True)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(equiv_sequential, "_run_yosys_subprocess", prove_temporary_gate)
+        with pytest.raises(equiv.EquivError, match=r"gate\.v.*changed during"):
+            run_equiv(request)
+
+    resumed = run_equiv(request, resume=True)
+    assert resumed["resume"]["resumed_stage"] == 0
+    assert resumed["status"] == "counterexample"
+
+
+@needs_yosys
+def test_resume_rechecks_a_proof_from_before_the_input_guard(tmp_path, monkeypatch):
+    rtl = "module top(input a, output y); assign y = a; endmodule\n"
+    request = _request(tmp_path, rtl, rtl.replace("= a", "= ~a"))
+    monkeypatch.setattr(equiv_sequential, "yosys_version", lambda _: "0.67+post")
+    # The reviewed recipe could commit all_proven for these unequal inputs
+    # when the gate was temporarily replaced between fingerprinting and Yosys.
+    _commit_record(
+        tmp_path,
+        fingerprint="94b89a036604656de0c5de082bb21b39361d14f448a322a83d7dcb6ede148970",
+    )
+    resumed = run_equiv(request, resume=True)
+    assert resumed["resume"]["resumed_stage"] == 0
+    assert resumed["status"] == "counterexample"
+    assert any("fingerprint mismatch" in d["message"] for d in resumed["diagnostics"])
 
 
 # --------------------------------------------------------------------------- #

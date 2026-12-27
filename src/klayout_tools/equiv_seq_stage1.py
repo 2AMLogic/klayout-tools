@@ -14,6 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from .equiv_aux import ProofInputs
 from .equiv_coverage import committed_stage1_coverage
 from .equiv_elaboration import paired_design_lines
 from .equiv_errors import EquivError
@@ -254,12 +255,12 @@ class _SequentialReportContext:
     netlist_path: str
     resume: dict[str, Any] | None
     pdk_liberty: _PdkLiberty | None
+    inputs: ProofInputs
     fsm_encoding: FsmEncodingInput | None = None
     encfile: str | None = None
     output_dir: str | None = None
     run_yosys: Callable[..., Any] = _run_yosys_subprocess
     elaborated_path: str | None = None
-    input_hashes: dict[str, Any] | None = None
     stage1_completed: bool = True
 
     def build(
@@ -324,8 +325,7 @@ class _SequentialReportContext:
                 self.netlist_path,
                 transition,
             ),
-            fsm_encoding_digest=self.fsm_encoding.digest if self.fsm_encoding else None,
-            input_hashes=self.input_hashes,
+            input_hashes=self.inputs.verified_hashes(),
         )
         # `transition_check` follows `diagnostics`, the verdict-shaped block
         # it explains, and precedes `coverage`, which describes stage 1's
@@ -380,11 +380,9 @@ def _finish_stage1(
             "request.port_map"
         )
 
-    # Stage 1 reached a classified outcome -- commit it (issue #2280) so a
-    # later `--resume` run of this same request can re-enter from here
-    # instead of re-running the (potentially multi-pass, minutes-long)
-    # induction proof. Atomic write; `partial` forced false; see the
-    # "Resumable runs" module-docstring section.
+    # After an interruption a retry can use this checkpoint before any
+    # report has been built. Verify the pinned inputs before publishing it.
+    report_ctx.inputs.verified_hashes()
     stage1_all_proven = bool(EQUIV_ALL_PROVEN_RE.search(stage1.stdout))
     write_stage_record(
         record_path,

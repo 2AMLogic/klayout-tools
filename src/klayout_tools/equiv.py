@@ -74,7 +74,10 @@ from ._paths import load_request_json, validate_request_shape
 from ._provenance import yosys_version
 from ._yosys_error_messages import yosys_error_message
 from .equiv_artifacts import artifact_workspace
-from .equiv_aux import _equiv_aux_hash  # noqa: F401 -- re-exported: test hook
+from .equiv_aux import (
+    ProofInputs,
+    _equiv_aux_hash,  # noqa: F401 -- re-exported: test hook
+)
 from .equiv_elaboration import _validate_port_map
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import resolve_fsm_encoding
@@ -364,6 +367,7 @@ def _run_combinational(
         sat_timeout_s=int_timeout,
     )
 
+    inputs = ProofInputs.capture(gold, gate)
     run = _run_yosys_subprocess(script_path, effective_timeout_s, yosys_binary)
     _write_yosys_log(log_path, run)
 
@@ -424,6 +428,7 @@ def _run_combinational(
                 status = "inconclusive"
 
     return _build_report(
+        input_hashes=inputs.verified_hashes(),
         resume=resume_block,
         engine=engine,
         engine_version=engine_version,

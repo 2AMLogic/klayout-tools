@@ -14,11 +14,13 @@ and Yosys helpers at their historical import paths.
 from __future__ import annotations
 
 import os
+import time
 from dataclasses import replace
 from typing import Any
 
 from ._provenance import yosys_version
 from .equiv_artifacts import ProofWorkspace
+from .equiv_aux import ProofInputs
 from .equiv_counterexample import (  # noqa: F401  (re-exported)
     _write_sequential_stage2_script,
     run_stage2,
@@ -227,7 +229,11 @@ def _run_sequential(
 
     int_timeout = max(1, round(effective_timeout_s))
     engine_version = yosys_version(yosys_binary)
+    started = time.monotonic()
     report_ctx = _SequentialReportContext(
+        inputs=ProofInputs.capture(
+            gold, gate, fsm_encoding.digest if fsm_encoding else None
+        ),
         engine=engine,
         engine_version=engine_version,
         yosys_binary=yosys_binary,
@@ -248,11 +254,11 @@ def _run_sequential(
         pdk_liberty=pdk_liberty,
     )
     report_ctx, preparation_elapsed, stopped = prepare_mapped_inputs(
-        report_ctx, output_dir
+        report_ctx, output_dir, started
     )
     if stopped is not None:
         return stopped
-    elaboration_hash = (report_ctx.input_hashes or {}).get(ELABORATION_HASH)
+    elaboration_hash = report_ctx.inputs.hashes.get(ELABORATION_HASH)
     fingerprint = stage_fingerprint(
         gold=gold,
         gate=gate,
@@ -264,6 +270,7 @@ def _run_sequential(
         sim_backend=sim_backend,
         fsm_encoding_digest=fsm_encoding.digest if fsm_encoding else None,
         elaboration_hash=elaboration_hash,
+        source_hashes=report_ctx.inputs.hashes["source_hashes"],
     )
 
     stage1_record, resume_diagnostics = load_stage1_for_resume(
