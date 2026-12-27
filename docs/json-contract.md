@@ -194,15 +194,17 @@ found (that is `status: "no_paths"`). See
 `klt sta`'s register-to-register report is another such case (issue
 #10955): the additive request key `constraints.report_reg_to_reg` (a
 boolean, `false` when omitted; an explicit `null` is a request error) and
-the additive response key `reg_to_reg`, of the same `{status, reason, setup, hold}` shape and the same row fields as
-`worst_paths_by_group`, on the single-corner response and on every
-`corners[]` entry. There is no `schema_version` bump. Every request without
-the key, or with it `false`, generates byte-identical Tcl and an unchanged
-response. An older `klt` silently ignores the key the same way, so a missing
-`reg_to_reg` means the query did not run, not that no path was found (that
-is `status: "ok"` with empty lists). Empty lists do not prove that no
-register launches a timed path: paths into a macro with only setup/hold
-arcs, or into a clock gate, are not reported. See
+the additive response key `reg_to_reg`, of the same `{status, reason, setup, hold}`
+shape and the same row fields as `worst_paths_by_group`, on the single-corner
+response and on every `corners[]` entry. There is no `schema_version` bump.
+Omitting the key and setting it to `false` give identical Tcl and timing
+results. The request digest in `provenance.request_sha256` includes the
+explicit `false` (issue #11143). An older `klt` silently ignores the key.
+When the query runs and finds no paths, `reg_to_reg` has `status: "ok"` and
+empty lists. A missing `reg_to_reg` means the query did not run.
+Empty lists do not prove that no register launches a timed path. The report
+excludes paths into a macro with only setup/hold arcs or into a clock gate.
+See
 [`docs/cli/sta.md`](cli/sta.md#register-to-register-paths-constraintsreport_reg_to_reg-issue-10955)'s
 "Register-to-register paths".
 

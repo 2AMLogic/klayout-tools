@@ -19,6 +19,7 @@ import pytest
 
 from helpers.subprocess_fakes import patch_openroad_run
 from klayout_tools import post_route_sta, post_route_sta_reg_to_reg
+from klayout_tools._digest import canonical_json_sha256
 from klayout_tools.cli import main, sta_cmd
 from klayout_tools.post_route_sta import PostRouteStaError, run_sta
 from klayout_tools.post_route_sta_path_groups import _worst_paths_by_group
@@ -302,6 +303,20 @@ def _setup(tmp_path, monkeypatch, stdout: str, **constraints) -> tuple[str, list
     return request_path, scripts
 
 
+def _comparable_report(request_path: str, report: dict) -> dict:
+    """Check the digest of each request (#11143) before comparing the results.
+
+    The digest includes the flag even when it is false. The engine log also
+    varies by invocation.
+    """
+    request = json.loads(Path(request_path).read_text(encoding="utf-8"))
+    provenance = report["provenance"].copy()
+    assert provenance.pop("request_sha256") == canonical_json_sha256(request)
+    comparable = {**report, "provenance": provenance}
+    del comparable["engine_log"]
+    return comparable
+
+
 def test_run_sta_report_reg_to_reg_adds_the_block_and_leaves_the_rest(
     tmp_path, monkeypatch
 ):
@@ -312,8 +327,7 @@ def test_run_sta_report_reg_to_reg_adds_the_block_and_leaves_the_rest(
     report = run_sta(request_path)
 
     assert _BEGIN in scripts[0]
-    assert report["reg_to_reg"] == _EXPECTED
-    # Every other field is the response a request without the field gets.
+    assert report.pop("reg_to_reg") == _EXPECTED
     (tmp_path / "plain").mkdir()
     plain_request = _setup_verilog_success_env(
         tmp_path / "plain", monkeypatch, constraints=_boundary_constraints()
@@ -321,12 +335,13 @@ def test_run_sta_report_reg_to_reg_adds_the_block_and_leaves_the_rest(
     plain = run_sta(plain_request)
 
     assert "reg_to_reg" not in plain
-    for key in report.keys() - {"reg_to_reg", "engine_log"}:
-        assert report[key] == plain[key], key
+    assert _comparable_report(request_path, report) == _comparable_report(
+        plain_request, plain
+    )
 
 
 def test_run_sta_without_report_reg_to_reg_emits_nothing(tmp_path, monkeypatch):
-    """Omitted and `false` are the same request: no query, no block, no key,
+    """Omitted and `false` give the same timing results: no query, no block, no key,
     even when the engine prints one."""
     seen = {}
     for name, extra in (("omitted", {}), ("false", {"report_reg_to_reg": False})):
@@ -339,8 +354,8 @@ def test_run_sta_without_report_reg_to_reg_emits_nothing(tmp_path, monkeypatch):
         script = scripts[0].replace(str(tmp_path / name), "<dir>")
         assert "KLT_STA_REG_TO_REG" not in script and "klt_rr" not in script
         assert "reg_to_reg" not in report
-        del report["engine_log"]
-        seen[name] = (script, json.dumps(report, sort_keys=True))
+        comparable = _comparable_report(request_path, report)
+        seen[name] = (script, json.dumps(comparable, sort_keys=True))
     assert seen["omitted"] == seen["false"]
 
 
