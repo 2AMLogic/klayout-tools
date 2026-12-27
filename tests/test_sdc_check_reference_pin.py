@@ -215,3 +215,20 @@ def test_other_unread_forms_keep_their_reason_and_no_not_compared(tmp_path, line
     out = _drift(tmp_path, _BASE_SDC + line + "\n")
     assert out["unchecked"][0]["reason"] == "unsupported option or argument form"
     assert "not_compared" not in out
+
+
+def test_derived_entry_and_unreadable_reference_pin_are_both_not_compared(tmp_path):
+    """The two reasons an entry goes uncompared (issues #10952, #11037) share
+    the ``not_compared`` list; neither replaces the other."""
+    line = "set_output_delay 0.5 -clock clk -reference_pin $pin [get_ports q0]\n"
+    out = _drift(
+        tmp_path,
+        _BASE_SDC + line,
+        input_delays={"d0": {"after_port": "q0", "delay_ns": 0.25}},
+        output_delays={"q0": dict(_ENTRY)},
+    )
+    assert out["status"] == "drift"
+    assert [entry["command"] for entry in out["not_compared"]] == [
+        "set_input_delay",
+        "set_output_delay",
+    ]

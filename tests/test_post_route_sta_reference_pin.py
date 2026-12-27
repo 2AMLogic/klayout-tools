@@ -15,6 +15,7 @@ import pytest
 
 from klayout_tools import _sta_reference_pin as reference_pin
 from klayout_tools import post_route_sta
+from klayout_tools import post_route_sta_derived_input_delay as derived
 from klayout_tools.post_route_sta import PostRouteStaError, run_sta
 from test_post_route_sta import (
     _setup_multi_corner_env,
@@ -29,6 +30,7 @@ pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
 _PROPAGATED = {"clock_port": "clk", "clock_period_ns": 2.0, "propagated_clock": True}
 _ENTRY = {"min_ns": 0.5, "max_ns": 0.5, "reference_pin": "ff1/CLK"}
+_DERIVED = {"after_port": "d_out", "delay_ns": 0.25}
 _ECHO = reference_pin.ECHO_KEY
 
 
@@ -94,9 +96,9 @@ def test_reference_pin_without_a_bound_is_rejected():
 
 
 def test_unknown_key_message_lists_reference_pin():
-    with pytest.raises(PostRouteStaError, match="'clock' and 'reference_pin'"):
+    with pytest.raises(PostRouteStaError, match="'clock', 'reference_pin', "):
         post_route_sta._validate_port_delay_maps(
-            {"input_delays": {"d0": {"min_ns": 0.1, "after_port": "q"}}}, "clk"
+            {"input_delays": {"d0": {"min_ns": 0.1, "slew_ns": 0.2}}}, "clk"
         )
 
 
@@ -341,3 +343,22 @@ def test_without_the_key_nothing_is_emitted(tmp_path, monkeypatch, maps):
 def test_leaf_emits_nothing_without_entries():
     assert reference_pin.resolve_lines({"d1": {"min_ns": 0.5}}, None, "clk") == []
     assert reference_pin.check_lines(None, {"q1": {"max_ns": 0.5}}, "clk") == []
+
+
+def test_a_lifted_output_delay_is_restored_with_its_reference_pin():
+    """Issue #11037: restored without ``-reference_pin``, the followed output
+    would be timed from the ideal edge with nothing to say so."""
+    outputs = {"d_out": {"max_ns": 0.9, "reference_pin": "ff1/CLK"}}
+    lines = derived.lines(({"a": dict(_DERIVED)}, None, outputs), "clk")
+    flags = "[list -max -reference_pin [dict get $klt_ref_pins ff1/CLK]]"
+    assert f"set klt_derived_outputs [list [list d_out {flags} 0.9 clk]]" in lines
+
+
+def test_derived_entry_refuses_a_reference_pin():
+    """The derived form emits no ``-reference_pin``, so the key is refused
+    rather than dropped (issue #11037)."""
+    entry = {**_DERIVED, "reference_pin": "ff1/CLK"}
+    with pytest.raises(PostRouteStaError, match="must not also give 'reference_pin'"):
+        post_route_sta._validate_port_delay_maps(
+            {"input_delays": {"d_in": entry}}, "clk"
+        )

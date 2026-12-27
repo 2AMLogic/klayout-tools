@@ -27,6 +27,7 @@ import hashlib
 import os
 from typing import Any
 
+from . import _sta_io_delay_clock as _io_delay_clock
 from . import env_provenance
 from ._sta_clock_uncertainty import uncertainty_clock_names
 from ._sta_io_delay_clock import (
@@ -101,15 +102,11 @@ def _compare_clocks(commands, clocks, out):
 
 
 def _compare_sdc_delays(commands, cmd, scalar, per_port, clock_port, clock_ports, out):
-    """SDC -> request direction; returns the ``(subject, side, clock)``
-    values seen. Issue #7399: the SDC command's ``-clock`` must equal the
-    request's reference for that subject (the entry's ``clock`` for a
-    mapped port, else the primary) -- a clock disagreement is a mismatch,
-    never a false ``match``. Issue #10687: as in the session, a port of
-    ``clock_ports`` gets the scalar only through an entry; without one the
-    request's value is ``None``. Issue #11037: ``-reference_pin`` is compared
-    the same way against the entry's ``reference_pin`` (``null`` without
-    one), as the third axis after value and clock."""
+    """SDC -> request direction; returns the ``(subject, side, clock,
+    reference_pin)`` values seen. Compare against the entry's clock or the
+    primary (#7399), then its ``reference_pin``, ``null`` without one
+    (#11037). Clock ports get no scalar default (#10687). Derived entries have
+    no literal value and are reported under ``not_compared`` (#10952)."""
     seen: dict[tuple[str | None, str, str, str | None], float] = {}
     for c in commands:
         if c["cmd"] != cmd:
@@ -119,6 +116,8 @@ def _compare_sdc_delays(commands, cmd, scalar, per_port, clock_port, clock_ports
             sdc_ref = c.get("reference_pin")
             seen[(c["subject"], side, sdc_clock, sdc_ref)] = c["value"]
             entry = None if c["subject"] is None else (per_port or {}).get(c["subject"])
+            if _io_delay_clock.entry_after_port(entry):
+                continue
             if entry is not None:
                 request = entry_bound(entry, side)
             elif c["subject"] in clock_ports:
@@ -174,6 +173,7 @@ def _report_omitted_delay_bounds(commands, cmd, per_port, clock_ports, covered, 
     omitted = [
         (port, side)
         for port, entry in [*secondary, *sorted(entries.items())]
+        if not _io_delay_clock.entry_after_port(entry)  # applied, so not omitted
         for side in ("min", "max")
         if (port, side) not in covered and entry_bound(entry, side) is None
     ]
@@ -265,13 +265,10 @@ def sdc_drift_block(
     clock_extras: dict[str, Any] | None = None,
     multicycle: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """The response's ``sdc_drift`` block: file identity + hash, each
-    mismatch, every unchecked command, ``unchecked_supported_count`` (how
-    many of those are a supported command the reader could not read) and
-    ``status`` (``match``/``drift``). ``clock_extras`` names the secondary,
-    virtual and generated clocks the request derates like the primary.
-    An unreadable I/O-delay ``-reference_pin`` adds the line to
-    ``not_compared`` and sets the status to ``drift`` (issue #11037)."""
+    """Compare an SDC file against the request, including uncertainty for
+    each clock in ``clock_extras``. Derived input delays (issue #10952) and an
+    unreadable I/O-delay ``-reference_pin`` (issue #11037) are listed under
+    ``not_compared`` and set the status to ``drift``."""
     try:
         with open(sdc_path, "rb") as handle:
             raw = handle.read()
@@ -319,7 +316,7 @@ def sdc_drift_block(
         or mismatch.get("request_reference_pin") is not None
         or mismatch["command"] not in unchecked_commands
     ]
-    not_compared = [
+    not_compared = _io_delay_clock.derived_not_compared(input_delays) + [
         {"command": e["command"], "line": e["line"], "reason": e["reason"]}
         for e in unchecked
         if e["reason"] == REFERENCE_PIN_NOT_COMPARED

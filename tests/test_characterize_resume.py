@@ -179,9 +179,11 @@ def _run_batch_with(tmp_path, monkeypatch, checkpoint):
 
     monkeypatch.setattr(sim_batch_plan, "plan_batch_job", lambda *a, **k: ({}, 1))
     monkeypatch.setattr(sim_batch, "_feature_diagnostic_field", lambda c: {})
+    netlist = tmp_path / "tb.spice"
+    netlist.write_text("* library-free characterization leg\n.end\n")
     sim_batch._run_batch(
         corner_points=[object()],
-        netlist_path="tb.spice",
+        netlist_path=str(netlist),
         models_lib=None,
         analysis={},
         measurements_spec=[],

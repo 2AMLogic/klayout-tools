@@ -288,3 +288,26 @@ def test_live_generated_clock_target_is_never_a_reference_pin(tmp_path):
     assert report["status"] == "ok"
     assert report["port_paths"]["d1"]["hold"]["slack_ns"] is not None
     assert report[_ECHO][0]["clock"] == "klt_gen_clk_0"
+
+
+@_LIVE_ONLY
+def test_live_derived_input_keeps_the_followed_outputs_reference_pin(tmp_path):
+    """An ``after_port`` entry lifts the followed output's delay and applies it
+    again after the clock network has been read: the output must still be
+    timed from its reference pin, not the ideal edge."""
+    outputs = _with("ff1/CLK")["output_delays"]
+    derived = {"input_delays": {"d1": {"after_port": "q1", "delay_ns": 0.25}}}
+    control, followed = (
+        _live(
+            tmp_path,
+            f"followed_{index}",
+            "buffered",
+            _CAPTURES,
+            _buffered(output_delays=outputs, **inputs),
+        )
+        for index, inputs in enumerate(({}, derived))
+    )
+    for check in ("setup", "hold"):
+        assert _shift(followed, control, "q1", check) == pytest.approx(0.0, abs=1e-6)
+    assert [row["port"] for row in followed["derived_input_delays"]] == ["d1"]
+    assert followed[_ECHO] == control[_ECHO]
