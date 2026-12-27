@@ -2179,21 +2179,23 @@ before the paid `launch` command runs, and clears it once the command reports
 success, a refusal, or a failure other than a timeout. A later write that
 fails therefore cannot make a timed-out launch look safe to repeat. A client
 killed while the command runs leaves the flag set, so no age authorizes a
-second launch of that job. A shard whose `launching` record cannot be written
-is not launched (`batch_receipt_unwritable`). A later `--resume`, including a `--batch-set`
-member's `--retry-interrupted` retry, keeps that job ID. It checks both
-sources again, with the bounded wait described below, and collects the job
-once either confirms it. Until then it reports the affected shard's units
-as errored and launches nothing for them. Other shards resume as usual.
-A single deck job still awaiting confirmation returns `batch_launch_unknown`
-and its original job ID. Resume first looks once for evidence, and records a
-confirmed deck launch, after which the usual rules for interrupted jobs and
-edited decks apply. If the job is still unconfirmed and a deck's staged
-inputs have changed, resume returns the same error before submitting any
-decks. An unconfirmed job also keeps its `batch.max_concurrent_jobs` slot. A
-job the fleet shows at work is never replaced, even when its `job.json` is
-missing and it cannot be collected (`batch_unknown_job`).
-An interruption during either check leaves the unknown outcome on disk.
+second launch of that job. `--cancel` is refused for a job that never got an
+instance, so run without `--resume` to give it up. A shard whose `launching`
+record cannot be written is not launched (`batch_receipt_unwritable`). A later
+`--resume`, including a `--batch-set` member's `--retry-interrupted` retry,
+keeps that job ID. It checks both sources again, with the bounded wait
+described below, and collects the job once either confirms it. Until then it
+reports the affected shard's units as errored and launches nothing for them.
+Other shards resume as usual. A single deck job still awaiting confirmation
+returns `batch_launch_unknown` and its original job ID. Resume first looks
+once for evidence, and records a confirmed deck launch, after which the usual
+rules for interrupted jobs and edited decks apply. If the job is still
+unconfirmed and a deck's staged inputs have changed, resume returns the same
+error before submitting any decks. An unconfirmed job also keeps its
+`batch.max_concurrent_jobs` slot. A job the fleet shows at work is never
+replaced, even when its `job.json` is missing and it cannot be collected
+(`batch_unknown_job`). An interruption during either check leaves the unknown
+outcome on disk.
 
 ### On-demand capacity (`batch.capacity`, [#10198](https://github.com/2AMLogic/klayout-tools/issues/10198))
 
@@ -3475,7 +3477,8 @@ launch can no longer produce an instance:
 
 - 30 s after `launch_ended_at`, since a new instance takes a moment to be
   listed;
-- without `launch_ended_at`, 600 s after `launch_started_at`;
+- without `launch_ended_at` (a receipt from an older `klt`), 600 s after
+  `launch_started_at`;
 - when the inventory cannot be read, or lists an instance without a job tag,
   1800 s after `launch_started_at`, the age at which any job without a
   `status.json` counts as never started.
