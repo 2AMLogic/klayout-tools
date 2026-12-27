@@ -42,12 +42,13 @@ _TAIL_CHARS = 500
 
 def _diagnostic_tail(completed: OpenRoadResult) -> str:
     """The last lines of stderr, else of stdout, for a run that printed no
-    error line, such as a native crash. The probe's own records are not
-    diagnostics."""
+    error line, such as a native crash. OpenROAD's crash handler follows the
+    message with a stack trace, which is cut off so it cannot push the message
+    out of the tail. The probe's own records are not diagnostics."""
     for stream in (completed.stderr, completed.stdout):
         lines = [
             line.strip()
-            for line in stream.splitlines()
+            for line in stream.partition("Stack trace:")[0].splitlines()
             if line.strip() and not line.startswith(_RECORD_PREFIX)
         ]
         if lines:

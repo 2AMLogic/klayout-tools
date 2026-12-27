@@ -127,6 +127,17 @@ def test_unverified_library_reports_the_edges_without_measuring(tmp_path, monkey
             {"returncode": -6, "stdout": "banner\n", "stderr": "a\nb\n\n c\nd\n"},
             "the probe's OpenROAD run exited with code -6: b c d",
         ),
+        # OpenROAD's crash handler: the stack trace is not the message.
+        (
+            {
+                "returncode": -6,
+                "stdout": "",
+                "stderr": "  what():  no grid\nSignal 6 received\nStack trace:\n"
+                " 0# main\n 1# __libc_start_main\n 2# _start\n",
+            },
+            "the probe's OpenROAD run exited with code -6: "
+            "what():  no grid Signal 6 received",
+        ),
         (
             {"returncode": -6, "stdout": "x" * 600},
             f"the probe's OpenROAD run exited with code -6: {'x' * 500}",
