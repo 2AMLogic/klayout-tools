@@ -6,6 +6,7 @@ the engine expands only the library sections a deck selects (issue #10324).
 
 from __future__ import annotations
 
+import os
 import re
 from collections import deque
 from collections.abc import Iterator
@@ -66,6 +67,7 @@ class _Library:
     target: re.Match[str]
     target_index: int
     section: str
+    library: str | None = None  # the library this card is expanded from
 
     def rewrite(self, stager: _Stager, spelling: str) -> None:
         stager._require_decodable(
@@ -120,8 +122,8 @@ def _scan(
     deferred: list[_Library],
 ) -> Iterator[tuple[_Pending, str | None]]:
     scope = None
-    stager.search.visit(item.local_path)
     text, decodable, raw_bytes = _read_source(item.local_path)
+    stager.search.visit(item.search_origin, shipped=item.depth > 0)
     frame = _FileRead(item, label, text.splitlines(keepends=True), decodable, raw_bytes)
     frames.append(frame)
     for index, line in enumerate(frame.lines):
@@ -152,6 +154,7 @@ def _scan(
         child = frame.rewrite(stager, index)
         if child is not None:
             yield child, scope
+            stager.search.finish_include(child.search_origin)
 
 
 def _scan_tree(
@@ -160,8 +163,10 @@ def _scan_tree(
     label: str,
     frames: list[_FileRead],
     includes: dict[str, list[_Library]],
+    library: str | None = None,
 ) -> list[_Library]:
     """Read inline includes depth-first, inheriting the section at each call site."""
+    stager.search.library = library
     deferred: list[_Library] = []
     stack: list[
         tuple[str, Iterator[tuple[_Pending, str | None]], list[_Library], str | None]
@@ -189,7 +194,7 @@ def _scan_tree(
             )
             stack.append((child.staged_name, reader, nested, scope))
             active.add(child.staged_name)
-    return deferred
+    return [replace(entry, library=library) for entry in deferred]
 
 
 def _expand_libraries(
@@ -207,27 +212,34 @@ def _expand_libraries(
         entry = deferred.popleft()
         item = entry.frame.item
         card = (item.staged_name, entry.index)
+        stager.search.library = entry.library
         if card in rewritten:
+            stager.search.expanded_before(
+                item.staged_name, item.local_path, entry.index + 1
+            )
             continue
         rewritten.add(card)
         target = _unquote(entry.target.group())
-        path, worker_name = stager.netlist_library(target, item, entry.index + 1)
+        with stager.search.card(item.local_path, entry.index + 1, include=False):
+            path, worker_name = stager.netlist_library(target, item, entry.index + 1)
         if path is None:
             if worker_name is not None:
                 entry.rewrite(stager, worker_name)
             continue
+        stager.search.record(item.local_path, entry.index + 1, copy=item.staged_name)
         name = stager._read_include(
             item,
             path,
             mode=_MODE_LIBRARY,
             where=f"library in '{item.local_path}' line {entry.index + 1}",
+            written=os.path.realpath(path),
         )
         entry.rewrite(stager, name)
         child = stager.inline_pending
         stager.inline_pending = None
         if child is not None:
             by_file[name] = _scan_tree(
-                stager, child, f"library {name}", frames, includes
+                stager, child, f"library {name}", frames, includes, child.search_origin
             )
         selection = (name, entry.section)
         if selection not in expanded:
@@ -261,6 +273,7 @@ def read_files(stager: _Stager, item: _Pending, *, label: str) -> StagedFile:
     deferred = deque(_scan_tree(stager, item, label, frames, includes))
     # The deck is read: a corner's library cards resolve against what the
     # deck's own reads reached, before any library is expanded (#10324).
+    stager.search.finish_include(item.search_origin)
     stager.inline_dirs = list(stager.search.dirs)
     _expand_libraries(stager, frames, deferred, includes)
 

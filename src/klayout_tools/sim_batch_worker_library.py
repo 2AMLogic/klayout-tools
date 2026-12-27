@@ -44,7 +44,7 @@ def _describe(libraries: tuple[str, ...]) -> str:
 
 
 def open_worker_checkpoint(
-    path: str, fingerprint: str, netlist: Any
+    path: str, fingerprint: str, netlist: Any, request_sha256: str
 ) -> _Checkpoint | None:
     """For a worker-read library, only use a checkpoint held by this member.
 
@@ -70,6 +70,8 @@ def open_worker_checkpoint(
         )
     checkpoint.completed.clear()
     checkpoint.engine_version = None
+    # Every corner recorded from here on comes from this request (#10546).
+    checkpoint.request_sha256 = request_sha256
     # A rerun corner must not inherit the models.lib hash of the run set aside.
     checkpoint.worker_models_lib.clear()
     if retry is not None:

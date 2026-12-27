@@ -417,13 +417,15 @@ def test_fresh_checkpoint_write_excludes_discarded_units(tmp_path, monkeypatch):
     _, _, checkpoint = restore_checkpoint(str(path), "fingerprint")
     checkpoint.record("old", {"status": "pass"}, "46")
     restored = sim_batch_worker_library.open_worker_checkpoint(
-        str(path), "fingerprint", netlist
+        str(path), "fingerprint", netlist, "request"
     )
     restored.record("fresh", {"status": "pass"}, None)
 
     saved = json.loads(path.read_text())
     assert set(saved["completed"]) == {"fresh"}
     assert saved["engine_version"] is None
+    # So the completion record may vouch for these corners (#10546).
+    assert saved["request_sha256"] == "request"
 
 
 def test_a_set_aside_corner_keeps_no_library_hash(tmp_path, monkeypatch):
@@ -434,7 +436,7 @@ def test_a_set_aside_corner_keeps_no_library_hash(tmp_path, monkeypatch):
     _, _, checkpoint = restore_checkpoint(str(path), "fingerprint")
     checkpoint.record_many([("unit", {"status": "pass"})], "46", {"unit": "a" * 64})
     restored = sim_batch_worker_library.open_worker_checkpoint(
-        str(path), "fingerprint", netlist
+        str(path), "fingerprint", netlist, "request"
     )
     assert restored.worker_models_lib == {}
     restored.record("unit", {"status": "pass"}, None)

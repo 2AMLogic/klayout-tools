@@ -53,8 +53,9 @@ def _constraints(**extra) -> dict:
 def _comparable(report: dict) -> dict:
     """``report`` without what can differ between two runs of one request (the
     engine log's invocation id and paths; ``engine_version``, a separate probe
-    that is ``null`` when it times out on a loaded host) and without the field
-    under test."""
+    that is ``null`` when it times out on a loaded host), without the field
+    under test and without the request digest (#11143), which moves with any
+    edit of the request document."""
     kept = {
         key: value
         for key, value in report.items()
@@ -62,6 +63,12 @@ def _comparable(report: dict) -> dict:
     }
     if "corners" in kept:
         kept["corners"] = [_comparable(corner) for corner in kept["corners"]]
+    if "provenance" in kept:
+        kept["provenance"] = {
+            key: value
+            for key, value in kept["provenance"].items()
+            if key != "request_sha256"
+        }
     return kept
 
 

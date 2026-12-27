@@ -168,7 +168,7 @@ def test_a_failed_probe_leaves_its_field_unread(tmp_path, monkeypatch):
 
 def _run(backend: str, engine: str) -> SimpleNamespace:
     return SimpleNamespace(
-        backend=backend, engine=engine, ngspice_binary="/opt/ngspice"
+        backend=backend, engine=engine, ngspice_binary="/opt/ngspice", request={}
     )
 
 
