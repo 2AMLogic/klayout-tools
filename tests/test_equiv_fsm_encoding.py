@@ -398,30 +398,6 @@ def test_a_base_case_that_does_not_hold_is_never_equivalent(tmp_path, status):
     assert report["reset_check"]["status"] == status
 
 
-def test_an_unchecked_base_case_is_a_warning_beside_the_verdict(tmp_path):
-    outcome = equiv_fsm_reset.ResetOutcome(
-        "unchecked",
-        0.2,
-        {"status": "unchecked"},
-        {"severity": "warning", "code": "c", "message": "m"},
-        {},
-    )
-    run = {
-        "status": "equivalent",
-        "elapsed_s": 1.0,
-        "counterexample": None,
-        "diagnostics": [],
-    }
-    mapped = _mapped_context(tmp_path)
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(
-            equiv_seq_stage1, "run_reset_check", lambda _ctx, _blacklist: outcome
-        )
-        report = mapped.build(**run)
-    assert report["status"] == "equivalent"
-    assert [d["severity"] for d in report["diagnostics"]] == ["warning"]
-
-
 def test_reset_check_classification():
     def query(found: bool) -> str:
         verdict = "model found:" if found else "no model found."

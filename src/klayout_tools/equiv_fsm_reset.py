@@ -17,21 +17,21 @@ Neither is enough on its own for ``"equivalent"``:
    state the netlist is not in.
 3. **The start.** ``clk2fflogic``, every register undefined unless it
    declares an initial value, every input a defined Boolean, and every pair
-   compared for one step more than the induction depth: with every
-   asynchronous reset net held active when there is one (a register the
-   reset does not drive keeps its initial value there), else from the
-   declared initial values. A plain model query first shows that start
+   compared for one step more than the induction depth: with the gold
+   design's external reset inputs held active when the pair has an
+   asynchronous reset (a register the reset does not drive keeps its initial
+   value there), else from the declared initial values. No other net is
+   held: the gate's own resets, and any computed by logic, must be proven
+   active from those inputs alone. A plain model query first shows that start
    exists with the mapped registers defined, so the proof holds neither on
    ``x === x`` nor by contradiction.
 
-A proof that fails or cannot be established is never ``"equivalent"``: no
-asynchronous reset and no initial value to anchor the start (a synchronous
+A proof that fails or cannot be established is never ``"equivalent"``: a map
+that re-encoded no register, a reset the gold's external inputs do not imply,
+no asynchronous reset and no initial value to anchor the start (a synchronous
 reset is folded into the next-state logic and cannot be identified), a
 flip-flop type whose reset is not read, a reset that does not reach the
 mapped registers, constraints that contradict, a timeout or a Yosys error.
-The one ``unchecked`` outcome is a map that re-encoded no register at all:
-the induction then ran as it does without a map, and its verdict stands
-behind a warning that says so.
 """
 
 from __future__ import annotations
@@ -90,6 +90,11 @@ _MISMATCH = {
     "correspond (a register one side initializes and the other does not, or "
     "initializes differently)",
 }
+_NOT_IMPLIED = (
+    "an asynchronous reset in the pair is not held active by the gold design's "
+    "external reset inputs alone (it also depends on an ordinary input or "
+    "unreset state), so no start covers every legal input"
+)
 _UNFAITHFUL = (
     "for some value of the gate's state register, decoding it through the map "
     "and encoding it again gives a different value, so the induction read a "
@@ -100,8 +105,8 @@ _UNFAITHFUL = (
 
 @dataclass(frozen=True)
 class ResetOutcome:
-    """What the check established. ``status`` is ``proven``, ``failed``,
-    ``unchecked`` or ``inconclusive``; ``block`` is the report's
+    """What the check established. ``status`` is ``proven``, ``failed`` or
+    ``inconclusive``; ``block`` is the report's
     ``reset_check`` object; ``diagnostic`` is the entry it contributes
     (``None`` when it proved); ``artifacts`` holds a path for what it
     wrote."""
@@ -153,7 +158,10 @@ def _base(plan: ProofPlan) -> str:
 def _proof_lines(
     json_path: str, plan: ProofPlan, induction_depth: int, sat_timeout_s: int
 ) -> list[str]:
-    """The faithfulness proof, then a model query and a proof of the start.
+    """The faithfulness proof, the reset implication when the pair has resets
+    the contract does not hold, then a model query and a proof of the start.
+    The implication is enforced from the second step, where the query first
+    requires the mapped registers to be defined.
 
     Every module input is a defined Boolean (``-set-def-inputs``: with undef
     modelling on, an ``x`` input would violate every comparison for free).
@@ -173,10 +181,15 @@ def _proof_lines(
     defined = "".join(f" -set-def-at {step} {net}" for net in plan.state_nets)
     depth = max(2, induction_depth) + 1
     start = f"sat -seq {depth} -set-init-undef -enable_undef -set-def-inputs{held}"
+    active = "".join(
+        f" -prove {net} 1'b{level}" for net, level in plan.implied_nets.items()
+    )
+    implication = [f"{start} -prove-skip 1{active} {timeout} {MODULE}"]
     return [
         f"read_json {json_path}",
         f"sat -enable_undef -set-def-inputs {faithful} {timeout} {MAP_MODULE}",
         "clk2fflogic",
+        *(implication if active else []),
         f"{start}{defined} -show-ports {MODULE}",
         f"{start} -prove-asserts {timeout} {MODULE}",
     ]
@@ -207,7 +220,6 @@ def _outcome(
         "failed": ("error", "fsm_reset_mismatch"),
         "unfaithful": ("error", "fsm_map_unfaithful"),
         "inconclusive": ("error", "fsm_reset_inconclusive"),
-        "unchecked": ("warning", "fsm_reset_unchecked"),
     }.get(status, ("info", "fsm_reset_proven"))
     subject = "reset correspondence"
     if status == "unfaithful":
@@ -326,18 +338,22 @@ def _plan_analysis(
     return "ok", plan, None
 
 
-def _classify(stdout: str, base: str) -> tuple[str, str | None]:
-    """``(status, reason)`` of the proof script's three ``sat`` invocations:
-    the faithfulness proof, then the model query and the proof of the
-    ``base`` start."""
+def _classify(stdout: str, base: str, implied: bool = False) -> tuple[str, str | None]:
+    """``(status, reason)`` of the proof script's ``sat`` invocations: the
+    faithfulness proof, the reset implication when ``implied``, then the model
+    query and the proof of the ``base`` start."""
 
     sections = _SAT_PASS_RE.split(stdout)[1:]
-    if len(sections) != 3:
+    if len(sections) != 3 + implied:
         return "inconclusive", "the solver reported no verdict"
-    faithful, query, proof = sections
+    faithful, query, proof = sections[0], sections[-2], sections[-1]
     status, diagnostics = _classify_sat_result(faithful)
     if status == "counterexample":
         return "unfaithful", _UNFAITHFUL
+    if status == "equivalent" and implied:
+        status, diagnostics = _classify_sat_result(sections[1])
+        if status == "counterexample":
+            return "inconclusive", _NOT_IMPLIED
     if status == "equivalent":
         if _SAT_NO_MODEL_RE.search(query):
             return "inconclusive", _NO_START[base]
@@ -385,7 +401,7 @@ def _prove(
     paths["reset_log_path"] = log
     if failure is not None:
         return "inconclusive", f"the proof {failure}"
-    verdict = _classify(stdout, _base(plan))
+    verdict = _classify(stdout, _base(plan), bool(plan.implied_nets))
     expired = budget.spent("classifying the reset proof")
     if expired:
         return (

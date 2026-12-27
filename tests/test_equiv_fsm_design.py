@@ -12,7 +12,7 @@ import pytest
 from klayout_tools.equiv_fsm_design import plan_proof
 
 
-def _paired(cells: dict, netnames: dict | None = None) -> dict:
+def _paired(cells: dict, netnames: dict | None = None, ports=()) -> dict:
     """A minimal analysis export: one recoded register ``state`` compared by
     ``$eqx``, plus ``cells`` and ``netnames``."""
 
@@ -28,7 +28,7 @@ def _paired(cells: dict, netnames: dict | None = None) -> dict:
         "state_gate": {"bits": [5]},
     }
     module = {
-        "ports": {},
+        "ports": {f"in{bit}": {"direction": "input", "bits": [bit]} for bit in ports},
         "netnames": {**base, **(netnames or {})},
         "cells": {"cmp": compare, **cells},
     }
@@ -48,12 +48,15 @@ def _flop(kind: str, reset: int, **parameters) -> dict:
             {"a": _flop("$_DFF_PP0_", 6), "b": _flop("$_DFF_PN0_", 6)},
             "opposite polarity",
         ),
+        # An internal reset net, and the gate's own: neither is the gold's input.
+        ({"a_gold": _flop("$_DFF_PP0_", 8)}, "no reset contract"),
+        ({"a_gate": _flop("$_DFF_PP0_", 6)}, "no reset contract"),
         # A reset, but nothing drives the re-encoded value.
-        ({"a": _flop("$_DFF_PP0_", 6)}, "cannot be isolated"),
+        ({"a_gold": _flop("$_DFF_PP0_", 6)}, "cannot be isolated"),
     ],
 )
 def test_a_pair_the_proof_cannot_cover_is_inconclusive(cells, reason):
-    status, why = plan_proof(_paired(cells), ("state",), ["state"])
+    status, why = plan_proof(_paired(cells, ports=[6]), ("state",), ["state"])
     assert status == "inconclusive"
     assert reason in why
 
@@ -75,9 +78,9 @@ def test_a_mismatch_between_reported_and_exported_encoders_is_inconclusive(
     assert status == "inconclusive" and "encoders reported by equiv_make" in why
 
 
-def test_a_map_that_recodes_nothing_leaves_the_verdict_unchecked():
+def test_a_map_that_recodes_nothing_is_inconclusive():
     status, why = plan_proof(_paired({}), ("absent",), [])
-    assert status == "unchecked" and "re-encoded no state register" in why
+    assert status == "inconclusive" and "re-encoded no state register" in why
 
 
 def test_the_plan_aliases_the_nets_the_proof_constrains():
@@ -86,14 +89,22 @@ def test_the_plan_aliases_the_nets_the_proof_constrains():
         "port_directions": {"A": "input", "Y": "output"},
         "connections": {"A": [5], "Y": [4]},
     }
-    # A derived reset with no public name is still constrained by alias.
-    document = _paired({"a": _flop("$adff", 7, ARST_POLARITY="0"), "d": decode})
+    # The gold's input is held; the gate's own net must be implied by it.
+    document = _paired(
+        {
+            "a_gold": _flop("$adff", 7, ARST_POLARITY="0"),
+            "b_gate": _flop("$adff", 8, ARST_POLARITY="0"),
+            "d": decode,
+        },
+        ports=[7],
+    )
 
     plan = plan_proof(document, ("state",), ["state"])
 
     assert plan.signals == ["state"]
-    assert plan.resets == {"klt_reset_0": "0"}
+    assert plan.resets == {"in7": "0"}
     assert plan.reset_nets == {"klt_reset_0": "0"}
+    assert plan.implied_nets == {"klt_implied_0": "0"}
     assert plan.faithful == [("klt_encoded_0", "klt_gate_0")]
     isolated = document["modules"]["klt_fsm_map"]
     assert list(isolated["cells"]) == ["d"]

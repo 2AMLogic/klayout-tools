@@ -209,14 +209,13 @@ def test_the_one_hot_wildcards_synth_writes_are_faithful(tmp_path):
     assert report["reset_check"]["status"] == "proven"
 
 
-def test_a_map_that_recodes_nothing_changes_nothing(tmp_path):
+def test_a_map_that_recodes_nothing_is_never_equivalent(tmp_path):
     stray = _COUNTER_MAP.replace("state", "absent")
 
     report = _report(tmp_path, _COUNTER_RTL, _COUNTER_RTL, stray)
 
-    assert report["status"] == "equivalent"
-    assert report["reset_check"]["status"] == "unchecked"
-    assert _codes(report) == ["fsm_reset_unchecked"]
+    _assert_refused(report, "fsm_reset_inconclusive")
+    assert report["reset_check"]["status"] == "inconclusive"
 
 
 # --------------------------------------------------------------------------- #

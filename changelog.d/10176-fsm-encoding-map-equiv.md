@@ -23,13 +23,15 @@
   verdict passes a further check first (new `reset_check` block and
   `artifacts.reset_{design,script,log}_path`): the re-encoded value never
   contradicts the gate's register (`fsm_map_unfaithful` otherwise), and the
-  pair corresponds from its start -- every asynchronous reset held active,
-  or without one the declared initial values. A mismatch
+  pair corresponds from its start -- the gold design's external reset inputs
+  held active (every other reset net proven implied by them, so no ordinary
+  input is constrained), or without an asynchronous reset the declared
+  initial values. A mismatch
   (`fsm_reset_mismatch`), no start at all -- neither an asynchronous reset
   nor an initial value, so a synchronous-reset-only state machine does not
   reach `equivalent` -- a reset that is not read, or a timeout
-  (`fsm_reset_inconclusive`) is `inconclusive`. Only a map that re-encoded
-  no register is `unchecked` behind a `fsm_reset_unchecked` warning.
+  (`fsm_reset_inconclusive`) is `inconclusive`, and so is a map that
+  re-encoded no register.
   The map's contents are hashed into
   `provenance.input.aux_content_hash` and the stage-1 fingerprint, so an
   edited map invalidates a cached proof and drifts `--check`, and a resumed
