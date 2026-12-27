@@ -265,7 +265,10 @@ def test_scope_removes_the_leaked_names_and_says_so(tmp_path, runset):
     assert "label_scope" not in drawn and drawn["warnings"] == []
     assert f"input={gds}" in runset["cmd"]
     # `null` is the unset default: the same report, from the same stream.
-    assert run_lvs(_request(tmp_path, gds, None)) == drawn
+    unset = run_lvs(_request(tmp_path, gds, None))
+    # Only each run's wall seconds differ (issue #11432).
+    unset.pop("timing"), drawn.pop("timing")
+    assert unset == drawn
 
     report = run_lvs(_request(tmp_path, gds))
     assert report["status"] == "match" and report["mismatches"] == []

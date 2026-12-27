@@ -68,6 +68,7 @@ from typing import Any
 
 from . import signoff_attest_item8 as item8
 from . import signoff_attest_item9 as item9
+from . import signoff_records as records_format
 from ._jsonnum import is_finite_number, is_int
 from ._report_verify import load_committed_report
 from .build_identity import build_version, klayout_version
@@ -77,6 +78,7 @@ from .signoff import (
     _generic_item_binding_refusal,
 )
 from .signoff_attest_command import CommandOutcome, new_command_runner
+from .signoff_attest_derived import derived_freshness_check, validated_derived
 from .signoff_attest_drift import drift_result
 from .signoff_attest_glob import expand_entry
 from .signoff_attest_input import (
@@ -87,7 +89,6 @@ from .signoff_attest_input import (
 from .signoff_attest_pins import item9_pin_checks as _pin_checks
 from .signoff_attest_presence import file_check as _file_check
 from .signoff_attest_presence import git_source_checks, path_checks, split_entries
-from .signoff_attest_recorded import recorded_hash_check, validated_recorded
 from .signoff_base import (
     ATTESTABLE_ITEMS,
     CHARACTERIZATION_ITEM,
@@ -98,6 +99,7 @@ from .signoff_base import AttestationError as AttestationError
 from .signoff_base import SignoffError as SignoffError
 from .signoff_classify import _classify
 from .signoff_git_source import GitPath, git_entry, git_source
+from .signoff_records_drift import add_records_drift
 
 #: The attestation-inventory schema version this build mints against. The
 #: inventory is a public, versioned contract (``docs/json-contract.md``);
@@ -262,6 +264,8 @@ def _normalize_repo_path(raw: Any, field: str, root: str) -> str:
             f"'{field}' path '{raw}' is absolute -- inventory paths are "
             "repository-relative"
         )
+    if records_format.path_bytes(raw) is None:
+        raise AttestationError(f"'{field}' path {raw!r} is not a possible file name")
     normalized = os.path.normpath(raw).replace(os.sep, "/")
     if normalized == "." or normalized == ".." or normalized.startswith("../"):
         raise AttestationError(
@@ -393,11 +397,16 @@ def _validated_command_checks(
 
 
 def _validated_inventory(
-    inventory: Mapping[str, Any], item: int, root: str, source: str
+    inventory: Mapping[str, Any],
+    item: int,
+    root: str,
+    source: str,
+    records: bool = False,
 ) -> dict[str, Any]:
     """Structurally validate ``inventory`` for ``item`` and return the
     normalised form the checks run against. Raises :class:`AttestationError`
-    for anything malformed."""
+    for anything malformed. ``records`` (a ``--records`` attestation) refuses
+    an item-1 ``recorded`` freshness record (issue #5945)."""
     _validate_header(inventory, item, source)
     bench_extra: dict[str, Any] = {}
     if item == 9:
@@ -418,8 +427,14 @@ def _validated_inventory(
         )
     if item == 1:
         normalized["git_sources"] = git_sources
-        normalized["derived"] = _validated_derived(
-            inventory, root, seen, {*normalized["sources"], *git_sources}
+        normalized["derived"] = validated_derived(
+            inventory,
+            root,
+            seen,
+            {*normalized["sources"], *git_sources},
+            _normalize_repo_path,
+            _command_spec,
+            records,
         )
     elif item == CHARACTERIZATION_ITEM:
         normalized.update(_validated_characterization(inventory, root))
@@ -546,64 +561,6 @@ def _validated_envelope_checks(
     return envelope_checks
 
 
-def _validated_derived(
-    inventory: Mapping[str, Any],
-    root: str,
-    seen: dict[str, str],
-    sources: set[str | GitPath],
-) -> list[dict[str, Any]]:
-    derived = inventory.get("derived")
-    if not isinstance(derived, list) or not derived:
-        raise AttestationError(
-            "item 1 inventory must declare a non-empty 'derived' list -- the "
-            "netlist(s) generated from the sources, each with a freshness check"
-        )
-    entries = []
-    for index, raw in enumerate(derived):
-        field = f"derived[{index}]"
-        if not isinstance(raw, Mapping):
-            raise AttestationError(f"'{field}' must be an object")
-        unknown = sorted(set(raw) - {"path", "generator", "check", "recorded"})
-        if unknown:
-            raise AttestationError(
-                f"'{field}' has unknown field(s): {', '.join(unknown)}"
-            )
-        path = _normalize_repo_path(raw.get("path"), f"{field}.path", root)
-        if path in seen:
-            raise AttestationError(
-                f"path '{path}' is listed more than once (in '{seen[path]}' and "
-                f"'{field}') -- each inventoried file must appear exactly once"
-            )
-        seen[path] = field
-        generator = raw.get("generator")
-        if not isinstance(generator, str) or not generator:
-            raise AttestationError(
-                f"'{field}.generator' must name what produced the artifact "
-                '(e.g. "klt netlist")'
-            )
-        if ("check" in raw) == ("recorded" in raw):
-            raise AttestationError(
-                f"'{field}' must declare exactly one of 'check' (a command that "
-                "fails when the artifact is stale, e.g. klt netlist ... --check) "
-                "or 'recorded' (the derived file's and its sources' sha256 "
-                "digests) -- presence alone does not prove a derived artifact "
-                "is current"
-            )
-        entry: dict[str, Any] = {"path": path, "generator": generator}
-        if "check" in raw:
-            entry["check"] = _command_spec(raw["check"], f"{field}.check", root)
-        else:
-            entry["recorded"] = validated_recorded(
-                raw["recorded"],
-                f"{field}.recorded",
-                root,
-                sources,
-                inventory["schema_version"],
-            )
-        entries.append(entry)
-    return sorted(entries, key=lambda entry: entry["path"])
-
-
 # --------------------------------------------------------------------------- #
 # Checks
 # --------------------------------------------------------------------------- #
@@ -687,24 +644,6 @@ def _characterization_checks(
     return checks
 
 
-def _derived_freshness_check(
-    root: str,
-    entry: Mapping[str, Any],
-    command: Callable[..., dict[str, Any]],
-    git_hashes: Mapping[GitPath, str | None],
-) -> dict[str, Any]:
-    """The freshness check for one item-1 ``derived`` entry: the recorded
-    hash comparison, or the entry's ``check`` command."""
-    if "recorded" in entry:
-        return recorded_hash_check(root, entry, git_hashes)
-    return command(
-        entry["check"],
-        "freshness",
-        target=entry["path"],
-        generator=entry["generator"],
-    )
-
-
 def _audit_command_checks(
     specs: Sequence[Mapping[str, Any]],
     command: Callable[..., dict[str, Any]],
@@ -738,7 +677,7 @@ def _run_checks(
         for entry in normalized["derived"]:
             checks.append(_file_check(root, entry["path"], "derived"))
         checks.extend(
-            _derived_freshness_check(root, entry, command, git_hashes)
+            derived_freshness_check(root, entry, command, git_hashes)
             for entry in normalized["derived"]
         )
     elif item == CHARACTERIZATION_ITEM:
@@ -761,6 +700,7 @@ def build_attestation(
     committed_checks: Sequence[Mapping[str, Any]] | None = None,
     *,
     inventory_bytes: bytes | None = None,
+    records: str | None = None,
 ) -> dict[str, Any]:
     """``klt signoff --attest ITEM --inventory PATH``: run every check
     ``PATH`` declares for T1 item ``item`` and return the artifact-anchored
@@ -774,7 +714,11 @@ def build_attestation(
 
     ``committed_checks`` is passed only by :func:`check_attestation`: it makes
     ``local_only`` commands skip (carrying the committed outcome, marked
-    ``skipped``) instead of run."""
+    ``skipped``) instead of run.
+
+    ``records`` (a records file path inside the repository) selects record
+    format (issue #5945, :mod:`.signoff_records`): the result is the classic
+    live one plus ``records``, whose ``committed_view`` is what gets committed."""
     if item not in ATTESTABLE_ITEMS:
         raise AttestationError(
             f"--attest supports T1 items {', '.join(map(str, ATTESTABLE_ITEMS))}; "
@@ -789,22 +733,36 @@ def build_attestation(
             "inventory paths are repository-relative"
         )
     inventory_rel = os.path.relpath(absolute, root).replace(os.sep, "/")
-    normalized = _validated_inventory(inventory, item, root, inventory_path)
+    records_rel = records_format.requested_path(
+        records, root, inventory_path, inventory_rel
+    )
+    record_format = None if records_rel is None else records_format.RECORD_FORMAT
+    normalized = _validated_inventory(
+        inventory, item, root, inventory_path, records_rel is not None
+    )
     klt_version = build_version()
 
     def assemble(command: Callable[..., dict[str, Any]]) -> dict[str, Any]:
         checks = _run_checks(item, root, normalized, command)
-        prov, digest = input_binding(
-            item, root, normalized, inventory_rel, inventory_hash
-        )
+        if records_rel is None:
+            prov, digest = input_binding(
+                item, root, normalized, inventory_rel, inventory_hash
+            )
+        else:
+            prov = records_format.input_binding(
+                inventory_rel, inventory_hash, records_rel
+            )
+            digest = inventory_hash
         if item == 9:
             pins = normalized["pins"]
             checks.extend(_pin_checks(pins, root, _normalize_repo_path, klt_version))
+        if records_rel is not None:
+            records_format.key_judgment_checks(checks)
         passed_count = sum(1 for check in checks if check["passed"])
         status = "pass" if passed_count == len(checks) else "fail"
         envelope: dict[str, Any] = {
             "schema_version": SCHEMA_VERSION,
-            "kind": "generic",
+            "kind": records_format.envelope_kind(records_rel),
             "status": status,
             "t1_item": item,
             "summary": (
@@ -818,6 +776,7 @@ def build_attestation(
                 checks,
                 passed_count,
                 inventory=inventory,
+                record_format=record_format,
             ),
             "provenance": attestation_provenance(klt_version, klayout_version(), prov),
         }
@@ -826,14 +785,20 @@ def build_attestation(
 
     from .signoff_candidate import build_envelope
 
-    return build_envelope(assemble, new_command_runner(), root, committed_checks)
+    envelope = build_envelope(assemble, new_command_runner(), root, committed_checks)
+    if records_rel is not None:
+        records_format.attach_lines(envelope, records_rel)
+    return envelope
 
 
 def _self_check(envelope: Mapping[str, Any], item: int, content_hash: str) -> None:
     """Run the emitted envelope through the grader's own recogniser and
     binding check -- so this producer can never drift from what ``klt
     signoff --manifest`` accepts. A failure here is a bug in this module,
-    not in the caller's inventory."""
+    not in the caller's inventory. In record format the grader reads the
+    committed view, so that is the envelope checked (issue #5945)."""
+    if envelope["attestation"].get("record_format") is not None:
+        envelope = records_format.committed_view(envelope)
     kind = _classify(envelope, "<attestation>")
     refusal = _generic_item_binding_refusal(
         kind, item, envelope, {"content_hash": content_hash}
@@ -894,20 +859,34 @@ def check_attestation(
 
     A ``local_only`` command is not run: it is listed in ``skipped_checks``
     (never counted as passed by this run) and its committed outcome is carried
-    into ``fresh_status``, so a committed failure still fails the gate."""
+    into ``fresh_status``, so a committed failure still fails the gate.
+
+    A committed record-format envelope (issue #5945) is checked against both
+    of its committed artifacts: the judgment envelope, against the committed
+    view of the fresh result, and the records file it names, line by line."""
     committed = _load_committed_attestation(committed_path)
     committed_checks = (committed.get("attestation") or {}).get("checks")
+    records_rel = records_format.committed_records_ref(committed, committed_path)
+    records_file = records_format.committed_file(records_rel, inventory_path)
     fresh = build_attestation(
         item,
         inventory_path,
         committed_checks if isinstance(committed_checks, list) else [],
+        records=records_file,
     )
-    return drift_result(committed_path, committed, fresh)
+    if records_rel is None:
+        return drift_result(committed_path, committed, fresh)
+    result = drift_result(
+        committed_path, committed, fresh, view=records_format.committed_view
+    )
+    add_records_drift(result, fresh, records_file, records_rel)
+    return result
 
 
 def _load_committed_attestation(committed_path: str) -> dict[str, Any]:
     committed = load_committed_report(committed_path, AttestationError)
-    if committed.get("kind") != "generic" or "attestation" not in committed:
+    kinds = ("generic", records_format.RECORDS_ENVELOPE_KIND)
+    if committed.get("kind") not in kinds or "attestation" not in committed:
         raise AttestationError(
             f"committed envelope '{committed_path}' is not a klt signoff --attest "
             'envelope (no "kind": "generic" with an \'attestation\' block) -- '
