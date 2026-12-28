@@ -297,13 +297,12 @@ class MacroViews(NamedTuple):
 
     def run_corner_model_line(self) -> str:
         """``write_timing_model`` for the clean ``pdk.corner`` session: the
-        reported file after ``read_spef``, else the estimate it is published
-        from."""
-        if self.post_route_spef:
-            return self._timing_model_line(
-                view_paths(self.output_dir, self.hdl_toplevel)["lib"]
-            )
-        return self._timing_model_line(self._estimate_path())
+        reported file after ``read_spef``, else the estimate. Removes it first
+        (``--resume`` skips :meth:`discard_stale`)."""
+        reported = view_paths(self.output_dir, self.hdl_toplevel)["lib"]
+        path = reported if self.post_route_spef else self._estimate_path()
+        _discard(path)
+        return self._timing_model_line(path)
 
     def stage_lines(self, stage: str) -> list[str]:
         """Tcl appended to ``stage``'s script, after its ``write_db``:
