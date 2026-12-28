@@ -345,8 +345,8 @@ def reuse_or_harvest(
             ]
             from .sim_batch_legacy_fingerprint import merged_block
 
-            harvested = {"fleet": fleet} if fleet else {}
-            harvested = {**harvested, **merged_block(remote)} or None  # #11555
+            rows: dict[str, Any] = {"fleet": fleet} if fleet else {}
+            harvested = {**rows, **merged_block(remote)} or None  # #11555
             checkpoint.completed.clear()
             checkpoint.engine_version = version
             sim_batch_resume._record_batch_checkpoint(
