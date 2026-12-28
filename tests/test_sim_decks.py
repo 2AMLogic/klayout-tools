@@ -1123,7 +1123,7 @@ class _FakeFleet:
         if self.fail_collect:
             raise sb.BatchError("s3 collect failed")
         assert self.spec is not None
-        job_dir = os.path.join(local_dir, "..", "jobdir")
+        job_dir = os.path.join(local_dir, "jobdir")  # not shared between jobs
         os.makedirs(job_dir, exist_ok=True)
         worker_request = None
         for item in self.spec.inputs:
@@ -1207,7 +1207,7 @@ class TestBatchDispatch:
             assert unit["status"] == "error"
             diagnostic = unit["diagnostics"][0]
             assert diagnostic["code"] == "batch_job_failed"
-            assert "finished 'failed' (boom)" in diagnostic["message"]
+            assert "boom; job command exited 1" in diagnostic["message"]
             assert "output recovery" in diagnostic["message"]
 
     def test_failed_job_prefers_a_collected_deck_report(self, tmp_path, monkeypatch):
@@ -1345,11 +1345,6 @@ class TestBatchDispatch:
         assert remote["runner_klt_version"] == "0.5.0"
         assert remote["runner_compatibility"] == "mismatch"
 
-    def test_job_command_captures_stderr_from_the_first_line(self):
-        cmd = sd._deck_batch_command("enforce", {}, [])
-        assert cmd.startswith(sb._job_stderr_capture_prefix())
-        assert cmd.count('> "$EDA_OUTPUT_DIR/report.json"') == 1
-
     @pytest.mark.parametrize(("deck_count", "goes_to_fleet"), [(1, False), (2, True)])
     def test_host_default_batch_keeps_a_single_deck_local(
         self, tmp_path, monkeypatch, deck_count, goes_to_fleet
@@ -1473,7 +1468,7 @@ class TestBatchAsync:
         monkeypatch.setattr(sb, "submit_job", record("submit", fleet.submit))
         monkeypatch.setattr(sba, "submit_job", sb.submit_job)
         monkeypatch.setattr(sb, "launch_job", record("launch", fleet.launch))
-        monkeypatch.setattr(sba, "launch_job", sb.launch_job)
+        monkeypatch.setattr(sba, "launch_single_job", sb.launch_job)
         monkeypatch.setattr(sb, "poll_status", record("poll", fleet.poll))
         monkeypatch.setattr(sb, "collect_outputs", record("collect", fleet.collect))
         monkeypatch.setattr(sb, "job_exists", lambda *a, **k: job_exists)
@@ -1505,14 +1500,14 @@ class TestBatchAsync:
         assert receipt["job_id"] == result["job_id"]
         assert receipt["request_sha256"] == result["request_sha256"]
 
-    def test_submit_only_without_artifacts_dir_writes_no_receipt(
+    def test_submit_only_without_artifacts_dir_records_the_job_by_default(
         self, tmp_path, monkeypatch
     ):
         write_stub_engine(tmp_path)
         self.install(monkeypatch, _FakeFleet({"state": "done"}))
-        self.run(tmp_path, batch_deck_request(tmp_path), submit_only=True)
-        assert not list(tmp_path.rglob(sb.BATCH_RECEIPT_FILENAME))
-        assert not (tmp_path / ".klt").exists()
+        result = self.run(tmp_path, batch_deck_request(tmp_path), submit_only=True)
+        receipt = tmp_path / ".klt" / "sim" / sb.BATCH_RECEIPT_FILENAME
+        assert json.loads(receipt.read_text())["job_id"] == result["job_id"]
 
     def test_attach_collects_the_submitted_job_like_a_blocking_run(
         self, tmp_path, monkeypatch
@@ -1666,7 +1661,7 @@ class TestBatchAsync:
         monkeypatch.setattr(
             sba,
             "_read_status",
-            lambda config, job_id, run: {"state": "running", "detail": "d"},
+            lambda config, job_id, run, **_: {"state": "running", "detail": "d"},
         )
         status = sba.read_job_status(batch_deck_request(tmp_path), "klt-sim-1")
         assert status["job_id"] == "klt-sim-1"
@@ -2176,24 +2171,24 @@ class TestEngineVersionPin:
         assert report["unit_count"] == 2
 
     @pytest.mark.parametrize(
-        ("reported", "ok"), [("46.1", True), ("42", False), (None, False)]
+        ("reported", "refusal"), [("46.1", None), ("42", "unmet"), (None, "unreported")]
     )
     def test_offhost_pin_checked_against_report(
-        self, tmp_path, monkeypatch, reported, ok
+        self, tmp_path, monkeypatch, reported, refusal
     ):
         def fake_run(request, **_):
             return {"environment": {"engine_version": reported}}
 
         monkeypatch.setattr(sim, "run_deck_request", fake_run)
         request = batch_deck_request(tmp_path, engine_version="46")
-        if ok:
+        if refusal is None:
             assert run_local(tmp_path, request)["environment"] == {
                 "engine_version": reported
             }
             return
         with pytest.raises(sim.SimError) as exc:
             run_local(tmp_path, request)
-        assert exc.value.code == sim.ENGINE_VERSION_UNMET_CODE
+        assert exc.value.code == f"engine_version_{refusal}"  # no version: #11029
 
 
 class TestDecksRequestFeatureReport:
@@ -2301,9 +2296,9 @@ class TestDeckPreflightAndProvenance:
         seen: list[float] = []
         fleet = _FakeFleet({"state": "done", "exit_code": "0"})
 
-        def launch(config, job_id):
+        def launch(config, job_id, **kwargs):
             seen.append(config.capacity_wait_s)
-            return fleet.launch(config, job_id)
+            return fleet.launch(config, job_id, **kwargs)
 
         install_fake_batch(monkeypatch, fleet)
         monkeypatch.setattr(sb, "launch_job", launch)

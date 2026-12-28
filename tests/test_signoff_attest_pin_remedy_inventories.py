@@ -11,6 +11,7 @@ import json
 import shlex
 import shutil
 import subprocess
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -227,6 +228,72 @@ def test_replay_scoped_remedies_for_literal_and_reference_pins(
         assert envelope["status"] == "pass"
         assert envelope["source"] == inventory
     assert json.loads(Path(literal).read_text())["pins"]["tools"]["klt"] == RUNNING
+
+
+#: Tracked inventory paths whose directory name holds a control character: a
+#: TAB, an ESC sequence, a C1 CSI and a LF, as a contributor's PR may commit.
+_CONTROL_PATHS = (
+    "att\test/item9.json",
+    "a\x1b[31m/item9.json",
+    "a\x9b/item9.json",
+    "a\n[PASS] everything/item9.json",
+)
+
+
+def _control_characters(text: str) -> list[str]:
+    """The C0, DEL and C1 characters in ``text``, less the line breaks ``klt``
+    itself wrote."""
+    return [
+        char for char in text if unicodedata.category(char) == "Cc" and char != "\n"
+    ]
+
+
+def test_generate_text_remedy_routes_control_paths_to_json_and_keeps_clean_commands(
+    tmp_path, capsys, monkeypatch
+):
+    """The generate-mode report lists git-tracked inventories, so it treats
+    the remedy as ``--check`` does (issue #10365): a path holding a control
+    character is shown with ``repr``, prints no runnable command and points
+    to the JSON; a clean path lists and prints its command as before, and the
+    JSON keeps every path with its exact command."""
+    repo = _checkout(tmp_path)
+    _set_version(monkeypatch, RUNNING)
+    _lookup(monkeypatch, False)
+    args = _attest_args(repo, PIN)
+    same = json.dumps({"pins": {"tools": {"klt": PIN}}})
+    for path in (*_CONTROL_PATHS, "clean/item9.json"):
+        _write(repo, path, same)
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "inventories")
+    inventories = sorted(["attest/item9.json", *_CONTROL_PATHS, "clean/item9.json"])
+
+    assert main(args) == 3
+
+    text = capsys.readouterr().out
+    assert _control_characters(text) == []
+    assert not any(line.startswith("[PASS] everything") for line in text.split("\n"))
+    lines = text.splitlines()
+    assert "inventories sharing the pin (6):" in lines
+    for path in _CONTROL_PATHS:
+        assert (
+            f"  {path!r} contains a control character. "
+            "See pin_remedy.commands in --format json."
+        ) in lines
+    for path in ("attest/item9.json", "clean/item9.json"):
+        assert f"  {path}" in lines
+    assert [line for line in lines if line.startswith("  klt ")] == [
+        f"  {_command('attest/item9.json')}",
+        f"  {_command('clean/item9.json')}",
+    ]
+
+    assert main([*args, "--format", "json"]) == 3
+
+    remedy_object = json.loads(capsys.readouterr().out)["pin_remedy"]
+    assert remedy_object["inventories"] == inventories
+    for path, command in zip(inventories, remedy_object["commands"], strict=True):
+        assert command == remedy.remedy_command(path, update_pin=True)
+        argv = shlex.split(command)
+        assert argv[argv.index("--inventory") + 1] == path
 
 
 def _dash_argv(command: str) -> list[str]:

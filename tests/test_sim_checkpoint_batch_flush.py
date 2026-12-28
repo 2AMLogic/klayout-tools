@@ -19,6 +19,7 @@ import pytest
 
 from klayout_tools import sim_batch_resume as sbr
 from klayout_tools import sim_checkpoint
+from klayout_tools.sim_checkpoint_file import INIT_KEYED
 from test_sim_batch import (
     _checkpoint_file,
     _install_fake_batch,
@@ -120,7 +121,7 @@ def test_record_batch_checkpoint_writes_the_whole_collected_set_once(
     assert checkpoint.engine_version == "46"
 
 
-@pytest.mark.parametrize("code", sorted(sbr.UNRUN_BATCH_CODES))
+@pytest.mark.parametrize("code", sorted(sbr.NEVER_RAN_CODES))
 def test_record_batch_checkpoint_still_leaves_every_unrun_code_out(
     tmp_path, monkeypatch, code
 ):
@@ -140,7 +141,7 @@ def test_record_batch_checkpoint_still_leaves_every_unrun_code_out(
 def test_batched_checkpoint_file_equals_the_per_record_file(tmp_path, engine_version):
     """The one-flush path writes what N `record` calls wrote: the same
     `completed`, the same `engine_version`, unrun corners still excluded, and
-    the same three top-level keys (no format change)."""
+    the same top-level keys (no format change)."""
     corners = [
         _corner(i, code="batch_job_failed" if i in (3, 7) else None) for i in range(20)
     ]
@@ -156,7 +157,12 @@ def test_batched_checkpoint_file_equals_the_per_record_file(tmp_path, engine_ver
 
     document = _document(batched_path)
     assert document == _document(per_record_path)
-    assert set(document) == {"fingerprint", "engine_version", "completed"}
+    assert set(document) == {
+        "fingerprint",
+        "engine_version",
+        "completed",
+        INIT_KEYED,
+    }
     assert document["fingerprint"] == "fp-1"
     assert document["engine_version"] == engine_version
     assert list(document["completed"]) == [
@@ -281,9 +287,10 @@ def test_run_sim_resume_harvest_writes_the_checkpoint_once_per_set(
     tmp_path, monkeypatch
 ):
     """The `--resume` harvest of a retained shard map goes through the same
-    helper: the harvested set is one flush and the dispatched set another,
-    however many units each holds (two harvested and two dispatched here, so
-    the per-corner path wrote four)."""
+    helper: the harvested set is one flush, however many units it holds (two
+    here, so the per-corner path wrote two). The dispatched set finishes the
+    sweep, so it is saved in the completion record and never flushed to a
+    checkpoint that the same run clears (issue #10546)."""
     _, run, _, artifacts = _harvest_run_fixture(
         tmp_path, monkeypatch, fail_second_shard=True, max_launch_attempts=2
     )
@@ -296,6 +303,8 @@ def test_run_sim_resume_harvest_writes_the_checkpoint_once_per_set(
     writes = _WriteCounter(monkeypatch, str(artifacts / "checkpoint.json"))
     second = run(resume=True)
 
-    assert writes.flushes == 2
+    assert writes.flushes == 1
     assert second["environment"]["resume"]["resumed_corners"] == 2
+    assert second["environment"]["resume"]["checkpoint_retained"] is False
+    assert len(_document(str(artifacts / "batch-complete.json"))["corners"]) == 4
     assert all(corner["status"] == "pass" for corner in second["corners"])

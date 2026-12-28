@@ -13,16 +13,21 @@ from ._text import read_text as _read_text
 from .pdk import PdkNotFoundError, find_pdk
 
 
-def _without_timeout(request_text: str | None) -> Any:
-    """The parsed sim request minus ``options.timeout_s`` (#5410): a timeout
-    does not change what runs, so raising it must not re-simulate a leg."""
+def _without_timeout(request_text: str | None) -> str | None:
+    """The sim request minus ``options.timeout_s`` (#5410): a timeout does
+    not change what runs, so raising it must not re-simulate a leg.
+
+    Returned as canonical JSON text, not as the parsed object: Python compares
+    ``false == 0``, and ``ngspice_options.gminsteps`` renders no card for the
+    one and ``gminsteps=0`` for the other (#11270).
+    """
     try:
         request = json.loads(request_text or "")
     except ValueError:
         return None
     if isinstance(request, dict) and isinstance(request.get("options"), dict):
         request["options"].pop("timeout_s", None)
-    return request
+    return json.dumps(request, sort_keys=True)
 
 
 def resolve_resume(request: dict[str, Any], resume: bool | None) -> bool:
@@ -32,19 +37,49 @@ def resolve_resume(request: dict[str, Any], resume: bool | None) -> bool:
     return bool((request.get("options") or {}).get("resume", False))
 
 
+#: The ``code`` of the one error-severity diagnostic a collected corner may
+#: carry: a constraint probe's ``.meas`` that captured nothing.
+PROBE_MISS_CODE = "measurement"
+
+#: The severities that never mean the analysis failed.
+_NON_BLOCKING_SEVERITIES = ("info", "warning")
+
+
+def blocking_diagnostics(corner: dict[str, Any]) -> list[dict[str, Any]]:
+    """The corner's diagnostics that say its analysis did not complete.
+
+    Empty when the corner actually ran. A probe that fails to capture leaves
+    its ``.meas`` without a crossing -- the probe's answer, not a simulation
+    failure -- and a non-error diagnostic never blocks: ngspice's recovered
+    DC-homotopy note (``info`` ``dc_homotopy_recovery``) rides on every deck
+    of a cell whose storage nodes float at t=0, and recovered stepping
+    narration is downgraded to a warning (issue #11627). Anything else at
+    ``error`` (timeout, ``netlist``, ``analysis_aborted``, unrecovered
+    stepping, ...) means no trustworthy result exists; so does an entry that
+    does not say its severity.
+    """
+    return [
+        d
+        for d in corner.get("diagnostics") or []
+        if d.get("code") != PROBE_MISS_CODE
+        and d.get("severity") not in _NON_BLOCKING_SEVERITIES
+    ]
+
+
+def corner_collected(corner: dict[str, Any]) -> bool:
+    """True when the corner actually ran: a ``pass``, or an ``error`` whose
+    only error diagnostics are probe misses (:func:`blocking_diagnostics`)."""
+    status = corner.get("status")
+    return status == "pass" or (status == "error" and not blocking_diagnostics(corner))
+
+
 def report_collected(report: dict[str, Any]) -> bool:
-    """True when every corner actually ran (a pass, or only a `.meas` that
-    captured nothing -- a constraint probe's answer): a report holding an
-    un-run/errored corner is re-simulated, not reused."""
+    """True when every corner actually ran (:func:`corner_collected`): a
+    report holding an un-run/errored corner is re-simulated, not reused."""
     corners = report.get("corners")
     if not isinstance(corners, list) or not corners:
         return False
-    return all(
-        c.get("status") == "pass"
-        or all(d.get("code") == "measurement" for d in c.get("diagnostics") or [])
-        for c in corners
-        if isinstance(c, dict)
-    )
+    return all(corner_collected(c) for c in corners if isinstance(c, dict))
 
 
 def run_sim_leg(

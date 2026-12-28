@@ -1,0 +1,1 @@
+- Repeated PCell draws can reuse a validated variant when the caller releases the previous layout during the draw. A failed vendor library constructor also releases its reference to the layout promptly, so the next draw can use another PDK option (#10738).

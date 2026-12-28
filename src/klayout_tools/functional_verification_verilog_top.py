@@ -9,20 +9,23 @@ Names that stay in ``functional_verification.py`` are reached as
 
 from __future__ import annotations
 
+import functools
 import os
 import subprocess
 from typing import Any
 
-from ._artifact_envelope import hashed_path_envelope as _hashed_path_envelope
+from ._artifact_envelope import hashed_output_envelope
 from ._artifact_envelope import source_defines_envelope as _source_defines_envelope
 from ._verilog_top import require_module_declared
-from .env_provenance_repo import output_root
 from .functional_verification_hdl_units import (
     _active_sources,
     _build_system_verilog,
     direct_instance_names,
 )
-from .functional_verification_initial_state import resolve_module_plusargs
+from .functional_verification_initial_state import (
+    initial_state_runs,
+    resolve_module_plusargs,
+)
 from .functional_verification_sdf_pipeline import verify_sdf_diagnostics
 
 VERILOG_TOP_FIELDS = (
@@ -137,7 +140,11 @@ def _resolve_verilog_top(
     top = resolved["verilog_top"]
     assert top is not None
     if sources is not None:  # During a run, also check the module declaration.
-        require_module_declared(top, sources, _fv.FunctionalVerificationError)
+        try:
+            require_module_declared(top, sources, _fv.FunctionalVerificationError)
+        except _fv.FunctionalVerificationError as exc:
+            exc.carried = (top,)
+            raise
     return resolved
 
 
@@ -303,25 +310,6 @@ def _verilog_top_entry(
     return entry
 
 
-def _initial_state_runs(
-    run_specs: list[dict[str, Any]], tests: list[dict[str, Any]], repo_root: str | None
-) -> list[dict[str, Any]]:
-    """``environment.initial_state.runs``: one ``{seed, status, results_xml}``
-    per seeded run in request order, as on the cocotb path -- except that no
-    JUnit file exists on this backend, so the envelope is the absent one and
-    each seed's transcript (``test_<engine>_init_seed<n>.log``) is its
-    evidence."""
-    return [
-        {
-            "seed": spec["seed"],
-            "status": "pass" if entry["status"] == "passed" else "fail",
-            "results_xml": _hashed_path_envelope(None, repo_root=repo_root),
-        }
-        for spec, entry in zip(run_specs, tests, strict=True)
-        if spec["seed"] is not None
-    ]
-
-
 def _run_verilog_top(
     verilog_tb: dict[str, Any],
     *,
@@ -348,7 +336,8 @@ def _run_verilog_top(
     """Build the bench with ``iverilog``, run it with ``vvp`` and assemble the
     ordinary report (issue #4083). No cocotb is involved. ``repo_root`` is the
     request's repo, which the report's artifact envelopes are relative to
-    (issue #6762). ``sdf_vvp_args`` (``vvp`` arguments the annotation needs
+    (issue #6762) and, as outputs, follow (issue #11483). ``sdf_vvp_args``
+    (``vvp`` arguments the annotation needs
     after the compiled design, issue #9917) ride in each run's plusargs, ahead
     of the request's own; ``environment.plusargs`` echoes the request's alone.
 
@@ -402,7 +391,7 @@ def _run_verilog_top(
         test_log=test_log,
     )
     tests = []
-    for spec in run_specs:
+    for spec in _fv.timing_check_runs(sdf, build_dir, run_specs):
         returncode, transcript = _run_bench(vvp_path, spec, build_dir)
         tests.append(
             _verilog_top_entry(
@@ -419,8 +408,9 @@ def _run_verilog_top(
     )
     failed_count = sum(entry["status"] == "failed" for entry in tests)
     test_log = run_specs[0]["test_log"]
-    # The transcripts are outputs: they follow the request's directory (#9460).
-    out_root = output_root(repo_root)
+    # The transcripts are outputs: they follow the request's directory (#9460),
+    # located relative to it when the handle is withheld (#11483).
+    output_envelope = functools.partial(hashed_output_envelope, checkout=repo_root)
 
     report = _fv._Report(
         {
@@ -441,9 +431,9 @@ def _run_verilog_top(
                 "engine_version": _fv._engine_version(engine),
                 "tools": tools,
                 "cocotb_version": None,
-                "results_xml": _hashed_path_envelope(None, repo_root=out_root),
-                "test_log": _hashed_path_envelope(test_log, repo_root=out_root),
-                "build_log": _hashed_path_envelope(build_log, repo_root=out_root),
+                "results_xml": output_envelope(None),
+                "test_log": output_envelope(test_log),
+                "build_log": output_envelope(build_log),
                 "random_seed": None,
                 # Retyped (issue #5784) to [{source, defines}]; `[]` when absent.
                 "source_defines": _source_defines_envelope(source_defines, repo_root),
@@ -452,7 +442,7 @@ def _run_verilog_top(
                 "initial_state": _fv._initial_state_echo(
                     initial_state,
                     initial_state_info or {},
-                    _initial_state_runs(run_specs, tests, repo_root),
+                    initial_state_runs(run_specs, tests, repo_root),
                     repo_root,
                 ),
                 "sdf": (
@@ -478,6 +468,9 @@ def _run_verilog_top(
             None if initial_state is None else initial_state["netlist"]
         ),
     }
+    _fv.sdf_timing_checks_verdict(
+        sdf, report, run_specs, bench=top, repo_root=repo_root
+    )
     return report
 
 

@@ -1,15 +1,7 @@
-"""Layered dielectric stacks in the ``klt mom`` spec (issue #10058, phase 1).
-
-The native layered Green's function is validated in ``native/mom``; these
-tests cover the Python side of phase 1 at the native boundary and in the
-report: the layers reach the native request as ``dielectric_stack`` (sorted,
-validated, resistivity converted), the legacy conductor-only request is
-byte-for-byte what it was, the native solver validates the stack itself, and
-the report says plainly that the capacitance still comes from the
-homogeneous solve. The spec validation is ``tests/test_mom_layered_spec.py``.
-"""
+"""File-based layered dielectric solves and the native request/report contract."""
 
 import json
+import math
 
 import klayout.db as kdb
 import pytest
@@ -102,12 +94,13 @@ def _write_plates(path) -> None:
     layout.write(str(path))
 
 
-def _write_spec(path, layers, conductors=None) -> None:
+def _write_spec(path, layers, conductors=None, **settings) -> None:
     path.write_text(
         json.dumps(
             {
                 "background_permittivity": 3.9,
                 "panel_size_um": 0.5,
+                **settings,
                 "stackup": [
                     *layers,
                     *(CONDUCTORS if conductors is None else conductors),
@@ -147,7 +140,7 @@ def test_layered_stack_reaches_the_native_request_and_is_echoed(
     plates, tmp_path, recorded
 ):
     spec = tmp_path / "wafer.mom.json"
-    _write_spec(spec, WAFER)
+    _write_spec(spec, WAFER, frequencies_hz=[5e8, 2e9], shunt_only=True)
 
     report = run_mom(str(plates), str(spec))
 
@@ -161,21 +154,19 @@ def test_layered_stack_reaches_the_native_request_and_is_echoed(
     assert [c["name"] for c in request["conductors"]] == ["top", "bottom"]
     assert request["conductors"][0]["conductivity_s_per_m"] is None
     assert report["dielectric_stack"] == request["dielectric_stack"]
-    # The homogeneous fields are all still there ...
+    assert report["shunt_only"] is True
     assert LEGACY_KEYS <= set(report)
-    # ... and the report says the stack did not drive them.
     stack_warnings = [w for w in report["warnings"] if "dielectric_stack" in w]
     assert len(stack_warnings) == 1
-    assert "homogeneous" in stack_warnings[0] and "#10059" in stack_warnings[0]
+    assert "drives quasi-static capacitance" in stack_warnings[0]
 
 
 def test_a_layered_spec_gives_the_same_capacitance_as_the_legacy_spec(
     plates, tmp_path, recorded
 ):
-    # Phase 1 solves the homogeneous model either way, so the layered spec's
-    # numbers are exactly the legacy spec's numbers.
+    # Identical open layers and background give the legacy electrostatic limit.
     layered = tmp_path / "layered.json"
-    _write_spec(layered, WAFER)
+    _write_spec(layered, [{"z0_um": -1, "z1_um": 1, "permittivity": 3.9}])
     legacy = tmp_path / "legacy.json"
     _write_spec(legacy, [])
 
@@ -186,6 +177,8 @@ def test_a_layered_spec_gives_the_same_capacitance_as_the_legacy_spec(
         layered_report["capacitance_matrix_ff"]
         == legacy_report["capacitance_matrix_ff"]
     )
+    assert layered_report["shunt_only"] is False
+    assert layered_report["shunt_sweep"] == []
     assert layered_report["panel_count"] == legacy_report["panel_count"]
     assert legacy_report["warnings"] == []
     assert "dielectric_stack" not in legacy_report
@@ -220,6 +213,8 @@ def test_dielectric_entries_accept_comments_and_optional_ground_plane(
                 "conductivity_S_per_m": 1e-6,
             },
         ],
+        frequencies_hz=[1e9],
+        shunt_only=True,
     )
 
     report = run_mom(str(plates), str(spec))
@@ -311,7 +306,7 @@ def test_the_native_boundary_validates_the_stack_itself():
         solve(
             [{"z0_um": 0, "z1_um": 1, "permittivity": 3.9}], background_permittivity=0
         )
-    # A valid stack passes the boundary (and warns that it is not solved).
+    # A lossless stack has an electrostatic solution.
     response = json.loads(solve([{"z0_um": 0, "z1_um": 1, "permittivity": 3.9}]))
     assert any("dielectric_stack" in w for w in response["warnings"])
     assert "dielectric_stack" not in response
@@ -350,13 +345,98 @@ def test_cli_json_and_text_output_carry_the_stack_and_the_warning(
     plates, tmp_path, capsys
 ):
     spec = tmp_path / "ox.mom.json"
-    _write_spec(spec, WAFER)
+    _write_spec(spec, WAFER, frequencies_hz=[5e8, 2e9], shunt_only=True)
 
     assert main(["mom", str(plates), str(spec), "--format", "json"]) == 0
     data = json.loads(capsys.readouterr().out)
     assert data["dielectric_stack"] == {"layers": WAFER_LAYERS}
-    assert any("#10059" in w for w in data["warnings"])
+    assert data["conductors"] == ["top", "bottom"]
+    assert [p["frequency_hz"] for p in data["shunt_sweep"]] == [5e8, 2e9]
+    assert (
+        data["capacitance_matrix_ff"]
+        == data["shunt_sweep"][0]["capacitance_matrix_real_ff"]
+    )
+    assert "full_wave_sweep" not in data
 
     assert main(["mom", str(plates), str(spec)]) == 0
     text = capsys.readouterr().out
-    assert "dielectric_stack is not used by this solve" in text
+    assert "layered shunt at 2e+09 Hz" in text
+    assert "Re Y, S" in text
+
+
+def test_lossy_stack_requires_frequency(plates, tmp_path):
+    spec = tmp_path / "lossy.json"
+    _write_spec(spec, WAFER)
+    with pytest.raises(MomError, match="lossy.*positive frequency"):
+        run_mom(str(plates), str(spec))
+
+
+def test_shunt_matches_grounded_slab_image_series(plates, tmp_path):
+    """Independent analytic panel integrals, same 16x16 grid per plate.
+
+    examples/em/layered_capacitance/image_reference.py also runs 8 and 32
+    subdivisions to distinguish fill accuracy from finite mesh error.
+    """
+    spec = tmp_path / "grounded-slab.json"
+    slab = {
+        "z0_um": -1,
+        "z1_um": 0,
+        "permittivity": 6,
+        "conductivity_S_per_m": 0.12,
+        "ground_plane": True,
+    }
+    _write_spec(
+        spec, [slab], panel_size_um=0.125, frequencies_hz=[5e8, 2e9], shunt_only=True
+    )
+    report = run_mom(str(plates), str(spec))
+    assert report["panel_count"] == 512
+    reference = [
+        [
+            1.16163186e-8 + 1.16044529e-6j,
+            7.83136931e-9 - 2.11296575e-7j,
+            9.16281241e-7 + 1.90586410e-6j,
+        ],
+        [
+            1.50486526e-8 + 4.61774152e-6j,
+            1.00310523e-8 - 8.60995642e-7j,
+            9.17757474e-7 + 7.61257463e-6j,
+        ],
+    ]
+    for point, expected in zip(report["shunt_sweep"], reference, strict=True):
+        y = [
+            [complex(a, b) for a, b in zip(r, i, strict=True)]
+            for r, i in zip(
+                point["admittance_matrix_real_s"],
+                point["admittance_matrix_imag_s"],
+                strict=True,
+            )
+        ]
+        assert y[0][1] == pytest.approx(y[1][0], rel=1e-12, abs=0)
+        assert y[0][0].real > 0  # positive time-average power under a 1 V drive
+        pairs = [(0, 0), (0, 1), (1, 1)]
+        for (i, j), ref in zip(pairs, expected, strict=True):
+            c = complex(
+                point["capacitance_matrix_real_ff"][i][j],
+                point["capacitance_matrix_imag_ff"][i][j],
+            )
+            assert y[i][j] == pytest.approx(
+                1j * math.tau * point["frequency_hz"] * 1e-15 * c, rel=1e-12, abs=0
+            )
+            assert y[i][j].real == pytest.approx(ref.real, rel=0.003, abs=0)
+            assert y[i][j].imag == pytest.approx(ref.imag, rel=0.003, abs=0)
+        for i, diag in enumerate((expected[0], expected[2])):
+            to_ground = diag + expected[1]
+            assert sum(y[i]).real == pytest.approx(to_ground.real, rel=0.003, abs=0)
+            assert sum(y[i]).imag == pytest.approx(to_ground.imag, rel=0.003, abs=0)
+
+
+def test_shunt_only_rejects_missing_stack_ports_and_bad_frequency(plates, tmp_path):
+    spec = tmp_path / "invalid.json"
+    for layers, settings, message in [
+        ([], {}, "requires a dielectric_stack"),
+        (WAFER, {"ports": [{"position_um": 0}, {"position_um": 1}]}, "incompatible"),
+        (WAFER, {"frequencies_hz": [0]}, "positive finite"),
+    ]:
+        _write_spec(spec, layers, shunt_only=True, **settings)
+        with pytest.raises(MomError, match=message):
+            run_mom(str(plates), str(spec))

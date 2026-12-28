@@ -13,32 +13,34 @@ Exit codes (see ``docs/cli/pex.md`` for the full table):
         ``output.ERROR_EXIT_CODE``
     3 - ran successfully, at least one delta row failed its measurement limit
     4 - at least one delta row errored (schematic or extracted side did not
-        produce a trustworthy value) -- including a schematic/extracted
-        pin-list mismatch, which reports a named ``pin_count_mismatch``
-        block here rather than aborting with exit 1 (issue #1030), and a
-        flat-schematic-DUT-vs-`.SUBCKT`-wrapped-extraction mismatch, which
-        reports a named ``flat_dut_mismatch`` block the same way (issue
-        #1255, Gap 2), and a same-pins-different-order mismatch, which
-        reports a named ``pin_order_mismatch`` block the same way (issue
-        #2890) -- or no row failed or errored but nothing can be called
-        checked: no comparison ran, or the two legs instantiate different
-        device model sets (``status: "not_checked"`` with a ``warnings[]``
-        entry beside ``model_mismatch.kind: "model_set"``, issue #9443)
+        produce a trustworthy value, or, with ``--device-only-leg``, the
+        device-only leg did not -- ``device_only_status: "error"``, issue
+        #10787, while ``status`` still grades the two measured legs) --
+        including a schematic/extracted pin-list mismatch (a named
+        ``pin_count_mismatch`` block, issue #1030), a flat-schematic-DUT-vs-
+        `.SUBCKT`-wrapped-extraction mismatch (``flat_dut_mismatch``, issue
+        #1255, Gap 2) and a same-pins-different-order mismatch
+        (``pin_order_mismatch``, issue #2890), each reported here as that
+        block rather than by aborting with exit 1 -- or no row failed or
+        errored yet nothing can be called checked: no comparison ran, or the
+        two legs instantiate different device model sets (``status:
+        "not_checked"`` with a ``warnings[]`` entry beside
+        ``model_mismatch.kind: "model_set"``, issue #9443)
 (2 is reserved for argparse usage errors, as with every other ``klt``
-subcommand. Exit codes 3/4 mirror `klt sim`'s own precedent -- see
-docs/cli/sim.md's "Exit codes" section.)
+subcommand. Exit codes 3/4 mirror `klt sim`'s own precedent: docs/cli/sim.md.)
 """
 
 import argparse
 import os
-import shlex
 import sys
 
 from .. import pex_async, pex_runset
 from .._broken_pipe import print_diagnostic
 from ..extract import ExtractError
+from ..extract_progress import nested_heartbeat
 from ..extract_runset import parse_device_params
-from ..output_lock import OutputDirLockedError, OutputLockError
+from ..output_lock import OutputLockError
+from ..output_lock_details import lock_details
 from ..pex import PexError, run_pex
 from ..pex_device_delta import (
     DEVICE_EQUIVALENCE_CODE,
@@ -56,8 +58,11 @@ from ._parsing import (
     parse_resistance_graph_caps,
     parse_tie_nets,
 )
+from .extract_text import render_deck_option_error
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success, write_json_file
+from .pex_measure_options import measure_options
 from .pex_text import (
+    _device_only_failure_summary,
     _errored_rows_summary,
     _print_dry_run_text,
     _print_submitted_text,
@@ -97,6 +102,8 @@ _REQUEST_PATH_FIELDS = (
     "deck_file",
     # `--def-pins` (issue #9556): a DEF path, re-read on a bare `--attach`.
     "def_pins",
+    # `--parasitics-file` (issue #11236): the coefficient file, likewise.
+    "parasitics_file",
 )
 
 
@@ -106,8 +113,9 @@ def _submit_request(args: argparse.Namespace) -> dict:
     request = {k: v for k, v in vars(args).items() if k not in _REQUEST_EXCLUDED}
     if isinstance(request.get("top"), list) and len(request["top"]) == 1:
         request["top"] = request["top"][0]
-    if request.get("timeout_s") is None:
-        request.pop("timeout_s", None)
+    for key in ("timeout_s", "resistance_graph_max_net_seconds"):
+        if request.get(key) is None:
+            request.pop(key, None)
     for key in _REQUEST_PATH_FIELDS:
         if request.get(key):
             request[key] = os.path.abspath(request[key])
@@ -135,6 +143,7 @@ def _fail(
     details: dict | None = None,
     exit_code: int | None = None,
     carried: tuple[str, ...] = (),
+    exc: PexError | None = None,
 ) -> int:
     """``emit_error`` for ``klt pex``, mirroring the envelope to
     ``--envelope-out`` too."""
@@ -147,6 +156,8 @@ def _fail(
     _write_envelope(
         getattr(args, "envelope_out", None), {"schema_version": 1, "error": error}
     )
+    if args.format == "text":
+        message = render_deck_option_error(message, exc)
     kwargs = {} if exit_code is None else {"exit_code": exit_code}
     finish_progress_line(sys.stderr)
     return emit_error(
@@ -155,7 +166,7 @@ def _fail(
         args.format,
         code=code,
         details=details,
-        carried=carried,
+        carried=(*carried, *_carried(exc)),
         **kwargs,
     )
 
@@ -172,19 +183,6 @@ def _carried(exc: BaseException | None) -> tuple[str, ...]:
     return tuple(values)
 
 
-def _lock_details(exc: OutputLockError) -> dict | None:
-    """Structured owner of a refused output directory (issue #4692); ``None``
-    for lock errors that carry none. Unknown owner fields are ``null``."""
-    if not isinstance(exc, OutputDirLockedError):
-        return None
-    return {
-        "owner_pid": exc.owner_pid,
-        "owner_acquired_at": exc.owner_acquired_at,
-        "locked_directory": exc.locked_directory,
-        "relation": exc.relation,
-    }
-
-
 def _rehydrate_bare_attach(args: argparse.Namespace) -> None:
     """``klt pex --attach MANIFEST`` with no layout, ``--deck`` or testbenches
     (issue #4692): take the request the ``--submit-only`` run recorded.
@@ -195,10 +193,28 @@ def _rehydrate_bare_attach(args: argparse.Namespace) -> None:
     output format, the async flags, ``--dry-run``), not the recorded run. A
     stale ``"dry_run": false`` must not overwrite the ``--dry-run`` the caller
     just typed, which would turn the refusal into a real attach.
+
+    A typed ``--top`` list is not restored over (issue #11583): it must be the
+    recorded one, in order, or the attach is refused before any leg is
+    collected. A manifest recording no ``--top`` keeps the typed one, which
+    the netlist hash then judges.
     """
     request = pex_async.load_request(args.attach_manifest)
+    recorded = request.get("top")
+    submitted = [recorded] if isinstance(recorded, str) else recorded
+    if args.top is not None and submitted is not None and args.top != submitted:
+        typed, expected = (
+            " ".join(f"--top {top}" for top in tops) for tops in (args.top, submitted)
+        )
+        raise PexError(
+            f"--attach: '{typed}' is not the submitted '{expected}' of manifest "
+            f"'{args.attach_manifest}'; drop --top to collect the submitted run, "
+            "or submit again for the other list",
+            code=pex_async.FINGERPRINT_MISMATCH_CODE,
+            carried=(args.attach_manifest, *args.top, *submitted),
+        )
     for key, value in request.items():
-        if key in _REQUEST_EXCLUDED:
+        if key in _REQUEST_EXCLUDED or (key == "top" and value is None):
             continue
         if hasattr(args, key):
             setattr(args, key, value)
@@ -228,10 +244,13 @@ def run(args: argparse.Namespace) -> int:
             )
         except ExtractError as exc:
             return _fail(args, str(exc), exit_code=EXIT_USAGE_ERROR)
+        # Issue #11236: `--parasitics-file` without `--deck` brings the deck
+        # (its `layers` block), so `--deck` is optional then too.
+        deck_optional = runset is not None or args.parasitics_file is not None
         missing = [
             flag
             for flag, value in (("layout", args.layout), ("--deck", args.deck))
-            if value is None and not (flag == "--deck" and runset is not None)
+            if value is None and not (flag == "--deck" and deck_optional)
         ]
         if missing:
             return _fail(
@@ -274,12 +293,7 @@ def run(args: argparse.Namespace) -> int:
                 code=DEVICE_EQUIVALENCE_CODE,
                 exit_code=EXIT_USAGE_ERROR,
             )
-        # `--measure-command` (issue #2478): one shell-quoted string on the
-        # command line, an argv *list* everywhere below -- `shlex.split`
-        # here is the only place the string form exists. The command is
-        # never handed to a shell, so quoting is resolved once, visibly,
-        # rather than by whatever `/bin/sh` the host happens to have.
-        measure_command = _parse_measure_command(args.measure_command)
+        measurement = measure_options(args)
         dry_run = getattr(args, "dry_run", False)
         if dry_run and runset is not None:
             raise PexError(
@@ -288,7 +302,7 @@ def run(args: argparse.Namespace) -> int:
                 "this engine does not use. Run `klt pex --extract-only` "
                 "to exercise the extraction without a measurement leg"
             )
-        # Issue #7818: the 41 keyword arguments `run_pex_dry_run` and
+        # Issue #7818: the keyword arguments `run_pex_dry_run` and
         # `run_pex` take identically, built once so a new `klt pex` flag is
         # threaded to both entry points exactly once. Built after the
         # `--dry-run` + `--engine klayout-runset` refusal above so that
@@ -381,20 +395,10 @@ def run(args: argparse.Namespace) -> int:
             mom_rlc_resistance_ohm=args.mom_rlc_resistance_ohm,
             mom_rlc_capacitance_ff=args.mom_rlc_capacitance_ff,
             mom_rlc_inductance_nh=args.mom_rlc_inductance_nh,
-            # `--measure-command`/`--reference-netlist`/
-            # `--measure-timeout-s` (issue #2478): measure both legs with a
-            # caller-supplied command instead of `klt sim` testbenches.
-            # `None` for all three when the flags were never given, which is
-            # the exact `run_pex` call every site that predates them makes.
-            measure_command=measure_command,
-            reference_netlist=args.reference_netlist,
-            measure_timeout_s=args.measure_timeout_s,
-            # `--flatten-schematic` (issue #2889): flatten the schematic DUT
-            # to PDK leaf devices before the schematic-side run. `False`
-            # when the flag was never given, unchanged from every call site
-            # that predates it.
-            flatten_schematic=args.flatten_schematic,
-            schematic_top=args.schematic_top,
+            # `--parasitics-file` (issue #11236): the JSON coefficient file
+            # the extracted leg's R/C come from. `None` when never given.
+            parasitics_file=args.parasitics_file,
+            **measurement,
             # `--device-equivalence` (issue #9409): `{model: expression}`,
             # `None` when the flag was never given, which is the exact
             # `run_pex` call every site that predates it makes.
@@ -430,25 +434,22 @@ def run(args: argparse.Namespace) -> int:
             )
             emit_success(dry_report, args.format, _print_dry_run_text)
             return EXIT_PASS
-        report = run_pex(
-            args.layout,
-            args.testbenches,
-            args.deck,
-            output=args.output,
-            artifacts_dir=args.outdir,
-            submit_request=_submit_request(args) if args.submit_only else None,
-            # `--engine klayout-runset` (issue #6559): `None` for the curated
-            # engine, which leaves this call exactly as it was.
-            runset=runset,
-            **shared_kwargs,
-        )
+        with nested_heartbeat("klt pex", enabled=args.resistance_graph):
+            report = run_pex(
+                args.layout,
+                args.testbenches,
+                args.deck,
+                output=args.output,
+                artifacts_dir=args.outdir,
+                submit_request=_submit_request(args) if args.submit_only else None,
+                # `None` unless `--engine klayout-runset` (issue #6559).
+                runset=runset,
+                **shared_kwargs,
+            )
     except PexError as exc:
-        # Issue #2889: a classified error (today: `schematic_flatten_*`)
-        # carries `error.code`; every other PexError has `code=None`, so
-        # its envelope is byte-identical to before.
-        return _fail(args, str(exc), code=exc.code, carried=_carried(exc))
+        return _fail(args, str(exc), code=exc.code, exc=exc)
     except OutputLockError as exc:
-        return _fail(args, str(exc), code=exc.code, details=_lock_details(exc))
+        return _fail(args, str(exc), code=exc.code, details=lock_details(exc))
 
     return _emit_report(args, report)
 
@@ -458,7 +459,7 @@ def _emit_report(args: argparse.Namespace, report: dict) -> int:
     in the requested format, and grade it into this command's exit code."""
     write_error = _write_envelope(args.envelope_out, report)
     if write_error is not None:
-        return _fail(args, write_error)
+        return _fail(args, write_error, carried=(args.envelope_out,))
 
     if report["status"] == "submitted":
         # Issue #4619: submitted, not run -- there is no verdict to grade.
@@ -467,31 +468,11 @@ def _emit_report(args: argparse.Namespace, report: dict) -> int:
 
     emit_success(report, args.format, _print_text)
 
-    if report["status"] in {"error", "not_checked"}:
-        summary = _errored_rows_summary(report)
-        if summary:
-            print_diagnostic(summary)
+    device_only = _device_only_failure_summary(report)
+    if report["status"] in {"error", "not_checked"} or device_only:
+        for line in filter(None, (_errored_rows_summary(report), device_only)):
+            print_diagnostic(line)
         return EXIT_ROW_ERRORED
     if report["status"] == "fail":
         return EXIT_ROW_FAILED
     return EXIT_PASS
-
-
-def _parse_measure_command(raw: str | None) -> list[str] | None:
-    """``--measure-command``'s shell-quoted string as an argv list (issue
-    #2478), or ``None`` when the flag was never given.
-
-    A string that splits to nothing (empty, or only whitespace/quotes) is a
-    clean :class:`~klayout_tools.pex.PexError` -- the same exit-1 error
-    envelope every other malformed `klt pex` flag produces -- rather than an
-    argv list that would fail much later inside :func:`subprocess.run`.
-    """
-    if raw is None:
-        return None
-    try:
-        argv = shlex.split(raw)
-    except ValueError as exc:
-        raise PexError(f"--measure-command could not be parsed: {exc}") from exc
-    if not argv:
-        raise PexError("--measure-command is empty -- name the command to run")
-    return argv

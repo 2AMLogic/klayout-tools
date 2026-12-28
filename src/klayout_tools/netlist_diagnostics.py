@@ -16,8 +16,17 @@ a plausible-looking file in both failure cases: :func:`_check_no_unevaluated_exp
 that SPICE marker, so :func:`_check_no_symbol_lookup_failure` then reads
 stderr for the run as a whole. That report also fails a run whose only user
 of the symbol is an instance xschem leaves out of the netlist
-(``spice_ignore``); the function's docstring says why. Each raises
-:class:`NetlistError` with a machine-readable ``code``.
+(``spice_ignore``); the function's docstring says why.
+
+Two more content gates refuse a netlist that names ``klt netlist``'s temporary
+netlist directory (issue #10777); they live in
+:mod:`klayout_tools.netlist_dir_leak`.
+
+One gate reads the schematics instead, because the export carries no trace
+of the failure: :func:`check_no_empty_symbol_reference` (issue #10545). It
+takes the schematics from :mod:`klayout_tools.netlist_sources` and their
+records from :mod:`klayout_tools.netlist_schematic_records`, as every such
+gate of ``klt netlist`` does.
 
 Kept out of :mod:`klayout_tools.netlist` to hold that file at its size
 ceiling. :class:`NetlistError` is imported at top level from
@@ -28,14 +37,29 @@ import from ``.netlist`` existed only to dodge a cycle (issue #8678).
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 
+from .netlist_dir_leak import (
+    _check_no_netlist_dir_leak,
+    _check_no_netlist_dir_lookup,
+)
 from .netlist_export import NetlistError
 from .netlist_pdk import _pdk_env_note
+from .netlist_schematic_records import (
+    attributes_end,
+    line_number,
+    records,
+    shown,
+)
+from .netlist_search_path import search_path_note
+from .netlist_sources import schematics
 
 #: ``error.code`` of the ``--erc`` gate.
 ERC_FINDINGS_CODE = "erc_findings"
+
+#: ``error.code`` of the schematic gate (:func:`check_no_empty_symbol_reference`).
+EMPTY_SYMBOL_REFERENCE_CODE = "empty_symbol_reference"
 
 #: ``error.code`` of the content gate (:func:`_check_no_unevaluated_expr`).
 UNEVALUATED_EXPR_CODE = "unevaluated_expr"
@@ -64,6 +88,8 @@ _UNRESOLVED_SYMBOL_RE = re.compile(rb"\bIS MISSING\b")
 _SYMBOL_LOOKUP_FAILURE_RE = re.compile(
     r"l_s_d\(\): (?:Symbol not found|unable to open file to read schematic): (.*)"
 )
+#: How many findings the message and ``error.empty_symbol_references`` carry.
+_MAX_REPORTED_REFERENCES = 20
 
 
 def _tail(text: str, limit: int = DIAGNOSTICS_TAIL_BYTES) -> dict[str, Any]:
@@ -176,10 +202,13 @@ def _unresolved_symbol_error(
     remedy: str,
     rcfile: str | None,
     exported_pdk_env: dict[str, str] | None,
+    search_path: list[dict[str, str]] | None,
 ) -> NetlistError:
     return NetlistError(
-        f"{finding} {_pdk_env_note(rcfile, exported_pdk_env)}{remedy}",
+        f"{finding} {_pdk_env_note(rcfile, exported_pdk_env)}"
+        f"{search_path_note(search_path)}{remedy}",
         code=UNRESOLVED_SYMBOL_CODE,
+        details=None if search_path is None else {"symbol_search_path": search_path},
     )
 
 
@@ -187,6 +216,7 @@ def _check_no_unresolved_symbol(
     data: bytes,
     rcfile: str | None = None,
     exported_pdk_env: dict[str, str] | None = None,
+    search_path: list[dict[str, str]] | None = None,
 ) -> None:
     """Fail on the missing-symbol marker in one SPICE deck (issue #3964).
 
@@ -203,6 +233,7 @@ def _check_no_unresolved_symbol(
                 "Fix the symbol path or library.",
                 rcfile,
                 exported_pdk_env,
+                search_path,
             )
 
 
@@ -210,6 +241,7 @@ def _check_no_symbol_lookup_failure(
     stderr: str,
     rcfile: str | None = None,
     exported_pdk_env: dict[str, str] | None = None,
+    search_path: list[dict[str, str]] | None = None,
 ) -> None:
     """Fail on xschem's stderr diagnostic for a symbol it could not load.
 
@@ -259,6 +291,7 @@ def _check_no_symbol_lookup_failure(
         remedy,
         rcfile,
         exported_pdk_env,
+        search_path,
     )
 
 
@@ -268,6 +301,10 @@ def content_gates(
     rcfile: str | None,
     exported_pdk_env: dict[str, str] | None,
     stderr: str,
+    search_path: list[dict[str, str]] | None = None,
+    *,
+    stdout: str,
+    work_dir: str,
 ) -> tuple[Callable[[bytes], list[dict[str, Any]]], Callable[[], None]]:
     """Return the gate for one delivered deck and the gate for the xschem run.
 
@@ -277,10 +314,82 @@ def content_gates(
 
     def check_content(data: bytes) -> list[dict[str, Any]]:
         warnings = _unevaluated_expr_warnings(data, version, allow_unevaluated_expr)
-        _check_no_unresolved_symbol(data, rcfile, exported_pdk_env)
+        _check_no_unresolved_symbol(data, rcfile, exported_pdk_env, search_path)
+        _check_no_netlist_dir_leak(data, work_dir)
         return warnings
 
     def check_run() -> None:
-        _check_no_symbol_lookup_failure(stderr, rcfile, exported_pdk_env)
+        _check_no_symbol_lookup_failure(stderr, rcfile, exported_pdk_env, search_path)
+        _check_no_netlist_dir_lookup(stdout, work_dir)
 
     return check_content, check_run
+
+
+def _empty_symbol_references(
+    data: bytes, layer_count: int | None = None
+) -> list[tuple[int, str]]:
+    """Line of each dropped sheet instance and up to 200 characters of its record."""
+    found: list[tuple[int, str]] = []
+    for record in records(data, layer_count):
+        reader = record.reader
+        if record.embedded or not reader.empty_reference:
+            continue
+        assert reader.reference_end is not None  # an empty reference closed
+        start = record.tag.start()
+        end = attributes_end(data, reader.reference_end)
+        found.append((line_number(data, start), shown(data, start, end)))
+    return found
+
+
+def check_no_empty_symbol_reference(
+    schematic: str, work_dir: str, decks: Iterable[str]
+) -> None:
+    """Fail when an instance has an empty symbol reference (issue #10545).
+
+    Measured on xschem 3.4.7: a record such as ``C {} 0 0 0 0 {name=M1 ...}``
+    is dropped while its schematic loads, in the top sheet and in a
+    subcircuit's alike. The export then has no card and no comment for the
+    device, and nothing on stderr identifies a dropped instance. The
+    ``SKIPPING |...|`` line printed there is xschem's report of any text left
+    on a record's line: it also appears for two spaces after a valid
+    instance, and it is absent when the placement fields are on the next line.
+
+    So this reads the schematics: ``schematic``, and each one that the
+    exported decks (``decks``, file names in ``work_dir``) name in a
+    ``** sch_path:`` comment, which xschem writes above a subcircuit it
+    expands. They are collected by
+    :mod:`klayout_tools.netlist_sources`, as for every gate of ``klt
+    netlist``: generator programs and unreadable paths are
+    skipped, and the decks do not contain the schematic text that a
+    generator emitted.
+    """
+    require_named_symbol_references(schematics(schematic, work_dir, decks))
+
+
+def require_named_symbol_references(sheets: Iterable[tuple[str, bytes]]) -> None:
+    """Report instances xschem silently discards in the supplied sheet sources."""
+    findings = [
+        {"schematic": path, "line": line, "record": record}
+        for path, data in sheets
+        for line, record in _empty_symbol_references(data)
+    ]
+    if not findings:
+        return
+    listed = findings[:_MAX_REPORTED_REFERENCES]
+    more = len(findings) - len(listed)
+    raise NetlistError(
+        f"empty symbol reference in {len(findings)} instance record(s): "
+        + "; ".join(
+            f"{found['schematic']} line {found['line']}: {found['record']!r}"
+            for found in listed
+        )
+        + (f"; ... and {more} more" if more else "")
+        + ". xschem drops such an instance without reporting it, so its "
+        "device would be missing from the output and nothing was written. "
+        "Name the symbol in the record, or remove the record.",
+        code=EMPTY_SYMBOL_REFERENCE_CODE,
+        details={
+            "empty_symbol_references": listed,
+            "empty_symbol_reference_count": len(findings),
+        },
+    )

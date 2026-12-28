@@ -20,6 +20,7 @@ way a kill would. Worker termination tests in
 from __future__ import annotations
 
 import builtins
+import json
 import os
 import shutil
 from pathlib import Path
@@ -158,6 +159,7 @@ def test_a_unit_timeout_keeps_the_bytes_printed_before_the_kill(tmp_path):
         None,
     )
     assert [d["code"] for d in unit["diagnostics"]] == ["timeout"]
+    assert unit["diagnostics"][0]["observed_reference_s"] == pytest.approx(5.4e-06)
     assert (unit_dir / _STDOUT_NAME).read_bytes() == _STDOUT
     assert (unit_dir / _STDERR_NAME).read_bytes() == _STDERR
     assert "stdout_partial" not in unit
@@ -419,7 +421,10 @@ def test_a_client_interrupt_during_the_snapshot_download_propagates(
         _run(tmp_path, _request(tmp_path, _IDS))
 
     assert err.value.code == sb.BATCH_INTERRUPTED_CODE
-    assert _tree(outdir) == before
+    after = _tree(outdir)
+    # The submit receipt stays open, for a later ``--resume`` (issue #10669).
+    assert json.loads(after.pop(sb.BATCH_RECEIPT_FILENAME))["state"] is None
+    assert after == before
 
 
 def test_a_running_job_past_the_poll_budget_collects_nothing(tmp_path, monkeypatch):

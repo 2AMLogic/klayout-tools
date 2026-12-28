@@ -240,3 +240,83 @@ def test_only_a_posted_pending_status_leaves_the_job_green(
         "--repo",
         "owner/name",
     ]
+
+
+def _cleanup_workflow() -> dict:
+    return yaml.safe_load(
+        (WORKFLOWS / "merge-queue-cleanup.yml").read_text(encoding="utf-8")
+    )
+
+
+def test_cleanup_passes_run_on_trusted_code_and_cancel_only_obsolete_groups() -> None:
+    """#11412: the pass that cancels obsolete merge-group runs holds
+    `actions: write`, so it must never execute PR code and must never cancel
+    a live group by workflow means (no `cancel-in-progress`, no trigger on
+    `merge_group`, `pull_request` or `push`)."""
+    workflow = _cleanup_workflow()
+    ci = yaml.safe_load((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
+    triggers = workflow.get("on", workflow.get(True))
+    assert triggers == {
+        "workflow_run": {
+            "workflows": [ci["name"]],
+            "types": ["completed"],
+            "branches": ["gh-readonly-queue/**"],
+        },
+        "schedule": [{"cron": "7-59/10 * * * *"}],
+        "workflow_dispatch": None,
+    }
+    assert workflow["permissions"] == {}
+    (job,) = workflow["jobs"].values()
+    assert job["permissions"] == {
+        "actions": "write",
+        "contents": "read",
+        "pull-requests": "read",
+    }
+    assert " ".join(job["if"].split()) == (
+        "github.event_name == 'schedule' || "
+        "github.event_name == 'workflow_dispatch' || "
+        "(github.event_name == 'workflow_run' && "
+        "github.event.workflow_run.event == 'merge_group' && "
+        "github.event.workflow_run.head_repository.full_name == github.repository)"
+    )
+    assert workflow["concurrency"] == {
+        "group": "merge-queue-cleanup",
+        "cancel-in-progress": False,
+    }
+    (checkout,) = [
+        step
+        for step in job["steps"]
+        if step.get("uses", "").startswith("actions/checkout@")
+    ]
+    assert checkout["with"]["persist-credentials"] is False
+    assert checkout["with"]["sparse-checkout"] == "scripts"
+    ref = checkout["with"]["ref"]
+    assert "refs/heads/main" in ref
+    assert "github.event_name == 'workflow_dispatch'" in ref
+    (cancel,) = [
+        step
+        for step in job["steps"]
+        if "ci_merge_queue_cleanup.py" in step.get("run", "")
+    ]
+    assert cancel["env"] == {"GH_TOKEN": "${{ github.token }}"}
+    assert (
+        cancel["run"].strip()
+        == "python3 scripts/ci_merge_queue_cleanup.py --queue main"
+    )
+    assert "continue-on-error" not in cancel and "if" not in cancel
+    assert isinstance(job["timeout-minutes"], int)
+
+
+def test_nothing_waits_on_the_cleanup_pass_and_its_schedule_is_its_own() -> None:
+    """The pass is not a required check (the `main` rulesets require `Lint
+    (ruff)`, `Tests (gate)` and `loom/merge-authorization`), so the only way
+    it could fail a group is another workflow awaiting it."""
+    workflow = _cleanup_workflow()
+    (cron,) = workflow[True]["schedule"]
+    for path in WORKFLOWS.glob("*.yml"):
+        other = yaml.safe_load(path.read_text(encoding="utf-8"))
+        triggers = other.get("on", other.get(True)) or {}
+        awaited = (triggers.get("workflow_run") or {}).get("workflows") or []
+        assert workflow["name"] not in awaited, path.name
+        if path.name != "merge-queue-cleanup.yml":
+            assert cron not in (triggers.get("schedule") or []), path.name

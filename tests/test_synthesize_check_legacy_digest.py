@@ -95,11 +95,13 @@ def _two_source_report(tmp_path, monkeypatch):
 
 def _legacy_committed(tmp_path, monkeypatch):
     """… with the report's input digest replaced by the legacy one, as a
-    report recorded by a release through 0.10.0 carries it."""
+    report recorded by a release through 0.10.0 carries it -- and so without
+    the request-order pin, which no release before issue #10945 recorded."""
     request_path, report, _path, legacy, current = _two_source_report(
         tmp_path, monkeypatch
     )
     report["provenance"]["input"]["content_hash"] = legacy
+    del report["provenance"]["input"]["ordered_content_hash"]
     report_path = _write_report(tmp_path / "legacy.synth.json", report)
     return request_path, report_path, legacy, current
 
@@ -273,7 +275,8 @@ def test_missing_recorded_input_hash_is_never_a_match_for_several_sources(
 
 def test_legacy_digest_is_accepted_by_the_full_cheap_check_too(repo_path, monkeypatch):
     """Not a `--skip-deck` special case: with the liberty resolved the
-    legacy-recorded report is `match`, and nothing was skipped."""
+    legacy-recorded report is `match`, the deck is compared, and the only
+    row not compared is the order pin a report that old never recorded."""
     request_path, report_path, _legacy, _current = _legacy_committed(
         repo_path, monkeypatch
     )
@@ -281,13 +284,15 @@ def test_legacy_digest_is_accepted_by_the_full_cheap_check_too(repo_path, monkey
     result = synthesize.check_synthesize_report(report_path, request_path)
 
     assert result["status"] == "match"
-    assert "skipped" not in result
     assert all(check["match"] for check in result["checks"])
+    assert [row["field"] for row in result["skipped"]] == [
+        "provenance.input.ordered_content_hash"
+    ]
 
 
 def test_check_payload_shape_is_unchanged_by_a_legacy_match(repo_path, monkeypatch):
-    """No new field announces the tolerance: same envelope, same
-    `{field, expected, actual, match}` entry."""
+    """No new field announces the tolerance: same envelope plus the additive
+    `skipped` list, same `{field, expected, actual, match}` entries."""
     request_path, report_path, _legacy, _current = _legacy_committed(
         repo_path, monkeypatch
     )
@@ -297,8 +302,15 @@ def test_check_payload_shape_is_unchanged_by_a_legacy_match(repo_path, monkeypat
         report_path, request_path, skip_deck=True
     )
 
-    assert set(full) == {"schema_version", "mode", "report", "status", "checks"}
-    assert set(cheap) == set(full) | {"skipped"}
+    assert set(full) == {
+        "schema_version",
+        "mode",
+        "report",
+        "status",
+        "checks",
+        "skipped",
+    }
+    assert set(cheap) == set(full)
     assert (full["schema_version"], full["mode"]) == (1, "check")
     assert [check["field"] for check in full["checks"]] == [
         "provenance.input.content_hash",
@@ -309,8 +321,17 @@ def test_check_payload_shape_is_unchanged_by_a_legacy_match(repo_path, monkeypat
         "netlist_sha256",
     ]
     assert cheap["checks"] == full["checks"][0:1] + full["checks"][2:]
+    assert cheap["skipped"] == [
+        *full["skipped"],
+        {
+            "field": "provenance.deck.content_hash",
+            "reason": "--skip-deck: liberty not resolved",
+        },
+    ]
     for check in full["checks"]:
         assert set(check) == {"field", "expected", "actual", "match"}
+    for row in full["skipped"]:
+        assert set(row) == {"field", "reason"}
 
 
 def test_single_source_request_checks_exactly_as_before(repo_path, monkeypatch):

@@ -14,9 +14,11 @@ import os
 import re
 import zlib
 from collections.abc import Iterator
+from typing import NamedTuple
 from urllib.parse import unquote_to_bytes
 
-from ._spice_text import fold_spice_continuations
+from ._spice_text import fold_spice_continuations, numbered_spice_cards
+from .netlist_reader_parameters import reader_parameter_error
 
 # KLayout reads a quoted word or a bare name before parsing header arguments.
 # In particular, gate(rail) declares GATE with a port (RAIL), while
@@ -48,6 +50,7 @@ _LIB_ARG = rf"({_QUOTED}|[^\s;*]+)"
 _LIB_LINE_RE = re.compile(
     rf"^\s*\.lib\s+{_LIB_ARG}(?:\s+{_LIB_ARG})?\s*(?:[;*].*)?$", re.IGNORECASE
 )
+_SUBCKT_CARD = re.compile(r"^\.subckt(?:\s|$)", re.IGNORECASE | re.ASCII)
 _ENDS_RE = re.compile(r"^\s*\.ends(?:\s|$)", re.IGNORECASE)
 _ENDL_RE = re.compile(r"^\s*\.endl(?:\s|$)", re.IGNORECASE)
 
@@ -87,13 +90,15 @@ def _reader_path(base_dir: str, target: str) -> str:
     The reader resolves a local ``file:`` URI and a leading ``~`` itself, and
     joins any other relative path to the including file's directory. Unlike
     :func:`_include_path`, which the include-quoting rewrite shares and which
-    leaves those two spellings to the reader, this follows them.
+    leaves those two spellings to the reader, this follows them -- and leaves
+    ``..`` unfolded, since after a symlinked directory the reader resolves it
+    physically (:func:`_source_key` takes the real path).
     """
     if match := _LOCAL_FILE_URI_RE.fullmatch(target):
         target = os.fsdecode(unquote_to_bytes(match[1]))
     elif target == "~" or target.startswith("~/"):
         target = os.path.expanduser(target)
-    return _include_path(base_dir, target)
+    return os.path.join(base_dir, target)
 
 
 def _source_key(base_dir: str, target: str) -> str:
@@ -147,12 +152,18 @@ def _lib_arguments(line: str) -> list[str] | None:
 _SpiceSource = tuple[str, str | None, bool]
 
 
+class _SourceCard(NamedTuple):
+    path: str
+    number: int
+    text: str
+
+
 def _active_spice_items(
     text: str,
     source_path: str,
     section: str | None = None,
     read_unsectioned: bool = True,
-) -> Iterator[str | _SpiceSource]:
+) -> Iterator[_SourceCard | _SpiceSource]:
     """Active lines and include targets in source order.
 
     A library reference reads only its selected section. A plain include
@@ -163,7 +174,8 @@ def _active_spice_items(
     )
     enclosing: list[bool] = []
     active = read_unsectioned
-    for line in fold_spice_continuations(text.splitlines()):
+    lines = (line.rstrip("\n") for line in io.StringIO(text, newline=None))
+    for number, line in numbered_spice_cards(lines):
         arguments = _lib_arguments(line)
         if arguments is not None and len(arguments) == 1:
             enclosing.append(active)
@@ -185,7 +197,7 @@ def _active_spice_items(
                 False,
             )
         else:
-            yield line
+            yield _SourceCard(source_path, number, line)
 
 
 def read_spice_text(path: str) -> str:
@@ -222,29 +234,74 @@ def read_subckt_headers(path: str) -> Iterator[tuple[str, str]]:
     """Scan the same root file and relative includes as the SPICE reader."""
     text = _read_spice_text(path)
     if text is not None:
-        yield from iter_subckt_headers(text, path)
+        yield from iter_subckt_headers(text, path, for_reader=True)
 
 
-def iter_subckt_headers(text: str, source_path: str) -> Iterator[tuple[str, str]]:
-    """Yield each active header's source name and arguments, including those
-    reached through relative includes and selected library sections.
-    """
-    for line in _iter_active_spice_lines(text, source_path, unique_sources=True):
-        if match := _SUBCKT_RE.match(line):
+def _check_card_parameters(card: _SourceCard) -> None:
+    if error := reader_parameter_error(card.text):
+        source = (
+            "<inline data>" if card.path.startswith(_DATA_URI_PREFIX) else card.path
+        )
+        text = card.text.lstrip()
+        excerpt = ascii(text[:160])
+        if len(text) > 160:
+            excerpt += "..."
+        raise ValueError(
+            f"{ascii(source)[1:-1]}:{card.number}: {error} on card {excerpt}"
+        )
+
+
+def check_spice_reader_parameters(path: str) -> None:
+    """Check device cards and subcircuit headers before the native read."""
+    for card in _iter_active_spice_lines(
+        read_spice_text(path), path, unique_sources=True
+    ):
+        line = card.text.lstrip()
+        if "=" in line and (line[:1].isalpha() or _SUBCKT_CARD.match(line)):
+            _check_card_parameters(card)
+
+
+def iter_subckt_headers(
+    text: str, source_path: str, *, for_reader: bool = False
+) -> Iterator[tuple[str, str]]:
+    """Yield active subcircuit names and arguments, optionally for native parsing."""
+    for card in _iter_active_spice_lines(text, source_path, unique_sources=True):
+        if match := _SUBCKT_RE.match(card.text):
+            if for_reader:
+                _check_card_parameters(card)
             yield match[1], match[2]
 
 
+def active_spice_files(path: str) -> list[str]:
+    """``path`` and every file the SPICE reader opens through it: active
+    ``.include``/``.inc`` targets and ``.lib`` section references, nested and
+    gzip-compressed ones too. An inline ``data:`` source is walked but is no
+    file; a target that cannot be read is listed and not descended into."""
+    opened: list[str] = []
+    text = _read_include(os.path.realpath(path))
+    if text is not None:
+        cards = _iter_active_spice_lines(text, path, unique_sources=True, opened=opened)
+        for _ in cards:
+            pass
+    return [path, *(f for f in opened if not f.startswith(_DATA_URI_PREFIX))]
+
+
 def _iter_active_spice_lines(
-    text: str, source_path: str, *, unique_sources: bool
-) -> Iterator[str]:
+    text: str,
+    source_path: str,
+    *,
+    unique_sources: bool,
+    opened: list[str] | None = None,
+) -> Iterator[_SourceCard]:
     """Expand includes in place, guarding cycles by real path and library selection.
 
     A declaration scan needs each source only once. Instance scans also need
     repeated includes because their cards inherit the caller's circuit.
+    ``opened`` collects every include and library target the walk reaches.
     """
     root = (os.path.realpath(source_path), None, True)
     seen: set[_SpiceSource] = {root}
-    stack: list[tuple[_SpiceSource, Iterator[str | _SpiceSource]]] = [
+    stack: list[tuple[_SpiceSource, Iterator[_SourceCard | _SpiceSource]]] = [
         (root, _active_spice_items(text, *root))
     ]
     while stack:
@@ -254,9 +311,11 @@ def _iter_active_spice_lines(
             stack.pop()
             if not unique_sources:
                 seen.remove(source)
-        elif isinstance(item, str):
+        elif isinstance(item, _SourceCard):
             yield item
         elif item not in seen:
+            if opened is not None:
+                opened.append(item[0])
             included = _read_include(item[0])
             if included is not None:
                 seen.add(item)
@@ -268,7 +327,8 @@ def iter_scoped_x_cards(
 ) -> Iterator[tuple[str | None, str, str]]:
     """Yield the enclosing circuit, source name and arguments of each active X card."""
     circuits: list[str] = []
-    for line in _iter_active_spice_lines(text, source_path, unique_sources=False):
+    for card in _iter_active_spice_lines(text, source_path, unique_sources=False):
+        line = card.text
         if match := _SUBCKT_RE.match(line):
             circuits.append(_unquote(match[1]))
         elif match := _X_CARD_RE.match(line):

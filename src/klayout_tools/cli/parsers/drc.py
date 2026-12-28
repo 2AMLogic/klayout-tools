@@ -115,7 +115,11 @@ def add_drc_parser(
         default=None,
         help=(
             "KLayout DRC-DSL script (.lydrc/.drc) for --engine klayout, "
-            "overriding --pdk/--pdk-root; with --check, the deck to re-hash"
+            "overriding --pdk/--pdk-root; with --check, the deck to re-hash. "
+            "A leading $PDK_ROOT/ or ${PDK_ROOT}/ (quote it) names a file of "
+            "the PDK install: it is placed against --pdk-root when given, else "
+            "against $PDK_ROOT and then the store install of the variant it "
+            "names. See docs/cli/drc.md, 'Engine' -> 'klayout'."
         ),
     )
     _add_pdk_args(
@@ -279,6 +283,22 @@ def add_drc_parser(
             "klayout_version/pdk.version (fields that legitimately vary "
             "between runs of identical inputs). Requires --check; a clean "
             "error (exit 1) otherwise"
+        ),
+    )
+    drc_parser.add_argument(
+        "--print-deck-hash",
+        dest="print_deck_hash",
+        action="store_true",
+        help=(
+            "print the deck this request resolves -- name, content_hash and "
+            "released, as `klt deck hash` reports for a built-in deck -- "
+            "instead of running DRC (issue #11421). The positional is the "
+            "request (a document, or a layout plus flags) exactly as a run "
+            "takes it; every other field is ignored and the layout is not "
+            "read. For --engine klayout this is how the PDK-native deck the "
+            "--pdk/--deck/--deck-file/--deck-var set selects is hashed. Not "
+            "with --check/--rerun/--list-rules/--list-rule-categories or "
+            "--engine both. See docs/cli/drc.md, 'Deck-pin assertion'"
         ),
     )
     # Issues #2768/#5444: the two listing input modes beside `file` and

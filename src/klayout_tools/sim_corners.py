@@ -4,17 +4,19 @@ Moved verbatim out of ``sim.py`` (issue #5428) so that module stays under its
 per-file size ratchet. Holds the :class:`~.sim_corner_point.CornerPoint`
 <-> JSON wire round-trip used by issue #906's remote-fleet shard dispatch,
 the cross-product expansion that builds the corner matrix from a ``corners``
-request object, and ``.nodeset`` value normalisation (its only caller among
-the moved code is ``_corner_points_from_wire``).
+request object, and ``.nodeset`` rule validation and value normalisation
+(``_normalize_nodeset_values``'s only caller among the moved code is
+``_corner_points_from_wire``).
 
 This is the top of the corner-expansion stack: it draws on
-``sim_corner_point``, ``sim_corner_variants`` and ``sim_corner_axes``, and
-none of them draws on it.
+``sim_corner_point``, ``sim_corner_variants``, ``sim_corner_axes`` and
+``sim_corner_rules``, and none of them draws on it.
 """
 
 from __future__ import annotations
 
 import itertools
+import json
 import re
 from typing import Any
 
@@ -29,6 +31,7 @@ from .sim_corner_axes import (
     _validate_corner_option_value,
     _validate_exclude_numeric_axis,
 )
+from .sim_corner_keys import validate_corner_keys
 from .sim_corner_point import (
     CornerPoint,
     _bind_temperature_param,
@@ -38,9 +41,10 @@ from .sim_corner_point import (
     _temperature_param_name,
     _validate_param_name,
 )
+from .sim_corner_rules import _validate_nodeset_match
 from .sim_corner_variants import _parse_variants
 from .sim_echo_messages import zipped_length_message
-from .sim_errors import SimError
+from .sim_errors import SimError, refuse_non_finite
 
 
 def _corner_points_to_wire(points: list[CornerPoint]) -> list[dict[str, Any]]:
@@ -210,6 +214,36 @@ def _refuse_duplicate_corner_id(
     )
 
 
+def _refuse_non_finite_axis(values: Any, field: str) -> None:
+    """Refuse a non-finite entry of one crossed numeric axis, naming its
+    index (issue #10405).
+
+    ``corners.supply_v`` and ``corners.temperature_c`` reach the deck and the
+    report as declared, and the ``json`` loader accepts ``NaN``/``Infinity``
+    bare: the corner ran (or errored) and the report echoed a token a strict
+    parser rejects. Only the finite rule is added here -- any other entry is
+    left exactly as it was handled before.
+    """
+    if isinstance(values, list):
+        for index, value in enumerate(values):
+            refuse_non_finite(value, f"{field}[{index}]")
+
+
+def _expand_supply_axis(supply_spec: dict[str, list[float]]) -> list[dict[str, float]]:
+    """Zip all rails by index, yielding one empty point when no rails are declared."""
+    if not supply_spec:
+        return [{}]
+    lengths = {len(values) for values in supply_spec.values()}
+    if len(lengths) != 1:
+        raise SimError(zipped_length_message("corners.supply_v", supply_spec))
+    (count,) = lengths
+    for rail, values in supply_spec.items():
+        _refuse_non_finite_axis(values, f"corners.supply_v.{rail}")
+    return [
+        {key: values[i] for key, values in supply_spec.items()} for i in range(count)
+    ]
+
+
 def expand_corners(
     corners_spec: dict[str, Any], exclude_spec: list[dict[str, Any]]
 ) -> list[CornerPoint]:
@@ -240,6 +274,7 @@ def expand_corners(
     mis-attributed to every one of them.
     """
     sim_echo_messages.require_corners_object(corners_spec)
+    validate_corner_keys(corners_spec)
     if "units" in corners_spec:
         return _expand_corner_units(corners_spec, exclude_spec)
     raw_processes: list[Any] = corners_spec.get("process") or [None]
@@ -249,22 +284,13 @@ def expand_corners(
     ]
 
     supply_spec: dict[str, list[float]] = corners_spec.get("supply_v") or {}
-    if supply_spec:
-        lengths = {len(values) for values in supply_spec.values()}
-        if len(lengths) != 1:
-            raise SimError(zipped_length_message("corners.supply_v", supply_spec))
-        (count,) = lengths
-        supply_points = [
-            {key: values[i] for key, values in supply_spec.items()}
-            for i in range(count)
-        ]
-    else:
-        supply_points = [{}]
+    supply_points = _expand_supply_axis(supply_spec)
 
     supply_waveforms = sim_supply_waveform.parse_supply_waveforms(
         corners_spec, supply_spec, SimError
     )
     temperatures: list[float] = corners_spec.get("temperature_c") or [27]
+    _refuse_non_finite_axis(temperatures, "corners.temperature_c")
 
     variants = _parse_variants(corners_spec.get("variants"))
 
@@ -356,3 +382,42 @@ def _normalize_nodeset_values(raw: Any, where: str) -> dict[str, float]:
             raise SimError(f"{where}.{node} must be a finite number of volts")
         values[lowered] = float(volts)
     return dict(sorted(values.items()))
+
+
+_NODESET_RULE_KEYS = ("match", "values")
+
+
+def validate_nodeset_rules(
+    value: Any, *, label: str = "options.nodeset"
+) -> list[dict[str, Any]]:
+    """Validate ``options.nodeset`` (issue #3036) into normalized rules
+    ``[{"match": {...}, "values": {node: volts}}]``; ``[]`` when omitted or
+    empty, so a legacy request is untouched.
+
+    Public (issue #11270) so another verb that forwards the option into its
+    own generated ``klt sim`` requests -- ``klt characterize`` -- refuses the
+    same values by the same rule, up front; ``sim`` binds it as
+    ``_validate_nodeset_rules``.
+    """
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise SimError(
+            f"{label} must be an array of {{match, values}} rules "
+            f"(got {json.dumps(value, default=repr)})"
+        )
+    rules: list[dict[str, Any]] = []
+    for index, rule in enumerate(value):
+        where = f"{label}[{index}]"
+        if not isinstance(rule, dict) or set(rule) != set(_NODESET_RULE_KEYS):
+            raise SimError(
+                f"{where} must be an object with exactly the keys "
+                f"{', '.join(_NODESET_RULE_KEYS)}"
+            )
+        rules.append(
+            {
+                "match": _validate_nodeset_match(rule["match"], f"{where}.match"),
+                "values": _normalize_nodeset_values(rule["values"], f"{where}.values"),
+            }
+        )
+    return rules

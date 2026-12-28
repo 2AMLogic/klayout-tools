@@ -118,7 +118,9 @@ loom-daemon() {
     # #11861: the hold label is loom:blocked, applied with its park record.
     [[ "$1 $2" == "park-record apply" ]] && { echo "PARK $*" >>"$STUB_LOG"; return 0; }
     # #12933/#14833: the standing-authorization digest read; DIGEST_STUB
-    # simulates the configured digest (empty = none configured).
+    # simulates the configured digest (empty = none configured). TIER_STUB is the
+    # tier the --json form reports (#17695).
+    [[ "$1 $2 $3 ${4:-}" == "config get champion.standingAuthorizations --json" ]] && { printf '{"found":true,"value":[],"tier":"%s"}\n' "${TIER_STUB:-fleet-repo}"; return 0; }
     [[ "$1 $2 $3" == "config get champion.standingAuthorizations" ]] && { printf '%s\n' "${DIGEST_STUB:-}"; return 0; }
     [[ "$1 $2 $3" == "forge trusted-comments --fetch" ]] || { echo "unexpected loom-daemon: $*" >&2; return 99; }
     if [[ -n "${FIX_CENSUS_COMMENTS_DIR:-}" ]]; then
@@ -165,6 +167,7 @@ gh_read() {
     esac
 }
 export -f git gh loom-daemon gh_read
+unset LOOM_PRIVATE_WORKSPACE   # this test can itself run in a Codex seat (#17695)
 
 HOLD_AT="2026-10-09T08:53:41Z"
 HOLD_HEAD="d4ea576427e62a710459ab601250e462993c19b7"
@@ -327,6 +330,16 @@ assert_contains "$OUT" "MANUAL=true" "a human loom:blocked removal still release
 FIX_EVENTS=$(UNLABELED=loom:operator unlabeled_event "2026-10-10T03:00:00Z")
 OUT=$(run_precheck)
 assert_contains "$OUT" "MANUAL=true" "a loom:operator removal before the recommendation still releases"
+# #17616: a PR capped again carries a second recommendation. The inbox
+# clearing between the two is still not a release.
+REC2_COMMENT=$(jq -n '{author: {login: "loom-fleet-dispatch"}, body: "<!-- champion:capped-hold-recommendation -->\ncapped again", createdAt: "2026-10-10T18:00:00Z"}')
+FIX_COMMENTS="[$HOLD_COMMENT, $REC_COMMENT, $REC2_COMMENT]"
+FIX_EVENTS=$(UNLABELED=loom:operator unlabeled_event "2026-10-10T12:00:00Z")
+OUT=$(run_precheck)
+assert_contains "$OUT" "BLOCKED=true PRIOR=true MANUAL=false" "an inbox clearing between two recommendations is not release (e)"
+FIX_EVENTS=$(UNLABELED=loom:operator unlabeled_event "2026-10-10T03:00:00Z")
+OUT=$(run_precheck)
+assert_contains "$OUT" "MANUAL=true" "a loom:operator removal before the first recommendation still releases"
 FIX_COMMENTS="[$HOLD_COMMENT]"
 echo
 
@@ -390,6 +403,27 @@ OUT=$(run_hold_behavior "$BULLET")
 assert_contains "$OUT" "POST 10280 --pr --body" "a changed standing-authorization digest still records once at the same head (#12933)"
 assert_contains "$(cat "$WORK/last_post")" "<!-- champion:hold-state head=$HOLD_HEAD auth=1c4b2a6d -->" "the re-read records the current digest at this head"
 assert_lacks "$(cat "$WORK/last_post")" "<!-- champion:merge-risk-hold -->" "the digest re-read is not a hold notice"
+
+echo
+echo "Test 11c: a private-clone seat records only its dispatching host's digest (#17695)"
+export LOOM_PRIVATE_WORKSPACE=1
+UNRESOLVED='<!-- champion:standing-auth state=unresolved -->'
+TIER_STUB=committed   # an older image or host: the digest on offer is the committed set's
+OUT=$(run_hold_behavior "$BULLET")
+assert_lacks "$OUT" "POST" "unresolved: a standing hold's recorded digest is left alone"
+FIX_PR=$(pr_json "0123456789abcdef0123456789abcdef01234567" loom:pr loom:blocked)
+for TIER_STUB in committed unresolved ""; do
+    run_hold_behavior "$BULLET" >/dev/null
+    NOTICE=$(cat "$WORK/last_post")
+    assert_contains "$NOTICE" "<!-- champion:hold-state head=0123456789abcdef0123456789abcdef01234567 -->
+$UNRESOLVED" "tier='$TIER_STUB': a new hold records its head and that the set is unresolved"
+    assert_lacks "$NOTICE" "auth=" "tier='$TIER_STUB': no digest is recorded"
+done
+TIER_STUB=dispatcher
+run_hold_behavior "$BULLET" >/dev/null
+assert_contains "$(cat "$WORK/last_post")" "auth=1c4b2a6d -->" "dispatcher: a new hold records the digest"
+assert_lacks "$(cat "$WORK/last_post")" "$UNRESOLVED" "dispatcher: and is not marked unresolved"
+unset LOOM_PRIVATE_WORKSPACE TIER_STUB
 DIGEST_STUB=""
 FIX_COMMENTS="[$HOLD_COMMENT]"
 echo

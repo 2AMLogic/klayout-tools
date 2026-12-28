@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from klayout_tools.equiv_transition_map import plan
+from klayout_tools.equiv_transition_map import Sharing, duplicate_groups, plan
 from klayout_tools.equiv_transition_miter import build_miter
 
 _CLK = {"direction": "input", "bits": [2]}
@@ -53,6 +53,7 @@ def test_plan_pairs_registers_by_stable_names_only():
     pairs = mapped[2]
     assert [(pair[0].q, pair[1].q, pair[2]) for pair in pairs] == [(10, 70, "state[0]")]
     assert pairs[0][0].keys == pairs[0][1].keys == {("state", 0)}
+    assert mapped.separator_normalised is False
 
 
 def test_plan_without_registers_is_an_empty_total_map():
@@ -73,7 +74,7 @@ def test_plan_without_registers_is_an_empty_total_map():
 
     assert not isinstance(mapped, str)
     assert mapped[2] == []
-    miter, comparisons = build_miter(*mapped)
+    miter, comparisons = build_miter(mapped.gold, mapped.gate, mapped.pairs)
     assert sorted(miter["equiv_transition"]["ports"]) == ["in_a", "in_b"]
     assert [c.label for c in comparisons] == ["out.y[0]"]
 
@@ -147,6 +148,26 @@ def test_plan_refuses_unmatched_register_names(gold_name, gate_name):
     )
 
 
+def test_incomplete_map_names_added_state_only_when_the_gate_has_more():
+    gold = _dut({"state": [10]}, 10, 11, 2)
+    more = _module(
+        {
+            "c": _flip_flop("$_DFF_P_", 70, 71, 62),
+            "d": _flip_flop("$_DFF_P_", 72, 73, 62),
+        },
+        {"state": [70], "$mem": [72]},
+    )
+
+    reason = plan(_document(gold, more))
+
+    assert "the gate has more registers than gold" in reason
+    assert "ROM's read port" in reason
+    assert "request.synthesis.memory_nordff" in reason
+    assert "FSM re-encoding" in reason
+    renamed = _dut({"other": [70]}, 70, 71, 62)
+    assert "more registers" not in plan(_document(gold, renamed))
+
+
 def test_plan_refuses_incompatible_initial_values():
     gold = _dut({"state": [10]}, 10, 11, 2)
     gold["netnames"]["state"]["attributes"] = {"init": "1"}
@@ -164,6 +185,142 @@ def test_plan_accepts_matching_initial_values():
     gate["netnames"]["state"]["attributes"] = {"init": "0"}
 
     assert not isinstance(plan(_document(gold, gate)), str)
+
+
+def _aliased_inits(module: dict, base: int, inits: dict[str, str]) -> dict:
+    """``module`` with one more name per ``inits`` entry, each an alias of
+    bit ``base`` carrying that ``init``; a ``$``-prefixed one is private."""
+
+    for name, init in inits.items():
+        module["netnames"][name] = {
+            "hide_name": 1 if name.startswith("$") else 0,
+            "bits": [base],
+            "attributes": {"init": init},
+        }
+    return module
+
+
+def test_plan_accepts_agreeing_inits_on_every_alias():
+    gold = _aliased_inits(
+        _dut({"state": [10]}, 10, 11, 2),
+        10,
+        {"state": "0", "mirror": "0", "$0\\q": "0"},
+    )
+    gate = _aliased_inits(_dut({"state": [70]}, 70, 71, 62), 70, {"state": "0"})
+
+    assert not isinstance(plan(_document(gold, gate)), str)
+
+
+@pytest.mark.parametrize(
+    ("gold_inits", "gate_inits", "label", "after"),
+    [
+        # Aliases disagree on one side: refused like a gold/gate difference,
+        # under the name the pair shares.
+        ({"state": "0", "mirror": "1"}, {"state": "0"}, "state", "['0']"),
+        # A private name identifies nothing across netlists, but its `init`
+        # is still a value the net carries.
+        ({"state": "0", "$0\\q": "1"}, {"state": "0"}, "state", "['0']"),
+        # The same conflict on both sides is still not one initial value.
+        (
+            {"state": "0", "mirror": "1"},
+            {"state": "0", "mirror": "1"},
+            "mirror",
+            "['0', '1']",
+        ),
+    ],
+)
+def test_plan_refuses_conflicting_inits_on_aliased_names(
+    gold_inits, gate_inits, label, after
+):
+    """More than one ``init`` on a Q net's names is refused whatever the
+    other side says, under the pair's own label."""
+
+    gold = _aliased_inits(_dut({}, 10, 11, 2), 10, gold_inits)
+    gate = _aliased_inits(_dut({}, 70, 71, 62), 70, gate_inits)
+
+    assert plan(_document(gold, gate)) == (
+        f"register {label}[0] has initial value ['0', '1'] in gold but {after} in gate"
+    )
+
+
+def test_plan_reads_one_bit_of_a_bus_alias_init():
+    """A register's Q bit of a bus alias reads its own character of the
+    bus's ``init`` (MSB first), beside whatever its other names say."""
+
+    gold = _dut({"state": [10]}, 10, 11, 2)
+    gold["netnames"]["bus"] = {
+        "hide_name": 0,
+        "bits": [9, 10],
+        "attributes": {"init": "01"},
+    }
+    gate = _dut({"state": [70]}, 70, 71, 62)
+
+    gate["netnames"]["state"]["attributes"] = {"init": "0"}
+    assert not isinstance(plan(_document(gold, gate)), str)
+    gate["netnames"]["state"]["attributes"] = {"init": "1"}
+    assert plan(_document(gold, gate)) == (
+        "register state[0] has initial value ['0'] in gold but ['1'] in gate"
+    )
+    # A bus ``init`` shorter than the bus leaves its high bits without one.
+    gold["netnames"]["bus"]["attributes"] = {"init": "1"}
+    assert plan(_document(gold, gate)) == (
+        "register state[0] has initial value none in gold but ['1'] in gate"
+    )
+
+
+class _CountedNetnames(dict):
+    """A ``netnames`` mapping that counts how often it is scanned."""
+
+    def __init__(self, names: dict) -> None:
+        super().__init__(names)
+        self.scans = 0
+
+    def items(self):
+        self.scans += 1
+        return super().items()
+
+    def values(self):
+        self.scans += 1
+        return super().values()
+
+
+def _netname_scans(count: int) -> tuple[int, int]:
+    """``(gold scans, gate scans)`` of a ``plan`` over ``count`` register
+    pairs, every register named on both sides and carrying an ``init``."""
+
+    def module(base: int) -> tuple[dict, _CountedNetnames]:
+        q_bits = [base + 2 * index for index in range(count)]
+        netnames = _CountedNetnames(
+            {
+                f"r{index}": {
+                    "hide_name": 0,
+                    "bits": [bit],
+                    "attributes": {"init": "0"},
+                }
+                for index, bit in enumerate(q_bits)
+            }
+        )
+        cells = {
+            f"r{index}": _flip_flop("$_DFF_P_", bit, bit + 1, 2)
+            for index, bit in enumerate(q_bits)
+        }
+        return {"ports": {"clk": _CLK}, "cells": cells, "netnames": netnames}, netnames
+
+    gold, gold_names = module(10)
+    gate, gate_names = module(70)
+    mapped = plan(_document(gold, gate))
+
+    assert not isinstance(mapped, str), mapped
+    assert len(mapped[2]) == count
+    return gold_names.scans, gate_names.scans
+
+
+def test_plan_indexes_init_values_once_per_module():
+    """``netnames`` is scanned a fixed number of times per module however
+    many register pairs there are (#10996): rescanning it for every pair
+    made ``plan`` quadratic in the register count."""
+
+    assert _netname_scans(2) == _netname_scans(50) == (2, 2)
 
 
 def _two_registers(names: dict, base: int) -> dict:
@@ -271,7 +428,8 @@ def test_build_miter_shares_nets_and_asserts_every_compared_bit():
         },
     )
 
-    miter, comparisons = build_miter(*plan(_document(gold, gate)))
+    mapped = plan(_document(gold, gate))
+    miter, comparisons = build_miter(mapped.gold, mapped.gate, mapped.pairs)
 
     module = miter["equiv_transition"]
     assert all(not c["type"].startswith("$_DFF") for c in module["cells"].values())
@@ -288,3 +446,53 @@ def test_build_miter_shares_nets_and_asserts_every_compared_bit():
     assert eqx["type"] == "$eqx"
     assert eqx["connections"]["A"] == eqx["connections"]["B"] == [11]
     assert module["netnames"]["klt_cmp.reg.state[0].D"]["hide_name"] == 0
+
+
+def _merged_pair() -> tuple[dict, dict]:
+    """Gold with two registers under the stable names ``a`` and ``b``, gate
+    with one flip-flop under both (issue #11227)."""
+
+    return (
+        _two_registers({"a": [10], "b": [12]}, 10),
+        _dut({"a": [20], "b": [20]}, 20, 21, 2),
+    )
+
+
+def test_duplicate_groups_and_plan_share_the_one_group_a_proof_joins():
+    """``duplicate_groups`` names what a proof could join; given a proof's
+    ``Sharing`` the group is one state bit and the pair's own conditions
+    apply to every member (the proof itself is the driver's job, see
+    ``tests/test_equiv_transition_duplicate*.py``)."""
+
+    document = _document(*_merged_pair())
+    (groups,) = duplicate_groups(document, Sharing())
+
+    assert [group.label for group in groups["gold"]] == ["a[0]"]
+    assert [member.cell for member in groups["gold"][0].members] == ["r0", "r1"]
+    assert "gate" not in groups  # one flip-flop on its own is nothing to prove
+    sharing = Sharing()
+    assert sharing.merge("gold", [10, 12])
+    mapped = plan(document, sharing)
+
+    assert not isinstance(mapped, str), mapped
+    (pair,) = mapped[2]
+    assert [member.q for member in pair[0].members] == [10, 12]
+    assert pair[0].keys == {("a", 0), ("b", 0)}
+    assert (pair[1].q, pair[2]) == (20, "a[0]")
+    for name in ("a", "b"):
+        document["modules"]["gold"]["netnames"][name]["attributes"] = {"init": "1"}
+    assert plan(document, sharing) == (
+        "register a[0] has initial value ['1'] in gold but none in gate"
+    )
+
+
+def test_plan_refuses_a_sharing_that_joins_unlike_flip_flops():
+    gold, gate = _merged_pair()
+    gold["cells"]["r1"] = _flip_flop("$_DFF_P_", 12, 13, 2, reset=9)
+    sharing = Sharing()
+
+    assert duplicate_groups(_document(gold, gate), Sharing()) == []
+    sharing.merge("gold", [10, 12])
+    assert plan(_document(gold, gate), sharing) == (
+        "register a[0] joins gold flip-flops that are not duplicates"
+    )

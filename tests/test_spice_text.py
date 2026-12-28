@@ -15,6 +15,8 @@ import pytest
 
 from klayout_tools._spice_text import (
     fold_spice_continuations,
+    spice_lib_section,
+    spice_lib_tokens,
     strip_spice_inline_comment,
 )
 
@@ -125,3 +127,53 @@ def test_fold_spice_continuations_leading_whitespace_before_plus():
 def test_fold_spice_continuations_preserves_non_continuation_entries_between():
     lines = ["A", "+ a-cont", "B", "+ b-cont"]
     assert fold_spice_continuations(lines) == ["A a-cont", "B b-cont"]
+
+
+@pytest.mark.parametrize(
+    "card, words",
+    [
+        (".lib m.lib tt", ["m.lib", "tt"]),
+        (".lib \"my dir/m.lib\" 'tt'", ['"my dir/m.lib"', "'tt'"]),
+        ('.lib m.lib"tt"', ["m.lib", "tt"]),
+        ('.lib "m.lib""tt" $ note', ['"m.lib"', '"tt"']),
+        (".lib 'm.lib'tt", ["'m.lib'", "tt"]),
+        (".lib m.lib'tt", ["m.lib", "tt"]),
+        (".lib m.lib 'tt", ["m.lib", "tt"]),
+        ('.lib m.lib""tt', ["m.lib", "tt"]),
+        (".lib m.lib'tt'x", ["m.lib", "tt", "x"]),
+        ('.lib "m.lib\'tt"', ["\"m.lib'", "tt"]),
+        (".lib O'Brien.lib tt", ["O", "Brien.lib", "tt"]),
+        (".lib 'a;b $ c.lib'tt ; note", ["'a;b $ c.lib'", "tt"]),
+        (".library m.lib tt", ["m.lib", "tt"]),
+        (".lib", []),
+        ("", []),
+    ],
+)
+def test_lib_tokens_are_the_words_ngspice_reads(card, words):
+    tokens = spice_lib_tokens([card], 0)
+    assert [token.group() for _, token in tokens] == words
+
+
+def test_library_reader_preserves_token_locations_across_comments():
+    lines = [
+        ".lib",
+        '+ "models // nominal.lib" // filename',
+        "* select the corner",
+        "",
+        "+ 'TT' $corner",
+        ".endl",
+    ]
+    tokens = spice_lib_tokens(lines, 0, library=True)
+    assert [(row, match.group()) for row, match in tokens] == [
+        (1, '"models // nominal.lib"'),
+        (4, "'TT'"),
+    ]
+    assert all(
+        lines[row][match.start() : match.end()] == match.group()
+        for row, match in tokens
+    )
+
+
+@pytest.mark.parametrize("token", ["tt", "TT", "'tt'", '"Tt"', '" tt "', 'tt"'])
+def test_lib_section_ignores_quotes_and_case(token):
+    assert spice_lib_section(token) == "tt"

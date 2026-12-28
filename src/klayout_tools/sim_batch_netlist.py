@@ -7,15 +7,17 @@ every fresh shard from the snapshot that call returns (issue #8947).
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from . import sim_checkpoint, sim_staging
+from . import sim_batch_observer, sim_checkpoint, sim_staging
 from ._provenance import sha256_file
 from .sim_batch_contract import BATCH_NETLIST_FILENAME, BATCH_REQUEST_FILENAME
 from .sim_environment_report import NetlistDigests
 from .sim_errors import SimError
 from .sim_provenance import closure_entries
+from .sim_spiceinit import validate_ngspice_init
 
 
 @dataclass(frozen=True)
@@ -33,6 +35,9 @@ class BatchNetlist(NetlistDigests):
                 reserved_names=(BATCH_REQUEST_FILENAME,),
                 roots=sim_staging.host_resolved_roots(request),
                 capture_bytes=True,
+                ngspice_init=validate_ngspice_init(
+                    (request.get("options") or {}).get("ngspice_init")
+                ),
             )
         except sim_staging.IncludeStagingError as exc:
             # A legacy report with no comparable evidence can still be collected.
@@ -70,6 +75,121 @@ class BatchNetlist(NetlistDigests):
             (entry["sha256"] for entry in entries[1 : 1 + len(self.staged.includes)]),
             self.staged.host_resolved_includes,
         )
+
+
+def unverifiable_closure_details(recorded: Any) -> list[str]:
+    """The unverifiable entries of a receipt's recorded ``netlist_closure``
+    (issue #8697): the directives left to the executing host and the
+    unresolvable closures ``sim_checkpoint.netlist_closure_key`` keys under a
+    fresh nonce, so they match no later run -- not even an unchanged deck.
+    A malformed value has none to name."""
+    if not isinstance(recorded, list):
+        return []
+    details: list[str] = []
+    for entry in recorded:
+        if not isinstance(entry, dict):
+            continue
+        if "host_resolved" in entry:
+            details.append(f"{entry['host_resolved']!r} ({entry.get('reason')})")
+        elif "unresolved" in entry:
+            details.append(f"unresolved: {entry['unresolved']}")
+    return details
+
+
+def nonce_blind(closure: Sequence[Any]) -> list[Any]:
+    """``closure`` with every entry's ``nonce`` ignored, so two keys of the
+    same files compare equal even though each run keyed its worker-read
+    entries afresh (:func:`sim_checkpoint.offhost_closure_key`)."""
+    return [
+        {**entry, "nonce": None} if isinstance(entry, dict) else entry
+        for entry in closure
+    ]
+
+
+def nonce_only_entries(
+    recorded: Any, supplied: Sequence[Any] | None
+) -> list[Any] | None:
+    """The entries of a receipt's ``netlist_closure`` that carry a nonce, when
+    only those nonces keep it from this run's key ``supplied`` (issue
+    #11346); ``None`` when the keys differ in something this host can read, or
+    ``supplied`` is no key."""
+    if supplied is None or not isinstance(recorded, list):
+        return None
+    if nonce_blind(recorded) != nonce_blind(supplied):
+        return None
+    return [entry for entry in recorded if isinstance(entry, dict) and "nonce" in entry]
+
+
+def check_recorded_closure(
+    recorded: Any,
+    supplied: Sequence[dict[str, Any]] | None,
+    *,
+    job_id: str,
+    path: str,
+) -> tuple[dict[str, str], ...]:
+    """What an ``--attach`` may collect of a receipt's ``netlist_closure``
+    that is not this run's key ``supplied`` (issues #8400, #8697, #11346).
+
+    Raises ``resume_fingerprint_mismatch`` when the keys differ in anything
+    this host can read -- an edited include, another set of worker-read
+    targets; restoring the files is the remedy -- or when the receipt recorded
+    an ``unresolved`` closure, whose nonce no restored file satisfies. When
+    only the nonces of the directives the worker reads for itself keep the
+    keys apart, the job is collectable, and those entries are returned as
+    ``{target, unhashed_reason}``: to be reported as unverified, never
+    vouched for. ``job_id`` and ``path`` name the job and the receipt.
+    """
+    from . import sim_batch
+
+    nonced = nonce_only_entries(recorded, supplied)
+    if nonced and all("host_resolved" in entry for entry in nonced):
+        return tuple(
+            {"target": e["host_resolved"], "unhashed_reason": e.get("reason")}
+            for e in nonced
+        )
+    if nonced is None:
+        detail = (
+            "the netlist's include closure differs from the submitted one "
+            f"(receipt {path} records netlist_closure {recorded}); supply the "
+            "original include files"
+        )
+    else:
+        detail = (
+            "cannot verify the submitted include closure on this host (receipt "
+            f"{path} recorded an unresolved include closure, keyed to never "
+            f"match a later run): {'; '.join(unverifiable_closure_details(recorded))}"
+        )
+    raise SimError(
+        f"--attach {job_id}: {detail}", code=sim_batch.BATCH_SHARD_MANIFEST_CODE
+    )
+
+
+def resume_blockers(
+    receipt: dict[str, Any], supplied: Sequence[dict[str, Any]] | None
+) -> tuple[str, ...] | None:
+    """What keeps ``--resume`` from attaching to the receipt's job because of
+    its ``netlist_closure``, given this run's key (issue #10652).
+
+    Empty when the keys match or the receipt records none. ``None`` when they
+    differ in something this host can see: a changed request. Otherwise only
+    the entries neither run can verify differ, by their nonces, and those are
+    returned. A set retrying a job it submitted itself has none of them."""
+
+    if "netlist_closure" not in receipt:
+        return ()
+    if supplied is None:
+        return None
+    recorded = receipt["netlist_closure"]
+    if recorded == list(supplied):
+        return ()
+    details = unverifiable_closure_details(recorded)
+    if not details or nonce_blind(recorded) != nonce_blind(supplied):
+        return None
+    return (
+        ()
+        if sim_batch_observer.owns_retry_job(receipt.get("job_id"))
+        else tuple(details)
+    )
 
 
 def capture_digests(

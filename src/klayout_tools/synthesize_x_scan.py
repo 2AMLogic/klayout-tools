@@ -85,10 +85,11 @@ def netlist_behavioural_latch_warning(netlist_text: str) -> dict[str, str]:
     block -- instead of gate-level cell instances.
 
     ``write_verilog`` renders a gate-level latch that survived synthesis
-    unmapped this way when the resolved library has no latch cell to map it
-    onto: ``dfflibmap`` maps flip-flops only, and ``latch_map`` (issue
-    #4458) has no target to give it. OpenSTA's structural reader rejects the
-    shape outright, so ``klt place-and-route`` refuses this netlist in its
+    unmapped this way when nothing maps it onto a library latch cell:
+    ``dfflibmap`` leaves latches unmapped before Yosys 0.69 (issue #10775),
+    and ``latch_map`` (issue #4458) has no target to give it. OpenSTA's
+    structural reader rejects the shape outright, so ``klt place-and-route``
+    refuses this netlist in its
     pre-flight (same regex, shared from :mod:`netlist_construct_scan`) --
     the caller is told here, before P&R. Names the first few 1-based line
     numbers and the first offending line. Empty when the netlist is clean

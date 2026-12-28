@@ -74,6 +74,13 @@ REPO_ROOT = GOLDEN_DECK_DIR.parent.parent
 sys.path[0:0] = [str(REPO_ROOT / "src"), str(GOLDEN_DECK_DIR)]
 
 from _allowed_checks import ALLOWED_CHECKS  # noqa: E402  (data table; see below)
+from _gf180mcu_fixtures import GF180MCU_FIXTURES  # noqa: E402
+from _golden_exemptions import (  # noqa: E402
+    _COMP_COVERAGE_RULE_ID,
+    _exempt_comp_from_df12,
+    _exempt_comp_from_tap_distance,
+    _exempt_guard_ring_from_gr11,
+)
 
 from klayout_tools.decks import (  # noqa: E402
     DrcRule,
@@ -415,22 +422,20 @@ def _separation_pair(
 #: Hand-authored fixtures for rules whose checked region is not the plain
 #: `(layer, other_layer)` pair `_enclosing_pair`/`_separation_pair` above
 #: assume -- see the module docstring's "documented exception" note.
-#: gf180mcu's `mim.enclosing.via4.1` scopes its "enclosing" side to a
-#: `DerivedLayer` (`FuseTop.sized(1.06um) & Metal4.interacting(FuseTop)`,
-#: `decks/gf180mcu.py`'s own `derived_layer` field): drawing a
-#: comfortably-oversized `Metal4` box (`(46, 0)`) fully covering a `FuseTop`
-#: box (`(75, 0)`) makes the derived region exactly `FuseTop.sized(1.06um)`
-#: (`[-1060, -1060, 7060, 7060]` for a `[0, 0, 6000, 6000]` FuseTop box);
-#: `Via4` (`(41, 0)`) is then placed well inside that derived region (far
-#: above the `threshold_dbu(400) + _margin_dbu(400)(100) = 500` dbu margin
-#: the rule needs) for `"clean"`, or straddling its right edge (an
-#: `outside_region` escape, the same mechanism `_enclosing_pair` uses) for
-#: `"violate"`. Both Via4 boxes are exactly 260x260 dbu -- `Vn.1`'s fixed
-#: size, whose maximum half is enforced as of issue #2370, so the larger
-#: Via4 boxes this fixture used before that would now trip `via4.width.1`
-#: on their own. Both fixtures also draw a Metal5 landing over the Via4
-#: (`metal5.enclosing.via4.1` is `require_containment`, issue #5915); no other
-#: gf180mcu `DrcRule` trips.
+#: gf180mcu's `mim.enclosing.via4.1` checks only the `Via4` overlapping its
+#: `DerivedLayer` zone (`FuseTop.sized(1.06um) & Metal4.interacting(FuseTop)`,
+#: `decks/gf180mcu.py`'s own `derived_layer` field, mode `"scope_other"` --
+#: issue #11285) and measures their enclosure by raw `Metal4`: drawing a
+#: `Metal4` box (`(46, 0)`) over a `FuseTop` box (`(75, 0)`) makes the zone
+#: exactly `FuseTop.sized(1.06um)` (`[-1060, -1060, 7060, 7060]` for a
+#: `[0, 0, 6000, 6000]` FuseTop box), and the `Via4` (`(41, 0)`) at
+#: `[6900, 0, 7160, 260]` straddles its edge. Metal4 ends 140 dbu past this
+#: via (< 400 dbu). The clean fixture places its via near the plate center.
+#: Both Via4 boxes are exactly 260x260 dbu -- `Vn.1`'s fixed size, whose
+#: maximum half is enforced as of issue #2370, so the larger Via4 boxes this
+#: fixture used before that would now trip `via4.width.1` on their own. Both
+#: fixtures also draw a Metal5 landing over the Via4 (`metal5.enclosing.via4.1`
+#: is `require_containment`, issue #5915); no other gf180mcu `DrcRule` trips.
 #: gf180mcu's `mim.space.1` (issue #1033) scopes its "separation" check's
 #: `region` side the same way, but its `other_layer` is *also* `Metal4` --
 #: `run_drc()` additionally excludes any `Metal4` polygon that itself
@@ -446,15 +451,15 @@ def _separation_pair(
 #: that rule too.
 _DERIVED_LAYER_FIXTURES: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
     "mim.enclosing.via4.1": (
-        {  # violate: Via4 straddles the derived region's right edge (x=7060)
+        {  # violate: in the zone, Metal4 ends 140 dbu (< 400) past the Via4
             "shapes": [
                 {"layer": [75, 0], "box": [0, 0, 6000, 6000]},  # FuseTop
-                {"layer": [46, 0], "box": [-3000, -3000, 9000, 9000]},  # Metal4
-                {"layer": [41, 0], "box": [6900, 0, 7160, 260]},  # Via4 (escapes)
+                {"layer": [46, 0], "box": [-3000, -3000, 7300, 9000]},  # Metal4
+                {"layer": [41, 0], "box": [6900, 0, 7160, 260]},  # Via4
                 {"layer": [81, 0], "box": [-3000, -3000, 9000, 9000]},  # M5
             ]
         },
-        {  # clean: Via4 sits >= 500 dbu inside the derived region on every side
+        {  # clean: Via4 in the zone, raw Metal4 far past it on every side
             "shapes": [
                 {"layer": [75, 0], "box": [0, 0, 6000, 6000]},  # FuseTop
                 {"layer": [46, 0], "box": [-3000, -3000, 9000, 9000]},  # Metal4
@@ -860,6 +865,9 @@ _DERIVED_LAYER_FIXTURES: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
 }
 
 
+_DERIVED_LAYER_FIXTURES.update(GF180MCU_FIXTURES)
+
+
 def _add_cut_landings(
     rule: DrcRule,
     deck_rules: list[DrcRule],
@@ -892,89 +900,6 @@ def _add_cut_landings(
         ]
         for conductor in conductors:
             fixture["shapes"].append({"layer": list(conductor), "box": list(box)})
-
-
-#: gf180mcu's `comp.coverage.1` (DF.12, issue #3587) flags any `Comp` not under
-#: an implant, so every other rule's bare-`Comp` fixture would trip it and no
-#: longer be "clean for the whole deck". The Schottky-diode marker is DF.12's
-#: own whole-polygon exemption and is read by no other rule, so drawing it over
-#: such a fixture's `Comp` leaves that fixture's rule under test unaffected.
-_COMP_LAYER = (22, 0)
-_COMP_COVERAGE_RULE_ID = "comp.coverage.1"
-_SCHOTTKY_MARKER_LAYER = (241, 0)
-_SCHOTTKY_PAD_DBU = 100
-
-
-def _exempt_comp_from_df12(*fixtures: dict[str, Any]) -> None:
-    for fixture in fixtures:
-        comps = [
-            shape["box"]
-            for shape in fixture["shapes"]
-            if tuple(shape["layer"]) == _COMP_LAYER
-        ]
-        already = any(
-            tuple(shape["layer"]) == _SCHOTTKY_MARKER_LAYER
-            for shape in fixture["shapes"]
-        )
-        if not comps or already:  # idempotent: hand-authored fixtures are shared
-            continue
-        pad = _SCHOTTKY_PAD_DBU
-        fixture["shapes"].append(
-            {
-                "layer": list(_SCHOTTKY_MARKER_LAYER),
-                "box": [
-                    min(c[0] for c in comps) - pad,
-                    min(c[1] for c in comps) - pad,
-                    max(c[2] for c in comps) + pad,
-                    max(c[3] for c in comps) + pad,
-                ],
-            }
-        )
-
-
-#: gf180mcu's `DF.13_LV`/`DF.14_LV` tap-distance rules (`check="tap_distance"`,
-#: issue #3607) flag any implanted `Comp` with no tap within reach, so an
-#: implanted-`Comp` fixture authored for another rule would trip them and stop
-#: being "clean for the whole deck". `v5_xtor` is the rules' own LV exclusion
-#: marker and is read by no other rule, so drawing it over such a fixture's
-#: `Comp` removes it from their LV active region without touching the rule
-#: under test.
-_V5_XTOR_MARKER_LAYER = (112, 1)
-_IMPLANT_LAYERS = ((32, 0), (31, 0))
-
-
-def _exempt_comp_from_tap_distance(
-    rule: DrcRule, deck_rules: list[DrcRule], *fixtures: dict[str, Any]
-) -> None:
-    if rule.check == "tap_distance" or not any(
-        r.check == "tap_distance" for r in deck_rules
-    ):
-        return
-    for fixture in fixtures:
-        layers = [tuple(shape["layer"]) for shape in fixture["shapes"]]
-        if _V5_XTOR_MARKER_LAYER in layers or not any(
-            layer in layers for layer in _IMPLANT_LAYERS
-        ):
-            continue  # idempotent; unimplanted Comp is never active
-        comps = [
-            shape["box"]
-            for shape in fixture["shapes"]
-            if tuple(shape["layer"]) == _COMP_LAYER
-        ]
-        if not comps:
-            continue
-        pad = _SCHOTTKY_PAD_DBU
-        fixture["shapes"].append(
-            {
-                "layer": list(_V5_XTOR_MARKER_LAYER),
-                "box": [
-                    min(c[0] for c in comps) - pad,
-                    min(c[1] for c in comps) - pad,
-                    max(c[2] for c in comps) + pad,
-                    max(c[3] for c in comps) + pad,
-                ],
-            }
-        )
 
 
 def build_manifest(
@@ -1047,6 +972,7 @@ def build_manifest(
         ):
             _exempt_comp_from_df12(violate, clean)
         _exempt_comp_from_tap_distance(rule, deck_rules, violate, clean)
+        _exempt_guard_ring_from_gr11(deck_rules, violate, clean)
         prior = existing.get(rule.id, {})
         manifest[rule.id] = {
             "check": rule.check,

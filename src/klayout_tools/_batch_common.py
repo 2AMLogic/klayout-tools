@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 import os
-import sys
+import re
 import tarfile
 import uuid
 from collections.abc import Sequence
@@ -28,6 +28,14 @@ BATCH_TREE_ROOT_FILENAME = "tree_root.txt"
 BATCH_JOB_FAILED_CODE = "batch_job_failed"
 BATCH_JOB_TIMEOUT_CODE = "batch_job_timeout"
 BATCH_POLL_TIMEOUT_CODE = "batch_poll_timeout"
+
+#: What ``batch-fleet-provision.sh launch`` accepts, so what can name a job.
+JOB_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def is_job_id(value: object) -> bool:
+    """Whether ``value`` is a string that can name a batch job."""
+    return isinstance(value, str) and JOB_ID_RE.fullmatch(value) is not None
 
 
 def _ctor(err_cls: type[_E]) -> Any:
@@ -201,53 +209,6 @@ def resumable(
     }
 
 
-def with_unrun_signal(
-    environment: dict[str, Any] | None, unrun: int, state_path: str | None
-) -> tuple[dict[str, Any] | None, bool]:
-    """``environment`` plus the additive "incomplete, resumable" signal for
-    corners that never ran (``lost_shard``, ``batch_job_interrupted``, ...;
-    issue #5364): ``unrun_units`` (count), ``resumable: true`` and -- unless
-    :func:`resumable` already set it -- ``shard_map`` (``state_path``, the
-    retained shard map or checkpoint, repo-relative when it lies inside a
-    git repo; issue #5542). Returns ``(environment, hint_needed)``;
-    ``hint_needed`` is False when the unlaunched-shard hint already covers
-    the rerun. Unchanged for ``unrun == 0`` or no retained state."""
-    if not unrun or not state_path or environment is None:
-        return environment, False
-    out = {**environment, "unrun_units": unrun, "resumable": True}
-    out.setdefault("shard_map", repo_relative_str(state_path))
-    return out, "unlaunched_shards" not in environment
-
-
-def apply_unrun_signal(
-    environment: dict[str, Any] | None,
-    unrun: int,
-    artifacts_dir: str,
-    checkpoint_path: str | None,
-) -> dict[str, Any] | None:
-    """Issue #5364 wiring for ``run_sim``: when ``unrun`` corners never ran
-    (only a ``batch`` run synthesizes them), pick the retained resume state
-    (the shard map in ``artifacts_dir``, else ``checkpoint_path``; ``None``
-    when no checkpoint was retained), add the :func:`with_unrun_signal`
-    fields and print the ``--resume`` hint to stderr once. Returns
-    ``environment`` unchanged when nothing applies."""
-    if not unrun:
-        return environment
-    from .sim_batch import BATCH_SHARDS_FILENAME  # circular at import time
-
-    manifest = os.path.join(artifacts_dir, BATCH_SHARDS_FILENAME)
-    state = manifest if os.path.exists(manifest) else checkpoint_path
-    environment, hint = with_unrun_signal(environment, unrun, state)
-    if hint:
-        print(
-            f"klt sim: {unrun} unit(s) never ran (lost or interrupted batch "
-            f"shard); rerun with --resume and the same outdir to finish them "
-            f"(state: {state})",
-            file=sys.stderr,
-        )
-    return environment
-
-
 def resolve_backend_value(
     flag: str | None,
     env_name: str,
@@ -331,9 +292,15 @@ def job_failure(
         stderr_tail=stderr_tail,
         harness_log=harness_log,
     )
-    return _ctor(err_cls)(
+    error = _ctor(err_cls)(
         f"{message} {no_fallback}", code=code, job_id=job_id, details=details or None
     )
+    # The runner's diagnostic arrives as one string, without the fields that
+    # said which parts were the caller's: an error class with `carried` shows
+    # all of its control characters as escapes in text (issue #10859).
+    if runner_error is not None and hasattr(error, "carried"):
+        error.carried = (str(runner_error["message"]),)
+    return error
 
 
 # --------------------------------------------------------------------------- #
@@ -378,8 +345,8 @@ def build_job_command(
     runner-capability gate).
 
     ``extra_setup`` lines join the prologue just before ``cd "$w"`` (the
-    place-and-route unit-request install). ``tree_root_subdir`` records the
-    runner's scratch root in :data:`BATCH_TREE_ROOT_FILENAME` for
+    place-and-route unit-request install, and its signal trap). ``tree_root_subdir``
+    records the runner's scratch root in :data:`BATCH_TREE_ROOT_FILENAME` for
     :func:`read_runner_roots` -- ``""`` for the tree root itself, a
     tree-relative path for a stage directory under it, ``None`` to record
     none. The filename comes from this module's constant, so the reader and

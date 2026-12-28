@@ -10,7 +10,9 @@ fails the check (and every stage after it) runs normally. The hash chains the
 previous stage's hash, so a changed input invalidates all later stages.
 
 A record is written *last*, so a stage killed mid-way (partial ``.odb``) has
-no record and is never reused. Resuming inside a stage is out of scope.
+no record and is never reused. Version 2 records store the stage's LEF rule
+scan, including an empty result. Older records are replayed once so an
+incomplete set of retained logs cannot pass as a clean scan.
 """
 
 from __future__ import annotations
@@ -22,12 +24,34 @@ from typing import Any
 
 from ._provenance import sha256_file
 from .place_and_route_base import DETAILED_PLACEMENT_STAGES, PlaceAndRouteError
+from .place_and_route_fence_audit import evidence_complete, retained_artifacts
+from .place_and_route_lef_warnings import LefRuleSkip
 
-COMMIT_SCHEMA = "klt.place_and_route.stage_commit/1"
+COMMIT_SCHEMA = "klt.place_and_route.stage_commit/2"
 
 #: Request keys that do not influence what a stage computes; the per-stage
 #: script text and input-file hashes already pin everything that does.
-_REQUEST_HASH_EXCLUDE = ("target_stage", "threads", "stage_timeout_s")
+#: ``fail_on_skipped_lef_rule`` (issue #10982) only decides whether a
+#: completed stage is accepted, so a strict ``--resume`` reuses what a run
+#: without the flag committed and applies the policy to its stored scan.
+#:
+#: The ``post_route_spef`` pass's keys (issue #11401) are consumed only
+#: after the stage loop. Dropping or restoring the pass preserves the stage
+#: records. With ``macro_views``, the route session always checkpoints the
+#: estimated timing model, so the stage script is also independent of the pass.
+_POST_ROUTE_PASS_KEYS = (
+    "post_route_spef",
+    "post_route_sdf",
+    "post_route_sdf_time_unit",
+)
+
+_REQUEST_HASH_EXCLUDE = (
+    "target_stage",
+    "threads",
+    "stage_timeout_s",
+    "fail_on_skipped_lef_rule",
+    *_POST_ROUTE_PASS_KEYS,
+)
 
 # Route acceptance also depends on Python checks that do not change the Tcl.
 _ROUTE_CHECK_VERSION = b"route_blocked_gcell_overflow\0"
@@ -118,6 +142,7 @@ def load_commit(
         or record.get("input_hash") != input_hash
         or not isinstance(record.get("stage_entry"), dict)
         or not isinstance(record.get("engine_logs"), list)
+        or not isinstance(record.get("lef_rule_skips"), list)
     ):
         return None
     # Older route records predate per-pin library reports. Replay the route once.
@@ -142,6 +167,7 @@ def write_commit(
     stage_entry: dict[str, Any],
     engine_logs: list[dict[str, Any]],
     placement_routability: dict[str, Any],
+    lef_rule_skips: list[LefRuleSkip],
 ) -> None:
     """Atomically write the record; a failure to write is non-fatal (the
     stage simply is not resumable)."""
@@ -153,6 +179,7 @@ def write_commit(
         "stage_entry": stage_entry,
         "engine_logs": engine_logs,
         "placement_routability": placement_routability,
+        "lef_rule_skips": lef_rule_skips,
     }
     path = commit_path(output_dir, hdl_toplevel, stage)
     tmp = f"{path}.tmp"
@@ -177,13 +204,19 @@ def invalidate(output_dir: str, hdl_toplevel: str, stage: str) -> None:
 
 
 def stage_artifacts(
-    hdl_toplevel: str, stage: str, checkpoint_path: str, metrics_path: str
+    hdl_toplevel: str,
+    stage: str,
+    checkpoint_path: str,
+    metrics_path: str,
+    groups: list[dict[str, Any]] | None = None,
 ) -> list[str]:
-    """File names (relative to the output dir) a committed ``stage`` must keep."""
+    """File names (relative to the output dir) a committed ``stage`` must keep.
+    A fenced ``groups`` also keeps the model its repeater audit reads (issue
+    #11303)."""
     names = [os.path.basename(checkpoint_path), os.path.basename(metrics_path)]
     if stage == "route":
         names += [f"{hdl_toplevel}.def", f"{hdl_toplevel}.v"]
-    return names
+    return names + retained_artifacts(groups, hdl_toplevel, stage)
 
 
 def reuse_or_invalidate(
@@ -201,8 +234,20 @@ def reuse_or_invalidate(
     record = (
         load_commit(output_dir, hdl_toplevel, stage, input_hash) if attempt else None
     )
-    if record is not None and set(artifacts) <= set(record["artifacts"]):
+    if (
+        record is not None
+        and set(artifacts) <= set(record["artifacts"])
+        and evidence_complete(output_dir, artifacts)
+    ):
         record["placement_routability"] = record.get("placement_routability") or {}
+        # Fields a record from an older klt may lack. A missing `clock_mode`
+        # (issue #10681) can only mean ideal: a constrained `cts` script now
+        # measures it, so an older record of that stage, or of the `route`
+        # stage chained to it, no longer matches its hash.
+        entry = record["stage_entry"]
+        entry.setdefault("threads", 1)
+        entry.setdefault("clock_roots", [])
+        entry.setdefault("clock_mode", "ideal")
         return record
     invalidate(output_dir, hdl_toplevel, stage)
     return None

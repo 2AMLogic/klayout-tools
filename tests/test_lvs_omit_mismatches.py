@@ -162,11 +162,14 @@ def test_omit_mismatches_request_field_matches_flag(tmp_path):
     flagged = run_lvs(json.dumps(request), omit_mismatches=True)
 
     from_request = run_lvs(json.dumps({**request, "omit_mismatches": True}))
+    # Wall seconds are each run's own (issue #11432); nothing else differs.
+    from_request.pop("timing"), flagged.pop("timing")
     assert from_request == flagged
 
     from_both = run_lvs(
         json.dumps({**request, "omit_mismatches": True}), omit_mismatches=True
     )
+    from_both.pop("timing")
     assert from_both == flagged
 
     assert run_lvs(json.dumps(request))["mismatches_omitted"] is False

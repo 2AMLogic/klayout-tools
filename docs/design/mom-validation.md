@@ -140,11 +140,14 @@ walls, axis along x, `εr = 1`, lengths 4 and 8 µm.
 
 | `panel_size_um` | panels (both lengths) | measured `dC/dL` | vs closed form |
 | --------------- | --------------------- | ---------------- | -------------- |
-| 2.00 µm         | 204                   | 0.04927575 fF/µm | −10.67%        |
-| 1.00 µm         | 540                   | 0.05235736 fF/µm | −5.08%         |
+| 2.00 µm         | 204                   | 0.05027580 fF/µm | −8.85%         |
+| 1.00 µm         | 540                   | 0.05235424 fF/µm | −5.09%         |
 | 0.50 µm         | 1760                  | 0.05390826 fF/µm | −2.27%         |
 
-Measured 2026-09-22 with the near-field quadrature kernel (#2061).
+Measured 2026-09-22 with the near-field quadrature kernel (#2061); the 2 µm
+and 1 µm rows re-measured 2026-12-24 with the rectangular panel self term
+([#10895](https://github.com/2AMLogic/klayout-tools/issues/10895)), which
+the 0.5 µm row's all-square mesh is insensitive to.
 
 Closed form: **0.05515975 fF/µm**. **Stated tolerance**: 3% at
 `panel_size_um = 0.5` (measured: 2.27%). An independent finer run at
@@ -839,10 +842,9 @@ narrow winding; choose it near the trace width.
 Delivered by [#10058](https://github.com/2AMLogic/klayout-tools/issues/10058)
 (phase 1 of the layered-substrate epic
 [#10057](https://github.com/2AMLogic/klayout-tools/issues/10057)), in
-`native/mom/src/layered/`. This section validates the **kernel** — the
-quasi-static potential Green's function of a stratified medium — not a
-`klt mom` output: in phase 1 the reported capacitance is still the
-homogeneous solve, and a layered spec says so in `warnings`.
+`native/mom/src/layered/`. The kernel tests cover the quasi-static potential
+of a unit point charge. The [layered shunt tests](#layered-shunt-capacitance)
+below exercise the capacitance and admittance returned by `klt mom`.
 
 ### Equations and provenance
 
@@ -949,8 +951,7 @@ different method class [`em-validation.md`](em-validation.md) relies on to
 cross-check `klt em` with `klt mom`. geode-fem is not a like-for-like
 reference for the kernel itself (it reports capacitances of meshed
 conductors, the phase-2 quantity) and was not runnable on the builder host
-(no `geode` binary or Gmsh), so this in-crate oracle stands in; a geode-fem
-comparison of the *capacitance* is the natural evidence for #10059.
+(no `geode` binary or Gmsh), so the kernel comparison uses this in-crate oracle.
 
 Fixture: ground plane at −7 µm | silicon 11.9 (−7..−2) | oxide 3.9 (−2..0) |
 air above, unit charge 0.5 µm above the oxide surface (the cell centre
@@ -979,15 +980,315 @@ far probe). The gate (`the_kernel_matches_an_independent_finite_volume_solve`,
 - **General lossy multi-layer stacks.** The complex-`K` closed form, the
   lossy slab image series and the fixed-wavenumber interface solve validate
   finite conductivity on their fixtures. The volumetric oracle is lossless.
-- **The production capacitance path.** The layered fill exists only as a test
-  harness (`solver/tests/layered_limit.rs`); no `klt mom` output uses it
-  until #10059.
-- **Cost.** Each kernel evaluation integrates the remainder explicitly, and
-  the oscillatory region needs about `8 ρ / Λ` panels: a few hundred spectral
-  evaluations for near pairs on an on-chip stack, thousands for `ρ ≫ h_min`
-  with a sub-100 nm layer. Fine for validation, too slow for a dense
-  production fill without acceleration (discrete complex images, Chow et
-  al. 1991) — a #10059 concern.
+
+## Layered shunt capacitance
+
+The production fill uses the full complex layered kernel at the existing
+near-field quadrature and far-field centroids. At a horizontal interface
+the direct charge and any zero-length images share the panel self term.
+Horizontal panels integrate finite-height image charges analytically over
+the same rectangle as the homogeneous self term (#10895).
+Elevation pairs and radial separations are memoized at each frequency
+using their exact floating-point keys. The cache uses no interpolation. A
+translated, rotated and reversed lossy cross-interface pair agrees with
+direct point evaluation within `rel 1e-11`.
+A less regular mesh can have fewer cache hits. The charge solve uses one
+complex LU factorization for all conductor drives at a frequency.
+
+**Closed-form limits.** The 10 × 10 µm two-plate fixture above (1 µm
+gap, 0.5 µm panels, all layers and the background at εr = 3.9, open
+bottom) gives the legacy matrix entry for entry, within `rel 1e-8`.
+The production grounded solve differs from the polar-integrated
+image-charge reference above by at most 0.00145% for a single grounded
+layer and 0.00770% for the split layer, within the 0.01% test tolerance.
+The reference and production rules integrate the self-image differently.
+
+**Thin layer under the conductor ([#10662](https://github.com/2AMLogic/klayout-tools/issues/10662)).**
+On a layer far thinner than a panel the ground plane, or a conducting
+substrate, is seen through that layer: its image sits in the numerically
+integrated remainder of the kernel and is only as wide as the layer. The
+horizontal self term integrates the remainder in polar coordinates over
+the panel's own rectangle, bisecting each of the arc's three analytic
+pieces (order-8 Gauss–Legendre) until the halves agree with the whole to
+`1e-10` of the singular self term, within a budget of 256 bisections; a
+1 µm panel on the 0.02 µm oxide takes 17, a 0.5 × 2 µm one 28. The order-4
+tensor rule it replaces stepped over that image. The references are closed-form image series of
+each stack — the grounded slab seen from above and from inside, the single
+complex image over a lossy half-space — with the self term as an exact
+radial average and the mutual terms in the production discretisation
+(`solver/tests/thin_layer.rs`). Femtofarads; the lossy rows are Re C*
+at 1 GHz:
+
+| Fixture | Order-4 self term | Production = image series | Series, exact mutual integrals |
+| --- | ---: | ---: | ---: |
+| One 1 µm panel on a 0.05 µm εr 6 layer over a PEC plane, air above | 0.645 | 1.078973 | 1.078973 |
+| 8 × 8 µm pad, 1 µm panels, on that layer, air above | 41.02 | 68.302818 | 68.301818 |
+| Same pad, εr 5.99 above | 54.93 | 69.840346 | 69.835465 |
+| Same pad inside a 1 µm εr 6 layer, 0.05 µm above the plane | 69.31 | 69.312656 | 69.308033 |
+| Pad on a 0.2 µm oxide (εr 3.9, also above) over silicon (εr 11.9, 1000 S/m) | 12.30 | 12.309844 | 12.307884 |
+| Oxide 0.1 µm | 22.57 | 23.323838 | 23.321046 |
+| Oxide 0.05 µm | 35.71 | 45.385083 | 45.381902 |
+| Oxide 0.02 µm | 45.36 | 111.481915 | 111.478561 |
+| Oxide 0.02 µm, silicon 10 S/m | 13.27 | 8.993415 | 8.988959 |
+
+The worst relative error against the series on the production mesh is
+`3e-9` (tests allow `1e-6`; the issue's acceptance band is 1%). Exact
+mutual integrals in place of the production near/far rule move the
+references by at most `5e-4` relative, so the mutual terms do not
+contribute to the defect. The vertical-face self term keeps its order-4
+rule: for boxes resting on and inside these layers with 1 µm panels it
+moves by at most `3e-5` relative between that rule and a 32 × 32
+composite, because such a sidewall panel's centre is half a panel from the
+layer and the remainder's feature is that wide. A face crossing a thin
+layer is not covered by this measurement. Reproduce the analytic column
+with
+`uv run --script examples/em/layered_capacitance/thin_layer_reference.py`.
+
+**Lossy parallel-plate limit.** A 200 × 100 µm pad sits 1 µm above a
+PEC plane inside material of εr = 6 and σ = 0.12 S/m. The upper surface
+of the dielectric is at z = 10,000 µm, with εr = 3.9 above it. For
+uniform normal current, Y = (σ + jωε₀εr) A/d. The one-panel pad gives
+2.43465 + j3.38614 mS at 0.5 GHz and 2.43465 + j13.54456 mS at 2 GHz.
+The infinite-plate predictions are 2.40000 + j3.33795 mS and
+2.40000 + j13.35180 mS. On this finite pad the component differences
+are 1.44% with one panel, 2.20% with eight and 2.87% with 32 as the
+mesh resolves more edge charge. The 3% band tests the dominant bulk
+current on this fixture. The independent finite-plate calculation below
+checks the smaller mutual terms and uses lateral open boundaries.
+
+**Independent lossy comparison.** Two aligned, 2 × 2 µm zero-thickness
+square plates sit at z = 2 and 0 µm in a background of εr = 3.9. Below
+them is a 1 µm slab (εr = 6, σ = 0.12 S/m) grounded at z = −1 µm.
+Drive each conductor at 1 V in turn with its neighbour and the infinite
+plane grounded. The finite-plate reference sums the slab's image series
+and integrates every rectangular source analytically. For reflection
+coefficient K = (εtop − εslab*)/(εtop + εslab*), the first image has
+coefficient K and vertical separation z + z′. Image m ≥ 1 then has
+coefficient (K² − 1)K^(m−1) and separation z + z′ + 2m µm. The series
+stops when the next coefficient magnitude falls below 1e-14. The reference
+uses a separate NumPy solve. This geometry admits the series with exactly
+the same open lateral boundary and PEC plane as the production solver.
+
+Same 16 × 16 panels per conductor in both solves. The entries below
+are Re Y + j Im Y in **µS**, in conductor order [top, bottom].
+
+| GHz | Entry | Production | Image series |
+| ---: | --- | ---: | ---: |
+| 0.5 | top, top | 0.011616 + j1.160988 | 0.011616 + j1.160445 |
+| 0.5 | top, bottom | 0.007831 − j0.211609 | 0.007831 − j0.211297 |
+| 0.5 | bottom, bottom | 0.916950 + j1.907126 | 0.916281 + j1.905864 |
+| 2 | top, top | 0.015048 + j4.619911 | 0.015049 + j4.617742 |
+| 2 | top, bottom | 0.010031 − j0.862245 | 0.010031 − j0.860996 |
+| 2 | bottom, bottom | 0.918426 + j7.617623 | 0.917757 + j7.612575 |
+
+The largest same-mesh component error is 0.148% (mutual susceptance).
+The test allows 0.3% per real or imaginary component, including row sums
+to ground, for the near/far panel approximation. Reciprocity holds within
+`rel 1e-12`. At 0.5 GHz a 1 V peak top-plate drive dissipates 5.81 nW
+(½ Re Y₁₁). Finite-mesh error is larger than the fill error. Doubling the
+reference subdivisions from 16 to 32 moves mutual susceptance by about
+2.1%. The same-mesh tolerance measures agreement between implementations.
+
+Reproduce the reference and its refinement sequence with
+`OPENBLAS_NUM_THREADS=1 uv run --script examples/em/layered_capacitance/image_reference.py`.
+The GDS/spec fixture is `test_shunt_matches_grounded_slab_image_series` in
+`tests/test_mom_layered.py`. Its native release solve took 0.17 s for
+both frequencies and 512 panels on the Linux builder. Geode-fem was
+unavailable on this worker.
+
+## Substrate eddy currents
+
+Phase 3 of the layered-substrate epic
+([#10060](https://github.com/2AMLogic/klayout-tools/issues/10060), parent
+[#10057](https://github.com/2AMLogic/klayout-tools/issues/10057)): the
+reaction of a conductive substrate to a current, reported as an additive
+correction to the series impedance. The executable form is
+`native/mom/src/layered/tests/eddy.rs` and
+`native/mom/src/layered/tests/eddy_spectral.rs` (kernel),
+`native/mom/src/layered/tests/eddy_mesh.rs` (mesh path) and
+`tests/test_mom_layered_eddy.py` (`klt mom` path).
+
+### Equations and provenance
+
+The correction is magneto-quasistatic: displacement current and retardation
+are dropped, the regime of an on-chip passive below self-resonance. A
+horizontal current's field splits into a TE part and a TM part; the TM part
+carries the current's charge (the shunt model of #10059) and integrates to
+nothing around a closed loop. Per lateral wavenumber `k` the TE field is one
+scalar `G` with
+
+```text
+d^2G/dz^2 - gamma_j^2 G = -delta(z - z')    in the source layer
+G and dG/dz continuous at every interface   (mu = mu0 everywhere)
+G = 0 on the ground plane
+gamma_j = sqrt(k^2 + j omega mu0 sigma_j)
+```
+
+and the correction is `Int_0^inf G~(k) J0(k rho) dk`, with `G~` the field
+of the stack (scaled by `2k`) less the primary `exp(-k |z - z'|)` that the
+full-wave kernel already has. Besides the reflected waves that keeps what
+the direct-through wave differs from the primary by: the screening of a
+conductive layer between the two points, and the repeated bounces between
+reflectors on both sides of them. This is the
+vector-potential formulation of a coil over layered conductors (Dodd &
+Deeds, "Analytical solutions and characteristics of coil probes in the
+inspection of conducting plates and cylinders", IEEE Trans. Instrum. Meas.
+IM-17(4), 1968) and the transmission-line analogy for stratified media
+(Wait, *Electromagnetic Waves in Stratified Media*, Pergamon 1962), with
+the magnetic boundary condition `G, dG/dz` continuous in place of the
+electrostatic `G, eps~ dG/dz`. The reflection recursion is the phase 1
+one with `gamma_j` in every layer's exponentials and the local reflection
+`(g[a-1] - g[a]) / (g[a-1] + g[a])`; for one conductive half-space it
+reduces to `R(k) = (k - g) / (k + g)`. Literature only; no ASITIC source or
+derivative was consulted.
+
+The mutual correction of two axial mesh cells of the full-wave solve is
+`j omega mu0 / (4 pi)` times this kernel times their `dl . dl'`,
+the static Neumann kernel of `fullwave.rs` with `exp(-kL)` replaced by the
+correction's spectrum. The kernel is integrated by 16-point Gauss-Legendre on
+one flat panel below the lowest spectral transition, log-spaced panels
+(`ln k` = 1/2) across the layer and skin-depth transitions, then linear
+panels no longer than two decay lengths `1/L_min` and a half-period of
+`J0(k rho)`, out to `k = 30 / L_min`. Behind a screening layer `L_min` can
+be as short as the height difference of the two points.
+
+### Closed-form limits
+
+| Check | Result | Tolerance |
+| --- | --- | --- |
+| Every conductivity zero, no ground plane | correction exactly 0, same- and cross-layer, 1 MHz to 100 GHz | exact |
+| Every conductivity zero, ground plane | `G = -1 / sqrt(rho^2 + L^2)`, the image current, same- and cross-layer | 1e-10 on the default and the refined grid; closed form exact |
+| Plain linear solve of the interface conditions | the kernel's spectrum on six stacks (substrate, ground plane, cut dielectric, a conductive layer between two conductor levels, two cavities), every pair of lossless layers | 1e-9 |
+| Magnetically uniform oxide entered as one dielectric layer or two | the same kernel, and the same mutual between bars on two levels (mesh path) | 1e-8 |
+| Reciprocity and refinement across the six stacks | `G(z, z') = G(z', z)`; default grid against refined | 1e-9 and 1e-8 |
+| Perfect conductor between the two points | the correction cancels the primary, `G = -1 / abs(r - r')` | 1e-4 |
+| Ground plane and a perfect conductor above (cavity) | the two-plane image series | 1e-4 |
+| One half-space, `sigma` 1 to 1e12 S/m | monotone from 0 to the image, `Re G < 0`, `Im G < 0` | at 1e15 S/m within 1e-4 of the image |
+| Two identical conductive layers | equal one merged layer | 1e-9 |
+| Circular filament loop, Dodd & Deeds integral | `dR = w^2 mu0^2 sigma pi a^3 C / 4`, `C = Int J1(x)^2 exp(-2 h x / a) / x^2 dx`, a pure resistance | 1e-3 for `sigma` 1 and 3 S/m at 1 and 4 MHz (a = 50 um, h = 0.5 um); reactance below 1e-3 of it |
+| `C` at `h = 0` (Weber-Schafheitlin) | `4 / (3 pi)` | 1e-4 |
+| Perfect conductor under the loop | pure inductance shift | resistance below 1e-3 of it |
+| 3 um epi over a bulk, low frequency | bulk response of the bulk-only stack plus the epi layer's first-order sheet response | 1e-3 for (epi, bulk) = (1e4, 1e2), (1e2, 1e4), (1e3, 1e3), (300, 300) S/m at 1 MHz |
+| Quadrature refinement (every panel halved, integral to 36 lengths) | default grid against refined | 1e-9 over 10 MHz to 100 GHz, `rho` 0 to 5000 um, same and cross layer |
+| Bar over a lossless plane (mesh path) | parallel-filament `M(l, 2h)` | 0.5 % at 10 cells, decreasing at 20 and 40 (bound 2 %) |
+| Square loop over 1e4 S/m (mesh path) | `dR > 0`, `dX < 0`; `dR(2 MHz) / dR(1 MHz)` | 4 within 0.05 |
+| Same loop, 100 against 300 S/m | loop loss linear in `sigma` | 1 % |
+| Same loop over a lossless plane | zero resistance exactly | exact |
+
+Two facts worth knowing when reading a result. A single straight bar's own
+entry is *not* linear in `sigma` at low frequency: it keeps the `k -> 0`
+part of the spectrum, which scales as `sqrt(sigma)` and cancels only around
+a closed loop (opposite sides carry antiparallel currents). And a half-space
+is 0.7 % below its own linear law at 1e4 S/m and 1 MHz for the 50 um loop:
+the `f^2 sigma` law is a low-frequency limit, good once `sqrt(w mu0 sigma)`
+times the loop radius is well under 1.
+
+On the `klt mom` path (`tests/test_mom_layered_eddy.py`): a spec without
+dielectric layers carries no `substrate_impedance_*` keys; with a lossless
+grounded stack the correction is a pure image (zero real part, every
+self and parallel mutual negative, perpendicular bars exactly zero, the
+loop inductance reduced) and matches the parallel-filament formula to 1 %
+for the self and a 98 um lateral mutual; over a 0.01 ohm cm wafer the
+loop's loss grows by 4 within 5 % from 1 to 2 MHz; a vertical bar and a
+bar inside a conductive layer are refused with the condition named.
+
+### The independent solver comparison
+
+The independent oracle is geode-fem `5ef7b05c` (0.10.0), a first-order
+Nédélec edge-element FEM for the full-wave curl-curl equation with
+`exp(+jωt)`. It uses a structured, geometrically graded tetrahedral mesh
+and a COCG solve with AMS preconditioning to a relative residual of 1e-10.
+The driver in `examples/em/substrate_eddy/geode_driver/` runs in a
+scratch clone of geode-fem. The geometry, material stack, frequencies
+and loop current match the MoM fixture. The mesh and field solve are
+independent of the MoM cells, spectral Green's function and Sommerfeld
+quadrature. `examples/em/substrate_eddy/results.json` records the solver
+revision, parameters, mesh sizes, residuals, iterations and impedances.
+
+**Fixture.** A square loop of four 2 x 2 um bars, 100 um outside. The
+bar bottoms are 5 um above the wafer surface, which is 2 um above the top
+of a 3 um epi (er 3.9). The 750 um 0.01 ohm cm (1e4 S/m, er 11.9) wafer
+has a perfect ground plane at its back, with er 3.9 above the loop, at
+1 GHz and 10 GHz. `klt mom` carries a box's current between the centres of
+its end faces, so each box here ends at the corner-square centres (1 and
+99 um) and the four 98 um centrelines close. The mesh-path checks above use
+abutting boxes, whose centrelines stop sqrt(2) um apart at each corner;
+they are not this excitation. Adjacent closed-path boxes overlap, so
+`compare.py` solves each pair of opposite sides separately and adds the two
+signed sums (perpendicular currents do not couple in the correction), on a
+1 um axial mesh (the 5 um default moves it by at most 5e-4 relative). It
+refuses to run a path whose ends do not meet. The FEM prescribes the same
+1 A loop current as a divergence-free volumetric impressed current in the
+bars (lossless background, the reading the kernel gives its endpoints),
+turning at the same corner-square centres, and takes its reaction with the
+field it produces, `Z = Int J . E dV / I^2`, in a PEC box whose floor is the
+ground plane at the wafer's back. The first cut of the driver fed the
+corners a current with `div J != 0`; the deposited charge's curl-free field
+scales as `1/w^2` and buried the inductive reaction by five orders of
+magnitude, so the corners now route the current exactly (the driver's module
+docs). Each side is compared as conductivity on minus off. The sigma-off
+value is not zero on either side: on `klt mom` it is the image of the loop
+in the ground plane 1500 um down, `-j3.34e-5` and `-j3.34e-4` ohm, and the
+subtraction removes it the same way from both.
+
+**Mesh and box.** The three coarse boxes use the same cells in their shared
+volume, with 2 µm initial lateral and depth steps. The fine run keeps the
+larger box fixed and starts at 1.5 µm in both directions. The growth ratios
+are 2 laterally and above the loop and 1.9 into the wafer. The nominal
+maximum steps are 64 µm and 80 µm, respectively. Every run uses the same
+750 µm wafer and constrains all tangential edges on the six PEC faces.
+
+| Run | Lateral half-width, µm | Ceiling, µm | Initial step, µm | Interior dofs |
+| --- | ---: | ---: | ---: | ---: |
+| `box_304_coarse` | 304 | 261 | 2 | 141,371 |
+| `box_368_coarse` | 368 | 325 | 2 | 168,748 |
+| `box_496_coarse` | 496 | 389 | 2 | 225,381 |
+| `box_496_fine` | 496 | 389 | 1.5 | 311,936 |
+
+All 16 solves reached a relative residual of 1e-10 or better. The driver
+also records the reaction from the Whitney moments as an independent
+check on the reaction extracted from the assembled system.
+
+**Result.** The loop impedance change is conductivity on minus off.
+`dR` is the added series resistance and `d(ωL)` is the change in
+reactance. A negative reactance change means the eddy currents reduce the
+loop flux.
+
+| Run | GHz | FEM `dR`, Ω | MoM `dR`, Ω | FEM `d(ωL)`, Ω | MoM `d(ωL)`, Ω |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `box_304_coarse` | 1 | 0.019683 | 0.020661 | -0.003112 | -0.004926 |
+| `box_304_coarse` | 10 | 1.038770 | 1.038199 | -0.676736 | -0.702782 |
+| `box_368_coarse` | 1 | 0.020297 | 0.020661 | -0.003748 | -0.004926 |
+| `box_368_coarse` | 10 | 1.039824 | 1.038199 | -0.687942 | -0.702782 |
+| `box_496_coarse` | 1 | 0.020657 | 0.020661 | -0.004432 | -0.004926 |
+| `box_496_coarse` | 10 | 1.040244 | 1.038199 | -0.696035 | -0.702782 |
+| `box_496_fine` | 1 | 0.020631 | 0.020661 | -0.004429 | -0.004926 |
+| `box_496_fine` | 10 | 1.039446 | 1.038199 | -0.695095 | -0.702782 |
+
+**Error and tolerance.** For each frequency and each impedance component,
+the error estimate is the sum of the absolute box change from 368 µm to
+496 µm at coarse resolution and the absolute mesh change at the larger box
+size. The last box step measures sensitivity closer to the reference size.
+Each tolerance is smaller than the corresponding conductivity correction.
+
+| GHz | Component | Box change, Ω | Mesh change, Ω | FEM − MoM, Ω | Estimated error, Ω | Exceeds estimate |
+| ---: | --- | ---: | ---: | ---: | ---: | --- |
+| 1 | `dR` | +0.000360 | -0.000026 | -0.000030 | 0.000387 | No |
+| 1 | `d(ωL)` | -0.000684 | +0.000004 | +0.000498 | 0.000688 | No |
+| 10 | `dR` | +0.000419 | -0.000797 | +0.001247 | 0.001217 | Yes |
+| 10 | `d(ωL)` | -0.008093 | +0.000940 | +0.007687 | 0.009033 | No |
+
+Three differences fall within their own estimates in this sweep. The
+10 GHz resistance does not: the difference is 1.247 mΩ against an estimate
+of 1.217 mΩ. A separate corrected PEC sweep using 350 µm and 524 µm boxes
+also found an excess for that component. The follow-up tracks its
+sensitivity to box size and mesh resolution. [#11565](https://github.com/2AMLogic/klayout-tools/issues/11565)
+
+`tests/test_mom_layered_eddy.py` pins the recorded MoM values and checks
+which differences exceed the FEM estimates. Replay against the recorded
+FEM runs with `uv run --group mom python examples/em/substrate_eddy/compare.py`.
+Use `--fem --geode-fem-dir <checkout> --out replay.json` to regenerate the
+FEM runs from the recorded solver revision.
 
 ## What is *not* validated here
 
@@ -996,23 +1297,12 @@ far probe). The gate (`the_kernel_matches_an_independent_finite_volume_solve`,
   extracted geometry with non-rectangular shapes — `klt mom` approximates
   every shape by its bounding box (see
   [`docs/cli/mom.md`](../cli/mom.md#scope-and-limitations)).
-- **Multi-dielectric capacitance.** The reported capacitance solves one
-  homogeneous medium; the permittivity check above only exercises the linear
-  scaling of that single value. The layered *kernel* is validated in its own
-  section above, but no `klt mom` output uses it yet.
-- **Cross-validation against an external solver.** #719 lists this as
-  optional. [`em-field-sim-spike.md`](em-field-sim-spike.md) recommends
-  openEMS for full-wave work and geode-fem's quasi-static/DC-extrapolation
-  mode as the cheaper in-house cross-check for exactly this regime; either
-  would be a natural follow-up, and would test something these analytic
-  oracles cannot (general geometry). This is **no longer a gap** for the two
-  fixtures that have external oracles wired into CI — the full-wave sweep
-  against NEC2++ ([#895](https://github.com/2AMLogic/klayout-tools/issues/895),
-  [`mom-cross-validation.md`](mom-cross-validation.md)) and the spiral
-  against PyPEEC ([#1886](https://github.com/2AMLogic/klayout-tools/issues/1886),
-  "The external PyPEEC comparison" above) — but it remains one for every
-  other fixture in this document, which is checked against closed forms and
-  in-repo re-implementations only.
+- **Cross-validation beyond the external-solver fixtures.** The full-wave
+  sweep against NEC2++ ([#895](https://github.com/2AMLogic/klayout-tools/issues/895),
+  [MoM cross-validation](mom-cross-validation.md)) and the spiral against
+  PyPEEC ([#1886](https://github.com/2AMLogic/klayout-tools/issues/1886)) run
+  in CI. The substrate loop test uses the recorded geode-fem values above.
+  The other fixtures here use closed forms and in-repo implementations.
 - **Geometry beyond bar boxes and series-path windings.** Multi-box
   conductors ([#1841](https://github.com/2AMLogic/klayout-tools/issues/1841))
   and connected, non-branching windings (#2728-#2730) are supported.
@@ -1025,6 +1315,9 @@ far probe). The gate (`the_kernel_matches_an_independent_finite_volume_solve`,
   thin-wire vs PEEC kernel offset, and `k*length` well below 1.
 - **Skin effect.** Frequency-dependent resistance/capacitance behavior
   remains out of scope.
+- **Substrate eddy currents beyond one fixture.** The independent FEM
+  comparison covers one square loop over a grounded 1e4 S/m wafer at 1 GHz
+  and 10 GHz. The closed-form checks above cover additional limits.
 
 ## See also
 

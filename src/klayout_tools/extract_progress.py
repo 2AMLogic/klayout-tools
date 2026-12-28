@@ -12,7 +12,12 @@ periodic heartbeat to **stderr** -- stdout stays the pure envelope.
 to wrap in a ``with`` block. Either is a no-op when no timer is installed, so
 library callers that never ask for timing pay nothing. A loop inside a stage
 reports its position with :func:`stage_count`, which the heartbeat and the
-narrated ``finished`` line carry (issue #10075).
+narrated ``finished`` line carry (issue #10075). :func:`stage_detail` names
+what the stage is working on, on the heartbeat line alone (issue #11175), and
+:func:`nested_heartbeat` turns that heartbeat on for a verb that runs
+``run_extract`` itself.
+A nested timer can return its stage timings with :meth:`StageTimer.credit`
+(issue #11432).
 """
 
 from __future__ import annotations
@@ -26,10 +31,18 @@ from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from typing import Any, TextIO
 
+from ._broken_pipe import accepts_line, print_best_effort
+
 # Seconds between "still running" lines while one stage is open.
 HEARTBEAT_INTERVAL_S = 30.0
 
 _active: ContextVar[StageTimer | None] = ContextVar("klt_extract_timer", default=None)
+
+# `(progress, label)` for a `run_extract` whose caller does not choose
+# `progress` itself; set by `nested_heartbeat` (issue #11175).
+_nested: ContextVar[tuple[bool | str, str]] = ContextVar(
+    "klt_extract_nested_progress", default=(False, "klt extract")
+)
 
 # Publish the stage name, start and count as one immutable snapshot so the
 # heartbeat can read them together while the extraction thread advances.
@@ -61,11 +74,16 @@ class StageTimer:
         self._label = label
         self._t0 = time.monotonic()
         self._stages: dict[str, float] = {}
+        #: ``<stage name>`` -> the ``timing`` object of another timer whose
+        #: seconds were :meth:`credit`ed to that stage (issue #11432).
+        self.credited: dict[str, dict[str, Any]] = {}
         self._current: _Stage | None = None
         # Wall seconds already credited to stages nested inside the open one;
         # subtracted on close so a parent reports exclusive time (issue #5716).
         self._child_seconds = 0.0
         self._cursor: _Saved | None = None
+        # What the open stage is working on; heartbeat lines only (#11175).
+        self._detail: str | None = None
         # Orders the heartbeat's read against a stage opening or closing. In
         # narrated mode the heartbeat also writes under it, so no line is
         # printed about a stage after its own `finished` line (or before its
@@ -79,13 +97,11 @@ class StageTimer:
         self._closed = False
 
     def _emit(self, message: str) -> None:
-        if not self._progress:
-            return
-        try:
-            print(f"{self._label}: {message}", file=self._stream, flush=True)
-        except (OSError, ValueError):
-            # A closed/broken stderr must never fail an extraction.
-            pass
+        # Progress must never change a run's outcome: a line that a full,
+        # unread stderr cannot take now is skipped, not waited for (issue
+        # #10747), and a closed or broken stderr never fails the run.
+        if self._progress and accepts_line(self._stream):
+            print_best_effort(f"{self._label}: {message}", self._stream)
 
     def _elapsed(self) -> float:
         return time.monotonic() - self._t0
@@ -108,10 +124,12 @@ class StageTimer:
             return None
         name, started, count = current
         now = time.monotonic()
+        detail = self._detail
         return (
             f"{name} still running "
             f"({now - started:.0f}s in stage, "
             f"{now - self._t0:.0f}s total){self._count_suffix(count)}"
+            f"{'' if detail is None else f' -- {detail}'}"
         )
 
     def _heartbeat(self, stop: threading.Event) -> None:
@@ -124,15 +142,16 @@ class StageTimer:
                     # line sampled from the stage is written before the stage
                     # can finish or be replaced. It then never lands after
                     # `finished`, and a count never goes backwards. The
-                    # extraction thread's own writes already wait on stderr,
-                    # so this adds no new way to stall it.
+                    # extraction thread writes to the same stderr itself, so
+                    # this adds no new way to stall it.
                     self._emit(line)
                     line = None
             if line is not None:
                 # Heartbeat-only: this thread is the sole writer, so its lines
                 # stay in sample order without the lock. Written after the
-                # release, so a full stderr pipe stalls only this thread and
-                # never a stage transition in the extraction thread.
+                # release, so a stderr that still blocks (one `accepts_line`
+                # cannot ask) stalls only this thread and never a stage
+                # transition in the extraction thread.
                 self._emit(line)
 
     @contextlib.contextmanager
@@ -256,6 +275,29 @@ class StageTimer:
             name, started, _ = self._current
             self._current = (name, started, (done, total, unit))
 
+    def stage_detail(self, detail: str | None) -> None:
+        """Say what the open stage is working on; ``None`` clears it.
+
+        Only the heartbeat line carries it, so a run too short for one, and a
+        narrated ``finished`` line, read as before. Prints nothing itself.
+        """
+        self._detail = detail
+
+    def credit(self, name: str, seconds: float, report: dict[str, Any]) -> None:
+        """Count ``seconds`` another timer measured as stage ``name`` (#11432).
+
+        That timer ran inside this one's run on its own stage clock, so no
+        stage of this timer saw the time and it would read as
+        ``unattributed_seconds``. ``report`` is that timer's :meth:`report`,
+        kept under :attr:`credited` for the caller to publish beside this
+        timer's own stages. A stage of this timer that is open excludes the
+        credit, as it excludes a nested stage.
+        """
+        with self._lock:
+            self._stages[name] = self._stages.get(name, 0.0) + seconds
+            self._child_seconds += seconds
+            self.credited[name] = report
+
     def report(self) -> dict[str, Any]:
         """The envelope's ``timing`` object.
 
@@ -289,21 +331,31 @@ def active_timer(timer: StageTimer) -> Iterator[StageTimer]:
         _active.reset(token)
 
 
+def current_timer() -> StageTimer | None:
+    """The active timer, or ``None``: for a caller about to run a second timer
+    inside its run and credit that timer's seconds back (issue #11432)."""
+    return _active.get()
+
+
 def _timed(func: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
     """Wrap :func:`~klayout_tools.extract.run_extract` with the stage timer.
 
     Adds the additive ``timing`` object to the report and, when the caller
     passes ``progress=True``, narrates stage starts/finishes and a heartbeat
     to stderr (never stdout); ``progress="heartbeat"`` emits the heartbeat
-    alone. ``progress`` is consumed here, so the wrapped function's own
-    signature is unchanged.
+    alone. A call that asks for neither takes :func:`nested_heartbeat`'s
+    setting, if it runs inside one. ``progress`` is consumed here, so the
+    wrapped function's own signature is unchanged.
     """
 
     @functools.wraps(func)
     def wrapper(
         *args: Any, progress: bool | str = False, **kwargs: Any
     ) -> dict[str, Any]:
-        timer = StageTimer(progress=progress)
+        label = "klt extract"
+        if not progress:
+            progress, label = _nested.get()
+        timer = StageTimer(progress=progress, label=label)
         with active_timer(timer):
             result = func(*args, **kwargs)
         result["timing"] = timer.report()
@@ -354,6 +406,31 @@ def stage_count(done: int, total: int, *, unit: str) -> None:
     timer = _active.get()
     if timer is not None:
         timer.stage_count(done, total, unit=unit)
+
+
+def stage_detail(detail: str | None) -> None:
+    """:meth:`StageTimer.stage_detail` on the active timer; a no-op without one."""
+    timer = _active.get()
+    if timer is not None:
+        timer.stage_detail(detail)
+
+
+@contextlib.contextmanager
+def nested_heartbeat(label: str, *, enabled: bool) -> Iterator[None]:
+    """Give the extractions a verb runs inside the block the heartbeat
+    ``klt extract`` shows by default, prefixed ``label`` (issue #11175).
+
+    Lines appear only when stderr is not a TTY and a run is long enough to
+    reach the first one. ``enabled=False`` leaves the block silent.
+    """
+    if not enabled or sys.stderr.isatty():
+        yield
+        return
+    token = _nested.set(("heartbeat", label))
+    try:
+        yield
+    finally:
+        _nested.reset(token)
 
 
 @contextlib.contextmanager

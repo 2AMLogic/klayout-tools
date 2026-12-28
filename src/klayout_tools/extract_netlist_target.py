@@ -23,16 +23,17 @@ import shutil
 import tempfile
 
 from ._provenance import sha256_file
-from .extract_spef import ExtractError
+from .extract_base import ExtractError
 
 
 class OutputPathError(ExtractError):
     """An :class:`ExtractError` whose message names the caller-supplied path
-    the netlist was to be written to (issue #10481).
+    an output was to be written to: the netlist (issue #10481), the ``--spef``
+    file or the ``--subcircuit-output`` deck (issue #10533).
 
     ``carried`` is that path, for the CLI's ``--format text`` error line to
-    show each of its control characters as an escape -- ``-o`` comes from the
-    caller, in an agent pipeline often from an untrusted request file, and
+    show each of its control characters as an escape -- the path comes from
+    the caller, in an agent pipeline often from an untrusted request file, and
     printed raw an ESC in it drove the terminal and a newline split the line.
     A writer's failure carries the writer's own message beside the path:
     KLayout respells the path there (absolute, the last separator doubled),
@@ -43,6 +44,18 @@ class OutputPathError(ExtractError):
     def __init__(self, message: str, *carried: str) -> None:
         super().__init__(message)
         self.carried = carried
+
+
+def create_output_directory(output_path: str) -> None:
+    """Create the directory ``output_path`` is to be written in, parents
+    included; :class:`OutputPathError` when that fails."""
+    out_dir = os.path.dirname(os.path.abspath(output_path))
+    try:
+        os.makedirs(out_dir, exist_ok=True)
+    except OSError as exc:
+        raise OutputPathError(
+            f"cannot create output directory {out_dir}: {exc}", out_dir
+        ) from exc
 
 
 def default_output_path(path: str) -> str:
@@ -62,13 +75,7 @@ def resolve_netlist_target(
         scratch_dir = tempfile.mkdtemp(prefix="klt-extract-")
         return os.path.join(scratch_dir, "extracted.spice"), scratch_dir
     netlist_path = output if output is not None else default_output_path(path)
-    out_dir = os.path.dirname(os.path.abspath(netlist_path))
-    try:
-        os.makedirs(out_dir, exist_ok=True)
-    except OSError as exc:
-        raise OutputPathError(
-            f"cannot create output directory {out_dir}: {exc}", out_dir
-        ) from exc
+    create_output_directory(netlist_path)
     return netlist_path, None
 
 

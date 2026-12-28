@@ -7,13 +7,17 @@ backend for a single unit. Each corner receives the request tree excluding
 .klt and .git, with a corner-specific local request. Referenced netlist and
 macro files must live under the request directory. The package size limit
 is checked before upload. Jobs call the local CLI with JSON output and copy
-the stage artifacts back whether the route passes or fails.
+the stage artifacts back whether the route passes, fails or is ended at the
+job's ceiling.
 
 Outputs are installed in the local unit directory and runner paths rewritten
 for report verification. Each corner retains its job ID and remote environment.
-A failed job retains its error code with no local fallback. A physical open
-retains the finished route report and its artifacts. Runner Liberty hashes
-must match the locally resolved corner when available.
+A failed job retains its error code with no local fallback, and what its
+runner had written -- stage logs, commit records, metrics -- is installed
+under the unit directory, apart from any earlier run's artifacts (issue
+#11572). A physical open retains the finished route report and its
+artifacts. Runner Liberty hashes must match the locally resolved corner when
+available.
 
 Every job names the fleet's ``heavy`` image profile in its ``job.json``
 (issue #9421): the default ``sim`` image has no ``openroad``, so a request
@@ -33,7 +37,8 @@ from collections.abc import Callable
 from typing import Any
 
 from . import _batch_common, _provenance, output_lock, remote_transport, sim, sim_batch
-from ._batch_collect import remote_stderr_tail, runner_error
+from . import place_and_route_batch_failure as _batch_failure
+from . import place_and_route_lef_warnings as _lef_warnings
 from ._jsonnum import is_number
 from ._report_verify import get_path
 from .place_and_route import (
@@ -50,7 +55,6 @@ from .place_and_route_batch_inputs import (
 )
 from .place_and_route_batch_job import (
     BATCH_JOB_TOOL,
-    BATCH_THREADS_EXCEED_VCPUS_CODE,
     BATCH_TREE_FILENAME,
     build_job_spec,
     resolve_fleet_config,
@@ -194,23 +198,16 @@ def _job_failure(
     collected: str,
     remote: dict[str, Any],
     note: str,
+    unit_dir: str,
 ) -> _UnitFailed:
     """A job that did not finish ``done``: the runner's own klt error when one
-    can be recovered from the collected outputs, else a stderr tail."""
-    error, error_note = runner_error(collected)
-    message, code, _ = _batch_common.job_failure_parts(
-        job_id=job_id,
-        state=str(status.get("state") or ""),
-        exit_code=sim_batch.status_exit_code(status),
-        detail="",
-        runner_error=error,
-        note="; ".join(item for item in (note, error_note) if item),
-        stderr_tail=remote_stderr_tail(collected),
-        harness_log=sim_batch.report_job_uri(config, job_id).rstrip("/")
-        + "/harness.log",
+    can be recovered from the collected outputs, else a stderr tail -- after
+    the runner's stage tree as far as the job got is installed under
+    ``unit_dir``, which the message then names with the job's S3 ``outputs/``
+    (:mod:`klayout_tools.place_and_route_batch_failure`, issue #11572)."""
+    message, code = _batch_failure.failure_message(
+        config, job_id, status, collected, note, unit_dir
     )
-    if code == BATCH_THREADS_EXCEED_VCPUS_CODE:
-        message += f" (instance type: {status.get('instance_type') or 'unknown'})"
     return _UnitFailed(
         f"{message} {_NO_FALLBACK}", code=code, job_id=job_id, remote=remote
     )
@@ -230,7 +227,7 @@ def _read_unit_report(collected: str, job_id: str) -> dict[str, Any]:
             code=BATCH_JOB_FAILED_CODE,
             job_id=job_id,
         ) from exc
-    if report.get("status") != "ok":
+    if report.get("status") not in _lef_warnings.SUCCESS_STATUSES:
         raw_error = report.get("error")
         error: dict[str, Any] = raw_error if isinstance(raw_error, dict) else {}
         what = (
@@ -470,20 +467,17 @@ def run_rebuild_corners_batch(
                 )
             )
 
-    failed = [run["corner"] for run in corner_runs if run["status"] != "ok"]
+    succeeded = _lef_warnings.successful_units(corner_runs)
     return {
         "schema_version": SCHEMA_VERSION,
         "engine": request.get("engine", "openroad"),
-        "engine_version": next(
-            (run.get("engine_version") for run in corner_runs if run["status"] == "ok"),
-            None,
-        ),
+        "engine_version": next((run.get("engine_version") for run in succeeded), None),
         "hdl_toplevel": request.get("hdl_toplevel"),
-        "status": "failed" if failed else "ok",
+        "status": _lef_warnings.aggregate_status(run["status"] for run in corner_runs),
         "target_stage": request.get("target_stage", "route"),
         "seed": request.get("seed"),
         "rebuild_corners": list(corners),
-        "failed_corners": failed,
+        "failed_corners": _lef_warnings.failed_corners(corner_runs),
         "corner_runs": corner_runs,
         "environment": {
             "backend": "batch",
@@ -502,7 +496,11 @@ def _finish_unit(
     sleep: Callable[[float], None],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Poll ``job_id`` to a terminal state, collect it, install its artifacts
-    into ``unit_dir`` and return ``(report, environment.remote block)``."""
+    into ``unit_dir`` and return ``(report, environment.remote block)``.
+
+    A job with no usable report raises :func:`_job_failure` instead, after
+    installing what the runner had written under ``unit_dir``
+    (:func:`klayout_tools.place_and_route_batch_failure.failed_artifacts_dir`)."""
     try:
         status = sim_batch.poll_status(config, job_id, runner=runner, sleep=sleep)
     except sim_batch.BatchError as exc:
@@ -524,7 +522,7 @@ def _finish_unit(
         else _completed_open_report(collected, status, note)
     )
     if report is None:
-        raise _job_failure(config, job_id, status, collected, remote, note)
+        raise _job_failure(config, job_id, status, collected, remote, note, unit_dir)
     # A worker predating --threads ran at one thread. Explicit requests use
     # the flag, so an older CLI would have failed before producing this report.
     report.setdefault("environment", {}).setdefault("threads", 1)

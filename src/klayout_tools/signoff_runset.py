@@ -30,13 +30,14 @@ engine's own envelope cannot assert about itself, all decided here:
   real block instantiates every class a PDK runset declares -- but stay in
   the report as disclosure (``coverage.declared_not_recognized``).
 
-That re-hash outcome is the one part of a citation that depends on the
-grading *host*: the same manifest renders ``runset_rehash_status:
+That re-hash outcome is one part of a citation that depends on the grading
+*host*: the same manifest renders ``runset_rehash_status:
 "unverifiable"`` where the runset is not installed and omits the field
 where it is, so a committed record could not be re-graded byte-for-byte
 across hosts (issue #10106). A grading run scoped by
 :func:`reproducible_rendering` -- ``klt signoff --reproducible`` -- records
-:data:`REHASH_NOT_RECORDED` on a met citation either way. The mode changes
+:data:`REHASH_NOT_RECORDED` on a met citation either way, and normalises the
+citations' ``deck_drift`` the same way (issue #11337). The mode changes
 what a record says about the re-hash, never what is checked: a readable
 runset is still hashed, and a drifted one still refuses the item.
 
@@ -68,6 +69,10 @@ REASON_RUNSET_UNRECOGNISED_DEVICE = "runset_unrecognised_device"
 #: Issue #6903: the cited `klayout-runset` LVS report failed with the
 #: pinned IHP runset's mirrored-``inductor2`` terminal-order limitation.
 REASON_RUNSET_INDUCTOR_TERMINAL_ORDER = "runset_inductor_terminal_order"
+#: Issue #10608: the cited report compared a copy of the layout with sub-cell
+#: text erased (``layout.label_scope``). The operator ruling on #6914 keeps a
+#: modified comparison diagnostic, so it never reaches ``met``.
+REASON_RUNSET_LABEL_SCOPED = "runset_label_scoped"
 
 #: ``citation.runset_rehash_status`` when the live re-hash was attempted and
 #: no digest could be read (issue #6452).
@@ -173,6 +178,24 @@ def mirrored_inductor_limitation(envelope: dict[str, Any]) -> dict[str, Any] | N
             and details.get("limitation") == LIMIT_MIRRORED_INDUCTOR2_TERMINAL_ORDER
         ):
             return entry
+    return None
+
+
+def label_scoped(envelope: dict[str, Any]) -> bool:
+    """Whether this ``klayout-runset`` report echoes an applied
+    ``layout.label_scope`` (issue #10608). Any recorded value counts: a value
+    klt never writes is no evidence that the stream was compared as drawn."""
+    return is_runset_report(envelope) and envelope.get("label_scope") is not None
+
+
+def named_runset_limit(envelope: dict[str, Any]) -> str | None:
+    """The reason that says more about a refused runset report than
+    ``check_failed`` does, or ``None``. A label-scoped report comes first: no
+    fix to its findings would make it evidence."""
+    if label_scoped(envelope):
+        return REASON_RUNSET_LABEL_SCOPED
+    if mirrored_inductor_limitation(envelope) is not None:
+        return REASON_RUNSET_INDUCTOR_TERMINAL_ORDER
     return None
 
 
@@ -299,7 +322,8 @@ def unrecognised_device_gaps(envelope: dict[str, Any]) -> list[str]:
 def check_runset(envelope: dict[str, Any]) -> tuple[str | None, bool]:
     """Return ``(refusal, rehash_unverifiable)`` for a passing LVS report.
 
-    The flag is true only when the recorded hash is pinned and no live
+    A label-scoped report is refused before its runset is looked at (issue
+    #10608). The flag is true only when the recorded hash is pinned and no live
     digest is available. Curated-deck reports need neither check. A
     ``$PDK_ROOT/`` ``deck_file`` token (issue #8493) is placed on this host
     first, like ``klt lvs --check`` does. :func:`reproducible_rendering`
@@ -307,6 +331,8 @@ def check_runset(envelope: dict[str, Any]) -> tuple[str | None, bool]:
     """
     if not is_runset_report(envelope):
         return None, False
+    if label_scoped(envelope):
+        return REASON_RUNSET_LABEL_SCOPED, False
     recorded = runset_block(envelope).get("content_hash")
     if not isinstance(recorded, str) or recorded not in PINNED_RUNSETS:
         return REASON_RUNSET_NOT_PINNED, False
@@ -329,16 +355,24 @@ _REPRODUCIBLE: ContextVar[bool] = ContextVar(
 )
 
 
+def reproducible_rendering_active() -> bool:
+    """Whether a :func:`reproducible_rendering` scope is in effect -- read
+    by every disclosure the mode normalises, here and in
+    :mod:`klayout_tools.signoff_deck_drift` (issue #11337)."""
+    return _REPRODUCIBLE.get()
+
+
 @contextlib.contextmanager
 def reproducible_rendering(enabled: bool = True) -> Iterator[None]:
-    """Scope a grading run whose record must not depend on the grading host
-    (issue #10106) -- ``klt signoff --reproducible``, for the tier and fleet
-    report modes.
+    """Render host-independent runset and deck disclosures for tier and fleet
+    reports under ``klt signoff --reproducible`` (issue #10106).
 
     Inside the scope every :func:`runset_disclosure` of a met citation
     records :data:`REHASH_NOT_RECORDED` in place of the live re-hash outcome,
-    so the same manifest and evidence render the same bytes where the pinned
-    runset is installed and where it is not.
+    and every ``deck_drift`` entry
+    (:func:`klayout_tools.signoff_deck_drift.deck_drift_disclosure`, issue
+    #11337) records ``not_recorded`` with no running hash in place of the
+    live deck comparison.
 
     Grading is unchanged. :func:`check_runset` still reads and hashes the
     runset, so a readable file that no longer matches its pin still refuses
@@ -346,6 +380,9 @@ def reproducible_rendering(enabled: bool = True) -> Iterator[None]:
     still refuses with :data:`REASON_RUNSET_NOT_PINNED`: the mode hides an
     *unavailable* re-hash, never a failed one. A refusal's own ``detail``
     (:func:`runset_refusal_detail`) therefore stays provenance only.
+
+    ``deck_drift`` has no grading half to preserve (report-only, issue
+    #9550), so it skips hashing and keeps each deck's cited hash and version.
 
     A nested grading -- a fleet roll-up's blocks, a composed manifest's
     sub-blocks -- inherits the scope, so one report never mixes the two
@@ -395,6 +432,9 @@ def runset_refusal_detail(envelope: dict[str, Any]) -> dict[str, Any]:
 
     A refusal reports what the grader found, and a
     :data:`REASON_RUNSET_HASH_MISMATCH` beside ``"not_recorded"`` would
-    contradict itself.
+    contradict itself. A label-scoped report also names its scope.
     """
-    return _provenance(envelope)
+    detail = _provenance(envelope)
+    if label_scoped(envelope):
+        detail["label_scope"] = envelope["label_scope"]
+    return detail

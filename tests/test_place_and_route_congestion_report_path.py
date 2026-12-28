@@ -194,15 +194,19 @@ def test_candidates_block_opens_each_repair_pass_and_only_those(
 
     assert len(opens) == passes
     assert lines.count("check_antennas -verbose") == passes
-    assert lines.count("check_antennas") == 1  # the post-repair count
+    # The post-repair count, the only check that writes a report (#11119).
+    assert sum(line.startswith("check_antennas -report_file ") for line in lines) == 1
     assert sum(line.startswith("repair_antennas ") for line in lines) == passes
     for pass_index, open_line in enumerate(opens, start=1):
-        assert lines[open_line : open_line + 6] == [
+        # `repair_antennas` is entered behind its flushed boundary (#11564).
+        assert lines[open_line : open_line + 8] == [
             f'puts "{_ANTENNA_CANDIDATES_BEGIN}"',
             f'puts "KLT_ANTENNA_REPAIR_PASS pass={pass_index} of {passes}"',
             "check_antennas -verbose",
             f'puts "{_ANTENNA_CANDIDATES_END}"',
             "utl::pop_metrics_stage",
+            f'puts "KLT_ROUTE_OP_BEGIN repair_antennas:{pass_index} t=[clock seconds]"',
+            "flush stdout",
             f"repair_antennas {_DIODE}",
         ]
         # The reroute follows before anything else of the loop does;
@@ -210,7 +214,7 @@ def test_candidates_block_opens_each_repair_pass_and_only_those(
         # but the last with a metrics-stage push too.
         first_engine_command = next(
             line
-            for line in lines[open_line + 6 :]
+            for line in lines[open_line + 8 :]
             if line.startswith(("detailed_route", "repair_antennas", "check_antennas"))
         )
         assert first_engine_command.startswith("detailed_route ")

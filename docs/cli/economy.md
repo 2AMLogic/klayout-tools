@@ -18,7 +18,9 @@ klt economy <file> [--top <cell>] [--grid-cols N] [--grid-rows N]
                     [--area-eff-require-bbox-tightness]
                     [--what-if <moves.json>]
                     [--device-classes (--deck <name> | --device-class-map <classes.json>)]
+                    [--footprint-boundary X0,Y0,X1,Y1 --footprint-select <selector>]
                     [--leases <leases.json>]
+                    [--critical-paths]
                     [--format text|json]
 ```
 
@@ -60,11 +62,24 @@ klt economy <file> [--top <cell>] [--grid-cols N] [--grid-rows N]
   (issue #8990). Needs exactly one layer source: `--deck NAME`, a
   registered extraction deck, or `--device-class-map FILE`, a JSON map for a
   PDK without a curated deck. See "Device-class block" below.
+- `--footprint-boundary`/`--footprint-select` — declare a placement boundary
+  (`x0,y0,x1,y1` in micrometres, top-cell coordinates) and name the
+  placements to measure inside it (repeatable; `LEAF[1]`,
+  `WRAP[0]/LEAF[2]` or a glob). When both are given, adds a
+  `footprint_utilization` block: the merged bounding boxes of the selected
+  placements, inside and outside the boundary (issue #10496). See
+  "Footprint utilization block" below.
 - `--leases` — path to a `leases.json` of **named-clearance leases** (issue
   #8991): each names two instance, top-bbox or ring inner edges (issue
   #8992) and the band the clearance between them must fall in. When given,
   adds a `leases` block with one measured, judged row per lease. See
   "Named-clearance leases" below.
+- `--critical-paths` — add a `critical_paths` block accounting for
+  `tight_bbox_um`'s width and height: ordered chains of the direct child
+  placements' selected footprints, the top cell's own drawn pieces and the
+  gaps between them, plus each contributor's X/Y slack (issue #11305). Read
+  on the content layers, like `tight_bbox_um`. See "Critical paths block"
+  below.
 - `--format` — `text` (default, a human-readable summary + per-cell table) or
   `json`.
 
@@ -147,7 +162,10 @@ exit codes).
 
 With `--budget-um2`/`--reference-area-um2`, `budget`/`reference` blocks are
 additionally present (see "Budget and reference blocks" below); with
-`--leases`, a `leases` block (see "Named-clearance leases" below).
+`--leases`, a `leases` block (see "Named-clearance leases" below); with
+`--footprint-boundary`/`--footprint-select`, a `footprint_utilization` block
+(see "Footprint utilization block" below); with `--critical-paths`, a
+`critical_paths` block (see "Critical paths block" below).
 
 ### Top-level fields
 
@@ -179,9 +197,11 @@ additionally present (see "Budget and reference blocks" below); with
 | `provenance`                    | object                   | The shared provenance block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input`) — see [`docs/json-contract.md`](../json-contract.md). `pdk`/`deck` are always `null` (this command resolves neither); `input.content_hash` is the input file's own SHA-256. |
 | `budget`                        | object (optional)        | Present only with `--budget-um2`. See below. |
 | `leases`                        | object (optional)        | Present only with `--leases`. Per-gap named-clearance verdicts; see "Named-clearance leases" below. |
+| `footprint_utilization`       | object (optional)        | Present only with `--footprint-boundary` and `--footprint-select`. Merged bounding boxes of the selected placements clipped to the declared boundary; see "Footprint utilization block" below. |
 | `reference`                     | object (optional)        | Present only with `--reference-area-um2`. See below. |
 | `area_eff`                      | object (optional)        | Present only when at least one `--area-eff-*` flag is given. See "AREA-EFF bounds-check block" below. |
 | `device_classes`                | object (optional)        | Present only with `--device-classes`: the top bbox split disjointly into MOS, resistor, capacitor, tap, routing and spacing area. See "Device-class block" below. |
+| `critical_paths`                | object \| null (optional) | Present only with `--critical-paths`: X and Y chains of contributors — child placements' selected footprints and the top cell's drawn pieces — whose spans and gaps account for `tight_bbox_um`, with per-contributor `slack_x_um`/`slack_y_um`; `null` when `tight_bbox_um` is. See "Critical paths block" below. |
 
 ### `whitespace_grid`
 
@@ -376,6 +396,301 @@ transforms, array elements included); a cell with fewer than two is a *leaf*.
 draws between inner blocks become ordinary gap components, and the sum
 identity / `sums_to_total` still hold. Without the flag the output is
 unchanged.
+
+### Footprint utilization block (`--footprint-boundary`, `--footprint-select`)
+
+Opt-in (issue #10496). `utilization` is drawn area over the top-cell bbox,
+and `cell_footprint` sums per-master abutment boxes by instance count.
+Neither answers *"what fraction of the region I reserved for these devices
+do their footprints occupy?"* — the first is diluted by wiring and
+whitespace inside every block, the second double-counts overlapping
+instances and has no denominator but the bbox. Two flags declare that region
+and name the devices; when both are given, the report gains an additive
+top-level `footprint_utilization` object (no `schema_version` bump; without
+the flags the output is unchanged). It needs neither `--attribute` nor
+`--flatten-wrappers`.
+
+```
+klt economy nested.gds --top TOP --footprint-boundary 0,0,20,20 \
+    --footprint-select 'WRAP[0]/LEAF[1]' --footprint-select 'WRAP[0]/LEAF[2]' \
+    --format json
+```
+
+- `--footprint-boundary X0,Y0,X1,Y1` — the placement boundary as
+  `x0,y0,x1,y1` or the inline JSON array `[left, bottom, right, top]`, in
+  micrometres of top-cell coordinates, with `x1 > x0` and `y1 > y0`. It is
+  declared independently of `bbox_um` — smaller, larger, or disjoint from the
+  top cell — which is how geometry outside the intended placement region
+  becomes visible. Each edge is rounded to the database grid and the report
+  echoes the rounded rectangle. If the first coordinate is negative, attach
+  the value with `=`, for example `--footprint-boundary=-1,0,1,1`.
+- `--footprint-select SELECTOR` (repeatable) — the placements to measure.
+  The boundary needs at least one selector and a selector needs the
+  boundary.
+
+**Placements.** Every instance under the top cell is a placement, at every
+level of the hierarchy, each array member on its own: `LEAF[1]`,
+`WRAP[0]/LEAF[2]`. Names follow the rule `--attribute` applies to
+`attribution.children[].name` at each level — `<cell>[<n>]`, the ordinal by
+position among same-cell instances, joined by `/`. Footprint paths encode
+a literal `~` as `~0` and a literal `/` as `~1` within each cell name.
+For example, the direct cell named `WRAP[0]/LEAF` has the selector
+`WRAP[0]~1LEAF[0]`, while `WRAP[0]/LEAF[0]` selects the nested leaf.
+The `cell` field retains the original cell name. Unlike `--attribute`,
+the walk always descends: a cell holding a single array instance is one
+child (`WRAP[0]`, its whole bbox) to `--attribute --flatten-wrappers`, while
+its members are still selectable here as `WRAP[0]/LEAF[0]` … `[2]`. A
+placement's box is its cell's hierarchy-inclusive bounding box, transformed
+into top-cell coordinates; an instance of a cell with no geometry has no
+box and no name.
+
+**Selectors.** An exact name wins; otherwise the text is an `fnmatch` glob
+and **every** match is selected — `WRAP[[]0]/LEAF*` selects the three
+members under `WRAP[0]` (`[[]` escapes the `[` of a name, because `fnmatch`
+reads `[0]` as a character class; the same fragility lease selectors have).
+A placement named twice is counted once. Selecting a wrapper and one of its
+members is allowed: the union counts the overlap once. A selector matching
+nothing is an error.
+
+| Field | Meaning |
+| ----- | ------- |
+| `boundary_um` | The boundary as measured: `{left, bottom, right, top, width, height}`, each edge rounded to the database grid. |
+| `boundary_area_um2` | Its area — the denominator. |
+| `selectors` | The selectors as written, in flag order. |
+| `placement_count` | The number of distinct placements selected. |
+| `union_area_um2` | Area of the merged bounding boxes of the selected placements, inside and outside the boundary together. |
+| `inside_area_um2` | Area of that union inside the boundary — the numerator. |
+| `outside_area_um2` | `union_area_um2 - inside_area_um2`: selected footprint outside the intended region, reported even when only part of a placement is clipped. `0.0` when everything fits. |
+| `utilization` | `inside_area_um2 / boundary_area_um2`; never above `1.0`. |
+| `placements[]` | One row per selected placement, in hierarchical order (not selector order): `name`, `cell`, `bbox_um`, `bbox_area_um2`, `inside_um2`, `outside_um2`, each describing that placement's own box — so the row with `outside_um2 > 0` names the placement that sticks out. Rows may overlap each other; the three `*_area_um2` figures above always describe the merged union. |
+
+The inside and outside areas sum exactly to the union in integer dbu².
+Each area is converted independently to floating-point µm². Allow for
+rounding when comparing the sum in JSON.
+
+```json
+"footprint_utilization": {
+  "boundary_um": {"left": 0.0, "bottom": 0.0, "right": 20.0, "top": 20.0,
+                  "width": 20.0, "height": 20.0},
+  "boundary_area_um2": 400.0,
+  "selectors": ["WRAP[0]/LEAF[1]", "WRAP[0]/LEAF[2]"],
+  "placement_count": 2,
+  "union_area_um2": 150.0,
+  "inside_area_um2": 120.0,
+  "outside_area_um2": 30.0,
+  "utilization": 0.3,
+  "placements": [
+    {"name": "WRAP[0]/LEAF[1]", "cell": "LEAF",
+     "bbox_um": {"left": 8.0, "bottom": 5.0, "right": 18.0, "top": 15.0,
+                 "width": 10.0, "height": 10.0},
+     "bbox_area_um2": 100.0, "inside_um2": 100.0, "outside_um2": 0.0},
+    {"name": "WRAP[0]/LEAF[2]", "cell": "LEAF",
+     "bbox_um": {"left": 13.0, "bottom": 5.0, "right": 23.0, "top": 15.0,
+                 "width": 10.0, "height": 10.0},
+     "bbox_area_um2": 100.0, "inside_um2": 70.0, "outside_um2": 30.0}
+  ]
+}
+```
+
+**The issue's two examples.** A 20 × 20 µm rectangle drawn directly in
+`TOP` on 100/0, and a 10 × 10 µm `LEAF` (two 1 × 1 µm squares on 1/0 at
+opposite corners) placed at (4, 5) µm:
+`klt economy probe.gds --top TOP --content-layers 1/0 --footprint-boundary
+0,0,20,20 --footprint-select 'LEAF[0]' --format json` reports drawn
+`utilization` `0.005` beside `footprint_utilization.utilization` `0.25`
+(100 of 400 µm²). Then `WRAP` holding a three-member `LEAF` array (10 × 10
+µm cells, 5 µm pitch) placed in `TOP` rotated 90° at (13, 0) µm, so the
+members span x = [3,13], [8,18] and [13,23] µm at y = [5,15] µm: the
+invocation above (the last two members, boundary [0,20] × [0,20] µm)
+reports `union_area_um2` `150.0`, `inside_area_um2` `120.0`,
+`outside_area_um2` `30.0` and `utilization` `0.3`, although the top cell
+extends to x = 23 µm (`bbox_um.right`).
+
+**Composition.** `--what-if` edits are applied before placements are
+collected, so the block measures the hypothetical placement. The block reads
+no layers: neither `--content-layers` nor the annotation-layer exclusion
+changes it.
+
+**Errors.** A usage error (exit `2`, the standard envelope) when one flag is
+given without the other, a `--footprint-select` is blank, or the boundary is
+not four numbers or, with all four edges finite, has no positive area. An
+error (exit `1`, nothing on stdout) when a selector matches no placement —
+the message lists the first 10 placement names — or a boundary edge is not
+finite (in any of the four positions), lies beyond the 32-bit database
+coordinate range, or rounds to a rectangle narrower than one database
+unit.
+
+In `text` format a `footprint_utilization:` line and one line per placement
+follow the `cell_footprint` table:
+
+```
+footprint_utilization: 2 placement(s)  utilization=0.3000  inside=120.000 um2  outside=30.000 um2  union=150.000 um2  boundary=400.000 um2
+  WRAP[0]/LEAF[1]: (8, 5) - (18, 15)  inside=100.000 um2  outside=0.000 um2
+  WRAP[0]/LEAF[2]: (13, 5) - (23, 15)  inside=70.000 um2  outside=30.000 um2
+```
+
+### Critical paths block (`--critical-paths`)
+
+Opt-in (issue #11305). `tight_bbox_um` says how wide and tall the selected
+content is, and `dead_margins_um` and `largest_empty_regions` say where it is
+empty; neither says **which placements hold each extent open** — the chain of
+footprints and clearances a compaction step would have to close. With
+`--critical-paths` the report gains an additive top-level `critical_paths`
+object that accounts for `tight_bbox_um.width` on X and `tight_bbox_um.height`
+on Y, read-only, on the same top cell and content layers as `tight_bbox_um`
+(no `schema_version` bump; without the flag the output is unchanged). It
+needs neither `--attribute` nor `--flatten-wrappers`.
+
+```
+klt economy block.gds --top TOP --critical-paths --format json
+```
+
+**Contributors.** Two kinds of geometry take part, and nothing else does:
+
+- every direct child placement of the top cell, **one per array member**,
+  named as `attribution.children[].name` names it (`A[0]`, `LEAF[2]`; the
+  ordinal is by position among same-cell instances, so repeated placements
+  get distinct, stable IDs). Its footprint is the bounding box of the
+  child's **selected** geometry — the merged recursive region
+  `tight_bbox_um` is taken from — after transforming that geometry into
+  top-cell coordinates, never the child's full bbox: a shape on an unselected
+  layer, a zero-area shape, or a child that draws nothing selected
+  contributes nothing. The geometry is transformed first and boxed second, so
+  a magnified placement, or one rotated off the 90° grid, gets the box of its
+  rotated shapes rather than the larger box of a rotated box;
+- each merged piece of the geometry the top cell draws **itself** on the
+  selected layers, named `<top>.drawn[<n>]` by position. A perimeter ring
+  drawn in the top cell is one piece whose projection covers a whole axis.
+
+Their union is exactly the selected content, so each chain runs from one
+tight bound to the other. The block is `null` when `tight_bbox_um` is
+`null` (a `--content-layers` selection that draws nothing).
+
+**Rules, per axis.** Every contributor projects to one interval, in integer
+database units.
+
+- *Overlap.* Projections that share more than a point form one **span**.
+  Its length is the union of its members' projections, so coverage shared
+  by footprints on different rows or columns is counted once — the first
+  span below is A and B's 15 µm union, not 20 µm — and it lists every
+  member. Two footprints that merely touch are separate spans.
+- *Visibility.* Consecutive spans are joined by an **edge** whose `gap_um`
+  is the distance from the left span's end to the right span's start: the
+  empty interval between them, `0` for abutting footprints, never negative.
+  `from` is the member ending the left span and `to` the member starting the
+  right one — the two footprints that face each other across the gap.
+- *Ties.* When several members end (or start) a span — the same extent on
+  different rows — the first in list order is the representative.
+  Contributors are ordered by footprint position (left, bottom, right, top,
+  then name), and every list in the block keeps that order. The other tied
+  members have the same geometry and the same slack, so a zero-slack
+  contributor can sit on a tied chain the printed edge does not name.
+
+**Reconstructing the extent.** `spans[]` is ordered along the axis and
+`edges[i]` joins `spans[i]` to `spans[i+1]`. `spans[0].low_um` is the lower
+bound, `spans[i].high_um` is `spans[i+1].low_um - edges[i].gap_um`, and the
+last `high_um` is the upper bound; each `span_um` is `high_um - low_um`, the
+union of its `contributors[]` projected footprints (`contributors[]` at the
+block level gives each one's `bbox_um`). In integer dbu,
+`covered_um + gap_um == span_um` exactly; in JSON, allow for rounding within
+`dbu_um`.
+
+**Slack.** `contributors[]` carries one row per contributor with
+`slack_x_um` and `slack_y_um`. On an axis a contributor can move toward the
+lower bound by some room and toward the upper bound by another; its slack is
+the **smaller** of the two — the largest distance it can travel in *either*
+direction, so it is `0` as soon as one side is blocked. Between a 5 µm gap
+and a 3 µm gap a footprint has slack `3`, although it can move `-5` or `+3`:
+the signed movement in both directions is summarized by that one minimum.
+Each room ends at the first of two things it meets:
+
+1. the **fixed bound** — `tight_bbox_um`'s edge on that axis;
+2. **abutment** with the nearest contributor it does not overlap — touching
+   it is zero room.
+
+A contributor that overlaps it in projection (the same span, typically
+another row or column) does not limit it. Abutment is the only clearance
+this model knows: no process spacing rule, `--leases` band or `what_if`
+overlap is applied. A footprint at either bound therefore has zero slack on
+that axis — it *is* the bound.
+
+```json
+"critical_paths": {
+  "critical_path_x": {
+    "span_um": 30.0, "covered_um": 25.0, "gap_um": 5.0,
+    "spans": [
+      {"low_um": 0.0, "high_um": 15.0, "span_um": 15.0,
+       "contributors": ["A[0]", "B[0]"]},
+      {"low_um": 20.0, "high_um": 30.0, "span_um": 10.0, "contributors": ["C[0]"]}
+    ],
+    "edges": [{"from": "B[0]", "to": "C[0]", "gap_um": 5.0}]
+  },
+  "critical_path_y": {
+    "span_um": 15.0, "covered_um": 10.0, "gap_um": 5.0,
+    "spans": [
+      {"low_um": 0.0, "high_um": 5.0, "span_um": 5.0,
+       "contributors": ["A[0]", "C[0]"]},
+      {"low_um": 10.0, "high_um": 15.0, "span_um": 5.0, "contributors": ["B[0]"]}
+    ],
+    "edges": [{"from": "A[0]", "to": "B[0]", "gap_um": 5.0}]
+  },
+  "contributors": [
+    {"name": "A[0]", "kind": "instance", "cell": "A",
+     "bbox_um": {"left": 0.0, "bottom": 0.0, "right": 10.0, "top": 5.0,
+                 "width": 10.0, "height": 5.0},
+     "slack_x_um": 0.0, "slack_y_um": 0.0},
+    {"name": "B[0]", "kind": "instance", "cell": "B",
+     "bbox_um": {"left": 5.0, "bottom": 10.0, "right": 15.0, "top": 15.0,
+                 "width": 10.0, "height": 5.0},
+     "slack_x_um": 5.0, "slack_y_um": 0.0},
+    {"name": "C[0]", "kind": "instance", "cell": "C",
+     "bbox_um": {"left": 20.0, "bottom": 0.0, "right": 30.0, "top": 5.0,
+                 "width": 10.0, "height": 5.0},
+     "slack_x_um": 0.0, "slack_y_um": 0.0}
+  ]
+}
+```
+
+Three 10 × 5 µm cells: `A` at x 0–10 and `C` at x 20–30 on one row, `B` at
+x 5–15 on the row above. On X, `A` and `B` overlap on [5, 10] although no
+row holds both, so they share the 15 µm span and `B` — its member ending at
+15 — faces `C` across the 5 µm gap. `B` overlaps `A`, so `A` does not limit
+it: it has 5 µm of room each way on X, while `A` and `C` hold the bounds.
+On Y, `A` is the first-listed member ending the lower span, so it is the
+edge's `from` although `C` ends there too; every contributor touches a bound.
+
+| Field | Meaning |
+| ----- | ------- |
+| `critical_path_x`, `critical_path_y` | The chain on that axis: `span_um` (the tight extent, `tight_bbox_um.width` / `.height`), `covered_um` (the sum of `spans[].span_um`), `gap_um` (the sum of `edges[].gap_um`), `spans[]` and `edges[]`. |
+| `spans[]` | `{low_um, high_um, span_um, contributors[]}` — one per covered interval, ordered along the axis; `contributors[]` names its members in list order. |
+| `edges[]` | `{from, to, gap_um}` — `edges[i]` joins `spans[i]` to `spans[i+1]`: the two facing members and the empty gap between them. `[]` when the axis is one span (for example under a perimeter ring). |
+| `contributors[]` | `{name, kind, cell, bbox_um, slack_x_um, slack_y_um}` — every contributor in list order. `kind` is `instance` or `drawn`; `cell` is the child cell, or the top cell for a drawn piece; `bbox_um` is the footprint in top-cell coordinates. |
+
+**Composition.** The block follows `--content-layers` and the reserved
+annotation-layer exclusion exactly as `tight_bbox_um` does, and `--what-if`
+edits are applied before contributors are collected, so the chain measures
+the hypothetical placement. The names are the ones `--attribute` gives the
+same placements; combine the flags to cross-reference.
+
+In `text` format a `critical_path_x:` / `critical_path_y:` line each, one
+line per span and edge, and a `slack_um:` list follow the other optional
+sections; with no selected content the single line `critical_paths: null`
+is printed instead:
+
+```
+critical_path_x: span=30.000 um  covered=25.000 um  gap=5.000 um
+  [0, 15]  A[0], B[0]
+  B[0] -> C[0]  gap=5.000 um
+  [20, 30]  C[0]
+critical_path_y: span=15.000 um  covered=10.000 um  gap=5.000 um
+  [0, 5]  A[0], C[0]
+  A[0] -> B[0]  gap=5.000 um
+  [10, 15]  B[0]
+slack_um:
+  A[0]: x=0.000  y=0.000
+  B[0]: x=5.000  y=0.000
+  C[0]: x=0.000  y=0.000
+```
 
 ### Device-class block (`--device-classes`)
 
@@ -819,10 +1134,10 @@ on the content layers — see "Content layers" below.
 The top-level figures — `drawn_area_um2`, `utilization`, `tight_bbox_um`,
 `bbox_tightness`, `dead_margins_um`, `whitespace_area_um2`,
 `whitespace_fraction`, `whitespace_grid`, `largest_empty_regions` and
-`empty_region_count` — and the `area_eff` checks built on them all describe
-one merged region: the union of the **content layers** under `top`. By
-default that is every layer of the stream outside the reserved 990-999
-annotation range.
+`empty_region_count` — the `area_eff` checks built on them and the opt-in
+`critical_paths` block all describe one merged region: the union of the
+**content layers** under `top`. By default that is every layer of the stream
+outside the reserved 990-999 annotation range.
 
 That default saturates for a macro that carries a boundary or `areaid`
 rectangle over its whole bounding box, or a blanket well/implant layer
@@ -873,8 +1188,8 @@ What `--content-layers` does **not** change: `cells[]` keeps its own
 annotation-excluded, all-layer selection (each entry measures a library
 cell's local geometry, not the top-level union), and `row_utilization`,
 `budget`, `reference`, `attribution` (with its gap drawn coverage),
-`device_classes`, `leases` and `cell_footprint` are instance-, deck- or
-bbox-based and read no content layers.
+`device_classes`, `leases`, `cell_footprint` and `footprint_utilization`
+are instance-, deck- or bbox-based and read no content layers.
 
 ## Determinism
 
@@ -883,14 +1198,19 @@ the input's own geometry; the same input always produces the same output
 (deterministic engine, no RNG). `cells` is sorted by name;
 `largest_empty_regions` by descending `area_um2`; `rows[]` within
 `row_utilization` by ascending `bbox_um.bottom`; `content_layers.layers` by
-`(layer, datatype)`.
+`(layer, datatype)`; `footprint_utilization.placements[]` by hierarchy
+(each level by cell name, then position), whatever the selector order;
+`critical_paths` spans and edges along each axis, and its contributors by
+footprint position (left, bottom, right, top, then name).
 
 ## Text format
 
 The default `text` format prints a summary, the largest empty regions,
 `row_utilization`/`budget`/`leases`/`reference`/`area_eff` (when present),
-and a per-cell utilization table. It is intended for human eyes and its exact
-layout is **not** part of the contract — parse the JSON instead.
+`footprint_utilization` and `critical_paths` (when present), and a per-cell
+utilization table.
+It is intended for human eyes and its exact layout is **not** part of the
+contract — parse the JSON instead.
 
 ```
 $ klt economy blocks/sky130-bandgap/output/bandgap_core_routed.gds
@@ -937,8 +1257,8 @@ total      3200.000       100.00
 | Exit code | Meaning |
 | --------- | ------- |
 | `0`       | Success — report written to stdout. |
-| `1`       | The file is missing, unreadable, not a recognisable layout, `--top` names a cell absent from the stream, the layout has more than one top cell and `--top` was not given, the layout has no cells, the resolved top cell has no geometry at all, `--grid-cols`/`--grid-rows`/`--max-empty-regions` is not positive, or the `--leases` file is missing, malformed or holds a lease that cannot be resolved (see "Named-clearance leases"). A *failing* lease is not an error: it is a recorded verdict with exit `0`. With `--device-classes`: `--deck` names no registered extraction deck, or the `--device-class-map` file is unreadable, not a JSON object, or misses or malforms a field. |
-| `2`       | Usage error — from argparse (missing argument, bad `--format` value), or detected by the command itself: `--flatten-wrappers` without `--attribute`, `--device-classes` with neither or both of `--deck`/`--device-class-map`, `--deck`/`--device-class-map` without `--device-classes`, or a malformed `--content-layers` entry (not a `layer/datatype` pair of non-negative integers), a reserved annotation layer (990-999) or an empty list named there. |
+| `1`       | The file is missing, unreadable, not a recognisable layout, `--top` names a cell absent from the stream, the layout has more than one top cell and `--top` was not given, the layout has no cells, the resolved top cell has no geometry at all, `--grid-cols`/`--grid-rows`/`--max-empty-regions` is not positive, or the `--leases` file is missing, malformed or holds a lease that cannot be resolved (see "Named-clearance leases"). A *failing* lease is not an error: it is a recorded verdict with exit `0`. With `--footprint-boundary`/`--footprint-select`: a selector matches no placement, or a boundary edge is not finite, lies beyond the 32-bit database coordinate range, or rounds to a rectangle narrower than one database unit (see "Footprint utilization block"). With `--device-classes`: `--deck` names no registered extraction deck, or the `--device-class-map` file is unreadable, not a JSON object, or misses or malforms a field. |
+| `2`       | Usage error — from argparse (missing argument, bad `--format` value), or detected by the command itself: `--flatten-wrappers` without `--attribute`, `--footprint-boundary` without `--footprint-select` or the reverse, a blank `--footprint-select`, a `--footprint-boundary` that is not four numbers or has no positive area, `--device-classes` with neither or both of `--deck`/`--device-class-map`, `--deck`/`--device-class-map` without `--device-classes`, or a malformed `--content-layers` entry (not a `layer/datatype` pair of non-negative integers), a reserved annotation layer (990-999) or an empty list named there. |
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive
 contract, a future release may still add a code above `2`; a consumer

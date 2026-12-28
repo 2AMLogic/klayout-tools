@@ -1,10 +1,12 @@
 """The FinFET gate-level route's derived ``power_connectivity`` verdict
-(issue #5757).
+(issues #5757, #11263).
 
 Split out of ``test_lvs.py`` to respect the per-file size ratchet: the
 derivation lives in :mod:`klayout_tools.lvs_finfet_power`, is wired into
 ``assemble_lvs_report``, and these tests pin both the derivation rules and
-the wiring.
+the wiring -- including the device-less macro whose pins take no part in
+the compare and withhold the verdict (#11263; its end-to-end ``run_lvs``
+cases live in ``test_lvs_finfet_macro_power.py``).
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from types import SimpleNamespace
 from klayout_tools.lvs_finfet_power import (
     derive_finfet_gate_level_power,
     paired_supply_names,
+    ungraded_device_less_cells,
 )
 from klayout_tools.lvs_supply import DEFAULT_SUPPLY_NETS, parse_supply_nets
 
@@ -225,7 +228,7 @@ def test_assemble_lvs_report_wires_the_derivation():
     under a mismatched compare ship the stub verbatim."""
     from klayout_tools.lvs_report import assemble_lvs_report
 
-    def _run(status: str) -> dict:
+    def _run(status: str, ungraded_cells=None) -> dict:
         opts = SimpleNamespace(
             deck_options=None,
             label_layers=None,
@@ -251,6 +254,7 @@ def test_assemble_lvs_report_wires_the_derivation():
             anchor_top_level_pins_echo=None,
             derive_net_anchors=False,
             strict_top_level_pin_count=False,
+            strict_reference_parameters=False,
             compare_mos_flavour=False,
             ignore_mos_bulk=False,
             supply_nets=["VPWR", "VGND"],
@@ -258,6 +262,7 @@ def test_assemble_lvs_report_wires_the_derivation():
             normalize_stacks=False,
             finfet_layout=True,
             power_connectivity_enabled=True,
+            hierarchical=False,
         )
         return assemble_lvs_report(
             mismatches=[],
@@ -289,6 +294,7 @@ def test_assemble_lvs_report_wires_the_derivation():
             counts={},
             device_classes={},
             net_correspondence=list(SUPPLY_PAIRS),
+            ungraded_cells=ungraded_cells,
             portable_paths=False,
             request_dir=".",
             opts=opts,
@@ -307,3 +313,115 @@ def test_assemble_lvs_report_wires_the_derivation():
 
     mismatched = _run("mismatch")
     assert mismatched["power_connectivity"] == FINFET_STUB
+
+    # Issue #11263: a device-less macro withholds the verdict of the same
+    # matched compare, naming its pins; an empty list derives as above.
+    withheld = _run("match", UNGRADED)["power_connectivity"]
+    assert withheld["status"] == "unchecked"
+    assert "MACRO (VDD, A)" in withheld["reason"]
+    assert _run("match", [])["power_connectivity"]["status"] == "match"
+
+
+# --------------------------------------------------------------------------- #
+# Issue #11263: a device-less macro's pins take no part in the compare
+# --------------------------------------------------------------------------- #
+
+UNGRADED = [{"cell": "MACRO", "pins": ["VDD", "A"]}]
+
+
+def test_device_less_cell_withholds_the_match_and_names_its_pins():
+    block = _derive(ungraded_cells=UNGRADED)
+
+    assert block["status"] == "unchecked"
+    assert sorted(block) == sorted(FINFET_STUB)
+    reason = block["reason"]
+    assert "MACRO (VDD, A)" in reason
+    assert "issue #11263" in reason
+    # What the compare did prove is still said, beside what it did not.
+    assert "(VGND, VPWR)" in reason
+    assert "none of their pins took part" in reason
+    # Neither the stub's claim nor the derived verdict's is made.
+    assert "each library cell was expanded" not in reason
+    assert "derived from the expanded-cell compare" not in reason
+
+
+def test_no_device_less_cell_derives_as_before():
+    for ungraded in ([], None):
+        block = _derive(ungraded_cells=ungraded)
+        assert block["status"] == "match"
+        assert block["reason"] == _derive()["reason"]
+
+
+def test_device_less_cell_leaves_failed_disabled_and_unpaired_runs_untouched():
+    stub = dict(FINFET_STUB)
+    assert (
+        _derive(status="mismatch", ungraded_cells=UNGRADED, power_connectivity=stub)
+        is stub
+    )
+    stub = dict(FINFET_STUB)
+    assert (
+        _derive(
+            power_connectivity_enabled=False,
+            ungraded_cells=UNGRADED,
+            power_connectivity=stub,
+        )
+        is stub
+    )
+    stub = dict(FINFET_STUB)
+    assert (
+        _derive(net_correspondence=[], ungraded_cells=UNGRADED, power_connectivity=stub)
+        is stub
+    )
+
+
+_LIB_SPICE = (
+    ".SUBCKT INV A Y VDD\nM0 Y A VDD VDD nmos\n.ENDS\n"
+    ".SUBCKT MACRO VDD A\n.ENDS\n"
+    ".SUBCKT FILL VDD VSS\n.ENDS\n"
+    ".SUBCKT TIE VDD S\n.ENDS\n"
+    ".SUBCKT NOPINS\n.ENDS\n"
+    ".SUBCKT WRAP VDD A B\nX0 VDD A MACRO\n.ENDS\n"
+    ".SUBCKT WRAPD VDD A B\nX1 A B VDD INV\n.ENDS\n"
+    ".SUBCKT TOP VDD A B S\n"
+    "X0 VDD A MACRO\nX1 VDD VSS FILL\nX2 VDD S TIE\n"
+    "X3 VDD A B WRAP\nX4 VDD A B WRAPD\n.ENDS\n"
+)
+
+
+def _library(tmp_path):
+    import klayout.db as kdb
+
+    from klayout_tools.lvs import _reachable_circuits
+
+    path = tmp_path / "lib.spice"
+    path.write_text(_LIB_SPICE)
+    netlist = kdb.Netlist()
+    netlist.read(str(path), kdb.NetlistSpiceReader())
+    return netlist, _reachable_circuits(netlist, "TOP", "reference")
+
+
+def test_ungraded_cells_list_the_macro_and_its_wrapper_with_every_pin(tmp_path):
+    netlist, reachable = _library(tmp_path)
+
+    # The top comes first; it is the caller's to drop, its pins being the
+    # compared ports.
+    assert reachable[0].name == "TOP"
+    assert ungraded_device_less_cells(reachable[1:], ["S"]) == [
+        {"cell": "MACRO", "pins": ["VDD", "A"]},
+        # No device of its own, and none through its only sub-call either.
+        {"cell": "WRAP", "pins": ["VDD", "A", "B"]},
+    ]
+    assert ungraded_device_less_cells([netlist.circuit_by_name("NOPINS")], []) == []
+
+
+def test_ungraded_cells_spare_rail_only_fillers_and_supply_named_pins(tmp_path):
+    _, reachable = _library(tmp_path)
+
+    # `FILL` is never listed, whatever the allowlist; `TIE`'s second pin is
+    # graded only while the allowlist names it (case-insensitively).
+    def listed(supplies):
+        return [e["cell"] for e in ungraded_device_less_cells(reachable[1:], supplies)]
+
+    assert listed(["s"]) == ["MACRO", "WRAP"]
+    assert listed([]) == ["MACRO", "TIE", "WRAP"]
+    assert listed(["vdd", "a", "b", "s"]) == []

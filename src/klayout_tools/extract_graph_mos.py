@@ -1,10 +1,12 @@
-"""Extracted MOS geometry for device contacts in the resistance graph."""
+"""Extracted MOS geometry for device contacts in the resistance graph, and
+the ports at which a MiM capacitor plate meets a modelled conductor."""
 
 from __future__ import annotations
 
 from collections import defaultdict
 from typing import TYPE_CHECKING, NamedTuple
 
+from ._time_budget import checked
 from .pdk_models import MOS_FLAVOUR_PROPERTY
 
 if TYPE_CHECKING:
@@ -12,7 +14,7 @@ if TYPE_CHECKING:
 
     import klayout.db as kdb
 
-    from .decks import MOSFlavour
+    from .decks import ExtractionDeck, MOSFlavour, ParasiticsDeck
     from .extract_resistance_graph import PortInput
 
     GraphRole = tuple[str, float | None, kdb.Region, kdb.Region | None]
@@ -84,7 +86,7 @@ def _asymmetric_contacts(
     drains = active & bridges
     contacted = drains.overlapping(contacts)
     contacted_bridges = bridges.overlapping(contacted)
-    for terminal, gate in gates:
+    for terminal, gate in checked(gates):
         if terminal.terminal_def().name == "S":
             direct = sources.interacting(gate)
             yield MosContacts(
@@ -113,7 +115,7 @@ def _mos_contacts(
     import klayout.db as kdb
 
     gates: dict[AsymmetricLayers, list[GateShape]] = defaultdict(list)
-    for terminal in net.each_terminal():
+    for terminal in checked(net.each_terminal()):
         name = terminal.terminal_def().name
         device = terminal.device()
         if name not in ("S", "D") or not isinstance(
@@ -174,7 +176,7 @@ def mos_contact_owners(
     import klayout.db as kdb
 
     owners = []
-    for ref in net.each_terminal():
+    for ref in checked(net.each_terminal()):
         if ref.terminal_def().name not in ("S", "D") or not isinstance(
             ref.device().device_class(), kdb.DeviceClassMOS3Transistor
         ):
@@ -185,6 +187,143 @@ def mos_contact_owners(
                     name = graph_port_name("via", cut.bbox(), dbu)
                     owners.append((ref.device().id(), ref.terminal_id(), name))
     return owners
+
+
+class PlateConductor(NamedTuple):
+    """A deck metal a capacitor plate can attach to: its graph role and the
+    layer ``extract.py`` registered for it."""
+
+    role: str
+    layer: int
+
+
+class Plate(NamedTuple):
+    """A deck's MiM capacitor and the modelled conductors its bottom plate
+    and its top-plate via can meet. ``None`` leaves that plate unattached."""
+
+    name: str
+    bottom: PlateConductor | None
+    top_via: PlateConductor | None
+
+
+def plate_attachments(
+    l2n: kdb.LayoutToNetlist,
+    extraction_deck: ExtractionDeck,
+    deck: ParasiticsDeck,
+) -> tuple[Plate, ...]:
+    """Each deck capacitor's :class:`Plate` (issue #10577). A metal the
+    parasitics deck has no sheet resistance for leaves its plate unattached."""
+    deck_metals = extraction_deck.metals
+    registered = l2n.layer_names()
+    conductors = {
+        level: PlateConductor(f"metal{level}", registered.index(f"metal{level}"))
+        for level in range(min(len(deck_metals), len(deck.metals)))
+        if deck.metals[level] is not None and f"metal{level}" in registered
+    }
+
+    def conductor(layer: tuple[int, int] | None) -> PlateConductor | None:
+        return (
+            conductors.get(deck_metals.index(layer)) if layer in deck_metals else None
+        )
+
+    return tuple(
+        Plate(
+            capacitor.name,
+            conductor(capacitor.bottom_plate),
+            conductor(capacitor.top_plate_via_metal),
+        )
+        for capacitor in extraction_deck.capacitors
+    )
+
+
+def _plate_patches(region: kdb.Region, metal: kdb.Region) -> tuple[kdb.Box, ...]:
+    """``region``'s rectangles on the one connected piece of the net's
+    ``metal`` it meets; none when it meets no piece or several."""
+    from .extract_resistance_graph import DEFAULT_MAX_DECOMPOSITION_CELLS
+    from .resistor_mesh import decompose_manhattan_polygon
+
+    on_metal = (region & metal).merged()
+    if on_metal.is_empty() or metal.merged().interacting(on_metal).count() != 1:
+        return ()
+    boxes: list[kdb.Box] = []
+    for polygon in on_metal.each():
+        cells, _reason = decompose_manhattan_polygon(
+            polygon, DEFAULT_MAX_DECOMPOSITION_CELLS
+        )
+        if cells is None:
+            return ()
+        boxes.extend(box for _column, _row, box in cells)
+    return tuple(
+        sorted(boxes, key=lambda box: (box.bottom, box.left, box.top, box.right))
+    )
+
+
+def _plate_attachment(
+    l2n: kdb.LayoutToNetlist,
+    net: kdb.Net,
+    plate: Plate,
+    index: int,
+    shapes: kdb.Region,
+) -> tuple[PlateConductor, kdb.Region] | None:
+    """The modelled conductor one plate terminal's extracted ``shapes``
+    meet, and the geometry that meets it."""
+    layer = l2n.layer_name(index)
+    if layer == f"{plate.name}_bottom":
+        return None if plate.bottom is None else (plate.bottom, shapes)
+    if layer != f"{plate.name}_top" or plate.top_via is None:
+        return None
+    # The top plate is no graph conductor: the vias on its own plate land
+    # on the declared metal.
+    island = l2n.polygons_of_net(net, index).merged().interacting(shapes)
+    registered = l2n.layer_names()
+    if f"{plate.name}_top_via" not in registered:
+        return None
+    vias = l2n.polygons_of_net(net, registered.index(f"{plate.name}_top_via"))
+    return plate.top_via, vias.merged().interacting(island)
+
+
+def capacitor_plate_ports(
+    l2n: kdb.LayoutToNetlist, net: kdb.Net, plates: Sequence[Plate], dbu: float
+) -> tuple[list[DevicePort], int]:
+    """Ports where a deck's MiM capacitor plates meet a modelled conductor,
+    and how many plate terminals none of them identifies (issue #10577).
+
+    A terminal's extracted shapes are its device's plate overlap. The bottom
+    plate is the conductor itself, so it attaches over that overlap. An
+    attachment that meets no single conductor piece, or that has no
+    rectangle decomposition, gives the plate no port: emission then keeps
+    the legacy star rather than match the terminal to a landing by distance.
+    """
+    import klayout.db as kdb
+
+    from .extract_resistance_graph import PortInput
+
+    declared = {plate.name: plate for plate in plates}
+    ports: list[DevicePort] = []
+    unattached = 0
+    for ref in checked(net.each_terminal()):
+        device_class = ref.device().device_class()
+        plate = declared.get(device_class.name)
+        if plate is None or not isinstance(device_class, kdb.DeviceClassCapacitor):
+            continue
+        patches: tuple[tuple[str, kdb.Box], ...] = ()
+        for index, shapes in l2n.shapes_of_terminal(ref).items():
+            attachment = _plate_attachment(l2n, net, plate, index, shapes)
+            if attachment is not None:
+                conductor, region = attachment
+                patches = tuple(
+                    (conductor.role, box)
+                    for box in _plate_patches(
+                        region, l2n.polygons_of_net(net, conductor.layer)
+                    )
+                )
+        if patches:
+            ports.append(
+                (PortInput(graph_port_name("plate", patches[0][1], dbu), patches), ref)
+            )
+        else:
+            unattached += 1
+    return ports, unattached
 
 
 def shared_net_gates(l2n: kdb.LayoutToNetlist, net: kdb.Net) -> list[GateShape]:
@@ -198,7 +337,8 @@ def shared_net_gates(l2n: kdb.LayoutToNetlist, net: kdb.Net) -> list[GateShape]:
         and isinstance(ref.device().device_class(), kdb.DeviceClassMOS3Transistor)
     ]
     return [
-        (ref, sum(l2n.shapes_of_terminal(ref).values(), kdb.Region())) for ref in gates
+        (ref, sum(l2n.shapes_of_terminal(ref).values(), kdb.Region()))
+        for ref in checked(gates)
     ]
 
 
@@ -211,7 +351,7 @@ def gate_face_ports(
     ports: list[DevicePort] = []
     remaining = cuts
     grouped: list[tuple[kdb.Edges, PortInput]] = []
-    for ref, gate in gates:
+    for ref, gate in checked(gates):
         all_faces = cuts & gate.edges()
         faces = remaining & all_faces
         if faces.length() < all_faces.length():

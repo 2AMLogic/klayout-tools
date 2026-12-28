@@ -1163,9 +1163,7 @@ def test_expand_corners_bundle_process_entry_validation(entry, match):
 
 
 def test_expand_corners_exclude_matches_bundle_corner_by_name():
-    """`corners.exclude[].process` compares against the bundle's `name`, not
-    the raw `{"name", "sections"}` object -- an object `!=` a bare string
-    would silently never match without this."""
+    """The top-level `exclude[].process` selector matches the bundle's `name`."""
     points = sim.expand_corners(
         {
             "process": [
@@ -6822,10 +6820,10 @@ def test_run_sim_budget_exceeded_skips_remaining_corners(
 
     report = sim.run_sim(str(request))
 
-    # The very first corner always gets a chance to run -- the deadline
-    # check happens before dispatch, not after the budget window opens, so
-    # a budget smaller than one corner's own runtime still attempts (and,
-    # here, completes) the first corner rather than reporting zero.
+    # The first corner always gets a chance to run: the schedulers exempt the
+    # first dispatch slot from the deadline (#10724), so a budget smaller
+    # than one corner's own runtime still attempts (and, here, completes) the
+    # first corner rather than reporting zero.
     assert run_calls == [10]
     statuses = [c["status"] for c in report["corners"]]
     assert statuses == ["pass", "error", "error"]
@@ -10067,21 +10065,19 @@ def test_integration_supply_and_temperature_sweep(tmp_path):
 @_SKIP_NO_NGSPICE
 def test_integration_timeout_is_killed_and_classified(tmp_path):
     _write_body(tmp_path)
+    # Ten million internal steps (1 ns over 10 ms) take seconds, far past the
+    # budget on any machine. A short run with a tiny budget is not enough:
+    # ngspice can finish before the timeout is first checked. The 1 us output
+    # step keeps the saved data small, because newer ngspice versions refuse to
+    # start when the output would not fit in free memory.
     request = _write_request(
         tmp_path,
         {
             "netlist": "body.spice",
-            "analysis": {"kind": "tran", "args": "1n 1u"},
-            "options": {"timeout_s": 60},
+            "analysis": {"kind": "tran", "args": "1u 10m 0 1n"},
+            "options": {"timeout_s": 0.1},
         },
     )
-    # Force a real timeout deterministically -- ngspice's own process-startup
-    # overhead (tens of milliseconds, per the stubbed tests' runtime_s
-    # values) reliably exceeds an absurdly small budget, without needing to
-    # construct an actual nonconvergent hang.
-    request_data = json.loads(request.read_text())
-    request_data["options"]["timeout_s"] = 0.001
-    request.write_text(json.dumps(request_data))
 
     report = sim.run_sim(str(request))
 
@@ -10734,9 +10730,9 @@ def test_examples_sim_remote_reference_reports_agree_across_backends():
 # --------------------------------------------------------------------------- #
 _DIAGNOSTIC_SOURCE_MODULES = (sim, sim_remote, sim_batch, sbh, expr_hint, sim_steps)
 _DIAGNOSTIC_SOURCE_MODULES += (smr, sim.sim_noise_mechanism, sim.sim_homotopy, smg)
-_DIAGNOSTIC_SOURCE_MODULES += (sim_batch.corner_recovery,)
+_DIAGNOSTIC_SOURCE_MODULES += (sim_batch.corner_recovery, sim.sim_values_artifact)
 _DIAGNOSTIC_SOURCE_MODULES += (xyce_log, sim.sim_waveform_artifact, echo_checks, sbf)
-_DIAGNOSTIC_SOURCE_MODULES += (sim.sim_batch_launch_fields,)
+_DIAGNOSTIC_SOURCE_MODULES += (sim.sim_batch_launch_fields, sim.sim_batch_reuse)
 
 #: Emission sites whose code comes from the site's *caller* or a table it
 #: iterates, so no literal can be read off the site; each fan-in's vocabulary
@@ -14956,7 +14952,7 @@ def _engine_build_request(tmp_path, **extra):
 
 
 def test_engine_build_records_version_banner_once_per_sweep(tmp_path, monkeypatch):
-    request = _engine_build_request(tmp_path, corners={"temperature": [0, 27, 85]})
+    request = _engine_build_request(tmp_path, corners={"temperature_c": [0, 27, 85]})
     probes: list = []
     inner = None
 
@@ -14975,6 +14971,7 @@ def test_engine_build_records_version_banner_once_per_sweep(tmp_path, monkeypatc
     build = report["environment"]["engine_build"]
     assert build["version_banner"] == _STUB_VERSION_BANNER.strip()
     assert build["probe"] == "ok" and build["reason"] is None
+    assert [c["temperature_c"] for c in report["corners"]] == [0, 27, 85]
     assert len(probes) == 1  # once per sweep, not per corner
     assert report["environment"]["engine_version"] == "99"  # unchanged
 

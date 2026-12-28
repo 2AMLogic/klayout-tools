@@ -14,6 +14,7 @@ import klayout.db as kdb
 
 from ._jsongz import open_text
 from ._layout import load_layout, resolve_top_cell
+from ._stream_dbu import stream_dbu_problem
 from .decks import ExtractionDeck, get_extraction_deck
 from .def_backannotation_graph import Geometry, InstancePath, Layer, Piece, RouteGraph
 from .def_backannotation_pins import component_pins
@@ -420,6 +421,12 @@ def backannotate_def(
     # Retain native PCell context and publish only a complete stream.
     options = kdb.SaveLayoutOptions()
     options.gds2_write_timestamps = False
+    problem = stream_dbu_problem(layout.dbu, options.format)
+    if problem:
+        raise ValueError(
+            f"could not write output '{output}': "
+            f"the database unit ({layout.dbu!r} um) {problem}"
+        )
     with TemporaryDirectory(dir=output.parent) as scratch:
         pending = Path(scratch) / output.name
         layout.write(str(pending), options)

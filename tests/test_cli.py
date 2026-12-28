@@ -97,16 +97,15 @@ def test_cli_kb_validate_reports_broken_jsonschema_as_structured_error():
     assert "jsonschema" in payload["error"]["message"]
 
 
-def run_klt_with_and_without_a_stderr_reader(
-    argv: list[str], cwd, env: dict[str, str] | None = None
+def run_with_and_without_a_stderr_reader(
+    cmd: list[str], cwd, env: dict[str, str] | None = None
 ) -> tuple[subprocess.CompletedProcess, subprocess.CompletedProcess]:
-    """Run ``klt <argv>`` twice, each in a fresh interpreter: once with its
-    stderr read to the end, once with a stderr whose reader closed before
-    launch. Returns ``(connected, deserted)``.
+    """Run ``cmd`` twice, each in a fresh process: once with its stderr read
+    to the end, once with a stderr whose reader closed before launch. Returns
+    ``(connected, deserted)``.
 
     Only a process shows the exit status the interpreter's shutdown flush of
     stderr leaves behind; an in-process ``main()`` return value cannot."""
-    cmd = [sys.executable, "-m", "klayout_tools.cli", *argv]
     connected = subprocess.run(cmd, capture_output=True, cwd=cwd, env=env, timeout=120)
     read_end, write_end = os.pipe()
     os.close(read_end)  # whoever read klt's stderr has gone away
@@ -122,6 +121,15 @@ def run_klt_with_and_without_a_stderr_reader(
     finally:
         os.close(write_end)
     return connected, deserted
+
+
+def run_klt_with_and_without_a_stderr_reader(
+    argv: list[str], cwd, env: dict[str, str] | None = None
+) -> tuple[subprocess.CompletedProcess, subprocess.CompletedProcess]:
+    """:func:`run_with_and_without_a_stderr_reader` for ``klt <argv>``."""
+    return run_with_and_without_a_stderr_reader(
+        [sys.executable, "-m", "klayout_tools.cli", *argv], cwd, env
+    )
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX pipe semantics")
@@ -199,27 +207,39 @@ def test_cli_usage_error_a_command_detects_itself_keeps_exit_2_without_a_stderr_
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX pipe semantics")
 @pytest.mark.parametrize("format", ["json", "text"])
-def test_cli_version_require_keeps_exit_3_without_a_stderr_reader(tmp_path, format):
+@pytest.mark.parametrize(
+    ("flag", "query", "field", "kind"),
+    [
+        ("--require", "nosuchverb", "required_commands", "command(s)"),
+        (
+            "--require-option",
+            "version --nosuchoption",
+            "required_options",
+            "option(s)",
+        ),
+    ],
+)
+def test_cli_version_require_keeps_exit_3_without_a_stderr_reader(
+    tmp_path, flag, query, field, kind, format
+):
     # Regression test for #10342: the gate emits its report on stdout, names
-    # the missing verb on stderr, then exits 3. With the stderr reader gone
-    # that line is undeliverable; the report and the exit code are not.
+    # the missing verb (or, for #10459's flag, option) on stderr, then exits 3.
+    # With the stderr reader gone that line is undeliverable; the report and
+    # the exit code are not.
     connected, deserted = run_klt_with_and_without_a_stderr_reader(
-        ["version", "--require", "nosuchverb", "--format", format], tmp_path
+        ["version", flag, query, "--format", format], tmp_path
     )
 
     assert deserted.returncode == connected.returncode == 3
     assert deserted.stdout == connected.stdout
-    missing = "klt: missing required command(s): nosuchverb"
+    missing = f"klt: missing required {kind}: {query}"
     diagnostics = connected.stderr.decode().splitlines()
     if format == "text":
         assert connected.stdout.decode() == f"klt {build_version()}\n"
         assert missing in diagnostics
         return
     report = json.loads(connected.stdout)
-    assert report["required_commands"] == {
-        "required": ["nosuchverb"],
-        "missing": ["nosuchverb"],
-    }
+    assert report[field] == {"required": [query], "missing": [query]}
     # The hint follows only for a build that can be reinstalled.
     hint = "klt: this build can be reinstalled with: uvx --from"
     reinstall = report["reinstall_spec"]

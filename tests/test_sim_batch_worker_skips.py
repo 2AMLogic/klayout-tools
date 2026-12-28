@@ -105,6 +105,14 @@ def test_resume_wholly_skipped_shards(
         if not raised or old["corner_id"] not in skipped:
             assert old == new
 
+    # The retry supersedes any older record: one more resume pays for nothing.
+    attempted.clear()
+    assert main(argv) == (0 if raised else 4)
+    assert attempted == []
+    assert len(fleet.argvs_matching("launch", "--apply")) == (4 if raised else 2)
+    again = json.loads((local / "report.json").read_bytes())["corners"]
+    assert again == resumed["corners"]
+
 
 def test_wholly_orphaned_shard_can_retry_with_same_request(tmp_path, monkeypatch):
     fleet, request = setup_job(

@@ -22,6 +22,7 @@ from klayout_tools.extract_progress import (
     StageTimer,
     active_timer,
     advance,
+    current_timer,
     stage,
     stage_count,
 )
@@ -428,7 +429,9 @@ def test_stage_count_prints_no_line_per_item_and_nothing_without_progress():
     assert silent.getvalue() == ""
 
 
-def test_a_stage_count_does_not_leak_to_the_enclosing_stage():
+def test_a_stage_count_does_not_leak_to_the_enclosing_stage(monkeypatch):
+    # The last line states elapsed time, which a loaded runner would inflate.
+    _FakeClock(monkeypatch)
     stream = io.StringIO()
     with active_timer(StageTimer(progress=True, stream=stream)):
         with stage("device_extraction"):
@@ -437,3 +440,52 @@ def test_a_stage_count_does_not_leak_to_the_enclosing_stage():
     lines = stream.getvalue().splitlines()
     assert lines[2].endswith(" -- 5/5 instances")
     assert lines[3] == "klt extract: device_extraction finished in 0.0s (0s total)"
+
+
+def _reconciles(report: dict) -> bool:
+    return sum(report["stages"].values()) + report["unattributed_seconds"] == (
+        pytest.approx(report["total_seconds"], abs=0.002)
+    )
+
+
+def test_credit_counts_another_timers_seconds_as_a_stage():
+    """A second timer inside a run (`klt lvs`'s inline extraction) hands its
+    seconds back (issue #11432): a stage of the outer report that the outer
+    timer never narrates, since the inner one did."""
+    stream = io.StringIO()
+    run = StageTimer(progress=True, stream=stream)
+    with active_timer(run):
+        with stage("compare"):
+            time.sleep(0.02)
+        assert current_timer() is run
+        inner = StageTimer(progress=True, stream=io.StringIO())
+        with active_timer(inner), stage("extract_layout"):
+            assert current_timer() is inner
+            time.sleep(0.02)
+        assert current_timer() is run
+        timing = inner.report()
+        run.credit("extract_layout", timing["total_seconds"], timing)
+    report = run.report()
+
+    assert report["stages"]["extract_layout"] == timing["total_seconds"]
+    assert run.credited == {"extract_layout": timing}
+    assert _reconciles(report)
+    assert [
+        line.rsplit(" (", 1)[0].split(" in ")[0]
+        for line in stream.getvalue().splitlines()
+    ] == [
+        "klt extract: compare started",
+        "klt extract: compare finished",
+    ]
+
+
+def test_a_credit_is_excluded_from_the_stage_open_at_the_time():
+    run = StageTimer()
+    with active_timer(run), stage("reference_preparation"):
+        time.sleep(0.02)
+        run.credit("extract_layout", 0.02, {})
+    report = run.report()
+
+    assert report["stages"]["reference_preparation"] < 0.02
+    assert report["stages"]["extract_layout"] == 0.02
+    assert _reconciles(report)

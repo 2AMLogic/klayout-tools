@@ -24,12 +24,13 @@ from ._openroad_io import write_script
 from ._sta_multicycle import (
     MCP_BEGIN,
     MCP_END,
-    MCPERR_BEGIN,
-    MCPERR_END,
-    selector_fields,
+    MULTICYCLE_FIELD,
     without_script_lines,
 )
+from ._sta_path_selectors import selector_fields
 from ._sta_request_diag import extract_block as _extract_block
+from ._sta_selection_errors import no_timed_path_error as _no_timed_path_error
+from ._sta_selection_errors import selection_request_error
 from .post_route_sta_errors import PostRouteStaError
 
 # --------------------------------------------------------------------------- #
@@ -37,67 +38,14 @@ from .post_route_sta_errors import PostRouteStaError
 # --------------------------------------------------------------------------- #
 
 
-def _endpoint_text(entry: dict[str, Any], side: str) -> str:
-    """One endpoint's selection as requested: ``from 'ff_fb'`` or, for a
-    port selector, ``from_port 'clk_in'``, with ``from_edge 'fall'`` after it
-    when the edge is qualified (#10036)."""
-    return " ".join(
-        f"{key} {value!r}" for key, value in selector_fields(entry, side).items()
-    )
-
-
-def _selector_text(entry: dict[str, Any]) -> str:
-    selection = _endpoint_text(entry, "from")
-    if entry["through"] is not None:
-        selection += f" through {entry['through']!r}"
-    return f"{selection} {_endpoint_text(entry, 'to')}"
-
-
-def _format_resolution_error(index: str, message: str) -> str:
-    field = f"constraints.multicycle_paths[{index}]"
-    parts = message.split(None, 2)
-    if parts[0] in ("from", "to", "through", "from_port", "to_port") and len(parts) > 1:
-        key, problem = parts[0], parts[1]
-        detail = parts[2] if len(parts) > 2 else ""
-        if problem == "matched_nothing":
-            noun = {"through": "pin", "from_port": "port", "to_port": "port"}.get(
-                key, "register or pin"
-            )
-            return f"{field}.{key} matches no {noun} in the linked design"
-        if problem == "unclocked_register":
-            return (
-                f"{field}.{key} selects unclocked register '{detail}' -- "
-                "a multicycle exception needs a clocked launch and capture"
-            )
-    return f"{field}: {message}"
-
-
 def multicycle_request_error(stdout: str) -> str | None:
     """The request-error message for a session whose selector resolution
-    rejected entries (``MCPERR`` rows between :data:`MCPERR_BEGIN` /
-    :data:`MCPERR_END`), or ``None``. Names the entry index, like
-    ``post_route_sta``'s own port-check messages do."""
-    block = _extract_block(stdout, MCPERR_BEGIN, MCPERR_END)
-    if block is None:
-        return None
-    details = []
-    for line in block.splitlines():
-        parts = line.split("\t")
-        if parts[0] != "MCPERR" or len(parts) < 3:
-            continue
-        details.append(_format_resolution_error(parts[1], parts[2].strip()))
-    if not details:
-        return None
-    return "constraints.multicycle_paths rejected: " + "; ".join(details)
+    rejected entries (``MCPERR`` rows), or ``None``."""
+    return selection_request_error(stdout, MULTICYCLE_FIELD)
 
 
 def no_timed_path_error(entry: dict[str, Any]) -> str:
-    return (
-        f"constraints.multicycle_paths[{entry['index']}] rejected: the "
-        f"selection ({_selector_text(entry)}) matches existing objects but "
-        "no timed path runs through it -- an exception must select at "
-        "least one timed path"
-    )
+    return _no_timed_path_error("constraints.multicycle_paths", entry)
 
 
 def parse_multicycle_measurements(

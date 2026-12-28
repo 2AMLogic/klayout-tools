@@ -1,7 +1,10 @@
 """``klt sta``'s false-path timing exceptions: ``constraints.false_path_from``
 (issue #2968) and the edge-qualified ``constraints.false_path_edges``
 (issue #10036), both emitted between the I/O delays and the multicycle /
-report block of every analyzed corner.
+report block of every analyzed corner, plus the top-level echo of every
+false-path field -- the endpoint-restricted ``constraints.false_paths``
+(issue #11551, :mod:`klayout_tools._sta_exceptions`) included, whose own
+block joins the session later.
 
 Born split out of :mod:`klayout_tools._sta_multicycle` (the per-file size
 ratchet, issue #2766) when #10036 added the edge-qualified sibling: the
@@ -24,7 +27,7 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
-from ._sta_multicycle import EDGES
+from ._sta_path_selectors import EDGES, selector_fields
 from ._sta_request_diag import validate_name_list
 from ._tcl import tcl_literal as _tcl_literal
 from .post_route_sta_errors import PostRouteStaError
@@ -157,14 +160,29 @@ class _FalsePathConstraints(Protocol):
     @property
     def false_path_edges(self) -> list[dict[str, str]] | None: ...
 
+    @property
+    def false_paths(self) -> list[dict[str, Any]] | None: ...
+
 
 def _false_path_echo(constraints: _FalsePathConstraints) -> dict[str, Any]:
-    """The corner-invariant echo of both false-path request fields, each
-    present only when the request named it (#2968, #10036): spliced into the
-    top level of both response shapes, never repeated per corner."""
+    """The corner-invariant echo of the three false-path request fields, each
+    present only when the request named it (#2968, #10036, #11551): spliced
+    into the top level of both response shapes, never repeated per corner.
+    ``false_paths`` records carry their entry ``index`` and selector keys as
+    requested (:mod:`klayout_tools._sta_exceptions`)."""
     echo: dict[str, Any] = {}
     if constraints.false_path_from:
         echo["false_path_from"] = list(constraints.false_path_from)
     if constraints.false_path_edges:
         echo["false_path_edges"] = [dict(row) for row in constraints.false_path_edges]
+    if constraints.false_paths:
+        echo["false_paths"] = [
+            {
+                "index": entry["index"],
+                **selector_fields(entry, "from"),
+                "through": entry["through"],
+                **selector_fields(entry, "to"),
+            }
+            for entry in constraints.false_paths
+        ]
     return echo

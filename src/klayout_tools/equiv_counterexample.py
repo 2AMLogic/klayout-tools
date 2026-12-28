@@ -7,7 +7,10 @@ that follows it -- left the pair undecided. It rebuilds the pairing with
 -set-init-zero -prove-asserts`` search; a found trace is replayed through
 ``iverilog``/``vvp`` (or Verilator) and only a reproduced divergence is
 ``"counterexample"`` -- everything else is ``"inconclusive"``, never
-``"equivalent"``. See :mod:`klayout_tools.equiv_sequential` and
+``"equivalent"``. A request naming a reset (``request.reset``, issue
+#11563) starts the search from that reset's state instead of the zero
+one, through :mod:`klayout_tools.equiv_reset_start`. See
+:mod:`klayout_tools.equiv_sequential` and
 ``docs/cli/equiv.md``, "yosys-sequential", for the rationale. Split out of
 ``equiv_sequential.py`` when that file reached its file-size ceiling
 (#8185); behaviour and JSON output are unchanged. It no longer imports
@@ -20,23 +23,57 @@ tests do) is honored here too.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import TYPE_CHECKING, Any
 
 from ._yosys_error_messages import yosys_error_message
+from .equiv_elaboration import paired_design_lines
 from .equiv_errors import EquivError
+from .equiv_fsm_encoding import _equiv_make_options, yosys_signal_name
 from .equiv_replay import replay_evidence_is_untrustworthy
+from .equiv_reset_start import (
+    RESET_CYCLES,
+    check_reset_port,
+    reset_start_options,
+    with_reset_cycles,
+)
+from .equiv_seq_ports import _clock_inputs, _parse_module_port_decls
 from .equiv_seq_trace import (
     _build_sequential_counterexample,
     _confirm_sequential_counterexample,
     _parse_module_ports,
     _parse_multicycle_signal_table,
 )
-from .equiv_yosys import _classify_sat_result, _side_prep_lines, _write_yosys_log
+from .equiv_yosys import (
+    _classify_sat_result,
+    _write_yosys_log,
+)
 
 if TYPE_CHECKING:
     from .equiv_seq_stage1 import _SequentialReportContext
     from .equiv_transition import TransitionOutcome
+
+
+def _unanchored_trace(reset: dict[str, Any] | None) -> dict[str, str]:
+    """Why a map-based run reports a stage-2 trace as ``"inconclusive"``:
+    the start the trace was found from -- the all-registers-zero one, or
+    the state ``request.reset`` produces (issue #11563) -- is not one the
+    re-encoded registers are proven to correspond on."""
+    start = (
+        "the state request.reset produces"
+        if reset is not None
+        else "an all-registers-zero start"
+    )
+    return {
+        "severity": "warning",
+        "code": "fsm_counterexample_start_unverified",
+        "message": (
+            f"the bounded search found a violating trace from {start}, "
+            "which is not a corresponding start for a pair with an FSM "
+            "encoding map, so it does not show that the two designs differ "
+            "-- treating as inconclusive rather than 'counterexample'"
+        ),
+    }
 
 
 def _write_sequential_stage2_script(
@@ -48,6 +85,10 @@ def _write_sequential_stage2_script(
     ports: dict[str, str],
     bmc_depth: int,
     sat_timeout_s: int,
+    encfile: str | None = None,
+    elaborated_path: str | None = None,
+    reset: dict[str, Any] | None = None,
+    clock_names: Collection[str] = frozenset(),
 ) -> None:
     """Generate stage 2's ``.ys`` script: a genuinely bounded (not
     inductive) ``sat -seq <bmc_depth> -set-init-zero -prove-asserts`` search
@@ -61,21 +102,29 @@ def _write_sequential_stage2_script(
     genuine counterexample's dump is limited to the design's own actual
     interface -- :func:`_parse_module_ports` discovers ``ports`` from the
     plain netlist stage 1 already wrote.
-    """
-    lines: list[str] = []
-    for label, side in (("gold", gold), ("gate", gate)):
-        lines += _side_prep_lines(label, side, port_map, extra_opt=True)
 
-    lines.append(f"design -copy-from gold_design -as gold {gold['top']}")
-    lines.append(f"design -copy-from gate_design -as gate {gate['top']}")
-    lines.append("equiv_make -make_assert gold gate equiv2")
+    ``encfile`` (issue #10176) rebuilds the pairing with the same FSM
+    encoding map stage 1 used, so the two stages speak of the same
+    correspondence. The start stays the all-zero anchor: a re-encoded
+    register that resets to another code simply does not correspond there,
+    so :func:`run_stage2` never reports a map-based pair's trace as
+    ``"counterexample"``.
+
+    ``reset`` (issue #11563), the request's ``{"input", "active_level"}``,
+    starts the search from the state that reset produces instead: the
+    options :func:`klayout_tools.equiv_reset_start.reset_start_options`
+    builds over ``clock_names``, the input ports that clock a register. The
+    caller adds ``RESET_CYCLES`` steps to ``bmc_depth`` for them."""
+    lines = paired_design_lines(gold, gate, port_map, elaborated_path)
+    options = _equiv_make_options(encfile=encfile)
+    lines.append(f"equiv_make -make_assert{options} gold gate equiv2")
     lines.append("hierarchy -top equiv2")
     lines.append("clk2fflogic")
-    show_args = " ".join(
-        f"-show {name}_gold -show {name}_gate" for name in sorted(ports)
-    )
+    names = (yosys_signal_name(f"\\{name}") for name in sorted(ports))
+    show_args = " ".join(f"-show {name}_gold -show {name}_gate" for name in names)
+    start = f"{reset_start_options(reset, clock_names)} " if reset is not None else ""
     lines.append(
-        f"sat -seq {bmc_depth} -set-init-zero -prove-asserts -show-ports "
+        f"sat -seq {bmc_depth} -set-init-zero {start}-prove-asserts -show-ports "
         f"{show_args} -timeout {sat_timeout_s} equiv2"
     )
 
@@ -110,15 +159,26 @@ def run_stage2(
     run_yosys: Callable[..., Any],
     parse_module_ports: Callable[[str, str], dict[str, str]] = _parse_module_ports,
     confirm_counterexample: Callable[..., None] = _confirm_sequential_counterexample,
+    encfile: str | None = None,
+    reset: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The stage-2 driver, called by :func:`equiv_sequential._run_sequential`
     once the pair is still undecided: the final ``report_ctx`` envelope. Every
     argument is the caller's own local of the same name; ``run_yosys`` is the
     caller's resolved launcher so a patched ``_run_yosys_subprocess`` is
     honored here too; ``parse_module_ports`` and ``confirm_counterexample``
-    are likewise the caller's resolved helpers."""
+    are likewise the caller's resolved helpers. ``encfile`` (issue #10176)
+    is the FSM encoding snapshot stage 1 used to build the pairing.
+    ``reset`` (issue #11563) is the request's ``request.reset``, which
+    starts the search from the state that reset produces -- see
+    :mod:`klayout_tools.equiv_reset_start`; its port is checked against the
+    flattened netlist here too, so a direct caller is guarded as well."""
 
     ports = parse_module_ports(netlist_path, "gold")
+    clock_names: Collection[str] = frozenset()
+    if reset is not None:
+        check_reset_port(_parse_module_port_decls(netlist_path, "gold"), reset)
+        clock_names = _clock_inputs(netlist_path)
 
     script2_path = os.path.join(output_dir, "equiv_seq_stage2.ys")
     log2_path = os.path.join(output_dir, "equiv_seq_stage2.log")
@@ -129,8 +189,12 @@ def run_stage2(
         gate=gate,
         port_map=port_map,
         ports=ports,
-        bmc_depth=induction_depth,
+        bmc_depth=induction_depth + (RESET_CYCLES if reset is not None else 0),
         sat_timeout_s=int_timeout,
+        encfile=encfile,
+        elaborated_path=report_ctx.elaborated_path,
+        reset=reset,
+        clock_names=clock_names,
     )
 
     stage2 = run_yosys(script2_path, effective_timeout_s, yosys_binary)
@@ -175,6 +239,11 @@ def run_stage2(
             # unbounded claim register-correspondence induction itself
             # could not prove (see module docstring). Never silently
             # upgraded to "equivalent".
+            start = (
+                "the state request.reset produces"
+                if reset is not None
+                else "an all-registers-zero start state"
+            )
             diagnostics2 = diagnostics2 + [
                 {
                     "severity": "warning",
@@ -183,8 +252,8 @@ def run_stage2(
                         "register-correspondence induction (equiv_induct) "
                         f"could not prove full equivalence within "
                         f"{induction_depth} induction cycles, and a bounded "
-                        "confirmation search (from an all-registers-zero "
-                        "start state) found no counterexample either -- "
+                        f"confirmation search (from {start}) found no "
+                        "counterexample either -- "
                         "treating as inconclusive rather than silently "
                         "upgrading to 'equivalent'"
                     ),
@@ -203,6 +272,8 @@ def run_stage2(
 
     cycles = _parse_multicycle_signal_table(stage2.stdout)
     counterexample = _build_sequential_counterexample(cycles, ports)
+    if reset is not None:
+        counterexample = with_reset_cycles(counterexample)
     confirm_counterexample(
         counterexample=counterexample,
         ports=ports,
@@ -234,6 +305,15 @@ def run_stage2(
         if replay_evidence_is_untrustworthy(counterexample)
         else "counterexample"
     )
+    # A map-based pair has no such verdict from here (issue #10176): the
+    # all-zero start is not one the re-encoded registers correspond on, and
+    # the assertion that failed may be an internal one. Neither the solver's
+    # trace nor a replay from unreset registers shows that the outputs differ
+    # from a corresponding start. The trace stays attached as evidence, and
+    # every such trace says so, whatever its replay concluded.
+    if encfile is not None:
+        status3 = "inconclusive"
+        diagnostics2.append(_unanchored_trace(reset))
 
     return report_ctx.build(
         status=status3,

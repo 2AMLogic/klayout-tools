@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from typing import Any
 
 #: Only Icarus has an SDF back-annotation path through this flow: Verilator
@@ -30,13 +31,62 @@ SDF_WRAPPER_MODULE = "klt_sdf_dut_wrapper"
 SDF_WRAPPER_DUT_INSTANCE = "klt_sdf_dut"
 
 #: ``iverilog`` flags an SDF-annotated build requires, all three verified
-#: live (spike §3.1/§3.2/§2.1): without ``-gspecify`` Icarus omits every
-#: specify block *and* the ``$sdf_annotate`` call itself, then runs at zero
-#: delay and exits ``0``; without ``-ginterconnect`` every ``INTERCONNECT``
+#: live (spike §3.1/§3.2/§2.1): ``-gspecify`` enables paths for ``IOPATH``
+#: annotation. ``-ginterconnect`` keeps ``$sdf_annotate`` active even when the
+#: caller disables specify paths. Without it every ``INTERCONNECT``
 #: entry -- which is exactly what a post-route SDF carries -- fails at run
 #: time; and ``-s <module>`` is what makes the generated shim a second
 #: elaboration root rather than dead code.
 SDF_BUILD_ARGS = ("-gspecify", "-ginterconnect", "-s", SDF_ANNOTATE_MODULE)
+
+
+# Icarus 13.0 getopt: "B:c:D:d:Ef:g:hl:I:iL:M:m:N:o:P:p:RSs:T:t:uvVW:y:Y:".
+_OPERAND_OPTIONS = frozenset("BcDdfgIlLMmNoPpsTtWyY")
+
+
+def _icarus_options(args: list[str]) -> Iterator[tuple[str, str, str]]:
+    """Yield the original entry, option letter and operand for each option
+    that takes an argument. Flags can be clustered, but an operand consumes
+    the rest of its entry or the next entry even if it starts with a dash."""
+    entries = iter(args)
+    for entry in entries:
+        if entry == "--":
+            break
+        if not entry.startswith("-"):
+            continue  # GNU getopt keeps scanning past source files.
+        for end, letter in enumerate(entry[1:], 2):
+            if letter in _OPERAND_OPTIONS:
+                yield entry, letter, entry[end:] or next(entries, "")
+                break
+
+
+def _specify_paths_disabled(build_args: list[str]) -> bool:
+    """Whether ``build_args`` leave ``iverilog`` compiling ``specify`` path
+    delays out: the last ``-g[no-]specify`` wins."""
+    disabled = False
+    for _, letter, operand in _icarus_options(build_args):
+        if letter == "g" and operand in ("specify", "no-specify"):
+            disabled = operand == "no-specify"
+    return disabled
+
+
+def model_path_delays_in_force(
+    sdf: dict[str, Any], build_args: list[str]
+) -> bool | None:
+    """``environment.sdf.model_path_delays_in_force`` (issue #11383): whether
+    the cell models' own ``specify`` path delays apply to the arcs that
+    ``entries: "interconnect"`` leaves unannotated; ``None`` in any other
+    mode.
+
+    They do unless :func:`_specify_paths_disabled` says the caller's
+    ``build_args`` turn them off. ``klt`` does not add that flag itself:
+    ``iverilog`` applies it to the whole compile, which would also change the
+    timing of logic outside the annotation scope, such as a testbench's.
+    """
+    if sdf["entries"] != "interconnect":
+        return None
+    return not _specify_paths_disabled(build_args)
+
 
 #: ``options.sdf.corner`` values, mapping 1:1 onto ``iverilog -T``. Corner
 #: selection is a *compile-time* flag for Icarus, not an ``$sdf_annotate``
@@ -59,7 +109,10 @@ DEFAULT_SDF_CORNER = "typ"
 #: on a timing-clean sky130A design (positive setup/hold slack, TNS 0), where
 #: ``INTERCONNECT``-only annotation simulates correctly while any SDF
 #: carrying ``IOPATH`` entries kills the design even at a 10x-relaxed clock
-#: period -- an annotation-mechanism kill, not a timing outcome.
+#: period -- an annotation-mechanism kill, not a timing outcome. With no
+#: ``IOPATH`` to override them, the cell models' own ``specify`` path delays
+#: stay in force, which the report discloses
+#: (:func:`model_path_delays_in_force`, issue #11383).
 SDF_ENTRIES_MODES = ("all", "interconnect")
 
 #: See :data:`SDF_ENTRIES_MODES`; the explicit default keeps the response's
@@ -247,12 +300,44 @@ class FunctionalVerificationError(Exception):
 
     ``code`` is an optional stable machine-readable classification the CLI
     passes through as ``error.code`` (``None`` for every error without one).
+    ``carried`` names the strings a message interpolates verbatim that were
+    read from the request or from a file it names -- an engine, a testbench
+    module, an RTL source, a netlist's instance names -- for the ``--format
+    text`` error line to show each of their control characters as an escape
+    (issue #10824). The JSON envelope is handed the message as composed.
     """
 
     code: str | None = None
     details: dict[str, Any] | None = None
+    carried: tuple[str, ...] = ()
 
-    def __init__(self, message: str = "", *, code: str | None = None) -> None:
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        code: str | None = None,
+        carried: tuple[str, ...] = (),
+    ) -> None:
         super().__init__(message)
         if code is not None:
             self.code = code
+        self.carried = tuple(carried)
+
+
+class _CarriedMessageError(FunctionalVerificationError):
+    """A diagnostic whose message may hold a string read from the request or
+    from a file it names -- a request path entry, an ``options.includes``
+    directory, an ``options.sdf`` file path, a ``request.pdk`` value: it
+    carries its message whole, for the ``--format text`` error line to show
+    each of its control characters as an escape (issue #11086). ``klt``'s
+    own wording in it has none, so only what was read changes on that line;
+    the JSON envelope is handed the message as composed."""
+
+    def __init__(self, message: str = "", *, code: str | None = None) -> None:
+        super().__init__(message, code=code, carried=(message,))
+
+
+class _InitialStateError(_CarriedMessageError):
+    """An ``options.initial_state`` diagnostic whose message may hold a path
+    or a name read from the request or from the netlist and cell-model files
+    it names (issue #10926)."""

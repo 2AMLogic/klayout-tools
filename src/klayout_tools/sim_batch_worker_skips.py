@@ -69,7 +69,7 @@ def reusable_reports(
     config: sim_batch.BatchConfig,
     request: dict[str, Any],
     timeout_s: float,
-    retry_jobs: set[str] | None,
+    replacement_jobs: set[str],
 ) -> list[dict[str, Any]]:
     """Keep whole-shard limit skips only while the same limit still binds."""
     skips = [
@@ -86,8 +86,7 @@ def reusable_reports(
         held_codes = _binding_limits(submitted["options"], request, timeout_s)
     if all(skip & held_codes for skip in skips):
         return corners
-    if retry_jobs is not None:
-        retry_jobs.add(job_id)
+    replacement_jobs.add(job_id)
     return []
 
 

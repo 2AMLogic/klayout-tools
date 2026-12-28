@@ -9,11 +9,28 @@ from typing import Any
 
 from . import remote_transport, sim_batch
 from ._jsonnum import is_int
-from .sim_batch_contract import BatchError
+from .sim_batch_contract import BatchClientInterrupted, BatchError
 from .sim_errors import SimError
 
 _UNREADABLE = "batch_fleet_status_unreadable"
 _INSTANCE_FIELDS = ("id", "type", "az", "state", "lifecycle", "launch_time")
+_RESERVATION_FIELDS = (
+    "vcpus_reserved",
+    "reservation_count",
+    "oldest_reservation_at",
+    "vcpus_waiting",
+    "waiting_launch_count",
+)
+_COUNTED_FIELDS = (
+    "vcpus_reserved",
+    "reservation_count",
+    "vcpus_waiting",
+    "waiting_launch_count",
+)
+_WAITING_PARTS = (
+    ("vcpus_waiting", "vcpus_reserved"),
+    ("waiting_launch_count", "reservation_count"),
+)
 
 
 def _counter(inventory: dict, name: str) -> int:
@@ -29,6 +46,39 @@ def _instant(value: str) -> datetime:
     if stamp.tzinfo is None:
         raise ValueError("expected a timestamp with a UTC offset")
     return stamp
+
+
+def _reservations(inventory: dict) -> dict:
+    """Return the launch reservation fields, all null if the vCPU held is unknown.
+
+    A provisioner that does not report reservations omits the fields, and one
+    that could not read them sends null. Neither means that no vCPU is held.
+    `vcpus_waiting` and `waiting_launch_count` are the share of that held by
+    launches still waiting for admission; a provisioner older than the split
+    omits both, so they are null there too.
+    """
+    held = {name: inventory.get(name) for name in _RESERVATION_FIELDS}
+    for name in _COUNTED_FIELDS:
+        if held[name] is not None:
+            _counter(inventory, name)
+    oldest = held["oldest_reservation_at"]
+    if oldest is not None:
+        if not isinstance(oldest, str):
+            raise ValueError("invalid oldest_reservation_at")
+        _instant(oldest)
+    if held["vcpus_reserved"] is None:
+        return dict.fromkeys(_RESERVATION_FIELDS)
+    if _counter(inventory, "reservation_count") == 0 and (
+        held["vcpus_reserved"] or oldest is not None
+    ):
+        raise ValueError("reservation_count is 0 but a reservation is described")
+    if (held["vcpus_waiting"] is None) != (held["waiting_launch_count"] is None):
+        raise ValueError("only one of vcpus_waiting and waiting_launch_count is given")
+    for part, total in _WAITING_PARTS:
+        value = held[part]
+        if value is not None and value > held[total]:
+            raise ValueError(f"{part} is larger than {total}")
+    return held
 
 
 def _group_jobs(rows: list) -> list[dict]:
@@ -90,16 +140,21 @@ def _inventory_payload(inventory: Any) -> dict:
     budget = (
         None if inventory["vcpu_budget"] is None else _counter(inventory, "vcpu_budget")
     )
+    held = _reservations(inventory)
+    reserved = held["vcpus_reserved"]
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "observed_at": inventory["observed_at"],
         "fleet": {
             "instance_count": count,
             "instance_cap": cap,
             "instance_headroom": cap - count,
             "vcpus_in_use": used,
+            **held,
             "vcpu_budget": budget,
-            "vcpu_headroom": None if budget is None else budget - used,
+            "vcpu_headroom": (
+                None if budget is None or reserved is None else budget - used - reserved
+            ),
         },
         "jobs": _group_jobs(rows),
     }
@@ -111,7 +166,11 @@ def list_fleet_jobs(
     """Use the configured profile and region for a single read-only fleet command."""
     try:
         config = sim_batch.resolve_batch_config(
-            request, corner_count=0, timeout_s=0.0, check_runner=False
+            request,
+            corner_count=0,
+            timeout_s=0.0,
+            check_runner=False,
+            check_budget_ceiling=False,
         )
     except SimError as exc:
         raise SimError(str(exc), code=exc.code or _UNREADABLE) from exc
@@ -122,8 +181,10 @@ def read_fleet_inventory(
     config: sim_batch.BatchConfig,
     *,
     runner: remote_transport.CommandRunner | None = None,
+    within_s: float | None = None,
 ) -> dict:
-    """Read live instances using an already resolved batch destination."""
+    """Read live instances using an already resolved batch destination.
+    ``within_s`` shortens the command's timeout for a caller with less left."""
     argv = [config.provision_script, "status", "--json", "--profile", config.profile]
     if config.region:
         argv.extend(["--region", config.region])
@@ -131,10 +192,12 @@ def read_fleet_inventory(
         result = sim_batch._run_checked(
             runner if runner is not None else sim_batch._run_subprocess,
             argv,
-            90.0,
+            90.0 if within_s is None else min(90.0, within_s),
             "batch-fleet-provision.sh status --json",
             redact=config.bucket,
         )
+    except BatchClientInterrupted:
+        raise  # a signal, not an unreadable fleet (issue #11158)
     except (BatchError, UnicodeError) as exc:
         raise SimError(
             str(exc).replace(config.bucket, "<bucket>"), code=_UNREADABLE

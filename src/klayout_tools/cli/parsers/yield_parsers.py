@@ -51,12 +51,36 @@ def add_yield_parser(
             "input/output schema and install/build options."
         ),
     )
-    yield_parser.add_argument(
+    # `samples` and `--check` are one input slot (issue #10807): argparse
+    # refuses them together, and `yield_cmd.run` reports "one of them is
+    # required" through the error envelope.
+    yield_inputs = yield_parser.add_mutually_exclusive_group()
+    yield_inputs.add_argument(
         "samples",
+        nargs="?",
+        default=None,
         help=(
             "path to a `klt sim --format json` Monte Carlo report, or a "
             "sample-set document ({'measurements': [{'name', 'samples', "
-            "'limits'}, ...]}) -- auto-detected; see docs/cli/yield.md"
+            "'limits'}, ...]}) -- auto-detected; see docs/cli/yield.md. "
+            "Required unless --check is given"
+        ),
+    )
+    yield_inputs.add_argument(
+        "--check",
+        dest="check",
+        metavar="REPORT",
+        default=None,
+        help=(
+            "instead of analysing, re-verify a finished 'klt yield --format "
+            "json' report (REPORT): re-hash the samples file and --limits "
+            "file it names and compare each with the sha256 digest it "
+            "recorded (issue #10807). No statistics run, so no native "
+            "extension, PDK or network; nothing is written. A relative "
+            "recorded path resolves from the working directory. Exit 0 "
+            "match, 3 drifted (an input edited or missing, or a report "
+            "written before the digests existed), 1 unreadable report. See "
+            "docs/cli/yield.md, '--check'"
         ),
     )
     yield_parser.add_argument(

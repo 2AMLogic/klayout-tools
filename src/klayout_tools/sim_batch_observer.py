@@ -10,18 +10,18 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import os
-import re
-import sys
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
+from ._broken_pipe import print_best_effort
 from .sim_errors import ShardDispatchClosed, SimError
 
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig
+    from .sim_checkpoint import _Checkpoint
 
 #: What a fleet probe reports through ``on_state`` when the inventory lists an
 #: instance for the job (``sim_batch_cancel.withdrawal_state``). It is never a
@@ -94,6 +94,13 @@ class RetryInputs:
     identity: object = None
 
 
+@dataclass
+class RetryCheckpoint:
+    """Checkpoint opened by this batch-set member, shared across its attempts."""
+
+    saved: tuple[str, _Checkpoint] | None = None
+
+
 @dataclass(frozen=True)
 class JobObserver:
     """Who to tell, and what to call the request, when a batch job id exists.
@@ -135,8 +142,12 @@ class JobObserver:
     was_listed: Callable[[BatchConfig, str], bool] | None = None
     #: Results from this member's previous attempt, available without re-reading S3.
     retry_report: dict[str, Any] | None = None
+    #: Job IDs this member minted in earlier attempts, including unpublished shards.
+    retry_jobs: frozenset[str] = frozenset()
+    retry_checkpoint: RetryCheckpoint | None = None
     retired_job: Callable[[str], bool] | None = None
     retry_inputs: RetryInputs | None = None
+    on_job_planned: Callable[[str], None] | None = None
 
 
 _JOB_OBSERVER: contextvars.ContextVar[JobObserver | None] = contextvars.ContextVar(
@@ -165,30 +176,48 @@ def admit_dispatch() -> None:
         observer.admit_dispatch()
 
 
-_ATTACHED_LAUNCH_CHECK: contextvars.ContextVar[Callable[[], None] | None] = (
-    contextvars.ContextVar("klt_attached_launch_check", default=None)
+_LAUNCH_CHECKS: contextvars.ContextVar[tuple[Callable[[], None], ...]] = (
+    contextvars.ContextVar("klt_launch_checks", default=())
 )
 
 
 @contextlib.contextmanager
 def guard_attached_launch(check: Callable[[], None]) -> Iterator[None]:
-    """Keep a job-specific admission check through the subprocess slot wait."""
-    token = _ATTACHED_LAUNCH_CHECK.set(check)
+    """Keep all admission checks active through the subprocess slot wait."""
+    token = _LAUNCH_CHECKS.set((*_LAUNCH_CHECKS.get(), check))
     try:
         yield
     finally:
-        _ATTACHED_LAUNCH_CHECK.reset(token)
+        _LAUNCH_CHECKS.reset(token)
 
 
 def admit_launch() -> None:
     admit_dispatch()
-    if check := _ATTACHED_LAUNCH_CHECK.get():
+    for check in _LAUNCH_CHECKS.get():
         check()
 
 
 def is_retired_job(job_id: str) -> bool:
     observer = current_job_observer()
     return bool(observer and observer.retired_job and observer.retired_job(job_id))
+
+
+def planned_job_id(job_id: str) -> str:
+    """Remember a newly minted ID before upload, without reporting a submission."""
+    observer = current_job_observer()
+    if observer is not None and observer.on_job_planned is not None:
+        observer.on_job_planned(job_id)
+    return job_id
+
+
+def owns_retry_job(job_id: object) -> bool:
+    """Whether this member minted the job ID before the current attempt."""
+    observer = current_job_observer()
+    return bool(
+        observer is not None
+        and isinstance(job_id, str)
+        and job_id in observer.retry_jobs
+    )
 
 
 def capacity_retry_report() -> dict[str, Any] | None:
@@ -248,8 +277,10 @@ def launch_phase(on_phase: Callable[[str], None]) -> Iterator[None]:
     try:
         admit_launch()
         yield
-    except ShardDispatchClosed:
-        on_phase("launch_skipped")
+    except Exception as exc:
+        # ``not_launched``: an interrupt beat the launcher's start (#11158).
+        if isinstance(exc, ShardDispatchClosed) or getattr(exc, "not_launched", False):
+            on_phase("launch_skipped")
         raise
 
 
@@ -259,7 +290,7 @@ def report_progress(
     """One per-job progress line on stderr (stdout carries the JSON report).
     In set mode the request is named: ``batch job <id> (<request>): state``."""
     label = f" ({observer.label})" if observer is not None and observer.label else ""
-    print(f"klt sim: batch job {job_id}{label}: {state}", file=sys.stderr, flush=True)
+    print_best_effort(f"klt sim: batch job {job_id}{label}: {state}")
 
 
 @contextlib.contextmanager
@@ -307,25 +338,11 @@ def notify_attached(
             observer.on_inventory(config, set())
 
 
-def report_launched(job_id: str, output: str | None) -> bool:
-    """Preserve the provisioner's positive allocation summary through boot.
-
-    A zero exit alone defers to the worker's fleet probe. The launch summary
-    is emitted only after create-fleet returned at least one instance ID.
-    Returns whether it confirmed an allocation, for the submit receipt.
-    """
-    allocated = (
-        re.search(
-            r"(?m)^launched [1-9][0-9]* instance\(s\) for job "
-            rf"{re.escape(job_id)}\s*$",
-            output or "",
-        )
-        is not None
-    )
+def report_launched(job_id: str, allocated: bool) -> None:
+    """Preserve a confirmed allocation through boot for the batch-set scheduler."""
     observer = current_job_observer()
     if observer is not None and observer.on_launched is not None:
         observer.on_launched(job_id, allocated)
-    return allocated
 
 
 def report_submitted(job_id: str) -> None:

@@ -199,7 +199,12 @@ def add_variant(
     from .pdk_pcell import PdkPCellError
 
     library = handle.layout()
-    live = {cell.cell_index() for cell in library.each_cell()} if env else set()
+    if env is not None:
+        # Save the evidence before KLayout can reuse a variant and its
+        # previous client can release its layout. A fresh source must still
+        # count as fresh even if an earlier cell occupied the same index.
+        draws = {draw.source: draw for draw in _VALIDATED_DRAWS.values()}
+        live = set(library.each_cell())
     variant = layout.add_pcell_variant(handle, declaration.id(), values)
     check_pcell_variant(layout, variant, handle.name(), declaration.name(), env)
     if env is None:
@@ -207,11 +212,11 @@ def add_variant(
 
     proxy = layout.cell(variant)
     source = library.cell(proxy.library_cell_index())
-    if source.cell_index() not in live:
+    if source not in live:
         _VALIDATED_DRAWS[layout] = _ValidatedDraw(source, env.value, _snapshot(proxy))
         return variant
 
-    draw = next((d for d in _VALIDATED_DRAWS.values() if d.source is source), None)
+    draw = draws.get(source)
     if draw is None:
         origin = "whose draw klt cannot verify from a live layout"
     elif draw.option != env.value:

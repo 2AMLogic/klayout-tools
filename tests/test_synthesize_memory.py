@@ -39,8 +39,9 @@ def test_evidence_script_mirrors_production_prefix_and_stops_before_fine():
         pre_lowering_stats_path="/o/p.json",
     )
     assert text.splitlines() == [
-        "read_verilog /a/x.v",
-        "read_verilog /a/y.v",
+        "read_verilog -nowb /a/x.v",
+        "read_verilog -nowb /a/y.v",
+        "setattr -mod -unset whitebox =A:whitebox",
         "hierarchy -check -top top",
         "tee -q -o /o/bb.txt select -list =A:blackbox =A:whitebox",
         "proc",
@@ -66,8 +67,9 @@ def test_evidence_script_declares_macros_after_rtl_before_hierarchy():
             {"cell": "pll", "source": "lef", "path": "/o/pll_blackbox.v"},
         ),
     ).splitlines()
-    assert lines[:5] == [
-        "read_verilog /a/x.v",
+    assert lines[:6] == [
+        "read_verilog -nowb /a/x.v",
+        "setattr -mod -unset whitebox =A:whitebox",
         "read_liberty -lib /m/sram.lib",
         "read_verilog -lib /m/rom.v",
         "read_verilog -lib /o/pll_blackbox.v",
@@ -100,7 +102,7 @@ def test_evidence_script_loads_liberty_first_and_lists_library_cells():
     assert lines[:3] == [
         "read_liberty -lib /l/x.lib",
         "tee -q -o /o/lib.txt select -list =A:blackbox",
-        "read_verilog /a/x.v",
+        "read_verilog -nowb /a/x.v",
     ]
 
 
@@ -133,8 +135,8 @@ def test_evidence_script_repo_relative_paths_with_repo_root(tmp_path):
         repo_root=root,
     )
     lines = text.splitlines()
-    assert "read_verilog rtl/x.v" in lines
-    assert "read_verilog /ext/y.v" in lines  # outside the repo stays absolute
+    assert "read_verilog -nowb rtl/x.v" in lines
+    assert "read_verilog -nowb /ext/y.v" in lines  # outside the repo stays absolute
     assert "read_verilog .klt/run/add8.v" in lines
     assert "techmap -map .klt/run/map.v" in lines
     assert "tee -q -o .klt/run/bb.txt select -list =A:blackbox =A:whitebox" in lines

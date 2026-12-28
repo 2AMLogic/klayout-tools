@@ -1,5 +1,7 @@
 """Per-family margins that scope ``mos_array``'s auto tap ring and tap pads to the
-medium-voltage rules a ``voltage_flavor`` marker pulls in (issue #6503).
+medium-voltage rules a ``voltage_flavor`` marker pulls in (issue #6503),
+and where the family's tap-pad side is resolved into those params
+(issue #10166).
 
 Split out of ``gen_layer_params.py`` as that module's own satellite -- the
 same relationship ``gen_layer_params_checks.py`` already has -- because the
@@ -16,6 +18,8 @@ enclosure of the ring is required whenever both are drawn at all.
 from __future__ import annotations
 
 from typing import Any
+
+from .gen_tap_pads import _tap_pad_um
 
 #: Per-PDK-family nwell enclosure margin (um) of the n-tap ring or pads when
 #: the ``voltage_flavor`` marker is *also* drawn (issue #6503) -- applied on
@@ -116,12 +120,18 @@ def apply_mos_array_mv_ring_margins(
     enclosure. Both well consumers use 0.16um; 3.3V-only requests keep
     their original margin. Ringless marker geometry is unchanged.
 
+    The side of the tap pads (``tap_pad_um``, issue #10166) is resolved here
+    too: this is the one hook every ``mos_array`` request passes through once
+    its ring role is resolved, and the layout reads it only when it draws
+    pads.
+
     ``params`` (the request) additionally applies
     :func:`apply_hv_mark_margins` (issue #7061).
     """
     layer_params["voltage_flavor_ring_margin_um"] = _voltage_flavor_ring_margin_um(
         family
     )
+    layer_params["tap_pad_um"] = _tap_pad_um(family)
     if layer_params.get("voltage_flavor_mark_present") and (
         "ring_well_margin_um" in layer_params
     ):

@@ -13,7 +13,8 @@ from collections.abc import Callable
 from typing import Any
 
 from ...signoff import describe_opt_in_kinds_text
-from ...signoff_attest_carry import add_skip_local_only_argument
+from ...signoff_attest_carry import add_records_argument, add_skip_local_only_argument
+from ...signoff_attest_retry import add_retry_failed_argument
 from ...signoff_base import ATTESTATION_INPUT_FLAGS
 from ...signoff_require_build import add_require_grading_ruleset_argument
 from .. import signoff_cmd
@@ -42,8 +43,9 @@ def add_signoff_parser(
         help=(
             "aggregate klt drc/lvs/extract/sim JSON envelopes into one "
             "pass/fail verdict, render a T1-T4 tier-verdict report with "
-            "--manifest, a fleet-wide tier roll-up with --fleet, or compare "
-            "two saved tier reports' checklists with --diff-reports"
+            "--manifest, a fleet-wide tier roll-up with --fleet, compare "
+            "two saved tier reports' checklists with --diff-reports, or "
+            "name the inventories binding a file with --bound-by"
         ),
         description=(
             "Read one or more `klt` JSON envelope files (or '-' for stdin) "
@@ -157,20 +159,13 @@ def add_signoff_parser(
         "--reproducible",
         action="store_true",
         help=(
-            "opt in (default off) to rendering a --manifest/--fleet report "
-            "that does not depend on whether this host can read the runset "
-            "file a cited PDK-runset LVS report names (issue #10106): a met "
-            "citation records runset_rehash_status 'not_recorded' instead "
-            "of omitting it (file present, matching its pin) or recording "
-            "'unverifiable' (file absent), so the same manifest and evidence "
-            "render byte-identically on a provisioned workstation and in "
-            "PDK-free CI. Grading is unchanged -- a readable runset is still "
-            "hashed, so a drifted one still yields runset_hash_mismatch and "
-            "an unpinned one runset_not_pinned. Applies to --check: verify a "
-            "record committed this way with the same flag. Refused without "
-            "--manifest/--fleet, and by every mode that grades no citation. "
-            "See docs/cli/signoff.md's 'Reproducible records: "
-            "--reproducible' section."
+            "record 'not_recorded' for two citation disclosures in --manifest "
+            "and --fleet reports. A met PDK-runset LVS citation records "
+            "runset_rehash_status 'not_recorded'. Every drc/lvs/erc citation "
+            "records deck_drift.state 'not_recorded' with running_deck_content_hash "
+            "null. Grading still checks the runset pin and hashes a readable "
+            "runset, so a mismatch still yields runset_hash_mismatch. Use the "
+            "same flag with --check to verify a record rendered this way."
         ),
     )
     signoff_parser.add_argument(
@@ -209,6 +204,23 @@ def add_signoff_parser(
             "Mutually exclusive with <file>/--manifest/--fleet/--check and "
             "every grading flag. See docs/cli/signoff.md's '--diff-reports' "
             "section."
+        ),
+    )
+    signoff_parser.add_argument(
+        "--bound-by",
+        metavar="PATH",
+        nargs="+",
+        help=(
+            "name, for each repository-relative PATH, every git-tracked "
+            "attestation inventory that binds the file -- the inventory's "
+            "path, T1 item, the list naming the file and the entry's attest "
+            "mode -- so the cost of editing it is known before the edit "
+            "(issue #10832): the read-only reverse of the binding --attest "
+            "records. A path bound by nothing says so and exits 0. Several "
+            "paths may be given (git diff --name-only --no-renames -z is a "
+            "natural feed for a hook). Mutually exclusive with <file>/--manifest/"
+            "--fleet/--attest/--check/--describe-grader/--diff-reports/-o. See "
+            "docs/cli/signoff.md's '--bound-by' section."
         ),
     )
     signoff_parser.add_argument(
@@ -326,6 +338,8 @@ def add_signoff_parser(
         ),
     )
     add_skip_local_only_argument(signoff_parser)
+    add_records_argument(signoff_parser)
+    add_retry_failed_argument(signoff_parser)
     signoff_parser.add_argument(
         "--input",
         dest="attest_input",
@@ -391,6 +405,26 @@ def add_signoff_parser(
         ),
     )
     add_require_grading_ruleset_argument(signoff_parser)
+    signoff_parser.add_argument(
+        "--migrate-records",
+        action="store_true",
+        help=(
+            "with --manifest FILE (issue #5947): convert every classic klt "
+            "signoff --attest envelope the manifest cites to the record "
+            "format (issue #5945) in place -- a <envelope>.records file "
+            "beside each envelope, the envelope rewritten as the judgment "
+            "envelope, and each citation's content_hash moved to the "
+            "inventory's hash -- carrying every judgment verbatim and "
+            "running nothing. Already-converted items and non-attestation "
+            "citations are skipped; a citation that cannot be converted "
+            "faithfully (stale, failing, malformed or unsupported evidence, "
+            "a stale manifest pin, a refused destination) is reported and "
+            "left byte-identical while the rest convert; exit 3 when any "
+            "was refused, 0 otherwise. Writes nothing when run again. See "
+            "docs/cli/signoff.md's 'Migrating classic evidence to the "
+            "record format' section."
+        ),
+    )
     _add_format_arg(signoff_parser)
     # Issue #2227: `signoff` is the one verb that colours its `--format text`
     # rendering, and the rendering it colours is also a *committed* artifact.

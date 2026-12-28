@@ -47,7 +47,7 @@ These apply to the harness, its data and anything written about them.
 | `tests/corpus/synth_recipes/manifest.json` | The recorded recipe set: per recipe its name, its ABC script file beside the manifest and that file's SHA-256; the default flow has no script | `79e6abd6bac04af4fc47a8b83020f8b9a8c1caf2610658a97064d9b74e538ae9` |
 | `tests/corpus/tt_sky130_recipes.json` | Recipe sweep: per recipe the proven and excluded count, per design every recipe's verdict with its mapped area when proven, and the winning recipe by area | `e2792e7adcead98d1ae2997d73b8a9d747d8fa16d9fbeda02f6779398eb351ab` |
 | `tests/corpus/tt_gf180_slots.tsv` | Phase 1 catalogue: repository, commit, SPDX license and license blob of each of the 108 GF180 slots | `0ce96c2b0c925db05db25203ff95eb5f2722cdc22d5d1412562f7b87179f06e1` |
-| `tests/corpus/tt_gf0p2_drc_sample.json` | Phase 1 CI sample: the two pinned GF180 designs with title and author | `f2dbaf4bc66f5797c373d75fd0cacd77806da142e18cbbabde43970a232ec5e2` |
+| `tests/corpus/tt_gf0p2_drc_sample.json` | Phase 1 CI sample: the two pinned GF180 designs with title, author and the SHA-256 of each pinned layout, plus the GitHub contents API URL that serves the same bytes when the raw host refuses them | `8c1a53d73ccaaf0b965c00b0a9b42b90eed4091b8c5acdb10bfb530d3b73765c` |
 | `tests/corpus/tt_sky130_wide_sample.json` | Wide sample: shuttle, repository, pinned commit, title, author, tiles and analog pins of the 40 designs drawn from the `tt06` and `tt07` indexes, with the draw rule, seed and index hashes | `785acfcd1a33b8da588e73c20c98a3bab0953e7aa5a584eca841709ac8ee7481` |
 | `tests/corpus/tt_sky130_wide_baseline.json` | Wide baseline: per-design count, area, license and exclusion reason for the 40 drawn designs, the distribution over the measured designs and the tool pins | `126c183b632fd0022fb405d49ae66393b325b2b0d8ee6dfab183250e6445e3d0` |
 
@@ -868,7 +868,10 @@ independent run recorded on #8183.
 The Phase 1 number to reproduce is Dog Battle: `klt drc` reports zero
 violations on its pinned layout. `scripts/tt_corpus_sample.py` fetches the
 two sample layouts at shuttle commit `622aa779a5e7cf4c1007c6f6ad939678d21897b0`
-and runs `klt drc` on them, and fails unless every design is clean:
+and runs `klt drc` on them, and fails unless every design is clean. Each
+layout is pinned by SHA-256 in the sample; a layout `raw.githubusercontent.com`
+refuses is read from the GitHub contents API at the same commit, and bytes from
+either source must hash to the pin before DRC runs on them (issue #11475):
 
 ```sh
 uv run --frozen python scripts/tt_corpus_sample.py

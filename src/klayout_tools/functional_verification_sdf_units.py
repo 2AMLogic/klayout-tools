@@ -50,9 +50,8 @@ from collections.abc import Iterable
 from fractions import Fraction
 from typing import Any
 
-from ._artifact_envelope import hashed_path_envelope as _hashed_path_envelope
+from ._artifact_envelope import RepoRoot, path_envelope
 from ._text import read_text
-from .env_provenance_repo import output_root
 from .functional_verification_base import (
     SDF_ANNOTATE_MODULE,
     SDF_CORNERS,
@@ -70,6 +69,9 @@ from .functional_verification_sdf import (
     _reject_sdf_with_functional_models,
     _sdf_split_unescaped,
     _split_sdf_scope,
+)
+from .functional_verification_sdf_cond_wrapper import (
+    _cond_wrapper_report as _sdf_cond_wrapper_report,
 )
 from .functional_verification_sdf_output_concat import _sdf_output_concat_report
 from .functional_verification_sdf_pipeline import _sdf_dropped_report
@@ -321,7 +323,7 @@ def _check_sdf_time_units(
 
 def _sdf_annotation_report(
     sdf: dict[str, Any],
-    repo_root: str | None,
+    repo_root: RepoRoot,
     dropped_counts: dict[str, int],
     dropped_arcs: dict[str, list[dict[str, str]]],
     renamed: list[dict[str, str]],
@@ -334,20 +336,32 @@ def _sdf_annotation_report(
     never of a normalized copy. ``entries`` (issue #2364) echoes the request's
     entry population, ``"all"`` or ``"interconnect"``; ``scope`` is present
     only when ``options.sdf.scope`` was set; ``renamed`` (issue #2897) is one
-    ``{from, to}`` per escaped-divider instance rename, and
+    ``{from, to}`` per escaped-divider instance rename,
     ``output_assign_rewritten`` (issue #7534) one entry per top-level output
     port whose per-bit assigns were folded -- both present only when non-empty.
     ``output_concat`` is the cocotb path's list for the latter; the
-    Verilog-bench path has none.
+    Verilog-bench path has none. ``cond_path_wrappers`` (issue #11246) is one
+    entry per instance whose ``COND``-wrapped delays a generated
+    conditional-path wrapper carries, read from the ``cond_wrappers`` key the
+    pipeline stashed on ``sdf`` -- present only when non-empty too.
 
     ``timescale`` is the SDF file's ``TIMESCALE`` unit and ``time_unit`` the
     unit :func:`_check_sdf_time_units` established for the retained delays --
     the same length of time, which is what the run verified -- or ``None``
-    when the SDF carries no delay entry (issue #7983). Both are ``None`` when
-    the preflight could not read the SDF, which cannot produce this report.
+    when the SDF carries no delay entry (issue #7983); when every delay entry
+    was carried by a wrapper (issue #11246), whose own ``timeunit`` is the
+    SDF's, that unit stands in. Both are ``None`` when the preflight could
+    not read the SDF, which cannot produce this report.
+
+    The file envelope names the caller's input and hashes the captured bytes.
+    The pipeline also settles ``interconnect_delays`` and
+    ``model_path_delays_in_force`` before simulation (issue #11383).
     """
     return {
-        "file": _hashed_path_envelope(sdf["file"], repo_root=repo_root),
+        "file": {
+            **path_envelope(sdf["file"], repo_root=repo_root),
+            "sha256": f"sha256:{sdf['file_sha256']}",
+        },
         "corner": sdf["corner"],
         "entries": sdf["entries"],
         **({"scope": sdf["scope"]} if "scope" in sdf else {}),
@@ -355,8 +369,14 @@ def _sdf_annotation_report(
         "partial": bool(dropped_counts),
         "dropped": _sdf_dropped_report(dropped_counts, dropped_arcs),
         **_sdf_renamed_report(renamed),
-        # The rewritten sources are outputs: they follow the request's directory.
-        **_sdf_output_concat_report(output_concat or [], output_root(repo_root)),
+        **_sdf_output_concat_report(output_concat or [], repo_root),
+        **_sdf_cond_wrapper_report(sdf.get("cond_wrappers") or [], repo_root),
+        "interconnect_delays": sdf.get("interconnect_delays"),
+        "model_path_delays_in_force": sdf.get("model_path_delays_in_force"),
         "timescale": sdf.get("timescale"),
-        "time_unit": sdf.get("time_unit"),
+        # A carried delay (#11246) lands in its wrapper's own `timeunit`,
+        # the SDF's TIMESCALE unit by construction: with no retained entry
+        # to establish one, that is the unit the run verified.
+        "time_unit": sdf.get("time_unit")
+        or (sdf.get("timescale") if sdf.get("cond_wrappers") else None),
     }

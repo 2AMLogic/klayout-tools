@@ -16,9 +16,12 @@ from . import sim_supply_waveform
 from ._jsonnum import is_finite_number, is_int, is_number
 from .sim_corner_point import (
     CornerPoint,
+    _normalize_numeric_row,
+    _temperature_param_name,
+    _validate_param_name,
     _validate_param_scalar,
 )
-from .sim_errors import SimError
+from .sim_errors import SimError, refuse_non_finite
 
 #: ``options.ngspice_options`` (issue #3111): the solver/convergence
 #: ``.options`` names a request may set (``chgtol``/``trtol``, issue #7007,
@@ -49,12 +52,17 @@ NGSPICE_SOLVER_OPTIONS = (
 _NGSPICE_OPTION_TOKEN = re.compile(r"[A-Za-z0-9_.+-]+")
 
 
-def _validate_ngspice_options(value: Any) -> dict[str, Any]:
+def validate_ngspice_options(value: Any) -> dict[str, Any]:
     """Validate ``options.ngspice_options`` (issue #3111).
 
     Returns the declared map unchanged (``{}`` when omitted or ``null``).
     Keys must come from :data:`NGSPICE_SOLVER_OPTIONS`; values must be a
     finite number, a bool or a bare-token string.
+
+    Public (issue #11270) so another verb that forwards the option into its
+    own generated ``klt sim`` requests -- ``klt characterize`` -- refuses the
+    same values by the same rule, up front; ``sim`` binds it as
+    ``_validate_ngspice_options``.
     """
     if value is None:
         return {}
@@ -150,18 +158,20 @@ def _refuse_swept_seed_with_monte_carlo(points: list[CornerPoint]) -> None:
     ``corners.options.seed`` (issue #9014), before any corner runs.
 
     The Monte Carlo deck writes its own ``.options seed=<rndseed>`` ahead of
-    the swept card and ngspice honors the first card that sets a name, so the
-    swept value would be silently ignored while the corner's ``options.seed``
-    echo claimed otherwise. A client with its own seed list puts the samples
-    on the seed axis *instead of* ``monte_carlo``.
+    the swept card, and ngspice seeds the random stream from the FIRST
+    ``.options seed=`` card (measured on ngspice-47 -- unlike the numeric
+    tolerances, which the last card sets, issue #11398), so the swept value
+    would be silently ignored while the corner's ``options.seed`` echo
+    claimed otherwise. A client with its own seed list puts the samples on
+    the seed axis *instead of* ``monte_carlo``.
     """
     if any("seed" in point.options for point in points):
         raise SimError(
             "corners.options.seed cannot be combined with monte_carlo: the "
             "Monte Carlo deck writes its own .options seed= first and ngspice "
-            "honors the first card that sets a name, so the swept seed would "
-            "be ignored; put the samples on the seed axis instead of "
-            "monte_carlo, or drop the seed axis"
+            "seeds the random stream from the first .options seed= card, so "
+            "the swept seed would be ignored; put the samples on the seed "
+            "axis instead of monte_carlo, or drop the seed axis"
         )
 
 
@@ -282,8 +292,22 @@ def _validate_exclude_numeric_axis(
             _validate_param_scalar(value, f"exclude[].{key}.{name}")
 
 
-_CORNER_UNIT_KEYS = ("process", "temperature_c", "supply_v")
+_CORNER_UNIT_KEYS = ("process", "temperature_c", "supply_v", "params")
 _CORNER_UNIT_CROSSED_KEYS = ("process", "supply_v", "temperature_c", "variants")
+
+
+def declares_params(corners_spec: dict[str, Any]) -> bool:
+    """Whether a raw ``corners`` object sets a design parameter: a nonempty
+    ``corners.params`` axis or a nonempty ``params`` map on any
+    ``corners.units`` record (issue #10667). Read by the checks that inspect
+    the request rather than its expanded points, so it tolerates a malformed
+    ``units`` value."""
+    if corners_spec.get("params"):
+        return True
+    units = corners_spec.get("units")
+    return isinstance(units, list) and any(
+        isinstance(unit, dict) and bool(unit.get("params")) for unit in units
+    )
 
 
 def _expand_corner_units(
@@ -291,18 +315,24 @@ def _expand_corner_units(
 ) -> list[CornerPoint]:
     """Expand ``corners.units`` -- an explicit, non-crossed point list.
 
-    Each record is ``{process?, temperature_c?, supply_v?: {key: number}}``
-    and becomes exactly one :class:`CornerPoint`, in record order. Omitted
+    Each record is ``{process?, temperature_c?, supply_v?: {key: number},
+    params?: {name: number}}`` (``params``: issue #10667) and becomes
+    exactly one :class:`CornerPoint`, in record order. Omitted
     axes collapse to the same defaults as the crossed form (``process=None``,
     ``supply_v={}``, ``temperature_c=27``) and ``process`` accepts the same
     string-or-bundle forms (:func:`_parse_process_entry`), so a unit that
     names the same coordinates as a crossed point yields an identical
     ``corner_id`` and checkpoint/``--resume`` reuse works across both forms.
 
-    Mutually exclusive with the crossed axes and with ``exclude`` (a unit
-    list is already the exact set wanted). Duplicates are judged on
-    ``corner_id``, so two records that differ only below its 3-decimal supply
-    formatting are refused rather than silently merged.
+    Mutually exclusive with the crossed axes, with a nonempty
+    ``corners.params``, with ``corners.temperature_param``, with a declared
+    ``corners.options`` and with ``exclude`` (a unit list is already the exact
+    set wanted). No top-level axis reaches a unit, so each would be dropped
+    without a word (issues #10667, #10685). An ``options`` of ``{}`` or
+    ``null`` declares no axis, exactly as in the crossed form; an empty
+    ``params`` map is accepted too. Duplicates are judged on ``corner_id``, so
+    two records that differ only below its 3-decimal supply formatting are
+    refused rather than silently merged.
     """
     for key in _CORNER_UNIT_CROSSED_KEYS:
         if key in corners_spec:
@@ -310,6 +340,19 @@ def _expand_corner_units(
                 f"corners.units cannot be combined with corners.{key}: units "
                 "are executed as given, not crossed"
             )
+    if corners_spec.get("params"):
+        raise SimError(
+            "corners.units cannot be combined with corners.params: units are "
+            "executed as given, not crossed; put each point's values in that "
+            "unit's `params` instead"
+        )
+    _temperature_param_name(corners_spec)  # refuses any name beside units
+    if corners_spec.get("options") not in (None, {}):
+        raise SimError(
+            "corners.units cannot be combined with corners.options: units "
+            "are executed as given, not crossed; a solver setting shared by "
+            "every unit goes in options.ngspice_options"
+        )
     if exclude_spec:
         raise SimError(
             "corners.units cannot be combined with exclude: list only the units to run"
@@ -357,12 +400,21 @@ def _parse_corner_unit(record: Any, where: str) -> CornerPoint:
     temperature_c = record.get("temperature_c", 27)
     if not is_number(temperature_c):
         raise SimError(f"{where}.temperature_c must be a number")
+    refuse_non_finite(temperature_c, f"{where}.temperature_c")  # issue #10405
+    supply_v = _parse_unit_supply_v(record.get("supply_v") or {}, where)
+    params = _normalize_numeric_row(
+        record.get("params", {}),
+        f"{where}.params",
+        validate_name=_validate_param_name,
+        supply_v=supply_v,
+    )
     return CornerPoint(
         process,
-        _parse_unit_supply_v(record.get("supply_v") or {}, where),
+        supply_v,
         temperature_c,
         process_sections=sections,
         process_section_libs=section_libs,
+        params=params,
     )
 
 
@@ -376,6 +428,7 @@ def _parse_unit_supply_v(supply_v: Any, where: str) -> dict[str, Any]:
                 f"{where}.supply_v.{rail} must be a scalar number "
                 "(arrays are only valid in the crossed corners.supply_v form)"
             )
+        refuse_non_finite(value, f"{where}.supply_v.{rail}")  # issue #10405
     return dict(supply_v)
 
 

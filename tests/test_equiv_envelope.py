@@ -23,8 +23,9 @@ import pytest
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import _paths as paths_module
 from klayout_tools import equiv
-from klayout_tools._digest import content_hash
+from klayout_tools._digest import content_hash, sha256_file
 from klayout_tools.equiv import EquivError, run_equiv
+from klayout_tools.equiv_aux import ProofInputs
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -68,6 +69,7 @@ _COMBINATIONAL_KEYS = [
     "elapsed_s",
     "counterexample",
     "diagnostics",
+    "coverage",
     "artifacts",
     "provenance",
 ]
@@ -88,6 +90,7 @@ _SEQUENTIAL_KEYS = [
     "counterexample",
     "diagnostics",
     "transition_check",
+    "coverage",
     "artifacts",
     "provenance",
 ]
@@ -247,8 +250,14 @@ def test_combinational_envelope_key_order(tmp_path, monkeypatch, resume):
     report = run_equiv(_request(tmp_path), resume=resume)
 
     assert list(report) == [*_COMBINATIONAL_KEYS, *(["resume"] if resume else [])]
+    assert list(report["artifacts"]) == [
+        "script_path",
+        "netlist_path",
+        "log_path",
+        "attempt_dir",
+    ]
+    assert Path(report["artifacts"].pop("attempt_dir")).is_dir()
     assert report["artifacts"] == _artifacts(tmp_path)
-    assert list(report["artifacts"]) == ["script_path", "netlist_path", "log_path"]
     assert report["status"] == "equivalent"
     assert fake.scripts == [_EQUIV]
     assert report.get("resume") == (
@@ -296,7 +305,9 @@ def test_sequential_envelope_key_order(tmp_path, monkeypatch, stage2, status, re
         "transition_miter_path",
         "transition_script_path",
         "transition_log_path",
+        "attempt_dir",
     ]
+    assert Path(report["artifacts"].pop("attempt_dir")).is_dir()
     equiv_dir = tmp_path / ".klt" / "equiv"
     assert report["artifacts"] == {
         "script_path": str(equiv_dir / _STAGE1),
@@ -428,7 +439,12 @@ def test_saved_input_digest_is_the_check_recipe(tmp_path, monkeypatch, engine):
     report = run_equiv(request)
 
     assert list(report["provenance"]) == _PROVENANCE_KEYS
-    assert list(report["provenance"]["input"]) == ["content_hash", "role"]
+    # Issue #11252: the per-file `source_hashes` beside the combined digest.
+    assert list(report["provenance"]["input"]) == [
+        "content_hash",
+        "role",
+        "source_hashes",
+    ]
     assert report["provenance"]["input"]["role"] == "source"
     assert report["provenance"]["input"]["content_hash"] == equiv._equiv_input_hash(
         report["gold"], report["gate"]
@@ -445,6 +461,7 @@ def test_single_source_digest_is_the_per_file_content_hash(tmp_path):
     gate = {"sources": []}
 
     report = equiv._build_report(
+        input_hashes=ProofInputs.capture(gold, gate).verified_hashes(),
         engine="yosys",
         engine_version=None,
         yosys_binary="yosys",
@@ -465,6 +482,10 @@ def test_single_source_digest_is_the_per_file_content_hash(tmp_path):
     assert report["provenance"]["input"] == {
         "content_hash": content_hash(str(source)),
         "role": "source",
+        "source_hashes": {
+            "gold": [{"path": str(source), "sha256": sha256_file(str(source))}],
+            "gate": [],
+        },
     }
     assert report["provenance"]["input"]["content_hash"] == equiv._equiv_input_hash(
         gold, gate

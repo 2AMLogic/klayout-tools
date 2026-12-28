@@ -8,7 +8,23 @@
 
 from __future__ import annotations
 
+from ..env_provenance import render_path_field
 from .output import render_table
+
+
+def print_unused_sources(report: dict) -> None:
+    """Render the ``sources_unused`` list (issue #10945) -- nothing at all
+    when the top used every named source.
+
+    A source the request spelled relatively prints as it was spelled; one
+    outside the checkout prints as ``<outside repo>``, through the same
+    helper as every other ``{path, scope}`` field. A courtesy rendering of
+    the JSON contract, not part of it.
+    """
+    unused = report.get("sources_unused") or []
+    if not unused:
+        return
+    print(f"sources_unused: {', '.join(render_path_field(entry) for entry in unused)}")
 
 
 def print_sensitivity(block: dict | None) -> None:
@@ -31,6 +47,8 @@ def print_sensitivity(block: dict | None) -> None:
     )
     if block.get("reason"):
         print(f"  reason: {block['reason']}")
+    if block.get("modules_not_permuted"):
+        print(f"  modules_not_permuted: {', '.join(block['modules_not_permuted'])}")
     as_written = block.get("as_written") or {}
     for metric in ("instance_count", "area_um2"):
         band = block.get(metric)

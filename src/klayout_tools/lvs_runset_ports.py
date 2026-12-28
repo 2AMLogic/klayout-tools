@@ -323,6 +323,7 @@ def augment_verdict(
     layout_path: str | None = None,
     deck_file: str | None = None,
     top: str | None = None,
+    scoped_texts: tuple[int, int] | None = None,
 ) -> None:
     """Fold both issue-#6903 additions into a ``read_lvsdb_verdict``
     result, in place: append the strict top-port findings as
@@ -336,7 +337,8 @@ def augment_verdict(
     reads -- ``[]``, or the one zero-layout-pin disclosure when the compared
     top (``top``, read from the cross-reference) extracted no pin while its
     reference declares some and ``layout_path`` / ``deck_file`` name the
-    stream and deck to read the text layers from. The disclosure never
+    stream and deck to read the text layers from; ``scoped_texts`` is
+    ``layout.label_scope``'s own label count (issue #10608). It never
     touches ``status`` or ``mismatches``; an unreadable database still
     leaves the verdict untouched."""
     from .lvs_runset import STATUS_MISMATCH
@@ -364,7 +366,11 @@ def augment_verdict(
     verdict["runset_xref_log"] = xref_log_entries(text)
     disclosure = (
         layout_pin_disclosure(
-            coverage, deck_file=deck_file, layout_path=layout_path, top=top
+            coverage,
+            deck_file=deck_file,
+            layout_path=layout_path,
+            top=top,
+            scoped_texts=scoped_texts,
         )
         if layout_path and deck_file
         else None

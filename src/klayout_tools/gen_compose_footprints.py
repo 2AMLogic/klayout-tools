@@ -48,6 +48,16 @@ def translate_bbox(
     )
 
 
+def union_bbox(bboxes_um: list[dict[str, float]]) -> dict[str, float]:
+    """The smallest bbox containing every given one."""
+    return {
+        "x0": min(b["x0"] for b in bboxes_um),
+        "y0": min(b["y0"] for b in bboxes_um),
+        "x1": max(b["x1"] for b in bboxes_um),
+        "y1": max(b["y1"] for b in bboxes_um),
+    }
+
+
 def _placed_gate_footprints(
     order: list[str],
     declared: dict[str, dict[str, float]],

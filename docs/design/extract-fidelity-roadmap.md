@@ -145,7 +145,7 @@ reduction"). Concretely, per net:
 > "total series R" for the current model.
 | Topology | **Star** (#592): net is the hub, each device terminal moves onto its own leg net behind a series resistor, one ground capacitor at the hub | `docs/cli/extract.md` → "The model: a star topology" |
 | Leg split | Net's total R apportioned by each terminal's Euclidean distance from the centroid of all terminal positions, read from `Device.trans` (one transform **per device**, not per terminal) | `_terminal_star_weights` / `_terminal_star_positions_um`, `extract.py:4293-4335` |
-| Coefficients | Curated per-PDK `PARASITICS` table, transcribed with citations from each PDK's **public** magic tech file | `decks/sky130.py:951`, `decks/gf180mcu.py` |
+| Coefficients | Curated per-PDK `PARASITICS` table, transcribed with citations from each PDK's **public** magic tech file | `decks/sky130_parasitics.py`, `decks/gf180mcu_parasitics.py` |
 
 The model is fixed, not tunable (no `fast`/`accurate` selector) and
 uncalibrated to silicon — both explicit non-goals of the first cut
@@ -181,6 +181,7 @@ of this table; `docs/cli/extract.md` → "Parasitic model scope"):
 | Net-to-substrate **area** capacitance | ✅ modelled, per conductor layer | `model.capacitance` |
 | Net-to-substrate **perimeter/fringe** capacitance | ✅ modelled, isolated-edge coefficient applied to the net's whole perimeter | `model.capacitance` |
 | **Lateral** net-to-net coupling (same layer, sidewall) | ⚠️ **partial** (#976) — computed only for a same-layer pair naming a declared `--critical-net` net, and only on a deck curating `metal_sidewalls` (sky130, gf180mcu and sg13g2 today, #5742 / #9653); exactly zero for every other pair | `model.coupling` |
+| **Cross-layer lateral** net-to-net coupling (two conductors on *different* layers side by side) | ⚠️ **pass shipped, no coefficient** (#11237) — the facing-edge pass exists behind `PARASITICS.cross_layer_sidewalls` for the same `--critical-net` pairs, but no built-in deck curates a row: zero on every shipped deck, with `cross_layer_pairs_without_coefficient` listing the gap | `docs/cli/extract.md` → "Cross-layer (side-by-side) coupling" |
 | **Vertical** net-to-net coupling (crossover / plate overlap on adjacent layers) | ✅ **modelled** (#760) — overlap area charged between the two distinct nets and deducted from both nets' own ground area term, unconditionally under `--parasitics` wherever the deck curates `metal_overlaps` | `model.coupling` |
 | **Fringe shielding** (an edge facing a neighbour does not also see full substrate fringe) | ❌ not modelled — full substrate fringe charged regardless of neighbours | implied by `model.capacitance` |
 | Distributed RC (per-segment ladder) | ⚠️ **partial** (#977) — `--distributed-rc` (requires `--critical-net`) emits a multi-segment ladder for a declared critical net, ordered by terminal position rather than by decomposed routed geometry; every other net keeps one lumped R, star-apportioned | `model.resistance` |
@@ -188,7 +189,7 @@ of this table; `docs/cli/extract.md` → "Parasitic model scope"):
 | Via / contact resistance | ⚠️ **partial** (#2983) — modelled inside `--resistance-graph` as one `r_cut / n_cut` edge per landing, from the caller-supplied `--resistance-graph-r-cut` value, because `klt extract` does not yet consume the decks' curated per-cut `cuts` table (#3053); in the default lumped path vias still carry connectivity only, with no `sheet_res` term (`vias` is not a `PARASITICS` role) | `_compute_parasitics` roles list, `extract.py:4124-4149` |
 | Self / mutual **inductance** | ❌ never computed — the geometry pass has no inductance term; an externally-solved value can be spliced in as a series L via `--mom-rlc-net --mom-rlc-inductance-nh` (#988), and `klt mom` can solve one (#797), but nothing in `--parasitics` derives it | `model.frequency` |
 | Frequency dependence (skin effect, distributed T-line behaviour) | ❌ quasi-static, one frequency-independent R and C | `model.frequency` |
-| Temperature / corner dependence of R and C | GF180MCU supports four interconnect RC corners. Other decks use nominal coefficients. Temperature-dependent scaling remains open. | [GF180MCU corner selection](../cli/extract.md#selecting-a-gf180mcu-interconnect-corner) |
+| Temperature / corner dependence of R and C | GF180MCU and sky130 (#11273) support four interconnect RC corners. Other decks use nominal coefficients. Temperature-dependent scaling remains open. | [Interconnect corner selection](../cli/extract.md#selecting-an-interconnect-corner-gf180mcu-sky130) |
 | Device junction capacitance | ✅ **delegated** to the device model via `AS`/`AD`/`PS`/`PD`; deliberately not double-counted here (#226, #695) | `docs/cli/extract.md` → conductor roles |
 
 Two of these deserve emphasis because they are easy to misread:
@@ -212,7 +213,8 @@ Two of these deserve emphasis because they are easy to misread:
 
 The shipped coefficients come from sky130's own magic technology file
 (`libs.tech/magic/sky130A.tech` in a volare/open-pdks install — the file
-`decks/sky130.py`'s comments already cite field-by-field). That file's
+`decks/sky130_parasitics.py`'s comments already cite field-by-field). That
+file's
 extraction section defines **five** coefficient families per conductor level.
 At filing time `--parasitics` read **two**; as of 2026-11-13 it reads **four**
 of the five (#760, #976), with the scoping each carries given in the table:
@@ -272,7 +274,8 @@ to magic's unread second parameter. 2× the bare minimum rather than the
 minimum itself because a `separation_check(d)` only reports edges *closer
 than* `d`, so a lookback of exactly the legal minimum could only ever
 fire on a DRC-illegal layout; the measured `gcd` corpus evidence behind
-the 2× choice is recorded on sky130's own table (`decks/sky130.py`).
+the 2× choice is recorded on sky130's own table
+(`decks/sky130_parasitics.py`).
 
 #### sg13g2 transcription (#9653)
 
@@ -632,6 +635,19 @@ the `defaultsidewall` second parameter's semantics (§1.4's flagged caution)
 remain unresolved. A full-layout, fringe-shielded Stage 2b (the version this
 section describes) is still open follow-on work.
 
+**Plumbing shipped, no coefficient yet, issue #11237 (2026-12-26):** the
+same facing-edge geometry now also runs between two conductor roles on
+*different* layers — poly beside li1, one metal level beside another — for
+the same `--critical-net`-scoped pairs, through
+`PARASITICS.cross_layer_sidewalls` (one `CrossLayerRC` row per role pair).
+No built-in deck curates a row: magic's `defaultsidewall` is a same-plane
+term and `defaultoverlap` an overlap area, and whether `defaultsideoverlap`
+(Stage 2c below) is the coefficient for side-by-side conductors on two
+planes was not checked. So on every shipped deck the term is zero and
+`parasitics.cross_layer_pairs_without_coefficient` says so. Curating a value
+from a public source — or showing that none applies — is the open work; the
+poly side counts field poly only (gate-subtracted, issue #226).
+
 Facing-edge length between neighbouring nets on the same level within a
 lookback distance, charged `defaultsidewall`, with the corresponding fringe
 charge **removed** from the substrate perimeter term (magic's fringe-shielding
@@ -824,6 +840,13 @@ implementation/regression scope.
    produces today's grid, so `klt power` is unaffected. A cell is one
    piece. Junctions need no special handling because the vertex grid
    already places a cell boundary wherever three or more cells meet.
+   Ports narrower than their conductor also get graded cuts around them
+   (`extract_graph_mesh.port_mesh_lines`, issue #10682), and so does the
+   place where a narrow wire opens into wider metal with no contact there
+   (`extract_graph_junctions.junction_sizes`, issue #10694), because port and
+   vertex lines alone overstate the resistance where current spreads into
+   wide metal. One grading scale is chosen for the whole net, and a net graded
+   more coarsely than wanted reports `spreading_mesh_reduced`.
 4. *Nodes.* One node per piece (lumped at the piece centre) plus one node per
    terminal/port. Node ids are `"<role>:<k>"` with `k` the rank of the piece in
    the deterministic order below; a port node is `"port:<k>"`.
@@ -912,6 +935,16 @@ If a later measured layout shows CG is too slow or too imprecise, the remedy
 is to add a direct method *inside* `ir_solver.py` behind the same interface,
 so `klt power` benefits too. A parallel solver in the extract module is not
 the remedy.
+
+**Update (issue #11174): the terminal matrix is factorised.** A measured
+layout did show CG too slow: `T - 1` injections each started again from zero.
+`klayout_tools.ir_factor.FactoredNetwork` now eliminates a net's nodes once
+and answers every injection by substitution. It sits beside `ir_solver` in
+the shared solver layer and reuses its validation and `0.0` ohm merging, so
+there is still one network model and no solver in the extract module. It is a
+separate entry point, not a change inside `solve_ir_drop`: `klt power` asks
+each network for one operating point, so it keeps CG and its results do not
+change. `effective_resistance`, a single pair, keeps CG too.
 
 **Terminal matrix: one reference terminal per connected component.** The
 `T x T` matrix is assembled per connected component, not from a single

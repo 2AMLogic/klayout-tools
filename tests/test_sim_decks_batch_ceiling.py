@@ -135,8 +135,10 @@ def test_fitting_deck_list_gains_only_the_preflights_own_assessment(
     report = run_local(tmp_path, _deck_batch(tmp_path), outdir="out")
     remote = report["environment"]["remote"]
     ceiling = remote["job_ceiling"]
-    assert ceiling["unit_count"] == 1
-    assert ceiling["per_unit_timeout_s"] == 150
+    # Issue #11342: the block describes the list's two decks at the larger
+    # timeout, not one unit carrying the list's serial worst case.
+    assert ceiling["unit_count"] == ceiling["job_unit_count"] == 2
+    assert ceiling["per_unit_timeout_s"] == 120
     assert ceiling["job_bound_s"] == _BOUND_S
     assert ceiling["exceeds_ceiling"] is False
     assert ceiling["image_profile"] == "sim"
@@ -486,5 +488,8 @@ def test_dry_run_refuses_what_the_submit_refuses(tmp_path, monkeypatch, capsys):
     )
     report = sim.run_sim(str(path), backend="batch", dry_run=True)
     assert report["dry_run"] is True
-    assert "job_ceiling" not in report
-    assert "klt sim: warning: batch job bound" in capsys.readouterr().err
+    # Issue #10488: the assessment rides the report, its warning included.
+    ceiling = report["job_ceiling"]
+    assert ceiling["exceeds_ceiling"] is True
+    assert "whole-job ceiling of 200s" in ceiling["warning"]
+    assert f"klt sim: warning: {ceiling['warning']}" in capsys.readouterr().err

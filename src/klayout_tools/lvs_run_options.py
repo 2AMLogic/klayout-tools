@@ -28,10 +28,16 @@ from .lvs_combine import (
     _parse_combine_devices_per_circuit,
 )
 from .lvs_compare_parameters import parse_compare_parameters
+from .lvs_composite_reference import refuse_unsupported_engine
 from .lvs_derived_anchors import parse_derive_net_anchors
 from .lvs_device_class_pairs import parse_device_class_pairs
+from .lvs_extraction_deck import parse_extract_report
 from .lvs_finfet import prepare_finfet_request
 from .lvs_ignore_devices import parse_ignore_devices_in_cells
+from .lvs_layout_connectivity import (
+    parse_join_same_named_nets,
+    parse_layout_hierarchical,
+)
 from .lvs_layout_short_nets import parse_layout_short_nets
 from .lvs_mismatch import _parse_parameter_tolerance
 from .lvs_mos_options import parse_ignore_mos_bulk
@@ -39,6 +45,7 @@ from .lvs_netgen_sources import SERIALIZED_ROUTE_OPTION
 from .lvs_pin_options import _parse_layout_label_scope
 from .lvs_power import _parse_power_connectivity
 from .lvs_power_domains import parse_power_domains
+from .lvs_reference_parameters import parse_strict_reference_parameters
 from .lvs_replay import _layout_conversion_echo
 from .lvs_resistor_offset import parse_apply_resistor_fixed_offset
 from .lvs_runset import _ALLOWED_OPTIONS as _RUNSET_OPTIONS
@@ -69,8 +76,10 @@ _REQUEST_SECTION_FIELDS = {
         "def_net_names",
         "def_pins",
         "device_map",
+        "extract_report",
         "file",
         "form",
+        "hierarchical",
         "ignore_devices_in_cells",
         "join_same_named_nets",
         "label_layers",
@@ -86,6 +95,7 @@ _REQUEST_SECTION_FIELDS = {
         "device_bulk",
         "device_map",
         "form",
+        "gate_level_verilog",
         "library",
         "netlist",
         "pdk",
@@ -109,15 +119,16 @@ _REQUEST_SECTION_FIELDS = {
         "flatten_layout",
         "flatten_reference",
         "ignore_mos_bulk",
-        "keep_extracted",
         "netgen_binary",
         "netgen_setup",
         "netgen_timeout_s",
         "normalize_stacks",
         "parameter_tolerance",
+        "strict_reference_parameters",
         "strict_top_level_pin_count",
         "supply_nets",
         SERIALIZED_ROUTE_OPTION,  # Reconstructed by --check --rerun for old reports.
+        # Lists what both engines share too: power_connectivity, keep_extracted.
         *_RUNSET_OPTIONS,
     ),
     "hints": (
@@ -133,6 +144,7 @@ _REQUEST_SECTION_FIELDS = {
 def _validate_request_fields(request: dict[str, Any]) -> None:
     """Check field names before engine-specific parsing."""
     check_known_fields(request, _REQUEST_FIELDS, verb="lvs", error_cls=LvsError)
+    refuse_unsupported_engine(request)
     for section, known in _REQUEST_SECTION_FIELDS.items():
         if section == "reference" and request.get("engine") == "klayout-runset":
             known = (*known, "ideal_passives")
@@ -159,6 +171,7 @@ class _LvsRunOptions:
     def_net_names: Any
     def_pins: Any
     def_pins_echo: Any
+    hierarchical: bool
     options: Any
     finfet_layout: Any
     finfet_bulk: Any
@@ -191,7 +204,9 @@ class _LvsRunOptions:
     layout_short_nets: Any
     layout_conversion_echo: Any
     source_cards: dict[str, str] | None
+    extract_report: str | None
     engine: str = "klayout"
+    strict_reference_parameters: bool = False  # issue #10538
 
 
 def _parse_flatten_reference(
@@ -210,18 +225,6 @@ def _parse_flatten_reference(
             )
         return list(value) if value else False
     return bool(value)
-
-
-def _parse_join_same_named_nets(layout_spec: dict[str, Any]) -> bool:
-    value = layout_spec.get("join_same_named_nets", False)
-    if not isinstance(value, bool):
-        raise LvsError("request.layout.join_same_named_nets must be a boolean")
-    if value and not (layout_spec.get("file") and layout_spec.get("deck")):
-        raise LvsError(
-            "request.layout.join_same_named_nets requires inline extraction "
-            "with request.layout.file and request.layout.deck"
-        )
-    return value
 
 
 def _refuse_runset_only_options(options: Any, engine: str) -> None:
@@ -269,12 +272,10 @@ def _parse_lvs_run_options(
                 "string keys to string values"
             )
         if deck_options and not layout_spec.get("deck"):
-            # Meaningless without a deck to resolve against -- mirrors how
-            # `top_cell_pins`/`declared_pins` are only honored alongside
-            # inline extraction, except `deck_options` is also honored for
-            # the pre-extracted `layout.netlist` + `layout.deck` shape
-            # (issue #585), so the real requirement is `layout.deck`, not
-            # `layout.file` specifically.
+            # Meaningless without a deck to resolve against, like
+            # `top_cell_pins`/`declared_pins` -- but `deck_options` also applies to
+            # `layout.netlist` + `layout.deck` (issue #585), so `layout.deck`, not
+            # `layout.file`, is the requirement.
             raise LvsError("request.layout.deck_options requires request.layout.deck")
 
     # Issue #2686: `layout.label_layers` mirrors `klt extract --label-layer`
@@ -297,6 +298,9 @@ def _parse_lvs_run_options(
     # --def-net-names`/`--def-pins` for inline extraction only.
     def_net_names = _parse_layout_def_net_names(layout_spec)
     def_pins, def_pins_echo = _parse_layout_def_pins(layout_spec, request_dir)
+    # Issue #11418: `layout.hierarchical` keeps the hierarchy through inline
+    # extraction; inline-extraction only, like `def_net_names` above.
+    hierarchical = parse_layout_hierarchical(layout_spec)
 
     options = request.get("options") or {}
     # Issue #2813: a FinFET extraction deck's devices are only correct with
@@ -434,12 +438,13 @@ def _parse_lvs_run_options(
     return _LvsRunOptions(
         deck_options=deck_options,
         label_layers=label_layers,
-        join_same_named_nets=_parse_join_same_named_nets(layout_spec),
+        join_same_named_nets=parse_join_same_named_nets(layout_spec),
         layout_abstraction=layout_abstraction,
         ignore_devices_in_cells=ignore_devices_in_cells,
         def_net_names=def_net_names,
         def_pins=def_pins,
         def_pins_echo=def_pins_echo,
+        hierarchical=hierarchical,
         options=options,
         finfet_layout=finfet_layout,
         finfet_bulk=finfet_bulk,
@@ -472,7 +477,11 @@ def _parse_lvs_run_options(
         layout_short_nets=layout_short_nets,
         layout_conversion_echo=_layout_conversion_echo(layout_spec),
         source_cards=source_cards,
+        extract_report=parse_extract_report(layout_spec, request_dir),
         engine=engine,
+        strict_reference_parameters=parse_strict_reference_parameters(
+            options, reference_spec
+        ),
     )
 
 

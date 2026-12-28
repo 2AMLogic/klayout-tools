@@ -2,7 +2,10 @@
 
 import json
 
+import pytest
+
 from klayout_tools.cli import main
+from klayout_tools.sim_errors import SimError
 from test_sim_batch import _write_set
 from test_sim_batch_set_forwarding import _patch_set_run
 
@@ -152,7 +155,9 @@ def test_deck_cap_and_ceiling_warnings(tmp_path):
     bounded = run_sim_set([path], dry_run=True)["requests"][0]["plan"]
     (advisory,) = bounded["warnings"]
     assert "decks[] unit" in advisory and "45s" in advisory
-    # This override cannot produce a launch plan. It did not change the
-    # preflight verdict before per-member plans were available.
-    unavailable = run_sim_set([path], dry_run=True, max_units_per_job=1)
-    assert unavailable["status"] == "pass" and "plan" not in unavailable["requests"][0]
+    # A cap cannot be combined with "enforce". The preflight refuses the
+    # member, as its launch does (#10375).
+    with pytest.raises(SimError) as refused:
+        run_sim_set([path], dry_run=True, max_units_per_job=1)
+    assert refused.value.code == "batch_set_preflight_failed"
+    assert "batch_max_units_per_job_invalid" in str(refused.value)

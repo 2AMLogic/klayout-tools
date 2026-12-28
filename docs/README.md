@@ -52,6 +52,7 @@ docs/
     gen-compose.md
     gen.md
     inspect.md
+    polygons.md
     kb.md
     array-check.md
     fill.md
@@ -76,10 +77,12 @@ docs/
     report.md
     reset-coverage.md
     rescale.md
+    chip.md
     ring-check.md
     seam-check.md
     signoff.md
     sim.md
+    sim-replay.md
     size.md
     interface-check.md
     socket-check.md
@@ -99,6 +102,7 @@ docs/
     yield.md
   design/                # design notes, spikes, and upstream surveys
     analog-resource-survey.md
+    chip-assembly.md
     co-simulation-approach-survey.md
     cocotb-verification-spike.md
     critical-net-mom-fidelity-phase2c.md
@@ -170,6 +174,7 @@ docs/
     README.md
   schemas/               # published JSON Schemas
     em-site-export.schema.json
+    io-library.schema.json
     layout-plan-request.schema.json
     remote-sim-ami-manifest.schema.json
     socket.schema.json

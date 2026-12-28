@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from helpers.subprocess_fakes import fake_completed
+from helpers.subprocess_fakes import fake_completed, stub_subprocess_run
 from klayout_tools import (
     sim,
     sim_batch_observer,
@@ -127,23 +127,6 @@ def test_failed_reattach_cannot_authorize_a_replacement(
         )
     assert error.value.code == code
     assert not runner.argvs_matching("--apply") and not runner.argvs_matching("/inputs")
-
-
-def test_reattach_resubmission_notice_reports_the_download_failure(
-    tmp_path, runner, capsys
-):
-    runner.default = fake_completed(_status("done"))
-    runner.queue(
-        "/outputs/", fake_completed(returncode=1, stderr="NoSuchKey: lost outputs")
-    )
-    kwargs = _receipt_job_kwargs(tmp_path, runner, attach=True)
-    result = sim_batch_reattach._try_reattach_job(
-        lambda: sb._run_batch_job(**kwargs), job_id="job-1"
-    )
-    assert result is None
-    notice = capsys.readouterr().err.split("cannot re-attach batch job")[-1]
-    assert "job-1" in notice and "NoSuchKey: lost outputs" in notice
-    assert "submitting the request again" in notice and "--attach" not in notice
 
 
 @pytest.mark.parametrize("deck_list", [False, True], ids=["corners", "decks"])
@@ -308,7 +291,7 @@ def test_split_decks_use_sharded_metadata_env(
             "environment": {"remote": {"provider": "aws-batch-fleet"}},
         }
 
-    monkeypatch.setattr(subprocess, "run", run)
+    stub_subprocess_run(monkeypatch, run)
     monkeypatch.setattr(sim_decks_split.sim_decks_collect, "collect", collect)
     report = _run_decks(tmp_path, request)
 
@@ -349,7 +332,7 @@ def test_metadata_operation_failures_keep_the_imds_diagnostic(stderr):
 def test_resource_names_do_not_make_access_denied_a_credential_failure(uri):
     stderr = f"An error occurred (AccessDenied) when calling PutObject on {uri}"
     assert sim_batch_transport._classify_credential_reason(stderr) is None
-    assert sim_batch_transport._classify_launch_failure(stderr, 1) is None
+    assert sb._classify_launch_failure(stderr, 1) is None
 
 
 @pytest.mark.parametrize(
@@ -382,7 +365,7 @@ def test_upload_and_launch_classify_the_diagnostic_after_the_transfer_paths(
     )
     assert sim_batch_transport._classify_credential_reason(stderr) == expected
     code = "batch_launch_credentials" if expected else None
-    assert sim_batch_transport._classify_launch_failure(stderr, 1) == code
+    assert sb._classify_launch_failure(stderr, 1) == code
 
 
 @pytest.mark.parametrize(

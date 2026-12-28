@@ -14,7 +14,14 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from . import _digest, sim_batch_observer, sim_batch_pdk, sim_batch_shards
+from . import (
+    _digest,
+    _warn,
+    sim_batch_observer,
+    sim_batch_pdk,
+    sim_batch_shards,
+    sim_decks_record,
+)
 from .sim_batch_knobs import _resolve_capacity
 from .sim_errors import SimError
 
@@ -39,6 +46,16 @@ def refuse(request: dict[str, Any], resume: bool | None, backend: str) -> None:
             "--require-pdk-match/options.require_pdk_match for a deck-list "
             "request -- a completion record does not say which PDK revision "
             "its worker used"
+        )
+
+
+def refuse_async(resume: bool, detached: bool) -> None:
+    """Refuse ``--resume`` on a ``--submit-only`` or ``--attach`` run."""
+    if resume and detached:
+        raise SimError(
+            "--resume/options.resume cannot be combined with --submit-only or "
+            "--attach for a deck-list request -- the submitted job is one "
+            "unit of work that is collected whole"
         )
 
 
@@ -76,22 +93,49 @@ def _find_resumable(
     staging_root: str,
     outdir: str,
     engine_version: str | None,
+    backend: str,
+    hash_host_resolved: bool,
 ) -> dict[int, dict[str, Any]]:
     """Index -> recorded result for every unit already complete under
-    ``outdir``."""
+    ``outdir``. ``hash_host_resolved`` says whether the files the decks
+    leave to the executing host are part of the key
+    (:func:`sim_decks_record.unit_input_key`): true where this host is the
+    executing host, false on ``batch``, where they are the worker's.
+
+    On ``batch``, a result whose deck loads files the worker resolves
+    (``host_resolved``) lists them under ``unverified_files`` (issue #10639):
+    this host never sees them, so it cannot tell whether they changed since.
+    That holds for every record read from disk, also in a
+    ``--retry-interrupted`` pass, where another run may have replaced it."""
     from . import sim_decks
 
     resumed: dict[int, dict[str, Any]] = {}
+    unverified: dict[str, None] = {}
+    affected = 0
     for index, unit in enumerate(units):
         key = {
-            **sim_decks._unit_input_key(unit, staging_root=staging_root),
+            **sim_decks_record.unit_input_key(
+                unit, staging_root=staging_root, hash_host_resolved=hash_host_resolved
+            ),
             "engine_version": engine_version,
         }
         done = sim_decks._load_complete_unit(
             unit, unit_dir=os.path.join(outdir, unit["id"]), key=key
         )
-        if done is not None:
-            resumed[index] = done
+        if done is None:
+            continue
+        if backend == "batch" and unit["host_resolved"]:
+            done["unverified_files"] = list(unit["host_resolved"])
+            unverified.update(dict.fromkeys(unit["host_resolved"]))
+            affected += 1
+        resumed[index] = done
+    if unverified:
+        _warn.warn(
+            f"klt sim: notice: --resume reused {affected} finished deck unit(s) "
+            "without checking file(s) that only the batch worker can read: "
+            f"{', '.join(unverified)}. If one changed, run again without "
+            "--resume"
+        )
     return resumed
 
 
@@ -242,4 +286,6 @@ def resolve_resumed(
             if backend == "batch"
             else _probe_engine_version("ngspice", ngspice_binary)
         ),
+        backend=backend,
+        hash_host_resolved=backend in ("local", "local-parallel"),
     )

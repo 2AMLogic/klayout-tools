@@ -2,9 +2,12 @@
 
 Split out of ``pex.py`` (file-size ratchet, #2766): the ``testbenches[].sides``
 execution evidence (issues #2872 / #2876) and the ``unfinished[]`` shard-loss
-entries (issue #5282). Both transport ``klt sim``'s own response unchanged.
+and still-running-job entries (issues #5282 / #10811). Both transport the
+``klt sim`` response unchanged.
 Also home to the ``delta[]`` row-label fields (:func:`delta_labels`, issue
-#5681), kept here so ``pex.py`` does not grow.
+#5681), kept here so ``pex.py`` does not grow, and to the record a leg's
+:class:`~klayout_tools.sim.SimError` leaves in the report (:func:`leg_failure`,
+issues #2990 / #10787).
 """
 
 from __future__ import annotations
@@ -14,11 +17,14 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from . import sim_cause
+from .pex_async import DEVICE_ONLY_SIDE
 from .pex_errors import PexError
+from .sim_errors import SimError
 
 # Only keys `klt sim` actually emits in its `environment` (see sim.py's
 # `run_sim`): which engine/build ran, and -- for an off-host backend that
-# fills it -- the `remote` block carrying the job identity.
+# fills it -- the `remote` block carrying the job identity, plus the model
+# files the client staged for that job (issue #10713).
 SIDE_ENVIRONMENT_KEYS = (
     "engine",
     "engine_version",
@@ -26,6 +32,7 @@ SIDE_ENVIRONMENT_KEYS = (
     "engine_host",
     "client_ngspice_binary",
     "remote",
+    "staged_model_inputs",
 )
 
 
@@ -63,15 +70,45 @@ def project_side_evidence(
     }
 
 
+def leg_failure(testbench: str, side: str, exc: SimError) -> dict[str, Any]:
+    """The ``backend_failure`` record (issue #2990) of a leg's
+    :class:`SimError`: ``{testbench, side, message, code}``, ``code`` being
+    ``SimError.code`` (``None`` when it has none)."""
+    return {
+        "testbench": testbench,
+        "side": side,
+        "message": str(exc),
+        "code": exc.code,
+    }
+
+
+def device_only_failure(testbench: str, exc: SimError) -> dict[str, Any]:
+    """The ``backend_failure`` record of a device-only leg's
+    :class:`SimError` (issue #10787)."""
+    return leg_failure(testbench, DEVICE_ONLY_SIDE, exc)
+
+
 def project_testbench_sides(
-    schematic_report: Mapping[str, Any], extracted_report: Mapping[str, Any] | None
+    schematic_report: Mapping[str, Any],
+    extracted_report: Mapping[str, Any] | None,
+    device_only_report: Mapping[str, Any] | None = None,
+    *,
+    device_only_leg: bool = False,
 ) -> dict[str, Any]:
     """``sides`` block of one ``testbenches[]`` entry, plus
     ``nothing_simulated_corners``: corner ids where *neither* side produced
     any non-null measurement (an execution failure), as opposed to a
-    one-sided failure (a real pex finding). Requires both sides to have run."""
+    one-sided failure (a real pex finding). Requires both sides to have run.
+
+    ``device_only_leg`` (issue #10787) adds a ``device_only`` side carrying
+    the same evidence, ``None`` when that leg returned no report; without the
+    flag the key is absent. The device-only leg never takes part in
+    ``nothing_simulated_corners``."""
     schematic = project_side_evidence(schematic_report)
     extracted = project_side_evidence(extracted_report)
+    sides: dict[str, Any] = {"schematic": schematic, "extracted": extracted}
+    if device_only_leg:
+        sides["device_only"] = project_side_evidence(device_only_report)
     nothing: list[str] = []
     if schematic is not None and extracted is not None:
         produced = {c["corner_id"]: c["produced_value"] for c in schematic["corners"]}
@@ -79,10 +116,7 @@ def project_testbench_sides(
             cid = corner["corner_id"]
             if not corner["produced_value"] and not produced.get(cid, False):
                 nothing.append(cid)
-    return {
-        "sides": {"schematic": schematic, "extracted": extracted},
-        "nothing_simulated_corners": nothing,
-    }
+    return {"sides": sides, "nothing_simulated_corners": nothing}
 
 
 def _usable_job_id(record: Any) -> str | None:
@@ -114,13 +148,39 @@ def job_reference(remote: Any) -> dict[str, Any] | None:
     return None if job_id is None else {"job_id": job_id}
 
 
+#: Diagnostic codes that put a corner in an ``unfinished[]`` entry's
+#: ``corner_ids``: a shard that was lost or never dispatched (issue #5282),
+#: or a batch job that may still be running (issue #10811) -- the poll gave
+#: up (``batch_poll_timeout``) or a Spot interruption left it unobserved
+#: (``batch_job_interrupted``) -- for which `klt sim` returns error corners
+#: instead of raising. The terminal ``batch_job_failed`` / ``batch_job_timeout``,
+#: which ``sim_batch_resume.UNRUN_BATCH_CODES`` counts with these, are
+#: deliberately not here: that work is gone and nothing is left to collect.
+UNFINISHED_CORNER_CODES = frozenset(
+    {
+        "lost_shard",
+        "batch_launch_credentials",
+        "batch_poll_timeout",
+        "batch_job_interrupted",
+    }
+)
+
+
 def unfinished_leg(
     testbench: str, side: str, sim_report: Mapping[str, Any] | None
 ) -> dict[str, Any] | None:
-    """One ``unfinished[]`` entry for a sim leg with lost shards, credential
-    failures, or shards listed in ``environment.remote.unfinished_shards``.
-    The ``resumable`` / ``shard_map`` / ``unfinished_shards``
-    data comes from `klt sim`'s own environment, transported unchanged."""
+    """One ``unfinished[]`` entry for a sim leg whose work can be collected
+    again: lost shards, credential failures, corners whose batch job may
+    still be running (issue #10811), or shards listed in
+    ``environment.remote.unfinished_shards``. ``corner_ids`` names exactly
+    the affected corners; the ``resumable`` / ``shard_map`` /
+    ``unfinished_shards`` data comes from `klt sim`'s own environment,
+    transported unchanged. A single-job leg with no retained state reports
+    ``false`` / ``null`` although its job id, in
+    ``testbenches[].sides.<side>.environment.remote`` (``<side>`` spelled
+    ``device_only`` there), can still be collected with ``klt sim --attach``;
+    under ``--resume`` its ``shard_map`` is a ``checkpoint.json``, which only
+    ``--resume`` reads."""
     if sim_report is None:
         return None
     environment = sim_report.get("environment") or {}
@@ -133,7 +193,7 @@ def unfinished_leg(
         corner["corner_id"]
         for corner in sim_report.get("corners", [])
         if any(
-            d.get("code") in ("lost_shard", "batch_launch_credentials")
+            d.get("code") in UNFINISHED_CORNER_CODES
             for d in corner.get("diagnostics") or []
         )
     ]
@@ -154,9 +214,16 @@ def unfinished_legs(
     testbench: str,
     schematic_report: Mapping[str, Any] | None,
     extracted_report: Mapping[str, Any] | None,
+    device_only_report: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """``unfinished[]`` entries (schematic leg first) for one testbench."""
-    legs = (("schematic", schematic_report), ("extracted", extracted_report))
+    """``unfinished[]`` entries (schematic leg first, device-only last, issue
+    #10787) for one testbench."""
+    legs: tuple[tuple[str, Mapping[str, Any] | None], ...] = (
+        ("schematic", schematic_report),
+        ("extracted", extracted_report),
+    )
+    if device_only_report is not None:
+        legs += ((DEVICE_ONLY_SIDE, device_only_report),)
     entries = (unfinished_leg(testbench, side, report) for side, report in legs)
     return [entry for entry in entries if entry is not None]
 

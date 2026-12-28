@@ -38,6 +38,9 @@ Design notes (additive envelope, not a wrapping one):
   supervisor that stopped reading) is undeliverable, and does not take the
   exit code with it (issue #10317): the write is :mod:`._error_envelope`'s,
   which points stderr at the null device, and ``exit_code`` still comes back.
+- A report whose stdout reader has gone (``klt drc --check ... | head -1``)
+  is undeliverable the same way (issue #10424): :func:`emit_success` points
+  stdout at the null device, and the caller's verdict code still comes back.
 """
 
 from __future__ import annotations
@@ -54,6 +57,9 @@ from typing import Any, BinaryIO
 from uuid import uuid4
 
 from .. import _warn
+from .._broken_pipe import ignore_closed_stdout
+from .._process_output import process_streams_lock
+from ._check_row_text import print_check_heading, print_report_heading
 from ._error_envelope import write_error
 from ._stdout_encoding import encodable_on_stdout, escaped
 
@@ -103,43 +109,54 @@ def emit_success(
     which is responsible for printing whatever human-readable rendering the
     command defines; ``text_renderer`` is not part of the JSON contract. A
     character stdout cannot encode prints as a ``\\uXXXX`` escape rather than
-    aborting the render (:func:`_printable_stdout`).
+    aborting the render (:func:`_printable_stdout`). If stdout is absent or
+    its reader has gone, skip delivery and preserve the caller's verdict
+    code (issue #10424).
     """
     # Issue #6935: this invocation produced a report, so any warning deferred
     # for it is delivered now -- to stderr, ahead of the payload, leaving
     # both streams exactly as documented (advisory visible, no envelope).
-    _warn.flush()
-    if format == "json":
-        json.dump(payload, sys.stdout, indent=2)
-        print()
-    else:
-        with _printable_stdout():
-            text_renderer(payload)
+    with process_streams_lock:
+        _warn.flush()
+        if sys.stdout is None:
+            return
+        with ignore_closed_stdout():
+            if format == "json":
+                json.dump(payload, sys.stdout, indent=2)
+                print()
+            else:
+                with _printable_stdout():
+                    text_renderer(payload)
+            # Block-buffered on a pipe: a reader that left is only heard from here.
+            sys.stdout.flush()
 
 
 @contextlib.contextmanager
-def _report_destination(path: str) -> Iterator[BinaryIO]:
+def report_destination(path: str, *, regular_only: bool = False) -> Iterator[BinaryIO]:
     """Stage regular files next to their target. Keep symlinks and streams usable.
+    ``regular_only`` refuses a FIFO or device instead of streaming into it.
 
     A failed write re-raises :class:`OSError` carrying the errno text but not
     the ``.klt-<uuid>.tmp`` staging name, which never existed for the caller:
     every verb's error message already names the destination (issue #7658).
     """
     try:
-        yield from _stage_report(path)
+        yield from _stage_report(path, regular_only)
     except OSError as exc:
         if exc.filename is None:
             raise
         raise OSError(exc.errno, exc.strerror) from exc
 
 
-def _stage_report(path: str) -> Iterator[BinaryIO]:
+def _stage_report(path: str, regular_only: bool) -> Iterator[BinaryIO]:
     target = os.path.realpath(path) if os.path.islink(path) else path
     try:
         mode = os.stat(target).st_mode
     except FileNotFoundError:
         mode = None
     if mode is not None and not stat.S_ISREG(mode):
+        if regular_only:
+            raise OSError(f"cannot replace non-regular output: {path}")
         with open(target, "wb") as handle:
             yield handle
         return
@@ -171,7 +188,7 @@ def write_json_file(payload: dict, path: str) -> None:
     ``json.dump`` rather than building a second in-memory copy. Raises
     :class:`OSError` if ``path`` cannot be written.
     """
-    with _report_destination(path) as raw:
+    with report_destination(path) as raw:
         stream = (
             gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0)
             if path.endswith(".gz")
@@ -304,8 +321,7 @@ def render_rerun_drift(result: dict) -> None:
     means "something that could be compared did not match". Absent key ->
     byte-identical output, as with ``doc_drift``.
     """
-    print(f"report: {escaped(result['report'])}")
-    print(f"status: {escaped(result['status'])}")
+    print_report_heading(result)
     if "doc_drift" in result:
         print(f"doc_drift: {str(result['doc_drift']).lower()}")
     _print_shape_mismatch(result.get("shape_mismatch"))
@@ -318,6 +334,8 @@ def render_rerun_drift(result: dict) -> None:
             print(f"  {escaped(entry['field'])}{label}:")
             print(f"      committed: {encodable_on_stdout(repr(entry['committed']))}")
             print(f"      fresh:     {encodable_on_stdout(repr(entry['fresh']))}")
+    for file in result.get("drift_files") or []:  # issue #11186
+        print(f"drift file: {file['field']} {file['status']} {escaped(file['path'])}")
     not_compared = result.get("not_compared") or []
     if not_compared:
         print()
@@ -354,12 +372,6 @@ def _print_build_skew(skew: dict | None) -> None:
         print(f"build_skew: {what} -- excluded from the verdict: {names}")
     else:
         print(f"build_skew: {what} -- excluded from the verdict")
-
-
-def _hash_check_label(check: dict) -> str:
-    if check.get("status") in ("unverifiable", "not_recorded"):
-        return check["status"].replace("_", " ").upper()
-    return "OK" if check["match"] else "DRIFTED"
 
 
 def _print_failed_check(check: dict) -> None:
@@ -407,15 +419,16 @@ def render_check_text(result: dict) -> None:
     the ``input_not_found`` and ``advisories`` branches only fire when those
     keys are present, so verbs without them print the plain hash-check list.
     """
-    print(f"report: {escaped(result['report'])}")
-    print(f"status: {escaped(result['status'])}")
+    print_report_heading(result)
     for check in result["checks"]:
-        mark = _hash_check_label(check)
-        print(f"  [{mark}] {escaped(check['field'])}")
+        print_check_heading(check)
         if not check["match"]:
             _print_failed_check(check)
     for skipped in result.get("skipped", ()):
         print(f"  [SKIPPED] {escaped(skipped['field'])}: {escaped(skipped['reason'])}")
+    if result.get("deck_only_drift"):
+        print("  note: only the curated deck differs among the checks that ran")
+        print("        (this does not show the verdict holds under the new deck)")
     # Issue #1373: engine-version drift is a non-fatal advisory, never folded
     # into the `[OK]`/`[DRIFTED]` hash-integrity list above -- it does not
     # affect `status`/exit code, so a scripted gate parsing that list alone
@@ -459,7 +472,8 @@ def emit_error(
     write and documents each, and the stderr whose reader has gone (issue
     #10317): ``exit_code`` is returned whatever becomes of the write.
     """
-    write_error(command, message, format, code, details, carried)
+    with process_streams_lock:
+        write_error(command, message, format, code, details, carried)
     return exit_code
 
 

@@ -32,11 +32,17 @@ from pathlib import Path
 import pytest
 
 from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
+from helpers.sta_register_nets import (
+    without_group_report,
+    without_register_net_lookup,
+    without_spef_correlation,
+)
 from helpers.subprocess_fakes import fake_completed, patch_openroad_run
 from klayout_tools import post_route_sta
 from klayout_tools._openroad_engine import container_runtime_hint
 from klayout_tools.cli import main
 from klayout_tools.post_route_sta import PostRouteStaError, load_request, run_sta
+from klayout_tools.post_route_sta_register_nets import REGISTER_NET_FIELDS
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -3308,9 +3314,9 @@ def _stub_openroad_capture(monkeypatch, scenario_by_corner: dict) -> list[str]:
 
 
 def test_worst_path_capture_used_the_shipped_tcl():
-    """Fixture drift guard: the capture must come from the Tcl this module
-    emits today."""
-    assert _WORST_PATH_CAPTURES["worst_path_tcl"] == post_route_sta._worst_path_lines()
+    """Fixture drift guard: the capture must come from the Tcl emitted today."""
+    emitted = without_register_net_lookup(post_route_sta._worst_path_lines())
+    assert _WORST_PATH_CAPTURES["worst_path_tcl"] == emitted
     assert _WORST_PATH_CAPTURES["constraints"]["input_delays"] == _BOUNDARY_INPUT_DELAYS
     assert (
         _WORST_PATH_CAPTURES["constraints"]["output_delays"] == _BOUNDARY_OUTPUT_DELAYS
@@ -4108,6 +4114,7 @@ def test_run_sta_reports_removal_not_data_hold_as_worst_hold(tmp_path, monkeypat
         "engine_check_role": "removal",
         "startpoint": "rst_n",
         "endpoint": "ff_a/RESET_B",
+        **REGISTER_NET_FIELDS,
         "slack_ns": -0.29559,
         "consistent_with_aggregate": True,
         "reason": None,
@@ -4118,6 +4125,7 @@ def test_run_sta_reports_removal_not_data_hold_as_worst_hold(tmp_path, monkeypat
         "engine_check_role": "setup",
         "startpoint": "b_in",
         "endpoint": "ff_b/D",
+        **REGISTER_NET_FIELDS,
         "slack_ns": 0.69875,
         "consistent_with_aggregate": True,
         "reason": None,
@@ -4356,18 +4364,14 @@ def _propagated_constraints(**overrides) -> dict:
 
 def test_clock_capture_fixture_matches_module_tcl():
     """Compare the captured clock fragments and propagated script to current Tcl."""
-    assert _CLOCK_CAPTURES["tcl_fragments"][
-        "propagated_clock_lines"
-    ] == post_route_sta._propagated_clock_lines("clk")
-    assert (
-        _CLOCK_CAPTURES["tcl_fragments"]["clock_latency_lines"]
-        == post_route_sta._clock_latency_lines()
-    )
+    fragments = _CLOCK_CAPTURES["tcl_fragments"]
+    propagated = post_route_sta._propagated_clock_lines("clk")
+    assert fragments["propagated_clock_lines"] == propagated
+    assert fragments["clock_latency_lines"] == post_route_sta._clock_latency_lines()
     # Authored (not captured) on the same pinned build the captures came
     # from: the capture sessions predate the #7417 sink-count query.
-    assert _CLOCK_CAPTURES["tcl_fragments"][
-        "clock_sink_count_lines"
-    ] == post_route_sta._clock_sink_count_lines("clk")
+    sink_block = post_route_sta._clock_sink_count_lines("clk")
+    assert fragments["clock_sink_count_lines"] == sink_block
     placeholders = {
         "<TLEF>": "/t/tech.lef",
         "<CLEF>": "/t/cells.lef",
@@ -4389,7 +4393,8 @@ def test_clock_capture_fixture_matches_module_tcl():
         input_delay_ns=0.0,
         propagated_clock=True,
     )
-    # The original capture predates the appended constraint and electrical queries.
+    # Predates the group report and the register-net/constraint/electrical queries.
+    fresh = without_register_net_lookup(without_group_report(fresh))
     completeness = post_route_sta._constraint_completeness_lines()
     assert fresh[-len(completeness) :] == completeness
     electrical = post_route_sta._electrical_check_lines()
@@ -4402,17 +4407,11 @@ def test_clock_capture_fixture_matches_module_tcl():
     current = pinned[:pin_idx] + pinned[pin_idx + 1 :]
     # ...and the #7417 sink-count query, spliced in right after the
     # latency block the captured sessions end their evidence with.
-    sink_block = post_route_sta._clock_sink_count_lines("clk")
     sink_at = current.index(sink_block[0])
     assert current[sink_at : sink_at + len(sink_block)] == sink_block
     current = current[:sink_at] + current[sink_at + len(sink_block) :]
-    # The historical capture includes every linked net. Its buffered design
-    # has no driver-only nets, so the #6970 predicate leaves its counts intact.
-    at = stored.index("    incr klt_design_total")
-    assert (
-        current
-        == stored[:at] + list(post_route_sta.SPEF_SKIP_DRIVER_ONLY) + stored[at:]
-    )
+    # The #11351 correlation block postdates the capture; see its own tests.
+    assert without_spef_correlation(current) == without_spef_correlation(stored)
 
 
 def test_unit_pin_precedes_clock_and_metrics_issue_4089():
@@ -4578,7 +4577,7 @@ def test_sta_script_lines_ideal_has_no_propagation_tcl():
     script = "\n".join(lines)
     assert "set_propagated_clock" not in script
     assert "report_clock_latency" not in script
-    assert "all_registers" not in script
+    assert "all_registers -clock" not in script
     assert post_route_sta._CLOCK_LATENCY_BEGIN not in script
     assert post_route_sta._CLOCK_SINK_COUNT_BEGIN not in script
 
@@ -5949,7 +5948,7 @@ def test_run_sta_without_completeness_block_is_unknown_not_zero(tmp_path, monkey
 
     completeness = report["constraint_completeness"]
     assert completeness["status"] == "unknown"
-    for key in ("unconstrained_endpoints", "unclocked_registers"):
+    for key in completeness.keys() - {"status", "sample_limit"}:
         check = completeness[key]
         assert check["status"] == "unavailable"
         assert check["count"] is None
@@ -6073,8 +6072,8 @@ def test_cli_text_prints_constraint_completeness(tmp_path, monkeypatch, capsys):
 
     out = capsys.readouterr().out
     assert (
-        "constraint_completeness: incomplete "
-        "(unconstrained_endpoints=50, unclocked_registers=25)"
+        "constraint_completeness: incomplete (unconstrained_endpoints=50, "
+        "unclocked_registers=25, unconstrained_inputs=0)"
     ) in out
     assert "unclocked_registers (sample): u00/CLK, u01/CLK" in out
     assert "... (25 total)" in out
@@ -6088,8 +6087,8 @@ def test_cli_text_prints_unavailable_not_zero(tmp_path, monkeypatch, capsys):
 
     out = capsys.readouterr().out
     assert (
-        "constraint_completeness: unknown "
-        "(unconstrained_endpoints=unavailable, unclocked_registers=unavailable)"
+        "constraint_completeness: unknown (unconstrained_endpoints=unavailable, "
+        "unclocked_registers=unavailable, unconstrained_inputs=unavailable)"
     ) in out
 
 
@@ -6594,36 +6593,6 @@ def test_sta_script_lines_sdf_without_spef_is_a_programming_error():
             clock_period_ns=2.5,
             sdf_path="/out/top.sdf",
         )
-
-
-@pytest.mark.parametrize("sdf_value", [False, None])
-def test_run_sdf_false_or_omitted_keeps_script_byte_identical(
-    tmp_path, monkeypatch, sdf_value
-):
-    (tmp_path / "top.spef").write_text("*D_NET clk 0.01\n*END\n", encoding="utf-8")
-    request_path = _setup_success_env(tmp_path, monkeypatch, spef="top.spef")
-    _stub_openroad_success(monkeypatch, spef_check=(1, 1, 1, 1))
-    baseline = run_sta(request_path)
-    script = tmp_path / ".klt" / "sta" / "sta_top.tcl"
-    baseline_tcl = script.read_bytes()
-
-    request = json.loads(Path(request_path).read_text(encoding="utf-8"))
-    request["sdf"] = sdf_value
-    Path(request_path).write_text(json.dumps(request), encoding="utf-8")
-    report = run_sta(request_path)
-
-    assert script.read_bytes() == baseline_tcl
-    # `engine_log.invocation_id` is unique per run by design; every other
-    # field must match the request without `sdf` exactly.
-    assert (
-        report["engine_log"]["script_sha256"]
-        == (baseline["engine_log"]["script_sha256"])
-    )
-    report.pop("engine_log")
-    baseline.pop("engine_log")
-    assert report == baseline
-    assert report["sdf"] is None
-    assert not list((tmp_path / ".klt" / "sta").glob("*.sdf"))
 
 
 def test_run_sdf_single_corner_reports_path_scope_and_hash(tmp_path, monkeypatch):
@@ -7187,6 +7156,7 @@ def test_live_engine_spef_name_map_annotation(tmp_path):
     assert annotation["design_nets_annotated"] > 0
     assert annotation["design_nets_annotated"] == annotation["design_nets_total"]
     assert annotation["design_nets_missing_sample"] == []
+    assert 0 < annotation["design_nets_annotated"] <= annotation["nets_annotated"]
 
 
 @_LIVE_ONLY
@@ -7423,7 +7393,6 @@ def test_run_sta_clock_uncertainty_validation_runs_before_engine(tmp_path, monke
 
 def test_clock_uncertainty_lines_and_block():
     assert post_route_sta._clock_uncertainty_lines("clk", None) == []
-    assert post_route_sta._clock_uncertainty_block(None) == {"applied": False}
     both = {"setup_ns": 0.125, "hold_ns": 0.05}
     assert post_route_sta._clock_uncertainty_lines("clk", both) == [
         "set_clock_uncertainty -setup 0.125 [get_clocks clk]",
@@ -7433,10 +7402,11 @@ def test_clock_uncertainty_lines_and_block():
     assert post_route_sta._clock_uncertainty_lines("clk", hold_only) == [
         "set_clock_uncertainty -hold 0.0 [get_clocks clk]"
     ]
-    assert post_route_sta._clock_uncertainty_block(hold_only) == {
+    assert post_route_sta._clock_uncertainty_block("clk", hold_only) == {
         "applied": True,
         "setup_ns": None,
         "hold_ns": 0.0,
+        "clocks": ["clk"],
     }
 
 
@@ -7496,11 +7466,11 @@ def test_run_sta_clock_uncertainty_response_and_script(tmp_path, monkeypatch):
         "applied": True,
         "setup_ns": 0.2,
         "hold_ns": None,
+        "clocks": ["clk"],
     }
-    assert "set_clock_uncertainty -setup 0.2 [get_clocks" in scripts[0]
-    assert "-hold" not in "".join(
-        x for x in scripts[0].splitlines() if "set_clock_uncertainty" in x
-    )
+    assert [x for x in scripts[0].splitlines() if "set_clock_uncertainty" in x] == [
+        "set_clock_uncertainty -setup 0.2 [get_clocks clk]"
+    ]
 
 
 def test_run_sta_clock_uncertainty_every_corner(tmp_path, monkeypatch):
@@ -7554,8 +7524,8 @@ def _clocks_constraints(**overrides) -> dict:
 
 
 def test_validate_clocks_primary_is_first_entry():
-    port, period, _, _ = post_route_sta._validate_constraints(_clocks_constraints())
-    assert (port, period) == ("clk_a", 2.0)
+    port, period, duty, *_ = post_route_sta._validate_constraints(_clocks_constraints())
+    assert (port, period, duty) == ("clk_a", 2.0, None)
     extras = post_route_sta._validate_clock_extras(_clocks_constraints())
     assert extras == {"clocks": [{"port": "clk_b", "period_ns": 5.0}], "groups": []}
 

@@ -40,6 +40,10 @@ klt cut design.gds -o no_m4.gds --remove-layer 71/20      # the top cell's own 7
   `--remove-cell` it is only checked to exist.
 - `-o`/`--output` — **required**. Output path for the copy. It must differ
   from `<file>`: this verb writes a copy and never edits a stream in place.
+  KLayout selects the output format from the name. GDSII (`.gds`) and OASIS
+  (`.oas`) are recommended. [Magic output](#magic-output) is refused.
+  The name is also followed to the file it denotes under every spelling in
+  [the input is never the output](#the-input-is-never-the-output).
 - `--format` — `text` (default, a human-readable summary) or `json`.
 
 ## What is removed
@@ -77,6 +81,26 @@ the cell — the whole `(layer, datatype)` of one cell.
   the box in that cell's frame.
 - **Anything in a cell no rule named.** Cells, their names, instances, layer
   numbers and the database unit are those of the input.
+
+## The input is never the output
+
+`-o` is followed to the file it names, and a request whose output is the
+input file is refused before the input is read. That covers the input's own
+path, another spelling of it (`./in.gds`), a symbolic link to it, a hard link
+to it, a name that differs only in letter case on a file system that ignores
+case (the macOS default), a `~/` path, and a `file:` URL such as
+`file:in.gds`. Each exits `1` with `--output must differ from the input: klt
+cut writes a copy, it never edits a stream in place`, and the input keeps its
+bytes.
+An `-o` whose own name selects Magic output is refused first, with the
+[Magic output](#magic-output) message, even when it is `<file>`.
+
+A hard link is refused as well, although replacing it would have left the
+input untouched: both names are the same file, and `klt rescale` refuses it
+too. The link itself is left alone, so it still names the unchanged input.
+
+A separate output works as before under each of these spellings, including a
+new file whose directory is spelled in other letter case.
 
 ## Which cell is edited, and in what frame
 
@@ -136,6 +160,30 @@ timestamp-suppressing `SaveLayoutOptions` every `klt` generator and drawing
 verb uses (issue #320) — so two runs against the same input with the same
 rules produce byte-identical output.
 
+## Magic output
+
+An `-o` name that selects KLayout's Magic writer — `out.mag`, `out.MAG` or
+`out.mag.gz` — exits `1` before the input is read (issue #10748). Nothing in
+the output directory changes: no file is created at `-o`, and an existing
+`-o` file and the cell files beside it are left as they were.
+
+A Magic layout cannot hold the copy `klt cut` promises:
+
+- It is one file per cell. KLayout writes each cell file beside `-o` under
+  the cell's own name, so with `-o` beside the input those are the input's
+  own files. `klt cut src/TOP.mag --remove-layer 1/0 -o src/CUT.mag` used
+  to exit `0` with `src/TOP.mag` cut and `src/SUB.mag` rewritten.
+- It is not a faithful copy in another directory either: the `tech` line of
+  the input's cell files is dropped.
+
+For a [Magic input](rescale.md#magic-input), export GDSII from Magic first
+so the layout has a known scale. Use the exported stream as input and write
+the result to GDSII or OASIS.
+
+```bash
+klt cut src/TOP.gds --remove-layer 1/0 -o cut.gds
+```
+
 ## Engine
 
 `klt cut` runs fully headless via the pip `klayout` package's native batch
@@ -144,9 +192,36 @@ database API (`klayout.db`) — `Layout.read`, a per-layer shape walk with
 standalone `klayout` application binary.
 
 The copy holds what KLayout's reader made of the input, as for every
-`klt`-written stream. `-o` is written by that shared helper, which currently
-emits GDS2 whatever the extension (#9578): a `.oas` output name does not make
-an OASIS stream. `.oas` **input** is read like any other.
+`klt`-written stream. `-o` is written by that shared helper in the format
+KLayout selects from its name: `.oas` writes OASIS, and `.gds` or a name
+KLayout does not recognise writes GDSII (#9578). A name that selects
+[Magic output](#magic-output) is refused. `.oas` **input** is read like any
+other.
+
+## A cell OASIS cannot carry
+
+KLayout's OASIS writer does not refuse a cell whose x or y span exceeds
+**2,147,483,647 database units**, the cell origin included. It writes the
+copy and reports nothing wrong: a rectangle 2,200,000,000 dbu wide at
+`0.001` µm comes back with other corners, and an 8-dbu box at the far end
+of the coordinate range comes back as a file KLayout cannot read. `klt cut`
+used to exit `0` and replace `-o` with that copy (issue #10539). For OASIS
+output — `.oas` or `.oas.gz` — the shared writer now holds every cell of the
+copy to the rule [`klt draw`](draw.md#oasis-coordinate-span) and
+[`klt rescale`](rescale.md#a-cell-oasis-cannot-carry) apply, and `klt cut`
+exits `1` instead of writing:
+
+```bash
+$ klt cut wide.gds --remove-layer 9/0 -o cut.oas
+klt cut: could not write output 'cut.oas': cell 'TOP' layer 66/20 shape[0] makes the OASIS x span 2200000000 database units (maximum 2147483647, including the cell origin)
+```
+
+Nothing in the output directory changes: no file is created at `-o`, an
+existing `-o` file is left as it was, and the input is untouched. The rule
+covers the whole copy, not only the cell the rules edited, so a wide shape
+in a cell no rule named is refused by that cell's name. GDS2 output is not
+held to the limit, since it carries every coordinate KLayout read: the same
+input is cut exactly to `-o cut.gds`.
 
 ## Why a separate verb, not a `--remove` mode of `klt clip`
 
@@ -243,7 +318,7 @@ A shape belongs to one layer, so no shape is counted twice.
 | Code | Meaning                                                                                               |
 | ---- | ----------------------------------------------------------------------------------------------------- |
 | `0`  | Ran successfully — the cut copy was written and at least one shape was removed.                        |
-| `1`  | Failed to run — bad layout file, no `--remove-layer`, an unknown `--remove-cell`/`--top`/layer, a malformed or degenerate `--remove-box`, an ambiguous top cell, an `--output` that is the input, rules that removed nothing, or an unwritable output path. |
+| `1`  | Failed to run — bad layout file, no `--remove-layer`, an unknown `--remove-cell`/`--top`/layer, a malformed or degenerate `--remove-box`, an ambiguous top cell, an `--output` whose name selects Magic output or that is the input, rules that removed nothing, an OASIS `--output` with a cell exceeding the [OASIS coordinate span](#a-cell-oasis-cannot-carry), or an unwritable output path. |
 | `2`  | Usage error (missing `-o`, bad `--format` value) — from argparse.                                      |
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive
@@ -279,12 +354,15 @@ The text after `klt cut: ` on stderr, by cause:
 | ----- | ------- |
 | No `--remove-layer` | `nothing to remove: pass at least one --remove-layer` |
 | Malformed `--remove-layer` | `--remove-layer must be '<layer>/<datatype>' with integer layer/datatype (got '71')` |
-| Malformed `--remove-box` | `--remove-box must be four finite numbers [left, bottom, right, top] in micrometres, got ...` |
+| Malformed `--remove-box` | `--remove-box must be a JSON array of four finite numbers [left, bottom, right, top] in micrometres, got ...` |
 | Zero-area `--remove-box` | `--remove-box must have right > left and top > bottom, got [9.0, 1.0, 6.0, 2.0]` |
 | Degenerate at the input's dbu | `--remove-box [0.0, 0.0, 1e-07, 5.0] rounds to zero width or height at this layout's dbu=0.001 -- widen the box or use a finer-dbu input` |
+| `--remove-box` outside the layout grid | `--remove-box [0.0, 0.0, 10000000.0, 1.0] um exceeds the layout grid range (dbu 0.001 um); shrink it to coordinates the layout can hold` |
 | Unknown `--remove-cell` or `--top` | `cell 'NOPE' not found in 'rail.gds'` |
 | Several top cells, neither flag | `'multi.gds' has 2 top cells (TOP1, TOP2); pass --top to select one` — `klt clip`'s wording |
 | Layer absent from the stream | `layer 99/99 not found in 'rail.gds'` |
 | Rules removed nothing | `nothing removed from cell 'TOP': no shape on layer(s) 71/20 inside --remove-box [50.0, 50.0, 60.0, 60.0] -- no output written` — `error.code` `nothing_removed` |
-| `--output` is the input | `--output must differ from the input: klt cut writes a copy, it never edits a stream in place` |
+| `--output` names the input file | `--output must differ from the input: klt cut writes a copy, it never edits a stream in place` |
+| `--output` name selects Magic output | `Magic output is not supported: 'out.mag' selects KLayout's Magic writer. A Magic layout is one file per cell, written beside the output path under each cell's own name rather than into the file --output names, so beside an input it replaces that input's cell files instead of writing a copy. The request is refused and no output is written -- name a GDSII (.gds) or OASIS (.oas) output instead` |
+| A cell exceeds the OASIS coordinate span (OASIS output) | `could not write output 'cut.oas': cell 'TOP' layer 66/20 shape[0] makes the OASIS x span 2200000000 database units (maximum 2147483647, including the cell origin)` — the cell is named first; after it come the layer and the offending shape, or `instance[i]` for a placement origin. See [A cell OASIS cannot carry](#a-cell-oasis-cannot-carry). |
 | Unwritable output | `could not write output '<path>': ...` |

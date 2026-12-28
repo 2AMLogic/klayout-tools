@@ -13,10 +13,4 @@
   that clock alone. Text output prints one `clock_propagation[<clock>]` line
   per clock when there is more than one. A single-clock request generates the
   previous Tcl byte for byte and gains only `clock` and a one-entry
-  `by_clock`; generated and virtual clocks are not listed. One limit measured
-  on OpenROAD `26Q3-1510-g6cb3f2b704`: with the scalar `input_delay_ns`, which
-  also lands on secondary clock ports, the engine's latency report names the
-  secondary clock's sink pins under the primary clock too, so the primary
-  clock's latency and sample (top level and `by_clock`) can include them; the
-  sink counts are unaffected. That behaviour is older than this change and is
-  tracked as #10494.
+  `by_clock`; generated and virtual clocks are not listed.
