@@ -36,6 +36,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from ._time_budget import checked
 from .extract_graph_junctions import junction_sizes
 from .resistor_mesh import decomposition_grid, polygon_cut_coordinates
 
@@ -143,11 +144,11 @@ def reference_mesh_cuts(
     if it cannot resolve this mesh.
     """
     xs, ys = set(extra[0]), set(extra[1])
-    for polygon in polygons:
+    for polygon in checked(polygons):
         px, py = polygon_cut_coordinates(polygon)
         xs.update(px)
         ys.update(py)
-    for patch in patches:
+    for patch in checked(patches):
         xs.update((patch.left, patch.right))
         ys.update((patch.bottom, patch.top))
 
@@ -294,7 +295,7 @@ def port_mesh_lines(
         return same
     x, y = _Axis(xs), _Axis(ys)
     metal = kdb.Region(polygon)
-    for box in near:
+    for box in checked(near):
         _add_port(x, y, box, metal)
     for jx, jy, size in junction_sizes(polygon, x.lines, y.lines, metal):
         x.add_contact(jx, jx, size)
@@ -416,7 +417,7 @@ def in_plane_resistances(
 
     for (role_name, _), grid in grids.items():
         rs = sheet[role_name]
-        for (column, row), piece in grid.items():
+        for (column, row), piece in checked(grid.items()):
             right = grid.get((column + 1, row))
             if right is not None:
                 h = piece.box.height()

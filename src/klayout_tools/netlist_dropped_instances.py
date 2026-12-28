@@ -11,9 +11,10 @@ record xschem keeps.
 
 :func:`check_no_dropped_instance` fails the run on that warning. The warning
 decides the failure; the schematics are then read only to name the record,
-because the warning does not say which one it was. They are collected and
-read by :mod:`klayout_tools.netlist_schematic_records`, as every gate of
-``klt netlist`` reads them.
+because the warning does not say which one it was. They are collected by
+:mod:`klayout_tools.netlist_sources` and read by
+:mod:`klayout_tools.netlist_schematic_records`, as every gate of ``klt
+netlist`` does.
 
 Kept out of :mod:`klayout_tools.netlist_diagnostics`, whose gates read the
 export or xschem's output alone.
@@ -29,8 +30,8 @@ from .netlist_schematic_records import (
     line_number,
     records,
     shown,
-    sources,
 )
+from .netlist_sources import sources
 
 #: ``error.code`` of the gate (:func:`check_no_dropped_instance`).
 INCOMPLETE_INSTANCE_RECORD_CODE = "incomplete_instance_record"

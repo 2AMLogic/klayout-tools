@@ -258,6 +258,39 @@ def test_nothing_is_read_or_written_when_no_cell_needs_a_wrapper(tmp_path, sdf):
     assert not (tmp_path / "out").exists()
 
 
+@pytest.mark.parametrize(
+    "build_args,wrapped",
+    [
+        (["-gno-specify"], False),
+        (["-g", "no-specify"], False),
+        (["-gspecify", "-gno-specify"], False),
+        (["-gno-specify", "-gspecify"], True),
+        (["-I", "-gno-specify"], True),
+    ],
+)
+def test_no_wrapper_is_written_when_specify_paths_are_compiled_out(
+    tmp_path, build_args, wrapped
+):
+    """A wrapper's delays are specify paths (#11246), so under the
+    ``-gno-specify`` switch ``options.sdf`` accepts (#11383) they would be
+    reported as carried and never applied: the cell is left to the refusal."""
+    step = wrapper._apply_sdf_cond_wrapper(
+        _write(tmp_path / "route.sdf", _sdf(_four())),
+        _sources(tmp_path),
+        "top",
+        str(tmp_path / "out"),
+        top="top",
+        nested=False,
+        build_args=build_args,
+    )
+    assert bool(step.carried) is wrapped
+    assert (tmp_path / "out").exists() is wrapped
+    reasons = [record["reason"] for record in step.uncovered]
+    assert [("-gno-specify" in reason) for reason in reasons] == (
+        [] if wrapped else [True]
+    )
+
+
 def test_an_unreadable_sdf_is_a_no_op(tmp_path):
     sources = _sources(tmp_path)
     step = wrapper._apply_sdf_cond_wrapper(
@@ -347,6 +380,7 @@ def test_the_report_lists_the_wrappers_only_when_there_are_any(tmp_path):
 def test_the_annotation_report_carries_the_wrappers_and_their_unit(tmp_path):
     sdf = {
         "file": "x",
+        "file_sha256": "0" * 64,
         "corner": "typ",
         "entries": "all",
         "timescale": "1ns",
@@ -379,8 +413,10 @@ def test_annotation_report_locates_generated_files_under_an_ignored_anchor(tmp_p
     out.mkdir(parents=True)
     sdf = {
         "file": _write(anchor / "route.sdf", _sdf(_four())),
+        "file_sha256": hashlib.sha256((anchor / "route.sdf").read_bytes()).hexdigest(),
         "corner": "typ",
         "entries": "all",
+        "interconnect_delays": {"total": 1, "non_zero": 1, "unclassified": 0},
         "cond_wrappers": [
             {
                 "instance": "u",
@@ -398,6 +434,12 @@ def test_annotation_report_locates_generated_files_under_an_ignored_anchor(tmp_p
         sdf, find_checkout_root(anchor), {}, {}, [], rewrites
     )
 
+    assert report["interconnect_delays"] == {
+        "total": 1,
+        "non_zero": 1,
+        "unclassified": 0,
+    }
+    assert report["model_path_delays_in_force"] is None
     wrapped = report["cond_path_wrappers"][0]
     concat = report["output_assign_rewritten"][0]["file"]
     for envelope, name in zip(
