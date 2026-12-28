@@ -93,6 +93,10 @@ def stubbed_yosys(monkeypatch):
         design = '{"modules": {"top": {"attributes": {"top": 1}}}}'
         for dump in re.findall(r"^write_json (\S+)$", script, re.MULTILINE):
             Path(dump).write_text(design, encoding="utf-8")
+        if "-E" in cmd:
+            Path(cmd[cmd.index("-E") + 1]).write_text(
+                f"output: {cmd[2]}\n", encoding="utf-8"
+            )
         Path(cmd[2]).with_name("equiv_netlist.v").write_text(_NETLIST, encoding="utf-8")
         return fake_completed(stdout=_SAT_SUCCESS_TEXT)
 

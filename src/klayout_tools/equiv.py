@@ -354,6 +354,7 @@ def _run_combinational(
         output_dir,
         effective_timeout_s,
         yosys_binary,
+        private_root=inputs.snapshot.root,
         run_yosys=run_yosys,
     )
     elapsed_s = stop.elapsed_s

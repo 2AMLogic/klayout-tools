@@ -30,17 +30,24 @@ _SIDE = (
 _MONITOR = "(* blackbox *) module monitor(input A); endmodule\n"
 
 
-def _between_side_reads(monkeypatch, edit: str) -> None:
-    """Run the shell command ``edit`` once, in the check's first Yosys run,
-    after it has read gold and before it reads gate."""
+def _between_side_reads(monkeypatch, edit: str, *, before=None) -> None:
+    """Edit after gold and before gate; with a setup callback, repeat in
+    each check pass."""
     launch = equiv_yosys.run_in_group
     pending = [edit]
 
     def run(cmd, **kwargs):
-        if pending and cmd[1] == "-s" and cmd[2].endswith("opaque.ys"):
+        if (
+            (pending or before is not None)
+            and cmd[1] == "-s"
+            and cmd[2].endswith("opaque.ys")
+        ):
+            if before is not None:
+                before()
             script = Path(cmd[2])
             text = script.read_text(encoding="utf-8")
-            edited = f"exec -- {pending.pop()}\ndesign -reset\n"
+            command = edit if before is not None else pending.pop()
+            edited = f"exec -- {command}\ndesign -reset\n"
             script.write_text(text.replace("design -reset\n", edited, 1))
         return launch(cmd, **kwargs)
 
@@ -68,6 +75,70 @@ def test_an_include_edited_between_the_side_reads_is_an_error(
         )
 
     assert not edited.exists()
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_shared_include_replaced_in_both_passes_is_an_error(
+    tmp_path, engine, monkeypatch
+):
+    """Even identical gold/gate dumps can come from an impossible pair."""
+    header, edited = tmp_path / "place.vh", tmp_path / "edited.vh"
+
+    def restore():
+        _write(header, "`define PLACE 0\n")
+        _write(edited, "`define PLACE 1\n")
+
+    restore()
+    _between_side_reads(monkeypatch, f"mv {edited} {header}", before=restore)
+    with pytest.raises(EquivError, match="changed during the opaque-instance check"):
+        _run(
+            tmp_path,
+            _SIDE.format(here=1),
+            _SIDE.format(here=0),
+            engine,
+            stubs=_MONITOR,
+        )
+    assert not edited.exists()
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("file_link", [False, True], ids=["directory", "file-link"])
+def test_a_shared_include_directory_swapped_and_restored_is_an_error(
+    tmp_path, engine, monkeypatch, file_link
+):
+    """The opened file can finish with its original inode and timestamps."""
+    active, alternate, parked = (tmp_path / name for name in ("inc", "alt", "hold"))
+    active.mkdir()
+    alternate.mkdir()
+    header = active / "place.vh"
+    _write(header, "`define PLACE 0\n")
+    _write(alternate / "place.vh", "`define PLACE 1\n")
+    original = header.stat()
+    if file_link:
+        (tmp_path / "place.vh").symlink_to(header)
+    launch = equiv_yosys.run_in_group
+    reads = []
+
+    def run(cmd, **kwargs):
+        if cmd[1] == "-s" and cmd[2].endswith("opaque.ys"):
+            reads.append(cmd)
+            script = Path(cmd[2])
+            gold, _, gate = script.read_text().partition("design -reset\n")
+            swap = f"exec -- mv {active} {parked}\nexec -- mv {alternate} {active}\n"
+            restore = f"exec -- mv {active} {alternate}\nexec -- mv {parked} {active}\n"
+            gate = gate.replace("design -reset\n", restore + "design -reset\n", 1)
+            script.write_text(gold + swap + "design -reset\n" + gate)
+        return launch(cmd, **kwargs)
+
+    monkeypatch.setattr(equiv_yosys, "run_in_group", run)
+    side = _SIDE if file_link else _SIDE.replace('"place.vh"', '"inc/place.vh"')
+    with pytest.raises(EquivError, match="changed during the opaque-instance check"):
+        _run(tmp_path, side.format(here=1), side.format(here=0), engine, stubs=_MONITOR)
+
+    assert len(reads) >= 2
+    assert header.stat().st_ino == original.st_ino
+    assert header.stat().st_ctime_ns == original.st_ctime_ns
+    assert header.read_text() == "`define PLACE 0\n"
 
 
 @pytest.mark.parametrize("engine", ENGINES)
@@ -101,11 +172,22 @@ def test_a_declared_stub_as_the_top_is_not_proven(tmp_path, engine):
 @pytest.mark.parametrize(
     "marker", ["(* klt_declared_blackbox=0 *)", "(* klt_declared_blackbox *)"]
 )
-def test_the_marker_on_real_logic_keeps_the_counterexample(tmp_path, engine, marker):
-    rtl = (
-        f"{marker} module sub(input d, output y); assign y = d; endmodule\n"
-        "module t(input d, output o); sub u(.d(d), .y(o)); endmodule\n"
-    )
+@pytest.mark.parametrize("specialize", [False, True], ids=["plain", "parameterized"])
+def test_the_marker_on_real_logic_keeps_the_counterexample(
+    tmp_path, engine, marker, specialize
+):
+    if specialize:
+        rtl = (
+            f"{marker} module sub #(parameter W=1)(input [W-1:0] d, "
+            "output [W-1:0] y); assign y = d; endmodule\n"
+            "module t(input [1:0] d, output [1:0] o); "
+            "sub #(.W(2)) u(.d(d), .y(o)); endmodule\n"
+        )
+    else:
+        rtl = (
+            f"{marker} module sub(input d, output y); assign y = d; endmodule\n"
+            "module t(input d, output o); sub u(.d(d), .y(o)); endmodule\n"
+        )
 
     report = _run(tmp_path, rtl, rtl.replace("y = d", "y = ~d"), engine)
 

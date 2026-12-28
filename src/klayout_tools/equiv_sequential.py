@@ -245,6 +245,7 @@ def _run_sequential(
             effective_timeout_s,
             yosys_binary,
             sequential=True,
+            private_root=inputs.snapshot.root,
             run_yosys=run_yosys,
         )
         started += time.monotonic() - check_started

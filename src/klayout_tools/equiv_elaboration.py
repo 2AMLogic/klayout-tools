@@ -18,9 +18,10 @@ from typing import TYPE_CHECKING, Any
 from ._jsonnum import is_finite_number
 from ._provenance import content_hash
 from ._report_verify import get_path, hash_check
+from .equiv_aux import ProofInputs
 from .equiv_errors import EquivError
 from .equiv_opaque import stage1_failure_report
-from .equiv_opaque_check import OpaqueStop, opaque_check
+from .equiv_opaque_check import OpaqueStop, _declares_blackbox, opaque_check
 from .equiv_yosys import (
     _resolve_yosys_binary,
     _run_yosys_subprocess,
@@ -191,9 +192,23 @@ def check_elaboration(
             with TemporaryDirectory(prefix="klt-equiv-check-") as directory:
                 # Read the sides as the proof did: with a declaration, from
                 # the opaque-instance check's designs.
-                stop = opaque_check(
-                    gold, gate, directory, timeout_s, yosys, sequential=True
-                )
+                if _declares_blackbox(gold, gate):
+                    inputs = ProofInputs.capture(gold, gate, scratch_dir=directory)
+                    stop = opaque_check(
+                        inputs.gold,
+                        inputs.gate,
+                        directory,
+                        timeout_s,
+                        yosys,
+                        sequential=True,
+                        private_root=inputs.snapshot.root,
+                        run_yosys=inputs.snapshot.runner(_run_yosys_subprocess),
+                    )
+                    inputs.verified_hashes()
+                else:
+                    stop = opaque_check(
+                        gold, gate, directory, timeout_s, yosys, sequential=True
+                    )
                 if stop.diagnostics:  # A stopped proof recorded the check's.
                     actual = stop.design_hash()
                 else:

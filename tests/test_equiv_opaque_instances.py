@@ -309,17 +309,20 @@ def test_another_spelling_of_the_top_does_not_bypass_the_check(tmp_path, engine,
 
 
 def _after_check(monkeypatch, change) -> None:
-    """Call ``change`` as soon as the check's second and last read returns."""
+    """Change an input after validation, just before a proof reads RTLIL."""
     launch = equiv_yosys.run_in_group
-    reads = []
+    pending = True
 
     def run(cmd, **kwargs):
-        completed = launch(cmd, **kwargs)
-        if cmd[1] == "-s" and cmd[2].endswith("opaque.ys"):
-            reads.append(cmd)
-            if len(reads) == 2:
-                change()
-        return completed
+        nonlocal pending
+        if (
+            pending
+            and cmd[1] == "-s"
+            and cmd[2].endswith(("equiv.ys", "equiv_seq_stage1.ys"))
+        ):
+            change()
+            pending = False
+        return launch(cmd, **kwargs)
 
     monkeypatch.setattr(equiv_yosys, "run_in_group", run)
 

@@ -1631,11 +1631,18 @@ instance on either side outside a validated `opaque_cut` ends the run
   zero-valued attribute on real RTL leaves that logic in the proof. A
   declared stub named as a side's `top` counts too, although it is not an
   instance: the diagnostic says "the top module of gold is ...".
-- **Two reads that agree.** Without a cut, the check reads both sides twice,
-  in two Yosys runs. A file the two sides share could change between the read
-  of gold and the read of gate, pairing designs that never existed together,
-  so runs that elaborate different designs end with exit `1`
-  (`changed during the opaque-instance check`).
+- **A validated input revision.** Without a cut, the first Yosys run
+  discovers the files both sides read, including transitive headers and
+  memory initialization files. A second read must use those same inputs
+  and elaborate the same designs. Declared inputs come from their private
+  copies; live dependencies' file identities, change times, symlinks and
+  directory identities must stay stable during the validating read.
+  This catches a shared file replaced between the reads of gold and gate,
+  even if both passes elaborate the same inconsistent pair. If only a
+  directory changed, the check can retry validation within its timeout.
+  An observed input change or repeated directory instability ends the run
+  with exit `1` (`changed during the opaque-instance check`); if its timeout
+  budget expires first, the check reports `inconclusive`.
 - **One source for the proof.** The check also writes each side's elaborated
   design as RTLIL (`equiv_opaque_{gold,gate}.il`, or `equiv_seq_opaque_*` for
   the sequential engine), and every proof stage reads those files, not the

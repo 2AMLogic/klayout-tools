@@ -16,7 +16,6 @@ from klayout_tools._verilog_params import UNSET_WHITEBOX_LINE, chparam_lines
 from klayout_tools.equiv_errors import EquivError
 from klayout_tools.equiv_opaque_check import _opaque_instance, opaque_check
 from klayout_tools.equiv_yosys import (
-    UNSET_DECLARED_LINE,
     _side_prep_lines,
     _side_read_lines,
     _YosysRunResult,
@@ -163,6 +162,13 @@ def _declared(top: str, source: str) -> dict:
     }
 
 
+def _write_deps(deps: str, script_path: str, *inputs: Path) -> None:
+    Path(deps).write_text(
+        "output: " + " ".join([script_path, *map(str, inputs)]) + "\n",
+        encoding="utf-8",
+    )
+
+
 def test_check_never_launches_yosys_without_a_declaration(tmp_path):
     def unexpected(*args, **kwargs):
         pytest.fail("yosys ran for a request that declares no blackbox")
@@ -175,12 +181,17 @@ def test_check_never_launches_yosys_without_a_declaration(tmp_path):
     assert stop.elapsed_s == 0.0
 
 
-def test_check_elaborates_each_side_and_dumps_before_any_opt(tmp_path):
+def test_check_elaborates_each_side_and_dumps_before_any_opt(tmp_path, monkeypatch):
     """The dump must precede ``opt_clean``, which drops an instance nothing
     reads: that is the removal this issue reports."""
     scripts: list[list[str]] = []
+    marker = "library_origin_for_test"
+    monkeypatch.setattr(
+        "klayout_tools.equiv_opaque_check.new_declaration_marker", lambda: marker
+    )
 
-    def fake_run(script_path, timeout_s, yosys_binary):
+    def fake_run(script_path, timeout_s, yosys_binary, deps):
+        _write_deps(deps, script_path)
         lines = Path(script_path).read_text(encoding="utf-8").splitlines()
         scripts.append(lines)
         for label, design in (
@@ -203,25 +214,19 @@ def test_check_elaborates_each_side_and_dumps_before_any_opt(tmp_path):
 
     first, script = scripts
     assert first == script
-    assert script[:9] == [
-        "read_verilog -nowb /gold.v",
-        UNSET_WHITEBOX_LINE,
-        UNSET_DECLARED_LINE,
-        "read_verilog -lib -setattr klt_declared_blackbox -nowb /bb.v",
-        "hierarchy -check -top t",
-        "proc",
-        f"write_json {tmp_path}/equiv_opaque_gold.json",
-        f"write_rtlil {tmp_path}/equiv_opaque_gold.il",
-        "design -reset",
-    ]
-    assert script[9:15] == [
-        "read_verilog -nowb /gate.v",
-        UNSET_WHITEBOX_LINE,
-        UNSET_DECLARED_LINE,
-        "read_verilog -lib -setattr klt_declared_blackbox -nowb /bb.v",
-        "hierarchy -check -top t",
-        "proc",
-    ]
+    for offset, label in ((0, "gold"), (10, "gate")):
+        assert script[offset : offset + 10] == [
+            f"read_verilog -nowb /{label}.v",
+            UNSET_WHITEBOX_LINE,
+            f"read_verilog -lib -setattr {marker} -nowb /bb.v",
+            "hierarchy -check -top t",
+            "setattr -mod -unset klt_declared_blackbox =A:klt_declared_blackbox",
+            f"setattr -mod -set klt_declared_blackbox 1 -unset {marker} =A:{marker}",
+            "proc",
+            f"write_json {tmp_path}/equiv_opaque_{label}.json",
+            f"write_rtlil {tmp_path}/equiv_opaque_{label}.il",
+            "design -reset",
+        ]
     assert not [line for line in script if line.startswith("opt")]
     assert stop.elapsed_s == 0.5
     gold, gate = stop.proof_sides({"top": "t"}, {"top": "t"})
@@ -236,7 +241,8 @@ def test_check_elaborates_each_side_and_dumps_before_any_opt(tmp_path):
 
 @pytest.mark.parametrize("dump", [None, "{}", "not JSON"])
 def test_check_refuses_to_prove_without_a_usable_design_dump(tmp_path, dump):
-    def run(script_path, timeout_s, yosys_binary):
+    def run(script_path, timeout_s, yosys_binary, deps):
+        _write_deps(deps, script_path)
         if dump is not None:
             (tmp_path / "equiv_opaque_gold.json").write_text(dump)
         return _YosysRunResult(False, 0, "", "", 0.1)
@@ -308,7 +314,8 @@ def test_read_lines_are_what_precedes_hierarchy_in_the_side_preparation():
 def test_check_refuses_to_prove_without_one_identifiable_top(tmp_path, marked):
     modules = {f"m{i}": _TOP for i in range(marked)}
 
-    def run(script_path, timeout_s, yosys_binary):
+    def run(script_path, timeout_s, yosys_binary, deps):
+        _write_deps(deps, script_path)
         for label in ("gold", "gate"):
             (tmp_path / f"equiv_opaque_{label}.json").write_text(
                 json.dumps(_design(t=_module(), **modules)), encoding="utf-8"
@@ -330,7 +337,8 @@ def test_walk_stops_at_a_boxed_top():
 def test_check_needs_two_reads_that_agree(tmp_path, second_times_out):
     reads = []
 
-    def run(script_path, timeout_s, yosys_binary):
+    def run(script_path, timeout_s, yosys_binary, deps):
+        _write_deps(deps, script_path)
         reads.append(timeout_s)
         for label in ("gold", "gate"):
             (tmp_path / f"equiv_opaque_{label}.json").write_text(
@@ -353,3 +361,53 @@ def test_check_needs_two_reads_that_agree(tmp_path, second_times_out):
         assert [d["code"] for d in stop.diagnostics] == ["process_timeout"]
         assert stop.design_hash() is None
     assert reads == [5.0, 3.0]
+
+
+def test_check_retries_a_directory_only_change(tmp_path):
+    """An unrelated sibling can change a directory's identity evidence."""
+    source = tmp_path / "input.v"
+    source.write_text("module t; endmodule")
+    runs = []
+
+    def run(script_path, timeout_s, yosys_binary, deps):
+        runs.append(timeout_s)
+        _write_deps(deps, script_path, source)
+        for label in ("gold", "gate"):
+            (tmp_path / f"equiv_opaque_{label}.json").write_text(
+                json.dumps(_design(t=_TOP)), encoding="utf-8"
+            )
+            (tmp_path / f"equiv_opaque_{label}.il").write_text("rtlil")
+        if len(runs) == 2:
+            (tmp_path / "unrelated").touch()
+        return _YosysRunResult(False, 0, "", "", 0.1)
+
+    side = _declared("t", str(source))
+    stop = opaque_check(side, side, str(tmp_path), 5.0, "yosys", run_yosys=run)
+
+    assert len(runs) >= 3
+    assert stop.diagnostics == []
+
+
+def test_check_requires_fresh_yosys_dependency_evidence(tmp_path):
+    def run(*args):
+        return _YosysRunResult(False, 0, "", "", 0.1)
+
+    side = _declared("t", "/a.v")
+    with pytest.raises(EquivError, match="cannot read Yosys input dependencies"):
+        opaque_check(side, side, str(tmp_path), 5.0, "yosys", run_yosys=run)
+
+
+def test_check_budget_exhausted_by_discovery_is_a_timeout(tmp_path):
+    runs = []
+
+    def run(script_path, timeout_s, yosys_binary, deps):
+        runs.append(timeout_s)
+        _write_deps(deps, script_path)
+        return _YosysRunResult(False, 0, "", "", timeout_s)
+
+    side = _declared("t", "/a.v")
+    stop = opaque_check(side, side, str(tmp_path), 5.0, "yosys", run_yosys=run)
+
+    assert runs == [5.0]
+    assert [d["code"] for d in stop.diagnostics] == ["process_timeout"]
+    assert stop.design_hash() is None

@@ -20,6 +20,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 from typing import Any
+from uuid import uuid4
 
 from ._engine_proc import run_in_group
 from ._paths import resolve_tool_binary
@@ -48,9 +49,6 @@ _YOSYS_BINARY_ENV_VAR = "KLT_YOSYS_BINARY"
 OPAQUE_CUT_READY = "equiv_opaque_cut_ready"
 #: Set on each module of a declared library by the opaque-instance check's reads.
 DECLARED_BLACKBOX_ATTR = "klt_declared_blackbox"
-UNSET_DECLARED_LINE = (
-    f"setattr -mod -unset {DECLARED_BLACKBOX_ATTR} =A:{DECLARED_BLACKBOX_ATTR}"
-)
 
 #: Unlike ``netgen``/``netgen-lvs`` (issue #2373), there is no known
 #: distro-name collision for any of these three -- a single bare name each.
@@ -197,12 +195,31 @@ def _engine_liberty_path(path: str) -> str:
     return yosys_filename(engine_liberty_target(path))
 
 
-def _side_read_lines(side: dict[str, Any], *, mark_declared: bool = False) -> list[str]:
+def new_declaration_marker() -> str:
+    """A frontend attribute reserved for this elaboration's library reads."""
+    return f"{DECLARED_BLACKBOX_ATTR}_{uuid4().hex}"
+
+
+def declaration_marker_lines(marker: str) -> list[str]:
+    """Canonicalize declaration origin after parameter derivation.
+
+    A source's own attributes can survive in the frontend AST even after
+    `setattr` unsets them on the initial RTLIL module. Give library reads a
+    fresh marker, then clear any source-supplied canonical marker and replace
+    the fresh one only after hierarchy. The dumps remain deterministic.
+    """
+    return [
+        f"setattr -mod -unset {DECLARED_BLACKBOX_ATTR} =A:{DECLARED_BLACKBOX_ATTR}",
+        f"setattr -mod -set {DECLARED_BLACKBOX_ATTR} 1 -unset {marker} =A:{marker}",
+    ]
+
+
+def _side_read_lines(side: dict[str, Any], *, marker: str = "") -> list[str]:
     """Read this side's sources, declarations and parameters in proof order.
 
-    ``mark_declared`` tags declared modules for the opaque-instance check.
+    ``marker`` tags declared modules for the opaque-instance check.
     """
-    mark = f" -setattr {DECLARED_BLACKBOX_ATTR}" if mark_declared else ""
+    mark = f" -setattr {marker}" if marker else ""
     lines: list[str] = []
     if side.get("liberty"):
         # No `-lib`: turns each cell's liberty `function` string into
@@ -215,8 +232,6 @@ def _side_read_lines(side: dict[str, Any], *, mark_declared: bool = False) -> li
         liberty = _engine_liberty_path(side["liberty"])
         lines.append(f"read_liberty -ignore_miss_func {liberty}")
     lines += equiv_source_lines(side)
-    if mark_declared:  # Only a declared library's reads may set the marker.
-        lines.append(UNSET_DECLARED_LINE)
     # Issue #9652: modules the sources leave undefined, loaded after them and
     # before `hierarchy` -- the position `klt synthesize`'s own script uses, so
     # its `--verify-equivalence` gate elaborates the design it just synthesized.

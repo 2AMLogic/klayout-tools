@@ -50,6 +50,8 @@ from .equiv_yosys import (
     _run_yosys_subprocess,
     _side_read_lines,
     _write_yosys_log,
+    declaration_marker_lines,
+    new_declaration_marker,
 )
 
 #: A ``request.opaque_cut`` value, matched with :meth:`fullmatch`: a
@@ -227,13 +229,15 @@ def _plan_in(
     captured = {"gold": revision.inputs.gold, "gate": revision.inputs.gate}
     logs: dict[str, list[Path]] = {}
     lines: list[str] = []
+    marker = new_declaration_marker()
     for label, side in captured.items():
         reads, logs[label] = capture_declarations(
-            _side_read_lines(side, mark_declared=True), work_dir, label
+            _side_read_lines(side, marker=marker), work_dir, label
         )
         lines += reads
         lines += [
             f"hierarchy -check -top {side['top']}",
+            *declaration_marker_lines(marker),
             # Keep assignments directional until the cut is validated.
             "insbuf",
             "proc -noopt -norom",  # Keep each 'case' recognisable as one.

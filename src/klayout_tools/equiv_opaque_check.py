@@ -10,17 +10,22 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from ._provenance import content_hash, content_hash_bytes
 from ._verilog_params import yosys_output_filename
 from ._yosys_error_messages import yosys_error_message
+from .equiv_aux import DependencyRevision, dependency_revision
 from .equiv_errors import EquivError
 from .equiv_yosys import (
     DECLARED_BLACKBOX_ATTR,
     _run_yosys_subprocess,
     _side_read_lines,
     _write_yosys_log,
+    _YosysRunResult,
+    declaration_marker_lines,
+    new_declaration_marker,
 )
 
 #: Yosys's refusal to model a cell: ``<name>`` is the (miter-prefixed)
@@ -114,13 +119,15 @@ def opaque_check(
     yosys_binary: str,
     *,
     sequential: bool = False,
+    private_root: str | None = None,
     run_yosys: Callable[..., Any] = _run_yosys_subprocess,
 ) -> OpaqueStop:
     """Check both sides before optimization can drop an unused macro (#10887).
 
     Only requests with a declaration need these extra Yosys runs: two reads of
-    both sides, sharing one timeout, the second of whose designs the proof
-    uses. A cut instead uses the planner's own dump
+    both sides, sharing one timeout. The first discovers dependencies, the
+    second validates their identities and supplies the proof's designs.
+    A cut instead uses the planner's own dump
     (:func:`check_planned_instances`).
     """
     # The workspace publishes only the current engine's artifacts.
@@ -134,30 +141,29 @@ def opaque_check(
     dumps = {label: f"{stem}_{label}.json" for label in ("gold", "gate")}
     designs = {label: f"{stem}_{label}.il" for label in ("gold", "gate")}
     lines: list[str] = []
+    marker = new_declaration_marker()
     for label, side in (("gold", gold), ("gate", gate)):
-        lines += _side_read_lines(side, mark_declared=True)
+        lines += _side_read_lines(side, marker=marker)
         lines += [
             f"hierarchy -check -top {side['top']}",
+            *declaration_marker_lines(marker),
             "proc",
             f"write_json {yosys_output_filename(dumps[label])}",
             f"write_rtlil {yosys_output_filename(designs[label])}",
             "design -reset",
         ]
-    # One run reads gold, then gate: an include they share can change in
-    # between, pairing designs that never existed together. Two runs that
-    # agree read the same content.
-    reads: list[list[str | None]] = []
-    elapsed_s = 0.0
-    for _ in range(2):
-        # Rewritten each time: the runner restores the paths a script names.
-        _write_script(script_path, lines)
-        remaining = max(timeout_s - elapsed_s, 0.001)
-        run = run_yosys(script_path, remaining, yosys_binary)
-        _write_yosys_log(log_path, run)
-        elapsed_s = round(elapsed_s + run.elapsed_s, 3)
-        if run.timed_out or run.returncode != 0:
-            break
-        reads.append([content_hash(p) for p in (*dumps.values(), *designs.values())])
+    run = _read_stable_pair(
+        lines,
+        script_path,
+        log_path,
+        output_dir,
+        timeout_s,
+        yosys_binary,
+        [*dumps.values(), *designs.values()],
+        private_root,
+        run_yosys,
+    )
+    elapsed_s = run.elapsed_s
     stop = OpaqueStop(elapsed_s, script_path, log_path, [], designs)
     if run.timed_out:
         message = (
@@ -168,12 +174,68 @@ def opaque_check(
         return replace(stop, diagnostics=[timeout], designs={})
     if run.returncode != 0:
         raise EquivError(yosys_error_message(run.stdout, run.stderr, run.returncode))
-    if reads[0] != reads[1]:
-        raise EquivError(
-            "an equivalence input changed during the opaque-instance check: two "
-            "reads of the same request elaborated different designs"
-        )
     return replace(stop, diagnostics=_instance_diagnostics(gold, gate, dumps))
+
+
+_CHANGED_INPUT = (
+    "an equivalence input changed during the opaque-instance check: "
+    "the two reads did not validate the same inputs and designs"
+)
+
+
+def _read_stable_pair(
+    lines: list[str],
+    script_path: str,
+    log_path: str,
+    output_dir: str,
+    timeout_s: float,
+    yosys_binary: str,
+    artifacts: list[str],
+    private_root: str | None,
+    run_yosys: Callable[..., Any],
+) -> _YosysRunResult:
+    """Discover first, then require a read with stable input identities.
+
+    Equal elaboration dumps alone cannot establish consistency: a writer
+    could repeat the same edit between gold and gate in both passes. A
+    validating read must open only the discovered files, whose identities
+    and path resolution have stayed stable since before that read.
+    """
+    previous: DependencyRevision | None = None
+    discovered: list[str | None] = []
+    elapsed_s = 0.0
+    # Keep raw -E files away from script/log artifact path restoration: these
+    # must name the paths Yosys opened, including private mirrored inputs.
+    with TemporaryDirectory(prefix="opaque-deps-", dir=output_dir) as scratch:
+        # A directory change can be unrelated to the input files (e.g.
+        # another process created a sibling). Retry validation a bounded
+        # number of times within the same timeout; never accept an unstable read.
+        for attempt in range(9):
+            deps = Path(scratch) / f"{attempt}.d"
+            _write_script(script_path, lines)
+            run = run_yosys(
+                script_path, max(timeout_s - elapsed_s, 0.001), yosys_binary, str(deps)
+            )
+            _write_yosys_log(log_path, run)
+            elapsed_s = round(elapsed_s + run.elapsed_s, 3)
+            if run.timed_out or run.returncode != 0:
+                return replace(run, elapsed_s=elapsed_s)
+            revision = dependency_revision(
+                deps, script_path, "opaque-instance check", private_root
+            )
+            digests = [content_hash(path) for path in artifacts]
+            if previous is None:
+                discovered = digests
+            elif revision.files != previous.files or digests != discovered:
+                raise EquivError(_CHANGED_INPUT)
+            elif revision.directories == previous.directories:
+                return replace(run, elapsed_s=elapsed_s)
+            previous = revision
+            if elapsed_s >= timeout_s:
+                return replace(
+                    run, timed_out=True, returncode=None, elapsed_s=elapsed_s
+                )
+    raise EquivError(_CHANGED_INPUT)
 
 
 def check_planned_instances(

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -120,11 +120,10 @@ def _equiv_input_provenance(
     }
 
 
-def _link_states(path: str) -> tuple[int, ...]:
-    """Track links that could be retargeted while the file itself stays intact."""
+def _link_paths(path: str) -> Iterator[Path]:
+    """Physical symlink paths traversed when opening a file."""
     pending = [Path(path)]
     seen: set[Path] = set()
-    states: list[int] = []
     while pending:
         target = pending.pop()
         for part in (target, *target.parents):
@@ -132,9 +131,16 @@ def _link_states(path: str) -> tuple[int, ...]:
                 link = Path(os.path.realpath(part.parent)) / part.name
                 if link not in seen:
                     seen.add(link)
-                    stat = link.lstat()
-                    states.extend((stat.st_dev, stat.st_ino, stat.st_ctime_ns))
+                    yield link
                     pending.append(link.parent / link.readlink())
+
+
+def _link_states(path: str) -> tuple[int, ...]:
+    """Track links that could be retargeted while the file itself stays intact."""
+    states: list[int] = []
+    for link in _link_paths(path):
+        stat = link.lstat()
+        states.extend((stat.st_dev, stat.st_ino, stat.st_ctime_ns))
     return tuple(states)
 
 
@@ -170,6 +176,57 @@ def read_dependencies(path: Path, context: str) -> set[Path]:
         Path(token.replace(r"\ ", " ")).absolute()
         for token in re.findall(r"(?:\\ |[^ ])+", prerequisites)
     }
+
+
+@dataclass(frozen=True)
+class DependencyRevision:
+    files: dict[str, tuple[int, ...]]
+    directories: dict[str, tuple[int, int, int]]
+
+
+def dependency_revision(
+    deps: Path, script_path: str, context: str, private_root: str | None
+) -> DependencyRevision:
+    """Record identities for the inputs Yosys actually opened in discovery.
+
+    A later read must have this same dependency set and these same identities.
+    File change times catch edits and replacement even when bytes are restored.
+    Check the directory chain too: moving a directory away and back can
+    substitute every file underneath without modifying the original files.
+    """
+    paths = read_dependencies(deps, context) - {Path(script_path).absolute()}
+    files = {str(path): _file_state(str(path)) for path in paths}
+    try:
+        locations = paths | {path.resolve(strict=True) for path in paths}
+        locations.update(link for path in paths for link in _link_paths(str(path)))
+        # Declared inputs already live in a private, immutable mirror. Only
+        # paths that escape it need directory-change evidence on the live
+        # filesystem, including external targets reached through mirror links.
+        if private_root is not None:
+            root = Path(private_root)
+            locations = {path for path in locations if not path.is_relative_to(root)}
+        directories = {
+            parent.resolve(strict=True) for path in locations for parent in path.parents
+        }
+        # Include the physical ancestors of symlink targets as well.
+        directories.update(
+            ancestor
+            for directory in list(directories)
+            for ancestor in directory.parents
+        )
+        directory_states = {}
+        for directory in directories:
+            stat = directory.stat()
+            directory_states[str(directory)] = (
+                stat.st_dev,
+                stat.st_ino,
+                stat.st_ctime_ns,
+            )
+    except (OSError, RuntimeError) as exc:
+        raise EquivError(
+            f"{context}: cannot verify dependency directories: {exc}"
+        ) from exc
+    return DependencyRevision(files, directory_states)
 
 
 def _engine_files(key: str, value: Any) -> list[str]:
