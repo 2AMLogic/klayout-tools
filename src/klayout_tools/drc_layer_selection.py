@@ -37,6 +37,7 @@ from .drc_check_kinds import (
     _AREA_CHECKS,
     _BOUNDARY_CHECKS,
     _DENSITY_CHECKS,
+    _NO_OVERLAP_CHECKS,
     _SINGLE_LAYER_CHECKS,
     _TWO_LAYER_CHECKS,
 )
@@ -84,6 +85,8 @@ _OTHER_DERIVED_MODES = frozenset(
 # - `_ANTENNA_CHECKS`: `_run_antenna_check` returns `None` as soon as the
 #   primary region's area is zero (its absent-*protection*-layer fault needs
 #   a non-empty primary region).
+# - `_NO_OVERLAP_CHECKS` (#11665): `other.overlapping(empty)` selects nothing,
+#   so an empty checked region excludes every `other_layer` polygon.
 #
 # Deliberately excluded: `_NET_SPACE_CHECKS`, whose `_run_net_space_check`
 # rebuilds its own regions from the layout and never reads the selected
@@ -97,6 +100,7 @@ SELECTION_VACUOUS_CHECKS = (
     | _DENSITY_CHECKS
     | _BOUNDARY_CHECKS
     | _ANTENNA_CHECKS
+    | _NO_OVERLAP_CHECKS
 )
 
 
@@ -138,6 +142,19 @@ def scope_other(
         return region, other_region
     selected = other_region.overlapping(region)
     return cell_primary_region(rule, cell, layer_index), selected
+
+
+def _cell_region_or_empty(cell: Any, layer_index: int | None) -> Any:
+    """``cell``'s recursive shapes on ``layer_index`` as a ``kdb.Region``,
+    or an empty ``kdb.Region`` when the layer is absent (``None``) -- only
+    reachable for a ``"union"`` input or an unused ``intersect_with``; see
+    ``drc._derived_inputs_absent``. Moved here from :mod:`klayout_tools.drc`
+    unchanged for its size ratchet (#11665)."""
+    import klayout.db as kdb
+
+    if layer_index is None:
+        return kdb.Region()
+    return kdb.Region(cell.begin_shapes_rec(layer_index))
 
 
 def cell_other_region(rule: DrcRule, cell: Any, layout: Any, other_index: int) -> Any:

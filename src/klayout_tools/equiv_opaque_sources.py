@@ -10,13 +10,14 @@ from __future__ import annotations
 import io
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Set
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, TextIO
 
 from ._provenance import content_hash
 from ._report_verify import get_path, hash_check
+from ._yosys_script import yosys_path_token
 from .equiv_aux import ProofInputs
 from .equiv_errors import EquivError
 from .equiv_opaque_parameters import CUT_FIELD, check_parameter_declarations
@@ -38,6 +39,9 @@ _ROOT_FIELDS = (
 _PP_START = "-- Verilog code after preprocessor --\n"
 _PP_END = "-- END OF DUMP --\n"
 _AST_MODULE = re.compile(r"^    AST_MODULE <[^\n]*> str='(?:\$abstract)?\\([^'\n]+)'")
+#: One Yosys script token: a double-quoted file name, or a run of
+#: non-whitespace. No other token of a ``read_verilog`` line is quoted.
+_SCRIPT_TOKEN_RE = re.compile(r'"[^"]*"|\S+')
 _MEMBER = re.compile(
     r"^      AST_(\w+) <[^\n]*> str='\\([^'\n]+)'([^\n]*)\n((?:        [^\n]*\n)*)",
     re.M,
@@ -61,7 +65,8 @@ def capture_declarations(
             logs.append(log)
             options = command.removeprefix("read_verilog ")
             flags = f"-setattr {VERILOG_ATTRIBUTE} -ppdump -dump_ast1 -no_dump_ptr"
-            command = f"tee -q -o {log} read_verilog {flags} {options}"
+            log_token = yosys_path_token(log)
+            command = f"tee -q -o {log_token} read_verilog {flags} {options}"
         lines.append(command)
     return lines, logs
 
@@ -195,9 +200,10 @@ def probe_reads(commands: list[str], logs: list[Path]) -> list[str]:
     lines = []
     for command in commands:
         if command.startswith("read_verilog "):
-            flags = command.split()[1:-1]
+            flags = _SCRIPT_TOKEN_RE.findall(command)[1:-1]
             mode = " ".join(flag for flag in ("-sv", "-lib", "-nowb") if flag in flags)
-            command = f"read_verilog -nopp -defer -pwires {mode} {next(frozen)}"
+            unit = yosys_path_token(next(frozen))
+            command = f"read_verilog -nopp -defer -pwires {mode} {unit}"
         lines.append(command)
     return lines
 
@@ -288,7 +294,7 @@ class PlanningInputs:
             _ROOTS_KEY: _root_manifest(self.roots, request_dir, self.captured_roots),
         }
 
-    def _external_inputs(self, name: str) -> set[Path]:
+    def _external_inputs(self, name: str, tee_log_tokens: Set[str]) -> set[Path]:
         try:
             dependency_file = self.work_dir / f"{name}.ys.d"
             rule = dependency_file.read_text(encoding="utf-8").rstrip("\n")
@@ -299,22 +305,24 @@ class PlanningInputs:
         _, sep, prerequisites = rule.partition(": ")
         if not sep or not prerequisites or "\n" in rule:
             raise EquivError(f"{CUT_FIELD}: malformed Yosys input dependencies")
-        # Yosys escapes spaces with a backslash. Quotes, dollars and colons
-        # are literal filename characters in its dependency output.
-        deps = {
-            Path(token.replace(r"\ ", " ")).absolute()
+        # Yosys escapes spaces with a backslash. Dollars and colons are
+        # literal filename characters in its dependency output. Only the
+        # generated tee logs are listed with their script token's quotes.
+        names = {
+            token.replace(r"\ ", " ")
             for token in re.findall(r"(?:\\ |[^ ])+", prerequisites)
         }
+        deps = {Path(name).absolute() for name in names - tee_log_tokens}
         return {p for p in deps if p.parent != self.work_dir}
 
-    def discover(self, name: str) -> bool:
-        unknown = self._external_inputs(name) - self.states.keys()
+    def discover(self, name: str, tee_log_tokens: Set[str]) -> bool:
+        unknown = self._external_inputs(name, tee_log_tokens) - self.states.keys()
         self.check_revision()
         self.states.update((p, _file_state(p)) for p in unknown)
         return bool(unknown)
 
-    def verify(self, name: str) -> None:
-        unknown = self._external_inputs(name) - self.states.keys()
+    def verify(self, name: str, tee_log_tokens: Set[str] = frozenset()) -> None:
+        unknown = self._external_inputs(name, tee_log_tokens) - self.states.keys()
         if unknown:
             raise EquivError(
                 f"{CUT_FIELD}: Yosys opened a new input during validation: "

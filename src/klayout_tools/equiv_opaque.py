@@ -20,6 +20,7 @@ from typing import Any
 
 from ._report_verify import get_path
 from ._yosys_error_messages import yosys_error_message
+from ._yosys_script import yosys_path_token
 from .equiv_artifacts import publish_cut_design
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import FSM_ENCODING_FIELD
@@ -98,12 +99,8 @@ class _PlanningBudget:
 def opaque_cell_diagnostic(
     stdout: str, stderr: str, gold: dict[str, Any], gate: dict[str, Any]
 ) -> dict[str, str] | None:
-    """The ``opaque_cell_unprovable`` diagnostic for a failed Yosys run that
-    stopped at an instance of a declared opaque module, else ``None``.
-
-    Only a request that declared blackboxes on a side is reclassified: for any
-    other request a "no SAT model" abort stays the application error it always
-    was, so no existing run changes.
+    """Return ``opaque_cell_unprovable`` for Yosys's failure to model a
+    declared opaque instance. Other failures remain application errors.
     """
     if not any(side.get(key) for side in (gold, gate) for key in _BLACKBOX_KEYS):
         return None
@@ -285,12 +282,14 @@ def _plan_in(
     revision = PlanningInputs(sides, work_dir, output_dir)
     captured = {"gold": revision.inputs.gold, "gate": revision.inputs.gate}
     logs: dict[str, list[Path]] = {}
+    log_tokens: set[str] = set()
     lines: list[str] = []
     for label, side in captured.items():
         budget.remaining(f"capturing {label} declarations")
         reads, logs[label] = capture_declarations(
             _side_read_lines(side), work_dir, label
         )
+        log_tokens.update(map(yosys_path_token, logs[label]))
         lines.extend(reads)
         lines.extend(
             inspect_lines(side, label, port_map, originals[label], paths[label])
@@ -298,9 +297,9 @@ def _plan_in(
     _run_plan(lines, _PLAN_NAME, work_dir, budget, yosys_binary)
     # A header or data file which only the frontend can discover had no
     # before-read identity. Repeat the read under its newly recorded identity.
-    if revision.discover(_PLAN_NAME):
+    if revision.discover(_PLAN_NAME, log_tokens):
         _run_plan(lines, _PLAN_NAME, work_dir, budget, yosys_binary)
-        revision.verify(_PLAN_NAME)
+        revision.verify(_PLAN_NAME, log_tokens)
     for label, side in captured.items():
         budget.remaining(f"checking {label} declarations")
         refuse_two_state(_side_read_lines(side), logs[label], label)

@@ -1,5 +1,5 @@
 """Pre-dispatch validation of ``corners.supply_v`` targets (issues #2706,
-#2867, #2894 and #9463).
+#2867, #2894 and #9463) and ``corners.params`` names (issue #3035).
 
 Split out of :mod:`klayout_tools.sim` to keep it under its per-file size
 ceiling; :func:`_validate_supply_override_targets` is called there before any
@@ -11,11 +11,13 @@ the netlist's top level and the ``.include``/``.lib`` closure
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from . import sim_supply_waveform
 from .sim_alter_scan import (
     _classify_declared_targets,
+    _included_declarations,
     _netlist_declarations,
     _supply_near_misses,
     _top_level_waveform_sources,
@@ -58,7 +60,10 @@ def _keyed_sources(candidates: list[str]) -> str:
 
 
 def _validate_supply_override_targets(
-    netlist_path: str, corner_points: list[CornerPoint]
+    netlist_path: str,
+    corner_points: list[CornerPoint],
+    param_file: str | None = None,
+    decks: Sequence[Sequence[tuple[str, str]]] = (),
 ) -> list[dict[str, Any]]:
     """Reject a ``supply_v`` override that ngspice's ``alter`` cannot apply.
 
@@ -111,7 +116,9 @@ def _validate_supply_override_targets(
                 "corners.supply_v" + hint
             )
     decl = _netlist_declarations(text)
-    included, _, complete = _walk_included_declarations(netlist_path, decl.includes)
+    included, _, complete = _walk_included_declarations(
+        netlist_path, text, param_file, decks
+    )
     param_only, unknown = _classify_declared_targets(
         decl, included if complete else None, targets
     )
@@ -169,3 +176,48 @@ def _validate_supply_override_targets(
         and target.strip().lower() not in readable
         and (candidates := _supply_near_misses(target, readable))
     ]
+
+
+def _validate_param_targets(
+    netlist_path: str,
+    corner_points: list[CornerPoint],
+    param_file: str | None = None,
+    decks: Sequence[Sequence[tuple[str, str]]] = (),
+) -> None:
+    """Reject a ``corners.params`` name that no top-level ``.param`` declares
+    (issue #3035), before any dispatch.
+
+    ngspice's ``alterparam`` of an unknown name only logs ``parameter ... not
+    found`` and carries on, which would let every corner simulate the
+    nominal value and pass. Lexical, with the same conclusiveness rule as
+    :func:`_classify_declared_targets`: the scan covers the top-level file
+    and its resolved ``.include``/``.lib`` closure, and when any reference
+    cannot be read nothing is reported here -- :func:`_run_corner` still
+    fails the corner if the engine itself rejects the target. A name only
+    declared inside a ``.subckt`` is not a top-level ``.param`` and is
+    reported (subcircuit-local targeting is out of scope)."""
+    targets = sorted({name for point in corner_points for name in point.params})
+    if not targets:
+        return
+    try:
+        with open(netlist_path, encoding="utf-8") as handle:
+            decl = _netlist_declarations(text := handle.read())
+    except (OSError, UnicodeDecodeError):
+        return
+    declared = set(decl.params)
+    if decl.includes or param_file:
+        closure = _included_declarations(netlist_path, text, param_file, decks)
+        if closure is None:
+            return
+        declared |= closure[1]
+    for target in targets:
+        if target not in declared:
+            raise SimError(
+                f"corners.params name {target!r} is not declared by any "
+                "top-level `.param` in the netlist (including every "
+                ".include/.lib it pulls in): ngspice's `alterparam` of an "
+                "unknown name changes nothing, so every corner would "
+                "silently simulate the nominal value. Declare "
+                f"`.param {target}=<default>` at the top level (subcircuit-"
+                "local parameters cannot be targeted)"
+            )

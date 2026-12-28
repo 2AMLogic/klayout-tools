@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from ._yosys_script import yosys_path_token
 from .equiv_errors import EquivError
 from .equiv_flatten import flatten_command
 from .equiv_opaque_interface import PROBE_MODULE, Interface, probe_source
@@ -21,7 +22,10 @@ def dump_paths(work_dir: str, name: str, label: str) -> tuple[str, str]:
 
 def dump_lines(paths: tuple[str, str]) -> list[str]:
     json_path, rtlil_path = paths
-    return [f"write_json {json_path}", f"write_rtlil {rtlil_path}"]
+    return [
+        f"write_json {yosys_path_token(json_path)}",
+        f"write_rtlil {yosys_path_token(rtlil_path)}",
+    ]
 
 
 def inspect_lines(
@@ -40,7 +44,7 @@ def inspect_lines(
         "opt_expr -keepdc t:$meminit*",  # Resolve constant memory init enables.
         "memory_collect",
         "insbuf",  # Include assignments from lowering and flattening.
-        *([f"write_json {original_json}"] if port_map else []),
+        *([f"write_json {yosys_path_token(original_json)}"] if port_map else []),
         *_port_rename_lines(label, side["top"], port_map),
         *dump_lines(paths),
         "design -reset",
@@ -53,14 +57,14 @@ def expose_lines(
     """Expose the selected cells in the exact snapshot the planner inspected."""
     stored_il = dump_paths(work_dir, STORED, label)[1]
     return [
-        f"read_rtlil {rtlil_path}",
+        f"read_rtlil {yosys_path_token(rtlil_path)}",
         f"select -module {top}",
         *[f"select -assert-count 1 c:{name}" for name in names],
         "expose -evert " + " ".join(f"c:{name}" for name in names),
         "select -clear",
         "memory_map",
         "opt_clean",
-        f"write_rtlil {stored_il}",
+        f"write_rtlil {yosys_path_token(stored_il)}",
         "opt -noff",
         *dump_lines(dump_paths(work_dir, OPAQUE_CUT_READY, label)),
         "design -reset",
@@ -81,7 +85,7 @@ def probe_lines(
         lines.extend(
             [
                 *reads[label],
-                f"read_rtlil {source}",
+                f"read_rtlil {yosys_path_token(source)}",
                 f"hierarchy -top {PROBE_MODULE}",
                 *dump_lines(dump_paths(work_dir, name, label)),
                 "design -reset",

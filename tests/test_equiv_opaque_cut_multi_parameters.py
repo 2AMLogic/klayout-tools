@@ -79,25 +79,32 @@ def test_each_instance_elaborates_with_its_own_parameters(tmp_path):
 
 
 @needs_yosys
-def test_a_parameterized_and_a_parameterless_macro_are_cut_in_one_proof(tmp_path):
+@pytest.mark.parametrize("directory", ["plain", "cut dir; #1"])
+def test_a_parameterized_and_a_parameterless_macro_are_cut_in_one_proof(
+    tmp_path, directory
+):
     """Only the parameterized SRAM needs a parameter probe; the ROM beside it
     keeps its declared interface and must not enter the probe module."""
     declarations = _MODED + _ROM_BLACKBOX
     selected = ["u_sram", "u_rom"]
+    cut_dir = tmp_path / directory
+    cut_dir.mkdir()
+    # Yosys embeds the source path in the adder's generated RTLIL name.
+    rtl = _TWO_MODULES.replace("r <= d;", "r <= d + 4'd3;")
+    request = _declared(cut_dir, declarations, rtl, rtl, selected)
 
-    report = equiv.run_equiv(
-        _declared(tmp_path, declarations, _TWO_MODULES, _TWO_MODULES, selected)
-    )
+    report = equiv.run_equiv(request)
 
     assert report["status"] == "equivalent"
     assert report["gold"]["opaque_cut"] == {
         INSTANCES_FIELD: [_entry("u_rom", "rom_256x8", _ROM_PORTS), _entry("u_sram")],
         "assumes_same_macro": True,
     }
+    assert equiv.run_equiv(request, resume=True)["resume"]["resumed_stage"] == 1
 
-    gate = _TWO_MODULES.replace("sram_256x32 u_sram", "sram_256x32 #(.MODE(1)) u_sram")
+    gate = rtl.replace("sram_256x32 u_sram", "sram_256x32 #(.MODE(1)) u_sram")
     with pytest.raises(
         equiv.EquivError,
         match="parameter 'MODE' of 'sram_256x32' is 0 on gold but 1 on gate",
     ):
-        equiv.run_equiv(_declared(tmp_path, declarations, _TWO_MODULES, gate, selected))
+        equiv.run_equiv(_declared(cut_dir, declarations, rtl, gate, selected))

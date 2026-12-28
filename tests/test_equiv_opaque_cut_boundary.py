@@ -301,11 +301,13 @@ def test_port_map_cannot_supply_a_missing_instance(tmp_path, port_map):
 
 
 @needs_yosys
-def test_port_map_still_renames_a_top_level_port(tmp_path):
+@pytest.mark.parametrize("directory", ["plain", "cut dir"])
+def test_port_map_still_renames_a_top_level_port(tmp_path, directory):
+    cut_dir = tmp_path / directory
+    cut_dir.mkdir()
     gate = _SEQ.replace("[3:0] d,", "[3:0] din,").replace("r <= d;", "r <= din;")
-    assert gate.count("din") == 2
     request = _request(
-        tmp_path, gate_rtl=gate, opaque_cut="u_sram", port_map={"din": "d"}
+        cut_dir, gate_rtl=gate, opaque_cut="u_sram", port_map={"din": "d"}
     )
 
     assert equiv.run_equiv(request)["status"] == "equivalent"
