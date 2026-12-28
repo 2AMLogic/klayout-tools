@@ -274,7 +274,7 @@ Guarantees:
   the static exclusion set plus per-report normalization alone — so a
   whole-file diff of canonical views is the *stricter* check. The three
   exceptions are documented below: committed-only provenance, DRC's version
-  boundary, and the `lvs` caveat.
+  boundary, and the `lvs`/`equiv` caveat.
 - **One definition.** `src/klayout_tools/evidence_canonicalize.py` is the
   single place a kind is paired with its exclusion set and canonicalizer,
   and every verb's own `--rerun` assembles its payload through it — so a key
@@ -296,8 +296,9 @@ does not as `not_compared`, not drift — a downstream wrapper may splice in
 canonical view keeps the field on the report that carries it, so the two
 documents differ while `--rerun` reports `match`. In the other direction —
 a leaf the *fresh* report grew and the committed one never had — the same
-two canonical views differ and `--rerun` reports `drifted`; whole-file
-equality cannot express that directionality. Diffing two canonical views
+two canonical views differ and `--rerun` reports `drifted`, except for the
+handful of fields the `lvs`/`equiv` caveat below names; whole-file equality
+cannot express that directionality. Diffing two canonical views
 flags committed-only provenance that `--rerun` tolerates: compare documents
 that both came from `klt evidence canonicalize`, not a hand-edited report.
 
@@ -308,14 +309,16 @@ boundary `klt drc --check … --rerun` drops the flag from the fresh view
 each canonical view keeps its own report's flag, so the two canonical
 documents differ.
 
-**`lvs` caveat.** `klt lvs --check … --rerun` additionally tolerates fields
-the *committed* report never carried (issues #1952/#2692 — e.g. an `options`
-key a newer build added). That tolerance is a property of the *pair* of
-reports and cannot be expressed on one, so the canonical `lvs` view applies
-only the static exclusion set. Consequence: two canonical `lvs` views
-produced by the same build compare exactly, but across a build that added an
-`options` key `--rerun` tolerates the addition and a whole-file diff of two
-canonical views does not.
+**`lvs` and `equiv` caveat.** `klt lvs --check … --rerun` additionally
+tolerates fields the *committed* report never carried (issues #1952/#2692 —
+e.g. an `options` key a newer build added), and so does `klt equiv --check …
+--rerun` for the `coverage` block and `provenance.input.source_hashes` a
+report committed before #11252 lacks. That tolerance is a property of the
+*pair* of reports and cannot be expressed on one, so the canonical `lvs` and
+`equiv` views apply only the static exclusion set. Consequence: two
+canonical views produced by the same build compare exactly, but across a
+build that added such a key `--rerun` tolerates the addition and a
+whole-file diff of two canonical views does not.
 
 Not covered: `klt signoff --check` (one mode, its own two-stage strip) and
 `klt sim` / `klt pex` (no `--rerun` view to mirror).

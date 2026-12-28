@@ -348,7 +348,7 @@ def _run_crosscheck(args: argparse.Namespace) -> dict:
         repeat=args.repeat,
         native_unavailable_reason=native_deck.native_family_error(args),
         native_kwargs={
-            "timeout_s": args.timeout_s,
+            "timeout_s": native_deck.deck_timeout_s(args),
             "deck_vars": deck_vars,
             "native_deck": native,
             "allow_deck_errors": args.allow_deck_errors,
@@ -392,7 +392,7 @@ def _run_klayout_engine(args: argparse.Namespace) -> dict:
         args.file,
         deck_file,
         top=args.top,
-        timeout_s=args.timeout_s,
+        timeout_s=native_deck.deck_timeout_s(args),
         deck_vars=deck_vars,
         native_deck=native,
         pdk_variant=args.pdk,

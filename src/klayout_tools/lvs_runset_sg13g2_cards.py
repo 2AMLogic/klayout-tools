@@ -8,19 +8,20 @@ cards into devices. An ``X`` call to ``npn13G2v`` is therefore read as a call
 to an undefined subcircuit and the device is never compared, and the generic
 ``subckt-call`` conversion writes a MOS call as ``nfet``/``pfet``, which no
 runset class matches. This module writes the plain-element card the reader
-pairs with, in exactly the form the pinned PDKs' own xschem symbols emit for
-LVS (``ihp-sg13g2/libs.tech/xschem/sg13g2_pr/<model>.sym``, ``lvs_format``;
-``sg13cmos5l_pr`` for the sibling runset):
+pairs with, in the form the pinned PDKs' own xschem symbols emit for LVS
+(``ihp-sg13g2/libs.tech/xschem/sg13g2_pr/<model>.sym``, ``lvs_format``;
+``sg13cmos5l_pr`` for the sibling runset), except the three NPNs (#11558):
 
-* ``npn13G2v``: ``Q<n> C B E S npn13G2v le=<El>u we=120n m=<Nx>``
-* ``npn13G2l``: ``Q<n> C B E S npn13G2l le=<El>u we=70n m=<Nx>``
-* ``npn13G2``: ``Q<n> C B E S npn13G2 le=900n we=70n m=<Nx>``
+* ``npn13G2v``: ``Q<n> C B E S npn13G2v le=<El>u we=120n nx=<Nx> m=<m>``
+* ``npn13G2l``: ``Q<n> C B E S npn13G2l le=<El>u we=70n nx=<Nx> m=<m>``
+* ``npn13G2``: ``Q<n> C B E S npn13G2 le=900n we=70n nx=<Nx> m=<m>``
 * ``pnpMPA``: ``Q<n> C B E pnpMPA a=<m^2> p=<m> m=<m>``
 * ``sg13_{lv,hv}_{n,p}mos``: ``M<n> D G S B <model> w= l= ng= m=``
 * ``cap_cmim``: ``C<n> PLUS MINUS cap_cmim w= l= m=``
 * ``rppd``/``rhigh``/``rsil``: ``R<n> A B SUB <model> w= l= m= [b=] [ps=]``
 
 ``El`` is in micrometres, so the symbol's ``El * 1e-6`` is the ``u`` suffix.
+An NPN states ``nx`` and ``m`` as the runset compares them, not ``m=@Nx`` (#11558).
 
 An ideal ``L`` bound through ``reference.ideal_passives`` (issue #11087) is
 written by :func:`inductor_card`, the symbols' ``lvs_format`` for the two
@@ -467,7 +468,6 @@ def native_card(
             if not _PLAIN_NUMBER.fullmatch(micrometres):
                 return None
             le = f"{micrometres}u"
-        multiplicity = params.get("nx", "1")
         return " ".join(
             [
                 f"Q{tokens[0]}",
@@ -475,7 +475,8 @@ def native_card(
                 callee,
                 f"le={le}",
                 f"we={we}",
-                f"m={multiplicity}",
+                f"nx={params.get('nx', '1')}",
+                f"m={params.get('m', '1')}",
             ]
         )
     if key in _MOS and "w" in params and "l" in params:

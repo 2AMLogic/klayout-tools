@@ -126,6 +126,19 @@ def reset_start_options(reset: dict[str, Any], clock_names: Collection[str]) -> 
     return " ".join(options)
 
 
+def with_reset_echo(
+    report: dict[str, Any], reset: dict[str, Any] | None
+) -> dict[str, Any]:
+    """``report`` with the request's ``request.reset`` echoed after
+    ``induction_depth``, or ``report`` itself when the request gave none."""
+    if reset is None:
+        return report
+    items = list(report.items())
+    at = [key for key, _ in items].index("induction_depth") + 1
+    items.insert(at, ("reset", reset))
+    return dict(items)
+
+
 def with_reset_cycles(counterexample: dict[str, Any]) -> dict[str, Any]:
     """``counterexample`` with ``reset_cycles`` (:data:`RESET_CYCLES`) after
     ``first_diverging_cycle``: how many leading cycles of its ``cycles``
