@@ -369,7 +369,13 @@ def run_merge_from_def(
             )
             # Issue #11569: collected before the output-dir lock is released, so
             # `out_path` is still this run's own merge and not a concurrent one's.
-            power = routed_def_power_block(request, routed, cell_library)
+            power = routed_def_power_block(
+                request,
+                routed,
+                cell_library,
+                merged_gds=out_path,
+                hdl_toplevel=hdl_toplevel,
+            )
             power["placed"]["def_path"] = from_def
             def_content_hash = content_hash_required(routed)
             correspondence: dict[str, Any] = {}

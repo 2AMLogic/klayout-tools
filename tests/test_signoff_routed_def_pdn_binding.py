@@ -211,3 +211,42 @@ def test_item_11_accepts_redacted_portable_paths(tmp_path):
     block = envelope["from_def"]
     block["def_path"] = block["gds"]["path"] = {"scope": "external", "path": None}
     assert _item_11(_grade(tmp_path, pdn=envelope))["status"] == "met"
+
+
+@pytest.mark.parametrize("aliased", [False, True], ids=["distinct", "declared-alias"])
+def test_item_11_credits_a_shared_conductor_only_to_declared_aliases(tmp_path, aliased):
+    envelope = deepcopy(FROM_DEF_ENVELOPE)
+    envelope["from_def"]["gds"]["shared_grid_nets"] = [["VGND", "VPWR"]]
+    nets = [
+        {**net, "same_net_as": "VPWR"} if aliased and net["name"] == "VGND" else net
+        for net in ERC_SUPPLY_SPEC["nets"]
+    ]
+
+    spec = {**ERC_SUPPLY_SPEC, "nets": nets}
+    item = _item_11(_grade(tmp_path, pdn=envelope, spec=spec))
+
+    if aliased:
+        assert item["reason"] != "no_pdn", item["detail"]
+    else:
+        assert item["reason"] == "no_pdn"
+        assert item["detail"]["supplies_without_grid"] == ["VPWR", "VGND"]
+        assert item["detail"]["nets_sharing_a_conductor"] == [["VGND", "VPWR"]]
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("shared_grid_nets", None),
+        ("shared_grid_nets", [["VPWR"]]),
+        ("strap_gds_layers", None),
+        ("strap_gds_layers", [{"layer": "met1", "gds_layer": "met1"}]),
+        ("strap_gds_layers", [{"layer": "met1", "gds_layer": "68/20"}]),
+    ],
+)
+def test_item_11_refuses_unusable_grid_facts(tmp_path, field, value):
+    envelope = deepcopy(FROM_DEF_ENVELOPE)
+    envelope["from_def"]["gds"][field] = value
+
+    item = _item_11(_grade(tmp_path, pdn=envelope))
+
+    assert item["reason"] == "def_gds_unverified"

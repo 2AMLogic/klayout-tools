@@ -50,7 +50,7 @@ from .place_and_route_cell_libraries import (
     _audit_filler_masters,
     _audit_tapcell_masters,
 )
-from .place_and_route_def_continuity import strap_connected, via_links
+from .place_and_route_def_continuity import compare_grid, shared_conductors
 from .place_and_route_def_drcfill import (
     _DEF_UNITS_RE,
     _ITEM_SHAPE_RE,
@@ -121,8 +121,24 @@ def _runs(
             yield item.split()[0], box
 
 
+def _placed_masters(merged_gds: str, hdl_toplevel: str) -> Counter[str]:
+    """Instances per master actually placed in the merge of the DEF: an
+    ``UNPLACED`` component record draws none."""
+    layout = _read_layout(merged_gds, "the merged")
+    masters: Counter[str] = Counter()
+    top = layout.cell(hdl_toplevel)
+    for (name, *_), count in _placement_multiset(layout, top, layout.dbu).items():
+        masters[name] += count
+    return masters
+
+
 def routed_def_power_block(
-    request: dict[str, Any], def_path: str, cell_library: str
+    request: dict[str, Any],
+    def_path: str,
+    cell_library: str,
+    *,
+    merged_gds: str,
+    hdl_toplevel: str,
 ) -> dict[str, Any]:
     """The ``power`` block of a ``--from-def`` response: the PDN facts T1
     item 11 grades, **measured** from the routed DEF at ``def_path``.
@@ -139,7 +155,8 @@ def routed_def_power_block(
     ``SPECIALNETS`` and carries a positive-width ``STRIPE`` run and one PDN
     via -- the structure ``pdngen`` leaves; a rail-only DEF (the row-rail
     fallback) is ``False``. ``tapcell_master`` is the library's master only
-    when instances of it are in the DEF, so the native item-11 rule
+    when ``merged_gds``, this run's merge of the DEF, places instances of it
+    (a component record alone is not one), so the native item-11 rule
     (``no_tapcell_master``) reads a measured absence; ``tapless`` is ``True``
     only for a library documented tapless. ``straps[]`` lists the stripe
     layers in the DEF's own order.
@@ -159,6 +176,7 @@ def routed_def_power_block(
         power_net=power_net,
         ground_net=ground_net,
         expect_fillers=True,
+        placed_masters=_placed_masters(merged_gds, hdl_toplevel),
     )
     special_nets = placed["special_nets"] or []
     with open(def_path, encoding="utf-8", errors="surrogateescape") as handle:
@@ -290,9 +308,9 @@ def def_gds_correspondence(
     an array reference counts once per element.
 
     Equal placements do not show equal routing, so the measured grid is also
-    compared (:func:`_compare_grid`): ``matches_def`` needs both.
-    ``top_cell`` is the GDS cell compared, which ``klt signoff`` requires to
-    be the one the cited ERC and LVS reports checked.
+    compared (``compare_grid``): ``matches_def`` needs both. ``top_cell`` is
+    the GDS cell compared, which ``klt signoff`` requires to be the one the
+    cited ERC and LVS reports checked.
     """
     merged = _read_layout(merged_gds, "the merged")
     committed = _read_layout(committed_gds, "the --gds")
@@ -301,13 +319,15 @@ def def_gds_correspondence(
     def_instances = _placement_multiset(merged, merged.cell(hdl_toplevel), tolerance)
     gds_instances = _placement_multiset(committed, committed_top, tolerance)
     missing: set[str] = set()
-    verified = []
+    verified: list[str] = []
+    conductors: dict[str, dict[str, Any]] = {}
+    strap_layers: set[tuple[str, str]] = set()
     nets = {net["name"]: net for net in special_nets}
     for name, layout, cuts, stripes, rails in special:
         net = nets.get(name)
         if net is None:
             continue
-        gaps, has_cut, connected = _compare_grid(
+        grid = compare_grid(
             layout,
             layout.cell(hdl_toplevel),
             merged,
@@ -318,12 +338,16 @@ def def_gds_correspondence(
             stripes,
             rails,
         )
-        missing.update(gaps)
-        if gaps or not stripes or not net["vias"]:
+        missing.update(grid.missing)
+        conductors[name] = grid.conductors
+        strap_layers |= grid.strap_layers
+        if grid.missing or not stripes or not net["vias"]:
             continue
-        if not has_cut:
+        if not grid.has_cut:
             missing.add(f"{name}: via cut")
-        elif not connected:
+        elif not rails:
+            continue  # no FOLLOWPIN rail: the strap reaches no known supply
+        elif not grid.connected:
             missing.add(f"{name}: strap continuity")
         else:
             verified.append(name)
@@ -336,93 +360,16 @@ def def_gds_correspondence(
         and not missing,
         "pdn_missing_layers": sorted(missing),
         "verified_grid_nets": verified,
+        "shared_grid_nets": shared_conductors(conductors, verified),
+        "strap_gds_layers": [
+            {"layer": layer, "gds_layer": gds_layer}
+            for layer, gds_layer in sorted(strap_layers)
+        ],
         "def_instances": sum(def_instances.values()),
         "gds_instances": sum(gds_instances.values()),
         "def_only": _examples(def_instances - gds_instances),
         "gds_only": _examples(gds_instances - def_instances),
     }
-
-
-def _via_geometry(special_top: Any, index: int) -> Any:
-    import klayout.db as kdb
-
-    pads = kdb.Region()
-    for instance in special_top.each_inst():
-        if instance.cell.name.startswith("VIA_"):
-            master = kdb.Region(instance.cell.begin_shapes_rec(index))
-            for transform in instance.cell_inst.each_cplx_trans():
-                pads.insert(master.transformed(transform))
-    return pads
-
-
-def _compare_grid(
-    special: Any,
-    special_top: Any,
-    merged: Any,
-    merged_top: Any,
-    committed: Any,
-    committed_top: Any,
-    cuts: set[str],
-    stripes: dict[str, Any],
-    rails: dict[str, Any],
-) -> tuple[set[str], bool, bool]:
-    """Check routing retained by the merge and require physical evidence
-    of a run outside via pads, a cut on a technology CUT layer, and
-    (``strap_connected``) the two joined on the committed stream.
-    """
-    import klayout.db as kdb
-
-    dbus = (special.dbu, merged.dbu, committed.dbu)
-    dbu = min(dbus)
-    tolerance = max(1, round(max(dbus) / dbu))
-
-    def scaled(region: Any, layout: Any) -> Any:
-        return region.transformed(kdb.ICplxTrans(layout.dbu / dbu))
-
-    def flat(layout: Any, top: Any, info: Any) -> Any:
-        index = layout.find_layer(info.layer, info.datatype)
-        if index is None:
-            return kdb.Region()
-        return scaled(kdb.Region(top.begin_shapes_rec(index)), layout)
-
-    missing = set(stripes)
-    has_cut = False
-    required_grid: dict[str, Any] = {}
-    present_grid: dict[str, Any] = {}
-    strap_runs: dict[str, Any] = {}
-    for index in special.layer_indexes():
-        info = special.get_info(index)
-        layer = info.name.split(".")[0]
-        wires = kdb.Region(special_top.shapes(index))
-        pads = _via_geometry(special_top, index)
-        drawn = wires | pads
-        if not drawn.area():
-            continue
-        required = scaled(drawn, special) & flat(merged, merged_top, info)
-        present = flat(committed, committed_top, info)
-        if required.is_empty() or not (required - present.sized(tolerance)).is_empty():
-            missing.add(f"{info.layer}/{info.datatype}")
-            continue
-        required_grid[layer] = required_grid.get(layer, kdb.Region()) + required
-        present_grid[layer] = present_grid.get(layer, kdb.Region()) + (
-            required & present
-        )
-        if layer in cuts and (scaled(pads, special) & required & present).area():
-            has_cut = True
-        if layer in stripes:
-            run = scaled((stripes[layer] & wires) - pads, special) & required & present
-            if run.area():
-                missing.discard(layer)
-                strap_runs[layer] = strap_runs.get(layer, kdb.Region()) + run
-    connected = strap_connected(
-        required_grid,
-        present_grid,
-        via_links(special, special_top, cuts),
-        cuts,
-        strap_runs,
-        {layer: scaled(region, special) for layer, region in rails.items()},
-    )
-    return missing, has_cut, connected
 
 
 def _top_cell(layout: Any, path: str, hdl_toplevel: str) -> Any:

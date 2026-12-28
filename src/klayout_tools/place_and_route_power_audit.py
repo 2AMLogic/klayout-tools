@@ -408,6 +408,7 @@ def audit_power_delivery(
     expect_fillers: bool,
     blockages: Sequence[tuple[float, float, float, float]] = (),
     cell_lef: str | None = None,
+    placed_masters: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Measure what power delivery the run at ``def_path`` actually placed.
 
@@ -434,6 +435,9 @@ def audit_power_delivery(
     masters; they yield ``tapcells_in_blockage``/``endcaps_in_blockage``
     (:mod:`klayout_tools.place_and_route_blockage_audit`).
 
+    ``placed_masters`` (issue #11569) replaces the ``COMPONENTS`` record
+    counts with instances read from a layout of the same DEF.
+
     Returns the ``power.placed`` response block -- see
     ``docs/cli/place-and-route.md`` for the field contract.
     """
@@ -452,6 +456,8 @@ def audit_power_delivery(
             f"DEF '{os.path.basename(def_path or '')}' has a truncated or "
             "miscounted SPECIALNETS section (its power grid cannot be measured)",
         )
+    if placed_masters is not None:
+        masters = placed_masters
     tapcells = masters.get(tapcell_master, 0) if tapcell_master else 0
     endcaps = masters.get(endcap_master, 0) if endcap_master else 0
     fillers = sum(masters.get(master, 0) for master in filler_masters)

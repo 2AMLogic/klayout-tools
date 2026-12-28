@@ -125,11 +125,11 @@ def _def_text(*, taps: bool = True, rails_only: bool = False) -> str:
         "END NETS\n"
         "SPECIALNETS 2 ;\n"
         "- VPWR\n"
-        "  + ROUTED M1 0 + SHAPE FOLLOWPIN ( 0 1350 ) ( 4000 1350 )\n"
+        "  + ROUTED M1 100 + SHAPE FOLLOWPIN ( 0 1350 ) ( 4000 1350 )\n"
         + strap(1000, 1350)
         + "  + USE POWER ;\n"
         "- VGND\n"
-        "  + ROUTED M1 0 + SHAPE FOLLOWPIN ( 0 4050 ) ( 4000 4050 )\n"
+        "  + ROUTED M1 100 + SHAPE FOLLOWPIN ( 0 4050 ) ( 4000 4050 )\n"
         + strap(3000, 4050)
         + "  + USE GROUND ;\n"
         "END SPECIALNETS\n"
@@ -166,8 +166,8 @@ def _committed_gds(
     straps: bool = True,
 ) -> None:
     """The GDS a standalone flow merged from the DEF, built independently of
-    klt's merge: the same masters, each at its DEF placement, and (``straps``)
-    the DEF's two M2 stripes."""
+    klt's merge: the same masters, each at its DEF placement, the DEF's two M1
+    rails and (``straps``) its two M2 stripes."""
     layout = kdb.Layout()
     layout.dbu = dbu
     for name in (_CELL, _TAP, _FILL):
@@ -182,6 +182,11 @@ def _committed_gds(
                 layout.cell(name).cell_index(),
                 kdb.Trans(rot, mirror, round(x * scale), round(y * scale)),
             )
+        )
+    for y in (1350, 4050):
+        rail = (0, y - 50, 4000, y + 50)
+        top_cell.shapes(layout.layer(*_M1)).insert(
+            kdb.Box(*(round(v * scale) for v in rail))
         )
     for x, y in ((1000, 1350), (3000, 4050)) if straps else ():
         for layer, half in [(_M1, 30), ((21, 0), 25)]:

@@ -32,7 +32,12 @@ from ._digest import normalize_sha256, sha256_file
 from ._jsonnum import is_int
 from ._report_verify import LIST_ITEM
 from .pdk_root_token import host_pdk_roots, is_pdk_root_token, resolve_pdk_root_token
-from .signoff_power_delivery_supply_pairing import _closed_over_tie_groups
+from .signoff_power_delivery_routed_def_grid import (
+    is_name_list,
+    measurement_error,
+    outside_stackup,
+    supply_grid_refusal,
+)
 from .signoff_store_pin import _checkout_root, _companion_candidates
 from .signoff_unmet_reasons import _REASON_NO_PDN, _REASON_STALE_EVIDENCE
 
@@ -167,90 +172,11 @@ def _is_digest(value: Any) -> bool:
     )
 
 
-def _names(value: Any) -> bool:
-    return isinstance(value, list) and all(
-        isinstance(name, str) and name.strip() for name in value
-    )
-
-
-def _valid_net(net: Any) -> bool:
-    return (
-        isinstance(net, dict)
-        and isinstance(net.get("name"), str)
-        and bool(net["name"].strip())
-        and all(
-            is_int(net.get(field)) and net[field] >= 0
-            for field in ("stripe_segments", "vias")
-        )
-    )
-
-
-def _valid_straps(value: Any) -> bool:
-    return isinstance(value, list) and all(
-        isinstance(strap, dict)
-        and isinstance(strap.get("layer"), str)
-        and strap["layer"].strip()
-        for strap in value
-    )
-
-
-def _measurement_error(power: dict[str, Any], gds: dict[str, Any]) -> str | None:
-    """Validate the fields item 11 consumes before it reads any counts."""
-    placed = power.get("placed")
-    if not isinstance(placed, dict):
-        return "power.placed"
-    nets = placed.get("special_nets")
-    if not isinstance(nets, list) or not all(_valid_net(net) for net in nets):
-        return "power.placed.special_nets"
-    if not _names(gds.get("verified_grid_nets")):
-        return "from_def.gds.verified_grid_nets"
-    if not isinstance(power.get("pdn"), bool):
-        return "power.pdn"
-    if power.get("pdn") and (
-        power.get("evidence") != "def" or placed.get("evidence") != "def"
-    ):
-        return "power.placed.evidence"
-    if power.get("pdn") and not _valid_straps(power.get("straps")):
-        return "power.straps"
-    return _tap_error(power, placed)
-
-
-def _tap_error(power: dict[str, Any], placed: dict[str, Any]) -> str | None:
-    if power.get("tapcell_master") is not None and not (
-        isinstance(power["tapcell_master"], str)
-        and power["tapcell_master"].strip()
-        and is_int(placed.get("tapcells"))
-        and placed["tapcells"] > 0
-    ):
-        return "power.placed.tapcells"
-    return None
-
-
 def _unverified(facts: dict[str, Any], field: str) -> tuple[str, dict[str, Any]]:
     return REASON_DEF_GDS_UNVERIFIED, {
         "routed_def": {**facts, "problem": f"invalid or missing {field}"},
         "hint": _UNVERIFIED_HINT,
     }
-
-
-def _supplies_without_grid(
-    power: dict[str, Any], verified: list[str], supply_spec: dict[str, Any]
-) -> tuple[list[str], list[str]]:
-    """``(uncovered, gridded)``: the ERC-declared supplies for which no
-    special net of the measured DEF -- under the supply's own name or one it
-    declares ``same_net_as`` -- carries both a stripe and a via, and the
-    special nets that do."""
-    gridded = {
-        net["name"]
-        for net in power["placed"]["special_nets"]
-        if net["stripe_segments"] > 0 and net["vias"] > 0
-    }.intersection(verified)
-    uncovered = [
-        name
-        for name in supply_spec["supply_nets"]
-        if not _closed_over_tie_groups({name}, supply_spec["same_net_as"]) & gridded
-    ]
-    return uncovered, sorted(gridded)
 
 
 def _artifact_refusal(
@@ -268,7 +194,7 @@ def _artifact_refusal(
         if not _is_digest(facts[field]):
             return _unverified(facts, field)
     for field in ("def_only", "gds_only", "pdn_missing_layers"):
-        if not _names(gds.get(field, [])):
+        if not is_name_list(gds.get(field, [])):
             return _unverified(facts, f"from_def.gds.{field}")
     if not isinstance(gds.get("matches_def"), bool):
         return _unverified(facts, "from_def.gds.matches_def")
@@ -383,19 +309,25 @@ def routed_def_correspondence_refusal(
             "hint": _MISMATCH_HINT,
         }
     power = par["envelope"]["power"]
-    error = _measurement_error(power, gds)
+    error = measurement_error(power, gds)
     if error:
         return _unverified(facts, error)
     if power.get("pdn") is True:
-        uncovered, gridded = _supplies_without_grid(
-            power, gds["verified_grid_nets"], supply_spec
-        )
-        if uncovered:
-            return _REASON_NO_PDN, {
-                "supplies_without_grid": uncovered,
-                "gridded_special_nets": gridded,
-            }
+        detail = supply_grid_refusal(power, gds, supply_spec)
+        if detail is not None:
+            return _REASON_NO_PDN, detail
     return None
+
+
+def stackup_refusal(
+    par: dict[str, Any], strap_layers: list[str], stackup: set[str]
+) -> dict[str, Any] | None:
+    """:func:`~klayout_tools.signoff_power_delivery_routed_def_grid.outside_stackup`
+    for item 11's P&R part; a native one names no drawn layers. Call it only
+    after :func:`routed_def_correspondence_refusal` validated the part."""
+    from_def = _from_def_block(par["envelope"])
+    drawn = [] if from_def is None else _gds_block(from_def)["strap_gds_layers"]
+    return outside_stackup(strap_layers, drawn, stackup)
 
 
 def _artifact_candidates(value: Any, spec: dict[str, Any]) -> list[str]:

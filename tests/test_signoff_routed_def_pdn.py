@@ -74,6 +74,11 @@ FROM_DEF_ENVELOPE = {
             "top_cell": "gcd",
             "matches_def": True,
             "verified_grid_nets": ["VPWR", "VGND"],
+            "shared_grid_nets": [],
+            "strap_gds_layers": [
+                {"layer": "met1", "gds_layer": "68/20"},
+                {"layer": "met4", "gds_layer": "71/20"},
+            ],
             "def_instances": 42,
             "gds_instances": 42,
             "def_only": [],

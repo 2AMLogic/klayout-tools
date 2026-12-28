@@ -1720,6 +1720,7 @@
         "klayout_tools.signoff_power_delivery_substrate",
         "klayout_tools.signoff_power_delivery_supply_pairing",
         "klayout_tools.signoff_power_delivery_routed_def",
+        "klayout_tools.signoff_power_delivery_routed_def_grid",
         "klayout_tools.signoff_power_delivery_tie_coverage",
         "klayout_tools.signoff_publish",
         "klayout_tools.signoff_records",

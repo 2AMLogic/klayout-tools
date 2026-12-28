@@ -707,7 +707,8 @@ def _pdn_branch_reason(
     ``power.tapcell_master`` named, or ``power.tapless: true`` for a library
     documented tapless (:data:`_REASON_NO_TAPCELL_MASTER`); every
     ``power.straps[].layer`` it reports must be covered by the ERC spec's own
-    stackup (:data:`_REASON_SUPPLY_SPEC_INCOMPLETE` -- an ERC run that never
+    stackup, a ``--from-def`` part's by drawn GDS layer too
+    (:data:`_REASON_SUPPLY_SPEC_INCOMPLETE` -- an ERC run that never
     looked at the layers the supply is routed on says nothing about the grid
     this response built); and the LVS half tightens: with a PDN in play the
     same report's ``power_connectivity.status`` must be ``"match"``, and
@@ -730,11 +731,10 @@ def _pdn_branch_reason(
         return _REASON_NO_PDN, {}
     if not power.get("tapcell_master") and power.get("tapless") is not True:
         return _REASON_NO_TAPCELL_MASTER, {}
-    strap_layers = _strap_layers(par["envelope"])
-    if not strap_layers or any(
-        layer not in supply_spec["stackup"] for layer in strap_layers
-    ):
-        return _REASON_SUPPLY_SPEC_INCOMPLETE, {}
+    layers, stackup = _strap_layers(par["envelope"]), supply_spec["stackup"]
+    outside = _routed_def.stackup_refusal(par, layers, stackup)
+    if outside is not None:
+        return _REASON_SUPPLY_SPEC_INCOMPLETE, outside
     power_connectivity = lvs["envelope"].get("power_connectivity") or {}
     if power_connectivity.get("status") != "match":
         return _REASON_LVS_SUPPLY_UNPROVEN, {}

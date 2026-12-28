@@ -1164,12 +1164,16 @@ same vocabulary as `power.placed.evidence`):
   via. A one-point via attachment, repeated points or a rail-only DEF
   leaves `pdn` false when a supply has no other strap. Item 11 renders
   `no_pdn`.
-- `tapcell_master` is the library's master only when instances of it are in
-  the DEF, so a tap-less DEF on a tapped library names none and item 11
+- `tapcell_master` is the library's master only when the merge of the DEF
+  places instances of it (an `UNPLACED` component record places none, and
+  `placed.tapcells`/`endcaps`/`fillers` count the same instances), so a
+  tap-less DEF on a tapped library names none and item 11
   renders `no_tapcell_master`; `tapless` is `true` only for a library
   documented tapless (`sg13g2_stdcell`, or `library.tapcell: null`).
 - `straps[]` lists the stripe layers, in the DEF's own order; item 11
-  requires each to be in the cited ERC spec's stackup.
+  requires each to be in the cited ERC spec's stackup, both by name and by the
+  GDS layer/datatype the strap is drawn on
+  (`from_def.gds.strap_gds_layers`).
 - `power.placed` is the audit block every native run reports
   ("Measured power delivery" below). Its wiring statement counts can include
   via attachments. The `pdn` and `straps` fields use the actual runs.
@@ -1197,11 +1201,18 @@ syntax such as `NEW M2 100 + SHAPE STRIPE ( 200 2600 ) V1`.
 `verified_grid_nets` lists the special nets with a drawn strap extending
 beyond the via pads and a drawn via cut on a technology LEF `CUT` layer
 in the committed stream, **joined to each other**: the strap must reach another
-conductor layer through the net's vias (its `FOLLOWPIN` rails, where it draws
-any), and the committed stream must not split any connected piece of the DEF's
-grid. Continuity is not sized by the dbu tolerance, so a one-dbu gap separates.
+conductor layer and its `FOLLOWPIN` rails through the net's vias, and the
+committed stream must not split any connected piece of the DEF's grid. The
+`+ SHAPE FOLLOWPIN` rails are how the DEF says where the cells' supply pins
+are, so a net that annotates none (or only zero-width ones) is not listed. Continuity is not sized by the dbu tolerance, so a one-dbu gap separates.
 A net that fails is listed in `pdn_missing_layers` as
-`"<net>: strap continuity"`. `matches_def` is `true` only when
+`"<net>: strap continuity"`.
+
+`shared_grid_nets` lists each pair of special nets, at least one of them
+verified, whose routing touches on a conductor layer. `strap_gds_layers` lists
+the `{"layer", "gds_layer"}` of every strap run found.
+
+`matches_def` is `true` only when
 the placement multisets agree, neither is empty, and `pdn_missing_layers` is
 empty. Signal routing is **not** compared. The limits follow — a committed
 GDS that was flattened, that renamed its cells, or that was merged from a
@@ -1218,8 +1229,9 @@ unrelated GDS, or a `--from-def` run without `--gds` each refuse the item
 (`def_gds_mismatch` / `def_gds_unverified`), with the cause under
 `detail.routed_def`. Every supply the ERC spec declares must also have a
 measured grid in `verified_grid_nets`, under its own name or a
-`same_net_as` alias (`no_pdn`). Regenerate older reports that lack this
-field with `--from-def --gds`. The DEF and the committed GDS are re-read at
+`same_net_as` alias (`no_pdn`). Two nets in `shared_grid_nets` that are not
+declared aliases are one conductor, so neither is credited. Regenerate older
+reports that lack these fields with `--from-def --gds`. The DEF and the committed GDS are re-read at
 grading time, and one that no longer hashes to its recorded value is
 `stale_evidence`; one that cannot be read keeps the grade, as an unreadable
 layout does for a `drc` citation. `portable_paths` responses are resolved
