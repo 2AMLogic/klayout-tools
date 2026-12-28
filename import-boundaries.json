@@ -1279,6 +1279,7 @@
         "klayout_tools.place_and_route_power_supplies",
         "klayout_tools.place_and_route_reports",
         "klayout_tools.place_and_route_completeness",
+        "klayout_tools.place_and_route_progress",
         "klayout_tools.place_and_route_eco",
         "klayout_tools.place_and_route_eco_edits",
         "klayout_tools.place_and_route_eco_report",
