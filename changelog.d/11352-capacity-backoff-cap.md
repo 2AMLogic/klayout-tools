@@ -21,6 +21,9 @@
   holding a counted reservation while the fleet decides (issue #11274), so a
   low cap asks the fleet more often on behalf of other clients; a value
   outside `[30, 600]`, a `bool` or a non-number is refused before any S3
-  write, and the dry run refuses it the same way. Like `capacity_wait_s` the
-  field is left out of the shard map's `request_sha256`. See `docs/cli/sim.md`,
+  write, and the dry run refuses it the same way. The field is
+  part of `request_sha256`, so keep it unchanged between a submit and its
+  `--attach` or `--resume`; a shard map submitted with only
+  `--wait-for-capacity` now also attaches with a request file that has no
+  `batch` block. See `docs/cli/sim.md`,
   "Capacity refusal and `batch_no_capacity`".

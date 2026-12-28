@@ -118,7 +118,7 @@ def _legacy_digests(request: dict[str, Any]) -> set[str]:
 
 def _accepted_digests(receipt: dict[str, Any], request: dict[str, Any]) -> set[str]:
     """The ``request_sha256`` values that identify ``request`` in ``receipt``."""
-    accepted = sim_batch_shards.accepted_request_digests(request)
+    accepted = {sim_batch_receipt.receipt_request_sha256(request)}
     if "netlist_sha256" not in receipt:
         accepted.update(_legacy_digests(request))
     return accepted
@@ -133,11 +133,7 @@ def runs_units_of(receipt: dict[str, Any], request: dict[str, Any]) -> bool:
     host setting both with the current batch policy and with grouping omitted.
     A cap replaced in the request file cannot in general be reconstructed."""
     if "units_request_sha256" in receipt:
-        units = _without_grouping(request, _JOB_GROUPING_FIELDS)
-        digest = receipt["units_request_sha256"]
-        return isinstance(
-            digest, str
-        ) and digest in sim_batch_shards.accepted_request_digests(units)
+        return receipt["units_request_sha256"] == units_request_sha256(request)
     digest = receipt.get("request_sha256")
     if not isinstance(digest, str):
         return False
@@ -149,9 +145,9 @@ def runs_units_of(receipt: dict[str, Any], request: dict[str, Any]) -> bool:
             **original,
             "remote": {**(original.get("remote") or {}), "hosts": 1},
         }
-        if any(
-            digest in sim_batch_shards.accepted_request_digests(candidate)
-            for candidate in (original, one_host)
+        if digest in (
+            sim_batch_shards.receipt_request_sha256(original),
+            sim_batch_shards.receipt_request_sha256(one_host),
         ):
             return True
     return False

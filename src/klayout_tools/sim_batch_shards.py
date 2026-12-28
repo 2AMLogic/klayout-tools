@@ -21,10 +21,12 @@ from .sim_batch_launch_seen import observed_state, record_observed_launch
 from .sim_batch_shard_fingerprint import mismatch_error
 from .sim_errors import SimError
 
-# Submission settings do not affect shard results (#4878). Before #11352,
-# writers still hashed the backoff cap as an unknown request field.
-_PRE_CAP_FIELDS = ("capacity_wait_s", "max_concurrent_jobs")
-_SUBMISSION_ONLY_BATCH_FIELDS = (*_PRE_CAP_FIELDS, "capacity_backoff_cap_s")
+#: ``request.batch`` fields that steer submission only (how long to wait for
+#: spot capacity, how many jobs to keep in flight) and never change what a
+#: shard computes. They are left out of :func:`request_sha256` so a sharded
+#: ``--submit-only --wait-for-capacity`` can be collected by an
+#: ``--attach <map>`` that (by design) cannot repeat that flag (issue #4878).
+_SUBMISSION_ONLY_BATCH_FIELDS = ("capacity_wait_s", "max_concurrent_jobs")
 
 
 ShardFingerprint = str | Callable[[], str]
@@ -41,18 +43,23 @@ def _canonical_sha256(document: Any) -> str:
 
 
 def legacy_request_sha256(request: dict[str, Any]) -> str:
-    """Whole-request digest used by maps before #4878."""
+    """The digest of the whole request document, as maps written before
+    issue #4878 recorded it; ``--attach`` still accepts it."""
     return _canonical_sha256(request)
 
 
 def request_sha256(request: dict[str, Any]) -> str:
-    """Shard map digest excluding submission-only batch fields (#4878)."""
+    """Digest of the request document (canonical JSON), so a caller can tie a
+    later status read back to the request it submitted. Submission-only
+    ``batch`` fields (:data:`_SUBMISSION_ONLY_BATCH_FIELDS`) are excluded."""
     return _canonical_sha256(without_submission_only(request))
 
 
 def receipt_request_sha256(request: dict[str, Any]) -> str:
-    """Single-job receipts also omit an empty batch block so a request
-    with only ``--wait-for-capacity`` matches the original file (#5194)."""
+    """:func:`request_sha256` that also drops a ``batch`` block the exclusion
+    emptied, so a request that never had one (``--wait-for-capacity`` folds
+    ``batch.capacity_wait_s`` in) hashes the same as the original file
+    (issue #5194). Used by single-job corner receipts."""
     return _canonical_sha256(without_submission_only(request, drop_empty=True))
 
 
@@ -133,17 +140,18 @@ def prepare_unsharded_checkpoint(
 
 
 def without_submission_only(
-    request: dict[str, Any],
-    *,
-    drop_empty: bool = False,
-    fields: tuple[str, ...] | None = None,
+    request: dict[str, Any], *, drop_empty: bool = False
 ) -> dict[str, Any]:
     """The request fields used to identify and collect an already submitted job."""
     batch = request.get("batch")
-    if not isinstance(batch, dict):
+    if drop_empty and batch == {}:
+        return {k: v for k, v in request.items() if k != "batch"}
+    if not (
+        isinstance(batch, dict)
+        and any(k in batch for k in _SUBMISSION_ONLY_BATCH_FIELDS)
+    ):
         return request
-    excluded = fields if fields is not None else _SUBMISSION_ONLY_BATCH_FIELDS
-    kept = {k: v for k, v in batch.items() if k not in excluded}
+    kept = {k: v for k, v in batch.items() if k not in _SUBMISSION_ONLY_BATCH_FIELDS}
     if drop_empty and not kept:
         return {k: v for k, v in request.items() if k != "batch"}
     return {**request, "batch": kept}
@@ -195,25 +203,14 @@ def shard_map_request_fields(request: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def accepted_request_digests(request: dict[str, Any]) -> set[str]:
-    """Read both digest formats. Only the pre-#11352 writer hashed the cap."""
-    accepted = {receipt_request_sha256(request)}
-    batch = request.get("batch")
-    if isinstance(batch, dict) and "capacity_backoff_cap_s" in batch:
-        accepted.add(
-            _canonical_sha256(without_submission_only(request, fields=_PRE_CAP_FIELDS))
-        )
-    return accepted
-
-
 def matches_shard_digest(recorded: object, request: dict[str, Any]) -> bool:
-    """Maps also accept an empty batch block and legacy full-request digests."""
-    if not isinstance(recorded, str):
-        return False
-    return (
-        recorded in accepted_request_digests(request)
-        or recorded == request_sha256({"batch": {}, **request})
-        or recorded == legacy_request_sha256(request)
+    """Whether a map's ``recorded`` digest names ``request``. A request with no
+    ``batch`` block also matches one the submission-only exclusion emptied (a
+    ``--wait-for-capacity`` submit), and pre-#4878 whole-request digests match."""
+    return recorded in (
+        receipt_request_sha256(request),
+        request_sha256({"batch": {}, **request}),
+        legacy_request_sha256(request),
     )
 
 
@@ -279,7 +276,13 @@ def shard_scoped_points(resolved: Any, attach_job_id: str | None) -> list[Any]:
 
 
 def check_shard_map_filename(manifest_path: str) -> None:
-    """Check the fixed basename before either attach path opens the map (#8503)."""
+    """Refuse a shard map whose basename is not the fixed
+    :data:`sim_batch.BATCH_SHARDS_FILENAME` (issue #8503). The one definition
+    of the check and its message for both ``--attach`` handlers (the corner
+    grid's :func:`attach_batch_shards` and the deck list's
+    ``_load_shard_map``); it runs before the file is opened, so a caller who
+    archived a map under another name is told about the filename rather than
+    sent to look at the request digest."""
     basename = os.path.basename(manifest_path)
     if basename != sim_batch.BATCH_SHARDS_FILENAME:
         directory = os.path.dirname(os.path.abspath(manifest_path))

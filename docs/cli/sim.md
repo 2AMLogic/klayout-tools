@@ -3328,9 +3328,11 @@ made. Things worth knowing:
   roughly 40 launches where the default makes about 8, and a 30 s cap
   roughly 80. Leave it unset unless launches are being overtaken, and raise
   it once they are not. The setting is a request field only (no flag, no
-  environment variable), and like `capacity_wait_s` it is left out of the
-  shard map's `request_sha256`, so a submit and its `--attach` need not
-  repeat it.
+  environment variable). Unlike `capacity_wait_s`, it is part of
+  `request_sha256`, as every `batch` setting without a flag is: keep it
+  unchanged between a submit and its `--attach` or `--resume`. A client that
+  predates the field hashed it the same way, so work submitted with it in the
+  request file is still recovered after an upgrade.
 - **The budget is per `launch` call for a single job, and per shard or per
   run for a sharded one** ([#4018](https://github.com/2AMLogic/klayout-tools/issues/4018),
   [#8558](https://github.com/2AMLogic/klayout-tools/issues/8558)). Which one
@@ -3430,10 +3432,9 @@ made. Things worth knowing:
   coexists with `--capacity-retries`. It applies to deck-list requests too. On expiry the run fails with the existing `batch_no_capacity` /
   `batch_concurrency_cap` code. `--submit-only`'s reported `request_sha256`
   covers the request with every override folded in **except** the
-  submission-only `batch.capacity_wait_s`, `batch.capacity_backoff_cap_s` and
-  `batch.max_concurrent_jobs` (they never change what a shard computes), so a
-  shard map submitted with `--wait-for-capacity` still attaches without
-  repeating it.
+  submission-only `batch.capacity_wait_s` and `batch.max_concurrent_jobs`
+  (they never change what a shard computes), so a shard map submitted with
+  `--wait-for-capacity` still attaches without repeating it.
 - **`$KLT_BATCH_CAPACITY_WAIT_S`** ([#9930](https://github.com/2AMLogic/klayout-tools/issues/9930))
   is the environment-wide default for the budget: a block harness that
   drives `klt sim` from many repositories sets it once per environment

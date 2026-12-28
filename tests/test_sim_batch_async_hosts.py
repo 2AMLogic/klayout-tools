@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 
 import pytest
@@ -11,7 +12,6 @@ from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_async as sba
 from klayout_tools import sim_batch_shards as sbs
-from klayout_tools.sim_batch_resume_receipt import runs_units_of
 from klayout_tools.sim_checkpoint_file import INIT_KEYED
 from test_sim_batch import (
     _batch_request,
@@ -53,7 +53,7 @@ def test_submit_only_client_hosts_shards_the_submit(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("legacy_map", [False, True], ids=["current", "legacy"])
-def test_attach_collects_both_shards_after_omitting_cap_only_batch(
+def test_attach_collects_both_shards_after_omitting_wait_only_batch(
     tmp_path, monkeypatch, legacy_map
 ):
     runner, sizes = _split_runner(monkeypatch)
@@ -64,9 +64,7 @@ def test_attach_collects_both_shards_after_omitting_cap_only_batch(
     monkeypatch.setenv(sb.PROVISION_SCRIPT_ENV, fleet["provision_script_path"])
     monkeypatch.setenv("KLT_BATCH_JOB_BUCKET", fleet["bucket"])
     _write_body(tmp_path)
-    path = _write_request(
-        tmp_path, {**request, "batch": {"capacity_backoff_cap_s": 60}}
-    )
+    path = _write_request(tmp_path, {**request, "batch": {"capacity_wait_s": 600}})
     artifacts = str(tmp_path / "out")
     submitted = sim.run_sim(str(path), artifacts_dir=artifacts, submit_only=True)
     assert sizes == [1, 1]
@@ -93,6 +91,9 @@ def test_attach_collects_both_shards_after_omitting_cap_only_batch(
 
 @pytest.mark.parametrize("hosts", [1, 2])
 def test_attach_after_upgrade_with_unchanged_request(tmp_path, monkeypatch, hosts):
+    """A client before #11352 accepted the cap as an unknown key and hashed it.
+    Every reader of a recorded digest compares against what this client
+    computes, so the two must be the same value (issue #11352)."""
     if hosts == 1:
         runner = _FakeRunner()
         _install_fake_batch_transport(monkeypatch, runner=runner)
@@ -107,30 +108,21 @@ def test_attach_after_upgrade_with_unchanged_request(tmp_path, monkeypatch, host
     _write_body(tmp_path)
     path = _write_request(tmp_path, request)
     artifacts = str(tmp_path / "out")
+    submitted = sim.run_sim(str(path), artifacts_dir=artifacts, submit_only=True)
 
-    # Reproduce the pre-#11352 writer, which treated the cap as an unknown key.
-    with monkeypatch.context() as writer:
-        writer.setattr(
-            sbs,
-            "_SUBMISSION_ONLY_BATCH_FIELDS",
-            ("capacity_wait_s", "max_concurrent_jobs"),
-        )
-        submitted = sim.run_sim(str(path), artifacts_dir=artifacts, submit_only=True)
-    assert submitted["request_sha256"] != sbs.request_sha256(request)
-    if hosts == 1:
-        target = submitted["job_id"]
-        receipt = json.loads((tmp_path / "out" / sb.BATCH_RECEIPT_FILENAME).read_text())
-        assert runs_units_of(receipt, request)
-    else:
-        target = submitted["manifest_path"]
+    # The earlier writer's digest, spelled out: only the wait left out.
+    batch = {k: v for k, v in request["batch"].items() if k != "capacity_wait_s"}
+    earlier = json.dumps(
+        {**request, "batch": batch}, sort_keys=True, separators=(",", ":")
+    )
+    assert submitted["request_sha256"] == hashlib.sha256(earlier.encode()).hexdigest()
+    target = submitted["job_id" if hosts == 1 else "manifest_path"]
     runner.calls.clear()
     report = sim.run_sim(str(path), artifacts_dir=artifacts, attach_job_id=target)
     assert [corner["status"] for corner in report["corners"]] == ["pass", "pass"]
     assert not runner.argvs_matching("launch")
 
     changed = {**request, "analysis": {"kind": "tran", "args": "1n 2u"}}
-    if hosts == 1:
-        assert not runs_units_of(receipt, changed)
     _write_request(tmp_path, changed)
     with pytest.raises(sim.SimError) as error:
         sim.run_sim(str(path), artifacts_dir=artifacts, attach_job_id=target)
