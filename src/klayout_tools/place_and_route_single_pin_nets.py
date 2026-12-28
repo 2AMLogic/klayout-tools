@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
 from ._region_limits import BOOLEAN_COORD_MAX, BOOLEAN_COORD_MIN
@@ -25,20 +25,45 @@ from .lef_header import read_lef_macro_pin_ports
 _DEF_INSTANCE_NAME_PROPERTY_ID = 1
 
 
-def _box_is_inside_drawn_geometry(
-    kdb: Any, top_cell: Any, layer_index: int, box: Any
-) -> bool:
-    """Whether ``box`` lies entirely within geometry already drawn on
-    ``layer_index`` somewhere under ``top_cell`` (recursively, i.e. including
-    a placed standard cell's own shapes).
+class _AcceptedMarkers:
+    """Keep every net's stamp in DEF order and index its box for coverage."""
 
-    Region-based rather than a per-shape point test so paths, polygons and
-    boxes are all handled identically, and so a box straddling two abutting
-    shapes still counts as covered. Bounded to the shapes actually touching
-    ``box`` (a tiny marker square), so this is a cheap region query, not a
-    full-layer flatten.
+    def __init__(self, coarsen_grid: int | None) -> None:
+        self.coarsen_grid = coarsen_grid
+        self.stamps: list[tuple[int, Any, str]] = []
+        self._boxes: dict[tuple[int, int, int], Any] = {}
+
+    def add(self, layer_index: int, box: Any, net_name: str) -> None:
+        self.stamps.append((layer_index, box, net_name))
+        self._boxes[layer_index, box.left, box.bottom] = box
+
+    def touching(self, layer_index: int, box: Any) -> Iterator[Any]:
+        # All markers in a pass have the same side. An earlier square can
+        # touch this one only if its origin is within one side in both axes.
+        # Check 5 x 5 integer origins for native markers or 3 x 3 grid
+        # origins for coarsened ones, regardless of the coarsening factor.
+        side = box.width()
+        step = self.coarsen_grid or 1
+        for x in range(box.left - side, box.right + 1, step):
+            for y in range(box.bottom - side, box.top + 1, step):
+                previous = self._boxes.get((layer_index, x, y))
+                if previous is not None:
+                    yield previous
+
+
+def _box_is_inside_drawn_geometry(
+    kdb: Any, top_cell: Any, layer_index: int, box: Any, accepted: _AcceptedMarkers
+) -> bool:
+    """Test coverage by same-layer conductor and earlier accepted markers.
+
+    The recursive query includes placed cells. Region subtraction handles
+    paths, polygons and boxes, including a marker spanning abutting shapes.
     """
     covering = kdb.Region(top_cell.begin_shapes_rec_touching(layer_index, box))
+    # Integer rounding at a diagonal conductor edge can make even an
+    # edge-touching marker change the result of this subtraction.
+    for earlier_box in accepted.touching(layer_index, box):
+        covering.insert(earlier_box)
     return (kdb.Region(box) - covering).is_empty()
 
 
@@ -99,20 +124,17 @@ def _lef_pin_ports(
     return pin_ports
 
 
-def _stamp_pin(
+def _covered_marker(
     kdb: Any,
     layout: Any,
     top_cell: Any,
-    net_name: str,
-    property_id: int,
     trans: Any,
     ports: Iterable[dict[str, Any]],
     lef_to_gds: dict[str, tuple[int, int]],
     *,
-    coarsen_grid: int | None = None,
-) -> bool:
-    """Stamp the first port with drawn conductor covering a marker box at
-    its centre."""
+    accepted: _AcceptedMarkers,
+) -> tuple[int, Any] | None:
+    """Find the first covered marker box and its port layer in LEF order."""
     dbu = layout.dbu
     for port in ports:
         gds_layer = lef_to_gds.get(port["layer"])
@@ -125,13 +147,12 @@ def _stamp_pin(
         point = trans * kdb.Point(
             round((x0 + x1) / 2 / dbu), round((y0 + y1) / 2 / dbu)
         )
-        for marker in _marker_boxes(kdb, point, coarsen_grid):
-            if not _box_is_inside_drawn_geometry(kdb, top_cell, layer_index, marker):
-                continue
-            shape = top_cell.shapes(layer_index).insert(marker)
-            shape.set_property(property_id, net_name)
-            return True
-    return False
+        for marker in _marker_boxes(kdb, point, accepted.coarsen_grid):
+            if _box_is_inside_drawn_geometry(
+                kdb, top_cell, layer_index, marker, accepted
+            ):
+                return layer_index, marker
+    return None
 
 
 def stamp_single_pin_def_net_names(
@@ -163,8 +184,9 @@ def stamp_single_pin_def_net_names(
     the port layer covers the entire marker. For a coarser stream, try
     one-output-dbu squares at the pin centre on ``coarsen_grid`` (expressed
     in source dbu). Otherwise prefer the even-edged 2 dbu box (issue #9197)
-    and fall back to the centred box. Coverage preserves the original
-    polygons and connectivity.
+    and fall back to the centred box. Coverage includes previously accepted
+    markers on the port layer. Deferring top-cell writes until after the
+    last lookup keeps KLayout's shape index valid throughout (issue #11673).
 
     Returns ``{"single_pin_markers": <int>, "unresolved_single_pin_nets":
     [<net name>, ...]}``. A net lands in ``unresolved_single_pin_nets`` when
@@ -203,25 +225,30 @@ def stamp_single_pin_def_net_names(
     pin_ports = _lef_pin_ports(lef_paths)
     lef_to_gds = net_layers()
     unresolved: list[str] = []
+    accepted = _AcceptedMarkers(coarsen_grid)
     for net_name, (component, pin_name) in pending.items():
         placement = placements.get(component)
         if placement is not None:
             macro, trans = placement
             ports = pin_ports.get(macro, {}).get(pin_name, [])
-            if _stamp_pin(
+            marker = _covered_marker(
                 kdb,
                 layout,
                 top_cell,
-                net_name,
-                DEF_NET_NAME_PROPERTY_ID,
                 trans,
                 ports,
                 lef_to_gds,
-                coarsen_grid=coarsen_grid,
-            ):
-                report["single_pin_markers"] += 1
+                accepted=accepted,
+            )
+            if marker is not None:
+                accepted.add(*marker, net_name)
                 continue
         unresolved.append(net_name)
 
+    for layer_index, marker, net_name in accepted.stamps:
+        shape = top_cell.shapes(layer_index).insert(marker)
+        shape.set_property(DEF_NET_NAME_PROPERTY_ID, net_name)
+
+    report["single_pin_markers"] = len(accepted.stamps)
     report["unresolved_single_pin_nets"] = sorted(unresolved)
     return report

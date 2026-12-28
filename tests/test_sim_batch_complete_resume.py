@@ -12,7 +12,7 @@ import json
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim, sim_batch_complete, sim_set
+from klayout_tools import sim, sim_batch_complete, sim_batch_shards, sim_set
 from klayout_tools import sim_batch as sb
 from klayout_tools.sim import SimError
 from test_sim_batch import (
@@ -189,6 +189,23 @@ def test_completed_run_is_rereported_under_a_batch_host_default(
     assert second["environment"]["resume"]["resumed_corners"] == 30
     assert _seeds(second) == _seeds(first)
     assert "reused all 30 unit(s) of a completed run" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("first_resume", [False, True], ids=["fresh", "resumable"])
+def test_a_run_with_nothing_retained_names_its_own_request(
+    tmp_path, monkeypatch, first_resume
+):
+    """The record names the request that produced every corner (issue #11034):
+    a sharded run with no earlier map or checkpoint to reuse vouches for its
+    own request, whether or not it was invoked with ``--resume``. Only a
+    retained blocking map's reused corners leave the digest out."""
+    _, path, artifacts, _ = _complete_run(tmp_path, monkeypatch, resume=first_resume)
+
+    record = json.loads((artifacts / sim_batch_complete.COMPLETE_FILENAME).read_text())
+
+    with open(path) as handle:
+        request = json.load(handle)
+    assert record["request_sha256"] == sim_batch_shards.resume_request_sha256(request)
 
 
 def test_changed_seed_is_refused_before_any_submit(tmp_path, monkeypatch):

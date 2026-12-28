@@ -372,12 +372,16 @@ def collected_failure(
     points: list[CornerPoint],
     measurements_spec: list[dict[str, Any]],
     status: dict[str, Any],
+    *,
+    attach_dir: str | None = None,
 ) -> list[dict[str, Any]] | None:
     """Judge a downloaded report against the units it has to cover.
 
     ``None`` when it can be used. A worker's klt error envelope becomes the
     requested corners' failed rows, keeping its diagnosis. Unusable unit
-    coverage or an unrecognized shape raises ``batch_report_invalid``."""
+    coverage or an unrecognized shape raises ``batch_report_invalid``. For
+    an attached job with unusable coverage, include any shard-map hint (#11581).
+    """
     if not points and (not direct_attach() or report.get("corners") == []):
         return None
     kind, error = classify_collected_report(report)
@@ -395,7 +399,11 @@ def collected_failure(
         scope_problem = report_scope_problem(job_id, report["corners"], points)
         if scope_problem is None:
             return None
-        problem = scope_problem
+        # Deferred: sim_batch_shards imports sim_batch, which imports this one.
+        from .sim_batch_shards import unlisted_shard_hint
+
+        hint = unlisted_shard_hint(attach_dir, job_id) if attach_dir else None
+        problem = scope_problem + (hint or "")
     raise BatchError(
         f"collected {BATCH_REPORT_FILENAME} {problem}", code=BATCH_REPORT_INVALID_CODE
     )
