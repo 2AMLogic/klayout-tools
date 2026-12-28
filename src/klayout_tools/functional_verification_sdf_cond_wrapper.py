@@ -49,7 +49,10 @@ import re
 from typing import Any, NamedTuple
 
 from ._artifact_envelope import RepoRoot, hashed_output_envelope
-from .functional_verification_base import FunctionalVerificationError
+from .functional_verification_base import (
+    FunctionalVerificationError,
+    _specify_paths_disabled,
+)
 from .functional_verification_hdl_units import _non_system_verilog_generation
 from .functional_verification_sdf import (
     _SDF_CELLTYPE_RE,
@@ -140,11 +143,21 @@ def _carry_cond_paths(
 # -- applying ----------------------------------------------------------------
 
 
-def _wrapper_language_refusal(build_args: list[str]) -> str | None:
+def _wrapper_build_refusal(build_args: list[str]) -> str | None:
+    """Why a compile with ``build_args`` cannot carry a wrapper's delays, or
+    ``None`` when it can."""
     try:
         generation = _non_system_verilog_generation(build_args)
     except FunctionalVerificationError as exc:
         return str(exc)
+    if _specify_paths_disabled(build_args):
+        # The SDF entries leave the annotation copy, so nothing would fail:
+        # the run would report them carried and apply none of them.
+        return (
+            "options.build_args selects -gno-specify. The conditional-path "
+            "wrapper carries its delays in specify paths, which that switch "
+            "compiles out"
+        )
     if generation is None:
         return None
     return (
@@ -185,13 +198,14 @@ def _apply_sdf_cond_wrapper(
     # The DUT itself may be instantiated by a bench (once) or by nobody (it
     # is the root); a scoped submodule, by its parent once.
     allowed = {2 if nested or scope != top else 1}
-    ready = _wrapper_language_refusal(build_args) or _scope(
+    ready = _wrapper_build_refusal(build_args) or _scope(
         [raw for _, _, raw in pairs], scope, allowed, build_args
     )
     unit = _sdf_timescale(_sdf_syntax(text))
     models: dict[str, _Model] = {}
     plans: list[tuple[_Plan, tuple[int, int, int]]] = []
     uncovered: list[dict[str, str]] = []
+    seen: set[tuple[str, str, str]] = set()
     for cell in cells:
         try:
             if isinstance(ready, str):
@@ -210,13 +224,12 @@ def _apply_sdf_cond_wrapper(
             # Two cell/instance pairs can spell one wrapper name.
             declared.add(plan.wrapper)
         except _Uncovered as exc:
-            record = {
-                "instance": cell.instance,
-                "celltype": cell.celltype,
-                "reason": str(exc),
-            }
-            if record not in uncovered:
-                uncovered.append(record)
+            instance, celltype, reason = cell.instance, cell.celltype, str(exc)
+            if (instance, celltype, reason) not in seen:
+                seen.add((instance, celltype, reason))
+                uncovered.append(
+                    {"instance": instance, "celltype": celltype, "reason": reason}
+                )
     if not plans:
         return _Step(sdf_path, sources, [], uncovered)
     os.makedirs(output_dir, exist_ok=True)
@@ -312,14 +325,13 @@ def _rewrite_source(
 ) -> str:
     """A build-dir copy of source ``pairs[index]`` with each located
     module-type token replaced by its wrapper's name; the caller's file is
-    untouched."""
+    untouched. The copy is joined once from the sorted edits
+    (:func:`_edited`), never rebuilt per edit."""
     _, path, raw = pairs[index]
-    for start, end, wrapper in sorted(edits, reverse=True):
-        raw = raw[:start] + wrapper + raw[end:]
     copy_dir = os.path.join(copy_root, str(pairs[index][0]))
     os.makedirs(copy_dir, exist_ok=True)
     copy_path = os.path.join(copy_dir, os.path.basename(path))
-    _write(copy_path, raw)
+    _write(copy_path, _edited(raw, edits))
     return copy_path
 
 

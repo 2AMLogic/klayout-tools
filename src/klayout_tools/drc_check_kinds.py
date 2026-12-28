@@ -47,6 +47,13 @@ _TWO_LAYER_CHECKS = {
 # `_run_area_check` rather than `_run_check`. See `DrcRule.area_min_dbu2`/
 # `area_max_dbu2`.
 _AREA_CHECKS = {"area"}
+# Two-layer check kind (issue #11665) that is a plain boolean rather than a
+# distance: every whole `other_layer` polygon sharing *area* with the checked
+# region is one violation (`Region.overlapping`; a boundary touch alone is
+# not). Reports polygons, not edge pairs -- `drc_no_overlap.run_no_overlap_check`. The
+# user is gf180mcu's `MIMTM.10` (`mim.no_overlap.via3.1`): no `Via3` on the MiM
+# virtual bottom plate, a `DerivedLayer` region. No threshold is read.
+_NO_OVERLAP_CHECKS = {"no_overlap"}
 # Single-layer check kind (issue #812) with no native `Region` primitive at
 # all -- computed via windowed area accounting, `_run_density_check`. See
 # `DrcRule.density_window_um`/`density_min`/`density_max`.
@@ -66,6 +73,9 @@ _BOUNDARY_CHECKS = _GRID_CHECKS | {"angle", "edge_orientation"}
 # distance primitive.
 _COMP_COVERAGE_CHECKS = {"comp_coverage"}
 _TAP_DISTANCE_CHECKS = {"tap_distance"}
+# Marker-selected poly-resistor statements (issue #11185): a region rule too,
+# evaluated by `drc_poly_res`; its `threshold_dbu` is a real distance.
+_POLY_RES_CHECKS = {"poly_res"}
 # Two-mask checks (issue #10984), run by `drc_two_mask.run_mask_rule`: they
 # resolve their own layers, and `threshold_dbu` is a spacing in all three.
 _MASK_CHECKS = {"same_mask_space", "diff_mask_space", "mask_split"}
@@ -94,6 +104,7 @@ _NON_DISTANCE_CHECKS = (
     | _BOUNDARY_CHECKS
     | _COMP_COVERAGE_CHECKS
     | _TAP_DISTANCE_CHECKS
+    | _NO_OVERLAP_CHECKS
     | {EDGE_STRADDLE}
 )
 

@@ -38,11 +38,11 @@ from .equiv_coverage import coverage_block
 from .equiv_elaboration import check_elaboration
 from .equiv_errors import EquivError
 from .equiv_flatten import flatten_option, separator_checks
-from .equiv_fsm_encoding import FSM_ENCODING_ENGINE, FSM_ENCODING_FIELD
 from .equiv_opaque import opaque_cut_checks
 from .equiv_opaque_sources import recorded_input_checks
 from .equiv_pdk import _pdk_provenance_kwargs, _PdkLiberty, _resolve_request_sides
 from .equiv_rerun import tolerated_absent_paths
+from .equiv_reset_start import reset_checks
 from .equiv_stage import stage_record_path
 from .evidence_canonicalize import rerun_result_for
 from .request_paths import RequestPaths, resolve_readable_files
@@ -339,8 +339,8 @@ def check_equiv_report_with(
 ) -> dict[str, Any]:
     """``klt equiv <request> --check <report>`` (cheap mode, issues #2224 +
     #2280): verify a committed report still reproduces from ``request``.
-    A mapped proof also checks its elaboration, without running the solver;
-    an opaque cut also compares its discovered inputs and source selection.
+    Verification checks any elaboration pin without running the solver and
+    compares an opaque cut's discovered inputs and source selection.
 
     Re-resolves both sides with :func:`_resolve_side` (and a ``pdk``
     selector as the run did, issue #10194) and compares the current or legacy
@@ -352,15 +352,15 @@ def check_equiv_report_with(
     directly (:func:`_side_value_check`) as four more ``checks[]`` entries
     appended after the content hash, so no earlier position moves --
     ``gold.defines``, ``gate.defines``, ``gold.parameters``,
-    ``gate.parameters``. A dropped, added or changed value reports
-    ``drifted`` naming ``<side>.<field>``.
+    ``gate.parameters``. A dropped, added or changed value reports ``drifted``
+    naming ``<side>.<field>``, or ``reset`` (#11563, :func:`reset_checks`).
 
     A side's liberty, fallback and blackbox files are compared on
     ``provenance.input.aux_content_hash`` too (issue #9665), one more entry
     after those four (:func:`klayout_tools.equiv_aux._equiv_aux_check`).
 
-    Mapless file checks support relocated inputs. The RTLIL pin of a mapped
-    proof can include the tool version and source paths.
+    File checks support relocated inputs. Proofs that also pin elaborated
+    RTLIL can depend on the original tool version and source paths.
     The request loader is injected to avoid an import cycle (#8630).
     """
     committed = load_committed_report(report_path, EquivError)
@@ -382,12 +382,9 @@ def check_equiv_report_with(
         recorded_input_checks(committed, {"gold": gold, "gate": gate}, request_dir)
     )
     checks.extend(opaque_cut_checks(committed, request_doc))
-    if (
-        request_doc.get("engine") == FSM_ENCODING_ENGINE
-        and request_doc.get(FSM_ENCODING_FIELD) is not None
-        and all(check["match"] for check in checks)
-    ):
-        checks.append(
+    checks.extend(reset_checks(committed, request_doc))
+    if all(check["match"] for check in checks):
+        checks.extend(
             check_elaboration(committed, gold, gate, request_doc, request_dir)
         )
     return build_check_result(report_path=report_path, checks=checks, skipped=skipped)

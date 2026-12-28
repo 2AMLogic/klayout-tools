@@ -22,7 +22,9 @@ def _library(tmp_path, text=fx.LIB):
 
 
 def _wrapper(tmp_path, name="pfet_06v0", text=fx.LIB):
-    found = model.read_wrappers([(_library(tmp_path, text), "typical")], {name})
+    found = model.read_wrappers(
+        None, None, [[(_library(tmp_path, text), "typical")]], {name}
+    )
     return model.parse_wrapper(name, found[name])
 
 
@@ -34,14 +36,18 @@ def _custom(body: str, formals: str = "w=1e-5 l=1e-6") -> model.Wrapper:
 def test_wrapper_is_read_from_the_section_the_corner_selects(tmp_path):
     library = _library(tmp_path)
 
-    found = model.read_wrappers([(library, "typical")], {"pfet_06v0", "absent"})
+    found = model.read_wrappers(
+        None, None, [[(library, "typical")]], {"pfet_06v0", "absent"}
+    )
     assert sorted(found) == ["pfet_06v0"]
     assert found["pfet_06v0"][0].startswith(".subckt pfet_06v0 d g s b")
     assert found["pfet_06v0"][-1] == ".ends pfet_06v0"
     # Continuation lines arrive folded: one logical primitive line.
     assert sum(line.startswith("m0 ") for line in found["pfet_06v0"]) == 1
     # A section that does not pull the wrappers in does not define them.
-    assert model.read_wrappers([(library, "nowhere")], {"pfet_06v0"}) == {}
+    assert (
+        model.read_wrappers(None, None, [[(library, "nowhere")]], {"pfet_06v0"}) == {}
+    )
 
 
 def test_nested_subckt_is_not_mistaken_for_the_wanted_wrapper(tmp_path):
@@ -51,7 +57,9 @@ def test_nested_subckt_is_not_mistaken_for_the_wanted_wrapper(tmp_path):
         "* a comment line\n\n.endl typical\n"
     )
     assert (
-        model.read_wrappers([(_library(tmp_path, text), "typical")], {"pfet_06v0"})
+        model.read_wrappers(
+            None, None, [[(_library(tmp_path, text), "typical")]], {"pfet_06v0"}
+        )
         == {}
     )
 

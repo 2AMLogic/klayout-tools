@@ -1802,6 +1802,17 @@ jobs:
         #
         # scripts/ci-pytest-memory.sh prints the runner's peak memory after
         # pytest's own output and exits with pytest's status (issue #10648).
+        # It also ends pytest at CI_PYTEST_DEADLINE (issue #11632): three
+        # jobs lost their hosted runner 51, 76 and 88 minutes in, mid-pytest,
+        # with no log. A deadline below the job's 90 minutes makes the next
+        # stall an ordinary red step that names the tests still running and
+        # the memory, disk and load. Sized from the passing `pytest` step
+        # durations of 2026-12-11..28: 11.9-32.5 min on every sharded leg
+        # (pull requests and merge groups) get 45 min; 21.1-65.1 min unsharded
+        # (push and schedule, 3.12 with coverage) get 80. Setup before pytest
+        # is about 1 min warm and ~26 min cold (#6061), so with a cold cache
+        # an unsharded leg that would reach 80 min is ended by the job's own
+        # timeout first; every other leg meets its deadline first.
         run: |
           read -r -a pytest_args <<< "$COV_ARGS $XDIST_ARGS"
           scripts/ci-pytest-memory.sh \
@@ -1812,6 +1823,11 @@ jobs:
           PDK: sky130A
           COV_ARGS: ${{ matrix.python-version == '3.12' && github.event_name != 'pull_request' && '--cov --cov-report=' || '' }}
           KLT_TEST_SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
+          # Seconds pytest may run: sharded legs, or unsharded push/schedule.
+          CI_PYTEST_DEADLINE: ${{ matrix.shards > 1 && 2700 || 4800 }}
+          # The figures reach the log this often while pytest runs, so the
+          # log carries them up to its last line if the runner is then lost.
+          CI_MEMORY_EVERY: 300
           # The 3.14 pilot keeps each file's module-scoped fixtures on one worker.
           # Use that scheduling on the other four Python versions as well.
           XDIST_ARGS: -n auto --dist=loadfile --durations=50
@@ -1949,32 +1965,31 @@ jobs:
     # `if: always()` with no `covered` test, unlike every other job that
     # `needs:` the probe: this check must REPORT on every event, including a
     # covered push, because GitHub holds a merge group for a required check
-    # that never reports. scripts/ci-test-gate.sh is the verdict, fail-closed:
+    # that never reports. The step's `run:` script is the verdict, fail-closed:
     # it passes only when every test leg and the coverage job succeeded (a PR
     # has no coverage job), or when a successful push probe reported
     # covered=true and both were skipped. Anything failed, cancelled or skipped
     # without that cover fails it (CI principles rules 6 and 7).
+    #
+    # No checkout (issue #11671). The verdict reads the five `needs`/event
+    # inputs and no repository data, so the verdict IS the step's `run:`
+    # script rather than a file the job would have to fetch first, and this
+    # job fetches nothing. It used to check out only to run
+    # scripts/ci-test-gate.sh, which put a fetch between the legs and their
+    # verdict: PR #11499's CI run 52233942202 (attempt 1, 2026-12-28) had all
+    # four Python shards and Lint green and still lost this required check
+    # when the shallow fetch never returned. #11566's two-minute checkout
+    # bound did its job -- it failed the step as a named `failure` at
+    # 07:30:28 UTC instead of a `cancelled` job -- but the verdict step was
+    # still `skipped`, so only a rerun could report. A bound names that
+    # failure; having no fetch removes it. tests/test_ci_test_gate.py runs
+    # this exact `run:` text from an empty directory and fails if any `uses:`
+    # step ever returns to this job.
     needs: [main-coverage, test, test-coverage]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        # Issue #11566: one run spent its whole 5m02s job budget in this
-        # step's fetch (PR #10334, CI attempt 1) without the fetch returning,
-        # so the job cap fired first: the required check reported `cancelled`,
-        # the verdict step was `skipped`, and a run whose four Python shards
-        # had all passed had no verdict. A healthy shallow checkout here takes
-        # 7-11 s (eight `main` pushes, 2026-12-27), so 2 minutes is >10x that;
-        # a fetch that has not returned by then is hung, not slow. A per-step
-        # timeout makes it fail HERE, named, as a `failure` rather than a
-        # cancellation, with three minutes of the job budget still unspent
-        # (same shape as the lint checkout, #6390). The verdict is unchanged
-        # and still fails closed: a job that never reaches the script fails.
-        timeout-minutes: 2
-        with:
-          persist-credentials: false
-
       - name: Did every Tests (Python) leg pass?
         # GATES -- do not add continue-on-error, and do not pipe the script.
         env:
@@ -1983,7 +1998,69 @@ jobs:
           TEST_RESULT: ${{ needs.test.result }}
           COVERAGE_RESULT: ${{ needs.test-coverage.result }}
           EVENT_NAME: ${{ github.event_name }}
-        run: scripts/ci-test-gate.sh
+        # The pass/fail rule behind this job (issue #9367). Inputs, from the
+        # `env:` above:
+        #   MAIN_COVERAGE_RESULT   needs.main-coverage.result
+        #   COVERED                needs.main-coverage.outputs.covered
+        #                          ('' when the probe job never answered)
+        #   TEST_RESULT            needs.test.result -- a matrix job's
+        #                          aggregate, so `success` means EVERY version
+        #                          and shard succeeded
+        #   COVERAGE_RESULT        needs.test-coverage.result -- the job that
+        #                          combines the 3.12 shards' coverage and
+        #                          applies the floors
+        #   EVENT_NAME             github.event_name
+        #
+        # Pass -- an allow-list; nothing else passes:
+        #   1. TEST_RESULT and COVERAGE_RESULT are both success.
+        #   2. EVENT_NAME is pull_request, TEST_RESULT is success and
+        #      COVERAGE_RESULT is skipped: a PR run collects no coverage (#8489).
+        #   3. On push, MAIN_COVERAGE_RESULT is success, COVERED is true, and
+        #      TEST_RESULT and COVERAGE_RESULT are both skipped: the probe
+        #      verified that the pushed commit already passed its merge group (#8483).
+        # Fail (exit 1): every other combination -- a failed, cancelled or
+        #      uncovered-skipped job, and a `covered=true` from a probe job
+        #      that did not succeed. CI principles rules 6 and 7: a check that
+        #      did not run must not read as a check that passed.
+        # A red probe does not by itself fail the gate when the suite ran and
+        #      passed: `test` runs on a red probe (its `if:` is `!cancelled()`),
+        #      so that commit is verified, and the probe's own red job is what
+        #      surfaces the probe.
+        # Exit: 0 pass, 1 gate failed, 2 input missing. Stdlib bash only.
+        run: |
+          set -eu
+
+          for input in MAIN_COVERAGE_RESULT TEST_RESULT COVERAGE_RESULT EVENT_NAME; do
+            if [ -z "${!input:-}" ]; then
+              echo "::error::Tests (gate): ${input} is unset, so the verdict cannot be read. Failing closed."
+              exit 2
+            fi
+          done
+
+          probe="$MAIN_COVERAGE_RESULT"
+          covered="${COVERED:-}"
+          suite="$TEST_RESULT"
+          floors="$COVERAGE_RESULT"
+          state="event=${EVENT_NAME}, probe=${probe}, covered='${covered}', test='${suite}', coverage='${floors}'"
+
+          if [ "$suite" = success ] && [ "$floors" = success ]; then
+            echo "Tests (gate): ok -- every Tests (Python) leg and the coverage job succeeded (${state})."
+            exit 0
+          fi
+
+          if [ "$EVENT_NAME" = pull_request ] && [ "$suite" = success ] && [ "$floors" = skipped ]; then
+            echo "Tests (gate): ok -- every Tests (Python) leg succeeded; a PR run collects no coverage (${state})."
+            exit 0
+          fi
+
+          if [ "$EVENT_NAME" = push ] && [ "$probe" = success ] && [ "$covered" = true ] &&
+             [ "$suite" = skipped ] && [ "$floors" = skipped ]; then
+            echo "::notice::Tests (gate): the Tests (Python) legs were skipped because this commit already passed its merge group (#8483); the Merge-group coverage probe job names the covering run."
+            exit 0
+          fi
+
+          echo "::error::Tests (gate): FAILED -- this run did not verify the tree (${state}). Required: every Tests (Python) leg and Tests (coverage) succeeded (a PR run has no coverage job), or a successful push probe reported covered=true and they were skipped. Re-run in place with: gh run rerun --failed <run-id> (do not cancel the run)."
+          exit 1
 
   test-numerical:
     name: Tests (numpy cross-check)

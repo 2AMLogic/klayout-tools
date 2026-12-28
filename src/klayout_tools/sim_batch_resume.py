@@ -1,13 +1,9 @@
-"""``--resume``'s harvest of a retained batch shard map (issue #5775), plus
-the batch-checkpoint recording helpers it shares with the dispatch path.
+"""Harvest retained batch shards before computing the ``--resume`` dispatch.
 
-A sharded batch run keeps ``<artifacts_dir>/batch-shards.json`` even without
-``--resume`` (issue #3896). On ``--resume`` this module harvests that map
-*before* the dispatch set is computed: every shard whose remote job is
-already terminal is collected through the plain attach machinery, the
-harvested corners are recorded into the live checkpoint, and the dispatch
-that follows covers only the genuinely outstanding units -- never a re-bill
-of work the map already accounted for.
+Even a run without ``--resume`` keeps ``<artifacts_dir>/batch-shards.json``
+(#3896). The harvest collects terminal jobs through the attach path and
+records their corners in the checkpoint (#5775). Dispatch then covers only
+the outstanding units.
 """
 
 from __future__ import annotations
@@ -20,6 +16,7 @@ from typing import Any
 
 from . import sim_batch, sim_batch_resume_status, sim_batch_reuse, sim_batch_shard_map
 from ._broken_pipe import print_diagnostic
+from .sim_batch_corner_recovery import SUBMISSION_FIELD
 from .sim_batch_job_lookup import JOB_UNKNOWN_CODES
 from .sim_batch_launch_fields import set_shared_selection
 from .sim_batch_launch_seen import (
@@ -33,6 +30,7 @@ from .sim_batch_resume_map import (
     _mark_map_collected,
     held_corners,
     observe_resume_state,
+    reused_unnamed_job,
 )
 from .sim_batch_resume_map import (
     merge_resume_environment as merge_resume_environment,
@@ -42,7 +40,8 @@ from .sim_batch_resume_status import (
     expired_interruption,
     terminal_resume_status,
 )
-from .sim_batch_shards import load_resume_shard_map, map_records_request
+from .sim_batch_shards import load_resume_shard_map
+from .sim_batch_submit_plan import verify_corner_location
 
 #: Diagnostic codes of a ``batch`` corner that never ran: a lost Spot shard,
 #: a job that failed or was stopped by the harness, or a poll that gave up
@@ -115,9 +114,8 @@ def _record_batch_checkpoint(
 ) -> None:
     """Record a ``batch`` run's returned corner reports into the checkpoint.
 
-    Issue #3367: `_run_batch` collects a shard's reports in one
-    ``report.json``, so there is nothing to record incrementally; record the
-    returned set after dispatch. A corner with a diagnostic in
+    Issue #3367: `_run_batch` collects a shard's reports in one ``report.json``,
+    so record the returned set after dispatch. A corner with a diagnostic in
     ``NEVER_RAN_CODES`` stays out of the checkpoint. A corner that ran and
     errored is recorded as locally. A no-op without a checkpoint or off ``batch``.
 
@@ -132,6 +130,8 @@ def _record_batch_checkpoint(
     paired with the last receipt: all of this is noted in memory only."""
     if checkpoint is None or backend != "batch":
         return
+    if reused_unnamed_job(checkpoint.directory, remote_environment):
+        checkpoint.request_sha256 = None  # their request is unknown (#11034)
     checkpoint.record_many(
         [
             (corner["corner_id"], corner)
@@ -226,6 +226,7 @@ def _collect_resume_entry(
             request_dir=request_dir,
             attach=True,
             runner=sim_batch_resume_status.reusing_status(status, job_id),
+            recorded_submission=entry.get(SUBMISSION_FIELD),
         )
         corners, engine_version, environment = sim_batch._require_shard_environment(
             result
@@ -286,6 +287,7 @@ def harvest_resume_shards(
     fingerprint: str,
     known: frozenset[str] | set[str],
     held: dict[str, dict[str, Any]] | None = None,
+    run: Any = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """Collect terminal shards before dispatch (#5775).
 
@@ -298,11 +300,11 @@ def harvest_resume_shards(
     Return corners, engine version and fleet provenance in map order. Only
     shards with executed corners contribute provenance, possibly ``None``; a
     held shard keeps a ``None`` slot. Checkpointing filters out unrun corners.
-    A harvest that finds nothing returns ``([], None, None)``. A mismatched
-    request raises ``batch_shard_manifest``.
+    Nothing found returns ``([], None, None)``; a mismatched request raises
+    ``batch_shard_manifest``, which ``run`` (a ``RunFingerprint``) only words.
     """
     path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
-    loaded = load_resume_shard_map(path, fingerprint, request)
+    loaded = load_resume_shard_map(path, fingerprint, request, run=run)
     if loaded is None:
         return [], None, None
     document, entries, hosts = loaded
@@ -312,6 +314,7 @@ def harvest_resume_shards(
         timeout_s=timeout_s,
         check_budget_ceiling=False,
     )
+    verify_corner_location(path, document, request, config, "--resume")
     by_id = {point.corner_id: point for point in corner_points}
     probed: dict[str, str | None] = {}
     replacement_jobs: set[str] = set()
@@ -392,13 +395,11 @@ def harvest_resume_shard_map(
     checkpoint: Any,
     pre_completed: dict[str, dict[str, Any]],
 ) -> tuple[str | None, dict[str, Any] | None]:
-    """Harvest the retained shard map and absorb what it yields: the
-    harvested corners are recorded into the live checkpoint (so an
-    interrupted resumed run keeps them) and merged into ``pre_completed``
-    (so ``dispatch_points`` shrinks and the ``resume: reused N`` summary
-    counts them). Returns the harvested engine version and remote
-    environment, ``(None, None)`` when there is neither. Only a shard whose
-    lookup failed has its outstanding units held for a later resume.
+    """Harvest the retained shard map into the live checkpoint (so an
+    interrupted resumed run keeps the corners) and ``pre_completed`` (so
+    ``dispatch_points`` shrinks and ``resume: reused N`` counts them). Return
+    the harvested engine version and remote environment, ``(None, None)`` when
+    there is neither. Only a failed lookup holds a shard's units for later.
 
     Without ``--resume`` a sharded run persists no checkpoint, so this -- not
     ``checkpoint.json`` -- is what makes ``environment.remote.resumable:
@@ -418,12 +419,11 @@ def harvest_resume_shard_map(
         fingerprint=checkpoint.fingerprint,
         known=frozenset(pre_completed),
         held=held,
+        run=getattr(checkpoint, "keyed_by", None),
     )
     pre_completed.update(held)
     if not corners:
         return None, environment
-    if not map_records_request(artifacts_dir):
-        checkpoint.request_sha256 = None
     _record_batch_checkpoint(checkpoint, "batch", corners, engine_version, environment)
     pre_completed.update(
         {corner["corner_id"]: corner for corner in corners if _corner_ran(corner)}

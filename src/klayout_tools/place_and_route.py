@@ -151,7 +151,6 @@ from .place_and_route_layer_map import explain_spef_layer_map
 from .place_and_route_layer_map import layer_map_warnings as _layer_map_warnings
 from .place_and_route_layers import _ROUTING_LAYER_RANGE as _ROUTING_LAYER_RANGE
 from .place_and_route_layers import _ROUTING_LAYER_STACK as _ROUTING_LAYER_STACK
-from .place_and_route_layers import _signal_layer_range
 from .place_and_route_layers import _signal_routing_layers as _signal_routing_layers
 from .place_and_route_layers import layer_has_rc as _layer_has_rc
 from .place_and_route_macro_gap_probe import macro_gap_fields
@@ -839,6 +838,13 @@ def _run_single_corner(
     repo_root, out_root = env_provenance_repo.checkout_roots(request_dir)
 
     # Issue #7538: every corner-independent validation, in one shared place.
+    checks = _validate_request_level(
+        request,
+        request_dir,
+        corner_override=corner_override,
+        pdk_variant=pdk_variant,
+        pdk_root=pdk_root,
+    )
     (
         threads,
         engine,
@@ -879,14 +885,9 @@ def _run_single_corner(
         post_route_sdf_time_unit,
         timing_margins,
         route_pin_access,
+        route_detailed,
         macro_views,
-    ) = _validate_request_level(
-        request,
-        request_dir,
-        corner_override=corner_override,
-        pdk_variant=pdk_variant,
-        pdk_root=pdk_root,
-    )
+    ) = checks
 
     liberty_path, corner, pdk_info = _resolve_liberty(
         cell_library, requested_corner, variant=pdk_variant, root=pdk_root
@@ -1007,6 +1008,7 @@ def _run_single_corner(
             max_antenna_repair_iterations=max_antenna_repair_iterations,
             antenna_repair_ratio_margin=antenna_repair_ratio_margin,
             route_pin_access=route_pin_access,
+            route_detailed=route_detailed,
             macro_liberty_paths=macro_liberty_paths,
             library=library,
         )
@@ -1483,13 +1485,7 @@ def _run_single_corner(
         "power_basis": power_basis_block(power_activity, False),
         # Additive field (issue #8464): `repair_timing` margins + parasitic basis.
         "timing_repair": timing_margins.response_block(target_stage),
-        "applied": {
-            "placement_density": placement_density,
-            "route_congestion_iterations": route_congestion_iterations,
-            "route_allow_congestion": route_allow_congestion,
-            "antenna_repair_ratio_margin": antenna_repair_ratio_margin,
-            **route_layers.applied_fields(_signal_layer_range(cell_library, library)),
-        },
+        "applied": checks.applied_fields(),
         # Additive field (issue #2781): see `_coverage_declaration`.
         "coverage": _coverage_declaration(),
         "lef_rule_coverage": lef_rule_coverage,  # issue #10982

@@ -67,7 +67,6 @@ from .design_evidence_tiers import (
 )
 from .env_provenance import find_repo_root
 from .metrics import get_metric, is_registered
-from .pex_report_check import pex_schematic_inputs as _pex_schematic_inputs
 from .signoff_artifact import _INPUT_ARTIFACT_FIELDS as _INPUT_ARTIFACT_FIELDS
 from .signoff_artifact import artifact_resolution as artifact_resolution
 from .signoff_artifact import (
@@ -200,6 +199,7 @@ from .signoff_evidence_pin import (
     rehash_evidence_file,
     unanchored_detail,
 )
+from .signoff_exit_status import cited_exit_status
 
 # The fleet roll-up subsystem (issue #827, Phase 1c of epic #706) lives in
 # its own modules since issue #5636 -- `signoff_fleet.py` (the roll-up
@@ -295,6 +295,7 @@ from .signoff_pex_disclosure import (
     digital_in_place_refusal,
     pex_leg_refusal,
 )
+from .signoff_pex_inputs import PEX_LAYOUT_VERIFIED, fold_pex_schematic_inputs
 
 # Item 7's declared row set -- a gap beside its `pex` citations (issue
 # #9559) -- and the report-list route it leaves.
@@ -3222,12 +3223,11 @@ def build_tier_report(
     envelope names -- ``True`` re-hashed and matched, ``False`` re-hashed
     and disagreed, ``None`` nothing was re-hashed, so the pinned hash was
     only ever compared to another claim; graded only by ``input_drift_refusal``
-    -- see :func:`_verify_input_artifact`), and ``exit_status``: for a file-backed entry
-    this is *inferred* as ``0`` (a readable, classifiable, non-error
-    envelope implies the producing command exited zero -- every ``klt``
-    verb emits an ``error``-kind envelope, not a success envelope, on any
-    nonzero exit); for a command-backed entry it is the subprocess's
-    *actually observed* return code, never inferred.
+    -- see :func:`_verify_input_artifact`), and ``exit_status``, which records
+    the subprocess return code for a command-backed entry. For a file-backed
+    entry, :mod:`.signoff_exit_status` derives the code from the envelope's
+    ``status`` (issue #11672). Passing reports yield ``0``. ERC, DRC and LVS
+    reports yield ``3`` when they find violations and ``4`` without a verdict.
 
     T2-T4 render as single ladder-row items (per the doc's "The ladder"
     table -- a Curator correction on issue #722: only T1 has an itemized
@@ -3906,51 +3906,6 @@ def _verify_input_artifact(
     return False if read_any else None
 
 
-def _verify_pex_schematic_inputs(
-    envelope: Mapping[str, Any],
-    spec: Mapping[str, Any],
-    evidence_file: str | None,
-    repo_root: str | Path | None = None,
-) -> list[dict[str, Any]]:
-    """Re-hash each schematic-side input of a ``klt pex`` envelope (issue
-    #2875). One ``{role, path, sha256, status}`` per recorded digest, where
-    ``status`` is ``"verified"`` (a resolvable candidate re-hashed to the
-    recorded digest), ``"stale"`` (candidates were read and none matched) or
-    ``"unverifiable"`` (external/redacted path, or nothing readable from the
-    grading context). These roles are distinct from the layout's
-    ``content_hash`` and never feed layout-consistency comparisons."""
-    evidence_dir = (
-        os.path.dirname(os.path.abspath(evidence_file)) if evidence_file else None
-    )
-    results: list[dict[str, Any]] = []
-    for role, path_value, recorded in _pex_schematic_inputs(envelope):
-        read_any = False
-        matched = False
-        for candidate in _resolve_input_artifact_value(
-            path_value, spec, evidence_dir, repo_root
-        ):
-            digest = sha256_file(candidate)
-            if digest is None:
-                continue
-            read_any = True
-            if f"sha256:{digest}" == recorded:
-                matched = True
-                break
-        results.append(
-            {
-                "role": role,
-                "path": path_value.get("path")
-                if isinstance(path_value, Mapping)
-                else path_value,
-                "sha256": recorded,
-                "status": "verified"
-                if matched
-                else ("stale" if read_any else "unverifiable"),
-            }
-        )
-    return results
-
-
 def _unresolved_evidence_detail(
     spec: dict[str, Any], reason: str | None
 ) -> dict[str, Any]:
@@ -4009,8 +3964,8 @@ def _grade_evidence(
     one *is* named.
 
     **File-backed** (``spec["kind"] == "file"``): reads the envelope off
-    disk, exactly as Phase 0 (issue #722) did -- ``exit_status`` is
-    *inferred* as ``0``.
+    disk, exactly as Phase 0 (issue #722) did; ``exit_status`` is the
+    verb's own code for the envelope's ``status`` (:mod:`.signoff_exit_status`).
 
     **Command-backed** (``spec["kind"] == "command"``, issue #825): actually
     runs the given argv as a subprocess (``cwd=spec["cwd"]`` when given),
@@ -4018,7 +3973,7 @@ def _grade_evidence(
     :data:`_REASON_COMMAND_TIMEOUT` (issue #5763) and a launch failure
     :data:`_REASON_COMMAND_FAILED`. Stdout is parsed as JSON *before* the
     exit status is ever inspected -- exactly like the file-backed path,
-    which does not gate on an inferred exit code -- because a ``klt`` verb's
+    which has no exit code to gate on -- because a ``klt`` verb's
     own nonzero exit can mean "ran successfully and found a problem" (e.g.
     ``klt drc``'s ``EXIT_VIOLATIONS = 3``) just as easily as it can mean a
     genuine failure; per docs/json-contract.md, both shapes leave a
@@ -4720,42 +4675,10 @@ def _binding_check(
     return generic_binding_check(item_id, envelope, spec, anchored, present)
 
 
-def _fold_pex_schematic_inputs(
-    envelope: dict[str, Any],
-    spec: dict[str, Any],
-    evidence_file: str | None,
-    input_verified: bool | None,
-    repo_root: str | Path | None = None,
-) -> tuple[list[dict[str, Any]] | None, bool | None]:
-    """Verify a ``pex`` envelope's schematic-side inputs (issue #2875) and
-    fold the per-role statuses into ``input_verified``.
-
-    Returns ``(pex_inputs, input_verified)``; ``pex_inputs`` is ``None`` when
-    there is nothing to report and ``input_verified`` is then unchanged.
-    """
-    checked = _verify_pex_schematic_inputs(envelope, spec, evidence_file, repo_root)
-    if not checked:
-        return None, input_verified
-    statuses = {item["status"] for item in checked}
-    if input_verified is False or "stale" in statuses:
-        return checked, False
-    if input_verified is True and statuses == {"verified"}:
-        return checked, True
-    return checked, None
-
-
 def _fold_kind_inputs(resolution: dict[str, Any], repo_root: str | Path | None) -> None:
     """Fold a PEX schematic or generic member binding into the input verdict."""
     if resolution["kind"] == "pex":
-        resolution["pex_inputs"], resolution["input_verified"] = (
-            _fold_pex_schematic_inputs(
-                resolution["envelope"],
-                resolution["spec"],
-                evidence_file_of(resolution),
-                resolution["input_verified"],
-                repo_root,
-            )
-        )
+        fold_pex_schematic_inputs(resolution, repo_root)
     elif resolution["kind"] == "generic":
         resolution["input_members"], resolution["input_verified"] = fold_input_set(
             resolution, repo_root
@@ -4791,8 +4714,8 @@ def _resolve_evidence(
     (:func:`_classify`'s verdict -- possibly ``"error"``, which this function
     deliberately does *not* itself reject, leaving that to the caller's own
     grading rules), ``file``/``command`` (exactly one of which is non-``None``,
-    per the citation contract), ``exit_status`` (observed for a
-    command-backed entry, inferred ``0`` for a file-backed one),
+    per the citation contract), ``exit_status`` (observed for a command-backed
+    entry, ``None`` for a file-backed one; see :mod:`.signoff_exit_status`),
     ``content_hash`` (the resolved *actual* input hash, including `klt
     yield`'s samples-document fallback -- never compared against the spec's
     pin here; that stays the caller's decision), and
@@ -4868,7 +4791,7 @@ def _resolve_evidence(
 
         file_label = file
         command_label = None
-        exit_status = 0
+        exit_status = None
         source_label = file
 
     # The parsed bytes narrowed to the one envelope this citation names --
@@ -4934,6 +4857,7 @@ def _resolve_evidence(
         "content_hash_basis": samples_basis or file_hash_basis,
         "input_verified": input_verified,
         "pex_inputs": None,
+        PEX_LAYOUT_VERIFIED: None,
         "input_members": None,
     }
     _fold_kind_inputs(resolution, repo_root)
@@ -4955,7 +4879,7 @@ def _citation(
         "content_hash": resolution["content_hash"],
         # None means the input was never re-hashed against its envelope (#2196).
         "input_verified": resolution.get("input_verified"),
-        "exit_status": resolution["exit_status"],
+        "exit_status": cited_exit_status(resolution),
     }
     citation.update(sta_citation_detail(resolution["kind"], resolution["envelope"]))
     citation.update(synthesis_disclosure(resolution["kind"], resolution["envelope"]))
@@ -4976,8 +4900,11 @@ def _citation(
         citation["executed_by_klt"] = False
     # Issue #2875: per-role verification of a `pex` envelope's schematic-side
     # inputs (request, body, DUT, reference netlist); legacy envelopes omit it.
+    # Issue #11577: beside them, the layout's own verdict before the fold --
+    # `input_verified` alone cannot say whether the layout re-hashed.
     if resolution.get("pex_inputs"):
         citation["pex_inputs"] = resolution["pex_inputs"]
+        citation[PEX_LAYOUT_VERIFIED] = resolution[PEX_LAYOUT_VERIFIED]
     # Issue #2870: a PDK-runset LVS citation says which engine produced it.
     if resolution["kind"] == "lvs":
         citation.update(
@@ -5431,7 +5358,10 @@ def _grade_multi_citation(
     if members is None:
         return invalid(problem or "malformed evidence entry")
 
-    graded = [(spec, rows, grade_spec(spec)) for spec, rows in members]
+    graded = [
+        (spec, rows, grade_spec(spec))
+        for spec, rows in check_members.each_member(members)
+    ]
     failed = failed_members(graded)
     # Rows each member is credited with, whether that was machine-derived,
     # and the issue-#5490 `reported` case (needs kind + the unratified set).

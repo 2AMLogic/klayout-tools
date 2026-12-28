@@ -34,8 +34,8 @@ import pytest
 from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
 from helpers.sta_register_nets import (
     without_group_report,
+    without_post_capture_spef_evidence,
     without_register_net_lookup,
-    without_spef_correlation,
 )
 from helpers.subprocess_fakes import fake_completed, patch_openroad_run
 from klayout_tools import post_route_sta
@@ -1096,7 +1096,7 @@ def test_parse_floating_drivers_absent_block_is_none():
     assert post_route_sta._parse_floating_drivers(stdout) == ["clkload1/Z"]
 
 
-def _annotation_from(stdout_tail):
+def _annotation_from(stdout_tail, *, full_lists=False):
     completed = post_route_sta.OpenRoadResult(
         returncode=0,
         stdout="\n".join(
@@ -1105,19 +1105,16 @@ def _annotation_from(stdout_tail):
                 "1 1",
                 "1 1",
                 post_route_sta._SPEF_NET_CHECK_END,
-                post_route_sta._DELAY_PRE_BEGIN,
-                _UNANNOTATED_PATH,
-                post_route_sta._DELAY_PRE_END,
-                post_route_sta._DELAY_POST_BEGIN,
-                _ANNOTATED_PATH,
-                post_route_sta._DELAY_POST_END,
+                _delay_blocks(_UNANNOTATED_PATH, _ANNOTATED_PATH),
                 stdout_tail,
             ]
         ),
         stderr="",
         engine_log=None,
     )
-    return post_route_sta._spef_annotation_block(completed, ["n"])
+    return post_route_sta._spef_annotation_block(
+        completed, ["n"], full_lists=full_lists
+    )
 
 
 def test_floating_no_net_drivers_do_not_gate_annotation_complete():
@@ -1182,7 +1179,7 @@ def test_floating_match_ignores_escape_backslashes():
 def test_gating_driver_detail_names_pin_and_net_status():
     stdout = _with_driver_nets(
         _listed_stdout(["clkload1/Z", "u2/X", "u7/Y"], [], ["clkload1/Z"]),
-        [("u2/X", 1, "dangling_n")],
+        [("u2/X", 1, "dangling_n"), ("u7/Y", 2, "loaded_n")],
     )
     block = _annotation_from(stdout)
 
@@ -4405,13 +4402,12 @@ def test_clock_capture_fixture_matches_module_tcl():
     pin_idx = pinned.index(post_route_sta._UNIT_PIN_LINE)
     assert pinned[pin_idx + 1].startswith("create_clock")
     current = pinned[:pin_idx] + pinned[pin_idx + 1 :]
-    # ...and the #7417 sink-count query, spliced in right after the
-    # latency block the captured sessions end their evidence with.
     sink_at = current.index(sink_block[0])
     assert current[sink_at : sink_at + len(sink_block)] == sink_block
     current = current[:sink_at] + current[sink_at + len(sink_block) :]
-    # The #11351 correlation block postdates the capture; see its own tests.
-    assert without_spef_correlation(current) == without_spef_correlation(stored)
+    # The driver identity, connectivity and correlation probes postdate this capture.
+    expected = without_post_capture_spef_evidence(stored)
+    assert without_post_capture_spef_evidence(current) == expected
 
 
 def test_unit_pin_precedes_clock_and_metrics_issue_4089():
@@ -5948,7 +5944,7 @@ def test_run_sta_without_completeness_block_is_unknown_not_zero(tmp_path, monkey
 
     completeness = report["constraint_completeness"]
     assert completeness["status"] == "unknown"
-    for key in ("unconstrained_endpoints", "unclocked_registers"):
+    for key in completeness.keys() - {"status", "sample_limit"}:
         check = completeness[key]
         assert check["status"] == "unavailable"
         assert check["count"] is None
@@ -6072,8 +6068,8 @@ def test_cli_text_prints_constraint_completeness(tmp_path, monkeypatch, capsys):
 
     out = capsys.readouterr().out
     assert (
-        "constraint_completeness: incomplete "
-        "(unconstrained_endpoints=50, unclocked_registers=25)"
+        "constraint_completeness: incomplete (unconstrained_endpoints=50, "
+        "unclocked_registers=25, unconstrained_inputs=0)"
     ) in out
     assert "unclocked_registers (sample): u00/CLK, u01/CLK" in out
     assert "... (25 total)" in out
@@ -6087,8 +6083,8 @@ def test_cli_text_prints_unavailable_not_zero(tmp_path, monkeypatch, capsys):
 
     out = capsys.readouterr().out
     assert (
-        "constraint_completeness: unknown "
-        "(unconstrained_endpoints=unavailable, unclocked_registers=unavailable)"
+        "constraint_completeness: unknown (unconstrained_endpoints=unavailable, "
+        "unclocked_registers=unavailable, unconstrained_inputs=unavailable)"
     ) in out
 
 

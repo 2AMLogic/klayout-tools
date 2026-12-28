@@ -125,9 +125,9 @@ response/``corners[]`` entry carries the parsed ``constraint_completeness``
 block (:func:`_parse_constraint_completeness`): counts, a bounded identity
 sample with explicit truncation, and ``unavailable``/``unknown`` (never a
 fabricated zero) when the query could not run. The query and parser live in
-:mod:`.post_route_sta_completeness`; an output port carrying a generated
-clock (issue #10193) is removed from ``unconstrained_endpoints`` and named
-in that record's ``clock_ports``.
+:mod:`.post_route_sta_completeness`; a generated-clock port (issue #10193)
+is removed from ``unconstrained_endpoints`` into ``clock_ports``, and
+``unconstrained_inputs`` (issue #11277) counts the inputs with no arrival.
 
 **Pre-route DEFs (issue #1826).** Nothing about this module's OpenSTA session
 construction (``read_lef`` x2, ``read_def`` -- no ``-floorplan_initialize``,
@@ -279,6 +279,7 @@ from . import post_route_sta_derived_input_delay as _derived
 from . import post_route_sta_multicycle as _multicycle
 from . import post_route_sta_register_nets as _register_nets
 from . import post_route_sta_selected_paths as _selected
+from . import post_route_sta_worst_paths as _worst_n
 from . import sdf_time_unit as _sdf_unit
 from ._digest import canonical_json_sha256
 from ._jsonnum import is_finite_number
@@ -309,7 +310,9 @@ from ._provenance import (
     sha256_file,
 )
 from ._request_fields import check_known_fields
-from ._sta_artifact_inputs import StoredInputs, resolve_geometry
+from ._sta_artifact_inputs import StoredInputs
+from ._sta_artifact_inputs import resolve_def as _resolve_def
+from ._sta_artifact_inputs import resolve_verilog as _resolve_verilog
 from ._sta_clock_transition import (
     validate_propagated_clock as _validate_propagated_clock,
 )
@@ -317,6 +320,32 @@ from ._sta_clock_uncertainty import clock_uncertainty_block as _clock_uncertaint
 from ._sta_clock_uncertainty import clock_uncertainty_lines as _clock_uncertainty_lines
 from ._sta_clock_uncertainty import (
     validate_clock_uncertainty as _validate_clock_uncertainty,
+)
+from ._sta_driver_evidence import DRIVER_SAMPLE_LIMIT as _DRIVER_SAMPLE_LIMIT
+from ._sta_driver_evidence import (
+    SPEF_DRIVER_NET_LINES,
+    SPEF_FLOATING_DRIVER_LINES,
+    SPEF_LOADLESS_INPUT_LINES,
+    classify_unannotated_drivers,
+)
+from ._sta_driver_evidence import (  # noqa: F401 -- re-exported name
+    SPEF_DRIVER_NETS_BEGIN as _DRIVER_NETS_BEGIN,
+)
+from ._sta_driver_evidence import (  # noqa: F401 -- re-exported name
+    SPEF_DRIVER_NETS_END as _DRIVER_NETS_END,
+)
+from ._sta_driver_evidence import (  # noqa: F401 -- re-exported name
+    SPEF_FLOATING_DRIVER_PREFIX as _FLOATING_DRIVER_PREFIX,
+)
+from ._sta_driver_evidence import (  # noqa: F401 -- re-exported name
+    SPEF_FLOATING_DRIVERS_BEGIN as _FLOATING_DRIVERS_BEGIN,
+)
+from ._sta_driver_evidence import (  # noqa: F401 -- re-exported name
+    SPEF_FLOATING_DRIVERS_END as _FLOATING_DRIVERS_END,
+)
+from ._sta_driver_evidence import driver_detail as _driver_detail
+from ._sta_driver_evidence import (  # noqa: F401 -- re-exported name
+    parse_floating_drivers as _parse_floating_drivers,
 )
 from ._sta_false_paths import _false_path_echo, _validate_false_path_edges
 from ._sta_false_paths import _false_path_lines as _false_path_lines
@@ -346,7 +375,7 @@ from ._sta_request_diag import (
     KNOWN_REQUEST_FIELDS,
     SPEF_NAME_MISMATCH_HINT,
     SPEF_NO_PIN_ATTACH_HINT,
-    SPEF_SKIP_DRIVER_ONLY,  # noqa: F401 -- re-exported name
+    SPEF_SKIP_EXEMPT_NET,  # noqa: F401 -- re-exported name
 )
 from ._sta_request_diag import (  # noqa: F401 -- re-exported names
     SPEF_MISSING_NETS_BEGIN as _SPEF_MISSING_NETS_BEGIN,
@@ -358,10 +387,9 @@ from ._sta_request_diag import SPEF_NET_CHECK_BEGIN as _SPEF_NET_CHECK_BEGIN
 from ._sta_request_diag import SPEF_NET_CHECK_END as _SPEF_NET_CHECK_END
 from ._sta_request_diag import extract_block as _extract_block
 from ._sta_request_diag import full_annotation_lists as _full_annotation_lists
+from ._sta_request_diag import parse_spef_exempt_net_count as _parse_spef_exempt_nets
 from ._sta_request_diag import parse_spef_missing_nets as _parse_spef_missing_nets
-from ._sta_request_diag import pin_key as _pin_key
 from ._sta_request_diag import spef_net_check_lines as _spef_net_check_lines
-from ._sta_request_diag import timed_pins as _timed_pins
 from ._sta_request_diag import validate_full_lists as _validate_full_lists
 from ._sta_sdc_check import attach_sdc_drift, resolve_sdc_check
 from ._sta_sdf_request import validate_sdf_request
@@ -389,7 +417,6 @@ from .post_route_sta_clock_propagation import (  # noqa: F401 -- re-exported nam
 )
 from .post_route_sta_completeness import (  # noqa: F401 -- re-exported names
     _COMPLETENESS_BEGIN,
-    _COMPLETENESS_CHECKS,
     _COMPLETENESS_END,
     _COMPLETENESS_SAMPLE_LIMIT,
     _constraint_completeness_lines,
@@ -406,6 +433,7 @@ from .post_route_sta_electrical import (  # noqa: F401 -- re-exported names
     _parse_electrical_check,
 )
 from .post_route_sta_errors import PostRouteStaError as PostRouteStaError
+from .post_route_sta_input_arrivals import input_arrivals as _input_arrivals
 from .post_route_sta_instance_paths import (
     _instance_path_lines,
     _instance_paths_corner_field,
@@ -492,23 +520,6 @@ _DELAY_POST_END = "===KLT_STA_DELAY_POST_END==="
 #: :func:`_parasitic_annotation_lines` / :func:`_parse_parasitic_annotation`.
 _PARASITIC_ANNOTATION_BEGIN = "===KLT_STA_PARASITIC_ANNOTATION_BEGIN==="
 _PARASITIC_ANNOTATION_END = "===KLT_STA_PARASITIC_ANNOTATION_END==="
-#: Brackets the leaf output pins that sit on no net at all (issue #3662) --
-#: the "floating, untimed" drivers (CTS dummy-load cells' outputs) that
-#: ``report_parasitic_annotation`` counts as unannotated but that can never
-#: carry parasitics. See :func:`_parasitic_annotation_lines` /
-#: :func:`_parse_floating_drivers`.
-_FLOATING_DRIVERS_BEGIN = "===KLT_STA_FLOATING_DRIVERS_BEGIN==="
-_FLOATING_DRIVERS_END = "===KLT_STA_FLOATING_DRIVERS_END==="
-_FLOATING_DRIVER_PREFIX = "KLT_FLOATING_DRIVER"
-#: Brackets the leaf output pins whose net carries no other instance pin
-#: (issue #3668) -- evidence only, never a gate: such a net may still reach a
-#: port, so a driver on it is not "floating". See :func:`_parse_driver_nets`.
-_DRIVER_NETS_BEGIN = "===KLT_STA_DRIVER_NETS_BEGIN==="
-_DRIVER_NETS_END = "===KLT_STA_DRIVER_NETS_END==="
-_DRIVER_NET_PREFIX = "KLT_DRIVER_NET"
-#: Upper bound on how many driver pins each ``*_driver_sample`` field echoes
-#: -- a diagnostic sample, same style as ``design_nets_missing_sample``.
-_DRIVER_SAMPLE_LIMIT = 20
 #: Any OpenSTA-tagged warning. Only ever matched *inside* the
 #: :data:`_SPEF_READ_BEGIN`/:data:`_SPEF_READ_END` stdout region, where the
 #: SPEF reader is the only thing running.
@@ -1366,6 +1377,7 @@ def _run_corner_session(
         output_delay_ns=constraints.output_delay_ns,
         macro_lefs=macro_files.lefs,
         macro_liberty_paths=macro_files.liberty_paths,
+        macro_cells=[macro["cell"] for macro in run.macros],
         input_delays=input_delays,
         output_delays=output_delays,
         input_transition_ns=constraints.input_transition_ns,
@@ -1442,6 +1454,7 @@ def _run_corner_session(
         enabled=constraints.report_path_stages,
     )
 
+    arrivals = _input_arrivals(run.clock_port, clock_extras, constraints)
     corner_fields: dict[str, Any] = {
         "engine_log": completed.engine_log,
         "worst_slack_ns": round(worst_slack, 5) if worst_slack is not None else None,
@@ -1455,10 +1468,9 @@ def _run_corner_session(
         "fmax_mhz": round(fmax_hz / 1e6, 4) if fmax_hz is not None else None,
         "timing_status": timing_status((worst_slack, worst_hold_slack)),
         # Additive field (issue #2780): whether every endpoint is constrained
-        # and every register is clocked in this session -- independent of
-        # `timing_status`, which only says whether the slack numbers are
-        # measurements. See `_parse_constraint_completeness`.
-        "constraint_completeness": _parse_constraint_completeness(stdout),
+        # and every register is clocked in this session, and (issue #11277)
+        # every input has an arrival. See `_parse_constraint_completeness`.
+        "constraint_completeness": _parse_constraint_completeness(stdout, arrivals),
         # Additive field (issue #7411): see `_liberty_warnings`.
         "liberty_warnings": _liberty_warnings.parse(completed, report_paths, decks),
         "macro_liberties": macro_files.liberties,  # issue #11038
@@ -1717,8 +1729,12 @@ def _spef_annotation_block(
     discarded wholesale, leaving every timing number bit-identical to the
     unannotated run):
 
-    1. **Name correlation** (pre-``read_spef``, :func:`_spef_net_check_lines`)
-       -- does the SPEF name the nets this design has. Gates.
+    1. **Name correlation** (pre-``read_spef``, :func:`_spef_net_check_lines``)
+       -- does the SPEF name the nets this design has. Gates. Supply nets,
+       confirmed empty or driver-only internal nets and loadless input ports
+       are exempt (:data:`SPEF_SKIP_EXEMPT_NET`, issue #11618): none has
+       interconnect a SPEF could or should describe, so an omitted one is not
+       a coverage shortfall. ``design_nets_exempt`` counts them.
     2. **Reader warnings** (:func:`_spef_reader_warnings`) -- OpenSTA's own
        ``STA-1650``/``STA-1648`` "net/instance not found" diagnostics, i.e.
        annotation it parsed and then threw away. Conclusive; gates.
@@ -1729,7 +1745,9 @@ def _spef_annotation_block(
     4. **Post-``read_spef`` accounting** (:func:`_parse_parasitic_annotation`)
        -- ``report_parasitic_annotation``'s own count of drivers OpenSTA
        holds no parasitics for. ``unannotated_driver_count`` gates, minus the
-       floating no-net drivers (``floating_driver_count``, issue #3662);
+       floating no-net drivers (``floating_driver_count``, issue #3662) and
+       the loadless input ports (``loadless_input_driver_count``,
+       issue #11618);
        ``partially_unannotated_driver_count`` is reported but deliberately
        does **not** gate: a complete, correctly-read SPEF routinely reports
        a non-zero partial count (load pins with no distinct RC node of their
@@ -1754,30 +1772,14 @@ def _spef_annotation_block(
     delay_changed = _parse_delay_changed(stdout)
     unannotated_drivers, partial_drivers = _parse_parasitic_annotation(stdout)
     unannotated_pins, partial_pins = _parse_parasitic_driver_pins(stdout)
-    floating_pins = _parse_floating_drivers(stdout)
-    # Issue #3662: a driver pin on no net can never carry parasitics and is on
-    # no timed path, so it is split out of the gating count -- but only when
-    # the pin listing is trustworthy (it accounts for every reported driver);
-    # otherwise the raw OpenSTA count keeps gating, as before.
-    floating_unannotated: list[str] | None = None
-    if (
-        unannotated_drivers is not None
-        and floating_pins is not None
-        and unannotated_pins is not None
-        and len(unannotated_pins) == unannotated_drivers
-    ):
-        floating_set = {_pin_key(p) for p in floating_pins}
-        floating_unannotated = [
-            p for p in unannotated_pins if _pin_key(p) in floating_set
-        ]
-    gating_unannotated = unannotated_drivers
-    if unannotated_drivers is not None and floating_unannotated is not None:
-        gating_unannotated = unannotated_drivers - len(floating_unannotated)
+    floating_unannotated, loadless_unannotated, gating_pins, gating_unannotated = (
+        classify_unannotated_drivers(stdout, unannotated_drivers, unannotated_pins)
+    )
+    gating_sample = (
+        gating_pins[:_DRIVER_SAMPLE_LIMIT] if gating_pins is not None else None
+    )
     driver_detail = (
-        _driver_detail(
-            _timed_sample(unannotated_pins, floating_unannotated),
-            _parse_driver_nets(stdout),
-        )
+        _driver_detail(stdout, gating_sample, gating_pins)
         if floating_unannotated is not None
         else None
     )
@@ -1814,7 +1816,8 @@ def _spef_annotation_block(
         )
         if driver_detail:
             first = driver_detail[0]
-            reason += f" (first: {first['pin']}, {first['net_status']})"
+            status = f", {first['net_status']}" if first["net_status"] else ""
+            reason += f" (first: {first['pin']}{status})"
         reasons.append(reason)
 
     annotation_complete = not reasons
@@ -1831,6 +1834,7 @@ def _spef_annotation_block(
         "nets_total": nets_total,
         "design_nets_annotated": design_nets_annotated,
         "design_nets_total": design_nets_total,
+        "design_nets_exempt": _parse_spef_exempt_nets(stdout),
         "design_nets_missing_sample": design_nets_missing_sample,
         "reader_warning_count": len(reader_warnings),
         "reader_warning_sample": reader_warnings[:_SPEF_READER_WARNING_SAMPLE_LIMIT],
@@ -1844,9 +1848,15 @@ def _spef_annotation_block(
             if floating_unannotated is not None
             else None
         ),
-        "unannotated_driver_sample": (
-            _timed_sample(unannotated_pins, floating_unannotated)
+        "loadless_input_driver_count": (
+            len(loadless_unannotated) if loadless_unannotated is not None else None
         ),
+        "loadless_input_driver_sample": (
+            loadless_unannotated[:_DRIVER_SAMPLE_LIMIT]
+            if loadless_unannotated is not None
+            else None
+        ),
+        "unannotated_driver_sample": gating_sample,
         "unannotated_driver_detail": driver_detail,
         "partially_unannotated_driver_sample": (
             partial_pins[:_DRIVER_SAMPLE_LIMIT] if partial_pins is not None else None
@@ -1863,9 +1873,10 @@ def _spef_annotation_block(
                 if nets_check is not None
                 else None
             ),
-            unannotated_count=unannotated_drivers,
-            unannotated_pins=unannotated_pins,
-            floating=floating_unannotated,
+            gating_count=gating_unannotated,
+            gating_pins=gating_pins,
+            floating_excluded=floating_unannotated is not None,
+            loadless_input_excluded=loadless_unannotated is not None,
         )
     return block
 
@@ -1873,20 +1884,6 @@ def _spef_annotation_block(
 # --------------------------------------------------------------------------- #
 # Request-field resolution
 # --------------------------------------------------------------------------- #
-
-
-def _resolve_def(def_field: Any, request_dir: str) -> str:
-    """Resolve ``request.def`` -- :func:`._sta_artifact_inputs.resolve_geometry`,
-    the one rule both geometry sources share: a path relative to the request
-    file's own directory, or (issue #10185) an ``artifact:`` URI."""
-    return resolve_geometry("def", def_field, request_dir)
-
-
-def _resolve_verilog(verilog_field: Any, request_dir: str) -> str:
-    """Resolve ``request.verilog`` (issue #1825) -- the mutually-exclusive
-    counterpart to :func:`_resolve_def` for a from-scratch, netlist-input
-    request, resolved by the same rule."""
-    return resolve_geometry("verilog", verilog_field, request_dir)
 
 
 def _validate_constraints(
@@ -2564,46 +2561,9 @@ def _parasitic_annotation_lines() -> list[str]:
         "  catch {report_parasitic_annotation} klt_parasitic_annotation_msg",
         "}",
         f'puts "{_PARASITIC_ANNOTATION_END}"',
-        f'puts "{_FLOATING_DRIVERS_BEGIN}"',
-        # Floating = no net, or a driver-only dangling net (no other pin, no
-        # port): either way the DEF/SPEF has nothing to annotate (issue #3669).
-        "catch {",
-        "  foreach klt_pin [get_pins -hierarchical *] {",
-        '    if {[get_property $klt_pin direction] ne "output"} {continue}',
-        "    set klt_nets [get_nets -quiet -of_objects $klt_pin]",
-        "    set klt_floating [expr {[llength $klt_nets] == 0}]",
-        "    if {!$klt_floating} {",
-        "      set klt_net [lindex $klt_nets 0]",
-        "      set klt_floating [expr {"
-        "[llength [get_pins -quiet -of_objects $klt_net]] <= 1 "
-        "&& [llength [get_ports -quiet -of_objects $klt_net]] == 0}]",
-        "    }",
-        "    if {$klt_floating} {",
-        f'      puts "{_FLOATING_DRIVER_PREFIX} [get_full_name $klt_pin]"',
-        "    }",
-        "  }",
-        "} klt_floating_drivers_msg",
-        f'puts "{_FLOATING_DRIVERS_END}"',
-        f'puts "{_DRIVER_NETS_BEGIN}"',
-        # A pin on no net yields a one-element list holding a NULL net in
-        # OpenSTA 26Q3 (measured, #3668): `get_full_name` on it raises and,
-        # uncaught, aborted the loop and dropped every later pin's evidence.
-        # Catch per pin; such a pin is already listed as floating above.
-        "foreach klt_pin [get_pins -hierarchical *] {",
-        "  catch {",
-        '    if {[get_property $klt_pin direction] eq "output"} {',
-        "      set klt_nets [get_nets -quiet -of_objects $klt_pin]",
-        "      if {[llength $klt_nets] == 1} {",
-        "        set klt_n [llength [get_pins -quiet -of_objects $klt_nets]]",
-        "        if {$klt_n <= 1} {",
-        f'          puts "{_DRIVER_NET_PREFIX} [get_full_name $klt_pin] $klt_n '
-        '[get_full_name $klt_nets]"',
-        "        }",
-        "      }",
-        "    }",
-        "  } klt_driver_nets_msg",
-        "}",
-        f'puts "{_DRIVER_NETS_END}"',
+        *SPEF_FLOATING_DRIVER_LINES,
+        *SPEF_DRIVER_NET_LINES,
+        *SPEF_LOADLESS_INPUT_LINES,
     ]
 
 
@@ -2774,8 +2734,12 @@ def _build_sta_session_lines(
     exception_lines: list[str] | None = None,
     timing_derate: dict[str, float | None] | None = None,
     false_path_edges: list[dict[str, str]] | None = None,
+    macro_cells: list[str] | None = None,
 ) -> list[str]:
-    """Assemble constraints, parasitics and reports in their engine order."""
+    """Assemble constraints, parasitics and reports in their engine order.
+
+    ``macro_cells`` (issue #11198) names the ``request.macros`` cells, the
+    hard macros a ``report_paths`` ``*_registers`` end leaves out."""
     lefs = [
         f"read_lef {_tcl_literal(path)}"
         for path in [tech_lef, cell_lef, *(macro_lefs or [])]
@@ -2812,7 +2776,7 @@ def _build_sta_session_lines(
         false_path_edges,
         ports[1:],
     )
-    lines += _selected.selected_path_resolution_lines(selected_paths)
+    lines += _selected.selected_path_resolution_lines(selected_paths, macro_cells)
     # Issue #6921: after the port check and I/O exceptions, before every report.
     parasitics = design.parasitic_lines(ports)
     delays = (input_delays, output_delay_ns, output_delays)
@@ -2837,6 +2801,7 @@ def _build_sta_session_lines(
     lines += _port_path_lines(report_ports)
     lines += _instance_path_lines(report_instances)
     lines += _selected.selected_path_lines(selected_paths)
+    lines += _worst_n.worst_path_lines(selected_paths)
     lines += _register_nets.register_net_lines()
     # Before the completeness query, which must stay the script's last
     # statements (issue #2780): it can take the session down.
@@ -2988,69 +2953,3 @@ def _parse_parasitic_driver_pins(
         elif current is not None and " " not in line:
             current.append(line)
     return (unannotated, partial)
-
-
-def _parse_floating_drivers(stdout: str) -> list[str] | None:
-    """Output pins that sit on no net, from the
-    :data:`_FLOATING_DRIVERS_BEGIN` block, or ``None`` when the block is
-    absent (an older script / a run that never reached it)."""
-    block = _extract_block(stdout, _FLOATING_DRIVERS_BEGIN, _FLOATING_DRIVERS_END)
-    if block is None:
-        return None
-    prefix = _FLOATING_DRIVER_PREFIX + " "
-    return [
-        line.strip()[len(prefix) :]
-        for line in block.splitlines()
-        if line.strip().startswith(prefix)
-    ]
-
-
-def _parse_driver_nets(stdout: str) -> dict[str, tuple[int, str]] | None:
-    """``{pin_key: (net_pin_count, net_name)}`` for output pins on a net with
-    at most one instance pin (issue #3668), or ``None`` when the block is
-    absent."""
-    block = _extract_block(stdout, _DRIVER_NETS_BEGIN, _DRIVER_NETS_END)
-    if block is None:
-        return None
-    prefix = _DRIVER_NET_PREFIX + " "
-    rows: dict[str, tuple[int, str]] = {}
-    for line in block.splitlines():
-        line = line.strip()
-        if not line.startswith(prefix):
-            continue
-        parts = line[len(prefix) :].split(" ", 2)
-        if len(parts) == 3 and parts[1].isdigit():
-            rows[_pin_key(parts[0])] = (int(parts[1]), parts[2])
-    return rows
-
-
-def _timed_sample(
-    unannotated_pins: list[str] | None, floating: list[str] | None
-) -> list[str] | None:
-    """Capped sample of the unannotated drivers that are *not* floating -- the
-    ones that gate. ``None`` when the pin listing is unavailable."""
-    pins = _timed_pins(unannotated_pins, floating)
-    return None if pins is None else pins[:_DRIVER_SAMPLE_LIMIT]
-
-
-def _driver_detail(
-    sample: list[str] | None, driver_nets: dict[str, tuple[int, str]] | None
-) -> list[dict[str, Any]] | None:
-    """Per-pin account of the gating unannotated drivers: which pin, and what
-    its net looks like (``single_pin_net`` = no other instance pin on it, so
-    an unconnected or port-only net; otherwise ``net_with_other_pins``).
-    ``None`` when the pin listing is unavailable."""
-    if sample is None:
-        return None
-    nets = driver_nets or {}
-    detail: list[dict[str, Any]] = []
-    for pin in sample:
-        found = nets.get(_pin_key(pin))
-        detail.append(
-            {
-                "pin": pin,
-                "net_status": "single_pin_net" if found else "net_with_other_pins",
-                "net": found[1] if found else None,
-            }
-        )
-    return detail

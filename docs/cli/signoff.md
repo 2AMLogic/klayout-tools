@@ -92,6 +92,7 @@ klt signoff --attest 2 --input <stream> [--inventory <file>] [--generator CMD --
 klt signoff --attest 2 --input <stream> --check <committed-envelope> [--format text|json]
 klt signoff --diff-reports <old-report> <new-report> [--format text|json] [--color auto|always|never] [--no-color]
 klt signoff --bound-by <path>... [--format text|json]
+klt signoff --migrate-records --manifest <manifest-file> [--repo-root <dir>] [--format text|json]
 ```
 
 - `<file>...` — one or more paths to `klt drc`/`klt lvs`/`klt extract`/`klt
@@ -1516,6 +1517,31 @@ layout and every schematic-side input to verify; otherwise (unverifiable
 input) it is `null`, never silently `true`. Legacy envelopes with no such
 digests keep layout-only verification and carry no `pex_inputs` key.
 
+**The layout's own verdict beside the fold (issue #11577).** That fold
+cannot say what the layout alone did — an `unverifiable` schematic-side input
+reads a *verified* layout as `null`, and a `stale` one as `false` — so beside
+`pex_inputs` the citation also carries `pex_layout_verified`: the layout's own
+`true`/`false`/`null`, the `input_verified` of the table above before the
+schematic-side inputs were folded in. Disclosure only: no grading rule reads
+it, `input_verified` folds exactly as before, and `--repin` still gates on
+`input_verified` being `true`. The `--format text` `input:` line reads it —
+the layout's own statement (`re-hashed the artifact this envelope names --
+matches`, `CHANGED -- ...`, or `not re-hashed ...`), then, whenever a
+schematic-side input is not `verified`, `; pex schematic inputs:
+unverifiable` or `; pex schematic inputs: CHANGED -- a testbench or reference
+netlist no longer matches its recorded sha256`. A staged `klt pex` run whose
+layout re-hashes and matches therefore no longer reads `not re-hashed (...
+the artifact itself was not read)`, and a changed testbench no longer reads
+as a changed layout; the three layout outcomes stay distinguishable. When the
+envelope records no layout `content_hash` at all, the line says `not re-hashed
+(this envelope recorded no layout content_hash)`, with the same schematic-side
+clause and `pex input` lines. Legacy envelopes with no schematic-side digests,
+and every other kind, render as before. Under `--check`, a report committed
+before the key existed is not drift (issue #10448's rule); a committed key is
+compared like any other field. Only the citation's own key is exempted this
+way, so a same-named entry elsewhere (a DRC rule id under
+`waived.waived_rule_counts`, say) is still compared.
+
 **`klt sim` include closure (issue #7860).** A `sim` report's
 `provenance.input.content_hash` digests the top deck only (it is pinned equal
 to `environment.netlist_sha256`), so a thin wrapper that `.include`s its real
@@ -1729,7 +1755,8 @@ layout verdict, and neither refuses on an explicit `false`:
 - `pex` (items 7 and 2) folds its schematic-side inputs into the same
   `input_verified` (issue #2875), so a `false` can mean a changed testbench
   or reference netlist with the layout untouched. `citation.pex_inputs[]`
-  names which input went stale.
+  names which input went stale, and `citation.pex_layout_verified` (issue
+  #11577) states the layout's own verdict.
 
 For a list-form item, `--format text` prints one
 `input CHANGED (member i of n): <label>` line for every `citations_graded[]`
@@ -3262,8 +3289,9 @@ Edits to the contents of different existing members merge when the covered
 paths and judgments stay the same. Adding, deleting or renaming a file that
 matches an inventory glob changes both the records and `attestation.covered`,
 even when the inventory file is unchanged. For example, two branches adding
-paths at the same sorted position can conflict in both artifacts. The planned
-`--resolve` work in #5946 needs to handle these membership conflicts.
+paths at the same sorted position can conflict in both artifacts.
+[`--resolve`](#resolving-a-merge-conflict---resolve-issue-5946) regenerates
+the pair from the resolved tree when that happens.
 
 A content entry is `{"path", "role", "sha256"}`. A member attested under
 more than one role (an item-9 dependency that is also an inventoried bench)
@@ -3372,7 +3400,8 @@ refused with `--check`, `--update-tool-pin`, `--record-run`, `--bound-by`,
 the inventory and the envelope. An empty name or a directory is refused, and
 so is a records file or `--output` path that matches an inventory glob, even
 before git tracks it: once tracked, the file would be an input of its own
-attestation.
+attestation. `--resolve` and `--accept-member` apply only beside `--records`
+(the next section), and like every flag above only with `--attest`.
 `--skip-local-only` (with `--records` again) and a `takes_candidate` command
 work as for a classic envelope. A refresh that would write a classic envelope
 over a record-format one -- `--skip-local-only` without `--records`, or
@@ -3404,6 +3433,359 @@ lines; `--check` excludes them, so re-attest on the merged tree to settle
 it. And the informational "raw bytes differ; canonical yaml hash unchanged"
 note is not produced for a records-format check, because the raw hash is
 not committed.
+
+#### Resolving a merge conflict (`--resolve`, issue #5946)
+
+Two branches that each re-attested can leave the pair unmerged after
+`git merge`: two PRs that renewed the *same* member's line, or added
+members at one sorted position, conflict in the records file, and two PRs
+that each added an audit command conflict in the judgment envelope. An
+ordinary `--records` write regenerates both files from the merged tree, but
+it cannot say which member both branches changed, and it reconciles nothing.
+`--resolve` is that write with the reconciliation in front of it:
+
+```bash
+klt signoff --attest 1 --inventory attest/item1.json \
+    --records attest/item1.records -o evidence/item1.json --resolve
+# refused, naming the member both branches changed; having reviewed the
+# merged file, accept its bytes and retry:
+klt signoff --attest 1 --inventory attest/item1.json \
+    --records attest/item1.records -o evidence/item1.json \
+    --resolve --accept-member design/ota.sch
+git add attest/item1.records evidence/item1.json && git commit
+```
+
+**Resolve this audit's inputs first.** The inventory and every covered file
+are attested inputs, and an unmerged one would be attested with its conflict
+markers in it. Before any check runs, `--resolve` lists the index's
+unmerged paths (`git ls-files -u`) and refuses (exit `1`, nothing written)
+while this audit's inventory is unmerged, or any path it names or matches
+with a glob. Paths are read only from the fields that denote inputs (the path
+lists, `depends_on`, a bench's `sources`, `report`, `citations`, `pins`
+`from`, command `argv` and the like), never from a check's name or other
+text; a command argument, absolute or relative to the command's `cwd`, is
+compared as a path in the checkout. Resolve and `git add` those, then retry. A conflict the audit does not
+read, such as another audit's pair, does not hold it up, so independent
+audits can be resolved in either order. A file a command only opens on its
+own is not one of these inputs; resolve it first if the command reads it.
+The artifacts' own conflicts are what the flag is for: they may be unmerged,
+cleanly merged or already hand-resolved, in any `merge.conflictStyle`.
+
+**It needs a `git merge` in progress.** A squash merge, cherry-pick, rebase
+or stash can leave the pair unmerged with no `MERGE_HEAD`, so there are no
+two branches to reconcile; `--resolve` refuses (exit `1`) before any check
+runs. Conflict detection, glob expansion and declared commands use the
+inventory checkout's Git environment, including its own index, even when
+the caller exports `GIT_INDEX_FILE`, `GIT_DIR` or `GIT_WORK_TREE`.
+Ordinary invocations still honor an index supplied by a Git hook.
+
+Resolution runs declared commands fresh. The job ledger does not record
+which Git index a command read, so `--resolve` neither reuses nor stores
+ledger results, even with `--retry-failed`.
+
+Resolution captures the merge parents and the staged paths, modes, blob IDs
+and conflict stages before checks run. It verifies them again under the Git
+index lock before replacing either file. If someone aborts, completes or
+replaces the merge, or changes the index (for example, by staging a new glob
+match), resolution exits `1` and leaves the current pair intact. Retry against
+the checkout you want to attest.
+
+**The pair is re-derived, never copied.** Coverage and pins come from the
+normal attestation over the resolved tree and index -- glob membership from
+`git ls-files`, each member by its own raw, canonical-YAML, presence-only or
+pinned-Git rule -- exactly as an ordinary `--records` write would produce
+them. No digest is taken from either branch. What the two branches
+contributed is read from the object database (`HEAD`, `MERGE_HEAD` and their
+merge base) and held against that result. A commit that does not have the
+records file or envelope at the path given -- a branch moved it -- is searched
+for the one that belongs to this audit, so a rename does not drop that
+branch's contribution. At each commit, the envelope must bind the records
+path identified there and its `attestation.covered` must agree with the
+records membership. Parent envelopes can be plain JSON or gzip-compressed
+JSON, detected by content. A commit predating the first pair can lack both files.
+An incomplete pair or several candidates cause a refusal. At publication,
+an existing readable format-2 envelope at `--output` must bind the intended
+inventory and records file, even if it was first created during the merge.
+
+- **Members.** A line one branch renewed or added stands, and its pin is
+  whatever the merged file hashes to. A member both branches changed, whose
+  pins disagree, is named and refused even when git merged the underlying
+  source cleanly: the merged bytes match neither attested file. Review the
+  merged file, then pass `--accept-member PATH` (repeatable) to pin its
+  merged bytes; every independently renewed member keeps its own pin. A
+  member a branch legitimately removed -- deleted, or renamed away from a
+  glob -- disappears. A literal path the resolved inventory still requires
+  but the tree lacks fails the attestation as ever: exit `3`, both artifacts
+  as they were.
+
+  The members either branch attested are also held against the pair just
+  derived. One that neither branch's records removed, but the resolution no
+  longer covers (deleted from the tree, renamed, or taken out of the
+  inventory), is named and refused. So is one now attested under another
+  `role`, `attest` rule or `select`. Restore it, or review the change and
+  pass `--accept-member PATH`. `changed_on_one_side` describes only what the
+  written pair holds: a removal the resolution undid is not listed. A restored
+  member is compared with the rule of the parent that kept it.
+
+  A local filename can spell the same `repo@commit:path` as a pinned Git
+  source. That spelling is ambiguous. Use `--accept-member ./repo@commit:path`
+  for the local file and `--accept-member git://repo@commit:path` for the Git
+  source. If both require a decision, pass both flags after reviewing each
+  member. The JSON entries give the explicit spelling in `selector`. In
+  Git selectors the repository and path are percent-encoded so that `@`
+  and `:` within either field cannot be mistaken for separators.
+- **Judgments.** The non-`present` checks are merged three ways by `id`:
+  identical entries once, one side's change kept, and both sides' additions
+  kept, written in the format's canonical `id` order. The same `id` judged
+  differently on both sides, or a judgment a branch made that the resolved
+  inventory and the current checks no longer produce -- a resolution that
+  dropped an audit -- is named and refused. So is one the resolution now
+  produces with other fields than the branch attested (a rewritten `argv`,
+  say): the surviving entry and the fresh one must agree on everything but
+  how the outcome was obtained (`ledger_sourced`, `carried`), and the two
+  branches' entries are compared the same way. Settle which
+  audit it is in the inventory and, having reviewed both entries, write the
+  pair with the ordinary `--records` write. A judgment the resolution declares that
+  neither branch attested is run like any other and reported as `new`. If the
+  resolution restores an ID that one branch removed, its entry must match the
+  parent that retained it. A duplicate ID in any one of the three envelopes
+  is refused before reconciliation, with the ID listed in
+  `error.resolve.judgments.duplicates`.
+
+**Diagnostics.** A refusal is exit `1` with nothing written, and both
+artifacts exactly as they were. Under `--format json` the error envelope on
+stderr carries the findings as an additive `error.resolve` object (the same
+shape as the success block below, with `members.changed_on_both_sides[]` or
+`members.missing[]` naming each refused member with its `base`, `ours` and
+`theirs` lines, `members.altered[]` giving the `attested` and `resolved` lines,
+or
+`judgments.incompatible[]` / `judgments.altered[]` / `judgments.missing[]`
+naming the ids); under
+`--format text` the `klt signoff: ...` line names the members or ids and
+the flag or command to run next. A side's records file that is no records
+file or belongs to another inventory, a side's envelope that is not record
+format or binds another inventory or records file than the pair being
+resolved, an octopus merge (`MERGE_HEAD` naming several parents), and every
+destination refusal of the ordinary write -- a file the audit attests, a
+path under an inventory glob, a records file owned by another inventory --
+are refusals the same way.
+
+On success the live result (`--format json` on stdout) carries an additive
+`resolve` block that is never written into the envelope:
+
+```json
+"resolve": {
+  "merge": {"ours": "<HEAD sha>", "theirs": "<MERGE_HEAD sha>", "base": "<merge-base sha>"},
+  "members": {
+    "changed_on_both_sides": [
+      {"path": "design/ota.sch", "base": {...}, "ours": {...}, "theirs": {...}, "accepted": true}
+    ],
+    "changed_on_one_side": [
+      {"path": "design/bias.sch", "side": "ours", "change": "renewed"}
+    ],
+    "same_on_both": 3, "missing": [], "altered": []
+  },
+  "judgments": {
+    "shared": ["command:audit:name=ci-run"], "from_ours": ["command:audit:name=left"],
+    "from_theirs": ["command:audit:name=right"], "removed": [], "new": [],
+    "incompatible": [], "missing": [], "altered": []
+  }
+}
+```
+
+`change` is `added`, `renewed` or `removed`, and a member both branches
+removed has `side: "both"`. The text render prints the same facts as
+`resolve:` lines after the check rows, ending with a reminder to stage the
+pair. `--records`-period checks still gate the result: the regenerated pair
+passes `--check` and the manifest grader exactly as a fresh attestation
+would.
+
+**Stage the resolved evidence.** `--resolve` writes the two files in the
+working tree and leaves the index alone, so the records file and the
+envelope stay unmerged until you `git add` them (with the resolved
+inventory). `--check` reads the records file from the working tree and
+passes before that; the manifest grader reads the index (issue #5857), so
+stage both before grading or committing. Then `git commit` (or
+`git merge --continue`) completes the merge.
+
+`--resolve` and `--accept-member` apply only to this write: beside
+`--repin`, `--diff-reports`, `--record-run` or `--bound-by` they are refused
+before anything runs, as is `--migrate-records` beside either (exit `2`).
+
+**Outside a merge**, with both files merged, there is nothing to reconcile: `--resolve` is the
+ordinary `--records` write with `resolve.merge: null`, and on a current pair
+a byte-for-byte no-op (exit `0`, the files and their mtimes untouched),
+including when the envelope is compressed or uses different JSON formatting.
+`--accept-member` without a merge is refused, as is one naming a member
+that needs no decision. `--resolve` needs `--records` (so `--output`,
+and never `--check`, item 2 or `--update-tool-pin`). `--skip-local-only`
+can still carry local-only checks. Classic
+attestations, and the ordinary `--records` write and `--check`, are
+unchanged: the manual path after a refusal is still that write, run once
+you have reviewed what the refusal named.
+
+#### Migrating classic evidence to the record format: `--migrate-records` (issue #5947)
+
+`--records` only applies to an attestation minted from now on. For evidence
+that already exists in the classic shape, `--migrate-records` converts a
+block manifest's classic `klt signoff --attest` envelopes in place, so a
+repository lands the conversion as one reviewable PR:
+
+```bash
+klt signoff --migrate-records --manifest signoff/manifest.json
+git add signoff/attest/*.records          # the git index is the grading basis
+klt signoff --manifest signoff/manifest.json
+```
+
+For every citation whose file is a **classic** attestation envelope
+(`kind: "generic"` with an `attestation` block from `klt signoff --attest`,
+items 1, 8, 9 and 10) it writes three things together:
+
+- `<envelope>.records` beside the envelope (`evidence/item9.json` ->
+  `evidence/item9.records`) — one line per covered member, exactly as a
+  fresh `--records` run would write it;
+- the envelope, rewritten as the judgment envelope: `kind:
+  "generic-records"`, `record_format: 2`, the counts and the per-file
+  `present` checks gone, every remaining check under its `id`, and
+  `provenance.input` binding the inventory plus the records file;
+- the citation's `content_hash`, moved to the inventory's own hash — which
+  is the only change for items 8, 9 and 10, whose classic pin already was
+  that hash. Item 1's pin moves from the combined input-set digest to the
+  inventory hash. An entry that pins nothing (the bare-string form) is left
+  unpinned, as `--repin` leaves it.
+
+Citations already in record format (`already_records`), item 2's stream
+envelopes (`stream_attestation`), and everything that is not a klt
+attestation — `drc`/`lvs`/`sim` envelopes, command citations, hand-written
+`generic` envelopes (`not_an_attestation`) — are skipped, so a
+mixed-format checkout converts item by item and running the command again
+writes nothing (`status: "unchanged"`).
+
+**Conversion, not re-attestation.** No declared command runs. Every
+judgment — a command's recorded `exit_status` (a `local_only` one
+included), a tool or PDK pin, an item-8 citation or metric check — is
+carried over verbatim from the committed envelope, and the producer in
+`provenance.klt_version` stays the classic mint's. Only shape moves, so the
+converted pair is byte-identical to what `--attest ... --records` would
+have committed from the same checks. The gate is unchanged as well: for
+the same tree, `--attest N --check` (exit code, `status`, `fresh_status`)
+and `--manifest` (every item's verdict and reason) say the same before and
+after, an unrenewed edit to a pinned member still fails both (`records.<path>.sha256`
+in `drift[]`; `unmet` / `stale_evidence`), a YAML `select` still passes
+edits outside the selected subtree and fails one inside it, and a classic
+envelope beside a converted one still checks exactly as before. Checking
+either format writes nothing.
+
+**Prerequisites — kept outside the conversion on purpose.**
+
+- *A grader that reads record format.* `generic-records` is `unmet` /
+  `unrecognized_envelope` to a `klt` that predates it (see above), so
+  upgrade every pin that grades the block first.
+- *Fresh evidence.* Each classic envelope is converted only when its
+  inventory still re-hashes to the envelope's pin and every covered member
+  re-hashes through the grader's own verification (working-tree bytes, the
+  pinned Git blob or the canonical YAML parse; the git index is the basis,
+  so `git add` a member the index does not track). The members are also
+  compared with what the inventory declares now: a file that joined or left
+  a glob, or a missing presence-only member, is `stale_evidence`. Item 1's
+  combined input-set digest must be the one its own `paths` members produce.
+  Stale evidence is the signal to re-attest first: `klt signoff --attest N
+  --inventory ... -o ...`, `--repin`, then migrate. An item-1 envelope from
+  `klt` before 0.9, which binds the inventory alone, is `unsupported`:
+  re-attest it first.
+- *A current producer where the item pins one.* Item 9's `tools.klt` pin
+  is checked against the running build, so an envelope minted by an older
+  `klt` drifts under `--check` on the records-capable build for reasons
+  the conversion neither causes nor fixes (the pin, and any check kind the
+  newer build adds). Bump the inventory's pin to the build that will grade
+  the block, re-mint the classic envelope with it (`--skip-local-only` on a
+  host without the toolchain), `--repin`, and only then migrate — so the
+  before/after comparison is between two classic baselines the same build
+  produced.
+- *An item-1 `derived[]` with `recorded` freshness.* `--records` refuses it
+  (above); so does the migration, naming the artifact: declare a `check`
+  command that fails while the artifact is stale, re-attest classically,
+  then migrate.
+
+**Refusal is per citation and writes nothing for that citation.** A
+refused citation's envelope, its would-be records file and its manifest
+pin stay byte-identical, every other eligible citation is still converted,
+and the exit code is `3` (`0` when nothing was refused). A manifest pin
+that is not the classic envelope's own `provenance.input.content_hash`
+(`stale_manifest_pin`) is refused rather than silently moved: the pin is
+the author's claim about which revision was checked, so re-pin it
+explicitly (`--repin`) first. The records destination is refused when an
+existing file that is not this audit's records file sits there, when the
+path matches an inventory glob, or when it is an attested input
+(`destination_refused`). Every file of the migration is published together
+or not at all, so a failed write leaves all of them as they were.
+
+**The planned writes are also judged together** (`conflicting_artifact`). A
+conversion is refused when two envelopes would write one records file (for
+example `audit.json` and `audit.envelope`), when it would rewrite a file
+another citation reads (an envelope listed as another item's member, or a
+manifest pin move when an item attests the manifest), when its new records
+file would join another cited inventory's glob, or when another citation of
+the same envelope is refused. Independent citations still convert. If a
+destination changes between planning and publication -- a concurrent
+migration, say -- nothing is written and the command exits `1`; run it again.
+
+**What to review.** `git diff` should show each envelope shrinking to its
+judgments and `covered` list, one new `.records` per envelope, and — only
+where item 1 (or an unpinned entry) was converted — a moved
+`content_hash` line in the manifest. A manifest is re-rendered as
+2-space-indented JSON with a trailing newline, as `--repin` renders it.
+
+`--migrate-records` requires `--manifest FILE` (not `-`) and `--repo-root`
+applies as it does to `--manifest`. It is mutually exclusive with the
+envelope `<file>` arguments and with every other mode or grading flag
+(`--fleet`, `--attest`, `--records`, `--resolve`, `--accept-member`,
+`--check`, `--describe-grader`, `--reproducible`, `--repin`, `--diff-reports`, `--record-run`,
+`--bound-by`, `--retry-failed`, `-o`/`--output`,
+`--require-grading-ruleset`, `--tiers-doc`, `--allow-generator-exec`,
+`--generator-approvals`, `--artifact-manifest`): each is a usage error
+(exit `2`). The payload goes to stdout; redirect it if you want it in a
+file.
+
+##### `--migrate-records` JSON
+
+```bash
+$ klt signoff --migrate-records --manifest signoff/manifest.json --format json
+{
+  "schema_version": 1,
+  "status": "migrated",
+  "manifest": "signoff/manifest.json",
+  "block": "sg13g2-lna",
+  "migrated_count": 3,
+  "skipped_count": 10,
+  "refused_count": 0,
+  "migrated": [
+    {
+      "item": "1",
+      "index": null,
+      "file": "signoff/attest/item1.envelope.json",
+      "records": "signoff/attest/item1.envelope.records",
+      "members": 4,
+      "judgments": 1,
+      "old_content_hash": "sha256:5696a470…",
+      "new_content_hash": "sha256:035c1655…"
+    }
+  ],
+  "skipped": [
+    { "item": "10", "index": null, "file": "signoff/attest/item10.envelope.json", "reason": "already_records" }
+  ],
+  "refused": []
+}
+```
+
+| Field | Meaning |
+| ----- | ------- |
+| `status` | `"migrated"` if any citation was converted, `"unchanged"` otherwise (no file was then touched) |
+| `manifest`, `block` | The manifest path as given, and its `block` echoed (or `null`) |
+| `migrated[]` | One record per converted citation: `item` (the evidence key verbatim), `index` (position in a multi-citation list, else `null`; `group_index` for grouped item-11 citations), `file`, `records` (the records path, repository-relative), `members` (records lines written), `judgments` (checks carried), `old_content_hash` / `new_content_hash` (the manifest pin; both `null` for an entry that pinned nothing) |
+| `skipped[]` | Citations with nothing to convert, with `reason`: `already_records`, `not_an_attestation`, or `stream_attestation` |
+| `refused[]` | Citations left byte-identical, with `reason` and a `detail` naming the artifact: `stale_evidence`, `stale_inventory`, `stale_manifest_pin`, `recorded_freshness`, `failing_attestation`, `unsupported`, `malformed_evidence`, `destination_refused`, `unreadable_evidence` (the cited file is missing or cannot be read), `conflicting_artifact` |
+| Exit code | `0` when nothing was refused; `3` when at least one citation was (the rest were still converted); `1` for an unreadable manifest or a destination that changed before publication (nothing written); `2` for a flag conflict |
 
 #### Item 1: bind a consumed value by its `derived` file, not by the helper that reads it (issue #10831)
 
@@ -6220,6 +6602,16 @@ klt signoff --manifest manifest.json --check reports/block.signoff.json \
   that moved after the record was committed turns the item `unmet`/
   `stale_evidence`, which `status`/`reason` carry. `detail.reference_drift`,
   the refusal's own explanation, stays compared.
+- **A file-backed citation's `exit_status` is left out of both diffs** (issue
+  #11672), at every citation surface above. It is derived from the envelope's
+  own `status` (the `exit_status` row in "`citation` fields"), and `kind`
+  and `check_status` stay compared, so the field can only restate a
+  difference already named — or invent one: a record committed before
+  #11672 carries the old inferred `0` for an `erc`/`drc`/`lvs` report that
+  exited `3` or `4`, and must still verify as `match` on unchanged
+  evidence. Read the current value from the embedded `fresh` report. A
+  **command-backed** citation's `exit_status` is observed, not derived, and
+  is compared like any other field.
 - **Everything else is compared**: every `items[]` `status`/`reason`/
   `citation` (including each citation's `content_hash`/`input_verified`),
   every `id`/`tier`/`partition`/`partition_boundary`, `upstream_source`,
@@ -6294,6 +6686,12 @@ a drifted item when:
 - a manifest pin taken over the file's own bytes (the `yield` samples
   document, a self-pinned report) no longer matches.
 
+A `pex` citation's `pex_layout_verified` (#11577) speaks for that citation's
+layout alone. When it drifts, only that layout is listed, and only if it still
+fails to verify: restoring a layout lists nothing, and the `input_verified` that
+drifted with it names no other input. A schematic-side input that also moved
+drifts `pex_inputs` and is listed as above.
+
 Drift that no file caused names no file: a manifest pin that does not match
 the hash its envelope records, for example. A `drift[]` entry on the whole
 `items` list (the two sides have different lengths) names no single item, so
@@ -6334,6 +6732,7 @@ produced the same red.
 | `deck_drift` on citations and their compound parts (issues #9550 and #9650) | No — neither verdict nor `doc_drift` | A report-only comparison against the running install's deck, which also moves with the grading host (issue #11337). Read it in the embedded `fresh` report or run the cited verb's `--check` to gate on the deck hash; render under `--reproducible` for a record whose bytes stay put across hosts. |
 | `items[].citation.reference_drift`, `items[].citations[].reference_drift`, `items[].citation.parts[].reference_drift`, `items[].detail.cited_evidence.reference_drift` (issue #9684) | No — neither verdict nor `doc_drift` | The disclosure of an `lvs` reference against the tree, so a record committed before the field existed still verifies. A reference that moved since flips the item to `unmet`/`stale_evidence`, which stays compared. |
 | `items[].detail.sta_timing_failed` (issue #10448) | Only when the committed row carries it | A row rendered before the key existed has nothing to compare, so the key alone is neither drift nor `doc_drift`. A committed listing is compared like any other field. |
+| A file-backed citation's `exit_status` on every citation surface (issue #11672) | No — neither verdict nor `doc_drift` | Derived from the envelope's own `status`, never observed; `kind` and `check_status` stay compared. Keeps a record committed before the field was derived — its `0` for an exit-`3`/`4` `erc`/`drc`/`lvs` report — verifying as `match`. A command-backed citation's observed code stays in the verdict. |
 | `items[].id` / `status` / `reason` / `citation` / `tier` / `partition` | **Yes** | The verdict itself. |
 | `t1_item_count`, `build_t1_item_count`, `t1_met_count` | **Yes** | A checklist that *gained, lost or renumbered* an item — as opposed to being reworded — moves these. That is a real change to the yardstick and still fails. |
 
@@ -7292,14 +7691,20 @@ existing field changes meaning, so `schema_version` is unchanged.
 **Opt-in: `require_complete_constraints` (issue #5234).** `klt sta` reports
 `constraint_completeness` per corner ([`sta.md`](sta.md)), separate from
 `timing_status`: a design can have finite slack and still carry unconstrained
-endpoints or unclocked registers. An evidence entry citing a `klt sta`
+endpoints, unclocked registers or inputs without an arrival. An evidence entry citing a `klt sta`
 envelope may add `"require_complete_constraints": true` (same entry-level
 shape as `require_annotation_complete`). Then, for **every** graded corner
 (or the flat envelope), `constraint_completeness.status` must be literal
 `"complete"`; otherwise the item is `unmet` with reason `check_failed` and
 `detail.sta_constraints_incomplete` lists each offending corner as
-`{corner, status, unconstrained_endpoints, unclocked_registers}` (counts
-only; `null` when that check was `unavailable`, never `0`). Semantics:
+`{corner, status, unconstrained_endpoints, unclocked_registers,
+unconstrained_inputs}` (counts only; `null` when that check was
+`unavailable`, never `0`). The third count (issue #11277) is the input ports
+with no arrival on a bound, so a design whose slack is finite and whose
+endpoints and registers are all covered still grades `unmet` when, say, an
+asynchronous reset was never given an input delay — the shortfall names that
+count where an envelope written before the record existed reads `null`.
+Semantics:
 
 - Absent or `false` → grading is unchanged (the default).
 - `incomplete`, `unknown`, missing, `null` or malformed → unmet (fail-closed).
@@ -9570,7 +9975,7 @@ pins by name, case-insensitively. Every declared supply needs, in order:
 | A `lef-abstract` part is cited, it passes its structural `self_check`, and it has a `PIN` of that name | `lef-abstract` `pins[]` | `lef_power_pin_missing` (`check_failed` for a failing `self_check`) |
 | The LEF pin's written `USE` is `POWER`/`GROUND` and equals the port's | `power_pins.pins[].use_read_back`, else `pins[].use` | `lef_power_pin_mismatch` (`aspect: "use"`) |
 | The port's layer is allowed: by default, the LEF pin resolves to a LEF **routing** layer; with `allowed_layers`, the LEF layer name or the port's GDS `layer/datatype` is listed | `pins[].layer`, port `metal_layer`/`layer` | `power_port_layer_disallowed` |
-| The LEF `PORT` is drawn layout geometry (not a synthesized placeholder), was emitted from the same GDS layer as the port, and its rectangles touch the edge-accessible port; the macro `SIZE` equals the socket outline | `pins[].geometry_source`/`gds_layer`/`rects_um`, `size_um` | `lef_power_pin_mismatch` (`aspect`: `geometry`/`layer`/`location`/`size`) |
+| The LEF `PORT` is drawn layout geometry (not a synthesized placeholder), was emitted from the same GDS layer as the port, and its `PORT` geometry (`rects_um` rectangles or `polygons_um` outlines, issue #10897) touches the edge-accessible port; the macro `SIZE` equals the socket outline | `pins[].geometry_source`/`gds_layer`/`rects_um`/`polygons_um`, `size_um` | `lef_power_pin_mismatch` (`aspect`: `geometry`/`layer`/`location`/`size`) |
 
 **The policy is a manifest field, with provisional defaults**, so a grade is
 reproducible from the report alone (it is echoed as
@@ -9999,9 +10404,10 @@ interconnect between sub-blocks) — not something `composed_of` decides.
 | `check_status`  | string \| null  | The resolved envelope's own `status` field.                                           |
 | `content_hash`  | string \| null  | The resolved envelope's `provenance.input.content_hash`, when populated; for a `yield` envelope (which populates no `provenance` block), the hash of the samples document it names instead — see "`klt yield` evidence and content hashing" above. |
 | `input_verified`| boolean \| null | Whether that `content_hash` was itself checked against the **input artifact the envelope names**, or only against the envelope's own claim about it (issue #2196): `true` — re-hashed and matched; `false` — re-hashed and disagreed; `null` — nothing was re-hashed (no recorded hash, no resolvable input path for this kind, or a path that does not resolve to a readable file from the grading context — including one inside the graded checkout whose index does not track it, the index being the grading basis since issue #5857: an untracked input grades `null` by design, including a local yield samples file since #6139; a path outside the graded checkout is asked of no index and is `true`/`false` when it exists, issues #9292 and #9327). **Always present**, `null` included: an omitted key would leave the unverified case exactly as silent as it was before this field existed. Graded for six kinds only: an explicit `false` on a `drc`, `lvs`, `extract`, `erc`, `sta` or `functional-verification` citation refuses `met` (`stale_evidence`); `true` and `null` never change a verdict there, and no value does for any other kind — see "A pinned hash is checked against the artifact, not only against the envelope" above. |
+| `pex_layout_verified` | boolean \| null | **`pex` citations that carry `pex_inputs` only** (issue #11577): the layout's own verdict — the `input_verified` of the row above, before the schematic-side inputs (issue #2875) were folded into it. `true` — the layout re-hashed and matched; `false` — it changed; `null` — it could not be re-hashed from the grading context. Disclosure only: nothing grades it, `input_verified` folds as before, and `--repin` still gates on `input_verified`. Absent on a legacy `pex` envelope with no schematic-side digests and on every other kind. See "`klt pex` schematic-side inputs" above. |
 | `runset_rehash_status` | string | **PDK-runset LVS citations only** (items 4 and 11). `"unverifiable"` appears on a pinned PDK-runset LVS citation when signoff cannot hash the report's top-level `deck_file` (issue #6452). Look for it in item 4's `citation` or in the LVS entry in item 11's `citation.parts`. Signoff resolves relative deck paths from its own working directory. A missing, non-string, or unreadable path allows an otherwise valid item to remain `met` with this disclosure. `"not_recorded"` appears instead under `--reproducible` (issue #10106), whether the runset matched its pin or could not be read, so the record does not depend on the grading host; the live re-hash is still attempted, and a drifted runset still yields `runset_hash_mismatch`. See "Reproducible records: `--reproducible`" above. On a `met` citation it is absent otherwise: the file was re-hashed and matched its pin. |
 | `content_hash_unresolved` | object | Present when a `yield` report names a samples document and signoff cannot resolve its hash (issues #2197 and #5963). `samples` is the report's reference and `searched` lists the disk paths tried, in order. Paths excluded by the git index are omitted, so the list can be empty (#6139). If a declared store manifest also fails to supply the digest, `artifact_manifest` names its path and `reason` is one of `manifest_unreadable`, `manifest_invalid`, `member_missing`, `duplicate_member`, or `ambiguous_member`. A passing unpinned entry carries the object on its citation. For a pinned unmet item it appears in `detail.content_hash_unresolved`. The field is absent when a digest resolves or the report names no samples document — an absent key never means "the input was verified", only that this particular failure mode did not occur; the byte-verification verdict lives in `input_verified`. Quoted, never graded on — a manifest that pins `content_hash` for this item still renders `unmet`/`unverifiable_provenance` on its own when no digest resolves, independent of this field. |
-| `exit_status`   | integer         | `0`, *inferred*, for a file-backed entry (a readable, passing envelope implies its producing command exited zero); the subprocess's *actually observed* return code, for a command-backed entry. |
+| `exit_status`   | integer         | The subprocess's *actually observed* return code, for a command-backed entry. For a file-backed entry `klt signoff` never saw the run exit, so the value is the exit code the producing verb's own contract assigns to the envelope's `status` (issue #11672) — the same statement `klt <verb>` itself derives from that status: `0` for every passing status, and for an `erc`, `drc` or `lvs` report `3` when it found violations and `4` when it reached no verdict (`not_checked`, `coverage_unknown`, `inconclusive`). Read it beside `check_status`: item 11 grades its `erc` part on the supply rules it names, not on that verdict, so a `met` citation routinely carries `status=not_checked, exit_status=4` (every `--pdk`-less and every `--findings-only` `klt erc` run). Until `klt 0.10.15` a readable envelope was *inferred* to have exited `0`, whatever its `status`. Every other kind keeps `0`: each passing status is one its verb exits `0` on, and a non-passing report of another kind is left alone. Never graded. |
 | `body_bias`     | object          | **`pex` citations only**, and only when the cited envelope carries a `body_bias` block (issue #1983): `{"status", "unbiased_device_count", "unbiased_nets"}`, reduced from it — whether the extracted netlist these post-layout numbers were measured on had a DC bias path for every device body. `status: "not_assessed"` (issues #6559/#11088: a `klt pex --engine klayout-runset` leg whose own netlist could not decide every body; the same leg is quoted `biased`/`unbiased` with counts when it decides) carries `null` for both `unbiased_device_count` and `unbiased_nets` — not `0` / `[]` — and the text rendering prints no count for it; the same citation then also carries `pex_extraction` (`{"engine", "parasitics_carried", "params_not_carried"}` plus `substrate_return` when present, quoted from the cited envelope's `extraction`; absent for a curated-deck run), rendered as a `pex extraction:` text line beside `body bias:`. **Absent** for any other kind, and for `pex` evidence committed before `klt pex` reported it — an absent `body_bias` means "this artifact made no body-bias statement", never "every device body was biased". See "Device-body bias is reported, not graded" above. |
 | `digital_in_place` | object | **`pex` citations only**, and only when the cited envelope carries a `digital_in_place` block (issue #10244): the block verbatim — `{"top", "cell", "instance_count", "stimulus": {"sources", "cards", "legs", "verification"}, "boundary_paths": {"inter_block_coupling", "shared_supply_ground", "substrate"}}` — the run's own statement that its extraction had the digital block placed and switching: the cell counted off the layout hierarchy, the switching source cards (each `{testbench, source, card}`, plus `tran_stop_s` since issue #10301: the transient stop time the card's first edge was checked against, or `null`), the legs they ran on (requested legs in `planned_legs` for a failed or incomplete run), and a modelled / not-modelled entry per boundary path (`shared_supply_ground` and `substrate` are never modelled; on a merged runset leg, issue #11089, the entries describe the cards the merge wrote and the coupling entry carries a `coverage` object, rendered as `coverage=complete` or `coverage=partial (…)` in the text line). `stimulus.verification` is always `"source_cards_only"`. Rendered as a `digital in place:` text line after `body bias:`. **Absent** for any other kind and for a `pex` report that declared nothing — an absent key means "this artifact makes no digital-in-place statement", never "the digital block was in place". Reported on every citation that carries it; graded only by the entry-level `require_digital_in_place` opt-in, which renders a report without it `unmet` / `digital_not_in_place` instead (see "Item 7: a coupled run grades the digital-in-place claim" above). |
 | `parts`         | array\<object\> | **Item 11 citations only** (issue #2025): every artifact of the compound cited set, each in this same citation shape (minus `parts`/`power_delivery`), in `erc`/`lvs`/`place-and-route` order. The top-level fields above describe the *leading* (`erc`) part, so a consumer written before item 11 existed still reads a well-formed citation; nothing a reader needs is reachable only through `parts`. For a **grouped** citation (issue #5597) these are the *leading group's* parts, and every group's own parts live in the item-level `citations` array (one compound citation per group, in manifest order) beside `citations_graded` and `members_covered`/`members_total` — see "Item 11 is compound" above. **Absent** for every other item. |
@@ -10075,7 +10481,7 @@ actually ran and failed):
 | `"power_port_interior_only"` | no | **Item 11 only** (issue #2839). The supply has drawn port(s), but none lies within the policy's edge band of a counted outline edge with a clear approach channel. |
 | `"power_port_layer_disallowed"` | no | **Item 11 only** (issue #2839). The supply's edge-accessible port is on a layer the policy does not allow — by default one that resolves to no LEF routing layer. |
 | `"lef_power_pin_missing"` | no  | **Item 11 only** (issue #2839). No `klt lef-abstract` envelope is cited, or its abstract has no `PIN` named for the supply. |
-| `"lef_power_pin_mismatch"` | no | **Item 11 only** (issue #2839). The LEF pin disagrees with the GDS port: its `USE` is not `POWER`/`GROUND` or differs, its `PORT` is not drawn geometry, it came from another GDS layer, its rectangles do not touch the port, or the macro `SIZE` differs from the socket outline. `detail.power_ports.findings[].aspect` says which. |
+| `"lef_power_pin_mismatch"` | no | **Item 11 only** (issue #2839). The LEF pin disagrees with the GDS port: its `USE` is not `POWER`/`GROUND` or differs, its `PORT` is not drawn geometry, it came from another GDS layer, its `PORT` geometry (`rects_um`/`polygons_um`) does not touch the port, or the macro `SIZE` differs from the socket outline. `detail.power_ports.findings[].aspect` says which. |
 | `"not_post_layout"`       | yes | The evidence resolved to a recognised, *passing* envelope **of a kind this item accepts**, but that run is not the post-layout run the item requires — today, a `klt functional-verification` regression cited for item 7 that ran without SDF back-annotation (`environment.sdf` is `null`), i.e. the pre-layout zero-delay simulation item 7's own checklist text excludes. Deliberately distinct from `"wrong_kind"`: the artifact *is* the right one, it just has to be re-run against the post-route netlist with SDF timing. An annotated run that *did* run post-route but dropped SDF module-path delay is not refused here — that is `check_failed`, and only under the entry-level `require_sdf_delay_complete` opt-in (issue #9512; see "Opt-in: `require_sdf_delay_complete`"). |
 | `"digital_not_in_place"` | yes | **(issue #10244)** **Item 7, analog partition, and only under the entry-level `require_digital_in_place` opt-in.** The cited `klt pex` report passed on its own terms but makes no digital-in-place statement: it has no `digital_in_place` block (the analog cell extracted alone, or evidence committed before #10244), or the block fails the field and consistency checks in the coupled-run section above — since issue #10301 that includes a quoted switching card that provably never switches (equal `PULSE` levels, all-equal `PWL` values, a first edge at or past its `tran_stop_s`), and since issue #11089, on a merged runset leg, a boundary-path statement that does not match the recomputed one for the envelope's `net_correspondence`. An undeclared enclosing-top run also receives this reason. `detail.hint` names the remedy: cite a `klt pex` run that declared `--digital-in-place CELL --digital-switch-source NAME` on the enclosing `--top`, or drop the option from the entry. **(issue #10301)** A well-formed block that declares another cell than the entry's `digital_in_place_cell` receives it too, with `detail.expected_cell`, `detail.reported_cell` and a hint naming the cell to declare. The `no_parasitics` and `model_set_mismatch` checks take precedence. Without the opt-in, a report that passes the other checks grades `met`. See "Item 7: a coupled run grades the digital-in-place claim" above. |
 | `"model_set_mismatch"` | yes | **(issue #10462)** **Item 7 only.** The cited `klt pex` report says `pass` while its own `model_mismatch` block names a `model_set` divergence (`kind: "model_set"`, issue #2402): the schematic and extracted legs instantiated different device models, so every `delta[]` row compared two different circuits, not a parasitic effect. Since #9443 `klt pex` reports such a run `not_checked` itself (`check_failed` here); a report written before that grading says `pass` beside the finding, and this gate refuses it instead. `detail.hint` names the remedy: re-run `klt pex` with the same models on both legs, `--flatten-schematic` for a hierarchical reference, under a `klt` that reports a `model_set` mismatch as `not_checked`. A `count_only` finding and a `null` or absent `model_mismatch` grade exactly as before. Graded after `no_parasitics`, so a leg with no parasitics keeps that reason, and before `digital_not_in_place`. See "`model_set_mismatch` vs. all of them" above. |
@@ -10768,8 +11174,9 @@ $ klt signoff --manifest manifest.json --format json | jq '.items[] | select(.id
 
 The citation's `file` is `null` (no static file backs a command-backed
 entry) and its `command` names exactly what ran; `exit_status: 0` here is
-the subprocess's actually-observed return code, not inferred from a
-readable file the way a file-backed citation's `exit_status: 0` is. A broken
+the subprocess's actually-observed return code, not derived from the
+envelope's `status` the way a file-backed citation's `exit_status` is
+(see the `exit_status` row above). A broken
 or hanging gate command renders `"unmet"` — `reason: "command_timeout"`
 when the subprocess was killed by the fixed evidence-timeout cap, `reason:
 "command_failed"` when it could not be launched or exited nonzero (issue

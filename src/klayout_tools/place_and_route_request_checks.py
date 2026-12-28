@@ -29,7 +29,8 @@ from ._power_activity import validate_power_activity
 from .pdk_root_token import lazy_pdk_root_for_cell_library
 from .place_and_route_antenna import check_ratio_margin_repair, validate_ratio_margin
 from .place_and_route_clock import ClockConstraints
-from .place_and_route_layers import RouteLayerSettings
+from .place_and_route_detailed_route import DetailedRouteSettings
+from .place_and_route_layers import RouteLayerSettings, _signal_layer_range
 from .place_and_route_lef_warnings import validate_fail_on_skipped_lef_rule
 from .place_and_route_macro_pg_pins import check_stubs_have_power
 from .place_and_route_macro_pin_tracks import with_require_pins_on_track
@@ -113,6 +114,8 @@ _ALLOWED_REQUEST_KEYS = (
     "route_clock_layers",
     "route_layer_adjustments",
     "route_pin_access",
+    "route_detailed_iterations",
+    "route_disable_via_gen",
     "max_antenna_repair_iterations",
     "antenna_repair_ratio_margin",
     "fail_on_skipped_lef_rule",
@@ -179,7 +182,23 @@ class _RequestLevelChecks(NamedTuple):
     post_route_sdf_time_unit: str | None
     timing_margins: TimingRepairMargins
     route_pin_access: PinAccessSettings
+    route_detailed: DetailedRouteSettings
     macro_views: bool
+
+    def applied_fields(self) -> dict[str, Any]:
+        """The response's ``applied`` block: the placement, global-route and
+        detailed-route knobs these checks resolved, defaults included. The
+        signal range is the one ``set_routing_layers -signal`` opens."""
+        return {
+            "placement_density": self.placement_density,
+            "route_congestion_iterations": self.route_congestion_iterations,
+            "route_allow_congestion": self.route_allow_congestion,
+            **self.route_detailed.applied_fields(),
+            "antenna_repair_ratio_margin": self.antenna_repair_ratio_margin,
+            **self.route_layers.applied_fields(
+                _signal_layer_range(self.cell_library, self.library)
+            ),
+        }
 
 
 def _validate_request_level(
@@ -336,6 +355,7 @@ def _validate_request_level(
         root=pdk_root,
         defer_missing_tech=defer_missing_tech,
     )
+    route_detailed = DetailedRouteSettings.from_request(request)
     route_congestion_iterations = _validate_route_congestion_iterations(
         request.get("route_congestion_iterations")
     )
@@ -415,6 +435,7 @@ def _validate_request_level(
         post_route_sdf_time_unit=post_route_sdf_time_unit,
         timing_margins=timing_margins,
         route_pin_access=route_pin_access,
+        route_detailed=route_detailed,
         macro_views=macro_views,
     )
 

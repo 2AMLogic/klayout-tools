@@ -342,6 +342,7 @@ def _print_text(report: dict) -> None:
 
     _print_abc_timing(report)
     _print_sta(report)
+    _print_genlib(report)
 
     instance_counts_by_type = report["instance_counts_by_type"]
     if instance_counts_by_type:
@@ -449,6 +450,17 @@ def _print_preplacement_repair(stage: dict | None) -> None:
         if not proven:
             print(f"  equivalence NOT proven: {proof['reason']}")
     print(f"  {stage['disclosure']}")
+
+
+def _print_genlib(report: dict) -> None:
+    """Render the genlib path's `synthesis.abc_genlib` block (issue #11667) --
+    one line naming the generated library, only when the run used one."""
+    genlib = (report.get("synthesis") or {}).get("abc_genlib") or {}
+    if genlib.get("path"):
+        print(
+            f"abc_genlib: {render_path_field(genlib['path'])} "
+            f"({len(genlib['cells'])} liberty cells; ABC constraints not applied)"
+        )
 
 
 def _print_cell_exclusions(report: dict) -> None:

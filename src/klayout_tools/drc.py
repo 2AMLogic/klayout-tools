@@ -91,7 +91,9 @@ from .drc_check_kinds import (
     _GRID_CHECKS,
     _MASK_CHECKS,
     _MAX_BOUND_CHECKS,
+    _NO_OVERLAP_CHECKS,
     _OPERAND_CHECKS,
+    _POLY_RES_CHECKS,
     _SINGLE_LAYER_CHECKS,
     _TAP_DISTANCE_CHECKS,
     _TWO_LAYER_CHECKS,
@@ -103,6 +105,7 @@ from .drc_edge_band import edge_band_fields, run_edge_band_check, validate_edge_
 from .drc_enclosing_reduction import two_layer_edge_pairs
 from .drc_implant_extension import run_implant_extension, validate_implant_extension
 from .drc_layer_selection import (
+    _cell_region_or_empty,
     carve,
     cell_other_region,
     cell_primary_region,
@@ -117,7 +120,9 @@ from .drc_layer_selection import (
     validate_other_derived_layer,
     voltage_warning_layers,
 )
+from .drc_no_overlap import run_no_overlap_check as _run_no_overlap_check
 from .drc_plate_spacing import separate_peer_plates
+from .drc_poly_res import run_poly_res_check
 from .drc_report_check import report_checks, resolve_report_deck
 from .drc_rule_progress import run_rules as _run_rules
 from .drc_sg13g2_implant import implant_coverage
@@ -149,7 +154,7 @@ _TAP_DISTANCE_NOTE = (
     "standard cell carries no tap, so this may be expected there and is not "
     "necessarily a cell defect; evaluate it on the placed design"
 )
-_REGION_CHECKS = _COMP_COVERAGE_CHECKS | _TAP_DISTANCE_CHECKS
+_REGION_CHECKS = _COMP_COVERAGE_CHECKS | _TAP_DISTANCE_CHECKS | _POLY_RES_CHECKS
 # Net-aware spacing (issue #3572): `"space"` restricted to facing edges of
 # polygons on different nets, per `DrcRule.net_spec` -- `_run_net_space_check`.
 # Returns `EdgePairs`, so it reuses the ordinary edge-pair reporting path.
@@ -456,6 +461,8 @@ def _vacuity_layers(rule: DrcRule) -> set[tuple[int, int]]:
       of which are empty when *either* region is (``_run_check``). A curated
       enclosure rule constrains a drawn pair; with one side of the pair never
       drawn, this stream contains no instance of what it constrains.
+    - ``no_overlap`` (#11665) is ``other.overlapping(region)``, empty as soon
+      as either operand is: no plate, or no cut, means nothing forbidden.
 
     ``antenna`` is the documented exception, and the reason this function
     exists rather than a blanket "an absent input layer is inapplicable"
@@ -559,18 +566,6 @@ def _derived_inputs_absent(
     if base is None or (mode == "scope_other" and layer is None):
         return True
     return intersect is None and mode not in ("not_interacting", "holes")
-
-
-def _cell_region_or_empty(cell: Any, layer_index: int | None) -> Any:
-    """``cell``'s recursive shapes on ``layer_index`` as a ``kdb.Region``,
-    or an empty ``kdb.Region`` when the layer is absent (``None``) -- only
-    reachable for a ``"union"`` input or an unused ``intersect_with``; see
-    :func:`_derived_inputs_absent`."""
-    import klayout.db as kdb
-
-    if layer_index is None:
-        return kdb.Region()
-    return kdb.Region(cell.begin_shapes_rec(layer_index))
 
 
 def _derived_region(
@@ -1601,9 +1596,14 @@ def _check_non_edge_pair_rule(
     region: Any,
     other_region: Any,
 ) -> bool:
-    """Run the area / density / antenna checks, which report something other
-    than edge pairs. Returns whether ``rule`` was one of those kinds (and so
-    is fully handled)."""
+    """Run the area / density / antenna / no-overlap checks, which report
+    something other than edge pairs. Returns whether ``rule`` was one of
+    those kinds (and so is fully handled)."""
+    if rule.check in _NO_OVERLAP_CHECKS:
+        found = _run_no_overlap_check(region, other_region, rule)
+        _record_polygons(state, rule, layer_label, cell, found)
+        return True
+
     if rule.check in _AREA_CHECKS:
         _record_polygons(
             state,
@@ -3226,11 +3226,8 @@ def _dispatch_region_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> 
     if setup.layout.find_layer(*rule.layer) is None:
         state.rules_skipped.append(rule.id)  # absent checked layer
         return True
-    runner = (
-        _run_tap_distance_check
-        if rule.check in _TAP_DISTANCE_CHECKS
-        else _run_comp_coverage_check
-    )
+    runners = {"tap_distance": _run_tap_distance_check, "poly_res": run_poly_res_check}
+    runner = runners.get(rule.check, _run_comp_coverage_check)
     found = runner(rule, setup.layout, setup.top_cells, setup.layer_names)
     if found is None:
         state.rules_skipped.append(rule.id)
