@@ -1927,11 +1927,14 @@ macro output, through logic and registers, and refuses the cut if it reaches:
   input bit connects to the same macro output bit on both sides, including
   through wire aliases -- from the macro to itself, or from one cut macro to
   another; a macro-to-macro wire that joins another output bit on one side is
-  refused. Yosys lowers a Verilog `buf` primitive to a wire in the planning
-  snapshot, even though the primitive can turn `z` into `x`. The planner
-  refuses to certify direct macro-to-macro wiring on a side whose frontend
-  sees a `buf` primitive because it cannot tell whether the connection
-  preserves all four states.
+  refused. Yosys can lower a Verilog gate primitive to a wire in the planning
+  snapshot -- `buf`, `and`/`or`/`xor` with one input, and `bufif0`/`bufif1`
+  with a constant enable -- although each turns `z` into `x`. A side whose
+  frontend sees a `buf`, `bufif0`, `bufif1` or one-input `and`/`or`/`xor`
+  anywhere cannot certify direct macro wiring (a macro's own feedback or
+  macro to macro), so a cut with such wiring on that side is refused. A
+  Liberty buffer cell is not such a primitive: it is read by its two-state
+  `function` and treated as a wire.
 
 On paths to the design outputs, logic and arithmetic operators, `==`, `!=`,
 `?:`, and variable reads are accepted. The proof compares defined binary

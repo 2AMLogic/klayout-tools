@@ -42,7 +42,12 @@ _MEMBER = re.compile(
     r"^      AST_(\w+) <[^\n]*> str='\\([^'\n]+)'([^\n]*)\n((?:        [^\n]*\n)*)",
     re.M,
 )
-_BUFFER_PRIMITIVE = re.compile(r"^\s+AST_PRIMITIVE <(.+)> str='buf'(?:\s|$)")
+# One gate primitive and the more deeply indented lines holding its arguments.
+_PRIMITIVE = re.compile(
+    r"^( +)AST_PRIMITIVE <([^\n]+)> str='(buf|bufif0|bufif1|and|or|xor)'[^\n]*\n"
+    r"((?:\1  [^\n]*\n)*)",
+    re.M,
+)
 
 
 def capture_declarations(
@@ -106,24 +111,30 @@ def preprocessed_source(log: Path) -> str:
 
 
 def refuse_ambiguous_feedback(logs: list[Path], label: str) -> None:
-    """Require four-state wire evidence before accepting macro-to-macro paths.
+    """Require four-state wire evidence before accepting direct macro wiring.
 
-    The frontend lowers Verilog buf primitives to ordinary connections.
-    When a side contains a buf, the flattened design cannot establish
+    The frontend can lower a gate primitive to an ordinary connection:
+    ``buf``, ``and``/``or``/``xor`` with one input, and ``bufif0``/``bufif1``
+    with a constant enable. The flattened design then cannot establish
     whether a path that looks like a wire actually preserves Z.
     """
     for log in logs:
         with log.open(encoding="utf-8") as handle:
             _capture_unit(handle, None)
-            for line in handle:
-                if match := _BUFFER_PRIMITIVE.match(line):
-                    raise EquivError(
-                        f"{CUT_FIELD}: {label} contains a Verilog buf at {match[1]}. "
-                        "Yosys lowers buffers and wire aliases identically. "
-                        "A buffer can turn a released ('z') value into 'x', "
-                        "so the cut cannot verify direct wiring between macro "
-                        "outputs and inputs on this side"
-                    )
+            dump = handle.read()
+        for match in _PRIMITIVE.finditer(dump):
+            indent, where, gate, body = match.groups()
+            # Its own arguments only, not those of a call inside one. Beyond
+            # an output and one input, the gate stays a cell.
+            arguments = re.findall(rf"^{indent}  AST_ARGUMENT ", body, re.M)
+            if gate in ("and", "or", "xor") and len(arguments) > 2:
+                continue
+            raise EquivError(
+                f"{CUT_FIELD}: {label} contains a Verilog {gate} primitive at "
+                f"{where}. Yosys can lower it to a plain wire, although it turns "
+                "a released ('z') value into 'x', so the cut cannot verify "
+                "direct wiring between macro outputs and inputs on this side"
+            )
 
 
 def isolated_cwd(work_dir: str) -> str:

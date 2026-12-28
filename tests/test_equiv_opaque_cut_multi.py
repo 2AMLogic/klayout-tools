@@ -374,7 +374,16 @@ def test_a_macro_output_reaching_another_cut_macro_through_logic_is_refused(
 
 
 @needs_yosys
-@pytest.mark.parametrize("alias", ["", "assign b = qa;", "wire [3:0] b = qa;"])
+@pytest.mark.parametrize(
+    "alias",
+    [
+        "",
+        "assign b = qa;",
+        "wire [3:0] b = qa;",
+        # A gate with two inputs stays a cell, so it hides no wire.
+        "wire t; and g(t, d[0], d[1]); wire [3:0] b = qa;",
+    ],
+)
 def test_a_direct_macro_to_macro_wire_is_cut_when_both_sides_draw_the_same_bit(
     tmp_path, alias
 ):
@@ -391,23 +400,29 @@ def test_a_direct_macro_to_macro_wire_is_cut_when_both_sides_draw_the_same_bit(
 
 @needs_yosys
 @pytest.mark.parametrize(
-    "primitive", ["buf", "`KLT_BUF"], ids=["literal-buf", "preprocessed-buf"]
+    "primitive",
+    [
+        "buf g(b[0], qa[0]);",
+        "`KLT_BUF g(b[0], qa[0]);",
+        "and g(b[0], qa[0]);",
+        "or (b[0], qa[0]);",
+        "xor g(b[0], qa[0]);",
+        "bufif1 g(b[0], qa[0], 1'b1);",
+        "bufif0 g(b[0], qa[0], 1'b0);",
+        "function f(input x); f = x; endfunction and g(b[0], f(qa[0]));",
+    ],
 )
-def test_a_verilog_buffer_between_cut_macros_is_refused(tmp_path, primitive):
-    # With qa released to Z, a Verilog buf drives X. The sink macro can
+def test_a_primitive_lowered_to_a_wire_is_refused(tmp_path, primitive):
+    # With qa released to Z, each primitive drives X. The sink macro can
     # distinguish these states even though the cut's binary proof cannot.
-    gate = _CHAIN.replace("wire [3:0] qa, qb;", "wire [3:0] qa, qb, b;").replace(
-        ".A(qa)",
-        ".A(b)",
-    )
-    gate = gate.replace(
+    gate = _CHAIN.replace("wire [3:0] qa, qb;", "wire [3:0] qa, qb, b;")
+    gate = gate.replace(".A(qa)", ".A(b)").replace(
         "  sram_256x32 u_mem_b",
-        f"  {primitive} g(b[0], qa[0]);\n"
-        "  assign b[3:1] = qa[3:1];\n  sram_256x32 u_mem_b",
+        f"  {primitive}\n  assign b[3:1] = qa[3:1];\n  sram_256x32 u_mem_b",
     )
     if primitive.startswith("`"):
         gate = "`define KLT_BUF buf\n" + gate
-    with pytest.raises(equiv.EquivError, match="gate contains a Verilog buf"):
+    with pytest.raises(equiv.EquivError, match="gate contains a Verilog .* primitive"):
         equiv.run_equiv(_two(tmp_path, _CHAIN, gate=gate, opaque_cut=_BOTH))
     assert not _stage1_script(tmp_path).exists()
 
