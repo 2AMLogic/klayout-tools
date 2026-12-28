@@ -302,11 +302,18 @@ def test_applied_launch_timeout_records_the_diagnostic_status(
         return read_status(job)
 
     monkeypatch.setattr(fleet, "_status", status)
-    assert _codes(fleet.run()) == {"lost_shard"}
-    timed_out, sibling = (argv[3] for argv in _launches(fleet.runner))
-    assert fleet.entry(timed_out)["state"] == ("launched" if observed else "launching")
-    assert fleet.entry(sibling)["state"] == "collected"
+    report = fleet.run()
+    assert len(_launches(fleet.runner)) == len(fleet.submitted) == 2
     assert "never launched" not in capsys.readouterr().err
+    if observed:
+        # A readable status confirms the launch (issue #10665): nothing is lost.
+        assert all(c["status"] == "pass" for c in report["corners"])
+        assert not fleet.map_path.exists()
+        return
+    assert _codes(report) == {"lost_shard"}
+    timed_out, sibling = (argv[3] for argv in _launches(fleet.runner))
+    assert fleet.entry(timed_out)["state"] == "launching"
+    assert fleet.entry(sibling)["state"] == "collected"
 
 
 def test_failed_replacement_launch_records_its_own_job(waited_shard):

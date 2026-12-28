@@ -42,24 +42,28 @@ def emit_sim_error(
     *,
     details: dict[str, Any] | None = None,
     requests: Sequence[str] = (),
+    recovery: str = "",
     command: str = "sim",
 ) -> int:
-    """Emit ``exc`` as ``klt sim``'s error envelope and return the exit code.
+    """Emit ``exc`` under the invoking ``command`` and return the exit code.
 
     ``details`` are the further ``error`` fields of the JSON envelope, as
     :func:`~klayout_tools.cli.output.emit_error` takes them. ``requests`` are
     the request files the invocation names: under ``--format text`` each such
     path, and each string read from a request, that the message holds is
     shown with its control characters as escapes, as the strings in
-    ``exc.carried`` are. ``command`` names the verb in the envelope when a
-    ``klt sim`` reader mode is its own verb (``klt sim-reassess``)."""
+    ``exc.carried`` are. The recovery suffix can quote other paths supplied
+    by the caller, so it is also escaped in text."""
+    carried = _carried(exc, format, requests)
+    if recovery:
+        carried = (*carried, recovery)
     return emit_error(
         command,
-        str(exc),
+        f"{exc}{recovery}",
         format,
         code=exc.code,
         details=details,
-        carried=_carried(exc, format, requests),
+        carried=carried,
     )
 
 

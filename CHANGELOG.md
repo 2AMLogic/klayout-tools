@@ -32,6 +32,29 @@ not `klt --version`, if you need to detect this kind of drift. See
   report and its artifacts are never written. See
   [`docs/cli/sim-reassess.md`](docs/cli/sim-reassess.md).
 
+- **`klt extract --resistance-graph` names each terminal's convention and
+  splits every pair value into sheet and per-cut parts** (#11573, additive
+  -- `schema_version` unchanged; one default changes). Each
+  `parasitics.nets[].resistance_graph` gains `terminal_details[]`
+  (`{name, site, roles}` per terminal), `pair_sheet_resistance_ohm` /
+  `pair_cut_resistance_ohm` (the two parts of every `pair_resistance_ohm`
+  entry, which add up to it to rounding) and `selected_resistance_split_ohm`;
+  `klt pex --resistance-graph` echoes them under
+  `extraction.resistance_graph.nets[]`, and `parasitics.model` gains
+  `resistor_terminal` when the new convention applied. **Default change:**
+  a drawn resistor whose card value carries the compact model's end term
+  (the deck entries with `fixed_offset_ohm` / `end_term_ohm_um`: sky130
+  `res_high_po`, sg13g2 / sg13cmos5l `rsil` / `rppd` / `rhigh`) now has its
+  graph port at the contacted end -- the conductor its head's contact lands
+  on -- so the head poly and the contact are no longer added to the net
+  resistance on top of the model's term; before, every such net counted
+  them twice. Its inter-device net resistance drops accordingly (a sky130
+  `res_high_po` chain loses about `2 x poly_contact` plus the head poly per
+  link). Multi-cut heads use the full contacted pad, including one-sided
+  Metal1 contacts on SG13G2. With `--defer-resistor-fixed-offset`, the
+  report identifies the end correction as deferred to the consumer.
+  See `docs/cli/extract.md`, "Drawn-resistor terminal convention".
+
 - **`klt functional-verification` locates its outputs when the request's
   directory is git-ignored** (#11483, additive — `schema_version` unchanged).
   A request kept in a directory the repository excludes (a `scratch/` sweep

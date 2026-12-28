@@ -33,6 +33,7 @@ from . import (
     sim_outdir,
 )
 from .output_lock import hold_output_dir
+from .sim_batch_refusal import BatchLaunchUnknown, unfinished_shard_cause
 from .sim_decks_jobs import REPORT_OUT_COLLISION_CODE as REPORT_OUT_COLLISION_CODE
 from .sim_errors import SimError
 
@@ -343,29 +344,32 @@ def _launch(
         errors = dict(zip(indices, results, strict=True))
     # All workers settled. Report every unfinished job in stable shard order.
     failures = []
-    first_error = None
+    causes = []
     for entry in manifest._merged_entries():
         error = errors.get(entry["index"])
         state = entry["state"]
         if state in ("launched", "collected") and error is None:
             continue
+        error = unfinished_shard_cause(error, state, entry["job_id"], manifest.path)
         reason = "launch outcome unknown" if state == "launching" else state
         failures.append(
             f"shard {entry['index']} (job {entry['job_id']}): {reason}"
             + (f" ({error})" if error else "")
         )
-        if first_error is None:
-            first_error = error
+        if error is not None:
+            causes.append(error)
     if failures:
+        # An unknown launch may still start, so it outranks a settled failure:
+        # callers branch on the code and need that job's id.
+        cause = min(causes, key=lambda e: not isinstance(e, BatchLaunchUnknown))
         raise SimError(
             "--submit-only: "
             + "\n".join(failures)
             + f"\nShard map '{manifest.path}' retained. Re-run the same --submit-only "
             "to retry eligible shards, or use --attach with --collect-partial.",
-            code=(first_error.code or "batch_error")
-            if first_error
-            else "batch_launch_unknown",
-        ) from first_error
+            code=cause.code or "batch_error",
+            carried=(manifest.path,),
+        ) from cause
 
 
 def _launch_shard(

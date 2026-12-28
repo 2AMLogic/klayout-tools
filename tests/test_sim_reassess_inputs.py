@@ -323,6 +323,19 @@ def test_cli_error_envelope_names_the_verb(tmp_path, monkeypatch, capsys):
     assert "not a measurement of this request" in envelope["error"]["message"]
 
 
+def test_cli_text_error_names_the_verb_and_escapes_the_request_path(tmp_path, capsys):
+    request = tmp_path / "missing\nrequest.json"
+    code = main(
+        ["sim-reassess", str(request), "report.json", "--on-unreached-null", "tcross"]
+    )
+    captured = capsys.readouterr()
+    assert (code, captured.out) == (1, "")
+    assert (
+        captured.err
+        == f"klt sim-reassess: file not found: {tmp_path}/missing\\nrequest.json\n"
+    )
+
+
 def test_cli_text_output_names_source_policy_and_candidates(
     tmp_path, monkeypatch, capsys
 ):

@@ -434,9 +434,11 @@ class TestBatchReport:
         assert _worker(report)["threads_per_worker"] == 1
         assert _worker(report)["ngspice_init"]["lines"] == [_PIN]
 
-    def test_units_from_their_records_keep_the_pin_unknown(self, tmp_path, monkeypatch):
-        # The worker pinned every unit, but a job killed before it wrote its
-        # report is collected from completion records, which store no pin.
+    def test_units_from_their_records_with_no_record_keep_the_pin_unknown(
+        self, tmp_path, monkeypatch
+    ):
+        # The worker pinned every unit but wrote no pool record (a serial `local`
+        # run); completion records store no pin. A record does (#11552).
         request = _recovery_request(tmp_path)
         request["options"]["threads_per_worker"] = 2
         _install(monkeypatch, _KilledFleet())
