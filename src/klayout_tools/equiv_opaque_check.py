@@ -15,8 +15,8 @@ from typing import Any
 from uuid import uuid4
 
 from ._provenance import content_hash, content_hash_bytes
-from ._verilog_params import yosys_output_filename
 from ._yosys_error_messages import yosys_error_message
+from ._yosys_script import yosys_path_token
 from .equiv_aux import (
     REVISION_ATTEMPTS,
     DependencyRevision,
@@ -127,8 +127,8 @@ class OpaqueStop:
         )
 
     def design_hash(self) -> str | None:
-        """One digest of both inspected designs: the elaboration evidence of a
-        mapped proof that stopped here, before any proof stage elaborated."""
+        """Digest of the inspected designs for a sequential report that needs
+        an elaboration hash when an opaque instance stops the proof."""
         digests = [content_hash(path) for path in self.designs.values()]
         if not digests or None in digests:
             return None
@@ -172,8 +172,8 @@ def opaque_check(
             f"hierarchy -check -top {side['top']}",
             *declaration_marker_lines(marker),
             "proc",
-            f"write_json {yosys_output_filename(dumps[label])}",
-            f"write_rtlil {yosys_output_filename(designs[label])}",
+            f"write_json {yosys_path_token(dumps[label])}",
+            f"write_rtlil {yosys_path_token(designs[label])}",
             "design -reset",
         ]
     run = _read_stable_pair(

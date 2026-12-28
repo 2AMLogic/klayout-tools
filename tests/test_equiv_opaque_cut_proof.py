@@ -222,8 +222,10 @@ module seq(input clk, input [3:0] d, output [3:0] y);
   spare u_spare(.A(d));
 endmodule
 """
+    project = tmp_path / "cut dir"
+    project.mkdir()
     request = _request(
-        tmp_path,
+        project,
         rtl=rtl,
         gate_rtl=rtl.replace("  spare u_spare(.A(d));", ""),
         extra_blackboxes="(* blackbox=0 *) module spare(input [3:0] A); endmodule\n",

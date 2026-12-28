@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -164,7 +164,9 @@ def _file_state(path: str) -> tuple[int, ...]:
         raise EquivError(f"could not verify equivalence input '{path}': {exc}") from exc
 
 
-def read_dependencies(path: Path, context: str) -> set[Path]:
+def read_dependencies(
+    path: Path, context: str, tee_log_tokens: Set[str] = frozenset()
+) -> set[Path]:
     """The files a Yosys run opened, from its ``-E`` make dependency rule."""
     try:
         rule = path.read_text(encoding="utf-8").rstrip("\n")
@@ -177,10 +179,12 @@ def read_dependencies(path: Path, context: str) -> set[Path]:
         raise EquivError(f"{context}: malformed Yosys input dependencies")
     # Yosys escapes spaces with a backslash. Quotes, dollars and colons are
     # literal filename characters in its dependency output.
-    return {
-        Path(token.replace(r"\ ", " ")).absolute()
+    names = {
+        token.replace(r"\ ", " ")
         for token in re.findall(r"(?:\\ |[^ ])+", prerequisites)
     }
+    # Generated tee logs appear with their script quotes in the dependency rule.
+    return {Path(name).absolute() for name in names - tee_log_tokens}
 
 
 @dataclass(frozen=True)

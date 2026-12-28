@@ -10,13 +10,14 @@ from __future__ import annotations
 import io
 import os
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Set
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, TextIO
 
 from ._provenance import content_hash
 from ._report_verify import get_path, hash_check
+from ._yosys_script import yosys_path_token
 from .equiv_aux import (
     REVISION_ATTEMPTS,
     DependencyRevision,
@@ -46,6 +47,9 @@ _ROOT_FIELDS = (
 _PP_START = "-- Verilog code after preprocessor --\n"
 _PP_END = "-- END OF DUMP --\n"
 _AST_MODULE = re.compile(r"^    AST_MODULE <[^\n]*> str='(?:\$abstract)?\\([^'\n]+)'")
+#: One Yosys script token: a double-quoted file name, or a run of
+#: non-whitespace. No other token of a ``read_verilog`` line is quoted.
+_SCRIPT_TOKEN_RE = re.compile(r'"[^"]*"|\S+')
 _MEMBER = re.compile(
     r"^      AST_(\w+) <[^\n]*> str='\\([^'\n]+)'([^\n]*)\n((?:        [^\n]*\n)*)",
     re.M,
@@ -63,7 +67,8 @@ def capture_declarations(
             logs.append(log)
             options = command.removeprefix("read_verilog ")
             flags = f"-setattr {VERILOG_ATTRIBUTE} -ppdump -dump_ast1 -no_dump_ptr"
-            command = f"tee -q -o {log} read_verilog {flags} {options}"
+            log_token = yosys_path_token(log)
+            command = f"tee -q -o {log_token} read_verilog {flags} {options}"
         lines.append(command)
     return lines, logs
 
@@ -170,9 +175,10 @@ def probe_reads(commands: list[str], logs: list[Path]) -> list[str]:
     lines = []
     for command in commands:
         if command.startswith("read_verilog "):
-            flags = command.split()[1:-1]
+            flags = _SCRIPT_TOKEN_RE.findall(command)[1:-1]
             mode = " ".join(flag for flag in ("-sv", "-lib", "-nowb") if flag in flags)
-            command = f"read_verilog -nopp -defer -pwires {mode} {next(frozen)}"
+            unit = yosys_path_token(next(frozen))
+            command = f"read_verilog -nopp -defer -pwires {mode} {unit}"
         lines.append(command)
     return lines
 
@@ -274,34 +280,41 @@ class PlanningInputs:
             _ROOTS_KEY: _root_manifest(self.roots, request_dir, self.captured_roots),
         }
 
-    def _external_inputs(self, name: str) -> set[Path]:
-        deps = read_dependencies(self.work_dir / f"{name}.ys.d", CUT_FIELD)
+    def _external_inputs(self, name: str, tee_log_tokens: Set[str]) -> set[Path]:
+        deps = read_dependencies(
+            self.work_dir / f"{name}.ys.d", CUT_FIELD, tee_log_tokens
+        )
         return {p for p in deps if p.parent != self.work_dir}
 
-    def discover(self, name: str) -> bool:
-        unknown = self._external_inputs(name) - self.pinned
+    def discover(self, name: str, tee_log_tokens: Set[str]) -> bool:
+        unknown = self._external_inputs(name, tee_log_tokens) - self.pinned
         self.check_revision()
         self.pinned |= unknown
         self.revision = self._revision()
         return bool(unknown)
 
-    def read(self, name: str, run: Callable[[float], float]) -> float:
+    def read(
+        self,
+        name: str,
+        run: Callable[[float], float],
+        tee_log_tokens: Set[str] = frozenset(),
+    ) -> float:
         """Repeat ``run`` (given the seconds already spent, returning its own)
         until a pass read only pinned inputs at one revision."""
         spent = 0.0
         for _ in range(REVISION_ATTEMPTS):
             spent += run(spent)
-            if self.verify(name):
+            if self.verify(name, tee_log_tokens):
                 return spent
         raise EquivError(
             f"{CUT_FIELD}: input directories changed during planning; "
             "rerun with stable inputs"
         )
 
-    def verify(self, name: str) -> bool:
+    def verify(self, name: str, tee_log_tokens: Set[str]) -> bool:
         """Refuse a new or changed input. ``False`` if the pass read a live
         file and a directory moved since the last one, so it cannot be used."""
-        opened = self._external_inputs(name)
+        opened = self._external_inputs(name, tee_log_tokens)
         if unknown := opened - self.pinned:
             raise EquivError(
                 f"{CUT_FIELD}: Yosys opened a new input during validation: "

@@ -19,6 +19,7 @@ from typing import Any
 
 from ._report_verify import get_path
 from ._yosys_error_messages import yosys_error_message
+from ._yosys_script import yosys_path_token
 from .equiv_errors import EquivError
 from .equiv_flatten import flatten_command
 from .equiv_fsm_encoding import FSM_ENCODING_FIELD
@@ -56,11 +57,7 @@ from .equiv_yosys import (
     _write_yosys_log,
 )
 
-#: A ``request.opaque_cut`` value, matched with :meth:`fullmatch`: a
-#: *flattened* instance name -- simple Verilog identifiers joined by ``.`` or
-#: ``/``, the two ``flatten_separator`` values (``u_sram``, ``u_a/u_sram``) --
-#: so the value can carry neither a selection wildcard nor a command separator
-#: into the ``expose -evert c:<name>`` line it is written to.
+#: A flattened instance name made of simple identifiers joined by '.' or '/'.
 _INSTANCE_NAME_RE = re.compile(
     r"^[A-Za-z_][A-Za-z0-9_$]*(?:[./][A-Za-z_][A-Za-z0-9_$]*)*$"
 )
@@ -240,29 +237,28 @@ def _plan_in(
             "insbuf",
             "proc -noopt -norom",  # Keep each 'case' recognisable as one.
             # Flatten can erase a declared stub with `blackbox=0`.
-            f"write_json {hierarchy[label]}",
+            f"write_json {yosys_path_token(hierarchy[label])}",
             flatten_command(side),
             "opt_expr -keepdc t:$meminit*",  # Resolve constant memory init enables.
             "memory_collect",
             "insbuf",  # Include assignments introduced by lowering and flattening.
-            *([f"write_json {originals[label]}"] if port_map else []),
+            *([f"write_json {yosys_path_token(originals[label])}"] if port_map else []),
             *_port_rename_lines(label, side["top"], port_map),
             *_dump_lines(paths[label]),
             "design -reset",
         ]
+    log_tokens = {
+        yosys_path_token(log) for side_logs in logs.values() for log in side_logs
+    }
     elapsed = _run_plan(lines, _PLAN_NAME, work_dir, timeout_s, yosys_binary)
-    # A header or data file which only the frontend can discover had no
-    # before-read identity. Repeat the read under its newly recorded identity.
-    if revision.discover(_PLAN_NAME):
+    # Repeat discovery reads under the newly recorded dependency identities.
+    if revision.discover(_PLAN_NAME, log_tokens):
         elapsed += revision.read(
             _PLAN_NAME,
             lambda spent: _run_plan(
-                lines,
-                _PLAN_NAME,
-                work_dir,
-                timeout_s - elapsed - spent,
-                yosys_binary,
+                lines, _PLAN_NAME, work_dir, timeout_s - elapsed - spent, yosys_binary
             ),
+            log_tokens,
         )
     for label, side in captured.items():
         refuse_two_state(_side_read_lines(side), logs[label], label)
@@ -301,14 +297,14 @@ def _plan_in(
     lines = []
     for label, side in sides.items():
         lines += [
-            f"read_rtlil {paths[label][1]}",
+            f"read_rtlil {yosys_path_token(paths[label][1])}",
             f"select -module {side['top']}",
             f"select -assert-count 1 c:{instance}",
             f"expose -evert c:{instance}",
             "select -clear",
             "memory_map",
             "opt_clean",
-            f"write_rtlil {_dump_paths(work_dir, _STORED, label)[1]}",
+            f"write_rtlil {yosys_path_token(_dump_paths(work_dir, _STORED, label)[1])}",
             "opt -noff",
             *_dump_lines(_dump_paths(work_dir, OPAQUE_CUT_READY, label)),
             "design -reset",
@@ -344,10 +340,10 @@ def _plan_in(
     return elapsed, revision
 
 
-#: The directory part of the source path inside a Yosys-generated name
-#: (``$xor$/work/gate.v:6$2``). The trailing ``:line$`` keeps a string
-#: constant that merely looks like a path out of it.
-_RTLIL_DIR_RE = re.compile(r'(?<=\$)/(?:[^\s/$"]*/)*(?=[^\s/$"]*:\d+\$)')
+#: Strip directories up to the first basename with a Yosys location suffix
+#: (e.g. ``$add$/work$20dir/top.v:6$2``). A dollar within the path can
+#: be literal or encode a byte such as a space ($20) or a tab ($09).
+_RTLIL_DIR_RE = re.compile(r'(?<=\$)/(?:[^\s/"]*/)*?(?=[^\s/"]*:\d+\$)')
 # Flatten preserves the original module and cell locations on $scopeinfo cells.
 _RTLIL_LOCATION_RE = re.compile(r"\s*attribute \\(?:src|module_src|cell_src) ")
 
@@ -402,7 +398,10 @@ def _check_port_map(
 
 def _dump_lines(paths: tuple[str, str]) -> list[str]:
     json_path, rtlil_path = paths
-    return [f"write_json {json_path}", f"write_rtlil {rtlil_path}"]
+    return [
+        f"write_json {yosys_path_token(json_path)}",
+        f"write_rtlil {yosys_path_token(rtlil_path)}",
+    ]
 
 
 def _dump_paths(output_dir: str, name: str, label: str) -> tuple[str, str]:
@@ -445,7 +444,7 @@ def _run_probe(
         _write_script(source, probe_source(interface.probe))
         lines += [
             *reads[label],
-            f"read_rtlil {source}",
+            f"read_rtlil {yosys_path_token(source)}",
             f"hierarchy -top {PROBE_MODULE}",
             *_dump_lines(_dump_paths(output_dir, _PROBE_NAME, label)),
             "design -reset",

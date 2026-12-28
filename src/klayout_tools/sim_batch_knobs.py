@@ -459,6 +459,11 @@ def _validate_batch_request_knobs(batch_spec: dict[str, Any]) -> None:
     _resolve_max_launch_attempts(batch_spec)
     _resolve_capacity(batch_spec)
     resolve_capacity_wait_s(batch_spec)
+    # sim_batch_capacity imports this module for the wait's environment default
+    # (issue #9930), so it is imported here rather than at the top.
+    from .sim_batch_capacity import resolve_capacity_backoff_cap_s
+
+    resolve_capacity_backoff_cap_s(batch_spec)
     _resolve_runner_version_check(batch_spec)
     _resolve_image_profile(batch_spec)
     raw_max_job_seconds = batch_spec.get("max_job_seconds")

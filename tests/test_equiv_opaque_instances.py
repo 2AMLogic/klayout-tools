@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -389,13 +390,40 @@ def test_an_unchanged_include_still_proves(tmp_path, engine):
 @needs_yosys
 @pytest.mark.parametrize("engine", ENGINES)
 def test_the_checked_design_is_written_to_the_literal_directory(tmp_path, engine):
-    project = tmp_path / "lane[0]"
+    project = tmp_path / "lane #0"
     project.mkdir()
 
     report = _run(project, _MISSING, _MISSING, engine)
 
     assert report["status"] == "equivalent"
     assert report["diagnostics"] == []
+
+
+@needs_yosys
+@pytest.mark.parametrize("macro", [False, True], ids=["proof", "opaque-stop"])
+def test_quoted_mapless_run_verifies_the_design_it_inspected(
+    tmp_path, monkeypatch, macro
+):
+    project = tmp_path / "run dir"
+    project.mkdir()
+    header = project / "logic.vh"
+    header.write_text(_unused("") if macro else _MISSING, encoding="utf-8")
+    report = _run(project, '`include "logic.vh"\n', _MISSING, "yosys-sequential")
+    assert report["status"] == ("inconclusive" if macro else "equivalent")
+    assert report["provenance"]["input"]["elaboration_hash"]
+
+    scratch = tmp_path / "worker[1]"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    committed = _write_request(project / "report.json", report)
+    request = str(project / "eq.json")
+    assert equiv.check_equiv_report(committed, request)["status"] == "match"
+
+    header.write_text(_MISSING.replace("o = d", "o = ~d"), encoding="utf-8")
+    check = equiv.check_equiv_report(committed, request)
+    assert [c["field"] for c in check["checks"] if not c["match"]] == [
+        "provenance.input.elaboration_hash"
+    ]
 
 
 @needs_yosys

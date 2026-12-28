@@ -439,7 +439,7 @@ def test_parameter_probe_uses_the_header_revision_that_built_the_cut(
     _assert_refused(tmp_path, request, "revision.vh.*changed during planning")
     if restore:  # Unchecked, the probe still reads MODE from the captured unit.
         with monkeypatch.context() as unchecked:
-            unchecked.setattr(PlanningInputs, "verify", lambda self, name: True)
+            unchecked.setattr(PlanningInputs, "verify", lambda *args: True)
             _assert_refused(tmp_path, request, derived)
     monkeypatch.setattr(equiv_opaque, "_run_plan", run_plan)
     _write(header, "`define REV 1\n")

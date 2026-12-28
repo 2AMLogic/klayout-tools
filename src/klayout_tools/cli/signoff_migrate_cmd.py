@@ -36,6 +36,8 @@ _MIGRATE_EXCLUSIVE_FLAGS = (
     ("--fleet", "fleet"),
     ("--attest", "attest"),
     ("--records", "records"),
+    ("--resolve", "resolve"),
+    ("--accept-member", "accept_member"),
     ("--check", "check"),
     ("--describe-grader", "describe_grader"),
     ("--reproducible", "reproducible"),

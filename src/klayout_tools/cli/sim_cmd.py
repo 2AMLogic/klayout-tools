@@ -19,21 +19,20 @@ Exit codes (see ``docs/cli/sim.md`` for the full table):
         ``options.node_voltage_bounds``/``measurements[].plausible_range``,
         issue #2493; either way a number exists but is not a real pass or
         fail), or zero measurements/bounds were actually checked
-        (``status: "not_checked"``) -- the sweep is
-        incomplete/untrustworthy
+        (``status: "not_checked"``) -- the sweep is incomplete/untrustworthy
 (2 is reserved for argparse usage errors, as with every other ``klt`` subcommand.)
 
 Exit codes 3/4 extend drc's precedent (0/1/2/3) rather than reusing 2 -- see
 docs/cli/sim.md's "Exit codes" section for the spike's flagged open question.
 
 ``--op-lint`` (issue #1718) runs the per-device operating-point sanity lint
-(:func:`klayout_tools.op_sanity.run_op_sanity`) on the *same request
-document* instead of the corner sweep, and emits that verb's own envelope.
-Its independent envelope uses the sweep's exit codes.
+(:func:`klayout_tools.op_sanity.run_op_sanity`) on the *same request document*
+instead of the corner sweep, in that verb's own envelope with these exit codes.
 """
 
 import argparse
 import os
+from contextlib import ExitStack
 from functools import partial
 
 from .. import sim_commands, sim_decks
@@ -52,7 +51,7 @@ from .sim_error import emit_sim_error
 from .sim_job_cancel import _run_job_cancel as _run_job_cancel
 from .sim_job_list import run_job_list
 from .sim_job_status import _run_job_status as _run_job_status
-from .sim_job_text import launch_recovery, print_sharded_submit_text
+from .sim_job_text import print_sharded_submit_text
 from .sim_measurement_text import (
     print_corner,
     print_engine,
@@ -63,6 +62,7 @@ from .sim_measurement_text import (
 from .sim_op_lint_text import _print_op_lint_text as _print_op_lint_text
 from .sim_pdk_text import _print_pdk as _print_pdk
 from .sim_pdk_text import _print_worker_pdk as _print_worker_pdk
+from .sim_report_out import _track_error_report, emit_sweep_error
 from .sim_report_out import _write_report_out as _write_report_out
 
 EXIT_PASS = 0
@@ -143,11 +143,13 @@ def run(args: argparse.Namespace) -> int:
         return _run_job_cancel(args)
     if getattr(args, "job_status", None) is not None:
         return _run_job_status(args)
-    return _run_sweep(args)
+    # Hold the run's locks until its report is written (#11288).
+    with ExitStack() as ownership, _track_error_report(args):
+        return _run_sweep(args, ownership)
 
 
 @keeping_request_strings()
-def _run_sweep(args: argparse.Namespace) -> int:
+def _run_sweep(args: argparse.Namespace, ownership: ExitStack) -> int:
     try:
         report = run_sim(
             args.request,
@@ -175,11 +177,10 @@ def _run_sweep(args: argparse.Namespace) -> int:
             collect_partial=getattr(args, "collect_partial", False),
             timeout_s=getattr(args, "timeout_s", None),
             report_out=getattr(args, "report_out", None),
+            _ownership=ownership,
         )
     except (SimError, OutputLockError) as exc:
-        return emit_sim_error(
-            exc, args.format, requests=(args.request,), **launch_recovery(exc, args)
-        )
+        return emit_sweep_error(exc, args)
 
     report = portable_batch_report(
         report, enabled=getattr(args, "portable_paths", False), backend=args.backend
@@ -197,8 +198,7 @@ def _run_sweep(args: argparse.Namespace) -> int:
         return EXIT_PASS
 
     if report.get("dry_run"):
-        # Issue #3064: a dry run reaching here passed every pre-dispatch
-        # check (a failure raised SimError above -> exit 1).
+        # Issue #3064: a dry run reaching here passed every pre-dispatch check.
         emit_success(report, args.format, _print_dry_run_text)
         return EXIT_PASS
 

@@ -1,4 +1,4 @@
-"""The elaborated input shared by all mapped sequential proof stages.
+"""The elaborated input shared across sequential proof stages.
 
 RTLIL preserves resolved includes, Liberty models, parameters, and register
 initialization. Each stage can build its own miter from the same two modules
@@ -16,12 +16,15 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 
 from ._jsonnum import is_finite_number
-from ._provenance import content_hash
+from ._provenance import combined_content_hash, content_hash
 from ._report_verify import get_path, hash_check
+from ._yosys_script import require_literal_path, yosys_path_needs_quoting
 from .equiv_aux import ProofInputs
 from .equiv_errors import EquivError
+from .equiv_fsm_encoding import FSM_ENCODING_ENGINE, FSM_ENCODING_FIELD
 from .equiv_opaque import stage1_failure_report
-from .equiv_opaque_check import OpaqueStop, _declares_blackbox, opaque_check
+from .equiv_opaque_check import OpaqueStop, opaque_check
+from .equiv_paths import validate_engine_paths
 from .equiv_yosys import (
     _resolve_yosys_binary,
     _run_yosys_subprocess,
@@ -36,6 +39,7 @@ if TYPE_CHECKING:
 ELABORATION_SCRIPT = "equiv_seq_elaborate.ys"
 ELABORATION_LOG = "equiv_seq_elaborate.log"
 ELABORATED_DESIGN = "equiv_seq_inputs.il"
+STORED_DESIGN = "equiv_seq_inputs_stored.il"
 ELABORATION_HASH = "elaboration_hash"
 
 
@@ -70,11 +74,17 @@ def elaborate_pair(
     timeout_s: float,
     yosys_binary: str,
     run_yosys: Callable[..., _YosysRunResult] = _run_yosys_subprocess,
+    *,
+    keep_stored: bool = False,
 ) -> tuple[_YosysRunResult, str | None]:
-    """Write the common RTLIL input and hash the exact bytes the proof reads."""
+    """Prepare and hash the common RTLIL, retaining the uncoalesced pair
+    when a mapless transition proof may need to inspect stored registers."""
     script = Path(output_dir) / ELABORATION_SCRIPT
     design = os.path.join(output_dir, ELABORATED_DESIGN)
-    lines = paired_design_lines(gold, gate, port_map)
+    lines = paired_design_lines(gold, gate, port_map, coalesce=not keep_stored)
+    stored = os.path.join(output_dir, STORED_DESIGN)
+    if keep_stored:
+        lines += [f'write_rtlil "{stored}"', "opt -noff"]
     lines.append(f'write_rtlil "{design}"')
     try:
         script.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -86,26 +96,46 @@ def elaborate_pair(
     _write_yosys_log(os.path.join(output_dir, ELABORATION_LOG), result)
     if result.timed_out or result.returncode != 0:
         return result, None
-    digest = content_hash(design)
+    digest = (
+        combined_content_hash([design, stored]) if keep_stored else content_hash(design)
+    )
     if digest is None:
         raise EquivError(f"could not hash elaborated design '{design}'")
     return result, digest
 
 
-def prepare_stage1_inputs(
+def _requires_elaboration(
+    engine: str | None, run_dir: str, *, mapped: bool, opaque_cut: bool
+) -> bool:
+    """Whether the proof consumes an elaborated pair and must pin its digest."""
+    return engine == FSM_ENCODING_ENGINE and (
+        mapped or (not opaque_cut and yosys_path_needs_quoting(run_dir))
+    )
+
+
+def prepare_sequential_inputs(
     report_ctx: _SequentialReportContext,
     output_dir: str,
     started: float,
     opaque_stop: OpaqueStop | None,
 ) -> tuple[_SequentialReportContext, float, dict[str, Any] | None]:
-    """Stop on an opaque finding or prepare the shared RTLIL for a mapped run.
-
-    Return the time charged to stage 1. The opaque check has its own budget.
+    """Stop at unselected macros before loading a checkpoint. Mapped proofs
+    and mapless proofs in quoted run directories share prepared RTLIL across
+    stages so a change of working directory cannot change the inputs.
     """
+    needs_elaboration = _requires_elaboration(
+        report_ctx.engine,
+        output_dir,
+        mapped=report_ctx.fsm_encoding is not None,
+        opaque_cut=bool(report_ctx.gold.get("opaque_cut")),
+    )
     if opaque_stop is not None and opaque_stop.diagnostics:
-        return report_ctx, 0.0, _opaque_stop_report(report_ctx, opaque_stop)
-    encoding = report_ctx.fsm_encoding
-    if encoding is None:
+        return (
+            report_ctx,
+            0.0,
+            _opaque_stop_report(report_ctx, opaque_stop, needs_elaboration),
+        )
+    if not needs_elaboration:
         return report_ctx, 0.0, None
     gold, gate = report_ctx.inputs.gold, report_ctx.inputs.gate
     remaining = report_ctx.timeout_s - (time.monotonic() - started)
@@ -119,6 +149,7 @@ def prepare_stage1_inputs(
             remaining,
             report_ctx.yosys_binary or "yosys",
             report_ctx.run_yosys,
+            keep_stored=report_ctx.fsm_encoding is None,
         )
     elapsed = time.monotonic() - started
     # Later stages only read the private RTLIL. An edit after elaboration
@@ -165,7 +196,13 @@ def prepare_stage1_inputs(
         )
     return (
         replace(
-            report_ctx, elaborated_path=os.path.join(output_dir, ELABORATED_DESIGN)
+            report_ctx,
+            elaborated_path=os.path.join(output_dir, ELABORATED_DESIGN),
+            stored_path=(
+                os.path.join(output_dir, STORED_DESIGN)
+                if report_ctx.fsm_encoding is None
+                else None
+            ),
         ),
         elapsed,
         None,
@@ -173,11 +210,11 @@ def prepare_stage1_inputs(
 
 
 def _opaque_stop_report(
-    report_ctx: _SequentialReportContext, stop: OpaqueStop
+    report_ctx: _SequentialReportContext, stop: OpaqueStop, needs_elaboration: bool
 ) -> dict[str, Any]:
     """Build the stopped report from the opaque check's own evidence."""
-    if report_ctx.fsm_encoding is not None:
-        # A mapped run's --check compares this hash even when no stage ran.
+    if needs_elaboration:
+        # Verification compares this pin even when the opaque check stopped the run.
         hashes = {**report_ctx.inputs.hashes, ELABORATION_HASH: stop.design_hash()}
         report_ctx = replace(
             report_ctx, inputs=replace(report_ctx.inputs, hashes=hashes)
@@ -202,49 +239,69 @@ def check_elaboration(
     gate: dict[str, Any],
     request_doc: dict[str, Any],
     request_dir: str,
-) -> dict[str, Any]:
+) -> list[dict[str, Any]]:
     """Re-elaborate to resolve includes and library inputs the way Yosys does.
 
-    A missing pin or an elaboration failure cannot verify a mapped proof.
+    A proof that used the elaborated pair must have a reproducible pin.
     The proof's artifact directory is untouched by verification.
     """
-    recorded = get_path(committed, ("provenance", "input", ELABORATION_HASH))
+    inputs = get_path(committed, ("provenance", "input"))
+    pins = inputs if isinstance(inputs, dict) else {}
+    # The original run chose its proof inputs before the request or report
+    # could be relocated. Use the recorded path only to identify that choice.
+    run_dir = get_path(committed, ("artifacts", "attempt_dir"))
+    if not isinstance(run_dir, str):
+        # Older reports published the script beside the checkpoint.
+        script = get_path(committed, ("artifacts", "script_path"))
+        run_dir = os.path.dirname(script) if isinstance(script, str) else request_dir
+    if ELABORATION_HASH not in pins and not _requires_elaboration(
+        committed.get("engine", request_doc.get("engine")),
+        run_dir,
+        mapped=request_doc.get(FSM_ENCODING_FIELD) is not None,
+        opaque_cut="opaque_cut" in request_doc,
+    ):
+        return []
+    recorded = pins.get(ELABORATION_HASH)
     actual = None
     timeout_s = committed.get("timeout_s")
     if recorded is not None and is_finite_number(timeout_s) and timeout_s > 0:
         port_map = _validate_port_map(request_doc) or {}
+        validate_engine_paths(request_dir, gold, gate)
         try:
             yosys = _resolve_yosys_binary(request_doc, request_dir)
             with TemporaryDirectory(prefix="klt-equiv-check-") as directory:
-                # Read the sides as the proof did: with a declaration, from
-                # the opaque-instance check's designs.
-                if _declares_blackbox(gold, gate):
-                    inputs = ProofInputs.capture(gold, gate, scratch_dir=directory)
-                    stop = opaque_check(
-                        inputs.gold,
-                        inputs.gate,
+                require_literal_path(
+                    directory, "elaboration directory", EquivError, allow_patterns=True
+                )
+                inputs = ProofInputs.capture(gold, gate, scratch_dir=directory)
+                run_yosys = inputs.snapshot.runner(_run_yosys_subprocess)
+                stop = opaque_check(
+                    inputs.gold,
+                    inputs.gate,
+                    directory,
+                    timeout_s,
+                    yosys,
+                    sequential=True,
+                    private_root=inputs.snapshot.root,
+                    run_yosys=run_yosys,
+                )
+                if stop.diagnostics:
+                    digest = stop.design_hash()
+                else:
+                    _, digest = elaborate_pair(
+                        *stop.proof_sides(inputs.gold, inputs.gate),
+                        port_map,
                         directory,
                         timeout_s,
                         yosys,
-                        sequential=True,
-                        private_root=inputs.snapshot.root,
-                        run_yosys=inputs.snapshot.runner(_run_yosys_subprocess),
+                        run_yosys,
+                        keep_stored=request_doc.get(FSM_ENCODING_FIELD) is None,
                     )
-                    inputs.verified_hashes()
-                else:
-                    stop = opaque_check(
-                        gold, gate, directory, timeout_s, yosys, sequential=True
-                    )
-                if stop.diagnostics:  # A stopped proof recorded the check's.
-                    actual = stop.design_hash()
-                else:
-                    sides = stop.proof_sides(gold, gate)
-                    _, actual = elaborate_pair(
-                        *sides, port_map, directory, timeout_s, yosys
-                    )
+                inputs.verified_hashes()
+                actual = digest
         except (EquivError, OSError):
             pass
-    return hash_check(f"provenance.input.{ELABORATION_HASH}", recorded, actual)
+    return [hash_check(f"provenance.input.{ELABORATION_HASH}", recorded, actual)]
 
 
 def _validate_port_map(request_doc: dict[str, Any]) -> dict[str, str] | None:

@@ -107,9 +107,14 @@ def _assert_replay_is_the_solver_from(counterexample: dict, first: int) -> None:
 
 
 @requires_toolchain
-def test_issue_pair_is_a_counterexample_from_the_named_reset(tmp_path, capsys):
+@pytest.mark.parametrize("directory", ["plain", "run dir; #1"])
+def test_issue_pair_is_a_counterexample_from_the_named_reset(
+    tmp_path, capsys, directory
+):
     """Through the CLI: exit ``3``, not ``4``, with the trace reproduced."""
-    request = _request(tmp_path, _ISSUE_GOLD_RTL, _ISSUE_GATE_RTL, reset=_RESET)
+    proof_dir = tmp_path / directory
+    proof_dir.mkdir()
+    request = _request(proof_dir, _ISSUE_GOLD_RTL, _ISSUE_GATE_RTL, reset=_RESET)
 
     assert main(["equiv", request, "--format", "json"]) == 3
     report = json.loads(capsys.readouterr().out)
