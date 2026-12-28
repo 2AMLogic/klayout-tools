@@ -6509,12 +6509,8 @@ def _split_runner(monkeypatch):
     runner.default = fake_completed(_status("done"))
     _install_fake_batch_transport(monkeypatch, runner=runner)
     shard_sizes: list[int] = []
-    # Tests clear runner.calls to inspect later operations in isolation.
-    launched: set[str] = set()
 
     def _capture(argv, timeout_s):
-        if argv[1:3] == ["launch", "--job"] and "--apply" in argv:
-            launched.add(argv[3])
         captured = uploaded_request_of(argv)
         if captured is not None:
             points = captured[0]["_explicit_points"]
@@ -6526,9 +6522,9 @@ def _split_runner(monkeypatch):
                     )
                 )
             }
-        return missing_until_launched(launched, argv, runner(argv, timeout_s))
+        return runner(argv, timeout_s)
 
-    monkeypatch.setattr(sb, "_run_subprocess", _capture)
+    monkeypatch.setattr(sb, "_run_subprocess", missing_until_launched(_capture))
     return runner, shard_sizes
 
 
