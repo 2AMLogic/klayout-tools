@@ -5265,10 +5265,20 @@ because the checkpoint does not record the limits it ran under.
 
 A corner the worker skipped (`budget_exceeded`, `orphaned`,
 `timeout_budget_unreachable`) keeps either sweep open, sharded or not: no
-record is written, the shard map stays, and `--resume` submits only the skipped
+record is created, the shard map stays, and `--resume` submits only the skipped
 corners
 ([#10998](https://github.com/2AMLogic/klayout-tools/issues/10998); see
-"Worker-skipped corners are resumable too" above).
+"Worker-skipped corners are resumable too" above). A single job that orphaned
+every corner it ran is not re-attached, since its report cannot change.
+
+Earlier versions could save a skipped corner as finished in this record.
+`--resume` judges each such skip by the limits submitted to the latest job that
+ran the corner, named by the record's `environment.remote` or run history. If
+neither names it, the run is refused with `resume_fingerprint_mismatch` before anything
+is submitted; delete the record and rerun with `--resume` to run the skipped
+corners. A single-job retry that is skipped again updates the record with its
+own reports and job, so later runs judge the newer limits
+([#10610](https://github.com/2AMLogic/klayout-tools/issues/10610)).
 
 A checkpoint from an earlier version that omits the request identity is
 reused, but leaves no completion record, so the next resume runs the sweep

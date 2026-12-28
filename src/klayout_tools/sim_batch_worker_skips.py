@@ -112,18 +112,40 @@ def _submitted_corner_ids(job: dict[str, Any], submitted: dict[str, Any]) -> lis
     )
 
 
+def _attempts_newest_first(
+    remote: dict[str, Any] | None, history: dict[str, Any] | None
+) -> list[dict[str, Any]]:
+    """The jobs a completion record names, latest attempt first: the fleet block
+    in reverse, then the earlier rounds only its run history still lists."""
+    listed = [job for job in job_records(remote) if job and job.get("job_id")]
+    seen = {job["job_id"] for job in listed}
+    earlier = [
+        job
+        for job in (history or {}).get("jobs") or ()
+        if isinstance(job, dict)
+        and isinstance(job.get("job_id"), str)
+        and job.get("launched") is True
+        and job["job_id"] not in seen
+    ]
+    return listed[::-1] + earlier[::-1]
+
+
 def legacy_probe_skips(
     corners: dict[str, dict[str, Any]],
     remote: dict[str, Any] | None,
+    history: dict[str, Any] | None,
     request: dict[str, Any],
     timeout_s: float,
+    record: str,
 ) -> dict[str, dict[str, Any]]:
-    """Recover probe skips from an old completion record whose map was removed.
+    """The skips of an older completion record whose limit still binds.
 
-    Its remote environment names the jobs, including an unsharded one.
-    Match each job's units to its submitted limits, even after a repartition.
+    Each skipped unit is judged by the limits submitted to the latest job that
+    ran it, even after a repartition. A unit no recorded job can be shown to
+    have run raises :class:`SimError`, before anything is launched.
     """
-    if not any(_skip_codes(corner) - {"orphaned"} for corner in corners.values()):
+    pending = {u for u, c in corners.items() if _skip_codes(c) - {"orphaned"}}
+    if not pending:
         return {}
     config = sim_batch.resolve_batch_config(
         request,
@@ -132,13 +154,25 @@ def legacy_probe_skips(
         check_budget_ceiling=False,
     )
     held = {}
-    for job in job_records(remote):
-        if not job or not job.get("job_id"):
+    for job in _attempts_newest_first(remote, history):
+        ids = job.get("corner_ids")
+        # A job recorded as running none of these cannot block their retry.
+        if not pending or (ids and pending.isdisjoint(ids)):
             continue
         submitted = _submitted_request(config, job["job_id"])
+        ran = pending.intersection(_submitted_corner_ids(job, submitted))
         codes = _binding_limits(submitted["options"], request, timeout_s)
-        for unit in _submitted_corner_ids(job, submitted):
-            corner = corners.get(unit)
-            if corner and _skip_codes(corner) & codes:
-                held[unit] = corner
+        held.update({u: corners[u] for u in ran if _skip_codes(corners[u]) & codes})
+        pending -= ran
+    if pending:
+        units = sorted(pending)
+        more = f" and {len(units) - 5} more" if len(units) > 5 else ""
+        raise SimError(
+            f"--resume: completion record {record} does not show which job "
+            f"skipped {', '.join(units[:5])}{more}: neither its environment.remote "
+            "nor its run history names one, so their limits cannot be checked. "
+            "Nothing was submitted; delete the record and rerun with --resume to "
+            "run the skipped units again",
+            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+        )
     return held

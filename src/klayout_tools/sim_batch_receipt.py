@@ -441,7 +441,7 @@ def resumable_job(
         os.path.join(artifacts_dir, BATCH_RECEIPT_FILENAME),
         for_resume=batch_netlist is not None,
     )
-    if receipt is None:
+    if receipt is None or receipt.get("units_orphaned"):
         return None
     job_id = receipt.get("job_id")
     if not isinstance(job_id, str) or not job_id or is_retired_job(job_id):

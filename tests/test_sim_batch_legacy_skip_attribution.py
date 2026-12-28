@@ -1,0 +1,226 @@
+"""CLI resume of older completion records: which job produced each skip (#10610)."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from helpers.subprocess_fakes import fake_completed
+from klayout_tools import sim, sim_batch_complete, sim_batch_shards
+from klayout_tools.cli import main
+from test_sim_batch import _status
+from test_sim_batch_corner_recovery import setup_job
+from test_sim_batch_unsharded_resume import (  # noqa: F401 -- fixtures
+    edit_options,
+    legacy_unsharded_probe_record,
+    partial_unsharded_resume,
+)
+
+pytestmark = pytest.mark.usefixtures("bare_name_ngspice_resolution")
+
+_CODE = "timeout_budget_unreachable"
+
+
+def _setup(tmp_path, monkeypatch):
+    fleet, request = setup_job(
+        tmp_path, monkeypatch, temps=range(24, 28), keep=False, backend="local"
+    )
+    fleet.keep_report = True
+    spec = json.loads(request.read_bytes())
+    spec["batch"]["max_concurrent_jobs"] = 1  # workers patch the same process
+    spec["options"]["timeout_s"] = 60
+    request.write_text(json.dumps(spec))
+    local = tmp_path / "client"
+    argv = ["sim", str(request), "--hosts", "2", "-o", str(local), "--resume"]
+    fleet.default = fake_completed(_status("done", exit_code="4"))
+    return fleet, request, local, argv
+
+
+def _skip_at_60s(fleet, monkeypatch, temps):
+    """Probe-skip ``temps`` in any job whose submitted timeout is 60 s."""
+    grade = fleet.grade
+
+    def limited(*, point, measurements_spec, netlist_path, **kwargs):
+        inputs = Path(netlist_path).with_name("request.json")
+        submitted = json.loads(inputs.read_bytes())
+        if submitted["options"]["timeout_s"] == 60 and point.temperature_c in temps:
+            return sim._unrun_corner_report(point, measurements_spec, _CODE), None
+        return grade(
+            point=point,
+            measurements_spec=measurements_spec,
+            netlist_path=netlist_path,
+            **kwargs,
+        )
+
+    monkeypatch.setattr(fleet, "grade", limited)
+
+
+def _as_old_client(patch):
+    patch.setattr(sim, "_split_unrun", lambda corners: (0, []))
+    patch.setattr(sim_batch_shards, "stopped_by_limit", lambda corner: False)
+
+
+def _launches(fleet):
+    return len(fleet.argvs_matching("launch", "--apply"))
+
+
+def _record(local):
+    return json.loads((local / sim_batch_complete.COMPLETE_FILENAME).read_bytes())
+
+
+def test_unattributed_skips_are_reported_before_any_launch(
+    tmp_path, monkeypatch, capsys
+):
+    fleet, request, local, argv = _setup(tmp_path, monkeypatch)
+    _skip_at_60s(fleet, monkeypatch, (24, 25))
+    with monkeypatch.context() as old:
+        _as_old_client(old)
+        assert main(argv) == 4
+    record = _record(local)
+    (local / "checkpoint.json").unlink(missing_ok=True)
+    # Neither the fleet block nor a run history names the job that skipped them.
+    record["remote"]["fleet"] = record["remote"]["fleet"][1:]
+    record["history"] = None
+    (local / sim_batch_complete.COMPLETE_FILENAME).write_text(json.dumps(record))
+    (local / "batch-run-history.json").unlink(missing_ok=True)
+
+    capsys.readouterr()
+    assert main(argv) == 1
+    err = capsys.readouterr().err
+    assert record["corners"][0]["corner_id"] in err
+    assert "batch-complete.json" in err
+    assert _launches(fleet) == 2
+
+    # The remedy the error names runs only the skipped units.
+    (local / sim_batch_complete.COMPLETE_FILENAME).unlink()
+    edit_options(request, timeout_s=999)
+    fleet.default = fake_completed(_status("done"))
+    fleet.grades.clear()
+    assert main(argv) == 0
+    assert sorted(fleet.grades) == [c["corner_id"] for c in record["corners"][:2]]
+
+
+@pytest.mark.parametrize("raised", [False, True], ids=["unchanged", "raised"])
+def test_run_history_names_the_job_the_fleet_block_dropped(
+    tmp_path, monkeypatch, raised
+):
+    fleet, request, local, argv = _setup(tmp_path, monkeypatch)
+    _skip_at_60s(fleet, monkeypatch, (24, 25))
+    with monkeypatch.context() as old:
+        _as_old_client(old)
+        assert main(argv) == 4
+    record = _record(local)
+    (local / "checkpoint.json").unlink(missing_ok=True)
+    record["remote"]["fleet"] = record["remote"]["fleet"][1:]
+    assert len(record["history"]["jobs"]) == 2
+    (local / sim_batch_complete.COMPLETE_FILENAME).write_text(json.dumps(record))
+
+    if raised:
+        edit_options(request, timeout_s=999)
+        fleet.default = fake_completed(_status("done"))
+    assert main(argv) == (0 if raised else 4)
+    assert _launches(fleet) == (4 if raised else 2)
+
+
+def test_finished_shard_is_not_read_to_retry_the_other(tmp_path, monkeypatch):
+    fleet, request, local, argv = _setup(tmp_path, monkeypatch)
+    _skip_at_60s(fleet, monkeypatch, (26, 27))
+    with monkeypatch.context() as old:
+        _as_old_client(old)
+        assert main(argv) == 4
+    (local / "checkpoint.json").unlink(missing_ok=True)
+    passed = _record(local)["remote"]["fleet"][0]["job_id"]
+    (fleet.root / passed / "inputs" / "request.json").unlink()
+
+    edit_options(request, timeout_s=120)
+    fleet.default = fake_completed(_status("done"))
+    assert main(argv) == 0
+    assert _launches(fleet) == 4
+
+
+def test_recovery_hint_names_the_retained_record(tmp_path, monkeypatch, capsys):
+    fleet, request, local, argv = _setup(tmp_path, monkeypatch)
+    _skip_at_60s(fleet, monkeypatch, range(24, 28))
+    with monkeypatch.context() as old:
+        _as_old_client(old)
+        assert main(argv) == 4
+    (local / "checkpoint.json").unlink(missing_ok=True)
+
+    capsys.readouterr()
+    assert main(argv) == 4
+    remote = json.loads((local / "report.json").read_bytes())["environment"]["remote"]
+    state = Path(remote["shard_map"])
+    assert state.name == sim_batch_complete.COMPLETE_FILENAME
+    assert (local / state.name).is_file()
+    assert sim_batch_complete.COMPLETE_FILENAME in capsys.readouterr().err
+    assert _launches(fleet) == 2
+
+
+def _skip_retry(fleet, request, monkeypatch, local, code):
+    """Raise the legacy 120 s limit to 999 s; the replacement is skipped too."""
+    edit_options(request, timeout_s=999)
+
+    def skip(*, point, measurements_spec, **kwargs):
+        return sim._unrun_corner_report(point, measurements_spec, code), None
+
+    argv = ["sim", str(request), "--resume", "-o", str(local)]
+    with monkeypatch.context() as retry:
+        retry.setattr(fleet, "grade", skip)
+        assert main(argv) == 4
+    assert _launches(fleet) == 3
+    return argv
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{}, {"wall_clock_budget_s": 6000}, {"timeout_s": 900}],
+    ids=["unchanged", "budget", "lowered-timeout"],
+)
+def test_skipped_single_job_retry_holds_its_own_limit(
+    legacy_unsharded_probe_record,  # noqa: F811
+    monkeypatch,
+    change,
+):
+    fleet, request, local, _ = legacy_unsharded_probe_record
+    argv = _skip_retry(fleet, request, monkeypatch, local, _CODE)
+    retry_job = list(fleet.contracts)[-1]
+
+    edit_options(request, **change)
+    assert main(argv) == 4
+    assert _launches(fleet) == 3
+    report = json.loads((local / "report.json").read_bytes())
+    jobs = [job["job_id"] for job in report["environment"]["remote"]["fleet"]]
+    assert jobs[-1] == retry_job
+
+    edit_options(request, timeout_s=2000)
+    fleet.default = fake_completed(_status("done"))
+    assert main(argv) == 0
+    assert _launches(fleet) == 4
+
+
+def test_orphaned_single_job_retry_is_not_reattached(
+    legacy_unsharded_probe_record,  # noqa: F811
+    monkeypatch,
+):
+    fleet, request, local, _ = legacy_unsharded_probe_record
+    argv = _skip_retry(fleet, request, monkeypatch, local, "orphaned")
+
+    fleet.default = fake_completed(_status("done"))
+    assert main(argv) == 0
+    assert _launches(fleet) == 4
+
+
+def test_wholly_orphaned_unsharded_job_is_replaced(tmp_path, monkeypatch):
+    """No older record involved: the receipt alone must not pin the orphan."""
+    fleet, request, local, _ = _setup(tmp_path, monkeypatch)
+    argv = ["sim", str(request), "-o", str(local), "--resume"]
+
+    def orphan(*, point, measurements_spec, **kwargs):
+        return sim._unrun_corner_report(point, measurements_spec, "orphaned"), None
+
+    with monkeypatch.context() as first:
+        first.setattr(fleet, "grade", orphan)
+        assert main(argv) == 4
+    fleet.default = fake_completed(_status("done"))
+    assert main(argv) == 0
+    assert _launches(fleet) == 2

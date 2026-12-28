@@ -231,10 +231,14 @@ def finish(
     ``checkpoint``, not yet cleared, supplies each corner's worker library
     (#10653). Return False when the checkpoint and last receipt are needed for a retry.
     """
-    if backend != "batch" or outstanding or attach_job_id is not None:
+    if backend != "batch" or attach_job_id is not None:
+        return True
+    path = record_path(artifacts_dir)
+    if outstanding:
+        sim_batch_legacy_skips.retire_orphaned_job(artifacts_dir, corners, remote)
+        sim_batch_legacy_skips.note_skipped_retry(path, corners, remote, checkpoint)
         return True
     map_path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
-    path = record_path(artifacts_dir)
     request_sha256 = (
         sim_batch_shards.resume_request_sha256(request)
         if checkpoint is None
