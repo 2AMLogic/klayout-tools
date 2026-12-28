@@ -16,7 +16,7 @@ import subprocess
 from dataclasses import dataclass
 
 from .env_provenance import find_repo_root
-from .signoff_base import AttestationError
+from .signoff_base import AttestationError, checkout_env
 
 #: Seconds each git call gets, matching the glob expansion's ``ls-files`` budget.
 _GIT_TIMEOUT_S = 30
@@ -38,12 +38,16 @@ class MergeSides:
 def git(root: str, *args: str) -> subprocess.CompletedProcess[bytes]:
     """One ``git -C root ...`` query. A git that cannot be run is an
     :class:`AttestationError`: ``--resolve`` fails closed rather than
-    attest a tree it cannot ask about the merge of."""
+    attest a tree it cannot ask about the merge of. It asks ``root``'s own
+    repository and index, whatever the caller's environment names."""
+    env = checkout_env()
+    env.pop("GIT_INDEX_FILE", None)  # The merge is in the checkout's own index.
     try:
         return subprocess.run(
             ["git", "-C", root, *args],
             capture_output=True,
             timeout=_GIT_TIMEOUT_S,
+            env=env,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise AttestationError(
@@ -122,6 +126,53 @@ def unmerged_paths(root: str) -> list[str]:
             if entry
         }
     )
+
+
+def renamed_from(root: str, base: str | None, rev: str, rel: str) -> set[str]:
+    """The other names git's rename detection gives ``rel`` between ``base``
+    and ``rev``, in either direction."""
+    if base is None:
+        return set()
+    listed = _read(
+        root,
+        rev,
+        rel,
+        "diff",
+        "--no-ext-diff",
+        "--name-status",
+        "-z",
+        "--find-renames",
+        "--diff-filter=R",
+        base,
+        rev,
+        "--",
+    ).split(b"\0")
+    names: set[str] = set()
+    for old, new in zip(listed[1::3], listed[2::3], strict=True):
+        pair = {
+            old.decode("utf-8", "surrogateescape"),
+            new.decode("utf-8", "surrogateescape"),
+        }
+        if rel in pair:
+            names |= pair - {rel}
+    return names
+
+
+def paths_mentioning(root: str, rev: str, needle: str) -> list[str]:
+    """Every path at ``rev`` whose committed content contains ``needle``."""
+    done = git(root, "grep", "-l", "-z", "--full-name", "-F", "-e", needle, rev, "--")
+    if done.returncode not in (0, 1):  # 1: no match
+        detail = done.stderr.decode("utf-8", "replace").strip()
+        raise AttestationError(
+            f"--resolve could not search {rev}"
+            f"{': ' + detail if detail else ''}. {_NOTHING}"
+        )
+    prefix = f"{rev}:".encode("ascii")
+    return [
+        entry.removeprefix(prefix).decode("utf-8", "surrogateescape")
+        for entry in done.stdout.split(b"\0")
+        if entry
+    ]
 
 
 def blob(root: str, rev: str | None, rel: str) -> bytes | None:

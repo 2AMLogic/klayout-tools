@@ -12,8 +12,8 @@ from typing import Any
 
 from .signoff_records import parse_records, records_owner
 
-#: A line git writes to delimit a conflict, in any ``merge.conflictStyle``.
-_CONFLICT_MARKER = re.compile(r"(<{7,}|\|{7,}|={7,}|>{7,})( |$)")
+#: The line git opens a conflict with, at any ``conflict-marker-size``.
+_CONFLICT_OPENING = re.compile(r"(<+) ")
 
 
 def overlap_problem(
@@ -84,12 +84,16 @@ def ownership_problem(
 
 def _own_conflict(text: str, inventory: str) -> bool:
     """Whether ``text`` is a conflict between copies of ``inventory``'s own
-    records: it opens with a marker, and every line that is not one is this
-    audit's owner line (at least one is) or a pin line."""
+    records: it opens with a marker, and every line that is not a marker of
+    that width (in any ``merge.conflictStyle``) is this audit's owner line
+    (at least one is) or a pin line."""
     lines = [line for line in text.splitlines() if line.strip()]
-    if not lines or not lines[0].startswith("<<<<<<< "):
+    opening = _CONFLICT_OPENING.match(lines[0]) if lines else None
+    if opening is None:
         return False
-    body = [line for line in lines if not _CONFLICT_MARKER.match(line)]
+    width = len(opening.group(1))
+    marker = re.compile(rf"(<{{{width}}}|\|{{{width}}}|={{{width}}}|>{{{width}}})( |$)")
+    body = [line for line in lines if not marker.match(line)]
     header = json.dumps({"inventory": inventory})
     return any(records_owner(line) == inventory for line in body) and all(
         records_owner(line) == inventory

@@ -17,12 +17,20 @@ which turns a refusal into the CLI's error envelope, is
 
 from __future__ import annotations
 
+import functools
 import json
-from collections.abc import Mapping, Sequence
+import operator
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from .signoff_attest_resolve_git import _NOTHING, MergeSides, blob
+from .signoff_attest_resolve_git import (
+    _NOTHING,
+    MergeSides,
+    blob,
+    paths_mentioning,
+    renamed_from,
+)
 from .signoff_base import RECORDS_ENVELOPE_KIND
 from .signoff_git_source import member_label
 from .signoff_records import (
@@ -48,25 +56,92 @@ class Refusal(Exception):
 
 
 def three_way(
-    base: Mapping[Any, Any], ours: Mapping[Any, Any], theirs: Mapping[Any, Any]
+    base: Mapping[Any, Any],
+    ours: Mapping[Any, Any],
+    theirs: Mapping[Any, Any],
+    same: Callable[[Any, Any], bool] = operator.eq,
 ) -> tuple[dict[Any, Any], list[Any]]:
     """``(merged, clashes)`` over every key either side has: the entry that
     stands -- ``None`` where both branches dropped it -- and the keys whose
-    two changes disagree (neither side kept the base entry)."""
+    two changes disagree (neither side kept the base entry). ``same`` says
+    when two entries (``None`` for none) agree."""
     merged: dict[Any, Any] = {}
     clashes: list[Any] = []
     for key in sorted(base.keys() | ours.keys() | theirs.keys()):
         b, o, t = base.get(key), ours.get(key), theirs.get(key)
-        if o == t:
+        if same(o, t):
             merged[key] = o
-        elif o == b:
+        elif same(o, b):
             merged[key] = t
-        elif t == b:
+        elif same(t, b):
             merged[key] = o
         else:
             clashes.append(key)
             merged[key] = None
     return merged, clashes
+
+
+def inventory_names(root: str, sides: MergeSides, inventory: str) -> set[str]:
+    """``inventory`` and any name a branch knew it by before renaming it."""
+    names = {inventory}
+    for rev in (sides.ours, sides.theirs):
+        names |= renamed_from(root, sides.base, rev, inventory)
+    return names
+
+
+def contribution(
+    root: str,
+    rev: str | None,
+    rel: str,
+    needle: str,
+    owns: Callable[[bytes], bool],
+    side: str,
+    block: dict,
+) -> bytes | None:
+    """The artifact one side contributes: the file at ``rel``, else -- that
+    branch having moved it, or not yet -- the one file at ``rev`` that
+    ``owns`` recognizes as this audit's. ``None`` when there is neither;
+    several refuse, for none can be said to be the one."""
+    content = blob(root, rev, rel)
+    if content is not None or rev is None:
+        return content
+    found: dict[str, bytes] = {}
+    for path in paths_mentioning(root, rev, needle):
+        data = blob(root, rev, path)
+        if data is not None and owns(data):
+            found[path] = data
+    if len(found) > 1:
+        shown = ", ".join(f"'{path}'" for path in sorted(found))
+        raise Refusal(
+            f"'{rel}' is not at {side} ({rev}), and {shown} there each belong "
+            "to this audit -- --resolve cannot tell which one that branch "
+            "contributes; write the pair with the ordinary --records write. "
+            f"{_NOTHING}",
+            block,
+            [rel, *sorted(found)],
+        )
+    return next(iter(found.values()), None)
+
+
+def _record_format_envelope(blob: bytes) -> dict[str, Any] | None:
+    """``blob`` parsed, when it is a record-format envelope of keyed checks."""
+    try:
+        doc = json.loads(blob.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None
+    attestation = doc.get("attestation") if isinstance(doc, dict) else None
+    checks = attestation.get("checks") if isinstance(attestation, dict) else None
+    if (
+        isinstance(doc, dict)
+        and doc.get("kind") == RECORDS_ENVELOPE_KIND
+        and isinstance(checks, list)
+        and all(
+            isinstance(check, dict) and isinstance(check.get("id"), str)
+            for check in checks
+        )
+    ):
+        return doc
+    return None
 
 
 def side_members(
@@ -119,21 +194,8 @@ def side_judgments(
     ``(inventory, records)`` pair being resolved."""
     if blob is None:
         return {}
-    try:
-        doc = json.loads(blob.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError, RecursionError):
-        doc = None
-    attestation = doc.get("attestation") if isinstance(doc, dict) else None
-    checks = attestation.get("checks") if isinstance(attestation, dict) else None
-    if not (
-        isinstance(doc, dict)
-        and doc.get("kind") == RECORDS_ENVELOPE_KIND
-        and isinstance(checks, list)
-        and all(
-            isinstance(check, dict) and isinstance(check.get("id"), str)
-            for check in checks
-        )
-    ):
+    doc = _record_format_envelope(blob)
+    if doc is None:
         raise Refusal(
             f"the envelope '{rel}' at {side} ({rev}) is not a record-format "
             "envelope -- --resolve reconciles keyed judgments; write the pair "
@@ -156,7 +218,7 @@ def side_judgments(
             block,
             [rel, *(bound or ()), *audit],
         )
-    return {check["id"]: check for check in checks}
+    return {check["id"]: check for check in doc["attestation"]["checks"]}
 
 
 def _bound_audit(envelope: Mapping[str, Any]) -> tuple[str, str] | None:
@@ -201,15 +263,19 @@ def reconcile_members(
 ) -> None:
     """Fill ``block["members"]`` from the three records files, refusing a
     member both branches changed whose pin the user has not accepted."""
-    base = side_members(
-        blob(root, sides.base, rel), "the merge base", sides.base, rel, inventory, block
-    )
-    ours = side_members(
-        blob(root, sides.ours, rel), "ours", sides.ours, rel, inventory, block
-    )
-    theirs = side_members(
-        blob(root, sides.theirs, rel), "theirs", sides.theirs, rel, inventory, block
-    )
+    # Asked only when a side has no file at ``rel``.
+    aliases = functools.cache(lambda: inventory_names(root, sides, inventory))
+
+    def owns(data: bytes) -> bool:
+        return records_owner(data.decode("utf-8", "surrogateescape")) in aliases()
+
+    def members(side: str, rev: str | None) -> dict[tuple[Any, ...], dict[str, Any]]:
+        data = contribution(root, rev, rel, '"inventory"', owns, side, block)
+        return side_members(data, side, rev, rel, inventory, block)
+
+    base = members("the merge base", sides.base)
+    ours = members("ours", sides.ours)
+    theirs = members("theirs", sides.theirs)
     merged, clashes = three_way(base, ours, theirs)
     both: list[dict[str, Any]] = []
     one: list[dict[str, Any]] = []
@@ -292,6 +358,41 @@ def _differing(attested: Mapping[str, Any], fresh: Mapping[str, Any]) -> list[st
     )
 
 
+def _same_judgment(
+    first: Mapping[str, Any] | None, second: Mapping[str, Any] | None
+) -> bool:
+    if first is None or second is None:
+        return first is second
+    return not _differing(first, second)
+
+
+def _parent_judgments(
+    root: str, sides: MergeSides, rel: str, fresh: Mapping[str, Any], block: dict
+) -> list[dict[str, dict[str, Any]]]:
+    """The judgments of the merge base, ours and theirs, in that order, each
+    read from that commit's envelope of the ``fresh`` audit."""
+    ref = fresh["provenance"]["input"]
+    audit = (fresh["source"], ref["records"]["path"])
+    aliases = functools.cache(lambda: inventory_names(root, sides, audit[0]))
+
+    def owns(data: bytes) -> bool:
+        doc = _record_format_envelope(data)
+        if doc is None or doc.get("t1_item") != fresh.get("t1_item"):
+            return False
+        source = doc.get("source")
+        return isinstance(source, str) and source in aliases()
+
+    def judgments(side: str, rev: str | None) -> dict[str, dict[str, Any]]:
+        data = contribution(root, rev, rel, RECORDS_ENVELOPE_KIND, owns, side, block)
+        return side_judgments(data, side, rev, rel, audit, block)
+
+    return [
+        judgments("the merge base", sides.base),
+        judgments("ours", sides.ours),
+        judgments("theirs", sides.theirs),
+    ]
+
+
 def reconcile_judgments(
     root: str, sides: MergeSides, rel: str, fresh: Mapping[str, Any], block: dict
 ) -> None:
@@ -299,18 +400,8 @@ def reconcile_judgments(
     result, refusing an id judged differently on both sides and a judgment
     a branch attested that the resolved inventory and the current checks no
     longer produce, or now produce with other fields."""
-    ref = fresh["provenance"]["input"]
-    audit = (fresh["source"], ref["records"]["path"])
-    base = side_judgments(
-        blob(root, sides.base, rel), "the merge base", sides.base, rel, audit, block
-    )
-    ours = side_judgments(
-        blob(root, sides.ours, rel), "ours", sides.ours, rel, audit, block
-    )
-    theirs = side_judgments(
-        blob(root, sides.theirs, rel), "theirs", sides.theirs, rel, audit, block
-    )
-    merged, clashes = three_way(base, ours, theirs)
+    base, ours, theirs = _parent_judgments(root, sides, rel, fresh, block)
+    merged, clashes = three_way(base, ours, theirs, _same_judgment)
     judged = block["judgments"]
     judged["incompatible"] = [
         {
@@ -328,9 +419,9 @@ def reconcile_judgments(
         stands = merged[key]
         if stands is None:
             judged["removed"].append(key)
-        elif ours.get(key) == theirs.get(key):
+        elif _same_judgment(ours.get(key), theirs.get(key)):
             judged["shared"].append(key)
-        elif stands == ours.get(key):
+        elif _same_judgment(stands, ours.get(key)):
             judged["from_ours"].append(key)
         else:
             judged["from_theirs"].append(key)

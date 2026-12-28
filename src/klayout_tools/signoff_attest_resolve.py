@@ -38,6 +38,7 @@ current pair is left byte for byte. Git facts are
 from __future__ import annotations
 
 import fnmatch
+import os
 import posixpath
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -56,7 +57,7 @@ from .signoff_attest_resolve_merge import (
     reconcile_judgments,
     reconcile_members,
 )
-from .signoff_git_source import member_label
+from .signoff_git_source import git_entry, member_label
 from .signoff_records import committed_view
 
 
@@ -68,17 +69,33 @@ def input_problem(
     the inventory names or globs -- still unmerged. An unmerged input would
     be attested with its conflict markers in it, so this is asked before any
     check runs, whatever state the artifacts themselves are in. A conflict
-    this audit does not read (another audit's pair) does not hold it up."""
+    this audit does not read (another audit's pair) does not hold it up.
+
+    Also refused here: an unmerged artifact with no ``MERGE_HEAD`` (a squash
+    merge, cherry-pick, rebase or stash), which leaves no branches to
+    reconcile it with."""
     root = repo_root(inventory)
     if root is None:
         return None  # The attestation refuses an inventory outside a repository.
     artifacts = {relative(records_file, root), relative(output, root)}
-    unmerged = [path for path in unmerged_paths(root) if path not in artifacts]
+    listed = unmerged_paths(root)
+    stranded = [path for path in listed if path in artifacts]
+    if stranded and merge_sides(root) is None:
+        shown = ", ".join(f"'{path}'" for path in stranded)
+        return (
+            f"--resolve found {shown} unmerged but no MERGE_HEAD (a squash "
+            "merge, cherry-pick, rebase or stash leaves none), so it cannot "
+            "tell which branches to reconcile -- redo it as a git merge, or "
+            "settle both files yourself, git add them and use the ordinary "
+            f"--records write. {_NOTHING}",
+            stranded,
+        )
+    unmerged = [path for path in listed if path not in artifacts]
     own = relative(inventory, root)
     if own in unmerged:  # Unreadable until resolved, so it is all there is.
         unresolved = [own]
     elif unmerged:
-        unresolved = _named_by(_read_inventory(inventory)[0], unmerged)
+        unresolved = _named_by(_read_inventory(inventory)[0], unmerged, root)
     else:
         unresolved = []
     if not unresolved:
@@ -92,33 +109,96 @@ def input_problem(
     )
 
 
-def _named_by(inventory: Mapping[str, Any], paths: Sequence[str]) -> list[str]:
-    """Those of ``paths`` the inventory names -- as a literal path, a command
-    argument (from the repository root or the command's ``cwd``) or a match
-    of one of its globs. Read off the raw document, whatever key holds it:
-    the attestation validates it afterwards."""
+#: Inventory keys whose value names input files: a path, a list of them, or
+#: an entry object (:func:`_inputs` reads inside it).
+_PATH_KEYS = (
+    "sources",
+    "derived",
+    "hygiene",
+    "documentation",
+    "testbenches",
+    "report",
+    "external_records",
+)
+
+
+def _mapping(node: Any) -> Mapping[str, Any]:
+    return node if isinstance(node, Mapping) else {}
+
+
+def _declared(inventory: Mapping[str, Any]) -> tuple[list[Any], list[Any]]:
+    """The raw path values and command specs of ``inventory``'s input
+    fields."""
+    envelope_checks = _mapping(inventory.get("envelope_checks"))
+    paths = [inventory.get(key) for key in _PATH_KEYS]
+    paths += _mapping(inventory.get("citations")).values()
+    paths += envelope_checks  # its keys are the cited envelopes
+    paths += [
+        _mapping(binding).get("envelope")
+        for corner in _mapping(inventory.get("metrics")).values()
+        for binding in _mapping(corner).values()
+    ]
+    paths += [
+        _mapping(leaf).get("from")
+        for section in _mapping(inventory.get("pins")).values()  # pdk, tools
+        for leaf in _mapping(section).values()
+    ]
+    commands = [inventory.get("checks"), inventory.get("cold_start")]
+    return paths, [*commands, *envelope_checks.values()]
+
+
+def _argument_paths(spec: Mapping[str, Any], root: str) -> set[str]:
+    """The checkout-relative paths a command's arguments could name, read from
+    its ``cwd``."""
+    argv = spec.get("argv")
+    if not isinstance(argv, list):
+        return set()
+    cwd = spec.get("cwd", ".")
+    cwd = cwd if isinstance(cwd, str) else "."
+    names: set[str] = set()
+    for index, arg in enumerate(argv):
+        if not isinstance(arg, str) or "\0" in arg or (index == 0 and "/" not in arg):
+            continue  # not a path, or a program looked up on PATH
+        for text in filter(None, (arg, arg.partition("=")[2])):  # ``-f=path``
+            names.add(posixpath.normpath(posixpath.join(cwd, text)))
+            names.add(relative(os.path.join(root, cwd, text), root))
+    return names
+
+
+def _inputs(inventory: Mapping[str, Any], root: str) -> tuple[set[str], set[str]]:
+    """The checkout-relative paths and the glob patterns ``inventory`` reads,
+    taken only from the fields that denote inputs -- never a check's name or
+    other text. The raw document is read leniently: the attestation validates
+    it afterwards."""
     names: set[str] = set()
     patterns: set[str] = set()
-
-    def walk(node: Any, cwd: str) -> None:
-        if isinstance(node, Mapping):
-            if set(node) == {"glob"}:
-                patterns.add(_validated_pattern(node["glob"], "glob"))
-                return
-            if isinstance(node.get("cwd"), str):
-                cwd = node["cwd"]
-            for key, value in node.items():
-                walk(key, cwd)
-                walk(value, cwd)
+    paths, commands = _declared(inventory)
+    while paths:
+        node = paths.pop()
+        if isinstance(node, str):
+            names.add(posixpath.normpath(node))
         elif isinstance(node, list):
-            for value in node:
-                walk(value, cwd)
-        elif isinstance(node, str):
-            for text in (node, node.partition("=")[2]):  # ``--flag=path`` too
-                names.add(posixpath.normpath(text))
-                names.add(posixpath.normpath(posixpath.join(cwd, text)))
+            paths += node
+        elif "glob" in _mapping(node):
+            patterns.add(_validated_pattern(node["glob"], "glob"))
+        elif isinstance(node, Mapping) and not git_entry(node):  # not another repo
+            entry = node
+            paths += [entry.get(key) for key in ("path", "depends_on", "sources")]
+            commands += [entry.get(key) for key in ("check", "cold_start")]
+    while commands:
+        spec = commands.pop()
+        if isinstance(spec, list):  # several checks or named cold starts
+            commands += spec
+        else:
+            names |= _argument_paths(_mapping(spec), root)
+    return names, patterns
 
-    walk(inventory, ".")
+
+def _named_by(
+    inventory: Mapping[str, Any], paths: Sequence[str], root: str
+) -> list[str]:
+    """Those of ``paths`` the inventory reads (:func:`_inputs`)."""
+    names, patterns = _inputs(inventory, root)
     return [
         path
         for path in paths
@@ -259,6 +339,29 @@ def add_resolve_argument(parser: Any) -> None:
             "branch. Repeatable. Refused for a member nothing changed on "
             "both sides."
         ),
+    )
+
+
+def resolve_mode_problem(args: Any) -> str | None:
+    """The refusal of ``--resolve``/``--accept-member`` beside a mode that
+    dispatches before any ``--attest`` flag check, else ``None``."""
+    if not (getattr(args, "resolve", False) or getattr(args, "accept_member", None)):
+        return None
+    others = [
+        flag
+        for flag, given in (
+            ("--diff-reports", getattr(args, "diff_reports", None) is not None),
+            ("--repin", getattr(args, "repin", False)),
+            ("--record-run", getattr(args, "record_run", False)),
+            ("--bound-by", getattr(args, "bound_by", None) is not None),
+        )
+        if given
+    ]
+    if not others:
+        return None
+    return (
+        "--resolve/--accept-member only apply to an --attest --records write, "
+        f"not {', '.join(others)}"
     )
 
 

@@ -318,3 +318,27 @@ def _citation_label(spec: dict[str, Any]) -> str:
     if spec["kind"] == "command":
         return " ".join(spec["command"])
     return str(spec["file"])
+
+
+#: Variables that point git at a repository other than the one
+#: ``git -C <root>`` is in; a wrapper or a hook may export them.
+_GIT_REPOSITORY_ENV = frozenset(
+    {
+        "GIT_COMMON_DIR",
+        "GIT_DIR",
+        "GIT_NAMESPACE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_WORK_TREE",
+    }
+)
+
+
+def checkout_env() -> dict[str, str]:
+    """The environment for a git query about one checkout: ``-C <root>`` then
+    decides the repository, whatever the caller exported. ``GIT_INDEX_FILE``
+    stays: a commit hook names the index being committed with it."""
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if key not in _GIT_REPOSITORY_ENV
+    }

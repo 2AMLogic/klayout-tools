@@ -202,7 +202,7 @@ def test_two_independent_audits_do_not_block_each_other(tmp_path, capsys, monkey
 def test_the_inputs_an_inventory_names_hold_up_resolution(inventory, named):
     from klayout_tools.signoff_attest_resolve import _named_by
 
-    assert _named_by(inventory, [named, "attest/other.records"]) == [named]
+    assert _named_by(inventory, [named, "attest/other.records"], ".") == [named]
 
 
 # --- merge.conflictStyle=diff3 ------------------------------------------------ #

@@ -3411,14 +3411,23 @@ git add attest/item1.records evidence/item1.json && git commit
 are attested inputs, and an unmerged one would be attested with its conflict
 markers in it. Before any check runs, `--resolve` lists the index's
 unmerged paths (`git ls-files -u`) and refuses (exit `1`, nothing written)
-while this audit's inventory is unmerged, or any path it names -- a covered
-file, a pin source, a command argument naming a file -- or matches with a
-glob. Resolve and `git add` those, then retry. A conflict the audit does not
+while this audit's inventory is unmerged, or any path it names or matches
+with a glob. Paths are read only from the fields that denote inputs (the path
+lists, `depends_on`, a bench's `sources`, `report`, `citations`, `pins`
+`from`, command `argv` and the like), never from a check's name or other
+text; a command argument, absolute or relative to the command's `cwd`, is
+compared as a path in the checkout. Resolve and `git add` those, then retry. A conflict the audit does not
 read, such as another audit's pair, does not hold it up, so independent
 audits can be resolved in either order. A file a command only opens on its
 own is not one of these inputs; resolve it first if the command reads it.
 The artifacts' own conflicts are what the flag is for: they may be unmerged,
 cleanly merged or already hand-resolved, in any `merge.conflictStyle`.
+
+**It needs a `git merge` in progress.** A squash merge, cherry-pick, rebase
+or stash can leave the pair unmerged with no `MERGE_HEAD`, so there are no
+two branches to reconcile; `--resolve` refuses (exit `1`) before any check
+runs. Git is asked about the inventory's own checkout: an exported `GIT_DIR`,
+`GIT_WORK_TREE` or `GIT_INDEX_FILE` does not redirect these queries.
 
 **The pair is re-derived, never copied.** Coverage and pins come from the
 normal attestation over the resolved tree and index -- glob membership from
@@ -3426,7 +3435,10 @@ normal attestation over the resolved tree and index -- glob membership from
 pinned-Git rule -- exactly as an ordinary `--records` write would produce
 them. No digest is taken from either branch. What the two branches
 contributed is read from the object database (`HEAD`, `MERGE_HEAD` and their
-merge base) and held against that result:
+merge base) and held against that result. A commit that does not have the
+records file or envelope at the path given -- a branch moved it -- is searched
+for the one that belongs to this audit, so a rename does not drop that
+branch's contribution; several candidates are a refusal.
 
 - **Members.** A line one branch renewed or added stands, and its pin is
   whatever the merged file hashes to. A member both branches changed, whose
@@ -3446,7 +3458,8 @@ merge base) and held against that result:
   dropped an audit -- is named and refused. So is one the resolution now
   produces with other fields than the branch attested (a rewritten `argv`,
   say): the surviving entry and the fresh one must agree on everything but
-  how the outcome was obtained (`ledger_sourced`, `carried`). Settle which
+  how the outcome was obtained (`ledger_sourced`, `carried`), and the two
+  branches' entries are compared the same way. Settle which
   audit it is in the inventory and, having reviewed both entries, write the
   pair with the ordinary `--records` write. A judgment the resolution declares that
   neither branch attested is run like any other and reported as `new`.
@@ -3505,7 +3518,11 @@ passes before that; the manifest grader reads the index (issue #5857), so
 stage both before grading or committing. Then `git commit` (or
 `git merge --continue`) completes the merge.
 
-**Outside a merge** there is nothing to reconcile: `--resolve` is the
+`--resolve` and `--accept-member` apply only to this write: beside
+`--repin`, `--diff-reports`, `--record-run` or `--bound-by` they are refused
+before anything runs.
+
+**Outside a merge**, with both files merged, there is nothing to reconcile: `--resolve` is the
 ordinary `--records` write with `resolve.merge: null`, and on a current pair
 a byte-for-byte no-op (exit `0`, the files and their mtimes untouched).
 `--accept-member` without a merge is refused, as is one naming a member
