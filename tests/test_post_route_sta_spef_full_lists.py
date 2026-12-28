@@ -7,18 +7,43 @@ import subprocess
 import pytest
 
 from klayout_tools import post_route_sta as sta
+from klayout_tools._sta_driver_evidence import (
+    SPEF_LOADLESS_INPUTS_BEGIN,
+    SPEF_LOADLESS_INPUTS_END,
+)
 from klayout_tools.post_route_sta import PostRouteStaError, run_sta
 from test_post_route_sta import (
     _ANNOTATED_PATH,
     _UNANNOTATED_PATH,
     _delay_blocks,
-    _listed_stdout,
     _setup_multi_corner_env,
     _setup_success_env,
     _stub_openroad_success,
     _write,
 )
+from test_post_route_sta import (
+    _listed_stdout as _base_listed_stdout,
+)
 from test_post_route_sta_spef_design_nets import _TCL
+
+
+def _loadless_block(ports):
+    """The issue #11618 loadless-input evidence block listing ``ports``."""
+    return "\n".join(
+        [
+            SPEF_LOADLESS_INPUTS_BEGIN,
+            *[f"KLT_LOADLESS_INPUT {port}" for port in ports],
+            SPEF_LOADLESS_INPUTS_END,
+        ]
+    )
+
+
+def _listed_stdout(unannotated, partial, floating, loadless=None):
+    """``test_post_route_sta._listed_stdout`` plus the loadless-input block
+    (issue #11618); ``None`` omits it."""
+    stdout = _base_listed_stdout(unannotated, partial, floating)
+    return stdout if loadless is None else stdout + "\n" + _loadless_block(loadless)
+
 
 _MISSING = [f"missed_{i}" for i in range(37)]
 _TIMED = [f"unused_in[{i}]" for i in range(35)]
@@ -58,7 +83,10 @@ def test_full_lists_hold_every_entry_and_samples_stay_capped():
     unannotated = _FLOATING + _TIMED
     block = _annotation(
         "\n".join(
-            [_net_check(1, 38, _MISSING), _listed_stdout(unannotated, [], _FLOATING)]
+            [
+                _net_check(1, 38, _MISSING),
+                _listed_stdout(unannotated, [], _FLOATING, []),
+            ]
         )
     )
 
@@ -68,6 +96,7 @@ def test_full_lists_hold_every_entry_and_samples_stay_capped():
             "names": _TIMED,
             "complete": True,
             "floating_excluded": True,
+            "loadless_input_excluded": True,
         },
     }
     assert block["design_nets_missing_sample"] == _MISSING[:20]
@@ -77,7 +106,7 @@ def test_full_lists_hold_every_entry_and_samples_stay_capped():
 
 def test_no_full_lists_block_unless_requested():
     block = _annotation(
-        "\n".join([_net_check(1, 38, _MISSING), _listed_stdout(_TIMED, [], [])]),
+        "\n".join([_net_check(1, 38, _MISSING), _listed_stdout(_TIMED, [], [], [])]),
         full_lists=False,
     )
 
@@ -88,7 +117,7 @@ def test_no_full_lists_block_unless_requested():
 
 def test_nothing_missing_is_complete_and_empty():
     block = _annotation(
-        "\n".join([_net_check(3, 3, []), _listed_stdout([], [], [])]),
+        "\n".join([_net_check(3, 3, []), _listed_stdout([], [], [], [])]),
     )
 
     assert block["full_lists"]["design_nets_missing"] == {
@@ -99,6 +128,48 @@ def test_nothing_missing_is_complete_and_empty():
         "names": [],
         "complete": True,
         "floating_excluded": True,
+        "loadless_input_excluded": True,
+    }
+
+
+def test_loadless_input_ports_leave_the_full_driver_list_too():
+    """Issue #11618: the opt-in full list has the same population as the
+    sample -- gating drivers only -- so an exempt port never reads as a
+    coverage shortfall, and the flag says which exemptions were applied."""
+    unannotated = _FLOATING + ["unused"] + _TIMED
+    block = _annotation(
+        "\n".join(
+            [
+                _net_check(1, 1, []),
+                _listed_stdout(unannotated, [], _FLOATING, ["unused"]),
+            ]
+        )
+    )
+
+    assert block["full_lists"]["unannotated_drivers"] == {
+        "names": _TIMED,
+        "complete": True,
+        "floating_excluded": True,
+        "loadless_input_excluded": True,
+    }
+    assert block["unannotated_driver_sample"] == _TIMED[:20]
+    assert block["loadless_input_driver_sample"] == ["unused"]
+    assert block["annotation_complete"] is False
+    assert [d["pin"] for d in block["unannotated_driver_detail"]] == _TIMED[:20]
+
+
+def test_full_driver_list_flags_an_unknown_loadless_split():
+    """Without the loadless-input block the full list may still contain the
+    port; the flag says so rather than implying it was exempted."""
+    block = _annotation(
+        "\n".join([_net_check(1, 1, []), _listed_stdout(["unused"], [], [], None)])
+    )
+
+    assert block["full_lists"]["unannotated_drivers"] == {
+        "names": ["unused"],
+        "complete": True,
+        "floating_excluded": True,
+        "loadless_input_excluded": False,
     }
 
 
@@ -155,13 +226,14 @@ def test_unlistable_or_short_pin_listing_is_not_complete(tail, names):
         "names": names,
         "complete": False,
         "floating_excluded": False,
+        "loadless_input_excluded": False,
     }
 
 
 def test_unknown_floating_split_is_flagged():
     unannotated = _FLOATING + _TIMED
     block = _annotation(
-        "\n".join([_net_check(1, 1, []), _listed_stdout(unannotated, [], None)])
+        "\n".join([_net_check(1, 1, []), _listed_stdout(unannotated, [], None, None)])
     )
 
     assert block["floating_driver_count"] is None
@@ -169,6 +241,7 @@ def test_unknown_floating_split_is_flagged():
         "names": unannotated,
         "complete": True,
         "floating_excluded": False,
+        "loadless_input_excluded": False,
     }
 
 

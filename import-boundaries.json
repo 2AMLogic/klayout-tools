@@ -2016,6 +2016,7 @@
         "klayout_tools._sta_period_maps",
         "klayout_tools._sta_power_report",
         "klayout_tools._sta_request_diag",
+        "klayout_tools._sta_driver_evidence",
         "klayout_tools._sta_reference_pin",
         "klayout_tools._sta_sdc_check",
         "klayout_tools._sta_sdf_request",
@@ -3015,7 +3016,7 @@
     {
       "consumer": "place_and_route",
       "exporter": "sta",
-      "reason": "Issue #7267: the in-flow P&R timing report splices the same public SPEF_SKIP_DRIVER_ONLY Tcl fragment (_sta_request_diag) into its design-side SPEF correlation loop as standalone `klt sta`, rather than a second hand-maintained copy the two verbs' annotation_complete verdicts could drift apart on."
+      "reason": "Issue #7267: the in-flow P&R timing report splices the same public SPEF_SKIP_EXEMPT_NET Tcl fragment (_sta_request_diag) into its design-side SPEF correlation loop as standalone `klt sta`, rather than a second hand-maintained copy the two verbs' annotation_complete verdicts could drift apart on."
     },
     {
       "consumer": "signoff",

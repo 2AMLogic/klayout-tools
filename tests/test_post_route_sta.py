@@ -34,8 +34,8 @@ import pytest
 from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
 from helpers.sta_register_nets import (
     without_group_report,
+    without_post_capture_spef_evidence,
     without_register_net_lookup,
-    without_spef_correlation,
 )
 from helpers.subprocess_fakes import fake_completed, patch_openroad_run
 from klayout_tools import post_route_sta
@@ -4405,13 +4405,13 @@ def test_clock_capture_fixture_matches_module_tcl():
     pin_idx = pinned.index(post_route_sta._UNIT_PIN_LINE)
     assert pinned[pin_idx + 1].startswith("create_clock")
     current = pinned[:pin_idx] + pinned[pin_idx + 1 :]
-    # ...and the #7417 sink-count query, spliced in right after the
-    # latency block the captured sessions end their evidence with.
+    # ...and the #7417 sink-count query, spliced in after the latency block.
     sink_at = current.index(sink_block[0])
     assert current[sink_at : sink_at + len(sink_block)] == sink_block
     current = current[:sink_at] + current[sink_at + len(sink_block) :]
-    # The #11351 correlation block postdates the capture; see its own tests.
-    assert without_spef_correlation(current) == without_spef_correlation(stored)
+    # The #11351 correlation and #11618 loadless blocks postdate the capture.
+    expected = without_post_capture_spef_evidence(stored)
+    assert without_post_capture_spef_evidence(current) == expected
 
 
 def test_unit_pin_precedes_clock_and_metrics_issue_4089():
