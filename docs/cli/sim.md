@@ -6918,6 +6918,66 @@ its pulled unit tree verifies. For an unrun unit, a recovered tree without a
 verified record, or a report from a runner that predates these fields, the
 client emits `null` for both streams, both closure maps and each declared
 output's digest. Collection never substitutes a digest computed after the run.
+How a row relates to the `unit.json` beside it is stated under
+[A unit's report row and its `unit.json`](#a-units-report-row-and-its-unitjson-11510).
+
+### A unit's report row and its `unit.json` (#11510)
+
+Every unit writes `<outdir>/<id>/unit.json`, whose `result` is that unit's
+result as the runner recorded it, beside the resume `key` and the runner's
+`output_sha256` map. For a unit run by a runner that has the content hashes
+(`0.10.11` and later, [#10397](https://github.com/2AMLogic/klayout-tools/issues/10397)),
+collected as the worker reported it, and neither resumed nor graded, the
+report's `units[]` entry **is** that `result`: the record is written from the
+very object the report serializes, so the two carry the same fields with the
+same values, the five hash fields included.
+
+That equality is not a contract. The row is the record's `result` as read on
+the reporting host, and the client adds or changes fields in these cases,
+each checked against the code:
+
+- **A runner that predates the content hashes** (before `0.10.11`). The
+  worker's report carries none of the five fields, and the client adds all
+  five to the row: `stdout_sha256`, `stderr_sha256`, `input_sha256` and
+  `include_sha256` are `null`, and `output_sha256` holds one `null` per
+  declared output (`{}` when the unit declares none). The record beside the
+  collected outputs predates the fields too, so its `result` has none of the
+  five, while its top-level `output_sha256` and its `key.inputs` /
+  `key.includes` hold the real digests. Such a row carries no content hash at
+  all: to bind a collected output, a staged include or a declared input to
+  that unit, read `unit.json`, not the row.
+- **`--resume`.** Every row carries `resumed`, which the record does not, and
+  a unit skipped on `batch` whose deck loads files only the worker can read
+  also carries `unverified_files`. A skipped unit's row is its record's
+  `result` as the client read it, plus those fields: for a record from a
+  current runner, equal apart from them; for an older record, plus the five
+  hash fields projected from the record -- the recorded digests under
+  `output_sha256`, `input_sha256` and `include_sha256`, `null` under
+  `stdout_sha256` and `stderr_sha256`. The record on disk is not rewritten.
+  A unit a `--retry-interrupted` pass retains instead keeps its earlier
+  report row, with `resumed: true`.
+- **A failed PDK revision check** (`options.require_pdk_match`). Grading sets
+  the row's `status` to `"error"` and appends a `pdk_stamp_mismatch` or
+  `pdk_stamp_not_comparable` diagnostic to its `diagnostics[]`; every other
+  field is unchanged. The record is not rewritten and still says what the
+  engine did -- a `"pass"` with one diagnostic fewer, for example.
+- **A failed `remote` job whose pulled unit tree verifies.** The row is the
+  job's failure -- `status: "error"`, `exit_code`, `duration_s`,
+  `engine_version` and `deck_sha256` `null`, the `remote_job_failed`
+  diagnostic -- with the outputs found in the pulled tree and the record's
+  five hash fields. Its `status`, `exit_code`, `duration_s`,
+  `engine_version`, `deck_sha256` and `diagnostics` are the job's, not the
+  record's.
+
+To check a report row against a `unit.json`, compare over the fields the
+record's `result` carries: whole-object equality is not a contract. Every
+shared field must agree, except `status` and `diagnostics` on a row that
+carries a `pdk_stamp_*` diagnostic, and except a hash field the record lacks
+(the row's `null` there is not a disagreement). Fields only the row carries
+(`resumed`, `unverified_files`, the five hash fields on an older record) are
+expected and say nothing against the row. A difference in a field both carry,
+outside the cases above, means the row is not that record's completion: treat
+it as a failed check, not as a version difference to be ignored.
 
 ### Resolving a list report's `outdir` (#9226)
 
@@ -7057,6 +7117,9 @@ it: reference it by a path relative to the deck.
 Older version 1 records remain eligible for reuse. Their `output_sha256`,
 `key.inputs` and `key.includes` supply the report's output and closure maps.
 Both stream digests are `null` because these records stored only stream paths.
+Such a row is the record's `result` plus the fields the client adds under
+`--resume`; see
+[A unit's report row and its `unit.json`](#a-units-report-row-and-its-unitjson-11510).
 
 There is no separate seed field. A seed the caller bakes into the deck (a
 `.param`, a `trrandom` seed argument, a referenced source file) is part of
