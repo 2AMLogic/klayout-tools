@@ -102,9 +102,8 @@ def parse_bins(
             max_files=_MAX_FILES,
             parsed=parsed,
         )
-        if deck is None:
-            if library_path:
-                _read_bins(walk, library_path, bins, set(), counted)
+        if deck is None:  # no decks, so the early return required a library
+            _read_bins(walk, library_path or "", bins, set(), counted)
             continue
         for path, section in deck:
             _record_bins(walk.section(path, section), bins, counted)
