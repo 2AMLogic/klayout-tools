@@ -75,6 +75,22 @@
         "klayout_tools.liberty_writer_model"
       ]
     },
+    "chip": {
+      "kind": "verb",
+      "description": "`klt chip` implementation: the `check` stage's I/O library loader (issue #11567) -- `io_library` orchestrates; `io_library_description` owns the klt.io_library/1 vocabulary and chip.* finding codes, `io_library_description_rules` their hand validation; `io_library_views` resolves the source views and the Liberty corner; `io_library_stream` is the metal-and-vias-only extractor behind feeds/joins; `io_library_cells` runs the LEF-side checks per cell, `io_library_cell_facts` the stream-, Liberty- and library-level checks; `chip_check` wraps them in the stage envelope -- plus CLI adapter.",
+      "modules": [
+        "klayout_tools.chip_check",
+        "klayout_tools.cli.chip_cmd",
+        "klayout_tools.cli.parsers.chip",
+        "klayout_tools.io_library",
+        "klayout_tools.io_library_cell_facts",
+        "klayout_tools.io_library_cells",
+        "klayout_tools.io_library_description",
+        "klayout_tools.io_library_description_rules",
+        "klayout_tools.io_library_stream",
+        "klayout_tools.io_library_views"
+      ]
+    },
     "cli-infra": {
       "kind": "infrastructure",
       "description": "CLI wiring: parser, shared argument/output helpers, entry points. May import every verb adapter.",
@@ -2100,6 +2116,7 @@
       "kind": "verb",
       "description": "`klt techmap` implementation: core modules plus CLI adapter.",
       "modules": [
+        "klayout_tools.cli.parsers.techmap",
         "klayout_tools.cli.techmap_cmd",
         "klayout_tools.techmap"
       ]
@@ -2277,6 +2294,16 @@
       "consumer": "characterize",
       "exporter": "sim",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
+    },
+    {
+      "consumer": "chip",
+      "exporter": "cli-infra",
+      "reason": "Verb CLI adapter uses the shared output envelope helpers, as every other verb does (issue #11567)."
+    },
+    {
+      "consumer": "chip",
+      "exporter": "env_provenance",
+      "reason": "`klt chip check` echoes every file it read as env_provenance's committable {path, scope} shape, so a PDK under a home directory never leaks into the envelope (issue #11567)."
     },
     {
       "consumer": "characterize",

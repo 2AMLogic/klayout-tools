@@ -17,7 +17,6 @@ from . import (
     keepout_check_cmd,
     lef_abstract_cmd,
     route_cmd,
-    techmap_cmd,
     wave_cmd,
     yield_csv_cmd,
 )
@@ -34,6 +33,7 @@ from .parser_economy import add_economy_parser
 from .parser_functional_verification import add_functional_verification_parser
 from .parser_netlist import add_netlist_parser
 from .parsers.array_check import add_array_check_parser
+from .parsers.chip import add_chip_parser
 from .parsers.components import add_components_parser
 from .parsers.cut import add_cut_parser
 from .parsers.deck import add_deck_parser
@@ -89,6 +89,7 @@ from .parsers.sizing_opt import (
     add_size_parser,
     add_trajectory_parser,
 )
+from .parsers.techmap import add_techmap_parser
 from .parsers.verification import (
     add_clip_parser,
     add_equiv_parser,
@@ -235,6 +236,7 @@ def create_parser() -> argparse.ArgumentParser:
     fill_cmd.add_parser(subparsers, _add_format_arg)
     add_array_check_parser(subparsers, _add_format_arg)
     add_tap_distance_parser(subparsers, _add_format_arg)
+    add_chip_parser(subparsers, _no_subcommand_handler, _add_pdk_args, _add_format_arg)
 
     add_layout_metrics_parser(
         subparsers, _add_format_arg, _drc_deck_names_str, _deck_names_str
@@ -272,7 +274,7 @@ def create_parser() -> argparse.ArgumentParser:
 
     _add_arith_gen_parser(subparsers)
 
-    _add_techmap_parser(subparsers)
+    add_techmap_parser(subparsers, _add_format_arg)
 
     add_equiv_parser(subparsers, _add_format_arg)
 
@@ -508,63 +510,6 @@ def _add_arith_gen_parser(subparsers: argparse._SubParsersAction) -> None:
     )
     _add_format_arg(arith_gen_parser)
     arith_gen_parser.set_defaults(func=arith_gen_cmd.run)
-
-
-def _add_techmap_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register the ``techmap`` verb for Liberty-driven technology mapping.
-
-    Map a generic gate netlist onto a resolved standard-cell Liberty via the
-    native `klt-techmap` binary. See docs/cli/techmap.md for full details.
-    """
-    techmap_parser = subparsers.add_parser(
-        "techmap",
-        help="Liberty-driven technology mapping of a generic netlist (native Rust)",
-        description=(
-            "Map a `klt.synth.generic-netlist/1` (a small, technology-"
-            "independent 10-primitive gate netlist -- see "
-            "docs/design/synth-techmap-stage-contract.md section 2) onto a "
-            "resolved standard-cell Liberty via `native/techmap`'s own "
-            "Liberty-driven cell selection (issue #874), reporting instance "
-            "count, area, and cell-type breakdown -- Phase 2 of Epic #704. "
-            "Invokes the standalone `klt-techmap` binary as a subprocess "
-            "(built via `cargo build --release` inside native/techmap/); "
-            "never re-implements the mapping algorithm in Python. Takes a "
-            "request-document path (like `klt lvs`/`klt sim`/`klt "
-            "synthesize`), not positional netlist file args. "
-            "`--verify-equivalence` optionally gates the mapped netlist "
-            "through `klt equiv` against the pre-mapping generic netlist "
-            "before returning -- a hard failure on a non-equivalent "
-            "verdict, never a silent warning (#704 Phase 2c, issue #875)."
-        ),
-    )
-    techmap_parser.add_argument(
-        "request", help="path to a klt.synth.techmap.request/1 JSON file"
-    )
-    techmap_parser.add_argument(
-        "--verify-equivalence",
-        dest="verify_equivalence",
-        action="store_true",
-        help=(
-            "gate the mapped netlist through `klt equiv` against the "
-            "pre-mapping generic netlist before returning -- a non-"
-            "equivalent or inconclusive verdict is a hard failure (exit "
-            "1), never a silent warning. Combinational designs only (klt "
-            "equiv's own Phase 0 scope, #707); off by default."
-        ),
-    )
-    techmap_parser.add_argument(
-        "--equiv-timeout-s",
-        dest="equiv_timeout_s",
-        type=float,
-        default=None,
-        help=(
-            "overall wall-clock timeout in seconds for the `--verify-"
-            "equivalence` proof (default: klt equiv's own 60s default); "
-            "has no effect unless `--verify-equivalence` is given."
-        ),
-    )
-    _add_format_arg(techmap_parser)
-    techmap_parser.set_defaults(func=techmap_cmd.run)
 
 
 def _add_flow_verify_args(
