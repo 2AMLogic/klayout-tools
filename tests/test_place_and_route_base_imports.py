@@ -19,7 +19,7 @@ import pytest
         ("pdn_presets", "assert 'sky130hd' in m._PDN_PRESETS"),
         ("power_request", "assert m._validate_power(None) is None"),
         ("script", "m.antenna_check_lines('out', 'top')"),
-        ("gds_merge", "m._output_dbu_factor(0.001, 0.002)"),
+        ("gds_merge", "m._output_dbu_step(0.001, 0.0003)"),
         ("macro_lib", "m.check_output_transition_tables([])"),
         ("route_overflow", ""),
         (

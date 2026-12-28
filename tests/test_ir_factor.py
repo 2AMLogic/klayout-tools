@@ -146,3 +146,55 @@ def test_a_terminal_matrix_factorises_its_net_once(monkeypatch):
     assert len(calls) == 1
     for i, row in enumerate(matrix.pair_resistance_ohm):
         assert row == pytest.approx([2.0 * abs(i - j) for j in range(6)])
+
+
+@pytest.mark.parametrize("kind", ["in_plane", "via", "mixed"])
+def test_one_transfer_per_tap_serves_both_matrices(monkeypatch, kind):
+    # 64 taps on a 4095-ohm rail, with one cut in the mixed case.
+    nodes = tuple(GraphNode(f"n{i}", "port", None) for i in range(4096))
+    kinds = ["via", *(["in_plane"] * 4094)] if kind == "mixed" else [kind] * 4095
+    edges = tuple(
+        GraphEdge(nodes[i].id, nodes[i + 1].id, 1.0, edge_kind)
+        for i, edge_kind in enumerate(kinds)
+    )
+    terminals = tuple((f"tap{i:02}", nodes[65 * i].id) for i in range(64))
+    widths = []
+    transfer = FactoredNetwork.transfer
+
+    def counted(self, source, targets):
+        widths.append(len(targets))
+        return transfer(self, source, targets)
+
+    monkeypatch.setattr(FactoredNetwork, "transfer", counted)
+    result = terminal_resistance_matrix(
+        ResistanceGraph("ok", nodes, edges, terminals, ())
+    )
+    assert result.solves == len(widths) == 63
+    assert max(widths) == (65 if kind == "mixed" else 64)
+    assert result.pair_resistance_ohm[0][-1] == pytest.approx(4095)
+    cut = {"in_plane": 0, "via": 4095, "mixed": 1}[kind]
+    assert result.pair_split_ohm[0][-1] == pytest.approx((4095 - cut, cut))
+
+
+def test_mixed_mesh_splits_each_pair_by_its_own_current():
+    graph = ResistanceGraph(
+        "ok",
+        tuple(GraphNode(t, "port", None) for t in "ABC"),
+        (
+            GraphEdge("A", "B", 4.0, "in_plane"),
+            GraphEdge("B", "C", 1.0, "via"),
+            GraphEdge("C", "A", 3.0, "in_plane"),
+        ),
+        tuple((t, t) for t in "ABC"),
+        (),
+    )
+    result = terminal_resistance_matrix(graph)
+    # Opposite paths in this triangle split the ampere inversely with resistance.
+    for i, j, ohm, cut_amps in [
+        (0, 1, 2, 1 / 2),
+        (0, 2, 15 / 8, 3 / 8),
+        (1, 2, 7 / 8, 7 / 8),
+    ]:
+        cut_ohm = cut_amps**2  # one 1-ohm cut
+        assert result.pair_split_ohm[i][j] == pytest.approx((ohm - cut_ohm, cut_ohm))
+        assert result.pair_split_ohm[j][i] == result.pair_split_ohm[i][j]

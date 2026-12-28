@@ -10,7 +10,6 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import os
-import re
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
@@ -278,8 +277,10 @@ def launch_phase(on_phase: Callable[[str], None]) -> Iterator[None]:
     try:
         admit_launch()
         yield
-    except ShardDispatchClosed:
-        on_phase("launch_skipped")
+    except Exception as exc:
+        # ``not_launched``: an interrupt beat the launcher's start (#11158).
+        if isinstance(exc, ShardDispatchClosed) or getattr(exc, "not_launched", False):
+            on_phase("launch_skipped")
         raise
 
 
@@ -337,25 +338,11 @@ def notify_attached(
             observer.on_inventory(config, set())
 
 
-def report_launched(job_id: str, output: str | None) -> bool:
-    """Preserve the provisioner's positive allocation summary through boot.
-
-    A zero exit alone defers to the worker's fleet probe. The launch summary
-    is emitted only after create-fleet returned at least one instance ID.
-    Returns whether it confirmed an allocation, for the submit receipt.
-    """
-    allocated = (
-        re.search(
-            r"(?m)^launched [1-9][0-9]* instance\(s\) for job "
-            rf"{re.escape(job_id)}\s*$",
-            output or "",
-        )
-        is not None
-    )
+def report_launched(job_id: str, allocated: bool) -> None:
+    """Preserve a confirmed allocation through boot for the batch-set scheduler."""
     observer = current_job_observer()
     if observer is not None and observer.on_launched is not None:
         observer.on_launched(job_id, allocated)
-    return allocated
 
 
 def report_submitted(job_id: str) -> None:

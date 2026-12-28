@@ -43,7 +43,10 @@ the DUT file a circuit body includes is selectable, while instances inside a
 
 Wrapper mode runs on any backend: the gated copy is a plain netlist an
 off-host job stages with its include closure. Instance-parameter mode is
-local-only. :func:`resolve_gate` decides which applies and refuses the rest.
+local-only. :func:`resolve_gate` decides which applies and refuses the rest
+-- except on a ``--dry-run``, which forwards nothing: there the request is
+gated as a local run would be and the refusal a real run raises is reported
+instead (:func:`deferred_refusal`, issue #11404).
 """
 
 from __future__ import annotations
@@ -87,8 +90,30 @@ class GateError(ValueError):
     """Invalid or unsupported ``monte_carlo.instances`` request."""
 
 
+#: ``diagnostics[].code`` of the report-level entry a ``klt sim --dry-run``
+#: carries when it deferred the off-host refusal of instance-parameter mode
+#: (:func:`deferred_refusal`, issue #11404).
+OFFHOST_REFUSAL_CODE = "monte_carlo_instances_offhost"
+
+
+def local_only_refusal(backend: str) -> str:
+    """The :class:`GateError` text for a selection that cannot be gated where
+    it would run: a fleet shard's worker request, or instance-parameter mode
+    on an off-host ``backend``."""
+    return (
+        "request.monte_carlo.instances is only supported on local "
+        f"backends (got backend {backend!r}); the per-instance netlist "
+        "rewrite is not forwarded to remote/batch workers"
+    )
+
+
 def resolve_gate(
-    pdk: str | None, *, backend: str, offhost: bool, explicit_points: bool
+    pdk: str | None,
+    *,
+    backend: str,
+    offhost: bool,
+    explicit_points: bool,
+    dry_run: bool = False,
 ) -> tuple[str | None, str | None]:
     """``(switch, instance_param)`` for ``models.pdk`` -- exactly one is set
     -- or :class:`GateError` when the request cannot be gated as asked.
@@ -100,6 +125,11 @@ def resolve_gate(
     drops the selection. Instance-parameter mode stays local-only, as the
     whole feature was before that issue. ``explicit_points`` names a fleet
     shard's worker request, which never carries a selection.
+
+    ``dry_run`` defers that last refusal: a dry run forwards nothing, so the
+    request is gated as a local run would be, and the refusal a real run
+    raises is reported instead (issue #11404). A shard's worker request is
+    refused either way; it never reaches a dry run.
     """
     family = pdk_variant_family(pdk) if pdk else None
     switch = MISMATCH_SWITCH.get(family or "")
@@ -110,13 +140,39 @@ def resolve_gate(
             "request.monte_carlo.instances needs models.pdk naming a PDK with "
             f"a known mismatch switch ({', '.join(known_pdks)}); got {pdk!r}"
         )
-    if explicit_points or (offhost and instance_param is not None):
-        raise GateError(
-            "request.monte_carlo.instances is only supported on local "
-            f"backends (got backend {backend!r}); the per-instance netlist "
-            "rewrite is not forwarded to remote/batch workers"
-        )
+    if explicit_points or (offhost and instance_param is not None and not dry_run):
+        raise GateError(local_only_refusal(backend))
     return switch, instance_param
+
+
+def deferred_refusal(
+    instance_param: str | None, *, backend: str, offhost: bool
+) -> dict[str, Any] | None:
+    """The report-level warning a ``--dry-run`` carries when it resolved
+    ``instance_param`` (instance-parameter mode) for an off-host ``backend``
+    (issue #11404): the request is well formed -- it was gated exactly as a
+    local run gates it -- but a real run is refused before anything is
+    uploaded, so the passing dry run must not read as "this will submit".
+
+    ``None`` for every other case. :func:`resolve_gate` raises the refusal
+    itself unless ``dry_run``, so on a real run this is never reached with
+    both conditions true. ``backend`` is the one the gate resolved: a
+    one-unit dry run's own ``backend`` may read ``local`` (the single-unit
+    yield), yet the real run is refused before that yield, and says so here.
+    """
+    if instance_param is None or not offhost:
+        return None
+    return {
+        "severity": "warning",
+        "code": OFFHOST_REFUSAL_CODE,
+        "message": (
+            "a real run would be refused before anything is uploaded: "
+            f"{local_only_refusal(backend)}. This --dry-run validated and "
+            "gated the request as a local run would (nothing is forwarded); "
+            "run it with --backend local to simulate"
+        ),
+        "backend": backend,
+    }
 
 
 def worker_request(request: dict[str, Any]) -> dict[str, Any]:

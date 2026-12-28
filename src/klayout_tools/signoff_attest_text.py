@@ -3,10 +3,11 @@ module for the file-size ratchet; issue #4848)."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from .signoff_attest_command import failed_output_tail
+from .signoff_attest_warnings import MEANING
 from .signoff_git_source import member_label
 
 
@@ -195,6 +196,20 @@ def _marker(check: Mapping[str, Any]) -> str:
     return "NOTE" if check.get("ignored") else "PASS"
 
 
+def warning_rows(warnings: Sequence[Mapping[str, Any]]) -> list[str]:
+    """One row per warning a command printed (issue #10799), under its
+    check's line -- a ``[PASS]`` check's too: ``code: file (meaning)``. The
+    file is the deck's own string, so it is shown through
+    :func:`_one_ascii_line`: a line break in it cannot add a row."""
+    rows = []
+    for warning in warnings:
+        code, file = warning["code"], warning["file"]
+        meaning = MEANING.get(code)
+        what = f"{code}: {_one_ascii_line(file)}" + (f" ({meaning})" if meaning else "")
+        rows.append(f"    warning: {what}")
+    return rows
+
+
 def attestation_check_line(
     check: dict, show: Callable[[str], str] | None = None
 ) -> str:
@@ -210,16 +225,18 @@ def attestation_check_line(
     if renderer is None:
         raise ValueError(f"unknown attestation check kind: {check['check']!r}")
     rows = [f"[{marker}] {renderer(check)}"]
-    if check["check"] == "command" and not check["passed"]:
-        tail = check.get("output_tail") or failed_output_tail(check)
-        if tail:
-            split = tail.splitlines() if show is None else _newline_rows(tail)
-            rows += [f"    | {row}" for row in split]
-        # Live-only, and only ever present on a generate-mode result: see
-        # `signoff_attest_live.attach_record_check_hints` (issue #5538).
-        hint = check.get("hint")
-        if hint:
-            rows.append(f"    hint: {hint}")
+    if check["check"] == "command":
+        rows += warning_rows(check.get("warnings") or ())
+        if not check["passed"]:
+            tail = check.get("output_tail") or failed_output_tail(check)
+            if tail:
+                split = tail.splitlines() if show is None else _newline_rows(tail)
+                rows += [f"    | {row}" for row in split]
+            # Live-only, and only ever present on a generate-mode result: see
+            # `signoff_attest_live.attach_record_check_hints` (issue #5538).
+            hint = check.get("hint")
+            if hint:
+                rows.append(f"    hint: {hint}")
     return "\n".join(rows if show is None else map(show, rows))
 
 

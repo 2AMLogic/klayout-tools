@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import contextlib
 import re
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import wraps
@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from ._digest import sha256_file
-from .signoff_artifact import input_artifact_value
+from .signoff_artifact import _REASONS, input_artifact_value
 from .signoff_git_source import member_label
 from .signoff_input_set import uses_record_format, verify_generic_input_set
 from .signoff_justified_gap import (
@@ -41,6 +41,7 @@ from .signoff_justified_gap import (
     _REASON_STRUCTURAL_ARTIFACT_UNREADABLE,
 )
 from .signoff_pex_inputs import PEX_LAYOUT_VERIFIED
+from .signoff_records_index import REASONS as _RECORDS_REASONS
 from .signoff_unmet_reasons import (
     _REASON_STALE_EVIDENCE,
     _REASON_UNREADABLE_EVIDENCE,
@@ -49,6 +50,10 @@ from .signoff_unmet_reasons import (
 
 _STALE = "stale"
 _UNVERIFIABLE = "unverifiable"
+
+#: ``detail.hint`` per unverifiable member ``reason``: the #9471 vocabulary
+#: and the records file's own (issue #11578).
+_HINTS = {**_REASONS, **_RECORDS_REASONS}
 
 #: When a finding is named beside its item's drift: whenever the item drifted
 #: (grading refused on the file), only when the item's verdict or disclosure
@@ -343,12 +348,20 @@ def observes_document(load: Callable[..., Any]) -> Callable[..., Any]:
     return wrapped
 
 
-def input_members_detail(resolution: Mapping[str, Any]) -> dict[str, Any]:
-    """The ``detail`` an unmet anchored set citation carries (issue #3044):
-    every member with its ``status``, so the drifted one is named. ``{}``
-    for a single-path or non-generic citation."""
-    members = resolution.get("input_members")
-    return {"artifact_binding": {"members": members}} if members else {}
+def add_input_members_detail(
+    detail: dict[str, Any], members: Sequence[Mapping[str, Any]] | None, refusal: str
+) -> None:
+    """Report the members and the first known remedy for unverifiable provenance.
+    A more specific refusal (e.g. a glob re-check) owns any detail it supplied."""
+    if not members:
+        return
+    detail.setdefault("artifact_binding", {"members": members})
+    if refusal == _REASON_UNVERIFIABLE_PROVENANCE and "hint" not in detail:
+        for member in members:
+            reason = member.get("reason")
+            if member["status"] == _UNVERIFIABLE and reason in _HINTS:
+                detail["hint"] = _HINTS[reason]
+                return
 
 
 def _explains(finding: _Finding, moved: bool, pinned: bool) -> bool:

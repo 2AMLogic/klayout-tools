@@ -55,6 +55,7 @@ from .extract_abstract_pin_join import (
     tied_instances,
 )
 from .extract_abstract_pin_source import CellLabels, FileLabels, resolution_source
+from .extract_abstract_substrate import substrate_pin_names
 from .extract_progress import advance, stage_count
 from .extract_spef import ExtractError
 from .extract_warnings import (
@@ -1337,17 +1338,21 @@ def _def_net_name_probes(
     layout: kdb.Layout,
     top_cell: kdb.Cell,
     metal_layers: tuple[tuple[int, int] | None, ...],
-    *,
-    all_islands: bool = False,
+    abstract_instances: Iterable[tuple[int, kdb.ICplxTrans]] | None = None,
 ) -> dict[str, list[tuple[int, kdb.Point]]]:
-    """Collect ``(metal_index, point)`` probes for each DEF name. Abstract pin
-    joins request all islands. Ordinary naming uses the first
-    :data:`_DEF_NET_NAME_PROBE_CANDIDATES` candidates. Both read the top
-    cell's labelled routed-metal shapes and the same shapes in each of its
+    """Collect ``(metal_index, point)`` probes for each DEF name, from the
+    top cell's labelled routed-metal shapes and the same shapes in each of its
     direct child cell instances (issue #951, extended for composed macros by
     issue #1689). ``metal_layers`` is ``deck.metals`` -- the same ``(layer,
     datatype)`` list :func:`_extract_netlist` builds its flattened
     ``metals[]`` regions from, so ``metal_index`` indexes straight into them.
+
+    ``abstract_instances`` (``--abstract-cells``) do two things. Each name
+    keeps every candidate, for the abstract-pin short check, not just the first
+    :data:`_DEF_NET_NAME_PROBE_CANDIDATES`. And their cell types are **not**
+    scanned (issue #11488): a hardened block's GDS carries the *block's* DEF
+    names on its pin metal, which abstraction keeps, so a probe there would
+    rename the parent's net wired to that pin.
 
     Shape properties must be read off the raw ``kdb.Shape`` objects, not off
     the flattened ``Region``s the deck builds from them (a ``Region`` merge
@@ -1384,34 +1389,27 @@ def _def_net_name_probes(
     reason.)
 
     The known limitation this leaves: a block composed *more than one* level
-    deep (a macro composed into a macro composed into a macro) is not
-    reached -- its DEF net-name properties would sit at depth 2+ under the
-    outermost composed top. Nothing in this codebase currently produces that
-    shape (``gen-compose`` always places a source block exactly one level
-    below its own composed top), so it is not covered here; a caller doing
-    multi-level nested composition would need a deeper (or unbounded) scan.
+    deep is not reached -- its DEF net-name properties sit at depth 2+.
+    ``gen-compose`` always places a source block exactly one level below its
+    composed top, so nothing here produces that shape today; multi-level
+    nested composition would need a deeper (or unbounded) scan.
 
-    Candidate points are returned in ``top_cell``'s own coordinate frame:
-    each depth-1 shape's bounding box is transformed by
-    ``iterator.trans()`` -- the iterator's cumulative transform for the
-    current shape, i.e. the placing instance's transform -- before its centre
-    is taken, since :func:`_apply_def_net_name_overrides` resolves probes
-    through ``LayoutToNetlist.probe_net`` against the netlist that
-    :func:`_extract_netlist` builds in the composed top cell's frame, not a
-    sub-cell's local frame.
+    Candidate points are in ``top_cell``'s own coordinate frame: each shape's
+    bounding box is transformed by ``iterator.trans()`` (the placing
+    instance's transform) before its centre is taken, since
+    :func:`_apply_def_net_name_overrides` resolves them against the netlist
+    :func:`_extract_netlist` builds in that frame.
 
-    Several candidates rather than one because
-    :func:`_apply_def_net_name_overrides` resolves each name through
-    ``LayoutToNetlist.probe_net``, which needs a point landing *inside* the
-    net's geometry: a bounding-box centre satisfies that for the boxes and
-    paths KLayout's DEF reader emits, but not necessarily for a non-convex
-    polygon. Trying a handful of independent shapes costs one extra
-    ``probe_net`` call in the rare failing case and avoids losing a whole
-    net's name to one awkward shape.
+    Several candidates rather than one because ``probe_net`` needs a point
+    *inside* the net's geometry, which a bounding-box centre gives for the
+    boxes and paths KLayout's DEF reader emits but not always for a non-convex
+    polygon. A few independent shapes cost one extra ``probe_net`` call in the
+    rare failing case and avoid losing a net's name to one awkward shape.
     """
     # Imported lazily, matching every other function in this module.
     import klayout.db as kdb
 
+    abstracted = sorted({cell_index for cell_index, _ in abstract_instances or ()})
     probes: dict[str, list[tuple[int, kdb.Point]]] = {}
     for metal_index, layer in enumerate(metal_layers):
         if layer is None:
@@ -1421,6 +1419,7 @@ def _def_net_name_probes(
             continue
         iterator = top_cell.begin_shapes_rec(layer_index)
         iterator.max_depth = 1
+        iterator.unselect_cells(abstracted)
         while not iterator.at_end():
             shape = iterator.shape()
             if shape.is_text():
@@ -1435,7 +1434,7 @@ def _def_net_name_probes(
                 iterator.next()
                 continue
             candidates = probes.setdefault(net_name, [])
-            if not all_islands and len(candidates) >= _DEF_NET_NAME_PROBE_CANDIDATES:
+            if not abstracted and len(candidates) >= _DEF_NET_NAME_PROBE_CANDIDATES:
                 iterator.next()
                 continue
             box = shape.bbox().transformed(iterator.trans())
@@ -1589,11 +1588,12 @@ def _probe_abstract_pin_net(
     :func:`_probe_single_abstract_pin_point`; among every point that
     resolves to a net at all, the one with the highest
     :func:`_abstract_pin_net_score` wins, with ties broken by ``points``'
-    own order (so a single-candidate pin's behaviour is unchanged). Returns
-    ``None`` as the net only when *no* candidate point resolves to any net --
-    the "pin lands on no conductor anywhere" case the caller already reports
-    as a per-instance warning. The second result is ``True`` when the winning
-    net was hit on a point's own declared layer (not the cross-layer fallback).
+    own order (so a single-candidate pin's behaviour is unchanged), save that a
+    hit under a substrate-layer box (:data:`LEF_SUBSTRATE_BODY_ROLE`) is only
+    a :meth:`AbstractPinJoins.record` candidate, never the winner: a body box
+    is not where the pin is routed (#10174, #11003). ``None`` means no routing
+    point resolved to any net; the flag marks a hit on the winner's own
+    declared layer, not the cross-layer fallback.
 
     :meth:`AbstractPinJoins.record` retains declared-layer hits for the group.
     Joining an anonymous routed net requires a declared-layer hit on each side.
@@ -1619,6 +1619,7 @@ def _probe_abstract_pin_net(
     full derivation of both reported impossible bindings.
     """
     candidates: dict[int, kdb.Net] = {}
+    routed: dict[int, kdb.Net] = {}
     landed: set[int] = set()
     for point, role in points:
         net, declared = _probe_single_abstract_pin_point(
@@ -1626,41 +1627,18 @@ def _probe_abstract_pin_net(
         )
         if net is not None:
             candidates.setdefault(net.cluster_id, net)
+            if role != LEF_SUBSTRATE_BODY_ROLE:
+                routed.setdefault(net.cluster_id, net)
             if declared:
                 landed.add(net.cluster_id)
     winner = max(
-        candidates.values(),
+        routed.values(),
         key=lambda net: _abstract_pin_net_score(net, declared=net.cluster_id in landed),
         default=None,
     )
     if winner is not None:
         joins.record(instance, pin, winner, candidates, landed)
     return winner, winner is not None and winner.cluster_id in landed
-
-
-def _lef_pin_is_substrate(
-    lef_macros: dict[str, tuple[str, dict[str, list[dict[str, Any]]]]],
-    cell_name: str,
-    pin_name: str,
-) -> bool:
-    """``True`` when every ``PORT`` box of the LEF pin sits on a substrate
-    layer (:func:`lef_layer_is_substrate`) -- issue #3749."""
-    boxes = lef_macros[cell_name][1].get(pin_name) or []
-    layers = [str(box.get("layer") or "") for box in boxes]
-    return bool(layers) and all(lef_layer_is_substrate(layer) for layer in layers)
-
-
-def _substrate_pin_names(
-    lef_macros: dict[str, tuple[str, dict[str, list[dict[str, Any]]]]],
-    cell_name: str,
-    lef_pin_names: Iterable[str],
-) -> set[str]:
-    """The LEF pins among ``lef_pin_names`` on a substrate layer (#3749, #10972)."""
-    return {
-        name
-        for name in lef_pin_names
-        if _lef_pin_is_substrate(lef_macros, cell_name, name)
-    }
 
 
 def _substrate_net(top_circuit: kdb.Circuit, deck: ExtractionDeck) -> kdb.Net:
@@ -1762,6 +1740,14 @@ def _wire_abstract_cells(
     nothing; the dropped port's *effect* on net naming elsewhere is fixed
     separately, in :func:`_abstract_cell_body_identity_cover`.
 
+    A substrate-role LEF pin -- :func:`~klayout_tools.extract_abstract_substrate.
+    substrate_pin_names` -- is connected to the deck's substrate global instead
+    of a probed net when :meth:`~klayout_tools.extract_abstract_substrate.
+    SubstratePins.binds` says so: a whole-substrate pin, never probed, on
+    every instance (#3749, #4571, #10972); a pin with a routing box beside the
+    substrate one per instance, when its routing boxes reached nothing routed
+    (#11003).
+
     ``lef_layer_roles`` (issue #2658) is :func:`lef_layer_probe_roles`'s
     result for the active PDK, passed straight through to
     :func:`_resolve_abstract_cell_pins` so a ``--abstract-cell-lef`` port
@@ -1784,8 +1770,8 @@ def _wire_abstract_cells(
     unresolved: list[kdb.Net] = []
     joins = AbstractPinJoins(l2n)
     wired: list[tuple[kdb.SubCircuit, dict[str, int]]] = []
-    # Count bound substrate-layer LEF pins even when a verbose report is disabled.
-    substrate_pins_by_cell: dict[str, set[str]] = {}
+    # Count the substrate-role pins bound to the global, even without a verbose report.
+    bindings: set[tuple[str, int, str]] = set()
 
     for cell_index, transforms in grouped.items():
         cell = layout.cell(cell_index)
@@ -1818,10 +1804,9 @@ def _wire_abstract_cells(
         # A LEF pin on a substrate layer is the cell's body whatever its body
         # score, so it is bound rather than probed (#3749, #4571, #10972): the
         # merged pins on the label path, every resolved pin on a LEF-only cell.
-        lef_pin_names = lef_merged if source != "lef_abstract" else set(dict(pins))
-        substrate_pins = _substrate_pin_names(lef_macros, cell.name, lef_pin_names)
-        substrate_pins_by_cell[cell.name] = substrate_pins
-        if global_net_ports > len(substrate_pins):
+        from_lef = lef_merged if source != "lef_abstract" else set(dict(pins))
+        substrate = substrate_pin_names(lef_macros, cell.name, from_lef)
+        if global_net_ports > len(substrate.whole):
             warnings.append(
                 f"--abstract-cells cell type '{cell.name}' "
                 f"({len(transforms)} instance(s)): {global_net_ports} port(s) "
@@ -1856,17 +1841,23 @@ def _wire_abstract_cells(
             joins.own[instance_name] = own_conductors.at(trans)
             subcircuit = top_circuit.create_subcircuit(black_box_circuit, instance_name)
             for pin_name, points in pins:
-                global_points = [(trans * point, role) for point, role in points]
-                # A substrate-layer LEF pin is the cell's body, not a point on
-                # a routed conductor: it is bound without probing, so a signal
-                # over the LEF box centre cannot capture it (#4571, #10972).
-                pin_net, declared = (
-                    (_substrate_net(top_circuit, deck), False)
-                    if pin_name in substrate_pins
-                    else _probe_abstract_pin_net(
-                        l2n, global_points, probe_layers, joins, instance_name, pin_name
-                    )
+                # A whole-substrate LEF pin is the cell's body, not a point on
+                # a routed conductor: it gets no probe point, so a signal over
+                # the box centre cannot capture it (#4571, #10972). A mixed pin
+                # is bound the same way when its routing boxes reach nothing
+                # routed (#11003).
+                probed = [p for p in points if pin_name not in substrate.whole]
+                pin_net, declared = _probe_abstract_pin_net(
+                    l2n,
+                    [(trans * point, role) for point, role in probed],
+                    probe_layers,
+                    joins,
+                    instance_name,
+                    pin_name,
                 )
+                if substrate.binds(pin_name, pin_net):
+                    bindings.add((cell.name, index, pin_name))
+                    pin_net, declared = _substrate_net(top_circuit, deck), False
                 unbound_pins.update(() if declared else (pin_name,))
                 resolved = pin_net
                 if resolved is None:
@@ -1904,10 +1895,6 @@ def _wire_abstract_cells(
     warnings.extend(_collapsed_abstract_pin_warning(tied))
     # Issue #5632: run after every matched instance is wired, so the
     # substrate global's connection counts are final for this pass.
-    warnings.extend(
-        isolated_substrate_global_warning(
-            top_circuit, deck, substrate_pins_by_cell, report
-        )
-    )
+    warnings.extend(isolated_substrate_global_warning(top_circuit, deck, bindings))
     report.sort(key=lambda entry: entry["cell"])
     return report, warnings, unresolved

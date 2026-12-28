@@ -14,6 +14,7 @@ from . import (
     _batch_common,
     sim_batch,
     sim_batch_launch_fields,
+    sim_batch_launch_process,
     sim_batch_observer,
     sim_batch_plan,
     sim_batch_receipt,
@@ -46,6 +47,7 @@ from .sim_decks_split_failure import (
     RunnerVersionRefusal,
     failure_report,
     held_back_report,
+    recheck_dispatch,
 )
 from .sim_decks_split_plan import DeckJob
 from .sim_decks_split_plan import plan_slices as plan_slices
@@ -158,15 +160,6 @@ def run_split(
 ShardOutcome = tuple[dict[str, Any], dict[str, Any], bool]
 
 
-def _mark_settled(
-    manifest: DeckShardManifest, index: int, report: dict[str, Any], state: str
-) -> bool:
-    if not sim_decks_reattach.is_settled(report, state):
-        return False
-    manifest.mark(index, "collected")
-    return True
-
-
 def _mark_launch(manifest: DeckShardManifest, index: int, phase: str) -> None:
     """A blocking launch must leave a durable job ID before paying for it."""
     try:
@@ -175,23 +168,6 @@ def _mark_launch(manifest: DeckShardManifest, index: int, phase: str) -> None:
         if phase != "launching":
             raise
         raise sim_batch.BatchError(str(exc), code=RECEIPT_UNWRITABLE_CODE) from exc
-
-
-def _check_dispatch(
-    refusal: RunnerVersionRefusal,
-    interrupted: Event,
-    manifest: DeckShardManifest,
-    index: int,
-) -> None:
-    """Recheck both stop signals at every launch, including after backoff."""
-    if (message := refusal.message) is not None:
-        manifest.mark(index, "launch_skipped")
-        raise sim_batch.BatchError(message, code=sim_batch.BATCH_RUNNER_MISMATCH_CODE)
-    if interrupted.is_set():
-        manifest.mark(index, "launch_skipped")
-        raise sim_batch.BatchError(
-            "client interrupted before dispatch", code=sim_batch.BATCH_INTERRUPTED_CODE
-        )
 
 
 def _run_prepared(
@@ -205,6 +181,9 @@ def _run_prepared(
     refusal = RunnerVersionRefusal()
     interrupted = Event()
     watch = sim_batch._CapacityWatch(len(prepared))
+    # Ends a backoff or poll wait once a handled signal stops the run (issue
+    # #11158). Its event is never set: a bare KeyboardInterrupt drains collectors.
+    watch.sleep = sim_batch._abortable_sleep(Event())
     followed = sum(job.follow is not None for job in prepared)
     slots = sim_decks_reattach.JobSlots(config0.max_concurrent_jobs, followed, occupied)
 
@@ -237,13 +216,23 @@ def _run_prepared(
         launching = settled = retryable = False
         error = None
 
-        check_dispatch = partial(_check_dispatch, refusal, interrupted, manifest, index)
+        check_dispatch = partial(
+            recheck_dispatch, refusal, interrupted, manifest, index, job_id
+        )
         try:
             if job.follow is not None:
                 report, state = sim_decks_reattach.follow_job(
-                    config, manifest, job.follow, worker, outdir, request
+                    config,
+                    manifest,
+                    job.follow,
+                    worker,
+                    outdir,
+                    request,
+                    sleep=watch.sleep,
                 )
-                settled = _mark_settled(manifest, index, report, state)
+                settled = sim_decks_reattach.mark_settled(
+                    manifest, index, report, state
+                )
                 return report, _shard_summary(index, ids, job_id, state), False
             if (message := refusal.message) is not None:
                 if job.upload_root is not None:
@@ -284,13 +273,15 @@ def _run_prepared(
                 capacity_wait=observed,
                 shard_map=manifest.path,
                 timestamps=timestamps,
+                sleep=watch.sleep,
             )
             report["environment"]["remote"]["job_ceiling"] = ceiling
             annotate(manifest, index, **sim_batch.capacity_wait_field(config, observed))
             refusal.observe(index, report)
             state = "collected" if report.get("status") == "pass" else "failed"
-            settled = _mark_settled(manifest, index, report, state)
+            settled = sim_decks_reattach.mark_settled(manifest, index, report, state)
         except sim_batch.BatchError as exc:
+            sim_batch_launch_process.report_interrupt(job_id, exc)
             error = exc
             if isinstance(exc, sim_batch.BatchClientInterrupted):
                 interrupted.set()
@@ -311,10 +302,15 @@ def _run_prepared(
             slots.release(partial(check, job.follow is not None, settled, error))
         return report, _shard_summary(index, ids, job_id, state), retryable
 
-    results = _run_waves(prepared, run_one, passes, refusal, watch, interrupted)
+    # A handled SIGINT/SIGTERM stops the launchers and raises nothing, so the
+    # waves stay to report what each shard ended with (issue #11158).
+    with sim_batch_launch_process.stopping_dispatch():
+        worker = sim_batch_launch_process.scoped(run_one)
+        results = _run_waves(prepared, worker, passes, refusal, watch, interrupted)
+        stopped = sim_batch_launch_process.interrupted_fields()
     manifest.flush()
     return _merge_outcomes(
-        request, manifest, outdir, results, config0, watch, interrupted
+        request, manifest, outdir, results, config0, watch, interrupted, stopped
     )
 
 
@@ -326,6 +322,7 @@ def _merge_outcomes(
     config: sim_batch.BatchConfig,
     watch: sim_batch._CapacityWatch,
     interrupted: Event,
+    stopped: dict[str, bool],
 ) -> dict[str, Any]:
     extra_remote = {
         **config.launch_environment(),
@@ -334,7 +331,7 @@ def _merge_outcomes(
             if watch.passes is not None
             else {}
         ),
-        **({"interrupted": True} if interrupted.is_set() else {}),
+        **({"interrupted": True} if interrupted.is_set() else stopped),
     }
     if manifest.hosts == 1 and results[0][1]["state"] == "collected":
         # A split-to-single replacement still has a single-job report.
@@ -387,7 +384,7 @@ def _run_waves(
             try:
                 if results:
                     indices = [j.index for j in wave]
-                    passes.begin(indices, sim_batch.time.sleep)
+                    passes.begin(indices, watch.sleep or sim_batch.time.sleep)
                     watch.start_retry_pass(indices)
                 for job in wave:
                     futures[job.index] = pool.submit(run_one, job)
@@ -411,13 +408,12 @@ def attach_split(
     outdir: str,
     collect_partial: bool,
 ) -> dict[str, Any]:
-    """``--attach <shard map>`` for a split deck list: collect every shard
-    the map records and merge them like the blocking run. The map must belong
-    to this request; with ``collect_partial`` each shard's ``status.json`` is
-    read once and a shard not in a terminal state reports its decks as
-    unfinished instead of being waited for. A job the fleet cancelled is one
-    failed shard among the others (issue #9906). Each shard's report gets the
-    launch facts the submit recorded in the map (issue #10200) before the merge."""
+    """``--attach <shard map>`` for a split deck list: collect every mapped shard
+    and merge them like the blocking run. The map must belong to this request;
+    with ``collect_partial`` each ``status.json`` is read once and a non-terminal
+    shard's decks are reported unfinished, not waited for. A cancelled job is one
+    failed shard among the others (#9906). Reports get the submit's launch facts
+    from the map (#10200). No pre-launch runner gate runs (#11251)."""
     document = _load_shard_map(request, manifest_path)
     manifest = DeckShardManifest.from_document(manifest_path, document)
     slices = document[SLICES_KEY]
@@ -436,6 +432,7 @@ def attach_split(
                 sub,
                 corner_count=1,
                 timeout_s=sim_batch_plan.deck_serial_worst_s(units),
+                check_runner=False,
                 check_budget_ceiling=False,
             )
             report, state = sim_decks_reattach.attach_shard(
@@ -457,7 +454,7 @@ def attach_split(
         reports.append(report)
         summary = _shard_summary(index, ids, job_id, state)
         remote = report["environment"]["remote"]
-        _mark_settled(manifest, index, report, state)
+        sim_decks_reattach.mark_settled(manifest, index, report, state)
         if "max_launch_attempts" in remote:
             summary["max_launch_attempts"] = remote["max_launch_attempts"]
         summary["capacity"] = remote.get("capacity")

@@ -4134,12 +4134,10 @@ def _grade_evidence(
         kind_accepted=item_accepts_kind(item_id, check_kind, allowed_kinds),
     )
     if anchored_refusal is not None:
-        return (
-            "unmet",
-            anchored_refusal,
-            None,
-            {**check_members.input_members_detail(resolution), **execution_detail},
+        check_members.add_input_members_detail(
+            execution_detail, resolution.get("input_members"), anchored_refusal
         )
+        return "unmet", anchored_refusal, None, execution_detail
     _attach_characterization_attestation(check_kind, item_id, envelope, citation)
     _record_envelope(envelope_sink, envelope)
     return "met", None, citation, {}
@@ -4439,11 +4437,11 @@ def _attested_checks_refusal(
         return None
     if "record_lines" in resolution:
         bad = unverified_members(resolution["input_members"]) + bad
+    stale = any(member["status"] == "stale" for member in bad)
+    reason = _REASON_STALE_EVIDENCE if stale else _REASON_UNVERIFIABLE_PROVENANCE
     if detail is not None:
-        detail["artifact_binding"] = {"members": bad}
-    if any(member["status"] == "stale" for member in bad):
-        return _REASON_STALE_EVIDENCE
-    return _REASON_UNVERIFIABLE_PROVENANCE
+        check_members.add_input_members_detail(detail, bad, reason)
+    return reason
 
 
 def _bound_artifact(

@@ -84,7 +84,11 @@ the resolved LEFs, :func:`tap_gap_warning` composes the ``warnings[]``
 string, and :func:`preflight_tap_gap` is the orchestrator's one call -- that
 slice, written to stderr by :func:`announce_tap_gap` before the first stage
 runs so the diagnosis is visible even when the ``place`` stage fails and no
-response is assembled (the ``place_and_route_pin_access`` precedent).
+response is assembled (the ``place_and_route_pin_access`` precedent). Under
+``--format json`` that failure drops the stderr line in favour of the error
+envelope (issue #6935), so a ``DPL-0701`` failure carries the risk in the
+envelope itself as ``error.tap_gap_risk`` (:func:`tap_gap_details`,
+issue #11402).
 
 The module lives outside ``place_and_route.py`` to keep that file at its
 size-ratchet size.
@@ -279,10 +283,48 @@ def announce_tap_gap(warnings: list[str], corner: str | None = None) -> None:
     response is assembled, so a caller may never see its ``warnings`` array.
     Emitted through :func:`klayout_tools._warn.warn`, so ``--format json``
     defers the lines (issue #6935): they are flushed beside a produced
-    report, and dropped in favour of the error envelope.
+    report, and dropped in favour of the error envelope -- which then
+    carries the risk itself as ``error.tap_gap_risk``
+    (:func:`tap_gap_details`, issue #11402).
     """
     for warning in warnings:
         _warn.warn(format_warning_line(warning, corner))
+
+
+def tap_gap_details(risk: TapGapRisk | None) -> dict[str, Any]:
+    """The ``error`` fields of a tap-gap risk (issue #11402): a
+    ``tap_gap_risk`` object for one, ``{}`` for ``None``, so an unaffected
+    request's failure envelope is unchanged.
+
+    ``DPL-0701`` does not say which cell the legalizer could not place, so
+    the object presents the pre-flight's finding as a risk detected for the
+    request, never as the cause of the failure. ``message`` is the
+    ``warnings[]`` string, and beside it: ``cell_library``, ``tap_master``,
+    ``distance_um``, ``distance_source``, ``pitch_um`` and ``gap_um`` as
+    :class:`TapGapRisk` holds them; ``masters``, every selectable over-wide
+    master as ``{"name", "width_um"}`` in LEF name order; and ``dont_use``,
+    those names, ready to append to ``request.library.dont_use`` -- the
+    remedy. A ``--format text`` run has already printed ``message`` ahead
+    of the error line; under ``--format json`` the same line is dropped
+    (issue #6935) and this object is where a caller reads it.
+    """
+    if risk is None:
+        return {}
+    return {
+        "tap_gap_risk": {
+            "message": tap_gap_warning(risk),
+            "cell_library": risk.cell_library,
+            "tap_master": risk.tap_master,
+            "distance_um": risk.distance_um,
+            "distance_source": risk.distance_source,
+            "pitch_um": risk.pitch_um,
+            "gap_um": risk.gap_um,
+            "masters": [
+                {"name": name, "width_um": width_um} for name, width_um in risk.masters
+            ],
+            "dont_use": [name for name, _width_um in risk.masters],
+        }
+    }
 
 
 def preflight_tap_gap(
@@ -292,10 +334,13 @@ def preflight_tap_gap(
     cell_lef: str | None,
     tech_lef: str | None,
     corner: str | None = None,
-) -> list[str]:
+) -> tuple[list[str], TapGapRisk | None]:
     """The orchestrator's one call (issue #10883): the tap-gap ``warnings``
     slice for the run, announced to stderr before any stage runs and
-    returned for the response's ``warnings`` array."""
-    warnings = tap_gap_warnings(cell_library, library, power, cell_lef, tech_lef)
+    returned for the response's ``warnings`` array, beside the
+    :class:`TapGapRisk` it was composed from (``None`` for an unaffected
+    request) for :func:`tap_gap_details` on a later ``place`` failure."""
+    risk = tap_gap_risk(cell_library, library, power, cell_lef, tech_lef)
+    warnings = [tap_gap_warning(risk)] if risk is not None else []
     announce_tap_gap(warnings, corner)
-    return warnings
+    return warnings, risk

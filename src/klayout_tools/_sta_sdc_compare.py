@@ -12,7 +12,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from ._sta_io_delay_clock import entry_after_port, entry_bound, entry_clock
+from ._sta_io_delay_clock import (
+    entry_after_port,
+    entry_bound,
+    entry_clock,
+    entry_reference_pin,
+)
 
 _TOLERANCE = 1e-9
 
@@ -59,21 +64,23 @@ def _compare_clocks(commands, clocks, out):
 
 
 def _compare_sdc_delays(commands, cmd, scalar, per_port, clock_port, clock_ports, out):
-    """SDC -> request direction; returns the ``(subject, side, clock)``
-    values seen. Issue #7399: the SDC command's ``-clock`` must equal the
-    request's reference for that subject (the entry's ``clock`` for a
-    mapped port, else the primary) -- a clock disagreement is a mismatch,
-    never a false ``match``. Issue #10687: as in the session, a port of
-    ``clock_ports`` gets the scalar only through an entry; without one the
-    request's value is ``None``. Issue #11280: a mapped bound matches any
+    """SDC -> request direction; returns the ``(subject, side, clock,
+    reference_pin)`` values seen. Issue #7399: the SDC command's ``-clock``
+    must equal the request's reference for that subject (the entry's ``clock``
+    for a mapped port, else the primary) -- a clock disagreement is a mismatch,
+    never a false ``match``. Issue #11037: its ``-reference_pin`` must likewise
+    equal the entry's, ``None`` without one. Issue #10687: as in the session, a
+    port of ``clock_ports`` gets the scalar only through an entry; without one
+    the request's value is ``None``. Issue #11280: a mapped bound matches any
     corner's value, and reports the map as ``request_value``."""
-    seen: dict[tuple[str | None, str, str], float] = {}
+    seen: dict[tuple[str | None, str, str, str | None], float] = {}
     for c in commands:
         if c["cmd"] != cmd:
             continue
         for side in c["sides"]:
             sdc_clock = c["clock"]
-            seen[(c["subject"], side, sdc_clock)] = c["value"]
+            sdc_ref = c.get("reference_pin")
+            seen[(c["subject"], side, sdc_clock, sdc_ref)] = c["value"]
             entry = None if c["subject"] is None else (per_port or {}).get(c["subject"])
             if entry_after_port(entry):
                 continue  # The reported not_compared entry covers this port.
@@ -84,6 +91,7 @@ def _compare_sdc_delays(commands, cmd, scalar, per_port, clock_port, clock_ports
             else:
                 request = scalar
             expected_clock = entry_clock(entry, clock_port)
+            expected_ref = entry_reference_pin(entry)
             if not _same(c["value"], request):
                 out.append(
                     _mismatch(
@@ -106,6 +114,19 @@ def _compare_sdc_delays(commands, cmd, scalar, per_port, clock_port, clock_ports
                         line=c["line"],
                         sdc_clock=sdc_clock,
                         request_clock=expected_clock,
+                    )
+                )
+            elif sdc_ref != expected_ref:
+                out.append(
+                    _mismatch(
+                        cmd,
+                        c["subject"] or "*",
+                        c["value"],
+                        request,
+                        bound=side,
+                        line=c["line"],
+                        sdc_reference_pin=sdc_ref,
+                        request_reference_pin=expected_ref,
                     )
                 )
     return seen
@@ -135,24 +156,31 @@ def _compare_delays(commands, cmd, scalar, per_port, clock_port, out, clock_port
     seen = _compare_sdc_delays(
         commands, cmd, scalar, per_port, clock_port, clock_ports, out
     )
-    covered = {(subject, side) for subject, side, _clock in seen}
+    covered = {(subject, side) for subject, side, _clock, _ref in seen}
     _report_omitted_delay_bounds(commands, cmd, per_port, clock_ports, covered, out)
     for side in ("min", "max"):
         if scalar is not None and (None, side) not in covered:
             out.append(_mismatch(cmd, "*", None, scalar, bound=side))
     for port, entry in sorted((per_port or {}).items()):
         expected_clock = entry_clock(entry, clock_port)
+        expected_ref = entry_reference_pin(entry)
         for side in ("min", "max"):
             want = entry_bound(entry, side)
             if want is None:
                 continue
             got = seen.get(
-                (port, side, expected_clock), seen.get((None, side, expected_clock))
+                (port, side, expected_clock, expected_ref),
+                seen.get((None, side, expected_clock, expected_ref)),
             )
             if not _same(got, want):
                 if got is None and (port, side) in covered:
                     continue  # the explicit port line already reported clock drift
-                out.append(_mismatch(cmd, port, got, want, bound=side))
+                pins = (
+                    {"sdc_reference_pin": None, "request_reference_pin": expected_ref}
+                    if got is None and expected_ref is not None
+                    else {}
+                )
+                out.append(_mismatch(cmd, port, got, want, bound=side, **pins))
 
 
 def _compare_uncertainty(commands, uncertainty, clock_names, out):

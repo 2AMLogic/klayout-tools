@@ -31,6 +31,7 @@ from .place_and_route_antenna import check_ratio_margin_repair, validate_ratio_m
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_layers import RouteLayerSettings
 from .place_and_route_lef_warnings import validate_fail_on_skipped_lef_rule
+from .place_and_route_macro_pg_pins import check_stubs_have_power
 from .place_and_route_macro_pin_tracks import with_require_pins_on_track
 from .place_and_route_macro_views import validate_macro_views
 from .place_and_route_multicycle import validated_entries as validate_multicycle_entries
@@ -294,6 +295,7 @@ def _validate_request_level(
     target_stage = _validate_target_stage(request.get("target_stage", "route"))
     groups = _validate_instance_groups(request.get("instance_groups"), target_stage)
     power = _validate_power(request.get("power"), cell_library, library)
+    check_stubs_have_power(macros, power)
     (
         clocks,
         max_transition_ns,

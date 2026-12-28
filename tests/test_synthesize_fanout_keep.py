@@ -274,8 +274,8 @@ def test_staged_script_carries_the_keep_setattr_before_its_synth(tmp_path):
 
 def test_keep_setattr_ends_the_frontend_before_synth(tmp_path):
     lines = _script_lines(tmp_path)
-    assert lines[3:5] == ["proc", _SETATTR]
-    assert lines[5] == "synth -top top -encfile /abs/top_fsm.enc"
+    assert lines[3:6] == ["hierarchy -check -top top", "proc", _SETATTR]
+    assert lines[6] == "synth -top top -encfile /abs/top_fsm.enc"
 
 
 def test_arithmetic_techmap_precedes_the_keep_setattr(tmp_path):

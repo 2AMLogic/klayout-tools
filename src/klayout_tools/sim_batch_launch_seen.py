@@ -65,7 +65,9 @@ def publish_shard_map(
             ) from exc
 
 
-def record_observed_launch(manifest: _ShardManifest, index: int, job_id: str) -> None:
+def record_observed_launch(
+    manifest: _ShardManifest, index: int, job_id: str, state: str
+) -> None:
     """Move shard ``index`` to ``launched`` and make sure the map on disk says
     so. The transition is kept in memory only once it has been written."""
     from . import sim_batch_shard_map  # deferred: it imports sim_batch
@@ -75,7 +77,7 @@ def record_observed_launch(manifest: _ShardManifest, index: int, job_id: str) ->
         entry = manifest._entries.get(key, manifest.prior.get(key))
         if entry is None or entry["job_id"] != job_id:
             return
-        advanced = sim_batch_shard_map.advance_entry(entry, "launched")
+        advanced = sim_batch_shard_map.observed_launch(entry, state)
         if advanced is None and not manifest.unsaved:
             return  # already launched, and no write of the map has failed
         entries = {**manifest._entries, key: advanced or entry}
@@ -121,7 +123,7 @@ def _keep_job(
     if entry is None or entry["job_id"] != job_id:
         return False
     if state and entry.get("state") not in ("pending", "submitted"):
-        record_observed_launch(manifest, index, job_id)
+        record_observed_launch(manifest, index, job_id, state)
         if state == "interrupted":
             manifest.mark_interrupted(index)
     seen = state or manifest.probed.get(job_id)
@@ -146,7 +148,7 @@ def lost_shard_error(
     """Probe once for the diagnostic and the retry decision, including after
     a fresh launch whose command failed before reporting success."""
     state = _probe_state(config, job_id)
-    keep = (
+    keep = isinstance(exc, JobStillAtWork) or (
         manifest is not None
         and index is not None
         and _keep_job(manifest, index, job_id, state, exc)
