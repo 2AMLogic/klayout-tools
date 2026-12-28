@@ -49,6 +49,7 @@ from . import place_and_route_macro_models as _macro_models
 from . import place_and_route_macro_pg_pins as _pg_pins
 from . import place_and_route_macro_views as _macro_views
 from . import place_and_route_multicycle as _multicycle
+from . import place_and_route_open_inputs as _open_inputs  # issue #11674
 from . import place_and_route_power_supplies as _power_supplies
 from . import place_and_route_rerun as _place_and_route_rerun
 from . import place_and_route_resume as _resume
@@ -828,11 +829,9 @@ def _run_single_corner(
     resume: bool = False,
 ) -> dict[str, Any]:
     """One full floorplan-through-``target_stage`` flow for an already-loaded
-    ``request`` (issue #3507: the unit :func:`run_place_and_route` runs once,
-    or once per ``pdk.rebuild_corners`` entry).
-
-    The caller owns the output lock. Each rebuild corner gets its own
-    ``output_subdir`` and ``corner_override``.
+    ``request`` (issue #3507: the unit :func:`run_place_and_route` runs once, or
+    once per ``pdk.rebuild_corners`` entry). The caller owns the output lock;
+    each rebuild corner gets its own ``output_subdir`` and ``corner_override``.
     """
     request_dir = os.path.dirname(os.path.abspath(request_path))
     # Issue #6764/#9510: every envelope anchors on the request's checkout, not the cwd.
@@ -894,6 +893,7 @@ def _run_single_corner(
         cell_library, requested_corner, variant=pdk_variant, root=pdk_root
     )
     tech_lef, cell_lef = _resolve_lef(cell_library, pdk_info, interconnect_corner)
+    _open_inputs.reject_open_inputs(netlist_path, hdl_toplevel, cell_lef, macros)
     exclusions = cell_exclusion_fields(
         cell_library, library, liberty_path, error_cls=PlaceAndRouteError
     )

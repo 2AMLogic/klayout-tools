@@ -1,0 +1,222 @@
+"""Lexical helpers for the open-input scan of a structural Verilog netlist:
+the token pattern, bracket-aware splitting, and the nets a connection
+expression names (issue #11674). Depends on nothing else in the package;
+:mod:`_netlist_connectivity_parse` and :mod:`netlist_connectivity_scan`
+build on it. See the scan module's docstring for what a finding is.
+"""
+
+from __future__ import annotations
+
+import bisect
+import re
+from collections.abc import Sequence
+from typing import NamedTuple
+
+#: A net reference: ``(base name, bit index)``. ``None`` for the bit index
+#: is a whole-net reference -- a scalar, an undeclared (implicit 1-bit) net,
+#: or a vector named without a select.
+NetRef = tuple[str, int | None]
+
+
+class _Tok(NamedTuple):
+    kind: str  # "ident" | "number" | "punct"
+    value: str  # identifier (escape stripped), number text, or one punctuation char
+    line: int
+    offset: int
+
+
+def _is_name(tok: _Tok) -> bool:
+    """Whether ``tok`` names something: a plain or an escaped identifier."""
+    return tok.kind in ("ident", "escaped")
+
+
+#: What may separate a literal's size, base and digits (``8 'b 0011``,
+#: IEEE 1364-2005 3.5.1): white space or comments. The block-comment form
+#: cannot run past its own ``*/`` when a match backtracks.
+_GAP = r"(?:\s|//[^\n]*\n|/\*(?:[^*]|\*(?!/))*\*/)*"
+
+#: The token pattern: one token per match. A constant (``1'b0``, ``8'h ff``,
+#: ``2'b1x``, ``'z``) is a single ``number`` token, so a digit such as ``b``
+#: or ``x`` can never be mistaken for an identifier, and an escaped
+#: identifier (``\\inst/port ``) runs to its terminating whitespace, so an
+#: embedded ``[`` is part of the name.
+_TOKEN_RE = re.compile(
+    r"\s+"
+    r"|//[^\n]*|/\*.*?\*/"
+    r'|"(?:\\.|[^"\\])*"'
+    r"|(?P<escaped>\\\S+)"
+    rf"|(?P<number>(?:\d[\d_]*{_GAP})?'[sS]?[bBoOdDhH]{_GAP}[0-9a-fA-FxXzZ_?]+"
+    r"|'[xXzZ](?![A-Za-z0-9_$])|\d[\d_]*)"
+    r"|(?P<ident>[A-Za-z_$][A-Za-z0-9_$]*)"
+    r"|(?P<punct>\S)",
+    re.DOTALL,
+)
+
+
+#: Opening and closing brackets, paired.
+_BRACKETS = {"(": ")", "[": "]", "{": "}"}
+
+
+def _tokenize(text: str) -> list[_Tok]:
+    line_starts = [0]
+    line_starts += [match.end() for match in re.finditer(r"\n", text)]
+    tokens: list[_Tok] = []
+    for match in _TOKEN_RE.finditer(text):
+        kind = match.lastgroup
+        if kind is None:
+            continue
+        value = match.group()
+        if kind == "escaped":
+            value = value[1:]
+        tokens.append(
+            _Tok(
+                kind,
+                value,
+                bisect.bisect_right(line_starts, match.start()),
+                match.start(),
+            )
+        )
+    return tokens
+
+
+def _skip_matched(tokens: Sequence[_Tok], i: int, open_char: str) -> int:
+    """Index just past the bracket matching ``tokens[i]`` (an ``open_char``)."""
+    close_char = _BRACKETS[open_char]
+    depth = 0
+    for j in range(i, len(tokens)):
+        if tokens[j].value == open_char:
+            depth += 1
+        elif tokens[j].value == close_char:
+            depth -= 1
+            if depth == 0:
+                return j + 1
+    return len(tokens)
+
+
+def _split_top_level(
+    tokens: Sequence[_Tok], sep: str = ",", *, keep_empty: bool = False
+) -> list[list[_Tok]]:
+    """``tokens`` split on every ``sep`` outside all brackets; empty parts
+    are dropped unless ``keep_empty`` (a connection list's empty slot,
+    ``u(a, , y)``, is an open pin and must survive)."""
+    parts: list[list[_Tok]] = []
+    current: list[_Tok] = []
+    depth = 0
+    for tok in tokens:
+        if tok.value in _BRACKETS:
+            depth += 1
+        elif tok.value in _BRACKETS.values():
+            depth = max(0, depth - 1)
+        if tok.value == sep and depth == 0:
+            if current or keep_empty:
+                parts.append(current)
+            current = []
+            continue
+        current.append(tok)
+    if current or (keep_empty and parts):
+        parts.append(current)
+    return parts
+
+
+def _top_level_end(tokens: Sequence[_Tok], i: int, stop: set[str]) -> int:
+    """Index of the first token at or after ``i`` that lies outside every
+    bracket and whose value is in ``stop`` -- the end of the current
+    statement (``{";"}``) or list item (``{";", ","}``); past the end when
+    unterminated."""
+    depth = 0
+    while i < len(tokens):
+        value = tokens[i].value
+        if value in _BRACKETS:
+            depth += 1
+        elif value in _BRACKETS.values():
+            depth -= 1
+        elif value in stop and depth == 0:
+            break
+        i += 1
+    return i
+
+
+def _int_range(tokens: Sequence[_Tok]) -> tuple[int, int] | None:
+    """``(msb, lsb)`` of a numeric ``[msb:lsb]`` range, else ``None``."""
+    if len(tokens) == 3 and tokens[1].value == ":":
+        try:
+            return int(tokens[0].value), int(tokens[2].value)
+        except ValueError:
+            return None
+    return None
+
+
+def _bits_in_order(msb: int, lsb: int) -> list[int]:
+    return list(range(msb, lsb - 1, -1)) if msb >= lsb else list(range(msb, lsb + 1))
+
+
+def _select_refs(base: str, tokens: Sequence[_Tok]) -> list[NetRef]:
+    """The bits a ``name[...]`` select names: one per bit of a numeric
+    index, range or ``+:``/``-:`` part-select; a whole-net reference when
+    the select is an expression this scan cannot evaluate."""
+    if len(tokens) == 1:
+        try:
+            return [(base, int(tokens[0].value))]
+        except ValueError:
+            return [(base, None)]
+    bounds = _int_range(tokens)
+    if bounds is not None:
+        return [(base, bit) for bit in _bits_in_order(*bounds)]
+    # ``[i+:w]``/``[i-:w]``: the tokenizer splits ``+:`` into two tokens.
+    if len(tokens) == 4 and tokens[2].value == ":" and tokens[1].value in {"+", "-"}:
+        try:
+            start, width = int(tokens[0].value), int(tokens[3].value)
+        except ValueError:
+            return [(base, None)]
+        if width > 0:
+            first = start if tokens[1].value == "+" else start - width + 1
+            return [(base, bit) for bit in range(first, first + width)]
+    return [(base, None)]
+
+
+def _expr_refs(tokens: Sequence[_Tok]) -> list[NetRef]:
+    """Every net a connection expression names: each identifier, with the
+    bits of the select that follows it. Constants, operators, concatenation
+    braces and parentheses are not nets and contribute nothing."""
+    refs: list[NetRef] = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if not _is_name(tok):
+            i += 1
+            continue
+        i += 1
+        if i < len(tokens) and tokens[i].value == "[":
+            j = _skip_matched(tokens, i, "[")
+            refs.extend(_select_refs(tok.value, tokens[i + 1 : j - 1]))
+            i = j
+        else:
+            refs.append((tok.value, None))
+    return refs
+
+
+def _is_attribute(tokens: Sequence[_Tok], i: int) -> bool:
+    """Whether ``tokens[i]`` opens a ``(* ... *)`` attribute: its ``*`` is
+    adjacent to the ``(``."""
+    return (
+        tokens[i].value == "("
+        and i + 1 < len(tokens)
+        and tokens[i + 1].value == "*"
+        and tokens[i + 1].offset == tokens[i].offset + 1
+    )
+
+
+def _skip_attribute(tokens: Sequence[_Tok], i: int) -> int:
+    """Step over the attribute at ``tokens[i]``, to the ``)`` adjacent to
+    its closing ``*``."""
+    j = i + 2
+    while j + 1 < len(tokens):
+        if tokens[j].value == "*" and tokens[j + 1].offset == tokens[j].offset + 1:
+            return j + 2
+        if tokens[j].value == ";":
+            return j + 1
+        j += 1
+    return j
+
+
+__all__ = ["NetRef"]

@@ -57,6 +57,7 @@ from helpers.subprocess_fakes import (
     fake_completed,
     write_yosys_stats,
 )
+from helpers.synthesize_open_input_fixtures import CLEAN_OPEN_INPUTS
 from klayout_tools import env_provenance, synthesize
 from klayout_tools import pdk as pdk_module
 from klayout_tools.cli import main
@@ -880,15 +881,14 @@ def test_run_synthesize_stubbed_success(tmp_path, monkeypatch):
     assert isinstance(report["sta_unavailable_reason"], str)
     assert "klt_statime_native" in report["sta_unavailable_reason"]
 
-    # `structural` (issue #1588) is always present, even with no `Warning: `
-    # lines in the captured log and no latch-shaped cell type in
-    # `_GCD_MODULE_STATS`.
+    # `structural` (issues #1588, #11674) is always present, even with nothing to find.
     assert report["structural"] == {
         "latches": 0,
         "expected_latches": 0,
         "unexpected_latches": 0,
         "comb_loops": 0,
         "multi_driven": 0,
+        **CLEAN_OPEN_INPUTS,
         "has_critical": False,
     }
     assert report["warnings"] == {"total": 0, "by_category": {}, "representatives": []}

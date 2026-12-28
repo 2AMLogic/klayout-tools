@@ -18,10 +18,11 @@ Exit codes (see ``docs/cli/synthesize.md`` for the full table):
         ``output.ERROR_EXIT_CODE``
     3 - synthesis succeeded (netlist written, `status` stays `"ok"`), but
         `structural.has_critical` is `true` -- an inferred latch beyond
-        `structural.expected_latches`, a combinational loop, and/or a
-        multiply-driven net (issue #1588). Follows `klt drc`'s own
-        convention of a nonzero exit on findings from an otherwise
-        successful run.
+        `structural.expected_latches`, a combinational loop, a
+        multiply-driven net (issue #1588), and/or an open input: an instance
+        input port nothing connects, or a net cells read and nothing drives
+        (issue #11674). Follows `klt drc`'s own convention of a nonzero
+        exit on findings from an otherwise successful run.
     4 - generic ABC timed out with a retained pre-ABC checkpoint (the report
         carries it and `status` stays `"inconclusive"`); under `--check`
         without `--rerun`, a recorded `netlist_sha256` whose netlist is not on
@@ -69,6 +70,7 @@ from .output import (
 from .synthesize_text import (
     _print_arithmetic,
     print_sensitivity,
+    print_structural,
     print_unused_sources,
 )
 
@@ -359,16 +361,7 @@ def _print_text(report: dict) -> None:
     _print_cell_exclusions(report)
     print_unused_sources(report)
 
-    structural = report["structural"]
-    print()
-    print(
-        f"structural: has_critical={structural['has_critical']} "
-        f"latches={structural['latches']} "
-        f"(expected={structural['expected_latches']}, "
-        f"unexpected={structural['unexpected_latches']}) "
-        f"comb_loops={structural['comb_loops']} "
-        f"multi_driven={structural['multi_driven']}"
-    )
+    print_structural(report["structural"])
 
     warnings = report["warnings"]
     print(f"warnings: total={warnings['total']}")

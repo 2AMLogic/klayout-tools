@@ -9572,13 +9572,28 @@ ties" section. The diagnosis remains for netlists produced by anything else.
 
 Before any OpenROAD subprocess runs, `request.netlist` is scanned for three
 constructs that fail deterministically several stages in, each with a
-diagnostic that points at a generated file the caller never wrote:
+diagnostic that points at a generated file the caller never wrote — and,
+once the LEFs have resolved the pin directions, for the open inputs that
+fail not at all but silently:
 
 | Construct | Without the pre-flight | Pre-flight `error.message` names |
 |---|---|---|
 | A `signed` port/wire qualifier (`output signed [15:0] sample;`) | `[ERROR STA-0171] <netlist> line N, syntax error` — OpenSTA's Verilog reader rejects the keyword outright, at the **floorplan** stage | The qualifier, the 1-based netlist line, the offending line, and the `$signed(...)`-cast fix |
 | A bare `x`-valued constant (`assign \foo$func$..o = 5'hxx;`) | `[ERROR DRT-0305] Net zero_ of signal type GROUND is not routable by TritonRoute` — after floorplan, placement **and** CTS have all already succeeded, so it costs a full route attempt to discover | The literal, the 1-based netlist line, the offending line, and the re-synthesize fix |
 | A behavioural statement — `reg`, `always`, or the SystemVerilog `always_ff` / `always_comb` / `always_latch` / `initial` (issues #5792, #6274). The headline case is how `write_verilog` renders a latch that survived synthesis unmapped because the library has no latch cell | `[ERROR STA-0171] <netlist> line N, syntax error` — OpenSTA's structural reader cannot read behavioural statements, pointing at the offending line, at the **floorplan** stage | Always the construct, the 1-based netlist line and the offending line. The **cause** depends on the evidence: when the netlist carries Yosys's unmapped-latch rendering (an `always @*` block whose body is a bare `if (...)`, cited by line) it is the latch-has-no-library-cell cause (cross-referencing the synthesize response's `structural.unexpected_latches` / `instance_counts_by_type` `$_DLATCH_*_` counts) and its fix; otherwise it is the generic "behavioural Verilog, not a structural netlist — did you pass RTL instead of `klt synthesize`'s `netlist_path`?" |
+| An open input (issue #11674) — an instance **input** pin no connection names (the instantiation omits it, or writes `.PORT()`), or a net that cells read and nothing drives | Nothing fails: the pin has no net, so OpenROAD routes every other net and the report says `unrouted_net_count: 0` and `route_drc_violation_count: 0` while the pin floats. In a four-state gate simulation every reader of the net is `x`. | Every finding by module, instance, cell and port (or by net and its undriven bits), each with its 1-based netlist line, and the fix: connect the port in the RTL or tie it there on purpose, then re-run `klt synthesize` |
+
+The open-input scan runs where the first three do not: after the standard-cell
+and macro LEFs have resolved, because it needs each cell's pin directions,
+and still before any stage. Supply pins (LEF `USE POWER`/`GROUND`) are never
+findings — every gate-level netlist leaves them to the power grid — nor are
+unconnected outputs or `inout` pins. A cell no LEF describes is neither
+checked nor trusted, and the run is not refused on its account. `klt
+synthesize` reports the same findings on the netlist it writes
+(`structural.open_inputs`, exit `3`), so this is the net for a netlist that
+reached P&R without them. The scan is the shared `netlist_connectivity_scan`;
+["Open inputs"](synthesize.md#open-inputs) in `docs/cli/synthesize.md` says
+exactly what is and is not a finding.
 
 The scan is comment-aware (a construct quoted inside Yosys's own `/* ... */`
 header banner or a `//` comment is prose, not a construct), and the `signed`
@@ -9602,7 +9617,9 @@ synthesize`** (hand-written, third-party, or post-edited). `klt synthesize`
 prevents the first two at the source — see its own "Constant ties" and
 "`signed` stripping" sections — and for the third it warns up front via its
 `netlist_behavioural_latch` warning (the library having no latch cell is not
-something synthesize can fix on its own) before P&R refuses the netlist.
+something synthesize can fix on its own) before P&R refuses the netlist, and
+for the fourth it reports `structural.open_inputs` with exit `3` before P&R
+refuses the netlist.
 RTL-side, the constructs that produce them are covered by
 [`docs/guides/digital-review/rtl-style-guide.md`](../guides/digital-review/rtl-style-guide.md)'s
 "Flow compatibility" rules.
