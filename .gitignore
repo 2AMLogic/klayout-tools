@@ -53,6 +53,9 @@ blocks/*/output/renders/center_crop/*
 # examples/ in place must not stage generated build dirs/logs/results.
 .klt/
 
+# Persistent writer lock for the recorded substrate-eddy comparison.
+/examples/em/substrate_eddy/.results.json.lock
+
 # Scratch netlists the example probe scripts write beside their inputs for
 # sensitivity/invisibility cross-checks (examples/design-pipeline/
 # mom_current_carrying_probe.py) — intermediate, never evidence.
