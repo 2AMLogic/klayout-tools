@@ -224,7 +224,8 @@ def _run_one(
             announce_resume(path, interrupted_retries, retry_interrupted, backoff)
             sleep(backoff)
     except Exception as exc:  # one request must never sink its siblings
-        entry.update(raised_fields(exc, tracker.outstanding_jobs, directory))
+        jobs = tracker.outstanding_jobs
+        entry.update(raised_fields(exc, jobs, directory, path, run_kwargs))
         entry["shards"] = tracker.summary(None)
         if manifest:
             manifest.record_error(index, entry)

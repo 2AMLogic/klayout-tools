@@ -7,6 +7,9 @@ blockers are the drawn shapes and any fill already on the fill layer, free
 area is the boundary minus the blockers, the exclusion boxes and the rule's
 keep-out layers, and fill goes into the top cell.
 
+The distances a rule's fill keeps -- its own, each keep-out marker's and
+each neighbouring layer's -- are in :mod:`fill_rules_spacing`.
+
 With ``min_density`` / ``max_density`` a window is filled until it reaches the
 minimum and never past the maximum, counting every tile's clipped area in
 each window it overlaps: a tile that crosses a window edge is one tile for
@@ -55,6 +58,7 @@ from .fill import (
 )
 from .fill_rules_enclosure import enclosed_candidates
 from .fill_rules_file import FillRule, fill_order, load_fill_rules
+from .fill_rules_spacing import free_area, spacing_report
 
 #: A window counts as at a density limit while it is within this of it, so a
 #: limit that is exactly met is neither refused nor reported as missed.
@@ -102,6 +106,8 @@ def run_fill_rules(
                  "spacing_um": f, "fill_size_um": [w, l],
                  "fill_gap_um": [gx, gy], "grid_um": [x, y] | None,
                  "exclude_layers": ["l/d", ...],
+                 "exclude_spacing_um": {"l/d": f, ...},
+                 "spacing_to": {"l/d": f, ...},
                  "min_density": f | None, "max_density": f | None,
                  "enclosed_by": [{"fill_layer": "l/d", "drawn_layers": ["l/d"],
                                   "margin_um": f}],
@@ -116,20 +122,18 @@ def run_fill_rules(
     the ``fill_shape_count`` new shapes went there, zero included.
     ``target_reached`` is ``None`` for a layer with neither density limit,
     else ``False`` when it has a miss. An entry with ``enclosed_by`` gets its
-    fill only where it lies inside each group by the margin; those groups'
-    producers are filled first, whatever the file order, while ``layers``
-    follows the file order. The output is refused when its name selects
-    Magic output or when it names the input, exactly as
-    :func:`~klayout_tools.fill.run_fill` refuses it.
+    fill only where it lies inside each group by the margin. Producers are
+    filled first, while ``layers`` follows the file order. Output restrictions
+    are the same as in :func:`~klayout_tools.fill.run_fill`.
 
     Raises :class:`~klayout_tools.fill.FillError` for a malformed or
     incomplete rules file, a ``layers`` entry the file does not map or one
     that leaves out a needed producer, a bad boundary or an unreadable
     layout.
     """
-    rules = load_fill_rules(rules_path)
-    chosen = _chosen_rules(rules, layers)
-    _check_producers(rules, chosen)
+    file_rules = load_fill_rules(rules_path)
+    chosen = _chosen_rules(file_rules, layers)
+    _check_producers(file_rules, chosen)
     window = _finite_positive(window_um, "--window")
     _require_safe_output(layout_path, output_path)
 
@@ -142,18 +146,18 @@ def run_fill_rules(
     excluded = _exclusion_region(kdb, exclude_um, dbu)
     tiling = _Tiling(kdb, bounds, window_dbu)
 
-    needed = {group.fill_layer for rule in chosen for group in rule.enclosed_by}
-    placed: dict[tuple[int, int], Any] = {}
-    results: dict[tuple[int, int], tuple[dict[str, Any], list[Any]]] = {}
+    placed: dict[tuple[int, int], list[Any]] = {}
+    reports: dict[tuple[int, int], dict[str, Any]] = {}
+    area = bounds - excluded
     for rule in fill_order(chosen):
         report, per_layer = _fill_rule(
-            kdb, layout, top_cell, rule, bounds, excluded, tiling, dbu, placed
+            kdb, layout, top_cell, rule, area, tiling, dbu, file_rules, placed
         )
-        results[rule.layer] = (report, per_layer)
-        for fill_layer, boxes in per_layer:
-            if fill_layer in needed:
-                placed[fill_layer] = _region(kdb, boxes)
-    new_shapes = [pair for rule in chosen for pair in results[rule.layer][1]]
+        reports[rule.layer] = report
+        placed.update(per_layer)
+    new_shapes = [
+        (layer, placed[layer]) for rule in chosen for layer in rule.fill_layers
+    ]
     _write_fill(layout, top_cell, new_shapes, output_path)
 
     return {
@@ -171,7 +175,7 @@ def run_fill_rules(
         "fill_gap_um": None,
         "target_density": None,
         "status": "filled",
-        "layers": [results[rule.layer][0] for rule in chosen],
+        "layers": [reports[rule.layer] for rule in chosen],
     }
 
 
@@ -261,29 +265,22 @@ def _fill_rule(
     layout: Any,
     top_cell: Any,
     rule: FillRule,
-    bounds: Any,
-    excluded: Any,
+    area: Any,
     tiling: _Tiling,
     dbu: float,
-    placed: dict[tuple[int, int], Any],
+    file_rules: list[FillRule],
+    placed: dict[tuple[int, int], list[Any]],
 ) -> tuple[dict[str, Any], list[tuple[tuple[int, int], list[Any]]]]:
-    """Fill one rule's drawing layer; return ``(report entry, boxes)``,
-    the boxes grouped under each of the rule's fill layers, in file order.
-    A rule's sites are selected once against the drawing layer and the fill
-    already on every destination, then shared out (``_split``). ``placed``
-    is the fill earlier rules placed, by fill layer, for this rule's
-    ``enclosed_by`` groups."""
+    """Return the report and this rule's new boxes grouped by fill layer.
+
+    ``file_rules`` includes all entries. ``placed`` groups earlier entries'
+    new boxes by fill layer for spacing and enclosure checks.
+    """
     drawn = _layer_region(kdb, layout, top_cell, rule.layer)
     for fill_layer in rule.fill_layers:
         drawn = drawn + _layer_region(kdb, layout, top_cell, fill_layer)
     drawn.merge()
-    blocked = excluded
-    for marker in rule.exclude_layers:
-        blocked = blocked + _layer_region(kdb, layout, top_cell, marker)
-    spacing_dbu = round(rule.spacing_um / dbu)
-    keep_off = drawn.sized(spacing_dbu) if spacing_dbu else drawn
-    free = bounds - blocked - keep_off
-    free.merge()
+    free = free_area(kdb, layout, top_cell, rule, drawn, area, file_rules, placed, dbu)
 
     before = tiling.covered(drawn)
     floors, caps = _limits(rule, tiling.areas)
@@ -478,6 +475,7 @@ def _entry(
         "exclude_layers": [
             f"{layer}/{datatype}" for layer, datatype in rule.exclude_layers
         ],
+        **spacing_report(rule),
         "min_density": rule.min_density,
         "max_density": rule.max_density,
         "enclosed_by": [
