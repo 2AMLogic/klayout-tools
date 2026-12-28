@@ -7,7 +7,9 @@ against the cell's twinless ``COND`` entries
 (:mod:`functional_verification_sdf_cond_entries`) and raises
 :class:`_Uncovered` for every shape the wrapper does not cover exactly:
 an instance that more than one ``CELL`` names (retyping it would leave the
-other blocks' ``CELLTYPE`` naming a module it no longer is), a ``CELL`` with
+other blocks' ``CELLTYPE`` naming a module it no longer is), an instance
+whose ``INSTANCE`` is neither a plain identifier nor one escaped one (a
+hierarchical path), a ``CELL`` with
 an unconditional ``IOPATH`` or another entry form beside the conditional
 ones, a ``CELLTYPE`` the sources do not declare once as a module of scalar
 ``input``/``output`` ports with a readable ``specify`` block, an arc the
@@ -36,6 +38,7 @@ from .functional_verification_sdf_cond_model import (
     render,
     zero_delay,
 )
+from .functional_verification_sdf_rename import _sdf_escaped_identifier
 
 #: The one instance inside a wrapper: the unmodified cell model.
 INNER_INSTANCE = "klt_cond_inner"
@@ -82,12 +85,28 @@ def _read_model(celltype: str, stripped: list[str]) -> _Model:
     return _Model(declared, 1, module_ports(chunks[0]), model_paths(chunks[0]))
 
 
-def _check_cell(cell: _Cell) -> None:
+def _module_suffix(instance: str) -> str:
+    """The instance's name as a module-name suffix: the identifier itself,
+    or -- for an escaped SDF spelling -- the Verilog name it spells, with
+    every character outside a simple identifier replaced by ``_`` (so
+    ``u_blk\\/_1_`` names ``klt_cond_wrap_<cell>_u_blk__1_``)."""
+    name = re.sub(r"\\(.)", r"\1", instance)
+    return re.sub(r"[^A-Za-z0-9_$]", "_", name)
+
+
+def _check_cell(cell: _Cell, divider: str) -> None:
     """Raise :class:`_Uncovered` unless the SDF side of ``cell`` is a form the
-    wrapper covers, whatever its model says."""
-    for name, what in ((cell.instance, "INSTANCE"), (cell.celltype, "CELLTYPE")):
-        if not _VERILOG_SIMPLE_IDENT_RE.fullmatch(name):
-            raise _Uncovered(f"its {what} {name!r} is not a plain identifier")
+    wrapper covers, whatever its model says. An ``INSTANCE`` may be one
+    escaped identifier under ``divider`` -- the shape a flattened netlist
+    gives a leaf cell, which Icarus resolves like a plain name (issue
+    #11653) -- but never a hierarchical path."""
+    if not (
+        _VERILOG_SIMPLE_IDENT_RE.fullmatch(cell.instance)
+        or _sdf_escaped_identifier(cell.instance, divider)
+    ):
+        raise _Uncovered(f"its INSTANCE {cell.instance!r} is not a plain identifier")
+    if not _VERILOG_SIMPLE_IDENT_RE.fullmatch(cell.celltype):
+        raise _Uncovered(f"its CELLTYPE {cell.celltype!r} is not a plain identifier")
     if cell.blocks > 1:
         raise _Uncovered(
             f"{cell.blocks} CELL blocks name this instance, and the wrapper "
@@ -105,11 +124,15 @@ def _check_cell(cell: _Cell) -> None:
 
 
 def _plan(
-    cell: _Cell, stripped: list[str], declared: set[str], models: dict[str, _Model]
+    cell: _Cell,
+    stripped: list[str],
+    declared: set[str],
+    models: dict[str, _Model],
+    divider: str,
 ) -> _Plan:
     """The wrapper for ``cell``; raises :class:`_Uncovered` for every shape
     the wrapper does not cover exactly."""
-    _check_cell(cell)
+    _check_cell(cell, divider)
     model = models.get(cell.celltype) or models.setdefault(
         cell.celltype, _read_model(cell.celltype, stripped)
     )
@@ -129,7 +152,7 @@ def _plan(
             f"the specify block of module {cell.celltype!r} has a path "
             "statement the wrapper cannot read"
         )
-    wrapper = WRAPPER_PREFIX + cell.celltype + "_" + cell.instance
+    wrapper = WRAPPER_PREFIX + cell.celltype + "_" + _module_suffix(cell.instance)
     if wrapper in declared or INNER_INSTANCE in {port.name for port in ports}:
         raise _Uncovered(f"the wrapper module name {wrapper!r} is already taken")
     inputs = {port.name for port in ports if port.direction == "input"}

@@ -168,13 +168,16 @@ def _instance(text: str, cell_start: int) -> str:
     return match[1].strip() if match else ""
 
 
+def _spelling_key(spelling: str) -> str:
+    """An ``INSTANCE`` spelling without its escapes or comments, under which
+    every spelling of one instance is counted."""
+    return _sdf_syntax(spelling.replace("\\", "")).strip()
+
+
 def _blocks_naming(text: str) -> Counter[str]:
     """How many ``CELL`` blocks name each instance. A comment beside the
     name or an escaped spelling of it does not make it another instance."""
-    return Counter(
-        _sdf_syntax(match[1].replace("\\", "")).strip()
-        for match in _SDF_INSTANCE_RE.finditer(text)
-    )
+    return Counter(_spelling_key(match[1]) for match in _SDF_INSTANCE_RE.finditer(text))
 
 
 def _cond_cells(text: str) -> list[_Cell]:
@@ -218,7 +221,7 @@ def _cond_cells(text: str) -> list[_Cell]:
                     "bare" in kinds,
                     absolute
                     and not any(kind in ("condelse", "other") for kind in kinds),
-                    named[instance],
+                    named[_spelling_key(instance)],
                 )
             )
     return found

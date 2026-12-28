@@ -1189,7 +1189,11 @@ entries — which Icarus applies none of — were carried by a generated
 conditional-path wrapper: `[{instance, celltype, wrapper, arcs, netlist,
 file}]` per wrapped instance, `arcs` a list of `{from, to, paths}`, and
 `netlist`/`file` the `{path, scope, sha256}` envelopes of the build-dir
-netlist copy and of the wrapper module file. A carried entry is in no
+netlist copy and of the wrapper module file. `instance` is the SDF's own
+`INSTANCE` spelling, `\` escapes included (issue #11653: an instance the
+netlist declares by an escaped identifier is carried under that name, so it
+is never added to `renamed`); the field's shape and meaning do not change, so
+this widens no contract. A carried entry is in no
 `dropped` class and does not set `partial`; a run with no such instance has
 no key, so **no `schema_version` bump**, and a consumer must treat the key as
 optional. When the wrapper cannot carry an instance exactly, the #9513

@@ -105,6 +105,27 @@ def _sdf_component_is_unresolvable(component: str, divider: str) -> bool:
     return "\\." in component or ("\\" + divider) in component
 
 
+def _sdf_escaped_identifier(instance: str, divider: str) -> str | None:
+    """The Verilog name of an SDF ``INSTANCE`` that is one escaped identifier
+    -- a single path component spelled with ``\\`` escapes, such as
+    ``u_blk\\/_1_`` or ``q_reg\\[0\\]``, which Icarus resolves as it does a
+    plain name (verified live on Icarus 13.0, in an ``INSTANCE`` and in an
+    ``INTERCONNECT`` endpoint alike) -- or ``None`` for any other spelling:
+    one without an escape, one with an unescaped ``divider`` (a hierarchical
+    path), one Icarus mis-splits (:func:`_sdf_component_is_unresolvable`),
+    under a divider that is not one character, or a malformed one (a
+    backslash escaping nothing)."""
+    if (
+        "\\" not in instance
+        or len(divider) != 1
+        or _sdf_component_is_unresolvable(instance, divider)
+        or len(_split_sdf_path(instance, divider)) != 1
+    ):
+        return None
+    name = re.sub(r"\\(.)", r"\1", instance)
+    return None if "\\" in name else name
+
+
 def _sdf_unresolvable_pin_tokens(text: str) -> list[str]:
     """Every ``INTERCONNECT`` endpoint whose *final* component (the pin, or a
     bare top-level port) has the unresolvable shape -- the one case

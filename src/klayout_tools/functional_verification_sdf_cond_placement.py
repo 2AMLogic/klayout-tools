@@ -1,6 +1,8 @@
 """Where the conditional-path wrapper (issue #11246) may retype an instance:
 in an annotation scope module that is provably elaborated exactly once, at
-the one plain declaration of the instance in it.
+the one plain declaration of the instance in it. The instance may be an
+escaped identifier the SDF spells with ``\\`` escapes (issue #11653); only
+its module-type token is rewritten, so its name stays as declared.
 
 Retyping rewrites the module's body, so it reaches every elaboration of that
 module -- including ones outside the annotation scope. :func:`_scope` counts
@@ -23,6 +25,7 @@ from .functional_verification_sdf_cond_model import (
     strip_verilog,
 )
 from .functional_verification_sdf_cond_plan import _Uncovered
+from .functional_verification_sdf_rename import _sdf_escaped_identifier
 from .functional_verification_sdf_unit_syntax import _sdf_matching_paren
 
 _INCLUDE_RE = re.compile(r"`include\b")
@@ -175,16 +178,29 @@ def _scope(
     return _Scope(hosts[0], chunk, stripped[hosts[0]].index(chunk), scope)
 
 
-def _locate(scope: _Scope, celltype: str, instance: str) -> tuple[int, int, int]:
+def _declaration(celltype: str, instance: str, divider: str) -> re.Pattern[str]:
+    """The module-type token and instance name of a ``celltype instance (``
+    declaration of the instance the SDF spells ``instance``: the identifier
+    itself, or -- for one escaped SDF component -- the Verilog name it
+    spells, as the escaped identifier the netlist declares it by (``\\name``
+    ended by whitespace) or as the simple identifier it is (``u\\$1`` names
+    ``u$1``)."""
+    head = rf"(?<![\w$.]){re.escape(celltype)}(?![\w$])\s+"
+    name = _sdf_escaped_identifier(instance, divider)
+    if name is None:
+        return re.compile(head + rf"{re.escape(instance)}(?![\w$])\s*\(")
+    return re.compile(
+        head + rf"(?:\\{re.escape(name)}(?=\s)|{re.escape(name)}(?![\w$]))\s*\("
+    )
+
+
+def _locate(
+    scope: _Scope, celltype: str, instance: str, divider: str
+) -> tuple[int, int, int]:
     """``(source index, start, end)`` of the module-type token of the one
     plain ``celltype instance (`` declaration that is a module item of the
     scope module; raises :class:`_Uncovered` for every other placement."""
-    found = list(
-        re.finditer(
-            rf"(?<![\w$.]){re.escape(celltype)}(?![\w$])\s+{re.escape(instance)}(?![\w$])\s*\(",
-            scope.chunk,
-        )
-    )
+    found = list(_declaration(celltype, instance, divider).finditer(scope.chunk))
     if len(found) != 1:
         raise _Uncovered(
             f"{celltype} {instance} is not declared once as a plain single "

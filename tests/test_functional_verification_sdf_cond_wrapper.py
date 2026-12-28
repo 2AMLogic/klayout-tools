@@ -191,6 +191,114 @@ def test_the_wrapper_takes_the_sdf_timescale_unit(tmp_path):
     assert "  timeunit 100ps;\n  timeprecision 100fs;\n" in text
 
 
+#: The shapes a flattened netlist gives a leaf cell (issue #11653; the
+#: curator's table): the Verilog declaration, the SDF spelling, the wrapper.
+_ESCAPED = [
+    ("\\u_blk/_1_ ", "u_blk\\/_1_", "u_blk__1_"),
+    ("\\q_reg[0] ", "q_reg\\[0\\]", "q_reg_0_"),
+    ("u$1", "u\\$1", "u$1"),
+    ("\\u ", "\\u", "u"),
+    ("u", "\\u", "u"),
+    ("\\u$1 ", "u\\$1", "u$1"),
+]
+
+
+def _top_declaring(instance: str) -> str:
+    """``_TOP`` with its instance declared as written ``instance``."""
+    return _TOP.replace("cellx u (", f"cellx {instance}(")
+
+
+@pytest.mark.parametrize(("declared", "spelled", "suffix"), _ESCAPED)
+def test_an_escaped_instance_name_is_wrapped_in_place(
+    tmp_path, declared, spelled, suffix
+):
+    top = _top_declaring(declared)
+    sources = _sources(tmp_path, top=top)
+    step = _apply(tmp_path, _sdf(_four(spelled)), sources)
+
+    assert step.uncovered == [] and len(step.carried) == 1
+    record = step.carried[0]
+    # The report names the SDF's spelling; the wrapper's name is plain.
+    assert (record["instance"], record["wrapper"]) == (
+        spelled,
+        f"klt_cond_wrap_cellx_{suffix}",
+    )
+    assert record["arcs"] == [
+        {"from": "A", "to": "Y", "paths": 2},
+        {"from": "B", "to": "Y", "paths": 2},
+    ]
+    # Only the module-type token changes: the instance keeps the name it
+    # was declared by, and the caller's file is untouched.
+    netlist = _read(record["netlist"])
+    assert f"klt_cond_wrap_cellx_{suffix} {declared}(" in netlist
+    assert (
+        netlist.replace(
+            f"klt_cond_wrap_cellx_{suffix} {declared}(", f"cellx {declared}("
+        )
+        == _TS + top
+    )
+    assert _read(sources[1]) == _TS + top
+    assert (
+        f"module klt_cond_wrap_cellx_{suffix} (output Y, input A, input B);"
+        in _read(record["file"])
+    )
+    copied = _read(step.sdf_path)
+    assert f'(CELLTYPE "klt_cond_wrap_cellx_{suffix}") (INSTANCE {spelled})' in copied
+    assert "COND" not in copied
+
+
+@pytest.mark.parametrize(
+    ("spelled", "declared"),
+    [
+        ("q_reg\\[0\\]", "\\q_reg[1] "),
+        ("u\\$1", "u_1"),
+        ("u_blk\\/_1_", "\\u_blk/_1_ [0] "),
+        # One escaped identifier the scope simply does not declare.
+        ("sub\\/u", "u"),
+    ],
+    ids=["another-name", "plain-other-name", "instance-array", "undeclared"],
+)
+def test_an_escaped_instance_the_scope_does_not_declare_stays(
+    tmp_path, spelled, declared
+):
+    step = _apply(
+        tmp_path, _sdf(_four(spelled)), _sources(tmp_path, top=_top_declaring(declared))
+    )
+    assert step.carried == []
+    assert step.uncovered == [
+        {
+            "instance": spelled,
+            "celltype": "cellx",
+            "reason": f"cellx {spelled} is not declared once as a plain single "
+            "instance in module 'top'",
+        }
+    ]
+
+
+def test_two_escaped_instances_whose_names_fold_to_one_wrapper_are_not_both_wrapped(
+    tmp_path,
+):
+    top = _TOP.replace(
+        "  cellx u (.A(a), .B(b), .Y(y));",
+        "  cellx \\u_blk/_1_ (.A(a), .B(b), .Y(y));\n"
+        "  cellx u_blk__1_ (.A(a), .B(b), .Y(y));",
+    )
+    step = _apply(
+        tmp_path,
+        _sdf(_four("u_blk\\/_1_"), _four("u_blk__1_")),
+        _sources(tmp_path, top=top),
+    )
+    assert [record["instance"] for record in step.carried] == ["u_blk\\/_1_"]
+    assert step.uncovered == [
+        {
+            "instance": "u_blk__1_",
+            "celltype": "cellx",
+            "reason": "the wrapper module name 'klt_cond_wrap_cellx_u_blk__1_' is "
+            "already taken",
+        }
+    ]
+
+
 def test_two_instances_of_one_cell_keep_their_own_delays(tmp_path):
     top = _TOP.replace(
         "  cellx u (.A(a), .B(b), .Y(y));",
