@@ -16,6 +16,9 @@ The cases for klt's reading alone are in ``test_netlist_short_records_scan.py``.
 The live cases, which run real xschem, are in
 ``test_netlist_short_records_real_xschem.py``. ``CASES`` is one table for
 both: what the scan reports has to agree with what xschem discards.
+
+A symbol file is read by the same loader, and its cases are in
+``test_netlist_short_records_symbols.py`` (issue #10619).
 """
 
 # ruff: noqa: F811  (fixtures imported from the sibling test modules)

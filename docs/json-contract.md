@@ -191,6 +191,23 @@ found (that is `status: "no_paths"`). See
 [`docs/cli/sta.md`](cli/sta.md#selected-path-queries-constraintsreport_paths-issue-10679)'s
 "Selected path queries".
 
+A `report_paths` entry with `max_paths` (issue #11198) is additive in the
+same way: the entry's record then carries `max_paths` and a `worst_paths`
+object (`{status, reason, setup, hold}`, like `worst_paths_by_group`), each
+side a list of up to N `worst_*_path`-shaped rows, worst first and one per
+endpoint, every row with its own `stages` block; `from_registers` /
+`to_registers` are alternatives to the `from` / `to` pattern keys. Every
+`stages[]` row -- these and `report_path_stages`' -- gains `fanout`,
+`cap_pf` and `slew_ns`, `null` where the engine's column is blank. No
+`schema_version` bump: a request without the new keys generates byte-identical
+Tcl (`report_path_stages` excepted: its stage query now sorts by slack). A
+`klt` that has `report_paths` but predates #11198 validates the entry keys, so
+it rejects `max_paths`, `from_registers` and `to_registers` with the entry's
+unknown-key error: a client targeting such a version must omit them or handle
+that rejection. See
+[`docs/cli/sta.md`](cli/sta.md#worst-n-paths-of-a-selection-constraintsreport_pathsmax_paths-issue-11198)'s
+"Worst-N paths of a selection".
+
 `klt sta`'s I/O delay `reference_pin` is a sixth case (issue #11037): the
 optional key `reference_pin` on a `constraints.input_delays[]` /
 `output_delays[]` entry, naming the top-level port or `instance/PIN` whose
@@ -818,6 +835,14 @@ of both probe bounds. If the split passes, the emitted `.SUBCKT` has separate
 ports, any declared tie between them is replaced by the extracted resistance,
 and `network.pin_labels` reports `separate_pins: true`, a `null` reason and the
 individual `pins`.
+Issue #11175 adds the diagnostic code `graph_time_budget_exceeded`, which is
+also a `klt pex` `fallback_reason`, for a net that ran past
+`--resistance-graph-max-net-seconds`. Its `detail` is `{max_net_seconds}`
+(number); the net's `status` is `unsupported`, `terminals` and
+`pair_resistance_ohm` are empty and `nodes` / `edges` are `0`. The budget is
+also echoed as `extraction.resistance_graph.caps.max_net_seconds` (beside the
+four caps), only when given. Which nets run out can vary between hosts. Output
+without the flag is unchanged. No `schema_version` bump.
 
 **A *derived* per-entry identity field, present on every entry and
 `null` when not derivable, is additive the same way — flag-gated or not.**
@@ -4422,6 +4447,23 @@ attested input is refused (exit `1`).
 envelope is checked byte for byte as before. See
 [`cli/signoff.md`](cli/signoff.md#record-format-evidence-that-git-can-merge---records-issue-5945).
 
+Issue #5947 adds `klt signoff --migrate-records --manifest FILE`, which
+converts a manifest's classic attestation envelopes to record format in
+place (the `<envelope>.records` file, the judgment envelope, and each
+citation's `content_hash` moved to the inventory hash) without re-attesting:
+every judgment is carried verbatim. Its `schema_version: 1` payload carries
+`status` (`"migrated"` / `"unchanged"`), `manifest`, `block`, the three
+counts, and `migrated[]` (`item`, `index`, `file`, `records`, `members`,
+`judgments`, `old_content_hash`, `new_content_hash`), `skipped[]` (`reason`:
+`already_records`, `not_an_attestation`, `stream_attestation`)
+and `refused[]` (`reason`, `detail` naming the artifact), through the shared
+envelope; exit `3` when any citation was refused (an unreadable cited file or
+a planned write that would change what another citation reads included), the
+others still converted. A refused citation's files and pin are
+byte-identical. Field
+table, reasons and prerequisites:
+[`cli/signoff.md`](cli/signoff.md#migrating-classic-evidence-to-the-record-format---migrate-records-issue-5947).
+
 Field-level schema, path rules, examples and exit codes:
 [`cli/signoff.md`](cli/signoff.md#attesting-items-1-8-9-and-10---attest-issues-2844-4311).
 
@@ -4462,7 +4504,8 @@ usage error still exits `2`, and a PEX report with errored rows still reaches st
 and exits `4` if its stderr summary cannot be delivered (issue #10317).
 Progress written to stderr while a command runs is dropped the same way once
 its reader has gone, and the command finishes with the exit code a connected
-reader gets: the `klt lvs` and `klt extract` heartbeats, the `klt drc`
+reader gets: the `klt lvs`, `klt extract` and `klt pex --resistance-graph`
+heartbeats, the `klt drc`
 slow-rule and checkpoint lines, the batch backends' job lines and notices,
 `klt signoff --attest` item 9 progress, `klt artifact verify` progress and
 forwarded native KLayout diagnostics (issue #10414).
@@ -4614,6 +4657,7 @@ attest`'s stream checks.
   | `sim` | `engine_version_unreported` | An off-host (`remote`/`batch`) run under an `engine_version` pin produced a report carrying no `environment.engine_version`, and no unit names the runner's own pin refusal (issue #11029): the job failed before `klt sim` wrote a report — a runner preflight reject (exit `87`), such as a client/runner `klt` version skew — or a runner too old to know the field finished. The pin could not be checked, and that fails closed (exit `1`); the pin is not known to be unmet. `error.message` includes the first job failure in report order: the job's state, the exit code when the harness supplied one, and with a recovered runner envelope its message and `(runner_code: <code>)`. Under `--batch-set` it is the member's `error.code`. **Changed in #11029:** this case was reported as `engine_version_unmet` before; a caller matching that code for a missing version now sees this one. See [docs/cli/sim.md](cli/sim.md) "Pinning the simulator version". |
   | `sim` | `pdk_version_unmet` | The request's `models.pdk_version` pin is not satisfied by the installed PDK (`mismatch` or `unknown` identity), the PDK could not be resolved, or the pin was given with neither `models.pdk` nor `models.pdk_root`. Raised before any corner simulates on `local`/`local-parallel`; `remote`/`batch` reject the field with an uncoded request error (worker-side check tracked in #3462). See [docs/cli/sim.md](cli/sim.md) "Pinning the PDK revision". |
   | `sim` | `unsupported_analysis` | The request names a periodic analysis (`pss`, `pnoise`, `pac`) that `klt sim` does not implement. The *capability* is absent regardless of simulator build. Raised before any corner runs. See [docs/cli/sim.md](cli/sim.md) "Supported analyses". |
+  | `sim` | `model_option_excluded` | `options.fail_on_diagnostic` / `--fail-on-diagnostic` names this pre-flight diagnostic code and the check emitted it (issue #10314): the netlist instantiates a model the resolved PDK variant's own LVS option selection does not build (a gf180mcuD 2k poly resistor under `poly_res=1k`). Raised while the request is prepared — before any corner simulates or any batch job is submitted, on every backend and for `--dry-run` — and by `klt sim --check-models`. Additive `error.diagnostics[]` carries the warning records the report would otherwise hold (`variant`, `model`, `instances`, `option`, `selected`, `required`, variant-relative `evidence`). Without the selection the same records are top-level `diagnostics[]` warnings and the exit code is unchanged. Not retryable: change the netlist, the variant, or the selection. See [docs/cli/sim.md](cli/sim.md) "Models the variant's options exclude". |
   | `sim` | `batch_no_capacity` | `--backend batch`: 2am's fleet launcher refused the job for a Spot pool shortage or a temporary capacity limit. Exit `75` covers the shared vCPU budget (`BATCH_MAX_VCPU`) and profile-specific vCPU slices. The fleet instance cap has its own code below. Returned after any configured `batch.capacity_wait_s` budget is spent. See [docs/cli/sim.md](cli/sim.md) "Batch backend". |
   | `sim` | `batch_concurrency_cap` | `--backend batch`: 2am's fleet launcher refused the job because the shared fleet is at `BATCH_MAX_CONCURRENT_INSTANCES` (after any `batch.capacity_wait_s` budget was spent). Transient slot contention, distinct from a Spot shortage; retrying later is reasonable. See [docs/cli/sim.md](cli/sim.md) "Batch backend". |
   | `sim` | `batch_receipt_unwritable` | `--backend batch`, unsharded: the submit receipt (`batch-receipt.json`) could not be written to the artifacts directory before the launch, so the job was not launched and nothing was spent (issue #10567). Make the directory writable, with free space, and run again. See [docs/cli/sim.md](cli/sim.md#submit-receipt-and-client-termination-3065). |
@@ -5039,6 +5083,22 @@ roles from `provenance.input.content_hash` (the layout) and must not take
 part in layout-consistency comparisons; `klt signoff` verifies them per role
 (`citation.pex_inputs`). Pre-change envelopes omit them and stay readable.
 See [`cli/pex.md`](cli/pex.md).
+
+### `klt signoff` `citation.pex_layout_verified` (issue #11577)
+
+A `pex` citation that carries `pex_inputs` (issue #2875) also carries
+`pex_layout_verified`: the layout's own `true`/`false`/`null` verdict, which is
+`input_verified` before the schematic-side inputs were folded into it. The fold
+alone read "layout verified, schematic inputs unverifiable" exactly like
+"nothing was re-hashed", and a stale testbench exactly like a changed layout;
+this key tells them apart, and the `--format text` `input:` line reads it. This
+is an **additive** change to the signoff output, so no `schema_version`
+changes; the key is absent on a legacy `pex` envelope with no schematic-side
+digests and on every other kind. Disclosure only: `input_verified` folds as
+before, no grading rule reads the new key, and `--repin` still gates on
+`input_verified`. Under `klt signoff --check` a report committed before the key
+existed is not drift (the issue #10448 rule); a committed key is compared like
+any other field. See [`cli/signoff.md`](cli/signoff.md).
 
 ### `klt signoff` `citation.sim_closure` (issue #7860)
 

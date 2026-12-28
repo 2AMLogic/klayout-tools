@@ -1,0 +1,28 @@
+Chip assembly in stages, each separately falsifiable and returning its own
+result envelope (docs/design/chip-assembly.md). `check` validates an I/O
+library description against the LEF, Liberty and GDS of its source. See
+docs/cli/chip.md.
+
+positional arguments:
+  <stage> check validate a klt.io_library/1 description against its LEF, Liberty and GDS
+
+options:
+  -h, --help show this help message and exit
+
+--- klt chip check ---
+
+Load a klt.io_library/1 I/O library description: resolve its source, read
+every cell's LEF (size, site, pins, port geometry), the Liberty corner
+(drive_current) and the GDS (ESD sub-cells, rail joins through metal and
+vias), and verify every claim the description makes. Exit 3 when any claim
+fails. See docs/cli/chip.md.
+
+positional arguments:
+  DOCUMENT path to a klt.io_library/1 JSON file, or the name of a shipped I/O library description (gf180mcu_fd_io)
+
+options:
+  -h, --help show this help message and exit
+  --pdk PDK PDK variant to resolve (e.g. sky130A); overrides $PDK
+  --pdk-root PDK_ROOT explicit PDK install root; overrides $PDK_ROOT and the search order
+  -o, --output DIR also write the envelope to <DIR>/check.json (created if absent)
+  --format {text,json} output format (default: text)

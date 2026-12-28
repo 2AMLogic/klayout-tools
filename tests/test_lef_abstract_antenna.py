@@ -65,6 +65,7 @@ def test_gate_area_is_poly_over_diff_reached_through_a_via(tmp_path, monkeypatch
         "gds_layer",
         "geometry_source",
         "rects_um",
+        "polygons_um",
         "antenna",
         "obs_covering_layers",
     }

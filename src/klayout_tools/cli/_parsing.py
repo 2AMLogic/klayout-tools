@@ -433,7 +433,7 @@ def parse_declared_pins(
 
 def parse_resistance_graph_caps(
     args: argparse.Namespace,
-) -> dict[str, int] | None:
+) -> dict[str, float] | None:
     """The ``--resistance-graph-max-*`` flags of a parsed ``args`` as the
     ``{builder keyword: value}`` mapping ``run_extract``'s
     ``resistance_graph_caps`` parameter takes (issue #6964), or ``None`` when

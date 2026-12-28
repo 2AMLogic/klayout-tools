@@ -16,8 +16,13 @@ what that proof needs:
   asynchronous reset net (the gate's own, or one computed by logic) is left
   for the proof to show that the contract implies it: holding such a net
   active would constrain the ordinary inputs behind it. Without any
-  asynchronous reset, whether any register declares an initial value to
-  start from.
+  asynchronous reset, the declared initial values of the re-encoded
+  registers; without those either, a **synchronous reset** (issue #10270):
+  a primary input that, held active while every clock ticks, drives the
+  mapped gold registers to defined values whatever the initial state. The
+  planner cannot see one in the next-state logic, so
+  :mod:`klayout_tools.equiv_fsm_sync` lists the primary inputs that reach
+  those registers and asks the solver which of them does.
 - **Names.** Each net the proof addresses gets an alias net of its own
   (``klt_reset_0``), so a bit of a bus, an escaped identifier or a
   generate-block path never has to be spelled on a ``sat`` command line.
@@ -26,11 +31,13 @@ what that proof needs:
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 #: The paired module of the analysis.
 MODULE = "equiv_reset"
+#: The paired module's mapped gold registers, one net for the whole start.
+STATES = "klt_states"
 #: The decoder/encoder alone, added to the export for the faithfulness proof.
 MAP_MODULE = "klt_fsm_map"
 
@@ -65,13 +72,36 @@ class ProofPlan:
     """``{reset input as a reader knows it: active level}``."""
     reset_nets: dict[str, str]
     """The same inputs by the alias the proof holds active."""
-    state_nets: list[str]
-    """Alias of each re-encoded register's gold side."""
     faithful: list[tuple[str, str]]
     """``(re-encoded, gate register)`` alias pairs of :data:`MAP_MODULE`."""
     implied_nets: dict[str, str]
     """``{alias: active level}`` of every other asynchronous reset net, which
     the proof must show is active whenever :attr:`reset_nets` are."""
+    synchronous: bool = False
+    """The start is a synchronous reset, which the next-state logic does not
+    show: :func:`klayout_tools.equiv_fsm_sync.plan` completes the plan from
+    the same export, and its search finds the input to hold."""
+    candidates: list[tuple[str, str, str]] = field(default_factory=list)
+    """``(alias, active level, input as a reader knows it)`` of every primary
+    input a synchronous start tries: none before :attr:`synchronous` is
+    planned, and none once the input is found."""
+    clock_nets: dict[str, str] = field(default_factory=dict)
+    """``{alias: active edge level}`` of every primary input clocking a
+    flip-flop of the pair, which a synchronous start ticks."""
+    edges: int = 0
+    """The clock edges a synchronous reset is held through; ``0`` for an
+    asynchronous reset or declared initial values."""
+
+    @property
+    def start_step(self) -> int:
+        """The ``sat`` step the mapped registers are defined at: one cycle
+        under an asynchronous reset, the first under declared initial values,
+        and after :attr:`edges` clock edges of a synchronous one (two steps
+        each: ``clk2fflogic`` only clocks a toggling input)."""
+
+        if self.edges:
+            return 2 * self.edges
+        return 2 if self.reset_nets else 1
 
 
 #: Why there is no plan: ``("inconclusive", reason)``.
@@ -272,16 +302,21 @@ def _reset_contract(module: dict[str, Any]) -> dict[int, str] | str:
     return contract
 
 
-def _initialized(module: dict[str, Any]) -> bool:
-    return any(
-        {"0", "1"} & set(str(info.get("attributes", {}).get("init", "")))
-        for info in module["netnames"].values()
-    )
+def _declares_init(module: dict[str, Any], net: str) -> bool:
+    """Whether register ``net`` declares an initial value with a defined bit."""
+
+    info = module["netnames"].get(net, {})
+    return bool({"0", "1"} & set(str(info.get("attributes", {}).get("init", ""))))
 
 
-def _start(module: dict[str, Any]) -> tuple[dict[int, str], dict[int, str]] | str:
+def _start(
+    module: dict[str, Any], recoded: list[str]
+) -> tuple[dict[int, str], dict[int, str]] | str | None:
     """``(contract, resets)``: the reset inputs to hold and every asynchronous
-    reset net of the pair; or why no corresponding start can be established."""
+    reset net of the pair; ``None`` when the pair has no asynchronous reset
+    and no re-encoded register declares an initial value, so its start is a
+    synchronous reset to search for; or why no corresponding start can be
+    established."""
 
     resets = _reset_nets(module)
     if isinstance(resets, str):
@@ -289,20 +324,35 @@ def _start(module: dict[str, Any]) -> tuple[dict[int, str], dict[int, str]] | st
     contract = _reset_contract(module)
     if isinstance(contract, str):
         return contract
-    if resets and not contract:
-        return (
-            "no reset contract can be established: no asynchronous reset of the "
-            "gold design is a primary input (directly or inverted), and holding "
-            "an internal reset net active could exclude legal input values"
-        )
-    if not resets and not _initialized(module):
-        return (
-            "no corresponding start can be established: no flip-flop has an "
-            "asynchronous reset and no register declares an initial value (a "
-            "synchronous reset is folded into the next-state logic and cannot "
-            "be identified)"
-        )
-    return contract, resets
+    if resets:
+        if not contract:
+            return (
+                "no reset contract can be established: no asynchronous reset of the "
+                "gold design is a primary input (directly or inverted), and holding "
+                "an internal reset net active could exclude legal input values"
+            )
+        return contract, resets
+    if any(
+        _declares_init(module, f"{signal}_{side}")
+        for signal in recoded
+        for side in ("gold", "gate")
+    ):
+        return {}, {}
+    return None
+
+
+def _aliased(
+    module: dict[str, Any], prefix: str, nets: dict[int, str]
+) -> dict[str, str]:
+    """``{alias: level}`` for each of ``nets``, every one aliased as
+    ``<prefix>_<n>``."""
+
+    aliases: dict[str, str] = {}
+    for index, (bit, level) in enumerate(nets.items()):
+        alias = f"{prefix}_{index}"
+        module["netnames"][alias] = _netname([bit])
+        aliases[alias] = level
+    return aliases
 
 
 def plan_proof(
@@ -310,7 +360,9 @@ def plan_proof(
 ) -> ProofPlan | NoPlan:
     """The proof plan for the analysis export ``document``, which gains the
     alias nets and :data:`MAP_MODULE` the plan refers to; or why there is
-    none. ``encoders`` lists the encoders Yosys reported creating."""
+    none. ``encoders`` lists the encoders Yosys reported creating. A plan
+    with :attr:`ProofPlan.synchronous` set still needs
+    :func:`klayout_tools.equiv_fsm_sync.plan`."""
 
     module = document["modules"][MODULE]
     recoded = [
@@ -334,32 +386,30 @@ def plan_proof(
             "the pairing re-encodes a state register it does not compare with "
             "the gold's"
         )
-    start = _start(module)
+    start = _start(module, recoded)
     if isinstance(start, str):
         return "inconclusive", start
-    contract, resets = start
     isolated = _map_module(module, recoded)
     if isolated is None:
         return "inconclusive", (
             "the re-encoded state cannot be isolated from the rest of the design"
         )
-    named: dict[str, str] = {}
-    reset_nets: dict[str, str] = {}
-    for index, (bit, level) in enumerate(contract.items()):
-        alias = f"klt_reset_{index}"
-        module["netnames"][alias] = _netname([bit])
-        reset_nets[alias] = level
-        named[_net_name(module, bit)] = level
-    others = [item for item in resets.items() if item not in contract.items()]
-    implied: dict[str, str] = {}
-    for index, (bit, level) in enumerate(others):
-        alias = f"klt_implied_{index}"
-        module["netnames"][alias] = _netname([bit])
-        implied[alias] = level
-    state_nets = [f"klt_state_{index}" for index in range(len(recoded))]
-    for alias, signal in zip(state_nets, recoded, strict=True):
-        module["netnames"][alias] = _netname(
-            list(module["netnames"][f"{signal}_gold"]["bits"])
-        )
+    module["netnames"][STATES] = _netname(
+        [
+            bit
+            for signal in recoded
+            for bit in _int_bits(module["netnames"][f"{signal}_gold"]["bits"])
+        ]
+    )
     document["modules"][MAP_MODULE] = isolated[0]
-    return ProofPlan(recoded, named, reset_nets, state_nets, isolated[1], implied)
+    if start is None:
+        return ProofPlan(recoded, {}, {}, isolated[1], {}, synchronous=True)
+    contract, resets = start
+    others = [item for item in resets.items() if item not in contract.items()]
+    return ProofPlan(
+        recoded,
+        {_net_name(module, bit): level for bit, level in contract.items()},
+        _aliased(module, "klt_reset", contract),
+        isolated[1],
+        _aliased(module, "klt_implied", dict(others)),
+    )
