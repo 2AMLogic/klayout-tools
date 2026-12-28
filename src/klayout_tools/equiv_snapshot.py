@@ -39,14 +39,14 @@ class InputSnapshot:
         files = list(dict.fromkeys(os.path.abspath(path) for path in paths))
         for path in files:
             require_literal_path(
-                path, "equivalence input", EquivError, escape_patterns=True
+                path, "equivalence input", EquivError, allow_patterns=True
             )
         try:
             created = tempfile.mkdtemp(prefix="klt-equiv-inputs-", dir=parent)
             self.root = os.path.realpath(created)
             weakref.finalize(self, shutil.rmtree, self.root, True)
             require_literal_path(
-                self.root, "input snapshot directory", EquivError, escape_patterns=True
+                self.root, "input snapshot directory", EquivError, allow_patterns=True
             )
             copies = self._copy_files(files)
             directories = {parent for path in copies for parent in Path(path).parents}

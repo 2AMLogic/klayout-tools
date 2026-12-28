@@ -349,10 +349,10 @@ def _plan_in(
     return elapsed, revision
 
 
-#: The directory part of the source path inside a Yosys-generated name
-#: (``$xor$/work/gate.v:6$2``). The trailing ``:line$`` keeps a string
-#: constant that merely looks like a path out of it.
-_RTLIL_DIR_RE = re.compile(r'(?<=\$)/(?:[^\s/$"]*/)*(?=[^\s/$"]*:\d+\$)')
+#: Strip directories up to the first basename with a Yosys location suffix
+#: (e.g. ``$add$/work$20dir/top.v:6$2``). A dollar within the path can
+#: be literal or encode a byte such as a space ($20) or a tab ($09).
+_RTLIL_DIR_RE = re.compile(r'(?<=\$)/(?:[^\s/"]*/)*?(?=[^\s/"]*:\d+\$)')
 # Flatten preserves the original module and cell locations on $scopeinfo cells.
 _RTLIL_LOCATION_RE = re.compile(r"\s*attribute \\(?:src|module_src|cell_src) ")
 

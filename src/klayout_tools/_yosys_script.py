@@ -54,13 +54,13 @@ def yosys_path_token(path: object) -> str:
     return f'"{text}"' if yosys_path_needs_quoting(text) else text
 
 
-def literal_path_problem(path: str, *, escape_patterns: bool = False) -> str | None:
+def literal_path_problem(path: str, *, allow_patterns: bool = False) -> str | None:
     """Describe a path that cannot be written and read literally in Yosys.
 
-    Unless the reader escapes patterns, reject them regardless of which
-    files currently exist. Yosys expands patterns when it opens the file.
+    A writer takes a literal path. A frontend reader expands patterns, so
+    only allow pattern characters for reads that escape them.
     """
-    unsafe_re = _SCRIPT_UNSAFE_RE if escape_patterns else _UNESCAPED_UNSAFE_RE
+    unsafe_re = _SCRIPT_UNSAFE_RE if allow_patterns else _UNESCAPED_UNSAFE_RE
     if unsafe := unsafe_re.search(path):
         return _UNSAFE_NAMES[unsafe.group()]
     try:
@@ -71,10 +71,10 @@ def literal_path_problem(path: str, *, escape_patterns: bool = False) -> str | N
 
 
 def require_literal_path(
-    path: str, field: str, error_cls: type[Exception], *, escape_patterns: bool = False
+    path: str, field: str, error_cls: type[Exception], *, allow_patterns: bool = False
 ) -> None:
     """Raise ``error_cls`` if the engine cannot open ``path`` literally."""
-    if problem := literal_path_problem(path, escape_patterns=escape_patterns):
+    if problem := literal_path_problem(path, allow_patterns=allow_patterns):
         raise error_cls(
             f"{field} '{path}' contains {problem}, which a Yosys script "
             "cannot pass as a literal file name; rename the file or directory"

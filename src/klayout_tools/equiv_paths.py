@@ -51,7 +51,7 @@ def validate_engine_paths(
                         else path
                     )
                     require_literal_path(
-                        selected, named, EquivError, escape_patterns=True
+                        selected, named, EquivError, allow_patterns=True
                     )
 
 

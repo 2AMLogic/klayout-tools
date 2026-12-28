@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -253,6 +254,28 @@ def test_cheap_check_compares_the_map_digest(tmp_path, gate):
     assert [c["field"] for c in drifted["checks"] if not c["match"]] == [
         "provenance.input.aux_content_hash"
     ]
+
+
+def test_mapped_check_in_a_bracketed_scratch_directory(
+    tmp_path, gate, monkeypatch, capsys
+):
+    request = gate(_RING_RTL)
+    report = run_equiv(request)
+    report_path = _write_request(tmp_path / "report.json", report)
+    scratch = tmp_path / "worker[1]"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+
+    assert main(["equiv", request, "--check", report_path, "--format", "json"]) == 0
+    checked = json.loads(capsys.readouterr().out)
+    assert checked["status"] == "match"
+    digest = report["provenance"]["input"]["elaboration_hash"]
+    assert checked["checks"][-1] == {
+        "field": "provenance.input.elaboration_hash",
+        "expected": digest,
+        "actual": digest,
+        "match": True,
+    }
 
 
 def test_cheap_check_refuses_an_unsafe_path_before_elaboration(

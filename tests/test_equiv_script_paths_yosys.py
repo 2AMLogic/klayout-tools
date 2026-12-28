@@ -446,13 +446,22 @@ def test_stage2_names_the_map_for_the_run_directory(tmp_path):
 
 
 @needs_yosys
-def test_an_opaque_cut_in_a_quoted_directory(tmp_path):
-    (tmp_path / "cut dir").mkdir()
-    request = _parameterized_request(
-        tmp_path / "cut dir", "", "#(.W(4), .MODE(0), .INIT(5))"
-    )
+@pytest.mark.parametrize("directory", ["cut dir", "cut\tdir"])
+def test_an_opaque_cut_in_a_quoted_directory(tmp_path, directory):
+    cut_dir = tmp_path / directory
+    cut_dir.mkdir()
+    request = _parameterized_request(cut_dir, "", "#(.W(4), .MODE(0), .INIT(5))")
+    # The surviving adder has a generated RTLIL name containing the source path.
+    for source in (cut_dir / "gold.v", cut_dir / "gate.v"):
+        _write(source, source.read_text().replace("r <= d;", "r <= d + 4'd3;"))
 
     report = run_equiv(request, resume=True)
 
     assert report["status"] == "equivalent", report["diagnostics"]
     assert run_equiv(request, resume=True)["resume"]["resumed_stage"] == 1
+
+    gate = cut_dir / "gate.v"
+    _write(gate, gate.read_text().replace("d + 4'd3", "d + 4'd2"))
+    edited = run_equiv(request, resume=True)
+    assert edited["resume"]["resumed_stage"] == 0
+    assert edited["status"] == "counterexample"

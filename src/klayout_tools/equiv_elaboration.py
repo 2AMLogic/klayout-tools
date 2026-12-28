@@ -194,7 +194,10 @@ def check_elaboration(
         try:
             yosys = _resolve_yosys_binary(request_doc, request_dir)
             with TemporaryDirectory(prefix="klt-equiv-check-") as directory:
-                require_literal_path(directory, "elaboration directory", EquivError)
+                # Yosys writes the RTLIL here. Only Python reads it back.
+                require_literal_path(
+                    directory, "elaboration directory", EquivError, allow_patterns=True
+                )
                 inputs = ProofInputs.capture(gold, gate, scratch_dir=directory)
                 _, digest = elaborate_pair(
                     inputs.gold,
