@@ -1,6 +1,6 @@
 """Local-window enclosure-band severing: geometry equivalence (#6493).
 
-``_sever_terminal_enclosure_bands`` severs each recognised resistor body's
+``sever_terminal_enclosure_bands`` severs each recognised resistor body's
 terminal-enclosure band against only the conductor near that body's ring,
 instead of a full-layer subtraction and sizing per component. These tests
 gate that optimisation against the pre-#6493 full-layer loop (verbatim as
@@ -19,7 +19,7 @@ from dataclasses import dataclass
 
 import klayout.db as kdb
 
-from klayout_tools.extract_passive_regions import _sever_terminal_enclosure_bands
+from klayout_tools.extract_passive_regions import sever_terminal_enclosure_bands
 
 _DBU_UM = 0.001
 _HALO_UM = 0.22  # SB.10 / poly2.enclosing.sab.1, 220 nm
@@ -53,7 +53,7 @@ def _poly_um(points: list[tuple[float, float]]) -> kdb.Polygon:
 
 @dataclass(frozen=True)
 class _EncSpec:
-    """The one ``ResistorDevice`` field ``_sever_terminal_enclosure_bands`` reads."""
+    """The one ``ResistorDevice`` field ``sever_terminal_enclosure_bands`` reads."""
 
     terminal_enclosure_um: float
 
@@ -130,7 +130,7 @@ def _same_geometry(a: kdb.Region, b: kdb.Region) -> bool:
 
 def _assert_matches_reference(specs_bodies, conductor) -> None:
     reference = _severed_by(_reference_sever, specs_bodies, conductor)
-    optimized = _severed_by(_sever_terminal_enclosure_bands, specs_bodies, conductor)
+    optimized = _severed_by(sever_terminal_enclosure_bands, specs_bodies, conductor)
     assert _same_geometry(optimized, reference)
 
 
@@ -216,7 +216,7 @@ def test_conductor_just_outside_the_ring_influences_the_cut() -> None:
     specs = [(_EncSpec(_HALO_UM), kdb.Region(body), _POLY2)]
     severed = _halo_only_conductor(body) - kdb.Region(strip).sized(_HALO_DBU)
     expected = conductor - severed
-    remaining = _severed_by(_sever_terminal_enclosure_bands, specs, conductor)
+    remaining = _severed_by(sever_terminal_enclosure_bands, specs, conductor)
     assert _same_geometry(remaining, expected) and not severed.is_empty()
     # The deliberately undersized window (ring.sized(40nm) excludes the
     # strip) fails this boundary regression -- the harness is not vacuous.
@@ -255,7 +255,7 @@ def test_severing_matches_reference_on_45_degree_conductor() -> None:
     conductor = (conductor.merged() - bodies).merged()
     specs = [(_EncSpec(_HALO_UM), bodies.merged(), _POLY2)]
     reference = _severed_by(_reference_sever, specs, conductor)
-    remaining = _severed_by(_sever_terminal_enclosure_bands, specs, conductor)
+    remaining = _severed_by(sever_terminal_enclosure_bands, specs, conductor)
     assert _same_geometry(remaining, reference)
     # Connectivity semantics: the reference keeps 3 conductor components;
     # the clipping-window variant merged a band patch into a neighbour (2).
@@ -269,7 +269,7 @@ def test_absent_band_is_untouched_and_a_floating_band_is_fully_severed() -> None
     body = _box_um(*_BODY)
     specs = [(_EncSpec(_HALO_UM), kdb.Region(body), _POLY2)]
     far = kdb.Region(_box_um(20.0, 20.0, 26.0, 21.0))
-    untouched = _severed_by(_sever_terminal_enclosure_bands, specs, far)
+    untouched = _severed_by(sever_terminal_enclosure_bands, specs, far)
     assert _same_geometry(untouched, far)
     floating = _halo_only_conductor(body)
-    assert _severed_by(_sever_terminal_enclosure_bands, specs, floating).is_empty()
+    assert _severed_by(sever_terminal_enclosure_bands, specs, floating).is_empty()

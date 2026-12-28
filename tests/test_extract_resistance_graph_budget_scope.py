@@ -22,7 +22,9 @@ from klayout_tools import (
     extract_graph_mesh,
     extract_graph_mos,
     extract_graph_ports,
+    extract_graph_terminals,
     extract_resistance_network,
+    extract_resistance_split,
 )
 from klayout_tools.cli import main
 from test_extract_pin_split import AIN, PAD, _nmos, _Run
@@ -234,8 +236,33 @@ def _declared_electrodes():
     )
 
 
+def _resistor_heads():
+    net = SimpleNamespace(each_terminal=lambda: iter([object()]))
+    return extract_graph_terminals.resistor_heads(
+        None, net, 0.001, {("r", 0, 0): None}, frozenset()
+    )
+
+
+def _resistor_cut_owners():
+    head = SimpleNamespace(has_end_term=True)
+    return extract_graph_terminals.resistor_ends([head], [object()], {}, 0.001)
+
+
+def _resistor_end_ports():
+    head = SimpleNamespace(has_end_term=False, faces=(), role="poly")
+    return extract_graph_terminals.resistor_ends([head], [], {}, 0.001)
+
+
 @pytest.mark.parametrize(
-    "work", [_junction_sizes, _in_plane_resistances, _declared_electrodes]
+    "work",
+    [
+        _junction_sizes,
+        _in_plane_resistances,
+        _declared_electrodes,
+        _resistor_heads,
+        _resistor_cut_owners,
+        _resistor_end_ports,
+    ],
 )
 def test_mesh_and_declared_port_loops_stop_at_the_deadline(clock, work):
     with _time_budget.time_budget(10):
@@ -244,3 +271,38 @@ def test_mesh_and_declared_port_loops_stop_at_the_deadline(clock, work):
             result = work()
             list(result)
         clock.now = 0.0  # So that the raise above is the work's own.
+
+
+@pytest.mark.parametrize("slow_step", ["solve", "split"])
+def test_terminal_pair_loops_stop_at_the_deadline(clock, slow_step):
+    """Both the per-terminal solves and the per-pair sheet/cut split."""
+    done = []
+
+    def step(name, result):
+        done.append(name)
+        clock.now += 11.0 if name == slow_step else 0.0
+        return result
+
+    names = ["a", "b", "c"]
+    factored = SimpleNamespace(
+        transfer=lambda source, targets: step("solve", [0.0] * len(targets))
+    )
+    cuts = SimpleNamespace(
+        edges=(),
+        drops=lambda volts: [],
+        split=lambda total, a, b: step("split", (total, 0.0)),
+    )
+
+    with pytest.raises(_time_budget.TimeBudgetExceeded):
+        with _time_budget.time_budget(10):
+            extract_resistance_split.component_pairs(
+                names,
+                {name: name for name in names},
+                factored,
+                cuts,
+                {name: i for i, name in enumerate(names)},
+                [[None] * 3 for _ in names],
+                [[None] * 3 for _ in names],
+            )
+
+    assert done.count(slow_step) == 1

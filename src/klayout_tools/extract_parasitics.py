@@ -591,16 +591,13 @@ def _measure_ground_roles(
     parasitics_top_cell_only: bool,
     *,
     resistance_ports: Sequence[ResistancePort],
+    resistor_bodies: Mapping[str, kdb.Region] | None,
 ) -> tuple[_GroundMeasurements, ResistanceGraphCollector, dict[str, kdb.Region]]:
     """Pass 1 over ``nets``, in order: each net's non-metal ground R/C
     (unaffected by coupling) plus, per net, each metal level's raw region/
     area/perimeter -- cached for the coupling pass and for the final
-    (possibly-reduced) ground C -- and the per-net geometry the opt-in
-    resistance graph is built from. Returns the measurements along with the
-    :class:`ResistanceGraphCollector` that holds the graph inputs, for
-    :func:`_build_ground_entries` to attach per net, and the per-role drawn
-    regions (:func:`_role_drawn_regions`) the non-adjacent-overlap
-    diagnostic reads back as its shields (issue #10570).
+    (possibly-reduced) ground C. Return measurements, graph inputs and
+    the drawn regions used as shields for non-adjacent overlaps (#10570).
 
     With ``parasitics_top_cell_only`` off, the instance masks stay empty /
     ``None`` and no extra ``Region`` work runs at all -- byte-identical to
@@ -625,6 +622,7 @@ def _measure_ground_roles(
         extraction_deck=deck,
         caps=resistance_graph_caps,
         ports=resistance_ports,
+        resistor_bodies=resistor_bodies,
         drawn=drawn,
         pin_labels=pin_labels,
     )
@@ -700,6 +698,7 @@ def _compute_parasitics(
     pin_labels: PinLabelScope | None = None,
     *,
     resistance_ports: Sequence[ResistancePort] = (),
+    resistor_bodies: Mapping[str, kdb.Region] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     """Compute one first-order lumped ``(R, C)`` per net, plus net-to-net
     vertical-overlap coupling capacitance, from the extracted per-net/
@@ -947,6 +946,7 @@ def _compute_parasitics(
         resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
         resistance_graph_caps=resistance_graph_caps,
         resistance_ports=resistance_ports,
+        resistor_bodies=resistor_bodies,
         pin_labels=pin_labels,
         parasitics_top_cell_only=parasitics_top_cell_only,
     )

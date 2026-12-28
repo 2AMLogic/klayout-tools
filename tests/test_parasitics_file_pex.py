@@ -296,7 +296,14 @@ def test_file_backed_merged_report_uses_written_node_names(
     card = next(
         line for line in text.splitlines() if line.startswith("X" + device["name"])
     )
-    assert set(device["nets"].values()) <= set(card.split())
+    # Each mapped terminal reads its own leg node (issue #11528); folded
+    # back to its hub, the card names the device's nets as the report does.
+    legs = {
+        leg["node"]: row["hub"]
+        for row in report["net_correspondence"]["series_resistance"]
+        for leg in row["legs"]
+    }
+    assert set(device["nets"].values()) <= {legs.get(t, t) for t in card.split()}
 
 
 def test_file_backed_merged_route_attaches_selected_sidewall_coupling(
@@ -313,7 +320,10 @@ def test_file_backed_merged_route_attaches_selected_sidewall_coupling(
     assert extraction["lateral_coupling"] == "computed"
     assert extraction["coefficient_file"]["name"] == "coeff.json"
     cards = (tmp_path / "out.spice").read_text().splitlines()
-    assert "CD_S_plcc D__kltph S__kltph 2.4e-17" in cards
+    # Each net's terminals sit on star legs, so the hub is the net itself
+    # (issue #11528) and the coupling capacitor lands between the two nets.
+    assert "CD_S_plcc D S 2.4e-17" in cards
+    assert "X$1 S__kltt0" in " ".join(cards)
 
 
 # --------------------------------------------------------------------------- #

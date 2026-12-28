@@ -43,7 +43,7 @@ from helpers.equiv_pdk_fixtures import (
     write_request,
 )
 from helpers.pdk_install_fixtures import isolate_pdk_search_space
-from klayout_tools._digest import content_hash
+from klayout_tools._digest import content_hash, sha256_file
 from klayout_tools._provenance import combined_content_hash
 from klayout_tools.equiv import EquivError, check_equiv_report, run_equiv
 
@@ -210,6 +210,20 @@ def test_selector_supplies_the_liberty_on_both_sides(
             [str(tmp_path / "gold.v"), str(tmp_path / "gate.v")]
         ),
         "role": "source",
+        "source_hashes": {
+            "gold": [
+                {
+                    "path": str(tmp_path / "gold.v"),
+                    "sha256": sha256_file(str(tmp_path / "gold.v")),
+                }
+            ],
+            "gate": [
+                {
+                    "path": str(tmp_path / "gate.v"),
+                    "sha256": sha256_file(str(tmp_path / "gate.v")),
+                }
+            ],
+        },
         "aux_content_hash": combined_content_hash([liberty, liberty]),
     }
     # `install`/`store_layout` (issue #8007) ride along as `find_pdk` reports

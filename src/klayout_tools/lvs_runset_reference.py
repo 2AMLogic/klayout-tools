@@ -389,8 +389,8 @@ def tolerant_spice_reader(
     Read model-last terminals as nets, including numeric substrates, and
     recover valued poly substrates from CDL SUB. Use generic classes for
     unsupported RF inductors, varactors and three-terminal clamps (#9814).
-    CMOS5L names MOS cards by their RF class (#11169). For the census,
-    card_names keeps the element letter (#11168), mos_modes the RF modes."""
+    IHP MOS cards use their runset's class (#11169, #11213). For the census,
+    card_names keeps the element letter (#11168) and mos_modes the RF mode."""
     import klayout.db as kdb
 
     from .lvs_runset_sg13g2_cards import stand_in_card, with_card_names, with_esd_clamps

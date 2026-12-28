@@ -94,12 +94,14 @@ LEF importer does not expose:
 - **Each routing layer's own `WIDTH`.** The synthesized-pin-geometry
   fallback (see "Pins" below) uses it when a pin has no drawn geometry and
   no declared `width_um`/`height_um`.
-- **Each routing layer's plain `SPACING`, and the layers' declaration
-  order.** Issue #10902's `coarse`-mode pin-access openings grow a
-  lower-layer pin's `PORT` by the higher layer's `WIDTH + SPACING`, and
-  read "above" in the order the tech LEF declares its `LAYER` blocks (bottom
-  to top) — the same convention `klt place-and-route`'s route layer ranges
-  use. See "Pin access through the obstruction" below.
+- **Each routing layer's `SPACING`, and the layers' declaration order.**
+  Issue #10902's `coarse`-mode pin-access openings grow a lower-layer pin's
+  `PORT` by the higher layer's `WIDTH + SPACING`, and read "above" in the
+  order the tech LEF declares its `LAYER` blocks (bottom to top) — the same
+  convention `klt place-and-route`'s route layer ranges use. The spacing is
+  the plain `SPACING <v> ;` statement or, where a layer has none, the
+  zero-width row of its `SPACINGTABLE` (see "Pin access through the
+  obstruction" below).
 
 An unresolvable PDK, tech LEF, or KLayout layer-map file is a clear
 application error (exit `1`), matching `klt place-and-route`'s own posture.
@@ -300,14 +302,26 @@ only) and a per-pin report (both modes).
   taken over the grown shapes. On any other grid, a layer with no pin below
   it is exactly what it was. `detailed` geometry is unchanged.
 
+Where the spacing comes from (issue #10970): the layer's plain
+`SPACING <v> ;` statement first. A layer that has none — sky130's `li1`
+and `met1`–`met5` carry it only as a comment, IHP sg13g2's `Metal1`–`Metal5`
+omit it — is sized from the first spacing of the zero-width row
+(`WIDTH 0 <v>`) of its `SPACINGTABLE PARALLELRUNLENGTH` table: the rule for
+the narrowest wire at the shortest parallel-run-length column. sky130's
+`met1` (`WIDTH 0.14 ;`, `WIDTH 0 0.14`) therefore grows each side by
+0.28 um. Only that row is read: a table whose first row has a nonzero
+width, an `INFLUENCE` or `TWOWIDTHS` table, and the `RANGE`/`ADJACENTCUTS`/
+`BY` forms state no single spacing here, and the layer stays closed.
+
 Two limits of the window rule are reported rather than guessed around:
 
-- A layer above some pin whose `LAYER` block lacks a plain
-  `WIDTH <v> ;` or `SPACING <v> ;` statement — only a `SPACINGTABLE` (IHP
-  sg13g2's `Metal1`–`Metal5`), a `RANGE`/`ADJACENTCUTS`/`BY` form, or
-  nothing — or whose width or spacing is nonpositive, is
+- A layer above some pin whose `LAYER` block states no usable width or
+  spacing — no `WIDTH <v> ;`, and neither a plain `SPACING <v> ;` nor a
+  `SPACINGTABLE PARALLELRUNLENGTH` table with a zero-width row (only a
+  `RANGE`/`ADJACENTCUTS`/`BY` form, an `INFLUENCE` or `TWOWIDTHS` table, or
+  nothing) — or whose width or spacing is nonpositive, is
   left **closed** and named once in `warnings[]`:
-  `coarse obs: layer 'Metal2' has no usable WIDTH + SPACING -- left closed
+  `coarse obs: layer 'met2' has no usable WIDTH + SPACING -- left closed
   over lower-layer pins (no pin-access opening)`.
 - A topmost layer with no usable `DIRECTION` gets its windows without a
   slot. Pins whose windows remain enclosed receive the warning below.

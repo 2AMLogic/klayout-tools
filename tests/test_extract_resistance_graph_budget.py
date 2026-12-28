@@ -133,6 +133,10 @@ def test_net_over_budget_falls_back_and_the_other_net_is_solved(
     report, err = _cli(capsys, layout_path, FLAG, "10")
 
     nets = _nets(report)
+    # A skipped net reports the same keys as a solved one.
+    assert set(nets["BIG"]["resistance_graph"]) == set(
+        unbudgeted["BIG"]["resistance_graph"]
+    )
     _assert_skipped(nets["BIG"], 10.0)
     assert nets["SMALL"] == unbudgeted["SMALL"]
     assert err == ""
