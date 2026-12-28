@@ -513,7 +513,7 @@ Every field name is the flag's own `dest`, so the mapping is one-for-one:
 | `resistance_graph_r_cut` | number | `--resistance-graph-r-cut` (issue #2983); finite, `>= 0`, requires `resistance_graph` |
 | `resistance_graph_max_terminals` / `resistance_graph_max_cells` / `resistance_graph_max_nodes` / `resistance_graph_max_edges` | integer | `--resistance-graph-max-terminals` / `--resistance-graph-max-cells` / `--resistance-graph-max-nodes` / `--resistance-graph-max-edges` (issue #6964): positive, requires `resistance_graph`; a non-integer, including `2.5` or `true`, is rejected |
 | `resistance_graph_max_net_seconds` | number | `--resistance-graph-max-net-seconds` (issue #11175): positive and finite, fractions allowed, requires `resistance_graph` |
-| `resistance_ports` | array\<object\|string\> | repeatable `--resistance-port` (issue #10675): each entry is `{"name", "net", "layer", "box" or "edge"}` or the flag's own spec string; requires `resistance_graph`. See "Declared measurement ports" |
+| `resistance_ports` | array\<object\|string\> | repeatable `--resistance-port` (issue #10675): each entry is `{"name", "net", "layer", "box" or "edge"}`, or `{"name", "net", "terminals"}` (issue #10676), or the flag's own spec string; requires `resistance_graph`. See "Declared measurement ports" |
 | `resistance_subcircuit` | string | `--resistance-subcircuit` (issue #10677): where the declared ports' resistor network is written as a standalone SPICE deck; relative paths resolve against the document's directory. Requires `resistance_ports`. See "Declared-port resistor network export" |
 | `distributed_rc` | bool | `--distributed-rc` |
 | `substrate_tie_ohms` | number | `--substrate-tie-ohms` (issue #3089) |
@@ -1671,6 +1671,22 @@ default heartbeat-only mode and `--no-progress` emit nothing new, and stdout
 is untouched. The planar and FinFET (`asap7`) extractors share the stage, and
 so does `klt lvs`'s inline extraction (it runs `klt extract`'s extractor under
 its own `extract_layout` stage).
+
+**A held lock no longer silences the heartbeat** (issue #11647). The thread
+that writes the heartbeat needs the interpreter lock too, so for a native
+call that holds it the heartbeat used to stop with everything else — for
+50 minutes at a stretch inside `device_extraction` on the 1.6 M-instance
+block #11647 reports, where no stage note announced it. When stderr is a
+descriptor (a terminal, a file, a pipe — the case of every `klt` process),
+the timer also forks a small child process that writes the same
+`<stage> still running (…s in stage, …s total)` line once nothing has been
+reported for the open stage for 90 s (three intervals), and then once per
+interval until something is, so the stage is named throughout. A stage the
+thread reports stays the thread's alone. Stage changes proceed while the
+child is idle. If a heartbeat write is already in flight when a stage
+closes, that write ends before the stage's `finished` line.
+An in-memory stream (a library caller's own object) has no descriptor and
+keeps the thread alone.
 
 **Abstract-cell sub-stages and the wiring count** (issue #10075). A
 `--abstract-cells` run on a 470k-instance flat block spent 91 minutes inside
@@ -11072,10 +11088,14 @@ With `box=0:0:1:1` and `box=9:0:10:1` in place of the two edges, the result is
 | `layer` | The conductor role, spelled as in `by_layer[].layer`: `poly`, `diffusion`, or `metal<i>`. `i` counts from 0 at the deck's lowest metal, so GF180 Metal1 is `metal0`. |
 | `box` | `x0:y0:x1:y1` in micrometres, in the top cell's frame, with `x1 > x0` and `y1 > y0`. It is rounded to the database grid. A coordinate beyond the grid's signed 32-bit range (about ±2.1 m at 1 nm) is an error (exit 1). |
 | `edge` | `left`, `right`, `bottom` or `top`, in place of `box`. |
+| `terminals` | `<device>.<terminal>` selections joined by `+`, in place of `layer`, `box` and `edge` (issue #10676): ties same-net MOS source or drain terminals into one port through their own contacts. See "Tie device terminals into one port" below. |
 
 A request document carries the same ports as a `resistance_ports` array, with
 `box` as four numbers:
 `{"name": "west", "net": "VDD", "layer": "metal0", "box": [0, 0, 1, 1]}`.
+
+Exactly one of `box`, `edge` and `terminals` is given. `layer` belongs to the
+first two; `terminals` reaches the net through the devices' own contacts.
 
 **What a port covers.**
 
@@ -11140,6 +11160,117 @@ mesh gives 2.38. Where the conductor changes width with no port or contact at
 the junction the mesh is not graded (issue #10694), and the error is larger:
 full-width ports at the far ends of a 10 × 10 µm square that opens into a
 10 × 1 µm wire give 15.6 squares, where a 0.125 µm mesh gives 11.6.
+
+**Tie device terminals into one port** (issue #10676). A rail that feeds a
+row of fingers has one terminal per device, and more of them than a small
+`--resistance-graph-max-terminals` admits. A box over the row is not the
+answer: it ties every same-net metal inside it, cannot pick by device, and
+stops at the metal, so the contact cuts are left out. `terminals=` names the
+device terminals to tie instead of a place, in place of `layer`, `box` and
+`edge`: `name=row,net=RAIL,terminals=$1.S+$2.S` holds the source of `$1` and
+the source of `$2` at one potential, each through its own contacted diffusion
+and contact cut. Nothing else is tied, so the measurement reads the parallel
+combination of the selected contacts. Quote the flag in a shell: `$1` is
+otherwise a variable.
+
+The names come from the report. `parasitics.nets[].terminals[]` lists every
+card on the net as a `device` and `terminal` pair, and `device` is that
+card's `devices[].name`. A row on shared active mixes `S` and `D`, so name
+each terminal rather than a kind. This draws two GF180 NMOS whose source pads
+reach a Metal2 rail through one Via1 each, and reads the rail's terminals:
+
+```bash
+klt draw --cell-name ROW -o row.gds --params '{
+  "shapes": [
+    {"layer": [22, 0], "rect_um": [0, 0, 1.4, 1.0]}, {"layer": [32, 0], "rect_um": [-0.2, -0.2, 1.6, 1.2]},
+    {"layer": [30, 0], "rect_um": [0.56, -0.3, 0.84, 1.7]}, {"layer": [30, 0], "rect_um": [0.4, 1.35, 1.0, 1.95]},
+    {"layer": [33, 0], "rect_um": [0.13, 0.39, 0.35, 0.61]}, {"layer": [34, 0], "rect_um": [0.03, 0.29, 0.45, 0.71]},
+    {"layer": [33, 0], "rect_um": [1.05, 0.39, 1.27, 0.61]}, {"layer": [34, 0], "rect_um": [0.95, 0.29, 1.37, 0.71]},
+    {"layer": [33, 0], "rect_um": [0.59, 1.54, 0.81, 1.76]}, {"layer": [34, 0], "rect_um": [0.49, 1.44, 0.91, 1.86]},
+    {"layer": [35, 0], "rect_um": [0.14, 0.4, 0.34, 0.6]},
+    {"layer": [22, 0], "rect_um": [3, 0, 4.4, 1.0]}, {"layer": [32, 0], "rect_um": [2.8, -0.2, 4.6, 1.2]},
+    {"layer": [30, 0], "rect_um": [3.56, -0.3, 3.84, 1.7]}, {"layer": [30, 0], "rect_um": [3.4, 1.35, 4.0, 1.95]},
+    {"layer": [33, 0], "rect_um": [3.13, 0.39, 3.35, 0.61]}, {"layer": [34, 0], "rect_um": [3.03, 0.29, 3.45, 0.71]},
+    {"layer": [33, 0], "rect_um": [4.05, 0.39, 4.27, 0.61]}, {"layer": [34, 0], "rect_um": [3.95, 0.29, 4.37, 0.71]},
+    {"layer": [33, 0], "rect_um": [3.59, 1.54, 3.81, 1.76]}, {"layer": [34, 0], "rect_um": [3.49, 1.44, 3.91, 1.86]},
+    {"layer": [35, 0], "rect_um": [3.14, 0.4, 3.34, 0.6]},
+    {"layer": [36, 0], "rect_um": [-1, 0.3, 5, 0.7]}
+  ],
+  "labels": [
+    {"layer": [36, 10], "text": "RAIL", "at_um": [0, 0.5]},
+    {"layer": [34, 10], "text": "D1", "at_um": [1.16, 0.5]}, {"layer": [34, 10], "text": "G1", "at_um": [0.7, 1.65]},
+    {"layer": [34, 10], "text": "D2", "at_um": [4.16, 0.5]}, {"layer": [34, 10], "text": "G2", "at_um": [3.7, 1.65]}
+  ]}'
+klt extract row.gds --deck gf180mcu --top ROW --parasitics --resistance-graph --format json \
+  | jq '.parasitics.nets[] | select(.net == "RAIL") | .terminals | map({device, terminal})'
+```
+
+```json
+[
+  {"device": "$1", "terminal": "S"},
+  {"device": "$2", "terminal": "S"}
+]
+```
+
+Both sources are on the rail, so the row ties `$1.S` and `$2.S`. Measured
+from the rail's west edge:
+
+```bash
+klt extract row.gds --deck gf180mcu --top ROW --parasitics --resistance-graph \
+  --resistance-port name=rail,net=RAIL,layer=metal1,edge=left \
+  --resistance-port 'name=row,net=RAIL,terminals=$1.S+$2.S' --format json \
+  | jq '.parasitics.nets[] | select(.net == "RAIL") | .resistance_graph | {status, terminals, pair_resistance_ohm, declared_ports}'
+```
+
+```json
+{
+  "status": "ok",
+  "terminals": ["rail", "row"],
+  "pair_resistance_ohm": [[0.0, 5.8458], [5.8458, 0.0]],
+  "declared_ports": [
+    {"name": "rail", "layer": "metal1", "edge": "left", "edge_um": -1.0},
+    {
+      "name": "row",
+      "terminals": [
+        {"device": "$1", "terminal": "S"},
+        {"device": "$2", "terminal": "S"}
+      ]
+    }
+  ]
+}
+```
+
+`declared_ports[].terminals` lists the members the port tied on that net, in
+the order given. Without the tie the same two ports read the bare rail, the
+contacts and all diffusion left out, as the MOS paragraph above says.
+
+- A tie is one terminal. The selected terminals' own faces do not count
+  towards `--resistance-graph-max-terminals`, and no matrix over the
+  individual fingers is solved; the mesh, node and edge caps still apply to
+  the whole graph, selected diffusion and contacts included.
+- Each selected terminal attaches the way it does in ordinary extraction:
+  its contacted diffusion at zero sheet resistance up to the face, and its
+  contact cuts, at the corner selected. Diffusion under a terminal nobody
+  selected is left out, so it cannot short the rail; a finger on the net
+  that is not named reads as no connection at all.
+- Adjacent cards share a diffusion. Selecting one of such a pair reaches the
+  other's contacts too, because they are the same conductor: `$2.D` alone
+  and `$2.D+$3.S` tie the same metal and read the same value.
+- A terminal named by more than one port ties them all; those names read
+  0 Ω apart, like two boxes on the same metal.
+- Only a MOS `S` or `D` terminal on the port's own net, on a deck with
+  curated diffusion contacts (GF180, SG13G2), can be tied. An unknown device,
+  an unknown terminal, a terminal on another net, a gate or other terminal,
+  or any selection on sky130, is an error (exit 1) naming the selection. A
+  selection is never dropped from a tie without a word.
+- When several separate nets share the name, each ties the selections on its
+  own metal. A port that finds none on a net keeps its place with `null`
+  pairs and an `unattached_port` diagnostic, like a box that misses. If a
+  selected terminal attaches on none of the measured islands, extraction
+  exits 1 and names the port and terminal.
+
+A request document carries the members as strings or objects:
+`{"name": "row", "net": "RAIL", "terminals": ["$1.S", {"device": "$2", "terminal": "S"}]}`.
 
 ### Declared-port resistor network export (`--resistance-subcircuit`, issue #10677)
 

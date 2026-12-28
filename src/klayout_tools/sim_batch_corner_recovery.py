@@ -399,14 +399,16 @@ def collected_failure(
     points: list[CornerPoint],
     measurements_spec: list[dict[str, Any]],
     status: dict[str, Any],
+    *,
+    attach_dir: str | None = None,
 ) -> list[dict[str, Any]] | None:
     """Judge a downloaded report against the units it has to cover.
 
     ``None`` when it can be used. A worker's klt error envelope becomes the
     requested corners' failed rows, keeping its diagnosis. A report covering
-    only some of the requested corner ids (or missing any ID needed for
-    shard or checkpoint reassembly) raises ``batch_report_invalid``, as does
-    an unrecognized report shape."""
+    only some of the requested corner ids (or missing any ID needed for shard
+    or checkpoint reassembly) raises ``batch_report_invalid``, with the hint
+    for an attached job's ``attach_dir`` (#11581); so does an odd shape."""
     if not points:
         return None
     kind, error = classify_collected_report(report)
@@ -424,9 +426,13 @@ def collected_failure(
         missing = _missing_corner_ids(job_id, report["corners"], points)
         if not missing:
             return None
+        # Deferred: sim_batch_shards imports sim_batch, which imports this one.
+        from .sim_batch_shards import unlisted_shard_hint
+
+        hint = unlisted_shard_hint(attach_dir, job_id) or "" if attach_dir else ""
         problem = (
             f"has no result for {len(missing)} of {len(points)} requested "
-            f"corner(s), first {missing[0]!r}"
+            f"corner(s), first {missing[0]!r}{hint}"
         )
     raise BatchError(
         f"collected {BATCH_REPORT_FILENAME} {problem}", code=BATCH_REPORT_INVALID_CODE

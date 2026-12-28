@@ -1,7 +1,7 @@
 """``klt fill --rules``: fill any process from the rules file the user gives.
 
 Each rule of the file (:mod:`fill_rules_file`) names a drawing layer, its fill
-destinations and that layer's own spacing, fill rectangle, alignment grid, keep-out
+destinations and that layer's own spacing, fill sizes, alignment grid, keep-out
 layers and density limits. Everything else is the built-in fill's (``fill.py``):
 blockers are the drawn shapes and any fill already on the fill destinations, free
 area is the boundary minus the blockers, the exclusion boxes and the rule's
@@ -27,6 +27,15 @@ between them (an even column goes to the first, an odd one to the second),
 so every tile keeps the rule's gap from every other, whichever destination
 each goes to.
 
+A rule may list several rectangles (``fill_size_um`` as an array of pairs).
+They are tried in the order written, so the largest is listed first: where
+one does not fit, the next is used. Every later one keeps the gap, per axis,
+from the fill already chosen, never overlaps it, shares the lattice's origin
+and counts toward the same density totals. ``enclosed_by`` filters each
+size's sites, so the next size is also used where none of a larger one is
+enclosed. The report names the sizes that added fill. The selection itself is
+:mod:`fill_rules_sizes`.
+
 A ``patterns`` entry is a unit of rectangles on several fill layers, repeated
 on a lattice of its ``pitch_um`` counted from the layout origin and placed as
 a whole at each site. The site is used only when every member lies in its
@@ -50,12 +59,13 @@ only ``klayout.db`` (``Region`` booleans) is used.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from ._layout import bbox_um_dict
 from .fill import (
     DEFAULT_WINDOW_UM,
+    PR_BOUNDARY,
     FillError,
     _exclusion_region,
     _finite_positive,
@@ -63,6 +73,7 @@ from .fill import (
     _require_safe_output,
     _write_fill,
 )
+from .fill_rules_enclosure import _drawn_polygons
 from .fill_rules_file import (
     FillRule,
     FillRules,
@@ -73,10 +84,8 @@ from .fill_rules_layer import DENSITY_EPS as DENSITY_EPS
 from .fill_rules_layer import (
     _entry,
     _fill_rule,
-    _free,
     _layer_name,
     _limits,
-    _region,
     _Tiling,
 )
 from .fill_rules_pattern import (
@@ -86,6 +95,8 @@ from .fill_rules_pattern import (
     _pattern_dims,
     _sites,
 )
+from .fill_rules_spacing import placement_area, subtract_keepouts
+from .fill_rules_union import local_origin
 
 
 def run_fill_rules(
@@ -118,6 +129,8 @@ def run_fill_rules(
                  "density_after": {"min","max","mean"},
                  "target_reached": bool | None,
                  "spacing_um": f, "fill_size_um": [w, l],
+                 "fill_sizes_used": [{"fill_size_um": [w, l],
+                                      "fill_shape_count": n}, ...],
                  "fill_gap_um": [gx, gy], "grid_um": [x, y] | None,
                  "exclude_layers": ["l/d", ...],
                  "exclude_spacing_um": {"l/d": f, ...},
@@ -134,14 +147,17 @@ def run_fill_rules(
                  "members": [{"fill_layer": "l/d", "offset_um": [x, y],
                               "size_um": [w, h]}],
                  "levels": [a layer entry without fill_counts, fill_size_um,
-                            fill_gap_um, grid_um, spacing_to and
-                            enclosed_by]},
+                            fill_sizes_used, fill_gap_um, grid_um,
+                            spacing_to and enclosed_by]},
             ],
         }
 
     A rule with two fill layers reports ``fill_layer`` as the list of the two
     ``"l/d"`` names and ``fill_counts`` holds, per destination, how many of
     the ``fill_shape_count`` new shapes went there, zero included.
+    ``fill_size_um`` is the first rectangle the rule lists and
+    ``fill_sizes_used`` lists each rectangle that added fill, in order,
+    with its number of shapes. Both sets of counts sum to ``fill_shape_count``.
     ``target_reached`` is ``None`` for a level with neither density limit,
     else ``False`` when it has a miss. An entry with ``enclosed_by`` gets its
     fill only where it lies inside each group by the margin. Producers are
@@ -166,13 +182,19 @@ def run_fill_rules(
     if window_dbu <= 0:
         raise FillError("--window too small to represent at this dbu")
     excluded = _exclusion_region(kdb, exclude_um, dbu)
-    tiling = _Tiling(kdb, bounds, window_dbu)
+    # The boundary as drawn: merging sloped shapes into ``bounds`` rounds them.
+    outline = (
+        _drawn_polygons(kdb, layout, top_cell, PR_BOUNDARY)
+        if boundary is not None
+        else [polygon.dup() for polygon in bounds.each()]
+    )
+    tiling = _Tiling(kdb, bounds, window_dbu, outline)
 
     levels = [level for pattern in rules.patterns for level in pattern.levels]
     file_rules: list[FillRule | PatternLevel] = [*rules.layers, *levels]
     placed: dict[tuple[int, int], list[Any]] = {}
     reports: dict[tuple[int, int], dict[str, Any]] = {}
-    area = bounds - excluded
+    area = subtract_keepouts(bounds, excluded)
     for rule in fill_order(entries):
         report, per_layer = _fill_rule(
             kdb, layout, top_cell, rule, area, tiling, dbu, file_rules, placed
@@ -268,42 +290,41 @@ def _check_producers(rules: list[FillRule], chosen: list[FillRule]) -> None:
 
 
 class _Level:
-    """A pattern level over a run: its drawn shapes, its free area, which
-    member rectangles at the candidate sites lie in it, the density
-    accounting and the rectangles placed so far."""
+    """A pattern level's eligible rectangles and density accounting."""
 
     def __init__(
         self,
         kdb: Any,
         index: int,
         level: PatternLevel,
-        drawn: Any,
+        before: list[float],
         free: Any,
+        clear: Callable[[list[Any]], list[Any]],
         members: Sequence[_Member],
         sites: Sequence[tuple[int, int]],
         tiling: _Tiling,
     ) -> None:
         self.level = level
-        self.drawn = drawn
-        self.before = tiling.covered(drawn)
+        self.before = before
         self.floors, self.caps = _limits(level, tiling.areas)
         self.have = list(self.before)
         self.boxes: list[Any] = []
+        # Centre all candidate sites, including ones outside this level's free area.
+        cx, cy = local_origin(tiling.bounds)
         rects = kdb.Region()
         rects.merged_semantics = False
         for x, y in sites:
             for member in members:
                 if member.level == index:
-                    left, bottom = x + member.dx, y + member.dy
+                    left, bottom = x + member.dx - cx, y + member.dy - cy
                     rects.insert(
                         kdb.Box(
                             left, bottom, left + member.width, bottom + member.height
                         )
                     )
-        self.inside = {
-            (b.left, b.bottom, b.right, b.top)
-            for b in (p.bbox() for p in rects.inside(free).each())
-        }
+        rects.select_inside(free.moved(-cx, -cy))
+        boxes = [polygon.bbox().moved(cx, cy) for polygon in rects.each()]
+        self.inside = {_corners(box) for box in clear(boxes)}
 
     def admits(self, tile: Any) -> bool:
         return _corners(tile) in self.inside
@@ -381,18 +402,15 @@ def _fill_pattern(
     entry, [(fill layer, boxes)])``."""
     pitch_x, pitch_y, members = _pattern_dims(pattern, where, dbu)
     sites = _sites(bounds.bbox(), members, pitch_x, pitch_y)
-    levels = [
-        _Level(
-            kdb,
-            index,
-            level,
-            *_free(kdb, layout, top_cell, level, area, dbu, file_rules, placed),
-            members,
-            sites,
-            tiling,
+    levels = []
+    for index, level in enumerate(pattern.levels):
+        before = tiling.covered(layout, top_cell, level)
+        free, _, clear = placement_area(
+            kdb, layout, top_cell, level, area, tiling.outline, file_rules, placed, dbu
         )
-        for index, level in enumerate(pattern.levels)
-    ]
+        levels.append(
+            _Level(kdb, index, level, before, free, clear, members, sites, tiling)
+        )
     count = 0
     for x, y in sites:
         if _place_tile(kdb, x, y, members, levels, tiling):
@@ -402,14 +420,12 @@ def _fill_pattern(
     written: list[tuple[tuple[int, int], list[Any]]] = []
     for state in levels:
         fill_layer = state.level.fill_layer
-        after = state.drawn + _region(kdb, state.boxes)
-        after.merge()
         entries.append(
             _entry(
                 state.level,
                 {_layer_name(fill_layer): len(state.boxes)},
                 state.before,
-                tiling.covered(after),
+                state.have,
                 tiling,
                 state.floors,
                 state.caps,

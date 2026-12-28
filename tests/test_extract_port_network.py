@@ -12,6 +12,8 @@ import re
 
 import pytest
 
+from _extract_resistance_port_terminals_support import RAIL as ROW_RAIL
+from _extract_resistance_port_terminals_support import _row, _tie
 from helpers.port_network import (
     CHAIN,
     TEE,
@@ -152,6 +154,23 @@ def test_two_names_on_one_electrode_are_a_deck_of_one_short(rail, tmp_path):
         "R1 west w2 0",
         ".ENDS VDD_RAIL",
     ]
+
+
+def test_export_preserves_overlapping_device_terminal_ports(tmp_path):
+    deck = tmp_path / "row-rail.spice"
+    ports = [_tie("row", "$1.S", "$2.S"), ROW_RAIL, _tie("sense", "$1.S")]
+    graph = graph_of(extract(_row(tmp_path), ports, deck), "RAIL")
+    assert graph["status"] == "ok"
+    assert graph["terminals"] == ["row", "rail", "sense"]
+    matrix = graph["pair_resistance_ohm"]
+    assert matrix[0][1] > 0
+    assert matrix[0][2] == 0
+
+    text = deck.read_text()
+    pins, written = blocks(text)["RAIL_RAIL"]
+    assert pins == graph["terminals"]
+    assert ("row", "sense", 0.0) in written
+    _assert_deck_reproduces(text, graph, "RAIL_RAIL")
 
 
 def test_ports_on_several_nets_give_one_subcircuit_per_net(tmp_path):
