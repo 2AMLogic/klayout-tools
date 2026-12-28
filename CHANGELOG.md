@@ -1048,6 +1048,12 @@ not `klt --version`, if you need to detect this kind of drift. See
   gains an additive `pad_sides_um` map (`"layer/datatype"` -> pad side
   certified) so a caller drawing the ladder itself draws exactly the checked
   footprint. `schema_version` is unchanged.
+- **`klt lvs` names the preparation stage if its KLayout worker exits early**
+  (#5630). The stderr diagnostic identifies layout resolution, FinFET bulk
+  join, layout flatten and FinFET combine, or reference read. The CLI exits 1
+  with empty stdout. With `--format json`, the stage is in `error.message`.
+  See `docs/cli/lvs.md` for the original routed ASAP7 crash and the measured
+  no-reproduction cases.
 - **`klt signoff --attest 2` inventories can pin the generator's input files**
   (#5724, 2026-11-17): an item-2 inventory may declare `inputs`, a non-empty
   list of repo-relative paths. Each becomes a hash-pinned `{"check": "present",

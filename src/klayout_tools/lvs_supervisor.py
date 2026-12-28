@@ -16,6 +16,7 @@ from typing import Any, NamedTuple
 from . import _warn
 from ._deck_refusal import RegistryRefusal
 from .lvs_base import LvsError
+from .lvs_crash_diagnostics import INPUT_PREPARATION, report_stages
 from .lvs_timeout import CompareProcessExited
 
 _Report = tuple[dict[str, Any], list[str]]
@@ -37,13 +38,14 @@ def _worker_report(
     from .lvs import _run_loaded_lvs
 
     warnings = _warn.arm() if defer_warnings else []
-    report = _run_loaded_lvs(
-        request,
-        request_dir,
-        progress=progress,
-        omit_mismatches=omit_mismatches,
-        on_stage=stages.send,
-    )
+    with report_stages(stages.send):
+        report = _run_loaded_lvs(
+            request,
+            request_dir,
+            progress=progress,
+            omit_mismatches=omit_mismatches,
+            on_stage=stages.send,
+        )
     return report, warnings
 
 
@@ -116,7 +118,7 @@ def _supervise_worker(
 
 
 def _receive_report(channel: Connection) -> _Report | BaseException:
-    stage = "LVS input preparation"
+    stage = INPUT_PREPARATION
     try:
         while True:
             message = channel.recv()
