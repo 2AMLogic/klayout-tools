@@ -4575,8 +4575,11 @@ above, unchanged:
 - **`status` follows the block** (the common rollup rule, in this verb's
   vocabulary): `ok_partial` when `skipped` is non-empty, `ok` otherwise,
   and `failed` still wins. Both exit `0`, but only `ok` is the unconditional
-  success word: `klt signoff` does not count an `ok_partial` envelope as a
-  passing check for T1 item 11. The default `place-and-route`
+  success word: `klt signoff` counts an `ok_partial` envelope as a passing
+  check for T1 item 11 only when other evidence resolves every skipped rule
+  (issue #11758; see
+  [`signoff.md`](signoff.md#resolving-a-routes-skipped-lef-rules-issue-11758)),
+  and reports how. The default `place-and-route`
   gate of [`klt eval`](eval.md), which the digital fleet uses too, does pass
   `ok_partial` and lists the rules in `gates[].skipped_rules`. A run with no
   skipped rule keeps `ok`, its exit code and an empty `warnings`.
@@ -4615,7 +4618,9 @@ produce a committed scan.
 `gf180mcu_fd_sc_mcu9t5v0` and `gf180mcu_fd_sc_mcu7t5v0` (5LM) disclose
 `LEF58_EOLENCLOSURE` on `Via1`–`Via4` at `[INFO ODB-0388]` — the cut layers'
 end-of-line enclosure, stated in the tech LEF and not enforced by the router
-— so every gf180mcu run reports `ok_partial` naming those four rules.
+— so every gf180mcu run reports `ok_partial` naming those four rules. For T1
+item 11, cite a PDK-runset DRC report of the routed GDS beside the route
+([`signoff.md`](signoff.md#resolving-a-routes-skipped-lef-rules-issue-11758)).
 
 ### Minimum-area repair (issue #2139)
 
@@ -6254,7 +6259,7 @@ uncapped.
 | `schema_version` | integer | Per-command version, per `docs/json-contract.md`. |
 | `engine` / `engine_version` | string | Echo of the request's engine, plus the OpenROAD build string that produced this report. It is read from the run's own evidence first: every stage invocation opens its retained `openroad-logs/<invocation_id>/stdout.log` with the engine's `OpenROAD <version>` splash (the same token `openroad -version` prints), so that line names the build that actually ran the script — live and `--resume`d stages alike. Every retained log is read, and the opening line must be exactly the banner with a real build string: a tag (an optional `v` then a digit, e.g. `26Q3` or `v2.0`), optionally followed by `git describe`'s `-<commits>-g<hash>` and `-dirty` (`26Q3-2056-g41a28926b9`, `v2.0-17598-ga008522d8`). A line that is not newline-terminated, carries anything after the build, or does not decode as UTF-8 names nothing, so an `OpenROAD <token>` echoed further down a transcript, a message such as `OpenROAD could not open …`, a path or a cut-off build string is never mistaken for it. When every banner names the same build, that build is `engine_version`. When the banners name **more than one** build — a `--resume` whose earlier, interrupted run used another engine build, as `openroad/orfs:latest` can after an upgrade — no single build is true of the run: `engine_version` is `null`, and a `warnings` entry beginning `engine version mixed:` names each build and the stage scripts whose logs it opened. Only when no stage log opens with a banner is the one-shot `openroad -version` probe run (a fixed 5 s budget, not configurable). Behind a container wrapper every invocation pays `docker run` startup, so on a loaded host the probe alone could exceed its budget while every stage, with its own larger one, completed — the stage banner is why such a run still names its engine (issue #10155). `null` when neither resolves, or when the stage logs name more than one build, which the `warnings` entry below says. |
 | `hdl_toplevel` | string | Echo of the request. |
-| `status` | string | `"failed"` when OpenROAD reports a wholly unrouted multi-terminal signal net or the final GDS shows a split routed net. Both outcomes retain the full report. Other completed runs report `"ok"`, or `"ok_partial"` (additive, issue #10982) when OpenROAD skipped a technology-LEF rule the run's LEF states — `lef_rule_coverage.skipped_rules` names each. Both exit `0`. Signoff item 11 requires `"ok"` for a place-and-route citation. See "Technology-LEF rules OpenROAD skips" above. |
+| `status` | string | `"failed"` when OpenROAD reports a wholly unrouted multi-terminal signal net or the final GDS shows a split routed net. Both outcomes retain the full report. Other completed runs report `"ok"`, or `"ok_partial"` (additive, issue #10982) when OpenROAD skipped a technology-LEF rule the run's LEF states — `lef_rule_coverage.skipped_rules` names each. Both exit `0`. Signoff item 11 passes `"ok"`, and `"ok_partial"` only when every skipped rule is resolved by cited evidence ([`signoff.md`](signoff.md#resolving-a-routes-skipped-lef-rules-issue-11758)). See "Technology-LEF rules OpenROAD skips" above. |
 | `lef_rule_coverage` | object | Additive field (issue #10982); always present, never `null`. A version 1 checked-work block for the `lef_rule_skips` scope beside the metal-density `coverage` declaration: `checked` one `lef_rule_skip_scan` identity per stage whose engine output was scanned, `skipped` one `lef_rule:[layer, property, code]` record per rule OpenROAD disclosed skipping, and `skipped_rules[]` the same rules in the same order as `{layer, property, code, kind, level, message}`. Reads `partial` with a skipped rule and `full` without one; `full` means *no rule was disclosed as skipped*, never that every LEF rule was enforced. See "Technology-LEF rules OpenROAD skips" above. |
 | `clock_mode` | string | Additive field (issue #10681); no `schema_version` bump. `"ideal"` or `"propagated"`: how the clocks reached the registers for this entry's slacks. On every `stages[]` entry, restated from the last stage at top level, and inside `spef_sta`; `corners[]` share the `route` entry's. See "[Clock mode](#clock-mode-clock_mode-issue-10681)". |
 | `clock_roots` | array of objects | OpenSTA's real root clocks at the last completed stage, in request order. Each entry gives the linked `port`, measured `period_ns`, and number of sequential cells clocked by it (`clocked_registers`), plus the declared `duty_pct` when that clock declared one (issue #11014; the key is absent otherwise). Each `stages[]` entry carries its own inventory. Virtual and unconstrained runs report an empty array. |

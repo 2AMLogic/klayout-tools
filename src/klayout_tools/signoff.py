@@ -3097,8 +3097,8 @@ def build_tier_report(
       #2049, never having recorded) that run's own
       ``provenance.spec.content_hash``. See
       :func:`_erc_supply_spec_hash_reason`.
-    - ``"layout_stream_mismatch"`` (issue #9884, item 2 only) -- see
-      :mod:`.signoff_layout_stream`.
+    - ``"layout_stream_mismatch"`` (issues #9884, #11758: items 2 and 11) --
+      see :mod:`.signoff_layout_stream`.
     - ``"nothing_checked"`` (issue #1996) -- the evidence resolved to a
       recognised, *passing* envelope whose own ``coverage`` block states that
       the run checked nothing at all (``coverage.nothing_checked: true``,

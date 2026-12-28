@@ -1737,6 +1737,7 @@
         "klayout_tools.signoff_pex_inputs",
         "klayout_tools.signoff_post_layout_rows",
         "klayout_tools.signoff_power_delivery",
+        "klayout_tools.signoff_power_delivery_route",
         "klayout_tools.signoff_power_delivery_port_location",
         "klayout_tools.signoff_power_delivery_substrate",
         "klayout_tools.signoff_power_delivery_supply_pairing",
@@ -2990,6 +2991,11 @@
       "consumer": "signoff",
       "exporter": "cli-infra",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
+    },
+    {
+      "consumer": "signoff",
+      "exporter": "place_and_route",
+      "reason": "Issue #11758: T1 item 11 matches a cited route's skipped LEF rules with the producer's own rule identity (lef_rule_id), coverage scope and status tokens, so the verb and signoff can never disagree about which rules a route skipped."
     },
     {
       "consumer": "signoff",

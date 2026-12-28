@@ -292,6 +292,9 @@ def print_power_delivery(citation: dict) -> None:
     one -- "which drawn geometry is the tap, or which conductor is the net"
     and "where the substrate is" are different claims, and the second is
     the weaker of the two.
+
+    The last line (issue #11758) says the route was ``ok_partial`` and names
+    each skipped LEF rule with the foundry rules that resolved it.
     """
     power_delivery = citation.get("power_delivery")
     if not power_delivery:
@@ -321,6 +324,14 @@ def print_power_delivery(citation: dict) -> None:
             f"or a box-selected class): {len(well_asserted)} "
             f"({', '.join(well_asserted)})"
         )
+    skips = power_delivery.get("lef_rule_skips")
+    if skips:
+        rules = "; ".join(
+            f"{rule['layer']} {rule['property']} "
+            f"(checked by {', '.join(rule['foundry_rules'])})"
+            for rule in skips["skipped_rules"]
+        )
+        print_report_line(f"        route ok_partial, skipped LEF rules: {rules}")
 
 
 def print_group_coverage(item: dict) -> None:
