@@ -1310,19 +1310,25 @@ a compared circuit, say) still yields `mismatch`, and a run with a
   including the ones it renames), plus every device card the plain reader
   keeps (`M`/`Q`/`D`/`C`/`R`/`L`..., keyed by the model name the plain
   reader gives the class). `null` when the reference cannot be re-read.
-  For `sg13cmos5l.lvs` only, an `M` card is keyed by the device class the
-  pinned reader gives it, not by the model as written (issue #11169). This
-  covers `sg13_lv_nmos`, `sg13_hv_nmos`, `sg13_lv_pmos` and `sg13_hv_pmos`,
-  whose RF classes are `rfnmos`, `rfnmoshv`, `rfpmos` and `rfpmoshv`, all
-  matched case-insensitively: an `rfmode` of 0.5 or more gives the RF class;
-  a lower `rfmode` gives the base class, even on a card written with an `rf*`
-  name; without `rfmode`, or where its expression has no value (an undefined
-  name in `{...}`), an `rf*` name stays RF and a base name stays base. A word
-  or a comparison's boolean is read as 0.
-  Cards that land in one class this way also fold together under the MOS
-  rule below, whether `rfmode` was written or implied by the name.
-  `sg13g2.lvs` keeps one class per model plus an `rfmode` parameter, so its
-  census is keyed by the model as written.
+  Under the IHP runsets, an `M` card of `sg13_lv_nmos`, `sg13_hv_nmos`,
+  `sg13_lv_pmos` or `sg13_hv_pmos`, or of their `rf*` aliases `rfnmos`,
+  `rfnmoshv`, `rfpmos` and `rfpmoshv` (all matched case-insensitively), is
+  keyed by the device class the pinned reader gives it, not by the model
+  as written (issues #11169 and #11213):
+  - `sg13cmos5l.lvs` turns the mode into a class. An `rfmode` of 0.5 or
+    more gives the RF class; a lower `rfmode` gives the base class, even on
+    a card written with an `rf*` name; without `rfmode`, or where its
+    expression has no value (an undefined name in `{...}`), an `rf*` name
+    stays RF and a base name stays base. A word or a comparison's boolean
+    is read as 0.
+  - `sg13g2.lvs` gives every such card its base class, whatever its mode:
+    `rfnmos`, `rfnmos rfmode=0` and `sg13_lv_nmos rfmode=1` are all
+    `SG13_LV_NMOS`. The reader keeps the mode as a parameter and turns it
+    on for an `rf*` name that states none.
+  In both cases the cards that land in one class also fold together under
+  the MOS rule below, whether `rfmode` was written or implied by the name:
+  on either deck an `rfnmos` card and a parallel `sg13_lv_nmos rfmode=1`
+  card of equal `L` count once.
   For the IHP `sg13g2.lvs` and `sg13cmos5l.lvs`, duplicate parallel cards are
   folded the way the runset folds its reference (issue #9753). When
   simplification is enabled or `deck_vars.combine_devices` is `true`,
@@ -1332,7 +1338,7 @@ a compared circuit, say) still yields `mismatch`, and a run with a
   turns parallel combination off, so each of its cards counts whatever these
   options say.
   Two kinds of card also count once at different sizes (issue #11149):
-  - **MOS** (`M` cards): same model, gate and bulk nets, source and drain
+  - **MOS** (`M` cards): same class, gate and bulk nets, source and drain
     nets in either order, equal `L` and equal `rfmode`, whatever `W` is.
     The census reads the mode as the pinned runsets' SPICE reader does. An
     evaluated `rfmode` of `0.5` or more is on and a lower one is off. An
