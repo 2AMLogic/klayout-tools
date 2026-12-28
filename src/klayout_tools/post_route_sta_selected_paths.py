@@ -38,12 +38,12 @@ from typing import Any
 
 from ._sta_path_selectors import (
     resolution_lines,
-    selection_request_error,
     selection_words,
     selector_fields,
     validate_selections,
 )
 from ._sta_request_diag import extract_block as _extract_block
+from ._sta_selection_errors import selection_request_error
 from .post_route_sta_errors import PostRouteStaError
 from .post_route_sta_path_groups import (
     _empty_path_record,

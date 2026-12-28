@@ -2,14 +2,18 @@
 validation, the in-session resolution Tcl and the request error a rejected
 selector becomes.
 
-Two request fields select paths this way. ``constraints.multicycle_paths``
+Four request fields select paths this way. ``constraints.multicycle_paths``
 (issues #6921, #10036; :mod:`klayout_tools._sta_multicycle`) applies a timing
 exception to the selection; ``constraints.report_paths`` (issue #10679;
-:mod:`klayout_tools.post_route_sta_selected_paths`) only reports it. Each is
-one :class:`SelectionField`, which names the field in errors and keeps the two
-blocks' Tcl variables and stdout markers apart, so one session can carry both.
-Moved out of ``_sta_multicycle`` when #10679 added the second field; the Tcl
-and the messages ``multicycle_paths`` produces are unchanged.
+:mod:`klayout_tools.post_route_sta_selected_paths`) only reports it;
+``constraints.path_delays`` and ``constraints.false_paths`` (issue #11551;
+:mod:`klayout_tools._sta_exceptions`) bound or cut it. Each is one
+:class:`SelectionField`, which names the field in errors and keeps the
+blocks' Tcl variables and stdout markers apart, so one session can carry
+them all. Moved out of ``_sta_multicycle`` when #10679 added the second
+field; the Tcl and the messages ``multicycle_paths`` produces are unchanged.
+The request error a rejected selector becomes is in
+:mod:`klayout_tools._sta_selection_errors`.
 
 Selector grammar (bounded, data-only): ``from``/``to``/``through`` are each
 one non-empty string over ``[A-Za-z0-9_./*?\\[\\]]`` -- ``*`` and ``?`` are
@@ -59,7 +63,6 @@ from ._sta_register_ends import (
 from ._sta_register_ends import (
     register_side_resolution as _register_side_resolution,
 )
-from ._sta_request_diag import extract_block as _extract_block
 from ._tcl import tcl_literal as _tcl_literal
 from .post_route_sta_errors import PostRouteStaError
 
@@ -343,12 +346,34 @@ def is_qualified(entries: list[dict[str, Any]]) -> bool:
     return any(key in entry for entry in entries for key in _QUALIFIER_KEYS)
 
 
+#: The resolver's pin result when a field names registers only through their
+#: instances: the pins ``get_pins`` found that belong to no selected register.
+#: A selected register's own pins are dropped -- the instance already names
+#: its data pins, and handing OpenSTA its clock pin besides is not redundant
+#: but different: ``set_max_delay -to <clock pin>`` is OpenSTA's way of
+#: bounding the clock network (it opens the pin as a timed path end), which a
+#: register selection must never imply.
+_WITHOUT_REGISTER_PINS = (
+    "    set klt_pins [get_pins -quiet $klt_sel]",
+    "    if {[llength $klt_regs] > 0} {",
+    "        set klt_kept {}",
+    "        foreach klt_p $klt_pins {",
+    "            if {[get_cells -of_objects $klt_p] ni $klt_regs} { "
+    "lappend klt_kept $klt_p }",
+    "        }",
+    "        set klt_pins $klt_kept",
+    "    }",
+    "    return [list $klt_regs $klt_unclk $klt_pins]",
+)
+
+
 def resolution_lines(
     entries: list[dict[str, Any]],
     selection_field: SelectionField,
     *,
     connected_check: Sequence[str] = (),
     register_cells: list[str] | None = None,
+    register_pins: bool = True,
 ) -> list[str]:
     """Resolve every entry's selectors against the linked design
     (``<tcl>_end_objs``): ``get_cells -quiet <sel>`` filtered to registers (an
@@ -358,14 +383,19 @@ def resolution_lines(
     (#10036). An unclocked register, a selector matching nothing, and a
     ``through`` matching no pin are rows that end the session with exit 3 --
     request errors naming the entry index, surfaced by
-    :func:`selection_request_error`. ``connected_check`` is Tcl run per entry
-    after its selectors resolved, whose own ``error`` rejects the entry too.
+    :func:`~klayout_tools._sta_selection_errors.selection_request_error`.
+    ``connected_check`` is Tcl run per entry after its selectors resolved,
+    whose own ``error`` rejects the entry too.
 
     Issue #11198: an entry with a ``*_registers`` end selects a third form
     of the loop -- the qualified tuple, with that side resolved through
     ``<tcl>_regs`` over ``register_cells`` (the ``request.macros`` cell
     names, the hard macros) and no rejection. A request without one keeps
-    its block byte for byte."""
+    its block byte for byte.
+
+    ``register_pins`` (issue #11551), when false, keeps a selected register's
+    own pins out of the pin result (:data:`_WITHOUT_REGISTER_PINS`); the
+    default keeps the #6921 block byte for byte."""
     tcl, row = selection_field.tcl, selection_field.row
     registers = any(has_register_endpoint(entry) for entry in entries)
     qualified = is_qualified(entries) or registers
@@ -403,7 +433,11 @@ def resolution_lines(
         "else { lappend klt_unclk $klt_c }",
         "        }",
         "    }",
-        "    return [list $klt_regs $klt_unclk [get_pins -quiet $klt_sel]]",
+        *(
+            ["    return [list $klt_regs $klt_unclk [get_pins -quiet $klt_sel]]"]
+            if register_pins
+            else _WITHOUT_REGISTER_PINS
+        ),
         "}",
         *(
             [
@@ -446,50 +480,3 @@ def resolution_lines(
         f"    exit {_RESOLUTION_EXIT_CODE}",
         "}",
     ]
-
-
-# --------------------------------------------------------------------------- #
-# Stdout parsing: the request error a rejected selector becomes
-# --------------------------------------------------------------------------- #
-
-
-def _format_resolution_error(
-    index: str, message: str, selection_field: SelectionField
-) -> str:
-    field = f"{selection_field.name}[{index}]"
-    parts = message.split(None, 2)
-    if parts[0] in ("from", "to", "through", "from_port", "to_port") and len(parts) > 1:
-        key, problem = parts[0], parts[1]
-        detail = parts[2] if len(parts) > 2 else ""
-        if problem == "matched_nothing":
-            noun = {"through": "pin", "from_port": "port", "to_port": "port"}.get(
-                key, "register or pin"
-            )
-            return f"{field}.{key} matches no {noun} in the linked design"
-        if problem == "unclocked_register":
-            return (
-                f"{field}.{key} selects unclocked register '{detail}' -- "
-                f"{selection_field.purpose} needs a clocked launch and capture"
-            )
-    return f"{field}: {message}"
-
-
-def selection_request_error(stdout: str, selection_field: SelectionField) -> str | None:
-    """The request-error message for a session whose selector resolution
-    rejected entries (rows between the field's own markers), or ``None``.
-    Names the entry index, like ``post_route_sta``'s own port-check messages
-    do."""
-    block = _extract_block(stdout, selection_field.begin, selection_field.end)
-    if block is None:
-        return None
-    details = []
-    for line in block.splitlines():
-        parts = line.split("\t")
-        if parts[0] != selection_field.row or len(parts) < 3:
-            continue
-        details.append(
-            _format_resolution_error(parts[1], parts[2].strip(), selection_field)
-        )
-    if not details:
-        return None
-    return f"{selection_field.name} rejected: " + "; ".join(details)
