@@ -198,7 +198,9 @@ def _replay_coefficient_file(
 ) -> dict[str, Any]:
     """The ``run_extract`` arguments replaying the recorded
     ``--parasitics-file`` (issue #11236), or ``{}`` for a report without one.
-    A changed file then shows as drift through its recorded digest."""
+    A changed file then shows as drift through its recorded digest.
+    ``--parasitics-exclude-mom-cap-metal`` (issue #11794) is replayed with it
+    when the report records that treatment."""
     block = committed.get("parasitics")
     record = block.get("coefficient_file") if isinstance(block, Mapping) else None
     if not isinstance(record, Mapping):
@@ -209,7 +211,13 @@ def _replay_coefficient_file(
             "committed report's 'parasitics.coefficient_file' names no file "
             f"to rerun: {report_path}"
         )
-    return {"parasitics": True, "parasitics_file": path}
+    mom = committed["parasitics"].get("mom_capacitor_metal")
+    excluded = isinstance(mom, Mapping) and mom.get("treatment") == "excluded"
+    return {
+        "parasitics": True,
+        "parasitics_file": path,
+        "parasitics_exclude_mom_cap_metal": excluded,
+    }
 
 
 def _replay_deck_args(committed: dict[str, Any], report_path: str) -> dict[str, Any]:

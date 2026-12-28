@@ -767,6 +767,13 @@ sees a member appear or disappear. The concrete precedent: issue #1704's
 number when it is. See `docs/cli/extract.md`'s "Top-cell-only hierarchy
 split" section for the full derivation.
 
+**So is a `null`-by-default key on the `parasitics` block.** Issue #11794 adds
+`parasitics.mom_capacitor_metal` (`treatment`, `device_counts`, `nets`), `null`
+unless a recognised MoM capacitor touches a measured net; `klt extract
+--parasitics-exclude-mom-cap-metal` changes R/C values only when asked for, so
+`parasitics.model_revision` is unchanged. See `docs/cli/extract.md`'s "MoM
+capacitor metal under `--parasitics`" section.
+
 **Report-only derived fields are additive too.** Issue #9674's `klt extract
 --parasitics-delay DEVICE.TERMINAL` adds `delay_ps`, `delay_model` and
 `delay_driver` to each `parasitics.nets[]` entry, `delay_ps` to each of its

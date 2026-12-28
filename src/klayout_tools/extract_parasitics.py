@@ -69,7 +69,11 @@ from .extract_base import (
 from .extract_base import SPICE_HIERARCHY_SEPARATOR as SPICE_HIERARCHY_SEPARATOR
 from .extract_base import SPICE_SAFE_HIERARCHY_JOIN as SPICE_SAFE_HIERARCHY_JOIN
 from .extract_base import spice_safe_net_name as spice_safe_net_name
-from .extract_cut_landings import CutLandingInventory, _net_port_regions
+from .extract_cut_landings import (
+    CutLandingInventory,
+    _metal_port_regions,
+    _net_port_regions,
+)
 from .extract_declared_ports import DeclaredPortCollector, ResistancePort
 from .extract_detect_substrate_label import is_synthesized_substrate_net_name
 from .extract_fragment_resistance import _n_squares as _n_squares
@@ -111,6 +115,7 @@ from .extract_parasitics_emit import (
     emit_star_topology,
 )
 from .extract_parasitics_ground_c import _finalize_net_ground_c
+from .extract_parasitics_mom_cap import MomCapMetal, mom_cap_metal_treatment
 from .extract_parasitics_roles import _build_non_metal_roles, _instance_drawn_mask
 from .extract_parasitics_unmodelled_overlap import (
     compute_unmodelled_overlaps,
@@ -167,33 +172,6 @@ if TYPE_CHECKING:
 #: share a label is a coupling capacitor rather than ground capacitance
 #: (#9516); ``4`` gives a mixed net's dead-end gate poly to its MOS gate legs (#9918).
 PARASITICS_MODEL_REVISION = 4
-
-
-def _metal_port_regions(
-    contacts: kdb.Region | None, vias: list[kdb.Region], level: int
-) -> list[kdb.Region]:
-    """One net's inter-layer landings on metal ``level`` (issue #2359): the
-    contacts underneath level ``0``, plus the via layers immediately below
-    and above it (``vias[level - 1]`` and ``vias[level]``, index-aligned with
-    ``deck.vias``).
-
-    These are the points a lumped series current can actually enter or leave
-    this net's conductor on this level through -- everything else on the
-    fragment is a stub, not a terminal. Returned **one region per landing
-    layer**, never pre-merged (issue #7028): a li1 pad joining a licon row
-    to an mcon row has two distinct interfaces, and combining them into one
-    point cloud lets the rows' own span pick the current axis. Returns an
-    empty list when the caller supplied no contact/via geometry, which
-    simply leaves every fragment on the whole-fragment fit.
-    """
-    ports: list[kdb.Region] = []
-    if level == 0 and contacts is not None:
-        ports.append(contacts)
-    if 0 <= level - 1 < len(vias):
-        ports.append(vias[level - 1])
-    if 0 <= level < len(vias):
-        ports.append(vias[level])
-    return ports
 
 
 def _net_area_perim_um(
@@ -301,6 +279,8 @@ class _GroundMeasurements:
     # lookup misses rather than reporting a computed `0.0`.
     top_cell_c_ff: dict[kdb.Net, float] = field(default_factory=dict)
     top_cell_r_ohm: dict[kdb.Net, float] = field(default_factory=dict)
+    # (net_id, level) -> MoM capacitor metal to leave out of R/C (issue #11794).
+    excluded_metal: Mapping[tuple[int, int], kdb.Region] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.metal_regions = [dict() for _ in range(self.num_metals)]
@@ -526,8 +506,13 @@ def _measure_metal_roles(
             continue
         role = f"metal{i}"
         metal_drawn = drawn.get(role)
+        landing_inventory.add_role(role, region)  # every cut, device-owned too
+        owned = state.excluded_metal.get((net.cluster_id, i))
+        if owned is not None:
+            region = region - owned  # a copy: the inventory keeps the whole one
+            if region.is_empty():
+                continue
         state.metal_regions[i][net] = region
-        landing_inventory.add_role(role, region)
         graph_collector.add_role(
             net,
             role,
@@ -592,6 +577,7 @@ def _measure_ground_roles(
     *,
     resistance_ports: Sequence[ResistancePort],
     resistor_bodies: Mapping[str, kdb.Region] | None,
+    excluded_metal: Mapping[tuple[int, int], kdb.Region],
 ) -> tuple[_GroundMeasurements, DeclaredPortCollector, dict[str, kdb.Region]]:
     """Pass 1 over ``nets``, in order: each net's non-metal ground R/C
     (unaffected by coupling) plus, per net, each metal level's raw region/
@@ -602,7 +588,9 @@ def _measure_ground_roles(
     With ``parasitics_top_cell_only`` off, the instance masks stay empty /
     ``None`` and no extra ``Region`` work runs at all -- byte-identical to
     the pre-#1704 behaviour."""
-    state = _GroundMeasurements(num_metals=len(parasitics_deck.metals))
+    state = _GroundMeasurements(
+        num_metals=len(parasitics_deck.metals), excluded_metal=excluded_metal
+    )
     non_metal_masks: dict[str, kdb.Region] = {}
     metal_masks: list[kdb.Region | None] = [None] * state.num_metals
     if parasitics_top_cell_only:
@@ -699,6 +687,7 @@ def _compute_parasitics(
     *,
     resistance_ports: Sequence[ResistancePort] = (),
     resistor_bodies: Mapping[str, kdb.Region] | None = None,
+    mom_caps: MomCapMetal | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     """Compute one first-order lumped ``(R, C)`` per net, plus net-to-net
     vertical-overlap coupling capacitance, from the extracted per-net/
@@ -839,6 +828,9 @@ def _compute_parasitics(
     ``klt pex --resistance-network``, nets with multiple admitted pin labels
     also get a solve with a port per position (#10720).
 
+    ``mom_caps`` (issue #11794) names the recognised MoM capacitors' markers
+    and whether their own metal is left out: ``extract_parasitics_mom_cap``.
+
     Returns a 3-tuple:
 
     - Ground list (sorted by ``(net name, net_id)`` for deterministic
@@ -930,6 +922,11 @@ def _compute_parasitics(
 
     non_metal_roles = _build_non_metal_roles(deck, layer_index, parasitics_deck)
     nets = _select_parasitic_nets(circuit, deck, parasitics_nets)
+    net_ids = {net: net.cluster_id for net in nets}
+    net_names = {net: _net_identity_name(net) for net in nets}
+    excluded_metal, mom_cap_report = mom_cap_metal_treatment(
+        l2n, circuit, mom_caps, {net_ids[net]: net_names[net] for net in nets}
+    )
     state, graph_collector, drawn = _measure_ground_roles(
         l2n,
         nets,
@@ -949,9 +946,8 @@ def _compute_parasitics(
         resistor_bodies=resistor_bodies,
         pin_labels=pin_labels,
         parasitics_top_cell_only=parasitics_top_cell_only,
+        excluded_metal=excluded_metal,
     )
-    net_ids = {net: net.cluster_id for net in nets}
-    net_names = {net: _net_identity_name(net) for net in nets}
     deduction_um2, coupled_pairs = compute_coupling(
         circuit,
         parasitics_deck,
@@ -984,6 +980,8 @@ def _compute_parasitics(
     unmodelled_overlaps = compute_unmodelled_overlaps(
         state.metal_regions, net_ids, net_names, deck, dbu, drawn
     )
+    if mom_cap_report is not None:  # report-only, like the overlap fields
+        unmodelled_overlaps["mom_capacitor_metal"] = mom_cap_report
     return results, coupled_pairs, unmodelled_overlaps
 
 

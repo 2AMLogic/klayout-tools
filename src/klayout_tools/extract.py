@@ -299,6 +299,7 @@ from .extract_hierarchical_preflight import _validate_hierarchical_request
 from .extract_ignore_devices import drop_ignored_cell_devices
 from .extract_inductors import connect_inductors, cut_inductor_windings
 from .extract_layer_coverage import _unread_stream_layers, capture_layout_coverage
+from .extract_mom_capacitor import register_mom_capacitors
 from .extract_mom_crosscheck import (
     _MOM_CROSSCHECK_GROUND_PAD_FACTOR as _MOM_CROSSCHECK_GROUND_PAD_FACTOR,
 )
@@ -354,6 +355,7 @@ from .extract_parasitics import (
 from .extract_parasitics import spice_safe_net_name as spice_safe_net_name
 from .extract_parasitics_block import build_parasitics_report
 from .extract_parasitics_delay import attach_delays, parse_delay_drivers
+from .extract_parasitics_mom_cap import MomCapMetal, attach_mom_cap_metal
 from .extract_parasitics_unmodelled_overlap import attach_unmodelled_overlaps
 
 # Passive-device geometry and MoM-capacitor extraction live in their own
@@ -364,7 +366,6 @@ from .extract_parasitics_unmodelled_overlap import attach_unmodelled_overlaps
 # `netlist_capacitor_recovery.py`, `pdk_models.py`, `tests/test_sg13g2_deck.py`).
 from .extract_passive_regions import MOM_FEED_TOKENS as MOM_FEED_TOKENS
 from .extract_passive_regions import (
-    _build_mom_capacitor_extractor,
     _capacitor_top_via_exclusions,
     _detect_unclaimed_resistor_markers,
     _exclude_capacitor_top_via_overlap,
@@ -708,6 +709,7 @@ def run_extract(
     parasitics_delay: Sequence[str] | None = None,
     parasitics_file: str | None = None,
     *,
+    parasitics_exclude_mom_cap_metal: bool = False,
     resistance_ports: Sequence[Mapping[str, Any] | str] | None = None,
 ) -> dict[str, Any]:
     """Extract a schematic-equivalent netlist from the layout at ``path``.
@@ -1197,6 +1199,14 @@ def run_extract(
     ``critical_nets`` rather than ``mom_net``'s stricter contract.
     ``None``/empty (the default) runs the full-layout pass -- byte-identical
     to before this feature existed.
+
+    ``parasitics_exclude_mom_cap_metal`` (``klt extract
+    --parasitics-exclude-mom-cap-metal``, issue #11794) removes each
+    recognised MoM capacitor's own metal from its terminal nets before
+    R/C is measured -- see :mod:`klayout_tools.extract_parasitics_mom_cap`.
+    ``False`` (the default) keeps it in the interconnect RC and says so in
+    ``warnings``. Requires ``parasitics=True``; not combinable with
+    ``mom_net`` or ``resistance_graph``.
 
     ``parasitics_top_cell_only`` (``klt extract --parasitics-top-cell-only``,
     issue #1704) additionally splits each net's ground R/C into the portion
@@ -2173,6 +2183,7 @@ def run_extract(
         parasitics_nets=parasitics_nets,
         parasitic_variants=parasitic_variants,
         parasitics_top_cell_only=parasitics_top_cell_only,
+        parasitics_exclude_mom_cap_metal=parasitics_exclude_mom_cap_metal,
         resistance_graph=resistance_graph,
         resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
         resistance_graph_caps=resistance_graph_caps,
@@ -2275,6 +2286,7 @@ def run_extract(
         parasitics_nets=parasitics_nets_set,
         net_selectors=net_selectors,
         parasitics_top_cell_only=parasitics_top_cell_only,
+        parasitics_exclude_mom_cap_metal=parasitics_exclude_mom_cap_metal,
         resistance_graph=resistance_graph,
         resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
         resistance_graph_caps=resistance_graph_caps,
@@ -2447,6 +2459,7 @@ def run_extract(
     # coupling element covers, attached after the block the same way
     # `attach_delays` does.
     attach_unmodelled_overlaps(parasitics_report, parasitic_nets, warnings)
+    attach_mom_cap_metal(parasitics_report, warnings)
     attach_substrate_globals(
         parasitics_report, parasitic_nets, warnings, deck.substrate_net
     )
@@ -3148,6 +3161,7 @@ def extract_netlist_from_layout(
     *,
     resistance_ports: Sequence[ResistancePort] = (),
     hierarchical: bool = False,
+    parasitics_exclude_mom_cap_metal: bool = False,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -3256,6 +3270,9 @@ def extract_netlist_from_layout(
     ``lvs_net_names_out`` is a dict, the pass fills it with its report block
     (the ``subcircuit_info`` out-parameter idiom, so this function's return
     tuple stays unchanged).
+
+    ``parasitics_exclude_mom_cap_metal`` (issue #11794): likewise forwarded; see
+    :func:`run_extract`.
 
     ``parasitics_top_cell_only`` (issue #1704): forwarded to
     ``_extract_netlist``/:func:`_compute_parasitics` -- ``True`` additionally
@@ -3606,6 +3623,7 @@ def extract_netlist_from_layout(
         parasitics_nets=parasitics_nets,
         net_selectors=net_selectors,
         parasitics_top_cell_only=parasitics_top_cell_only,
+        parasitics_exclude_mom_cap_metal=parasitics_exclude_mom_cap_metal,
         resistance_graph=resistance_graph,
         resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
         resistance_graph_caps=resistance_graph_caps,
@@ -4836,6 +4854,8 @@ def _extract_netlist(
     ignored_device_cells_out: list[dict[str, Any]] | None = None,
     extractor_out: list[kdb.LayoutToNetlist] | None = None,
     resistance_ports: Sequence[ResistancePort] = (),
+    *,
+    parasitics_exclude_mom_cap_metal: bool = False,
 ) -> tuple[
     kdb.Netlist,
     list[str],
@@ -6037,124 +6057,13 @@ def _extract_netlist(
         layout, top_cell, deck
     )
 
-    # MoM (Metal-oxide-Metal) capacitor device recognition (issue #1466): each
-    # of the deck's `mom_capacitors` entries (`MomCapacitorDevice`) is
-    # recognised by one marker layer covering the whole device footprint,
-    # holding exactly two per-metal port shapes told apart by *position* --
-    # unlike the MiM `capacitors` block above (two drawn plate layers,
-    # capacitance from their overlap). `_build_mom_capacitor_extractor` (a
-    # transcription of upstream's `CapMomExtractor`) reports `W`/`L` (the
-    # marker's bounding box) and `MMIN`/`MMAX` (the finger stack's metal
-    # range, issue #2435), but no capacitance: the SPICE/Verilog-A model has `C`.
-    for mom_capacitor in deck.mom_capacitors:
-        # Deck-authoring validation (mirrors the capacitor block's own
-        # `top_plate_via`/`top_plate_via_metal` pairing check above):
-        # checked unconditionally so a mistake in a deck module is caught
-        # even on a MoM-cap-free layout, since `metal_pins` must line up
-        # index-for-index with `deck.metals` for the per-metal connectivity
-        # wiring below to attach each port to the *right* metal level.
-        if len(mom_capacitor.metal_pins) != len(deck.metals):
-            raise ExtractError(
-                f"mom_capacitor '{mom_capacitor.name}': metal_pins has "
-                f"{len(mom_capacitor.metal_pins)} entries, but this deck "
-                f"declares {len(deck.metals)} metals -- metal_pins must have "
-                "exactly one entry (or None) per deck.metals level"
-            )
-
-        marker_region = _region(layout, top_cell, mom_capacitor.marker)
-
-        # Dummy-device suppression (issue #295, extended to capacitors above
-        # and to MoM capacitors here): count and cut whole recognised marker
-        # components covered by the deck's `dummy` marker, the same
-        # "component fully covered is dropped, partially covered is a clean
-        # geometric cut" rule every other device family in this loop
-        # applies.
-        if not dummy.is_empty():
-            for component in marker_region.merged().each():
-                if (kdb.Region(component) - dummy).is_empty():
-                    dummy_devices_dropped += 1
-            marker_region = marker_region - dummy
-
-        if marker_region.is_empty():
-            # No PDK MoM-cap marker drawn anywhere on this layout -- the
-            # common case. Registering/extracting an empty device would be
-            # a no-op anyway, but skipping it entirely keeps a MoM-cap-free
-            # layout's extraction bit-for-bit what it was before this
-            # feature existed, the same guard the MiM capacitor block above
-            # applies.
-            continue
-
-        # Per-metal port regions, index-aligned with `deck.metals`/`metals`
-        # (an empty `Region` at every index `metal_pins` left `None` -- the
-        # extractor below simply never finds a port there).
-        port_regions = [
-            _region(layout, top_cell, pin) if pin is not None else kdb.Region()
-            for pin in mom_capacitor.metal_pins
-        ]
-
-        # Drawn finger geometry per metal level (issue #2435), index-aligned
-        # with `deck.metals`/`metals` exactly like `port_regions` above.
-        #
-        # Two deliberate narrowings, both load-bearing:
-        #
-        # * only levels the entry declares a `metal_pins` layer for are read
-        #   -- that tuple is the deck's own statement of which levels this
-        #   device family can reach, so a level it leaves `None` (cmos5l's
-        #   `TopMetal1`, sg13g2's `TopMetal1`/`TopMetal2`) is never mistaken
-        #   for a finger level by a design that merely routes across the
-        #   capacitor up there;
-        # * `inside()`, not `&` -- only conductor polygons lying *entirely*
-        #   within the marker count. Ordinary routing that crosses the
-        #   device (or lands on it and continues out) leaves the marker
-        #   footprint and is excluded, while the PCell's own bars/teeth are
-        #   enclosed by construction (the marker is painted over the full
-        #   device extent). This is also what keeps the extractor's own
-        #   marker-to-geometry clustering from bridging two devices joined
-        #   by a shared route.
-        merged_marker = marker_region.merged()
-        drawn_metal_regions = [
-            metals[metal_level].inside(merged_marker)
-            if pin is not None
-            else kdb.Region()
-            for metal_level, pin in enumerate(mom_capacitor.metal_pins)
-        ]
-
-        l2n.register(marker_region, f"{mom_capacitor.name}_marker")
-        layer_geometry = {"core": marker_region, "dev_mk": marker_region}
-        # NOTE: named `metal_level`, not `metal_index`: that name is already
-        # bound earlier in this function to the registered `metals[]` layer
-        # indices `_detect_dead_metal` reads back, and a `for` target leaks
-        # into the function scope, so reusing it would clobber that list.
-        for metal_level, (port_region, drawn_region) in enumerate(
-            zip(port_regions, drawn_metal_regions, strict=True)
-        ):
-            port_layer_name = f"m{metal_level + 1}p"
-            l2n.register(port_region, f"{mom_capacitor.name}_{port_layer_name}")
-            layer_geometry[port_layer_name] = port_region
-
-            # The drawn-finger layers are registered but deliberately never
-            # `connect`ed (issue #2435): this geometry is already part of
-            # `metals[metal_level]`, which the generic `metals[i]`/`vias[i]`
-            # loop wires up on its own, so they are purely input layers for
-            # this extractor's own `mmin`/`mmax` measurement.
-            drawn_layer_name = f"m{metal_level + 1}d"
-            l2n.register(drawn_region, f"{mom_capacitor.name}_{drawn_layer_name}")
-            layer_geometry[drawn_layer_name] = drawn_region
-
-            # Per-metal port connectivity (mirrors upstream's own
-            # `cap_cmomi_connections.lvs`/`cap_cmomf_connections.lvs`): tie
-            # each port *only* to its own metal's routed conductor, never to
-            # every metal at once -- a merged "all ports to all metals"
-            # connect would bridge two ports the real device keeps
-            # electrically independent (the `same`-feed stacked-pin PCell
-            # configuration in particular).
-            if not port_region.is_empty():
-                l2n.connect(port_region, metals[metal_level])
-
-        l2n.extract_devices(
-            _build_mom_capacitor_extractor(mom_capacitor.name, len(deck.metals)),
-            layer_geometry,
-        )
+    # MoM finger capacitors (issue #1466). `_mom_regions` only holds the
+    # registered regions for `l2n`'s lifetime; `mom_markers` also feeds the
+    # parasitics pass (issue #11794).
+    mom_markers, _mom_regions, mom_dummy_dropped = register_mom_capacitors(
+        l2n, layout, top_cell, deck, metals, dummy
+    )
+    dummy_devices_dropped += mom_dummy_dropped
 
     connect_inductors(
         l2n, deck, inductors, metals, metal_labels, nwell, isolation_islands
@@ -7016,6 +6925,7 @@ def _extract_netlist(
                 critical_nets=critical_nets,
                 parasitics_nets=parasitics_nets,
                 parasitics_top_cell_only=parasitics_top_cell_only,
+                mom_caps=MomCapMetal(mom_markers, parasitics_exclude_mom_cap_metal),
                 resistance_graph=resistance_graph,
                 resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
                 resistance_graph_caps=resistance_graph_caps,
