@@ -39,6 +39,7 @@ from ._report_verify import (
 )
 from .signoff_base import SignoffError
 from .signoff_generator_batch import GeneratorExecution
+from .signoff_power_delivery_routed_def import ROUTED_DEF_REPORT_PATHS
 from .signoff_reference_drift import REFERENCE_DRIFT_REPORT_PATHS
 from .signoff_sta_geometry import drop_unrecorded_sta_timing_failed
 from .signoff_unmet_reasons import DERIVED_REPORT_PATHS
@@ -323,6 +324,7 @@ def _check_signoff_report(
         | DERIVED_REPORT_PATHS
         | DECK_DRIFT_REPORT_PATHS
         | REFERENCE_DRIFT_REPORT_PATHS
+        | ROUTED_DEF_REPORT_PATHS
     )
     committed_graded = strip_path_patterns(committed, ignored)
     # Issue #10448: a listing the committed report predates is not drift.

@@ -83,7 +83,9 @@ def _pdn_part(
     return _write(tmp_path, f"{name}.json", envelope or FROM_DEF_ENVELOPE)
 
 
-def _lvs_part(tmp_path, layout_hash: str | None = LAYOUT_HASH, **overrides) -> str:
+def _lvs_part(
+    tmp_path, layout_hash: str | None = LAYOUT_HASH, *, prefix: str = "pd", **overrides
+) -> str:
     provenance = {**LVS_MATCH_POWER_MATCH_ENVELOPE["provenance"]}
     if layout_hash is None:
         provenance.pop("input")
@@ -91,12 +93,18 @@ def _lvs_part(tmp_path, layout_hash: str | None = LAYOUT_HASH, **overrides) -> s
         provenance["input"] = {"content_hash": layout_hash}
     return _write(
         tmp_path,
-        "pd-lvs.json",
+        f"{prefix}-lvs.json",
         {**LVS_MATCH_POWER_MATCH_ENVELOPE, **overrides, "provenance": provenance},
     )
 
 
-def _erc_part(tmp_path, layout_hash: str | None = LAYOUT_HASH, spec=ERC_SUPPLY_SPEC):
+def _erc_part(
+    tmp_path,
+    layout_hash: str | None = LAYOUT_HASH,
+    spec=ERC_SUPPLY_SPEC,
+    *,
+    prefix: str = "pd",
+):
     provenance = {**ERC_CLEAN_ENVELOPE["provenance"]}
     if layout_hash is None:
         provenance.pop("input")
@@ -106,7 +114,7 @@ def _erc_part(tmp_path, layout_hash: str | None = LAYOUT_HASH, spec=ERC_SUPPLY_S
         tmp_path,
         {**ERC_CLEAN_ENVELOPE, "provenance": provenance},
         spec,
-        prefix="pd-erc",
+        prefix=f"{prefix}-erc",
     )
 
 

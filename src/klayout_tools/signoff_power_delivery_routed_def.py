@@ -40,6 +40,7 @@ from __future__ import annotations
 from typing import Any
 
 from ._digest import sha256_file
+from ._report_verify import LIST_ITEM
 from .signoff_store_pin import _companion_candidates
 from .signoff_unmet_reasons import _REASON_STALE_EVIDENCE
 
@@ -86,6 +87,36 @@ _STALE_HINT = (
     "the routed DEF no longer hashes to what the cited `--from-def` response "
     "measured: re-run `klt place-and-route --from-def <def> --gds <gds>` and "
     "cite the new response"
+)
+
+#: The tier-report paths ``klt signoff --check`` drops from both diffs (the
+#: ``REFERENCE_DRIFT_REPORT_PATHS`` precedent, issue #9684): the two *paths*
+#: a ``routed_def`` block names, wherever a met citation, a grouped
+#: ``citations[]`` entry or an unmet item's ``detail`` embeds one. A path is
+#: where the artifact sat on the producing host, so comparing it would read
+#: a report re-verified elsewhere as drifted; the content hashes beside it
+#: stay compared, since they are the identity the verdict rests on.
+ROUTED_DEF_REPORT_PATHS: frozenset[tuple[str, ...]] = frozenset(
+    {
+        (
+            "items",
+            LIST_ITEM,
+            citation,
+            *prefix,
+            "power_delivery",
+            "routed_def",
+            field,
+        )
+        for citation, prefix in (
+            ("citation", ()),
+            ("citations", (LIST_ITEM,)),
+        )
+        for field in ("def_path", "gds_path")
+    }
+    | {
+        ("items", LIST_ITEM, "detail", "routed_def", field)
+        for field in ("def_path", "gds_path")
+    }
 )
 
 
