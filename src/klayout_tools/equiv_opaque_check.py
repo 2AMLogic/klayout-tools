@@ -12,6 +12,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
+from uuid import uuid4
 
 from ._provenance import content_hash, content_hash_bytes
 from ._verilog_params import yosys_output_filename
@@ -23,13 +24,10 @@ from .equiv_aux import (
 )
 from .equiv_errors import EquivError
 from .equiv_yosys import (
-    DECLARED_BLACKBOX_ATTR,
     _run_yosys_subprocess,
     _side_read_lines,
     _write_yosys_log,
     _YosysRunResult,
-    declaration_marker_lines,
-    new_declaration_marker,
 )
 
 #: Yosys's refusal to model a cell: ``<name>`` is the (miter-prefixed)
@@ -38,6 +36,28 @@ _NO_SAT_MODEL_RE = re.compile(r"No SAT model available for cell (\S+) \((\S+)\)"
 
 #: The side fields that declare an opaque module.
 _BLACKBOX_KEYS = ("blackbox_verilog", "blackbox_liberty")
+
+#: Set on each module of a declared library after hierarchy elaboration.
+DECLARED_BLACKBOX_ATTR = "klt_declared_blackbox"
+
+
+def new_declaration_marker() -> str:
+    """A frontend attribute reserved for this elaboration's library reads."""
+    return f"{DECLARED_BLACKBOX_ATTR}_{uuid4().hex}"
+
+
+def declaration_marker_lines(marker: str) -> list[str]:
+    """Canonicalize declaration origin after parameter derivation.
+
+    A source's own attributes can survive in the frontend AST even after
+    `setattr` unsets them on the initial RTLIL module. Give library reads a
+    fresh marker, then clear any source-supplied canonical marker and replace
+    the fresh one only after hierarchy. The dumps remain deterministic.
+    """
+    return [
+        f"setattr -mod -unset {DECLARED_BLACKBOX_ATTR} =A:{DECLARED_BLACKBOX_ATTR}",
+        f"setattr -mod -set {DECLARED_BLACKBOX_ATTR} 1 -unset {marker} =A:{marker}",
+    ]
 
 
 def _declares_blackbox(gold: dict[str, Any], gate: dict[str, Any]) -> bool:

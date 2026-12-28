@@ -26,11 +26,7 @@ from .equiv_counterexample import (  # noqa: F401  (re-exported)
     _write_sequential_stage2_script,
     run_stage2,
 )
-from .equiv_elaboration import (
-    ELABORATION_HASH,
-    prepare_mapped_inputs,
-    record_checked_elaboration,
-)
+from .equiv_elaboration import ELABORATION_HASH, prepare_stage1_inputs
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import FsmEncodingInput
 from .equiv_opaque_check import OpaqueStop, opaque_check
@@ -235,7 +231,7 @@ def _run_sequential(
     int_timeout = max(1, round(effective_timeout_s))
     engine_version = yosys_version(yosys_binary)
     started = time.monotonic()
-    encoding_digest = fsm_encoding.digest if fsm_encoding else None
+    encoding_digest = fsm_encoding.digest if fsm_encoding is not None else None
     stop: OpaqueStop | None
     if planning_inputs is None:
         inputs = ProofInputs.capture(
@@ -287,26 +283,12 @@ def _run_sequential(
         pdk_liberty=pdk_liberty,
         reset=reset,
     )
-    checked_s = stop.elapsed_s if stop else 0.0
-    if stop and stop.diagnostics:
-        return replace(
-            record_checked_elaboration(report_ctx, stop),
-            stage1_script_path=stop.script_path,
-            stage1_log_path=stop.log_path,
-            netlist_path="",
-            stage1_completed=False,
-        ).build(
-            status="inconclusive",
-            elapsed_s=stop.elapsed_s,
-            counterexample=None,
-            diagnostics=stop.diagnostics,
-        )
-    report_ctx, preparation_elapsed, stopped = prepare_mapped_inputs(
-        report_ctx, output_dir, started
+    report_ctx, preparation_elapsed, stopped = prepare_stage1_inputs(
+        report_ctx, output_dir, started, stop
     )
     if stopped is not None:
-        stopped["elapsed_s"] = round(stopped["elapsed_s"] + checked_s, 3)
         return stopped
+    checked_s = stop.elapsed_s if stop else 0.0
     elaboration_hash = report_ctx.inputs.hashes.get(ELABORATION_HASH)
     fingerprint = stage_fingerprint(
         gold=inputs.gold,
@@ -317,7 +299,7 @@ def _run_sequential(
         engine_version=engine_version,
         induction_depth=induction_depth,
         sim_backend=sim_backend,
-        fsm_encoding_digest=fsm_encoding.digest if fsm_encoding else None,
+        fsm_encoding_digest=encoding_digest,
         elaboration_hash=elaboration_hash,
         reset=reset,
         source_hashes=report_ctx.inputs.hashes["source_hashes"],

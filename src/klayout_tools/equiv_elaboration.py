@@ -92,12 +92,18 @@ def elaborate_pair(
     return result, digest
 
 
-def prepare_mapped_inputs(
+def prepare_stage1_inputs(
     report_ctx: _SequentialReportContext,
     output_dir: str,
     started: float,
+    opaque_stop: OpaqueStop | None,
 ) -> tuple[_SequentialReportContext, float, dict[str, Any] | None]:
-    """Capture provenance and elaborate once, using stage 1's budget."""
+    """Stop on an opaque finding or prepare the shared RTLIL for a mapped run.
+
+    Return the time charged to stage 1. The opaque check has its own budget.
+    """
+    if opaque_stop is not None and opaque_stop.diagnostics:
+        return report_ctx, 0.0, _opaque_stop_report(report_ctx, opaque_stop)
     encoding = report_ctx.fsm_encoding
     if encoding is None:
         return report_ctx, 0.0, None
@@ -121,6 +127,8 @@ def prepare_mapped_inputs(
     report_ctx = replace(
         report_ctx, inputs=replace(report_ctx.inputs, hashes=hashes, file_states={})
     )
+    checked_s = opaque_stop.elapsed_s if opaque_stop is not None else 0.0
+    reported_elapsed = round(round(elapsed, 3) + checked_s, 3)
     if result is None or result.timed_out or elapsed >= report_ctx.timeout_s:
         report_ctx = replace(
             report_ctx,
@@ -132,7 +140,7 @@ def prepare_mapped_inputs(
             elapsed,
             report_ctx.build(
                 status="inconclusive",
-                elapsed_s=round(elapsed, 3),
+                elapsed_s=reported_elapsed,
                 counterexample=None,
                 diagnostics=[
                     {
@@ -150,7 +158,7 @@ def prepare_mapped_inputs(
             stage1_failure_report(
                 report_ctx,
                 result,
-                elapsed_s=round(elapsed, 3),
+                elapsed_s=reported_elapsed,
                 diagnostics=[],
                 blacklist_path=None,
             ),
@@ -164,15 +172,28 @@ def prepare_mapped_inputs(
     )
 
 
-def record_checked_elaboration(
+def _opaque_stop_report(
     report_ctx: _SequentialReportContext, stop: OpaqueStop
-) -> _SequentialReportContext:
-    """Give a mapped proof stopped by the opaque-instance check the evidence
-    :func:`check_elaboration` compares: no proof stage elaborated it."""
-    if report_ctx.fsm_encoding is None:
-        return report_ctx
-    hashes = {**report_ctx.inputs.hashes, ELABORATION_HASH: stop.design_hash()}
-    return replace(report_ctx, inputs=replace(report_ctx.inputs, hashes=hashes))
+) -> dict[str, Any]:
+    """Build the stopped report from the opaque check's own evidence."""
+    if report_ctx.fsm_encoding is not None:
+        # A mapped run's --check compares this hash even when no stage ran.
+        hashes = {**report_ctx.inputs.hashes, ELABORATION_HASH: stop.design_hash()}
+        report_ctx = replace(
+            report_ctx, inputs=replace(report_ctx.inputs, hashes=hashes)
+        )
+    return replace(
+        report_ctx,
+        stage1_script_path=stop.script_path,
+        stage1_log_path=stop.log_path,
+        netlist_path="",
+        stage1_completed=False,
+    ).build(
+        status="inconclusive",
+        elapsed_s=stop.elapsed_s,
+        counterexample=None,
+        diagnostics=stop.diagnostics,
+    )
 
 
 def check_elaboration(

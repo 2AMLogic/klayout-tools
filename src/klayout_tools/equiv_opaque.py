@@ -22,7 +22,11 @@ from ._yosys_error_messages import yosys_error_message
 from .equiv_errors import EquivError
 from .equiv_flatten import flatten_command
 from .equiv_fsm_encoding import FSM_ENCODING_FIELD
-from .equiv_opaque_check import check_planned_instances
+from .equiv_opaque_check import (
+    check_planned_instances,
+    declaration_marker_lines,
+    new_declaration_marker,
+)
 from .equiv_opaque_check import opaque_cell_diagnostic as opaque_cell_diagnostic
 from .equiv_opaque_interface import (
     PROBE_MODULE,
@@ -50,8 +54,6 @@ from .equiv_yosys import (
     _run_yosys_subprocess,
     _side_read_lines,
     _write_yosys_log,
-    declaration_marker_lines,
-    new_declaration_marker,
 )
 
 #: A ``request.opaque_cut`` value, matched with :meth:`fullmatch`: a
