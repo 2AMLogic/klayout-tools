@@ -3205,6 +3205,9 @@ no implant at all is still checked.
   single edge-pair statement gives one violation per pair; a statement the
   runset ORs together gives one per merged polygon, so counts need not equal
   the native deck's.
+- **Attribution**: `source_cell`, and so a `--waivers` cell entry, follows the
+  layers the statement measures or clips to. A gap between shapes of two cells
+  is attributed to neither.
 - **Coverage**: a rule whose selection is empty in every top cell is
   inapplicable (`inapplicable_empty_checked_region`), or
   `no_applicable_geometry` when its reporting layer is not drawn at all.
@@ -4075,9 +4078,10 @@ requires it to touch `Pplus`, so a body whose heads carry no `Pplus` passes the
 native deck unexamined. The curated deck does not select by `Pplus`, and
 reports more than the runset in three places: `HRES.7` also reports a head
 contact with no `Pplus` near it, `HRES.9` does not require the `SAB` to touch
-`Pplus`, and `HRES.10` also reports a `SAB` edge inside a body with no `Pplus`
-overlap anywhere along it. As in the runset, a `DNWELL` body without `SAB` is
-not selected, although `klt extract` recognises it as a device.
+`Pplus`, and `HRES.10` also reports each stretch of a `SAB` edge inside a body
+that no `Pplus` overlap runs along (including the sides of a `SAB` narrower
+than the body, which `HRES.9` reports too). As in the runset, a `DNWELL` body
+without `SAB` is not selected, although `klt extract` recognises it as a device.
 
 `klt gen res_array` `1k`/`2k`/`3k` units are clean at `width_um >= 1`. Below
 that, their 0.42 um default included, `HRES.2` reports every unit, as the

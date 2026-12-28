@@ -5,7 +5,7 @@ The baseline is one 4um x 1um high-sheet body with a `Pplus` head at each end,
 shaped like the foundry's `ppolyf_u_high_Rs` cell. Each case changes it to
 break (or just meet) one rule, and names the runset ids the curated deck
 reports and the ids the PDK's own `hres.rb` reports for the same stream. The
-two differ only where the curated selector does not read `Pplus`.
+two differ only where the curated deck reports more, as `drc_poly_res` lists.
 
 The native tier runs `hres.rb` itself wherever a gf180mcuD install and a
 standalone `klayout` >= 0.30.9 are present, and is skipped elsewhere like the
@@ -54,6 +54,8 @@ _RIGHT_PPLUS = (4000, -200, 5060, 1200)
 _LEFT_CONTACT = (-540, 390, -320, 610)
 _RIGHT_CONTACT = (4320, 390, 4540, 610)
 _SAB_BOX = (-100, -280, 4100, 1280)
+# Outside the body: each only touches it at a corner of the Pplus-SAB overlap.
+_TOUCHING_PPLUS = [(-1060, 1000, 0, 1200), (4000, 1000, 5060, 1200)]
 
 
 def _resistor(**changes):
@@ -194,7 +196,8 @@ _CASES = {
     "hres9": (_resistor(sab=[(-100, -200, 4100, 1200)]), {"HRES.9"}, {"HRES.9"}),
     "hres9-partial-width": (
         _resistor(sab=[(-100, -280, 4100, 600)]),
-        {"HRES.9", "HRES.12a"},
+        # The long `SAB` edge inside the body has `Pplus` at its ends only.
+        {"HRES.9", "HRES.10", "HRES.12a"},
         {"HRES.9", "HRES.12a"},
     ),
     "hres9-hole": (_holed_sab(), {"HRES.9", "HRES.10"}, {"HRES.9"}),
@@ -217,6 +220,16 @@ _CASES = {
         {"HRES.10"},
         {"HRES.10"},
     ),
+    "hres10-implant-outside-body": (
+        _resistor(pplus=_TOUCHING_PPLUS),
+        {"HRES.7", "HRES.10", "HRES.12a"},
+        {"HRES.12a"},
+    ),
+    "hres10-half-covered": (
+        _resistor(pplus=[(-1060, -200, 0, 900), _RIGHT_PPLUS]),
+        {"HRES.10", "HRES.12a"},
+        {"HRES.12a"},
+    ),
     "hres12a": (
         _resistor(res_mk=[(200, 0, 4000, 1000)]),
         {"HRES.12a"},
@@ -238,11 +251,9 @@ _LAYERS = {
 }
 
 
-def _write(path, geometry, dbu=0.001):
-    layout = kdb.Layout()
-    layout.dbu = dbu
-    scale = round(dbu / 0.001)
-    top = layout.create_cell("TOP")
+def _draw(cell, geometry):
+    layout = cell.layout()
+    scale = round(layout.dbu / 0.001)
     for name, shapes in geometry.items():
         for shape in shapes:
             shape_dbu = (
@@ -251,7 +262,13 @@ def _write(path, geometry, dbu=0.001):
             region = kdb.Region(shape_dbu)
             if scale != 1:
                 region = region.scaled_and_snapped(0, 1, scale, 0, 1, scale)
-            top.shapes(layout.layer(*_LAYERS[name])).insert(region)
+            cell.shapes(layout.layer(*_LAYERS[name])).insert(region)
+
+
+def _write(path, geometry, dbu=0.001):
+    layout = kdb.Layout()
+    layout.dbu = dbu
+    _draw(layout.create_cell("TOP"), geometry)
     layout.write(str(path))
     return str(path)
 
@@ -325,6 +342,28 @@ def test_issue_reproduction_reports_both_bare_heads(tmp_path):
         if v["rule"] == "hres.enclosing.pplus.contact.1"
     )
     assert boxes == [(-540, -320), (4320, 4540)]
+
+
+@pytest.mark.parametrize(
+    "pplus, expected",
+    [
+        ([_LEFT_PPLUS, _RIGHT_PPLUS], []),
+        (_TOUCHING_PPLUS, [(-101, 0, -99, 1000), (4099, 0, 4101, 1000)]),
+        ([(-1060, -200, 0, 900), _RIGHT_PPLUS], [(-101, 900, -99, 1000)]),
+    ],
+    ids=["covered", "touching-at-a-point", "half-covered"],
+)
+def test_overlap_hides_only_the_sab_edge_it_runs_along(tmp_path, pplus, expected):
+    """`HRES.10` measures `Pplus` coverage along the in-body `SAB` edge: an
+    overlap touching it at one end, outside the body, hides none of it."""
+    report = _run(tmp_path, _resistor(pplus=pplus))
+
+    boxes = sorted(
+        tuple(v["bbox"][side] for side in ("left", "bottom", "right", "top"))
+        for v in report["violations"]
+        if v["rule"] == "hres.overlap.pplus.sab.1"
+    )
+    assert boxes == expected
 
 
 def test_contacts_on_other_structures_are_not_reported(tmp_path):

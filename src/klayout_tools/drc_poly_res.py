@@ -20,9 +20,9 @@ therefore differ from the runset, and each only reports more:
   a contact with no ``Pplus`` anywhere near it, which the runset's
   ``not_outside(pplus)`` term leaves out.
 - ``HRES.9`` takes its ``SAB`` without the runset's ``.interacting(pplus)``.
-- ``HRES.10`` also reports a ``SAB`` edge lying inside a body with no
-  ``Pplus`` over ``SAB`` anywhere along it: the required 0.1um overlap is
-  missing altogether, and both runset terms are empty without ``Pplus``.
+- ``HRES.10`` also reports every stretch of a ``SAB`` edge inside a body that
+  no ``Pplus`` over ``SAB`` runs along: the required 0.1um overlap is missing
+  there, and both runset terms are empty without ``Pplus``.
 
 The checks run flat on merged regions, one top cell at a time. Markers from a
 single edge-pair check are reported one per pair; a statement the runset ORs
@@ -76,6 +76,12 @@ class PolyResSpec:
             raise ValueError(f"unknown poly_res statement '{self.statement}'")
         if self.distance_um < 0:
             raise ValueError("distance_um must not be negative")
+
+    def geometry_layers(self) -> set[tuple[int, int]]:
+        """Layers whose boundaries can form this statement's markers, read by
+        :mod:`klayout_tools.drc_attribution` to decide who owns one. A layer
+        that only selects whole polygons is not among them."""
+        return {getattr(self, name) for name in _STATEMENTS[self.statement][2]}
 
     def layers(self) -> tuple[tuple[int, int], ...]:
         """Every layer this spec reads, in declaration order."""
@@ -237,8 +243,10 @@ def _hres_10(g: _Geometry, d: int) -> Any:
     wrong += g.pplus.not_overlapping(g.sab).edges()
     tip = g.length(_MARKER_UM)
     native = wrong.extended(0, 0, tip, tip, False).interacting(g.bodies)
-    # Not in the runset: a `SAB` end inside a body with no overlap at all.
-    bare = g.sab.edges().inside_part(g.bodies).not_interacting(overlap)
+    # Not in the runset: the parts of a `SAB` edge inside a body that no
+    # overlap runs along. Subtracting edges drops only the covered length, so
+    # an overlap touching an edge at a point hides none of it.
+    bare = g.sab.edges().inside_part(g.bodies) - overlap.edges()
     return (native | bare.extended(0, 0, tip, tip, False)).merged()
 
 
@@ -255,21 +263,22 @@ def _hres_12b(g: _Geometry, d: int) -> Any:
     return sides.separation_check(g.res_mk.edges(), d).polygons(1)
 
 
-#: Statement -> (evaluation, the selection it constrains). An empty selection
-#: in every top cell grades the rule inapplicable rather than checked.
-_STATEMENTS: dict[str, tuple[Callable[[_Geometry, int], Any], str]] = {
-    "HRES.1": (_hres_1, "markers"),
-    "HRES.2": (_hres_2, "bodies"),
-    "HRES.3": (_hres_3, "bodies"),
-    "HRES.4": (_hres_4, "bodies"),
-    "HRES.5": (_hres_5, "markers"),
-    "HRES.6": (_hres_6, "markers"),
-    "HRES.7": (_hres_7, "head_contacts"),
-    "HRES.8": (_hres_8, "head_contacts"),
-    "HRES.9": (_hres_9, "bodies"),
-    "HRES.10": (_hres_10, "bodies"),
-    "HRES.12a": (_hres_12a, "resistor_marks"),
-    "HRES.12b": (_hres_12b, "res_mk"),
+#: Statement -> (evaluation, the selection it constrains, the drawn layers it
+#: measures or clips to). An empty selection in every top cell grades the rule
+#: inapplicable rather than checked.
+_STATEMENTS: dict[str, tuple[Callable[[_Geometry, int], Any], str, tuple[str, ...]]] = {
+    "HRES.1": (_hres_1, "markers", ("resistor",)),
+    "HRES.2": (_hres_2, "bodies", ("poly2",)),
+    "HRES.3": (_hres_3, "bodies", ("poly2",)),
+    "HRES.4": (_hres_4, "bodies", ("poly2", "resistor")),
+    "HRES.5": (_hres_5, "markers", ("resistor", "poly2")),
+    "HRES.6": (_hres_6, "markers", ("resistor", "comp")),
+    "HRES.7": (_hres_7, "head_contacts", ("contact", "poly2", "pplus")),
+    "HRES.8": (_hres_8, "head_contacts", ("contact", "poly2", "sab")),
+    "HRES.9": (_hres_9, "bodies", ("poly2", "sab")),
+    "HRES.10": (_hres_10, "bodies", ("pplus", "sab", "poly2")),
+    "HRES.12a": (_hres_12a, "resistor_marks", ("res_mk", "poly2", "pplus", "sab")),
+    "HRES.12b": (_hres_12b, "res_mk", ("res_mk",)),
 }
 
 
@@ -289,7 +298,7 @@ def run_poly_res_check(
     if not isinstance(spec, PolyResSpec):
         raise DrcError(f"rule '{rule.id}': check '{CHECK}' requires region_spec")
     layer_label = layer_names.get(rule.layer, f"{rule.layer[0]}/{rule.layer[1]}")
-    evaluate, selection = _STATEMENTS[spec.statement]
+    evaluate, selection, _ = _STATEMENTS[spec.statement]
 
     any_checked = False
     found: list[dict[str, Any]] = []
