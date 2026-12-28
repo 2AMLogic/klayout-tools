@@ -217,14 +217,16 @@ extend beyond gate" / source-drain overhang, 0.24 µm minimum), `PL.4_LV`
 `PL.5b_LV` (field Poly2 to unrelated/related COMP spacing, 0.10 µm minimum
 each), `CO.7` (COMP contact to Poly2-on-COMP spacing, 0.15 µm minimum), and
 `DF.12` (COMP not covered by Nplus/Pplus is forbidden — a coverage rule, not
-a distance). All six rule ids are DRM rules this repo's curated `gf180mcu`
-deck (`klayout_tools/decks/gf180mcu.py`) does not transcribe at all — see
-[`klt drc`](drc.md)'s "Coverage" section, which lists exactly which
-`PL.*`/`DF.*`/`CO.*` rule ids from the DRM's "7.5 Comp", "7.7 Poly2", and
-"7.12 Contact" chapters *are* modeled (`PL.1`, `PL.3a`; `DF.1a`, `DF.3a`,
-`DF.4d`; `CO.1`-`CO.4`, `CO.6`) — so `klt drc --deck gf180mcu` reporting
-`status: "clean"` never exercised any of the six, and `mos_array`'s gf180mcu
-geometry was never actually margined against them.
+a distance). All six rule ids were, at the time, DRM rules this repo's
+curated `gf180mcu` deck (`klayout_tools/decks/gf180mcu.py`) did not
+transcribe — see [`klt drc`](drc.md)'s "Coverage" section, which lists
+exactly which `PL.*`/`DF.*`/`CO.*` rule ids from the DRM's "7.5 Comp", "7.7
+Poly2", and "7.12 Contact" chapters *are* modeled (`PL.1`, `PL.3a`; `DF.1a`,
+`DF.3a`, `DF.4d`; `CO.1`-`CO.4`, `CO.6`, `CO.7`) — so `klt drc --deck
+gf180mcu` reporting `status: "clean"` never exercised any of the six, and
+`mos_array`'s gf180mcu geometry was never actually margined against them.
+`DF.12` (`comp.coverage.1`, #3587) and `CO.7` (`contact.separation.poly2.1`,
+#11308) are checked by the curated deck now.
 
 **What #1577 changed.** `mos_array`'s (and, since they compose the same
 unit-device drawing, `diff_pair`'s/`esd_device`'s) gf180mcu geometry now
@@ -232,7 +234,8 @@ draws: a gate-pad clearance off the diffusion edge sized past
 `PL.5a_LV`/`PL.5b_LV` (mirroring `sg13g2`'s own #1450 fix); a symmetric
 bottom-edge gate endcap sized past `PL.4_LV`/`DF.6_LV` (the top edge already
 cleared both via the #461 landing pad — only the bottom edge sat flush);
-an extra S/D-contact-to-gate clearance floor sized past `CO.7`; a
+an extra S/D-contact-to-gate clearance floor sized past `CO.7` (now itself
+checked by the curated deck's `contact.separation.poly2.1`, #11308); a
 source/drain implant (`Nplus`/`Pplus`, selected by `flavor`) fully covering
 every drawn unit device's `Comp` body, closing `DF.12`'s unconditional
 coverage requirement; and (for `voltage_flavor: "medium_voltage"`) a wider
@@ -244,7 +247,8 @@ reproduction cited above), not re-derived from a live signoff-deck run —
 place). `klt drc --deck gf180mcu` — this repo's own curated, partial-subset
 deck — stays clean, which was already true before this fix; that check
 alone cannot confirm or deny signoff-deck cleanliness either way, since it
-never transcribed any of the six rules to begin with.
+transcribed none of the six rules at the time (it checks `DF.12` and `CO.7`
+now, and the generated devices clear both).
 
 **What #1580 changed (guard/tap/collector-ring `Comp` coverage).** #1577's
 source/drain implant only covers each unit device's own drawn `active` body

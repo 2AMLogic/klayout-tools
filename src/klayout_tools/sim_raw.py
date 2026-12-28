@@ -16,6 +16,9 @@ Two decoders live here on purpose, because their contracts differ (issue
   token raises :class:`RawFileError` rather than being skipped, because a
   silently shortened sweep would shift every crossing the caller then reports.
 
+:func:`read_rawfile_variable_table` reads only the ``Variables:`` header, for
+the saved-set diagnostic (:mod:`klayout_tools.sim_waveform_artifact`).
+
 Living here (not in :mod:`klayout_tools.sim`) lets the measurement modules read
 a waveform without importing the corner runner (issue #6752).
 """
@@ -278,6 +281,40 @@ def _open_ascii_rawfile(
         variables = _parse_rawfile_variables(variable_lines, var_count)
         points = _iter_rawfile_points(handle, var_count, bool(meta["is_complex"]))
         yield plotname, variables, points
+
+
+#: How ngspice flags a zero-length placeholder on a ``Variables:`` line: a
+#: device-parameter ``save`` operand (``@dev[param]``) whose device or
+#: parameter did not resolve is still listed, with ``dims=0`` after its
+#: type, and its samples are written as zeros. A vector that is genuinely
+#: zero-valued carries no ``dims`` field (verified against ngspice 47; issue
+#: #11331).
+_EMPTY_VECTOR_RE = re.compile(r"(?<!\S)dims=0(?!\S)")
+
+
+def read_rawfile_variable_table(raw_path: str) -> tuple[set[str], set[str]]:
+    """``(names, empty)`` from an ASCII rawfile's ``Variables:`` table.
+
+    Reads the header only, so the cost does not scale with the ``Values:``
+    section. ``names`` holds every variable name as ngspice wrote it, and
+    ``empty`` the subset it flagged as a zero-filled placeholder
+    (:data:`_EMPTY_VECTOR_RE`). Raises :class:`SimError` when the table
+    cannot be read whole -- not a rawfile, cut off before ``Values:``, or
+    short of its declared count -- since a partial table is no evidence that
+    a vector is missing.
+    """
+    try:
+        handle = open(raw_path, encoding="utf-8", errors="replace")
+    except OSError as exc:
+        raise SimError(f"could not read rawfile: {exc}") from exc
+    with handle:
+        meta, _, saw_values, variable_lines = _scan_rawfile_header(handle)
+    rows = [p for line in variable_lines if len(p := line.split(None, 2)) == 3]
+    if not saw_values or len(rows) != meta["var_count"]:
+        raise SimError(f"incomplete rawfile variable table: {raw_path}")
+    names = {name for _, name, _ in rows}
+    empty = {name for _, name, kind in rows if _EMPTY_VECTOR_RE.search(kind)}
+    return names, empty
 
 
 def _parse_and_persist_waveform(raw_path: str, decimate: int | None = None) -> str:

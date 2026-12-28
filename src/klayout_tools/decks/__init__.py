@@ -11,10 +11,9 @@ scripts, invoked directly instead of through the script runner. This keeps
 Deck data lives in per-PDK sibling modules (``sky130.py``, ``gf180mcu.py``);
 this module only aggregates them into a name -> deck registry.
 
-The domain dataclasses/exceptions themselves live in three sibling modules
-split out of this one (issue #1821), grouped by independent domain -- none of
-the three references either of the others, except that ``extraction.py`` reuses
-``rules.py``'s :class:`RuleProvenance` for its own devices' provenance fields:
+The domain dataclasses/exceptions live in sibling modules split out of this one
+(issue #1821), by domain: none of the three device domains references another,
+except ``extraction.py``'s reuse of ``rules.py``'s :class:`RuleProvenance`:
 
 - :mod:`klayout_tools.decks.rules` -- the DRC rule domain
   (:class:`DerivedLayer`, :class:`RuleProvenance`, :class:`DrcRule`,
@@ -24,13 +23,14 @@ the three references either of the others, except that ``extraction.py`` reuses
   :class:`ExtractionDeck`, :class:`BipolarDevice`, :class:`TerminalRelation`,
   :class:`CapacitorDevice`, :class:`CapacitorFlavour`,
   :class:`MomCapacitorDevice`, :class:`DiodeDevice`, :class:`InductorDevice`,
-  :class:`LayerExpr`, :class:`SizeFilter`, :class:`InvalidLabelLayerError`).
+  :class:`LayerExpr`, :class:`SizeFilter`).
 - :mod:`klayout_tools.decks.parasitics` -- the parasitics domain
   (:class:`LayerRC`, :class:`CutRC`, :class:`ParasiticsDeck`,
-  :class:`UnknownExtractionDeckError`, :class:`InvalidDeckOptionError`).
+  :class:`UnknownExtractionDeckError`).
 
-Every public name from those three modules is re-exported below, so
-``from klayout_tools.decks import X`` call sites are unaffected.
+:class:`InvalidDeckOptionError` and :class:`InvalidLabelLayerError` come from
+``klayout_tools._deck_refusal``: module names here are reserved from user decks.
+This module re-exports all of those public names for existing callers.
 """
 
 from __future__ import annotations
@@ -41,6 +41,7 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any
 
+from .._deck_refusal import InvalidDeckOptionError, InvalidLabelLayerError
 from .extraction import (
     BipolarDevice,
     CapacitorDevice,
@@ -48,7 +49,6 @@ from .extraction import (
     CapacitorVariant,
     DiodeDevice,
     ExtractionDeck,
-    InvalidLabelLayerError,
     LayerExpr,
     MomCapacitorDevice,
     MosCapacitorDevice,
@@ -68,7 +68,6 @@ from .parasitics import (
     NOMINAL_CORNER,
     RESISTANCE_CORNERS,
     CutRC,
-    InvalidDeckOptionError,
     LayerRC,
     ParasiticsDeck,
     UnknownExtractionDeckError,

@@ -1217,12 +1217,22 @@ jobs:
     name: Tests (Python ${{ matrix.python-version }}${{ matrix.shards > 1 && format(', shard {0}/{1}', matrix.shard, matrix.shards) || '' }})
     needs: main-coverage
     if: "!cancelled() && needs.main-coverage.outputs.covered != 'true'"
-    # GitHub-hosted (free on a public repo). These heavy legs ran on
-    # Blacksmith autoscaled runners from 2026-09-24 (#2214) until the
-    # 2026-09-30 org-wide Blacksmith outage; the operator then moved every
-    # public repo to hosted (2AMLogic/2am D5, retiring Blacksmith). Same
-    # runner for same-repo and fork PRs, so there is no fork gate any more.
-    runs-on: ubuntu-24.04
+    # GitHub-hosted (free on a public repo) unless two repository variables say
+    # otherwise. `CI_OVERFLOW` is the maintainers' switch: unset means every job
+    # is hosted; `on` lets jobs go to a self-hosted pool while `CI_OVERFLOW_STATE`
+    # is `aws`, which a controller sets when hosted jobs are queueing;
+    # `trial:<branch>` sends only that branch's pull requests. Delete it to go back.
+    # A fork's pull request always runs hosted. So does a merge group, unless
+    # `CI_OVERFLOW_MERGE_GROUPS` is `on`: the pool's machines can be reclaimed
+    # mid-job, and one lost job drops the pull request from the queue.
+    # tests/test_ci_overflow.py checks every case.
+    runs-on: >-
+      ${{ (github.event_name == 'push'
+      || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+      || (github.event_name == 'merge_group' && vars.CI_OVERFLOW_MERGE_GROUPS == 'on'))
+      && ((vars.CI_OVERFLOW == 'on' && vars.CI_OVERFLOW_STATE == 'aws')
+      || (github.event_name == 'pull_request' && vars.CI_OVERFLOW == format('trial:{0}', github.head_ref)))
+      && fromJSON('["self-hosted", "ci-spot-public"]') || 'ubuntu-24.04' }}
     # Explicit bound (issue #1009) so a stuck runner or hung step fails
     # outright instead of silently riding the platform default of 360
     # minutes. Sized 2026-11-17 (issue #6061) from fresh measurements:
@@ -1291,6 +1301,18 @@ jobs:
           ]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Add the hosted-image packages this runner lacks
+        # Only on the overflow pool: its image is plain Ubuntu 24.04 with build
+        # tools. These are on GitHub's image and are used here: tclsh, 7z, and
+        # the libraries the cached Yosys was linked against.
+        if: runner.environment == 'self-hosted'
+        timeout-minutes: 5
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          scripts/ci-apt-install.sh tcl tk libreadline8t64 libffi8 zlib1g libicu74 \
+            p7zip-full xz-utils file time m4 python-is-python3
 
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -2742,7 +2764,14 @@ jobs:
     # .deb/uv caches): 336 s total (329 s active step-sum) -- 298 s of it
     # the pytest step (312 passed, 0 skipped, KLayout 0.28.16), 12 s the
     # offline .deb install, 6 s the cold ciel fetch + unpack.
-    runs-on: ubuntu-24.04
+    # Hosted, or the overflow pool: see the `test` job.
+    runs-on: >-
+      ${{ (github.event_name == 'push'
+      || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+      || (github.event_name == 'merge_group' && vars.CI_OVERFLOW_MERGE_GROUPS == 'on'))
+      && ((vars.CI_OVERFLOW == 'on' && vars.CI_OVERFLOW_STATE == 'aws')
+      || (github.event_name == 'pull_request' && vars.CI_OVERFLOW == format('trial:{0}', github.head_ref)))
+      && fromJSON('["self-hosted", "ci-spot-public"]') || 'ubuntu-24.04' }}
     timeout-minutes: 20
     env:
       # The same pins .github/actions/setup-sky130a-pdk/action.yml carries
@@ -2778,6 +2807,18 @@ jobs:
       KLAYOUT_DEB_SHA256: 23480767fec91bc9a15e075a9bd6906ba85cd7fdda8b4040dde4ffc95c26a742
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Add the hosted-image packages this runner lacks
+        # Only on the overflow pool: its image is plain Ubuntu 24.04 with build
+        # tools. These are on GitHub's image and are used here: tclsh, 7z, and
+        # the libraries the cached Yosys was linked against.
+        if: runner.environment == 'self-hosted'
+        timeout-minutes: 5
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          scripts/ci-apt-install.sh tcl tk libreadline8t64 libffi8 zlib1g libicu74 \
+            p7zip-full xz-utils file time m4 python-is-python3
 
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2

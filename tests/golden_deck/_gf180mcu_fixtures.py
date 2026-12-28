@@ -1,6 +1,6 @@
-"""Hand-authored golden pairs for gf180mcu's derived-region rules from issue
-#11142: `ESD.3a`, `GR.4`, `GR.6` and `NW.1a_MV`.
+"""Hand-authored golden pairs for gf180mcu's derived-region rules.
 
+Issue #11142: `ESD.3a`, `GR.4`, `GR.6` and `NW.1a_MV`. Issue #11308: `CO.7`.
 None fits a generic builder, whose bare one- or two-layer geometry would derive
 an empty region. `GR.11` is an `"area"` rule, outside `ALLOWED_CHECKS`; its
 pair lives in `tests/test_drc_gf180mcu_esd_guard_ring.py`.
@@ -65,3 +65,35 @@ GF180MCU_ESD_GR_FIXTURES: dict[str, tuple[_Fixture, _Fixture]] = {
     ),
     "nwell.width.mv.1": (_nwell_in_dualgate(760), _nwell_in_dualgate(960)),
 }
+
+# `contact.separation.poly2.1` (CO.7, 150 dbu, issue #11308): a one-transistor
+# pair -- `Comp` crossed by a `Poly2` gate stripe, with a 220 dbu source
+# contact under its `Metal1` strap 140 dbu (violate) / 150 dbu (clean, exactly
+# the threshold) from the gate's near edge. Both operands are derived
+# (`Contact AND Comp` against `Poly2 AND Comp`), so no generic pair reaches
+# them. The 300 dbu `Nplus` overhang clears NP.5a's 230 gate overlap and
+# NP.5b's 160 COMP overlap, and the contact sits >= 130 dbu inside `Comp`
+# (CO.4's 70).
+GF180MCU_CONTACT_FIXTURES: dict[str, tuple[_Fixture, _Fixture]] = {
+    "contact.separation.poly2.1": (
+        _shapes(
+            ((22, 0), [0, 0, 1800, 1000]),  # Comp
+            ((30, 0), [500, -300, 1000, 1300]),  # Poly2 gate
+            ((32, 0), [-300, -300, 2100, 1300]),  # Nplus
+            ((33, 0), [140, 390, 360, 610]),  # Contact
+            ((34, 0), [50, 250, 450, 750]),  # Metal1
+        ),
+        _shapes(
+            ((22, 0), [0, 0, 1800, 1000]),  # Comp
+            ((30, 0), [500, -300, 1000, 1300]),  # Poly2 gate
+            ((32, 0), [-300, -300, 2100, 1300]),  # Nplus
+            ((33, 0), [130, 390, 350, 610]),  # Contact
+            ((34, 0), [40, 250, 440, 750]),  # Metal1
+        ),
+    ),
+}
+
+#: Every gf180mcu hand-authored pair, by rule id.
+GF180MCU_FIXTURES: dict[str, tuple[_Fixture, _Fixture]] = (
+    GF180MCU_ESD_GR_FIXTURES | GF180MCU_CONTACT_FIXTURES
+)
