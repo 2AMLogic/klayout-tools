@@ -1,47 +1,26 @@
-"""Harvest retained batch shards before computing the ``--resume`` dispatch.
+"""What a ``batch`` ``--resume`` keeps from an earlier run, and how the
+harvest's corners reach the checkpoint.
 
 Even a run without ``--resume`` keeps ``<artifacts_dir>/batch-shards.json``
-(#3896). The harvest collects terminal jobs through the attach path and
-records their corners in the checkpoint (#5775). Dispatch then covers only
-the outstanding units.
+(#3896). Before the resumed dispatch is planned, the harvest
+(:mod:`sim_batch_harvest`, re-exported here) collects the terminal jobs
+through the attach path and this module records their corners in the
+checkpoint (#5775). Dispatch then covers only the outstanding units.
 """
 
 from __future__ import annotations
 
-import os
-import time
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from functools import partial
 from typing import Any
 
-from . import sim_batch, sim_batch_resume_status, sim_batch_reuse, sim_batch_shard_map
-from ._broken_pipe import print_diagnostic
-from .sim_batch_corner_recovery import SUBMISSION_FIELD
-from .sim_batch_job_lookup import JOB_UNKNOWN_CODES
-from .sim_batch_launch_fields import set_shared_selection
-from .sim_batch_launch_seen import (
-    _AT_WORK_STATES,
-    JobStillAtWork,
-    _probe_state,
-    publish_shard_map,
-)
-from .sim_batch_resume_map import (
-    _entry_index,
-    _mark_map_collected,
-    held_corners,
-    observe_resume_state,
-    reused_unnamed_job,
-)
+from . import sim_batch, sim_batch_reuse
+from .sim_batch_harvest import HARVEST_MAX_CONCURRENT as HARVEST_MAX_CONCURRENT
+from .sim_batch_harvest import harvest_resume_shards as harvest_resume_shards
 from .sim_batch_resume_map import (
     merge_resume_environment as merge_resume_environment,
 )
-from .sim_batch_resume_status import (
-    _skip_notice,
-    expired_interruption,
-    terminal_resume_status,
-)
-from .sim_batch_shards import load_resume_shard_map
-from .sim_batch_submit_plan import verify_corner_location
+from .sim_batch_resume_map import reused_unnamed_job
 
 #: Diagnostic codes of a ``batch`` corner that never ran: a lost Spot shard,
 #: a job that failed or was stopped by the harness, or a poll that gave up
@@ -122,7 +101,9 @@ def _record_batch_checkpoint(
     The ran corners go into the checkpoint through one `record_many` call
     (issue #9507): the whole set is in hand, and each per-corner `record`
     would rewrite every record so far, which made a large `--resume`
-    campaign quadratic in its unit count.
+    campaign quadratic in its unit count. A harvest records each collected
+    shard's corners as it is collected (issue #11772), one call per shard --
+    never per corner -- and the whole set once more when it is done.
 
     ``remote_environment`` (issue #10653) is the job blocks these corners came
     from; the model-library hash each reports is kept beside its corners.
@@ -144,241 +125,23 @@ def _record_batch_checkpoint(
     )
 
 
-# A harvest's status probe re-reads an unreadable status this many times,
-# pausing between attempts (zero in tests; #7115).
-_STATUS_READ_ATTEMPTS = 3
-_STATUS_READ_BACKOFF_S = 2.0
-
-#: Map states of a shard whose launch never started: `pending` (id minted,
-#: not even submitted) and `submitted`; neither has a `status.json` to read.
-_UNLAUNCHED_SHARD_STATES = frozenset({"pending", "submitted"})
-
-
-def _shard_status(config: sim_batch.BatchConfig, job_id: str) -> dict[str, Any] | None:
-    """A shard job's remote ``status.json``, re-read a small fixed number of
-    times when a read fails (issue #7115) -- ``None`` only when every
-    attempt fails (an unreadable status is "unknown", never an error)."""
-    for attempt in range(_STATUS_READ_ATTEMPTS):
-        if attempt:
-            time.sleep(_STATUS_READ_BACKOFF_S)
-        try:
-            status = sim_batch._read_status(config, job_id, sim_batch._run_subprocess)
-        except Exception:
-            status = None
-        if status is not None:
-            return status
-    return None
-
-
-def _collect_resume_entry(
-    entry: dict[str, Any],
-    config: sim_batch.BatchConfig,
-    by_id: dict[str, Any],
-    known: frozenset[str] | set[str],
-    *,
-    probed: dict[str, str | None],
-    publish_map: Callable[[str], None],
-    netlist_path: str,
-    timeout_s: float,
-    keep_artifacts: bool,
-    want_waveforms: bool,
-    artifacts_dir: str,
-    request: dict[str, Any],
-    measurements_spec: list[dict[str, Any]],
-    request_dir: str | None,
-    held: dict[str, dict[str, Any]],
-    replacement_jobs: set[str],
-) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None, int] | None:
-    """Probe outstanding shards and publish observed launches before collection.
-    Harvest terminal jobs without waiting or launching. Record missing and reclaimed
-    jobs for grouped replacement and hold units whose lookup failed."""
-    if entry.get("state") in _UNLAUNCHED_SHARD_STATES:
-        # Never launched: nothing to read or harvest (a `pending` shard has not
-        # even uploaded its job, #8441). Launching is the dispatch's decision
-        # (`launch_if_unlaunched`): same partition, same submitted job id.
-        return None
-    unit_ids = sim_batch_shard_map.recorded_units(entry)
-    if unit_ids is None or any(unit not in by_id for unit in unit_ids):
-        _skip_notice(entry, "shard grouping not recoverable")
-        return None
-    if all(unit in known for unit in unit_ids):
-        return None
-    job_id = str(entry["job_id"])
-    points = [by_id[unit] for unit in unit_ids]
-    try:
-        status = terminal_resume_status(
-            config, entry, probed, publish_map, replacement_jobs, _shard_status
-        )
-        if status is None:
-            return None
-        result = sim_batch._run_batch_job(
-            config=config,
-            job_id=job_id,
-            corner_points=points,
-            netlist_path=netlist_path,
-            timeout_s=timeout_s,
-            keep_artifacts=keep_artifacts,
-            want_waveforms=want_waveforms,
-            artifacts_dir=artifacts_dir,
-            request=request,
-            measurements_spec=measurements_spec,
-            explicit_points=points,
-            request_dir=request_dir,
-            attach=True,
-            runner=sim_batch_resume_status.reusing_status(status, job_id),
-            recorded_submission=entry.get(SUBMISSION_FIELD),
-        )
-        corners, engine_version, environment = sim_batch._require_shard_environment(
-            result
-        )
-    except sim_batch.BatchError as exc:
-        print_diagnostic(
-            f"klt sim: notice: --resume could not re-attach to shard "
-            f"job {job_id} ({exc}); its units stay outstanding"
-        )
-        state = probed.get(job_id)
-        if not state:
-            # Check what the job is doing now, including after a failed lookup.
-            state = _probe_state(config, job_id)
-            observe_resume_state(entry, state, probed, publish_map)
-        expired = state == "interrupted" and expired_interruption(config, entry)
-        # A job the fleet still lists is not gone, whatever its status says.
-        at_work = state in _AT_WORK_STATES or isinstance(exc, JobStillAtWork)
-        if exc.code == sim_batch.BATCH_UNKNOWN_JOB_CODE and (expired or not at_work):
-            replacement_jobs.add(job_id)
-        elif (
-            exc.code in JOB_UNKNOWN_CODES
-            or exc.code == sim_batch.BATCH_UNKNOWN_JOB_CODE
-        ):
-            lost = [point for point in points if point.corner_id not in known]
-            held.update(held_corners(lost, measurements_spec, exc))
-        return None
-    return corners, engine_version, environment, _entry_index(entry)
-
-
-def _report_harvest(
-    corners_out: list[dict[str, Any]], harvested_indexes: list[int], path: str
+def _record_collected(
+    checkpoint: Any,
+    result: tuple[list[dict[str, Any]], str | None, dict[str, Any] | None, int],
+    fleet_entry: dict[str, Any] | None,
 ) -> None:
-    """One stderr line for a non-empty harvest. ``harvested_indexes`` names the
-    entries whose corners ran, so it agrees with the unit count: a terminally
-    failed shard's unrun corners are neither counted nor named."""
-    if not corners_out:
-        return
-    ran = sum(1 for corner in corners_out if _corner_ran(corner))
-    if ran:
-        print_diagnostic(
-            f"klt sim: --resume harvested {ran} already-completed "
-            f"unit(s) from {len(harvested_indexes)} shard(s) of {path}"
-        )
-
-
-def harvest_resume_shards(
-    *,
-    artifacts_dir: str,
-    config: sim_batch.BatchConfig | None = None,
-    corner_points: list[sim_batch.CornerPoint],
-    request: dict[str, Any],
-    netlist_path: str,
-    timeout_s: float,
-    keep_artifacts: bool,
-    want_waveforms: bool,
-    measurements_spec: list[dict[str, Any]],
-    request_dir: str | None,
-    fingerprint: str,
-    known: frozenset[str] | set[str],
-    held: dict[str, dict[str, Any]] | None = None,
-    run: Any = None,
-) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
-    """Collect terminal shards before dispatch (#5775).
-
-    Probe each launched job, retrying unreadable status (#7115). Leave pending
-    and submitted jobs for dispatch. Record probe results to keep running groups
-    intact (#10613) and persist observed launches before collection (#10670).
-    Attach to terminal jobs without waiting or launching. A failed lookup adds
-    loss reports to ``held`` for this invocation only.
-
-    Return corners, engine version and fleet provenance in map order. Only
-    shards with executed corners contribute provenance, possibly ``None``; a
-    held shard keeps a ``None`` slot. Checkpointing filters out unrun corners.
-    Nothing found returns ``([], None, None)``; a mismatched request raises
-    ``batch_shard_manifest``, which ``run`` (a ``RunFingerprint``) only words.
-    """
-    path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
-    loaded = load_resume_shard_map(path, fingerprint, request, run=run)
-    if loaded is None:
-        return [], None, None
-    document, entries, hosts = loaded
-    config = config or sim_batch.resolve_batch_config(
-        request,
-        corner_count=len(corner_points),
-        timeout_s=timeout_s,
-        check_budget_ceiling=False,
+    """The harvest's ``on_collected``: one shard's corners as soon as its
+    outputs are collected (issue #11772), so a session stopped part-way
+    through the harvest does not download that shard again. Its own job
+    block, as the ``fleet[]`` slot it keeps, says which library ran them."""
+    corners, engine_version, _environment, _index = result
+    _record_batch_checkpoint(
+        checkpoint,
+        "batch",
+        corners,
+        engine_version,
+        {"fleet": [fleet_entry]} if fleet_entry is not None else None,
     )
-    verify_corner_location(path, document, request, config, "--resume")
-    by_id = {point.corner_id: point for point in corner_points}
-    probed: dict[str, str | None] = {}
-    replacement_jobs: set[str] = set()
-    held = {} if held is None else held
-    publish_map = partial(publish_shard_map, path, document)
-    recovered = sim_batch_shard_map.recover_legacy_units(entries, corner_points, hosts)
-    corners_out: list[dict[str, Any]] = []
-    engine_version: str | None = None
-    harvested_indexes: list[int] = []
-    fleet: list[dict[str, Any] | None] = []
-    collected_indexes: list[int] = []
-    for entry in sorted(entries, key=_entry_index):
-        held_before = len(held)
-        outcome = _collect_resume_entry(
-            entry,
-            config,
-            by_id,
-            known,
-            probed=probed,
-            publish_map=publish_map,
-            netlist_path=netlist_path,
-            timeout_s=timeout_s,
-            keep_artifacts=keep_artifacts,
-            want_waveforms=want_waveforms,
-            artifacts_dir=artifacts_dir,
-            request=request,
-            measurements_spec=measurements_spec,
-            request_dir=request_dir,
-            held=held,
-            replacement_jobs=replacement_jobs,
-        )
-        if outcome is None:
-            if len(held) > held_before:
-                fleet.append(None)  # a lost shard keeps its fleet[] slot
-            continue
-        corners, entry_engine_version, environment, index = outcome
-        corners_out.extend(corners)
-        if any(_corner_ran(corner) for corner in corners):
-            harvested_indexes.append(index)
-            fleet.append(
-                sim_batch._mark_resumed(
-                    (corners, entry_engine_version, environment), True
-                )[2]
-            )
-        if entry_engine_version is not None:
-            engine_version = entry_engine_version
-        # Only a shard whose outputs were actually collected is marked
-        # collected -- exactly the fleet's own `_mark_collected` rule -- so a
-        # terminally failed job stays outstanding for the dispatch (its
-        # corners come back unrun and are filtered by the caller).
-        if environment is None or not environment.get("client_collected_at"):
-            continue
-        collected_indexes.append(index)
-    if collected_indexes or recovered or probed:
-        # What the probe read rides the same write for the dispatch (#10613).
-        document[sim_batch_shard_map.PROBED_KEY] = probed
-        document[sim_batch_shard_map.REPLACEMENT_JOBS_KEY] = sorted(replacement_jobs)
-        _mark_map_collected(path, document, collected_indexes)
-    _report_harvest(corners_out, harvested_indexes, path)
-    if not fleet:
-        return corners_out, engine_version, None
-    harvested = {"fleet": fleet}
-    set_shared_selection(harvested, fleet)
-    return corners_out, engine_version, harvested
 
 
 def harvest_resume_shard_map(
@@ -404,7 +167,10 @@ def harvest_resume_shard_map(
     Without ``--resume`` a sharded run persists no checkpoint, so this -- not
     ``checkpoint.json`` -- is what makes ``environment.remote.resumable:
     true`` satisfiable by ``--resume`` alone.
-    """
+
+    Each shard is recorded into the checkpoint as the harvest collects it
+    (issue #11772), then the whole set once more with the engine version the
+    map order settles on."""
     held: dict[str, dict[str, Any]] = {}
     corners, engine_version, environment = harvest_resume_shards(
         artifacts_dir=artifacts_dir,
@@ -420,6 +186,7 @@ def harvest_resume_shard_map(
         known=frozenset(pre_completed),
         held=held,
         run=getattr(checkpoint, "keyed_by", None),
+        on_collected=partial(_record_collected, checkpoint),
     )
     pre_completed.update(held)
     if not corners:

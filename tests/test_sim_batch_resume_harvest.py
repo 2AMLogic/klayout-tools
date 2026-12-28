@@ -17,6 +17,7 @@ from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_resume as sbr
+from klayout_tools import sim_batch_resume_map as sbm
 from test_sim_batch import (
     _batch_request,
     _corner_points,
@@ -37,8 +38,10 @@ pytestmark = pytest.mark.usefixtures("bare_name_ngspice_resolution")
 # --- `--resume`'s harvest of a retained shard map (issue #5775) ---------------
 
 
-def _harvest(tmp_path, request, *, fingerprint="fp-async", known=(), units=10):
-    return sbr.harvest_resume_shards(
+def _harvest(
+    tmp_path, request, *, fingerprint="fp-async", known=(), units=10, **overrides
+):
+    kwargs = dict(
         artifacts_dir=str(tmp_path / "artifacts"),
         config=sb.resolve_batch_config(request, corner_count=units, timeout_s=120.0),
         corner_points=_corner_points(units),
@@ -52,6 +55,8 @@ def _harvest(tmp_path, request, *, fingerprint="fp-async", known=(), units=10):
         fingerprint=fingerprint,
         known=frozenset(known),
     )
+    kwargs.update(overrides)
+    return sbr.harvest_resume_shards(**kwargs)
 
 
 def _harvest_fixture(tmp_path, monkeypatch):
@@ -98,7 +103,7 @@ def test_mark_map_collected_preserves_completed_entries_and_timestamps(
     untouched = {"index": 1, "state": "launched", "collected_at": None}
     document = {"shards": [dict(entry), dict(untouched)]}
 
-    sbr._mark_map_collected(str(path), document, [0])
+    sbm._mark_map_collected(str(path), document, [0])
 
     after = json.loads(path.read_text())["shards"]
     assert after[1] == untouched

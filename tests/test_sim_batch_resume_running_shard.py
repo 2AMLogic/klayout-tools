@@ -20,7 +20,7 @@ import pytest
 from helpers.subprocess_fakes import fake_completed, job_id_of, uploaded_request_of
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
-from klayout_tools import sim_batch_resume as sbr
+from klayout_tools import sim_batch_harvest as sbh
 from klayout_tools import sim_batch_shard_map as sbm
 from klayout_tools.cli.sim_cmd import _exit_code_for
 from test_sim_batch import (
@@ -87,7 +87,7 @@ class _Fleet:
         self.runner.default = fake_completed(_status("done"))
         _install_fake_batch_transport(monkeypatch, runner=self.runner)
         _install_per_job_clocks(monkeypatch)
-        monkeypatch.setattr(sbr, "_STATUS_READ_BACKOFF_S", 0)
+        monkeypatch.setattr(sbh, "_STATUS_READ_BACKOFF_S", 0)
         self.default = ["done"]
         self.scripts: dict[str, list[str]] = {}
         self.absent: set[str] = set()
@@ -259,7 +259,7 @@ def test_resume_polls_a_shard_whose_status_the_harvest_could_not_read(
     fleet = _Fleet(tmp_path, monkeypatch, units=4, hosts=2)
     _abandoned(fleet)
     done, running = fleet.job(_unit(0)), fleet.job(_unit(2))
-    fleet.scripts[running] = [UNREADABLE] * sbr._STATUS_READ_ATTEMPTS + [
+    fleet.scripts[running] = [UNREADABLE] * sbh._STATUS_READ_ATTEMPTS + [
         "running",
         "done",
     ]
@@ -459,7 +459,7 @@ def test_a_waited_out_shard_later_read_running_is_not_launched_again(
     fleet.run(resume=True)
     assert fleet.entry(late)[sbm.UNSTARTED_WAITED_FIELD] is None
 
-    fleet.scripts[late] = [UNREADABLE] * sbr._STATUS_READ_ATTEMPTS + ["done"]
+    fleet.scripts[late] = [UNREADABLE] * sbh._STATUS_READ_ATTEMPTS + ["done"]
     last = fleet.run(resume=True)
 
     assert all(c["status"] == "pass" for c in last["corners"])

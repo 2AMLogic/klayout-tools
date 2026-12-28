@@ -7,7 +7,8 @@ unit-records: after its fleet job read `done`, a 9,000-unit client appended
 roughly 3 units a second. The batch collection already holds the whole
 returned set, so it now records it through `record_many` -- one lock, one
 flush -- while `record` keeps its per-call flush for the local backends,
-whose corners complete one at a time.
+whose corners complete one at a time. A `--resume` harvest records each
+collected shard that way as it is collected (issue #11772), then the set.
 """
 
 from __future__ import annotations
@@ -283,14 +284,17 @@ def test_run_sim_batch_resume_writes_the_checkpoint_once_per_collected_set(
     assert checkpoint["engine_version"] == "46"
 
 
-def test_run_sim_resume_harvest_writes_the_checkpoint_once_per_set(
+def test_run_sim_resume_harvest_records_each_collected_shard_once(
     tmp_path, monkeypatch
 ):
-    """The `--resume` harvest of a retained shard map goes through the same
-    helper: the harvested set is one flush, however many units it holds (two
-    here, so the per-corner path wrote two). The dispatched set finishes the
-    sweep, so it is saved in the completion record and never flushed to a
-    checkpoint that the same run clears (issue #10546)."""
+    """The `--resume` harvest of a retained shard map records a shard as soon
+    as it is collected, so a session stopped part-way through keeps that
+    progress (issue #11772), then the whole set once more with the engine
+    version map order settles on: one flush per shard and one for the set --
+    two here, for one shard -- and never one per corner, where the per-corner
+    path wrote two (issue #9507). The dispatched set finishes the sweep, so
+    it is saved in the completion record and never flushed to a checkpoint
+    that the same run clears (issue #10546)."""
     _, run, _, artifacts = _harvest_run_fixture(
         tmp_path, monkeypatch, fail_second_shard=True, max_launch_attempts=2
     )
@@ -303,7 +307,8 @@ def test_run_sim_resume_harvest_writes_the_checkpoint_once_per_set(
     writes = _WriteCounter(monkeypatch, str(artifacts / "checkpoint.json"))
     second = run(resume=True)
 
-    assert writes.flushes == 1
+    assert writes.flushes == 2  # the harvested shard, then the set
+    assert writes.replacements == 2
     assert second["environment"]["resume"]["resumed_corners"] == 2
     assert second["environment"]["resume"]["checkpoint_retained"] is False
     assert len(_document(str(artifacts / "batch-complete.json"))["corners"]) == 4
