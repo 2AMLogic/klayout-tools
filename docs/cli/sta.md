@@ -1935,14 +1935,14 @@ them". The three checks below answer the latter.
   drivers that gate: the ones that are neither floating nor loadless input
   ports. `null` when pins cannot be listed.
 - `unannotated_driver_detail` (issue #3668) — one `{pin, net_status, net}`
-  entry per pin in `unannotated_driver_sample`, saying *why* it lacks
-  parasitics as far as the netlist shows: `net_status` is `single_pin_net`
-  (the pin's net has no other instance pin — an unconnected stub or a net
-  that only reaches a port; `net` names it), `net_with_other_pins` (an
-  instance pin on a real net the SPEF failed to cover; `net` is `null`) or
-  `null` when no query established the connectivity: the driver is a
-  top-level port, which that query does not walk, or the query's output is
-  absent. Evidence only: a `single_pin_net` driver still gates, because its
+  entry per pin in `unannotated_driver_sample`. When OpenSTA counts one
+  instance pin on the driver's net, `net_status` is `single_pin_net` and
+  `net` names the net. With two or more instance pins, `net_status` is
+  `net_with_other_pins` and `net` is `null`. Top-level ports and pins with
+  missing measurements have `null` for both fields. If a driving port and an
+  instance driver print with the same name, that name also has unknown
+  connectivity and stays in the gating count.
+  A `single_pin_net` driver still gates, because its
   net may reach a timed port. The whole field is `null` when pins cannot be
   listed. Pin names are matched
   spelling-insensitively (escape backslashes ignored) between OpenSTA's

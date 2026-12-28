@@ -1,4 +1,4 @@
-"""Issue #11618's three-net, one-flop DEF/SPEF fixture for the live engine.
+"""Executable Tcl probes and the three-net, one-flop DEF/SPEF fixture for #11618.
 
 The issue's baseline is a flop with clock, D and Q nets plus a SPEF covering
 exactly those three. Each variant adds one shape to the baseline,
@@ -11,7 +11,13 @@ needs no second cell.
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
+
+from klayout_tools.post_route_sta import _parasitic_annotation_lines
 
 _CELL = "sky130_fd_sc_hd__edfxtp_1"
 _HEAD = f"""VERSION 5.8 ;
@@ -60,6 +66,11 @@ VARIANTS = {
         "",
         "  - conn ( PIN conn ) ( ff DE ) + USE SIGNAL ;\n",
     ),
+    "driver_name_collision": (
+        "  - ff/Q + NET conn + DIRECTION INPUT + USE SIGNAL ;\n",
+        "",
+        "  - conn ( PIN ff/Q ) ( ff DE ) + USE SIGNAL ;\n",
+    ),
     "supply_named_signal": (
         "  - VDD + NET VDD + DIRECTION INPUT + USE SIGNAL ;\n",
         "",
@@ -92,6 +103,20 @@ SPEF = (
         for net, pin in (("clk", "CLK"), ("d", "D"), ("q", "Q"))
     )
 )
+
+
+def run_driver_evidence(tmp_path: Path, stubs: str) -> str:
+    """Run the generated post-SPEF Tcl against the supplied connectivity queries."""
+    tclsh = shutil.which("tclsh")
+    if tclsh is None:
+        pytest.skip("needs tclsh")
+    script = tmp_path / "driver_evidence.tcl"
+    script.write_text(
+        stubs + "\n" + "\n".join(_parasitic_annotation_lines()), encoding="utf-8"
+    )
+    return subprocess.run(
+        [tclsh, str(script)], text=True, capture_output=True, check=True
+    ).stdout
 
 
 def write_fixture(tmp_path: Path, variant: str) -> str:

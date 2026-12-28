@@ -319,16 +319,16 @@ from ._sta_clock_uncertainty import (
     validate_clock_uncertainty as _validate_clock_uncertainty,
 )
 from ._sta_driver_evidence import DRIVER_SAMPLE_LIMIT as _DRIVER_SAMPLE_LIMIT
-from ._sta_driver_evidence import (
+from ._sta_driver_evidence import SPEF_FLOATING_DRIVER_LINES, SPEF_LOADLESS_INPUT_LINES
+from ._sta_driver_evidence import (  # noqa: F401 -- re-exported name
     SPEF_FLOATING_DRIVER_PREFIX as _FLOATING_DRIVER_PREFIX,
 )
-from ._sta_driver_evidence import (
+from ._sta_driver_evidence import (  # noqa: F401 -- re-exported name
     SPEF_FLOATING_DRIVERS_BEGIN as _FLOATING_DRIVERS_BEGIN,
 )
-from ._sta_driver_evidence import (
+from ._sta_driver_evidence import (  # noqa: F401 -- re-exported name
     SPEF_FLOATING_DRIVERS_END as _FLOATING_DRIVERS_END,
 )
-from ._sta_driver_evidence import SPEF_LOADLESS_INPUT_LINES
 from ._sta_driver_evidence import driver_detail as _driver_detail
 from ._sta_driver_evidence import exempt_driver_splits as _exempt_driver_splits
 from ._sta_driver_evidence import (  # noqa: F401 -- re-exported name
@@ -509,9 +509,8 @@ _DELAY_POST_END = "===KLT_STA_DELAY_POST_END==="
 #: :func:`_parasitic_annotation_lines` / :func:`_parse_parasitic_annotation`.
 _PARASITIC_ANNOTATION_BEGIN = "===KLT_STA_PARASITIC_ANNOTATION_BEGIN==="
 _PARASITIC_ANNOTATION_END = "===KLT_STA_PARASITIC_ANNOTATION_END==="
-#: Brackets the leaf output pins whose net carries no other instance pin
-#: (issue #3668) -- evidence only, never a gate: such a net may still reach a
-#: port, so a driver on it is not "floating". See :func:`_parse_driver_nets`.
+#: Brackets the measured instance-pin count on each leaf output's net. It
+#: describes the gating sample (issue #3668). A one-pin net may reach a port.
 #: The floating-driver and loadless-input blocks beside it are defined once in
 #: ``_sta_driver_evidence`` and re-exported above, with their parsers.
 _DRIVER_NETS_BEGIN = "===KLT_STA_DRIVER_NETS_BEGIN==="
@@ -1779,7 +1778,7 @@ def _spef_annotation_block(
         unannotated_pins, floating_unannotated, loadless_unannotated
     )
     driver_detail = (
-        _driver_detail(gating_sample, _parse_driver_nets(stdout))
+        _driver_detail(gating_sample, _parse_driver_nets(stdout, gating_sample))
         if floating_unannotated is not None
         else None
     )
@@ -1856,9 +1855,7 @@ def _spef_annotation_block(
             if loadless_unannotated is not None
             else None
         ),
-        "unannotated_driver_sample": _timed_sample(
-            unannotated_pins, floating_unannotated, loadless_unannotated
-        ),
+        "unannotated_driver_sample": gating_sample,
         "unannotated_driver_detail": driver_detail,
         "partially_unannotated_driver_sample": (
             partial_pins[:_DRIVER_SAMPLE_LIMIT] if partial_pins is not None else None
@@ -2577,26 +2574,7 @@ def _parasitic_annotation_lines() -> list[str]:
         "  catch {report_parasitic_annotation} klt_parasitic_annotation_msg",
         "}",
         f'puts "{_PARASITIC_ANNOTATION_END}"',
-        f'puts "{_FLOATING_DRIVERS_BEGIN}"',
-        # Floating = no net, or a driver-only dangling net (no other pin, no
-        # port): either way the DEF/SPEF has nothing to annotate (issue #3669).
-        "catch {",
-        "  foreach klt_pin [get_pins -hierarchical *] {",
-        '    if {[get_property $klt_pin direction] ne "output"} {continue}',
-        "    set klt_nets [get_nets -quiet -of_objects $klt_pin]",
-        "    set klt_floating [expr {[llength $klt_nets] == 0}]",
-        "    if {!$klt_floating} {",
-        "      set klt_net [lindex $klt_nets 0]",
-        "      set klt_floating [expr {"
-        "[llength [get_pins -quiet -of_objects $klt_net]] <= 1 "
-        "&& [llength [get_ports -quiet -of_objects $klt_net]] == 0}]",
-        "    }",
-        "    if {$klt_floating} {",
-        f'      puts "{_FLOATING_DRIVER_PREFIX} [get_full_name $klt_pin]"',
-        "    }",
-        "  }",
-        "} klt_floating_drivers_msg",
-        f'puts "{_FLOATING_DRIVERS_END}"',
+        *SPEF_FLOATING_DRIVER_LINES,
         f'puts "{_DRIVER_NETS_BEGIN}"',
         # A pin on no net yields a one-element list holding a NULL net in
         # OpenSTA 26Q3 (measured, #3668): `get_full_name` on it raises and,
@@ -2604,11 +2582,13 @@ def _parasitic_annotation_lines() -> list[str]:
         # Catch per pin; such a pin is already listed as floating above.
         "foreach klt_pin [get_pins -hierarchical *] {",
         "  catch {",
-        '    if {[get_property $klt_pin direction] eq "output"} {',
+        "    if {$klt_driver_names_known",
+        '        && [get_property $klt_pin direction] eq "output"',
+        "        && ![dict exists $klt_driver_clashes [klt_driver_key $klt_pin]]} {",
         "      set klt_nets [get_nets -quiet -of_objects $klt_pin]",
         "      if {[llength $klt_nets] == 1} {",
         "        set klt_n [llength [get_pins -quiet -of_objects $klt_nets]]",
-        "        if {$klt_n <= 1} {",
+        "        if {$klt_n > 0} {",
         f'          puts "{_DRIVER_NET_PREFIX} [get_full_name $klt_pin] $klt_n '
         '[get_full_name $klt_nets]"',
         "        }",
@@ -3004,13 +2984,14 @@ def _parse_parasitic_driver_pins(
     return (unannotated, partial)
 
 
-def _parse_driver_nets(stdout: str) -> dict[str, tuple[int, str]] | None:
-    """``{pin_key: (net_pin_count, net_name)}`` for output pins on a net with
-    at most one instance pin (issue #3668), or ``None`` when the block is
-    absent."""
-    block = _extract_block(stdout, _DRIVER_NETS_BEGIN, _DRIVER_NETS_END)
-    if block is None:
-        return None
+def _parse_driver_nets(
+    stdout: str, sample: list[str] | None
+) -> dict[str, tuple[int, str]]:
+    """Keep measured net pin counts and names only for the capped gating sample."""
+    if not sample:
+        return {}
+    wanted = {_pin_key(pin) for pin in sample}
+    block = _extract_block(stdout, _DRIVER_NETS_BEGIN, _DRIVER_NETS_END) or ""
     prefix = _DRIVER_NET_PREFIX + " "
     rows: dict[str, tuple[int, str]] = {}
     for line in block.splitlines():
@@ -3018,6 +2999,6 @@ def _parse_driver_nets(stdout: str) -> dict[str, tuple[int, str]] | None:
         if not line.startswith(prefix):
             continue
         parts = line[len(prefix) :].split(" ", 2)
-        if len(parts) == 3 and parts[1].isdigit():
+        if len(parts) == 3 and _pin_key(parts[0]) in wanted and parts[1].isdigit():
             rows[_pin_key(parts[0])] = (int(parts[1]), parts[2])
     return rows

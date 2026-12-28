@@ -23,11 +23,55 @@ from ._sta_request_diag import extract_block, pin_key, timed_pins
 #: Brackets the leaf output pins that sit on no net at all (issue #3662) --
 #: the "floating, untimed" drivers (CTS dummy-load cells' outputs) that
 #: ``report_parasitic_annotation`` counts as unannotated but that can never
-#: carry parasitics. The Tcl is ``post_route_sta._parasitic_annotation_lines``;
-#: see :func:`parse_floating_drivers`.
+#: carry parasitics. See :func:`parse_floating_drivers`.
 SPEF_FLOATING_DRIVERS_BEGIN = "===KLT_STA_FLOATING_DRIVERS_BEGIN==="
 SPEF_FLOATING_DRIVERS_END = "===KLT_STA_FLOATING_DRIVERS_END==="
 SPEF_FLOATING_DRIVER_PREFIX = "KLT_FLOATING_DRIVER"
+
+# OpenSTA's report identifies drivers by name. A literal port name can
+# equal an instance pin's full name (e.g. both can print as ff/Q). Index
+# ports that might drive and record collisions during the existing floating-pin
+# walk. Match the escape normalization used by pin_key() in the parser.
+SPEF_FLOATING_DRIVER_LINES = (
+    f'puts "{SPEF_FLOATING_DRIVERS_BEGIN}"',
+    "proc klt_driver_key {obj} {",
+    r'  return [string map [list \\ ""] [get_full_name $obj]]',
+    "}",
+    "set klt_driver_names_known [expr {![catch {",
+    "  set klt_port_keys {}",
+    "  set klt_driver_clashes {}",
+    "  foreach klt_port [get_ports -quiet *] {",
+    "    if {![catch {get_property $klt_port direction} klt_dir]",
+    '        && $klt_dir eq "output"} {continue}',
+    "    dict set klt_port_keys [klt_driver_key $klt_port] 1",
+    "  }",
+    "  foreach klt_pin [get_pins -hierarchical *] {",
+    "    if {[catch {get_property $klt_pin direction} klt_dir]} {set klt_dir unknown}",
+    '    if {$klt_dir eq "input"} {continue}',
+    "    set klt_key [klt_driver_key $klt_pin]",
+    "    if {[dict exists $klt_port_keys $klt_key]} {",
+    "      dict set klt_driver_clashes $klt_key 1",
+    "      continue",
+    "    }",
+    '    if {$klt_dir ne "output"} {continue}',
+    # An unavailable net lookup for one pin must not truncate the name inventory.
+    "    catch {",
+    "      set klt_nets [get_nets -quiet -of_objects $klt_pin]",
+    "      set klt_floating [expr {[llength $klt_nets] == 0}]",
+    "      if {!$klt_floating} {",
+    "        set klt_net [lindex $klt_nets 0]",
+    "        set klt_floating [expr {"
+    "[llength [get_pins -quiet -of_objects $klt_net]] <= 1 "
+    "&& [llength [get_ports -quiet -of_objects $klt_net]] == 0}]",
+    "      }",
+    "      if {$klt_floating} {",
+    f'        puts "{SPEF_FLOATING_DRIVER_PREFIX} [get_full_name $klt_pin]"',
+    "      }",
+    "    }",
+    "  }",
+    "}]}]",
+    f'puts "{SPEF_FLOATING_DRIVERS_END}"',
+)
 
 #: Brackets the loadless input ports (issue #11618). OpenSTA counts the port
 #: as an unannotated driver, but the net has no load for a SPEF to describe.
@@ -51,6 +95,8 @@ SPEF_LOADLESS_INPUT_LINES = (
     "    if {[llength $klt_ports] == 1} {",
     "      set klt_port [lindex $klt_ports 0]",
     "      if {[sta::is_object $klt_port]",
+    "          && $klt_driver_names_known",
+    "          && ![dict exists $klt_driver_clashes [klt_driver_key $klt_port]]",
     '          && [get_property $klt_port direction] eq "input"',
     "          && [llength [get_pins -quiet -of_objects $klt_net]] == 0",
     "          && [[sta::sta_to_db_net $klt_net] getITermCount] == 0} {",
@@ -119,29 +165,22 @@ def timed_sample(
 
 
 def driver_detail(
-    sample: list[str] | None, driver_nets: dict[str, tuple[int, str]] | None
+    sample: list[str] | None, driver_nets: dict[str, tuple[int, str]]
 ) -> list[dict[str, Any]] | None:
-    """Per-pin account of the gating unannotated drivers: which pin, and what
-    its net looks like. ``single_pin_net``: the driver-net query listed it (no
-    other instance pin on its net, so unconnected or port-only).
-    ``net_with_other_pins``: an instance pin that query walked and did not
-    list. ``None``: unknown -- the block is absent, or the driver is a
-    top-level port (no ``/`` in its name), which the query never walks (issue
-    #11618). The whole result is ``None`` when the pin listing is
-    unavailable."""
+    """Describe a sampled driver's net only when its instance-pin count was
+    observed. An unmeasured pin can be a port or a failed output-pin lookup."""
     if sample is None:
         return None
-    nets = driver_nets or {}
     detail: list[dict[str, Any]] = []
     for pin in sample:
-        found = nets.get(pin_key(pin))
+        count, name = driver_nets.get(pin_key(pin), (0, None))
         status = None
-        if found:
+        if count == 1:
             status = "single_pin_net"
-        elif driver_nets is not None and "/" in pin:
+        elif count > 1:
             status = "net_with_other_pins"
         detail.append(
-            {"pin": pin, "net_status": status, "net": found[1] if found else None}
+            {"pin": pin, "net_status": status, "net": name if count == 1 else None}
         )
     return detail
 

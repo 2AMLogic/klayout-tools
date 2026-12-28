@@ -1,8 +1,7 @@
 """Compare a ``klt sta`` script with a session captured before the register
 output-net lookup (issue #10689) or the by-group power report (issue #11113)
-existed, or before the SPEF evidence gained its current shape: one bulk
-correlation lookup with an exempt-count tail (#11351, #11618) and a
-loadless-input block (#11618).
+existed, or before the SPEF correlation and driver connectivity probes
+gained their current shape (#11351, #11618).
 
 Each adds or replaces lines in a session but leaves every other line, and
 every captured path row, as it was. The stored captures therefore stay the
@@ -12,11 +11,10 @@ emitted Tcl without the additions.
 
 from __future__ import annotations
 
+from klayout_tools import post_route_sta as sta
 from klayout_tools._sta_driver_evidence import (
-    SPEF_LOADLESS_INPUTS_BEGIN as _LOADLESS_INPUTS_BEGIN,
-)
-from klayout_tools._sta_driver_evidence import (
-    SPEF_LOADLESS_INPUTS_END as _LOADLESS_INPUTS_END,
+    SPEF_LOADLESS_INPUTS_BEGIN,
+    SPEF_LOADLESS_INPUTS_END,
 )
 from klayout_tools._sta_power_report import report_lines
 from klayout_tools._sta_request_diag import SPEF_EXEMPT_NETS_END, SPEF_MISSING_NETS_END
@@ -52,14 +50,8 @@ def without_group_report(lines: list[str]) -> list[str]:
 
 
 def without_post_capture_spef_evidence(lines: list[str]) -> list[str]:
-    """``lines`` (a session script) without the two SPEF-evidence additions
-    the stored captures predate: the name-correlation block, from its ``set
-    klt_spef_nets`` line through the marker that closes it (the exempt-count
-    marker issue #11618 appended, or the missing-nets marker in a capture
-    taken before that -- issue #11351 replaced the block's per-name
-    ``get_nets`` loop), and the loadless-input block issue #11618 appended to
-    the post-``read_spef`` driver diagnostics. Both have their own executable
-    tests."""
+    """Remove the correlation and driver evidence blocks that changed after
+    the capture. Their executable Tcl tests cover the current probes."""
     start = next(
         i for i, line in enumerate(lines) if line.startswith("set klt_spef_nets ")
     )
@@ -70,8 +62,15 @@ def without_post_capture_spef_evidence(lines: list[str]) -> list[str]:
         if i > start and any(closer in line for closer in closers)
     )
     kept = lines[:start] + lines[stop + 1 :]
-    begins = [i for i, line in enumerate(kept) if _LOADLESS_INPUTS_BEGIN in line]
-    if begins:
-        stop = next(i for i, line in enumerate(kept) if _LOADLESS_INPUTS_END in line)
-        kept = kept[: begins[0]] + kept[stop + 1 :]
+    for begin, end in (
+        (sta._FLOATING_DRIVERS_BEGIN, sta._FLOATING_DRIVERS_END),
+        (sta._DRIVER_NETS_BEGIN, sta._DRIVER_NETS_END),
+        (SPEF_LOADLESS_INPUTS_BEGIN, SPEF_LOADLESS_INPUTS_END),
+    ):
+        opening = f'puts "{begin}"'
+        if begin == SPEF_LOADLESS_INPUTS_BEGIN and opening not in kept:
+            continue  # The capture predates this block.
+        start = kept.index(opening)
+        stop = kept.index(f'puts "{end}"', start)
+        del kept[start : stop + 1]
     return kept

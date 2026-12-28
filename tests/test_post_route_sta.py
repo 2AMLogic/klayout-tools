@@ -1182,7 +1182,7 @@ def test_floating_match_ignores_escape_backslashes():
 def test_gating_driver_detail_names_pin_and_net_status():
     stdout = _with_driver_nets(
         _listed_stdout(["clkload1/Z", "u2/X", "u7/Y"], [], ["clkload1/Z"]),
-        [("u2/X", 1, "dangling_n")],
+        [("u2/X", 1, "dangling_n"), ("u7/Y", 2, "loaded_n")],
     )
     block = _annotation_from(stdout)
 
@@ -4405,11 +4405,10 @@ def test_clock_capture_fixture_matches_module_tcl():
     pin_idx = pinned.index(post_route_sta._UNIT_PIN_LINE)
     assert pinned[pin_idx + 1].startswith("create_clock")
     current = pinned[:pin_idx] + pinned[pin_idx + 1 :]
-    # ...and the #7417 sink-count query, spliced in after the latency block.
     sink_at = current.index(sink_block[0])
     assert current[sink_at : sink_at + len(sink_block)] == sink_block
     current = current[:sink_at] + current[sink_at + len(sink_block) :]
-    # The #11351 correlation and #11618 loadless blocks postdate the capture.
+    # The driver identity, connectivity and correlation probes postdate this capture.
     expected = without_post_capture_spef_evidence(stored)
     assert without_post_capture_spef_evidence(current) == expected
 

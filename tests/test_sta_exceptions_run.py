@@ -154,10 +154,15 @@ def test_run_sta_spef_session_reads_the_spef_before_the_blocks(tmp_path, monkeyp
     read_spef = next(i for i, line in enumerate(lines) if line.startswith("read_spef "))
     assert lines[read_spef + 1] == 'puts "===KLT_STA_SPEF_READ_END==="'
     assert (
-        lines[lines.index("set klt_fp_errors {}") - 1]
-        == 'puts "===KLT_STA_DRIVER_NETS_END==="'
+        read_spef
+        < lines.index('puts "===KLT_STA_DRIVER_NETS_BEGIN==="')
+        < lines.index('puts "===KLT_STA_DRIVER_NETS_END==="')
+        < lines.index('puts "===KLT_STA_LOADLESS_INPUTS_BEGIN==="')
+        < lines.index('puts "===KLT_STA_LOADLESS_INPUTS_END==="')
+        < lines.index("set klt_fp_errors {}")
+        < lines.index(_DELAY_LINES[1])
+        < lines.index(_WORST_SLACK)
     )
-    assert lines.index(_DELAY_LINES[1]) < lines.index(_WORST_SLACK)
     assert report["path_delays"][0]["matched_endpoints"] == 1
 
 
