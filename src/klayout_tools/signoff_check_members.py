@@ -61,7 +61,7 @@ _MOVED = "moved"
 _ITEM_FIELD = re.compile(r"items\.(\d+)(?:\.|\Z)")
 #: A drifted field that states how a bound file verified.
 _VERIFICATION_FIELD = re.compile(
-    r"\.(?:input_verified|pex_inputs|fv_inputs|sim_closure)(?:\.|\Z)"
+    r"\.(?:input_verified|pex_layout_verified|pex_inputs|fv_inputs|sim_closure)(?:\.|\Z)"
 )
 
 #: Spec-row artifact refusals, whose item ``detail.file`` names the artifact.

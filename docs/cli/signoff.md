@@ -1516,6 +1516,27 @@ layout and every schematic-side input to verify; otherwise (unverifiable
 input) it is `null`, never silently `true`. Legacy envelopes with no such
 digests keep layout-only verification and carry no `pex_inputs` key.
 
+**The layout's own verdict beside the fold (issue #11577).** That fold
+cannot say what the layout alone did — an `unverifiable` schematic-side input
+reads a *verified* layout as `null`, and a `stale` one as `false` — so beside
+`pex_inputs` the citation also carries `pex_layout_verified`: the layout's own
+`true`/`false`/`null`, the `input_verified` of the table above before the
+schematic-side inputs were folded in. Disclosure only: no grading rule reads
+it, `input_verified` folds exactly as before, and `--repin` still gates on
+`input_verified` being `true`. The `--format text` `input:` line reads it —
+the layout's own statement (`re-hashed the artifact this envelope names --
+matches`, `CHANGED -- ...`, or `not re-hashed ...`), then, whenever a
+schematic-side input is not `verified`, `; pex schematic inputs:
+unverifiable` or `; pex schematic inputs: CHANGED -- a testbench or reference
+netlist no longer matches its recorded sha256`. A staged `klt pex` run whose
+layout re-hashes and matches therefore no longer reads `not re-hashed (...
+the artifact itself was not read)`, and a changed testbench no longer reads
+as a changed layout; the three layout outcomes stay distinguishable. Legacy
+envelopes with no schematic-side digests, and every other kind, render as
+before. Under `--check`, a report committed before the key existed is not
+drift (issue #10448's rule); a committed key is compared like any other
+field.
+
 **`klt sim` include closure (issue #7860).** A `sim` report's
 `provenance.input.content_hash` digests the top deck only (it is pinned equal
 to `environment.netlist_sha256`), so a thin wrapper that `.include`s its real
@@ -1729,7 +1750,8 @@ layout verdict, and neither refuses on an explicit `false`:
 - `pex` (items 7 and 2) folds its schematic-side inputs into the same
   `input_verified` (issue #2875), so a `false` can mean a changed testbench
   or reference netlist with the layout untouched. `citation.pex_inputs[]`
-  names which input went stale.
+  names which input went stale, and `citation.pex_layout_verified` (issue
+  #11577) states the layout's own verdict.
 
 For a list-form item, `--format text` prints one
 `input CHANGED (member i of n): <label>` line for every `citations_graded[]`
@@ -9950,6 +9972,7 @@ interconnect between sub-blocks) — not something `composed_of` decides.
 | `check_status`  | string \| null  | The resolved envelope's own `status` field.                                           |
 | `content_hash`  | string \| null  | The resolved envelope's `provenance.input.content_hash`, when populated; for a `yield` envelope (which populates no `provenance` block), the hash of the samples document it names instead — see "`klt yield` evidence and content hashing" above. |
 | `input_verified`| boolean \| null | Whether that `content_hash` was itself checked against the **input artifact the envelope names**, or only against the envelope's own claim about it (issue #2196): `true` — re-hashed and matched; `false` — re-hashed and disagreed; `null` — nothing was re-hashed (no recorded hash, no resolvable input path for this kind, or a path that does not resolve to a readable file from the grading context — including one inside the graded checkout whose index does not track it, the index being the grading basis since issue #5857: an untracked input grades `null` by design, including a local yield samples file since #6139; a path outside the graded checkout is asked of no index and is `true`/`false` when it exists, issues #9292 and #9327). **Always present**, `null` included: an omitted key would leave the unverified case exactly as silent as it was before this field existed. Graded for six kinds only: an explicit `false` on a `drc`, `lvs`, `extract`, `erc`, `sta` or `functional-verification` citation refuses `met` (`stale_evidence`); `true` and `null` never change a verdict there, and no value does for any other kind — see "A pinned hash is checked against the artifact, not only against the envelope" above. |
+| `pex_layout_verified` | boolean \| null | **`pex` citations that carry `pex_inputs` only** (issue #11577): the layout's own verdict — the `input_verified` of the row above, before the schematic-side inputs (issue #2875) were folded into it. `true` — the layout re-hashed and matched; `false` — it changed; `null` — it could not be re-hashed from the grading context. Disclosure only: nothing grades it, `input_verified` folds as before, and `--repin` still gates on `input_verified`. Absent on a legacy `pex` envelope with no schematic-side digests and on every other kind. See "`klt pex` schematic-side inputs" above. |
 | `runset_rehash_status` | string | **PDK-runset LVS citations only** (items 4 and 11). `"unverifiable"` appears on a pinned PDK-runset LVS citation when signoff cannot hash the report's top-level `deck_file` (issue #6452). Look for it in item 4's `citation` or in the LVS entry in item 11's `citation.parts`. Signoff resolves relative deck paths from its own working directory. A missing, non-string, or unreadable path allows an otherwise valid item to remain `met` with this disclosure. `"not_recorded"` appears instead under `--reproducible` (issue #10106), whether the runset matched its pin or could not be read, so the record does not depend on the grading host; the live re-hash is still attempted, and a drifted runset still yields `runset_hash_mismatch`. See "Reproducible records: `--reproducible`" above. On a `met` citation it is absent otherwise: the file was re-hashed and matched its pin. |
 | `content_hash_unresolved` | object | Present when a `yield` report names a samples document and signoff cannot resolve its hash (issues #2197 and #5963). `samples` is the report's reference and `searched` lists the disk paths tried, in order. Paths excluded by the git index are omitted, so the list can be empty (#6139). If a declared store manifest also fails to supply the digest, `artifact_manifest` names its path and `reason` is one of `manifest_unreadable`, `manifest_invalid`, `member_missing`, `duplicate_member`, or `ambiguous_member`. A passing unpinned entry carries the object on its citation. For a pinned unmet item it appears in `detail.content_hash_unresolved`. The field is absent when a digest resolves or the report names no samples document — an absent key never means "the input was verified", only that this particular failure mode did not occur; the byte-verification verdict lives in `input_verified`. Quoted, never graded on — a manifest that pins `content_hash` for this item still renders `unmet`/`unverifiable_provenance` on its own when no digest resolves, independent of this field. |
 | `exit_status`   | integer         | `0`, *inferred*, for a file-backed entry (a readable, passing envelope implies its producing command exited zero); the subprocess's *actually observed* return code, for a command-backed entry. |
