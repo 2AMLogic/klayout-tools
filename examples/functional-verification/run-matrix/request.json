@@ -1,0 +1,27 @@
+{
+  "schema": "klt.functional_verification.request/1",
+  "engine": "verilator",
+  "sources": ["counter.v"],
+  "hdl_toplevel": "counter",
+  "testbench": {
+    "module": "test_counter",
+    "runs": [
+      {"testcase": "test_counts_from_zero_after_reset",
+       "plusargs": ["+verilator+rand+reset+2", "+verilator+seed+1"]},
+      {"testcase": "test_counts_from_zero_after_reset",
+       "plusargs": ["+verilator+rand+reset+2", "+verilator+seed+2"]},
+      {"testcase": "test_counts_from_zero_after_reset",
+       "plusargs": ["+verilator+rand+reset+2", "+verilator+seed+3"]},
+      {"testcase": "test_wraps_at_255",
+       "plusargs": ["+verilator+rand+reset+2", "+verilator+seed+1"]},
+      {"testcase": "test_wraps_at_255",
+       "plusargs": ["+verilator+rand+reset+2", "+verilator+seed+2"]},
+      {"testcase": "test_wraps_at_255",
+       "plusargs": ["+verilator+rand+reset+2", "+verilator+seed+3"]}
+    ]
+  },
+  "options": {
+    "timescale": ["1ns", "1ps"],
+    "build_args": ["--x-initial", "unique"]
+  }
+}
