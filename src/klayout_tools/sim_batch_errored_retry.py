@@ -1,0 +1,297 @@
+"""Re-run, on a ``batch`` ``--resume``, the units a job ran and left ``error``
+(issue #11689).
+
+A collected exit-4 job is a completed run: its errored units -- a ``timeout``
+included -- are checkpointed, replayed from the completion record and never
+dispatched again. That is right for a plain ``--resume``. A rerun-once
+protocol ("transient or deterministic?") needs an opt-in: ``--resume
+--retry-errored`` re-opens each unit that ran and ended ``status: "error"``
+and submits only those units plus any that never ran. A dispatch always takes
+a unit's identity from the request, so ``corner_id``, the sample index and the
+Monte Carlo seeds are unchanged. Units that passed, failed a check or were
+graded ``inconclusive`` are never re-run.
+
+The bound is durable before anything is submitted and auditable afterwards:
+:data:`ATTEMPTS_KEY` (``{corner_id: attempts}``) is written to
+``checkpoint.json`` while the sweep is outstanding and to
+``batch-complete.json`` once it finishes. A unit is re-opened at most
+:data:`MAX_ATTEMPTS` times however often the command is repeated; one at the
+bound is reused as it is. A completion record whose re-opened units were
+dropped from its ``corners`` is still admitted by :func:`sim_batch_complete.load`
+-- every unit it lacks is one the ledger names -- and is rewritten whole when
+the retry finishes (:func:`sim_batch_complete.finish`).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from typing import TYPE_CHECKING, Any
+
+from ._broken_pipe import print_diagnostic
+from .sim_batch_reuse import RECORDED_LIBRARIES, _corners, recorded_libraries
+from .sim_errors import SimError
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from .sim_checkpoint_file import _Checkpoint
+    from .sim_corner_point import CornerPoint
+
+#: ``error.code`` of a ``--retry-errored`` stopped because the completion
+#: record could not record the retry before a unit was submitted.
+RECORD_CODE = "batch_retry_record_failed"
+
+#: The ledger key of ``checkpoint.json`` and ``batch-complete.json``:
+#: ``{corner_id: attempts}`` -- how many times ``--retry-errored`` has
+#: re-opened each unit. Absent while nothing was retried.
+ATTEMPTS_KEY = "retry_attempts"
+
+#: How many times ``--retry-errored`` re-runs one unit, counted across every
+#: resume of the sweep: the rerun-once protocol.
+MAX_ATTEMPTS = 1
+
+
+def ran_and_errored(corner: dict[str, Any]) -> bool:
+    """Whether ``corner`` is a unit the worker ran and left ``status: "error"``
+    (a ``timeout`` included) -- never a synthesized report for a unit that
+    never ran, which a resume dispatches again anyway."""
+    from .sim_batch_resume import NEVER_RAN_CODES  # deferred: it imports sim_batch
+
+    return corner.get("status") == "error" and not any(
+        diag.get("code") in NEVER_RAN_CODES for diag in corner.get("diagnostics") or ()
+    )
+
+
+def errored_ids(corners: list[dict[str, Any]]) -> list[str]:
+    """The ids of the units in ``corners`` that ran and errored, in order."""
+    return [corner["corner_id"] for corner in corners if ran_and_errored(corner)]
+
+
+def note_collected(job_id: str, corners: list[dict[str, Any]]) -> int:
+    """The collection-time notice (issue #11689): one stderr line naming the
+    units a job ran and left ``error`` -- a bounded list plus the count -- and
+    saying a plain ``--resume`` reuses them. Returns the count; nothing is
+    printed for a job with no such unit."""
+    ids = errored_ids(corners)
+    if ids:
+        print_diagnostic(
+            f"klt sim: batch job {job_id} returned {_corners(ids)} that ran "
+            "and errored; a plain --resume reuses them as they are "
+            "(--resume --retry-errored re-runs each unit at most once)"
+        )
+    return len(ids)
+
+
+def attempts_in(document: Any) -> dict[str, int]:
+    """``{corner_id: attempts}`` a checkpoint or completion record ``document``
+    kept under :data:`ATTEMPTS_KEY`; ``{}`` when it kept none or an entry is
+    not a positive integer."""
+    recorded = document.get(ATTEMPTS_KEY) if isinstance(document, dict) else None
+    if not isinstance(recorded, dict):
+        return {}
+    return {
+        str(unit): count
+        for unit, count in recorded.items()
+        if type(count) is int and count >= 1
+    }
+
+
+def recorded_attempts(checkpoint: _Checkpoint | None) -> dict[str, Any]:
+    """The :data:`ATTEMPTS_KEY` keys a checkpoint or completion record written
+    for ``checkpoint`` carries, or ``{}`` when nothing was retried."""
+    attempts = checkpoint.retried_units if checkpoint is not None else {}
+    return {ATTEMPTS_KEY: dict(attempts)} if attempts else {}
+
+
+def covers(recorded: set[str], units: set[str], attempts: dict[str, int]) -> bool:
+    """Whether a completion record's corner ids ``recorded`` account for every
+    unit of the sweep: each one present, or re-opened for a retry the ledger
+    ``attempts`` names (its retry is outstanding, so it is not in the record)."""
+    return recorded <= units and units - recorded <= attempts.keys()
+
+
+def record_lacks_units(path: str, units: set[str]) -> bool:
+    """Whether the completion record at ``path`` exists and names a corner
+    that is not a unit of this sweep, or lacks one that is: a record
+    ``--retry-errored`` re-opened, which the run that finished the re-opened
+    units replaces. ``False`` for no record, or an unreadable one, which is
+    left as it is (the resume path refuses such a record by name)."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            recorded = {str(c["corner_id"]) for c in json.load(handle)["corners"]}
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return not recorded <= units or not units <= recorded
+
+
+def known_units(checkpoint: _Checkpoint, completed: dict[str, Any]) -> frozenset[str]:
+    """The units a ``--resume`` harvest must not collect again: those already
+    in hand plus the ones ``--retry-errored`` re-opened and not yet re-run.
+    Their old job's errored reports are superseded, so a shard whose only
+    uncollected units are those stays skipped (issue #11689)."""
+    return frozenset(completed) | (
+        frozenset(checkpoint.retried_units) - completed.keys()
+    )
+
+
+def reopen(
+    requested: bool,
+    dry_run: bool,
+    pre_completed: dict[str, dict[str, Any]],
+    checkpoint: _Checkpoint | None,
+    corner_points: list[CornerPoint],
+) -> list[str]:
+    """``--resume --retry-errored``'s selection step, run once ``pre_completed``
+    holds everything the resume reused. Re-opens the units that ran and
+    errored and are under :data:`MAX_ATTEMPTS`, in request order: each leaves
+    ``pre_completed`` and the checkpoint, its ledger entry is bumped and the
+    ledger is made durable -- the completion record rewritten without the
+    unit when there is one, then ``checkpoint.json`` -- before the dispatch
+    can submit anything. Returns the re-opened ids; ``[]`` and no write when
+    nothing is requested, ``dry_run`` keeps every artifact as it is, or nothing
+    is left to retry. The directory is the checkpoint's own; one that retains
+    a single job's receipt and nothing else is refused by name
+    (:func:`_refuse_receipt_only`)."""
+    if not requested or dry_run or checkpoint is None:
+        return []
+    from .sim_batch_complete import record_path  # deferred: it imports this module
+
+    artifacts_dir = checkpoint.artifacts_dir
+    record = record_path(artifacts_dir)
+    _refuse_receipt_only(artifacts_dir, pre_completed, record)
+    attempts = checkpoint.retried_units
+    errored = [
+        point.corner_id
+        for point in corner_points
+        if point.corner_id in pre_completed
+        and ran_and_errored(pre_completed[point.corner_id])
+    ]
+    selected = [unit for unit in errored if attempts.get(unit, 0) < MAX_ATTEMPTS]
+    if selected:
+        for unit in selected:
+            del pre_completed[unit]
+            checkpoint.completed.pop(unit, None)
+            checkpoint.worker_models_lib.pop(unit, None)
+            attempts[unit] = attempts.get(unit, 0) + 1
+        if os.path.isfile(record):
+            _reopen_record(record, set(selected), attempts)
+        checkpoint.flush()
+    spent = [unit for unit in errored if unit not in selected]
+    if selected or spent:
+        _note(selected, spent)
+    return selected
+
+
+def _note(selected: list[str], spent: list[str]) -> None:
+    """One stderr line for the selection: what this run re-runs, and which
+    errored units stay as they are because they already had their retry."""
+    parts = []
+    if selected:
+        parts.append(
+            f"--retry-errored re-runs {_corners(selected)} that ran and errored "
+            f"under their own corner ids and seeds (attempt {MAX_ATTEMPTS} of "
+            f"{MAX_ATTEMPTS})"
+        )
+    if spent:
+        parts.append(f"{_corners(spent)} already retried are reused as they are")
+    print_diagnostic("klt sim: " + "; ".join(parts))
+
+
+def _refuse_receipt_only(
+    artifacts_dir: str, pre_completed: dict[str, Any], record: str
+) -> None:
+    """An unsharded run that finished retains its job's receipt alone: a plain
+    ``--resume`` re-collects that job, so there is no retained unit to
+    re-open. Say so rather than report a retry that cannot happen."""
+    from . import sim_batch  # deferred: it imports this module
+
+    def retained(name: str) -> bool:
+        return os.path.isfile(os.path.join(artifacts_dir, name))
+
+    if (
+        not pre_completed
+        and retained(sim_batch.BATCH_RECEIPT_FILENAME)
+        and not retained(sim_batch.BATCH_SHARDS_FILENAME)
+        and not os.path.isfile(record)
+    ):
+        raise SimError(
+            "--retry-errored has nothing to re-open: "
+            f"{os.path.join(artifacts_dir, sim_batch.BATCH_RECEIPT_FILENAME)} is a "
+            "single job's receipt, which --resume re-collects as it is. Run the "
+            "sweep sharded (--hosts N, or batch.max_units_per_job) so its shard "
+            "map or completion record holds each unit's result, or drop --resume "
+            "to run the whole request again",
+            carried=(artifacts_dir,),
+        )
+
+
+def _reopen_record(path: str, dropped: set[str], attempts: dict[str, int]) -> None:
+    """Drop the re-opened units from the completion record at ``path`` and
+    record the ledger, so a later ``--resume`` finds them outstanding and
+    never replays their superseded reports. A record that cannot be rewritten
+    stops the run before anything is submitted."""
+    from .sim_batch_complete import _write  # deferred: it imports this module
+
+    try:
+        with open(path, encoding="utf-8") as handle:
+            document = json.load(handle)
+        corners = [c for c in document["corners"] if c["corner_id"] not in dropped]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise _record_error(path, exc) from exc
+    document["corners"] = corners
+    document[ATTEMPTS_KEY] = dict(attempts)
+    kept = {
+        unit: digest
+        for unit, digest in recorded_libraries(document).items()
+        if unit not in dropped
+    }
+    document.pop(RECORDED_LIBRARIES, None)
+    if kept:
+        document[RECORDED_LIBRARIES] = kept
+    if not _write(path, document):  # it reports its own OSError
+        raise _record_error(path, None)
+
+
+def _record_error(path: str, exc: BaseException | None) -> SimError:
+    detail = f" ({exc})" if exc is not None else ""
+    return SimError(
+        f"--retry-errored: completion record {path} cannot record the retry{detail}; "
+        "nothing was submitted. Make the record writable, or drop it to run "
+        "the request again, and rerun with --resume",
+        code=RECORD_CODE,
+        carried=(path,),
+    )
+
+
+def environment(
+    requested: bool, selected: list[str], checkpoint: _Checkpoint | None
+) -> dict[str, Any]:
+    """The ``environment.resume.retry_errored`` block, empty unless
+    ``--retry-errored`` was requested: ``units`` are the ones this run
+    re-opened, ``attempts`` the whole ledger, so a report shows which units
+    were retried and how many times."""
+    if not requested:
+        return {}
+    attempts = checkpoint.retried_units if checkpoint is not None else {}
+    return {"units": list(selected), "attempts": dict(sorted(attempts.items()))}
+
+
+def refuse_misuse(
+    requested: bool, resolved: Any, attach_job_id: str | None, submit_only: bool
+) -> None:
+    """Refuse ``--retry-errored`` where it has nothing to act on, by name and
+    before any artifact is written: without ``--resume`` (``resolved.resume``
+    also covers the request's own ``options.resume``), off the ``batch``
+    backend, or with ``--attach``/``--submit-only``."""
+    if not requested:
+        return
+    if not resolved.resume:
+        raise SimError("--retry-errored only applies with --resume")
+    if resolved.backend != "batch":
+        backend = resolved.backend
+        raise SimError(
+            f"--retry-errored applies only to the batch backend (got {backend!r})"
+        )
+    if attach_job_id is not None:
+        raise SimError("--retry-errored does not apply with --attach")
+    if submit_only:
+        raise SimError("--retry-errored does not apply with --submit-only")

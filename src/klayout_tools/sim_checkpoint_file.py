@@ -10,27 +10,41 @@ import threading
 from collections.abc import Iterable
 from typing import Any
 
+from .sim_batch_errored_retry import attempts_in, recorded_attempts
 from .sim_batch_reuse import recorded_libraries, recorded_payload
 
 #: Written into every checkpoint whose fingerprint keys ``options.ngspice_init``
 #: (issue #11270). A file without it may have run under lines it does not show.
 INIT_KEYED = "fingerprint_keys_ngspice_init"
 
+#: What a missing, unreadable or stale checkpoint yields: nothing completed,
+#: and no retry ledger (issue #11689).
+_NOTHING: tuple[
+    dict[str, dict[str, Any]], None, None, None, dict[str, str], bool, dict[str, int]
+] = ({}, None, None, None, {}, False, {})
+
 
 def _load_checkpoint(
     path: str, fingerprint: str
-) -> tuple[dict[str, dict[str, Any]], str | None, Any, Any, dict[str, str], bool]:
+) -> tuple[
+    dict[str, dict[str, Any]],
+    str | None,
+    Any,
+    Any,
+    dict[str, str],
+    bool,
+    dict[str, int],
+]:
     """Read a checkpoint file, returning ``({corner_id: corner_report},
     engine_version, engine_identity, request_sha256,
-    {corner_id: models_lib_sha256}, init_keyed)`` -- all empty/``None``/``False``
-    when the file is
+    {corner_id: models_lib_sha256}, init_keyed, {corner_id: retry_attempts})``
+    -- all empty/``None``/``False`` when the file is
     missing, unreadable, not valid JSON, or its own fingerprint does not match
     ``fingerprint`` (see :func:`_checkpoint_fingerprint`). Never raises: a
     corrupt or stale checkpoint degrades to "nothing completed yet", the same
     outcome as no checkpoint at all, rather than aborting the sweep.
     """
-    nothing: tuple[dict[str, Any], None, None, None, dict[str, str], bool]
-    nothing = ({}, None, None, None, {}, False)
+    nothing = _NOTHING
     if not os.path.isfile(path):
         return nothing
     try:
@@ -50,6 +64,7 @@ def _load_checkpoint(
         data.get("request_sha256"),
         recorded_libraries(data),
         data.get(INIT_KEYED) is True,
+        attempts_in(data),
     )
 
 
@@ -87,6 +102,12 @@ class _Checkpoint:
     def fingerprint(self) -> str:
         return self._fingerprint
 
+    @property
+    def artifacts_dir(self) -> str:
+        """The directory the checkpoint lives in, which holds the run's other
+        retained state."""
+        return os.path.dirname(self._path)
+
     def __init__(self, path: str, fingerprint: str) -> None:
         self._path = path
         self._fingerprint = fingerprint
@@ -102,6 +123,10 @@ class _Checkpoint:
         #: ``{corner_id: models_lib_sha256}`` each batch worker reported for
         #: the corners it produced (issue #10653).
         self.worker_models_lib: dict[str, str] = {}
+        #: ``{corner_id: attempts}``: how many times ``--resume --retry-errored``
+        #: re-opened each unit that ran and errored (issue #11689). Written with
+        #: every flush so the bound outlives an interrupted retry.
+        self.retried_units: dict[str, int] = {}
 
     def record(
         self, corner_id: str, report: dict[str, Any], engine_version: str | None
@@ -110,6 +135,13 @@ class _Checkpoint:
             self.completed[corner_id] = report
             if engine_version is not None:
                 self.engine_version = engine_version
+            self._flush_locked()
+
+    def flush(self) -> None:
+        """Write the file as it stands, corners and retry ledger alike, without
+        recording a corner (issue #11689: the ledger is durable before a retry
+        is submitted)."""
+        with self._lock:
             self._flush_locked()
 
     def record_many(
@@ -151,6 +183,7 @@ class _Checkpoint:
         with self._lock:
             self.completed = {}
             self.worker_models_lib = {}
+            self.retried_units = {}
             try:
                 os.remove(self._path)
             except OSError:
@@ -170,6 +203,7 @@ class _Checkpoint:
         if self.request_sha256 is not None:
             payload["request_sha256"] = self.request_sha256
         payload.update(recorded_payload(self.worker_models_lib, self.completed))
+        payload.update(recorded_attempts(self))
         with open(tmp_path, "w", encoding="utf-8") as handle:
             json.dump(payload, handle)
         os.replace(tmp_path, self._path)

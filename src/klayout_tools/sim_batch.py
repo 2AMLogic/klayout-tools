@@ -347,6 +347,7 @@ from .sim_batch_contract_worker import (  # noqa: F401
     runner_ngspice_init,
     runner_threads_per_worker,
 )
+from .sim_batch_errored_retry import note_collected
 from .sim_batch_job_timeout import (
     BATCH_POLL_KNOB_CODE,
     _resolve_job_ceiling_check,
@@ -2466,7 +2467,6 @@ def _run_batch_job(
     recorded_submission: object = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """Submit and collect one corner job, either standalone or part of a fleet run.
-
     Each shard supplies ``explicit_points`` (including derived Monte Carlo
     seeds). A single job forwards the original corner matrix. Fleet failures
     and poll timeouts yield unrun corner reports; transport errors raise
@@ -2478,7 +2478,6 @@ def _run_batch_job(
     ``on_state`` is the poller's per-observed-state-change hook (issue #8518:
     a fleet run stamps ``interrupted_at`` into its shard map). On a submit,
     ``captured_netlist`` is the closure its fleet staged once (#8947).
-
     The environment records client-observed phase times via ``now``.
     A phase that was not reached is ``None``, never fabricated.
     A job this client launched also reports its ``capacity_wait`` (#9729).
@@ -2657,9 +2656,9 @@ def _poll_and_collect(
     recorded_submission: object = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """The wait-and-collect tail shared by a fresh submit and ``--attach``.
-
     ``timestamps`` records the client's submit or recovery launch, if any.
-    The terminal and collection times are filled in here.
+    The terminal and collection times are filled in here. A job that returns
+    units that ran and errored is named on stderr (issue #11689).
 
     ``receipt_path``/``receipt`` (issue #3065) are the submit receipt a fresh
     submit wrote; ``--attach`` can read the path and writes no receipt.
@@ -2732,6 +2731,7 @@ def _poll_and_collect(
             include_sources=include_sources,
             recorded_submission=recorded_submission,
         )
+        note_collected(job_id, failed_corners)  # recovered units too (#11689)
         return (
             failed_corners,
             identity.get("runner_engine_version"),
@@ -2787,6 +2787,7 @@ def _poll_and_collect(
             for point in corner_points
         ]
     engine_version = (report.get("environment") or {}).get("engine_version")
+    note_collected(job_id, corners)
     return corners, engine_version, environment
 
 
@@ -2865,10 +2866,9 @@ def _run_batch(
     ``shard_fingerprint`` (issue #3896) is the request's resume fingerprint for a
     split reroute without a checkpoint (no ``--resume``): the split still writes its
     shard map, so a stopped client leaves a record of which jobs were launched.
-
-    ``attach_job_id`` collects using the original request. Only recovery of a
-    submitted, unlaunched shard needs the runner gates (#11251).
-    ``capacity_wait_flag`` is ``--wait-for-capacity`` before the fold (#9729).
+    ``attach_job_id`` collects using the original request; only recovery of a
+    submitted, unlaunched shard needs the runner gates (#11251). ``capacity_wait_flag``
+    is ``--wait-for-capacity`` before the fold (#9729).
     """
     from . import sim_batch_shards as shards
 

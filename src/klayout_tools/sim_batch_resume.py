@@ -1,9 +1,9 @@
 """Harvest retained batch shards before computing the ``--resume`` dispatch.
 
 Even a run without ``--resume`` keeps ``<artifacts_dir>/batch-shards.json``
-(#3896). The harvest collects terminal jobs through the attach path and
-records their corners in the checkpoint (#5775). Dispatch then covers only
-the outstanding units.
+(#3896). The harvest collects terminal jobs through the attach path, records
+their corners in the checkpoint (#5775), and leaves a unit ``--retry-errored``
+re-opened outstanding, its old job's report never harvested again (#11689).
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from typing import Any
 from . import sim_batch, sim_batch_resume_status, sim_batch_reuse, sim_batch_shard_map
 from ._broken_pipe import print_diagnostic
 from .sim_batch_corner_recovery import SUBMISSION_FIELD
+from .sim_batch_errored_retry import known_units
 from .sim_batch_job_lookup import JOB_UNKNOWN_CODES
 from .sim_batch_launch_fields import set_shared_selection
 from .sim_batch_launch_seen import (
@@ -114,10 +115,10 @@ def _record_batch_checkpoint(
     """Record a ``batch`` run's returned corner reports into the checkpoint.
 
     Issue #3367: `_run_batch` collects a shard's reports in one
-    ``report.json``, so there is nothing to record incrementally; record the
-    returned set after dispatch. A corner with a diagnostic in
-    ``NEVER_RAN_CODES`` stays out of the checkpoint. A corner that ran and
-    errored is recorded as locally. A no-op without a checkpoint or off ``batch``.
+    ``report.json``, so nothing is recorded incrementally; the returned set is
+    recorded after dispatch. A corner with a diagnostic in ``NEVER_RAN_CODES``
+    stays out; one that ran and errored is recorded. A no-op without a
+    checkpoint or off ``batch``.
 
     The ran corners go into the checkpoint through one `record_many` call
     (issue #9507): the whole set is in hand, and each per-corner `record`
@@ -142,8 +143,7 @@ def _record_batch_checkpoint(
     )
 
 
-# A harvest's status probe re-reads an unreadable status this many times,
-# pausing between attempts (zero in tests; #7115).
+# A harvest probe's re-reads of an unreadable status, with pauses (0 in tests; #7115).
 _STATUS_READ_ATTEMPTS = 3
 _STATUS_READ_BACKOFF_S = 2.0
 
@@ -416,7 +416,7 @@ def harvest_resume_shard_map(
         measurements_spec=measurements_spec,
         request_dir=request_dir,
         fingerprint=checkpoint.fingerprint,
-        known=frozenset(pre_completed),
+        known=known_units(checkpoint, pre_completed),
         held=held,
     )
     pre_completed.update(held)

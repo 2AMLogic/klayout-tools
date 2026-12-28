@@ -218,6 +218,9 @@ from .sim_batch import (
 )
 from .sim_batch_async import refuse_hosts_over_units, shard_scoped_points
 from .sim_batch_async import submit_only as _submit_batch_only
+from .sim_batch_errored_retry import environment as _retry_environment
+from .sim_batch_errored_retry import refuse_misuse as _refuse_retry_misuse
+from .sim_batch_errored_retry import reopen as _reopen
 from .sim_batch_features import (
     apply_worker_engine_build,
     finalize_batch_remote,
@@ -250,6 +253,7 @@ from .sim_convergence_retry import (
     is_retryable_convergence_failure,
     note_not_retried,
 )
+from .sim_convergence_retry import environment as convergence_retry_environment
 
 #: Moved to the ``sim_corner_*`` modules (issue #5428) so this module stays
 #: under its per-file size ratchet; re-exported here -- self-aliased where
@@ -378,8 +382,9 @@ from .sim_report_rollup import build_coverage as _build_coverage
 from .sim_report_rollup import corner_metrics, grade_corners
 from .sim_report_rollup import diagnostic_counts as _diagnostic_counts
 from .sim_report_rollup import rollup_measurements as _rollup_measurements
-from .sim_resume_engine import close_resume_checkpoint, open_resume_checkpoint
+from .sim_resume_engine import close_resume_checkpoint
 from .sim_resume_engine import local_engine_identity as local_engine_identity
+from .sim_resume_engine import open_resume_checkpoint as _open_resume_checkpoint
 from .sim_spiceinit import validate_ngspice_init as _validate_ngspice_init
 from .sim_spiceinit import with_thread_pin as _with_thread_pin
 from .sim_spiceinit import write_spiceinit as _write_spiceinit
@@ -503,7 +508,6 @@ from .sim_request_overrides import (
     _with_capacity_retries_override,
     _with_capacity_wait_override,
     _with_forwarded_budget,
-    refuse_corner_only_flags,
     refuse_sharded_deck_submit,
     refuse_unsupported_submit_only,
     with_forwarded_max_workers,
@@ -513,6 +517,7 @@ from .sim_request_overrides import (
 )
 from .sim_request_overrides import _with_max_units_override as _with_max_units_override
 from .sim_request_overrides import _with_timeout_override as _with_timeout_override
+from .sim_request_overrides import refuse_corner_only_flags as _refuse_corner_only
 from .sim_request_overrides import with_pdk_root_override as with_pdk_root_override
 from .sim_slug import _slugify_corner_id as _slugify_corner_id
 from .sim_slug import _slugify_signal as _slugify_signal
@@ -1157,14 +1162,6 @@ def _resolve_convergence_retry(
     return retry
 
 
-def _convergence_retry_environment(
-    retry: dict[str, Any] | None,
-) -> dict[str, dict[str, Any]]:
-    """The ``environment`` fragment recording a resolved retry policy (empty
-    when the request did not opt in)."""
-    return {} if retry is None else {"retry_on_convergence_error": retry}
-
-
 def _convergence_retry_deck_options(retry: dict[str, Any]) -> str:
     """The ``.options`` card a retried unit's deck carries."""
     return f".options reltol={retry['reltol']} method={retry['method']}"
@@ -1325,6 +1322,7 @@ def run_sim(
     timeout_s: float | None = None,
     report_out: str | None = None,
     submit_token: str | None = None,
+    retry_errored: bool = False,
     _ownership: contextlib.ExitStack | None = None,
 ) -> dict[str, Any]:
     """Run the request at ``request_path`` and return its report.
@@ -1423,6 +1421,8 @@ def run_sim(
       refused on any other form.
     - ``collect_partial`` (``--collect-partial``): with ``attach_job_id``
       naming a shard map, return the finished shards without waiting.
+    - ``retry_errored`` (``--retry-errored``, #11689): with ``resume`` on ``batch``,
+      re-run each unit that ran and errored once. See the guide's section of that name.
     - ``dry_run`` (``--dry-run``): plan units without locking the output
       directory or dispatching them. Corner plans skip the fail-fast probe
       and include seeds for Monte Carlo samples. Deck plans list each unit's
@@ -1460,7 +1460,7 @@ def run_sim(
     absolute_artifacts_dir = (
         os.path.abspath(artifacts_dir) if artifacts_dir is not None else None
     )
-    refuse_corner_only_flags(request, pdk_root, timeout_s, collect_partial)
+    _refuse_corner_only(request, pdk_root, timeout_s, collect_partial, retry_errored)
     sim_errors.refuse_non_finite_remote(request)  # issue #10405, every mode
     if sim_commands.COMMANDS_FIELD in request:
         return _dispatch_command_request(
@@ -1534,6 +1534,7 @@ def run_sim(
         collect_partial=collect_partial,
         timeout_s=timeout_s,
         submit_token=submit_token,
+        retry_errored=retry_errored,
         _ownership=_ownership,
     )
 
@@ -2552,17 +2553,6 @@ def _prepare_sim_request(
     )
 
 
-def _open_resume_checkpoint(
-    checkpoint_path: str,
-    resume: bool | None,
-    fingerprint: Callable[[], str],
-    run: _ResolvedSimRequest,
-    netlist: Any,
-) -> tuple[dict[str, dict[str, Any]], str | None, _Checkpoint | None]:
-    """Hash the request inputs and open a checkpoint only when resuming."""
-    return open_resume_checkpoint(checkpoint_path, resume, fingerprint, run, netlist)
-
-
 def _run_sim_corners(
     request_path: str,
     *,
@@ -2587,6 +2577,7 @@ def _run_sim_corners(
     collect_partial: bool = False,
     timeout_s: float | None = None,
     submit_token: str | None = None,
+    retry_errored: bool = False,
     _ownership: contextlib.ExitStack,
 ) -> dict[str, Any]:
     """The corner-sweep body of :func:`run_sim` -- every parameter, the
@@ -2616,6 +2607,7 @@ def _run_sim_corners(
         dry_run=dry_run,
     )
     analysis = resolved.analysis
+    _refuse_retry_misuse(retry_errored, resolved, attach_job_id, submit_only)
     # Issue #11323: `-o` unset means the shared default; read before it is resolved.
     continuing = resolved.resume or attach_job_id is not None
     lock_hint = sim_outdir.shared_default_hint(
@@ -2757,6 +2749,9 @@ def _run_sim_corners(
         request_dir=request_dir,
         pre_completed=pre_completed,
     )
+    retried = _reopen(retry_errored, dry_run, pre_completed, checkpoint, corner_points)
+    # Read before the checkpoint is closed below, which clears its ledger.
+    retry_report = _retry_environment(retry_errored, retried, checkpoint)
     # A saved result can outlive its file, or a later run can overwrite that file.
     sim_values_artifact.retain_unchanged(pre_completed.values())
     if loaded_engine_version is None or not pre_completed:
@@ -3391,7 +3386,7 @@ def _run_sim_corners(
     environment.update(sim_env_report.monte_carlo_environment(monte_carlo_info))
     # Additive/optional (issue #2973): the resolved retry policy, only when
     # `options.retry_on_convergence_error` opted in.
-    environment.update(_convergence_retry_environment(convergence_retry))
+    environment.update(convergence_retry_environment(convergence_retry))
     # Issue #6778: the declared tightened-rerun settings (present in both
     # passes) and, for a regrade run itself, the applied selection.
     environment.update(
@@ -3417,6 +3412,7 @@ def _run_sim_corners(
             checkpoint_retained=checkpoint_retained,
             repo_root=repo_root,
             models_lib_reuse=reuse,
+            retry_errored=retry_report,
         )
     )
     _attach_timeout_budget_hint(environment, corners, timeout_s)

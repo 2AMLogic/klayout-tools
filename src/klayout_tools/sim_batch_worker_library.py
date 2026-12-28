@@ -64,7 +64,8 @@ def open_worker_checkpoint(
 
     # Count the matching file's corners before any reuse filters discard them.
     # A worker-only library rules out all of them, including legacy corners.
-    completed = _load_checkpoint(path, fingerprint)[0]
+    loaded = _load_checkpoint(path, fingerprint)
+    completed = loaded[0]
     if completed:
         _warn.warn(
             f"klt sim: notice: --resume does not reuse {len(completed)} "
@@ -72,6 +73,7 @@ def open_worker_checkpoint(
         )
     checkpoint = _Checkpoint(path, fingerprint)
     checkpoint.request_sha256 = request_sha256
+    checkpoint.retried_units = dict(loaded[6])  # the retry bound outlives the corners
     if retry is not None:
         retry.saved = path, checkpoint
     return checkpoint

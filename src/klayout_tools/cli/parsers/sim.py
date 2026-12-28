@@ -8,6 +8,7 @@ from typing import Any
 
 from .. import sim_check_cmd
 from .._batch_parser_args import add_wait_for_capacity_arg
+from ..sim_retry_args import add_retry_errored_arg
 from ..sim_submit_args import add_submit_only_args
 from .sim_check import add_sim_check_args
 
@@ -311,10 +312,12 @@ def add_sim_parser(
             "harvests the retained shard map (batch-shards.json): shards "
             "whose jobs already finished are collected, and only the "
             "unlaunched/unfinished/failed ones are submitted again. With "
-            "--batch-set, forwarded to every request the same way. See "
-            "docs/cli/sim.md."
+            "--batch-set, forwarded to every request the same way. Errored "
+            "units are reused as they are unless --retry-errored is given. "
+            "See docs/cli/sim.md."
         ),
     )
+    add_retry_errored_arg(sim_parser)
     sim_parser.add_argument(
         "--dry-run",
         dest="dry_run",
