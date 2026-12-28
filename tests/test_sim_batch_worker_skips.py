@@ -96,7 +96,12 @@ def test_resume_wholly_skipped_shards(
     assert main(argv) == (0 if raised else 4)
     resumed = json.loads((local / "report.json").read_bytes())
     assert sorted(attempted) == (sorted(skipped) if raised else [])
-    assert len(fleet.argvs_matching("launch", "--apply")) == (4 if raised else 2)
+    # A retained shard map gives each wholly skipped shard one replacement job.
+    # An older completion record has no map, so its units split over both hosts.
+    from_record = legacy and code == "timeout_budget_unreachable"
+    retries = 2 if from_record else len(skipped) // 2
+    launches = 2 + (retries if raised else 0)
+    assert len(fleet.argvs_matching("launch", "--apply")) == launches
     assert resumed["passed"] == (4 if raised else 4 - len(skipped))
     assert [c["corner_id"] for c in resumed["corners"]] == [
         c["corner_id"] for c in first
@@ -109,7 +114,7 @@ def test_resume_wholly_skipped_shards(
     attempted.clear()
     assert main(argv) == (0 if raised else 4)
     assert attempted == []
-    assert len(fleet.argvs_matching("launch", "--apply")) == (4 if raised else 2)
+    assert len(fleet.argvs_matching("launch", "--apply")) == launches
     again = json.loads((local / "report.json").read_bytes())["corners"]
     assert again == resumed["corners"]
 
@@ -143,3 +148,65 @@ def test_wholly_orphaned_shard_can_retry_with_same_request(tmp_path, monkeypatch
     assert main(argv) == 0
     assert len(fleet.grades) == 4
     assert len(fleet.argvs_matching("launch", "--apply")) == 4
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["named", "unnamed"])
+def test_single_job_retry_rewrites_an_older_record(tmp_path, monkeypatch, named):
+    """One corner to retry launches one job and leaves no shard map, so the
+    record must be rewritten even when it never named its request."""
+    fleet, request = setup_job(
+        tmp_path, monkeypatch, temps=range(24, 28), keep=False, backend="local"
+    )
+    fleet.keep_report = True
+    spec = json.loads(request.read_bytes())
+    spec["batch"]["max_concurrent_jobs"] = 1
+    spec["options"]["timeout_s"] = 60
+    request.write_text(json.dumps(spec))
+    local = tmp_path / "client"
+    argv = ["sim", str(request), "--hosts", "2", "-o", str(local), "--resume"]
+    grade = fleet.grade
+
+    def grade_with_limit(*, point, measurements_spec, netlist_path, **kwargs):
+        submitted = json.loads(
+            Path(netlist_path).with_name("request.json").read_bytes()
+        )
+        if submitted["options"]["timeout_s"] == 60 and point.temperature_c == 27:
+            code = "timeout_budget_unreachable"
+            return sim._unrun_corner_report(point, measurements_spec, code), None
+        return grade(
+            point=point,
+            measurements_spec=measurements_spec,
+            netlist_path=netlist_path,
+            **kwargs,
+        )
+
+    monkeypatch.setattr(fleet, "grade", grade_with_limit)
+    fleet.default = fake_completed(_status("done", exit_code="4"))
+    with monkeypatch.context() as first_run:
+        finish = sim.sim_batch_complete.finish
+
+        def complete_despite_skips(*args, **kwargs):
+            kwargs["outstanding"] = 0
+            return finish(*args, **kwargs)
+
+        first_run.setattr(sim.sim_batch_complete, "finish", complete_despite_skips)
+        assert main(argv) == 4
+    (local / "checkpoint.json").unlink(missing_ok=True)
+    record = local / "batch-complete.json"
+    old = json.loads(record.read_bytes())
+    if not named:
+        del old["request_sha256"]
+        record.write_text(json.dumps(old))
+
+    spec["options"]["timeout_s"] = 999
+    request.write_text(json.dumps(spec))
+    fleet.default = fake_completed(_status("done"))
+    assert main(argv) == 0
+    assert len(fleet.argvs_matching("launch", "--apply")) == 3
+    assert not (local / "batch-shards.json").exists()
+    new = json.loads(record.read_bytes())
+    assert ("request_sha256" in new) is named
+    assert [c["status"] for c in new["corners"]] == ["pass"] * 4
+
+    assert main(argv) == 0
+    assert len(fleet.argvs_matching("launch", "--apply")) == 3
