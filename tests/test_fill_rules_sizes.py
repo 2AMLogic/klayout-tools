@@ -14,6 +14,7 @@ from helpers.fill_rules_fixture import (
     FIN,
     FIN_FILL,
     FIN_FILL2,
+    GATE_FILL,
     NO_FILL,
     VIA_FILL,
     box,
@@ -21,6 +22,7 @@ from helpers.fill_rules_fixture import (
     entry,
     fill_in,
     gap_holds,
+    gate_entry,
     region,
     rules,
     run,
@@ -413,3 +415,29 @@ def test_enclosure_counts_the_fill_of_every_size_of_the_producer(tmp_path):
 
     assert e["fill_shape_count"] == 70
     assert (fill ^ region(0, 0, 7, 10)).is_empty()
+
+
+@pytest.mark.parametrize("named_by", ["earlier", "later"])
+def test_every_listed_size_keeps_and_counts_for_the_spacing_distances(
+    tmp_path, named_by
+):
+    """The gate's 1 um fallback keeps the keep-out marker's 1 um distance, and
+    the fin keeps the neighbour distance from that fallback fill as well as
+    from the first size's, whichever entry names the other in ``spacing_to``.
+    """
+    src = write(tmp_path / "in.gds", [(NO_FILL, (7, 0, 10, 10))])
+    gate = gate_entry(
+        fill_size_um=[[4, 10], [1, 10]],
+        exclude_layers=[{"layer": list(NO_FILL), "spacing_um": 1}],
+        spacing_to={"10/0": 1} if named_by == "earlier" else {},
+    )
+    fin = entry(
+        fill_size_um=[[2, 10], [1, 10]],
+        spacing_to={"20/0": 1} if named_by == "later" else {},
+    )
+    out = tmp_path / "out.gds"
+
+    run(src, rules(tmp_path, gate, fin), out, extent_um=(0, 0, 10, 10))
+
+    assert corners(out, GATE_FILL) == [(0, 0, 4, 10), (4, 0, 5, 10), (5, 0, 6, 10)]
+    assert corners(out, FIN_FILL) == [(7, 0, 9, 10), (9, 0, 10, 10)]

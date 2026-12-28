@@ -1,10 +1,7 @@
 """The ``klt fill --rules`` file: a layer map and fill rules for any process.
 
-``klt fill --rules <file>`` replaces ``--pdk`` and the single-valued
-``--spacing`` / ``--fill-size`` / ``--fill-gap`` / ``--target-density`` flags
-with a JSON file that maps each drawing layer to its fill layer and carries
-that layer's own values, so a process without a built-in table
-(``fill.FILL_LAYERS``) can be filled without adding its data to this repo::
+``--rules <file>`` reads JSON layer maps and per-layer fill settings in place
+of ``--pdk`` and the command-line fill settings::
 
     {
       "layers": [
@@ -13,7 +10,8 @@ that layer's own values, so a process without a built-in table
           "spacing_um": 0.05,
           "fill_size_um": [0.05, 0.30], "fill_gap_um": 0.05,
           "grid_um": [0.46, 0.35],
-          "exclude_layers": [[90, 5]],
+          "exclude_layers": [[90, 5], {"layer": [95, 5], "spacing_um": 0.5}],
+          "spacing_to": {"20/0": 0.30},
           "min_density": 0.05, "max_density": 0.70
         }
       ]
@@ -21,38 +19,25 @@ that layer's own values, so a process without a built-in table
 
 Per entry (``docs/cli/fill.md`` is the reference):
 
-- ``layer`` / ``fill_layer`` -- ``[layer, datatype]`` pairs. ``spacing_um``
-  and ``fill_size_um`` are required; a size or a gap may be a number or an
-  ``[x, y]`` pair, so the fill is a rectangle of width ``x`` and length
-  ``y``. ``fill_gap_um`` defaults to ``spacing_um``.
-- ``fill_size_um`` may instead list several rectangles, as
-  ``[[0.20, 2.0], [0.10, 0.5]]``: they are tried in the order written, so
-  list the largest first. Where a rectangle does not fit, the next one is
-  used, keeping ``fill_gap_um`` from the fill already chosen. A flat
-  ``[x, y]`` stays one rectangle.
-- ``grid_um`` -- optional ``[x, y]`` alignment pitch: the rectangles then sit
-  on lattice points ``i*x, j*y`` counted from the layout origin, so they line
-  up with a regular gate or fin pattern. Without it the lattice starts at the
-  free area's lower-left corner. A pitch must fit every listed rectangle
-  plus its gap on that axis, as written and again after each is rounded to
-  the layout's database unit (``fill_rules.py``).
-- ``exclude_layers`` -- keep-out marker layers: this drawing layer's fill
-  never enters their shapes (as gf180mcu's ``NDMY`` / ``PMNDMY`` do).
-- ``min_density`` / ``max_density`` -- optional density targets per window,
-  in ``(0, 1]``, with the minimum not above the maximum.
-- ``enclosed_by`` -- optional groups the entry's fill must lie inside by a
-  margin, so one layer's fill can follow where another's landed (below).
-
-``fill_layer`` may instead name two layers, as a list of two pairs
-(``[[10, 4], [10, 5]]``): the level's fill is then split over the two
-destinations, which ``fill_rules.py`` assigns lattice column by lattice
-column (``docs/cli/fill.md``).
+- ``layer`` / ``fill_layer`` are layer pairs. ``fill_layer`` may give two
+  pairs to split fill by lattice column.
+- ``spacing_um`` and ``fill_size_um`` are required. Size and gap accept
+  scalars or ``[x, y]`` pairs. ``fill_gap_um`` defaults to ``spacing_um``.
+- ``fill_size_um`` may instead list pairs, ``[[w, l], ...]``, tried in the
+  order written, so list the largest first.
+- ``grid_um`` sets an origin-aligned ``[x, y]`` pitch at least as large as
+  each listed rectangle plus its gap on each axis, including after DBU
+  rounding.
+- ``exclude_layers`` gives marker pairs, or objects with ``layer`` and
+  ``spacing_um`` to keep fill farther away.
+- ``spacing_to`` gives distances to neighbouring drawing layers by ``"l/d"``.
+- ``min_density`` / ``max_density`` set per-window limits in ``(0, 1]``.
+- ``enclosed_by`` gives groups the entry's fill must lie inside by a margin.
 
 Across entries, a drawing layer is named once, and each of an entry's fill
-layers is that entry's alone: no other entry may name it as its ``fill_layer``,
-``layer`` or keep-out layer, and one entry may not name the same fill layer
-twice. ``enclosed_by`` is the one place an entry names another entry's fill
-layer.
+layers has one owner. Other entries can reference it through an ``enclosed_by``
+group's ``fill_layer`` or as a ``spacing_to`` neighbour when the owner draws
+on that same layer.
 
 Each ``enclosed_by`` group names one fill layer of another entry (its
 producer), drawn layers to add to that fill, and a ``margin_um``; of a
@@ -71,30 +56,33 @@ name it, whatever the file order, and ``--layers`` must select it too::
       ]
     }
 
-The via entry is filled after the metal one it names, although the file
-lists it first. Every other key, a missing required one, or a value of the
-wrong shape is refused. ``fill_rules.py`` applies the rules; this module
-only reads them.
+The via entry is filled after the metal one it names. ``fill_rules.py``
+applies the rules.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from typing import Any
 
 from ._jsonnum import is_int, is_number
-from .fill import FillError, _finite_positive
+from .fill import FillError
+from .fill_rules_values import _check_grid, _number, _pair, _size_name, _sizes
 
 #: Largest layer number and datatype a GDSII or OASIS stream carries.
 MAX_LAYER = 65535
 
+_LAYER_KEY = re.compile(r"([0-9]+)/([0-9]+)")
+_KEEP_OUT = ("layer", "spacing_um")
 _REQUIRED = ("layer", "fill_layer", "spacing_um", "fill_size_um")
 _OPTIONAL = (
     "fill_gap_um",
     "grid_um",
     "exclude_layers",
+    "spacing_to",
     "min_density",
     "max_density",
     "enclosed_by",
@@ -116,7 +104,9 @@ class EnclosureGroup:
 
 @dataclass(frozen=True)
 class FillRule:
-    """One validated ``layers`` entry of a rules file."""
+    """One validated ``layers`` entry of a rules file. ``exclude_spacing_um``
+    is per ``exclude_layers`` marker, in order; ``spacing_to`` is per
+    neighbouring drawing layer, in file order."""
 
     layer: tuple[int, int]
     fill_layers: tuple[tuple[int, int], ...]
@@ -125,6 +115,8 @@ class FillRule:
     fill_gap_um: tuple[float, float]
     grid_um: tuple[float, float] | None
     exclude_layers: tuple[tuple[int, int], ...]
+    exclude_spacing_um: tuple[float, ...]
+    spacing_to: dict[tuple[int, int], float]
     min_density: float | None
     max_density: float | None
     enclosed_by: tuple[EnclosureGroup, ...] = ()
@@ -192,11 +184,10 @@ def parse_fill_rules(data: Any) -> list[FillRule]:
 
 
 def _check_fill_layers(rules: list[FillRule]) -> None:
-    """Apart from a group's ``fill_layer``, no entry names another entry's
-    fill layer. Each entry is filled from the input layout alone, so it would
-    not see the fill the other one adds: it could pass a maximum, or enter
-    that fill. An ``enclosed_by`` group is the exception, since its producer
-    runs first and the dependent sees the fill it placed."""
+    """Keep fill destinations exclusive. Enclosure names a producer's fill
+    destination, and neighbour spacing names the producer by its drawing
+    layer even when it also fills there.
+    """
     writers: dict[tuple[int, int], int] = {}
     for index, rule in enumerate(rules):
         for fill_layer in rule.fill_layers:
@@ -221,6 +212,14 @@ def _check_fill_layers(rules: list[FillRule]) -> None:
                 raise FillError(
                     f"--rules layers[{index}]: {key} {layer}/{datatype} is the "
                     f"fill_layer of layers[{writer}]"
+                )
+        for lay in rule.spacing_to:
+            writer = writers.get(lay, index)
+            if writer != index and rules[writer].layer != lay:
+                layer, datatype = lay
+                raise FillError(
+                    f"--rules layers[{index}]: spacing_to['{layer}/{datatype}'] "
+                    f"{layer}/{datatype} is the fill_layer of layers[{writer}]"
                 )
 
 
@@ -311,49 +310,28 @@ def _parse_rule(entry: Any, where: str) -> FillRule:
         raise FillError(
             f"--rules {where}: min_density {low} is above max_density {high}"
         )
+    layer = _layer(entry["layer"], where, "layer")
+    spacing_to = _spacing_to(entry.get("spacing_to", {}), where)
+    if layer in spacing_to:
+        raise FillError(
+            f"--rules {where}: spacing_to names the entry's own layer "
+            f"{layer[0]}/{layer[1]}"
+        )
+    keep_outs = _keep_outs(entry.get("exclude_layers", []), where)
     return FillRule(
-        layer=_layer(entry["layer"], where, "layer"),
+        layer=layer,
         fill_layers=_fill_layers(entry["fill_layer"], where),
         spacing_um=_number(entry["spacing_um"], where, "spacing_um", True),
         fill_sizes_um=sizes,
         fill_gap_um=gap,
         grid_um=grid,
-        exclude_layers=_layers(entry.get("exclude_layers", []), where),
+        exclude_layers=tuple(marker for marker, _spacing in keep_outs),
+        exclude_spacing_um=tuple(spacing for _marker, spacing in keep_outs),
+        spacing_to=spacing_to,
         min_density=low,
         max_density=high,
         enclosed_by=_enclosures(entry.get("enclosed_by", []), where),
     )
-
-
-def _number(value: Any, where: str, name: str, allow_zero: bool) -> float:
-    return _finite_positive(value, f"--rules {where}: {name}", allow_zero=allow_zero)
-
-
-def _pair(value: Any, where: str, name: str, allow_zero: bool) -> tuple[float, float]:
-    """A number, which both axes take, or an ``[x, y]`` pair."""
-    if isinstance(value, list) and len(value) == 2:
-        return (
-            _number(value[0], where, f"{name}[0]", allow_zero),
-            _number(value[1], where, f"{name}[1]", allow_zero),
-        )
-    return (_number(value, where, name, allow_zero),) * 2
-
-
-def _size_name(count: int, index: int) -> str:
-    """``fill_size_um`` when one rectangle is listed, else ``fill_size_um[i]``."""
-    return "fill_size_um" if count == 1 else f"fill_size_um[{index}]"
-
-
-def _sizes(value: Any, where: str) -> tuple[tuple[float, float], ...]:
-    """``fill_size_um``: one rectangle (a number or an ``[x, y]`` pair) or an
-    ordered array of ``[x, y]`` pairs, largest first. An array of arrays is
-    the list form; a flat ``[x, y]`` is one rectangle, as before."""
-    if isinstance(value, list) and value and all(isinstance(v, list) for v in value):
-        return tuple(
-            _pair(v, where, _size_name(len(value), index), False)
-            for index, v in enumerate(value)
-        )
-    return (_pair(value, where, _size_name(1, 0), False),)
 
 
 def _layer(value: Any, where: str, name: str) -> tuple[int, int]:
@@ -387,11 +365,68 @@ def _fill_layers(value: Any, where: str) -> tuple[tuple[int, int], ...]:
     return (_layer(value, where, "fill_layer"),)
 
 
-def _layers(
-    value: Any, where: str, name: str = "exclude_layers"
-) -> tuple[tuple[int, int], ...]:
-    """``exclude_layers`` and a group's ``drawn_layers``: an array of
-    ``[layer, datatype]`` pairs."""
+def _keep_outs(value: Any, where: str) -> tuple[tuple[tuple[int, int], float], ...]:
+    """``exclude_layers``: an array of ``(marker, distance)`` keep-outs, each
+    a ``[layer, datatype]`` pair or a ``{"layer", "spacing_um"}`` object."""
+    if not isinstance(value, list):
+        raise FillError(
+            f"--rules {where}: exclude_layers must be an array of "
+            f"[layer, datatype] pairs or {{layer, spacing_um}} objects, got {value!r}"
+        )
+    return tuple(
+        _keep_out(item, where, f"exclude_layers[{index}]")
+        for index, item in enumerate(value)
+    )
+
+
+def _keep_out(item: Any, where: str, name: str) -> tuple[tuple[int, int], float]:
+    """One ``exclude_layers`` item and the distance its marker keeps fill
+    at: zero for a plain ``[layer, datatype]`` pair, so fill may touch it."""
+    if not isinstance(item, dict):
+        return _layer(item, where, name), 0.0
+    _refuse_unknown(item, f"--rules {where}: {name}", set(_KEEP_OUT))
+    missing = [key for key in _KEEP_OUT if key not in item]
+    if missing:
+        raise FillError(f"--rules {where}: {name}: missing {', '.join(missing)}")
+    return (
+        _layer(item["layer"], where, f"{name}.layer"),
+        _number(item["spacing_um"], where, f"{name}.spacing_um", True),
+    )
+
+
+def _spacing_to(value: Any, where: str) -> dict[tuple[int, int], float]:
+    """``spacing_to``: per neighbouring drawing layer (``"l/d"`` key, in file
+    order), the distance this entry's fill keeps from it."""
+    if not isinstance(value, dict):
+        raise FillError(
+            f"--rules {where}: spacing_to must be an object of "
+            '"layer/datatype": spacing, got '
+            f"{value!r}"
+        )
+    distances: dict[tuple[int, int], float] = {}
+    for key, spacing in value.items():
+        lay = _layer_key(key, where)
+        if lay in distances:
+            raise FillError(
+                f"--rules {where}: spacing_to names {lay[0]}/{lay[1]} twice"
+            )
+        distances[lay] = _number(spacing, where, f"spacing_to[{key!r}]", True)
+    return distances
+
+
+def _layer_key(value: Any, where: str) -> tuple[int, int]:
+    """A ``"layer/datatype"`` string, the key form of ``spacing_to``."""
+    match = _LAYER_KEY.fullmatch(value) if isinstance(value, str) else None
+    if match and all(int(part) <= MAX_LAYER for part in match.groups()):
+        return int(match[1]), int(match[2])
+    raise FillError(
+        f'--rules {where}: spacing_to key {value!r} must be "layer/datatype" '
+        f"with integers in 0..{MAX_LAYER}"
+    )
+
+
+def _layers(value: Any, where: str, name: str) -> tuple[tuple[int, int], ...]:
+    """A group's ``drawn_layers`` as an array of layer pairs."""
     if not isinstance(value, list):
         raise FillError(
             f"--rules {where}: {name} must be an array of "
@@ -442,22 +477,3 @@ def _limit(value: Any, where: str, name: str) -> float | None:
     if not is_number(value) or not 0 < value <= 1:
         raise FillError(f"--rules {where}: {name} must be in (0, 1], got {value!r}")
     return float(value)
-
-
-def _check_grid(
-    grid: tuple[float, float],
-    sizes: tuple[tuple[float, float], ...],
-    gap: tuple[float, float],
-    where: str,
-) -> None:
-    """Each axis of the alignment pitch fits every listed rectangle plus its
-    gap."""
-    for index, size in enumerate(sizes):
-        name = _size_name(len(sizes), index)
-        for axis in (0, 1):
-            needed = size[axis] + gap[axis]
-            if grid[axis] < needed - 1e-9:
-                raise FillError(
-                    f"--rules {where}: grid_um[{axis}] {grid[axis]} is below "
-                    f"{name}[{axis}] + fill_gap_um[{axis}] ({needed})"
-                )
