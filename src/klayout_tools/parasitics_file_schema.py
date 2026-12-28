@@ -406,8 +406,9 @@ def layer_deck(block: Mapping[str, Any]) -> ExtractionDeck:
 
 
 def require_devices(parasitics: ParasiticsDeck, deck: ExtractionDeck) -> None:
-    """``diffusion``/``diffusion_contacts`` measure MOS source/drain
-    geometry, which only exists once ``active``/``nwell`` are bound."""
+    """Require active and well bindings for rows using MOS geometry."""
+    from .decks.extraction_sub_metal import JOINS_DIFFUSION
+
     if deck.active != UNBOUND_LAYER:
         return
     bound = [
@@ -415,13 +416,20 @@ def require_devices(parasitics: ParasiticsDeck, deck: ExtractionDeck) -> None:
         for key, modelled in (
             ("diffusion", parasitics.diffusion is not None),
             ("diffusion_contacts", bool(parasitics.diffusion_contacts)),
+            ("gate_sidewalls", bool(parasitics.gate_sidewalls)),
         )
         if modelled
     ]
+    bound.extend(
+        f"sub_metals[{i}].cuts[{j}].joins"
+        for i, level in enumerate(deck.sub_metals)
+        for j, cut in enumerate(level.cuts)
+        if cut.joins == JOINS_DIFFUSION
+    )
     if bound:
         raise ParasiticsFileError(
-            f"{', '.join(map(repr, bound))} need(s) MOS source/drain geometry: "
-            "bind layers.active and layers.nwell, or write null"
+            f"{', '.join(map(repr, bound))} need(s) MOS source/drain geometry or gates"
+            "; bind layers.active and layers.nwell"
         )
 
 

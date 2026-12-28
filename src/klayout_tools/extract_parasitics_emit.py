@@ -1,36 +1,15 @@
-"""SPICE device emitters behind ``_inject_parasitics`` (issue #8384): the
-per-net distributed RC ladder, star, Gamma-shunt and lumped ground
-capacitor/inductor branches, the reduced-network adapter, and the coupled-pair
-``cc_*`` capacitors. They were split out of
-:func:`klayout_tools.extract_parasitics._inject_parasitics` so that function is
-left as an orchestrator under the complexity ceiling. Issue #6899 had already
-moved the fourth per-net branch (``emit_reduced_network``) into
-:mod:`klayout_tools.extract_terminal_topology`.
-
-The topology, device naming, parameter values and integrity-record calls
-moved verbatim, in their original order. That function's docstring is still
-the reference for the model each branch writes. Two values stay in the
-orchestrator so the canary tests can patch them on ``extract_parasitics``:
-
-- the ladder's ``(order, segment_r_ohm, node_c_ff)`` split, computed there by
-  ``_distributed_rc_segments`` and passed in;
-- the capacitor read-back, passed in as ``EmitContext.read_capacitance_ff``.
-
-This module is a leaf. Its import chain is ``extract_base ->
-extract_terminal_topology -> extract_parasitic_body -> extract_star_gate_poly
--> this module`` (plus ``extract_abstract`` for instance-name sanitizing), and
-it never imports ``extract`` or ``extract_parasitics``
-(``tests/test_extract_base_imports.py`` pins that). Like the rest of the
-parasitics subsystem it is a **private implementation module, not part of
-the public API**.
+"""SPICE device emitters for parasitic RC ladders, stars, shunts, reduced
+networks and coupling capacitors (issue #8384). The orchestrator supplies
+the distributed ladder split and capacitor read-back.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from .decks.parasitics import GATE_ROLE
 from .extract_abstract import _sanitize_instance_name
 from .extract_base import _MIN_PARASITIC_R_OHM, spice_safe_net_name
 from .extract_star_gate_poly import star_leg_resistances
@@ -455,28 +434,32 @@ def emit_coupling_capacitors(
     coupled_pairs: list[dict[str, Any]] | tuple[()],
     hub_by_net: dict[int, Any],
     hub_uid_by_net: dict[int, int],
+    *,
+    nets_by_id: Mapping[int, Any] | None = None,
 ) -> tuple[float, int]:
-    """One two-terminal ``cc_*`` capacitor per coupled net pair, written
-    between the two nets' **hub** nodes (issue #760). Returns
-    ``(total_cc_ff, cc_count)``.
+    """Emit one capacitor per pair between hubs identified by net ID.
 
-    The hubs are looked up by the pair's ``net_a_id``/``net_b_id`` (issue
-    #9516), so two nets sharing a label each get their own capacitors. A
-    pair whose ``cc_<net_a>_<net_b>`` name an earlier pair already took --
-    two pairs between the same two *names* -- gets ``_dup<n>`` appended, the
-    per-net instance-name convention of issue #765, so every capacitor
-    reaches the netlist under its own name.
-
-    A pair naming a net with no hub is skipped rather than raised. That
-    should not happen, because a net with coupling geometry always reaches
-    ``parasitic_nets``. Each capacitor is recorded with
-    ``kind="coupling"`` (issue #2764), so it never joins the ground
-    capacitance reconciliation.
+    Gate rows can reach substrate references, which have no ground R/C
+    entry or prepared hub. Use the original node for those endpoints.
+    Return the emitted coupling capacitance in fF and the card count.
     """
     total_cc_ff = 0.0
     cc_count = 0
     name_counts: dict[str, int] = {}
     for pair in coupled_pairs:
+        if nets_by_id and any(
+            roles[0] == GATE_ROLE for roles in pair.get("cross_layer_pairs", ())
+        ):
+            for net_id in (pair["net_a_id"], pair["net_b_id"]):
+                if net_id not in hub_by_net and (net := nets_by_id.get(net_id)):
+                    hub_by_net[net_id] = net
+                    hub_uid_by_net[net_id] = (
+                        ctx.ground_uid
+                        if net_id == ctx.ground.cluster_id
+                        else ctx.integ.add_node(
+                            spice_safe_net_name(ctx.identity_name(net)), net_id
+                        )
+                    )
         hub_a = hub_by_net.get(pair["net_a_id"])
         hub_b = hub_by_net.get(pair["net_b_id"])
         if hub_a is None or hub_b is None:

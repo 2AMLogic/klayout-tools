@@ -9,7 +9,7 @@ deck types and the reserved-annotation predicate, never ``extract``. A
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from ._annotation import is_reserved_annotation_layer
 
@@ -116,22 +116,36 @@ def connect_sub_metals(
                 l2n.connect(cut_layer, regions[conductor_key(_level(deck, cut.joins))])
 
 
-def sub_metal_ports(
+class SubMetalLanding(NamedTuple):
+    level: str
+    joins: str | int
+    region: kdb.Region
+
+
+def sub_metal_landings(
     l2n: kdb.LayoutToNetlist,
     net: kdb.Net,
     deck: ExtractionDeck,
     layer_index: dict[str, int],
-) -> dict[str | int, list[kdb.Region]]:
-    """``net``'s ``sub_metals`` cut landings by the conductor role they bound
-    (a level name, ``"poly"``, ``"diffusion"`` or a metal index), one region
-    per cut layer, for the lumped-R estimate. Empty without levels."""
-    ports: dict[str | int, list[kdb.Region]] = {}
+) -> list[SubMetalLanding]:
+    """The net's nonempty declared cut layers and the two roles each joins."""
+    landings: list[SubMetalLanding] = []
     for level in deck.sub_metals:
         for cut in level.cuts:
             shapes = l2n.polygons_of_net(net, layer_index[cut_key(level, cut)])
             if not shapes.is_empty():
-                ports.setdefault(level.name, []).append(shapes)
-                ports.setdefault(cut.joins, []).append(shapes)
+                landings.append(SubMetalLanding(level.name, cut.joins, shapes))
+    return landings
+
+
+def sub_metal_ports(
+    landings: list[SubMetalLanding],
+) -> dict[str | int, list[kdb.Region]]:
+    """Index the shared cut geometry by conductor role for lumped resistance."""
+    ports: dict[str | int, list[kdb.Region]] = {}
+    for level, joins, shapes in landings:
+        ports.setdefault(level, []).append(shapes)
+        ports.setdefault(joins, []).append(shapes)
     return ports
 
 

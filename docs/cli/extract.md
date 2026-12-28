@@ -7232,20 +7232,21 @@ A **gate-sidewall row** (issue #11529) is `{"role", "cap_ff_um",
 **gate edge** to the contact conductor beside the channel. The `"poly"`
 cross-layer role is gate-subtracted (issue #226): a contact bar beside the
 channel faces no poly edge there, only the field-poly endcaps. The gate
-role is the gate region itself -- `poly` over `active`, every recognised
-MOS flavour -- and `role` names what it faces: a `metals` index, a
-`sub_metals` level name, or `"contact"` for the deck's own contact cut
-layer. `role` must not be `"poly"` (the gate edge *is* poly). Unlike the
+role uses the physical poly boundary along each recognised MOS channel.
+The boundary of active inside continuous poly contributes no facing edge.
+`role` takes a `metals` index, a `sub_metals` level name, or
+`"contact"` for the deck's own contact cut layer. Unlike the
 cross-layer and same-layer rows, a gate row runs for **every** net pair
 with no `--critical-net` selection. Only shapes within `lookback_um` of a
 gate region are paired with it (a spatial query), so the cost follows the
-number of gates and what is drawn beside them, not the number of net pairs;
-anything of the named role within the lookback couples, routing included. At 0.2 fF/µm, a 0.5 µm gate edge 0.02 µm from a bar
-couples 0.1 fF; a bar at or beyond `lookback_um` couples nothing, and the
-term scales with the channel width. A gate edge is never charged twice: it
-is in the gate region and in no `poly` row, and `cross_layer_pairs` lists
+number of gates and what is drawn beside them. A qualifying conductor can
+include routing or belong to the substrate reference net. At 0.2 fF/µm,
+a 0.5 µm gate edge 0.02 µm from a bar couples 0.1 fF. Separation must be
+strictly below `lookback_um`, and zero lookback disables the row.
+The `poly` row excludes the gate edge, and `cross_layer_pairs` lists
 `["gate", <role>]` beside the `["poly", <role>]` entries so the report
-says which declaration fed a pair. Works with `--deck`.
+says which declaration fed a pair. On a deck-less run, gate rows require
+`layers.active` and `layers.nwell`.
 
 > **Double counting.** A device model's `CGDO`/`CGSO` (or `CGG`) already
 > includes the gate-to-source/drain *overlap and fringe* capacitance, part
@@ -7274,21 +7275,24 @@ the single `contact` layer cannot describe:
 ```
 
 `name` is the role token `cross_layer_sidewalls` and `gate_sidewalls` use
-and the `by_layer[].layer` spelling; it may not be `poly`, `gate`,
-`contact`, `diffusion` or `metal<n>`, and each name is unique. The three
+and the `by_layer[].layer` spelling. Each name must be unique and avoid
+reserved roles (`poly`, `gate`, `contact`, `diffusion`, `nfet_sd`, `pfet_sd`,
+and `metal<n>`), integer indices, and the `/` separator. The three
 conductor coefficients are optional together (omit all three for a level
 with no ground R/C) and take the same corners as any conductor. Each entry
 of `cuts` is a cut layer the level is joined by, and `joins` names the
 other end: `"poly"`, `"diffusion"` (every recognised MOS source/drain
-region), a `metals` index, or another level's `name` (never its own). A
-level is read like any conductor: it joins nets, takes part in the
-resistance graph, and reports `by_layer[]` under its name. Its cut
-resistances are not curated here: `cut_landings[]` and
-`--resistance-graph` do not price them. The lumped `R` of each conductor a
+region), a `metals` index, or another level's `name` (never its own).
+Diffusion cuts require `layers.active` and `layers.nwell` on a deck-less run.
+The level joins nets, takes part in the resistance graph, and reports
+`by_layer[]` under its name. The graph treats these cuts as ideal
+connections by default and uses the uniform `--resistance-graph-r-cut`
+value when supplied. The lumped `R` of each conductor a
 cut joins (the level and the other end) treats that cut's shapes as a port.
 On a net with `sub_metals` cuts on poly, the dead-end gate-poly split is not
-computed. Every `sub_metals` layer must be
-distinct from every other bound layer. **Works with `--deck`**: the levels
+computed. Every `sub_metals` layer must be distinct from all effective
+deck bindings, including label layers after overrides, and outside the
+reserved annotation range. With `--deck`, the levels
 are bound in the file itself (a `layers` block is still refused), and
 extend the curated deck's layer set; without `--deck` they extend the
 `layers` block's. A conductor or cut on a layer the curated deck already

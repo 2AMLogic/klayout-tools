@@ -43,7 +43,9 @@ def _li_level(layer="951/0", cut="950/0", name="li0"):
     }
 
 
-@pytest.mark.parametrize("name", ["diffusion", "metal0", "metal7"])
+@pytest.mark.parametrize(
+    "name", ["diffusion", "metal0", "metal7", "0", "lower/local", "nfet_sd"]
+)
 def test_names_that_by_layer_already_uses_are_refused(tmp_path, name):
     doc = _document(sub_metals=[{**GATE_CONTACT, "name": name}])
     with pytest.raises(ExtractError, match="must not be the reserved role"):
@@ -295,13 +297,13 @@ def test_device_only_leg_skips_a_coefficient_only_file(tmp_path):
 def test_gate_pass_only_measures_nearby_nets(tmp_path, monkeypatch):
     """Distant nets add no facing-length measurements."""
     calls = []
-    measure = extract_parasitics_cross._lateral_facing_length_um
+    measure = extract_parasitics_cross._gate_facing_length_um
 
     def counting(*args):
         calls.append(args)
         return measure(*args)
 
-    monkeypatch.setattr(extract_parasitics_cross, "_lateral_facing_length_um", counting)
+    monkeypatch.setattr(extract_parasitics_cross, "_gate_facing_length_um", counting)
     layout = _layout()
     top = layout.top_cell()
     for i in range(20):

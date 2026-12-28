@@ -1,0 +1,235 @@
+"""Sub-metal cuts through device extraction, abstraction and resistance graphs."""
+
+from __future__ import annotations
+
+import json
+import re
+
+import klayout.db as kdb
+import pytest
+
+from helpers.gf180mcu_ldmos import make_ldmos_layout
+from helpers.parasitics_file_fixtures import curated_document, write_file
+from klayout_tools.cli import main
+from klayout_tools.extract import ExtractError, run_extract
+from klayout_tools.parasitics_file import resolve_parasitics_file
+from test_extract import _draw_gf180mcu_nmos
+from test_parasitics_file_sub_metals import DIFF_CONTACT, RC, _document
+
+
+def _replace_gf180_diffusion_contacts(layout):
+    """Leave the gate and tap contacts intact."""
+    top = layout.top_cell()
+    for contact in list(top.shapes(layout.layer(33, 0)).each()):
+        box = contact.box
+        if box.left >= 0 and box.bottom < 1000:
+            for layer in (950, 951, 952):
+                top.shapes(layout.layer(layer, 0)).insert(box)
+            contact.delete()
+
+
+@pytest.mark.parametrize(
+    "variant", ["plain", "outside", "inside", "ldmos_n", "ldmos_p"]
+)
+def test_sub_metal_cuts_reach_registered_diffusion_terminals(tmp_path, variant):
+    if variant.startswith("ldmos_"):
+        layout = make_ldmos_layout(variant[-1])
+    else:
+        layout = kdb.Layout()
+        layout.dbu = 0.001
+        top = layout.create_cell("TOP")
+        _draw_gf180mcu_nmos(top, layout, 0, "S", "D")
+        if variant == "outside":
+            top.shapes(layout.layer(12, 0)).insert(kdb.Box(-5000, -5000, -3000, -3000))
+        elif variant == "inside":
+            top.shapes(layout.layer(12, 0)).insert(kdb.Box(-1000, -1000, 4000, 2000))
+    _replace_gf180_diffusion_contacts(layout)
+    gds = tmp_path / "gf180.gds"
+    layout.write(str(gds))
+    level = {
+        "name": "local_diffusion",
+        "layer": "950/0",
+        "cuts": [
+            {"name": "down", "layer": "951/0", "joins": "diffusion"},
+            {"name": "up", "layer": "952/0", "joins": 0},
+        ],
+    }
+    coeff = write_file(tmp_path, curated_document("gf180mcu", sub_metals=[level]))
+    report = run_extract(str(gds), "gf180mcu", parasitics_file=str(coeff))
+    assert len(report["devices"]) == 1
+    terminals = report["devices"][0]["nets"]
+    if variant.startswith("ldmos_"):
+        assert (terminals["s"], terminals["d"]) == ("S", "D")
+    else:
+        assert {terminals["s"], terminals["d"]} == {"S", "D"}
+
+
+@pytest.mark.parametrize("bridge_in_leaf", [False, True])
+def test_abstraction_keeps_sub_metal_routing(tmp_path, bridge_in_leaf):
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("TOP")
+    leaf = layout.create_cell("LEAF")
+    top.insert(kdb.CellInstArray(leaf.cell_index(), kdb.Trans()))
+    li1 = layout.layer(67, 20)
+    label = layout.layer(67, 5)
+    top.shapes(li1).insert(kdb.Box(3000, 0, 4000, 1000))
+    top.shapes(label).insert(kdb.Text("PAD", kdb.Trans(3500, 500)))
+    leaf.shapes(li1).insert(kdb.Box(0, 0, 1000, 1000))
+    leaf.shapes(label).insert(kdb.Text("P", kdb.Trans(500, 500)))
+    bridge = leaf if bridge_in_leaf else top
+    bridge.shapes(layout.layer(950, 0)).insert(kdb.Box(500, 300, 3500, 700))
+    for x in (600, 3200):
+        bridge.shapes(layout.layer(951, 0)).insert(kdb.Box(x, 400, x + 100, 600))
+    level = {
+        "name": "bridge",
+        "layer": "950/0",
+        "cuts": [{"name": "to_li1", "layer": "951/0", "joins": 0}],
+    }
+    coeff = write_file(tmp_path, curated_document("sky130", sub_metals=[level]))
+    gds = tmp_path / "layout.gds"
+    spice = tmp_path / "leaf.spice"
+    layout.write(str(gds))
+    run_extract(
+        str(gds),
+        "sky130",
+        parasitics_file=str(coeff),
+        output=str(spice),
+        abstract_cell_patterns=("LEAF",),
+    )
+    assert "XLEAF_0 PAD LEAF" in spice.read_text().splitlines()
+
+
+@pytest.mark.parametrize("cut_override", [None, 0.0, 2.0])
+def test_declared_port_resistance_traverses_sub_metal_bridge(tmp_path, cut_override):
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("TOP")
+    metal = layout.layer(102, 0)
+    top.shapes(metal).insert(kdb.DBox(0, 0, 2, 1))
+    top.shapes(metal).insert(kdb.DBox(9, 0, 11, 1))
+    top.shapes(layout.layer(102, 10)).insert(kdb.DText("BUS", kdb.DTrans(0.5, 0.5)))
+    top.shapes(layout.layer(110, 0)).insert(kdb.DBox(1, 0, 10, 1))
+    for x in (1.5, 9.2):
+        top.shapes(layout.layer(111, 0)).insert(kdb.DBox(x, 0.25, x + 0.3, 0.75))
+    level = {
+        "name": "bridge",
+        "layer": "110/0",
+        **RC,
+        "cuts": [{"name": "up", "layer": "111/0", "joins": 0}],
+    }
+    gds = tmp_path / "bridge.gds"
+    layout.write(str(gds))
+    coeff = write_file(tmp_path, _document(sub_metals=[level]))
+    ports = (
+        {"name": "left", "net": "BUS", "layer": "metal0", "box": (0, 0, 1, 1)},
+        {"name": "right", "net": "BUS", "layer": "metal0", "box": (10, 0, 11, 1)},
+    )
+    report = run_extract(
+        str(gds),
+        None,
+        parasitics_file=str(coeff),
+        parasitics=True,
+        resistance_graph=True,
+        resistance_graph_r_cut_ohm=cut_override,
+        resistance_ports=ports,
+    )
+    (bus,) = report["parasitics"]["nets"]
+    assert bus["net"] == "BUS"
+    graph = bus["resistance_graph"]
+    assert graph["pair_resistance_ohm"][0][1] > 0
+    assert graph["pair_cut_resistance_ohm"][0][1] == pytest.approx(
+        2 * (cut_override or 0)
+    )
+
+
+@pytest.mark.parametrize("where", ["layer", "cuts[0].layer"])
+@pytest.mark.parametrize("layer", ["102/10", "994/0"])
+def test_sub_metal_cannot_reuse_label_or_annotation_layer(tmp_path, where, layer):
+    level = dict(DIFF_CONTACT)
+    if where == "layer":
+        level["layer"] = layer
+    else:
+        first, second = level["cuts"]
+        level["cuts"] = [{**first, "layer": layer}, second]
+    path = write_file(tmp_path, _document(sub_metals=[level]))
+    with pytest.raises(
+        ExtractError, match=re.escape(f"sub_metals[0].{where} is {layer}")
+    ):
+        resolve_parasitics_file(
+            str(path), deck_name=None, deck_options=None, label_layers=None
+        )
+
+
+@pytest.mark.parametrize("deck_name", [None, "sky130"])
+def test_label_override_cannot_claim_a_sub_metal_layer(tmp_path, deck_name):
+    if deck_name:
+        doc = curated_document(deck_name, sub_metals=[DIFF_CONTACT])
+    else:
+        doc = _document(sub_metals=[DIFF_CONTACT])
+    path = write_file(tmp_path, doc)
+    with pytest.raises(ExtractError, match=r"sub_metals\[0\]\.layer is 120/0"):
+        resolve_parasitics_file(
+            str(path),
+            deck_name=deck_name,
+            deck_options=None,
+            label_layers={"metal0": (120, 0)},
+        )
+
+
+def test_curated_label_override_frees_the_previous_layer(tmp_path):
+    level = {**DIFF_CONTACT, "layer": "66/5"}
+    path = write_file(tmp_path, curated_document("sky130", sub_metals=[level]))
+    _, deck = resolve_parasitics_file(
+        str(path),
+        deck_name="sky130",
+        deck_options=None,
+        label_layers={"poly": (66, 10)},
+    )
+    assert deck.poly_label == (66, 10)
+    assert deck.sub_metals[0].layer == (66, 5)
+
+
+@pytest.mark.parametrize(
+    ("extra", "key"),
+    [
+        (
+            {"gate_sidewalls": [{"role": 0, "cap_ff_um": 0.2, "lookback_um": 0.05}]},
+            "gate_sidewalls",
+        ),
+        ({"sub_metals": [DIFF_CONTACT]}, "sub_metals[0].cuts[0].joins"),
+    ],
+)
+def test_gate_rows_and_diffusion_cuts_require_mos_layers(tmp_path, extra, key):
+    doc = _document(**({"sub_metals": []} | extra))
+    doc["layers"].pop("active")
+    doc["layers"].pop("nwell")
+    path = write_file(tmp_path, doc)
+    with pytest.raises(
+        ExtractError, match=re.escape(key) + ".*layers.active.*layers.nwell"
+    ):
+        resolve_parasitics_file(
+            str(path), deck_name=None, deck_options=None, label_layers=None
+        )
+
+
+def test_curated_extended_deck_preserves_json_option_error(tmp_path, capsys):
+    layout = kdb.Layout()
+    layout.create_cell("TOP")
+    gds = tmp_path / "layout.gds"
+    layout.write(str(gds))
+    path = write_file(tmp_path, curated_document("sky130", sub_metals=[DIFF_CONTACT]))
+    args = [
+        "extract",
+        str(gds),
+        "--deck",
+        "sky130",
+        "--deck-option",
+        "unknown=1",
+        "--format",
+        "json",
+    ]
+    assert main(args) == 1
+    expected = json.loads(capsys.readouterr().err)
+    assert main([*args, "--parasitics-file", str(path)]) == 1
+    assert json.loads(capsys.readouterr().err) == expected

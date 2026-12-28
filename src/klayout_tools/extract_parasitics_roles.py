@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     import klayout.db as kdb
 
     from .decks import ExtractionDeck, ParasiticsDeck
+    from .decks.parasitics import CrossLayerRole
     from .extract_parasitics import _GroundMeasurements
 
 
@@ -60,11 +61,37 @@ def measure_coupling_regions(
     for key in _gate_keys(deck):
         gate += l2n.polygons_of_net(net, layer_index[key])
     if not gate.is_empty():
+        poly = l2n.polygons_of_net(net, layer_index["poly"])
+        # The intersection with active also creates polygon edges across
+        # continuous poly. Keep only the physical poly boundary on the gate.
+        state.gate_edges[net] = poly.edges() & gate
         state.role_regions.setdefault(GATE_ROLE, {})[net] = gate
     if CONTACT_ROLE in parasitics_deck.gate_roles:
         contact = l2n.polygons_of_net(net, layer_index["contact"])
         if not contact.is_empty():
             state.role_regions.setdefault(CONTACT_ROLE, {})[net] = contact
+
+
+def gate_reference_regions(
+    l2n: kdb.LayoutToNetlist,
+    references: list[kdb.Net],
+    deck: ExtractionDeck,
+    parasitics_deck: ParasiticsDeck,
+    layer_index: dict[str, int],
+    metal_index: list[int],
+) -> dict[CrossLayerRole, dict[kdb.Net, kdb.Region]]:
+    """Measure substrate metal and sub-metal targets of gate rows."""
+    if not references:
+        return {}
+    indices: dict[CrossLayerRole, int] = dict(enumerate(metal_index))
+    indices.update(
+        (level.name, layer_index[conductor_key(level)]) for level in deck.sub_metals
+    )
+    return {
+        role: {net: l2n.polygons_of_net(net, indices[role]) for net in references}
+        for role in parasitics_deck.gate_roles
+        if role in indices
+    }
 
 
 def role_ports(
@@ -83,7 +110,11 @@ def role_ports(
 
 
 def _build_non_metal_roles(
-    deck: ExtractionDeck, layer_index: dict[str, int], parasitics_deck: ParasiticsDeck
+    deck: ExtractionDeck,
+    layer_index: dict[str, int],
+    parasitics_deck: ParasiticsDeck,
+    *,
+    resistance_graph: bool = False,
 ) -> list[tuple[str, Any, list[int], list[int]]]:
     """``(role name, LayerRC, [include indices], [subtract indices])`` for
     every non-metal role that has both a coefficient set and at least one
@@ -143,7 +174,7 @@ def _build_non_metal_roles(
     # them -- the role name is the level's own, the token the rows use.
     coupling_roles = parasitics_deck.cross_layer_roles | parasitics_deck.gate_roles
     for rc, level in zip(parasitics_deck.sub_metals, deck.sub_metals, strict=False):
-        if rc is not None or level.name in coupling_roles:
+        if rc is not None or level.name in coupling_roles or resistance_graph:
             non_metal_roles.append(
                 (level.name, rc, [layer_index[conductor_key(level)]], [])
             )

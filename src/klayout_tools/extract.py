@@ -6244,6 +6244,7 @@ def _extract_netlist(
     l2n.connect(poly)
     l2n.connect(nfet_gate, poly)
     l2n.connect(pfet_gate, poly)
+    diffusion = [nfet_sd, pfet_sd, *flavour_nfet_sd, *flavour_pfet_sd]
     # Same connectivity, per declared MOS flavour (issue #1111) -- mirrors
     # the default pair above exactly, just against each flavour's own SD/gate
     # regions.
@@ -6257,6 +6258,7 @@ def _extract_netlist(
         strict=True,
     ):
         if terminals is not None:
+            diffusion.extend(terminals)
             for terminal in terminals:
                 l2n.connect(terminal)
                 l2n.connect(terminal, contact)
@@ -6278,16 +6280,9 @@ def _extract_netlist(
     connect_flavour_gates(l2n, flavour_isolated_gates, poly)
     # Same connectivity again, this time against the isolation-split "SD"/
     # "G" regions actually passed to `extract_devices` above (issue #1128):
-    # KLayout ties a device terminal's connectivity to the *exact*
-    # registered layer object passed as that terminal, not merely to its
-    # underlying geometry, so `nfet_sd_outside`/`nfet_sd_isolated[i]` (and
-    # the matching gate regions) need their own `connect()` calls here even
-    # though they physically overlap `nfet_sd`/`nfet_gate` above -- both
-    # ends geometrically meet at `contact`/`poly`, so this still resolves
-    # into the exact same merged nets, just reached through two registered
-    # layers instead of one. A no-op block (`isolation_islands` empty) for
-    # every deck that leaves `substrate_isolation` unset.
+    # KLayout connects terminals through the exact registered layer objects.
     if isolation_islands:
+        diffusion.extend((nfet_sd_outside, *nfet_sd_isolated))
         l2n.connect(nfet_sd_outside)
         l2n.connect(nfet_gate_outside)
         l2n.connect(nfet_gate_outside, poly)
@@ -6341,10 +6336,7 @@ def _extract_netlist(
         l2n.connect(f_nfet_sd, contact)
         l2n.connect(f_pfet_sd, contact)
     l2n.connect(poly, contact)
-    connect_sub_metals(
-        l2n, deck, sub_metal_regions, poly,
-        [nfet_sd, pfet_sd, *flavour_nfet_sd, *flavour_pfet_sd], metals,
-    )  # fmt: skip
+    connect_sub_metals(l2n, deck, sub_metal_regions, poly, diffusion, metals)
     _split_terminal.connect_terminals(l2n, resistors, contact)
 
     connect_metal_stack(l2n, contact, metals, vias, metal_labels)

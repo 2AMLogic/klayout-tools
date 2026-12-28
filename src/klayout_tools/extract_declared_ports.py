@@ -400,13 +400,15 @@ class DeclaredPortCollector(ResistanceGraphCollector):
         if ports is None:
             super().attach(entry, net, dbu)
             return
-        contacts, vias = self._landings[net]
+        contacts, vias, sub_metals = self._landings[net]
         # No MOS source/drain roles here: their zero sheet resistance stands
         # for the way to a device face, and would short the rail between its
         # own diffusion contacts.
         roles = self._roles[net]
         resolver = cut_resistance_resolver(self._r_cut_ohm, self._deck)
-        joins = _graph_landings_and_ports(roles, contacts, vias, dbu, resolver)
+        joins = _graph_landings_and_ports(
+            roles, contacts, vias, dbu, resolver, sub_metals
+        )
         entry["resistance_graph"] = declared_port_report(
             roles,
             joins.landings,

@@ -45,6 +45,7 @@ from .decks import (
     CutRC,
     ExtractionDeck,
     FinFETExtractionDeck,
+    InvalidDeckOptionError,
     InvalidLabelLayerError,
     LayerRC,
     ParasiticsDeck,
@@ -53,6 +54,7 @@ from .decks import (
     resolve_deck_option_values,
 )
 from .decks.parasitics import device_deck_options
+from .extract_preflight import extraction_deck_error
 from .extract_spef import ExtractError
 from .parasitics_file_path import selected_path_field
 from .parasitics_file_roles import (
@@ -319,6 +321,7 @@ def load_parasitics_file(
     *,
     deck: ExtractionDeck | None,
     deck_options: Mapping[str, str] | None = None,
+    label_layers: Mapping[str, tuple[int, int] | None] | None = None,
 ) -> ParasiticsFile:
     """Load and validate the coefficient file at ``path``.
 
@@ -344,17 +347,21 @@ def load_parasitics_file(
         require_beol_roles(parasitics, bool(levels))
     extraction_deck = None
     if layers is not None:
-        extraction_deck = layer_deck(layers)
-        require_devices(parasitics, extraction_deck)
+        extraction_deck = layer_deck(layers).with_label_layers(
+            label_layers, deck_name=os.path.basename(path)
+        )
     if levels:
         # Levels below `metals[0]` extend a curated deck's layer set too.
         base = deck if deck is not None else extraction_deck
         assert base is not None
-        if deck is not None:
-            reject_occupied_layers(deck, levels)
         extraction_deck = replace(base, sub_metals=levels)
-    if extraction_deck is not None:
+        if deck is None:
+            reject_duplicate_layers(extraction_deck)
+        reject_occupied_layers(base, levels, curated=deck is not None)
+    if extraction_deck is not None and (deck is not None or not levels):
         reject_duplicate_layers(extraction_deck)
+    if layers is not None and extraction_deck is not None:
+        require_devices(parasitics, extraction_deck)
     return ParasiticsFile(
         path=path,
         sha256=digest,
@@ -427,27 +434,24 @@ def resolve_parasitics_file(
     deck = None
     if deck_name is not None:
         try:
-            deck = get_extraction_deck(deck_name)
-        except UnknownExtractionDeckError as exc:
-            raise ExtractError(str(exc), carried=(deck_name,)) from exc
-    try:
-        loaded = load_parasitics_file(path, deck=deck, deck_options=deck_options)
-        built = loaded.extraction_deck
-        if built is not None and deck_name is not None:
-            # A `--deck` file's `sub_metals` levels extend the fully resolved
-            # curated deck (device options, label overrides), not the bare one.
-            resolved = get_extraction_deck(
+            deck = get_extraction_deck(
                 deck_name, device_deck_options(deck_options), label_layers
             )
-            reject_occupied_layers(resolved, built.sub_metals)
-            built = replace(resolved, sub_metals=built.sub_metals)
-        elif built is not None and label_layers:
-            built = built.with_label_layers(label_layers, deck_name=loaded.name)
+        except (
+            UnknownExtractionDeckError,
+            InvalidDeckOptionError,
+            InvalidLabelLayerError,
+        ) as exc:
+            raise extraction_deck_error(exc, deck_name) from exc
+    try:
+        loaded = load_parasitics_file(
+            path, deck=deck, deck_options=deck_options, label_layers=label_layers
+        )
     except (ParasiticsFileError, InvalidLabelLayerError) as exc:
         raise ExtractError(
             f"--parasitics-file '{path}': {exc}", carried=(path,)
         ) from exc
-    return loaded, built
+    return loaded, loaded.extraction_deck
 
 
 def hash_checks(

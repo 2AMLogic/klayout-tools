@@ -14,6 +14,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from ._annotation import is_reserved_annotation_layer
 from ._jsonnum import is_int
 from .decks.extraction import ExtractionDeck
 from .decks.extraction_sub_metal import (
@@ -44,7 +45,7 @@ from .parasitics_file_schema import (
 
 _ROLE_NAMES = frozenset({POLY_ROLE, GATE_ROLE, CONTACT_ROLE})
 #: ``by_layer[].layer`` spellings the ground pass already uses.
-_RESERVED_NAME = re.compile(r"diffusion|metal\d+")
+_RESERVED_NAME = re.compile(r"diffusion|[np]fet_sd|metal\d+|[0-9]+")
 _SUB_METAL_RC_KEYS = ("sheet_res_ohm_sq", "cap_area_ff_um2", "cap_perim_ff_um")
 _SUB_METAL_KEYS = frozenset(
     {
@@ -126,7 +127,7 @@ def _sub_metal_levels(
         _reject_unknown(where, obj, _SUB_METAL_KEYS)
         _require_keys(where, obj, ("name", "layer", "cuts"))
         name = _text(f"{where}.name", obj["name"])
-        if name in _ROLE_NAMES or _RESERVED_NAME.fullmatch(name):
+        if name in _ROLE_NAMES or _RESERVED_NAME.fullmatch(name) or "/" in name:
             raise ParasiticsFileError(
                 f"{where}.name must not be the reserved role {name!r}"
             )
@@ -258,11 +259,11 @@ def gate_rows(
 
 
 def reject_occupied_layers(
-    deck: ExtractionDeck, levels: tuple[SubMetalLevel, ...]
+    deck: ExtractionDeck, levels: tuple[SubMetalLevel, ...], *, curated: bool
 ) -> None:
-    """A ``sub_metals`` conductor or cut may not sit on a layer the resolved
-    curated ``deck`` already reads (taps, labels, device markers included)."""
+    """Validate sub-metal layers against the effective deck and annotations."""
     occupied = deck.connectivity_layers
+    source = "the curated --deck" if curated else "the layers block"
     for i, level in enumerate(levels):
         entries = [(f"sub_metals[{i}].layer", level.layer)]
         entries += [
@@ -270,17 +271,20 @@ def reject_occupied_layers(
             for j, cut in enumerate(level.cuts)
         ]
         for where, layer in entries:
+            if is_reserved_annotation_layer(*layer):
+                raise ParasiticsFileError(
+                    f"{where} is {layer[0]}/{layer[1]}, a reserved annotation layer"
+                )
             if layer in occupied:
                 raise ParasiticsFileError(
-                    f"{where} is {layer[0]}/{layer[1]}, a layer the curated "
-                    "--deck already reads"
+                    f"{where} is {layer[0]}/{layer[1]}, a layer {source} already reads"
                 )
 
 
 def reject_duplicate_layers(deck: ExtractionDeck) -> None:
     """Two conductor roles on one layer/datatype would silently merge nets.
-    Covers every layer a ``layers`` block binds and every ``sub_metals``
-    layer, so it also runs for a ``--deck`` file that declares levels."""
+    Label layers can share a conductor layer. Sub-metal bindings are also
+    checked against all layers the deck reads, including labels."""
     entries = [("layers.poly", deck.poly), ("layers.contact", deck.contact)]
     entries += [(f"layers.metals[{i}]", layer) for i, layer in enumerate(deck.metals)]
     entries += [(f"layers.cuts[{i}]", layer) for i, layer in enumerate(deck.vias)]

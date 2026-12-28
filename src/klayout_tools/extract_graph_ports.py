@@ -66,6 +66,7 @@ if TYPE_CHECKING:
     from .extract_network_mapping import PortOwner
     from .extract_pin_split import PinLabelScope
     from .extract_resistance_graph import LandingInput, PortInput, RoleInput
+    from .extract_sub_metals import SubMetalLanding
 
 
 class _NetLandings(NamedTuple):
@@ -81,6 +82,7 @@ def _graph_landings_and_ports(
     vias: list[kdb.Region],
     dbu: float,
     r_cut_for: CutResistanceResolver,
+    sub_metals: Sequence[SubMetalLanding] = (),
 ) -> _NetLandings:
     """The ``LandingInput`` / terminal ``PortInput`` lists for one net.
 
@@ -99,16 +101,26 @@ def _graph_landings_and_ports(
     from .extract_resistance_graph import LandingInput, PortInput
 
     region_of = {name: region for name, _rs, region, _drawn in roles}
-    joins: list[tuple[kdb.Region, list[str], str]] = []
+    joins: list[tuple[kdb.Region, list[str], str, bool]] = []
     if contacts is not None:
-        joins.append((contacts, [*MOS_SD_ROLES, "diffusion", "poly"], "metal0"))
-    joins.extend((via, [f"metal{i}"], f"metal{i + 1}") for i, via in enumerate(vias))
+        joins.append((contacts, [*MOS_SD_ROLES, "diffusion", "poly"], "metal0", False))
+    joins.extend(
+        (via, [f"metal{i}"], f"metal{i + 1}", False) for i, via in enumerate(vias)
+    )
+    for level, target, region in sub_metals:
+        if isinstance(target, int):
+            lower_names = [f"metal{target}"]
+        elif target == "diffusion":
+            lower_names = [*MOS_SD_ROLES, target]
+        else:
+            lower_names = [target]
+        joins.append((region, lower_names, level, True))
 
     landings: list[LandingInput] = []
     cuts: list[GraphCut] = []
     terminals: dict[str, PortInput] = {}
     metal_only_contacts = kdb.Region()
-    for cut_region, lower_names, upper_name in joins:
+    for cut_region, lower_names, upper_name, ideal_if_unpriced in joins:
         for polygon in cut_region.merged().each():
             probe = kdb.Region(polygon)
             lower = next(
@@ -134,13 +146,16 @@ def _graph_landings_and_ports(
             patch = shared[0] if shared else box
             cuts.append(GraphCut(polygon, lower, upper, patch))
             if lower is not None and upper is not None:
+                r_cut = r_cut_for(lower, upper)
+                # The sub-metal schema declares geometry only. Its cuts
+                # are ideal unless the run supplies a uniform override.
                 landings.append(
                     LandingInput(
                         lower,
                         upper,
                         patch,
                         max(polygon.area() * dbu * dbu, 1e-12),
-                        r_cut_for(lower, upper),
+                        0.0 if r_cut is None and ideal_if_unpriced else r_cut,
                     )
                 )
             else:
@@ -203,14 +218,20 @@ class ResistanceGraphCollector:
         )
         self._caps = caps
         self._roles: dict[Any, list[GraphRole]] = {}
-        self._landings: dict[Any, tuple[kdb.Region | None, list[kdb.Region]]] = {}
+        self._landings: dict[
+            Any, tuple[kdb.Region | None, list[kdb.Region], Sequence[SubMetalLanding]]
+        ] = {}
 
     def begin_net(
-        self, net: Any, contacts: kdb.Region | None, vias: list[kdb.Region]
+        self,
+        net: Any,
+        contacts: kdb.Region | None,
+        vias: list[kdb.Region],
+        sub_metals: Sequence[SubMetalLanding] = (),
     ) -> None:
         if self._enabled:
             self._roles[net] = []
-            self._landings[net] = (contacts, vias)
+            self._landings[net] = (contacts, vias, sub_metals)
 
     def add_role(
         self,
@@ -226,7 +247,7 @@ class ResistanceGraphCollector:
     def attach(self, entry: dict[str, Any], net: Any, dbu: float) -> None:
         """Add the additive ``resistance_graph`` key to a finished ground entry."""
         if self._enabled:
-            contacts, vias = self._landings[net]
+            contacts, vias, sub_metals = self._landings[net]
             mos_roles, mos_ports = mos_graph_inputs(
                 self._l2n, net, self._sd_layers, contacts, dbu
             )
@@ -243,6 +264,7 @@ class ResistanceGraphCollector:
                 entry["resistance_ohm"],
                 self._r_cut_ohm,
                 deck=self._deck,
+                sub_metals=sub_metals,
                 gates=shared_net_gates(self._l2n, net),
                 mos_ports=[*mos_ports, *plate_ports],
                 device_count=net.terminal_count(),
@@ -353,12 +375,13 @@ def _resistance_graph_and_owners(
     unattached_plates: int = 0,
     probe_bound: Literal["upper", "lower"] | None = None,
     heads: Sequence[ResistorHead] = (),
+    sub_metals: Sequence[SubMetalLanding] = (),
 ) -> tuple[dict[str, Any], list[PortOwner]]:
     """Build the graph at physical terminals and keep their card ownership."""
     from .extract_resistance_graph import RoleInput, terminal_resistance_matrix
 
     resolver = cut_resistance_resolver(r_cut_ohm, deck)
-    joins = _graph_landings_and_ports(roles, contacts, vias, dbu, resolver)
+    joins = _graph_landings_and_ports(roles, contacts, vias, dbu, resolver, sub_metals)
     ends = resistor_ends(
         heads, joins.cuts, {name: region for name, _, region, _ in roles}, dbu
     )

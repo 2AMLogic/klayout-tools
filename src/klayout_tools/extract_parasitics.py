@@ -114,6 +114,7 @@ from .extract_parasitics_ground_c import _finalize_net_ground_c
 from .extract_parasitics_roles import (
     _build_non_metal_roles,
     _build_top_cell_masks,
+    gate_reference_regions,
     measure_coupling_regions,
     role_ports,
 )
@@ -125,7 +126,7 @@ from .extract_pin_split import PinLabelScope, split_pin_names
 from .extract_poly_dead_end import poly_dead_end_ohm
 from .extract_resistance_network import reduced_network_plan
 from .extract_star_gate_poly import poly_dominance_fields
-from .extract_sub_metals import sub_metal_ports
+from .extract_sub_metals import sub_metal_landings, sub_metal_ports
 
 # Re-exported (issue #8384): these moved to `extract_terminal_topology` so the
 # emitters can import them without a cycle. `extract_subcircuit` and the tests
@@ -283,6 +284,7 @@ class _GroundMeasurements:
     # gate and contact-cut regions of gate-sidewall rows (issue #11529), read
     # by the cross-layer coupling pass (`extract_parasitics_cross`).
     role_regions: dict[str, dict[kdb.Net, kdb.Region]] = field(default_factory=dict)
+    gate_edges: dict[kdb.Net, kdb.Edges] = field(default_factory=dict)
     sub_ports: dict = field(default_factory=dict)  # current net's `sub_metals` cuts
     net_metal_area_um2: dict[tuple[kdb.Net, int], float] = field(default_factory=dict)
     net_metal_perim_um: dict[tuple[kdb.Net, int], float] = field(default_factory=dict)
@@ -327,7 +329,7 @@ def _select_parasitic_nets(
         # ordinary signal net whose own ground capacitance should be
         # measured. No-op when the deck declares no `substrate_isolation`
         # (no net is ever named this way).
-        if name == deck.substrate_net or name.startswith(f"{deck.substrate_net}_iso"):
+        if is_synthesized_substrate_net_name(name, deck.substrate_net):
             continue
         if net.cluster_id == 0:
             # Belt-and-braces (issue #563): `cluster_id` is the key
@@ -606,9 +608,10 @@ def _measure_ground_roles(
         net_contacts, net_vias = _net_port_regions(
             l2n, net, contact_layer_index, via_index
         )
-        graph_collector.begin_net(net, net_contacts, net_vias)
+        sub_landings = sub_metal_landings(l2n, net, deck, layer_index)
+        graph_collector.begin_net(net, net_contacts, net_vias, sub_landings)
         landing_inventory.begin_net(net, net_contacts, net_vias)
-        state.sub_ports = sub_metal_ports(l2n, net, deck, layer_index)
+        state.sub_ports = sub_metal_ports(sub_landings)
         c_ff, r_ohm, top_c_ff, top_r_ohm = _measure_non_metal_roles(
             l2n,
             net,
@@ -904,7 +907,9 @@ def _compute_parasitics(
     if circuit is None:
         return [], [], empty_unmodelled_overlap_fields()
 
-    non_metal_roles = _build_non_metal_roles(deck, layer_index, parasitics_deck)
+    non_metal_roles = _build_non_metal_roles(
+        deck, layer_index, parasitics_deck, resistance_graph=resistance_graph
+    )
     nets = _select_parasitic_nets(circuit, deck, parasitics_nets)
     state, graph_collector, drawn = _measure_ground_roles(
         l2n,
@@ -938,16 +943,34 @@ def _compute_parasitics(
         critical_nets=critical_nets,
         capacitor_top_regions=capacitor_top_regions,
     )
+    references = (
+        [
+            net
+            for net in circuit.each_net()
+            if net.cluster_id
+            and is_synthesized_substrate_net_name(
+                net.expanded_name(), deck.substrate_net
+            )
+        ]
+        if parasitics_deck.gate_sidewalls
+        else []
+    )
+    for net in references:
+        measure_coupling_regions(l2n, net, deck, layer_index, parasitics_deck, state)
     coupled_pairs = add_cross_layer_coupling(
         coupled_pairs,
         state.metal_regions,
         state.role_regions.get("poly", {}),
-        net_ids,
-        net_names,
+        net_ids | {net: net.cluster_id for net in references},
+        net_names | {net: _net_identity_name(net) for net in references},
         parasitics_deck,
         dbu,
         critical_nets,
         state.role_regions,
+        gate_edges=state.gate_edges,
+        reference_regions=gate_reference_regions(
+            l2n, references, deck, parasitics_deck, layer_index, metal_index
+        ),
     )
     results = _build_ground_entries(
         nets,
@@ -1373,19 +1396,10 @@ def _inject_parasitics(
     distributed ladder is left untouched by ``drop-r``/``drop-r-body``/
     ``drop-c-ground``.
 
-    After every ``parasitic_nets`` entry has its hub established, one
-    two-terminal ``C`` card is created per ``coupled_pairs`` entry, directly
-    between the two nets' **hub** nodes (not the raw net objects -- a net
-    with device terminals moved its own connectivity onto leg nets, so the
-    hub is the correct attachment point for anything that used to sit on the
-    net itself). Each side's hub is looked up by the pair's ``net_a_id`` /
-    ``net_b_id`` (issue #9516), and a pair whose ``cc_<a>_<b>`` name an
-    earlier pair of same-named nets took gets ``_dup<n>`` appended. A pair
-    naming a ``net_id`` absent from ``parasitic_nets`` (should not happen in
-    practice: any net with coupling geometry has non-zero raw
-    ground-eligible area by construction, see :func:`_compute_parasitics`)
-    is silently skipped rather than raising, matching this function's
-    existing tolerance for an unresolvable net name.
+    After the per-net hubs are built, emit one two-terminal ``C`` card per
+    coupled pair. Its endpoints are the hubs looked up by net ID (issue
+    #9516), or the original substrate reference if a gate row reaches it.
+    Duplicate card names receive a ``_dup<n>`` suffix.
 
     This is purely additive from the perspective of the schematic-equivalent
     view built *before* this call (`devices[]`/`nets[]`, see `run_extract`):
@@ -1499,6 +1513,7 @@ def _inject_parasitics(
         () if variants is not None and variants.drop_c_coupling else coupled_pairs,
         acc.hub_by_net,
         acc.hub_uid_by_net,
+        nets_by_id=nets_by_id,
     )
 
     # DC reference for the deck's synthesized substrate identities (issue

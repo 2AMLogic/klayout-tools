@@ -155,6 +155,64 @@ def test_lookback_and_channel_width_scale_the_term(tmp_path):
         )
 
 
+@pytest.mark.parametrize(
+    ("source_x", "lookback", "expected_ff"),
+    [(0.1, 0.0, 0), (0.1, 0.0001, 0.1), (0.12, 0.02, 0), (0.12, 0.0201, 0.1)],
+)
+def test_gate_lookback_is_exclusive(tmp_path, source_x, lookback, expected_ff):
+    _, by_net, _ = _run(
+        tmp_path,
+        _document(gate_sidewalls=[_gate_row(lookback=lookback)]),
+        layout=_layout(source_x=source_x),
+    )
+    capacitors = [
+        c["capacitance_ff"] for c in by_net["G"]["coupled"] if c["net"] == "S"
+    ]
+    assert sum(capacitors) == pytest.approx(expected_ff)
+
+
+def test_gate_lookback_resolves_off_grid_diagonal_spacing():
+    from klayout_tools.extract_parasitics_cross import _gate_facing_length_um
+
+    gate = kdb.Region(
+        kdb.Polygon(
+            [kdb.Point(x, y) for x, y in [(0, 0), (0, 30), (500, 530), (500, 500)]]
+        )
+    )
+    target = gate.moved(0, 59)
+    # Opposite edges are 29 / sqrt(2) DBU apart, between these two limits.
+    assert _gate_facing_length_um(gate.edges(), target, 20.4, 0.001) == 0
+    assert _gate_facing_length_um(gate.edges(), target, 20.6, 0.001) > 0.68
+
+
+def test_gate_sidewalls_follow_drawn_poly_edges(tmp_path):
+    layout = _layout()
+    top = layout.top_cell()
+    for layer in (1, 100, 101, 102):
+        top.shapes(layout.layer(layer, 0)).clear()
+    top.shapes(layout.layer(102, 10)).clear()
+    top.shapes(layout.layer(1, 0)).insert(kdb.DBox(-0.3, 0, 1.3, 0.5))
+    top.shapes(layout.layer(100, 0)).insert(kdb.DBox(0, -0.2, 1, 0.7))
+    top.shapes(layout.layer(102, 0)).insert(kdb.DBox(0.2, 0.52, 0.8, 0.53))
+    top.shapes(layout.layer(102, 10)).insert(kdb.DText("PLATE", kdb.DTrans(0.5, 0.525)))
+    para, _, cards = _run(tmp_path, _document(gate_sidewalls=[_gate_row()]), layout)
+    assert para["cc_count"] == 0
+    assert cards == []
+
+
+@pytest.mark.parametrize(("reference", "signal"), [("S", "G"), ("G", "S")])
+def test_gate_sidewall_to_substrate_reference_is_emitted(tmp_path, reference, signal):
+    doc = _document(gate_sidewalls=[_gate_row()])
+    doc["layers"]["substrate_net"] = reference
+    para, by_net, cards = _run(tmp_path, doc)
+    assert reference not in by_net
+    assert para["cc_count"] == 2
+    assert _coupled(by_net, signal, reference)["capacitance_ff"] == pytest.approx(0.1)
+    card = next(card for card in cards if card[0] == "Ccc_G_S")
+    assert set(card[1:3]) == {"G", "S"}
+    assert float(card[-1]) == pytest.approx(1e-16, abs=1e-21)
+
+
 def test_no_gate_row_and_no_critical_net_changes_nothing(tmp_path):
     """Without a ``gate_sidewalls`` key the report has no gate coupling,
     and the written netlist is the one a file without the key writes."""
