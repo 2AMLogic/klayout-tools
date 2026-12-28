@@ -1890,8 +1890,8 @@ def _offgrid_rules() -> list[DrcRule]:
 
 DECK += _offgrid_rules()
 
-# `SB.*` (`sab.rb`, #3001/#9059) and `HRES.*` (`hres.rb`, #11185). What is not
-# transcribed, and why, is in each module.
+# `SB.*` (`sab.rb`, #3001/#9059) and the poly-resistor chapters `HRES.*`, `PRES.*`
+# and `LRES.*` (#11185, #11191). What is not transcribed is in each module.
 DECK += sab_rules(_gf180mcu_klayout_deck_provenance)
 DECK += poly_res_rules(_gf180mcu_klayout_deck_provenance)
 
