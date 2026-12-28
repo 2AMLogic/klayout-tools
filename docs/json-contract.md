@@ -5067,6 +5067,22 @@ part in layout-consistency comparisons; `klt signoff` verifies them per role
 (`citation.pex_inputs`). Pre-change envelopes omit them and stay readable.
 See [`cli/pex.md`](cli/pex.md).
 
+### `klt signoff` `citation.pex_layout_verified` (issue #11577)
+
+A `pex` citation that carries `pex_inputs` (issue #2875) also carries
+`pex_layout_verified`: the layout's own `true`/`false`/`null` verdict, which is
+`input_verified` before the schematic-side inputs were folded into it. The fold
+alone read "layout verified, schematic inputs unverifiable" exactly like
+"nothing was re-hashed", and a stale testbench exactly like a changed layout;
+this key tells them apart, and the `--format text` `input:` line reads it. This
+is an **additive** change to the signoff output, so no `schema_version`
+changes; the key is absent on a legacy `pex` envelope with no schematic-side
+digests and on every other kind. Disclosure only: `input_verified` folds as
+before, no grading rule reads the new key, and `--repin` still gates on
+`input_verified`. Under `klt signoff --check` a report committed before the key
+existed is not drift (the issue #10448 rule); a committed key is compared like
+any other field. See [`cli/signoff.md`](cli/signoff.md).
+
 ### `klt signoff` `citation.sim_closure` (issue #7860)
 
 A `klt sim` citation gains `sim_closure`: `{status, includes, stale[],
