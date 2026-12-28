@@ -215,6 +215,8 @@ def _render_cell(cell: Cell, library: Library, precision: int) -> list[str]:
     lines = [f"  cell ({cell.name}) {{"]
     if cell.area is not None:
         lines.append(f"    area : {number(cell.area)};")
+    if cell.footprint is not None:
+        lines.append(f'    cell_footprint : "{_escape(cell.footprint)}";')
     if cell.cell_leakage_power is not None:
         lines.append(f"    cell_leakage_power : {number(cell.cell_leakage_power)};")
     for leakage in cell.leakage_power:

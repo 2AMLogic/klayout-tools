@@ -9,7 +9,7 @@ therefore had nothing to check it with, and ended up hand-writing a parser or
 starting OpenROAD only to `read_liberty` (issue #9384).
 
 ```
-klt liberty check FILE... [--lef MACRO.lef] [--format text|json]
+klt liberty check FILE... [--lef MACRO.lef] [--check-area [--area-tolerance REL]] [--format text|json]
 ```
 
 - `FILE...` -- one or more paths to Liberty files, checked in argument order.
@@ -19,6 +19,12 @@ klt liberty check FILE... [--lef MACRO.lef] [--format text|json]
   Liberty cell of the same name in every file, and the two pin sets are
   compared (see [LEF pin comparison](#lef-pin-comparison---lef)). A LEF that
   cannot be read is an error (exit `1`, no report).
+- `--check-area` -- optional, needs `--lef`. Also compares each cell's `area`
+  with its `MACRO`'s `SIZE` (see [LEF area comparison](#lef-area-comparison---lef---check-area)).
+  Without `--lef` it is an error (exit `1`, no report).
+- `--area-tolerance` -- optional, needs `--check-area`. The relative
+  tolerance the area comparison allows, as a fraction of the LEF area
+  (default `0.01`, i.e. 1%). A negative or `nan` value is an error.
 - `--format` -- `text` (default, one line per finding) or `json` (the
   contract below).
 
@@ -144,6 +150,37 @@ beside it, and the verdict is reported as `macro_views.lib.liberty_check` and
 `macro_views.timing_models[].liberty_check` (issue #11290; see
 [place-and-route.md](place-and-route.md#per-corner-timing-models-timing_models-issue-11290)).
 
+### LEF area comparison (`--lef --check-area`)
+
+Synthesis maps area-blind against a library whose cells carry no `area`, or a
+wrong one, and nothing else in `klt` reads the number back. `--check-area`
+compares each cell's `area` with its `MACRO`'s `SIZE`: width × height, as
+`lef_header.read_lef_header` reads them. Liberty states no area unit, so the
+comparison holds when `area` is in **µm²** -- which is what a LEF `SIZE` is
+in, and what `klt characterize`'s `cell.area` should be given in.
+
+- `lef_area_mismatch` -- the two differ by more than the tolerance, as a
+  fraction of the LEF area. The message names the cell, the Liberty `area`,
+  the `SIZE` and its product, the difference and the tolerance; the finding
+  carries `liberty_area`, `lef_area` and `lef` (the LEF path). The comparison
+  is recorded on the cell either way (`lef.area` in the cell record below).
+
+A cell with no `area`, one whose `area` is not a finite number, and a `MACRO`
+with no `SIZE` are recorded with `null` on that side and are never reported
+as a match: nothing was compared. The check is opt-in because a stock PDK
+library can disagree with its own LEF, and `--lef` on its own keeps comparing
+pins only.
+
+```console
+$ klt liberty check inv.lib --lef cells.lef --check-area
+1 file(s) checked: fail
+  lef_area_mismatch  inv.lib: library(inv)/cell(inv): area 1 differs from LEF MACRO 'inv' SIZE 1.38 x 2.72 = 3.7536 um^2 by -73.36% (tolerance 1.00%)
+```
+
+Tighten `--area-tolerance` to catch a hand-rounded `area` (`--area-tolerance
+0.001` is a tenth of a percent); the default 1% absorbs rounding and still
+catches a neighbouring drive strength's area.
+
 ## `--format json`
 
 One report on stdout, on pass and on fail alike. It is deterministic for the
@@ -155,6 +192,7 @@ can be committed as evidence and diffed against a later run.
   "schema_version": 1,
   "status": "fail",
   "lef": "inv.lef",
+  "area_tolerance": null,
   "file_count": 2,
   "finding_count": 1,
   "files": [
@@ -218,6 +256,9 @@ can be committed as evidence and diffed against a later run.
 - `status` -- `pass` when `findings` is empty, otherwise `fail`. The verdict
   of record; the exit code is derived from it.
 - `lef` -- the `--lef` path as given, or `null`.
+- `area_tolerance` -- the relative tolerance the LEF area comparison used, as
+  a fraction of the LEF area (`0.01` for the default); `null` when `--lef`
+  was given without `--check-area`, or not at all.
 - `file_count`, `finding_count` -- number of files checked and of findings.
 - `files` -- one record per input, in argument order.
 - `findings` -- every finding, in file order, each carrying its own `path`.
@@ -250,7 +291,11 @@ A file that could not be read or parsed has only `path`, `status` and
   `members`.
 - `lef` -- present only with `--lef`, on a cell the LEF names: the `macro`
   compared and the `liberty_only` / `lef_only` name lists (both empty on a
-  match).
+  match). With `--check-area` it also carries `area`: the cell's `area`
+  (`liberty`) and the `MACRO`'s `SIZE` width × height (`lef`), each `null`
+  when that side is missing -- a cell with no `area` (or one that is not a
+  finite number), a `MACRO` with no `SIZE`. A `null` means nothing was
+  compared; it is neither a match nor a finding.
 - `timing` -- one entry per `timing()` group under a `pin`, `bus` or
   `bundle`, or under a `pin` nested in a `bus` or `bundle`: the owning `pin`
   (the member's name for a nested arc), `timing_type`, `timing_sense`, `related_pin`,
@@ -271,8 +316,8 @@ A file that could not be read or parsed has only `path`, `status` and
   belongs to, each `null` where none applies.
 - Further fields name what the finding is about: `attribute` (syntax),
   `values` (the offending entries), `template` (the table's template),
-  `pins` (the mismatched names), `lef` (the LEF path), `library` and
-  `file_stem`.
+  `pins` (the mismatched names), `lef` (the LEF path), `liberty_area` and
+  `lef_area` (the two areas compared), `library` and `file_stem`.
 
 | `code` | Meaning |
 | --- | --- |
@@ -289,6 +334,7 @@ A file that could not be read or parsed has only `path`, `status` and
 | `lef_cell_missing` | A LEF `MACRO` has no Liberty cell of that name. |
 | `liberty_only_pins` | Pins the Liberty cell has and the LEF `MACRO` does not (`pins`). |
 | `lef_only_pins` | Pins the LEF `MACRO` declares and the Liberty cell does not (`pins`). |
+| `lef_area_mismatch` | With `--check-area`: the cell's `area` and the `MACRO`'s `SIZE` (width × height) differ by more than `area_tolerance` of the LEF area (`liberty_area`, `lef_area`, `lef`). |
 
 ## `--format text`
 
@@ -308,7 +354,7 @@ The exact layout of the text rendering is not part of the contract.
 | Exit code | Meaning |
 | --- | --- |
 | `0` | The report was emitted and contains no finding. |
-| `1` | The report was emitted and contains at least one finding -- or, when `--lef` cannot be read, the command failed before there was a report, and the usual [error envelope](../json-contract.md#error-shape) is on stderr with nothing on stdout. |
+| `1` | The report was emitted and contains at least one finding -- or, when `--lef` cannot be read, or `--check-area` is given without `--lef`, or `--area-tolerance` without `--check-area` or as a negative / `nan` value, the command failed before there was a report, and the usual [error envelope](../json-contract.md#error-shape) is on stderr with nothing on stdout. |
 | `2` | Usage error: no `FILE`, or `klt liberty` without a subcommand. |
 
 Unlike most verbs, where exit `1` means no report was written, a `1` here

@@ -11,7 +11,8 @@ check. It reads the file with the shared parser in its strict mode
 (:mod:`klayout_tools.liberty_parse`), walks the group tree for the report
 (:mod:`klayout_tools.liberty_check_tables` checks the tables), and
 optionally compares each cell's physical pin set with a LEF ``MACRO`` -- the
-ORD-2001 / ORD-2002 mismatch OpenROAD reports only on a linked design.
+ORD-2001 / ORD-2002 mismatch OpenROAD reports only on a linked design -- and,
+opt-in, its ``area`` with the MACRO's ``SIZE``.
 
 Pure: paths in, one JSON-serialisable report out -- no PDK, no design, no
 external tool, no network; the inputs are only read. The report is a verdict
@@ -27,6 +28,7 @@ simply not reported, never a finding by itself.
 
 from __future__ import annotations
 
+import math
 import os
 from typing import Any
 
@@ -43,6 +45,11 @@ from .liberty_parse import (
 #: ``schema_version`` of the report, owned here so it travels with the payload.
 SCHEMA_VERSION = 1
 
+#: Relative tolerance of the opt-in area check: a cell's ``area`` is within
+#: ``DEFAULT_AREA_TOLERANCE`` of its LEF ``MACRO``'s ``SIZE`` when it differs
+#: from width x height by no more than this fraction of the LEF area.
+DEFAULT_AREA_TOLERANCE = 0.01
+
 #: The pin groups a ``timing()`` group can sit in.
 _TIMING_HOSTS = PIN_KINDS - {"pg_pin"}
 
@@ -51,26 +58,33 @@ _TIMING_HOSTS = PIN_KINDS - {"pg_pin"}
 _MEMBER_HOSTS = frozenset({"bus", "bundle"})
 
 
-def check_liberty(paths: list[str], *, lef: str | None = None) -> dict[str, Any]:
+def check_liberty(
+    paths: list[str], *, lef: str | None = None, area_tolerance: float | None = None
+) -> dict[str, Any]:
     """Check every Liberty file in ``paths``, in order, and return the report.
 
     Each file gets its own record and its own findings; a file that cannot be
     read or parsed ends its own check and never suppresses another's. With
     ``lef``, every ``MACRO`` in that LEF is compared with the cell of the same
-    name in each file. Raises :class:`OSError` if the LEF cannot be read --
-    that is the one input every file shares, so there is no report to make.
+    name in each file. With ``lef`` and an ``area_tolerance``, each cell's
+    ``area`` is also compared with its MACRO's ``SIZE`` (width x height) --
+    a relative ``area_tolerance`` of the LEF area; opt-in, because a stock PDK
+    library can disagree with its own LEF. Raises :class:`OSError` if the LEF
+    cannot be read -- that is the one input every file shares, so there is no
+    report to make.
     """
     macros = read_lef_header(lef)["macros"] if lef is not None else None
     files: list[dict[str, Any]] = []
     findings: Findings = []
     for path in paths:
-        record, found = _check_file(path, macros, lef or "")
+        record, found = _check_file(path, macros, lef or "", area_tolerance)
         files.append(record)
         findings.extend(found)
     return {
         "schema_version": SCHEMA_VERSION,
         "status": "fail" if findings else "pass",
         "lef": lef,
+        "area_tolerance": area_tolerance,
         "file_count": len(files),
         "finding_count": len(findings),
         "files": files,
@@ -79,7 +93,10 @@ def check_liberty(paths: list[str], *, lef: str | None = None) -> dict[str, Any]
 
 
 def _check_file(
-    path: str, macros: list[dict[str, Any]] | None, lef: str
+    path: str,
+    macros: list[dict[str, Any]] | None,
+    lef: str,
+    area_tolerance: float | None,
 ) -> tuple[dict[str, Any], Findings]:
     findings: Findings = []
     record: dict[str, Any] = {"path": path}
@@ -103,7 +120,7 @@ def _check_file(
     root = group_label("library", library.args)
     record.update(_library_record(library, path, findings))
     if macros is not None:
-        _lef_checks(record, macros, root, lef, findings)
+        _lef_checks(record, library, macros, root, lef, findings, area_tolerance)
     return _finish(record, findings), findings
 
 
@@ -328,13 +345,16 @@ def _timing_records(
 
 def _lef_checks(
     record: dict[str, Any],
+    library: Group,
     macros: list[dict[str, Any]],
     root: str,
     lef: str,
     findings: Findings,
+    area_tolerance: float | None,
 ) -> None:
     """Compare every LEF ``MACRO``'s pins with the Liberty cell of the same
-    name; appends the findings and the per-cell comparison."""
+    name, and -- when ``area_tolerance`` is given -- its ``SIZE`` with the
+    cell's ``area``; appends the findings and the per-cell comparison."""
     if not macros:
         findings.append(
             finding(
@@ -346,6 +366,7 @@ def _lef_checks(
         )
         return
     cells = {cell["name"]: cell for cell in record["cells"]}
+    groups = {cell.args[0]: cell for cell in library.children("cell") if cell.args}
     for macro in macros:
         name = macro["name"]
         path = record["path"]
@@ -373,6 +394,66 @@ def _lef_checks(
                 findings.append(
                     finding(code, message, path, where, lef=lef, pins=missing)
                 )
+        if area_tolerance is not None:
+            cell["lef"]["area"] = _area_check(
+                groups[name], macro, path, where, lef, area_tolerance, findings
+            )
+
+
+def _area_check(
+    cell: Group,
+    macro: dict[str, Any],
+    path: str,
+    where: Where,
+    lef: str,
+    tolerance: float,
+    findings: Findings,
+) -> dict[str, Any]:
+    """Compare the cell's ``area`` with the MACRO's ``SIZE`` (width x
+    height); the record of both, with a finding when they differ by more
+    than ``tolerance`` of the LEF area.
+
+    Liberty states no area unit; the comparison holds when ``area`` is in
+    square micrometres, as a LEF ``SIZE`` is. A side that is missing -- a
+    cell with no ``area``, one that is not a finite number, a MACRO with no
+    ``SIZE`` or a zero one, which leaves a relative tolerance no reference
+    to scale by -- is recorded as ``None`` and is never a match.
+    """
+    liberty_area = _finite_number(cell.attributes.get("area"))
+    width, height = macro["width_um"], macro["height_um"]
+    lef_area = width * height if width and height else None
+    if liberty_area is not None and lef_area is not None:
+        difference = (liberty_area - lef_area) / lef_area
+        if abs(difference) > tolerance:
+            message = (
+                f"{where.label}: area {liberty_area:g} differs from LEF MACRO "
+                f"'{macro['name']}' SIZE {width:g} x {height:g} = {lef_area:g} um^2 "
+                f"by {difference:+.2%} (tolerance {tolerance:.2%})"
+            )
+            findings.append(
+                finding(
+                    "lef_area_mismatch",
+                    message,
+                    path,
+                    where,
+                    lef=lef,
+                    liberty_area=liberty_area,
+                    lef_area=lef_area,
+                )
+            )
+    return {"liberty": liberty_area, "lef": lef_area}
+
+
+def _finite_number(declared: str | None) -> float | None:
+    """A declared attribute as a finite number; ``None`` when it is absent
+    or is not one."""
+    if declared is None:
+        return None
+    try:
+        value = float(declared)
+    except ValueError:
+        return None
+    return value if math.isfinite(value) else None
 
 
 def _physical_names(cell: dict[str, Any]) -> set[str]:

@@ -914,7 +914,8 @@ shape as the request-level one below). The object's fields:
 | `subckt` | string | Subcircuit name, when it differs from `name`. |
 | `pins` | array, **required** | One entry per **signal** terminal. See below. |
 | `power_pins` | object, **required** | `{"vdd": "<terminal>", "gnd": "<terminal>"}` naming which subcircuit terminals are supply rails. Extra keys are allowed for a multi-rail cell and are bound to `vdd`/`0` by whether the key name contains a `v`. |
-| `area` | number | Emitted as the cell's `area` attribute. Omitted from the `.lib` when absent. |
+| `area` | number | Emitted as the cell's `area` attribute; omitted from the `.lib` when absent. Must be a finite, non-negative number — a string, a boolean, NaN/Infinity or a negative value is refused before any simulation runs, naming `cell.area` (or `cells[i].area`). Give it in **µm²** when it is to match the LEF: that is what [`klt liberty check --check-area`](liberty.md#lef-area-comparison---lef---check-area) compares a `MACRO`'s `SIZE` (width × height) against. No area unit is written to the library header. |
+| `footprint` | string | Emitted as the cell's `cell_footprint` attribute; omitted when absent. An empty or non-string value is refused before any simulation runs. A request without it produces exactly the `.lib` it did before. |
 
 `pins[]` entries:
 
