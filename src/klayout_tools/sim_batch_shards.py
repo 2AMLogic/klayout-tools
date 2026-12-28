@@ -22,11 +22,16 @@ from .sim_batch_shard_fingerprint import mismatch_error
 from .sim_errors import SimError
 
 #: ``request.batch`` fields that steer submission only (how long to wait for
-#: spot capacity, how many jobs to keep in flight) and never change what a
-#: shard computes. They are left out of :func:`request_sha256` so a sharded
-#: ``--submit-only --wait-for-capacity`` can be collected by an
-#: ``--attach <map>`` that (by design) cannot repeat that flag (issue #4878).
-_SUBMISSION_ONLY_BATCH_FIELDS = ("capacity_wait_s", "max_concurrent_jobs")
+#: spot capacity, how long each of its re-launches may be put off, how many
+#: jobs to keep in flight) and never change what a shard computes. They are
+#: left out of :func:`request_sha256` so a sharded ``--submit-only
+#: --wait-for-capacity`` can be collected by an ``--attach <map>`` that (by
+#: design) cannot repeat that flag (issue #4878).
+_SUBMISSION_ONLY_BATCH_FIELDS = (
+    "capacity_wait_s",
+    "capacity_backoff_cap_s",
+    "max_concurrent_jobs",
+)
 
 
 ShardFingerprint = str | Callable[[], str]

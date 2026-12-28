@@ -32,13 +32,19 @@ from test_sim_batch_async import _attach_shards, _submit_shards
 def test_attach_shard_map_ignores_submission_only_batch_fields(tmp_path, monkeypatch):
     """Issue #4878: `--wait-for-capacity` / `--max-concurrent-jobs` steer
     submission only and `--attach` cannot repeat them, so they must not break
-    the digest."""
+    the digest. So with the backoff cap a request may change between a submit
+    and its collection (issue #11352)."""
     runner, _ = _split_runner(monkeypatch)
     monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
     request, payload = _submit_shards(tmp_path)
     submitted_with = {
         **request,
-        "batch": {**request["batch"], "capacity_wait_s": 600, "max_concurrent_jobs": 2},
+        "batch": {
+            **request["batch"],
+            "capacity_wait_s": 600,
+            "capacity_backoff_cap_s": 60,
+            "max_concurrent_jobs": 2,
+        },
     }
     assert sba.request_sha256(submitted_with) == sba.request_sha256(request)
 
