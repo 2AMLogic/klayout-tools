@@ -4355,6 +4355,25 @@ byte-identical however long the commands took. A command that never launched
 (``error: "launch_failed"``), a skipped or carried `local_only` command, and
 a check of a different attestation run omit it, and `--format text` names it
 on the check's line (`... (exit 0) in 99.6s`).
+The whole merged stdout+stderr of every launched command is also read for a
+warning klt prints beside a passing exit status, and each one is reported as
+an additive `warnings` list of `{code, file}` objects on the check in the
+live result (issue #10799) -- on a passing check too, since a warning that
+leaves the exit code alone is otherwise shown nowhere. One warning is
+recognised today: `include_not_opened`, the line `klt netlist` prints when
+xschem could not open the file a symbol's `spice_sym_def` includes and so
+kept the symbol's own pin order (#10785), which can leave an instance wired
+to the wrong ports. `klt signoff` cannot judge that, so it names the file
+and leaves the verdict alone: an include that exists only where the
+simulation runs is legitimate, and the warning depends on the host, so it
+changes no `status`, no exit code and no `-o` byte. The line is recognised
+whether the command runs with the default text format or `--format json`,
+and behind a wrapper such as `make`; each file is named once per check; a
+check with no warning omits the field. In text output each warning is one
+row under the check's line (`warning: include_not_opened: <file> (...)`),
+`--attest --check` prints a passing check that carries one where it prints
+no other passing check, and a check served from the ledger reports the
+warnings its launch printed.
 A failing command that re-verifies a tier-verdict record -- its `argv`
 contains `signoff`, `--manifest` (or `--manifest=...`) and `--check` (or
 `--check=...`), whatever wrapper prefixes it carries -- additionally gets an
@@ -4371,9 +4390,10 @@ result only, it also carries `reused` -- which entry served it (`entry`,
 `head`, `recorded_at`) -- and no `duration_s`, and text output marks it
 `[reused earlier in this job]`. None of these fields is a `schema_version`
 change: `ledger_sourced` is an additive envelope boolean, and `output_tail`,
-`hint`, `duration_s` and `reused` are additive and live-only; `output_tail`
-and `hint` are absent unless the check failed in this run, while `duration_s`
-marks every command this run launched. `cwd`
+`hint`, `duration_s`, `warnings` and `reused` are additive and live-only;
+`output_tail` and `hint` are absent unless the check failed in this run,
+`warnings` is absent unless a command this run launched or served printed
+one, while `duration_s` marks every command this run launched. `cwd`
 defaults to the repository root. A command that cannot
 be launched or times out fails its check with `exit_status: null` and
 `error: "launch_failed"`/`"timeout"`; a `takes_candidate` command that passed
@@ -5615,10 +5635,13 @@ klt signoff --attest 10 --inventory attest/item10.json --check evidence/item10.j
 artifacts, so it never consults the ledger), exits `0` when the command
 exited `0` and `3` otherwise, and reports what it recorded in its JSON:
 `recorded`, `ledger_entry` (`entry`, `head`, `recorded_at`) and
-`record_error`. Its `--cwd DIR` and `--timeout-s SECONDS` declare the
-command's working directory and budget exactly as the inventory names them
-(defaults `.` and `1800`); run it from inside the checkout. Both are refused
-(exit `2`, naming the option) with every other `klt signoff` mode, which runs
+`record_error`. The payload also carries the launched command's live-only
+`duration_s`, `output_tail` and `warnings` (issue #10799), as an attestation
+reports them for the same launch. Its `--cwd DIR` and `--timeout-s SECONDS`
+declare the command's working directory and budget exactly as the
+inventory names them (defaults `.` and `1800`); run it from inside the
+checkout. Both are refused (exit `2`, naming the option) with every other
+`klt signoff` mode, which runs
 no command they could describe (issue #9121) -- an explicit `--cwd .` or
 `--timeout-s 0` included. Every command an `--attest` launches while the
 variable is set is recorded the same way, so a second `--attest` in the job
@@ -5670,8 +5693,10 @@ excludes `ledger_sourced` from drift comparison so a CI job reusing a
 recorded run still matches a directly minted committed envelope (and a
 direct `--check` still matches a ledger-minted envelope). The run-specific
 `reused` object (`entry`, `head`, `recorded_at`) stays live-only (never
-written to `-o`), and `duration_s` is omitted for reused checks; `--format
-text` prints `[reused earlier in this job]`.
+written to `-o`), and `duration_s` is omitted for reused checks, while the
+`warnings` a reused check reports are the ones its recorded launch printed
+(issue #10799; an entry written before it names none and reports none);
+`--format text` prints `[reused earlier in this job]`.
 
 **Why external markers are never accepted.** An exit code, JUnit file or
 marker another script asserts is never read, and "same commit, same argv"
