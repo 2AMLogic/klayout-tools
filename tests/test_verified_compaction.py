@@ -540,3 +540,41 @@ def test_compose_refuses_opt_in_without_a_reference_netlist():
     request["options"]["compact"] = "yes"
     with pytest.raises(GenComposeError, match="options.compact must be a boolean"):
         compose(request)
+
+
+def test_cli_text_prints_the_compaction_block(capsys):
+    """Both commands' default text output summarise the search; nothing
+    prints for a request that did not opt in."""
+    from klayout_tools.cli import gen_compose_cmd, layout_plan_cmd
+
+    block = {
+        "status": "no_candidate",
+        "reason": "rejected",
+        "area_before_um2": 758.13,
+        "area_after_um2": 758.13,
+        "area_reduction_fraction": 0.0,
+        "critical_path_x": {"span_um": 55.5, "gap_um": 3.0},
+        "critical_path_y": None,
+        "rejections": ["candidate 1 at back-off 0: LVS status is mismatch, not match"],
+    }
+    gen_compose_cmd._print_compaction({"compaction": block})
+    out = capsys.readouterr().out
+    assert "compaction:\n  status: no_candidate (rejected)\n" in out
+    assert "  bbox area: 758.13 -> 758.13 um2 (0.0% smaller)\n" in out
+    assert "  critical path x: span 55.5um, gaps 3um\n" in out
+    assert "critical path y" not in out
+    assert (
+        "  rejected: candidate 1 at back-off 0: LVS status is mismatch, not match\n"
+        in out
+    )
+    layout_plan_cmd._print_compaction({"compaction": block})
+    plan = capsys.readouterr().out
+    assert "  status: no_candidate (rejected)\n" in plan
+    assert (
+        "  rejected: candidate 1 at back-off 0: LVS status is mismatch, not match\n"
+        in plan
+    )
+    assert "critical path" not in plan
+    gen_compose_cmd._print_compaction({})
+    layout_plan_cmd._print_compaction({})
+    assert capsys.readouterr().out == ""
