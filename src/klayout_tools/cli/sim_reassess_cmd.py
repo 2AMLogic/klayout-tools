@@ -33,15 +33,13 @@ from .sim_cmd import EXIT_CORNER_ERRORED, EXIT_MEASUREMENT_FAILED, EXIT_PASS
 from .sim_error import emit_sim_error
 
 
-def _existing_path_failure(args: argparse.Namespace) -> int | None:
+def _refuse_existing(args: argparse.Namespace) -> int:
     """``--report-out`` creates a file and never replaces one.
 
     A report names its logs, decks and plots relative to a directory it does
     not record, and another run may publish to the same path at any time, so
     nothing that exists is safe to overwrite -- the inputs included."""
     target = args.report_out
-    if not target or not os.path.lexists(target):
-        return None
     return emit_error(
         "sim-reassess",
         f"--report-out names an existing path ({target}); the reassessment never "
@@ -65,7 +63,7 @@ def _publish(report: dict, args: argparse.Namespace) -> int | None:
             write_json_file(report, staged)
             _create(staged, target)
     except FileExistsError:
-        return _existing_path_failure(args)
+        return _refuse_existing(args)
     except OSError as exc:
         return emit_error(
             "sim-reassess",
@@ -125,8 +123,8 @@ def _exit_code(report: dict) -> int:
 
 
 def run(args: argparse.Namespace) -> int:
-    if (failure := _existing_path_failure(args)) is not None:
-        return failure
+    if args.report_out and os.path.lexists(args.report_out):
+        return _refuse_existing(args)
     with keeping_request_strings():
         try:
             report = reassess_report(args.request, args.report, args.on_unreached_null)

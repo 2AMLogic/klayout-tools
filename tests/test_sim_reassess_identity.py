@@ -7,6 +7,7 @@ fresh run; the rest cover the identity checks directly.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 from pathlib import Path
 
@@ -220,3 +221,18 @@ def test_netlist_override_is_unattested_without_a_request_identity():
     # One legacy shard of a merged report leaves the whole report unattested.
     merged = {"request_identity": ["x", None]}
     assert identity_checks.unattested_by_deck(request, merged, "x") is not None
+
+
+def test_changed_osdi_contents_are_refused(tmp_path):
+    (tmp_path / "body.spice").write_text(_BODY)
+    model = tmp_path / "model.osdi"
+    model.write_bytes(b"compiled once")
+    request = {"netlist": "body.spice", "options": {"osdi_preload": ["model.osdi"]}}
+    where = str(tmp_path / "request.json")
+    digest = hashlib.sha256(model.read_bytes()).hexdigest()
+    environment = {"osdi_preload": [{"name": "model.osdi", "sha256": digest}]}
+    identity_checks.check_netlist(request, where, environment)
+
+    model.write_bytes(b"compiled again")
+    with pytest.raises(SimError, match="osdi_preload does not match"):
+        identity_checks.check_netlist(request, where, environment)

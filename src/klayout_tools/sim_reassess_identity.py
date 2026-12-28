@@ -14,7 +14,7 @@ import os
 from collections.abc import Iterator
 from typing import Any
 
-from . import sim_param_file, sim_staging, sim_subckt_override
+from . import sim_osdi_pin, sim_param_file, sim_staging, sim_subckt_override
 from ._provenance import sha256_file
 from .sim_errors import SimError
 
@@ -134,12 +134,17 @@ def _check_model_inputs(
             sha256_file(p)
             for p in sim.resolve_corner_section_libs(points, models, request_dir)
         },
-        {
-            d["sha256"]
-            for d in _dicts(environment.get("corner_section_libs"))
-            if "sha256" in d
-        },
+        _file_digests(environment.get("corner_section_libs")),
     )
+
+    if compiled := _file_digests(environment.get("osdi_preload")):
+        # A runner resolves some entries itself: compare what was hashed.
+        present = sim_osdi_pin.resolve_request_osdi(request, request_dir)
+        _same_inputs(
+            "options.osdi_preload",
+            compiled & {sha256_file(p) for p in present},
+            compiled,
+        )
 
     replaced: set[tuple[str, str | None]] = set()
     if "netlist_overrides" in request:
@@ -159,6 +164,10 @@ def _check_model_inputs(
             if "replacement_sha256" in d
         },
     )
+
+
+def _file_digests(value: Any) -> set[str]:
+    return {d["sha256"] for d in _dicts(value) if d.get("sha256")}
 
 
 def _same_inputs(label: str, current: set[Any], recorded: set[Any]) -> None:
