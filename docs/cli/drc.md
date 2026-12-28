@@ -1032,6 +1032,86 @@ change is shipped either.
 These measurements cover two rules in the curated SKY130 deck. See
 "Coverage" below for what that means for rule fidelity.
 
+#### Hierarchical spacing experiment (issue #11248)
+
+The curated engine flattens each top cell for `poly.space.1`, `li1.space.1`
+and `met1.space.1`. An experimental `DeepShapeStore` path sped up those
+checks on a large macro and missed real `li1.space.1` violations on
+transformed instances. The false negatives rule out shipping that mode.
+
+On KLayout 0.30.14, the following script writes two counterexamples. Both
+place two 200 × 200 DBU squares on `li1` (GDS 67/20) in a child cell, with a
+1 nm database unit. At 11× magnification, the 15 DBU gap becomes **165 nm**
+in `TOP`, below the rule's 170 nm minimum. The second case starts with a
+170 DBU gap and produces a spacing violation after a 45° placement is
+resolved on the integer grid.
+
+```python
+import klayout.db as kdb
+
+for name, gap, magnification, angle in (
+    ("scaled", 15, 11, 0),
+    ("rotated", 170, 1, 45),
+):
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    li1 = layout.layer(67, 20)
+    pair = layout.create_cell("PAIR")
+    pair.shapes(li1).insert(kdb.Box(0, 0, 200, 200))
+    pair.shapes(li1).insert(kdb.Box(200 + gap, 0, 400 + gap, 200))
+    top = layout.create_cell("TOP")
+    transform = kdb.ICplxTrans(magnification, angle, False, 0, 0)
+    top.insert(kdb.CellInstArray(pair.cell_index(), transform))
+    layout.write(f"{name}.gds")
+
+    readback = kdb.Layout()
+    readback.read(f"{name}.gds")
+    top = readback.top_cell()
+    li1 = readback.find_layer(67, 20)
+    store = kdb.DeepShapeStore()
+    store.threads = 1
+    flat = kdb.Region(top.begin_shapes_rec(li1)).merged()
+    deep = kdb.Region(top.begin_shapes_rec(li1), store).merged()
+    print(name, flat.space_check(170).size(), deep.space_check(170).size())
+    del deep
+```
+
+The script prints `scaled 1 0` and `rotated 1 0` (flat and deep edge-pair
+counts). The same loss was visible in the experimental CLI at
+`d9acddcd4090282401bb94b985104211c9a63bc1`.
+
+| Input and rule selection | Flat status / count / exit | Experimental hierarchical status / count / exit |
+| --- | --- | --- |
+| `scaled.gds`, full sky130 deck | `violations` / 1 / 3 | `clean` / 0 / 0 |
+| `scaled.gds`, `li1.space.1` only | `violations` / 1 / 3 | `clean_partial` / 0 / 0 |
+| `rotated.gds`, `li1.space.1` only | `violations` / 1 / 3 | `clean_partial` / 0 / 0 |
+
+Run `klt drc scaled.gds --deck sky130 --format json` to see the supported
+flat result. Its spacing marker spans `(2200, 0)` to `(2365, 2200)` in `TOP`
+coordinates (DBU). To isolate the rotated case, run
+`klt drc rotated.gds --deck sky130 --rules li1.space.1 --format json`.
+
+**Pinned timing (2026-12-27).** The input was
+`caravel_upw/macros/user_proj_example.gds` from `librelane-ci-designs` at
+`eef8e18b03c4d5fadbaa48a6a72c2b9aee7e5372` (SHA-256
+`0965cfe3c5e6bcfdc991b3dc6d3c6e3ffc6196a025de053de0d24f6257424008`).
+The table reports medians of three runs on KLayout 0.30.14, including region
+construction, `merged()` and `space_check`, with one low-priority thread
+pinned to one core on a shared worker. Both paths returned zero violations
+for these three rules on this macro. The pinned corpus is available via
+`scripts/fetch-librelane-corpora.sh`.
+
+| Time (seconds) | `poly.space.1` | `li1.space.1` | `met1.space.1` | Combined |
+| --- | ---: | ---: | ---: | ---: |
+| Flat | 1.00 | 29.63 | 0.44 | 31.06 |
+| Experimental hierarchical | 0.16 | 4.67 | 0.75 | 5.58 |
+
+The combined checks ran 5.56× faster in this benchmark. A separate
+three-rule CLI measurement on 2026-12-28 used the same layout and KLayout
+version, with one run per path pinned to one core. It took 97.175 s flat and
+20.673 s hierarchically (4.70×).
+[PR #11539 review](https://github.com/2AMLogic/klayout-tools/pull/11539#issuecomment-8134875647)
+
 #### Large layouts
 
 The curated engine writes nothing to stdout while it runs: stdout stays the
