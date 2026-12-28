@@ -1,0 +1,203 @@
+"""``--resume --retry-errored`` and the completion record (issue #11689):
+``batch-complete.json`` admits a record the retry re-opened, keeps the
+re-opened units outstanding, and is replaced whole once their retry finishes.
+Which units the retry re-opens is in test_sim_batch_errored_retry.py."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from klayout_tools import (
+    sim_batch_complete,
+    sim_batch_complete_identity,
+    sim_batch_init_lines,
+    sim_batch_record_resume,
+)
+from klayout_tools import sim_batch_errored_retry as retry
+from klayout_tools.sim_checkpoint_file import _Checkpoint
+from klayout_tools.sim_corner_point import CornerPoint
+from klayout_tools.sim_errors import SimError
+from test_sim_batch_errored_retry import _checkpoint, _corner, _points
+
+
+def _record(tmp_path: Path, points: list[CornerPoint], **extra) -> Path:
+    corners = [_corner(point.corner_id, "error", "timeout") for point in points]
+    document = {
+        "schema_version": 1,
+        "fingerprint": "fp",
+        "units_sha256": sim_batch_complete_identity.units_sha256(points),
+        "netlist_sha256": "net",
+        "corners": corners,
+        **sim_batch_init_lines.MARKER,
+        **extra,
+    }
+    path = tmp_path / "batch-complete.json"
+    path.write_text(json.dumps(document))
+    return path
+
+
+def test_load_admits_a_record_a_retry_reopened_and_returns_its_ledger(tmp_path):
+    points = _points(3)
+    ids = [point.corner_id for point in points]
+    path = _record(tmp_path, points, retry_attempts={ids[0]: 1})
+    document = json.loads(path.read_text())
+    del document["corners"][0]
+    path.write_text(json.dumps(document))
+
+    loaded = sim_batch_complete.load(str(path), "fp", points, "net", {})
+
+    assert loaded is not None
+    assert list(loaded[0]) == ids[1:]
+    assert loaded[5] == {ids[0]: 1}
+
+
+def test_load_refuses_a_record_missing_a_unit_the_ledger_does_not_name(tmp_path):
+    points = _points(3)
+    path = _record(tmp_path, points)
+    document = json.loads(path.read_text())
+    del document["corners"][1]
+    path.write_text(json.dumps(document))
+
+    with pytest.raises(SimError, match="written for different units") as err:
+        sim_batch_complete.load(str(path), "fp", points, "net", {})
+    assert err.value.code == "resume_fingerprint_mismatch"
+
+
+def test_record_lacks_units(tmp_path):
+    points = _points(2)
+    assert retry.record_lacks_units(str(tmp_path / "none.json"), {"a"}) is False
+    path = _record(tmp_path, points)
+    units = {point.corner_id for point in points}
+    assert retry.record_lacks_units(str(path), units) is False
+    assert retry.record_lacks_units(str(path), units | {"other"}) is True
+    path.write_text("{")
+    assert retry.record_lacks_units(str(path), units) is False
+
+
+def test_finish_replaces_a_reopened_record_with_the_whole_result(tmp_path):
+    points = _points(2)
+    ids = [point.corner_id for point in points]
+    path = _record(tmp_path, points, retry_attempts={ids[1]: 1})
+    document = json.loads(path.read_text())
+    del document["corners"][1]
+    path.write_text(json.dumps(document))
+    checkpoint = _checkpoint(tmp_path, {ids[1]: 1})
+    checkpoint.worker_models_lib = {ids[0]: "sha-old", ids[1]: "sha-new"}
+    corners = [_corner(ids[0], "error", "sim_failed"), _corner(ids[1], "pass")]
+
+    assert sim_batch_complete.finish(
+        str(tmp_path),
+        lambda: "fp",
+        points,
+        corners,
+        "46",
+        "net",
+        backend="batch",
+        request={},
+        checkpoint=checkpoint,
+        resume_subset=True,
+        attach_job_id=None,
+        outstanding=0,
+    )
+
+    written = json.loads(path.read_text())
+    assert [corner["status"] for corner in written["corners"]] == ["error", "pass"]
+    assert written["retry_attempts"] == {ids[1]: 1}
+    assert written["worker_models_lib_sha256"] == {
+        ids[0]: "sha-old",
+        ids[1]: "sha-new",
+    }
+
+
+def test_finish_keeps_a_record_that_covers_the_sweep(tmp_path):
+    points = _points(2)
+    path = _record(tmp_path, points)
+    before = path.read_bytes()
+    checkpoint = _checkpoint(tmp_path)
+
+    assert sim_batch_complete.finish(
+        str(tmp_path),
+        lambda: "fp",
+        points,
+        [_corner(point.corner_id, "pass") for point in points],
+        "46",
+        "net",
+        backend="batch",
+        request={},
+        checkpoint=checkpoint,
+        resume_subset=True,
+        attach_job_id=None,
+        outstanding=0,
+    )
+    assert path.read_bytes() == before
+
+
+def test_carry_keeps_a_reopened_records_jobs_ahead_of_the_harvest():
+    record = sim_batch_record_resume.ReusedRecord("46", {"job_id": "old"}, {}, 1)
+    version, environment, history = sim_batch_record_resume.carry(
+        record, "47", {"fleet": [{"job_id": "new"}]}
+    )
+    assert version == "47"
+    assert environment["fleet"] == [{"job_id": "old"}, {"job_id": "new"}]
+    assert history is None
+
+    sharded = sim_batch_record_resume.ReusedRecord(
+        "46", {"fleet": [{"job_id": "a"}, {"job_id": "b"}]}, {}, 1
+    )
+    assert sim_batch_record_resume.carry(sharded, None, None) == (
+        "46",
+        {"fleet": [{"job_id": "a"}, {"job_id": "b"}]},
+        None,
+    )
+    assert sim_batch_record_resume.carry(None, "47", {"job_id": "x"}) == (
+        "47",
+        {"job_id": "x"},
+        None,
+    )
+
+
+def test_reuse_or_harvest_keeps_a_reopened_record_outstanding_with_its_jobs(
+    tmp_path, capsys
+):
+    """A record ``--retry-errored`` re-opened supplies the units it still
+    covers, leaves the others outstanding (nothing harvested, no map) and
+    keeps its job ahead of what the dispatch will add."""
+    points = _points(3)
+    ids = [point.corner_id for point in points]
+    path = _record(
+        tmp_path, points, retry_attempts={ids[1]: 1}, remote={"job_id": "old"}
+    )
+    document = json.loads(path.read_text())
+    del document["corners"][1]
+    path.write_text(json.dumps(document))
+    checkpoint = _Checkpoint(str(tmp_path / "checkpoint.json"), "fp")
+    pre_completed: dict = {}
+
+    assert sim_batch_complete.reuse_or_harvest(
+        resume=True,
+        backend="batch",
+        checkpoint=checkpoint,
+        dry_run=False,
+        submit_only=False,
+        attach_job_id=None,
+        artifacts_dir=str(tmp_path),
+        corner_points=points,
+        pre_completed=pre_completed,
+        netlist_sha="net",
+        request={},
+        netlist_path="body.spice",
+        timeout_s=30.0,
+        keep_artifacts=False,
+        want_waveforms=False,
+        measurements_spec=[],
+        request_dir=None,
+    ) == (None, {"job_id": "old", "fleet": [{"job_id": "old"}]}, None)
+
+    assert list(pre_completed) == [ids[0], ids[2]]
+    assert checkpoint.retried_units == {ids[1]: 1}
+    err = capsys.readouterr().err
+    assert "reused 2 of 3 unit(s)" in err
+    assert "1 re-opened unit(s) stay outstanding" in err

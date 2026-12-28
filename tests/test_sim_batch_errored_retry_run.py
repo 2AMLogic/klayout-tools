@@ -3,7 +3,8 @@ shard job the fleet reports ``failed`` / exit 4 because a unit timed out is
 collected like any finished job, so a plain ``--resume`` reuses the timeout;
 the opt-in re-runs only that unit, once, from a live shard map and from a
 finished run's completion record. The unit-level pieces live in
-test_sim_batch_errored_retry.py."""
+test_sim_batch_errored_retry.py, and the flag's refusals in
+test_sim_batch_errored_retry_misuse.py."""
 
 from __future__ import annotations
 
@@ -25,13 +26,6 @@ from test_sim_batch import (
     _write_request,
 )
 from test_sim_batch_corner_recovery import WorkerFleet
-from test_sim_decks import _FakeFleet as _DeckFleet
-from test_sim_decks import (
-    batch_deck_request,
-    install_fake_batch,
-    write_request,
-    write_stub_engine,
-)
 
 pytestmark = pytest.mark.usefixtures("bare_name_ngspice_resolution")
 
@@ -472,47 +466,3 @@ def test_retry_errored_keeps_the_units_monte_carlo_identity(tmp_path, monkeypatc
 def _sample_two(corner):
     drawn = corner.get("monte_carlo")
     return "timeout" if drawn and drawn["sample_index"] == 2 else None
-
-
-@pytest.mark.parametrize(
-    ("flags", "message"),
-    [
-        (["--retry-errored"], "--retry-errored only applies with --resume"),
-        (
-            ["--resume", "--retry-errored", "--backend", "local"],
-            "--retry-errored applies only to the batch backend (got 'local')",
-        ),
-        (
-            ["--resume", "--retry-errored", "--attach", "klt-sim-none"],
-            "--retry-errored does not apply with --attach",
-        ),
-    ],
-)
-def test_retry_errored_misuse_is_refused_before_any_submission(
-    sweep, capsys, flags, message
-):
-    argv = ["sim", str(sweep.path), "-o", str(sweep.local), "--format", "json", *flags]
-    assert main(argv) == 1
-    assert message in json.loads(capsys.readouterr().err)["error"]["message"]
-    assert not sweep.fleet.argvs_matching("launch")
-
-
-def test_retry_errored_is_refused_on_a_deck_list(tmp_path, monkeypatch, capsys):
-    write_stub_engine(tmp_path)
-    install_fake_batch(monkeypatch, _DeckFleet({"state": "done"}))
-    path = write_request(tmp_path, batch_deck_request(tmp_path))
-    argv = [
-        "sim",
-        str(path),
-        "--resume",
-        "--retry-errored",
-        "-o",
-        str(tmp_path / "out"),
-        "--format",
-        "json",
-    ]
-    assert main(argv) == 1
-    assert (
-        "--retry-errored only applies to corner requests"
-        in json.loads(capsys.readouterr().err)["error"]["message"]
-    )
