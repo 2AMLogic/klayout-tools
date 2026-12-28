@@ -1571,7 +1571,8 @@ A collected corner-mode ngspice `batch` run where any job's worker (reused
 corners' jobs included) reported
 `source: "none"` on a request that declares no `options.ngspice_init` lines
 also emits one `klt: warning:` on stderr, naming `options.ngspice_init` and
-no path. Unit statuses, the exit code and stdout JSON are unchanged. The
+no path. `--batch-set` emits it once per member across automatic retries.
+Unit statuses, the exit code and stdout JSON are unchanged. The
 warning is absent when lines are declared, no job reported `none` (unknown,
 `home`, `thread_pin`, `request`), the engine is Xyce, or the backend is not
 `batch`.

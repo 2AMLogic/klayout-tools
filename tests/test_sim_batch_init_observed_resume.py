@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 import test_sim_batch_resume_models_lib as cut_off
-from klayout_tools import sim_batch_complete, sim_batch_reuse
+from klayout_tools import sim, sim_batch_complete, sim_batch_reuse
 from klayout_tools.cli import main
 from klayout_tools.sim_checkpoint_file import _Checkpoint
 from test_sim_batch import _status, fake_completed
@@ -107,6 +107,66 @@ def test_checkpoint_without_observations_leaves_the_aggregate_null(
     assert _observed_and_warnings(completed, capsys) == (None, 0)
 
 
+@pytest.mark.parametrize(
+    "finishing_worker, warnings", [(HOME, 0), (NONE, 1)], ids=["home", "none"]
+)
+def test_local_replacements_drop_batch_init_evidence(
+    tmp_path, monkeypatch, capsys, finishing_worker, warnings
+):
+    run, observed, artifacts = _cut_off(tmp_path, monkeypatch, NONE, resume=True)
+    path = artifacts / "checkpoint.json"
+    original = json.loads(path.read_bytes())
+    assert original[_KEY] == dict.fromkeys(original["completed"], NONE)
+    home = tmp_path / "local-home"
+    home.mkdir()
+    (home / ".spiceinit").write_text("set wnflag=1\n")
+    engine = tmp_path / "local-ngspice"
+    engine.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "--version" ]; then echo "** ngspice-46"; exit 0; fi\n'
+        'while [ "$1" != "-o" ]; do shift; done\n'
+        'printf "vout = 0.4\\n" > "$2"\n'
+    )
+    engine.chmod(0o755)
+
+    class LocalInterrupted(Exception):
+        pass
+
+    record = _Checkpoint.record
+
+    def stop_after_two(checkpoint, corner_id, report, version):
+        assert checkpoint.worker_ngspice_init == {}
+        assert checkpoint.worker_models_lib == {}
+        record(checkpoint, corner_id, report, version)
+        if len(checkpoint.completed) == 2:
+            raise LocalInterrupted
+
+    with monkeypatch.context() as local:
+        local.setenv("HOME", str(home))
+        local.setenv("KLT_NGSPICE_BINARY", str(engine))
+        local.setattr(_Checkpoint, "record", stop_after_two)
+        with pytest.raises(LocalInterrupted):
+            sim.run_sim(
+                str(tmp_path / "request.json"),
+                artifacts_dir=str(artifacts),
+                backend="local",
+                resume=True,
+            )
+
+    replaced = json.loads(path.read_bytes())
+    assert set(replaced["completed"]) == set(original["completed"])
+    assert replaced["engine_identity"]["ngspice_binary"] == str(engine)
+    assert [
+        row["measurements"][0]["value"] for row in replaced["completed"].values()
+    ] == [0.4, 0.4]
+    observed["block"] = finishing_worker
+    capsys.readouterr()
+    completed = run()
+    assert completed["passed"] == 4
+    assert _observed_and_warnings(completed, capsys) == (None, warnings)
+    assert _KEY not in replaced
+
+
 def test_completion_record_without_observations_replays_as_null(
     tmp_path, monkeypatch, capsys
 ):
@@ -167,11 +227,16 @@ def test_recorded_observations_are_bounded_again():
     assert sim_batch_reuse.recorded_ngspice_init({_KEY: ["a"]}) == {}
 
 
-def test_rerecording_without_an_observation_drops_the_earlier_one(tmp_path):
+@pytest.mark.parametrize("backend", ["local", "batch"])
+def test_rerecording_without_an_observation_drops_the_earlier_one(tmp_path, backend):
     checkpoint = _Checkpoint(str(tmp_path / "checkpoint.json"), "fingerprint")
     corners = [("a", {"corner_id": "a"}), ("b", {"corner_id": "b"})]
     checkpoint.record_many(corners, "46", worker_ngspice_init={"a": HOME, "b": NONE})
-    checkpoint.record_many(corners[:1], "46", worker_ngspice_init={"a": None})
+    if backend == "local":
+        corner_id, report = corners[0]
+        checkpoint.record(corner_id, report, "46")
+    else:
+        checkpoint.record_many(corners[:1], "46", worker_ngspice_init={"a": None})
 
     assert checkpoint.worker_ngspice_init == {"b": NONE}
     written = json.loads((tmp_path / "checkpoint.json").read_bytes())

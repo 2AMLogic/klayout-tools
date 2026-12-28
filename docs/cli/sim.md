@@ -961,21 +961,20 @@ an init for a pending deck, whether from a thread pin or declared lines.
 A fully resumed deck run is silent
 ([#9950](https://github.com/2AMLogic/klayout-tools/issues/9950)).
 
-A collected ngspice `batch` run adds a third, **no init file**
+A collected corner-mode ngspice `batch` run adds a third, **no init file**
 ([#11663](https://github.com/2AMLogic/klayout-tools/issues/11663)): one
 `klt: warning:` on stderr when any job's worker reported
-`worker_environment.ngspice_init.source: "none"` -- it wrote no `.spiceinit`
-and had no `~/.spiceinit`, so ngspice ran on its built-in defaults -- and the
-request declared no `options.ngspice_init`. The job of a corner `--resume`
-reused counts, so a resumed or replayed report warns too. A batch replay of decks minted
-under a client-side init file is only comparable to its source when the same
-lines are declared, and nothing else prompts the author to look: the signal
-sat under `environment.remote`. The warning names `options.ngspice_init` and
-no path (never the client's `$HOME`); unit statuses, the exit code and stdout
-JSON are unchanged. It is absent when lines are declared, when no job
-reported `none` (unknown, `request`, `thread_pin` or `home`), for xyce, and
-on every other backend -- the local backend's `source: "none"` stays silent,
-since there the report itself says so.
+`worker_environment.ngspice_init.source: "none"` and the request declared
+no `options.ngspice_init`. The worker read no user init file. The job of a
+corner `--resume` reused counts, so a separately resumed or replayed run warns
+too. `--batch-set` warns once per member across automatic retries. A batch
+replay of decks minted under a client-side init file is only comparable to
+its source when the same lines are declared. The warning names
+`options.ngspice_init` and no path (never the client's `$HOME`); unit statuses,
+the exit code and stdout JSON are unchanged. It is absent when lines are
+declared, when no job reported `none` (unknown, `request`, `thread_pin` or
+`home`), for xyce, and on every other backend -- the local backend's
+`source: "none"` stays silent, since there the report itself says so.
 
 ### Transient noise coverage (ngspice, [#2985](https://github.com/2AMLogic/klayout-tools/issues/2985))
 

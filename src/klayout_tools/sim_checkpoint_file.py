@@ -119,11 +119,7 @@ class _Checkpoint:
     def record(
         self, corner_id: str, report: dict[str, Any], engine_version: str | None
     ) -> None:
-        with self._lock:
-            self.completed[corner_id] = report
-            if engine_version is not None:
-                self.engine_version = engine_version
-            self._flush_locked()
+        self.record_many(((corner_id, report),), engine_version)
 
     @property
     def directory(self) -> str:
@@ -148,9 +144,9 @@ class _Checkpoint:
 
         ``worker_models_lib`` (issue #10653) is the ``{corner_id: sha256}``
         the batch jobs reported; only entries whose corner is recorded reach
-        the file. ``worker_ngspice_init`` (issue #11663) likewise; its ``None``
-        drops what an earlier job reported for a corner recorded again. Without
-        ``persist`` the file is not rewritten."""
+        the file. ``worker_ngspice_init`` (issue #11663) replaces the earlier
+        observation for each corner recorded again. A missing entry or ``None``
+        clears it. Without ``persist`` the file is not rewritten."""
         with self._lock:
             items = list(items)
             if not items:
@@ -160,7 +156,7 @@ class _Checkpoint:
                 self.completed[corner_id] = report
                 if block := inits.get(corner_id):
                     self.worker_ngspice_init[corner_id] = block
-                elif corner_id in inits:
+                else:
                     self.worker_ngspice_init.pop(corner_id, None)
             self.worker_models_lib.update(worker_models_lib or {})
             if engine_version is not None:

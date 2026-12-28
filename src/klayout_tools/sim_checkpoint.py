@@ -95,15 +95,22 @@ def restore_checkpoint(
         completed, loaded_engine_version = {}, None
     if match_request and recorded_request not in (None, request_sha256):
         checkpoint.superseded_corners = len(completed)
-        completed, loaded_engine_version, libraries, inits = {}, None, {}, {}
+        completed, loaded_engine_version = {}, None
     if not keyed and (recorded_request is None or recorded_request != request_sha256):
         checkpoint.unverified_init_corners = len(completed)
-        completed, loaded_engine_version, libraries, inits = {}, None, {}, {}
+        completed, loaded_engine_version = {}, None
     if not completed or recorded_request == request_sha256:
         checkpoint.request_sha256 = request_sha256
     checkpoint.completed = dict(completed)
-    checkpoint.worker_models_lib = libraries
-    checkpoint.worker_ngspice_init = inits
+    # Worker evidence belongs to the retained result, not just its corner ID.
+    checkpoint.worker_models_lib = {
+        corner_id: digest
+        for corner_id, digest in libraries.items()
+        if corner_id in completed
+    }
+    checkpoint.worker_ngspice_init = {
+        corner_id: block for corner_id, block in inits.items() if corner_id in completed
+    }
     checkpoint.engine_version = loaded_engine_version
     return completed, loaded_engine_version, checkpoint
 

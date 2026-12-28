@@ -394,9 +394,8 @@ def batch_none_warning(
     if not any(block and block["source"] == "none" for block in members):
         return None
     return (
-        "klt: warning: a worker on this batch run read no init file "
-        "(options.ngspice_init is not declared), so ngspice applied its "
-        "built-in defaults on that job. Declare the needed lines in "
+        "klt: warning: a worker on this batch run read no init file from the "
+        "request or its home directory. Declare the needed lines in "
         "options.ngspice_init to make the request self-contained."
     )
 
@@ -420,7 +419,7 @@ def observe_batch_init(
     earlier = sim_batch_reuse.reused_ngspice_init(reused, remote, checkpoint)
     declared = run.ngspice_init_lines
     if warning := batch_none_warning(backend, run.engine, declared, remote, earlier):
-        _warn.warn(warning)
+        _warn.warn(warning, once=True)
     if not block:
         return block
     return {**block, "observed": observed_init(remote, earlier)}
