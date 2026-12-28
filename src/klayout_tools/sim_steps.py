@@ -869,7 +869,7 @@ def refuse_unsupported_options(
 
 
 def validate_alter_targets(
-    analysis: dict[str, Any], netlist_path: str, corner_points: list[Any]
+    analysis: dict[str, Any], netlist_path: str, corner_points: list[Any], *deck: Any
 ) -> None:
     """Refuse a step override that cannot do what it says, before dispatch:
     one aimed at a source the corner axis already sets
@@ -884,7 +884,7 @@ def validate_alter_targets(
     supply_targets = {
         key.strip().lower() for point in corner_points for key in point.supply_v
     }
-    scan = AlterNetlistScan(netlist_path)
+    scan = AlterNetlistScan(netlist_path, *deck)
     waveforms = scan.waveforms
     for step in analysis["steps"]:
         for target, value in step["alter"]:

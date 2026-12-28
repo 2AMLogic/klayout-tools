@@ -28,7 +28,9 @@ import math
 import os
 import re
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 from ._jsongz import READ_ERRORS, open_text
@@ -318,3 +320,56 @@ def _citation_label(spec: dict[str, Any]) -> str:
     if spec["kind"] == "command":
         return " ".join(spec["command"])
     return str(spec["file"])
+
+
+#: Variables that point git at a repository other than the one
+#: ``git -C <root>`` is in; a wrapper or a hook may export them.
+_GIT_REPOSITORY_ENV = frozenset(
+    {
+        "GIT_COMMON_DIR",
+        "GIT_DIR",
+        "GIT_NAMESPACE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_WORK_TREE",
+    }
+)
+
+_USE_CHECKOUT_INDEX: ContextVar[bool] = ContextVar(
+    "signoff_checkout_index", default=False
+)
+
+
+@contextmanager
+def checkout_index(enabled: bool) -> Iterator[None]:
+    """Select the checkout index for the Git queries in this attestation."""
+    token = _USE_CHECKOUT_INDEX.set(enabled)
+    try:
+        yield
+    finally:
+        _USE_CHECKOUT_INDEX.reset(token)
+
+
+def using_checkout_index() -> bool:
+    """Whether the current audit requires the checkout's own Git context."""
+    return _USE_CHECKOUT_INDEX.get()
+
+
+def checkout_env(*, use_checkout_index: bool = False) -> dict[str, str]:
+    """The environment for a git query about one checkout: ``-C <root>`` then
+    decides the repository. Commit hooks can name an index via
+    ``GIT_INDEX_FILE``. Merge resolution uses the checkout's own index."""
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in _GIT_REPOSITORY_ENV
+    }
+    if use_checkout_index or using_checkout_index():
+        env.pop("GIT_INDEX_FILE", None)
+    return env
+
+
+def attestation_env() -> dict[str, str]:
+    """Declared commands inherit the caller's Git settings except during resolution."""
+    if using_checkout_index():
+        return checkout_env()
+    return dict(os.environ)

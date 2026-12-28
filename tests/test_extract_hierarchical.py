@@ -10,17 +10,21 @@ column and well row per row and column).
 
 from __future__ import annotations
 
-import importlib.util
-import sys
 from collections import Counter
 from pathlib import Path
 
 import klayout.db as kdb
 import pytest
 
+from _extract_hierarchical_support import (
+    LEFT,
+    RIGHT,
+    _write_layout,
+    bench,
+    write_side4,
+)
 from klayout_tools.decks import get_extraction_deck
 from klayout_tools.extract import ExtractError, extract_netlist_from_layout
-from klayout_tools.extract_declared_ports import ResistancePort
 from klayout_tools.extract_hierarchical import (
     HIERARCHY_PROPERTY,
     OccurrenceResolver,
@@ -29,25 +33,10 @@ from klayout_tools.extract_hierarchical import (
 )
 from klayout_tools.extract_hierarchical_preflight import HIERARCHICAL_DECKS
 
-_SCRIPT = (
-    Path(__file__).resolve().parent.parent
-    / "scripts"
-    / ("sky130_hierarchical_extract_bench.py")
-)
-_spec = importlib.util.spec_from_file_location("sky130_hierarchical_bench", _SCRIPT)
-assert _spec is not None and _spec.loader is not None
-bench = importlib.util.module_from_spec(_spec)
-sys.modules["sky130_hierarchical_bench"] = bench
-_spec.loader.exec_module(bench)
-
-LEFT, RIGHT = (350, 600), (1650, 600)  # the two private diffusions of a row
-
 
 @pytest.fixture
 def side4(tmp_path: Path) -> str:
-    path = tmp_path / "array.gds"
-    bench.write_array(path, 4)
-    return str(path)
+    return write_side4(tmp_path)
 
 
 def _counts(netlist: kdb.Netlist, top: str = "array") -> tuple[int, int]:
@@ -112,29 +101,6 @@ def test_hierarchical_cells_output_format_is_independent(side4):
             detect_dead_metal=False,
             hierarchical=True,
             hierarchical_cells=("pmos",),
-        )
-
-
-@pytest.mark.parametrize(
-    "kwargs, field",
-    [
-        ({"def_net_names": True}, "def_net_names"),
-        ({"def_pins": frozenset({"A"})}, "def_pins"),
-        ({"top_cell_pins_only": True}, "top_cell_pins_only"),
-        ({"pin_source_cells": frozenset({"pmos"})}, "pin_source_cells"),
-        ({"abstract_cell_patterns": ("pmos",)}, "abstract_cells"),
-        ({"probes": ({"layer": "poly", "x": 0.35, "y": 0.6},)}, "probes"),
-        ({"join_same_named_nets": True}, "join_same_named_nets"),
-        (
-            {"resistance_ports": (ResistancePort("p", "A", "li1", edge="left"),)},
-            "resistance_ports",
-        ),
-    ],
-)
-def test_unsupported_options_are_refused_by_name(side4, kwargs, field):
-    with pytest.raises(ExtractError, match=field):
-        extract_netlist_from_layout(
-            side4, "sky130", detect_dead_metal=False, hierarchical=True, **kwargs
         )
 
 
@@ -346,11 +312,6 @@ def test_extractor_contract_matches_flat_tuple_shape(side4):
     )
     assert len(result) == 14
     assert result[12] is None  # substrate_taps: no parasitics in this path
-
-
-def _write_layout(path: Path, layout: kdb.Layout) -> str:
-    layout.write(str(path))
-    return str(path)
 
 
 @pytest.mark.parametrize("below_top", [False, True])

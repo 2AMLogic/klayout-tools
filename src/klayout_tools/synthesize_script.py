@@ -286,11 +286,17 @@ def _abc_pass_command(
     delay_target_ps: int | None,
     dont_use_globs: tuple[str, ...],
     repo_root: str | None,
+    genlib_text: str | None = None,
 ) -> str:
     """The ``abc`` line :func:`_write_script_lines` embeds: the liberty
     mapping command (with the issue #7010 statistics-dump flag when the
     capture is staged), plus the ``-constr``/``-D``/``-dont_use`` arguments
-    and -- when constrained -- the ``tee`` that captures ABC's own log."""
+    and -- when constrained -- the ``tee`` that captures ABC's own log.
+
+    ``genlib_text`` (issue #11667) selects the genlib path instead, whose
+    command carries the library and nothing else."""
+    if genlib_text is not None:
+        return synthesize_abc.genlib_command(genlib_text, abc_fast)
     script_text = (
         _script_path_text(abc_script_path, repo_root=repo_root)
         if abc_script_path
@@ -344,6 +350,7 @@ def _write_script_lines(
     abc_fast: synthesize_abc.FastMode,
     pdk_root: str | None,
     repo_root: str | None,
+    genlib_path: str | None = None,
 ) -> tuple[list[str], list[str]]:
     """One full ``(frontend, tail)`` line set for :func:`_write_script`, in
     the path form ``repo_root`` selects (issue #1844's repo-relative commit
@@ -377,6 +384,10 @@ def _write_script_lines(
         delay_target_ps=delay_target_ps,
         dont_use_globs=dont_use_globs,
         repo_root=repo_root,
+        # Issue #11667: the genlib is a run artifact beside the script, so
+        # it takes the same path form as every other one (repo-relative in
+        # the commit form, absolute in the runnable sibling).
+        genlib_text=None if genlib_path is None else path(genlib_path),
     )
 
     # Issue #4205: load the request's own cell library as cell definitions
