@@ -175,6 +175,7 @@
       "metaltop.width.guard_ring_mk.1",
       "mim.enclosing.fusetop.1",
       "mim.enclosing.via4.1",
+      "mim.no_overlap.via3.1",
       "mim.space.1",
       "mim_l_mk.ongrid.1",
       "mvpsd.ongrid.1",
@@ -307,6 +308,7 @@
       "metaltop.width.guard_ring_mk.1": "GR.4",
       "mim.enclosing.fusetop.1": "MIMTM.3",
       "mim.enclosing.via4.1": "MIMTM.2",
+      "mim.no_overlap.via3.1": "MIMTM.10",
       "mim.space.1": "MIMTM.1",
       "mim_l_mk.ongrid.1": "mim_l_mk_OFFGRID",
       "mvpsd.ongrid.1": "mvpsd_OFFGRID",
@@ -718,7 +720,6 @@
       "MIM.8a",
       "MIM.8b",
       "MIM.9",
-      "MIMTM.10",
       "MIMTM.11",
       "MIMTM.4",
       "MIMTM.5",
@@ -1475,6 +1476,10 @@
       },
       {
         "id": "mim.enclosing.via4.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "mim.no_overlap.via3.1",
         "reason": "no_applicable_geometry"
       },
       {

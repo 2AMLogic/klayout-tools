@@ -153,7 +153,7 @@ per-context splits, LVPWELL/DNWELL, the remaining BJT rules that key off
 DNWELL/LVPWELL, 5V/6V variants, and DFM guidelines all remain uncovered). ``MIMTM.2``'s
 sized/derived-layer need (see its own note below) is closed as of #345 via
 :class:`~klayout_tools.decks.DerivedLayer`; ``MIMTM.1``'s equivalent need is
-closed as of #1033, the same way.
+closed as of #1033, the same way, and ``MIMTM.10`` is modelled as of #11665.
 
 ``klt extract``'s MiM-capacitor device recognition (``EXTRACTION_DECK.capacitors``
 below, issue #225) is transcribed from a *different*, LVS-specific source
@@ -431,6 +431,10 @@ legitimate ``Metal4``/``Via4``/``Metal5`` routing throughout any layout.
 The scope avoids that: routing with no MiM cap nearby never overlaps the
 plate (see ``tests/test_drc.py``'s ``..._ordinary_routing_clean`` control).
 
+``MIMTM.10`` (``mim.no_overlap.via3.1``, issue #11665) uses the same plate
+as a forbidden zone for ``Via3``; :mod:`.gf180mcu_mim` holds the rule and
+states its two scope decisions against the foundry deck.
+
 The DRM's "10.4 MIM Capacitor" section defines two mutually-exclusive
 process options (a PDK is wired for one or the other, never both): Option A
 (``MIM.*``, bottom plate on ``Metal2``, for a 3-metal-layer process variant)
@@ -521,6 +525,7 @@ from .gf180mcu_lvs_provenance import (
 )
 from .gf180mcu_metal import metal_rules
 from .gf180mcu_metaltop import VARIANT_RULES, deck_for_variant  # noqa: F401  (`decks.get_deck` hooks, #10758)
+from .gf180mcu_mim import mim_rules
 from .gf180mcu_parasitics import PARASITICS  # noqa: F401  (size-split re-export, #5742)
 from .gf180mcu_provenance import (
     _df13_provenance,
@@ -541,6 +546,7 @@ DRC_RULE_SOURCES = (
     "gf180mcu_inductor",
     "gf180mcu_metal",
     "gf180mcu_metaltop",
+    "gf180mcu_mim",
     "gf180mcu_provenance",
     "gf180mcu_sab",
     "gf180mcu_unsalicided_resistors",
@@ -1114,79 +1120,7 @@ DECK: list[DrcRule] = [
         scope="7.15 MetalTop",  # DRM section this rule is transcribed from (#566)
         provenance=_gf180mcu_provenance("7.15 MetalTop", "MT.2a"),
     ),
-    DrcRule(
-        id="mim.space.1",
-        description=(
-            "minimum MiM virtual bottom plate spacing to other bottom-plate-"
-            "or-routing metal4 (fusetop-sized metal4, scoped to genuine MiM "
-            "structures)"
-        ),
-        layer=(46, 0),  # Metal4 -- reporting identity, matches the sibling MiM rules
-        other_layer=(46, 0),  # Metal4 -- the "other" side of the separation check
-        check="separation",
-        threshold_dbu=1200,  # 1.2 um
-        derived_layer=DerivedLayer(
-            base=(75, 0),  # FuseTop, sized (oversized) below
-            sized_by_um=1.06,
-            intersect_with=(46, 0),  # Metal4
-        ),
-        # DRM 10.4.2 MIM Option B, rule "MIMTM.1": "Minimum MiM bottom plate
-        # spacing to the bottom plate metal (whether adjacent MiM or routing
-        # metal)" -> 1.2um, per the DRM's own note scoped to the "virtual
-        # bottom plate" (FuseTop sized by 1.06um AND Metal4 restricted to
-        # wherever it already overlaps FuseTop) rather than raw Metal4 -- see
-        # `DerivedLayer`'s docstring and the module docstring's own
-        # `mim.space.1` note (issue #1033, mirroring `mim.enclosing.via4.1`'s
-        # #345 fix for the sibling rule) for why an unscoped check here used
-        # to over-flag: a blanket "Metal4-to-Metal4 spacing" check trips on
-        # any ordinary Metal4 routing/PDN geometry spaced tighter than 1.2um,
-        # regardless of whether a MiM capacitor is anywhere on the layout.
-        # The dispatch excludes whole plate-bearing polygons from the other
-        # side (#1033). It measures them separately against one another and
-        # checks each against its own virtual bottom plate (#10759).
-        scope="10.4.2 MIM Option B",  # DRM section this rule is transcribed from (#566)
-        provenance=_gf180mcu_provenance("10.4.2 MIM Option B", "MIMTM.1"),
-    ),
-    DrcRule(
-        id="mim.enclosing.fusetop.1",
-        description="minimum MiM bottom plate (metal4) overlap of top plate (fusetop)",
-        layer=(46, 0),  # Metal4
-        other_layer=(75, 0),  # FuseTop
-        check="enclosing",
-        threshold_dbu=600,  # 0.6 um
-        # DRM 10.4.2 MIM Option B, rule "MIMTM.3": "Minimum MiM bottom plate
-        # overlap of Top plate" -> 0.6um.
-        scope="10.4.2 MIM Option B",  # DRM section this rule is transcribed from (#566)
-        provenance=_gf180mcu_provenance("10.4.2 MIM Option B", "MIMTM.3"),
-    ),
-    DrcRule(
-        id="mim.enclosing.via4.1",
-        description=(
-            "minimum MiM bottom plate (raw metal4) overlap of the via4 within "
-            "1.06um of fusetop (scoped to genuine MiM structures)"
-        ),
-        layer=(46, 0),  # Metal4 -- the bottom plate, measured as drawn
-        other_layer=(41, 0),  # Via4 -- only polygons overlapping the zone below
-        check="enclosing",
-        threshold_dbu=400,  # 0.4 um
-        derived_layer=DerivedLayer(
-            base=(75, 0),  # FuseTop, sized (oversized) below
-            sized_by_um=1.06,
-            intersect_with=(46, 0),  # Metal4
-            mode="scope_other",
-        ),
-        # DRM 10.4.2 MIM Option B, rule "MIMTM.2": "Minimum MiM bottom plate
-        # overlap of Via4" -> 0.4um, "applicable for Vian-1 within 1.06um
-        # oversize of FuseTop layer (referenced to virtual bottom plate)".
-        # Transcribed as `rule_decks/mim_b.rb` reads it: the plate is a zone,
-        # `top_via.overlapping(mimtm_virtual)` picks the vias (one only
-        # touching its boundary is not checked) and `enclosed(topmin1_metal,
-        # 0.4.um)` measures raw Metal4. The zone encloses nothing itself
-        # (issue #11285) but still scopes the rule to genuine MiM structures;
-        # see the module docstring's MIMTM.2 note on why that scope matters.
-        scope="10.4.2 MIM Option B",  # DRM section this rule is transcribed from (#566)
-        provenance=_gf180mcu_provenance("10.4.2 MIM Option B", "MIMTM.2"),
-    ),
+    *mim_rules(_gf180mcu_provenance),  # MIMTM.1/.2/.3/.10
     DrcRule(
         id="pad.enclosing.metal5.1",
         description="minimum top-metal (Metal5) overlap of pad opening",
