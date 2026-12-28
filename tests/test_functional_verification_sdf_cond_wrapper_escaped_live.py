@@ -30,6 +30,8 @@ _ESCAPED = [
     ("\\u_blk/_1_ ", "u_blk\\/_1_", "u_blk__1_"),
     ("\\q_reg[0] ", "q_reg\\[0\\]", "q_reg_0_"),
     ("u$1", "u\\$1", "u$1"),
+    # An escaped `)` closes no SDF clause.
+    ("\\x)y ", "x\\)y", "x_y"),
 ]
 
 

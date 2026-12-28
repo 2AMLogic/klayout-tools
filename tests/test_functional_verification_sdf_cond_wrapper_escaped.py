@@ -11,11 +11,13 @@ from __future__ import annotations
 import pytest
 
 from klayout_tools import functional_verification_sdf_cond_model as model
+from klayout_tools import functional_verification_sdf_cond_twin as twin
 from klayout_tools import functional_verification_sdf_rename as rename
 from test_functional_verification_sdf_cond_wrapper import (
     _TOP,
     _TS,
     _apply,
+    _cell,
     _four,
     _read,
     _sdf,
@@ -31,6 +33,9 @@ _ESCAPED = [
     ("\\u ", "\\u", "u"),
     ("u", "\\u", "u"),
     ("\\u$1 ", "u\\$1", "u$1"),
+    ("\\x)y ", "x\\)y", "x_y"),
+    ("\\x(y ", "x\\(y", "x_y"),
+    ("\\a//b ", "a\\/\\/b", "a__b"),
 ]
 
 
@@ -212,3 +217,64 @@ def test_an_escaped_spelling_of_the_scope_module_is_still_an_instantiation(tmp_p
 def test_mask_escaped_names_keeps_length_and_simple_names():
     text = "\\top/_1_ \\top \\if \\u$1 (x)"
     assert model.mask_escaped_names(text) == "\\~~~~~~~ \\top \\~~ \\u$1 (x)"
+
+
+@pytest.mark.parametrize("spelled", ["x\\)y", "x\\(y", "a\\/\\*b"])
+def test_the_refusal_sees_the_entries_behind_an_escaped_delimiter(spelled):
+    twinless = twin._sdf_cond_twinless(_sdf(_four(spelled)))
+
+    assert sum(count for count, _ in twinless.values()) == 4
+    assert {arc["celltype"] for _, arcs in twinless.values() for arc in arcs} == {
+        "cellx"
+    }
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [("x\\/\\/a", "x\\/\\/b"), ("x\\/\\*a", "x\\/\\*b")],
+    ids=["line-comment-shape", "block-comment-shape"],
+)
+def test_escaped_names_that_look_like_comments_stay_distinct(tmp_path, first, second):
+    top = _TOP.replace(
+        "  cellx u (.A(a), .B(b), .Y(y));",
+        "".join(
+            f"  cellx \\{name.replace(chr(92), '')} (.A(a), .B(b), .Y(y));\n"
+            for name in (first, second)
+        ),
+    )
+    step = _apply(
+        tmp_path, _sdf(_four(first), _four(second)), _sources(tmp_path, top=top)
+    )
+
+    assert step.uncovered == []
+    assert [record["instance"] for record in step.carried] == [first, second]
+
+
+@pytest.mark.parametrize(
+    "keywords",
+    [
+        ("CELL", "CELLTYPE", "instance"),
+        ("cell", "celltype", "instance"),
+        ("CELL", "CELLTYPE", "Instance /* again */"),
+    ],
+    ids=["lowercase-instance", "lowercase-cell", "commented"],
+)
+def test_a_second_block_is_counted_however_its_keywords_are_spelled(tmp_path, keywords):
+    cell, celltype, instance = keywords
+    bare = (
+        _cell("q_reg\\[0\\]", "(IOPATH A Y (1) (1))")
+        .replace("(CELL ", f"({cell} ")
+        .replace("(CELLTYPE ", f"({celltype} ")
+        .replace("(INSTANCE ", f"({instance} ")
+    )
+    step = _apply(
+        tmp_path,
+        _sdf(_four("q_reg\\[0\\]"), bare),
+        _sources(tmp_path, top=_top_declaring("\\q_reg[0] ")),
+    )
+
+    assert step.carried == []
+    assert [record["reason"] for record in step.uncovered] == [
+        "2 CELL blocks name this instance, and the wrapper carries the delays "
+        "of one block only"
+    ]

@@ -43,9 +43,8 @@ def _uncovered(tmp_path: Path, sdf: str, sources: list[str], **kwargs) -> dict:
         _cell("u", "(IOPATH A Y (1) (1))"),
         _cell("u /* again */", "(IOPATH A Y (1) (1))"),
         _cell("\\u", "(IOPATH A Y (1) (1))"),
-        "/*\n" + _four() + "*/\n",
     ],
-    ids=["same-entries", "bare-only", "comment", "escaped", "commented-out"],
+    ids=["same-entries", "bare-only", "comment", "escaped"],
 )
 def test_an_instance_named_by_two_cell_blocks_is_not_retyped(tmp_path, second):
     record = _uncovered(tmp_path, _sdf(_four(), second), _sources(tmp_path))
@@ -55,6 +54,14 @@ def test_an_instance_named_by_two_cell_blocks_is_not_retyped(tmp_path, second):
         "reason": "2 CELL blocks name this instance, and the wrapper carries the "
         "delays of one block only",
     }
+
+
+def test_a_commented_out_cell_block_is_not_a_second_block(tmp_path):
+    second = "/*\n" + _four() + "*/\n"
+    step = _apply(tmp_path, _sdf(_four(), second), _sources(tmp_path))
+
+    assert step.uncovered == []
+    assert [record["instance"] for record in step.carried] == ["u"]
 
 
 @pytest.mark.parametrize(
@@ -178,7 +185,7 @@ def test_an_increment_clause_stays_with_the_refusal(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "instance", ["sub.u", "g\\[0\\]\\.sub\\.u1", "*", "", "u[0]", "u\\"]
+    "instance", ["sub.u", "g\\[0\\]\\.sub\\.u1", "*", "", "u[0]", "u\\\\"]
 )
 def test_any_instance_but_a_direct_named_one_stays_with_the_refusal(tmp_path, instance):
     reason = _uncovered(

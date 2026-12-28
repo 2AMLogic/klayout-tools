@@ -59,7 +59,6 @@ from .functional_verification_base import (
 )
 from .functional_verification_hdl_units import _non_system_verilog_generation
 from .functional_verification_sdf import (
-    _SDF_CELLTYPE_RE,
     _read_sdf_text,
     _sdf_cell_entry_removals,
 )
@@ -80,6 +79,7 @@ from .functional_verification_sdf_cond_plan import (
 from .functional_verification_sdf_cond_twin import _reject_twinless_cond_arcs
 from .functional_verification_sdf_rename import _sdf_divider
 from .functional_verification_sdf_unit_syntax import (
+    _SDF_CELLTYPE_RE,
     _sdf_matching_paren,
     _sdf_syntax,
     _sdf_timescale,
@@ -279,14 +279,15 @@ def _sdf_edits(
     instance's module against the ``CELLTYPE`` even for a cell left with no
     delay entry."""
     edits: list[tuple[int, int, str | None]] = []
+    syntax = _sdf_syntax(text)  # same offsets; an escaped `)` ends no clause
     for plan, _ in plans:
         start = plan.cell.start
         edits.extend(
             (span[0], span[1], None)
-            for span in _sdf_cell_entry_removals(text, text, start, _carried)[0]
+            for span in _sdf_cell_entry_removals(text, syntax, start, _carried)[0]
         )
         celltype = _SDF_CELLTYPE_RE.search(
-            text, start, _sdf_matching_paren(text, start)
+            syntax, start, _sdf_matching_paren(syntax, start)
         )
         if celltype is not None:
             edits.append((celltype.start(1), celltype.end(1), plan.wrapper))
