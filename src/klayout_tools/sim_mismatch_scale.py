@@ -23,7 +23,6 @@ Split out of ``sim.py`` so that file stays under its size ratchet.
 
 from __future__ import annotations
 
-import os
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -33,8 +32,7 @@ from . import sim_mismatch_gate
 from ._jsonnum import is_finite_number, is_int
 from .pdk_families import pdk_variant_family
 from .sim_errors import SimError
-from .sim_include_reader import deck_search
-from .sim_mismatch_scan import SIGMA_SUFFIX, _section_sigma_params
+from .sim_mismatch_scan import scan_nominals
 
 #: ``diagnostics[].code`` for a selected ``*_mismatch`` section whose device
 #: family the scale does not reach (issue #5486).
@@ -179,11 +177,17 @@ def resolve(
             f"magnitudes klt can resolve ({known}); models.pdk {pdk!r} "
             f"resolves to family {family!r}"
         )
-    nominals = _scan_nominals(
+    nominals = scan_nominals(
         prefix,
         family or "",
         field,
-        selected_sections(corner_points, models or {}),
+        # One entry per distinct deck: each point reads its own sections.
+        list(
+            dict.fromkeys(
+                tuple(selected_sections([point], models or {}))
+                for point in corner_points
+            )
+        ),
         models or {},
         request_dir,
         resolve_lib_ref,
@@ -218,96 +222,6 @@ def selected_sections(
             ref = libs[index] if index < len(libs) else None
             pairs.append((section, ref or default))
     return list(dict.fromkeys(pairs))
-
-
-def _scan_nominals(
-    prefix: str,
-    family: str,
-    field: str,
-    sections: list[tuple[str, str | None]],
-    models: dict[str, Any],
-    request_dir: str,
-    resolve_lib_ref: Callable[[str, dict[str, Any], str], str] | None,
-    netlist_path: str | None,
-) -> dict[str, float]:
-    """The sigma ``.param`` name -> nominal map of every selected
-    ``<prefix>_*_mismatch`` section, or a :class:`SimError` naming what was
-    missing."""
-    wanted = [(name, ref) for name, ref in sections if _is_scanned(name, prefix)]
-    if not wanted:
-        selected = ", ".join(name for name, _ in sections) or "(none)"
-        raise SimError(
-            f"{field} on PDK family {family!r} scales the mismatch-sigma "
-            f".params of a {prefix}_*_mismatch process section, and none is "
-            f"selected (selected: {selected}); select one via corners.process "
-            "(e.g. mos_tt_mismatch) or drop the field"
-        )
-    # The deck reads the parameter file, then the netlist, before its `.lib`
-    # cards expand; the selected sections expand in deck order, so one search
-    # carries what each read to the next.
-    search = deck_search(
-        netlist_path,
-        leading=_param_file(models, request_dir, resolve_lib_ref),
-        error=SimError,
-    )
-    nominals: dict[str, float] = {}
-    for name, ref in wanted:
-        path = _resolve_section_lib(
-            field, name, ref, models, request_dir, resolve_lib_ref
-        )
-        nominals.update(_section_sigma_params(field, path, name, search))
-    if not nominals:
-        read = ", ".join(sorted({name for name, _ in wanted}))
-        raise SimError(
-            f"{field} found no '.param <name>{SIGMA_SUFFIX} = <number>' "
-            f"mismatch-sigma parameter in the libraries the selected section(s) "
-            f"{read} pull in -- refusing rather than running an unscaled sweep"
-        )
-    return nominals
-
-
-def _param_file(
-    models: dict[str, Any],
-    request_dir: str,
-    resolve_lib_ref: Callable[[str, dict[str, Any], str], str] | None,
-) -> list[str]:
-    """``models.param_file`` as the deck includes it, or nothing when the
-    request declares none (its own errors are reported where it is read)."""
-    ref = models.get("param_file")
-    if not ref or resolve_lib_ref is None:
-        return []
-    try:
-        return [resolve_lib_ref(ref, models, request_dir)]
-    except SimError:
-        return []
-
-
-def _is_scanned(section: str, prefix: str) -> bool:
-    low = section.lower()
-    return low.startswith(f"{prefix}_") and low.endswith("_mismatch")
-
-
-def _resolve_section_lib(
-    field: str,
-    section: str,
-    ref: str | None,
-    models: dict[str, Any],
-    request_dir: str,
-    resolve_lib_ref: Callable[[str, dict[str, Any], str], str] | None,
-) -> str:
-    if ref is None or resolve_lib_ref is None:
-        raise SimError(
-            f"{field} needs the model library that defines process section "
-            f"{section!r} to read its mismatch-sigma parameters, and the "
-            "request resolves none (set models.lib, or the section's own lib)"
-        )
-    path = resolve_lib_ref(ref, models, request_dir)
-    if not os.path.isfile(path):
-        raise SimError(
-            f"{field} cannot read the model library for process section "
-            f"{section!r}: {path} is not a readable file on this host"
-        )
-    return path
 
 
 def attach_unreached_families(

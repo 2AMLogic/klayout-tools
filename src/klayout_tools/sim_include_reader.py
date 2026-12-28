@@ -137,6 +137,9 @@ class ClosureFile:
 
     path: str
     text: str
+    #: Every card that includes it sits in a ``.subckt`` body, so what it
+    #: declares is local to a subcircuit.
+    local: bool = False
 
 
 @dataclass(frozen=True)
@@ -165,8 +168,22 @@ def closure_files(
     ``.lib <file> <section>`` cards, each library whole whatever section a
     deck selects. An unreadable target is left out and makes the read
     incomplete."""
-    walk = _ClosureWalk(netlist_path, skip=skip, env=env)
     complete = True
+    opened = 1  # the netlist
+
+    def read(path: str) -> str:
+        # The walk skips what this raises for, so note the gap here.
+        nonlocal complete, opened
+        try:
+            if max_files is not None and opened >= max_files:
+                raise OSError(f"file bound {max_files} passed at {path}")
+            opened += 1
+            return _read(path)
+        except OSError:
+            complete = False
+            raise
+
+    walk = _ClosureWalk(netlist_path, skip=skip, env=env, read_file=read)
     try:
         libraries = walk.read(netlist_path, text or _read(netlist_path), strict=False)
         walk.resolve_libs(libraries, strict=False)
@@ -174,14 +191,35 @@ def closure_files(
         complete = False  # a repeated file names another file on its later read
     except OSError:
         return Closure([], False)
+    top_level = _top_level_files(os.path.realpath(netlist_path), walk.sources)
     files = [
-        ClosureFile(source.path, "\n".join(source.lines))
-        for source in walk.sources.values()
+        ClosureFile(source.path, "\n".join(source.lines), key not in top_level)
+        for key, source in walk.sources.items()
     ]
     resolved = all(_cards_resolved(source) for source in walk.sources.values())
-    if max_files is not None and len(files) > max_files:
-        files, resolved = files[:max_files], False
     return Closure(files, complete and resolved)
+
+
+def _top_level_files(root: str, sources: Mapping[str, Any]) -> set[str]:
+    """Keys of the files some chain of top-level cards reaches from ``root``."""
+    found = {root}
+    pending = [root]
+    while pending:
+        source = sources.get(pending.pop())
+        if source is None:
+            continue
+        calls = {ref.card_index: os.path.realpath(ref.hit) for ref in source.refs}
+        depth = 0
+        for index, line in enumerate(source.lines):
+            word = line.split(maxsplit=1)[0].lower() if line.split() else ""
+            if word == ".subckt":
+                depth += 1
+            elif word in (".ends", ".eom"):
+                depth = max(depth - 1, 0)
+            elif not depth and index in calls and calls[index] not in found:
+                found.add(calls[index])
+                pending.append(calls[index])
+    return found
 
 
 def _cards_resolved(source: Any) -> bool:

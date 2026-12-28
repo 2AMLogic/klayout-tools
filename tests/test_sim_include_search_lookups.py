@@ -103,6 +103,7 @@ def _leading(root, layout):
 def _sigmas(root, layout):
     search = deck_search(str(root / "body.cir"), leading=_leading(root, layout))
     found = _section_sigma_params("f", str(root / layout.library), "tt", search)
+    assert found == {name: float(name[1:-3]) for name in found}
     return {int(name[1:-3]) for name in found}
 
 
@@ -124,21 +125,28 @@ def _scale(root, layout):
         request_dir=str(tree),
         netlist_path=str(tree / "body.cir"),
     )
+    assert dict(resolved.cards) == {
+        name: 2.0 * int(name[1:-3]) for name, _ in resolved.cards
+    }
     return {int(name[1:-3]) for name, _ in resolved.cards}
 
 
 def _binned(root, layout):
     found = sim_model_bins.parse_bins(
-        str(root / layout.library), str(root / "body.cir")
+        str(root / layout.library),
+        str(root / "body.cir"),
+        param_file=next(iter(_leading(root, layout)), None),
     )
     return {int(name[1:]) for name in found} or None
 
 
 def _library_declarations(root, layout):
-    reader = ClosureReader(expand_variables=True)
-    lines = _visited(str(root / "body.cir"), None, reader)
-    lines += _visited(str(root / layout.library), "tt", reader)
-    return _numbers("\n".join(lines))
+    regions = decl.deck_regions(
+        str(root / "body.cir"),
+        next(iter(_leading(root, layout)), None),
+        [(str(root / layout.library), "tt")],
+    )
+    return _numbers("\n".join(card.code for cards in regions for card in cards))
 
 
 def _engine(layout, tmp_path_factory):
@@ -211,8 +219,6 @@ def test_advisory_model_readers_select_the_file_ngspice_loads(
 ):
     layout, want = model_engine
     assert want is not None
-    if layout.shape == "param":
-        pytest.skip("these readers are not told models.param_file (advisory)")
     layout.write(tmp_path, table.binned if reader is _binned else table.circuit)
     assert reader(tmp_path, layout) == {want}, layout.name
 

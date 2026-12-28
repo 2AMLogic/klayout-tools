@@ -159,6 +159,8 @@ def _walk_included_declarations(
     elements: set[str] = set()
     params: set[str] = set()
     for file in closure.files[1:]:  # the netlist's own cards are the caller's
+        if file.local:  # included inside a `.subckt`: nothing here is global
+            continue
         decl = _netlist_declarations(file.text)
         elements |= decl.elements
         params |= decl.params

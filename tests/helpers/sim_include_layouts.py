@@ -73,6 +73,8 @@ class Layout:
     ``netlist``: the deck includes ``body.cir``. ``model``: it selects
     ``library``'s section first, then the netlist. ``param``: the parameter
     file comes first. ``source``: a control block ``source``s a probe.
+    ``earlier``: a library whose ``tt`` section is selected before
+    ``library``'s.
     """
 
     name: str
@@ -83,6 +85,7 @@ class Layout:
     param_file: str = ""
     variable: str = ""
     skip: tuple[int, ...] = ()
+    earlier: str = ""
 
     def write(self, root: Path, probe: Probe) -> None:
         """Materialize the tree under ``root``, each marker replaced by
@@ -100,6 +103,8 @@ class Layout:
         cards = []
         if self.shape == "param":
             cards.append(f'.include "{root / self.param_file}"')
+        if self.earlier:
+            cards.append(f'.lib "{root / self.earlier}" tt')
         if self.shape in ("model", "param"):
             cards.append(f'.lib "{root / self.library}" tt')
         cards.append(f'.include "{root / "body.cir"}"')

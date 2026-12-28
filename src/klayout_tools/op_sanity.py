@@ -119,7 +119,7 @@ from .op_sanity_diagnostics import (
     _triode_margin_v,
     _wiring_findings,
 )
-from .op_sanity_includes import IncludeState, expand_includes
+from .op_sanity_includes import IncludedLine, IncludeState, expand_includes
 from .op_sanity_pdk import resolve_lint_pdk
 from .sim_case_names import validate_request_measurements
 from .sim_corner_point import CornerPoint
@@ -388,7 +388,9 @@ def _split_subckts(
     lines: list[str], defs: dict[str, _SubcktDef], from_include: bool
 ) -> list[str]:
     """Register every ``.subckt`` block in ``lines`` into ``defs`` (nested
-    definitions are registered globally) and return the top-level lines."""
+    definitions are registered globally) and return the top-level lines.
+    A definition from an include -- ``from_include``, or its own line says so
+    -- never replaces one, and one from the body replaces it."""
     top: list[str] = []
     stack: list[_SubcktDef] = []
     for line in lines:
@@ -398,9 +400,11 @@ def _split_subckts(
             if "params:" in ports:
                 ports = ports[: ports.index("params:")]
             name = tokens[1].lower() if len(tokens) > 1 else ""
-            definition = _SubcktDef(name, ports, [], from_include)
-            if name:
-                defs.setdefault(name, definition)
+            included = from_include or isinstance(line, IncludedLine)
+            definition = _SubcktDef(name, ports, [], included)
+            known = defs.get(name)
+            if name and (known is None or (known.from_include and not included)):
+                defs[name] = definition
             stack.append(definition)
             continue
         if _ENDS_CARD_RE.match(line):
@@ -438,16 +442,11 @@ def parse_netlist(
 
     body_lines = _logical_lines(text)
     defs: dict[str, _SubcktDef] = {}
-    # Definitions in the body win over same-named ones from an include.
-    _split_subckts(body_lines, defs, from_include=False)
-    # Includes are read in textual order, as ngspice reads them, wherever they sit.
-    spliced: dict[str, _SubcktDef] = {}
+    # Includes are read in textual order, as ngspice reads them, wherever they
+    # sit; definitions in the body win over same-named ones from an include.
     top_lines = _split_subckts(
-        expand_includes(body_lines, base_dir, state), spliced, from_include=True
+        expand_includes(body_lines, base_dir, state), defs, from_include=False
     )
-    for name, definition in spliced.items():
-        definition.from_include = name not in defs
-        defs[name] = definition
     for definition in list(defs.values()):
         if any(_SUBCKT_CARD_RE.match(entry) for entry in definition.lines):
             definition.lines = _split_subckts(definition.lines, defs, True)

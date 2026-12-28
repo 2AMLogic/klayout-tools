@@ -132,6 +132,9 @@ def flatten(
     libs = walk.read(netlist_path, _read(netlist_path), strict=destination is not None)
     walk.resolve_libs(libs, strict=destination is not None)
     placed = walk.write_dependencies(*os.path.split(destination)) if destination else {}
+    # A control block runs once ngspice has read the whole netlist, so its
+    # `source` cards are searched from every directory the walk visited.
+    walk.search.error = GateError
     text = _flatten_file(
         netlist_path,
         walk,
@@ -139,7 +142,7 @@ def flatten(
         frozenset(),
         budget,
         files,
-        ClosureReader(GateError, strict=True),
+        ClosureReader(GateError, strict=True, search=walk.search),
     )
     return text, files
 
@@ -167,9 +170,7 @@ def _flatten_file(
     if path not in files:
         files.append(path)
     real = os.path.realpath(path)
-    # A control-block source command is searched as an include is: from the
-    # directories ngspice has read by then, then the carrying file's own.
-    directory = os.path.dirname(reader.open(path))
+    directory = os.path.dirname(path)
     out: list[str] = []
     in_subckt = 0
     in_control = False
@@ -215,7 +216,6 @@ def _flatten_file(
                 target, walk, placed, active | {real}, budget, files, reader
             ).split("\n")
         )
-        reader.finish(target)
     return "\n".join(out)
 
 
@@ -232,8 +232,7 @@ def _kept_card(
     budget: _Budget,
 ) -> list[str]:
     """A card kept as written in the gated copy (it starts at line ``number``
-    of ``path``), its references pinned, after the includes it names are
-    registered as ngspice reads them."""
+    of ``path``), its references pinned."""
     pinned = pin_file_references(
         card, directory, in_control=in_control, ref=ref, placed=placed, reader=reader
     )
@@ -241,30 +240,7 @@ def _kept_card(
         _refuse_host_variable(path, number, card[0])
     if budget.offhost and pinned != card and not _stager_ships(pinned):
         raise GateError(_unshippable(path, number, card))
-    if ref is not None and _NETLIST_INCLUDE_RE.match(card[0]):
-        _searched(reader, walk, ref.hit)  # read here, though kept as a card
-        reader.finish(ref.hit)
     return pinned
-
-
-def _searched(
-    reader: ClosureReader,
-    walk: _ClosureWalk,
-    path: str,
-    active: frozenset[str] = frozenset(),
-) -> None:
-    """Register ``path`` and the inline includes ngspice reads through it, in
-    its order, on the search a later ``source`` card is resolved with. A file
-    the walk left to the executing host is registered, not followed."""
-    reader.open(path)
-    real = os.path.realpath(path)
-    source = walk.sources.get(real)
-    if source is None or real in active:
-        return
-    for ref in source.refs:
-        if _NETLIST_INCLUDE_RE.match(source.lines[ref.card_index]):
-            _searched(reader, walk, ref.hit, active | {real})
-            reader.finish(ref.hit)
 
 
 def _stager_ships(card: Sequence[str]) -> bool:

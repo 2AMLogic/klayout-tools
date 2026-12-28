@@ -22,6 +22,10 @@ _MAX_INCLUDE_FILES = 64
 INCLUDE_CARD_RE = re.compile(r"^\.(include|inc)\s+(.+)$", re.IGNORECASE)
 
 
+class IncludedLine(str):
+    """A logical line that came from an ``.include``d file."""
+
+
 class IncludeState:
     """Files one parse read, and ngspice's search so far (:class:`ClosureReader`)."""
 
@@ -65,6 +69,7 @@ def expand_includes(
                 text = handle.read()
         except OSError:
             continue
-        out.extend(expand_includes(_logical_lines(text), os.path.dirname(path), state))
+        included = expand_includes(_logical_lines(text), os.path.dirname(path), state)
+        out.extend(IncludedLine(entry) for entry in included)
         state.reader.finish(path)
     return out

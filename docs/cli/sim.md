@@ -14447,7 +14447,13 @@ values), *and* reduced to a per-measurement statistical verdict under
     resolved libraries at request time — names and nominals are never
     hardcoded in `klt`, so a PDK pin bump cannot leave a stale value
     behind — and writes one `.param <name>=<nominal × scale>` card per
-    sigma. Echoed as `environment.monte_carlo.mismatch_scale` plus
+    sigma. The libraries are read as each corner's deck reads them
+    ([#10657](https://github.com/2AMLogic/klayout-tools/issues/10657)):
+    includes are searched in ngspice's order, and a sigma's nominal is the
+    last value that deck assigns it. One card per sigma is written for the
+    whole request, so corners that give a sigma **different** nominals are
+    refused; run them in separate requests.
+    Echoed as `environment.monte_carlo.mismatch_scale` plus
     `mismatch_params` (an object: parameter name → value written), so the
     response names exactly what was changed. **The reach is MOS-only**:
     only `mos_*_mismatch` sections are scanned, so sg13g2's resistor,

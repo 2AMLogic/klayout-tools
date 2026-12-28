@@ -2342,7 +2342,7 @@ def _prepare_sim_request(
     supply_warnings = _validate_supply_override_targets(netlist_path, corner_points)
     # Issue #9655: the static `gauss`/`agauss` check rides the same report-level list.
     supply_warnings += sim_mc_frozen_stat.warnings_for(
-        request, request_dir, corner_points, provenance_pdk, repo_root
+        request, request_dir, corner_points, provenance_pdk, repo_root, netlist_path
     )
     # Issue #3035: the same for a `corners.params` name no `.param` declares.
     _validate_param_targets(netlist_path, corner_points)
@@ -2943,7 +2943,7 @@ def _run_sim_corners(
     )
 
     bin_diagnostic = sim_bin_range.preflight_with_bins(
-        netlist_path, models_lib, _find_width_ceiling_culprit
+        netlist_path, models_lib, _find_width_ceiling_culprit, param_file
     )
     save_diagnostic = sim_save_diagnostic.preflight(
         netlist_path, engine, save_mode, save_vectors, want_waveforms

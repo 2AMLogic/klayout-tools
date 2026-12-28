@@ -110,6 +110,7 @@ def preflight_with_bins(
     netlist_path: str,
     models_lib: str | None,
     find_culprit: Callable[[str], Culprit | None],
+    param_file: str | None = None,
 ) -> dict[str, Any] | None:
     """Bin-aware preflight; falls back to the width heuristic. Never raises."""
     try:
@@ -119,7 +120,10 @@ def preflight_with_bins(
         return None
     try:
         miss = sim_model_bins.find_miss(
-            text, sim_model_bins.parse_bins(models_lib, netlist_path, netlist_text=text)
+            text,
+            sim_model_bins.parse_bins(
+                models_lib, netlist_path, netlist_text=text, param_file=param_file
+            ),
         )
     except Exception:  # advisory only
         miss = None

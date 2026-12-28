@@ -28,7 +28,8 @@ from collections.abc import Iterator
 from typing import Any, NamedTuple
 
 from . import _spice_number as spice_number
-from ._spice_text import fold_spice_continuations, logical_lines
+from ._spice_text import logical_lines
+from .sim_include_expand import DeckExpansion
 from .sim_include_reader import ClosureReader, deck_search
 
 #: Cap on library files followed through ``.include``/``.lib`` per run.
@@ -40,8 +41,6 @@ Bin = tuple[float, float, float, float]
 _MODEL_RE = re.compile(r"^\s*\.model\s+(\S+)\s+(.*)$", re.IGNORECASE)
 _BIN_NAME_RE = re.compile(r"^(?P<base>.+)\.(?P<idx>\d+)$")
 _KEY_RE = re.compile(r"\b(lmin|lmax|wmin|wmax)\s*=\s*([^\s)]+)", re.IGNORECASE)
-#: An ``.include``/``.inc`` card, or a file-bearing ``.lib <file> <section>``.
-_INCLUDE_RE = re.compile(r"^\s*\.(include|inc|lib)\s+(.+)$", re.IGNORECASE)
 #: An ``M`` (plain-element) or ``X`` (subcircuit-call) MOS-shaped instance
 #: line: ``<name> node node node node <model-or-subckt> [params...]``. Both
 #: card kinds share this 4-terminal-then-model shape -- gf180mcu's own
@@ -62,119 +61,68 @@ def _num(raw: str) -> float | None:
     return float(match.group(1)) * spice_number.suffix_scale(match.group(2))
 
 
-def _logical_lines(text: str) -> list[str]:
-    """``text``'s lines with ``+`` continuations folded onto the card they
-    continue, via the shared :func:`fold_spice_continuations`.
-
-    Unlike the other netlist readers in the package this one deliberately
-    does **not** strip comments, and the fold is the only pre-processing
-    shared with them (issue #5417). Full-line ``*`` comments are kept --
-    none of this module's patterns match one, so they cost nothing -- and
-    inline ``$``/``;`` tails are kept because ``_INCLUDE_RE`` must still see
-    a ``$``-bearing include target in order to skip it (:func:`_file_cards`
-    hands a reference containing ``$`` to a reader that leaves it to the
-    engine). Stripping comments here would only narrow what this best-effort,
-    advisory parser can see.
-    """
-    return fold_spice_continuations(text.splitlines())
-
-
-def _file_cards(line: str) -> tuple[bool, str] | None:
-    """``(is an inline include, target)`` of a file-naming card, else
-    ``None``: a one-token ``.lib <section>`` defines a section and names no
-    file."""
-    match = _INCLUDE_RE.match(line)
-    if match is None:
-        return None
-    words = match.group(2).split()
-    include = match.group(1).lower() != "lib"
-    if not words or (not include and len(words) < 2):
-        return None
-    return include, words[0].strip("'\"")
-
-
 def parse_bins(
     library_path: str | None,
     netlist_path: str | None = None,
     *,
     netlist_text: str | None = None,
+    param_file: str | None = None,
 ) -> dict[str, list[Bin]]:
     """``{lowercased model base name: [bin, ...]}`` for ``library_path`` and
     the files it ``.include``s/``.lib``s (bounded; never raises).
 
-    Each card names the file ngspice loads for it (issue #10657): with
-    ``netlist_path``, from the directories the deck read before the library
-    and then from the library's own reads, in order; without it, from the
-    library's reads alone, which differs only where the netlist reached a
-    directory holding another copy of a file the library names."""
+    Each card names the file ngspice loads for it (issue #10657): from the
+    directories the deck read before the library (``param_file``, then
+    ``netlist_path``) and then from the library's own reads, in order. Without
+    them the search starts at the library, which differs only where one of
+    them reached a directory holding another copy of a file it names."""
     bins: dict[str, list[Bin]] = {}
     if not library_path:
         return bins
     try:
-        search = deck_search(netlist_path, text=netlist_text)
+        search = deck_search(
+            netlist_path,
+            text=netlist_text,
+            leading=[param_file] if param_file else [],
+        )
     except (OSError, ValueError):  # advisory: the netlist's own reads are not known
         search = None
-    _read_bins(
-        library_path,
-        ClosureReader(search=search, expand_variables=True),
-        bins,
-        set(),
-        True,
+    walk = DeckExpansion(
+        ClosureReader(search=search, expand_variables=True), max_files=_MAX_FILES
     )
+    _read_bins(walk, library_path, bins, set(), set())
     return bins
 
 
 def _read_bins(
+    walk: DeckExpansion,
     path: str,
-    reader: ClosureReader,
     bins: dict[str, list[Bin]],
-    seen: set[str],
-    library: bool,
+    libraries: set[str],
+    counted: set[tuple[str, int]],
 ) -> None:
-    """One library file's model cards, then what it pulls in: its inline
-    includes as their cards are met, then its ``.lib <file> <section>``
-    cards, which ngspice looks up once the includes are read."""
-    real = os.path.normpath(os.path.realpath(path))
-    if real in seen or len(seen) >= _MAX_FILES:
+    """One whole library's model cards, then those of the libraries its
+    ``.lib <file> <section>`` cards name, which ngspice looks up once the
+    library's inline includes are read."""
+    real = os.path.realpath(path)
+    if real in libraries:
         return
-    seen.add(real)
-    try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            text = handle.read()
-    except OSError:
-        return
-    origin = reader.open(path, library=library)
-    directory = os.path.dirname(origin)
-    nested: list[str] = []
-    for line in _logical_lines(text):
-        card = _file_cards(line)
-        if card is None:
-            binned = _bin_of(line)
-            if binned is not None:
-                bins.setdefault(binned[0], []).append(binned[1])
+    libraries.add(real)
+    references = []
+    for card in walk.library(path) or []:
+        if card.kind == "lib":
+            references.append(card)
             continue
-        if card[0]:
-            _follow(reader, directory, card[1], bins, seen)
-        else:
-            nested.append(card[1])
-    for target in nested:
-        hit = reader.library(target, directory, library=origin)
+        if (card.path, card.first) in counted:
+            continue  # a repeat: its model card can be thousands of lines long
+        counted.add((card.path, card.first))
+        binned = _bin_of(card.code)
+        if binned is not None:
+            bins.setdefault(binned[0], []).append(binned[1])
+    for card in references:
+        hit = walk.reader.library(card.target, os.path.dirname(card.path), library=real)
         if hit is not None and os.path.isfile(hit):
-            _read_bins(hit, reader, bins, seen, True)
-
-
-def _follow(
-    reader: ClosureReader,
-    directory: str,
-    target: str,
-    bins: dict[str, list[Bin]],
-    seen: set[str],
-) -> None:
-    """Read the file an inline include names, then note it as read last."""
-    hit = reader.include(target, directory)
-    if hit is not None and os.path.isfile(hit):
-        _read_bins(hit, reader, bins, seen, False)
-        reader.finish(hit)
+            _read_bins(walk, hit, bins, libraries, counted)
 
 
 def _bin_of(line: str) -> tuple[str, Bin] | None:
