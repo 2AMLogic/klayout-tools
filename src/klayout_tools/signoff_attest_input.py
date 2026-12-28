@@ -217,8 +217,11 @@ def input_line(
         line = f"{label}: {binding['path']['path']} {digest}"
     records = result.get("records")
     if isinstance(records, Mapping):
-        # Record format (issue #5945): the per-member pins live in a second file.
+        # Record format (issue #5945): the per-member pins live in a second
+        # file, which the index must track before either gate reads it
+        # (issue #11578).
         line += f"\nrecords: {records['path']} ({len(records['lines'])} files)"
+        line += " -- git add it before --check or --manifest"
     attestation = result.get("attestation")
     disclosure = (
         normalized_description(attestation)

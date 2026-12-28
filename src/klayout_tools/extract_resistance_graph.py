@@ -57,6 +57,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from ._time_budget import checked
 from .extract_graph_mesh import (
     MeshLines,
     PieceIndex,
@@ -68,6 +69,11 @@ from .extract_graph_mesh import (
     polygon_sort_key,
     port_mesh_lines,
     validate_inputs,
+)
+from .extract_resistance_split import (
+    _floating_components,
+    component_cuts,
+    component_pairs,
 )
 from .ir_factor import FactoredNetwork
 from .ir_solver import solve_ir_drop
@@ -88,9 +94,8 @@ DEFAULT_MAX_DECOMPOSITION_CELLS = 4096
 #: Edges below this resistance are emitted as exactly ``0.0`` (3.D2 step 7).
 ZERO_RESISTANCE_OHM = 1e-9
 
-#: Substring of the cell-cap reason `decomposition_grid` returns; it is how
-#: a cap hit (``graph_too_large``) is told from a non-Manhattan or degenerate
-#: polygon (``unsupported_geometry``).
+#: Substring of `decomposition_grid`'s cell-cap reason: it tells a cap hit
+#: (``graph_too_large``) from a bad polygon (``unsupported_geometry``).
 _CELL_CAP_MARKER = "(MAX_DECOMPOSITION_CELLS)"
 
 #: ``in_plane < via`` for the edge ordering.
@@ -339,7 +344,7 @@ class _GraphBuilder:
         for role in self.roles:
             patches = self._patches(role.name)
             cuts = (role.extra_cut_x, role.extra_cut_y)
-            for polygon in self.polygons[role.name]:
+            for polygon in checked(self.polygons[role.name]):
                 out.append(port_mesh_lines(polygon, patches, cuts, self.max_cells))
         return out
 
@@ -370,7 +375,7 @@ class _GraphBuilder:
         noted = len(self.diagnostics)
         for role in self.roles:
             raw: list[_Piece] = []
-            for poly_index, polygon in enumerate(self.polygons[role.name]):
+            for poly_index, polygon in enumerate(checked(self.polygons[role.name])):
                 raw.extend(self._decompose(role, poly_index, polygon, next(mesh)))
             raw.sort(
                 key=lambda p: (
@@ -393,7 +398,7 @@ class _GraphBuilder:
         return sum(len(p) for p in self.pieces.values())
 
     def tie_pieces(self) -> None:
-        for port in self.ports:
+        for port in checked(self.ports):
             for role_name, box in port.patches if port.equipotential else ():
                 if box.area() > 0:
                     self.tied.update(node for node, _ in self.attach(role_name, box))
@@ -429,7 +434,7 @@ class _GraphBuilder:
         return out
 
     def add_ports(self) -> None:
-        for port in sorted(self.ports, key=lambda p: p.name):
+        for port in checked(sorted(self.ports, key=lambda p: p.name)):
             if not port.patches:
                 continue
             attached: _Attachment = []
@@ -460,7 +465,7 @@ class _GraphBuilder:
 
     def add_landings(self) -> None:
         declared_ports = len(self.descriptors)
-        for landing_index, landing in enumerate(self.landings):
+        for landing_index, landing in enumerate(checked(self.landings)):
             lower = self.attach(landing.lower_role, landing.box)
             upper = self.attach(landing.upper_role, landing.box)
             if not lower or not upper:
@@ -635,6 +640,8 @@ class TerminalResistanceMatrix:
     pair_resistance_ohm: tuple[tuple[float | None, ...], ...]
     diagnostics: tuple[GraphDiagnostic, ...]
     solves: int
+    #: ``(sheet, cut)`` parts of each pair (issue #11573); empty when unsolved.
+    pair_split_ohm: tuple[tuple[tuple[float, float] | None, ...], ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         """A JSON-ready rendering; ``None`` entries serialise as ``null``."""
@@ -642,6 +649,9 @@ class TerminalResistanceMatrix:
             "status": self.status,
             "terminals": list(self.terminals),
             "pair_resistance_ohm": [list(row) for row in self.pair_resistance_ohm],
+            "pair_split_ohm": [
+                [list(p) if p else None for p in row] for row in self.pair_split_ohm
+            ],
             "diagnostics": [
                 {"code": d.code, "message": d.message, "detail": d.detail}
                 for d in self.diagnostics
@@ -706,35 +716,6 @@ def _singular(terminals: tuple[str, ...], solves: int) -> TerminalResistanceMatr
     )
 
 
-def _floating_components(
-    graph: ResistanceGraph,
-    grouping: dict[str, Any],
-    bearing: set[int],
-    dbu: float | None,
-) -> GraphDiagnostic | None:
-    """``floating_component`` for the conductor components with no terminal
-    (the ones ``solve_ir_drop`` reports ``no_pad`` once every terminal-bearing
-    component is pinned). A component holding only ports is not conductor."""
-    area: dict[int, int] = {}
-    for n in graph.nodes:
-        if n.kind == "piece" and n.bbox is not None:
-            index = grouping["node_component"][n.id]
-            if index not in bearing:
-                left, bottom, right, top = n.bbox
-                area[index] = area.get(index, 0) + (right - left) * (top - bottom)
-    if not area:
-        return None
-    total = sum(area.values())
-    detail: dict[str, Any] = {"count": len(area), "area_dbu2": total}
-    if dbu is not None:
-        detail["area_um2"] = total * dbu * dbu
-    return GraphDiagnostic(
-        "floating_component",
-        f"{len(area)} conductor component(s) carry no terminal and are dropped",
-        detail,
-    )
-
-
 def terminal_resistance_matrix(
     graph: ResistanceGraph,
     *,
@@ -776,25 +757,31 @@ def terminal_resistance_matrix(
     members: dict[int, list[str]] = {}  # component index -> sorted names
     for name in names:
         members.setdefault(grouping["node_component"][node[name]], []).append(name)
+    cuts = component_cuts(graph, grouping["node_component"], members)
+    kept = set(node.values())
+    kept.update(n for c in cuts.values() for e in c.edges for n in (e.a, e.b))
     factored = FactoredNetwork(
         node_ids,
         edges,
         grounded=[node[group[0]] for group in members.values()],
-        keep=[node[name] for name in names],
+        keep=kept,
     )
 
     position = {name: i for i, name in enumerate(names)}
     matrix: list[list[float | None]] = [[None] * len(names) for _ in names]
+    split: list[list[tuple[float, float] | None]] = [[None] * len(names) for _ in names]
     for i in range(len(names)):
         matrix[i][i] = 0.0
+        split[i][i] = (0.0, 0.0)
 
     solves = 0
-    for group in members.values():
-        transfer, used = _component_transfer(group, factored, node)
+    for component, group in members.items():
+        ok, used = component_pairs(
+            group, node, factored, cuts[component], position, matrix, split
+        )
         solves += used
-        if transfer is None:
+        if not ok:
             return _singular(names, solves)
-        _fill_component(matrix, position, group, transfer)
 
     diagnostics: list[GraphDiagnostic] = []
     if len(members) > 1:
@@ -815,43 +802,8 @@ def terminal_resistance_matrix(
         tuple(tuple(row) for row in matrix),
         tuple(sorted(diagnostics, key=_diagnostic_sort_key)),
         solves,
+        tuple(tuple(row) for row in split),
     )
-
-
-def _component_transfer(
-    group: list[str], factored: FactoredNetwork, node: dict[str, str]
-) -> tuple[dict[str, dict[str, float]] | None, int]:
-    """One unit-current injection per non-reference terminal of ``group``.
-
-    Returns ``(transfer, solves)`` where ``transfer[source][t]`` is the voltage
-    at ``t`` when injecting at ``source``; ``transfer`` is ``None`` when a
-    solve has no finite solution."""
-    targets = [node[t] for t in group]
-    transfer: dict[str, dict[str, float]] = {}
-    for solves, source in enumerate(group[1:], start=1):
-        row = factored.transfer(node[source], targets)
-        if row is None:
-            return None, solves
-        transfer[source] = dict(zip(group, row, strict=True))
-    return transfer, len(transfer)
-
-
-def _fill_component(
-    matrix: list[list[float | None]],
-    position: dict[str, int],
-    group: list[str],
-    transfer: dict[str, dict[str, float]],
-) -> None:
-    """Write ``R_{i,ref} = Z_ii`` and ``R_ij = Z_ii + Z_jj - 2 Z_ij`` for one
-    component's terminals into the symmetric ``matrix``."""
-    reference = group[0]
-    for k, a in enumerate(group[1:], start=1):
-        matrix[position[a]][position[reference]] = transfer[a][a]
-        matrix[position[reference]][position[a]] = transfer[a][a]
-        for b in group[k + 1 :]:
-            r = transfer[a][a] + transfer[b][b] - 2.0 * transfer[a][b]
-            matrix[position[a]][position[b]] = r
-            matrix[position[b]][position[a]] = r
 
 
 def effective_resistance(

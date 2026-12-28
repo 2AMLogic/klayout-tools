@@ -23,7 +23,13 @@ from typing import Any
 
 from ._engine_proc import run_in_group
 from ._paths import resolve_tool_binary
-from ._verilog_params import chparam_lines, equiv_source_lines, equiv_stub_lines
+from ._verilog_params import (
+    chparam_lines,
+    engine_liberty_target,
+    equiv_source_lines,
+    equiv_stub_lines,
+    yosys_filename,
+)
 from .equiv_errors import EquivError
 from .equiv_flatten import flatten_command
 
@@ -95,6 +101,14 @@ _SEQUENTIAL_CELL_GLOBS = (
 _SAT_SUCCESS_RE = re.compile(r"SAT proof finished - no model found: SUCCESS!")
 _SAT_FAIL_RE = re.compile(r"SAT proof finished - model found: FAIL!")
 _SAT_TIMEOUT_RE = re.compile(r"Interrupted SAT solver: TIMEOUT!")
+
+#: A plain ``sat`` model query's two verdicts, and the pass's banner that
+#: opens each invocation's section of a log.
+_SAT_MODEL_RE = re.compile(r"^SAT solving finished - model found:$", re.MULTILINE)
+_SAT_NO_MODEL_RE = re.compile(
+    r"^SAT solving finished - no model found\.$", re.MULTILINE
+)
+_SAT_PASS_RE = re.compile(r"^\d+\. Executing SAT pass.*$", re.MULTILINE)
 
 _SIGNAL_TABLE_HEADER_RE = re.compile(r"Signal Name.*Bin\s*$")
 
@@ -183,27 +197,7 @@ def _engine_liberty_path(path: str) -> str:
     read, because Yosys does not follow a liberty ``include_file(...)`` --
     which is exactly why Verilog inputs are not resolved too.
     """
-    resolved = os.path.realpath(path)
-    if resolved == path:
-        return path
-
-    # POSIX can return undecodable filename bytes as surrogate characters.
-    # Keep the link name when the UTF-8 script cannot represent its target.
-    try:
-        resolved.encode("utf-8")
-    except UnicodeEncodeError:
-        return path
-
-    # Preserve the supplied link if its target cannot be quoted safely.
-    # Yosys expands filename patterns and backslash escapes even in quotes,
-    # so resolving such a target could select a different library.
-    # Native Yosys can still follow the link, and sandbox failures get a hint.
-    if re.search(r'["\r\n*?\[\]\\]', resolved):
-        return path
-    # A link target may introduce Yosys token delimiters.
-    if re.search(r"[\s;#]", resolved):
-        return f'"{resolved}"'
-    return resolved
+    return yosys_filename(engine_liberty_target(path))
 
 
 def _side_read_lines(side: dict[str, Any]) -> list[str]:
@@ -256,17 +250,23 @@ def _side_prep_lines(
     port_map: dict[str, str],
     *,
     extra_opt: bool = False,
+    coalesce: bool = True,
 ) -> list[str]:
     """Elaborate one side, or load the already validated opaque-cut design.
 
     The sequential stages map memories and normalize combinational logic with
-    `opt -noff`, preserving registers for name-based correspondence. The
-    combinational engine keeps its narrower dead-code-only normalization.
+    `opt -noff`; the combinational engine keeps its narrower dead-code-only
+    normalization. `-noff` skips `opt_dff`, which can merge, retime or remove
+    registers and so undercut name-based correspondence. It does not keep
+    flip-flops untouched though (issue #11227): `opt_merge` still merges
+    flip-flops whose inputs are visibly identical, and `opt_clean` drops unused
+    ones. ``coalesce=False`` omits it, keeping every register as stored.
     """
     if side.get("opaque_cut"):
         if not extra_opt:
             raise EquivError("request.opaque_cut needs a prepared sequential proof")
-        lines = [f"read_rtlil {side['opaque_cut'].design}"]
+        cut = side["opaque_cut"]
+        lines = [f"read_rtlil {cut.design if coalesce else cut.stored}"]
     else:
         lines = _side_read_lines(side)
         # Module-qualified overrides defer elaboration until hierarchy (#9770).
@@ -284,7 +284,7 @@ def _side_prep_lines(
             flatten_command(side),
             "opt_clean",
         ]
-        if extra_opt:
+        if extra_opt and coalesce:
             lines.append("opt -noff")
         lines += _port_rename_lines(label, side["top"], port_map)
     lines.append(f"design -stash {label}_design")

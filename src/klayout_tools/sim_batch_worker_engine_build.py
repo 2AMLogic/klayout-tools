@@ -3,9 +3,10 @@
 out of :mod:`klayout_tools.sim_batch_features` (size ratchet). Also home to
 ``_compare_engine_builds``, the per-worker banner/digest comparison behind
 ``worker_environment.engine_build_comparison`` (#3095, #7959), moved here from
-:mod:`klayout_tools.sim_batch` for the same reason, and to
-``portable_batch_report``, the ``--portable-paths`` rewrite of a
-single-request report."""
+:mod:`klayout_tools.sim_batch` for the same reason, to ``apply_deck_engine_build``,
+the deck-list report's worker ``engine_build`` without a submitter probe
+(#11629), and to ``portable_batch_report``, the ``--portable-paths`` rewrite of
+a single-request report."""
 
 from __future__ import annotations
 
@@ -15,14 +16,20 @@ from typing import Any
 from ._digest import normalize_sha256
 
 
-def _worker_simulators(remote: Any) -> list[dict[str, Any] | None]:
-    """One entry per member of ``environment.remote``: its
-    ``worker_environment.simulator`` block when ``capture`` is ``"ok"``, else
-    ``None`` (one per member; ``[None]`` for a pre-#2834 runner or SSH)."""
+def _member_blocks(remote: Any) -> list[dict[str, Any] | None]:
+    """One ``environment.remote``-shaped block per member of ``remote``:
+    ``fleet[]`` when it carries one, else the one block itself."""
     if not isinstance(remote, dict):
         return [None]
     members = remote.get("fleet")
-    blocks = members if isinstance(members, list) and members else [remote]
+    if isinstance(members, list) and members:
+        return [member if isinstance(member, dict) else None for member in members]
+    return [remote]
+
+
+def _simulators(blocks: list[dict[str, Any] | None]) -> list[dict[str, Any] | None]:
+    """Each member's ``worker_environment.simulator`` block when its capture is
+    ``"ok"``, else ``None``."""
     simulators: list[dict[str, Any] | None] = []
     for block in blocks:
         worker = block.get("worker_environment") if isinstance(block, dict) else None
@@ -30,6 +37,27 @@ def _worker_simulators(remote: Any) -> list[dict[str, Any] | None]:
         ok = isinstance(worker, dict) and worker.get("capture") == "ok"
         simulators.append(simulator if ok and isinstance(simulator, dict) else None)
     return simulators
+
+
+def _worker_simulators(remote: Any) -> list[dict[str, Any] | None]:
+    """One entry per member of ``environment.remote``: its
+    ``worker_environment.simulator`` block when ``capture`` is ``"ok"``, else
+    ``None`` (one per member; ``[None]`` for a pre-#2834 runner or SSH)."""
+    return _simulators(_member_blocks(remote))
+
+
+def _deck_member_blocks(remote: Any) -> list[dict[str, Any] | None]:
+    """:func:`_member_blocks` for a collected deck-list report. A split run
+    keeps no run-level capture: each shard's own ``environment.remote`` sits
+    under ``remote`` on its ``remote.shards[]`` entry (issue #10200), so those
+    are the members -- one per shard, a shard whose outputs were not collected
+    being ``None``, which no digest or banner can agree with."""
+    shards = remote.get("shards") if isinstance(remote, dict) else None
+    if isinstance(shards, list) and shards:
+        return [
+            shard.get("remote") if isinstance(shard, dict) else None for shard in shards
+        ]
+    return _member_blocks(remote)
 
 
 def worker_ngspice_binary(remote: Any) -> str | None:
@@ -85,25 +113,11 @@ def _no_worker_banner(codes: list[str]) -> tuple[str, str]:
     return "absent", "the worker reported no --version banner"
 
 
-def apply_worker_engine_build(environment: dict[str, Any]) -> None:
-    """Issue #5566: make ``environment.engine_build`` describe the *worker* on
-    an off-host report, in place, keeping the submitter's probe verbatim under
-    ``client_engine_build`` -- the same relocation #3110 made for
-    ``ngspice_binary``, which left this field behind.
-
-    The banner is the one every member reported (:func:`_worker_banner`);
-    the digest is available when every member captured the same binary hash.
-    Older captures can still provide a banner. With no usable worker
-    banner it is ``None`` and ``probe``/``reason`` say why. Keyed on
-    ``engine_build``'s presence (a deck-list report gains nothing) and value
-    (``engine: "xyce"`` keeps a null build)."""
-    if "engine_build" not in environment:
-        return
-    client_build = environment["engine_build"]
-    environment["client_engine_build"] = client_build
-    if client_build is None:
-        return
-    simulators = _worker_simulators(environment.get("remote"))
+def _worker_engine_build(simulators: list[dict[str, Any] | None]) -> dict[str, Any]:
+    """``environment.engine_build`` describing the workers behind
+    ``simulators`` (:func:`_simulators`): the banner every member reported
+    (:func:`_worker_banner`), the digest when every member captured the same
+    valid one, and ``probe``/``reason`` saying why either is missing."""
     digests = {
         normalize_sha256(simulator.get("binary_sha256")) if simulator else None
         for simulator in simulators
@@ -115,12 +129,57 @@ def apply_worker_engine_build(environment: dict[str, Any]) -> None:
             "disagreement",
             "the sharded members reported different binary digests",
         )
-    environment["engine_build"] = {
+    return {
         "version_banner": banner,
         "binary_sha256": next(iter(digests)) if len(digests) == 1 else None,
         "probe": probe,
         "reason": reason,
     }
+
+
+def apply_worker_engine_build(environment: dict[str, Any]) -> None:
+    """Issue #5566: make ``environment.engine_build`` describe the *worker* on
+    an off-host report, in place, keeping the submitter's probe verbatim under
+    ``client_engine_build`` -- the same relocation #3110 made for
+    ``ngspice_binary``, which left this field behind.
+
+    The banner is the one every member reported (:func:`_worker_banner`);
+    the digest is available when every member captured the same binary hash.
+    Older captures can still provide a banner. With no usable worker
+    banner it is ``None`` and ``probe``/``reason`` say why. Keyed on
+    ``engine_build``'s presence and value: a report without one -- a deck
+    list, which probes no submitter binary -- gains the worker's build alone
+    and no ``client_engine_build`` (:func:`apply_deck_engine_build`, issue
+    #11629); ``engine: "xyce"`` keeps a null build."""
+    if "engine_build" not in environment:
+        apply_deck_engine_build(environment)
+        return
+    client_build = environment["engine_build"]
+    environment["client_engine_build"] = client_build
+    if client_build is None:
+        return
+    environment["engine_build"] = _worker_engine_build(
+        _worker_simulators(environment.get("remote"))
+    )
+
+
+def apply_deck_engine_build(environment: dict[str, Any]) -> None:
+    """Issue #11629: an off-host report with no submitter probe -- a deck-list
+    report -- gets the ``engine_build`` a corner report carries, read from the
+    worker capture alone. Nothing is relocated and nothing is compared: no
+    ``client_engine_build`` and no ``engine_build_comparison``. Reached
+    through :func:`apply_worker_engine_build`, so a ``local`` deck report,
+    which never is, still carries no ``engine_build``.
+
+    One job reads its own ``environment.remote``; a split run reads every
+    shard's (:func:`_deck_member_blocks`), so the run-level ``version_banner``
+    and ``binary_sha256`` appear only when every shard reports the same ones
+    and each shard's own stay beside it under ``remote.shards[].remote``.
+    A missing, legacy or failed capture leaves the field ``null`` with
+    ``probe``/``reason`` saying which -- never a client value."""
+    environment["engine_build"] = _worker_engine_build(
+        _simulators(_deck_member_blocks(environment.get("remote")))
+    )
 
 
 def _digest_comparison(

@@ -35,7 +35,7 @@ import pytest
 from klayout_tools import equiv_fsm_reset, equiv_seq_stage1, equiv_sequential
 from klayout_tools._provenance import combined_content_hash, content_hash_bytes
 from klayout_tools.equiv import EquivError
-from klayout_tools.equiv_aux import _equiv_aux_hash
+from klayout_tools.equiv_aux import ProofInputs, _equiv_aux_hash
 from klayout_tools.equiv_fsm_encoding import (
     load_fsm_encoding,
     parse_fsm_encoding,
@@ -302,8 +302,10 @@ def test_cut_point_refinement_never_drops_a_mapped_register(tmp_path):
 
 
 def _context(tmp_path: Path, **extra) -> equiv_seq_stage1._SequentialReportContext:
-    side = _side([str(tmp_path / "g.v")])
+    side = _side([_write(tmp_path / "g.v", _COUNTER_RTL)])
+    encoding = extra.get("fsm_encoding")
     return equiv_seq_stage1._SequentialReportContext(
+        inputs=ProofInputs.capture(side, side, encoding.digest if encoding else None),
         engine="yosys-sequential",
         engine_version=None,
         yosys_binary=None,
@@ -408,19 +410,27 @@ def test_reset_check_classification():
         verdict = "no model found: SUCCESS" if holds else "model found: FAIL"
         return f"5. Executing SAT pass\nSAT proof finished - {verdict}!\n"
 
+    #: The two queries of a start that exists and is defined for every
+    #: initial state: a model, then none.
+    defined = query(True) + query(False)
     classify = equiv_fsm_reset._classify
-    faithful, held = proof(True), query(True) + proof(True)
+    faithful, held = proof(True), defined + proof(True)
     assert classify(faithful + held, "reset") == ("proven", None)
     assert classify(proof(False) + held, "reset")[0] == "unfaithful"
-    vacuous = classify(faithful + query(False) + proof(True), "reset")
-    assert vacuous[0] == "inconclusive" and "reset nets" in vacuous[1]
-    status, reason = classify(faithful + query(True) + proof(False), "reset")
+    vacuous = classify(faithful + query(False) + query(False) + proof(True), "reset")
+    assert vacuous[0] == "inconclusive" and "reset's hold" in vacuous[1]
+    # A start exists but one leaves a mapped register undefined: the proof
+    # would hold on `x === x` for that initial state.
+    unforced = classify(faithful + query(True) + query(True) + proof(True), "reset")
+    assert unforced[0] == "inconclusive" and "does not drive it" in unforced[1]
+    status, reason = classify(faithful + defined + proof(False), "reset")
     assert status == "failed"
     assert reason.startswith("after reset the re-encoded state registers do not decode")
-    status, reason = classify(faithful + query(True) + proof(False), "initial")
+    status, reason = classify(faithful + defined + proof(False), "initial")
     assert status == "failed" and reason.startswith("from the declared initial values")
     timeout = "5. Executing SAT pass\nInterrupted SAT solver: TIMEOUT!\n"
     assert classify(timeout + held, "reset")[0] == "inconclusive"
+    assert classify(faithful + defined + timeout, "reset")[0] == "inconclusive"
     assert classify(faithful + query(True) + timeout, "reset")[0] == "inconclusive"
     assert classify("nothing", "reset")[0] == "inconclusive"
     assert classify(faithful, "reset")[0] == "inconclusive"

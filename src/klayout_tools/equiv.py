@@ -42,7 +42,10 @@ Invariants that live only in code, and must be preserved:
 - ``request.fsm_encoding`` (issue #10176): see ``equiv_fsm_reset``.
 - Stage 2 uses ``-set-init-zero`` to avoid false positives from an
   unconstrained initial register state, and a bounded search that finds
-  nothing is ``"inconclusive"``, never ``"equivalent"``.
+  nothing is ``"inconclusive"``, never ``"equivalent"``. A request that
+  names a reset (``request.reset``, issue #11563) starts that search from
+  the reset's state instead, never by forcing a register: see
+  ``equiv_reset_start``.
 - ``--resume`` skips stage 1 only for a fully corroborated stage record
   (see ``equiv_stage.load_committed_stage1``); a discarded record emits a
   ``resume_stage_record_discarded`` warning. An envelope is never partial.
@@ -51,7 +54,8 @@ Invariants that live only in code, and must be preserved:
   under ``.klt/equiv/``, including runs under a delegated PEX lock.
 
 Yosys execution lives in ``equiv_yosys``; report and verification helpers
-live in ``equiv_report``. Names used by callers are re-exported here.
+live in ``equiv_report``, with proof coverage in ``equiv_coverage`` and
+the rerun comparison in ``equiv_rerun``. Names used by callers are re-exported here.
 """
 
 from __future__ import annotations
@@ -67,7 +71,10 @@ from ._paths import load_request_json, validate_request_shape
 from ._provenance import yosys_version
 from ._yosys_error_messages import yosys_error_message
 from .equiv_artifacts import artifact_workspace
-from .equiv_aux import _equiv_aux_hash  # noqa: F401 -- re-exported: test hook
+from .equiv_aux import (
+    ProofInputs,
+    _equiv_aux_hash,  # noqa: F401 -- re-exported: test hook
+)
 from .equiv_elaboration import _validate_port_map
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import resolve_fsm_encoding
@@ -82,17 +89,20 @@ from .equiv_replay import (  # noqa: F401 -- sim-backend constants stay public h
     resolve_sim_backend,
 )
 from .equiv_report import (  # noqa: F401 -- re-exported: public + test/canonicalizer hooks
-    _EQUIV_RERUN_EXCLUDE_PATHS,
-    RERUN_BOOKKEEPING_KEYS,
     SCHEMA_VERSION,
     _build_report,
     _build_resume_block,
-    _canonicalize_equiv_report_for_rerun_diff,
     _equiv_input_hash,
     _resolve_side,
     check_equiv_report_with,
     rerun_equiv_report_with,
 )
+from .equiv_rerun import (  # noqa: F401 -- re-exported: the --rerun view (#11252)
+    _EQUIV_RERUN_EXCLUDE_PATHS,
+    RERUN_BOOKKEEPING_KEYS,
+    _canonicalize_equiv_report_for_rerun_diff,
+)
+from .equiv_reset_start import resolve_reset
 from .equiv_yosys import (  # noqa: F401 -- re-exported: test-accessed helpers
     _build_counterexample,
     _classify_sat_result,
@@ -256,13 +266,15 @@ def run_equiv(
     # The checks above run in this fixed order on purpose (engine, then the
     # yosys binary, then sim backend, then timeout, then the sides -- with
     # the top-level `pdk` selector resolved first, issue #10194 -- then
-    # `port_map`): it decides which error a request with several problems
-    # reports, so it must not be reshuffled by a tidy-up.
+    # `port_map`, `fsm_encoding` and `reset`): it decides which error a
+    # request with several problems reports, so it must not be reshuffled by
+    # a tidy-up.
     gold, gate, pdk_liberty = _resolve_request_sides(
         request_doc, request_dir, _resolve_side
     )
     port_map = _validate_port_map(request_doc)
     fsm_encoding = resolve_fsm_encoding(request_doc, request_dir, engine)
+    reset = resolve_reset(request_doc, engine)
 
     with artifact_workspace(request_dir, engine) as workspace:
         plan_elapsed, revision = plan_opaque_cut(
@@ -298,6 +310,7 @@ def run_equiv(
                 request_doc=request_doc,
                 request_dir=request_dir,
                 fsm_encoding=fsm_encoding,
+                reset=reset,
             )
         else:
             report = _run_combinational(
@@ -348,16 +361,18 @@ def _run_combinational(
     log_path = os.path.join(output_dir, "equiv.log")
 
     int_timeout = max(1, round(effective_timeout_s))
+    inputs = ProofInputs.capture(gold, gate, scratch_dir=output_dir)
     _write_script(
         script_path=script_path,
-        gold=gold,
-        gate=gate,
+        gold=inputs.gold,
+        gate=inputs.gate,
         port_map=port_map or {},
         netlist_path=netlist_path,
         sat_timeout_s=int_timeout,
     )
 
-    run = _run_yosys_subprocess(script_path, effective_timeout_s, yosys_binary)
+    run_yosys = inputs.snapshot.runner(_run_yosys_subprocess)
+    run = run_yosys(script_path, effective_timeout_s, yosys_binary)
     _write_yosys_log(log_path, run)
 
     # Issue #2423: re-derive `engine_version` from the *same* binary that was
@@ -417,6 +432,7 @@ def _run_combinational(
                 status = "inconclusive"
 
     return _build_report(
+        input_hashes=inputs.verified_hashes(),
         resume=resume_block,
         engine=engine,
         engine_version=engine_version,

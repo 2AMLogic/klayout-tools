@@ -76,7 +76,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import math
 import os
 import re
 import signal
@@ -127,6 +126,7 @@ from . import (
     sim_op_args,
     sim_outdir,
     sim_passes,
+    sim_pdk_option_check,
     sim_plot,
     sim_portable,
     sim_probit_sigma,
@@ -207,6 +207,7 @@ from .sim_alter_scan import (
 )
 from .sim_alter_scan import resolve_netlist_include as resolve_netlist_include
 from .sim_attach import apply_attach as _apply_attach
+from .sim_attach import select_decks as _select_attach_decks
 from .sim_batch import (
     _run_batch,
     _run_batch_fleet,
@@ -227,7 +228,7 @@ from .sim_batch_knobs import dry_run_batch_fields
 from .sim_batch_netlist import BatchNetlist
 from .sim_batch_netlist import capture_digests as _capture_netlist_digests
 from .sim_batch_plan import dry_run_job_ceiling, plan_explicit_batch_fleet
-from .sim_batch_resume import _is_unrun_batch_corner, _record_batch_checkpoint
+from .sim_batch_resume import _record_batch_checkpoint, _split_unrun
 from .sim_batch_submit_record import check_submit_token
 from .sim_cause import _NGSPICE_FATAL_CODES
 from .sim_checkpoint import (  # noqa: F401 -- keep runner checkpoint imports working
@@ -522,6 +523,15 @@ from .sim_supply_targets import (
     _validate_supply_override_targets,
 )
 from .sim_supply_waveform import scale_supply_waveforms
+
+# Issue #10314: the report-level timeout hints moved to their own module
+# (sim.py's size-ratchet pay-down); re-exported so `sim.<name>` keeps working.
+from .sim_timeout_report import (
+    ALL_UNITS_AT_TIMEOUT_CODE as ALL_UNITS_AT_TIMEOUT_CODE,
+)
+from .sim_timeout_report import _attach_timeout_budget_hint
+from .sim_timeout_report import _job_timeout_diagnostic as _job_timeout_diagnostic
+from .sim_timeout_report import _timeout_budget_hint as _timeout_budget_hint
 from .sim_validate import ON_UNREACHED_VALUES as ON_UNREACHED_VALUES
 from .sim_validate import _expr_measurements as _expr_measurements
 from .sim_validate import _validate_fail_on_diagnostic as _validate_fail_on_diagnostic
@@ -646,6 +656,8 @@ DIAGNOSTIC_CODES: frozenset[str] = frozenset(
         # Report-level (`diagnostics[]`, #9463): near-miss supply_v key over
         # unresolved include closure; a warning, emitted in `--dry-run` too.
         SUPPLY_V_NEAR_MISS_CODE,
+        # Pre-flight (issue #10314): selecting it fails the request outright.
+        sim_pdk_option_check.MODEL_OPTION_EXCLUDED_CODE,
     }
 )
 
@@ -1304,6 +1316,7 @@ def run_sim(
     require_pdk_match: bool | None = None,
     submit_only: bool = False,
     attach_job_id: str | None = None,
+    attach_decks: list[str] | None = None,
     capacity_wait_s: float | None = None,
     capacity_retries: int | None = None,
     command_approvals: str | None = None,
@@ -1390,8 +1403,8 @@ def run_sim(
     - ``submit_only`` (``--submit-only``) / ``attach_job_id`` (``--attach``) apply
       only to ``batch``. Submit-only returns ``status: "submitted"`` without
       polling or collecting. Pass the receipt's ``job_id`` to ``attach_job_id``,
-      or its ``manifest_path`` for sharded corners or split decks (#9978);
-      the latter returns per-shard job IDs and attaches a combined report.
+      or its ``manifest_path`` to collect a sharded report. Use ``attach_decks``
+      to name the submitted decks when a single job ran a subset.
       For a single deck job, ``job_ceiling`` assesses the serial worst case
       of the decks' ``timeout_s`` or stated ``batch.job_timeout_s``, the same
       bound as ``environment.remote.job_ceiling`` in a blocking report.
@@ -1429,25 +1442,19 @@ def run_sim(
     ones that error. The CLI derives its exit codes from the aggregate
     ``status`` (the guide's "Exit codes").
 
-    **Output-directory ownership (issue #2770).** Corner runs lock
-    ``artifacts_dir`` when keeping artifacts, resuming, plotting or using
-    an off-host backend. They also lock ``plot_dir`` when set. Dry runs
-    take no lock. Command-list runs lock their outdir. Deck-list runs lock
-    theirs except for dry runs. A competing run that uses
-    :func:`klayout_tools.output_lock.hold_output_dir` raises
-    :class:`~klayout_tools.output_lock.OutputDirLockedError`; new work refused
-    on the default ``artifacts_dir``, which every request in its directory
-    shares, is offered a distinct ``-o`` as the remedy (issue #11323,
-    :mod:`~klayout_tools.sim_outdir`). A nested run
-    inherits its ancestor's lock. The internal ``_ownership`` exit stack
-    releases locks acquired by this run when it ends.
-    See the guide's "Output-directory ownership".
+    The internal ``_ownership`` stack releases this run's output locks on exit.
+    A nested run inherits its ancestor's lock. Competing runs raise
+    :class:`~klayout_tools.output_lock.OutputDirLockedError`; new work on the
+    default root is offered a distinct ``-o`` (#11323). See the guide's
+    "Output-directory ownership" for which requests lock their outputs.
     """
     assert _ownership is not None  # supplied by `owns_run`
     check_submit_token(submit_token, submit_only=submit_only, dry_run=dry_run)
     request = sim_batch_pdk.apply_request_gate(
         load_request(request_path), require_pdk_match
     )
+    if attach_decks is not None:
+        request = _select_attach_decks(request, attach_job_id, attach_decks)
     # Deck dispatch resolves its output root separately so it also has the
     # original -o spelling the CLI uses for the implicit attach report.
     absolute_artifacts_dir = (
@@ -1676,7 +1683,9 @@ def _dispatch_deck_request(
             "list across its own worker pool (options.max_workers)"
         )
     if resume is None:
-        resume = bool((request.get("options") or {}).get("resume", False))
+        resume = attach_job_id is None and bool(
+            sim_errors.request_options(request).get("resume")
+        )
     sim_decks_resume.refuse(request, resume, resolved_backend)
     _refuse_corner_only_deck_flags(
         budget_s, plot_dir, fail_fast_probe, fail_on_diagnostic
@@ -1792,7 +1801,7 @@ class _ResolvedSimRequest:
     stimulus_signals: Any
     stimulus_by_corner: Any
     sweep_started: Any
-    supply_warnings: Any
+    report_warnings: Any
     threads_per_worker: Any
     timeout_s: Any
     want_waveforms: Any
@@ -2333,9 +2342,9 @@ def _prepare_sim_request(
     # supply override targets a source with an explicit transient waveform.
     # Issue #9463: a near-miss key over an unresolved include closure is
     # accepted and reported at the report level instead.
-    supply_warnings = _validate_supply_override_targets(netlist_path, corner_points)
+    report_warnings = _validate_supply_override_targets(netlist_path, corner_points)
     # Issue #9655: the static `gauss`/`agauss` check rides the same report-level list.
-    supply_warnings += sim_mc_frozen_stat.warnings_for(
+    report_warnings += sim_mc_frozen_stat.warnings_for(
         request, request_dir, corner_points, provenance_pdk, repo_root
     )
     # Issue #3035: the same for a `corners.params` name no `.param` declares.
@@ -2416,6 +2425,16 @@ def _prepare_sim_request(
         # are plain netlist/control-block mutations (see this module's
         # docstring and the spike's "Native PVT sweeping" survey row).
         models_lib = resolve_models_lib(resolution_models, request_dir)
+
+    # Issue #10314: a model the resolved variant's LVS options exclude is a
+    # report warning -- or, if the request selected that code, fails right here.
+    report_warnings += sim_pdk_option_check.preflight(
+        dispatch_netlist_path if netlist_overrides_report else netlist_path,
+        provenance_pdk,
+        fail_on_diagnostic_codes,
+        corner_points,
+        models_lib,
+    )
 
     # Resumability (issue #473): only active when the caller opts in. The
     # `local`/`local-parallel` backends (including any `hosts > 1` shard
@@ -2523,7 +2542,7 @@ def _prepare_sim_request(
         stimulus_signals=stimulus_signals,
         stimulus_by_corner=stimulus_by_corner,
         sweep_started=sweep_started,
-        supply_warnings=supply_warnings,
+        report_warnings=report_warnings,
         threads_per_worker=threads_per_worker,
         timeout_s=timeout_s,
         want_waveforms=want_waveforms,
@@ -2655,7 +2674,7 @@ def _run_sim_corners(
     stimulus_signals = resolved.stimulus_signals
     stimulus_by_corner = resolved.stimulus_by_corner
     sweep_started = resolved.sweep_started
-    supply_warnings = resolved.supply_warnings
+    report_warnings = resolved.report_warnings
     threads_per_worker = resolved.threads_per_worker
     timeout_s = resolved.timeout_s
     want_waveforms = resolved.want_waveforms
@@ -2965,7 +2984,7 @@ def _run_sim_corners(
             bin_range_diagnostic=bin_diagnostic,
             save_diagnostic=save_diagnostic,
             published_runner=published_runner or None,
-            supply_warnings=supply_warnings,
+            report_warnings=report_warnings,
             engine=engine,
             backend=backend,
             hosts=hosts,
@@ -3129,30 +3148,20 @@ def _run_sim_corners(
         else loaded_engine_version
     )
 
-    budget_exceeded = any(
-        diag["code"] == "budget_exceeded"
-        for corner in corners
-        for diag in corner["diagnostics"]
+    # Issue #3367: a corner that never ran -- one the batch backend reported
+    # as unrun (`_UNRUN_BATCH_CODES`) -- is outstanding, so a checkpoint
+    # holding the rest must outlive this run. So is one the worker skipped
+    # (`budget_exceeded`, `orphaned`, `timeout_budget_unreachable`), whichever
+    # of the three reported it (issue #10998). `corners_skipped` (the reported
+    # `environment.budget.corners_skipped`) keeps its narrower scope: budget
+    # and orphan skips only, never a fail-fast-probe abort.
+    corners_lost, worker_skips = _split_unrun(corners)
+    budget_exceeded = "budget_exceeded" in worker_skips
+    orphaned = "orphaned" in worker_skips
+    corners_skipped = worker_skips.count("budget_exceeded") + worker_skips.count(
+        "orphaned"
     )
-    orphaned = any(
-        diag["code"] == "orphaned"
-        for corner in corners
-        for diag in corner["diagnostics"]
-    )
-    corners_skipped = sum(
-        1
-        for corner in corners
-        if any(
-            diag["code"] in ("budget_exceeded", "orphaned")
-            for diag in corner["diagnostics"]
-        )
-    )
-    # Issue #3367: a corner that never ran on `batch` (`_UNRUN_BATCH_CODES`)
-    # is outstanding too, so a checkpoint holding the rest must outlive this
-    # run. Kept out of `corners_skipped` (the reported
-    # `environment.budget.corners_skipped`) to leave its meaning unchanged.
-    corners_lost = sum(1 for corner in corners if _is_unrun_batch_corner(corner))
-    outstanding = corners_skipped + corners_lost
+    outstanding = corners_lost + len(worker_skips)
     # On the final subset, keep the previous checkpoint and the last job's receipt
     # until the completion record is durable, so a retry can collect that job.
     _record_batch_checkpoint(
@@ -3363,6 +3372,7 @@ def _run_sim_corners(
             remote_environment,
             request=request,
             corners_lost=corners_lost,
+            worker_skips=worker_skips,
             artifacts_dir=artifacts_dir,
             checkpoint_path=checkpoint_path if checkpoint_retained else None,
         )
@@ -3465,7 +3475,7 @@ def _run_sim_corners(
         bin_diagnostic,
         save_diagnostic,
         gate_level_caveat(request, netlist_path, engine, repo_root),
-        *supply_warnings,
+        *report_warnings,
         sim_batch_reuse.diagnostic(reuse),
     )
     if top_diags := [d for d in diag_candidates if d]:
@@ -3503,112 +3513,6 @@ def _run_sim_corners(
 # --------------------------------------------------------------------------- #
 
 
-#: Fraction of ``options.timeout_s`` at which a unit's runtime is reported as
-#: a near-miss budget (issue #2894).
-_TIMEOUT_HINT_FRACTION = 0.8
-
-
-def _timeout_budget_hint(
-    corners: list[dict[str, Any]], timeout_s: float
-) -> dict[str, Any] | None:
-    """Report-level hint that a failure is a per-unit time budget, not a
-    netlist problem (issue #2894): present when any unit carries a
-    ``timeout`` diagnostic or ran for >= 80% of ``options.timeout_s``."""
-    runtimes = [
-        float(c["runtime_s"])
-        for c in corners
-        if isinstance(c.get("runtime_s"), (int, float))
-    ]
-    timed_out = [
-        c.get("corner_id")
-        for c in corners
-        if any(d.get("code") == "timeout" for d in c.get("diagnostics") or [])
-    ]
-    max_runtime = max(runtimes, default=0.0)
-    if not timed_out and not (
-        timeout_s > 0 and max_runtime >= _TIMEOUT_HINT_FRACTION * timeout_s
-    ):
-        return None
-    suggested = math.ceil(max(max_runtime, timeout_s) * 2 / 60) * 60
-    return {
-        "max_unit_runtime_s": round(max_runtime, 3),
-        "timeout_s": timeout_s,
-        "suggested_timeout_s": suggested,
-        "units_timed_out": len(timed_out),
-        "message": (
-            f"The longest unit ran {max_runtime:g}s against "
-            f"options.timeout_s={timeout_s:g}s"
-            + (f"; {len(timed_out)} unit(s) timed out" if timed_out else "")
-            + ". This is a per-unit time budget, not a netlist problem: "
-            f"raise options.timeout_s (for example to {suggested}s) and re-run."
-        ),
-    }
-
-
-#: Code of the report-level diagnostic :func:`_job_timeout_diagnostic` emits
-#: (issue #2970); listed in the vocabulary above, but it never appears on a
-#: corner, so selecting it in ``options.fail_on_diagnostic`` has no effect.
-ALL_UNITS_AT_TIMEOUT_CODE = "all_units_at_timeout"
-
-#: Relative tolerance for "this unit's ``runtime_s`` equals the timeout".
-_AT_TIMEOUT_TOLERANCE = 0.02
-
-
-def _job_timeout_diagnostic(
-    corners: list[dict[str, Any]], timeout_s: float
-) -> dict[str, Any] | None:
-    """One job-level diagnostic when *every* unit hit the time budget
-    (issue #2970): each unit carries a ``timeout``/``batch_job_timeout``
-    diagnostic, or ran for exactly ``options.timeout_s``. N identical
-    per-unit timeouts plus M "produced no value" measurement errors read
-    like N independent failures; this says they are one cause. Needs >= 2
-    units (a lone timeout is already unambiguous)."""
-
-    def _at_timeout(corner: dict[str, Any]) -> bool:
-        codes = {d.get("code") for d in corner.get("diagnostics") or []}
-        if codes & {"timeout", "batch_job_timeout"}:
-            return True
-        runtime = corner.get("runtime_s")
-        return (
-            isinstance(runtime, (int, float))
-            and timeout_s > 0
-            and abs(runtime - timeout_s) <= _AT_TIMEOUT_TOLERANCE * timeout_s
-        )
-
-    if len(corners) < 2 or not all(_at_timeout(c) for c in corners):
-        return None
-    return {
-        "code": ALL_UNITS_AT_TIMEOUT_CODE,
-        "severity": "error",
-        "units": len(corners),
-        "timeout_s": timeout_s,
-        "message": (
-            f"All {len(corners)} units hit the time budget "
-            f"(options.timeout_s={timeout_s:g}s). The per-unit runtime_s is "
-            "the timeout, not a measured cost, and the job's elapsed time is "
-            "far below units x timeout. Concurrent workers oversubscribing "
-            "the host's cores is a common cause: check "
-            "environment.threads_per_worker, or set "
-            "options.threads_per_worker=1 and split the request."
-        ),
-    }
-
-
-def _attach_timeout_budget_hint(
-    environment: dict[str, Any], corners: list[dict[str, Any]], timeout_s: float
-) -> None:
-    """Add ``environment["timeout_budget_hint"]`` when
-    :func:`_timeout_budget_hint` reports one (issue #2894). Additive/optional:
-    absent unless a unit timed out or came within 80% of ``options.timeout_s``.
-    Kept out of ``_run_sim_corners`` to hold its C901 complexity ratchet."""
-    hint = _timeout_budget_hint(corners, timeout_s)
-    if hint is not None:
-        environment["timeout_budget_hint"] = hint
-    job_diagnostic = _job_timeout_diagnostic(corners, timeout_s)
-    if job_diagnostic is not None:
-        environment["job_diagnostic"] = job_diagnostic
-
-
 #: Top-level request keys ``klt sim`` reads (or documents). A dry run
 #: reports anything else as a warning (issue #3064) -- never an error, so no
 #: existing request starts failing.
@@ -3641,7 +3545,7 @@ def _build_dry_run_report(
     bin_range_diagnostic: dict[str, Any] | None = None,
     save_diagnostic: dict[str, Any] | None = None,
     published_runner: dict[str, Any] | None = None,
-    supply_warnings: Sequence[dict[str, Any]] = (),
+    report_warnings: Sequence[dict[str, Any]] = (),
     instance_refusal: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The ``klt sim --dry-run`` response (issue #3064): the request as
@@ -3651,11 +3555,12 @@ def _build_dry_run_report(
     dispatches, so the per-sample seeds are exactly the ones a real run uses.
     ``job_ceiling`` (issue #5674) is the submit path's own whole-job-ceiling
     assessment, emitted additively under the ``environment.remote.job_ceiling``
-    name and shape; ``None`` leaves the field out. ``supply_warnings`` are the
-    report-level ``supply_v_near_miss`` advisories (issue #9463), emitted
-    here exactly as the real run emits them. ``instance_refusal`` (issue
-    #11404) is the ``monte_carlo_instances_offhost`` entry: the dry run gated
-    a request a real run on the resolved backend refuses.
+    name and shape; ``None`` leaves the field out. ``report_warnings`` are the
+    report-level advisories the real report also carries (the #9463
+    ``supply_v_near_miss`` and #10314 ``model_option_excluded`` records).
+    ``instance_refusal`` (issue #11404) is the
+    ``monte_carlo_instances_offhost`` entry: the dry run gated a request a
+    real run on the resolved backend refuses.
     """
     batch_fields: dict[str, Any] = {}
     if backend == "batch":
@@ -3706,7 +3611,7 @@ def _build_dry_run_report(
         save_diagnostic,
         gate_diag,
         instance_refusal,
-        *supply_warnings,
+        *report_warnings,
     )
     if dry_diags := [d for d in diags if d]:
         report["diagnostics"] = dry_diags

@@ -120,7 +120,9 @@ two disagree, this document (and the code) win.
   stage that holds the interpreter lock until it returns says so on its
   `started` line (issue #8469), and the `--abstract-cells` wiring stage
   carries `-- done/total instances` on its heartbeat and `finished` line
-  (issue #10075); `--no-progress` writes nothing. Unset (the
+  (issue #10075), and while `--resistance-graph` is on a net the heartbeat
+  ends with that net's name and terminal count, plus its node count once the
+  graph is built (issue #11175); `--no-progress` writes nothing. Unset (the
   default) is heartbeat-only and only when stderr is not a TTY, so a short run
   leaves stderr empty (the error envelope lives there) while an agent or CI
   log still shows life on a long one. stdout is never touched. See "Progress
@@ -509,6 +511,7 @@ Every field name is the flag's own `dest`, so the mapping is one-for-one:
 | `resistance_graph` | bool | `--resistance-graph` (issue #2982) |
 | `resistance_graph_r_cut` | number | `--resistance-graph-r-cut` (issue #2983); finite, `>= 0`, requires `resistance_graph` |
 | `resistance_graph_max_terminals` / `resistance_graph_max_cells` / `resistance_graph_max_nodes` / `resistance_graph_max_edges` | integer | `--resistance-graph-max-terminals` / `--resistance-graph-max-cells` / `--resistance-graph-max-nodes` / `--resistance-graph-max-edges` (issue #6964): positive, requires `resistance_graph`; a non-integer, including `2.5` or `true`, is rejected |
+| `resistance_graph_max_net_seconds` | number | `--resistance-graph-max-net-seconds` (issue #11175): positive and finite, fractions allowed, requires `resistance_graph` |
 | `resistance_ports` | array\<object\|string\> | repeatable `--resistance-port` (issue #10675): each entry is `{"name", "net", "layer", "box" or "edge"}` or the flag's own spec string; requires `resistance_graph`. See "Declared measurement ports" |
 | `distributed_rc` | bool | `--distributed-rc` |
 | `substrate_tie_ohms` | number | `--substrate-tie-ohms` (issue #3089) |
@@ -1020,11 +1023,16 @@ The following passes use a single circuit in top coordinates.
   Label-position reporting and device instance-path attribution also walk the
   final top circuit.
 
-A production mode needs to preserve per-instance net identity and geometry
-through these passes and verify matching and mismatching LVS verdicts on
-routed layouts. [Implementation follow-up](https://github.com/2AMLogic/klayout-tools/issues/11418).
-The existing `--hierarchical-cells` option reconstructs hierarchy for output
-after flat extraction.
+The production mode is `klt lvs`'s `layout.hierarchical` opt-in (issue
+#11418, see `docs/cli/lvs.md` "Hierarchical inline extraction"): it derives
+the sky130 layers hierarchically, reconciles every label to its own
+occurrence and flattens, so the post-processing sees the flat circuit. Its
+progress timer reports `region_preparation`, `l2n_extract_netlist`,
+`occurrence_resolution` and `netlist_postprocess` in each mode, so the native
+saving above can be read against the post-processing it pays for
+(`tests/test_lvs_hierarchical.py::test_stage_timings_recorded_in_each_mode`).
+The existing `--hierarchical-cells` option is unchanged: it reconstructs
+hierarchy for output after flat extraction, and is not the opt-in.
 
 ### Deck modules (issue #11060)
 
@@ -1934,7 +1942,8 @@ every occurrence of that type):
    master never vouches for another one. Neither step probes a LEF pin
    whose every `PORT` box is on a substrate layer (`pwell`/`psub`/`subs`);
    a pin that also declares a routing box is probed as usual, its substrate
-   boxes included: see "Substrate-layer LEF pins" below.
+   boxes included, though only its routing boxes decide its net: see
+   "Substrate-layer LEF pins" below.
 
    Passing `--pdk` matters for a **hard macro** here. Its ports sit on an
    upper metal, while a routed parent's power grid runs on a lower one
@@ -2011,16 +2020,32 @@ wrong operation for these pins: a probe lands on whatever conductor crosses
 the box centre inside the cell — the fill cell's own ground rail, the diode's
 own `DIODE` pad — which leaves one pin name on several nets and fails `klt
 lvs` `power_connectivity` with `power.inconsistent_pin_net` on that pin. A
-label of the cell's own that names the pin wins over the LEF as above, and a
-pin that also declares a routing box is an ordinary probed pin. No new flag or
-JSON field: `abstracted_cells[].pin_count` is unchanged, and a pin that used
-to reach a rail or a signal now reaches `vsubs`. The global-net-only warning
-above is not emitted for a cell that carries such a pin.
+label of the cell's own that names the pin wins over the LEF as above. No new
+flag or JSON field: `abstracted_cells[].pin_count` is unchanged, and a pin
+that used to reach a rail or a signal now reaches `vsubs`. The global-net-only
+warning above is not emitted for a cell that carries such a pin.
+
+**Mixed substrate pins (issue #11003).** A pin that declares a routing box
+beside its substrate box — sky130 `tap_1`'s `VNB`, on `pwell` and `li1` — is
+still probed, because the routing box is the cell's tap strap and a routed
+parent may wire it to a real net. Only the routing boxes decide the pin's
+net: the substrate box is probed too, but only as a non-landing candidate
+for the pad-join check above, never as the pin's net. When the routing
+box reaches nothing routed — no conductor at all, or a net with no name, no
+device terminal and no other pin, which is what an unwired tap's own strap
+is — the pin is bound to `vsubs` for that instance instead. Before, each such
+instance took an isolated net of its own, so a block with two or more
+unwired taps kept a `power.inconsistent_pin_net` finding on `VNB` after the
+binding above. The decision is per instance: of one cell type, an instance
+whose strap is wired keeps that net while an unwired one is bound. A bound
+instance's strap then joins no net in the emitted netlist and is reported
+in `dead_metal[]` like any other in-cell wiring that carries no pin.
 
 **Isolated substrate global (issue #5632).** If the extracted netlist connects
-the substrate global only to substrate-layer LEF pins, `warnings[]` identifies
-the net and counts the affected instances and cell types. This can happen
-when a physical tap is abstracted and its LEF has only rail pins. The same
+the substrate global only to bound substrate-role pins, `warnings[]` identifies
+the net and counts the bound pins, instances and cell types — per instance, so
+a mixed pin's wired instances are left out (#11003). This can happen when a
+physical tap is abstracted and its LEF has only rail pins. The same
 warning can arise on a layout with no tap. If you have verified the physical
 tie, disclose it for comparison with `hints.layout_short_nets`
 (`{"nets": [["vsubs", "VGND"]]}`, see `docs/cli/lvs.md`). To represent a tie
@@ -10601,9 +10626,40 @@ without the flag — output is byte-identical to a run that never had it):
 | `terminals` | Terminal names, sorted. `via@x,y` is a contact/via where current leaves the modelled conductor (µm, centre of the cut); `device@x,y` is a device card terminal's port -- a device-body cut edge (a fragment edge strictly inside the role's drawn layer), a MOS face on a deck with diffusion contacts, or, on a net admitted by contact grouping, the group of one-sided contacts one card terminal owns (issue #10135), named after the group's first contact. `plate@x,y` is a MiM capacitor plate's attachment to a modelled conductor (issue #10577), named after the centre of its first rectangle: a bottom plate attaches over its device's plate overlap on the declared `bottom_plate` metal, a top plate where the `top_plate_via` cuts on its own plate land on `top_plate_via_metal`. `pin:<name>@x,y` is a promoted pin at its drawn anchor. `[]` when `unsupported`. |
 | `pair_resistance_ohm` | `T x T` symmetric effective resistance between terminals, ohms, `0.0` diagonal, `null` for two terminals in different connected components (with `terminals_disconnected`). `[]` unless `ok`. |
 | `legacy_resistance_ohm` | The unchanged series-sum `resistance_ohm` of the same net, as a cross-check. |
+| `pair_sheet_resistance_ohm` / `pair_cut_resistance_ohm` | Issue #11573 (additive): the two parts of every `pair_resistance_ohm` entry, same `T x T` shape and `null` placement. A pair resistance is the power a unit current dissipates, so it splits exactly along the graph's edges by the solved current distribution: `in_plane` edges (conductor sheet resistance, port and landing attachments included) give the sheet part, `via` edges (the deck's per-cut values, `--resistance-graph-r-cut` when given) the per-cut part. The two add up to the pair value to rounding. On a meshed, multi-path net the split is each kind's share of the dissipation under that pair's excitation -- not a count of squares. A reduced `--resistance-network` resistor is a Kron-reduction artifact with no split of its own; the pair matrix it came from does. |
+| `terminal_details[]` | Issue #11573 (additive): one `{name, site, roles}` per `terminals[]` entry, in the same order. `roles` are the conductor roles the port's patches sit on. `site` is `resistor_body_edge` (a drawn resistor's port on its body's cut edge, on the head conductor: every ampere to it crosses that head, and its contact when the per-cut part is non-zero), `resistor_contacted_end` (the port on the conductor the head's own contact lands on: head poly and contact are left to the device card), `device_face` (a MOS, gate or capacitor-plate face), `via` (a one-sided contact), `pin` (a promoted pin), `plate`, or `declared_port` under `--resistance-port`. |
+| `selected_resistance_split_ohm` | Issue #11573 (additive): `{sheet_ohm, cut_ohm}` -- the parts of `selected_resistance_ohm` when `resistance_source` is `graph`, else `null`. |
 | `selected_resistance_ohm` / `resistance_source` / `resistance_source_reason` | Scalar selection (issue #2983, see below). `resistance_source` is `"graph"` or `"legacy"`; `selected_resistance_ohm` is the number a caller wanting the topology-aware scalar should read (never `null`). |
 | `nodes` / `edges` | Counts only; full node/edge lists are not part of this output. |
-| `diagnostics` | `{code, message, detail}` as produced by the builder/solver: `sheet_resistance_unknown`, `via_resistance_unknown`, `unsupported_geometry`, `graph_too_large`, `singular_system`, `terminals_disconnected`, `floating_component`, `too_few_terminals`, `unattached_port`, `spreading_mesh_reduced`. An `ok` net can carry the last one: its values may read high (see the limits below). |
+| `diagnostics` | `{code, message, detail}` as produced by the builder/solver: `sheet_resistance_unknown`, `via_resistance_unknown`, `unsupported_geometry`, `graph_too_large`, `graph_time_budget_exceeded` (only with `--resistance-graph-max-net-seconds`), `singular_system`, `terminals_disconnected`, `floating_component`, `too_few_terminals`, `unattached_port`, `spreading_mesh_reduced`. An `ok` net can carry the last one: its values may read high (see the limits below). |
+
+**Drawn-resistor terminal convention (issue #11573).** A drawn resistor's
+body is cut out of its conductor, so the graph finds the device at the
+body's cut edge -- the `resistor_body_edge` site -- and every ampere reaching
+that port crosses the device's own head poly and its contact. A compact
+model whose card already carries that end term would count it twice. So for
+every `ResistorDevice` whose card value carries the model's end term (the
+deck entries with `fixed_offset_ohm` / `end_term_ohm_um`: sky130
+`res_high_po`, sg13g2 / sg13cmos5l `rsil`, `rppd`, `rhigh`; issues #518,
+#2652) the port sits instead at the **contacted end**: on the conductor the
+head's own contact lands on (`resistor_contacted_end`). The port covers
+the cuts on the local overlap of head and routed conductor. On a shared
+head conductor, each cut belongs to the uniquely nearest device face;
+an equidistant cut stays part of the routing. Contacts on a separate,
+more distant overlap stay on the path. This rule also identifies Metal1
+landings on decks such as SG13G2 that omit poly sheet resistance.
+
+A modelled body face with no attributable head contact keeps its body-edge
+port. Resistors with no deck end term (for example sky130 `res_generic_po`)
+use the body-edge convention and expect an `rsh`-only card or a bare
+resistance. When a terminal sits at a contacted end, the extract report
+records the convention in `parasitics.model.resistor_terminal`. By default
+the deck correction is applied to the extracted device resistance.
+With `--defer-resistor-fixed-offset`, the port stays at the contacted end
+and the report marks the correction as deferred. The unbound card contains
+the body resistance, and its downstream consumer supplies the end term. `selected - legacy` is not a measure of
+the duplicated term (the legacy sum counts head poly differently): read the
+split and the sites instead.
 
 **Boundary conditions and limits.**
 
@@ -10864,6 +10920,50 @@ time on the assembled graph (pieces plus ports, together with the edge cap),
 which is why a large polygon usually takes `-max-cells` together with
 `-max-nodes` and `-max-edges`.
 
+**Bounding run time per net (`--resistance-graph-max-net-seconds`, issue
+#11175).** The four caps bound size, not time: raising one to admit a single
+large net admits every net of that size, however long it then takes to solve.
+`--resistance-graph-max-net-seconds SECONDS` gives each net a wall-time budget.
+It takes a positive number (fractions allowed), requires `--resistance-graph`
+and has no default, so without it nothing is bounded and the report and
+netlist are byte-identical to a run made before the flag existed. `klt pex`
+passes it through (see [pex.md](pex.md)).
+
+The budget covers everything done for one net: its ports, every graph build and
+every solve, and, under `klt pex --resistance-network`, the later reduction of
+its graph and the solve that verifies the result. The next net starts a new
+one. Checks run for each gate and device terminal while the ports are prepared,
+during the build, between node eliminations in the factorisation, between
+terminal injections, as the pair matrix fills and during the reduction. A net stops at the first check after its time
+is spent, so one long step between checks can overrun the budget. A net that
+runs out reports:
+
+- `status: "unsupported"` with one `graph_time_budget_exceeded` diagnostic,
+  `detail` `{"max_net_seconds": <seconds>}`;
+- empty `terminals` and `pair_resistance_ohm`, and `nodes` / `edges` of `0`,
+  however far the build had got;
+- `resistance_source: "legacy"`, so the netlist keeps the legacy R, and
+  `resistance_source_reason: "graph_status_unsupported"`. `klt pex` reports
+  `fallback_reason: "graph_time_budget_exceeded"`.
+
+The other nets are still solved and the report is still produced.
+
+**Which nets are skipped can vary between hosts**, and between runs on one
+loaded host, because the budget is measured in wall time. Where the report must
+be reproducible, leave the flag unset or set it well above the slowest net.
+The exception is `klt pex --attach`, which repeats the submitted run's choices
+(see [pex.md](pex.md)).
+
+To see which net a long run is on, read the progress heartbeat on stderr (see
+`--progress` above):
+
+```
+klt extract: parasitics_compute still running (60s in stage, 74s total) -- resistance graph on net 'VPWR': 212 terminals, 8812 nodes
+```
+
+Before the graph's ports are known the line counts the net's `device
+terminals` instead. A run too short for a heartbeat prints no net name.
+
 **The terminal cap counts contacts and faces per card terminal (issue #10135).** On a deck
 without curated diffusion contacts (sky130) a MOS source or drain is not a
 graph conductor, so each of its one-sided contacts is a `via@` terminal of its
@@ -11009,6 +11109,11 @@ by `--deck-option parasitic_corner=…`. The measurement is not the net's lumped
 resistance, so `selected_resistance_ohm` keeps the legacy scalar with the
 reason `declared_ports`. The written SPICE and every other net are unchanged.
 `klt pex` does not take this flag.
+
+**Time budget.** `--resistance-graph-max-net-seconds` covers a net with
+declared ports like any other. Over budget, its report is the
+`graph_time_budget_exceeded` one: it has no `declared_ports`, and
+`resistance_source_reason` is `graph_status_unsupported`.
 
 **MOS diffusion.** Source and drain diffusion is not a path between ports. The
 graph models it without sheet resistance, so it would short the rail above it.

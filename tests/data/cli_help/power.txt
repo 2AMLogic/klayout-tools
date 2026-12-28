@@ -15,4 +15,6 @@ options:
   --top TOP top cell to analyse when the stream has more than one (required in that case -- klt power operates on exactly one top cell, unlike klt layers' default of summing across all)
   --deck DECK parasitics deck (currently: asap7, gf180mcu, sg13cmos5l, sg13g2, sky130) that supplies 'vias[].resistance_ohm' for any via whose spec entry omits it (issue #3400); an explicit spec value always wins. Also populates provenance.deck
   --resistance-corner {nominal,high,low} which of --deck's published interconnect-resistance corners defaults a via's resistance (default: nominal). Distinct from `klt stackup --corner`'s tech- LEF min/nom/max; requires --deck
+  --max-ir-iterations N cap the IR solve's conjugate-gradient iterations per component (default: the spec's 'max_ir_iterations', else the solver's own cap, which does not bound run time in practice). An island that runs out is reported unsolved_reason 'not_converged' with null voltages instead of running until it is killed (issue #11561)
+  --progress, --no-progress write a long IR solve's iteration count and residual to stderr every 10s once it has run 5s (stdout stays the pure response); --no-progress silences it (issue #11561)
   --format {text,json} output format (default: text)

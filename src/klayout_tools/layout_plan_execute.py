@@ -194,6 +194,7 @@ from ._paths import resolve_relative
 from .gen import GenError, generate, pdk_family, resolve_expected_device_class
 from .gen_compose import translate_bbox
 from .layout_plan_clearance import group_clearance_um
+from .layout_plan_compaction import compaction_inputs
 from .layout_plan_composed_frame import device_groups_response
 from .layout_plan_diff_pair import apply_diff_pair_unit_w_um, apply_strap_splits
 from .layout_plan_fields import ingest_netlist, parse_netlist
@@ -209,6 +210,7 @@ from .layout_plan_ports import (
     unrouted_reasons,
 )
 from .pdk import PdkNotFoundError
+from .verified_compaction import family_mfg_grid_um as _family_mfg_grid_um
 
 #: Bumped only on a non-additive (breaking) change to this module's own
 #: response JSON shape -- see docs/json-contract.md.
@@ -840,24 +842,6 @@ def _snap_abutment_offset(
     return snapped
 
 
-def _family_mfg_grid_um(family: str) -> float:
-    """The coarsest ``check="ongrid"`` grid (um) declared by ``family``'s
-    curated deck over any layer, or ``0.0`` when the family has no deck or no
-    ongrid rule -- the same deck rule ``klt drc`` checks, so the snap below
-    and the DRC cannot disagree (issue #4202).
-    """
-    from .decks import UnknownDeckError, get_deck
-
-    try:
-        rules = get_deck(family)
-    except UnknownDeckError:
-        return 0.0
-    return max(
-        (rule.grid_um for rule in rules if rule.check == "ongrid" and rule.grid_um),
-        default=0.0,
-    )
-
-
 def execute_layout_plan(
     request: dict[str, Any],
     digest: dict[str, Any],
@@ -1014,14 +998,16 @@ def execute_layout_plan(
         if connectivity and routing_spec:
             compose_request["routing"] = routing_spec
 
-        netlist = request["netlist"]
         composed = layout_plan_ports.compose_with_ports(
             compose_request,
             digest,
             request_dir,
             LayoutPlanExecuteError,
-            netlist,
+            request["netlist"],
             placement_only=routing_spec is None,
+            compaction=compaction_inputs(validated, min_spacing_um_by_group)
+            if options.get("compact")
+            else None,
         )
 
         return {
@@ -1041,6 +1027,12 @@ def execute_layout_plan(
             "unmapped_netlist_nets": unmapped_netlist_nets,
             # #8879: present only when a routed endpoint sat on a bare well pin.
             **({"well_taps": composed["well_taps"]} if "well_taps" in composed else {}),
+            # #11307: present only under ``options.compact``.
+            **(
+                {"compaction": composed["compaction"]}
+                if "compaction" in composed
+                else {}
+            ),
             "drc_hints": composed["drc_hints"],
             "warnings": [*warnings, *composed["warnings"]],
         }

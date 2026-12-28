@@ -48,9 +48,10 @@ the thread pin and the init klt generated for it
 report, the way a corner job does, into
 ``environment.remote.worker_environment.threads_per_worker`` /
 ``.ngspice_init`` -- for a failed job that still left a usable report too,
-each slice of a split run beside its ``unit_ids``. Without that report (an
-older runner, a job whose units are reported from their completion records)
-both stay ``None``: the client's own request is never the fallback.
+each slice of a split run beside its ``unit_ids``, and for a job that left
+no report from the launch block of the pool record the worker wrote before
+its first unit (issue #11552). Without either (an older runner) both stay
+``None``: the client's own request is never the fallback.
 """
 
 from __future__ import annotations
@@ -230,8 +231,10 @@ def recover_failed(
     whatever streams the upload holds of it, flagged partial (issue #10199).
     ``capacity_wait`` is what the submitting launch waited through; ``None``
     omits the key. The worker's launch configuration (issue #9908) is read
-    from the deck report it left, and stays unknown when there is none. The
-    worker's pool block is recovered from its record (issue #10710)."""
+    from the deck report it left, and -- when it left none -- from the pool
+    record's launch block, which the worker wrote before its first unit
+    (issue #11552); both stay unknown without that evidence. The worker's
+    pool block is recovered from its record (issue #10710)."""
     units = worker_request[sim_decks.DECKS_FIELD]
     state = str(status.get("state") or "")
     code = "batch_job_timeout" if state == "timeout" else "batch_job_failed"
@@ -291,6 +294,11 @@ def recover_failed(
                 )
             )
             pool = sim_decks_pool_width.read_pool_record(collected, units)
+            # With no report, the launch block of the same record is the
+            # worker's evidence (issue #11552); a report above took precedence.
+            environment["worker_environment"].update(
+                sim_decks_pool_width.read_launch_record(collected, units)
+            )
     except (sim_batch.BatchError, OSError) as exc:
         note = str(exc)
         recovered, partial = {}, {}

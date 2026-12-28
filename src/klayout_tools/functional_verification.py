@@ -64,8 +64,8 @@ implemented deliberately rather than rediscovered:
    the ``$sdf_annotate`` call rides in a *generated second elaboration root*
    (:func:`_write_sdf_annotate_shim`) because a cocotb regression's
    ``hdl_toplevel`` is the DUT itself and has nowhere to put an ``initial``
-   block; ``-gspecify`` and ``-ginterconnect`` are both mandatory and their
-   absence is a **silent** zero-delay run; min/typ/max corner selection is
+   block; ``-ginterconnect`` enables net delays and ``-gspecify`` enables module
+   paths unless the caller overrides it; min/typ/max corner selection is
    the compile-time ``iverilog -T`` flag, not an ``$sdf_annotate`` argument;
    and the SDF path must be **absolute**, since a relative one resolves
    against ``vvp``'s own working directory. Above all, ``vvp`` exits ``0``
@@ -240,6 +240,7 @@ from .functional_verification_base import (  # noqa: F401 - public re-exports
     FunctionalVerificationError,
     _CarriedMessageError,
     _InitialStateError,
+    model_path_delays_in_force,
 )
 from .functional_verification_command import resolve_command, run_command
 from .functional_verification_from_synthesize import (  # noqa: F401
@@ -501,7 +502,7 @@ def _resolve_options(
     dict[str, str | None],
     list[str],
     list[str],
-    dict[str, str] | None,
+    dict[str, Any] | None,
     bool,
 ]:
     """Validate ``request.options`` and return
@@ -1689,7 +1690,6 @@ def run_functional_verification(
         sdf,
         trace_requested,
     ) = _resolve_options(options, engine, request_dir)
-    run_inputs.pin_sdf(sdf)
     # Caller defines override PDK defaults (#5782). _resolve_options checked
     # only caller-supplied defines for a conflict with SDF. A derived
     # FUNCTIONAL exists only when sdf is None, so merging unconditionally
@@ -1712,12 +1712,10 @@ def run_functional_verification(
 
     # Add feature-specific flags first so the caller's build args compose last.
     build_args: list[str] = []
-    # The Verilog toplevel passed to `-s`/cocotb's `hdl_toplevel`: the real DUT
-    # unless `options.sdf` swaps in the generated wrapper (issue #1056).
+    # `-s`/cocotb toplevel: the DUT unless `options.sdf` wraps it (#1056).
     build_hdl_toplevel = hdl_toplevel
-    # `environment.sdf.dropped` classes decided before the run (issue #2285).
+    # Pre-run `environment.sdf.dropped` counts (#2285) and cell arcs (#2885).
     sdf_pre_dropped_counts: dict[str, int] = {}
-    # Per-class dropped cell arcs, for a class that names them (issue #2885).
     sdf_pre_dropped_arcs: dict[str, list[dict[str, str]]] = {}
     # Renames (#2897), output concats (#7534), annotated copies (#5769).
     sdf_renamed: list[dict[str, str]] = []
@@ -1741,6 +1739,7 @@ def run_functional_verification(
         )
         sources = prepared.sources
         build_hdl_toplevel = prepared.build_hdl_toplevel
+        run_inputs.pin_sdf(sdf)
         build_args += prepared.build_args
         sdf_paths = prepared.sdf_paths
         sdf_vvp_args = prepared.vvp_args
@@ -1771,6 +1770,7 @@ def run_functional_verification(
         build_args += ["-s", INITIAL_STATE_MODULE]
     build_args += user_build_args
     if sdf is not None:
+        sdf["model_path_delays_in_force"] = model_path_delays_in_force(sdf, build_args)
         _check_sdf_time_units(
             sdf,
             sdf_paths,

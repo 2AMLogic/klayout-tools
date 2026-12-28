@@ -269,9 +269,10 @@ def _try_reattach_job(
     should submit it afresh: the job was never submitted, its outputs cannot
     be collected, it ended in a terminal failure, or it stayed ``interrupted``
     past its grace. Client interrupts, a lookup that does not say what became
-    of the job (:mod:`~.sim_batch_job_lookup`) and an unconfirmed launch
-    reservation propagate, as does a failure beside a job last seen at work
-    (issue #10670).
+    of the job (:mod:`~.sim_batch_job_lookup`), an unknown launch outcome
+    (``batch_launch_unknown``, issue #10665) and an unconfirmed launch
+    reservation propagate, so the caller keeps the recorded job ID, as does a
+    failure beside a job last seen at work (issue #10670).
     A poll-budget overrun is returned as is because the job may still be running.
 
     ``resubmit_what`` names what gets submitted again in the stderr notice
@@ -456,6 +457,7 @@ def attach_recorded_job(
     ``BatchError`` becomes the ``SimError`` every backend entry point raises.
     """
     from .sim_batch import _run_batch_job
+    from .sim_batch_submit_contract import mapped_submission
 
     checked = sim_batch_receipt.check_attach_receipt(
         artifacts_dir,
@@ -479,6 +481,7 @@ def attach_recorded_job(
             request_dir=request_dir,
             attach=True,
             batch_netlist=batch_netlist,
+            recorded_submission=mapped_submission(artifacts_dir, job_id),
         )
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc

@@ -4,7 +4,9 @@ short of its number fields (issue #10586).
 The live half of ``test_netlist_short_records.py``: the issue's fixture and
 command, its ``--check`` case, its control, a subcircuit's sheet, and every
 row of that module's ``CASES`` table run through xschem itself. Each case
-skips where xschem or its stock ``devices/`` library is not installed.
+skips where xschem or its stock ``devices/`` library is not installed. The
+symbol-file cases (issue #10619) are in
+``test_netlist_short_records_symbols_real_xschem.py``.
 """
 
 # ruff: noqa: F811  (fixtures imported from the sibling test modules)
