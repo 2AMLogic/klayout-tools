@@ -102,6 +102,10 @@ class _Checkpoint:
         #: ``{corner_id: models_lib_sha256}`` each batch worker reported for
         #: the corners it produced (issue #10653).
         self.worker_models_lib: dict[str, str] = {}
+        #: The fingerprint object that keyed this run, when its opener holds
+        #: one besides the digest (a ``RunFingerprint``, issue #11581): the
+        #: resume readers word their refusals with its worker-resolved entries.
+        self.keyed_by: Any = None
 
     def record(
         self, corner_id: str, report: dict[str, Any], engine_version: str | None

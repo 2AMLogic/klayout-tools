@@ -24,6 +24,7 @@ from .sim_remote import _lost_shard_corner
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from . import remote_transport
     from .sim_batch import BatchConfig, BatchError, _ShardManifest
+    from .sim_batch_shard_fingerprint import RunFingerprint
     from .sim_batch_shards import ShardFingerprint
 
 _ShardResult = tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]
@@ -48,6 +49,14 @@ def observe_resume_state(
 def _entry_index(entry: dict[str, Any]) -> int:
     """A shard map entry's index (``0`` when absent or malformed)."""
     return int(entry.get("index") or 0)
+
+
+def _own_run(shard_fingerprint: Any) -> RunFingerprint | None:
+    """The run's own :class:`RunFingerprint` behind a shard fingerprint that
+    is one, else ``None`` (a digest alone says nothing about its inputs)."""
+    from .sim_batch_shard_fingerprint import RunFingerprint
+
+    return shard_fingerprint if isinstance(shard_fingerprint, RunFingerprint) else None
 
 
 def _mark_collected(
@@ -289,14 +298,19 @@ def open_shard_manifest(
     """Open the run's shard map, recording where the jobs live (issue #3896);
     ``None`` when the run has no fingerprint to key it by. A gated, unpinned
     run that submits jobs also records the PDK requirement its fingerprint was
-    keyed with (issue #10900). On a resumed map the recorded jobs are verified
-    against ``request`` and the resolved location before any reuse.
-    ``host_budget`` is ``remote.hosts`` before a resume capped ``hosts`` to the
-    units outstanding."""
+    keyed with (issue #10900), and a deck with worker-resolved includes the
+    include-closure key it was keyed with (issue #11581). On a resumed map the
+    recorded jobs are verified against ``request`` and the resolved location
+    before any reuse. ``host_budget`` is ``remote.hosts`` before a resume
+    capped ``hosts`` to the units outstanding."""
     # Deferred: these modules import sim_batch, which imports this one.
-    from . import sim_batch_shard_map, sim_batch_shards, sim_batch_submit_plan
+    from . import (
+        sim_batch_shard_map,
+        sim_batch_shard_nonce,
+        sim_batch_shards,
+        sim_batch_submit_plan,
+    )
     from .sim_batch import _ShardManifest
-    from .sim_batch_shard_fingerprint import RunFingerprint
 
     fingerprint = sim_batch_shards.resolve_fingerprint(shard_fingerprint)
     if fingerprint is None:
@@ -312,8 +326,13 @@ def open_shard_manifest(
     )
     location = {**sim_batch_submit_plan.job_location(config), **identity}
     from_host = not attach and sim_batch_pdk.requirement_read_from_host(request)
-    if from_host and isinstance(shard_fingerprint, RunFingerprint):
-        location["pdk_requirement"] = shard_fingerprint.requirement
+    run = _own_run(shard_fingerprint)
+    if from_host and run is not None:
+        location["pdk_requirement"] = run.requirement
+    if run is not None and sim_batch_shard_nonce.host_resolved(run.closure):
+        # The map keeps the key its fingerprint was keyed with, so a later
+        # attach can re-key itself under the same nonces (issue #11581).
+        location[sim_batch_shard_map.CLOSURE_KEY] = list(run.closure or ())
     manifest = _ShardManifest.open(
         artifacts_dir,
         fingerprint,

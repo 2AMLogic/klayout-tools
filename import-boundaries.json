@@ -1834,6 +1834,7 @@
         "klayout_tools.sim_batch_submit_plan",
         "klayout_tools.sim_batch_submit_contract",
         "klayout_tools.sim_batch_shard_map",
+        "klayout_tools.sim_batch_shard_nonce",
         "klayout_tools.sim_batch_unstarted",
         "klayout_tools.sim_batch_unrun_signal",
         "klayout_tools.sim_batch_features",

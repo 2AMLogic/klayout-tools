@@ -2568,11 +2568,10 @@ def _poll_and_collect(
     ``timestamps`` records the client's submit or recovery launch, if any.
     The terminal and collection times are filled in here.
 
-    ``receipt_path``/``receipt`` (issue #3065) are the submit receipt a fresh
-    submit wrote; ``--attach`` can read the path and writes no receipt.
-    ``on_state`` is called on each observed state change, before the progress
-    line. ``capacity_wait`` (issue #9729) is what the submitting launch
-    waited through; ``None`` (a job this client only collected) omits the key."""
+    ``receipt_path``/``receipt`` (issue #3065) are a fresh submit's receipt;
+    ``--attach`` reads the path and writes none. ``on_state`` runs on each
+    state change, before the progress line. ``capacity_wait`` (issue #9729)
+    is what the launch waited through; ``None`` for a job only collected."""
     try:
         status = _poll_status_interruptibly(
             config,
@@ -2663,6 +2662,7 @@ def _poll_and_collect(
             corner_points,
             measurements_spec,
             status,
+            attach_dir=artifacts_dir if attach else None,
         )
         identity = _read_job_identity(collected, request, report=report)
         environment = {**environment, **identity}
