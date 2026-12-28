@@ -4451,6 +4451,17 @@ each such net to a *point* and drawing the missing name carrier there:
    keeps the drawn metal unchanged and lets `LayoutToNetlist.probe_net`
    resolve the marker to the real net.
 
+**Scale** (issue #11673). The pass judges every pin before it draws the
+first marker, then inserts the markers together. It used to draw each marker
+as soon as it found a covered box and judge the next pin against the cell. On
+a large top cell the first layer query after an insert rebuilds the cell's
+shape index, so the pass cost markers × shapes: about 3, 12 and 55 ms per
+marker at 100,000, 400,000 and 1,600,000 shapes on one layer. It is now 0.1
+to 0.5 ms per marker at those sizes, KLayout's own touching query, plus one
+read of the cell for the whole pass. A marker goes in only where conductor
+already covers it, so the markers, the GDS bytes and `def_net_names` are
+those of the draw-as-you-go loop.
+
 The additive `def_net_names` response field reports what the pass did.
 Anything it could not resolve — no layer-map file to translate the `PORT`
 layer name through, a macro or pin the LEF never declares, or no covered

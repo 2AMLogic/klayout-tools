@@ -99,20 +99,22 @@ def _lef_pin_ports(
     return pin_ports
 
 
-def _stamp_pin(
+def _covered_marker(
     kdb: Any,
     layout: Any,
     top_cell: Any,
-    net_name: str,
-    property_id: int,
     trans: Any,
     ports: Iterable[dict[str, Any]],
     lef_to_gds: dict[str, tuple[int, int]],
     *,
     coarsen_grid: int | None = None,
-) -> bool:
-    """Stamp the first port with drawn conductor covering a marker box at
-    its centre."""
+) -> tuple[int, Any] | None:
+    """The port layer and the first marker box at the pin centre that drawn
+    conductor covers, or ``None`` when no port has one.
+
+    Reads the cell only: drawing is :func:`stamp_single_pin_def_net_names`'s
+    to do, once every pin has been judged.
+    """
     dbu = layout.dbu
     for port in ports:
         gds_layer = lef_to_gds.get(port["layer"])
@@ -126,12 +128,9 @@ def _stamp_pin(
             round((x0 + x1) / 2 / dbu), round((y0 + y1) / 2 / dbu)
         )
         for marker in _marker_boxes(kdb, point, coarsen_grid):
-            if not _box_is_inside_drawn_geometry(kdb, top_cell, layer_index, marker):
-                continue
-            shape = top_cell.shapes(layer_index).insert(marker)
-            shape.set_property(property_id, net_name)
-            return True
-    return False
+            if _box_is_inside_drawn_geometry(kdb, top_cell, layer_index, marker):
+                return layer_index, marker
+    return None
 
 
 def stamp_single_pin_def_net_names(
@@ -164,7 +163,9 @@ def stamp_single_pin_def_net_names(
     one-output-dbu squares at the pin centre on ``coarsen_grid`` (expressed
     in source dbu). Otherwise prefer the even-edged 2 dbu box (issue #9197)
     and fall back to the centred box. Coverage preserves the original
-    polygons and connectivity.
+    polygons and connectivity. The markers are drawn together once every
+    pin has been judged (issue #11673): the cost of the pass is then one
+    read of the cell, not one per marker.
 
     Returns ``{"single_pin_markers": <int>, "unresolved_single_pin_nets":
     [<net name>, ...]}``. A net lands in ``unresolved_single_pin_nets`` when
@@ -203,25 +204,35 @@ def stamp_single_pin_def_net_names(
     pin_ports = _lef_pin_ports(lef_paths)
     lef_to_gds = net_layers()
     unresolved: list[str] = []
+    stamps: list[tuple[int, Any, str]] = []
     for net_name, (component, pin_name) in pending.items():
         placement = placements.get(component)
         if placement is not None:
             macro, trans = placement
             ports = pin_ports.get(macro, {}).get(pin_name, [])
-            if _stamp_pin(
+            marker = _covered_marker(
                 kdb,
                 layout,
                 top_cell,
-                net_name,
-                DEF_NET_NAME_PROPERTY_ID,
                 trans,
                 ports,
                 lef_to_gds,
                 coarsen_grid=coarsen_grid,
-            ):
-                report["single_pin_markers"] += 1
+            )
+            if marker is not None:
+                stamps.append((*marker, net_name))
                 continue
         unresolved.append(net_name)
 
+    # Issue #11673: draw only once every pin has been judged. A marker goes
+    # in only where conductor already covers it, so no later verdict can
+    # depend on it; but on a large top cell the first touching query after an
+    # insert rebuilds the cell's shape index, so judging and drawing in
+    # alternation cost markers x shapes.
+    for layer_index, marker, net_name in stamps:
+        shape = top_cell.shapes(layer_index).insert(marker)
+        shape.set_property(DEF_NET_NAME_PROPERTY_ID, net_name)
+
+    report["single_pin_markers"] = len(stamps)
     report["unresolved_single_pin_nets"] = sorted(unresolved)
     return report

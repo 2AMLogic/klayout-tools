@@ -49,35 +49,25 @@ _SHEET = kdb.Box(-10_000, -10_000, 10_000, 10_000)
 _RESOLVED = {"single_pin_markers": 2, "unresolved_single_pin_nets": []}
 
 
-def _stamp_pin_over(
+def _covered_marker_over(
     centre: tuple[int, int], conductor: kdb.Box
 ) -> tuple[bool, list[tuple[int, int, int, int]]]:
-    """`_stamp_pin`'s verdict and stamped marker boxes for one `li1` port
-    centred on `centre` (dbu), over a top cell whose only drawn conductor
-    is `conductor`."""
+    """The marker `_covered_marker` picks for one `li1` port centred on
+    `centre` (dbu), over a top cell whose only drawn conductor is
+    `conductor`: whether there is one, and its box."""
     layout = kdb.Layout()
     layout.dbu = 0.001
     top_cell = layout.create_cell("top")
-    layer_index = layout.layer(*_LI1)
-    top_cell.shapes(layer_index).insert(conductor)
+    top_cell.shapes(layout.layer(*_LI1)).insert(conductor)
     cx, cy = (value * layout.dbu for value in centre)
     port = {"layer": "li1", "bbox_um": [cx - 0.2, cy - 0.3, cx + 0.2, cy + 0.3]}
-    stamped = single_pin_nets._stamp_pin(
-        kdb,
-        layout,
-        top_cell,
-        "net",
-        DEF_NET_NAME_PROPERTY_ID,
-        kdb.Trans(),
-        [port],
-        {"li1": _LI1},
+    marker = single_pin_nets._covered_marker(
+        kdb, layout, top_cell, kdb.Trans(), [port], {"li1": _LI1}
     )
-    markers = [
-        shape.bbox()
-        for shape in top_cell.shapes(layer_index).each()
-        if shape.property(DEF_NET_NAME_PROPERTY_ID) == "net"
-    ]
-    return stamped, [(box.left, box.bottom, box.right, box.top) for box in markers]
+    if marker is None:
+        return False, []
+    box = marker[1].bbox()
+    return True, [(box.left, box.bottom, box.right, box.top)]
 
 
 @pytest.mark.parametrize(
@@ -90,25 +80,25 @@ def _stamp_pin_over(
         ((-1801, -501), (-1802, -502, -1800, -500)),  # negative odd centre
     ],
 )
-def test_stamp_pin_keeps_every_marker_edge_even(centre, expected):
+def test_covered_marker_keeps_every_marker_edge_even(centre, expected):
     """The marker is the 2 dbu box with even source-dbu edges nearest the
     pin centre: an odd centre already gives one, an even centre shifts the
     box +1 dbu, and `//` floors, so a negative centre stays even too."""
-    stamped, markers = _stamp_pin_over(centre, _SHEET)
+    stamped, markers = _covered_marker_over(centre, _SHEET)
     assert (stamped, markers) == (True, [expected])
 
 
-def test_stamp_pin_falls_back_to_the_centred_marker_past_an_odd_conductor_edge():
+def test_covered_marker_falls_back_to_the_centred_marker_past_an_odd_conductor_edge():
     """Conductor ending at x = 1801 dbu covers the box centred on the even
     pin centre (x 1799..1801) but not the even-edged one (x 1800..1802)."""
-    stamped, markers = _stamp_pin_over(
+    stamped, markers = _covered_marker_over(
         (1800, 500), kdb.Box(-10_000, -10_000, 1801, 10_000)
     )
     assert (stamped, markers) == (True, [(1799, 499, 1801, 501)])
 
 
-def test_stamp_pin_stamps_nothing_when_no_marker_box_is_covered():
-    stamped, markers = _stamp_pin_over(
+def test_covered_marker_is_none_when_no_marker_box_is_covered():
+    stamped, markers = _covered_marker_over(
         (1800, 500), kdb.Box(-10_000, -10_000, 1799, 10_000)
     )
     assert (stamped, markers) == (False, [])
