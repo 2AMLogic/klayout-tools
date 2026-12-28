@@ -1290,6 +1290,105 @@ FEM runs with `uv run --group mom python examples/em/substrate_eddy/compare.py`.
 Use `--fem --geode-fem-dir <checkout> --out replay.json` to regenerate the
 FEM runs from the recorded solver revision.
 
+## Two-port winding result
+
+The two-port winding model of
+[#10061](https://github.com/2AMLogic/klayout-tools/issues/10061)
+(`native/mom/src/two_port.rs`; `docs/cli/mom.md`'s "Two-port winding
+result") combines three results validated above — the sweep's retarded
+series impedance, the substrate eddy-current correction and the layered
+shunt admittance — with the winding's DC resistance into a pi network at
+its two terminals. The combination is checked against closed-form limits
+first; its comparison with an independent solver is recorded below and is
+**not yet done**.
+
+### The model
+
+With `Zs = R_dc + Z_fw + Z_sub` between the terminals and half the shunt
+admittance `Y` at each terminal, the pi network's ABCD matrix gives
+`Z = B / D = Zs / (1 + Zs Y / 2)` for the driving-point impedance with port
+2 grounded, and `port_q = Im Z / Re Z`. The self-resonant frequency is the
+first crossing of `Im Z` from positive to non-positive between consecutive
+samples; the Q peak is the largest interior sample of `port_q`.
+
+### Closed-form limits (`native/mom/src/two_port/tests.rs`)
+
+- **Low-frequency series element.** On the validation U at 1 kHz over a
+  lossless half-space, the series branch is the PEEC leg-by-leg `R_dc` (to
+  1e-9) plus the sweep's own matrix, exactly; `Z` is that branch to within
+  the shunt's `R_dc C / (2 L)` relative reactance change (1.2e-5 on this
+  fixture, asserted at 1e-4), and `port_q` is `omega L / R_dc` to 1e-4.
+- **Reciprocal, symmetric and passive.** `S12 == S21` to 1e-12; with equal
+  reference impedances `S11 == S22`; no eigenvalue of `I - SᴴS` below
+  -1e-12, on a lossless stack and on the `1e4 S/m` wafer. Asymmetric
+  reference impedances change the S-parameters and not `Z`.
+- **A lossless substrate adds no loss.** Over a ground plane alone the
+  substrate term is a pure image (exactly zero resistance, negative
+  reactance), the shunt conductance is exactly zero, and the series
+  resistance is `R_dc` plus the retarded kernel's own radiation resistance
+  and nothing else.
+- **The summary never extrapolates** (synthetic sweeps): the largest
+  interior `port_q` maximum and the first `Im Z` sign change are reported
+  with their brackets; a monotone, flat, two-point or never-inductive sweep
+  reports `null` for what it does not bracket.
+
+### A spiral over a conductive wafer
+
+Fixture (`examples/em/spiral_two_port/`): the two-turn benchmark spiral of
+`tests/helpers/mom_winding_fixtures.py` (660 um of 2 x 2 um path,
+5.8e7 S/m), drawn as boxes at z = 3..5 um in a 5 um oxide (er = 3.9) over
+the `substrate_eddy` wafer (750 um, `1e4 S/m`, er = 11.9, ground plane at
+its back); terminal ports at 50 ohm; 12 log-spaced frequencies over
+1..100 GHz. `coarse`: 60 um cells (12), 20 um panels. `fine`: 30 um cells
+(24), the same panels and 6 points. Both meshes are coarse on purpose — the
+lossy stack's kernels are integrated per cell or panel pair and per
+frequency — so these are the model's shape at a stated mesh, not converged
+values.
+
+| preset | L at 1 GHz | Q peak | at | bracketed by | SRF | bracketed by |
+| --- | --- | --- | --- | --- | --- | --- |
+| coarse (60 um cells, 12 points) | 3.44 nH | 23.57 | 5.34 GHz | 3.51, 8.11 GHz | 17.16 GHz | 12.33, 18.74 GHz |
+| fine (30 um cells, 6 points) | 1.81 nH | 14.39 | 6.31 GHz | 2.51, 15.85 GHz | 35.4 GHz | 15.85, 39.81 GHz |
+
+**Mesh sensitivity — not converged.** Halving the cell size lowers the 1 GHz
+series inductance by 47% (3.44 to 1.81 nH) and moves the Q peak from 23.6
+at 5.3 GHz to 14.4 at 6.3 GHz and the SRF from 17 to 35 GHz. The cause is
+the sweep's own thin-wire self term, whose convergence needs cells about
+the equivalent radius ("Convergence under axial mesh refinement": 4 um
+cells on a 1.13 um-radius wire are still 9% off): 30 um cells are 27 radii.
+A converged mesh is 1–2 um cells, 300–600 of them, and the eddy kernel is
+integrated per cell pair, so it is out of reach of the per-pair quadrature
+in any test's or example's time
+([#11726](https://github.com/2AMLogic/klayout-tools/issues/11726)).
+The tests therefore assert the shape of the result at a stated mesh, and
+these values are not to be quoted as the spiral's. The independent
+comparison below needs a converged mesh first.
+
+Through `klt mom`, `tests/test_mom_winding_two_port.py` asserts on this
+fixture that every S-parameter is finite, `S12 == S21` and `I - SᴴS` is
+positive semidefinite (tolerance -1e-12); that the series branch is
+`R_dc + Z_sub.re + Z_fw.re` exactly and `Z` is `B / D` of the reported
+parts; that the Q peak is an interior sample above every other and its two
+neighbours; that the first `Im Z` crossing lies between consecutive
+samples with every earlier sample inductive; and, over a lossless ground
+plane, that no part carries loss. The Rust suite runs the same shape checks
+on the axis-aligned U (30 um cells, 8 um panels, 6 points over 1..300 GHz):
+a spiral's cell separations are all distinct, so its eddy kernel is too
+slow for the debug Rust suite.
+
+### The independent solver comparison: pending
+
+#10061's acceptance asks for the Q peak and the SRF against geode-fem on
+matched geometry, materials, boundaries, reference planes, conductor-loss
+model and frequencies. The current `examples/em/spiral_inductor/` numbers
+cannot serve as they are: a loss-tangent substrate with no conductivity, a
+PEC box, an underpass and a copper surface-impedance loss model. A fixture
+with a conductive substrate both solvers can represent, a driver and its
+recorded FEM runs — the `examples/em/substrate_eddy/` pattern — are the
+follow-up PR. Until it lands, the values above are cross-checked only
+against the limits in this section, and any disagreement larger than the
+estimated numerical error will be filed, not absorbed.
+
 ## What is *not* validated here
 
 - **Absolute accuracy of a general layout.** These are canonical fixtures
@@ -1308,11 +1407,16 @@ FEM runs from the recorded solver revision.
   and connected, non-branching windings (#2728-#2730) are supported.
   Branching or coax-shield current distribution, curved polygons, and
   closed loops are rejected, not validated.
-- **Winding terminals, ports and S-parameters.** A winding combined with
-  `ports` is rejected; no `Z0`/`gamma`/S-parameters are reported for
-  windings. Winding accuracy is limited to series `Z` (no shunt C or
-  self-resonance), cell size about the trace width, the documented 5.5%
-  thin-wire vs PEEC kernel offset, and `k*length` well below 1.
+- **Winding terminals, ports and S-parameters.** A lone winding with
+  terminal `ports` over a stackup reports the two-port winding result
+  ("Two-port winding result" above): S-parameters, port Q, its peak and the
+  SRF from a pi network at the terminals. That model is validated against
+  closed-form limits only — its independent-solver comparison is pending —
+  and it omits skin effect, a distributed path and any conductor beside the
+  winding. A winding never reports `Z0`/`gamma`, and its sweep alone is
+  series `Z` only. Winding accuracy is limited by cell size about the trace
+  width, the documented 5.5% thin-wire vs PEEC kernel offset, and `k*length`
+  well below 1.
 - **Skin effect.** Frequency-dependent resistance/capacitance behavior
   remains out of scope.
 - **Substrate eddy currents beyond one fixture.** The independent FEM

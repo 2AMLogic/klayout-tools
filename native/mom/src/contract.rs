@@ -146,8 +146,12 @@ pub struct PortRequest {
     /// measured along the full-wave solve's shared current-flow axis (the
     /// same axis `classify_full_wave_bars` resolves). Must lie within
     /// `[axis_lo_um, axis_hi_um]` of the modeled bar span -- a port outside
-    /// the modeled geometry has nothing to de-embed against.
-    pub position_um: f64,
+    /// the modeled geometry has nothing to de-embed against. Required for a
+    /// transmission line's ports; absent for the two terminal ports of a
+    /// lone series winding, whose reference planes are its two terminals
+    /// (`two_port.rs`, issue #10061).
+    #[serde(default)]
+    pub position_um: Option<f64>,
     /// Port reference impedance, ohms (real, positive). Omit to use
     /// `DEFAULT_PORT_REFERENCE_IMPEDANCE_OHM` (50 ohms, the standard RF
     /// convention).
@@ -305,6 +309,12 @@ pub struct MomResponse {
     /// frequency). `Some` only when `full_wave_sweep` is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub full_wave_segment_count: Option<usize>,
+    /// What the sweep bracketed of the two-port winding model (issue #10061):
+    /// its port-Q peak and self-resonant frequency, or `null` for either
+    /// when the sweep does not bracket it. Present only when the request's
+    /// `ports` address a lone series winding. See `two_port.rs`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub winding_two_port_summary: Option<crate::two_port::WindingTwoPortSummary>,
 }
 
 /// Layered Maxwell C* in fF and Y = j omega C* in siemens, in conductor order.
@@ -377,6 +387,11 @@ pub struct FullWavePoint {
     /// over a ground plane: the image current reduces the flux).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub substrate_impedance_imag_ohm: Option<Vec<Vec<f64>>>,
+    /// The two-port winding model at this frequency (issue #10061): present
+    /// only when the request's `ports` address a lone series winding, next
+    /// to the `s_parameters` it produces. See `two_port.rs`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub winding_two_port: Option<crate::two_port::WindingTwoPort>,
 }
 
 /// One frequency point's de-embedded 2-port S-parameters (issue #894). Each

@@ -97,10 +97,9 @@
 //!
 //! The shunt capacitance stays the static Maxwell matrix of the drawn boxes
 //! (`solver.rs`); it is reported but never folded into the winding's `Z`, so
-//! the winding result is the *series* impedance only and is meaningful below
-//! its first self-resonance. A winding has no uniform-line `Z0`/`gamma`
-//! (`shared_axial_span` is `None`), and ports/S-parameters are rejected
-//! outright -- see `solve_full_wave_sweep`.
+//! the winding result is the *series* impedance only, meaningful below its
+//! first self-resonance: no uniform-line `Z0`/`gamma`, line quantities or
+//! de-embedding. Its terminal ports are served by `two_port.rs` (#10061).
 //!
 //! ## The canonical structure: a two-conductor transmission-line segment
 //!
@@ -503,22 +502,21 @@ fn resolve_ports(
                  {reference_impedance_ohm}"
             ));
         }
-        if !port.position_um.is_finite() {
+        let Some(position_um) = port.position_um.filter(|p| p.is_finite()) else {
             return Err(format!(
-                "port {i}'s position_um must be finite, got {}",
+                "port {i}: position_um must be finite, got {:?}",
                 port.position_um
             ));
-        }
-        if port.position_um < axis_lo_um - 1e-6 || port.position_um > axis_hi_um + 1e-6 {
+        };
+        if position_um < axis_lo_um - 1e-6 || position_um > axis_hi_um + 1e-6 {
             return Err(format!(
-                "port {i}'s position_um ({:.6}) lies outside the modeled bar span \
+                "port {i}'s position_um ({position_um:.6}) lies outside the modeled bar span \
                  [{axis_lo_um:.6}, {axis_hi_um:.6}] um -- a port outside the modeled geometry \
-                 has nothing to de-embed against",
-                port.position_um
+                 has nothing to de-embed against"
             ));
         }
         resolved.push(ResolvedPort {
-            position_um: port.position_um,
+            position_um,
             reference_impedance_ohm,
         });
     }
@@ -585,7 +583,7 @@ fn abcd_inv(m: &[[Complex64; 2]; 2]) -> Result<[[Complex64; 2]; 2], String> {
 /// Convert a 2-port ABCD matrix to S-parameters at real reference impedances
 /// `z01`/`z02` (port 1 / port 2) -- the standard conversion (Pozar,
 /// *Microwave Engineering*, Table 4.2).
-fn abcd_to_s(m: &[[Complex64; 2]; 2], z01: f64, z02: f64) -> SParameters {
+pub(crate) fn abcd_to_s(m: &[[Complex64; 2]; 2], z01: f64, z02: f64) -> SParameters {
     let (a, b, c, d) = (m[0][0], m[0][1], m[1][0], m[1][1]);
     let (z01, z02) = (Complex64::new(z01, 0.0), Complex64::new(z02, 0.0));
     let sqrt_z01z02 = (z01 * z02).sqrt();
@@ -673,21 +671,22 @@ pub fn solve_full_wave_sweep(
         );
     }
 
-    let resolved_ports = if ports.is_empty() {
+    let lone_winding = meshes.len() == 1 && layout.conductors[0].winding().is_some();
+    let resolved_ports = if ports.is_empty() || lone_winding {
+        // A lone winding's ports are its two terminals: `two_port.rs` (#10061) attaches them.
         None
     } else {
         // A port position is an offset along one straight axial span, and the
         // de-embedding cascades uniform-line ABCD sections; neither has a
         // validated meaning on a bent path (issue #2730).
         if layout.conductors.iter().any(|c| c.winding().is_some()) {
-            return Err(
+            return Err(format!(
                 "ports/S-parameter extraction and de-embedding are not supported for a series \
-                 winding conductor -- a port position is an offset along one straight axial \
-                 span, and there is no validated path-port contract; request the winding's \
-                 frequency sweep without ports (see docs/cli/mom.md's \"Series windings in the \
-                 frequency sweep\")"
-                    .to_string(),
-            );
+                 winding beside other conductors ({}): a port position is an offset along one \
+                 straight axial span, and the two-port winding model takes one winding alone \
+                 (see docs/cli/mom.md's \"Two-port winding result\")",
+                meshes.len()
+            ));
         }
         if !two_conductor {
             return Err(format!(
@@ -782,6 +781,7 @@ pub fn solve_full_wave_sweep(
             s_parameters,
             substrate_impedance_real_ohm: None,
             substrate_impedance_imag_ohm: None,
+            winding_two_port: None,
         });
     }
 
@@ -1413,7 +1413,7 @@ mod tests {
 
     fn port(position_um: f64, reference_impedance_ohm: f64) -> PortRequest {
         PortRequest {
-            position_um,
+            position_um: Some(position_um),
             reference_impedance_ohm: Some(reference_impedance_ohm),
         }
     }

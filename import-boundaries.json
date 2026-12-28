@@ -1059,7 +1059,9 @@
         "klayout_tools.cli.parsers.mom",
         "klayout_tools.mom",
         "klayout_tools.mom_outline",
-        "klayout_tools.mom_spec"
+        "klayout_tools.mom_spec",
+        "klayout_tools.mom_touchstone",
+        "klayout_tools.mom_winding"
       ]
     },
     "netlist": {
