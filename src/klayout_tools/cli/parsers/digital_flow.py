@@ -178,7 +178,9 @@ def add_power_parser(
     power_parser.add_argument(
         "--progress",
         action=argparse.BooleanOptionalAction,
-        default=True,
+        # None means on. A True default would make Python <= 3.11 append
+        # "(default: True)" to the help, which 3.12+ does not.
+        default=None,
         help=(
             "write a long IR solve's iteration count and residual to stderr "
             "every 10s once it has run 5s (stdout stays the pure response); "

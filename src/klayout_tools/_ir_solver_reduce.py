@@ -23,6 +23,7 @@ so the solve stays reproducible bit for bit.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from typing import Any, NamedTuple
 
@@ -84,9 +85,15 @@ class SeriesReduction:
             row = adjacency[c]
             if gone[c] or len(row) > MAX_ELIMINATED_DEGREE:
                 continue
+            diag_c = ground[c] + sum(row.values())
+            if diag_c <= 0.0:
+                # Every edge left on this node has zero conductance (an
+                # infinite resistance): it has no equation to eliminate it
+                # by. It stays in the iterated system, which reports the
+                # component unconverged if the node carries current.
+                continue
             gone[c] = True
             order.append(c)
-            diag_c = ground[c] + sum(row.values())
             neighbours_c = list(row.items())
             eliminated[c] = _Eliminated(diag_c, rhs[c], neighbours_c)
 
@@ -156,6 +163,12 @@ def solve_component(
     voltages actually returned. ``iterations`` counts the reduced system's
     iterations. ``progress`` receives ``(iteration, relative residual)``
     after every iteration (issue #11561's stderr progress line).
+
+    A system with no solution (a loaded node reachable only through
+    infinite resistances) can drive the iteration past the range of a
+    float. A non-finite result is returned as the all-zero vector with its
+    residual, ``1.0``, so it is reported unconverged with finite numbers
+    rather than comparing as converged (NaN is not ``>`` any tolerance).
     """
     reduced = SeriesReduction(system.diag, system.neighbours, system.rhs, system.ground)
     solution, iterations, _ = pcg(
@@ -169,4 +182,6 @@ def solve_component(
     )
     solution = reduced.expand(solution)
     residual = relative_residual(system.diag, system.neighbours, system.rhs, solution)
+    if not math.isfinite(residual):
+        return [0.0] * len(solution), iterations, 1.0
     return solution, iterations, residual

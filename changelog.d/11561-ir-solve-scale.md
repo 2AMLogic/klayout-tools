@@ -10,4 +10,7 @@
   `max_ir_iterations` spec key cap the iteration per component: an island
   that runs out is reported `unsolved_reason: "not_converged"` with `null`
   voltages, named in `warnings`, the rest of the report emitted, and the
-  status never `pass`. The report's shape is unchanged.
+  status never `pass`. A solve whose
+  iteration leaves floating-point range (a load reachable only through infinite
+  resistances) is now `not_converged` too, instead of `solved` with NaN
+  voltages. The report's shape is unchanged.

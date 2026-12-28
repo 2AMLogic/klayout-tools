@@ -422,3 +422,59 @@ def test_two_layer_grid_with_contrast_converges():
     component = result["components"][0]
     assert component["solved"] and component["residual"] <= CONVERGED
     assert math.isclose(component["injected_current_a"], -n * n * 1e-6, rel_tol=1e-9)
+
+
+# --- zero conductance (an infinite resistance) ------------------------------
+
+
+def _from_resistors(resistors, injections):
+    """``(from, to, ohms)`` triples, with the pad on node ``p``."""
+    node_ids = sorted({node for a, b, _ in resistors for node in (a, b)})
+    edges = [
+        {"id": f"e{k}", "from": a, "to": b, "resistance_ohm": ohms}
+        for k, (a, b, ohms) in enumerate(resistors)
+    ]
+    return node_ids, edges, {"p": 1.8}, injections
+
+
+#: ``h`` hangs off a solid core by infinite resistances only: its diagonal is
+#: zero and, every core node having three neighbours, nothing is eliminated.
+_ISOLATED_HUB = [
+    *[("p", u, 1.0) for u in "abc"],
+    *[(u, v, 1.0) for u, v in ("ab", "bc", "ca")],
+    *[("h", u, math.inf) for u in "abc"],
+]
+
+
+@pytest.mark.parametrize(
+    ("resistors", "injections"),
+    [
+        pytest.param(
+            [("p", "a", math.inf), ("a", "b", math.inf), ("b", "c", 1.0)],
+            {"b": -1e-3},
+            id="chain-the-reduction-cannot-eliminate",
+        ),
+        pytest.param(_ISOLATED_HUB, {"h": -1e-3}, id="hub-kept-for-the-iteration"),
+        # The iteration itself runs out of float range here (NaN), which
+        # must not compare as converged.
+        pytest.param(
+            [("p", "h", 10.0), *[("h", u, math.inf) for u in "abc"]],
+            {"a": -2e-3, "b": -1e-3, "h": -3e-3},
+            id="diverging-iteration",
+        ),
+    ],
+)
+def test_a_load_behind_infinite_resistances_is_not_converged(resistors, injections):
+    result = _solve(_from_resistors(resistors, injections))
+    component = result["components"][0]
+    assert not component["solved"]
+    assert component["reason"] == "not_converged"
+    assert math.isfinite(component["residual"]) and component["residual"] > CONVERGED
+    assert set(result["voltages"].values()) == {None}
+
+
+def test_an_unloaded_node_behind_infinite_resistances_does_not_stop_the_solve():
+    result = _solve(_from_resistors(_ISOLATED_HUB, {"a": -1e-3}))
+    assert result["components"][0]["solved"]
+    assert result["voltages"]["h"] == 1.8
+    assert result["voltages"]["a"] < 1.8

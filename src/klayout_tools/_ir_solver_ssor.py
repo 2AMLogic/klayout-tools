@@ -49,6 +49,9 @@ class SSOR:
     Built from the adjacency-list Laplacian the CG kernel iterates on: the
     strictly lower and upper halves are split once so each sweep reads a
     flat list, with ``w * g`` folded into every stored off-diagonal entry.
+    A non-positive diagonal entry (a node joined only by zero conductances)
+    is swept as ``1.0``, as ``_Jacobi`` does: such a row couples to nothing,
+    so ``M`` stays positive definite and nothing divides by zero.
     """
 
     __slots__ = ("_diag", "_omega", "_lower", "_upper")
@@ -59,7 +62,7 @@ class SSOR:
         neighbours: list[list[tuple[int, float]]],
         omega: float,
     ) -> None:
-        self._diag = diag
+        self._diag = [d if d > 0.0 else 1.0 for d in diag]
         self._omega = omega
         self._lower = [
             [(j, omega * g) for j, g in row if j < i]
