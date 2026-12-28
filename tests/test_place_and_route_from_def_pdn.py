@@ -14,6 +14,8 @@ import contextlib
 import hashlib
 from pathlib import Path
 
+import pytest
+
 from helpers.routed_def_pdn_fixtures import (
     _CELL,
     _M1,
@@ -27,7 +29,11 @@ from helpers.routed_def_pdn_fixtures import (
     _run,
     kdb,
 )
-from klayout_tools import output_lock, place_and_route_merge_only
+from klayout_tools import (
+    output_lock,
+    place_and_route_def_evidence,
+    place_and_route_merge_only,
+)
 from klayout_tools.cli import main
 
 
@@ -289,7 +295,7 @@ def test_cli_a_gds_with_the_placement_but_not_the_grid_is_a_mismatch(
     ]
 
     assert gds["matches_def"] is False
-    assert gds["pdn_missing_layers"] == ["20/0"]
+    assert "20/0" in gds["pdn_missing_layers"]
     assert gds["def_only"] == gds["gds_only"] == []
 
 
@@ -340,3 +346,62 @@ def test_cli_compares_its_own_merge_while_it_holds_the_output_lock(
     _report(capsys, request_path, def_path, "--gds", gds_path)
 
     assert seen == [True]
+
+
+@pytest.mark.parametrize(("angle", "mag"), [(45, 1), (0, 1.5)])
+def test_cli_rejects_non_def_transforms(tmp_path, monkeypatch, capsys, angle, mag):
+    request, routed, gds = _build_env(tmp_path, monkeypatch)
+    layout = kdb.Layout()
+    layout.read(gds)
+    tap = next(i for i in layout.cell("top").each_inst() if i.cell.name == _TAP)
+    tap.cplx_trans = kdb.ICplxTrans(mag, angle, False, 0, 0)
+    layout.write(gds)
+    comparison = _report(capsys, request, routed, "--gds", gds)["from_def"]["gds"]
+    assert comparison["matches_def"] is False
+    assert comparison["gds_only"] and comparison["def_only"]
+
+
+@pytest.mark.parametrize("artifact", ["def", "gds"])
+def test_cli_hashes_the_bytes_it_compared(tmp_path, monkeypatch, capsys, artifact):
+    request, routed, gds = _build_env(tmp_path, monkeypatch)
+    source = Path(routed if artifact == "def" else gds)
+    original = _sha256(str(source))
+    replacement = tmp_path / "replacement.gds"
+    if artifact == "def":
+        replacement.write_text(_def_text(rails_only=True))
+        merge = place_and_route_merge_only._merge_def_to_gds
+
+        def replace_after_merge(**kwargs):
+            result = merge(**kwargs)
+            replacement.replace(source)
+            return result
+
+        monkeypatch.setattr(
+            place_and_route_merge_only, "_merge_def_to_gds", replace_after_merge
+        )
+    else:
+        _committed_gds(replacement, straps=False)
+        read = place_and_route_def_evidence._read_layout
+
+        def replace_after_read(path, what):
+            result = read(path, what)
+            if what == "the --gds":
+                replacement.replace(source)
+            return result
+
+        monkeypatch.setattr(
+            place_and_route_def_evidence, "_read_layout", replace_after_read
+        )
+
+    report = _report(capsys, request, routed, "--gds", gds)
+    assert _sha256(str(source)) != original
+    assert report["power"]["pdn"] is True
+    assert report["power"]["placed"]["def_path"] == routed
+    assert report["from_def"]["gds"]["matches_def"] is True
+    assert report["from_def"]["gds"]["path"] == gds
+    digest = (
+        report["from_def"]["def_content_hash"]
+        if artifact == "def"
+        else report["from_def"]["gds"]["content_hash"]
+    )
+    assert digest == f"sha256:{original}"

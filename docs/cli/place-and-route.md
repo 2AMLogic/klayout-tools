@@ -1136,9 +1136,10 @@ part beside those two reports:
 }
 ```
 
-No stage runs, nothing is re-routed, and the committed DEF and GDS are only
-ever read: the merge writes its own `<top>_from_def.gds`, as every
-`--from-def` run does.
+The merge writes its own `<top>_from_def.gds` without rerouting. It copies
+each input once into a private temporary directory. The merge, power audit,
+geometry checks and hashes use those copies. The response records the
+original paths, so signoff can detect a later replacement.
 
 **Required inputs.** The routed DEF (its `COMPONENTS` carry the library's
 tap master when the library has one; its `SPECIALNETS`, the grid), the
@@ -1159,9 +1160,10 @@ facts item 11 grades, counted from the DEF (`power.evidence: "def"`, the
 same vocabulary as `power.placed.evidence`):
 
 - `pdn` is `true` only when every graded supply net is in `SPECIALNETS` and
-  carries at least one `STRIPE` segment and one PDN via — the structure
-  `pdngen` leaves. A rail-only DEF (the row-rail fallback's shape) is
-  `false`, and item 11 renders `no_pdn`.
+  carries a positive-width `STRIPE` run between distinct points and a PDN
+  via. A one-point via attachment, repeated points or a rail-only DEF
+  leaves `pdn` false when a supply has no other strap. Item 11 renders
+  `no_pdn`.
 - `tapcell_master` is the library's master only when instances of it are in
   the DEF, so a tap-less DEF on a tapped library names none and item 11
   renders `no_tapcell_master`; `tapless` is `true` only for a library
@@ -1169,25 +1171,32 @@ same vocabulary as `power.placed.evidence`):
 - `straps[]` lists the stripe layers, in the DEF's own order; item 11
   requires each to be in the cited ERC spec's stackup.
 - `power.placed` is the audit block every native run reports
-  ("Measured power delivery" below).
+  ("Measured power delivery" below). Its wiring statement counts can include
+  via attachments. The `pdn` and `straps` fields use the actual runs.
 
 **The `from_def.gds` correspondence.** The merge reads the DEF through
 KLayout's LEF/DEF reader, so its top cell's instances are the DEF's
 `COMPONENTS` as that reader placed them — orientation and LEF origin
 included. `--gds` reduces that and the committed GDS's top cell (the cell
 named `hdl_toplevel`, else the file's one top-level cell; reported as
-`top_cell`) to multisets of `(master cell, orientation, position)`,
+`top_cell`) to multisets of `(master cell, orientation, magnification, position)`,
 positions quantised to the coarser of the two files' dbu, each element of an
 array reference counted, and via/DEF-fill cells skipped as routing.
+A non-quarter-turn rotation or non-unit magnification gives a mismatch.
 `def_instances`/`gds_instances` are the counts, and up to five `def_only` /
 `gds_only` placements name what each side alone holds when they differ.
 
-Equal placements can be routed differently, so the measured grid is compared
-too. On every layer the DEF's `SPECIALNETS` draws (straps, rails, via pads
-and cuts), the committed GDS must cover that geometry as far as the merge
+The comparison reads each special net separately. On every layer the DEF's
+`SPECIALNETS` draws (straps, rails, via pads and cuts), the committed GDS must cover that geometry as far as the merge
 kept it, within one unit of the coarsest dbu; `pdn_missing_layers` lists the
 layers where it does not (`"<layer>/<datatype>"`), and any measured strap
-layer that could not be compared, by name. `matches_def` is `true` only when
+layer that could not be compared, by name. If the reader drops a declared
+via, the comparison reports the supply and missing cut. Use point-before-via
+syntax such as `NEW M2 100 + SHAPE STRIPE ( 200 2600 ) V1`.
+
+`verified_grid_nets` lists the special nets with a drawn strap extending
+beyond the via pads and a drawn via cut on a technology LEF `CUT` layer
+in the committed stream. `matches_def` is `true` only when
 the placement multisets agree, neither is empty, and `pdn_missing_layers` is
 empty. Signal routing is **not** compared. The limits follow — a committed
 GDS that was flattened, that renamed its cells, or that was merged from a
@@ -1203,8 +1212,9 @@ so an ERC or LVS citation for another stream or cell, a DEF paired with an
 unrelated GDS, or a `--from-def` run without `--gds` each refuse the item
 (`def_gds_mismatch` / `def_gds_unverified`), with the cause under
 `detail.routed_def`. Every supply the ERC spec declares must also have a
-stripe and a via in the measured special nets, under its own name or a
-`same_net_as` alias (`no_pdn`). The DEF and the committed GDS are re-read at
+measured grid in `verified_grid_nets`, under its own name or a
+`same_net_as` alias (`no_pdn`). Regenerate older reports that lack this
+field with `--from-def --gds`. The DEF and the committed GDS are re-read at
 grading time, and one that no longer hashes to its recorded value is
 `stale_evidence`; one that cannot be read keeps the grade, as an unreadable
 layout does for a `drc` citation. `portable_paths` responses are resolved

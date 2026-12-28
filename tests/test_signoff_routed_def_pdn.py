@@ -30,7 +30,7 @@ from test_signoff import (
 )
 
 #: The layout hash the ERC/LVS fixtures pin -- the GDS both reports ran on.
-LAYOUT_HASH = "sha256:layoutA"
+LAYOUT_HASH = "sha256:" + "a" * 64
 
 #: A ``klt place-and-route --from-def --gds`` response as the CLI writes it
 #: (``place_and_route_merge_only``/``place_and_route_def_evidence``), trimmed
@@ -67,12 +67,13 @@ FROM_DEF_ENVELOPE = {
     },
     "from_def": {
         "def_path": "/abs/path/gcd.def",
-        "def_content_hash": "sha256:defA",
+        "def_content_hash": "sha256:" + "d" * 64,
         "gds": {
             "path": "/abs/path/gcd.gds",
             "content_hash": LAYOUT_HASH,
             "top_cell": "gcd",
             "matches_def": True,
+            "verified_grid_nets": ["VPWR", "VGND"],
             "def_instances": 42,
             "gds_instances": 42,
             "def_only": [],
@@ -177,7 +178,7 @@ def test_item_11_met_from_a_routed_def_pdn_citation(tmp_path):
     # from and were tied to -- the DEF path/hash and the GDS path/hash.
     assert power_delivery["routed_def"] == {
         "def_path": "/abs/path/gcd.def",
-        "def_content_hash": "sha256:defA",
+        "def_content_hash": "sha256:" + "d" * 64,
         "gds_path": "/abs/path/gcd.gds",
         "gds_content_hash": LAYOUT_HASH,
     }
@@ -204,7 +205,7 @@ def test_item_11_unverified_when_no_gds_was_compared(tmp_path):
         **FROM_DEF_ENVELOPE,
         "from_def": {
             "def_path": "/abs/path/gcd.def",
-            "def_content_hash": "sha256:defA",
+            "def_content_hash": "sha256:" + "d" * 64,
         },
     }
     item = _item_11(_grade(tmp_path, pdn=envelope))
@@ -315,7 +316,7 @@ def test_item_11_electrical_reasons_outrank_a_stale_def(tmp_path):
         "power": {**FROM_DEF_ENVELOPE["power"], "tapcell_master": None},
         "from_def": {
             "def_path": str(def_path),
-            "def_content_hash": "sha256:notWhatIsThere",
+            "def_content_hash": "sha256:" + "f" * 64,
             "gds": FROM_DEF_ENVELOPE["from_def"]["gds"],
         },
     }

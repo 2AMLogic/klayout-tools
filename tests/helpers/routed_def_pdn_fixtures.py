@@ -99,12 +99,15 @@ _LAYER_MAP = "M1 NET,SPNET,VIA 19 0\nM2 NET,SPNET,VIA 20 0\nV1 NET,SPNET,VIA 21 
 def _def_text(*, taps: bool = True, rails_only: bool = False) -> str:
     """A routed DEF with a PDN: a FOLLOWPIN rail and a STRIPE with a via per
     supply, two standard cells (one mirrored), the tap and a filler."""
-    straps = (
-        ""
-        if rails_only
-        else "  NEW M2 100 + SHAPE STRIPE V1 ( 1000 1350 ) ( 1000 500 ) ( 1000 4900 )\n"
-        "  NEW M2 100 + SHAPE STRIPE V1 ( 3000 4050 ) ( 3000 500 ) ( 3000 4900 )\n"
-    )
+
+    def strap(x: int, y: int) -> str:
+        if rails_only:
+            return ""
+        return (
+            f"  NEW M2 100 + SHAPE STRIPE ( {x} 500 ) ( {x} 4900 )\n"
+            f"  NEW M2 100 + SHAPE STRIPE ( {x} {y} ) V1\n"
+        )
+
     return (
         'VERSION 5.8 ;\nDIVIDERCHAR "/" ;\nBUSBITCHARS "[]" ;\nDESIGN top ;\n'
         "UNITS DISTANCE MICRONS 1000 ;\nDIEAREA ( 0 0 ) ( 4000 5400 ) ;\n"
@@ -123,11 +126,11 @@ def _def_text(*, taps: bool = True, rails_only: bool = False) -> str:
         "SPECIALNETS 2 ;\n"
         "- VPWR\n"
         "  + ROUTED M1 0 + SHAPE FOLLOWPIN ( 0 1350 ) ( 4000 1350 )\n"
-        + straps
+        + strap(1000, 1350)
         + "  + USE POWER ;\n"
         "- VGND\n"
         "  + ROUTED M1 0 + SHAPE FOLLOWPIN ( 0 4050 ) ( 4000 4050 )\n"
-        + straps
+        + strap(3000, 4050)
         + "  + USE GROUND ;\n"
         "END SPECIALNETS\n"
         "END DESIGN\n"
@@ -180,11 +183,20 @@ def _committed_gds(
                 kdb.Trans(rot, mirror, round(x * scale), round(y * scale)),
             )
         )
-    for x in (1000, 3000) if straps else ():
+    for x, y in ((1000, 1350), (3000, 4050)) if straps else ():
+        for layer, half in [(_M1, 30), ((21, 0), 25)]:
+            top_cell.shapes(layout.layer(*layer)).insert(
+                kdb.Box(
+                    *(
+                        round(v * scale)
+                        for v in (x - half, y - half, x + half, y + half)
+                    )
+                )
+            )
         top_cell.shapes(layout.layer(*_M2)).insert(
             kdb.Box(
                 round((x - 50) * scale),
-                round(450 * scale),
+                round(500 * scale),
                 round((x + 50) * scale),
                 round(4900 * scale),
             )

@@ -25,10 +25,9 @@ This module collects the same facts from the artifacts that already exist:
   the GDS top cell's child-cell instances, as ``(master, placement)``
   multisets. ``klt signoff`` accepts the PDN facts only for a GDS that is the
   one the cited ERC and LVS reports hashed, so this is the fact that lets an
-  *existing* GDS -- one no ``klt`` run merged -- carry the claim. Routing
-  geometry is deliberately not compared: the merge's repair passes change it,
-  and the cited ERC and LVS reports, not this comparison, are what verified
-  it.
+  *existing* GDS -- one no ``klt`` run merged -- carry the claim. The
+  comparison also checks special routing and verifies a strap and a via
+  cut per supply. Signal routing is outside this comparison.
 
 Nothing here writes to the caller's DEF or GDS: both are read, hashed and
 reported; the merge's own output keeps its ``_from_def`` name.
@@ -40,14 +39,27 @@ import os
 import re
 import tempfile
 from collections import Counter
+from collections.abc import Iterator
 from typing import Any
 
-from ._provenance import content_hash
+from ._provenance import content_hash_required
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_cell_libraries import (
     _NO_TAPCELL_LIBRARIES,
     _audit_filler_masters,
     _audit_tapcell_masters,
+)
+from .place_and_route_def_drcfill import (
+    _DEF_UNITS_RE,
+    _ITEM_SHAPE_RE,
+    _SPECIALNETS_BEGIN_RE,
+    _SPECIALNETS_END_RE,
+    _halves,
+    _item_points,
+    _item_width,
+    _records,
+    _segment_boxes,
+    _wire_items,
 )
 from .place_and_route_power_audit import EVIDENCE_DEF, audit_power_delivery
 from .place_and_route_power_request import _validate_power_net_names
@@ -77,6 +89,33 @@ def _is_component_cell(name: str) -> bool:
     return not name.startswith("VIA_") and not name.endswith("_DEF_FILL")
 
 
+def _special_records(text: str) -> dict[str, str]:
+    records = _records(text, _SPECIALNETS_BEGIN_RE, _SPECIALNETS_END_RE)
+    result = {}
+    for record in records:
+        fields = record.split(maxsplit=2)
+        if len(fields) >= 2 and fields[0] == "-":
+            result[fields[1]] = record
+    return result
+
+
+def _stripes(record: str) -> Iterator[tuple[str, tuple[int, int, int, int, bool]]]:
+    """Yield positive-width runs between distinct DEF points.
+
+    The native audit counts wiring statements, including a one-point
+    STRIPE that merely attaches a via. Reuse the DRCFILL reader's point
+    and wildcard handling to distinguish a run from that attachment.
+    """
+    for item in _wire_items(record):
+        shape = _ITEM_SHAPE_RE.search(item)
+        width = _item_width(item)
+        if not shape or shape.group(1) != "STRIPE" or not width:
+            continue
+        boxes, _ = _segment_boxes(_item_points(item), _halves(width))
+        for box in boxes:
+            yield item.split()[0], box
+
+
 def routed_def_power_block(
     request: dict[str, Any], def_path: str, cell_library: str
 ) -> dict[str, Any]:
@@ -92,7 +131,7 @@ def routed_def_power_block(
     the built-in tables (:func:`_audit_tapcell_masters`).
 
     ``pdn`` is ``True`` only when every graded supply net is present in
-    ``SPECIALNETS`` and carries at least one ``STRIPE`` segment and one PDN
+    ``SPECIALNETS`` and carries a positive-width ``STRIPE`` run and one PDN
     via -- the structure ``pdngen`` leaves; a rail-only DEF (the row-rail
     fallback) is ``False``. ``tapcell_master`` is the library's master only
     when instances of it are in the DEF, so the native item-11 rule
@@ -117,6 +156,12 @@ def routed_def_power_block(
         expect_fillers=True,
     )
     special_nets = placed["special_nets"] or []
+    with open(def_path, encoding="utf-8", errors="surrogateescape") as handle:
+        records = _special_records(handle.read())
+    runs = {
+        name: list(dict.fromkeys(layer for layer, _ in _stripes(record)))
+        for name, record in records.items()
+    }
     expected = [name for name in (power_net, ground_net) if name]
     by_name = {net["name"]: net for net in special_nets}
     found = [by_name[name] for name in expected if name in by_name]
@@ -125,7 +170,7 @@ def routed_def_power_block(
         placed["evidence"] == EVIDENCE_DEF
         and bool(graded)
         and len(found) == len(expected)
-        and all(net["stripe_segments"] > 0 and net["vias"] > 0 for net in graded)
+        and all(runs.get(net["name"]) and net["vias"] > 0 for net in graded)
     )
     return {
         "evidence": placed["evidence"],
@@ -138,7 +183,7 @@ def routed_def_power_block(
         "straps": [
             {"layer": layer}
             for layer in dict.fromkeys(
-                layer for net in graded for layer in net["stripe_layers"]
+                layer for net in graded for layer in runs.get(net["name"], [])
             )
         ],
         "placed": placed,
@@ -155,32 +200,56 @@ def _tapless_library(cell_library: str, library: dict[str, Any] | None) -> bool:
     return cell_library in _NO_TAPCELL_LIBRARIES
 
 
+_SPECIAL_SECTION = re.compile(
+    r"^[ \t]*SPECIALNETS[ \t]+\d+[ \t]*;.*?^[ \t]*END[ \t]+SPECIALNETS\b", re.M | re.S
+)
+
+
 def read_special_routing(
     def_path: str, tech_lef: str, lefs: list[str], pdk_info: dict[str, Any]
-) -> Any:
-    """The DEF's ``SPECIALNETS`` geometry and via masters alone, read with
-    the layer map and database unit the merge itself uses.
+) -> Iterator[tuple[str, Any, set[str], dict[str, Any]]]:
+    """Read one special net at a time so a via on one supply cannot
+    stand in for another. KLayout's via instances carry no net name.
+    Remove NETS because mapped regular routing survives routes_only.
+    """
+    import klayout.db as kdb
 
-    ``NETS`` is cut from a scratch copy: with a layer map, KLayout's reader
-    draws regular routing whatever ``produce_routing`` says."""
     from .pdk import resolve_klayout_layer_map
     from .place_and_route import read_lef_header
     from .place_and_route_gds_merge import read_routed_def
 
     with open(def_path, encoding="utf-8", errors="surrogateescape") as handle:
         text = _REGULAR_NETS.sub("", handle.read())
+    header = read_lef_header(tech_lef)
+    cuts = {layer["name"] for layer in header["layers"] if layer["type"] == "CUT"}
+    layer_map = resolve_klayout_layer_map(pdk_info)[0]
+    units = _DEF_UNITS_RE.search(text)
+    section = _SPECIAL_SECTION.search(text)
+    if section is None or units is None or int(units.group(1)) == 0:
+        return
     with tempfile.TemporaryDirectory(prefix="klt-specialnets-") as scratch:
         staged = os.path.join(scratch, "special.def")
-        with open(staged, "w", encoding="utf-8", errors="surrogateescape") as handle:
-            handle.write(text)
-        layout, _ = read_routed_def(
-            staged,
-            [tech_lef, *lefs],
-            resolve_klayout_layer_map(pdk_info)[0],
-            read_lef_header(tech_lef)["database_microns"],
-            routes_only=True,
-        )
-    return layout
+        for name, record in _special_records(text).items():
+            net_text = f"SPECIALNETS 1 ;\n{record}\nEND SPECIALNETS"
+            isolated = text[: section.start()] + net_text + text[section.end() :]
+            with open(
+                staged, "w", encoding="utf-8", errors="surrogateescape"
+            ) as handle:
+                handle.write(isolated)
+            layout, _ = read_routed_def(
+                staged,
+                [tech_lef, *lefs],
+                layer_map,
+                header["database_microns"],
+                routes_only=True,
+            )
+            stripes: dict[str, Any] = {}
+            scale = kdb.ICplxTrans(1 / (int(units.group(1)) * layout.dbu))
+            for layer, (x1, y1, x2, y2, _) in _stripes(record):
+                stripes.setdefault(layer, kdb.Region()).insert(
+                    kdb.Box(x1, y1, x2, y2).transformed(scale)
+                )
+            yield name, layout, cuts, stripes
 
 
 def def_gds_correspondence(
@@ -188,8 +257,8 @@ def def_gds_correspondence(
     committed_gds: str,
     hdl_toplevel: str,
     *,
-    special: Any,
-    strap_layers: list[str],
+    special: Iterator[tuple[str, Any, set[str], dict[str, Any]]],
+    special_nets: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """Whether the committed GDS at ``committed_gds`` is the layout the
     routed DEF describes -- the ``from_def.gds`` block of a ``--from-def
@@ -203,7 +272,7 @@ def def_gds_correspondence(
     an array reference counts once per element.
 
     Equal placements do not show equal routing, so the measured grid is also
-    compared (:func:`_missing_pdn_layers`): ``matches_def`` needs both.
+    compared (:func:`_compare_grid`): ``matches_def`` needs both.
     ``top_cell`` is the GDS cell compared, which ``klt signoff`` requires to
     be the one the cited ERC and LVS reports checked.
     """
@@ -213,23 +282,39 @@ def def_gds_correspondence(
     tolerance = max(merged.dbu, committed.dbu)
     def_instances = _placement_multiset(merged, merged.cell(hdl_toplevel), tolerance)
     gds_instances = _placement_multiset(committed, committed_top, tolerance)
-    missing = _missing_pdn_layers(
-        special,
-        special.cell(hdl_toplevel),
-        merged,
-        merged.cell(hdl_toplevel),
-        committed,
-        committed_top,
-        strap_layers,
-    )
+    missing: set[str] = set()
+    verified = []
+    nets = {net["name"]: net for net in special_nets}
+    for name, layout, cuts, stripes in special:
+        net = nets.get(name)
+        if net is None:
+            continue
+        gaps, has_cut = _compare_grid(
+            layout,
+            layout.cell(hdl_toplevel),
+            merged,
+            merged.cell(hdl_toplevel),
+            committed,
+            committed_top,
+            cuts,
+            stripes,
+        )
+        missing.update(gaps)
+        if gaps or not stripes or not net["vias"]:
+            continue
+        if has_cut:
+            verified.append(name)
+        else:
+            missing.add(f"{name}: via cut")
     return {
         "path": committed_gds,
-        "content_hash": content_hash(committed_gds),
+        "content_hash": content_hash_required(committed_gds),
         "top_cell": committed_top.name,
         "matches_def": bool(def_instances)
         and def_instances == gds_instances
         and not missing,
-        "pdn_missing_layers": missing,
+        "pdn_missing_layers": sorted(missing),
+        "verified_grid_nets": verified,
         "def_instances": sum(def_instances.values()),
         "gds_instances": sum(gds_instances.values()),
         "def_only": _examples(def_instances - gds_instances),
@@ -237,24 +322,30 @@ def def_gds_correspondence(
     }
 
 
-def _missing_pdn_layers(
+def _via_geometry(special_top: Any, index: int) -> Any:
+    import klayout.db as kdb
+
+    pads = kdb.Region()
+    for instance in special_top.each_inst():
+        if instance.cell.name.startswith("VIA_"):
+            master = kdb.Region(instance.cell.begin_shapes_rec(index))
+            for transform in instance.cell_inst.each_cplx_trans():
+                pads.insert(master.transformed(transform))
+    return pads
+
+
+def _compare_grid(
     special: Any,
     special_top: Any,
     merged: Any,
     merged_top: Any,
     committed: Any,
     committed_top: Any,
-    strap_layers: list[str],
-) -> list[str]:
-    """The layers on which the committed GDS does not draw the DEF's
-    ``SPECIALNETS`` geometry (straps, rails, via pads and cuts), plus any
-    measured strap layer that could not be compared at all.
-
-    What must be present is the DEF's special routing as far as the merge
-    kept it (``special & merged``, so a shape a merge repair trimmed is not
-    demanded of a stream merged without that repair); a layer the merge did
-    not draw at all is reported missing, never passed. Tolerance is one unit
-    of the coarsest dbu involved.
+    cuts: set[str],
+    stripes: dict[str, Any],
+) -> tuple[set[str], bool]:
+    """Check routing retained by the merge and require physical evidence
+    of a run outside via pads and a cut on a technology CUT layer.
     """
     import klayout.db as kdb
 
@@ -271,25 +362,28 @@ def _missing_pdn_layers(
             return kdb.Region()
         return scaled(kdb.Region(top.begin_shapes_rec(index)), layout)
 
-    missing: list[str] = []
-    compared: set[str] = set()
+    missing = set(stripes)
+    has_cut = False
     for index in special.layer_indexes():
         info = special.get_info(index)
-        drawn = kdb.Region(special_top.shapes(index))
-        for instance in special_top.each_inst():
-            if instance.cell.name.startswith("VIA_"):
-                master = kdb.Region(instance.cell.begin_shapes_rec(index))
-                for transform in instance.cell_inst.each_cplx_trans():
-                    drawn.insert(master.transformed(transform))
-        if not drawn.area():  # nothing, or a zero-width rail
+        layer = info.name.split(".")[0]
+        wires = kdb.Region(special_top.shapes(index))
+        pads = _via_geometry(special_top, index)
+        drawn = wires | pads
+        if not drawn.area():
             continue
-        compared.add(info.name.split(".")[0])
         required = scaled(drawn, special) & flat(merged, merged_top, info)
-        present = flat(committed, committed_top, info).sized(tolerance)
-        if required.is_empty() or not (required - present).is_empty():
-            missing.append(f"{info.layer}/{info.datatype}")
-    missing += [name for name in strap_layers if name not in compared]
-    return sorted(missing)
+        present = flat(committed, committed_top, info)
+        if required.is_empty() or not (required - present.sized(tolerance)).is_empty():
+            missing.add(f"{info.layer}/{info.datatype}")
+            continue
+        if layer in cuts and (scaled(pads, special) & required & present).area():
+            has_cut = True
+        if layer in stripes:
+            run = scaled((stripes[layer] & wires) - pads, special)
+            if (run & required & present).area():
+                missing.discard(layer)
+    return missing, has_cut
 
 
 def _top_cell(layout: Any, path: str, hdl_toplevel: str) -> Any:
@@ -319,6 +413,15 @@ def _read_layout(path: str, what: str) -> Any:
     return layout
 
 
+def _orientation(transform: Any) -> str:
+    if transform.mag != 1 or transform.angle % 90:
+        mirror = "mirrored " if transform.is_mirror() else ""
+        return f"{mirror}r{transform.angle} scale={transform.mag}"
+    return _ORIENTATIONS[
+        int(transform.angle // 90) % 4 + (4 if transform.is_mirror() else 0)
+    ]
+
+
 def _placement_multiset(layout: Any, top: Any, tolerance: float) -> Counter[_Placement]:
     placements: Counter[_Placement] = Counter()
     for instance in top.each_inst():
@@ -329,9 +432,7 @@ def _placement_multiset(layout: Any, top: Any, tolerance: float) -> Counter[_Pla
             placements[
                 (
                     name,
-                    _ORIENTATIONS[
-                        int(transform.angle // 90) + (4 if transform.is_mirror() else 0)
-                    ],
+                    _orientation(transform),
                     round(transform.disp.x * layout.dbu / tolerance),
                     round(transform.disp.y * layout.dbu / tolerance),
                 )

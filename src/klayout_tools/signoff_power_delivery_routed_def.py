@@ -12,29 +12,12 @@ the artifacts: the DEF (path and content hash) and, with ``--gds``, the GDS it
 was shown to describe (``from_def.gds.matches_def``, an instance-by-instance
 correspondence; ``place_and_route_def_evidence`` on the producer side).
 
-A recorded DEF hash alone would not tie those PDN facts to the GDS the cited
-ERC and LVS reports ran on, so this module is the item's strictness kept for
-that evidence form, in two steps applied inside the item's PDN branch:
-
-- :func:`routed_def_correspondence_refusal`, read before any PDN fact. A
-  ``stage_reached: "merge"`` part must carry its ``from_def`` block, name a
-  GDS it was compared against, and the comparison must have matched; the cell
-  compared must be the ``top`` both the cited ``erc`` and ``lvs`` parts
-  checked, every ERC-declared supply must have a measured grid, and that
-  GDS's content hash must be the layout hash **both** the
-  cited ``erc`` and ``lvs`` parts pin (``provenance.input.content_hash``) --
-  the same digests item 2's stream check reads. An ERC or LVS citation for a
-  different stream, a DEF paired with an unrelated GDS, or a ``--from-def``
-  run without ``--gds`` each refuse here, naming which.
-- :func:`routed_def_drift_refusal`, read after the branch's own electrical
-  reasons like every other late part-refusal. The DEF at ``from_def.
-  def_path`` and the GDS at ``from_def.gds.path`` are re-hashed (resolved the
-  way the `klt erc` spec document is: beside the evidence file first; a
-  ``portable_paths`` ``{path, scope: "repo"}`` value against the checkout
-  root) and a file that *was* read and no longer matches its recorded hash is
-  ``stale_evidence``. One that cannot be read
-  from this grading context keeps the grade, exactly as an unverifiable
-  layout does for a ``drc``/``lvs``/``erc`` citation (issues #9705, #10181).
+Before reading the grid, the grader checks the artifact records, placement
+and grid correspondence, layout hashes and tops against both ERC and LVS.
+Each credited supply must have a verified strap and cut under its own name
+or an alias. After the electrical checks, the grader rehashes readable
+artifacts to detect drift. Unreadable files retain the recorded grade
+(issues #9705, #10181).
 
 A native ``place-and-route`` response (no ``from_def`` block) is untouched by
 both. Stdlib plus the leaf resolvers only; nothing here imports the producer.
@@ -45,7 +28,8 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from ._digest import sha256_file
+from ._digest import normalize_sha256, sha256_file
+from ._jsonnum import is_int
 from ._report_verify import LIST_ITEM
 from .signoff_power_delivery_supply_pairing import _closed_over_tie_groups
 from .signoff_store_pin import _checkout_root, _companion_candidates
@@ -138,37 +122,181 @@ def _from_def_block(envelope: dict[str, Any]) -> dict[str, Any] | None:
     return block if isinstance(block, dict) else None
 
 
+def _gds_block(from_def: dict[str, Any]) -> dict[str, Any]:
+    block = from_def.get("gds")
+    return block if isinstance(block, dict) else {}
+
+
+def _artifact_facts(from_def: dict[str, Any], gds: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "def_path": from_def.get("def_path"),
+        "def_content_hash": from_def.get("def_content_hash"),
+        "gds_path": gds.get("path"),
+        "gds_content_hash": gds.get("content_hash"),
+    }
+
+
 def _hash(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
 def _is_recorded_path(value: Any) -> bool:
-    """A path as a response records it: a string, or the ``{path, scope}``
-    object ``request.portable_paths`` writes."""
-    return isinstance(value, str) or (isinstance(value, dict) and "scope" in value)
+    """Accept only the path forms the producer writes, including redaction."""
+    if isinstance(value, str):
+        return bool(value.strip()) and "\0" not in value
+    if not isinstance(value, dict) or "path" not in value:
+        return False
+    path = value["path"]
+    if value.get("scope") == "external":
+        return path is None
+    return (
+        value.get("scope") == "repo"
+        and isinstance(path, str)
+        and _is_recorded_path(path)
+        and not os.path.isabs(path)
+        and ".." not in path.split(os.sep)
+    )
+
+
+def _is_digest(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and value.startswith("sha256:")
+        and normalize_sha256(value[7:]) is not None
+    )
+
+
+def _names(value: Any) -> bool:
+    return isinstance(value, list) and all(
+        isinstance(name, str) and name.strip() for name in value
+    )
+
+
+def _valid_net(net: Any) -> bool:
+    return (
+        isinstance(net, dict)
+        and isinstance(net.get("name"), str)
+        and bool(net["name"].strip())
+        and all(
+            is_int(net.get(field)) and net[field] >= 0
+            for field in ("stripe_segments", "vias")
+        )
+    )
+
+
+def _valid_straps(value: Any) -> bool:
+    return isinstance(value, list) and all(
+        isinstance(strap, dict)
+        and isinstance(strap.get("layer"), str)
+        and strap["layer"].strip()
+        for strap in value
+    )
+
+
+def _measurement_error(power: dict[str, Any], gds: dict[str, Any]) -> str | None:
+    """Validate the fields item 11 consumes before it reads any counts."""
+    placed = power.get("placed")
+    if not isinstance(placed, dict):
+        return "power.placed"
+    nets = placed.get("special_nets")
+    if not isinstance(nets, list) or not all(_valid_net(net) for net in nets):
+        return "power.placed.special_nets"
+    if not _names(gds.get("verified_grid_nets")):
+        return "from_def.gds.verified_grid_nets"
+    if not isinstance(power.get("pdn"), bool):
+        return "power.pdn"
+    if power.get("pdn") and (
+        power.get("evidence") != "def" or placed.get("evidence") != "def"
+    ):
+        return "power.placed.evidence"
+    if power.get("pdn") and not _valid_straps(power.get("straps")):
+        return "power.straps"
+    return _tap_error(power, placed)
+
+
+def _tap_error(power: dict[str, Any], placed: dict[str, Any]) -> str | None:
+    if power.get("tapcell_master") is not None and not (
+        isinstance(power["tapcell_master"], str)
+        and power["tapcell_master"].strip()
+        and is_int(placed.get("tapcells"))
+        and placed["tapcells"] > 0
+    ):
+        return "power.placed.tapcells"
+    return None
+
+
+def _unverified(facts: dict[str, Any], field: str) -> tuple[str, dict[str, Any]]:
+    return REASON_DEF_GDS_UNVERIFIED, {
+        "routed_def": {**facts, "problem": f"invalid or missing {field}"},
+        "hint": _UNVERIFIED_HINT,
+    }
 
 
 def _supplies_without_grid(
-    par: dict[str, Any], supply_spec: dict[str, Any]
+    power: dict[str, Any], verified: list[str], supply_spec: dict[str, Any]
 ) -> tuple[list[str], list[str]]:
     """``(uncovered, gridded)``: the ERC-declared supplies for which no
     special net of the measured DEF -- under the supply's own name or one it
     declares ``same_net_as`` -- carries both a stripe and a via, and the
     special nets that do."""
-    placed = (par["envelope"].get("power") or {}).get("placed") or {}
     gridded = {
-        net.get("name")
-        for net in placed.get("special_nets") or []
-        if isinstance(net, dict)
-        and (net.get("stripe_segments") or 0) > 0
-        and (net.get("vias") or 0) > 0
-    }
+        net["name"]
+        for net in power["placed"]["special_nets"]
+        if net["stripe_segments"] > 0 and net["vias"] > 0
+    }.intersection(verified)
     uncovered = [
         name
         for name in supply_spec["supply_nets"]
         if not _closed_over_tie_groups({name}, supply_spec["same_net_as"]) & gridded
     ]
-    return uncovered, sorted(str(name) for name in gridded)
+    return uncovered, sorted(gridded)
+
+
+def _artifact_refusal(
+    facts: dict[str, Any], gds: dict[str, Any]
+) -> tuple[str, dict[str, Any]] | None:
+    if not gds:
+        return REASON_DEF_GDS_UNVERIFIED, {
+            "routed_def": {**facts, "problem": _PROBLEM_NO_GDS},
+            "hint": _UNVERIFIED_HINT,
+        }
+    for field in ("def_path", "gds_path"):
+        if not _is_recorded_path(facts[field]):
+            return _unverified(facts, field)
+    for field in ("def_content_hash", "gds_content_hash"):
+        if not _is_digest(facts[field]):
+            return _unverified(facts, field)
+    for field in ("def_only", "gds_only", "pdn_missing_layers"):
+        if not _names(gds.get(field, [])):
+            return _unverified(facts, f"from_def.gds.{field}")
+    if not isinstance(gds.get("matches_def"), bool):
+        return _unverified(facts, "from_def.gds.matches_def")
+    if gds.get("matches_def") is not True:
+        return REASON_DEF_GDS_MISMATCH, {
+            "routed_def": {
+                **facts,
+                "problem": _PROBLEM_NOT_DESCRIBED,
+                "def_only": list(gds.get("def_only") or []),
+                "gds_only": list(gds.get("gds_only") or []),
+                "pdn_missing_layers": list(gds.get("pdn_missing_layers") or []),
+            },
+            "hint": _MISMATCH_HINT,
+        }
+    return _matched_artifact_refusal(facts, gds)
+
+
+def _matched_artifact_refusal(
+    facts: dict[str, Any], gds: dict[str, Any]
+) -> tuple[str, dict[str, Any]] | None:
+    if any(gds.get(field) for field in ("def_only", "gds_only", "pdn_missing_layers")):
+        return _unverified(facts, "from_def.gds.matches_def")
+    counts = [gds.get("def_instances"), gds.get("gds_instances")]
+    if (
+        not all(is_int(count) and count > 0 for count in counts)
+        or counts[0] != counts[1]
+    ):
+        return _unverified(facts, "from_def.gds instance counts")
+    return None
 
 
 def _checked_cell_refusal(
@@ -221,36 +349,11 @@ def routed_def_correspondence_refusal(
             "routed_def": {"problem": _PROBLEM_NO_BLOCK},
             "hint": _UNVERIFIED_HINT,
         }
-    gds: dict[str, Any] = (
-        from_def["gds"] if isinstance(from_def.get("gds"), dict) else {}
-    )
-    gds_hash = _hash(gds.get("content_hash"))
-    facts = {
-        "def_path": from_def.get("def_path"),
-        "def_content_hash": from_def.get("def_content_hash"),
-        "gds_path": gds.get("path"),
-        "gds_content_hash": gds_hash,
-    }
-    if (
-        gds_hash is None
-        or not _is_recorded_path(facts["def_path"])
-        or _hash(facts["def_content_hash"]) is None
-    ):
-        return REASON_DEF_GDS_UNVERIFIED, {
-            "routed_def": {**facts, "problem": _PROBLEM_NO_GDS},
-            "hint": _UNVERIFIED_HINT,
-        }
-    if gds.get("matches_def") is not True:
-        return REASON_DEF_GDS_MISMATCH, {
-            "routed_def": {
-                **facts,
-                "problem": _PROBLEM_NOT_DESCRIBED,
-                "def_only": list(gds.get("def_only") or []),
-                "gds_only": list(gds.get("gds_only") or []),
-                "pdn_missing_layers": list(gds.get("pdn_missing_layers") or []),
-            },
-            "hint": _MISMATCH_HINT,
-        }
+    gds = _gds_block(from_def)
+    facts = _artifact_facts(from_def, gds)
+    refusal = _artifact_refusal(facts, gds)
+    if refusal is not None:
+        return refusal
     refusal = _checked_cell_refusal(facts, _hash(gds.get("top_cell")), erc, lvs)
     if refusal is not None:
         return refusal
@@ -269,7 +372,7 @@ def routed_def_correspondence_refusal(
             },
             "hint": _UNVERIFIED_HINT,
         }
-    if any(value != gds_hash for value in hashes.values()):
+    if any(value != facts["gds_content_hash"] for value in hashes.values()):
         return REASON_DEF_GDS_MISMATCH, {
             "routed_def": {
                 **facts,
@@ -278,8 +381,14 @@ def routed_def_correspondence_refusal(
             },
             "hint": _MISMATCH_HINT,
         }
-    if (par["envelope"].get("power") or {}).get("pdn") is True:
-        uncovered, gridded = _supplies_without_grid(par, supply_spec)
+    power = par["envelope"]["power"]
+    error = _measurement_error(power, gds)
+    if error:
+        return _unverified(facts, error)
+    if power.get("pdn") is True:
+        uncovered, gridded = _supplies_without_grid(
+            power, gds["verified_grid_nets"], supply_spec
+        )
         if uncovered:
             return _REASON_NO_PDN, {
                 "supplies_without_grid": uncovered,
@@ -337,15 +446,7 @@ def routed_def_drift_refusal(
     from_def = _from_def_block(par["envelope"])
     if from_def is None:
         return None
-    gds: dict[str, Any] = (
-        from_def["gds"] if isinstance(from_def.get("gds"), dict) else {}
-    )
-    facts = {
-        "def_path": from_def.get("def_path"),
-        "def_content_hash": from_def.get("def_content_hash"),
-        "gds_path": gds.get("path"),
-        "gds_content_hash": gds.get("content_hash"),
-    }
+    facts = _artifact_facts(from_def, _gds_block(from_def))
     for artifact in ("def", "gds"):
         if _drifted(
             facts[f"{artifact}_path"], facts[f"{artifact}_content_hash"], par["spec"]
@@ -367,8 +468,7 @@ def pdn_part_citation_fields(par: dict[str, Any] | None) -> dict[str, Any]:
     so the report of record identifies them without re-opening the envelope.
     ``{}`` with no P&R part cited.
 
-    ``_par_tapless_field`` moved here unchanged, for the parent module's
-    file-size ratchet."""
+    """
     if par is None:
         return {}
     fields: dict[str, Any] = {}
@@ -376,13 +476,5 @@ def pdn_part_citation_fields(par: dict[str, Any] | None) -> dict[str, Any]:
         fields["tapless"] = True
     from_def = _from_def_block(par["envelope"])
     if from_def is not None:
-        gds: dict[str, Any] = (
-            from_def["gds"] if isinstance(from_def.get("gds"), dict) else {}
-        )
-        fields["routed_def"] = {
-            "def_path": from_def.get("def_path"),
-            "def_content_hash": from_def.get("def_content_hash"),
-            "gds_path": gds.get("path"),
-            "gds_content_hash": gds.get("content_hash"),
-        }
+        fields["routed_def"] = _artifact_facts(from_def, _gds_block(from_def))
     return fields

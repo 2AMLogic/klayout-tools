@@ -697,8 +697,9 @@ written to every block.
       response: `klt place-and-route --from-def <routed.def> --gds
       <committed.gds>` measures the same PDN facts from the committed
       routing (`power.pdn`, the placed `tapcell_master` or `tapless`, the
-      strap layers) and records that the DEF describes that GDS. That
-      response satisfies the Digital column only when `klt signoff` can tie
+      strap layers) and checks the DEF against that GDS. Each credited
+      supply needs a drawn strap beyond the via pads and a drawn via cut.
+      That response satisfies the Digital column only when `klt signoff` can tie
       it to the layout the other citations checked — the GDS it was compared
       against must be the stream the ERC and LVS reports hashed — so a DEF
       paired with an unrelated or differently routed GDS, or an ERC/LVS

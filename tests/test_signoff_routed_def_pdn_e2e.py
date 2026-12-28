@@ -25,6 +25,7 @@ from helpers.routed_def_pdn_fixtures import (
     _committed_gds,
     _def_text,
     _report,
+    kdb,
 )
 from klayout_tools.cli import main
 from klayout_tools.signoff import build_tier_report
@@ -118,19 +119,8 @@ def test_item_11_met_for_an_existing_gds_through_the_documented_workflow(
 
     report = _report(capsys, request_path, def_path, "--gds", gds_path)
     assert report["from_def"]["gds"]["matches_def"] is True, report["from_def"]
-    # Exit 4: no antenna table applies; the connectivity verdict is clean.
-    code, erc = _cli(capsys, "erc", gds_path, spec)
-    assert code == 4 and erc["erc_findings"] == [], erc
-    code, lvs = _cli(capsys, "lvs", lvs_request)
-    assert code == 0 and lvs["power_connectivity"]["status"] == "match", lvs
-
-    evidence = [
-        _write(tmp_path, f"gcd_{name}.json", envelope)
-        for name, envelope in (("erc", erc), ("lvs", lvs), ("pdn", report))
-    ]
-    result = build_tier_report(_manifest(kind="digital", evidence={"11": evidence}))
-
-    item = _item_11(result)
+    assert report["from_def"]["gds"]["verified_grid_nets"] == ["VPWR", "VGND"]
+    item = _grade_real_reports(tmp_path, capsys, report, gds_path, spec, lvs_request)
     assert item["status"] == "met", (item["reason"], item.get("detail"))
     assert item["reason"] is None
     power_delivery = item["citation"]["power_delivery"]
@@ -277,7 +267,7 @@ def test_item_11_unmet_for_the_same_placement_with_another_routing(
     item = _item_11(_grade(tmp_path, report, report["from_def"]["gds"]["content_hash"]))
 
     assert item["reason"] == "def_gds_mismatch"
-    assert item["detail"]["routed_def"]["pdn_missing_layers"] == ["20/0"]
+    assert "20/0" in item["detail"]["routed_def"]["pdn_missing_layers"]
 
 
 def test_item_11_accepts_the_portable_paths_the_producer_writes(
@@ -304,3 +294,62 @@ def test_item_11_accepts_the_portable_paths_the_producer_writes(
 
     assert item["reason"] == "stale_evidence"
     assert item["detail"]["routed_def"]["problem"] == "gds_changed"
+
+
+def _grade_real_reports(tmp_path, capsys, report, gds_path, spec, lvs_request):
+    # Exit 4: no antenna table applies; the connectivity verdict is clean.
+    code, erc = _cli(capsys, "erc", gds_path, spec)
+    assert code == 4 and erc["erc_findings"] == [], erc
+    code, lvs = _cli(capsys, "lvs", lvs_request)
+    assert code == 0 and lvs["power_connectivity"]["status"] == "match", lvs
+
+    evidence = [
+        _write(tmp_path, f"gcd_{name}.json", envelope)
+        for name, envelope in (("erc", erc), ("lvs", lvs), ("pdn", report))
+    ]
+    result = build_tier_report(_manifest(kind="digital", evidence={"11": evidence}))
+
+    return _item_11(result)
+
+
+@pytest.mark.parametrize(
+    "defect", ["landing-only", "inside-pad", "via-before-point", "one-missing-cut"]
+)
+def test_item_11_requires_a_physical_grid_on_each_supply(
+    tmp_path, monkeypatch, capsys, defect
+):
+    request, routed, gds, spec, lvs_request = _build_routed_env(tmp_path, monkeypatch)
+    text = Path(routed).read_text()
+    layout = kdb.Layout()
+    layout.read(gds)
+    top = layout.cell("top")
+    if defect in {"landing-only", "inside-pad"}:
+        stripes = top.shapes(layout.layer(69, 20))
+        stripes.clear()
+        for x, y in ((200, 2600), (1900, 100)):
+            short = f"  NEW M2 20 + SHAPE STRIPE ( {x} {y - 10} ) ( {x} {y + 10} )\n"
+            text = text.replace(
+                f"  NEW M2 100 + SHAPE STRIPE ( {x} 0 ) ( {x} 2700 )\n",
+                short if defect == "inside-pad" else "",
+            )
+            stripes.insert(kdb.Box(x - 30, y - 30, x + 30, y + 30))
+    elif defect == "via-before-point":
+        for x, y in ((200, 2600), (1900, 100)):
+            text = text.replace(f"( {x} {y} ) V1", f"V1 ( {x} {y} )")
+        top.shapes(layout.layer(68, 44)).clear()
+    else:
+        cuts = top.shapes(layout.layer(68, 44))
+        next(shape for shape in cuts.each() if shape.bbox().center().x == 200).delete()
+    Path(routed).write_text(text)
+    layout.write(gds)
+    report = _report(capsys, request, routed, "--gds", gds)
+    item = _grade_real_reports(tmp_path, capsys, report, gds, spec, lvs_request)
+    assert item["status"] == "unmet"
+    comparison = report["from_def"]["gds"]
+    assert "VPWR" not in comparison["verified_grid_nets"]
+    if defect == "landing-only":
+        assert report["power"]["pdn"] is False
+        assert item["reason"] == "no_pdn"
+    else:
+        assert comparison["matches_def"] is False
+        assert item["reason"] == "def_gds_mismatch"

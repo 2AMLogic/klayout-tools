@@ -8,6 +8,8 @@ The hand-built response and report writers are
 
 from __future__ import annotations
 
+from copy import deepcopy
+
 import pytest
 
 from klayout_tools.signoff import build_tier_report
@@ -81,7 +83,10 @@ def _measured(*nets: str) -> dict:
     power = FROM_DEF_ENVELOPE["power"]
     special = [{"name": name, "stripe_segments": 2, "vias": 4} for name in nets]
     placed = {**power["placed"], "special_nets": special}
-    return {**FROM_DEF_ENVELOPE, "power": {**power, "placed": placed}}
+    envelope = deepcopy(FROM_DEF_ENVELOPE)
+    envelope["power"]["placed"] = placed
+    envelope["from_def"]["gds"]["verified_grid_nets"] = list(nets)
+    return envelope
 
 
 def test_item_11_unmet_when_a_declared_supply_has_no_measured_grid(tmp_path):
@@ -145,3 +150,64 @@ def test_item_11_rechecks_both_recorded_artifacts(tmp_path, portable, changed):
     else:
         assert item["reason"] == "stale_evidence"
         assert item["detail"]["routed_def"]["problem"] == f"{changed}_changed"
+
+
+@pytest.mark.parametrize(
+    ("section", "field", "value"),
+    [
+        ("power", "placed", [1]),
+        ("power", "pdn", "true"),
+        ("power", "straps", ["met1"]),
+        ("placed", "evidence", "unavailable"),
+        ("gds", "gds_instances", 0),
+        ("gds", "pdn_missing_layers", ["68/44"]),
+        ("placed", "special_nets", "VPWR"),
+        ("net", "vias", "4"),
+        ("net", "stripe_segments", True),
+        ("net", "name", []),
+        ("net", "vias", -1),
+        ("gds", "path", ""),
+        ("gds", "path", {"scope": "repo"}),
+        ("gds", "path", {"scope": "repo", "path": "../other.gds"}),
+        ("gds", "path", {"scope": "external", "path": "bad"}),
+        ("gds", "path", None),
+        ("gds", "content_hash", "sha256:bad"),
+        ("gds", "verified_grid_nets", None),
+        ("gds", "def_only", 3),
+        ("gds", "matches_def", "true"),
+        ("from_def", "def_path", "  "),
+        ("from_def", "def_content_hash", "missing"),
+        ("placed", "tapcells", 0),
+    ],
+)
+def test_item_11_refuses_malformed_merge_evidence(tmp_path, section, field, value):
+    envelope = deepcopy(FROM_DEF_ENVELOPE)
+    placed = envelope["power"]["placed"]
+    blocks = {
+        **envelope,
+        "placed": placed,
+        "net": placed["special_nets"][0],
+        "gds": envelope["from_def"]["gds"],
+    }
+    if value is None:
+        del blocks[section][field]
+    else:
+        blocks[section][field] = value
+    item = _item_11(_grade(tmp_path, pdn=envelope))
+    assert item["reason"] == "def_gds_unverified"
+    assert item["detail"]["hint"]
+
+
+def test_item_11_requires_verified_grid_for_each_supply(tmp_path):
+    envelope = deepcopy(FROM_DEF_ENVELOPE)
+    envelope["from_def"]["gds"]["verified_grid_nets"] = ["VPWR"]
+    item = _item_11(_grade(tmp_path, pdn=envelope))
+    assert item["reason"] == "no_pdn"
+    assert item["detail"]["supplies_without_grid"] == ["VGND"]
+
+
+def test_item_11_accepts_redacted_portable_paths(tmp_path):
+    envelope = deepcopy(FROM_DEF_ENVELOPE)
+    block = envelope["from_def"]
+    block["def_path"] = block["gds"]["path"] = {"scope": "external", "path": None}
+    assert _item_11(_grade(tmp_path, pdn=envelope))["status"] == "met"

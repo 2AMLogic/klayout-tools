@@ -53,11 +53,13 @@ from __future__ import annotations
 
 import contextlib
 import os
+import shutil
+import tempfile
 from typing import Any
 
 from . import output_lock
 from ._paths import load_request_json, reject_unknown_keys, validate_request_shape
-from ._provenance import content_hash
+from ._provenance import content_hash_required
 from .env_provenance import find_checkout_root
 from .env_provenance_repo import output_root
 from .macro_lef_binding import bind_macro_lefs
@@ -213,6 +215,19 @@ def _resolve_committed_gds(gds: str | None, out_path: str) -> str | None:
     return gds
 
 
+def _snapshot(source: str, directory: str, kind: str) -> str:
+    """Give every reader and the digest the same private copy of the input."""
+    path = os.path.join(directory, kind, os.path.basename(source))
+    try:
+        os.mkdir(os.path.dirname(path))
+        shutil.copyfile(source, path)
+    except OSError as exc:
+        raise PlaceAndRouteError(
+            f"could not snapshot {kind} '{source}': {exc}"
+        ) from exc
+    return path
+
+
 def run_merge_from_def(
     request_path: str,
     from_def: str,
@@ -317,8 +332,13 @@ def run_merge_from_def(
             repo_root=output_root(find_checkout_root(request_dir)),
             error_cls=PlaceAndRouteError,
         )
+        scratch = ownership.enter_context(
+            tempfile.TemporaryDirectory(prefix="klt-merge-")
+        )
+        routed = _snapshot(from_def, scratch, "DEF")
+        committed = _snapshot(gds, scratch, "GDS") if gds is not None else None
         merge_info = _merge_def_to_gds(
-            def_path=from_def,
+            def_path=routed,
             tech_lef=tech_lef,
             cell_lef=cell_lef,
             pdk_info=pdk_info,
@@ -330,22 +350,24 @@ def run_merge_from_def(
         )
         # Issue #11569: collected before the output-dir lock is released, so
         # `out_path` is still this run's own merge and not a concurrent one's.
-        power = routed_def_power_block(request, from_def, cell_library)
-        def_content_hash = content_hash(from_def)
+        power = routed_def_power_block(request, routed, cell_library)
+        power["placed"]["def_path"] = from_def
+        def_content_hash = content_hash_required(routed)
         correspondence: dict[str, Any] = {}
-        if gds is not None:
+        if committed is not None:
             correspondence["gds"] = def_gds_correspondence(
                 out_path,
-                gds,
+                committed,
                 hdl_toplevel,
                 special=read_special_routing(
-                    from_def,
+                    routed,
                     tech_lef,
                     [cell_lef, *(macro["lef"] for macro in macros)],
                     pdk_info,
                 ),
-                strap_layers=[strap["layer"] for strap in power["straps"]],
+                special_nets=power["placed"]["special_nets"] or [],
             )
+            correspondence["gds"]["path"] = gds
 
     response: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
