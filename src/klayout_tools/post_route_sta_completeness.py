@@ -6,6 +6,12 @@ output, and the parser that turns it into ``{status, count, sample,
 truncated, reason}`` per check. Split out of ``post_route_sta.py`` (per-file
 size ratchet) by issue #10193, which added the generated-clock port
 exclusion.
+
+Issue #11277 adds a third record, ``unconstrained_inputs``, read from the
+same block: the input-port inventory :mod:`.post_route_sta_input_arrivals`
+emits ahead of the engine's checks, judged against the request's own I/O
+delays rather than by the engine, whose ``-no_input_delay`` check sees
+neither a missing bound nor a cut port.
 """
 
 from __future__ import annotations
@@ -16,6 +22,11 @@ from typing import Any
 
 from ._sta_request_diag import extract_block as _extract_block
 from ._tcl import tcl_literal
+from .post_route_sta_input_arrivals import INVENTORY_CHECK as _INPUT_PORTS_CHECK
+from .post_route_sta_input_arrivals import InputArrivals as _InputArrivals
+from .post_route_sta_input_arrivals import (
+    inventory_lines as _input_inventory_lines,
+)
 
 #: Issue #2780: brackets the per-session constraint-completeness query
 #: (:func:`_constraint_completeness_lines`). One ``CHECK\t<check>\t<total>``
@@ -40,6 +51,9 @@ _COMPLETENESS_CHECKS = (
     ("unconstrained_endpoints", "0 0 0 0 1 0 0"),
     ("unclocked_registers", "0 0 0 1 0 0 0"),
 )
+#: The third record (issue #11277), named after the engine checks but read
+#: from the input-port inventory and judged by the request's own delays.
+_UNCONSTRAINED_INPUTS = "unconstrained_inputs"
 
 
 def _constraint_completeness_lines(clock_ports: Sequence[str] = ()) -> list[str]:
@@ -68,11 +82,21 @@ def _constraint_completeness_lines(clock_ports: Sequence[str] = ()) -> list[str]
     yields an ``ERROR`` row for that check (reported as ``status:
     "unavailable"``), never a fabricated zero. Tabs/newlines inside a pin
     name or an error message are flattened to spaces so every row stays one
-    tab-separated line."""
+    tab-separated line.
+
+    Ahead of those calls the block inventories ``[all_inputs]``
+    (:func:`.post_route_sta_input_arrivals.inventory_lines`, issue #11277):
+    one ``CHECK\\tinput_ports\\t<n>`` total and ``n`` uncapped
+    ``ITEM\\tinput_ports\\t<port>`` rows, from which
+    :func:`_parse_unconstrained_inputs` names the inputs that lack an
+    arrival. It goes first because the engine checks can take the session
+    down, and it takes nothing from the request, so the Tcl stays a
+    function of ``clock_ports``."""
     checks = " ".join(f"{name} {{{flags}}}" for name, flags in _COMPLETENESS_CHECKS)
     last = _COMPLETENESS_SAMPLE_LIMIT - 1
     return [
         f'puts "{_COMPLETENESS_BEGIN}"',
+        *_input_inventory_lines(),
         f"foreach {{klt_cc_check klt_cc_flags}} {{{checks}}} {{",
         "    if {[catch {",
         "        set klt_cc_pins {}",
@@ -162,7 +186,9 @@ def _unavailable_completeness_check(reason: str) -> dict[str, Any]:
     }
 
 
-def _parse_constraint_completeness(stdout: str) -> dict[str, Any]:
+def _parse_constraint_completeness(
+    stdout: str, inputs: _InputArrivals | None = None
+) -> dict[str, Any]:
     """The ``constraint_completeness`` block for one session (issue #2780),
     parsed from :func:`_constraint_completeness_lines`' marker-delimited
     output.
@@ -188,6 +214,14 @@ def _parse_constraint_completeness(stdout: str) -> dict[str, Any]:
     :func:`_clock_port_filter_lines`. The key is absent when none was
     removed.
 
+    ``unconstrained_inputs`` (issue #11277) is the third record, the same
+    shape with ``count`` the number of input ports that lack an arrival on
+    at least one bound and ``sample`` the first
+    :data:`_COMPLETENESS_SAMPLE_LIMIT` of them as ``{port, bounds}``
+    objects -- see :func:`_parse_unconstrained_inputs`. ``inputs`` is the
+    request's :class:`.post_route_sta_input_arrivals.InputArrivals`; a
+    caller that passes none gets ``unavailable`` for it.
+
     Lines that are not ``CHECK``/``ITEM``/``ERROR`` rows (stray engine
     warnings interleaved in stdout) are ignored; they can never become an
     identity.
@@ -204,6 +238,7 @@ def _parse_constraint_completeness(stdout: str) -> dict[str, Any]:
         checks = {name: _unavailable_completeness_check(reason) for name in names}
     else:
         checks = {name: _parse_completeness_check(block, name) for name in names}
+    checks[_UNCONSTRAINED_INPUTS] = _parse_unconstrained_inputs(block, inputs)
 
     statuses = [check["status"] for check in checks.values()]
     if any(check["status"] == "ok" and check["count"] > 0 for check in checks.values()):
@@ -243,24 +278,33 @@ def _completeness_rows(
     return totals, items, None
 
 
-def _parse_completeness_check(block: str, name: str) -> dict[str, Any]:
-    """One check's record from the completeness block -- see
-    :func:`_parse_constraint_completeness`."""
+def _completeness_count(
+    block: str, name: str
+) -> tuple[int | None, list[str], str | None]:
+    """``(count, items, error)`` -- the validated ``CHECK`` total of check
+    ``name`` and its ``ITEM`` names, or a non-null ``error`` reason (an
+    engine ``ERROR`` row, or a missing, duplicate or non-integer total).
+    Whether the items fit the total is the caller's rule: a sample cap for
+    an engine check, every port for the inventory."""
     totals, items, error = _completeness_rows(block, name)
     if error is not None:
-        return _unavailable_completeness_check(error)
+        return None, items, error
     if not totals:
-        return _unavailable_completeness_check(f"no {name} total in engine output")
+        return None, items, f"no {name} total in engine output"
     if len(totals) > 1:
-        return _unavailable_completeness_check(
-            f"duplicate {name} totals in engine output: {totals!r}"
-        )
-    total_text = totals[0]
-    if re.fullmatch(r"[0-9]+", total_text) is None:
-        return _unavailable_completeness_check(
-            f"malformed {name} total: {total_text!r}"
-        )
-    count = int(total_text)
+        return None, items, f"duplicate {name} totals in engine output: {totals!r}"
+    if re.fullmatch(r"[0-9]+", totals[0]) is None:
+        return None, items, f"malformed {name} total: {totals[0]!r}"
+    return int(totals[0]), items, None
+
+
+def _parse_completeness_check(block: str, name: str) -> dict[str, Any]:
+    """One engine check's record from the completeness block -- see
+    :func:`_parse_constraint_completeness`."""
+    count, items, error = _completeness_count(block, name)
+    if error is not None:
+        return _unavailable_completeness_check(error)
+    assert count is not None
     if len(items) != min(count, _COMPLETENESS_SAMPLE_LIMIT):
         return _unavailable_completeness_check(
             f"{name} sample has {len(items)} pin(s) for a total of {count} "
@@ -277,4 +321,48 @@ def _parse_completeness_check(block: str, name: str) -> dict[str, Any]:
             if (excluded := _excluded_clock_ports(block, name))
             else {}
         ),
+    }
+
+
+def _parse_unconstrained_inputs(
+    block: str | None, inputs: _InputArrivals | None
+) -> dict[str, Any]:
+    """The ``unconstrained_inputs`` record (issue #11277) -- see
+    :func:`_parse_constraint_completeness`.
+
+    ``ok`` when the inventory of :data:`.post_route_sta_input_arrivals.INVENTORY_CHECK`
+    is whole (one total, exactly that many ports) and ``inputs`` was given:
+    ``count`` is the number of inventoried ports ``inputs`` finds short of
+    an arrival on at least one bound, ``sample`` the first
+    :data:`_COMPLETENESS_SAMPLE_LIMIT` of them, each ``{port, bounds}`` with
+    ``bounds`` the missing ones in ``min, max`` order, and ``truncated``
+    whether the sample is shorter. ``unavailable`` otherwise: the block is
+    absent, the inventory is malformed or the engine could not enumerate,
+    or no request policy was supplied -- never a fabricated ``0``."""
+    if block is None:
+        return _unavailable_completeness_check(
+            "constraint-completeness records absent from engine output"
+        )
+    count, ports, error = _completeness_count(block, _INPUT_PORTS_CHECK)
+    if error is not None:
+        return _unavailable_completeness_check(error)
+    if len(ports) != count:
+        return _unavailable_completeness_check(
+            f"{_INPUT_PORTS_CHECK} inventory has {len(ports)} port(s) for a "
+            f"total of {count}"
+        )
+    if inputs is None:
+        return _unavailable_completeness_check(
+            "no input-delay constraints were supplied to judge the inventory"
+        )
+    missing = [(port, lack) for port in ports if (lack := inputs.missing(port))]
+    return {
+        "status": "ok",
+        "count": len(missing),
+        "sample": [
+            {"port": port, "bounds": list(lack)}
+            for port, lack in missing[:_COMPLETENESS_SAMPLE_LIMIT]
+        ],
+        "truncated": len(missing) > _COMPLETENESS_SAMPLE_LIMIT,
+        "reason": None,
     }

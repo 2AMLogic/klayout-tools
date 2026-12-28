@@ -125,9 +125,9 @@ response/``corners[]`` entry carries the parsed ``constraint_completeness``
 block (:func:`_parse_constraint_completeness`): counts, a bounded identity
 sample with explicit truncation, and ``unavailable``/``unknown`` (never a
 fabricated zero) when the query could not run. The query and parser live in
-:mod:`.post_route_sta_completeness`; an output port carrying a generated
-clock (issue #10193) is removed from ``unconstrained_endpoints`` and named
-in that record's ``clock_ports``.
+:mod:`.post_route_sta_completeness`; a generated-clock port (issue #10193)
+is removed from ``unconstrained_endpoints`` into ``clock_ports``, and
+``unconstrained_inputs`` (issue #11277) counts the inputs with no arrival.
 
 **Pre-route DEFs (issue #1826).** Nothing about this module's OpenSTA session
 construction (``read_lef`` x2, ``read_def`` -- no ``-floorplan_initialize``,
@@ -382,7 +382,6 @@ from .post_route_sta_clock_propagation import (  # noqa: F401 -- re-exported nam
 )
 from .post_route_sta_completeness import (  # noqa: F401 -- re-exported names
     _COMPLETENESS_BEGIN,
-    _COMPLETENESS_CHECKS,
     _COMPLETENESS_END,
     _COMPLETENESS_SAMPLE_LIMIT,
     _constraint_completeness_lines,
@@ -399,6 +398,7 @@ from .post_route_sta_electrical import (  # noqa: F401 -- re-exported names
     _parse_electrical_check,
 )
 from .post_route_sta_errors import PostRouteStaError as PostRouteStaError
+from .post_route_sta_input_arrivals import input_arrivals as _input_arrivals
 from .post_route_sta_instance_paths import (
     _instance_path_lines,
     _instance_paths_corner_field,
@@ -1429,6 +1429,7 @@ def _run_corner_session(
         enabled=constraints.report_path_stages,
     )
 
+    arrivals = _input_arrivals(run.clock_port, clock_extras, constraints)
     corner_fields: dict[str, Any] = {
         "engine_log": completed.engine_log,
         "worst_slack_ns": round(worst_slack, 5) if worst_slack is not None else None,
@@ -1442,10 +1443,9 @@ def _run_corner_session(
         "fmax_mhz": round(fmax_hz / 1e6, 4) if fmax_hz is not None else None,
         "timing_status": timing_status((worst_slack, worst_hold_slack)),
         # Additive field (issue #2780): whether every endpoint is constrained
-        # and every register is clocked in this session -- independent of
-        # `timing_status`, which only says whether the slack numbers are
-        # measurements. See `_parse_constraint_completeness`.
-        "constraint_completeness": _parse_constraint_completeness(stdout),
+        # and every register is clocked in this session, and (issue #11277)
+        # every input has an arrival. See `_parse_constraint_completeness`.
+        "constraint_completeness": _parse_constraint_completeness(stdout, arrivals),
         # Additive field (issue #7411): see `_liberty_warnings`.
         "liberty_warnings": _liberty_warnings.parse(completed, report_paths, decks),
         "macro_liberties": macro_files.liberties,  # issue #11038

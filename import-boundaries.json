@@ -1987,6 +1987,7 @@
         "klayout_tools.post_route_sta_electrical",
         "klayout_tools.post_route_sta_errors",
         "klayout_tools.post_route_sta_instance_paths",
+        "klayout_tools.post_route_sta_input_arrivals",
         "klayout_tools.post_route_sta_io_constraints",
         "klayout_tools.post_route_sta_limit_census",
         "klayout_tools.post_route_sta_path_groups",
