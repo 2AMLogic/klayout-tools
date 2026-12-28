@@ -118,9 +118,8 @@ def _harvest_run_fixture(
     artifacts = tmp_path / "artifacts"
 
     def run(outdir=None, **kwargs):
-        return sim.run_sim(
-            str(path), artifacts_dir=str(outdir or artifacts), hosts=hosts, **kwargs
-        )
+        kwargs.setdefault("hosts", hosts)
+        return sim.run_sim(str(path), artifacts_dir=str(outdir or artifacts), **kwargs)
 
     return runner, run, submitted, artifacts
 
@@ -425,7 +424,6 @@ def test_resume_single_job_keeps_outstanding_draws(tmp_path, monkeypatch, with_p
     runner.default = fake_completed(_status("done"))
     _install_fake_batch_transport(monkeypatch, runner=runner)
     transport = sb._run_subprocess
-    failed_jobs = set()
     uploads = []
     resuming = False
 
@@ -437,8 +435,6 @@ def test_resume_single_job_keeps_outstanding_draws(tmp_path, monkeypatch, with_p
             uploads.append(wire)
             assert not {"corners", "monte_carlo", "exclude"}.intersection(document)
             points = sim._corner_points_from_wire(wire)
-            if not resuming and any(p.sample_index == 29 for p in points):
-                failed_jobs.add(job)
             report = json.loads(_sim_report([p.corner_id for p in points]))
             for corner, point in zip(report["corners"], points, strict=True):
                 corner.update(
@@ -452,12 +448,10 @@ def test_resume_single_job_keeps_outstanding_draws(tmp_path, monkeypatch, with_p
                         dict(name="vout", value=1.0, margin=None, status="pass")
                     ],
                 )
-            runner.outputs_by_job[job] = {"report.json": json.dumps(report)}
-        elif "cp" in argv and any(
-            job + "/outputs" in " ".join(argv) for job in failed_jobs
-        ):
-            return fake_completed(
-                "", returncode=1, stderr="NoSuchKey: lost shard outputs"
+            runner.outputs_by_job[job] = (
+                {}
+                if not resuming and any(p.sample_index == 29 for p in points)
+                else {"report.json": json.dumps(report)}
             )
         return transport(argv, timeout_s)
 

@@ -47,6 +47,14 @@ PROBE_SELECTOR_PREFIX = "probe:"
 LITERAL_SELECTOR_PREFIX = "literal:"
 
 
+class SelectorWarning(str):
+    """A warning about a net selection itself, marked where it is raised.
+
+    A consumer that carries only these (``klt pex``'s merged runset leg,
+    issue #11075) cannot go by the wording: other diagnostics quote layout
+    labels, which may spell a flag. Serializes as a plain string."""
+
+
 @dataclass(frozen=True)
 class ExactNetSelectors:
     """An exact-name list (``--critical-net`` / ``--parasitics-net``) with
@@ -166,9 +174,31 @@ class NetSelectors:
         the resolved names rather than the request verbatim."""
         return bool(self.parasitics_patterns) or bool(self.parasitics_exact)
 
+    def _requested_selectors(self) -> list[str]:
+        """The selectors that are matched against the extracted nets, each
+        spelled as the flag that gave it. A ``literal:`` escape is not among
+        them: it names its net verbatim, so there is nothing to resolve."""
+        requested: list[str] = []
+        if self.critical_all:
+            requested.append("--critical-net-all")
+        requested.extend(
+            f"--critical-net-pattern {pattern!r}" for pattern in self.critical_patterns
+        )
+        requested.extend(
+            f"--parasitics-net-pattern {pattern!r}"
+            for pattern in self.parasitics_patterns
+        )
+        requested.extend(
+            f"--critical-net probe:{name!r}" for name in self.critical_exact.probes
+        )
+        requested.extend(
+            f"--parasitics-net probe:{name!r}" for name in self.parasitics_exact.probes
+        )
+        return requested
+
     def resolve(
         self,
-        circuit: kdb.Circuit,
+        circuit: kdb.Circuit | None,
         deck: ExtractionDeck,
         critical_nets: frozenset[str] | None,
         parasitics_nets: frozenset[str] | None,
@@ -178,11 +208,28 @@ class NetSelectors:
         """Merge the exact names with the selector matches for ``circuit``.
 
         ``probe_results`` are this run's ``--probe`` rows (as ``probes[]``
-        reports them); only a ``probe:`` selector reads them."""
+        reports them); only a ``probe:`` selector reads them.
+
+        ``circuit`` is ``None`` when the top cell extracted to no circuit
+        (issue #11095). A selector is matched against the extracted nets, so
+        it then has nothing to resolve against and raises :attr:`error`
+        naming the flags that gave it -- never a crash, and never a silently
+        empty selection. A list of only ``literal:`` escapes needs no nets
+        and passes through unchanged, exactly as the plain names do."""
+        requested = self._requested_selectors()
+        if circuit is None and requested:
+            who = "the selectors have" if len(requested) > 1 else "the selector has"
+            raise self.error(
+                f"{', '.join(requested)}: the top cell extracted to no circuit "
+                "(this deck recognized no device, named net or subcircuit in "
+                f"it), so {who} nothing to resolve against. Check the layout, "
+                "--deck and --top, or drop the selector."
+            )
         named: list[str] = []
         anonymous: list[str] = []
         identities: dict[int, str] = {}
-        for net in circuit.each_net():
+        nets = circuit.each_net() if circuit is not None else ()
+        for net in nets:
             name = net.expanded_name()
             if name == deck.substrate_net or name.startswith(
                 f"{deck.substrate_net}_iso"
@@ -412,4 +459,24 @@ def _report_net_selectors(
 ) -> None:
     if net_selectors is not None:
         parasitics_report.update(net_selectors.echo())
-        warnings.extend(net_selectors.warnings)
+        warnings.extend(map(SelectorWarning, net_selectors.warnings))
+
+
+def _adopt_resolved_net_selectors(
+    net_selectors: NetSelectors | None,
+    critical_nets_set: frozenset[str] | None,
+    parasitics_nets_set: frozenset[str] | None,
+    distributed_rc: bool,
+) -> tuple[frozenset[str] | None, frozenset[str] | None]:
+    """Take the net sets :class:`NetSelectors` resolved during extraction
+    (issue #2974); ``--distributed-rc`` needs the resolved set non-empty."""
+    if net_selectors is None:
+        return critical_nets_set, parasitics_nets_set
+    critical_nets_set = net_selectors.critical_nets or critical_nets_set
+    parasitics_nets_set = net_selectors.parasitics_nets or parasitics_nets_set
+    if distributed_rc and not critical_nets_set:
+        raise ExtractError(
+            "--distributed-rc requires --critical-net: the requested "
+            "--critical-net-pattern/--critical-net-all resolved to no net"
+        )
+    return critical_nets_set, parasitics_nets_set

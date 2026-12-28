@@ -1,0 +1,30 @@
+VERSION 5.8 ;
+MACRO toy_reg
+  CLASS BLOCK ;
+  SIZE 20.0 BY 10.0 ;
+  PIN CLK
+    DIRECTION INPUT ;
+    USE CLOCK ;
+    PORT
+      LAYER met2 ;
+        RECT 1.0 1.0 1.5 1.5 ;
+    END
+  END CLK
+  PIN D
+    DIRECTION INPUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met2 ;
+        RECT 3.0 1.0 3.5 1.5 ;
+    END
+  END D
+  PIN Q
+    DIRECTION OUTPUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met2 ;
+        RECT 5.0 1.0 5.5 1.5 ;
+    END
+  END Q
+END toy_reg
+END LIBRARY

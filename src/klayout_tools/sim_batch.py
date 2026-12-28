@@ -89,7 +89,6 @@ import json
 import math
 import os
 import random
-import re
 import signal
 import subprocess
 import tempfile
@@ -114,7 +113,8 @@ from . import (
     sim_staging,
 )
 from . import sim_batch_corner_recovery as corner_recovery
-from ._broken_pipe import print_diagnostic
+from . import sim_batch_launch_process as launch_process
+from ._broken_pipe import print_best_effort, print_diagnostic
 from .pdk_families import family_subset, pdk_variant_family
 from .remote_launcher import (
     _signal_handlers_install,
@@ -131,6 +131,7 @@ from .sim_batch_failure import (
     classify_collected_report,
     read_stderr_envelope,
 )
+from .sim_batch_failure import read_collected_report as read_collected_report
 from .sim_batch_features import (
     annotate_gap,
     annotate_unrecovered_failure,
@@ -147,6 +148,8 @@ from .sim_batch_hints import (
     hint_existing_fatal,
     with_runner_hints,
 )
+from .sim_batch_interrupt import _client_interrupted, _raise_client_interrupted
+from .sim_batch_job_lookup import require_recorded_job
 from .sim_batch_kept_artifacts import (
     install_batch_artifacts as _install_batch_artifacts,
 )
@@ -154,6 +157,11 @@ from .sim_batch_launch import (
     RefusalWait,
     _classify_launch_failure,
     _verify_launch_limit,
+    hold_launch,
+)
+from .sim_batch_launch_seen import (
+    _remote_state_note,  # noqa: F401 - re-exported
+    lost_shard_error,
 )
 from .sim_batch_log import read_collected_log
 from .sim_batch_netlist import BatchNetlist, fleet_netlist, job_netlist
@@ -170,7 +178,7 @@ from .sim_batch_reattach import (
     _launch_attached_if_unlaunched,
     _resume_attach_config,
     _resume_or_submit_one_job,
-    _try_reattach_shard,
+    _try_reattach_job,
     attach_recorded_job,
 )
 from .sim_batch_receipt import check_collected_netlist
@@ -179,10 +187,19 @@ from .sim_batch_resume_map import (
     _mark_collected,
     _mark_resumed,
     _mark_unstarted_waited,
+    admit_shard_replacement,
+    fleet_launch_environment,
+    open_shard_manifest,
+    read_shard_map,
+    reattach_entry,
     resumes_a_recorded_shard,
 )
+from .sim_batch_resume_plan import LateReplacements
 from .sim_batch_runner_version import (
+    SUBMISSION,
     FleetVersionRefusal,
+    RecoveryPreflight,
+    RunnerGate,
     ShardHeldBack,
     _enforce_published_runner_version,
     held_back_corners,
@@ -191,7 +208,7 @@ from .sim_batch_transport import (
     BATCH_LAUNCH_CREDENTIALS_CODE,
     LAUNCH_LIMIT_EXHAUSTED,
     LAUNCH_LIMIT_UNSUPPORTED,
-    _read_status,
+    _read_status,  # noqa: F401 - imported from here by split modules
     _run_checked,
 )
 from .sim_batch_unstarted import (
@@ -218,6 +235,7 @@ from .sim_remote import (
 
 if TYPE_CHECKING:
     from .sim_batch_capacity import CapacityWaitObserved
+    from .sim_batch_shards import ShardFingerprint
     from .sim_checkpoint import _Checkpoint
     from .sim_corner_point import CornerPoint
 
@@ -351,6 +369,14 @@ from .sim_batch_knobs import (
     resolve_capacity_wait_s,
 )
 from .sim_batch_launch_fields import launch_fields
+from .sim_batch_launch_record import LaunchRecord
+from .sim_batch_models import (  # noqa: F401
+    BATCH_MODELS_LIB_HOST_PATH_CODE,
+    BATCH_MODELS_LIB_PDK_VAR_CODE,
+    BATCH_MODELS_PDK_ROOT_HOST_PATH_CODE,
+    _validate_batch_models_lib,
+    _validate_batch_pdk_root,
+)
 
 # --------------------------------------------------------------------------- #
 # Configuration resolution (nothing secret, nothing hardcoded)
@@ -404,7 +430,13 @@ class BatchConfig:
     #: runner predates (issue #2901); reported as a top-level diagnostic.
     feature_diagnostic: dict[str, Any] | None = None
     image_pointer_key: str = "images/eda-batch-runner/current.json"
+    #: ``request.batch.image_pointer_timeout_s``: the budget for each
+    #: attempt to read that key (issue #11336).
+    image_pointer_timeout_s: float = sim_batch_image.DEFAULT_IMAGE_POINTER_TIMEOUT_S
     runner_images: list[dict[str, Any]] | None = None
+    #: Why ``runner_images`` is empty -- ``"timeout"``, ``"read_failed"`` or
+    #: ``"invalid"`` from the pointer read -- else ``None`` (issue #11336).
+    runner_read_reason: str | None = None
     image_profile: str | None = None
     max_launch_attempts: int | None = None
     capacity: str | None = None  #: Resolved ``request.batch.capacity`` (#10198).
@@ -419,10 +451,10 @@ class BatchConfig:
         """Report a shared fleet limit only when every supplied shard confirms it."""
         return launch_fields(self, include_concurrency, shards)
 
-    def runner_identities(self, pdk: str | None) -> list[dict[str, Any]]:
-        """Reuse the pointer snapshot across all gates and shards of this request."""
-        if self.runner_images is not None:
-            return self.runner_images
+    def read_runner_pointer(self, pdk: str | None) -> sim_batch_image.PointerRead:
+        """Read the published image pointer once, with this request's command
+        and budget: the runner identities the record yields and, when there
+        are none, why (issue #11336). The caller keeps the snapshot."""
         command = _aws_argv(
             self,
             "s3api",
@@ -432,9 +464,30 @@ class BatchConfig:
             "--key",
             self.image_pointer_key,
         )
-        return sim_batch_image.read_batch_runner_images(
-            pdk, self.region, command, _run_subprocess
+        return sim_batch_image.read_batch_runner_pointer(
+            pdk,
+            self.region,
+            command,
+            _run_subprocess,
+            timeout_s=self.image_pointer_timeout_s,
         )
+
+    def runner_identities(self, pdk: str | None) -> list[dict[str, Any]]:
+        """The pointer snapshot's runner identities: reused once read into
+        ``runner_images``, read now otherwise."""
+        if self.runner_images is None:
+            return self.read_runner_pointer(pdk).images
+        return self.runner_images
+
+
+def _with_runner_read(config: BatchConfig, pdk: str | None) -> BatchConfig:
+    """``config`` with the pointer snapshot read into it once -- its runner
+    identities and, when there are none, why -- so every gate and shard of
+    the request reuses it instead of reading again (issue #11336)."""
+    if config.runner_images is not None:
+        return config
+    read = config.read_runner_pointer(pdk)
+    return replace(config, runner_images=read.images, runner_read_reason=read.reason)
 
 
 def _resolve_provision_script(batch_spec: dict[str, Any]) -> str:
@@ -521,146 +574,8 @@ def _validate_batch_pdk(request: dict[str, Any]) -> None:
     batch_pdk_key(str(pdk))
 
 
-#: ``SimError.code`` for an absolute host-path model library on the batch
-#: backend (issue #3296).
-BATCH_MODELS_LIB_HOST_PATH_CODE = "models_lib_host_path"
-
-
-def _all_lib_refs(request: dict[str, Any]) -> list[tuple[str, str]]:
-    """Every ``(where, ref)`` string model-library ref in ``request``:
-    ``models.lib`` and each ``corners.process[].sections[]`` object's ``lib``."""
-    refs: list[tuple[str, str]] = []
-    models = request.get("models")
-    if isinstance(models, dict) and isinstance(models.get("lib"), str):
-        refs.append(("models.lib", models["lib"]))
-    corners = request.get("corners")
-    process = corners.get("process") if isinstance(corners, dict) else None
-    for i, entry in enumerate(process if isinstance(process, list) else []):
-        sections = entry.get("sections") if isinstance(entry, dict) else None
-        for j, section in enumerate(sections if isinstance(sections, list) else []):
-            if isinstance(section, dict) and isinstance(section.get("lib"), str):
-                refs.append((f"corners.process[{i}].sections[{j}].lib", section["lib"]))
-    return refs
-
-
-def _host_path_lib_refs(request: dict[str, Any]) -> list[tuple[str, str]]:
-    """Every ``(where, ref)`` model-library ref in ``request`` that is an
-    absolute host path. A ref that names an environment variable
-    (``$PDK_ROOT/...``) is left alone -- the runner expands it against its own
-    environment (but see :func:`_unresolved_pdk_var_refs` for ``$PDK``) -- while
-    a ``~`` is expanded on *this* host, so ``~/...`` is a host path too."""
-    return [
-        (where, ref)
-        for where, ref in _all_lib_refs(request)
-        if "$" not in ref and os.path.isabs(os.path.expanduser(ref))
-    ]
-
-
-#: ``$PDK`` / ``${PDK}`` but not ``$PDK_ROOT`` or ``$PDKS``.
-_PDK_VAR_RE = re.compile(r"\$(?:PDK(?![A-Za-z0-9_])|\{PDK\})")
-
-#: ``SimError.code`` for a ``$PDK`` model-library ref the runner cannot expand
-#: (issue #3917).
-BATCH_MODELS_LIB_PDK_VAR_CODE = "models_lib_pdk_unresolved"
-
-
-def _unresolved_pdk_var_refs(request: dict[str, Any]) -> list[tuple[str, str]]:
-    """Model-library refs naming ``$PDK`` / ``${PDK}`` when the request declares
-    no ``models.pdk``: the runner exports ``PDK_ROOT`` always but ``PDK`` only
-    from the declared variant, so the reference would reach ngspice unexpanded."""
-    models = request.get("models")
-    if isinstance(models, dict) and models.get("pdk"):
-        return []
-    return [(w, r) for w, r in _all_lib_refs(request) if _PDK_VAR_RE.search(r)]
-
-
-def _pdk_relative_form(ref: str) -> str | None:
-    """The ``{"pdk", "lib"}`` spelling of an absolute path laid out as
-    ``<root>/<variant>/libs.tech/...``, or ``None`` when the path does not sit
-    in a PDK variant directory."""
-    parts = os.path.expanduser(ref).split(os.sep)
-    if "libs.tech" not in parts:
-        return None
-    index = parts.index("libs.tech")
-    if index < 2 or not parts[index - 1]:
-        return None
-    return json.dumps({"pdk": parts[index - 1], "lib": "/".join(parts[index:])})
-
-
-def _validate_batch_models_lib(request: dict[str, Any]) -> None:
-    """Refuse an absolute host-path model library **before** any S3 write
-    (issue #3296), and an unexpandable ``$PDK`` ref (issue #3917).
-
-    The runner resolves ``models.lib`` on its own box, where this host's
-    ``/home/<user>/.volare/...`` does not exist, so the job would pay for an
-    instance launch and then fail with ``model library not found``. Not
-    refused: PDK-relative libs, ``$VAR`` forms (the runner expands them, except
-    ``$PDK`` with no ``models.pdk``), and any request with
-    ``options.stage_model_inputs: true`` (the library ships with the job).
-    """
-    from . import sim_staging
-
-    if sim_staging.stage_model_inputs_requested(request):
-        return
-    pdk_var_refs = _unresolved_pdk_var_refs(request)
-    if pdk_var_refs:
-        raise SimError(
-            "backend 'batch': the runner does not define $PDK unless the request "
-            "declares models.pdk, so the model library would reach ngspice "
-            "unexpanded ("
-            + "; ".join(f"{where}={ref!r}" for where, ref in pdk_var_refs)
-            + "). Declare models.pdk, or write the variant literally "
-            '(or use {"pdk": "<variant>", "lib": "<path under the variant dir>"}); '
-            "nothing was submitted",
-            code=BATCH_MODELS_LIB_PDK_VAR_CODE,
-        )
-    refs = _host_path_lib_refs(request)
-    if not refs:
-        return
-    details = []
-    for where, ref in refs:
-        relative = _pdk_relative_form(ref)
-        hint = f" -- use {relative}" if relative else ""
-        details.append(f"{where}={ref!r}{hint}")
-    raise SimError(
-        "backend 'batch': an absolute host-path model library does not exist "
-        "on the runner (" + "; ".join(details) + "). Name the library PDK-relative "
-        '({"pdk": "<variant>", "lib": "<path under the variant dir>"}) or set '
-        "options.stage_model_inputs: true to ship it with the job",
-        code=BATCH_MODELS_LIB_HOST_PATH_CODE,
-    )
-
-
-#: ``SimError.code`` for a ``models.pdk_root`` that is a directory on the
-#: submitting host (issue #4097).
-BATCH_MODELS_PDK_ROOT_HOST_PATH_CODE = "models_pdk_root_host_path"
-
-
-def _validate_batch_pdk_root(request: dict[str, Any]) -> None:
-    """Refuse a ``models.pdk_root`` that exists on this host **before** any S3
-    write (issue #4097). The value is forwarded verbatim to the runner, where
-    a submitter-local path is absent, so the job would launch and die with
-    ``no supported-layout PDK install``. A path that is not a directory here
-    is assumed runner-valid and passes; ``models.pdk``-only requests are
-    unaffected."""
-    models = request.get("models")
-    root = models.get("pdk_root") if isinstance(models, dict) else None
-    if not isinstance(root, str) or not root.strip() or "$" in root:
-        return
-    if not os.path.isdir(os.path.expanduser(root)):
-        return
-    raise SimError(
-        f"backend 'batch': models.pdk_root {root!r} is a directory on the "
-        "submitting host, but it is forwarded to the runner verbatim, where "
-        "that path does not exist. Drop models.pdk_root, name the variant with "
-        "models.pdk (the runner uses its own install) and pin this client's "
-        "install with $PDK_ROOT if needed; nothing was submitted",
-        code=BATCH_MODELS_PDK_ROOT_HOST_PATH_CODE,
-    )
-
-
 def _validate_batch_pdk_variant(
-    request: dict[str, Any], images: list[dict[str, Any]]
+    request: dict[str, Any], images: list[dict[str, Any]], gate: RunnerGate = SUBMISSION
 ) -> None:
     """Refuse a requested variant absent from every known inventory."""
     pdk = (request.get("models") or {}).get("pdk")
@@ -676,8 +591,7 @@ def _validate_batch_pdk_variant(
     raise SimError(
         f"backend 'batch': PDK variant {str(pdk)!r} is not shipped by the fleet "
         f"image the batch pointer publishes (it carries: {', '.join(carried)}) "
-        "-- the request was not submitted and no instance was launched; use "
-        "one of those variants as models.pdk"
+        f"-- {gate.outcome}; use one of those variants as models.pdk"
     )
 
 
@@ -690,22 +604,22 @@ def resolve_batch_config(
     image_profiles: tuple[str, ...] | None = SIM_IMAGE_PROFILES,
     capacity_wait_flag: float | None = None,
     for_launch: bool = False,
+    check_budget_ceiling: bool = True,
 ) -> BatchConfig:
     """Resolve every ``batch.*`` knob, raising
     :class:`~klayout_tools.sim.SimError` before any S3 write. Per-field
     resolution order: ``request.batch.<field>``, then a ``KLT_BATCH_*``
     environment variable, then 2am's own ``batch-fleet.env`` beside the
     provision script, then (profile and jobs prefix only) a documented
-    literal default. An unresolvable bucket errors naming all three sources.
-
-    Validate ``models.pdk`` first, even if the fleet configuration is missing.
+    literal default. An unresolvable bucket errors naming all three sources;
+    ``models.pdk`` is validated first, even without a fleet configuration.
 
     Last, the runner ``klt`` the batch image pointer publishes is compared with
     this client (:func:`_assess_published_runner`, issue #2851): under
     ``enforce`` a known mismatch raises ``batch_runner_version_mismatch`` (an
     unknown runner only warns on stderr, issue #9009). A pin excluded by
     every published engine version also fails before any upload or launch
-    (#5851). Read-only callers skip both with ``check_runner=False``.
+    (#5851). Collection skips these gates (#11251) and the ceiling (#10357).
     ``capacity_wait_flag`` preserves the CLI source (#9729). With no explicit
     budget, ``for_launch`` lets ``klt sim`` use ``$KLT_BATCH_CAPACITY_WAIT_S``.
     """
@@ -738,7 +652,7 @@ def resolve_batch_config(
     runner_version_check = _resolve_runner_version_check(batch_spec)
     image_profile = _resolve_image_profile(batch_spec, image_profiles)
     max_job_seconds, max_job_seconds_source = _resolve_max_job_seconds(
-        batch_spec, fleet, image_profile
+        batch_spec, fleet, image_profile, check_ceiling=check_budget_ceiling
     )
     job_ceiling_check = _resolve_job_ceiling_check(batch_spec)
     max_units_per_job = _resolve_max_units_per_job(batch_spec, job_ceiling_check)
@@ -786,21 +700,30 @@ def resolve_batch_config(
         max_concurrent_jobs=max_concurrent_jobs,
         job_timeout_s=job_timeout_s,
         interrupted_grace_s=_resolve_interrupted_grace_s(batch_spec),
+        image_pointer_timeout_s=sim_batch_image._resolve_image_pointer_timeout_s(
+            batch_spec
+        ),
     )
-    # Issue #2851: compare the runner klt the batch image pointer publishes with
-    # this client, once per request (so once for every shard of a
-    # `hosts > 1` run), before any S3 write or launch.
-    if check_runner:
-        assessment = _assess_published_runner(request, config)
-        _enforce_published_runner_version(request, assessment)
-        diagnostic = _enforce_published_runner_features(request, assessment)
-        config = replace(
-            config, feature_diagnostic=diagnostic, runner_images=assessment["images"]
-        )
-        _enforce_published_engine_version_pin(request, assessment)
-        # Issue #3251: refuse a PDK variant the published image does not ship.
-        _validate_batch_pdk_variant(request, assessment["images"])
-    return config
+    if not check_runner:
+        return config
+    return _check_published_runner(request, config, SUBMISSION)
+
+
+def _check_published_runner(
+    request: dict[str, Any], config: BatchConfig, gate: RunnerGate
+) -> BatchConfig:
+    """Use one pointer snapshot for all pre-launch checks across the request."""
+    assessment = _assess_published_runner(request, config)
+    _enforce_published_runner_version(request, assessment, gate)
+    diagnostic = _enforce_published_runner_features(request, assessment, gate)
+    _enforce_published_engine_version_pin(request, assessment, gate)
+    _validate_batch_pdk_variant(request, assessment["images"], gate)
+    return replace(
+        config,
+        feature_diagnostic=diagnostic,
+        runner_images=assessment["images"],
+        runner_read_reason=assessment["reason"],
+    )
 
 
 def dry_run_runner_check(
@@ -820,7 +743,9 @@ def dry_run_runner_check(
 
     Return a warned or unverified feature diagnostic, otherwise None. runner_out stores
     status, client_klt_version and images for match, unknown and warn-mode mismatch
-    (#4675). An enforce mismatch raises BATCH_RUNNER_MISMATCH_CODE first (#4680).
+    (#4675), plus ``status_reason`` when a failed pointer read is why the runner is
+    unknown (issue #11336). An enforce mismatch raises BATCH_RUNNER_MISMATCH_CODE
+    first (#4680).
     Feature, engine-pin and job-size refusals propagate. config_out saves the resolved
     configuration so the caller avoids resolving and warning twice (#5674)."""
     from .sim import ENGINE_VERSION_UNMET_CODE
@@ -850,6 +775,8 @@ def dry_run_runner_check(
             client_klt_version=assessment["client_klt_version"],
             images=sim_batch_image.reportable_runner_images(assessment["images"]),
         )
+        if assessment["reason"] is not None:
+            runner_out["status_reason"] = assessment["reason"]
     if config_out is not None:
         config_out["config"] = config
     return config.feature_diagnostic
@@ -861,7 +788,9 @@ def _assess_published_runner(
     """Compare the published sim image's klt major.minor with the client,
     appending the #7857 pinned-client remedy when the client is the older
     side. Unavailable metadata leaves the runner-side preflight
-    authoritative."""
+    authoritative; ``reason`` then says whether the pointer read timed out,
+    failed or yielded an unusable record (issue #11336), for the ``enforce``
+    warning and the dry run's ``published_runner.status_reason``."""
     client = _provenance.klt_version()
     assessment: dict[str, Any] = {
         "status": "unknown",
@@ -869,10 +798,15 @@ def _assess_published_runner(
         "client_klt_version": client,
         "images": [],
         "message": None,
+        "reason": None,
+        "pointer_timeout_s": config.image_pointer_timeout_s,
     }
     pdk = (request.get("models") or {}).get("pdk")
-    images = config.runner_identities(str(pdk) if pdk else None)
+    pdk = str(pdk) if pdk else None
+    config = _with_runner_read(config, pdk)
+    images = config.runner_identities(pdk)
     assessment["images"] = images
+    assessment["reason"] = config.runner_read_reason
     client_release = _runner_gate_release(client)
     if not images or client_release is None:
         return assessment
@@ -921,7 +855,7 @@ def _feature_diagnostic(
 
 
 def _enforce_published_runner_features(
-    request: dict[str, Any], assessment: dict[str, Any]
+    request: dict[str, Any], assessment: dict[str, Any], gate: RunnerGate = SUBMISSION
 ) -> dict[str, Any] | None:
     """Check all features before upload or launch (#3249). A legacy entry, unknown
     runner version or capable image defers to runner preflight. With no images,
@@ -952,21 +886,19 @@ def _enforce_published_runner_features(
     )
     if mandatory:
         raise SimError(
-            f"backend 'batch' refused before submission: {message} -- the "
-            "request was not submitted and no instance was launched; a "
+            f"{gate.prefix}: {message} -- {gate.outcome}; a "
             "runner that predates this feature would drop it, so "
             "runner_version_check does not relax this (rebuild the runner "
             "image from a release that has the feature; see docs/cli/sim.md)",
             code=BATCH_RUNNER_FEATURE_CODE,
         )
     if assessment["check"] != "enforce":
-        _warn.warn(f"klt sim: warning: {message}; submitting anyway")
+        _warn.warn(f"klt sim: warning: {message}; {gate.action} anyway")
         return _feature_diagnostic(
             missing, versions, assessment["client_klt_version"], "manifest"
         )
     raise SimError(
-        f"backend 'batch' refused before submission: {message} -- the request "
-        "was not submitted and no instance was launched (rebuild the runner "
+        f"{gate.prefix}: {message} -- {gate.outcome} (rebuild the runner "
         "image from a release that has the feature, or set "
         'request.batch.runner_version_check to "warn"; see docs/cli/sim.md)',
         code=BATCH_RUNNER_FEATURE_CODE,
@@ -1144,9 +1076,7 @@ def _run_subprocess(
     with _SPAWN_SEMAPHORE:
         if argv[1:3] == ["launch", "--job"] and "--apply" in argv:
             sim_batch_observer.admit_launch()
-        return subprocess.run(
-            argv, capture_output=True, text=True, timeout=timeout_s, env=env
-        )
+        return launch_process.run(argv, timeout_s, env)
 
 
 def job_uri(config: BatchConfig, job_id: str) -> str:
@@ -1166,7 +1096,7 @@ def new_job_id() -> str:
     """A fresh job id. Constrained to ``[A-Za-z0-9._-]+`` because it becomes
     both an S3 prefix and an EC2 tag (``batch-fleet-provision.sh``'s
     ``cmd_launch`` refuses anything else)."""
-    return _batch_common.make_job_id("sim")
+    return sim_batch_observer.planned_job_id(_batch_common.make_job_id("sim"))
 
 
 def _aws_argv(config: BatchConfig, *args: str) -> list[str]:
@@ -1185,6 +1115,7 @@ def submit_job(
     runner: remote_transport.CommandRunner | None = None,
     progress: bool = True,
     staged_inputs_root: str | None = None,
+    job_json_args: tuple[str, ...] = (),
 ) -> None:
     """Upload inputs, optionally pre-staged, then publish and register job.json."""
     sim_batch_observer.admit_dispatch()
@@ -1198,9 +1129,8 @@ def submit_job(
         sim_batch_transport.apply_sharded_metadata_env(),
         tempfile.TemporaryDirectory(prefix="klt-batch-") as staging,
     ):
-        inputs_root = staged_inputs_root
-        if inputs_root is None:
-            inputs_root = sim_batch_transport.stage_job_inputs(spec, staging)
+        stage_inputs = sim_batch_transport.stage_job_inputs
+        inputs_root = staged_inputs_root or stage_inputs(spec, staging)
         if spec.inputs:
             copy = ("s3", "cp", inputs_root, f"{prefix}/inputs", "--recursive")
             _run_checked(
@@ -1218,7 +1148,7 @@ def submit_job(
                 spec = replace(spec, image_profile=config.image_profile)
             spec = replace(spec, capacity=config.staged_capacity)
             json.dump(spec.to_job_json(), handle)
-        spec_copy = ("s3", "cp", job_json_path, f"{prefix}/job.json")
+        spec_copy = ("s3", "cp", job_json_path, f"{prefix}/job.json", *job_json_args)
         with sim_batch_observer.publication(job_id):
             _run_checked(
                 run,
@@ -1242,6 +1172,7 @@ def launch_job(
     on_refusal: Callable[[BatchError, int], None] | None = None,
     on_phase: Callable[[str], None] = sim_batch_observer.ignore_phase,
     history: CapacityWaitLedger | None = None,
+    abort: Callable[[], None] | None = None,
 ) -> CapacityWaitObserved:
     """Invoke 2am's ``batch-fleet-provision.sh launch --job <id> --apply
     --profile <profile>`` (running the report-only form first when capped).
@@ -1255,6 +1186,10 @@ def launch_job(
     immediately. Every launch gets the AWS metadata timeout/attempt defaults.
     ``on_phase`` records ``launching`` before each paid command, ``launch_refused``
     on such a refusal, and ``allocated`` when the fleet confirms an instance.
+    Once a launch in this process is refused for the shared vCPU budget, paid
+    launches run one at a time until one succeeds (#11274), and its backoff ends
+    early once a fleet status reading fits the hold it names (#11399); ``abort``
+    raises before a retry, or while queued there, once the client is interrupted.
     """
     run = runner if runner is not None else _run_subprocess
     sleep = sleep if sleep is not None else time.sleep
@@ -1267,7 +1202,7 @@ def launch_job(
     needs_report = config.max_launch_attempts is not None
     argv = [*launch, "--apply", *options]
     tally = (CapacityWaitLedger() if history is None else history).tally(job_id)
-    wait = RefusalWait(config, monotonic, on_phase)
+    wait = RefusalWait(config, monotonic, on_phase, run, sleep, abort)
     attempts = 0
     while True:
         attempts += 1
@@ -1276,7 +1211,7 @@ def launch_job(
                 if needs_report:
                     _verify_launch_limit(config, [*launch, *options], run)
                     needs_report = False
-                with sim_batch_observer.launch_phase(on_phase):
+                with hold_launch(abort), sim_batch_observer.launch_phase(on_phase):
                     result = _run_checked(
                         run,
                         argv,
@@ -1294,23 +1229,8 @@ def launch_job(
             remaining = wait.remaining_s(exc, attempts)  # raises to end the launch
             if on_refusal is not None:
                 on_refusal(exc, attempts)
-            before = monotonic()
-            sleep(min(_capacity_backoff_s(attempts - 1, jitter), remaining))
-            tally.slept(monotonic() - before)
-
-
-def _remote_state_note(config: BatchConfig, job_id: str) -> str:
-    """Issue #4721: a one-shot ``status.json`` read appended to a lost
-    shard's reason, so the caller can tell whether the remote job reached a
-    terminal state (``finished`` / ``failed`` / ``timeout``: re-attaching can
-    collect it) or is still ``running`` / ``unknown`` (status unreadable)."""
-    try:
-        status = _read_status(config, job_id, _run_subprocess)
-    except Exception:  # - a diagnostic probe must never raise
-        status = None
-    state = status.get("state") if status else None
-    label = {"done": "finished"}.get(str(state), str(state)) if state else "unknown"
-    return f" [remote job {job_id}: {label}]"
+            delay = min(_capacity_backoff_s(attempts - 1, jitter), remaining)
+            tally.slept(wait.backoff(exc, delay))
 
 
 #: Coarse cadence of the stderr heartbeat :func:`poll_status` prints while a
@@ -1399,7 +1319,7 @@ def poll_status(
     a job continuously ``interrupted`` for longer than
     ``config.interrupted_grace_s`` (``0`` = unbounded) raises
     :class:`BatchJobInterrupted`; returning to ``running`` resets that clock,
-    and an unreadable ``status.json`` neither starts nor resets it.
+    and only a readable ``interrupted`` observation can confirm its expiry.
 
     Unless ``progress=False``, progress goes to stderr (:func:`_progress`): a
     line on every state change and one per :data:`_POLL_PROGRESS_EVERY` polls
@@ -1477,12 +1397,12 @@ def poll_status(
             ):
                 reported_state = last_state
                 _progress(_format_progress(job_id, status, last_state, now - started))
+            _check_interrupted_grace(config, job_id, interrupted_since, now)
         elif progress and polls % _POLL_PROGRESS_EVERY == 0:
             _progress(
                 f"klt: batch job {job_id} no readable status.json "
                 f"elapsed={now - started:.0f}s"
             )
-        _check_interrupted_grace(config, job_id, interrupted_since, now)
         elapsed = now - started
         _check_never_started(config, job_id, last_state, elapsed)
         if elapsed >= config.poll_timeout_s:
@@ -1515,44 +1435,28 @@ def collect_outputs(
     with the job command's, and is not parsed here)."""
     run = runner if runner is not None else _run_subprocess
     os.makedirs(local_dir, exist_ok=True)
+    outputs_uri = f"{job_uri(config, job_id)}/outputs/"
     _run_checked(
         run,
         _aws_argv(
             config,
             "s3",
             "cp",
-            f"{job_uri(config, job_id)}/outputs/",
+            outputs_uri,
             local_dir,
             "--recursive",
             "--only-show-errors",
         ),
         _BATCH_AWS_TIMEOUT_S,
         "aws s3 cp (outputs)",
+        classify=partial(
+            sim_batch_transport.missing_output_code,
+            report_uri=outputs_uri + BATCH_REPORT_FILENAME,
+        ),
         aws_transfer=True,
         redact=config.bucket,
     )
     return local_dir
-
-
-def read_collected_report(local_dir: str) -> dict[str, Any]:
-    """Read the `klt sim` JSON report the job command redirected to
-    ``$EDA_OUTPUT_DIR/report.json`` out of the collected tree."""
-    path = os.path.join(local_dir, BATCH_REPORT_FILENAME)
-    try:
-        with open(path, encoding="utf-8") as handle:
-            report = json.load(handle)
-    except OSError as exc:
-        raise BatchError(
-            f"collected outputs hold no {BATCH_REPORT_FILENAME} "
-            f"({path}) -- the job command never wrote its report"
-        ) from exc
-    except ValueError as exc:
-        raise BatchError(
-            f"collected {BATCH_REPORT_FILENAME} is not valid JSON: {exc}"
-        ) from exc
-    if not isinstance(report, dict):
-        raise BatchError(f"collected {BATCH_REPORT_FILENAME} is not a JSON object")
-    return report
 
 
 # --------------------------------------------------------------------------- #
@@ -2040,6 +1944,7 @@ def _recover_failed_job_corners(
                     )
     except BatchError as exc:
         note = str(exc)
+        corner_recovery.note_collection_failure(job_id, note)
     sim_batch_observer.report_failure(job_id, runner_error)
     corners = corner_recovery.failure_corners(
         corner_points,
@@ -2207,7 +2112,7 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-def _write_batch_receipt(path: str, receipt: dict[str, Any]) -> None:
+def _write_batch_receipt(path: str, receipt: dict[str, Any]) -> bool:
     """Atomically (temp + rename) write the submit receipt. A failure to
     write is a stderr warning, never a failed sweep: the receipt is
     provenance, not part of the result."""
@@ -2217,6 +2122,8 @@ def _write_batch_receipt(path: str, receipt: dict[str, Any]) -> None:
         sim_batch_shard_map._publish_batch_json(path, receipt)
     except OSError as exc:
         _warn.warn(f"klt sim: warning: could not write batch receipt {path}: {exc}")
+        return False
+    return True
 
 
 def _manifest_difference(stored_fingerprint: Any, fingerprint: str) -> str:
@@ -2239,16 +2146,9 @@ class _ShardManifest:
     ``<artifacts_dir>/batch-shards.json`` records the resume fingerprint from
     :func:`sim_checkpoint._checkpoint_fingerprint`, shard count, and job location
     (``jobs_prefix``, ``region``, ``profile``; the bucket is omitted, issue #4079).
-    Each shard entry records its index, submitted job ID, a digest of the corner IDs it
-    carries, and its client-side lifecycle -- ``state`` is ``pending`` (id
-    minted, not yet submitted), ``submitted``, ``launching`` (``launch_job``
-    started, outcome unknown), ``launched`` or ``collected``, with the
-    matching ``submitted_at`` / ``launch_started_at`` / ``launched_at`` /
-    ``collected_at`` (``null`` until reached). ``interrupted_at`` (issue
-    #8518) is stamped the first time the poller observes the job
-    ``interrupted`` and never advances ``state``: a Spot-stalled shard reads
-    ``launched`` with ``interrupted_at`` set, keeping its ``job_id`` for
-    ``--resume`` to harvest. A replacement job ID is recorded after admission
+    Each entry records its index, job ID, unit digest, and timestamps for
+    submission, launch and collection. An interrupted shard stays launched
+    under the recorded ID. A replacement ID is recorded after admission
     and before ``submit_job``, so a held-back shard keeps its last observed job.
     Shard threads serialize writes and publish each map by atomic rename.
     """
@@ -2261,17 +2161,25 @@ class _ShardManifest:
         prior: dict[str, dict[str, Any]] | None = None,
         location: dict[str, Any] | None = None,
         probed: dict[str, str | None] | None = None,
+        replacement_jobs: frozenset[str] = frozenset(),
     ) -> None:
         self.path = path
         self._fingerprint = fingerprint
         self.hosts = hosts
         self._location = location or {}
         self._lock = threading.Lock()
+        self.unsaved = False  # whether the last write of the map failed
         self.prior: dict[str, dict[str, Any]] = prior or {}
         self._entries: dict[str, dict[str, Any]] = {}
         self._retained: list[dict[str, Any]] = []
         #: What ``--resume``'s harvest read of each job (#10613), else empty.
         self.probed = dict(probed) if isinstance(probed, dict) else {}
+        self.replacement_jobs = replacement_jobs
+        #: Admits a replacement decided after the dispatch was planned (#10605).
+        self.late = LateReplacements()
+        #: This run's PDK requirement is not the host's own stamp, so a job it
+        #: mints drops the map's ``pdk_requirement`` (issue #10900).
+        self.pinned_launches = False
 
     @classmethod
     def open(
@@ -2283,56 +2191,41 @@ class _ShardManifest:
         resume: bool,
         location: dict[str, Any] | None = None,
         submit_only: bool = False,
+        attach: bool = False,
+        request: dict[str, Any] | None = None,
     ) -> _ShardManifest:
         """Open the manifest for this run. Without ``resume`` any existing
         file is ignored (and overwritten by the first write). With ``resume``
-        a missing file means nothing to re-attach to; an unreadable one, or
-        one written for a different request, raises :class:`SimError` --
-        never a silent restart that would re-bill every shard (the shard
-        count is not compared, issue #4821: resume re-splits under the new
-        count). The recorded request identity is kept through this run's
-        rewrites (issue #9983)."""
+        a missing file means nothing to re-attach to; a present one is read
+        and admitted by :func:`sim_batch_resume_map.read_shard_map`. The
+        recorded request identity is kept through this run's rewrites
+        (issue #9983)."""
         from . import sim_batch_shard_map
 
         path = os.path.join(artifacts_dir, BATCH_SHARDS_FILENAME)
         if not resume or not os.path.isfile(path):
             return cls(path, fingerprint, hosts, location=location)
-        try:
-            with open(path, encoding="utf-8") as handle:
-                data = json.load(handle)
-            stored_hosts = int(data["hosts"])
-            shards = {
-                str(entry["index"]): entry
-                for entry in sim_batch_shard_map.active_entries(data, stored_hosts)
-            }
-            stored_fingerprint = data["fingerprint"]
-            if data.get("schema_version") != 1:
-                raise ValueError("unsupported schema_version")
-            for entry in shards.values():
-                str(entry["job_id"])
-                str(entry["units_sha256"])
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            raise SimError(
-                f"--resume: shard map {path} is unreadable ({exc}); delete it "
-                "or drop --resume (resuming would otherwise re-submit shards "
-                "that may already have finished)",
-                code=BATCH_SHARD_MANIFEST_CODE,
-            ) from exc
-        # Issue #4821: ``hosts`` is not identity; resume re-splits remaining units.
-        if stored_fingerprint != fingerprint:
-            from . import sim_batch_shards
-
-            raise sim_batch_shards.mismatch_error(path, data, fingerprint, submit_only)
+        data, shards = read_shard_map(
+            path, fingerprint, attach=attach, submit_only=submit_only, request=request
+        )
+        replacement_jobs = sim_batch_shard_map.replacement_job_ids(data)
         location = sim_batch_shard_map.retained_identity(data, location)
         probed = data.get(sim_batch_shard_map.PROBED_KEY)
         return cls(
-            path, fingerprint, hosts, prior=shards, location=location, probed=probed
+            path,
+            fingerprint,
+            hosts,
+            prior=shards,
+            location=location,
+            probed=probed,
+            replacement_jobs=replacement_jobs,
         )
 
     def record(self, index: int, job_id: str, units_sha256: str, **extra: Any) -> None:
         from . import sim_batch_shard_map
 
         with self._lock:
+            self._note_new_job()
             self._entries[str(index)] = sim_batch_shard_map.pending_entry(
                 index, job_id, units_sha256, **extra
             )
@@ -2353,9 +2246,9 @@ class _ShardManifest:
     }
 
     def mark(self, index: int, state: str, *, job_id: str | None = None) -> None:
-        """Advance shard ``index`` to ``state`` and stamp its timestamp. A
-        field already stamped is preserved. A capacity refusal returns an
-        attempted launch to submitted so it can safely be retried."""
+        """Advance shard ``index`` to ``state`` and stamp its timestamp, keeping
+        an earlier stamp except ``launch_started_at``. A capacity refusal returns
+        an attempted launch to submitted so it can safely be retried."""
         from . import sim_batch_shard_map
 
         key = str(index)
@@ -2413,10 +2306,16 @@ class _ShardManifest:
                 else []
             )
             self.prior, self._entries = sim_batch_shard_map.dispatch_entries(
-                self.prior, shards, self.probed
+                self.prior, shards, self.probed, self.replacement_jobs
             )
             self._retained = kept
+            if self._entries:  # newly minted jobs
+                self._note_new_job()
             self._flush_locked()
+
+    def _note_new_job(self) -> None:
+        if self.pinned_launches:
+            self._location.pop("pdk_requirement", None)
 
     def _merged_entries(self) -> list[dict[str, Any]]:
         from . import sim_batch_shard_map
@@ -2428,7 +2327,8 @@ class _ShardManifest:
     def _flush_locked(self, entries: dict[str, dict[str, Any]] | None = None) -> None:
         from . import sim_batch_shard_map
 
-        _write_batch_receipt(self.path, sim_batch_shard_map.map_document(self, entries))
+        document = sim_batch_shard_map.map_document(self, entries)
+        self.unsaved = not _write_batch_receipt(self.path, document)
 
 
 def _remove_shard_manifest(artifacts_dir: str) -> None:
@@ -2487,7 +2387,7 @@ def _poll_status_interruptibly(
         raise BatchClientInterrupted(
             f"client terminated by {signal.Signals(signum).name} while waiting "
             f"on job {job_id} (region {config.region}); "
-            "the remote job is left running -- the fleet has no cancel",
+            "the remote job is left running; klt sim --cancel withdraws it",
             job_id=job_id,
             signum=signum,
         )
@@ -2529,7 +2429,7 @@ def _run_batch_job(
     launch_if_unlaunched: bool = False,
     launch_kwargs: dict[str, Any] | None = None,
     on_state: Callable[[str], None] | None = None,
-    admit_dispatch: Callable[[], None] | None = None,
+    admit_dispatch: Callable[..., None] | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """Submit and collect one corner job, either standalone or part of a fleet run.
 
@@ -2545,10 +2445,8 @@ def _run_batch_job(
     a fleet run stamps ``interrupted_at`` into its shard map). On a submit,
     ``captured_netlist`` is the closure its fleet staged once (#8947).
 
-    The returned environment also carries client-observed wall-clock
-    timestamps (``client_submitted_at``, ``client_launched_at``,
-    ``client_status_terminal_at``, ``client_collected_at``; ``now`` is the
-    clock seam). A phase that was not reached is ``None``, never fabricated.
+    The environment records client-observed phase times via ``now``.
+    A phase that was not reached is ``None``, never fabricated.
     A job this client launched also reports its ``capacity_wait`` (#9729).
     """
     notify = on_phase if on_phase is not None else sim_batch_observer.ignore_phase
@@ -2559,13 +2457,7 @@ def _run_batch_job(
     attach_target = shard_record[0].path if shard_record is not None else job_id
     if attach:
         snapshot = batch_netlist or BatchNetlist.capture(request, netlist_path)
-        if not job_exists(config, job_id, runner=runner):
-            raise BatchError(
-                f"no batch job {job_id!r} in the configured bucket under "
-                f"prefix {config.jobs_prefix!r} (never submitted, wrong "
-                "bucket/profile/region, or expired)",
-                code=BATCH_UNKNOWN_JOB_CODE,
-            )
+        require_recorded_job(config, job_id, runner)
         submitted = _submitted_job_config(config, job_id, runner)
         sim_batch_observer.notify_attached(
             config,
@@ -2648,12 +2540,6 @@ def _run_batch_job(
     sim_batch_observer.report_submitted(job_id)
     if admit_dispatch is not None:
         admit_dispatch()
-    observed = launch_single_job(
-        config, job_id, runner=runner, on_phase=notify, **(launch_kwargs or {})
-    )
-    timestamps["client_launched_at"] = now()
-    notify("launched")
-    # Record the job before printing its id: that stderr write can fail (#10562).
     receipt = sim_batch_receipt.new_receipt(
         config,
         job_id,
@@ -2661,10 +2547,15 @@ def _run_batch_job(
         corner_points,
         batch_netlist.sha256 if batch_netlist else None,
         batch_netlist.closure_key() if batch_netlist else None,
-        allocation_confirmed=observed.allocated,
     )
-    _write_batch_receipt(receipt_path, receipt)
-    print_diagnostic(
+    record = LaunchRecord(receipt_path, receipt, notify, before_launch=not receipt_name)
+    observed = record.run(
+        launch_single_job, config, job_id, runner=runner, **(launch_kwargs or {})
+    )
+    timestamps["client_launched_at"] = now()
+    notify("launched")
+    receipt = record.launched()  # before its id is printed, which can fail (#10562)
+    print_best_effort(
         f"klt sim: batch job {job_id} launched; "
         f"re-attach with `klt sim <request> --backend batch --attach {job_id}`"
     )
@@ -2716,9 +2607,8 @@ def _poll_and_collect(
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """The wait-and-collect tail shared by a fresh submit and ``--attach``.
 
-    ``timestamps`` carries the client-observed phase times already recorded
-    (all ``None`` on ``--attach``, where this client never submitted or
-    launched); the terminal/collected phases are filled in here.
+    ``timestamps`` records the client's submit or recovery launch, if any.
+    The terminal and collection times are filled in here.
 
     ``receipt_path``/``receipt`` (issue #3065) are the submit receipt a fresh
     submit wrote; ``--attach`` can read the path and writes no receipt.
@@ -2803,28 +2693,37 @@ def _poll_and_collect(
             collect_outputs(config, job_id, collected, runner=runner)
         environment["client_collected_at"] = now()
         report = read_collected_report(collected)
-        check_runner_option_echoes(request, report)
+        # An error envelope has nothing to echo. Otherwise these diagnoses outrank
+        # the coverage check: they never permit replacement.
+        if classify_collected_report(report)[0] != "error":
+            check_runner_option_echoes(request, report)
         environment.update(check_collected_netlist(job_id, report, expected_inputs))
+        failed = corner_recovery.collected_failure(
+            job_id,
+            report,
+            corner_points,
+            measurements_spec,
+            status,
+        )
         identity = _read_job_identity(collected, request, report=report)
         environment = {**environment, **identity}
-        corners = report.get("corners") or []
+        corners = failed or report.get("corners") or []
         environment.update(collected_report_env(status, report, corners))
         environment["worker_max_workers"] = corner_recovery.reported_workers(report)
         # Issue #5593: the surfaced modelname abort names the fleet's own
         # PDK stamp from this job's worker capture, not the submitter's.
         _surface_log_fatal(corners, collected, identity.get("worker_environment"))
-        if keep_artifacts:
-            _install_batch_artifacts(
-                corners,
-                collected_dir=collected,
-                artifacts_dir=artifacts_dir,
-                client_netlist=client_netlist,
-                include_sources=include_sources,
-                job_id=job_id,
-            )
+        _install_batch_artifacts(
+            corners,
+            collected_dir=collected,
+            artifacts_dir=artifacts_dir if keep_artifacts else None,
+            client_netlist=client_netlist,
+            include_sources=include_sources,
+            job_id=job_id,
+        )
     worker = identity["worker_environment"]
     comparison = worker["pdk_stamp_comparison"]
-    if comparison.get("required") and comparison["status"] != "match":
+    if not failed and comparison.get("required") and comparison["status"] != "match":
         code = (
             "pdk_stamp_mismatch"
             if comparison["status"] == "mismatch"
@@ -2851,7 +2750,7 @@ def _apply_job_split(
     if config.job_ceiling_check == "split" or config.max_units_per_job is not None:
         hosts = _plan_job_split(job_ceiling, config, hosts)
         if hosts > 1:
-            print_diagnostic(
+            print_best_effort(
                 f"klt sim: notice: splitting {job_ceiling['unit_count']} units "
                 f"into {hosts} batch jobs of at most "
                 f"{math.ceil(job_ceiling['unit_count'] / hosts)} units "
@@ -2894,26 +2793,22 @@ def _run_batch(
     batch fleet as one job and collect its report back out of S3.
 
     The pinned worker runs ``klt sim ... --backend local-parallel --format json``.
-    Unlike ``remote``, this process provisions nothing, holds no SSH key,
-    and needs no ``RunInstances`` authority: it writes an S3 job contract
-    and asks 2am's launch script to acquire diversified Spot capacity for
-    it.
+    Unlike ``remote``, this process provisions nothing, holds no SSH key, and
+    needs no ``RunInstances`` authority: it writes an S3 job contract and asks
+    2am's launch script to acquire diversified Spot capacity for it.
 
     The request carries the analysis and models to the worker. On job failure,
     ``measurements_spec`` shapes the unrun corners. The client's poll bound is
     ``request.batch.poll_timeout_s``. Before submission, the job ceiling is
     enforced or reported as configured (issue #2833).
 
-    ``shard_fingerprint`` (issue #3896) is the request's resume fingerprint for
-    a split reroute that has no checkpoint (a run without ``--resume``): it
-    makes the split write its shard map anyway, so a stopped client leaves
-    a record of which jobs were submitted and which launched.
+    ``shard_fingerprint`` (issue #3896) is the request's resume fingerprint for a
+    split reroute without a checkpoint (no ``--resume``): the split still writes its
+    shard map, so a stopped client leaves a record of which jobs were launched.
 
-    ``attach_job_id`` (issue #2978) re-attaches to that already-submitted job
-    instead of submitting a new one: no job-ceiling assessment, no upload, no
-    launch. The request supplies the corner list and measurement grading, so
-    it must be the request the job was submitted from. ``capacity_wait_flag``
-    is ``--wait-for-capacity`` as the CLI gave it, before the fold (#9729).
+    ``attach_job_id`` collects using the original request. Only recovery of a
+    submitted, unlaunched shard needs the runner gates (#11251).
+    ``capacity_wait_flag`` is ``--wait-for-capacity`` before the fold (#9729).
     """
     from . import sim_batch_shards as shards
 
@@ -2926,6 +2821,8 @@ def _run_batch(
         timeout_s=timeout_s,
         capacity_wait_flag=capacity_wait_flag,
         for_launch=attach_job_id is None,
+        check_budget_ceiling=attach_job_id is None,
+        check_runner=attach_job_id is None,
     )
     if attach_job_id is not None and attach_job_id.endswith(".json"):
         return shards.attach_batch_shards(
@@ -2962,6 +2859,7 @@ def _run_batch(
     # Issue #2833: assess the job against the fleet's whole-job ceiling before
     # `submit_job`'s first S3 write (an "enforce" refusal leaves no partial contract).
     from .sim_batch_plan import plan_batch_job
+    from .sim_batch_resume_receipt import recorded_job
 
     job_ceiling, effective_hosts = plan_batch_job(
         config, unit_count=len(corner_points), timeout_s=timeout_s, request=request
@@ -2986,10 +2884,11 @@ def _run_batch(
                 measurements_spec=measurements_spec,
                 request_dir=request_dir,
                 config=config,
-                shard_fingerprint=shards.resolve_fingerprint(shard_fingerprint)
+                shard_fingerprint=shard_fingerprint
                 or (None if checkpoint is None else checkpoint.fingerprint),
                 resume=checkpoint is not None,
                 batch_netlist=batch_netlist,
+                job_ceiling=job_ceiling,
             )
         except BatchError as exc:
             raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
@@ -3007,15 +2906,13 @@ def _run_batch(
         corners, engine_version, environment = _resume_or_submit_one_job(
             config=config,
             resume_grace_s=_RESUME_INTERRUPTED_GRACE_S,
-            resume_job=sim_batch_receipt.resumable_job(
+            resume_job=recorded_job(
                 artifacts_dir,
                 request,
-                len(corner_points),
-                checkpoint is not None,
-                batch_netlist.sha256,
-                units_sha256=sim_batch_receipt.units_digest(corner_points),
+                corner_points,
+                batch_netlist,
+                resume=checkpoint is not None,
                 require_units_digest=explicit_points is not None,
-                netlist_closure=batch_netlist.closure_key(),
             ),
             batch_netlist=batch_netlist,
             corner_points=corner_points,
@@ -3053,36 +2950,6 @@ def _feature_diagnostic_field(config: BatchConfig) -> dict[str, Any]:
     return {"request_feature_diagnostic": config.feature_diagnostic}
 
 
-def _open_shard_manifest(
-    artifacts_dir: str,
-    shard_fingerprint: str | None,
-    hosts: int,
-    *,
-    resume: bool,
-    config: BatchConfig,
-    request_identity: dict[str, Any] | None = None,
-    submit_only: bool = False,
-) -> _ShardManifest | None:
-    """Open the run's shard map, recording where the jobs live (issue #3896);
-    ``None`` when the request has no fingerprint to key it by."""
-    if shard_fingerprint is None:
-        return None
-    return _ShardManifest.open(
-        artifacts_dir,
-        shard_fingerprint,
-        hosts,
-        resume=resume,
-        submit_only=submit_only,
-        location={
-            "jobs_prefix": getattr(config, "jobs_prefix", None),
-            "region": getattr(config, "region", None),
-            "profile": getattr(config, "profile", None),
-            # Only a sharded --submit-only records it (issue #4620).
-            **(request_identity or {}),
-        },
-    )
-
-
 def _prerecord_shards(
     manifest: _ShardManifest | None,
     shards: Sequence[Sequence[CornerPoint]],
@@ -3104,13 +2971,7 @@ def _abortable_sleep(abort: threading.Event) -> Callable[[float], None]:
     def _sleep(seconds: float) -> None:
         remaining = seconds
         while True:
-            if abort.is_set():
-                raise BatchClientInterrupted(
-                    "client interrupted; shard abandoned (its job, if "
-                    "launched, keeps running -- the fleet has no cancel)",
-                    job_id="",
-                    signum=signal.SIGINT,
-                )
+            _client_interrupted(abort)
             if remaining <= 0:
                 return
             step = min(1.0, remaining)
@@ -3121,14 +2982,6 @@ def _abortable_sleep(abort: threading.Event) -> Callable[[float], None]:
 
 
 _ShardResult = tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]
-
-
-def _raise_client_interrupted(signum: int, _frame: Any) -> None:
-    raise BatchClientInterrupted(
-        f"client terminated by {signal.Signals(signum).name}",
-        job_id="",
-        signum=signum,
-    )
 
 
 def _require_shard_environment(result: _ShardResult) -> _ShardResult:
@@ -3201,12 +3054,20 @@ class _BatchFleetRun:
         self.started = time.monotonic()
         self.abort = threading.Event()
         self.version_refusal = FleetVersionRefusal()
+        self.recovery = RecoveryPreflight(request, self.config) if attach_only else None
         self.budget_spent = threading.Event()
         #: Shards whose last attempt was refused for fleet capacity
         #: (issue #5567): the set a ``--capacity-retries`` pass re-runs.
         self.capacity_refused: set[int] = set()
         self.capacity_history = CapacityWaitLedger()
+        from .sim_batch_capacity_retry import CapacityRetryPasses
+
+        self.passes = CapacityRetryPasses(
+            config.capacity_retries, self.shard_indexes.values()
+        )
         self.watch = _CapacityWatch(len(self.shard_indexes))
+        if not attach_only:
+            self.watch.passes = self.passes
         if manifest is not None:
             for index in self.shard_indexes.values():
                 prior = manifest.prior.get(str(index))
@@ -3250,6 +3111,8 @@ class _BatchFleetRun:
         self, shard_config: BatchConfig, index: int | None
     ) -> dict[str, Any]:
         kwargs: dict[str, Any] = {"history": self.capacity_history}
+        # A shard queued at the launch gate leaves it once the client is interrupted.
+        kwargs["abort"] = partial(_client_interrupted, self.abort)
         # Sleep and refusal hooks only matter when a refusal is waited out.
         if shard_config.capacity_wait_s > 0:
             kwargs["sleep"] = self.abortable_sleep
@@ -3305,10 +3168,12 @@ class _BatchFleetRun:
                 attach=attach,
                 launch_if_unlaunched=launch_if_unlaunched,
                 on_phase=self._phase_hook(index, job_id, shard_points),
-                on_state=_interrupted_state_hook(self.manifest, index),
+                on_state=_interrupted_state_hook(self.manifest, index, job_id),
                 sleep=self.abortable_sleep,
                 launch_kwargs=self._launch_kwargs(shard_config, index),
-                admit_dispatch=self.version_refusal.admit,
+                admit_dispatch=(
+                    self.recovery.admit if self.recovery else self.version_refusal.admit
+                ),
                 captured_netlist=None if attach else self.captured_netlist,
             )
             return _require_shard_environment(result)
@@ -3329,18 +3194,7 @@ class _BatchFleetRun:
             raise exc
         if index is not None and exc.code in _RETRYABLE_LAUNCH_CODES:
             self.watch.launch_abandoned(index, job_id, exc, self.config)
-        raise BatchError(
-            f"shard {index}: {exc.detail}{_remote_state_note(shard_config, job_id)}",
-            code=exc.code,
-            recovery_hint=exc.recovery_hint,
-        ) from exc
-
-    def start_retry_pass(self) -> list[int]:
-        """Reset the wait budget and pending count for the capacity-refused shards."""
-        self.started = time.monotonic()
-        self.budget_spent.clear()
-        self.watch.start_retry_pass(self.capacity_refused)
-        return sorted(self.capacity_refused)
+        raise lost_shard_error(exc, shard_config, job_id, self.manifest, index) from exc
 
     def run_shard_points(self, shard_points: list[CornerPoint]) -> _ShardResult:
         return self._guarded(shard_points, self._run_one_shard)
@@ -3420,23 +3274,26 @@ class _BatchFleetRun:
 
             return sim_batch_shards.attach_shard(self, shard_points, index)
         manifest = self.manifest
-        digest = _units_digest(shard_points)
-        prior = manifest.prior.get(str(index)) if manifest is not None else None
+        prior = reattach_entry(manifest, index, shard_points)
         job_id = None if manifest is None else manifest.planned_job_id(index)
-        if prior is not None and prior["units_sha256"] == digest:
-            result = _try_reattach_shard(
+        if manifest is not None and prior is not None:
+            prior_job = str(prior["job_id"])
+            result = _try_reattach_job(
                 lambda: self._run_job(
                     shard_points,
-                    str(prior["job_id"]),
+                    prior_job,
                     attach=True,
                     index=index,
-                    # Only an entry that says "submitted" (launch never
-                    # started) is launched; older maps carry no state.
+                    # Older entries without a state are only polled.
                     launch_if_unlaunched=prior.get("state") == "submitted",
                     launching=prior.get("state") == "launching",
                     resumed=True,
                 ),
-                job_id=str(prior["job_id"]),
+                job_id=prior_job,
+                resubmit_what="that shard",
+                admit_replacement=partial(
+                    admit_shard_replacement, manifest, prior, len(shard_points)
+                ),
             )
             if result is not None:
                 _mark_collected(manifest, index, result)
@@ -3456,12 +3313,13 @@ class _BatchFleetRun:
         self.abort.set()
         _progress(
             "klt sim: interrupted; reporting the shards that finished and "
-            "marking the rest lost (re-run with --resume to finish them; "
-            "launched jobs keep running -- the fleet has no cancel)"
+            "marking the rest lost (verifiable inputs can resume in the same outdir; "
+            "launched jobs keep running -- see klt sim --cancel)"
         )
         return "interrupted by client before this shard finished"
 
 
+@launch_process.stop_scope()
 def _run_batch_fleet(
     *,
     corner_points: list[CornerPoint],
@@ -3475,31 +3333,21 @@ def _run_batch_fleet(
     measurements_spec: list[dict[str, Any]],
     request_dir: str | None = None,
     config: BatchConfig | None = None,
-    shard_fingerprint: str | None = None,
+    shard_fingerprint: ShardFingerprint | None = None,
     resume: bool = False,
     attach_only: bool = False,
     collect_partial: bool = False,
     batch_netlist: BatchNetlist | None = None,
+    job_ceiling: dict[str, Any] | None = None,
+    host_budget: int | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """The ``batch`` backend's ``hosts > 1`` dispatch: one **job** per shard.
 
-    Structurally the ``remote`` fleet's shape (:func:`sim_remote._run_remote_fleet`)
-    with the provisioning half removed -- ``remote`` must launch, guard, and
-    tear down K instances itself, whereas a batch shard is K independent job
-    contracts the fleet schedules on its own diversified Spot capacity. That
-    leaves exactly the shard/merge engine, so this reuses
-    :func:`sim_remote._run_sharded` unmodified: contiguous shards in global
-    unit order, concurrent dispatch, deterministic merge by shard index, and
-    a shard whose job raises reported unit-by-unit via
-    :func:`sim_remote._lost_shard_corner` instead of aborting its siblings.
-    ``environment.remote`` becomes the same ``fleet[]`` array a sharded
-    ``remote`` run produces.
-
-    ``hosts`` exceeding the unit count is rejected up front, mirroring
-    ``_run_remote_fleet``: every shard is a real billed instance, so there
-    is no benign reading of "more hosts than units".
-
-    ``config`` can carry the caller's already checked configuration (#3446).
+    The fleet schedules independent contracts on Spot capacity. The shared
+    :func:`sim_remote._run_sharded` runs them concurrently, merges their reports
+    by shard index, and reports lost units without aborting their siblings.
+    Each shard costs an instance, so ``hosts`` cannot exceed the unit count.
+    ``config`` may carry the caller's checked configuration (#3446).
 
     ``shard_fingerprint`` (issue #3300) is the request's resume fingerprint;
     given, each shard's job id is recorded in ``batch-shards.json`` under
@@ -3512,17 +3360,24 @@ def _run_batch_fleet(
     any S3 write. Every ``environment.remote.fleet[]`` entry carries
     ``resumed: true|false``.
 
-    ``attach_only`` (issue #4620; ``--attach <shard map>``) only re-attaches:
-    every shard must be in the manifest (a shard it cannot reach is reported
-    lost, never submitted again), and nothing is staged or pre-recorded.
+    ``attach_only`` follows recorded jobs without resubmitting. A submitted
+    shard still needing a launch runs the shared preflight after its probe.
     ``collect_partial`` (``--collect-partial``) reads each shard's status once
     instead of waiting: terminal shards merge, the rest are lost units listed
     in ``environment.remote.unfinished_shards``.
 
-    ``batch_netlist`` (issue #8947) is the caller's netlist snapshot: every
-    fresh shard's job is built from the bytes it captured.
+    Every fresh shard uses the caller's ``batch_netlist`` snapshot (#8947).
+
+    ``resume`` with no map on disk first consults the submit receipt
+    (issue #10663): when it names a job that covered exactly ``corner_points``
+    -- a prior run dispatched as one job, whose ``--resume`` raises the host
+    count -- that job is followed for the whole dispatch set, a ``done`` one
+    collected and a live one polled, and nothing is launched. Only a job
+    that cannot be followed is shard-dispatched afresh
+    (:mod:`sim_batch_resume_receipt`).
     """
-    from . import sim_batch_shard_map, sim_batch_shards
+    from . import sim_batch_resume_receipt, sim_batch_shard_map, sim_batch_shards
+    from .sim_batch_capacity_retry import retry_capacity_refused
 
     refuse_hosts_over_units(hosts, len(corner_points))
 
@@ -3532,12 +3387,38 @@ def _run_batch_fleet(
             corner_count=len(corner_points),
             timeout_s=timeout_s,
             for_launch=not attach_only,
+            check_runner=not attach_only,
+            check_budget_ceiling=not attach_only,
         )
-    manifest = _open_shard_manifest(
-        artifacts_dir, shard_fingerprint, hosts, resume=resume, config=config
+    followed, replaced_launch = sim_batch_resume_receipt.follow_receipt_job(
+        artifacts_dir=artifacts_dir,
+        request=request,
+        corner_points=corner_points,
+        netlist_path=netlist_path,
+        batch_netlist=batch_netlist,
+        config=config,
+        timeout_s=timeout_s,
+        keep_artifacts=keep_artifacts,
+        want_waveforms=want_waveforms,
+        measurements_spec=measurements_spec,
+        request_dir=request_dir,
+        resume=resume,
+        attach_only=attach_only,
+    )
+    if followed is not None:
+        return followed
+    manifest = open_shard_manifest(
+        artifacts_dir,
+        shard_fingerprint,
+        hosts,
+        resume=resume,
+        config=config,
+        request=None if attach_only else request,
+        attach=attach_only,
+        host_budget=host_budget,
     )
     shards = sim_batch_shard_map.fleet_shards(
-        manifest, corner_points, hosts, attach_only
+        manifest, corner_points, hosts, attach_only, config, timeout_s, job_ceiling
     )
     staged: sim_staging.StagedNetlist | None = None
     if not attach_only:
@@ -3567,7 +3448,7 @@ def _run_batch_fleet(
         _signal_handlers_install(prev_handlers, _raise_client_interrupted)
     try:
         corners, engine_version, environment = _run_sharded(
-            shard_runner=fleet.run_shard_points,
+            shard_runner=launch_process.scoped(fleet.run_shard_points),
             corner_points=corner_points,
             hosts=hosts,
             measurements_spec=measurements_spec,
@@ -3575,34 +3456,31 @@ def _run_batch_fleet(
             on_interrupt=fleet.on_interrupt,
             shards=shards,
         )
-        if config.capacity_retries > 0 and fleet.capacity_refused:
-            from .sim_batch_capacity_retry import retry_capacity_refused
-
+        if fleet.recovery:
+            fleet.recovery.raise_refusal()
+        if not attach_only:
             corners, engine_version, environment = retry_capacity_refused(
-                fleet,
-                shards,
-                (corners, engine_version, environment),
-                retries=config.capacity_retries,
-                measurements_spec=measurements_spec,
-                max_concurrent=config.max_concurrent_jobs,
+                fleet, shards, (corners, engine_version, environment)
             )
         corners = sim_batch_shard_map.in_request_order(corners, corner_points, shards)
-        if fleet.abort.is_set():
-            environment = {**(environment or {}), "interrupted": True}
-        if environment is not None or config.max_launch_attempts is not None:
-            environment = {
-                **(environment or {}),
-                **config.launch_environment(
-                    include_concurrency=True,
-                    shards=(environment or {}).get("fleet", []) if resume else None,
-                ),
-            }
+        environment = fleet_launch_environment(
+            config,
+            environment,
+            shard_count=len(shards),
+            resume=resume,
+            attach_only=attach_only,
+            interrupted=fleet.abort.is_set(),
+        )
         environment = _batch_common.resumable(environment, manifest)
         if fleet.unfinished:
             environment = sim_batch_shards.with_unfinished(
                 environment, fleet.unfinished, manifest
             )
-        return corners, engine_version, environment
+        return (
+            corners,
+            engine_version,
+            sim_batch_resume_receipt.with_replaced_launch(environment, replaced_launch),
+        )
     finally:
         if in_main:
             _signal_handlers_restore(prev_handlers)
@@ -3621,7 +3499,7 @@ def _submit_batch_shards(
     want_waveforms: bool,
     artifacts_dir: str,
     hosts: int,
-    shard_fingerprint: str,
+    shard_fingerprint: ShardFingerprint,
     request_identity: dict[str, Any],
     request_dir: str | None = None,
     runner: remote_transport.CommandRunner | None = None,
@@ -3637,7 +3515,7 @@ def _submit_batch_shards(
     """
     # Issue #4686: a re-run reuses the shard map of the same request, so a
     # shard that already has a job id never gets a second one.
-    manifest = _open_shard_manifest(
+    manifest = open_shard_manifest(
         artifacts_dir,
         shard_fingerprint,
         hosts,
@@ -3645,6 +3523,7 @@ def _submit_batch_shards(
         config=config,
         request_identity=request_identity,
         submit_only=True,
+        request=request,
     )
     assert manifest is not None
     shards = _shard_corner_points(corner_points, hosts)
@@ -3684,7 +3563,7 @@ def _submit_batch_shards(
                 manifest.mark(index, "submitted")
                 state = "submitted"
             if state == "submitted":
-                launch_job(
+                launch_process.interruptible(launch_job)(
                     config,
                     job_id,
                     runner=runner,

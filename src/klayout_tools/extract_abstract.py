@@ -55,7 +55,7 @@ from .extract_abstract_pin_join import (
     tied_instances,
 )
 from .extract_abstract_pin_source import CellLabels, FileLabels, resolution_source
-from .extract_progress import stage_count
+from .extract_progress import advance, stage_count
 from .extract_spef import ExtractError
 from .extract_warnings import (
     _collapsed_abstract_pin_warning as _collapsed_abstract_pin_warning,
@@ -668,9 +668,7 @@ def _texts_excluding_abstract_cells(
     """
     import klayout.db as kdb
 
-    if layer is None:
-        return kdb.Texts()
-    layer_index = layout.find_layer(*layer)
+    layer_index = None if layer is None else layout.find_layer(*layer)
     if layer_index is None:
         return kdb.Texts()
     shapes = top_cell.begin_shapes_rec(layer_index)
@@ -810,9 +808,7 @@ def _pin_labels_on_nets(
     names_by_net: dict[int, set[str]] = {}
     label_points: dict[tuple[int, str], list[kdb.Point]] = {}
     for layer, region in labelled_regions:
-        if layer is None:
-            continue
-        layer_index = layout.find_layer(*layer)
+        layer_index = None if layer is None else layout.find_layer(*layer)
         if layer_index is None:
             continue
         for text in kdb.Texts(cell.shapes(layer_index)).each():
@@ -1341,17 +1337,21 @@ def _def_net_name_probes(
     layout: kdb.Layout,
     top_cell: kdb.Cell,
     metal_layers: tuple[tuple[int, int] | None, ...],
-    *,
-    all_islands: bool = False,
+    abstract_instances: Iterable[tuple[int, kdb.ICplxTrans]] | None = None,
 ) -> dict[str, list[tuple[int, kdb.Point]]]:
-    """Collect ``(metal_index, point)`` probes for each DEF name. Abstract pin
-    joins request all islands. Ordinary naming uses the first
-    :data:`_DEF_NET_NAME_PROBE_CANDIDATES` candidates. Both read the top
-    cell's labelled routed-metal shapes and the same shapes in each of its
+    """Collect ``(metal_index, point)`` probes for each DEF name, from the
+    top cell's labelled routed-metal shapes and the same shapes in each of its
     direct child cell instances (issue #951, extended for composed macros by
     issue #1689). ``metal_layers`` is ``deck.metals`` -- the same ``(layer,
     datatype)`` list :func:`_extract_netlist` builds its flattened
     ``metals[]`` regions from, so ``metal_index`` indexes straight into them.
+
+    ``abstract_instances`` (``--abstract-cells``) do two things. Each name
+    keeps every candidate, for the abstract-pin short check, not just the first
+    :data:`_DEF_NET_NAME_PROBE_CANDIDATES`. And their cell types are **not**
+    scanned (issue #11488): a hardened block's GDS carries the *block's* DEF
+    names on its pin metal, which abstraction keeps, so a probe there would
+    rename the parent's net wired to that pin.
 
     Shape properties must be read off the raw ``kdb.Shape`` objects, not off
     the flattened ``Region``s the deck builds from them (a ``Region`` merge
@@ -1388,34 +1388,27 @@ def _def_net_name_probes(
     reason.)
 
     The known limitation this leaves: a block composed *more than one* level
-    deep (a macro composed into a macro composed into a macro) is not
-    reached -- its DEF net-name properties would sit at depth 2+ under the
-    outermost composed top. Nothing in this codebase currently produces that
-    shape (``gen-compose`` always places a source block exactly one level
-    below its own composed top), so it is not covered here; a caller doing
-    multi-level nested composition would need a deeper (or unbounded) scan.
+    deep is not reached -- its DEF net-name properties sit at depth 2+.
+    ``gen-compose`` always places a source block exactly one level below its
+    composed top, so nothing here produces that shape today; multi-level
+    nested composition would need a deeper (or unbounded) scan.
 
-    Candidate points are returned in ``top_cell``'s own coordinate frame:
-    each depth-1 shape's bounding box is transformed by
-    ``iterator.trans()`` -- the iterator's cumulative transform for the
-    current shape, i.e. the placing instance's transform -- before its centre
-    is taken, since :func:`_apply_def_net_name_overrides` resolves probes
-    through ``LayoutToNetlist.probe_net`` against the netlist that
-    :func:`_extract_netlist` builds in the composed top cell's frame, not a
-    sub-cell's local frame.
+    Candidate points are in ``top_cell``'s own coordinate frame: each shape's
+    bounding box is transformed by ``iterator.trans()`` (the placing
+    instance's transform) before its centre is taken, since
+    :func:`_apply_def_net_name_overrides` resolves them against the netlist
+    :func:`_extract_netlist` builds in that frame.
 
-    Several candidates rather than one because
-    :func:`_apply_def_net_name_overrides` resolves each name through
-    ``LayoutToNetlist.probe_net``, which needs a point landing *inside* the
-    net's geometry: a bounding-box centre satisfies that for the boxes and
-    paths KLayout's DEF reader emits, but not necessarily for a non-convex
-    polygon. Trying a handful of independent shapes costs one extra
-    ``probe_net`` call in the rare failing case and avoids losing a whole
-    net's name to one awkward shape.
+    Several candidates rather than one because ``probe_net`` needs a point
+    *inside* the net's geometry, which a bounding-box centre gives for the
+    boxes and paths KLayout's DEF reader emits but not always for a non-convex
+    polygon. A few independent shapes cost one extra ``probe_net`` call in the
+    rare failing case and avoid losing a net's name to one awkward shape.
     """
     # Imported lazily, matching every other function in this module.
     import klayout.db as kdb
 
+    abstracted = sorted({cell_index for cell_index, _ in abstract_instances or ()})
     probes: dict[str, list[tuple[int, kdb.Point]]] = {}
     for metal_index, layer in enumerate(metal_layers):
         if layer is None:
@@ -1425,6 +1418,7 @@ def _def_net_name_probes(
             continue
         iterator = top_cell.begin_shapes_rec(layer_index)
         iterator.max_depth = 1
+        iterator.unselect_cells(abstracted)
         while not iterator.at_end():
             shape = iterator.shape()
             if shape.is_text():
@@ -1439,7 +1433,7 @@ def _def_net_name_probes(
                 iterator.next()
                 continue
             candidates = probes.setdefault(net_name, [])
-            if not all_islands and len(candidates) >= _DEF_NET_NAME_PROBE_CANDIDATES:
+            if not abstracted and len(candidates) >= _DEF_NET_NAME_PROBE_CANDIDATES:
                 iterator.next()
                 continue
             box = shape.bbox().transformed(iterator.trans())
@@ -1657,15 +1651,12 @@ def _lef_pin_is_substrate(
 def _substrate_pin_names(
     lef_macros: dict[str, tuple[str, dict[str, list[dict[str, Any]]]]],
     cell_name: str,
-    lef_merged: set[str],
-    global_net_ports: int,
+    lef_pin_names: Iterable[str],
 ) -> set[str]:
-    """LEF-merged pins that stand for the cell's untapped substrate body."""
-    if not global_net_ports:
-        return set()
+    """The LEF pins among ``lef_pin_names`` on a substrate layer (#3749, #10972)."""
     return {
         name
-        for name in lef_merged
+        for name in lef_pin_names
         if _lef_pin_is_substrate(lef_macros, cell_name, name)
     }
 
@@ -1762,11 +1753,12 @@ def _wire_abstract_cells(
     that resolves *only* through the deck's synthesized ``substrate_net``
     global (an untapped device body with no drawn substrate tie), which
     neither pin source can name -- so it is dropped from the black box's
-    ``.SUBCKT`` pin list, with one ``warnings[]`` entry per affected cell
-    type naming the cell, the unresolved port count and the resolved pin
-    count. ``None`` (the default) or a zero entry warns about nothing; the
-    dropped port's *effect* on net naming elsewhere is fixed separately, in
-    :func:`_abstract_cell_body_identity_cover`.
+    ``.SUBCKT`` pin list unless a substrate-layer LEF pin carries it (bound
+    unprobed on any cell, issues #3749/#10972), with one ``warnings[]`` entry
+    per affected cell type naming the cell, the unresolved port count and the
+    resolved pin count. ``None`` (the default) or a zero entry warns about
+    nothing; the dropped port's *effect* on net naming elsewhere is fixed
+    separately, in :func:`_abstract_cell_body_identity_cover`.
 
     ``lef_layer_roles`` (issue #2658) is :func:`lef_layer_probe_roles`'s
     result for the active PDK, passed straight through to
@@ -1776,7 +1768,8 @@ def _wire_abstract_cells(
     function's pre-#2658 behaviour exactly. ``file_labels_by_cell`` (issue
     #9929) is each type's labels as the file carried them, for the pin source.
 
-    Progress (issue #10075): the active stage reports ``done/total instances``.
+    Stages (issues #10075, #11432): ``abstract_cell_wiring`` reports
+    ``done/total instances``; the passes after the last instance are their own.
     """
     import klayout.db as kdb
 
@@ -1789,7 +1782,7 @@ def _wire_abstract_cells(
     unresolved: list[kdb.Net] = []
     joins = AbstractPinJoins(l2n)
     wired: list[tuple[kdb.SubCircuit, dict[str, int]]] = []
-    # Count LEF-merged substrate-role pins even when a verbose report is disabled.
+    # Count bound substrate-layer LEF pins even when a verbose report is disabled.
     substrate_pins_by_cell: dict[str, set[str]] = {}
 
     for cell_index, transforms in grouped.items():
@@ -1820,11 +1813,11 @@ def _wire_abstract_cells(
         # back one lower than the macro's true port count, and only a caller
         # who independently knew that count could tell.
         global_net_ports = (global_net_ports_by_cell or {}).get(cell_index, 0)
-        # Issue #3749: a LEF pin merged into the label-derived list on a
-        # substrate layer *is* that terminal, so it is carried, not dropped.
-        substrate_pins = _substrate_pin_names(
-            lef_macros, cell.name, lef_merged, global_net_ports
-        )
+        # A LEF pin on a substrate layer is the cell's body whatever its body
+        # score, so it is bound rather than probed (#3749, #4571, #10972): the
+        # merged pins on the label path, every resolved pin on a LEF-only cell.
+        lef_pin_names = lef_merged if source != "lef_abstract" else set(dict(pins))
+        substrate_pins = _substrate_pin_names(lef_macros, cell.name, lef_pin_names)
         substrate_pins_by_cell[cell.name] = substrate_pins
         if global_net_ports > len(substrate_pins):
             warnings.append(
@@ -1862,10 +1855,9 @@ def _wire_abstract_cells(
             subcircuit = top_circuit.create_subcircuit(black_box_circuit, instance_name)
             for pin_name, points in pins:
                 global_points = [(trans * point, role) for point, role in points]
-                # A LEF-merged substrate pin is the cell's body, not a point
-                # on a routed conductor: bind it to the substrate net without
-                # probing, so a signal drawn over the LEF box centre cannot
-                # capture it on some instances only (issue #4571).
+                # A substrate-layer LEF pin is the cell's body, not a point on
+                # a routed conductor: it is bound without probing, so a signal
+                # over the LEF box centre cannot capture it (#4571, #10972).
                 pin_net, declared = (
                     (_substrate_net(top_circuit, deck), False)
                     if pin_name in substrate_pins
@@ -1900,8 +1892,11 @@ def _wire_abstract_cells(
             entry["nwell_body_pins"] = nwell_body_pins
         report.append(entry)
 
+    advance("abstract_cell_pin_joins")
     joins.read_def_names(l2n, probe_layers, def_probes or {})
     warnings.extend(joins.apply(top_circuit))
+
+    advance("abstract_cell_tied_pin_check")
     tied = tied_instances(wired)
     warnings.extend(_tied_abstract_pin_warning(tied))
     warnings.extend(_collapsed_abstract_pin_warning(tied))

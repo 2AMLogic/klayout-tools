@@ -603,6 +603,79 @@ Resolves one install/variant.
 | `ambiguous_roots` | array | Later candidate roots in the search order that **also** hold a variant of the resolved name (issue #2564) — `[{"root", "resolved_via"}]`, in search order, one entry per distinct install (identified by its variant directory itself, issues #10153 and #10161). `[]` for the common single-install case, and always `[]` when `--pdk-root` pinned the root (the search is disabled). See below. |
 | `alternative_variants` | array | Additive (issue #3814): sorted names of the *other* variants in the chosen root when no variant was selected (no `--pdk`, no `$PDK`) and the first variant was taken as the default. `[]` when a variant was pinned or the root holds only one. See below. |
 | `compatibility` | object | Additive (issue #2759): whether the install's version identity matches the one a klt technology package declares. See "Package compatibility" below. |
+| `portable_paths` | boolean | Present only under `--portable-paths` (issue #11261), always `true`: the paths above were rewritten to the committable forms below. See "Committable paths". |
+
+### Committable paths (`--portable-paths`, issue #11261)
+
+By default the report names the producing host's directories: `root`, every
+`assets.*` entry and each `broken_symlinks[].path` are absolute, so a report
+saved as the PDK stamp of an evidence bundle fails `klt env-provenance
+lint-envelope` (exit `3`) and cannot be committed as it stands. The
+opt-in `--portable-paths` — the flag `klt drc`, `klt lvs` and `klt
+place-and-route` already honour — rewrites the returned report only:
+
+```bash
+$ klt pdk find --pdk sky130A --portable-paths --format json > pdk-stamp.json
+$ klt env-provenance lint-envelope pdk-stamp.json && echo committable
+```
+
+```json
+{
+  "root": "$PDK_ROOT",
+  "variant": "sky130A",
+  "resolved_via": "search root: ~/.ciel",
+  "assets": {
+    "ngspice": "$PDK_ROOT/sky130A/libs.tech/ngspice",
+    "magic": null,
+    "...": "..."
+  },
+  "broken_symlinks": [
+    {"asset": "xschem", "path": "$PDK_ROOT/sky130A/libs.tech/xschem/sg13_hv_pmos.sym"}
+  ],
+  "ambiguous_roots": [
+    {"root": "~/.volare", "resolved_via": "search root: ~/.volare"}
+  ],
+  "portable_paths": true
+}
+```
+
+| Field | Portable form |
+| ----- | ------------- |
+| `root` | `$PDK_ROOT` |
+| `assets.*` | `$PDK_ROOT/<relative>` for targets inside the store, `~/...` for external targets under `$HOME`, and `null` for other external or missing assets |
+| `broken_symlinks[].path` | The dangling link's own location, using the same rules for its containing directory |
+| `ambiguous_roots[].root` | `~/...` under `$HOME`, else `null`: another install's root, which `$PDK_ROOT` does not place; its `resolved_via` still names the search step |
+| `resolved_via` (top level and per `ambiguous_roots[]` entry) | Unchanged, unless its search root is spelled as an absolute path: then `~/...` under `$HOME`, else the step alone (`search root`) |
+
+On a `ciel` store, `<root>/sky130A` links into
+`<root>/ciel/sky130/versions/<rev>/sky130A`. Both directories are inside
+the store, so `assets.ngspice` keeps the short spelling
+`$PDK_ROOT/sky130A/libs.tech/ngspice`. If `libs.tech/xschem` links to
+`$HOME/shared/xschem` outside the store, `assets.xschem` reads
+`~/shared/xschem`. A target outside both the store and home gives `null`.
+
+Nothing else changes: the identity fields (`variant`, `version`, `commit`,
+`install`, `store_layout`, `compatibility`, `version_expectation`) are
+carried as is, `schema_version` stays `1`, exit codes and `--expect-version`
+behave the same, and `--format text` prints the same portable values (a
+`null` shadowed root as `-`). The report gains `portable_paths: true` and
+passes `klt env-provenance lint-envelope` with an empty allow-list.
+
+**Expanding `$PDK_ROOT`.** A reader expands each token against the root they
+resolve the same variant to: `$PDK_ROOT` when set, else the install `klt pdk
+find` resolves for the variant the token's path names. That is
+`klayout_tools._report_verify.resolve_committed_path`, the rule `klt drc
+--check` / `klt lvs --check` apply to their own tokens; a reader who already
+holds the root only needs
+`klayout_tools.pdk_root_token.expand_pdk_root_token(value, root)`. On the
+shell, `eval "$(klt pdk env --pdk sky130A)"` exports the absolute `PDK_ROOT`
+of the same install, and `$PDK_ROOT/<relative>` is then the asset's
+directory.
+
+**`klt pdk env` keeps absolute paths.** It exists for `eval`, so its two
+`export` lines and its JSON payload are always the expanded host paths and it
+takes no `--portable-paths`. `pdk list`, `pdk check` and the other `pdk`
+subcommands are unchanged too.
 
 ### Package compatibility (`compatibility`, issue #2759)
 
@@ -1024,6 +1097,11 @@ frozen exception** to the "text is unstable" rule. Specifically:
 Use `--format json` when you want the full asset map for scripting; use the
 default text form only for `eval`.
 
+`env` takes no `--portable-paths`: both of its forms carry the expanded host
+paths on purpose, since a shell cannot `eval` `$PDK_ROOT`. For a committable
+report of the same install, run
+[`klt pdk find --portable-paths`](#committable-paths---portable-paths-issue-11261).
+
 ## `klt pdk check`
 
 Resolves one install/variant (the same paths `find` emits, see
@@ -1198,9 +1276,24 @@ complete set beside the root. It publishes the root after every file
 matches its pin. A verified root can be reused offline. If a model cannot
 be restored, the command exits `1` and names the file in `error.file`.
 
+**A transient fetch failure is retried within the same run** (issue #11414).
+Each model is fetched on its own, and when the failure is one the upstream
+may recover from -- `HTTP 429`, any `HTTP 5xx`, a connection that was reset,
+refused or timed out, or closed before the response was complete
+(`RemoteDisconnected`, or `IncompleteRead`, which includes a body shorter than
+its `Content-Length`) -- only that model is fetched again,
+after a wait of 1, 2, 4 and 8 seconds: at most five attempts per model, and
+no wait after the last. Any other failure ends the run at the first attempt
+without a wait: another `HTTP 4xx`, a missing `file://` file, a response
+over 8 MiB, or bytes that do not match the pin. When the attempts run out the
+command exits `1` with `asap7_model_fetch_failed` describing the final
+attempt, and nothing is published: a cold cache stays empty and a damaged
+one is left as found. A model verified earlier in a failed run is not kept
+for the next one, which fetches it again.
+
 | `error.code` | Meaning |
 | --- | --- |
-| `asap7_model_fetch_failed` | A model could not be downloaded. `error.reason` is a path-free cause: `HTTP 404`, `ECONNREFUSED`, `ENOENT` or `too_large`. |
+| `asap7_model_fetch_failed` | A model could not be downloaded, after the retries a transient failure gets. `error.reason` is a path-free cause of the final attempt: `HTTP 404`, `HTTP 503`, `ECONNREFUSED`, `TimeoutError`, `ENOENT` or `too_large`. |
 | `asap7_models_cache_error` | The model cache could not be written. `error.reason` carries the filesystem error, such as `EACCES` or `ENOTDIR`. |
 | `asap7_model_digest_mismatch` | The downloaded bytes are not the pinned model; `error.expected` and `error.actual` carry both digests. |
 | `asap7_models_bad_source` | `--from` is not an `https://`, `http://` or `file://` URL base — a usage error, exit `2`. |

@@ -115,7 +115,12 @@ _SYSTEM_VERILOG_MODE = {
 
 def _build_system_verilog(args: list[str]) -> bool:
     """Return the final language mode, refusing unmodeled compilation options."""
-    system_verilog = True  # both runners supply -g2012 before user options
+    return _non_system_verilog_generation(args) is None
+
+
+def _non_system_verilog_generation(args: list[str]) -> str | None:
+    """Return the effective Verilog generation flag, or None for SystemVerilog."""
+    verilog_generation = None  # both runners supply -g2012 before user options
     operands = iter(args)
     for option in operands:
         # Dependency output, parameter override, and root module each take one operand.
@@ -125,14 +130,14 @@ def _build_system_verilog(args: list[str]) -> bool:
         if arg in ("-D", "-I", "-T", "-W", "-g", "-p"):
             arg += next(operands, "")
         if arg in _SYSTEM_VERILOG_MODE:
-            system_verilog = _SYSTEM_VERILOG_MODE[arg]
+            verilog_generation = None if _SYSTEM_VERILOG_MODE[arg] else arg
         elif arg.startswith(("-D", "-I", "-W")) and len(arg) > 2:
             continue
         elif arg not in _UNIT_NEUTRAL_SWITCHES:
             raise FunctionalVerificationError(
                 f"cannot determine active HDL with options.build_args entry {option!r}"
             )
-    return system_verilog
+    return verilog_generation
 
 
 # The letters to which the iverilog driver's getopt gives an operand, -T aside

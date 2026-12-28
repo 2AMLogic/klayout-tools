@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from ._artifact_envelope import RepoRoot, hashed_path_envelope, path_envelope
+from ._artifact_envelope import RepoRoot, hashed_output_envelope, path_envelope
 from ._digest import sha256_file_required
 from ._engine_proc import run_in_group
 from ._jsonnum import is_finite_number, is_int
@@ -85,12 +85,17 @@ def _parse_command(spec: Any, request_dir: str) -> ScoringCommand:
         raise FunctionalVerificationError(
             "testbench.command.cwd must be a non-empty path"
         )
-    cwd = resolve_request_path(
-        cwd, request_dir, FunctionalVerificationError, "testbench.command.cwd"
-    )
+    given_cwd = cwd
+    try:
+        cwd = resolve_request_path(
+            cwd, request_dir, FunctionalVerificationError, "testbench.command.cwd"
+        )
+    except FunctionalVerificationError as exc:
+        exc.carried = (given_cwd,)
+        raise
     if not os.path.isdir(cwd):
         raise FunctionalVerificationError(
-            f"testbench.command.cwd is not a directory: {cwd}"
+            f"testbench.command.cwd is not a directory: {cwd}", carried=(cwd,)
         )
     timeout = spec.get("timeout_s", 600)
     if not is_finite_number(timeout) or timeout <= 0:
@@ -106,13 +111,17 @@ def _parse_command(spec: Any, request_dir: str) -> ScoringCommand:
         raise FunctionalVerificationError(
             "testbench.command.inputs must be a non-empty array of file paths"
         )
-    files = resolve_readable_files(
-        inputs,
-        request_dir,
-        FunctionalVerificationError,
-        field="testbench.command.inputs",
-        noun="command input",
-    )
+    try:
+        files = resolve_readable_files(
+            inputs,
+            request_dir,
+            FunctionalVerificationError,
+            field="testbench.command.inputs",
+            noun="command input",
+        )
+    except FunctionalVerificationError as exc:
+        exc.carried = tuple(inputs)
+        raise
     return ScoringCommand(argv, cwd, timeout, files)
 
 
@@ -153,7 +162,6 @@ def run_command(
     top: str,
     output_dir: str,
     repo_root: RepoRoot,
-    out_root: RepoRoot,
 ) -> dict[str, Any]:
     from .functional_verification import SCHEMA_VERSION, _Report
 
@@ -211,7 +219,9 @@ def run_command(
                     "exit_code": result.returncode,
                     "inputs": inputs,
                 },
-                "test_log": hashed_path_envelope(log_path, repo_root=out_root),
+                # An output: it follows the request's checkout (#9460), and is
+                # located relative to the request's directory when withheld.
+                "test_log": hashed_output_envelope(log_path, checkout=repo_root),
             },
         }
     )

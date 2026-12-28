@@ -6,7 +6,7 @@ shutdown flush of the stream then fails as well: the command exits ``120``
 in place of its documented code. The package reports through
 ``output.emit_error`` (errors), ``_broken_pipe.print_diagnostic`` (every other
 line) and ``_broken_pipe.print_best_effort`` (progress that must never fail
-the run), which drop an undeliverable line and keep the exit code.
+or hold up the run), which drop an undeliverable line and keep the exit code.
 
 Issues #10317, #10342 and #10414 each found the leftover direct writes by
 reading the tree. This test walks the AST instead, so a re-introduced one
@@ -36,7 +36,13 @@ import klayout_tools
 _GUARDED = {
     ("_broken_pipe.py", "ensure_stderr"): "opens the null device for a missing stderr",
     ("_broken_pipe.py", "print_diagnostic"): "writes inside ignore_closed_stderr",
-    ("_broken_pipe.py", "print_best_effort"): "silences its stream on EPIPE",
+    ("_broken_pipe.py", "print_best_effort"): (
+        "writes past the buffer without waiting; silences the stream on EPIPE"
+    ),
+    ("_process_output.py", "discard_process_output"): (
+        "writes nothing of its own to it: its flushes drop OSError, and the one "
+        "made while fd 2 is the null device drains what a gone reader left buffered"
+    ),
     ("_c_stdout.py", "native_stdout_to_stderr"): "copies inside ignore_closed_stderr",
     # Stdlib-only so a chip repo can vendor the file: it inlines the remedy.
     ("artifact_verify.py", "_stderr_line"): "silences stderr on EPIPE",
@@ -49,6 +55,9 @@ _GUARDED = {
     ),
     ("extract_progress.py", "StageTimer.__init__"): (
         "the default stream; StageTimer._emit writes it with print_best_effort"
+    ),
+    ("lvs_timeout.py", "_beat"): (
+        "asks accepts_line about the stream, then writes it with print_best_effort"
     ),
     ("pex_measure_stderr.py", "StderrForwarder.__init__"): (
         "the forwarder's sink, which it silences on EPIPE"

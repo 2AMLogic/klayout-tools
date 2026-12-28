@@ -31,6 +31,7 @@ import re
 from typing import Any
 
 from ._sta_request_diag import extract_block as _extract_block
+from .post_route_sta_errors import PostRouteStaError as PostRouteStaError
 from .post_route_sta_path_groups import (
     _SLACK_CONSISTENCY_TOL_NS,
     _WORST_PATHS_BEGIN,
@@ -88,6 +89,23 @@ def _worst_path_lines() -> list[str]:
         "}",
         f'puts "{_WORST_PATHS_END}"',
     ]
+
+
+def _validate_report_path_stages(constraints: dict[str, Any]) -> bool:
+    """``constraints.report_path_stages`` (issue #5783): optional boolean;
+    ``False`` when omitted, so an unrequested session is byte-identical.
+
+    Moved verbatim out of :mod:`klayout_tools.post_route_sta` (issue
+    #10955) to keep that module under its file-size ceiling;
+    ``post_route_sta`` re-imports this name, so its call sites and tests
+    are unchanged."""
+    field = "request.constraints.report_path_stages"
+    value = constraints.get("report_path_stages")
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        raise PostRouteStaError(f"{field} must be a boolean")
+    return value
 
 
 def _worst_path_stage_lines(report_path_stages: bool) -> list[str]:

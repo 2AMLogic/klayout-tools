@@ -35,6 +35,11 @@ from klayout_tools.equiv_transition import (
     run_transition_check,
 )
 
+#: The fake Yosys claims each run's elapsed time; with the clock the check
+#: measures its post-processing on frozen (#10996), that is all an exact
+#: ``elapsed_s`` shows.
+pytestmark = pytest.mark.usefixtures("frozen_transition_clock")
+
 HAVE_YOSYS = shutil.which("yosys") is not None
 
 # Stage 1 cannot decide this pair: `n1` is a same-named wire carrying opposite
@@ -152,6 +157,7 @@ def test_transition_proof_decides_a_pair_stage_one_cannot(tmp_path):
     check = report["transition_check"]
     assert check["status"] == "proven"
     assert check["registers"] == {"gold": 2, "gate": 2, "mapped": 2}
+    assert check["hierarchy_separator_normalised"] is False
     assert check["register_types"] == {"$_DFF_PP0_": 2}
     assert check["compared"] == {"output_bits": 1, "register_input_bits": 6}
     assert check["violations"] == []
@@ -196,7 +202,7 @@ def test_resume_reproves_the_same_public_verdict(tmp_path):
     # Wall-clock bookkeeping is dropped by key name at every depth, the way
     # the `--rerun` diff drops it: the transition stage's own `elapsed_s`
     # (#8204) differs between the two re-proofs like the envelope's does.
-    run_scoped = equiv.RERUN_BOOKKEEPING_KEYS
+    run_scoped = equiv.RERUN_BOOKKEEPING_KEYS | {"attempt_dir"}
     assert strip_keys(resumed, run_scoped) == strip_keys(control, run_scoped)
 
 
@@ -404,6 +410,7 @@ def test_driver_reports_a_proven_outcome(tmp_path):
     assert block["registers"] == {"gold": 1, "gate": 1, "mapped": 1}
     assert block["compared"] == {"output_bits": 1, "register_input_bits": 2}
     assert block["mapping"] == [{"names": ["q[0]", "state[0]"], "type": "$_DFF_P_"}]
+    assert block["hierarchy_separator_normalised"] is False
     assert block["reason"] is None
     assert (tmp_path / ANALYSIS_JSON).is_file()
     assert outcome.terminal_diagnostic() == outcome.diagnostic
@@ -466,6 +473,7 @@ def test_driver_falls_back_from_every_failure(
     assert block["elapsed_s"] == elapsed_s
     assert fragment in block["reason"]
     assert block["violations"] is None
+    assert block["hierarchy_separator_normalised"] is False
     terminal = outcome.terminal_diagnostic()
     assert terminal["code"] == f"equiv_transition_{status}"
     assert terminal["severity"] == outcome.diagnostic["severity"]

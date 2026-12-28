@@ -12,7 +12,9 @@ moving ``_resolve_sources`` out whole):
    the same single request-relative anchor every other path field uses
    (:func:`functional_verification_from_synthesize._request_relative`,
    issue #5673 constraint). No pdk input at all returns ``None``, and every
-   consumer keyed off ``None`` is byte-identical to before this issue.
+   consumer keyed off ``None`` is byte-identical to before this issue. A
+   lookup that fails labels a root the block gave ``request.pdk.root`` and
+   carries its message whole for the text error line (issue #11086).
 2. **Derive the compile-time defines** the resolved models need:
    ``FUNCTIONAL`` (the zero-delay branch) when ``options.sdf`` is omitted
    or null, ``USE_POWER_PINS`` never (a ``klt synthesize`` netlist has no
@@ -40,18 +42,31 @@ from typing import Any, NamedTuple
 
 from .functional_verification_base import (
     FunctionalVerificationError,
+    _CarriedMessageError,
 )
 from .functional_verification_from_synthesize import _request_relative
 
 PDK_REQUEST_KEYS = ("variant", "root", "cell_library")
 
+#: How a pinned ``root`` reached the lookup -- the CLI's ``--pdk-root``, or
+#: the request block's ``root`` member -- as a failed lookup's message labels
+#: the one candidate it searched (issue #11086). The first is
+#: :func:`klayout_tools.pdk.find_pdk`'s default label for any explicit root.
+_FLAG_ROOT_VIA = "--pdk-root flag"
+_REQUEST_ROOT_VIA = "request.pdk.root"
+
 
 class PdkInput(NamedTuple):
-    """The merged pdk input one run resolves cell models from."""
+    """The merged pdk input one run resolves cell models from.
+
+    ``root_via`` is ``_FLAG_ROOT_VIA`` or ``_REQUEST_ROOT_VIA`` after
+    whichever of them named ``root``, and ``None`` when there is no ``root``.
+    """
 
     variant: str | None
     root: str | None
     cell_library: str
+    root_via: str | None = None
 
 
 def validate_pdk_request_block(raw: Any, request_dir: str) -> PdkInput:
@@ -86,7 +101,12 @@ def validate_pdk_request_block(raw: Any, request_dir: str) -> PdkInput:
     resolved_root = (
         _request_relative(root, request_dir) if isinstance(root, str) else None
     )
-    return PdkInput(variant, resolved_root, cell_library)
+    return PdkInput(
+        variant,
+        resolved_root,
+        cell_library,
+        _REQUEST_ROOT_VIA if resolved_root is not None else None,
+    )
 
 
 def merge_pdk_input(
@@ -119,7 +139,10 @@ def merge_pdk_input(
     if cli_variant is not None:
         merged = merged._replace(variant=cli_variant)
     if cli_root is not None:
-        merged = merged._replace(root=os.path.abspath(os.path.expanduser(cli_root)))
+        merged = merged._replace(
+            root=os.path.abspath(os.path.expanduser(cli_root)),
+            root_via=_FLAG_ROOT_VIA,
+        )
     return merged
 
 
@@ -176,25 +199,35 @@ def check_deck_cell_library(cell_library: str, report: dict[str, Any]) -> None:
 
 def resolve_pdk_cell_models(pdk_input: PdkInput) -> tuple[list[str], dict[str, Any]]:
     """Resolve ``pdk_input``'s behavioural cell models through the shared
-    resolver (see :mod:`klayout_tools.pdk_cell_models`)."""
+    resolver (see :mod:`klayout_tools.pdk_cell_models`).
+
+    A failed lookup names a root the request gave ``request.pdk.root``, not
+    as a flag the caller did not pass, and carries its message whole: besides
+    the request values it can name a string derived from them (a flat
+    install's variant is its root's basename), and the ``--format text`` line
+    shows each control character in it as an escape (issue #11086)."""
     from .pdk_cell_models import resolve_cell_models_for_cell_library
 
-    return resolve_cell_models_for_cell_library(
-        pdk_input.cell_library,
-        FunctionalVerificationError,
-        variant=pdk_input.variant,
-        root=pdk_input.root,
-    )
+    try:
+        return resolve_cell_models_for_cell_library(
+            pdk_input.cell_library,
+            FunctionalVerificationError,
+            variant=pdk_input.variant,
+            root=pdk_input.root,
+            root_label=pdk_input.root_via,
+        )
+    except FunctionalVerificationError as exc:
+        raise _CarriedMessageError(str(exc), code=exc.code) from exc
 
 
 def _resolve_defines(defines: Any) -> dict[str, str | None]:
     """Validate the optional ``request.options.defines`` object and return it
     unchanged (or ``{}`` when omitted).
 
-    Forwarded to ``Runner.build(defines=...)`` -- cocotb's own ``Runner``
-    accepts string values; a ``None`` value defines the macro with no value
-    (e.g. ``` `define USE_POWER_PINS ```). cocotb 2.x cannot serialise
-    ``None`` itself, so ``_run_build`` emits those as ``-DNAME`` build args.
+    A string value is raw macro text (a string macro needs its own quotes); a
+    ``None`` value defines the macro with no value (e.g.
+    ``` `define USE_POWER_PINS ```). ``_run_build`` emits both as ``-D`` build
+    args rather than through cocotb's version-dependent ``defines`` handling.
     """
     if defines is None:
         return {}

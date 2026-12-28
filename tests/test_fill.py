@@ -94,7 +94,7 @@ def _fill_output(src, out):
     )
 
 
-def _fill_args(src, out):
+def _fill_args(src, out, output_format="json"):
     return [
         "fill",
         str(src),
@@ -109,7 +109,7 @@ def _fill_args(src, out):
         "-o",
         out,
         "--format",
-        "json",
+        output_format,
     ]
 
 
@@ -161,6 +161,30 @@ def test_target_not_reached_when_geometry_blocks(tmp_path):
         tmp_path, [(_MET1, (0, 0, 1, 1))], target_density=0.9, fill_gap_um=1.0
     )
     assert report["layers"][0]["target_reached"] is False
+
+
+def test_builtin_lattice_and_report_carry_nothing_from_the_rules_path(tmp_path):
+    """Without ``--rules``: squares of the default 1 um on a 2 um pitch
+    anchored at the boundary's lower-left, and the report as it was."""
+    report, _, out = _fill(tmp_path, [], extent_um=(0, 0, 40, 40), window_um=100.0)
+    fill, layout = _read(out, _MET1_FILL)
+    assert report["pdk"] == "sky130"
+    assert "rules" not in report
+    assert report["layers"] == [
+        {
+            "layer": "68/20",
+            "fill_layer": "36/28",
+            "fill_shape_count": 400,
+            "density_before": {"min": 0.0, "max": 0.0, "mean": 0.0},
+            "density_after": {"min": 0.25, "max": 0.25, "mean": 0.25},
+            "target_reached": None,
+        }
+    ]
+    corners = sorted((p.bbox().left, p.bbox().bottom) for p in fill.each())
+    assert corners == sorted(
+        (x, y) for y in range(0, 40000, 2000) for x in range(0, 40000, 2000)
+    )
+    assert layout.find_layer(*_MET1_FILL) is not None
 
 
 def test_unmapped_layer_errors(tmp_path):
@@ -306,6 +330,17 @@ def test_a_new_output_under_a_directory_in_other_letter_case_is_written(
 
     assert src.read_bytes() == before
     assert sorted(os.listdir(src.parent)) == ["in.gds", "out.gds"]
+
+
+def test_cli_pdk_text_reports_fill_count(tmp_path, capsys):
+    src = tmp_path / "in.gds"
+    _write(src, [])
+
+    rc = main(_fill_args(src, str(tmp_path / "out.gds"), output_format="text"))
+
+    assert rc == 0
+    row = capsys.readouterr().out.splitlines()[-1]
+    assert row.split() == ["68/20", "36/28", "100", "0.0000", "0.2500", "None"]
 
 
 def test_cli_json_and_error(tmp_path, capsys):

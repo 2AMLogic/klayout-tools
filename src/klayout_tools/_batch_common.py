@@ -239,10 +239,15 @@ def apply_unrun_signal(
     state = manifest if os.path.exists(manifest) else checkpoint_path
     environment, hint = with_unrun_signal(environment, unrun, state)
     if hint:
+        collect = (
+            f" Collect finished jobs with --attach {manifest} --collect-partial."
+            if state == manifest
+            else ""
+        )
         print_diagnostic(
             f"klt sim: {unrun} unit(s) never ran (lost or interrupted batch "
-            f"shard); rerun with --resume and the same outdir to finish them "
-            f"(state: {state})"
+            f"shard). For verifiable inputs, rerun with --resume and the same "
+            f"outdir to finish them (state: {state}).{collect}"
         )
     return environment
 
@@ -330,9 +335,15 @@ def job_failure(
         stderr_tail=stderr_tail,
         harness_log=harness_log,
     )
-    return _ctor(err_cls)(
+    error = _ctor(err_cls)(
         f"{message} {no_fallback}", code=code, job_id=job_id, details=details or None
     )
+    # The runner's diagnostic arrives as one string, without the fields that
+    # said which parts were the caller's: an error class with `carried` shows
+    # all of its control characters as escapes in text (issue #10859).
+    if runner_error is not None and hasattr(error, "carried"):
+        error.carried = (str(runner_error["message"]),)
+    return error
 
 
 # --------------------------------------------------------------------------- #

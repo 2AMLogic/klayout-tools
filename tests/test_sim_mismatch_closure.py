@@ -8,8 +8,14 @@ the gate reads the body with every top-level, design-owned include spliced in
 host's own includes (PDK model libraries) alone.
 """
 
+import re
+from pathlib import Path
+
 import pytest
 
+from helpers import sim_override_layouts as layouts
+from helpers.sim_include_search_fixtures import _loaded_closure, _op_current
+from helpers.tool_probes import requires_ngspice
 from klayout_tools import sim_mismatch_closure as closure
 from klayout_tools import sim_mismatch_gate as gate
 from klayout_tools import sim_staging
@@ -235,3 +241,140 @@ def test_a_closure_exactly_at_the_staging_byte_cap_is_read(tmp_path, monkeypatch
     monkeypatch.setattr(sim_staging, "MAX_STAGED_BYTES", size - 1)
     with pytest.raises(gate.GateError, match="exceeds 0 MiB"):
         closure.flatten(str(tmp_path / "body.spice"))
+
+
+# --------------------------------------------------------------------------- #
+# What the gated copy loads below a nested `$NAME` include (issue #10629)
+# --------------------------------------------------------------------------- #
+
+VARIABLE_LAYOUTS = sorted(
+    key for key in layouts.OVERRIDE_LAYOUTS if key.startswith("variable")
+)
+
+
+def _variable_design(tmp_path, monkeypatch, key):
+    """``(netlist, root, current)`` of one ``variable*`` layout: ``models.cir``,
+    named through a variable in a fragment, includes a ``corner.inc`` that
+    exists beside the netlist (1k) and beside itself (2k)."""
+    root = tmp_path / "design"
+    build, current = layouts.OVERRIDE_LAYOUTS[key]
+    for name, value in layouts.variables(root).items():
+        monkeypatch.setenv(name, value)
+    return build(root), root, current * 1e-3
+
+
+def _gated(netlist, work, **kwargs):
+    """The gated copy as ``klt sim`` writes it under ``work``: ``(path, files)``."""
+    work.mkdir()
+    destination = str(work / "netlist.mismatch-gated.cir")
+    text, files = closure.flatten(str(netlist), destination=destination, **kwargs)
+    Path(destination).write_text(text)
+    return destination, files
+
+
+@pytest.mark.parametrize("key", VARIABLE_LAYOUTS)
+def test_a_nested_variable_include_pins_what_its_file_includes(
+    tmp_path, monkeypatch, key
+):
+    """ngspice finds ``corner.inc`` for the netlist beside the netlist, whose
+    directory it searched first. The gate follows ``$NAME/models.cir`` to see
+    that, and the copy it hands the engine names the same ``corner.inc``."""
+    netlist, root, _ = _variable_design(tmp_path, monkeypatch, key)
+
+    gated, files = _gated(netlist, tmp_path / "gated")
+
+    assert files == [str(netlist), str(root / "blk" / "f.cir")]
+    loaded = "".join(_loaded_closure(gated))
+    assert re.findall(r"RVAL=\dk", loaded) == ["RVAL=1k"]
+    assert str(root / "models" / "corner.inc") not in loaded
+
+
+@requires_ngspice(min_major=46)
+@pytest.mark.parametrize("key", VARIABLE_LAYOUTS)
+def test_the_gated_copy_reads_the_original_current(tmp_path, monkeypatch, key):
+    netlist, _, current = _variable_design(tmp_path, monkeypatch, key)
+    plain = _op_current(str(netlist), tmp_path / "plain", 1, source="v1")
+    assert plain == pytest.approx(current)
+
+    gated, _ = _gated(netlist, tmp_path / "gated")
+
+    assert _op_current(gated, tmp_path / "run", 1, source="v1") == pytest.approx(
+        current
+    )
+
+
+def test_a_library_behind_a_nested_variable_is_read_past_the_staging_cap(
+    tmp_path, monkeypatch
+):
+    """Only the spliced files count against the stager's caps. The library a
+    fragment names through ``$KLT_TEST_MODELS`` is read to pin its references
+    and never spliced, so a local gate takes one of any size."""
+    root = tmp_path / "design"
+    count = sim_staging.MAX_STAGED_INCLUDES + 8
+    _write(root, "blk/f.cir", ".include $KLT_TEST_MODELS/models.cir\n" + DUT)
+    _write(
+        root,
+        "models/models.cir",
+        "".join(f'.include "m{k}.inc"\n' for k in range(count)),
+    )
+    for k in range(count):
+        _write(root, f"models/m{k}.inc", f".param r{k}={k}\n")
+    body = _write(root, "body.spice", '.include "blk/f.cir"\n')
+    monkeypatch.setenv("KLT_TEST_MODELS", str(root / "models"))
+    work = tmp_path / "gated"
+    work.mkdir()
+    destination = str(work / "netlist.mismatch-gated.cir")
+
+    text, files = closure.flatten(str(body), destination=destination)
+
+    assert files == [str(body), str(root / "blk" / "f.cir")]
+    assert text.count("XM1 d g s b") == 1
+    assert text.startswith(".include $KLT_TEST_MODELS/models.cir\n")
+
+
+@pytest.mark.parametrize(
+    "key", [key for key in VARIABLE_LAYOUTS if key != "variable-library"]
+)
+def test_offhost_a_nested_variable_include_is_refused_by_name(
+    tmp_path, monkeypatch, key
+):
+    """The runner's environment is not this host's. Spliced into the gated
+    copy, the card would be one the stager expands with this host's variable
+    and ships, while the netlist as written is refused; so the gate refuses
+    it, naming the file, the line and the card."""
+    netlist, root, _ = _variable_design(tmp_path, monkeypatch, key)
+    work = tmp_path / "gated"
+    work.mkdir()
+
+    with pytest.raises(gate.GateError) as refused:
+        closure.flatten(
+            str(netlist),
+            offhost=True,
+            destination=str(work / "netlist.mismatch-gated.cir"),
+        )
+
+    message = str(refused.value)
+    assert f"netlist '{root / 'blk' / 'f.cir'}' line 1" in message
+    assert "$KLT_TEST" in message and "--backend local" in message
+
+
+@pytest.mark.parametrize(
+    "card",
+    ['.lib "$KLT_TEST_MODELS/models.lib" tt', ".include $PDK_ROOT/frag.cir"],
+)
+def test_offhost_a_nested_reference_the_runner_expands_is_left_as_written(
+    tmp_path, card
+):
+    """A ``.lib`` named through a variable, and ``$PDK_ROOT``, are the
+    runner's to expand in a netlist as written; the gated copy keeps them so."""
+    root = tmp_path / "design"
+    _write(root, "blk/f.cir", f"{card}\n{DUT}")
+    body = _write(root, "body.spice", '.include "blk/f.cir"\n')
+    work = tmp_path / "gated"
+    work.mkdir()
+
+    text, _ = closure.flatten(
+        str(body), offhost=True, destination=str(work / "netlist.mismatch-gated.cir")
+    )
+
+    assert text.startswith(card + "\n" + DUT)

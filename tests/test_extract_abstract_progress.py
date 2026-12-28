@@ -9,6 +9,10 @@ heartbeat and narrated `finished` line carry `done/total instances` across
 every matched cell type. Both CLI entry points are exercised on a fixture with
 two matched cell types and repeated placements.
 
+The work after the last instance -- the pin-pad joins and the tied-pin
+check -- runs under its own stages (issue #11432): on a 495k-instance block
+the count sat at `N/N` for eleven minutes while the wiring stage kept going.
+
 The timer primitives themselves are covered in `test_extract_progress_cursor.py`.
 """
 
@@ -49,6 +53,10 @@ _PLACEMENTS = (
     ("SC_B", (5000, 6000)),
 )
 _NESTED = ("region_preparation", "l2n_extract_netlist", "netlist_postprocess")
+# The passes after the last instance is wired (issue #11432), each a stage of
+# its own inside the wiring stage: the heartbeat never shows `N/N instances`
+# while they run.
+_POST_WIRING = ("abstract_cell_pin_joins", "abstract_cell_tied_pin_check")
 
 
 class _FastHeartbeat(StageTimer):
@@ -58,13 +66,23 @@ class _FastHeartbeat(StageTimer):
         super().__init__(heartbeat_s=0.01, **kwargs)
 
 
-def _slow_probe(delay: float):
-    """Stand-in for `_probe_abstract_pin_net` that takes ``delay`` per pin."""
+def _slow_probe(delay: float, spent: list[float] | None = None):
+    """Stand-in for `_probe_abstract_pin_net` that takes ``delay`` per pin.
+
+    With ``spent``, it also appends the wall seconds each call took: their sum
+    is a floor for the stage that called it, bar the millisecond
+    `StageTimer.report()` may round away.
+    """
     real = abstract_module._probe_abstract_pin_net
 
     def probe(*args, **kwargs):
-        time.sleep(delay)
-        return real(*args, **kwargs)
+        started = time.monotonic()
+        try:
+            time.sleep(delay)
+            return real(*args, **kwargs)
+        finally:
+            if spent is not None:
+                spent.append(time.monotonic() - started)
 
     return probe
 
@@ -122,6 +140,10 @@ def test_abstract_cell_flow_narrates_its_sub_stages_with_the_final_count(
     prep_finish, _ = _only(lines, "region_preparation finished in")
     post_start, _ = _only(lines, "netlist_postprocess started")
     wiring_start, _ = _only(lines, "abstract_cell_wiring started")
+    joins_start, _ = _only(lines, "abstract_cell_pin_joins started")
+    joins_finish, _ = _only(lines, "abstract_cell_pin_joins finished in")
+    check_start, _ = _only(lines, "abstract_cell_tied_pin_check started")
+    check_finish, _ = _only(lines, "abstract_cell_tied_pin_check finished in")
     wiring_finish, wiring_finished = _only(lines, "abstract_cell_wiring finished in")
     post_finish, _ = _only(lines, "netlist_postprocess finished in")
     device_finish, _ = _only(lines, "device_extraction finished in")
@@ -133,6 +155,10 @@ def test_abstract_cell_flow_narrates_its_sub_stages_with_the_final_count(
         < prep_finish
         < post_start
         < wiring_start
+        < joins_start
+        < joins_finish
+        < check_start
+        < check_finish
         < wiring_finish
         < post_finish
         < device_finish
@@ -142,7 +168,7 @@ def test_abstract_cell_flow_narrates_its_sub_stages_with_the_final_count(
     assert wiring_finished.endswith(" -- 5/5 instances")
     assert sum("instances" in line for line in lines) == 1
     stages = result["timing"]["stages"]
-    assert {"abstract_cell_wiring", *_NESTED} <= set(stages)
+    assert {"abstract_cell_wiring", *_POST_WIRING, *_NESTED} <= set(stages)
     assert _reconciles(result["timing"])
     assert [entry["instance_count"] for entry in result["abstracted_cells"]] == [3, 2]
 
@@ -151,7 +177,7 @@ def test_sub_stages_without_abstract_cells_carry_no_wiring_stage(tmp_path):
     path = _write_gds(_make_inverter_layout(), tmp_path / "inv.gds")
     stages = run_extract(path, "sky130")["timing"]["stages"]
     assert set(_NESTED) <= set(stages)
-    assert "abstract_cell_wiring" not in stages
+    assert not {"abstract_cell_wiring", *_POST_WIRING} & set(stages)
 
 
 def test_overlapping_extractions_report_their_own_stages(tmp_path, monkeypatch):
@@ -256,7 +282,12 @@ def test_wiring_heartbeat_reports_monotonic_counts_across_cell_types(
 def test_nested_sub_stage_times_sum_to_the_device_extraction_wall_time(
     tmp_path, monkeypatch, capsys
 ):
-    monkeypatch.setattr(abstract_module, "_probe_abstract_pin_net", _slow_probe(0.03))
+    probe_seconds: list[float] = []
+    monkeypatch.setattr(
+        abstract_module,
+        "_probe_abstract_pin_net",
+        _slow_probe(0.03, probe_seconds),
+    )
     path = _write_abstract_fixture(tmp_path)
     result = run_extract(
         path, "sky130", abstract_cell_patterns=_PATTERNS, progress=True
@@ -267,12 +298,67 @@ def test_nested_sub_stage_times_sum_to_the_device_extraction_wall_time(
     )
     wall = float(re.search(r"finished in ([\d.]+)s", device_finished).group(1))
     stages = result["timing"]["stages"]
-    assert stages["abstract_cell_wiring"] == pytest.approx(0.3, abs=0.15)
+    assert len(probe_seconds) == 2 * len(_PLACEMENTS)
+    assert stages["abstract_cell_wiring"] >= sum(probe_seconds) - 0.001
     # The `finished in` line is wall time inside the stage; under exclusive
     # accounting it is the parent's own seconds plus every nested stage's.
     assert stages["device_extraction"] + sum(
-        stages[name] for name in (*_NESTED, "abstract_cell_wiring")
+        stages[name] for name in (*_NESTED, "abstract_cell_wiring", *_POST_WIRING)
     ) == pytest.approx(wall, abs=0.15)
+    assert _reconciles(result["timing"])
+
+
+def test_work_after_the_last_instance_is_its_own_stage_not_the_full_count(
+    tmp_path, monkeypatch, capsys
+):
+    """The count reaching `N/N` used to read as finished while the wiring
+    stage ran on through the pin-pad joins and the tied-pin check (issue
+    #11432). Each is a stage of its own now: while the check runs the
+    heartbeat names it and carries no instance count, and its seconds are
+    not the wiring stage's."""
+    check_named = threading.Event()
+    held: list[float] = []
+
+    class HeldCheck(_FastHeartbeat):
+        def _emit(self, message):
+            super()._emit(message)
+            if "abstract_cell_tied_pin_check still running" in message:
+                check_named.set()
+
+    real_tied = abstract_module.tied_instances
+
+    def held_check(wired):
+        # Stands in for a check that reads every instance of a large block.
+        started = time.monotonic()
+        assert check_named.wait(timeout=5)
+        time.sleep(0.03)
+        held.append(time.monotonic() - started)
+        return real_tied(wired)
+
+    monkeypatch.setattr(abstract_module, "tied_instances", held_check)
+    monkeypatch.setattr(progress_module, "StageTimer", HeldCheck)
+    path = _write_abstract_fixture(tmp_path)
+    result = run_extract(
+        path, "sky130", abstract_cell_patterns=_PATTERNS, progress=True
+    )
+    lines = capsys.readouterr().err.splitlines()
+    started, _ = _only(lines, "abstract_cell_tied_pin_check started")
+    finished, _ = _only(lines, "abstract_cell_tied_pin_check finished in")
+    assert lines[started + 1 : finished]
+    assert all(
+        line.startswith("klt extract: abstract_cell_tied_pin_check still running")
+        for line in lines[started + 1 : finished]
+    )
+    assert (
+        _only(lines, "abstract_cell_pin_joins finished in")[0]
+        < started
+        < finished
+        < _only(lines, "abstract_cell_wiring finished in")[0]
+    )
+    stages = result["timing"]["stages"]
+    assert set(_POST_WIRING) <= set(stages)
+    assert stages["abstract_cell_tied_pin_check"] >= held[0] - 0.001
+    assert stages["abstract_cell_wiring"] < held[0]
     assert _reconciles(result["timing"])
 
 
@@ -343,11 +429,11 @@ def test_extract_cli_abstract_cells_is_silent_with_progress_disabled(tmp_path, c
     assert "abstract_cell_wiring" in json.loads(captured.out)["timing"]["stages"]
 
 
-def test_lvs_cli_inline_abstract_cells_narrates_wiring_on_stderr_only(tmp_path, capsys):
+def test_lvs_cli_inline_abstract_cells_narrates_wiring_on_stderr_only(tmp_path, capfd):
     path = _write_abstract_fixture(tmp_path)
     request_path = _lvs_request(tmp_path, path)
     code = main(["lvs", request_path, "--progress", "--format", "json"])
-    captured = capsys.readouterr()
+    captured = capfd.readouterr()
     assert code == 0
     report = json.loads(captured.out)
     assert report["status"] == "match", report["mismatches"]
@@ -362,17 +448,18 @@ def test_lvs_cli_inline_abstract_cells_narrates_wiring_on_stderr_only(tmp_path, 
     assert (
         _only(lines, "extract_layout started")[0]
         < _only(lines, "abstract_cell_wiring started")[0]
+        < _only(lines, "abstract_cell_tied_pin_check finished in")[0]
         < _only(lines, "extract_layout finished in")[0]
     )
 
 
 def test_lvs_cli_inline_abstract_cells_is_silent_with_progress_disabled(
-    tmp_path, capsys
+    tmp_path, capfd
 ):
     path = _write_abstract_fixture(tmp_path)
     request_path = _lvs_request(tmp_path, path)
     code = main(["lvs", request_path, "--no-progress", "--format", "json"])
-    captured = capsys.readouterr()
+    captured = capfd.readouterr()
     assert code == 0
     assert captured.err == ""
     assert json.loads(captured.out)["status"] == "match"

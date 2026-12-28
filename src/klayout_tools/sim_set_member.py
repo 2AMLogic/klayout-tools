@@ -25,6 +25,7 @@ the unfinished units again, up to N more times with doubling backoff.
 from __future__ import annotations
 
 import os
+import shlex
 from collections.abc import Callable
 from typing import Any
 
@@ -204,6 +205,21 @@ def _escaped(value: object) -> str:
     return escaped(value)
 
 
+def _shell_arg(value: str) -> str:
+    """Quote a recovery command's argument on one physical terminal line."""
+    if _escaped(value) == value:
+        return shlex.quote(value)
+    # $'...' restores control bytes in the shell without printing them literally.
+    text = os.fsencode(value).decode("latin-1").encode("unicode_escape").decode()
+    return "$'" + text.replace("'", "\\'") + "'"
+
+
+def _ids(job_ids: list[str]) -> str:
+    """Job ids as a notice lists them, each fitted as :func:`_escaped` does
+    (issue #10770): they are the fleet's strings, not ``klt``'s own."""
+    return _escaped(", ".join(job_ids))
+
+
 def announce_resume(path: str, used: int, limit: int, backoff_s: float) -> None:
     """One stderr line per resume (stdout carries the JSON report)."""
     print_diagnostic(
@@ -228,7 +244,11 @@ def _withdrawal_probe(path: str, tracker: _ShardTracker) -> Callable[[str], str 
 
     try:
         config = sim_batch.resolve_batch_config(
-            load_request(path), corner_count=0, timeout_s=0.0, check_runner=False
+            load_request(path),
+            corner_count=0,
+            timeout_s=0.0,
+            check_runner=False,
+            check_budget_ceiling=False,
         )
     except (OSError, ValueError, SimError, sim_batch.BatchError):
         return lambda _job_id: None
@@ -390,24 +410,26 @@ def _without_withdrawal(
     index: int,
     number: int,
 ) -> tuple[list[str], int | None]:
-    """The member's provisioner has no queued-only withdrawal (issue #10053).
+    """No queued-only withdrawal on this provisioner (#10053, #11029).
 
-    A launch refusal raised by the run keeps the retry it always had: submit
-    the request again and leave the refused job queued, since the manual
-    ``cancel`` verb would also terminate a job that started meanwhile. The
-    scan then ignores the left job, which no later launch of this member
-    waits on. A returned report (a reported refusal or a poll timeout) was
-    never retried before the stall retry existed, so it ends the pass and
-    keeps the outstanding job IDs."""
+    A raised launch refusal keeps its retry and leaves the refused job
+    queued: manual ``cancel`` would also terminate one that had started.
+    Later scans ignore it. A returned report (reported refusal or poll
+    timeout) was never retried before the stall retry, so it ends the pass
+    and keeps the outstanding IDs."""
     left = pending[index:]
     refused = signal == "launch_refusal"
     action = "re-submitting without withdrawing" if refused else "not re-submitting"
     print_diagnostic(
         f"klt sim: notice: {_escaped(path)}: the fleet's provisioner does not support "
-        f"cancel-queued (2AMLogic/klayout-tools#10053); {action} "
-        f"{', '.join(left)}; cancel a job that stays queued with "
-        "klt sim --cancel <job id>"
+        f"cancel-queued (2AMLogic/klayout-tools#10053); {action} {_ids(left)}"
     )
+    for job_id in left:
+        print_diagnostic(
+            f"klt sim: notice: {_escaped(path)}: batch job {_escaped(job_id)} is still "
+            "queued (pending) and may still hold a launch reservation -- clear "
+            f"it with klt sim {_shell_arg(path)} --cancel {_shell_arg(job_id)}"
+        )
     if not refused:
         tracker.hold_pending(left)
         return left, None
@@ -429,12 +451,12 @@ def _announce_capacity_retry(
     the jobs cancelled first and the backoff before the fresh submit."""
     if job_ids and budget_s is not None:
         reason = (
-            f"batch job {', '.join(job_ids)} did not launch within "
+            f"batch job {_ids(job_ids)} did not launch within "
             f"{budget_s:g}s (still pending)"
         )
     else:
         reason = f"launch refused ({code})"
-    cancel = f"cancelled {', '.join(job_ids)} and " if job_ids else ""
+    cancel = f"cancelled {_ids(job_ids)} and " if job_ids else ""
     print_diagnostic(
         f"klt sim: {_escaped(path)}: {reason}; {cancel}re-submitting the member "
         f"(retry {used} of {limit}) in {backoff_s:g}s"

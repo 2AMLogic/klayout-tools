@@ -9,6 +9,8 @@ Issue #10002 adds the fully-blocked-GCell diagnostic: the segments the global
 router assigned to GCells with no capacity on any signal routing layer, named
 per net and refused whichever way the engine exited. Issue #10486 names the
 macro pin edge behind each of those nets and sums the overflow per edge.
+The response also includes warnings from both floorplan macro diagnostics
+(issues #10486 and #10922).
 """
 
 from __future__ import annotations
@@ -17,10 +19,9 @@ import os
 from typing import Any
 
 from .place_and_route_base import PlaceAndRouteError
-from .place_and_route_macro_gaps import macro_gap_fields as gap_fields  # noqa: F401
-from .place_and_route_macro_gaps import macro_gap_warnings as gap_warnings  # noqa: F401
-from .place_and_route_macro_gaps import net_macro_pins, pin_net_path
+from .place_and_route_macro_gaps import macro_gap_warnings, net_macro_pins, pin_net_path
 from .place_and_route_macro_halo import _macro_footprint, merge_macro_margins
+from .place_and_route_macro_pin_tracks import pin_track_warnings
 from .place_and_route_reports import (
     build_congestion,
     parse_congestion_report_records,
@@ -48,6 +49,12 @@ BLOCKED_GCELL_CODE = "route_blocked_gcell_overflow"
 BLOCKED_GCELL_NETS_TOP_N = 20
 #: Nets the message names before pointing at the block for the rest.
 _BLOCKED_GCELL_NAMED = 5
+
+
+def probe_warnings(stages: list[dict[str, Any]]) -> list[str]:
+    """The response ``warnings`` slice of both probes, from the floorplan
+    stage entry a resumed run replays from its record."""
+    return [*pin_track_warnings(stages), *macro_gap_warnings(stages)]
 
 
 def congestion_report_path(output_dir: str, hdl_toplevel: str) -> str:

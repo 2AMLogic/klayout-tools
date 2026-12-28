@@ -7,6 +7,8 @@ Defined here (not in ``equiv.py``) so the sibling modules ``equiv_replay`` and
 
 from __future__ import annotations
 
+from typing import Any
+
 
 class EquivError(Exception):
     """Raised when an equivalence check cannot even be attempted or
@@ -20,4 +22,21 @@ class EquivError(Exception):
     ``"counterexample"``, or ``"inconclusive"`` (solver/process timeout) --
     is never an error; see :func:`run_equiv` and ``docs/cli/equiv.md``'s
     "Exit codes" section.
+
+    ``code`` (issue #11349) is an optional stable machine-readable
+    classification surfaced as ``error.code`` in the JSON error envelope
+    (``docs/json-contract.md``), the same way ``DrcError``'s is: today only
+    the output-directory ownership codes a refused run carries
+    (``outdir_locked`` / ``outdir_lock_unavailable``); ``None`` otherwise.
     """
+
+    def __init__(
+        self,
+        message: str = "",
+        code: str | None = None,
+        *,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.details = details

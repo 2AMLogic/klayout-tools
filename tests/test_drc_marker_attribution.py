@@ -448,6 +448,7 @@ def test_source_layers_are_the_measured_geometry_not_the_selectors():
     only selects."""
     from klayout_tools.decks import DerivedLayer, DrcRule
     from klayout_tools.drc_attribution import _source_layers
+    from klayout_tools.drc_operand import OperandSpec
 
     def layers(check="width", **kwargs):
         rule = DrcRule(
@@ -478,3 +479,14 @@ def test_source_layers_are_the_measured_geometry_not_the_selectors():
         (3, 0),
         (5, 0),
     }
+    # A clipped operand includes its selected polygons, but the selecting
+    # marker and the rule's reporting-only layer supply no geometry.
+    assert layers(
+        "operand_enclosed",
+        region_spec=OperandSpec(clip=((3, 0), (4, 0)), select=((5, 0), (6, 0))),
+        other_layer=(2, 0),
+    ) == {(2, 0), (3, 0), (4, 0), (5, 0)}
+    # A `scope_other` zone only selects (#11285): the marker is the raw `layer`.
+    assert layers(
+        "enclosing", **derived((3, 0), "scope_other", 1.06, (5, 0)), other_layer=(6, 0)
+    ) == {(1, 0), (6, 0)}

@@ -1,4 +1,5 @@
-"""Graded mesh lines around contacts in wide metal (issue #10682).
+"""Graded mesh lines around contacts in wide metal (issue #10682); the lines
+where a narrow wire opens into one are in ``test_extract_graph_mesh_junction``.
 
 The reference values are the issue's own: the same plate solved with uniform
 extra cut lines, so they do not come from the grading under test. They are not
@@ -12,7 +13,7 @@ import json
 import klayout.db as kdb
 import pytest
 
-from klayout_tools import extract_graph_mesh, extract_resistance_graph
+from klayout_tools import extract_graph_mesh
 from klayout_tools.cli import main
 from klayout_tools.extract_graph_mesh import (
     MAX_SPREAD_CELLS,
@@ -32,6 +33,7 @@ from klayout_tools.extract_resistance_graph import (
     terminal_resistance_matrix,
 )
 from klayout_tools.extract_resistance_graph_caps import RESISTANCE_GRAPH_CAP_DEFAULTS
+from klayout_tools.ir_factor import FactoredNetwork
 from klayout_tools.pex_resistance_graph import _resistance_graph_fallback_reason
 from test_extract_resistance_graph_caps import (
     LI1,
@@ -59,7 +61,13 @@ def _graph(conductor, *ports, **caps):
     return build_resistance_graph(
         [RoleInput("m", 1.0, (polygon,))],
         [
-            PortInput(f"p{i}", tuple(("m", kdb.Box(*box)) for box in boxes))
+            PortInput(
+                f"p{i}",
+                tuple(
+                    ("m", box if isinstance(box, kdb.Box) else kdb.Box(*box))
+                    for box in boxes
+                ),
+            )
             for i, boxes in enumerate(ports)
         ],
         [],
@@ -87,16 +95,17 @@ def _reduced(graph) -> dict:
     return note.detail
 
 
-def _cli_plate_graph(tmp_path, capsys) -> dict:
-    """The ``resistance_graph`` report of the issue's plate on sky130 li1."""
+def _cli_graph(tmp_path, capsys, conductor, contacts, label_at) -> dict:
+    """The ``resistance_graph`` report on sky130 li1 of ``conductor`` (boxes)
+    with a label at ``label_at`` and a li.1 contact at each of ``contacts``."""
     layout = kdb.Layout()
     top = layout.create_cell("TOP")
-    top.shapes(layout.layer(*LI1)).insert(kdb.Box(*PLATE))
-    for box in (NEAR, FAR):
+    for box in conductor:
+        top.shapes(layout.layer(*LI1)).insert(kdb.Box(*box))
+    for box in contacts:
         top.shapes(layout.layer(*LICON1)).insert(kdb.Box(*box))
-    label = kdb.Text("PL", kdb.Trans(5 * UM, 5 * UM))
-    top.shapes(layout.layer(*LI1_LABEL)).insert(label)
-    path = tmp_path / "plate.gds"
+    top.shapes(layout.layer(*LI1_LABEL)).insert(kdb.Text("PL", kdb.Trans(*label_at)))
+    path = tmp_path / "net.gds"
     layout.write(str(path))
 
     argv = ["extract", str(path), "--deck", "sky130", "--pins", "PL"]
@@ -104,6 +113,11 @@ def _cli_plate_graph(tmp_path, capsys) -> dict:
     assert main([*argv, *flags]) == 0
     (net,) = json.loads(capsys.readouterr().out)["parasitics"]["nets"]
     return net["resistance_graph"]
+
+
+def _cli_plate_graph(tmp_path, capsys) -> dict:
+    """The ``resistance_graph`` report of the first issue's plate."""
+    return _cli_graph(tmp_path, capsys, (PLATE,), (NEAR, FAR), (5 * UM, 5 * UM))
 
 
 def test_cli_extract_matches_the_fine_mesh_on_a_wide_plate(tmp_path, capsys):
@@ -344,7 +358,7 @@ def test_reduced_mesh_is_not_the_reason_a_failed_solve_falls_back(
 ):
     """PEX takes the first code of an unsupported net as its reason."""
     monkeypatch.setattr(extract_graph_mesh, "SPREAD_CELLS", 0)
-    monkeypatch.setattr(extract_resistance_graph, "_unconverged", lambda _result: True)
+    monkeypatch.setattr(FactoredNetwork, "transfer", lambda *_args: None)
     graph = _cli_plate_graph(tmp_path, capsys)
     codes = [d["code"] for d in graph["diagnostics"]]
     assert codes == ["singular_system", "spreading_mesh_reduced"]

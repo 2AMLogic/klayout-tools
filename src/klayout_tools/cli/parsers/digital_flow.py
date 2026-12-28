@@ -63,11 +63,19 @@ def add_sta_parser(
             "instead, with optional `constraints.clock_groups` declaring asynchronous "
             "clock groups (issue #4241). With `pdk.corners`, a "
             "`constraints.clocks[].period_ns` may be a {corner: period} map whose "
-            "keys equal `pdk.corners` exactly (issue #5240). A per-port "
+            "keys equal `pdk.corners` exactly (issue #5240). An optional "
+            "`constraints.clock_duty_pct` -- or a per-entry `duty_pct` -- states "
+            "the clock's high time as a percentage of its period, emitted as "
+            "`create_clock -waveform` (issue #11013). A per-port "
             "`constraints.input_delays`/`.output_delays` entry may name the declared "
             "clock it is relative to via an optional `clock` key (issue #7399) -- "
             "e.g. a data pin against a secondary strobe clock -- defaulting to the "
-            "primary clock. An optional `spef` path feeds a caller-supplied SPEF "
+            "primary clock. With `constraints.propagated_clock: true`, an entry may "
+            "also name `reference_pin`, a pin or output port the clock reaches "
+            "whose propagated clock arrival is added to its delay (issue #11037). "
+            "With `pdk.corners`, an entry's `min_ns`/`max_ns` may each be a "
+            "{corner: ns} map whose keys equal `pdk.corners` exactly (issue "
+            "#11280). An optional `spef` path feeds a caller-supplied SPEF "
             "(e.g. from `klt extract --parasitics`) in via `read_spef`, with the same "
             "net-name-correlation sanity check `klt place-and-route`'s own "
             "`post_route_spef` pass runs. See docs/cli/sta.md for the full "
@@ -238,9 +246,11 @@ def add_synthesize_parser(
         help=(
             "`klt equiv` proof engine for the `--verify-equivalence` gate "
             "(default: klt equiv's own default, `yosys`, combinational "
-            "only); pass `yosys-sequential` for designs with flip-flops. "
-            "Has no effect unless `--verify-equivalence` is given. Must be "
-            "re-passed with `--check --rerun`, like `--equiv-timeout-s`."
+            "only); pass `yosys-sequential` for designs with flip-flops. A "
+            "state machine Yosys re-encoded is proved through the run's "
+            "FSM encoding map (`fsm_encoding_path`). Has no effect unless "
+            "`--verify-equivalence` is given. Must be re-passed with "
+            "`--check --rerun`, like `--equiv-timeout-s`."
         ),
     )
     synthesize_parser.add_argument(
@@ -312,6 +322,10 @@ def add_synthesize_parser(
         inputs="RTL sources and standard-cell liberty",
         engine="Yosys",
         docs="docs/cli/synthesize.md",
+        check_extra=(
+            ", or 4 if the recorded netlist is not on disk in cheap mode and "
+            "nothing drifted (status: unverifiable)"
+        ),
     )
     synthesize_parser.add_argument(
         "--netlist",
@@ -321,7 +335,9 @@ def add_synthesize_parser(
             "with --check (cheap mode): the committed gate-level netlist to "
             "re-hash against the report's recorded `netlist_sha256`. Always "
             "wins over the report's own `netlist_path`; without it that path "
-            "is used when it is repo-scoped. See docs/cli/synthesize.md."
+            "is used when it is repo-scoped. A netlist that is not on disk "
+            "here makes the check unverifiable (exit 4), never silently "
+            "skipped. See docs/cli/synthesize.md."
         ),
     )
     synthesize_parser.add_argument(

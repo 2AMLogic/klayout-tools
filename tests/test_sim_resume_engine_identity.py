@@ -24,6 +24,7 @@ import pytest
 
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim, sim_resume_engine
+from klayout_tools.sim_checkpoint_file import INIT_KEYED
 from test_sim_resume_include_closure import (
     _interrupt_after_first_record,
     _Interrupted,
@@ -49,6 +50,7 @@ def _write_checkpoint(tmp_path, identity) -> str:
         "fingerprint": "fp",
         "engine_version": "47",
         "completed": {"c0": {"corner_id": "c0", "status": "pass"}},
+        INIT_KEYED: True,
     }
     if identity is not None:
         document["engine_identity"] = identity
@@ -168,7 +170,7 @@ def test_a_failed_probe_leaves_its_field_unread(tmp_path, monkeypatch):
 
 def _run(backend: str, engine: str) -> SimpleNamespace:
     return SimpleNamespace(
-        backend=backend, engine=engine, ngspice_binary="/opt/ngspice"
+        backend=backend, engine=engine, ngspice_binary="/opt/ngspice", request={}
     )
 
 

@@ -338,6 +338,18 @@ def test_contacts_on_other_structures_are_not_reported(tmp_path):
     assert _hres_counts(_run(tmp_path, geometry)) == {}
 
 
+def test_high_sheet_and_transistor_contact_rules_run_together(tmp_path):
+    geometry = _resistor(pplus=[])
+    # A separate transistor has a 0.14 um gap between contact and gate.
+    geometry["comp"] = [(0, 5000, 1800, 6000)]
+    geometry["poly"] += [(500, 4700, 1000, 6300)]
+    geometry["contact"] += [(140, 5390, 360, 5610)]
+
+    report = _run(tmp_path, geometry)
+    assert _hres_counts(report)["HRES.7"] == 2
+    assert report["rule_counts"]["contact.separation.poly2.1"] == 1  # CO.7
+
+
 def test_a_body_without_the_resistor_marker_is_not_high_sheet(tmp_path):
     report = _run(tmp_path, _resistor(resistor=[], pplus=[]))
 

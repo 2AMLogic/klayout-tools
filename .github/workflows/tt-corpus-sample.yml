@@ -71,6 +71,10 @@ jobs:
         run: uv sync --locked
 
       - name: Fetch pinned sample and require clean DRC for every design
+        # The fetch's second layout source is the GitHub contents API; the
+        # read-only token goes to api.github.com only and is never logged.
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: uv run --frozen python scripts/tt_corpus_sample.py
 
       - name: Upload provenance, per-design times, and DRC envelopes

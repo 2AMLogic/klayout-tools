@@ -216,6 +216,25 @@ def test_cli_boundary_beyond_the_dbu_exits_1(tmp_path, capsys, value, message):
     assert json.loads(err)["error"]["message"] == message
 
 
+@pytest.mark.parametrize("value, shown", [("Infinity", "inf"), ("-Infinity", "-inf")])
+@pytest.mark.parametrize("position", range(4))
+def test_cli_infinite_boundary_edge_exits_1_in_every_position(
+    tmp_path, capsys, position, value, shown
+):
+    """An infinity that also reverses the rectangle is still a non-finite edge,
+    not the usage error a finite reversed rectangle is (#11240)."""
+    edges = ["0", "0", "20", "20"]
+    edges[position] = value
+    gds = single_leaf_layout(tmp_path / "probe.gds")
+    rc, payload, err = run_economy(
+        capsys, gds, *flags("LEAF[0]", boundary=f"[{','.join(edges)}]")
+    )
+    assert (rc, payload) == (1, None)
+    assert json.loads(err)["error"]["message"] == (
+        f"--footprint-boundary must be finite, got {shown}"
+    )
+
+
 # --- output ------------------------------------------------------------------
 
 

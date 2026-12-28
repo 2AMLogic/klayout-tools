@@ -7,7 +7,6 @@ import hashlib
 import json
 import os
 from collections.abc import Callable, Sequence
-from datetime import datetime, timezone
 from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -16,13 +15,14 @@ from ._broken_pipe import print_diagnostic
 from ._digest import normalize_sha256
 from .sim_batch_contract import BATCH_NETLIST_FILENAME, BATCH_RECEIPT_FILENAME
 from .sim_batch_contract_spec import BatchJobSpec
-from .sim_batch_netlist import resume_blockers, unverifiable_closure_details
+from .sim_batch_netlist import check_recorded_closure, resume_blockers
 from .sim_errors import SimError
 from .sim_include_digest import lifted_target
 from .sim_netlist_scope import CLOSURE_VERIFIED_BY, RUNNER_CLOSURE
 
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig, _ShardManifest
+    from .sim_batch_netlist import BatchNetlist
 
 COLLECTED_NETLIST_MISMATCH = "batch_netlist_digest_mismatch"
 
@@ -151,7 +151,9 @@ def corner_receipt_identity(
     *,
     corner_points: list[Any] | None = None,
 ) -> dict[str, Any]:
-    identity: dict[str, Any] = {"request_sha256": receipt_request_sha256(request)}
+    from .sim_batch_resume_receipt import request_digests
+
+    identity: dict[str, Any] = request_digests(request)
     if netlist_sha256 is not None:
         identity["netlist_sha256"] = netlist_sha256
     if netlist_closure is not None:
@@ -163,37 +165,25 @@ def corner_receipt_identity(
     return identity
 
 
-def _legacy_digests(request: dict[str, Any]) -> set[str]:
-    """Earlier writers used whole-request JSON or kept an empty batch block."""
-    from . import sim_batch_shards
-
-    accepted = {request_sha256(request), sim_batch_shards.request_sha256(request)}
-    if "batch" not in request:
-        accepted.add(sim_batch_shards.request_sha256({**request, "batch": {}}))
-    return accepted
-
-
-def _accepted_digests(receipt: dict[str, Any], request: dict[str, Any]) -> set[str]:
-    """The ``request_sha256`` values that identify ``request`` in ``receipt``."""
-    accepted = {receipt_request_sha256(request)}
-    if "netlist_sha256" not in receipt:
-        accepted.update(_legacy_digests(request))
-    return accepted
-
-
 def _read_receipt(artifacts_dir: str) -> dict[str, Any] | None:
     return _read_receipt_file(os.path.join(artifacts_dir, BATCH_RECEIPT_FILENAME))
 
 
-def _read_receipt_file(path: str) -> dict[str, Any] | None:
-    """The local submit receipt, or ``None`` when there is none, it cannot be
-    read or parsed, or it is not a JSON object."""
+def _read_receipt_file(path: str, *, for_resume: bool = False) -> dict[str, Any] | None:
+    """Paid resume requires a readable receipt when the file is present."""
     try:
         with open(path, encoding="utf-8") as handle:
             receipt = json.load(handle)
-    except (OSError, ValueError):
+        if not isinstance(receipt, dict):
+            raise ValueError("expected a JSON object")
+    except (OSError, ValueError) as exc:
+        if for_resume and not isinstance(exc, FileNotFoundError):
+            raise SimError(
+                f"--resume: cannot read batch receipt {path}: {exc}",
+                code="batch_receipt_unreadable",
+            ) from exc
         return None
-    return receipt if isinstance(receipt, dict) else None
+    return receipt
 
 
 def receipt_records_failure(path: str, job_id: str) -> bool:
@@ -283,7 +273,9 @@ def bind_allocation_record(
 def update_poll_receipt(
     path: str | None, original: dict[str, Any] | None, **fields: Any
 ) -> None:
-    """Complete a submit receipt, preserving any evidence recorded during the poll."""
+    """Complete a submit receipt, preserving any evidence recorded during the
+    poll. Its ``state`` is not evidence: a receipt whose update after the launch
+    failed still reads ``launching`` (issue #10567)."""
     from . import sim_batch
 
     if path is None or original is None:
@@ -291,7 +283,8 @@ def update_poll_receipt(
     current = _read_receipt_file(path)
     if current is not None and current.get("job_id") != original["job_id"]:
         return
-    sim_batch._write_batch_receipt(path, {**original, **(current or {}), **fields})
+    evidence = {**(current or {}), "state": original["state"]}
+    sim_batch._write_batch_receipt(path, {**original, **evidence, **fields})
 
 
 def _records_closure(
@@ -304,27 +297,44 @@ def _records_closure(
     return netlist_closure is not None and recorded == list(netlist_closure)
 
 
+class AttachCheck(NamedTuple):
+    """What :func:`check_attach_receipt` made of the local submit receipt."""
+
+    #: Whether the receipt recorded the very include-closure key this run
+    #: supplied, so it can vouch for the closure (issue #8400).
+    closure_verified: bool
+    #: ``{target, unhashed_reason}`` per include the worker reads for itself,
+    #: as the receipt recorded it under a nonce no later run re-matches (issue
+    #: #11346): the job was collected because everything else matched, and
+    #: these entries stay unverified.
+    unverified: tuple[dict[str, str], ...] = ()
+
+
 def check_attach_receipt(
     artifacts_dir: str,
     job_id: str,
     request: dict[str, Any],
     netlist_sha256: str | None = None,
     netlist_closure: Sequence[dict[str, Any]] | None = None,
-) -> bool:
+) -> AttachCheck:
     """Refuse ``--attach`` with a request other than the one the job was
     submitted from, when the local submit receipt says so. No receipt, an
-    unreadable one, or one for a different job id -> proceed unchanged.
+    unreadable one, or one for a different job id -> proceed, nothing verified.
 
-    Returns whether the receipt recorded the supplied include-closure key
-    (issue #8400) -- ``False`` whenever it records nothing this run can vouch
-    for. A recorded closure holding entries no later run can re-match (issue
-    #8697) refuses with a diagnostic that names them rather than claiming an
-    edit, since restoring files on disk can never satisfy their nonce."""
+    Returns what the receipt vouched for; ``closure_verified`` is ``False``
+    whenever it records nothing this run can vouch for. A recorded closure
+    that differs in anything this host can read refuses as an edit, since
+    restoring files is the remedy. One that differs only in the nonces of the
+    includes the worker reads for itself (issue #11346; #8697 had refused
+    those) is collected, with them returned as ``unverified``. A receipt that
+    recorded an ``unresolved`` closure still refuses: that nonce can never be
+    satisfied."""
     from . import sim_batch
+    from .sim_batch_resume_receipt import _accepted_digests
 
     receipt = _read_receipt(artifacts_dir)
     if receipt is None or receipt.get("job_id") != job_id:
-        return False
+        return AttachCheck(False)
     path = os.path.join(artifacts_dir, sim_batch.BATCH_RECEIPT_FILENAME)
     recorded = receipt.get("request_sha256")
     supplied = receipt_request_sha256(request)
@@ -346,22 +356,13 @@ def check_attach_receipt(
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         )
     if "netlist_closure" in receipt and not _records_closure(receipt, netlist_closure):
-        unverifiable = unverifiable_closure_details(receipt["netlist_closure"])
-        if unverifiable:
-            raise SimError(
-                f"--attach {job_id}: cannot verify the submitted include closure "
-                f"on this host (receipt {path} recorded unverifiable include "
-                f"entries, keyed to never match a later run): "
-                f"{'; '.join(unverifiable)}",
-                code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
-            )
-        raise SimError(
-            f"--attach {job_id}: the netlist's include closure differs from the "
-            f"submitted one (receipt {path} records netlist_closure "
-            f"{receipt['netlist_closure']}); supply the original include files",
-            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+        return AttachCheck(
+            False,
+            check_recorded_closure(
+                receipt["netlist_closure"], netlist_closure, job_id=job_id, path=path
+            ),
         )
-    return _records_closure(receipt, netlist_closure)
+    return AttachCheck(_records_closure(receipt, netlist_closure))
 
 
 def units_digest(corner_points: list[Any]) -> str | None:
@@ -380,25 +381,21 @@ def new_receipt(
     corner_points: list[Any],
     netlist_sha256: str | None = None,
     netlist_closure: Sequence[dict[str, Any]] | None = None,
-    allocation_confirmed: bool = False,
 ) -> dict[str, Any]:
-    """The submit receipt a fresh launch writes. ``getattr``: it is
-    best-effort and must never break a run; no bucket (its name carries the
-    cloud account id, issue #4079). ``unit_count`` (issue #5350) lets
-    ``--resume`` re-attach only to a job that covered exactly the units it is
-    about to dispatch. The digest distinguishes equal-sized subsets.
+    """The submit receipt of a fresh job, before its launch: how that went is
+    :class:`~klayout_tools.sim_batch_launch_record.LaunchRecord`'s to add. No
+    bucket (its name carries the cloud account id, issue #4079).
+    ``unit_count`` (issue #5350) lets ``--resume`` re-attach only to a job that
+    covered exactly the units it is about to dispatch. The digest
+    distinguishes equal-sized subsets.
     ``netlist_closure`` (issue #8400) is the include-closure key the job was
     submitted with, so a later ``--attach``/``--resume`` can tell whether an
-    included file changed since. ``allocation_confirmed`` (issue #9993) is
-    set only when the launch summary confirmed an instance, so a resumed
-    batch-set member does not withdraw a job that is merely still booting."""
+    included file changed since."""
     return {
         "job_id": job_id,
         "jobs_prefix": getattr(config, "jobs_prefix", None),
         "region": getattr(config, "region", None),
         "profile": getattr(config, "profile", None),
-        "launched_at": datetime.now(timezone.utc).isoformat(),
-        **({"allocation_confirmed": True} if allocation_confirmed else {}),
         **corner_receipt_identity(
             request, netlist_sha256, netlist_closure, corner_points=corner_points
         ),
@@ -409,9 +406,9 @@ def new_receipt(
 class ResumableJob(NamedTuple):
     job_id: str
     closure_verified: bool
-    #: Entries neither run can verify, when they alone keep the closures from
-    #: matching (issue #10652). Such a job is not attached to.
-    unverifiable: tuple[str, ...] = ()
+    receipt: dict[str, Any]
+    #: Why this job may overlap the request but its results cannot be reused.
+    reuse_blocker: str | None = None
 
 
 def resumable_job(
@@ -423,47 +420,57 @@ def resumable_job(
     *,
     units_sha256: str | None = None,
     require_units_digest: bool = False,
+    sharded_resume: bool = False,
     netlist_closure: Sequence[dict[str, Any]] | None = None,
+    batch_netlist: BatchNetlist | None = None,
 ) -> ResumableJob | None:
-    """The job ``--resume`` should re-attach to instead of resubmitting
-    (issue #5350): the one a prior unsharded submit recorded in the local
-    receipt, when that receipt's request digest and unit count match this
-    run's. No receipt, an unreadable or older one (no ``unit_count``), or any
-    mismatch -> ``None`` (submit afresh; never attach stale results). A
-    recorded ``netlist_closure`` (issue #8400) that differs from the supplied
-    key is such a mismatch; a receipt without the field is an older one. When
-    only includes the worker reads keep the keys apart, the job is returned
-    with those entries named: it may still be running (issue #10652)."""
+    """Select a prior job by its request, ordered units and deck identity.
+
+    A worker-read include or an ambiguous legacy receipt can leave a job that
+    may cover these units but whose results cannot be verified. Return it with
+    the reason so dispatch can check its status before paying for replacement.
+    Dispatch supplies its staged netlist so we can require a readable receipt
+    and refuse reuse from an unverifiable dependency scan."""
     from .sim_batch_observer import capacity_retry_report, is_retired_job
+    from .sim_batch_resume_receipt import overlapping_legacy_job, runs_units_of
+    from .sim_batch_worker_library import refuse_unverified_receipt
 
     if not resume or capacity_retry_report() is not None:
         return None
-    receipt = _read_receipt(artifacts_dir)
+    receipt = _read_receipt_file(
+        os.path.join(artifacts_dir, BATCH_RECEIPT_FILENAME),
+        for_resume=batch_netlist is not None,
+    )
     if receipt is None:
         return None
     job_id = receipt.get("job_id")
     if not isinstance(job_id, str) or not job_id or is_retired_job(job_id):
         return None
+    refuse_unverified_receipt(batch_netlist, receipt, job_id)
     if receipt.get("netlist_sha256", netlist_sha256) != netlist_sha256:
         return None
     if receipt.get("unit_count") != unit_count:
         return None
-    # A legacy whole-grid job is identified by request and count. On a
-    # partial resume its count alone cannot distinguish two different slices.
-    legacy_units = None if require_units_digest else units_sha256
+    # Count alone cannot tell two slices apart. A sharded resume still looks at a
+    # job with no unit digest, only so as not to launch beside it.
+    legacy_units = None if require_units_digest and not sharded_resume else units_sha256
     if receipt.get("units_sha256", legacy_units) != units_sha256:
         return None
     unverifiable = resume_blockers(receipt, netlist_closure)
     if unverifiable is None:
         return None
-    if receipt.get("request_sha256") not in _accepted_digests(receipt, request):
-        return None
+    runs = runs_units_of(receipt, request)
+    if not runs or (sharded_resume and "units_sha256" not in receipt):
+        return overlapping_legacy_job(job_id, receipt, runs) if sharded_resume else None
     if unverifiable:
-        return ResumableJob(job_id, False, unverifiable)
+        reason = "the worker reads an include this host cannot verify: " + "; ".join(
+            unverifiable
+        )
+        return ResumableJob(job_id, False, receipt, reason)
     print_diagnostic(
         f"klt sim: --resume re-attaching to batch job {job_id} instead of resubmitting"
     )
-    return ResumableJob(job_id, _records_closure(receipt, netlist_closure))
+    return ResumableJob(job_id, _records_closure(receipt, netlist_closure), receipt)
 
 
 def resumable_job_id(
@@ -478,7 +485,7 @@ def resumable_job_id(
     job = resumable_job(
         artifacts_dir, request, unit_count, resume, netlist_sha256, **criteria
     )
-    return job.job_id if job and not job.unverifiable else None
+    return job.job_id if job and not job.reuse_blocker else None
 
 
 def note_closure_verification(environment: dict[str, Any] | None, basis: str) -> None:

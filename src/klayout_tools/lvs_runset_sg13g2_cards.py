@@ -22,6 +22,14 @@ LVS (``ihp-sg13g2/libs.tech/xschem/sg13g2_pr/<model>.sym``, ``lvs_format``;
 
 ``El`` is in micrometres, so the symbol's ``El * 1e-6`` is the ``u`` suffix.
 
+An ideal ``L`` bound through ``reference.ideal_passives`` (issue #11087) is
+written by :func:`inductor_card`, the symbols' ``lvs_format`` for the two
+inductor models (an ``X`` call to either is :func:`rf_card`'s):
+
+* ``inductor``: ``L<n> A B SUB inductor w= s= d= nr_r= m=``; ``inductor3``:
+  ``L<n> A TAP B SUB inductor3 w= s= d= nr_r= m=`` (the tap sits between the
+  two signal terminals, as the symbol numbers its pins)
+
 The lateral ``pnpMPA`` is a three-terminal device whose reader takes
 ``a``/``p``/``m`` in metres (``map_bjt_params``), not ``le``/``we``. Its
 symbol emits ``a=[ev7 {@w * @l}] p=[ev7 {(@w + @l) * 2}]``, and an xschem
@@ -51,6 +59,7 @@ from the generic conversion as well (issue #8983)."""
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -71,6 +80,10 @@ _PNP = frozenset({"PNPMPA"})
 
 #: The MOS classes ``rule_decks/mos_extraction.lvs`` extracts.
 _MOS = frozenset({"SG13_LV_NMOS", "SG13_LV_PMOS", "SG13_HV_NMOS", "SG13_HV_PMOS"})
+
+#: The old RF MOS model names: the keys of ``RF_TO_BASE_MOS_MODEL`` in both
+#: pinned runsets' ``rule_decks/globals.lvs``.
+_RF_MOS = frozenset({"RFNMOS", "RFNMOSHV", "RFPMOS", "RFPMOSHV"})
 
 #: Passive callee (upper-cased) -> ``(card prefix, terminal count,
 #: optional parameters carried when the call gives them)``. ``w``/``l`` are
@@ -244,6 +257,50 @@ def with_esd_clamps(
     return _EsdClamps
 
 
+def _reader_rf_mode(model: str, params: dict[str, Any]) -> float | None:
+    """The RF mode, off (``0.0``) or on (``1.0``), the pinned readers give an
+    ``M`` card (``map_mos_model`` in ``rule_decks/custom_reader.lvs``): an
+    evaluated ``rfmode`` is on from ``0.5`` up, and without one only an ``rf*``
+    model name (:data:`_RF_MOS`) is on. ``None`` when the stated value is not a
+    finite number."""
+    if "RFMODE" not in params:
+        return float(sg13g2_model_name(model) in _RF_MOS)
+    mode = params["RFMODE"]
+    if not isinstance(mode, (int, float)) or not math.isfinite(mode):
+        return None
+    return float(mode >= 0.5)
+
+
+def with_card_names(
+    delegate: Any, mos_modes: dict[tuple[str, str], float] | None = None
+) -> Any:
+    """``delegate`` (a ``NetlistSpiceReaderDelegate`` class) extended to name
+    each device after its whole card, element letter included: KLayout drops
+    the letter, so ``M1`` and ``C1`` would both be ``1`` to the source census's
+    card lookup (issue #11168). Wrap it outermost, so it names every device
+    the wrapped delegates create."""
+
+    class _CardNames(delegate):
+        def element(
+            self,
+            circuit: Any,
+            element: str,
+            name: str,
+            model: str,
+            value: float,
+            nets: Sequence[Any],
+            params: dict[str, Any],
+        ) -> bool:
+            card = element + name
+            if mos_modes is not None and element == "M":
+                mode = _reader_rf_mode(model, params)
+                if mode is not None:
+                    mos_modes[circuit.name, card.upper()] = mode
+            return super().element(circuit, element, card, model, value, nets, params)
+
+    return _CardNames
+
+
 def native_primitive_names() -> frozenset[str]:
     """Upper-cased callee names this module writes native cards for."""
     return frozenset(_BIPOLAR) | _PNP | _MOS | frozenset(_PASSIVES)
@@ -290,6 +347,41 @@ def passive_card(
         "m": params.get("m", "1"),
         **{key: params[key] for key in optional if key in params},
     }
+    return " ".join(
+        [
+            instance,
+            *nodes,
+            callee,
+            *(f"{key}={value}" for key, value in written.items()),
+        ]
+    )
+
+
+#: The geometry ``CustomReader#map_inductor_params`` reads, in the pinned
+#: symbols' ``lvs_format`` order (``rule_decks/custom_reader.lvs``). It takes
+#: no ``l``: ``w``, ``s`` and ``d`` are the winding width, spacing and outer
+#: diameter, ``nr_r`` the number of turns.
+_INDUCTOR_GEOMETRY = ("w", "s", "d", "nr_r")
+
+
+def inductor_card(
+    instance: str, nodes: list[str], callee: str, params: dict[str, str]
+) -> str | None:
+    """Write a supported native ``inductor``/``inductor3`` card for a bound
+    ideal ``L`` (issue #11087), or ``None`` when ``callee`` is not one of the
+    two models, ``instance`` is not an ``L``, ``nodes`` is not the shape's
+    terminal count or a geometry value is missing.
+
+    The pinned symbols' ``lvs_format``: the ideal inductance is replaced, and
+    the card's own ``m`` is carried as written (default ``1``), as the R/C
+    cards do. The reader ignores ``m`` for an inductor."""
+    shape = PASSIVE_CARD_SHAPES.get(callee.upper())
+    if shape is None or shape[0] != "L" or instance[:1].upper() != "L":
+        return None
+    if len(nodes) != shape[1] or any(not params.get(key) for key in _INDUCTOR_GEOMETRY):
+        return None
+    written = {key: params[key] for key in _INDUCTOR_GEOMETRY}
+    written["m"] = params.get("m", "1")
     return " ".join(
         [
             instance,
