@@ -11,20 +11,35 @@ the ordinary ``vias[]`` graph.
 from __future__ import annotations
 
 import json
+import re
+from pathlib import Path
 
 import klayout.db as kdb
 import pytest
 
 from helpers.erc_substrate_fixtures import _run
 from klayout_tools.erc import ErcError, validate_erc_spec
+from klayout_tools.gen_asap7 import ASAP7_LAYERS
+from klayout_tools.gen_asap7_tap import tap_layout
 
 _IDS = ['erc.missing_tie:["nwell_vdd"]', 'erc.missing_tie:["psub_vss"]']
 _BOTH = [("erc.missing_tie", "nwell_vdd"), ("erc.missing_tie", "psub_vss")]
 
 
-_ACTIVE, _WELL, _NSELECT, _PSELECT = 11, 1, 12, 13
+_ACTIVE, _WELL = 11, 1
 _GATE, _LISD, _V0, _M1, _SDT = 7, 17, 18, 19, 88
 _M1_LABEL = 251
+
+
+def _implant(device):
+    """The implant layer ASAP7's own tap generator draws for ``device``, so
+    the fixture's polarity cannot merely agree with the spec's."""
+    boxes = tap_layout(device, nfin=2, ncol=1)["boxes"]
+    [role] = {"nselect", "pselect"} & set(boxes)
+    return ASAP7_LAYERS[role][0]
+
+
+_NTAP, _PTAP = _implant("ntap"), _implant("ptap")
 
 
 def _layout(*, sdt=True):
@@ -45,8 +60,8 @@ def _layout(*, sdt=True):
 
     box(_WELL, 0, 400, 1000, 700)
     for bottom, net, implant, other in (
-        (100, "VSS", _NSELECT, _PSELECT),
-        (500, "VDD", _PSELECT, _NSELECT),
+        (100, "VSS", _PTAP, _NTAP),
+        (500, "VDD", _NTAP, _PTAP),
     ):
         box(_ACTIVE, 40, bottom, 160, bottom + 200)
         box(other, 0, bottom - 50, 180, bottom + 250)
@@ -66,11 +81,11 @@ def _layout(*, sdt=True):
 def _spec(connect_to="LISD", through="SDT"):
     ties = []
     for name, net, implant, well in (
-        ("nwell_vdd", "VDD", "13/0", {"well_layer": "1/0"}),
+        ("nwell_vdd", "VDD", "12/0", {"well_layer": "1/0"}),
         (
             "psub_vss",
             "VSS",
-            "12/0",
+            "13/0",
             {"well_layer": None, "well_boxes": [[0.0, 0.025, 0.25, 0.075]]},
         ),
     ):
@@ -111,6 +126,21 @@ def _missing(report):
 
 def _skips(report):
     return {r["id"]: r["reason"] for r in report["erc_coverage"]["skipped"]}
+
+
+def test_doc_recipe_is_the_tested_spec():
+    """An edit to the guide's recipe or to ``_spec()`` alone fails here."""
+    doc = Path(__file__).resolve().parent.parent / "docs" / "cli" / "erc.md"
+    heading = "#### A tap that reaches the rail through two cuts"
+    section = re.search(
+        rf"^{re.escape(heading)}[^\n]*\n(.*?)(?=^#{{2,4}} |\Z)",
+        doc.read_text(encoding="utf-8"),
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    assert section is not None, f"{doc}: missing section {heading!r}"
+    [fence] = re.findall(r"^```json\n(.*?)^```$", section[1], re.MULTILINE | re.DOTALL)
+
+    assert json.loads(fence) == _spec()
 
 
 def test_sdt_cuts_join_both_taps_to_the_rail(tmp_path):

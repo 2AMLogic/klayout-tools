@@ -2612,11 +2612,11 @@ through `V0` like any other `LISD` shape:
   "nets": [{"name": "VDD", "kind": "supply"}, {"name": "VSS", "kind": "supply"}],
   "ties": [
     {"name": "nwell_vdd", "well_layer": "1/0", "tap_layer": "11/0",
-     "tap_requires": ["13/0"], "connect_to": "LISD", "through": "SDT",
+     "tap_requires": ["12/0"], "connect_to": "LISD", "through": "SDT",
      "net": "VDD"},
     {"name": "psub_vss", "well_layer": null,
      "well_boxes": [[0.0, 0.025, 0.25, 0.075]], "tap_layer": "11/0",
-     "tap_requires": ["12/0"], "connect_to": "LISD", "through": "SDT",
+     "tap_requires": ["13/0"], "connect_to": "LISD", "through": "SDT",
      "net": "VSS"}
   ]
 }
@@ -2629,7 +2629,12 @@ through `V0` like any other `LISD` shape:
   through-less `connect_to: "LISD"` is welded by overlap and passes with
   every `SDT` cut deleted — the issue #10103 weld above. With `through`, a
   deleted cut is an ordinary `erc.missing_tie`.
-- **`tap_requires` names the implant, not `88/0`.** The tap site is
+- **`tap_requires` names the implant, not `88/0`.** The n-well tie is the
+  n+ `ntap`, so it requires `NSELECT` (`12/0`); the substrate tie is the p+
+  `ptap`, so it requires `PSELECT` (`13/0`). These are the implants `klt gen
+  asap7_tap` draws. Swapping them grades the opposite-polarity diffusion
+  instead of the tap, so the verdict says nothing about the tap (on the test
+  layout, a correctly tied block reports `erc.missing_tie`). The tap site is
   `tap_layer ∩ tap_requires`. Intersecting `SDT` into it would empty the
   site once the cut is deleted, and the finding would say "no tap contact
   drawn" instead of "not connected".
@@ -2646,7 +2651,9 @@ through `V0` like any other `LISD` shape:
 `well_boxes` and `common_native_substrate` settle the substrate side of the
 report for a block that draws no well around its NMOS (`well_complement_of`
 naming the drawn n-wells is the other form); they are not part of the
-contact stack.
+contact stack. The box in the example is the test layout's `VSS` row, not a
+value to copy: give your own block's substrate tie region as `[left, bottom,
+right, top]` in µm.
 
 `tests/test_erc_asap7_tie_stack.py` pins the outcomes on a synthetic
 two-rail layout whose `ACTIVE` stops 18 nm short of the rail:
