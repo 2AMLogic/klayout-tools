@@ -4427,8 +4427,11 @@ no `schema_version` bump, and the classic envelope is unchanged:
   `judgments` is `{shared, from_ours, from_theirs,
   removed, new, incompatible, missing, altered}`, lists of check ids except
   `incompatible` and `altered`; those two and `missing` are always empty on
-  success. A refusal is exit `1`, nothing written, and the error envelope
-  carries the same object as `error.resolve` --
+  success. A restored ID is attributed to the branch that retained it.
+  `new` lists IDs absent from both parents, and `removed` lists IDs the
+  resolution omits following a branch deletion. On refusal the command exits
+  `1`, leaves both files intact and reports reconciliation findings under
+  `error.resolve` --
   `members.changed_on_both_sides[]`, `members.missing[]` or
   `members.altered[]` entries with `accepted: false` naming each member to
   review, or `judgments.incompatible[]` (`{id, base, ours,

@@ -361,3 +361,10 @@ def checkout_env(*, use_checkout_index: bool = False) -> dict[str, str]:
     if use_checkout_index or _USE_CHECKOUT_INDEX.get():
         env.pop("GIT_INDEX_FILE", None)
     return env
+
+
+def attestation_env() -> dict[str, str]:
+    """Declared commands inherit the caller's Git settings except during resolution."""
+    if _USE_CHECKOUT_INDEX.get():
+        return checkout_env()
+    return dict(os.environ)

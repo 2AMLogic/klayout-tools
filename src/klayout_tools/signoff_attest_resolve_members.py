@@ -76,19 +76,25 @@ def _classify(
         # What the branches leave standing; a clash neither side removed
         # stands too.
         stands = (o and t) if key in clash_set else merged[key]
+        # A restored member still derives its rule from the parent that kept it.
+        attested = stands or o or t
         if stands is not None and key not in fresh:
             members["missing"].append(sides)
         elif key in clash_set:
             members["changed_on_both_sides"].append(sides)
+        elif (
+            attested is not None
+            and key in fresh
+            and _rule_changes(attested, fresh[key])
+        ):
+            members["altered"].append(
+                {"path": path, "attested": attested, "resolved": fresh[key]}
+            )
         elif stands is None:
             if key not in fresh:
                 side = "both" if o is None and t is None else None
                 side = side or ("theirs" if o is not None else "ours")
                 one.append({"path": path, "side": side, "change": "removed"})
-        elif _rule_changes(stands, fresh[key]):
-            members["altered"].append(
-                {"path": path, "attested": stands, "resolved": fresh[key]}
-            )
         elif o == t:
             members["same_on_both"] += 1
         else:

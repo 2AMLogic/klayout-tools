@@ -250,6 +250,42 @@ def test_a_removal_the_resolution_undid_is_not_reported_as_standing(
     assert _B not in _one_side(out["resolve"])
 
 
+@pytest.mark.parametrize("deleted_on", ["ours", "theirs"])
+def test_restoring_a_deleted_member_with_a_different_rule_needs_acceptance(
+    tmp_path, capsys, monkeypatch, deleted_on
+):
+    def remove(repo):
+        (repo / _B).unlink()
+
+    repo, inventory = _two_branches(
+        tmp_path,
+        monkeypatch,
+        _GLOB,
+        left=remove if deleted_on == "ours" else _renews("a", "left"),
+        right=remove if deleted_on == "theirs" else _renews("c", "right"),
+    )
+    survivor = "right" if deleted_on == "ours" else "left"
+    assert _git(repo, "checkout", survivor, "--", _B).returncode == 0
+    _settle(repo, ["covered/a.md", "covered/c.md", {"path": _B, "attest": "presence"}])
+    before = _bytes(repo)
+
+    code, _, err = _resolve(repo, inventory, capsys)
+
+    assert code == 1
+    [altered] = err["error"]["resolve"]["members"]["altered"]
+    assert altered["path"] == _B
+    assert "sha256" in altered["attested"]
+    assert altered["resolved"]["attest"] == "presence"
+    assert not altered["accepted"]
+    assert _bytes(repo) == before
+
+    code, out, err = _resolve(repo, inventory, capsys, _B)
+
+    assert code == 0, err
+    assert out["resolve"]["members"]["altered"][0]["accepted"]
+    assert _check(10, inventory, _artifacts(repo)[1], capsys)[0] == 0
+
+
 def test_changed_on_one_branch_removed_on_the_other_accepts_the_removal(
     tmp_path, capsys, monkeypatch
 ):

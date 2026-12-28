@@ -42,51 +42,90 @@ from __future__ import annotations
 import fnmatch
 import os
 import posixpath
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from .signoff_attest import _read_inventory
+from .signoff_attest_drift import drift_result
 from .signoff_attest_glob import _validated_pattern
 from .signoff_attest_resolve_git import (
     _NOTHING,
+    MergeSides,
+    git_text,
+    hold_checkout_index,
     merge_sides,
     relative,
     repo_root,
     unmerged_paths,
 )
 from .signoff_attest_resolve_members import reconcile_members
-from .signoff_attest_resolve_merge import Refusal, parent_evidence, reconcile_judgments
+from .signoff_attest_resolve_merge import (
+    Refusal,
+    parent_evidence,
+    reconcile_judgments,
+    record_format_envelope,
+)
+from .signoff_base import AttestationError
 from .signoff_git_source import git_entry, member_label
-from .signoff_records import committed_view
+from .signoff_records import committed_view, declared_records, read_text
 
 
-def input_problem(
-    inventory: str, records_file: str, output: str
-) -> tuple[str, list[str]] | None:
-    """Why ``--resolve`` cannot attest this tree yet, with the paths it
-    names, else ``None``: an input of this audit -- its inventory, or a file
-    the inventory names or globs -- still unmerged. An unmerged input would
-    be attested with its conflict markers in it, so this is asked before any
-    check runs, whatever state the artifacts themselves are in. A conflict
-    this audit does not read (another audit's pair) does not hold it up.
+@dataclass(frozen=True)
+class Resolution:
+    """The checkout and parent commits observed before running any checks."""
 
-    Also refused here: an unmerged artifact with no ``MERGE_HEAD`` (a squash
-    merge, cherry-pick, rebase or stash), which leaves no branches to
-    reconcile it with."""
+    root: str
+    sides: MergeSides | None
+    head: str | None
+
+    @classmethod
+    def capture(cls, root: str) -> Resolution:
+        sides = merge_sides(root)
+        # Outside a merge the checkout may have a HEAD, or be unborn.
+        head = sides.ours if sides else git_text(root, "rev-parse", "--verify", "HEAD")
+        return cls(root, sides, head)
+
+    def verify(self) -> None:
+        if self.capture(self.root) != self:
+            raise AttestationError(
+                f"--resolve: the merge changed during attestation. Retry against "
+                f"the current checkout. {_NOTHING}"
+            )
+
+    @contextmanager
+    def publication_guard(self) -> Iterator[None]:
+        """Hold off a concurrent merge/abort between verification and replacement."""
+        with hold_checkout_index(self.root):
+            self.verify()
+            yield
+
+    def records_conflicted(self, records_file: str) -> bool:
+        if self.sides is None:
+            return False
+        return relative(records_file, self.root) in unmerged_paths(self.root)
+
+
+def prepare_resolution(inventory: str, records_file: str, output: str) -> Resolution:
+    """Capture the merge and require this audit's inputs to be resolved."""
     root = repo_root(inventory)
     if root is None:
-        return None  # The attestation refuses an inventory outside a repository.
+        raise AttestationError(f"--resolve needs a Git checkout for '{inventory}'")
+    resolution = Resolution.capture(root)
     artifacts = {relative(records_file, root), relative(output, root)}
     listed = unmerged_paths(root)
     stranded = [path for path in listed if path in artifacts]
-    if stranded and merge_sides(root) is None:
+    if stranded and resolution.sides is None:
         shown = ", ".join(f"'{path}'" for path in stranded)
-        return (
+        raise Refusal(
             f"--resolve found {shown} unmerged but no MERGE_HEAD (a squash "
             "merge, cherry-pick, rebase or stash leaves none), so it cannot "
             "tell which branches to reconcile -- redo it as a git merge, or "
             "settle both files yourself, git add them and use the ordinary "
             f"--records write. {_NOTHING}",
+            {},
             stranded,
         )
     unmerged = [path for path in listed if path not in artifacts]
@@ -97,15 +136,16 @@ def input_problem(
         unresolved = _named_by(_read_inventory(inventory)[0], unmerged, root)
     else:
         unresolved = []
-    if not unresolved:
-        return None
-    shown = ", ".join(f"'{path}'" for path in unresolved)
-    return (
-        "--resolve needs this audit's inputs resolved; still unmerged: "
-        f"{shown} -- resolve and git add the inventory and every covered file "
-        f"first, then retry. {_NOTHING}",
-        unresolved,
-    )
+    if unresolved:
+        shown = ", ".join(f"'{path}'" for path in unresolved)
+        raise Refusal(
+            "--resolve needs this audit's inputs resolved; still unmerged: "
+            f"{shown} -- resolve and git add the inventory and every covered file "
+            f"first, then retry. {_NOTHING}",
+            {},
+            unresolved,
+        )
+    return resolution
 
 
 #: Inventory keys whose value names input files: a path, a list of them, or
@@ -205,32 +245,29 @@ def _named_by(
     ]
 
 
-def _no_merge(result: dict[str, Any], accept: Sequence[str]) -> Refusal | None:
+def _no_merge(result: dict[str, Any], accept: Sequence[str]) -> None:
     """Outside a merge nothing is reconciled: an acceptance has nothing to
     accept, and the pair is simply regenerated."""
     if accept:
         shown = ", ".join(f"--accept-member '{value}'" for value in accept)
-        return Refusal(
+        raise Refusal(
             f"{shown}: no merge is in progress, so there is nothing to "
             f"accept -- --resolve found no MERGE_HEAD. {_NOTHING}",
             {"merge": None},
             list(accept),
         )
     result["resolve"] = {"merge": None}
-    return None
 
 
 def attach_resolve(
-    args: Any, result: dict[str, Any], inventory: str, output: str
-) -> Refusal | None:
-    """Reconcile a passing live record-format ``result`` with the merge in
-    progress around it: set ``result["resolve"]`` -- live only, never
-    committed -- or return why nothing may be written. The caller publishes
-    only on ``None``."""
-    root = repo_root(inventory)
-    accept = list(getattr(args, "accept_member", None) or [])
-    if root is None or (sides := merge_sides(root)) is None:
-        return _no_merge(result, accept)
+    resolution: Resolution, result: dict[str, Any], output: str, accept: Sequence[str]
+) -> None:
+    """Reconcile with the original parents, or raise before either file is written."""
+    resolution.verify()
+    root, sides = resolution.root, resolution.sides
+    if sides is None:
+        _no_merge(result, accept)
+        return
     block: dict[str, Any] = {
         "merge": {"ours": sides.ours, "theirs": sides.theirs, "base": sides.base},
         "members": {},
@@ -245,28 +282,33 @@ def attach_resolve(
             "missing": [],
         },
     }
-    try:
-        fresh = committed_view(result)
-        parents = parent_evidence(root, sides, relative(output, root), fresh, block)
-        reconcile_members(parents, result["records"], accept, block)
-        reconcile_judgments(parents, fresh, block)
-    except Refusal as refusal:
-        return refusal
+    fresh = committed_view(result)
+    parents = parent_evidence(root, sides, relative(output, root), fresh, block)
+    reconcile_members(parents, result["records"], accept, block)
+    reconcile_judgments(parents, fresh, block)
     result["resolve"] = block
-    return None
 
 
-def records_conflicted(
-    result: Mapping[str, Any], inventory: str, records_file: str
+def current_pair(
+    result: dict[str, Any], records_file: str, lines: str, output: str
 ) -> bool:
-    """Whether a reconciled ``result`` replaces a records file git left
-    unmerged. Both branches' copies are then verified to be this audit's
-    (:func:`.signoff_attest_resolve_merge.parent_evidence`), which the
-    conflicted file itself may no longer say."""
-    root = repo_root(inventory)
-    if root is None or result["resolve"]["merge"] is None:
+    """Compare the existing pair with this run using the committed check's rules."""
+    existing = read_text(records_file)
+    if existing is None or existing.replace("\r\n", "\n") != lines:
         return False
-    return relative(records_file, root) in unmerged_paths(root)
+    try:
+        committed = record_format_envelope(Path(output).read_bytes())
+        if (
+            committed is None
+            or declared_records(committed) != result["records"]["path"]
+        ):
+            return False
+    except (OSError, ValueError):
+        return False
+    return (
+        drift_result(output, committed, result, view=committed_view)["status"]
+        == "match"
+    )
 
 
 def resolve_lines(result: Mapping[str, Any]) -> list[str]:

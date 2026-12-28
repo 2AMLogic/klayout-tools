@@ -13,7 +13,10 @@ from __future__ import annotations
 
 import os
 import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 
 from .env_provenance import find_repo_root
 from .signoff_base import AttestationError, checkout_env
@@ -33,9 +36,13 @@ class MergeSides:
     ours: str
     theirs: str
     base: str | None
+    # Distinguish an aborted and restarted merge even with identical parents.
+    merge_head_file: tuple[int, int, int]
 
 
-def git(root: str, *args: str) -> subprocess.CompletedProcess[bytes]:
+def git(
+    root: str, *args: str, input_bytes: bytes | None = None
+) -> subprocess.CompletedProcess[bytes]:
     """One ``git -C root ...`` query. A git that cannot be run is an
     :class:`AttestationError`: ``--resolve`` fails closed rather than
     attest a tree it cannot ask about the merge of. It asks ``root``'s own
@@ -43,6 +50,7 @@ def git(root: str, *args: str) -> subprocess.CompletedProcess[bytes]:
     try:
         return subprocess.run(
             ["git", "-C", root, *args],
+            input=input_bytes,
             capture_output=True,
             timeout=_GIT_TIMEOUT_S,
             env=checkout_env(use_checkout_index=True),
@@ -85,12 +93,16 @@ def merge_sides(root: str) -> MergeSides | None:
             f"--resolve could not locate MERGE_HEAD in '{root}': {_NOTHING}"
         )
     heads = located if os.path.isabs(located) else os.path.join(root, located)
-    if not os.path.isfile(heads):
+    try:
+        with open(heads, encoding="utf-8") as handle:
+            parents = handle.read().split()
+            status = os.fstat(handle.fileno())
+    except FileNotFoundError:
         return None
-    with open(heads, encoding="utf-8") as handle:
-        parents = handle.read().split()
+    except (OSError, UnicodeError) as exc:
+        raise AttestationError(f"--resolve could not read MERGE_HEAD: {exc}") from exc
     if not parents:
-        return None
+        raise AttestationError(f"--resolve found an empty MERGE_HEAD: {_NOTHING}")
     if len(parents) > 1:
         raise AttestationError(
             f"--resolve reads one merge, and MERGE_HEAD names {len(parents)} "
@@ -103,8 +115,31 @@ def merge_sides(root: str) -> MergeSides | None:
     return MergeSides(
         ours=ours,
         theirs=parents[0],
-        base=git_text(root, "merge-base", "HEAD", parents[0]),
+        base=git_text(root, "merge-base", ours, parents[0]),
+        merge_head_file=(status.st_dev, status.st_ino, status.st_mtime_ns),
     )
+
+
+@contextmanager
+def hold_checkout_index(root: str) -> Iterator[None]:
+    """Exclude Git operations that restore the worktree during the final renames."""
+    name = git_text(root, "rev-parse", "--git-path", "index.lock")
+    if name is None:
+        raise AttestationError(
+            f"--resolve could not locate the checkout index. {_NOTHING}"
+        )
+    lock = Path(root, name)
+    try:
+        lock.touch(exist_ok=False)
+    except FileExistsError as exc:
+        raise AttestationError(
+            f"--resolve: the Git index is locked. Retry after the Git operation "
+            f"finishes. {_NOTHING}"
+        ) from exc
+    try:
+        yield
+    finally:
+        lock.unlink()
 
 
 def unmerged_paths(root: str) -> list[str]:
@@ -156,9 +191,21 @@ def renamed_from(root: str, base: str | None, rev: str, rel: str) -> set[str]:
     return names
 
 
-def paths_mentioning(root: str, rev: str, needle: str) -> list[str]:
-    """Every path at ``rev`` whose committed content contains ``needle``."""
-    done = git(root, "grep", "-l", "-z", "--full-name", "-F", "-e", needle, rev, "--")
+def paths_mentioning(root: str, rev: str, needles: bytes) -> list[str]:
+    """Search a revision for any of the newline-separated literal byte strings."""
+    done = git(
+        root,
+        "grep",
+        "-l",
+        "-z",
+        "--full-name",
+        "-F",
+        "-f",
+        "-",
+        rev,
+        "--",
+        input_bytes=needles,
+    )
     if done.returncode not in (0, 1):  # 1: no match
         detail = done.stderr.decode("utf-8", "replace").strip()
         raise AttestationError(

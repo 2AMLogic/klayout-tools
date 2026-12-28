@@ -31,6 +31,7 @@ from .signoff_attest_build import add_require_build_match_argument
 from .signoff_attest_build import flag_problem as _build_match_problem
 from .signoff_attest_drift import SKIPPED_CHECK_KEYS
 from .signoff_attest_glob import _inventory_globs
+from .signoff_attest_resolve import Resolution, current_pair
 from .signoff_attest_resolve import resolve_flag_problem as _resolve_flag_problem
 from .signoff_attest_stream import build_stream_attestation, check_stream_attestation
 from .signoff_attest_text import documented_suffix
@@ -266,11 +267,11 @@ def destination_glob_problem(
 
 
 def write_result(
-    result: Mapping[str, Any],
+    result: dict[str, Any],
     output: str,
     records_file: str | None,
     *,
-    records_conflicted: bool = False,
+    resolution: Resolution | None = None,
 ) -> str | None:
     """Write a passing ``--attest`` result: the envelope to ``output`` (only
     if its bytes changed) and, in record format, the per-file lines to
@@ -292,14 +293,26 @@ def write_result(
         owner = envelope["source"]
         lines = signoff_records.render_records(envelope["records"]["lines"], owner)
         view = signoff_records.committed_view(envelope)
+        if resolution is not None and resolution.sides is None:
+            if current_pair(result, records_file, lines, output):
+                resolution.verify()
+                return None
+
+        def ownership_problem() -> str | None:
+            conflicted = resolution is not None and resolution.records_conflicted(
+                records_file
+            )
+            return signoff_records_guard.ownership_problem(
+                records_file, owner, conflicted=conflicted
+            )
+
         return publish_together(
             [
                 (records_file, lines.encode("utf-8")),
                 (output, render_envelope(view).encode("utf-8")),
             ],
-            lambda: signoff_records_guard.ownership_problem(
-                records_file, owner, conflicted=records_conflicted
-            ),
+            ownership_problem,
+            guard=resolution.publication_guard if resolution is not None else None,
         )
     except OSError as exc:
         named = f"'{exc.filename or output}'"

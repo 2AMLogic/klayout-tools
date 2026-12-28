@@ -20,12 +20,14 @@ which turns a refusal into the CLI's error envelope, is
 from __future__ import annotations
 
 import functools
+import gzip
 import json
 import operator
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from ._jsongz import GZIP_MAGIC, READ_ERRORS
 from .signoff_attest_resolve_git import (
     _NOTHING,
     MergeSides,
@@ -36,6 +38,10 @@ from .signoff_attest_resolve_git import (
 from .signoff_base import RECORDS_ENVELOPE_KIND
 from .signoff_input_set import _uncovered
 from .signoff_records import _unique_key, declared_records, parse_records, records_owner
+
+# A renamed envelope can be identified by its kind or by a gzip header (deflate).
+# The decoded JSON establishes ownership in both cases.
+_ENVELOPE_NEEDLES = RECORDS_ENVELOPE_KIND.encode() + b"\n" + GZIP_MAGIC + b"\x08"
 
 MemberLines = dict[tuple[Any, ...], dict[str, Any]]
 
@@ -100,7 +106,7 @@ def contribution(
     root: str,
     rev: str | None,
     rel: str,
-    needle: str,
+    needles: bytes,
     owns: Callable[[bytes], bool],
     side: str,
     block: dict,
@@ -115,7 +121,7 @@ def contribution(
     if rev is None:
         return None
     found: dict[str, bytes] = {}
-    for path in paths_mentioning(root, rev, needle):
+    for path in paths_mentioning(root, rev, needles):
         data = blob(root, rev, path)
         if data is not None and owns(data):
             found[path] = data
@@ -132,11 +138,12 @@ def contribution(
     return next(iter(found.items()), None)
 
 
-def _record_format_envelope(blob: bytes) -> dict[str, Any] | None:
+def record_format_envelope(blob: bytes) -> dict[str, Any] | None:
     """``blob`` parsed, when it is a record-format envelope of keyed checks."""
     try:
-        doc = json.loads(blob.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError, RecursionError):
+        data = gzip.decompress(blob) if blob.startswith(GZIP_MAGIC) else blob
+        doc = json.loads(data.decode("utf-8"))
+    except READ_ERRORS + (ValueError, RecursionError):
         return None
     attestation = doc.get("attestation") if isinstance(doc, dict) else None
     checks = attestation.get("checks") if isinstance(attestation, dict) else None
@@ -162,7 +169,7 @@ def _side_envelope(
     block: dict,
 ) -> tuple[dict[str, Any], str]:
     """Validate the envelope against the inventory and records path of its commit."""
-    doc = _record_format_envelope(data)
+    doc = record_format_envelope(data)
     if doc is None:
         raise Refusal(
             f"the envelope '{rel}' at {side} ({rev}) is not a record-format "
@@ -306,7 +313,7 @@ def parent_evidence(
         return records_owner(data.decode("utf-8", "surrogateescape")) in aliases()
 
     def owns_envelope(data: bytes) -> bool:
-        doc = _record_format_envelope(data)
+        doc = record_format_envelope(data)
         if doc is None or doc.get("t1_item") != item:
             return False
         source = doc.get("source")
@@ -314,10 +321,10 @@ def parent_evidence(
 
     def read(side: str, rev: str | None) -> ParentEvidence:
         records = contribution(
-            root, rev, records_rel, '"inventory"', owns_records, side, block
+            root, rev, records_rel, b'"inventory"', owns_records, side, block
         )
         envelope = contribution(
-            root, rev, rel, RECORDS_ENVELOPE_KIND, owns_envelope, side, block
+            root, rev, rel, _ENVELOPE_NEEDLES, owns_envelope, side, block
         )
         return _side_evidence(side, rev, records, envelope, inventory, item, block)
 
@@ -351,18 +358,14 @@ def _same_judgment(
     return not _differing(first, second)
 
 
-def reconcile_judgments(
+def _classify_judgments(
     parents: tuple[ParentEvidence, ParentEvidence, ParentEvidence],
     fresh: Mapping[str, Any],
-    block: dict,
+    judged: dict,
 ) -> None:
-    """Fill ``block["judgments"]`` from the three envelopes and the fresh
-    result, refusing an id judged differently on both sides and a judgment
-    a branch attested that the resolved inventory and the current checks no
-    longer produce, or now produce with other fields."""
+    """Classify each ID using its parent entries and the judgment actually produced."""
     base, ours, theirs = (parent.judgments for parent in parents)
     merged, clashes = three_way(base, ours, theirs, _same_judgment)
-    judged = block["judgments"]
     judged["incompatible"] = [
         {
             "id": key,
@@ -372,28 +375,45 @@ def reconcile_judgments(
         }
         for key in clashes
     ]
-    clash_set = set(clashes)
-    for key in sorted(merged):
-        if key in clash_set:
-            continue
-        stands = merged[key]
-        if stands is None:
-            judged["removed"].append(key)
-        elif _same_judgment(ours.get(key), theirs.get(key)):
+    produced = {check["id"]: check for check in fresh["attestation"]["checks"]}
+    judged["new"] = sorted(produced.keys() - ours.keys() - theirs.keys())
+    for key in sorted(merged.keys() - clashes):
+        entry = merged[key]
+        if entry is None:
+            if key not in produced:
+                judged["removed"].append(key)
+                continue
+            # A restored judgment is still bound to the parent that made it.
+            entry = ours.get(key) or theirs.get(key)
+            if entry is None:
+                continue  # Neither parent attested it, so it is new.
+        if _same_judgment(ours.get(key), theirs.get(key)):
             judged["shared"].append(key)
-        elif _same_judgment(stands, ours.get(key)):
+        elif _same_judgment(entry, ours.get(key)):
             judged["from_ours"].append(key)
         else:
             judged["from_theirs"].append(key)
-    produced = {check["id"]: check for check in fresh["attestation"]["checks"]}
-    surviving = {key: entry for key, entry in merged.items() if entry is not None}
-    judged["missing"] = [key for key in surviving if key not in produced]
-    judged["altered"] = [
-        {"id": key, "attested": entry, "resolved": produced[key]}
-        for key, entry in surviving.items()
-        if key in produced and _differing(entry, produced[key])
-    ]
-    judged["new"] = sorted(key for key in produced if merged.get(key) is None)
+        if key not in produced:
+            judged["missing"].append(key)
+        elif _differing(entry, produced[key]):
+            judged["altered"].append(
+                {"id": key, "attested": entry, "resolved": produced[key]}
+            )
+
+
+def reconcile_judgments(
+    parents: tuple[ParentEvidence, ParentEvidence, ParentEvidence],
+    fresh: Mapping[str, Any],
+    block: dict,
+) -> None:
+    """Fill ``block["judgments"]`` from the three envelopes and the fresh
+    result, refusing an id judged differently on both sides and a judgment
+    a branch attested that the resolved inventory and the current checks no
+    longer produce, or now produce with other fields."""
+    judged = block["judgments"]
+    _classify_judgments(parents, fresh, judged)
+    ours, theirs = parents[1].judgments, parents[2].judgments
+    clashes = [entry["id"] for entry in judged["incompatible"]]
     if clashes:
         shown = ", ".join(f"'{key}'" for key in clashes)
         raise Refusal(

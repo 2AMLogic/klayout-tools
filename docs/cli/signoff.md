@@ -3447,10 +3447,15 @@ cleanly merged or already hand-resolved, in any `merge.conflictStyle`.
 **It needs a `git merge` in progress.** A squash merge, cherry-pick, rebase
 or stash can leave the pair unmerged with no `MERGE_HEAD`, so there are no
 two branches to reconcile; `--resolve` refuses (exit `1`) before any check
-runs. Conflict detection and glob expansion both use the inventory checkout's
-own index, even when `GIT_INDEX_FILE` is exported. An exported `GIT_DIR` or
-`GIT_WORK_TREE` does not redirect these queries. Ordinary invocations still
-honor an index supplied by a Git hook.
+runs. Conflict detection, glob expansion and declared commands use the
+inventory checkout's Git environment, including its own index, even when
+the caller exports `GIT_INDEX_FILE`, `GIT_DIR` or `GIT_WORK_TREE`.
+Ordinary invocations still honor an index supplied by a Git hook.
+
+Resolution captures the merge parents before the checks run and verifies
+them again when publishing. If someone aborts, completes or replaces the
+merge while a check runs, resolution exits `1` and leaves the current pair
+intact. Retry against the checkout you want to attest.
 
 **The pair is re-derived, never copied.** Coverage and pins come from the
 normal attestation over the resolved tree and index -- glob membership from
@@ -3463,7 +3468,8 @@ records file or envelope at the path given -- a branch moved it -- is searched
 for the one that belongs to this audit, so a rename does not drop that
 branch's contribution. At each commit, the envelope must bind the records
 path identified there and its `attestation.covered` must agree with the
-records membership. A commit predating the first pair can lack both files.
+records membership. Parent envelopes can be plain JSON or gzip-compressed
+JSON, detected by content. A commit predating the first pair can lack both files.
 An incomplete pair or several candidates cause a refusal.
 
 - **Members.** A line one branch renewed or added stands, and its pin is
@@ -3483,7 +3489,8 @@ An incomplete pair or several candidates cause a refusal.
   inventory), is named and refused. So is one now attested under another
   `role`, `attest` rule or `select`. Restore it, or review the change and
   pass `--accept-member PATH`. `changed_on_one_side` describes only what the
-  written pair holds: a removal the resolution undid is not listed.
+  written pair holds: a removal the resolution undid is not listed. A restored
+  member is compared with the rule of the parent that kept it.
 - **Judgments.** The non-`present` checks are merged three ways by `id`:
   identical entries once, one side's change kept, and both sides' additions
   kept, written in the format's canonical `id` order. The same `id` judged
@@ -3496,7 +3503,9 @@ An incomplete pair or several candidates cause a refusal.
   branches' entries are compared the same way. Settle which
   audit it is in the inventory and, having reviewed both entries, write the
   pair with the ordinary `--records` write. A judgment the resolution declares that
-  neither branch attested is run like any other and reported as `new`.
+  neither branch attested is run like any other and reported as `new`. If the
+  resolution restores an ID that one branch removed, its entry must match the
+  parent that retained it.
 
 **Diagnostics.** A refusal is exit `1` with nothing written, and both
 artifacts exactly as they were. Under `--format json` the error envelope on
@@ -3560,7 +3569,8 @@ before anything runs.
 
 **Outside a merge**, with both files merged, there is nothing to reconcile: `--resolve` is the
 ordinary `--records` write with `resolve.merge: null`, and on a current pair
-a byte-for-byte no-op (exit `0`, the files and their mtimes untouched).
+a byte-for-byte no-op (exit `0`, the files and their mtimes untouched),
+including when the envelope is compressed or uses different JSON formatting.
 `--accept-member` without a merge is refused, as is one naming a member
 both branches did not change. `--resolve` needs `--records` (so `--output`,
 and never `--check`, item 2 or `--update-tool-pin`); `--skip-local-only`

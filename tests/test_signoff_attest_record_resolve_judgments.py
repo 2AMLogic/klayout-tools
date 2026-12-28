@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 import sys
 
@@ -137,17 +138,69 @@ def test_a_judgment_judged_differently_on_both_sides_is_refused(
     assert _bytes(repo) == before
 
 
+@pytest.mark.parametrize("restored", ["original", "rewritten", "absent"])
+def test_a_judgment_restored_after_a_branch_deleted_it(
+    tmp_path, capsys, monkeypatch, restored
+):
+    def remove_ci(repo):
+        _adds("left")(repo)
+        path = repo / "attest/item10.json"
+        doc = json.loads(path.read_bytes())
+        del doc["checks"][0]
+        path.write_text(json.dumps(doc, indent=2))
+
+    repo, inventory, _ = _merged(
+        tmp_path, monkeypatch, _LITERAL, remove_ci, _adds("right")
+    )
+    _settled_inventory(repo, "left", "right")
+    path = repo / "attest/item10.json"
+    doc = json.loads(path.read_bytes())
+    if restored == "rewritten":
+        doc["checks"][0]["argv"] = ["git", "--version"]
+    if restored == "absent":
+        del doc["checks"][0]
+    path.write_text(json.dumps(doc, indent=2))
+    stage(repo, "attest/item10.json")
+    before = _bytes(repo)
+
+    code, out, err = _resolve(repo, inventory, capsys)
+
+    if restored == "rewritten":
+        assert code == 1
+        judgments = err["error"]["resolve"]["judgments"]
+        [altered] = judgments["altered"]
+        assert altered["id"] == _CI
+        assert altered["resolved"]["argv"] == ["git", "--version"]
+        assert _bytes(repo) == before
+    else:
+        assert code == 0, err
+        judgments = out["resolve"]["judgments"]
+        assert (_CI in judgments["from_theirs"]) == (restored == "original")
+        assert _check(10, inventory, _artifacts(repo)[1], capsys)[0] == 0
+    assert _CI not in judgments["new"]
+    assert (_CI in judgments["removed"]) == (restored == "absent")
+
+
 # --- no merge in progress, and flag misuse ----------------------------------- #
 
 
+@pytest.mark.parametrize("encoding", ["canonical", "gzip", "compact"])
 def test_resolve_on_a_clean_pair_is_a_byte_for_byte_no_op(
-    tmp_path, capsys, monkeypatch
+    tmp_path, capsys, monkeypatch, encoding
 ):
     repo = _attest_repo(tmp_path)
     init_repo(repo, monkeypatch)
     inventory = _write_inventory(repo, 10)
     assert _attest(repo, 10, inventory, capsys)[0] == 0
     records, envelope = _artifacts(repo)
+    if encoding != "canonical":
+        doc = json.loads(envelope.read_bytes())
+        doc["provenance"]["klt_version"] = "previous-build"
+        compact = json.dumps(doc).encode()
+        envelope.write_bytes(gzip.compress(compact) if encoding == "gzip" else compact)
+        records.write_bytes(records.read_bytes().replace(b"\n", b"\r\n"))
+        stage(repo, str(records), str(envelope))
+        assert _check(10, inventory, envelope, capsys)[0] == 0
     before = (*_bytes(repo), records.stat().st_mtime_ns, envelope.stat().st_mtime_ns)
 
     code, out, err = _resolve(repo, inventory, capsys)
@@ -311,7 +364,7 @@ def test_resolve_fails_closed_where_git_cannot_describe_the_tree(tmp_path, capsy
     assert main([*argv, "--resolve"]) == 1
 
     assert (
-        "could not list the unmerged paths"
+        "could not locate MERGE_HEAD"
         in json.loads(capsys.readouterr().err)["error"]["message"]
     )
     assert (records.read_bytes(), envelope.read_bytes()) == before
