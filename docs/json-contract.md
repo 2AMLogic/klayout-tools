@@ -2834,6 +2834,17 @@ stability statement, concrete precedents, and drift-detection guidance, and
     one carries the digest, so a request that names a map drifts a report
     without it. Additive; no `schema_version` bump. See
     [`cli/equiv.md`](cli/equiv.md)'s "`--check` / `--rerun`".
+  - `source_hashes` (issue #11252, `klt equiv` only) — **always present**
+    beside `content_hash`: `{"gold": [{path, sha256}, ...], "gate": [...]}`,
+    one entry per `sources` file of each side in request order, with the
+    bare hex digest of each file. It is the per-file breakdown of the frozen
+    combined recipe, so `content_hash` keeps its value and its meaning; it
+    exists so a committed report can say which side changed without a caller
+    re-hashing every input. Cheap-mode `--check` compares `content_hash`
+    alone (nothing is left unverified: the entries are that digest's
+    inputs); full-mode `--rerun` diffs it once a report carries it, and
+    leaves it out against a report committed before #11252. Additive; no
+    `schema_version` bump. See [`cli/equiv.md`](cli/equiv.md)'s "Coverage".
   - `opaque_cut_inputs` (issue #10869, `klt equiv` with `opaque_cut` only) —
     present **only** when Yosys opened a file no request field names (an
     included header, a memory image): an array of `{path, content_hash}`, the
