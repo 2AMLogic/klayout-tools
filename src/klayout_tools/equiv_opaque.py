@@ -1,15 +1,15 @@
 """A proof that stops at a declared opaque module (issue #9652).
 
 An unmodelled blackbox makes a proof inconclusive. A named cut (issue #10869)
-validates one macro on both sides and exposes its pins before optimization.
-Every proof stage consumes those prepared designs. The solver shares the
-macro outputs and compares its inputs under the same-macro assumption.
+validates one macro on both sides and exposes its pins before optimization;
+a list of names cuts several at once (issue #11639). Every proof stage
+consumes those prepared designs. The solver shares the macro outputs and
+compares its inputs under the same-macro assumption.
 """
 
 from __future__ import annotations
 
 import copy
-import hashlib
 import os
 import re
 import tempfile
@@ -18,18 +18,27 @@ from typing import Any
 
 from ._report_verify import get_path
 from ._yosys_error_messages import yosys_error_message
+from .equiv_artifacts import publish_cut_design
 from .equiv_errors import EquivError
 from .equiv_flatten import flatten_command
 from .equiv_fsm_encoding import FSM_ENCODING_FIELD
 from .equiv_opaque_interface import (
     PROBE_MODULE,
     Interface,
+    check_port_map,
     matching_interface,
     probe_source,
     read_elaboration,
     read_side,
-    top_ports,
     verify_cut_ports,
+)
+from .equiv_opaque_multi import (
+    check_selection,
+    cut_echo,
+    match_wires,
+    normalize_selection,
+    request_key,
+    selection_key,
 )
 from .equiv_opaque_parameters import CUT_FIELD
 from .equiv_opaque_sources import (
@@ -55,15 +64,6 @@ _NO_SAT_MODEL_RE = re.compile(r"No SAT model available for cell (\S+) \((\S+)\)"
 
 #: The side fields that declare an opaque module.
 _BLACKBOX_KEYS = ("blackbox_verilog", "blackbox_liberty")
-
-#: A ``request.opaque_cut`` value, matched with :meth:`fullmatch`: a
-#: *flattened* instance name -- simple Verilog identifiers joined by ``.`` or
-#: ``/``, the two ``flatten_separator`` values (``u_sram``, ``u_a/u_sram``) --
-#: so the value can carry neither a selection wildcard nor a command separator
-#: into the ``expose -evert c:<name>`` line it is written to.
-_INSTANCE_NAME_RE = re.compile(
-    r"^[A-Za-z_][A-Za-z0-9_$]*(?:[./][A-Za-z_][A-Za-z0-9_$]*)*$"
-)
 
 _CUT_ENGINE = "yosys-sequential"
 _PLAN_NAME = "equiv_opaque_cut"
@@ -138,13 +138,15 @@ def stage1_failure_report(
 
 class CutPlan(dict[str, Any]):
     """One side's ``opaque_cut`` report echo (the mapping itself), carrying
-    the validated design the proof consumes and its digest (attributes, so
-    that neither enters the report)."""
+    the validated design the proof consumes, its digest and the selection
+    key the fingerprint compares (attributes, so that none of the three
+    beyond the echo itself enters the report)."""
 
     def __init__(self, echo: dict[str, Any], design: str, sha256: str) -> None:
         super().__init__(echo)
         self.design = design
         self.sha256 = sha256
+        self.selection = selection_key(echo)
 
 
 def opaque_cut_checks(
@@ -152,8 +154,9 @@ def opaque_cut_checks(
 ) -> list[dict[str, Any]]:
     """The cheap-mode ``checks[]`` entries for the cut (issue #10869):
     ``gold.opaque_cut`` and ``gate.opaque_cut``, each the committed report's
-    own ``gold``/``gate`` echo of the selected instance against the value
-    this request gives.
+    own ``gold``/``gate`` echo of the selection against the value this
+    request gives -- one instance name, or the names of a list in order
+    (issue #11639).
 
     The selection is a request value, not a file, so no content hash covers
     it -- the rule ``defines``/``parameters`` follow (issue #9668). A report
@@ -164,18 +167,19 @@ def opaque_cut_checks(
     """
     selected = request_doc.get("opaque_cut")
     given = "opaque_cut" in request_doc
+    actual = request_key(selected)
     checks = []
     for label in ("gold", "gate"):
         recorded = get_path(committed, (label, "opaque_cut"))
         if recorded is None and not given:
             continue
-        expected = recorded.get("instance") if isinstance(recorded, dict) else None
+        expected = selection_key(recorded)
         checks.append(
             {
                 "field": f"{label}.opaque_cut",
                 "expected": expected,
-                "actual": selected,
-                "match": given == (recorded is not None) and expected == selected,
+                "actual": actual,
+                "match": given == (recorded is not None) and expected == actual,
             }
         )
     return checks
@@ -193,23 +197,18 @@ def plan_opaque_cut(
     """Validate ``request.opaque_cut`` against both elaborated sides and arm
     the cut, before any proof is constructed (issue #10869).
 
-    Read the selected cell from each flattened design before memory mapping or
-    cleanup. Derive a parameterized macro separately to check its effective
-    interface. Evert exactly that cell in each validated snapshot, then check
-    the exported proof ports after optimization. Every proof stage consumes
-    the resulting RTLIL, named by content and fingerprinted for resume.
-    Other planning files stay private to this call. Return the time charged
-    to the Yosys planning budget and the input revision it validated.
+    Read each selected cell from the flattened design before memory mapping
+    or cleanup. Derive a parameterized macro separately to check its
+    effective interface. Evert exactly those cells in each validated
+    snapshot, then check the exported proof ports after optimization. Every
+    proof stage consumes the resulting RTLIL, named by content and
+    fingerprinted for resume. Other planning files stay private to this
+    call. Return the time charged to the Yosys planning budget and the
+    input revision it validated.
     """
     if "opaque_cut" not in request_doc:
         return 0.0, None
-    instance = request_doc["opaque_cut"]
-    if not isinstance(instance, str) or not _INSTANCE_NAME_RE.fullmatch(instance):
-        raise EquivError(
-            f"{CUT_FIELD} must be the flattened instance name of one declared "
-            "blackbox instance -- simple Verilog identifiers joined by '.' "
-            'or \'/\' (for example "u_sram" or "u_a.u_sram")'
-        )
+    shape, names = normalize_selection(request_doc["opaque_cut"])
     if request_doc.get("engine") != _CUT_ENGINE:
         given = request_doc.get("engine") or 'the default "yosys"'
         raise EquivError(
@@ -230,7 +229,8 @@ def plan_opaque_cut(
         return _plan_in(
             work_dir,
             output_dir,
-            instance,
+            shape,
+            names,
             {"gold": gold, "gate": gate},
             port_map or {},
             timeout_s,
@@ -241,7 +241,8 @@ def plan_opaque_cut(
 def _plan_in(
     work_dir: str,
     output_dir: str,
-    instance: str,
+    shape: str,
+    names: list[str],
     sides: dict[str, dict[str, Any]],
     port_map: dict[str, str],
     timeout_s: float,
@@ -285,32 +286,37 @@ def _plan_in(
     for label, side in sides.items():
         refuse_two_state(_side_read_lines(side), logs[label], label)
     if port_map:
-        _check_port_map(port_map, originals, sides)
+        check_port_map(port_map, originals, sides)
     interfaces = {
-        label: _read_interface(paths[label], side["top"], instance, label, logs[label])
+        label: {
+            name: _read_interface(paths[label], side["top"], name, label, logs[label])
+            for name in names
+        }
         for label, side in sides.items()
     }
+    # A path between two cut macros is visible only across the selection.
+    wires = {
+        label: check_selection(paths[label][0], side["top"], interfaces[label], label)
+        for label, side in sides.items()
+    }
+    match_wires(wires["gold"], wires["gate"])
 
-    probed = [label for label in sides if interfaces[label].probe]
-    if probed:
-        elapsed += _run_probe(
-            {
-                label: probe_reads(_side_read_lines(sides[label]), logs[label])
-                for label in probed
-            },
-            {label: interfaces[label] for label in probed},
-            work_dir,
-            timeout_s - elapsed,
-            yosys_binary,
+    elapsed += _probe_interfaces(
+        work_dir,
+        names,
+        sides,
+        interfaces,
+        logs,
+        revision,
+        timeout_s - elapsed,
+        yosys_binary,
+    )
+    ports = {
+        name: matching_interface(
+            name, {label: interfaces[label][name] for label in sides}
         )
-        revision.verify(_PROBE_NAME)
-        for label in probed:
-            dumps = _dump_paths(work_dir, _PROBE_NAME, label)
-            interfaces[label] = read_elaboration(
-                interfaces[label], *dumps, instance, label
-            )
-
-    ports = matching_interface(instance, interfaces)
+        for name in names
+    }
     # Transform the exact snapshots just validated. All three proof stages
     # consume the resulting RTLIL, including when stage 1 retries refinement.
     lines = []
@@ -318,8 +324,8 @@ def _plan_in(
         lines += [
             f"read_rtlil {paths[label][1]}",
             f"select -module {side['top']}",
-            f"select -assert-count 1 c:{instance}",
-            f"expose -evert c:{instance}",
+            *[f"select -assert-count 1 c:{name}" for name in names],
+            "expose -evert " + " ".join(f"c:{name}" for name in names),
             "select -clear",
             "memory_map",
             "opt_clean",
@@ -333,74 +339,15 @@ def _plan_in(
     ready: dict[str, tuple[str, str]] = {}
     for label, side in sides.items():
         ready_json, ready_il = _dump_paths(work_dir, OPAQUE_CUT_READY, label)
-        verify_cut_ports(ready_json, side["top"], instance, label, interfaces[label])
-        ready[label] = _publish_design(ready_il, output_dir, label)
-    plan = {
-        "instance": instance,
-        "module": interfaces["gold"].module,
-        "ports": {
-            name: {"direction": direction, "width": width}
-            for name, (direction, width) in sorted(ports.items())
-        },
-        "assumes_same_macro": True,
-    }
+        for name in names:
+            verify_cut_ports(
+                ready_json, side["top"], name, label, interfaces[label][name]
+            )
+        ready[label] = publish_cut_design(ready_il, output_dir, label)
+    plan = cut_echo(shape, names, interfaces["gold"], ports)
     for label, side in sides.items():
         side["opaque_cut"] = CutPlan(copy.deepcopy(plan), *ready[label])
     return elapsed, revision
-
-
-#: The directory part of the source path inside a Yosys-generated name
-#: (``$xor$/work/gate.v:6$2``). The trailing ``:line$`` keeps a string
-#: constant that merely looks like a path out of it.
-_RTLIL_DIR_RE = re.compile(r'(?<=\$)/(?:[^\s/$"]*/)*(?=[^\s/$"]*:\d+\$)')
-
-
-def _publish_design(path: str, output_dir: str, label: str) -> tuple[str, str]:
-    """Move a validated design to a name taken from its content, so the proof
-    stages and the resume fingerprint refer to exactly this one.
-
-    The digest ignores ``src`` attributes and source directories: the same
-    request checked out elsewhere must still resume.
-    """
-    try:
-        with open(path, encoding="utf-8") as handle:
-            lines = handle.read().split("\n")
-        text = "\n".join(
-            _RTLIL_DIR_RE.sub("", line)
-            for line in lines
-            if not line.lstrip().startswith("attribute \\src ")
-        )
-        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
-        published = os.path.join(
-            output_dir, f"{OPAQUE_CUT_READY}_{label}_{digest[:16]}.il"
-        )
-        os.replace(path, published)
-    except (OSError, ValueError) as exc:
-        raise EquivError(
-            f"{CUT_FIELD} could not keep the validated {label} design: {exc}"
-        ) from exc
-    return published, digest
-
-
-def _check_port_map(
-    port_map: dict[str, str],
-    originals: dict[str, str],
-    sides: dict[str, dict[str, Any]],
-) -> None:
-    """With a cut, ``port_map`` may only rename top-level ports: renaming a
-    cell would let a missing instance be supplied by another one."""
-    ports = {
-        label: top_ports(originals[label], side["top"], label)
-        for label, side in sides.items()
-    }
-    for gate_name, gold_name in port_map.items():
-        for label, name in (("gate", gate_name), ("gold", gold_name)):
-            if name not in ports[label]:
-                raise EquivError(
-                    f"{CUT_FIELD}: request.port_map names '{name}', which is not "
-                    f"a top-level port of {label} -- with a cut, port_map may "
-                    "only rename top-level ports"
-                )
 
 
 def _dump_lines(paths: tuple[str, str]) -> list[str]:
@@ -412,6 +359,44 @@ def _dump_paths(output_dir: str, name: str, label: str) -> tuple[str, str]:
     """One side's ``(design JSON, RTLIL)`` dump paths for the run ``name``."""
     stem = os.path.join(output_dir, f"{name}_{label}")
     return f"{stem}.json", f"{stem}.il"
+
+
+def _probe_interfaces(
+    work_dir: str,
+    names: list[str],
+    sides: dict[str, dict[str, Any]],
+    interfaces: dict[str, dict[str, Interface]],
+    logs: dict[str, list[Path]],
+    revision: PlanningInputs,
+    timeout_s: float,
+    yosys_binary: str,
+) -> float:
+    """Derive every probed instance's module from its cell's overrides and
+    replace its interface with the elaborated one (issue #11639: one probe
+    run per side, holding each probed cell). Returns the time spent."""
+    probed = [
+        label for label in sides if any(interfaces[label][n].probe for n in names)
+    ]
+    if not probed:
+        return 0.0
+    elapsed = _run_probe(
+        {
+            label: probe_reads(_side_read_lines(sides[label]), logs[label])
+            for label in probed
+        },
+        {label: [interfaces[label][n] for n in names] for label in probed},
+        work_dir,
+        timeout_s,
+        yosys_binary,
+    )
+    revision.verify(_PROBE_NAME)
+    for label in probed:
+        dumps = _dump_paths(work_dir, _PROBE_NAME, label)
+        for name in names:
+            interfaces[label][name] = read_elaboration(
+                interfaces[label][name], *dumps, name, label
+            )
+    return elapsed
 
 
 def _read_interface(
@@ -436,16 +421,17 @@ def _read_interface(
 
 def _run_probe(
     reads: dict[str, list[str]],
-    interfaces: dict[str, Interface],
+    interfaces: dict[str, list[Interface]],
     output_dir: str,
     timeout_s: float,
     yosys_binary: str,
 ) -> float:
-    """Derive each macro from the captured Verilog and its cell's overrides."""
+    """Derive each selected macro from the captured Verilog and its cell's
+    overrides, one probe module per side holding every probed cell."""
     lines: list[str] = []
-    for label, interface in interfaces.items():
+    for label, selected in interfaces.items():
         source = os.path.join(output_dir, f"{_PROBE_NAME}_{label}_cell.il")
-        _write_script(source, probe_source(interface.probe))
+        _write_script(source, probe_source(*(iface.probe for iface in selected)))
         lines += [
             *reads[label],
             f"read_rtlil {source}",

@@ -1,10 +1,10 @@
 """The opt-in named opaque-instance cut of ``klt equiv`` (issue #10869):
 request validation, script, fingerprint and ``--check`` plumbing.
 
-``request.opaque_cut`` names one instance of a declared blackbox. Before any
-proof is built, one Yosys planning pass elaborates each side and the two
-declarations are compared; a mismatch is an ``EquivError``. The proofs the
-validated cut then produces live in ``tests/test_equiv_opaque_cut_proof.py``.
+``request.opaque_cut`` names one instance of a declared blackbox; a list of
+names is ``tests/test_equiv_opaque_cut_multi.py``. Before any proof is built,
+one planning pass elaborates each side and compares the two declarations; a
+mismatch is an ``EquivError``. The proofs live in ``..._cut_proof.py``.
 """
 
 from __future__ import annotations
@@ -229,7 +229,7 @@ _EN_IN = _BASE_PORTS + ", input wire en"
 @needs_yosys
 @pytest.mark.parametrize(
     "selection",
-    ["", "u_s*", "u_sram ", "u_sram\n", 3, ["u_sram"], ".u_sram", "u_sram."],
+    ["", "u_s*", "u_sram ", "u_sram\n", 3, ".u_sram", "u_sram.", {}],
 )
 def test_bad_selection_is_a_request_error(tmp_path, selection):
     with pytest.raises(equiv.EquivError, match=r"request\.opaque_cut must be"):

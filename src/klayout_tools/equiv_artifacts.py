@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -13,7 +15,9 @@ from pathlib import Path
 from typing import Any
 
 from .equiv_errors import EquivError
+from .equiv_opaque_parameters import CUT_FIELD
 from .equiv_stage import write_stage_record
+from .equiv_yosys import OPAQUE_CUT_READY
 from .output_lock import CODE_LOCKED, OutputLockError, hold_output_dir
 from .output_lock_details import lock_details
 
@@ -34,6 +38,39 @@ def _copy_atomically(source: Path, target: Path) -> None:
     scratch = target.with_name(f".{target.name}.tmp")
     shutil.copyfile(source, scratch)
     os.replace(scratch, target)
+
+
+#: The directory part of the source path inside a Yosys-generated name
+#: (``$xor$/work/gate.v:6$2``). The trailing ``:line$`` keeps a string
+#: constant that merely looks like a path out of it.
+_RTLIL_DIR_RE = re.compile(r'(?<=\$)/(?:[^\s/$"]*/)*(?=[^\s/$"]*:\d+\$)')
+
+
+def publish_cut_design(path: str, output_dir: str, label: str) -> tuple[str, str]:
+    """Move a validated design to a name taken from its content, so the proof
+    stages and the resume fingerprint refer to exactly this one.
+
+    The digest ignores ``src`` attributes and source directories: the same
+    request checked out elsewhere must still resume.
+    """
+    try:
+        with open(path, encoding="utf-8") as handle:
+            lines = handle.read().split("\n")
+        text = "\n".join(
+            _RTLIL_DIR_RE.sub("", line)
+            for line in lines
+            if not line.lstrip().startswith("attribute \\src ")
+        )
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        published = os.path.join(
+            output_dir, f"{OPAQUE_CUT_READY}_{label}_{digest[:16]}.il"
+        )
+        os.replace(path, published)
+    except (OSError, ValueError) as exc:
+        raise EquivError(
+            f"{CUT_FIELD} could not keep the validated {label} design: {exc}"
+        ) from exc
+    return published, digest
 
 
 class ProofWorkspace:

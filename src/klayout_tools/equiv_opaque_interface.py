@@ -76,10 +76,12 @@ class Interface:
     signed_ports: frozenset[str] = frozenset()
 
 
-def probe_source(cell: tuple[str, ...]) -> str:
-    """An RTLIL module holding only ``cell``, unconnected, so ``hierarchy``
-    derives its module from exactly these parameter values."""
-    return "\n".join([f"module \\{PROBE_MODULE}", *cell, "  end", "end", ""])
+def probe_source(*cells: tuple[str, ...]) -> str:
+    """An RTLIL module holding each ``cell`` unconnected, under its instance
+    name, so ``hierarchy`` derives its module from exactly these parameter
+    values (issue #11639: every selected instance in one probe)."""
+    body = [line for cell in cells for line in (*cell, "  end")]
+    return "\n".join([f"module \\{PROBE_MODULE}", *body, "end", ""])
 
 
 def read_side(
@@ -212,6 +214,27 @@ def top_ports(path: str, top: str, label: str) -> frozenset[str]:
     module = _load_modules(path, label).get(top)
     ports = module.get("ports") if isinstance(module, dict) else None
     return frozenset(ports if isinstance(ports, dict) else ())
+
+
+def check_port_map(
+    port_map: dict[str, str],
+    originals: dict[str, str],
+    sides: dict[str, dict[str, Any]],
+) -> None:
+    """With a cut, ``port_map`` may only rename top-level ports: renaming a
+    cell would let a missing instance be supplied by another one."""
+    ports = {
+        label: top_ports(originals[label], side["top"], label)
+        for label, side in sides.items()
+    }
+    for gate_name, gold_name in port_map.items():
+        for label, name in (("gate", gate_name), ("gold", gold_name)):
+            if name not in ports[label]:
+                raise EquivError(
+                    f"{CUT_FIELD}: request.port_map names '{name}', which is not "
+                    f"a top-level port of {label} -- with a cut, port_map may "
+                    "only rename top-level ports"
+                )
 
 
 def get_cell(modules: dict[str, Any], module: str, instance: str) -> dict[str, Any]:

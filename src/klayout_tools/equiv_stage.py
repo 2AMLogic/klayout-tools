@@ -152,13 +152,14 @@ def _side_fingerprint(side: dict[str, Any]) -> dict[str, Any]:
             files = side[key] if isinstance(side[key], list) else [side[key]]
             fields[f"{key}_sha256"] = [content_hash(path) for path in files]
     # Issue #10869: the cut changes what every stage computes, so a record
-    # made without (or with another) selection must not resume.
+    # made without (or with another) selection must not resume. The key is
+    # the instance name, or every name of a list selection (#11639).
     if side.get("opaque_cut"):
         # The design the proof consumes, so that anything it was read from
         # (a header as much as a source) invalidates the record. The cut
         # evidence is versioned so records from builds that could mix
         # artifacts from overlapping runs are discarded.
-        fields["opaque_cut_v2"] = side["opaque_cut"]["instance"]
+        fields["opaque_cut_v2"] = side["opaque_cut"].selection
         fields["opaque_cut_design_sha256"] = side["opaque_cut"].sha256
     return fields
 
