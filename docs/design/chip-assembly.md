@@ -417,7 +417,10 @@ envelope is on stdout). `status` is the verdict of record.
 
 The envelope above is an instance of this schema. A passing stage carries
 every `stage_result` field; a failing one may stop early, so its fields are
-optional but keep their types, and at least one finding is an `error`. `run`
+optional but keep their types, and at least one finding is an `error`. `check`
+run on an I/O library description alone (Phase 2a) passes with the library
+variant, exactly `{checks, io_library}`. An `inputs[]` entry may add a `scope`
+and a file `name`; its `path` is `null` for a file outside the repository. `run`
 holds the stage envelopes in order, ends at the first `fail`, names it in
 `stopped_after`, and repeats its findings. An application error (exit 1) uses
 the shared error envelope instead.
@@ -434,7 +437,7 @@ the shared error envelope instead.
     "stage": {"enum": ["check", "ring", "interface", "assemble", "signoff", "run"]},
     "status": {"enum": ["pass", "fail"]},
     "chip": {"type": "string"},
-    "inputs": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["role", "path", "content_hash"], "properties": {"role": {"type": "string"}, "path": {"type": "string"}, "content_hash": {"$ref": "#/$defs/hash"}}}},
+    "inputs": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["role", "path", "content_hash"], "properties": {"role": {"type": "string"}, "path": {"type": ["string", "null"]}, "scope": {"enum": ["repo", "external"]}, "name": {"type": "string"}, "content_hash": {"$ref": "#/$defs/hash"}}}},
     "outputs": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["kind", "path", "content_hash"], "properties": {"kind": {"type": "string"}, "path": {"type": "string"}, "content_hash": {"$ref": "#/$defs/hash"}}}},
     "findings": {"type": "array", "items": {"$ref": "#/$defs/finding"}},
     "stage_result": {"type": "object"},
@@ -443,7 +446,7 @@ the shared error envelope instead.
   "allOf": [
     {"if": {"properties": {"status": {"const": "fail"}}}, "then": {"properties": {"findings": {"contains": {"$ref": "#/$defs/error"}}}}, "else": {"properties": {"findings": {"not": {"contains": {"$ref": "#/$defs/error"}}}}}},
     {"if": {"properties": {"stage": {"const": "check"}}}, "then": {"properties": {"stage_result": {"$ref": "#/$defs/check"}},
-      "if": {"properties": {"status": {"const": "pass"}}}, "then": {"properties": {"stage_result": {"required": ["checks", "assignments", "unassigned_slots", "block_pins"]}}}}},
+      "if": {"properties": {"status": {"const": "pass"}}}, "then": {"properties": {"stage_result": {"anyOf": [{"required": ["checks", "io_library"], "maxProperties": 2}, {"required": ["checks", "assignments", "unassigned_slots", "block_pins"]}]}}}}},
     {"if": {"properties": {"stage": {"const": "ring"}}}, "then": {"properties": {"stage_result": {"$ref": "#/$defs/ring"}},
       "if": {"properties": {"status": {"const": "pass"}}}, "then": {"properties": {"stage_result": {"required": ["pads", "corners", "fillers", "breaks", "rail_segments", "def_path", "gds_path", "netlist_path"]}}}}},
     {"if": {"properties": {"stage": {"const": "interface"}}}, "then": {"properties": {"stage_result": {"$ref": "#/$defs/interface"}},
@@ -473,6 +476,7 @@ the shared error envelope instead.
     "checks": {"type": "array", "items": {"type": "object", "required": ["name", "status", "finding_count"], "properties": {"name": {"$ref": "#/$defs/str"}, "status": {"enum": ["pass", "fail", "skipped"]}, "finding_count": {"$ref": "#/$defs/count"}}}},
     "check": {"type": "object", "additionalProperties": false, "properties": {
       "checks": {"$ref": "#/$defs/checks"},
+      "io_library": {"type": "object", "required": ["schema_version", "schema", "name", "source", "pdk", "rail_roles", "bond_landing", "cells"]},
       "assignments": {"type": "array", "items": {"type": "object", "required": ["slot", "cell", "io_type", "net", "connects"], "properties": {"slot": {"$ref": "#/$defs/str"}, "cell": {"$ref": "#/$defs/str"}, "io_type": {"$ref": "#/$defs/str"}, "net": {"$ref": "#/$defs/str"}, "connects": {"type": ["object", "null"]}}}},
       "unassigned_slots": {"$ref": "#/$defs/strs"},
       "block_pins": {"type": "array", "items": {"type": "object", "required": ["block", "pin", "binding"], "properties": {"block": {"$ref": "#/$defs/str"}, "pin": {"$ref": "#/$defs/str"}, "binding": {"enum": ["pad", "supply", "no_connect", "unconnected"]}}}}}},

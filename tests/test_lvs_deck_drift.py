@@ -95,7 +95,7 @@ def _failing(result: dict) -> list[str]:
     return [check["field"] for check in result["checks"] if not check["match"]]
 
 
-def test_a_matching_report_carries_no_key(tmp_path, capsys):
+def test_a_matching_report_carries_no_deck_only_drift_key(tmp_path, capsys):
     report = _inline_report(tmp_path)
     result = _check(capsys, report)
 
@@ -105,6 +105,8 @@ def test_a_matching_report_carries_no_key(tmp_path, capsys):
         "mode",
         "report",
         "status",
+        "report_status",
+        "report_error_count",
         "checks",
         "advisories",
     ]
@@ -120,6 +122,7 @@ def test_deck_only_drift_is_flagged_and_stays_drifted(tmp_path, capsys):
     result = _check(capsys, report)
 
     assert result["status"] == "drifted" and result[KEY] is True
+    assert result["report_status"] == "match" and result["report_error_count"] == 0
     assert _failing(result) == [DECK_FIELD]
     deck = _rows(result)[DECK_FIELD]
     assert (deck["expected"], deck["actual"], deck["match"]) == (OTHER, RUNNING, False)
@@ -132,7 +135,10 @@ def test_deck_only_drift_text_names_it(tmp_path, capsys):
     code, out = _check_text(capsys, report)
 
     assert code == 3
-    assert "status: drifted\n" in out
+    assert out.startswith(
+        f"report: {report}\nstatus: drifted\n"
+        "report_status: match\nreport_error_count: 0\n"
+    )
     assert f"  [DRIFTED] {DECK_FIELD}\n" in out
     assert NOTE in out
     assert "does not show the verdict holds under the new deck" in out

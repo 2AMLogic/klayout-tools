@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from . import (
@@ -291,7 +291,9 @@ def prepare(
         job.index = indexes[key]
         old = old_rows.get(key)
         if job.follow is not None:
-            prior[str(job.index)] = {**job.follow.entry, "index": job.index}
+            entry = {**job.follow.entry, "index": job.index}
+            job.follow = replace(job.follow, entry=entry)
+            prior[str(job.index)] = entry
         elif recorded and old and job.can_reuse(old):
             job.job_id = old["job_id"]
             job.upload_root = None
@@ -382,7 +384,8 @@ def run_pending(
             ngspice_binary=ngspice_binary,
             max_workers=1,
         )
-    pending_request = slice_request(request, [u["id"] for u in pending])
+    pending_ids = [unit["id"] for unit in pending]
+    pending_request = slice_request(request, pending_ids)
     # Apply the launch flag to the dispatch, preserving older maps' request identity.
     pending_request = _with_capacity_retries_override(pending_request, capacity_retries)
     retained = recorded.pending_slices(pending_request, pending) if recorded else []
@@ -394,6 +397,7 @@ def run_pending(
         len(follow) + len(slices) > 1
         or ((recorded or occupied) and slices)
         or sim_decks_resume.retry_shards()
+        or (follow and follow[0].unconfirmed and follow[0].manifest is not None)
     ):
         return sim_decks_split.run_split(
             request,
@@ -419,4 +423,7 @@ def run_pending(
         worker_request,
         outdir=outdir,
         capacity_wait_flag=capacity_wait_flag,
+        attach_deck_ids=tuple(pending_ids)
+        if len(pending) < len(request[sim_decks.DECKS_FIELD])
+        else (),
     )

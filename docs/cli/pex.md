@@ -8,7 +8,7 @@ Phase 1a of [Epic #709](https://github.com/2AMLogic/klayout-tools/issues/709)
 ("PEX-aware post-layout sim flow for klt").
 
 ```
-klt pex <layout> <testbench>... --deck sky130|gf180mcu|sg13g2 [-o|--output <netlist.spice>] [--top <cell>]... [--pdk <variant>] [--pdk-root <root>] [--outdir <dir>] [--backend <backend>] [--max-units-per-job <n>] [--max-concurrent-jobs <n>] [--hosts <n>] [--resume] [--wait-for-capacity <seconds>] [--submit-only | --attach <pex-submit.json>] [--envelope-out <envelope.json>] [--deck-option <key>=<value>]... [--pins <a,b,...>] [--rename-declared-pins] [--tie-declared-pins] [--top-cell-pins] [--def-pins <routed.def>] [--pin-source-cells <cell>[,<cell>...]] [--label-layer <role>=<layer>/<datatype>]... [--device-model <class>=<subckt>]... [--tie-net <extracted-net>=<schematic-net>]... [--critical-net <net>]... [--critical-net-pattern <glob>]... [--critical-net-all] [--critical-net-exclude <glob>]... [--distributed-rc] [--resistance-graph [--resistance-graph-r-cut <ohms>] [--resistance-network] [--resistance-graph-max-terminals <n>] [--resistance-graph-max-cells <n>] [--resistance-graph-max-nodes <n>] [--resistance-graph-max-edges <n>]] [--parasitic-variant <variant>]... [--substrate-tie-ohms <ohms>] [--parasitics-file <coeff.json>] [--mom-rlc-net <net>] [--mom-rlc-resistance-ohm <r>] [--mom-rlc-capacitance-ff <c>] [--mom-rlc-inductance-nh <l>] [--bind-pins-by-name] [--flatten-schematic] [--device-equivalence <model>:<expr>]... [--device-only-leg] [--extract-only] [--dry-run] [--format text|json]
+klt pex <layout> <testbench>... --deck sky130|gf180mcu|sg13g2 [-o|--output <netlist.spice>] [--top <cell>]... [--pdk <variant>] [--pdk-root <root>] [--outdir <dir>] [--backend <backend>] [--max-units-per-job <n>] [--max-concurrent-jobs <n>] [--hosts <n>] [--resume] [--wait-for-capacity <seconds>] [--submit-only | --attach <pex-submit.json>] [--envelope-out <envelope.json>] [--deck-option <key>=<value>]... [--pins <a,b,...>] [--rename-declared-pins] [--tie-declared-pins] [--top-cell-pins] [--def-pins <routed.def>] [--pin-source-cells <cell>[,<cell>...]] [--label-layer <role>=<layer>/<datatype>]... [--device-model <class>=<subckt>]... [--tie-net <extracted-net>=<schematic-net>]... [--critical-net <net>]... [--critical-net-pattern <glob>]... [--critical-net-all] [--critical-net-exclude <glob>]... [--distributed-rc] [--resistance-graph [--resistance-graph-r-cut <ohms>] [--resistance-network] [--resistance-graph-max-terminals <n>] [--resistance-graph-max-cells <n>] [--resistance-graph-max-nodes <n>] [--resistance-graph-max-edges <n>] [--resistance-graph-max-net-seconds <s>]] [--parasitic-variant <variant>]... [--substrate-tie-ohms <ohms>] [--parasitics-file <coeff.json>] [--mom-rlc-net <net>] [--mom-rlc-resistance-ohm <r>] [--mom-rlc-capacitance-ff <c>] [--mom-rlc-inductance-nh <l>] [--bind-pins-by-name] [--flatten-schematic] [--device-equivalence <model>:<expr>]... [--device-only-leg] [--extract-only] [--dry-run] [--format text|json]
 klt pex --check <report.json> [--format text|json]
 klt pex <layout> --deck <deck> --measure-command <command> --reference-netlist <schematic.spice> [--measure-timeout-s <seconds>] [<every flag above>]
 klt pex <layout> --deck <deck> --extract-only [--reference-netlist <schematic.spice>] [<every flag above>]
@@ -235,7 +235,12 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   made absolute). `klt pex --attach pex-submit.json` with no layout, `--deck`
   or testbenches rebuilds the run from it, from any working directory. Any
   positional or `--deck` given alongside `--attach` keeps the original
-  behaviour (inputs re-given, hashes verified). A manifest written before
+  behaviour (inputs re-given, hashes verified). A `--top` typed on a bare
+  `--attach` must be the recorded list, in the same order, or the attach is
+  refused with `resume_fingerprint_mismatch` and no leg is collected
+  ([#11583](https://github.com/2AMLogic/klayout-tools/issues/11583)); when the
+  submit recorded no `--top`, the typed one is judged by the netlist hash.
+  A manifest written before
   schema 2 has no `request`: a bare `--attach` of it fails with
   `pex_manifest_no_request`. Without `--attach`, layout and `--deck` stay
   required (exit `2`). Per-invocation plumbing is **not** part of `request`
@@ -513,7 +518,8 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
 - `--resistance-graph` / `--resistance-graph-r-cut OHM` /
   `--resistance-graph-max-{terminals,cells,nodes,edges} N` — passed through to
   `klt extract --resistance-graph` / `--resistance-graph-r-cut` (issue #4037)
-  and its four `--resistance-graph-max-*` build caps (issue #6964), with the
+  and its four size caps (issue #6964; for the time budget see
+  `--resistance-graph-max-net-seconds` below), with the
   same validation errors (r-cut requires the graph flag; r-cut must be finite
   and `>= 0`, `0` = ideal via; a cap is a positive integer and requires the
   graph flag), surfaced as `PexError` (`--dry-run` checks them too). Unlike `klt
@@ -535,6 +541,13 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   current-carrying terminals. The echoed `terminals` and
   `pair_resistance_ohm` give the graph resistance between named terminals
   (#5894), including individual pairs on nets with three or more terminals.
+  Each echoed entry also carries `terminal_details[]` (where every terminal
+  sits: a drawn resistor's `resistor_body_edge` or `resistor_contacted_end`),
+  the `pair_sheet_resistance_ohm` / `pair_cut_resistance_ohm` parts of every
+  pair and `selected_resistance_split_ohm` (issue #11573; see
+  [`extract.md`](extract.md)'s "Drawn-resistor terminal convention"), and the
+  echo gains `resistor_terminal` `{default, card_end_term}` when some
+  resistor terminal sits at a contacted end.
   Combining the graph with `--distributed-rc` raises `PexError` because the
   ladder uses the legacy scalar. Off by default -- the netlist and JSON
   report are byte-identical
@@ -689,6 +702,24 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   records all four effective values;
   with none given that member is absent and the report is byte-identical to a
   run without the flags.
+- `--resistance-graph-max-net-seconds SECONDS` (no default) — a wall-time
+  budget for each net's graph build and solve, passed through to `klt extract`
+  (issue #11175). With `--resistance-network` it also covers the reduction and
+  verification of the net's network. A net that runs out keeps the legacy R and reports
+  `fallback_reason: graph_time_budget_exceeded`; the other nets are still
+  solved. **Which nets run out can vary between hosts.** The value is echoed as
+  `extraction.resistance_graph.caps.max_net_seconds`, only when given. See
+  [`extract.md`](extract.md)'s "Bounding run time per net" paragraph.
+  A `--submit-only` manifest records which nets ran out, as
+  `graph_time_budget_skips` (`[top cell, cluster id]` pairs). `--attach` and a
+  re-run of the same submit repeat those choices without reading the clock, so
+  a faster or slower host extracts the netlist the jobs were submitted for. An
+  `--attach` that fails before the manifest is verified puts the netlists
+  already on disk back.
+  With `--resistance-graph`, and only when stderr is not a TTY, a long
+  extraction also prints `klt extract`'s heartbeat, prefixed `klt pex:` and
+  naming the net the graph is on. A short run, and any run without the graph
+  flag, prints nothing new.
 - `--distributed-rc` — passed through to `klt extract --distributed-rc`
   (issue #977, Epic #709 Phase 2b); requires `--critical-net`. Replaces the
   single-lumped-star R/C model with a distributed, multi-segment ladder for
@@ -1373,6 +1404,15 @@ the combined file is written **only once every extraction has succeeded** —
 so a failed extraction names the top that failed and leaves `-o` untouched,
 never half-written.
 
+The same text is also written to `<outdir>/extracted-dut.combined.spice`, and that
+copy is what the run itself reads, hashes and simulates
+([#11583](https://github.com/2AMLogic/klayout-tools/issues/11583)). The run
+holds a lock on its `--outdir`, not on `-o`: runs with different `--outdir`s
+and no `-o` all publish to the same `<layout>.spice`, which then holds the
+netlist of whichever wrote last. The report's `netlist` names `-o` and
+`extraction.netlist_sha256` identifies the bytes this run simulated; the
+pin and DUT mismatch blocks name the copy.
+
 The combined file is the per-top files concatenated in `--top` order, with
 two edits:
 
@@ -1446,11 +1486,9 @@ extraction**:
 | `--mom-rlc-net` | Substitutes an R/L/C for one net of one extraction. |
 | `--measure-command` | A caller-supplied command measures one netlist per side. |
 | `--extract-only` | Reports an extraction with no schematic side, so the per-top `.SUBCKT` pre-flight this mode is built on has nothing to check against. |
-| `--submit-only` / `--attach` | The submit manifest records a single-valued top and would not round-trip a list. |
 | `--schematic-top` | Binds one schematic subcircuit name to one layout top. |
 | `--bind-pins-by-name` | Binds one schematic subcircuit's ports to one layout top. |
 | `--engine klayout-runset` | Each extraction can emit shared child circuit definitions. Concatenating those netlists can redefine a subcircuit. |
-| `--resume` | A sharded leg's resume fingerprint hashes the testbench body, not the extracted netlist its DUT `.include` names, so it cannot tell one `--top` list's shards from another's. |
 | `--digital-in-place` | Its boundary-path disclosure describes one extraction holding both blocks; between independently extracted tops nothing is modelled. Refused by the declaration itself (see ["A switching digital block beside the analog cell"](#a-switching-digital-block-beside-the-analog-cell---digital-in-place)), so without the `pex_multi_top_unsupported` code. |
 
 These are **refusals, not designs**: each flag is single-top by construction,
@@ -1458,6 +1496,35 @@ and inventing a per-top syntax for every one of them would make this mode's
 contract several times larger than the capability it adds. Support for any
 individual flag is additive later — file an issue if a real bench needs one.
 Every other flag passes through to every top unchanged.
+
+### Recovering a batch run
+
+`--hosts`/`--resume` and `--submit-only`/`--attach` apply to a multi-top run
+exactly as to a single-top one
+([#11583](https://github.com/2AMLogic/klayout-tools/issues/11583)): a sharded
+leg that lost shards is re-run with the same command plus `--resume`, which
+re-attaches to the recorded jobs and submits only the lost units; a
+`--submit-only` run's manifest is collected by `--attach`, bare or with the
+original arguments. Two things carry the `--top` list:
+
+- **The extracted leg's identity is the combined netlist.** A sharded leg's
+  resume fingerprint content-hashes every `.include`d file of its deck
+  ([#8395](https://github.com/2AMLogic/klayout-tools/issues/8395)), and the
+  extracted leg's DUT `.include` names the run's own copy of the combined
+  netlist, `<outdir>/extracted-dut.combined.spice` — so a retained
+  shard map or completion record written for one `--top` list is refused for
+  another's with `resume_fingerprint_mismatch` (nothing of the first list's
+  is reused; delete the map or drop `--resume`). Re-extracting the same
+  layout with the same `--top` list, in the same order, gives a
+  byte-identical combined netlist, so `--resume` and `--attach` accept their
+  own run. The schematic leg's inputs do not depend on the list, so its own
+  finished results are reused either way.
+- **The manifest records `top` as the list.** It lives in the schema-2
+  `request` block, so a bare `--attach` restores every top in order; the
+  manifest's `extracted_netlist_sha256` is the combined netlist's, so an
+  `--attach` whose `--top` list is not the submitted one is refused with
+  `resume_fingerprint_mismatch` like any other changed input. That holds for a
+  bare `--attach` with `--top` typed on it too.
 
 ## A switching digital block beside the analog cell (`--digital-in-place`)
 
@@ -1692,7 +1759,7 @@ quoting a model the leg did not write. Each entry is read off the
 | --- | --- |
 | `boundary_paths.inter_block_coupling` | `modelled` is `true` exactly when the leg carries the **whole** curated network — every curated parasitic island matched (`unmatched_curated_clusters` empty) and no coupling row dropped (`omitted_couplings` empty). Anything left out makes it `false`: an unmatched net carries no parasitics at all, so nothing couples to or from it. This block currently reports `lateral: false` even when the merged leg carries sidewall coupling. See `extraction.lateral_coupling` for the selected pass and the written netlist for its capacitors. `scope` describes the curated vertical-overlap coupling carried between matched nets, one capacitor between two nets' capacitor hubs per curated coupling row whose two labels each resolve to one matched net. |
 | `boundary_paths.inter_block_coupling.coverage` | `complete` agrees with `modelled`. `matched_nets` counts the correspondence's `matched[]` rows; `unmatched_runset_net_count` the runset nets it listed unmatched (a runset net with no curated counterpart — a body cluster, say — is counted here and is **not** by itself a loss: the curated leg modelled nothing for it); `unmatched_curated_island_count` the curated parasitic islands left unattached; `omitted_couplings[]` each dropped coupling row with its `curated_nets` and `reason` (`ambiguous_label`, `unmatched_endpoint`). |
-| `boundary_paths.shared_supply_ground` | `modelled: false`, `distributed_rc: false` (`--distributed-rc` is refused on this route). `scope`: one lumped series R per matched net, between the net's node and the hub holding its capacitors — every device terminal stays on the node, so no R separates one terminal from another — so on a supply or ground net the two blocks' taps sit on one node and share no impedance at all. |
+| `boundary_paths.shared_supply_ground` | `modelled: false`, `distributed_rc: false` (`--distributed-rc` is refused on this route). `scope`: per matched net, a star over the runset device terminals the terminal join mapped — each mapped terminal on its own leg node (`<net>__kltt<i>`) with one series `R` carrying the curated star's own per-terminal value back to the net, which is the hub — so on a supply or ground net each tap's leg `R` ends at the hub the testbench's ideal source holds, and the taps share no impedance. A terminal that could not be mapped unambiguously is never guessed: it stays on the hub with no leg and its share of `R` is left out; a net with no mappable terminal keeps one lumped `R` between the net's node and its capacitor hub, which no signal crosses. `extraction.net_correspondence.series_resistance[]` says which form each net got. |
 | `boundary_paths.substrate` | `modelled: false`. `scope`: one substrate return node carrying every matched net's ground capacitance — the runset's own substrate net where the correspondence matched it, otherwise a separate global node with the deck's DC tie to SPICE ground — with no substrate network between the blocks' taps. `dc_tie` is the writer's own `extraction.net_correspondence.substrate_return`, `{curated, runset, node, tie_resistance_ohm}`: the node the capacitors return to and the tie written on it. `null` when the leg wrote no ground capacitor and so no tie. |
 
 Partial coverage is disclosed, never graded: a merge that left islands or
@@ -2379,9 +2446,9 @@ network to disclose, so a `mixed-signal` block whose devices only the runset
 recognises can make the analog item-7 claim
 ([`design-evidence-tiers.md`](../design-evidence-tiers.md), T1 item 7). The
 block's `boundary_paths` describe the cards the merge actually wrote — the
-lumped R topology, the one substrate return node and its tie, and how much of
-the curated network the correspondence carried — rather than quoting the
-curated engine's model; see
+star or lumped R topology, the one substrate return node and its tie, and how
+much of the curated network the correspondence carried — rather than quoting
+the curated engine's model; see
 ["On the merged runset leg"](#on-the-merged-runset-leg-issue-11089). A merged
 leg that attached no card at all is refused before any leg simulates, since
 there is then nothing to disclose.
@@ -2479,6 +2546,7 @@ the route existed; `schema_version` stays `2`):
 | `extraction.engine` | `"klayout-runset"`. |
 | `extraction.parasitics_carried` | `false` for a plain runset leg (no R/C cards). For a merged leg (`--deck`, issue #6606): `true` exactly when the net correspondence attached at least one parasitic card; `klt signoff` refuses a `false` for item 7 (`no_parasitics`). |
 | `extraction.net_correspondence` | Merged legs only. Each `matched[]` row gives the runset node and `runset_cluster_id`, plus the curated label and `cluster_id` (the curated parasitic row’s `net_id`). `unmatched_runset_nets` and `unmatched_curated_nets` list names. `unmatched_curated_clusters[]` identifies each unmatched parasitic island by `{curated, cluster_id}`. Split disagreements include `curated_cluster_ids` in the same order as `curated_nets`. Merge disagreements include the curated `cluster_id`. `incomplete_geometry[]` names each affected `runset_net` and the reason (`ambiguous_layer`, `unidentified_layer`, `no_interior_probe`, `unresolved_probe` or `coordinate_mismatch`). Layer-specific entries also give the runset database's `layer_index` and `candidate_roles`. These nets receive no parasitic cards. The block also gives `probe_count`, `deck` and `attached_card_count`. |
+| `extraction.net_correspondence.series_resistance` | Merged legs only ([#11528](https://github.com/2AMLogic/klayout-tools/issues/11528)). One row per matched net that the curated leg reports, in `matched[]` order: `{runset, runset_cluster_id, curated, cluster_id, resistance_ohm, topology, hub, written_resistance_ohm, unwritten_resistance_ohm, legs[], unmapped_terminals[]}`. `topology` is `"star"` when the net’s R was written over its runset device terminals, `"shielding"` when nothing mapped and the net kept one lumped R between its node and its capacitor hub (no signal crosses it), `"none"` when the curated net carries no series R. `hub` is the node the ground capacitor (and any coupling capacitor) hangs on — the net itself under `"star"`, `<net>__kltph` under `"shielding"`. `legs[]` is one `{device, terminal, node, resistance_ohm, curated_device, curated_terminal}` per mapped terminal: the runset `devices[]` name and terminal key, the leg node it was moved to (`<net>__kltt<i>`, `i` its index in the curated net’s `terminals[]`), and the curated star’s own per-terminal value, written as `R<net>_plt<i>`. `written_resistance_ohm` is the R the netlist carries for the net and `unwritten_resistance_ohm` the curated star’s leg R left out. `unmapped_terminals[]` lists, with its net, device and reason, every terminal that stayed on the hub: `{"side": "runset", device, terminal, reason, candidates[]}` for a runset device terminal (`no_curated_terminal`: the curated star gives the net no terminal of that name; `no_resistance`: every same-named curated terminal carries no leg resistance (a `drop-r`-style variant, which this route refuses, is the only way the curated star makes one); `device_mismatch`: the runset device disagrees with every same-named curated terminal on a matched net, or declares a different terminal set; `ambiguous_device`: more than one pairing fits, so none is taken; `card_mismatch`: the device’s `X` card does not carry the nodes the report names, so it was left as written; `child_circuit_pin`: an `X` instance of another circuit, whose terminal sits inside a child circuit the join does not enter), and `{"side": "curated", device, terminal, resistance_ohm, reason, candidates[]}` for a curated star leg with no runset terminal (`no_runset_terminal`, `device_mismatch`, `ambiguous_device`). `candidates[]` names the other side’s same-named terminals. An unmapped terminal is never guessed: it stays connected on the hub, and its share of R is simply not written. |
 | `extraction.params_not_carried` | `{class: [PARAM, …]}` — the measured parameters the `X` cards do **not** carry, per device class, copied from `klt extract`'s own `params_not_carried`. `{}` once every parameter is declared with `--device-param`. |
 | `extraction.device_counts` | `{class: count}` — what the runset recognised, so a reader sees a family is present (or absent) without the extract JSON. Counted over the **instantiated hierarchy**, not the selected circuit alone: a hierarchical runset's top often holds no device itself (its devices sit in called cells), and the selected circuit's own count would read `{}` for a design full of them. Equal to `klt extract`'s `device_counts` for a flat runset, and to its `instantiated_device_counts` always. |
 | `extraction.device_count` | The total of `extraction.device_counts` — under this engine it replaces the echo of `klt extract`'s selected-circuit `device_count`, so the two never disagree. |
@@ -2488,7 +2556,10 @@ the route existed; `schema_version` stays `2`):
 
 `extraction.deck` is `null` and `extraction.model` is `null` on a plain
 runset leg (no curated deck ran); on a merged leg `extraction.deck` is the
-curated deck's name and `extraction.model` identifies the curated model.
+curated deck's name and `extraction.model` is the curated model with its
+`resistance` entry replaced by the merged leg's own statement of what it
+wrote (the star over mapped terminals, the fallback form, and that contact
+and via resistance is not included; [#11528](https://github.com/2AMLogic/klayout-tools/issues/11528)).
 `extraction.parasitic_integrity` is `null` because the merged network has no
 integrity assessment. `provenance.runset` carries the
 runset's `deck_file`, `content_hash` and `klayout_application_version`
@@ -2508,10 +2579,23 @@ coefficient file's own block when `--parasitics-file` stood in for `--deck`
 `extraction.coefficient_file` names that file when one was given. A plain runset leg and a default-engine report
 carry no `curated_deck` key. The merged leg's own netlist header names the
 deck and the match counts, and its written cards are the curated lumped model
-(one series `R` per matched net, a ground `C`, matched coupling, the substrate
-DC tie) — see
-[`../design/runset-pex-net-correspondence.md`](../design/runset-pex-net-correspondence.md)
-for why it is coarser than the curated engine's own star.
+carried onto the runset devices ([#11528](https://github.com/2AMLogic/klayout-tools/issues/11528)):
+per matched net, a star over the device terminals the terminal join mapped
+(one series `R` per mapped terminal, carrying the curated star's own
+per-terminal value, from the terminal's leg node `<net>__kltt<i>` back to the
+net, which is the hub), a ground `C` on the hub, matched coupling between
+hubs, and the substrate DC tie; a net no terminal of which could be mapped
+keeps one lumped series `R` between the net's node and a `<net>__kltph` hub
+that no signal crosses. The join is by evidence — same terminal name, same
+device terminal set, and agreement on every terminal whose net the
+correspondence matched — and never by name or order, so a terminal that
+cannot be placed unambiguously stays on the hub and is listed with its reason
+(`extraction.net_correspondence.series_resistance[]`). Contact and via (cut)
+resistance is not included: the legs come from the sheet resistance of the
+net's conductor fragments only, and `extraction.model.resistance` says so in
+this leg's own words rather than the curated star's (`cut_landings[]` is a
+`klt extract` field this route does not emit). See
+[`../design/runset-pex-net-correspondence.md`](../design/runset-pex-net-correspondence.md).
 The merged extraction publishes the SPICE file after both extractions and the
 merge succeed. A coordinate mismatch with the source geometry withholds all
 matches. A metal fragment without an interior grid point also withholds all

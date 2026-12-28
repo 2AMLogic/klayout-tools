@@ -33,12 +33,13 @@ from . import (
     sim_outdir,
 )
 from .output_lock import hold_output_dir
+from .sim_batch_refusal import BatchLaunchUnknown, unfinished_shard_cause
 from .sim_decks_jobs import REPORT_OUT_COLLISION_CODE as REPORT_OUT_COLLISION_CODE
 from .sim_errors import SimError
 
 #: ``error.code`` of a submit whose effective concurrency cap is below its
 #: shard count.
-CONCURRENCY_CAP_CODE = "submit_only_concurrency_cap"
+CONCURRENCY_CAP_CODE = sim_batch_shards.SUBMIT_ONLY_CONCURRENCY_CAP_CODE
 #: ``error.code`` of an output directory that already holds a shard map.
 SHARD_MAP_EXISTS_CODE = "batch_shard_manifest_exists"
 #: ``error.code`` of a shard map that could not be written.
@@ -189,19 +190,10 @@ def _prepare(
 
 def _refuse_capped_concurrency(prepared: list[_Slice]) -> None:
     """A submit cannot honor ``batch.max_concurrent_jobs`` below the shard
-    count: the blocking run starts a queued slice as an earlier one is
-    *collected*, and a submit-only client collects nothing, so the queued
-    slices would never launch. The same preflight applies to a retry."""
-    cap = prepared[0].config.max_concurrent_jobs
-    if cap is not None and cap < len(prepared):
-        raise SimError(
-            f"--submit-only cannot submit a deck list split into {len(prepared)} "
-            f"batch jobs under batch.max_concurrent_jobs = {cap}: a submit-only "
-            "client launches every job before it exits, so it cannot start the "
-            f"other {len(prepared) - cap} later. Raise the cap to at least "
-            f"{len(prepared)}, unset it, or run without --submit-only",
-            code=CONCURRENCY_CAP_CODE,
-        )
+    count; the same preflight applies to a retry."""
+    sim_batch_shards.refuse_capped_submit(
+        len(prepared), prepared[0].config.max_concurrent_jobs, "a deck list"
+    )
 
 
 def _verify_location(
@@ -343,29 +335,32 @@ def _launch(
         errors = dict(zip(indices, results, strict=True))
     # All workers settled. Report every unfinished job in stable shard order.
     failures = []
-    first_error = None
+    causes = []
     for entry in manifest._merged_entries():
         error = errors.get(entry["index"])
         state = entry["state"]
         if state in ("launched", "collected") and error is None:
             continue
+        error = unfinished_shard_cause(error, state, entry["job_id"], manifest.path)
         reason = "launch outcome unknown" if state == "launching" else state
         failures.append(
             f"shard {entry['index']} (job {entry['job_id']}): {reason}"
             + (f" ({error})" if error else "")
         )
-        if first_error is None:
-            first_error = error
+        if error is not None:
+            causes.append(error)
     if failures:
+        # An unknown launch may still start, so it outranks a settled failure:
+        # callers branch on the code and need that job's id.
+        cause = min(causes, key=lambda e: not isinstance(e, BatchLaunchUnknown))
         raise SimError(
             "--submit-only: "
             + "\n".join(failures)
             + f"\nShard map '{manifest.path}' retained. Re-run the same --submit-only "
             "to retry eligible shards, or use --attach with --collect-partial.",
-            code=(first_error.code or "batch_error")
-            if first_error
-            else "batch_launch_unknown",
-        ) from first_error
+            code=cause.code or "batch_error",
+            carried=(manifest.path,),
+        ) from cause
 
 
 def _launch_shard(

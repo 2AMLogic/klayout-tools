@@ -39,6 +39,7 @@ class WorkerFleet(_FakeRunner):
         self.backend = backend
         self.worker_lock = threading.Lock()
         self.grades = {}
+        self.contracts = {}
         self.inits = {}
         self.interrupt_at = None
         self.real_engine = False
@@ -55,7 +56,12 @@ class WorkerFleet(_FakeRunner):
         if "cp" in argv:
             source, dest = argv[argv.index("cp") + 1 : argv.index("cp") + 3]
             if dest.startswith("s3:") and dest.endswith("/job.json"):
-                self.run_worker(job_id_of(dest), json.loads(Path(source).read_text()))
+                job = job_id_of(dest)
+                self.contracts[job] = Path(source).read_text()
+                self.run_worker(job, json.loads(self.contracts[job]))
+            if source.startswith("s3:") and source.endswith("/job.json"):
+                super().__call__(argv, timeout_s)
+                return fake_completed(self.contracts[job_id_of(source)])
             if source.startswith("s3:") and "/outputs/" in source:
                 shutil.copytree(
                     self.root / job_id_of(source) / "outputs", dest, dirs_exist_ok=True

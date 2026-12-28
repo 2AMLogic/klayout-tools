@@ -55,7 +55,7 @@ from .lef_blocks import Statement, lef_statements, top_level_blocks
 #: A ``PIN name ... END name`` block nested inside a ``MACRO`` body. Its own
 #: nested ``PORT ... END`` (bare, no name) is never mistaken for the pin's
 #: closing ``END name``: the match is non-greedy and anchored on that name.
-_PIN_RE = re.compile(
+PIN_RE = re.compile(
     r"^[ \t]*(?i:PIN)[ \t]+(\S+)[ \t]*\n(.*?)^[ \t]*(?i:END)[ \t]+\1[ \t]*$",
     re.MULTILINE | re.DOTALL,
 )
@@ -77,6 +77,14 @@ _DIRECTION_RE = Statement(r"DIRECTION\s+(\S+)\s*;")
 _SCALAR = r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)"
 _WIDTH_RE = Statement(rf"WIDTH\s+{_SCALAR}\s*;")
 _SPACING_RE = Statement(rf"SPACING\s+{_SCALAR}\s*;")
+#: The first row of a ``SPACINGTABLE PARALLELRUNLENGTH`` table, its width and
+#: first spacing captured: with no plain ``SPACING``, a zero width makes that
+#: spacing the layer's (issue #10970) -- sky130's and IHP sg13g2's routing
+#: layers state their rule only here.
+_SPACINGTABLE_ROW_RE = Statement(
+    rf"SPACINGTABLE\s+PARALLELRUNLENGTH\s+{_SCALAR}(?:\s+{_SCALAR})*"
+    rf"\s+WIDTH\s+(?P<width>{_SCALAR})\s+(?P<spacing>{_SCALAR})"
+)
 # PITCH/OFFSET take either one value (x == y) or two (x, then y) -- LEF 5.7
 # section 5.4 ("Routing Layer Rules").
 _PITCH_RE = Statement(r"PITCH\s+([0-9.eE+-]+)(?:\s+([0-9.eE+-]+))?\s*;")
@@ -109,7 +117,7 @@ _RESISTANCE_OHMS_RE = Statement(r"RESISTANCE\s+([0-9.eE+-]+)\s*;")
 _USE_RE = Statement(r"USE\s+(\S+)\s*;")
 
 #: Presence (not geometry) of a nested ``PORT`` block inside a ``PIN`` body --
-#: a bare-``END``-closed block (see :data:`_PIN_RE`'s own docstring note on
+#: a bare-``END``-closed block (see :data:`PIN_RE`'s own docstring note on
 #: why ``PORT``'s nameless ``END`` cannot be confused with the pin's own
 #: named closing ``END <name>``). Detecting *presence* only (not parsing
 #: ``RECT``/``POLYGON`` geometry -- this module's own "declarative header
@@ -127,9 +135,9 @@ _PORT_OPEN = r"(?:^|(?<=;))[ \t]*(?i:PORT)\b"
 #: A ``PORT ... END`` block nested inside a ``PIN`` body. ``PORT`` closes with
 #: a *bare* ``END`` (no name) and never nests another ``PORT``, so a
 #: non-greedy match up to the next bare ``END`` line is exact. Only ever
-#: applied to a ``PIN`` body already carved out by :data:`_PIN_RE`, so the
+#: applied to a ``PIN`` body already carved out by :data:`PIN_RE`, so the
 #: pin's own ``END <name>`` line is never in range.
-_PORT_BLOCK_RE = re.compile(
+PORT_BLOCK_RE = re.compile(
     _PORT_OPEN + r"\s(.*?)^[ \t]*(?i:END)[ \t]*$", re.MULTILINE | re.DOTALL
 )
 
@@ -138,7 +146,7 @@ _PORT_BLOCK_RE = re.compile(
 #: 0.4 ;``, ``POLYGON x y x y ... ;``), so a single sweep in source order is
 #: enough to associate each geometry statement with the ``LAYER`` currently
 #: in effect.
-_PORT_STATEMENT_RE = re.compile(r"([A-Za-z][A-Za-z0-9_]*)([^;]*);", re.DOTALL)
+PORT_STATEMENT_RE = re.compile(r"([A-Za-z][A-Za-z0-9_]*)([^;]*);", re.DOTALL)
 
 
 def lef_bus_pin(name: str) -> tuple[str, int] | None:
@@ -178,10 +186,25 @@ def _parse_site(name: str, body: str) -> dict[str, Any]:
     }
 
 
+def _spacing_um(rules: str) -> float | None:
+    """The layer's spacing: the plain ``SPACING <v> ;`` statement first, else
+    the first spacing of the zero-width row of a ``SPACINGTABLE
+    PARALLELRUNLENGTH`` table (issue #10970). ``None`` when the block
+    declares neither: a ``RANGE``/``ADJACENTCUTS``/``BY`` form, an
+    ``INFLUENCE`` or ``TWOWIDTHS`` table, or a table whose first row has a
+    nonzero width, is not read."""
+    match = _SPACING_RE.search(rules)
+    if match:
+        return float(match.group(1))
+    match = _SPACINGTABLE_ROW_RE.search(rules)
+    if match and float(match["width"]) == 0:
+        return float(match["spacing"])
+    return None
+
+
 def _parse_layer(name: str, body: str) -> dict[str, Any]:
     scalar_rules = _CURRENT_DENSITY_TABLE_RE.sub("", body)
     width_match = _WIDTH_RE.search(scalar_rules)
-    spacing_match = _SPACING_RE.search(scalar_rules)
     pitch_match = _PITCH_RE.search(body)
     offset_match = _OFFSET_RE.search(body)
     thickness_match = _THICKNESS_RE.search(body)
@@ -208,7 +231,7 @@ def _parse_layer(name: str, body: str) -> dict[str, Any]:
         "type": _keyword(_TYPE_RE.search(body)),
         "direction": _keyword(_DIRECTION_RE.search(body)),
         "width_um": _float(width_match.group(1)) if width_match else None,
-        "spacing_um": _float(spacing_match.group(1)) if spacing_match else None,
+        "spacing_um": _spacing_um(scalar_rules),
         "pitch_x_um": pitch_x,
         "pitch_y_um": pitch_y,
         "offset_x_um": offset_x,
@@ -266,7 +289,7 @@ def _parse_macro(name: str, body: str) -> dict[str, Any]:
     site_match = _SITE_REF_RE.search(body)
 
     pins = [
-        _parse_pin(pin_name, pin_body) for pin_name, pin_body in _PIN_RE.findall(body)
+        _parse_pin(pin_name, pin_body) for pin_name, pin_body in PIN_RE.findall(body)
     ]
     pins.sort(key=lambda pin: pin["name"])
 
@@ -360,7 +383,7 @@ def parse_lef_header(text: str, *, sort_layers: bool = True) -> dict[str, Any]:
 def _port_boxes(body: str) -> Iterator[dict[str, Any] | None]:
     """Yield one box per PORT shape, or None for an unclassified shape."""
     layer: str | None = None
-    for keyword, raw_args in _PORT_STATEMENT_RE.findall(body):
+    for keyword, raw_args in PORT_STATEMENT_RE.findall(body):
         key = keyword.upper()
         args = raw_args.split()
         if key == "LAYER":
@@ -392,7 +415,7 @@ def _shape_bbox(key: str, args: list[str]) -> list[float] | None:
 
 
 def _pin_boxes(pin_body: str, require_complete: bool) -> list[dict[str, Any]]:
-    port_bodies = _PORT_BLOCK_RE.findall(pin_body)
+    port_bodies = PORT_BLOCK_RE.findall(pin_body)
     if require_complete:
         # Count possible openings independently of the supported block layout.
         # For example, consecutive ports may share a line as `END PORT`.
@@ -441,7 +464,7 @@ def parse_lef_macro_pin_ports(
             continue
         macros[name] = {
             pin_name: _pin_boxes(pin_body, require_complete)
-            for pin_name, pin_body in _PIN_RE.findall(body)
+            for pin_name, pin_body in PIN_RE.findall(body)
         }
     return macros
 

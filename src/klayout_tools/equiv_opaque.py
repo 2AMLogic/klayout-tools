@@ -13,6 +13,7 @@ import hashlib
 import os
 import re
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -68,6 +69,7 @@ _INSTANCE_NAME_RE = re.compile(
 _CUT_ENGINE = "yosys-sequential"
 _PLAN_NAME = "equiv_opaque_cut"
 _PROBE_NAME = "equiv_opaque_cut_probe"
+_STORED = "equiv_opaque_cut_stored"
 
 
 def opaque_cell_diagnostic(
@@ -122,7 +124,7 @@ def stage1_failure_report(
         raise EquivError(
             yosys_error_message(stage1.stdout, stage1.stderr, stage1.returncode)
         )
-    return report_ctx.build(
+    return replace(report_ctx, stage1_completed=False).build(
         status="inconclusive",
         elapsed_s=elapsed_s,
         counterexample=None,
@@ -138,13 +140,14 @@ def stage1_failure_report(
 
 class CutPlan(dict[str, Any]):
     """One side's ``opaque_cut`` report echo (the mapping itself), carrying
-    the validated design the proof consumes and its digest (attributes, so
-    that neither enters the report)."""
+    the validated design the proof consumes, its digest and the same design
+    before ``opt -noff`` (attributes, so that none enters the report)."""
 
-    def __init__(self, echo: dict[str, Any], design: str, sha256: str) -> None:
+    def __init__(
+        self, echo: dict[str, Any], design: str, sha256: str, stored: str | None = None
+    ) -> None:
         super().__init__(echo)
-        self.design = design
-        self.sha256 = sha256
+        self.design, self.sha256, self.stored = design, sha256, stored
 
 
 def opaque_cut_checks(
@@ -190,16 +193,10 @@ def plan_opaque_cut(
     timeout_s: float,
     yosys_binary: str,
 ) -> tuple[float, PlanningInputs | None]:
-    """Validate ``request.opaque_cut`` against both elaborated sides and arm
-    the cut, before any proof is constructed (issue #10869).
-
-    Read the selected cell from each flattened design before memory mapping or
-    cleanup. Derive a parameterized macro separately to check its effective
-    interface. Evert exactly that cell in each validated snapshot, then check
-    the exported proof ports after optimization. Every proof stage consumes
-    the resulting RTLIL, named by content and fingerprinted for resume.
-    Other planning files stay private to this call. Return the time charged
-    to the Yosys planning budget and the input revision it validated.
+    """Validate the flattened instance and its effective interface on both sides.
+    Publish the cut RTLIL before and after optimization so a duplicate proof
+    can inspect the stored registers. Return the planning time and validated
+    input revision. Other planning artifacts stay private to this call.
     """
     if "opaque_cut" not in request_doc:
         return 0.0, None
@@ -252,10 +249,11 @@ def _plan_in(
         label: os.path.join(work_dir, f"{_PLAN_NAME}_{label}_original.json")
         for label in sides
     }
-    revision = PlanningInputs(sides, work_dir)
+    revision = PlanningInputs(sides, work_dir, output_dir)
+    captured = {"gold": revision.inputs.gold, "gate": revision.inputs.gate}
     logs: dict[str, list[Path]] = {}
     lines: list[str] = []
-    for label, side in sides.items():
+    for label, side in captured.items():
         reads, logs[label] = capture_declarations(
             _side_read_lines(side), work_dir, label
         )
@@ -282,7 +280,7 @@ def _plan_in(
             lines, _PLAN_NAME, work_dir, timeout_s - elapsed, yosys_binary
         )
         revision.verify(_PLAN_NAME)
-    for label, side in sides.items():
+    for label, side in captured.items():
         refuse_two_state(_side_read_lines(side), logs[label], label)
     if port_map:
         _check_port_map(port_map, originals, sides)
@@ -295,7 +293,7 @@ def _plan_in(
     if probed:
         elapsed += _run_probe(
             {
-                label: probe_reads(_side_read_lines(sides[label]), logs[label])
+                label: probe_reads(_side_read_lines(captured[label]), logs[label])
                 for label in probed
             },
             {label: interfaces[label] for label in probed},
@@ -323,6 +321,7 @@ def _plan_in(
             "select -clear",
             "memory_map",
             "opt_clean",
+            f"write_rtlil {_dump_paths(work_dir, _STORED, label)[1]}",
             "opt -noff",
             *_dump_lines(_dump_paths(work_dir, OPAQUE_CUT_READY, label)),
             "design -reset",
@@ -330,11 +329,13 @@ def _plan_in(
     elapsed += _run_plan(
         lines, OPAQUE_CUT_READY, work_dir, timeout_s - elapsed, yosys_binary
     )
-    ready: dict[str, tuple[str, str]] = {}
+    ready: dict[str, tuple[str, str, str]] = {}
     for label, side in sides.items():
         ready_json, ready_il = _dump_paths(work_dir, OPAQUE_CUT_READY, label)
         verify_cut_ports(ready_json, side["top"], instance, label, interfaces[label])
-        ready[label] = _publish_design(ready_il, output_dir, label)
+        stored_il = _dump_paths(work_dir, _STORED, label)[1]
+        stored = _publish_design(stored_il, output_dir, f"{label}_stored")[0]
+        ready[label] = (*_publish_design(ready_il, output_dir, label), stored)
     plan = {
         "instance": instance,
         "module": interfaces["gold"].module,
@@ -345,7 +346,8 @@ def _plan_in(
         "assumes_same_macro": True,
     }
     for label, side in sides.items():
-        side["opaque_cut"] = CutPlan(copy.deepcopy(plan), *ready[label])
+        cut = CutPlan(copy.deepcopy(plan), *ready[label])
+        side["opaque_cut"] = captured[label]["opaque_cut"] = cut
     return elapsed, revision
 
 
@@ -353,13 +355,15 @@ def _plan_in(
 #: (``$xor$/work/gate.v:6$2``). The trailing ``:line$`` keeps a string
 #: constant that merely looks like a path out of it.
 _RTLIL_DIR_RE = re.compile(r'(?<=\$)/(?:[^\s/$"]*/)*(?=[^\s/$"]*:\d+\$)')
+# Flatten preserves the original module and cell locations on $scopeinfo cells.
+_RTLIL_LOCATION_RE = re.compile(r"\s*attribute \\(?:src|module_src|cell_src) ")
 
 
 def _publish_design(path: str, output_dir: str, label: str) -> tuple[str, str]:
     """Move a validated design to a name taken from its content, so the proof
     stages and the resume fingerprint refer to exactly this one.
 
-    The digest ignores ``src`` attributes and source directories: the same
+    The digest ignores source-location attributes and source directories: the same
     request checked out elsewhere must still resume.
     """
     try:
@@ -368,7 +372,7 @@ def _publish_design(path: str, output_dir: str, label: str) -> tuple[str, str]:
         text = "\n".join(
             _RTLIL_DIR_RE.sub("", line)
             for line in lines
-            if not line.lstrip().startswith("attribute \\src ")
+            if not _RTLIL_LOCATION_RE.match(line)
         )
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
         published = os.path.join(

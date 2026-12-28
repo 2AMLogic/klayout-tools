@@ -6,7 +6,8 @@ findings and returns the message lines to append to ``warnings[]``.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections import Counter
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 
@@ -382,25 +383,20 @@ def _collapsed_abstract_pin_warning(
 def isolated_substrate_global_warning(
     top_circuit: Any,
     deck: Any,
-    substrate_pins_by_cell: Mapping[str, set[str]],
-    report: Sequence[Mapping[str, Any]],
+    bindings: Collection[tuple[str, int, str]],
 ) -> list[str]:
-    """Aggregate warning for a bound substrate-layer LEF pin whose net carries
+    """Aggregate warning for a bound substrate-role LEF pin whose net carries
     no other connection (issue #5632).
 
-    ``substrate_pins_by_cell`` is ``{<cell type>: <substrate-layer LEF pin
-    names>}`` -- every ``--abstract-cells`` matched cell type's
-    substrate-role pins (:func:`~klayout_tools.extract_abstract.
-    _substrate_pin_names`), merged into labels or resolved from the LEF
-    alone, which ``_wire_abstract_cells`` binds to the
-    deck's synthesized substrate global
-    (:func:`~klayout_tools.extract_abstract._substrate_net`) without probing
-    (issues #4571, #10972). ``report`` is that function's own
-    ``abstracted_cells[]`` accumulator, naming each cell type's instance
-    count. The binding is deterministic per pin name -- every instance of one
-    cell type binds its substrate pins the same way -- so the binding count is
-    reconstructed from these two inputs rather than accumulated per instance,
-    which is what keeps the wiring loop branch-free.
+    ``bindings`` holds one ``(cell type, instance index, pin name)`` per pin
+    ``_wire_abstract_cells`` bound to the deck's synthesized substrate global
+    (:func:`~klayout_tools.extract_abstract._substrate_net`) without probing:
+    every instance's whole-substrate LEF pins and, decided per instance, a
+    mixed pin whose routing box reached nothing routed
+    (:meth:`~klayout_tools.extract_abstract_substrate.SubstratePins.binds`,
+    issues #4571, #10972, #11003) -- one cell type can have both wired and
+    unwired instances, so the caller records as it binds rather than
+    reconstructing a count from pin names.
 
     Nothing downstream of the binding checks what else, if anything, is on
     that net: when the well/substrate tap cell is itself abstracted (its
@@ -412,7 +408,7 @@ def isolated_substrate_global_warning(
     extract-side cause.
 
     Fires only when the substrate net carries *no* connection other than
-    those merged pins -- no device terminal (a non-abstracted device body),
+    those bound pins -- no device terminal (a non-abstracted device body),
     no top-level pin, and no other subcircuit pin (a probe-resolved signal
     or a drawn tie). Runs at the end of ``_wire_abstract_cells``, after
     every matched instance has been wired, so the counts are final for this
@@ -423,31 +419,25 @@ def isolated_substrate_global_warning(
     is the diagnostic whose absence made the regression look like the #3749
     fix's fault, not a defect the extractor can resolve on its own.
     """
-    bindings_per_cell = {
-        cell: pins for cell, pins in substrate_pins_by_cell.items() if pins
-    }
-    if not bindings_per_cell:
+    if not bindings:
         return []
     net = top_circuit.net_by_name(deck.substrate_net)
     if net is None:
         return []
-    instance_counts = {entry["cell"]: entry["instance_count"] for entry in report}
-    total_bindings = sum(
-        len(pins) * instance_counts[cell] for cell, pins in bindings_per_cell.items()
-    )
-    total_instances = sum(instance_counts[cell] for cell in bindings_per_cell)
-    other_subcircuit_pins = sum(1 for _ in net.each_subcircuit_pin()) - total_bindings
+    instances = Counter(cell for cell, _index, _pin in bindings)
+    other_subcircuit_pins = sum(1 for _ in net.each_subcircuit_pin()) - len(bindings)
     if (
         other_subcircuit_pins > 0
-        or sum(1 for _ in net.each_terminal())
-        or sum(1 for _ in net.each_pin())
+        or any(True for _ in net.each_terminal())
+        or any(True for _ in net.each_pin())
     ):
         return []
-    cells = sorted(bindings_per_cell)
+    cells = sorted(instances)
+    total_instances = sum(instances.values())
     cell_word = "cell type" if len(cells) == 1 else "cell types"
     instance_word = "instance" if total_instances == 1 else "instances"
     return [
-        f"--abstract-cells bound {total_bindings} substrate-role pin(s) "
+        f"--abstract-cells bound {len(bindings)} substrate-role pin(s) "
         f"({total_instances} {instance_word} across {len(cells)} {cell_word}: "
         f"{', '.join(cells)}) onto the deck's synthesized substrate global "
         f"'{deck.substrate_net}', and that net carries no other connection "

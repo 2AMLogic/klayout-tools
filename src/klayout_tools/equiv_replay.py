@@ -6,7 +6,9 @@ agreement bookkeeping, and the replay-backend binary resolution. See
 :mod:`klayout_tools.equiv`'s docstring, "Replay backend", for the contract.
 Shared by the combinational path (``equiv.py``) and the ``"yosys-sequential"``
 engine (``equiv_sequential.py``); split out of ``equiv.py`` (#4032) with
-behaviour and JSON output unchanged.
+behaviour and JSON output unchanged. The generated Verilog itself -- the
+combinational testbench and the identifier helper both testbenches share --
+lives in :mod:`klayout_tools.equiv_replay_testbench` (#11562).
 """
 
 from __future__ import annotations
@@ -41,6 +43,7 @@ from .equiv_replay_backends import (  # noqa: F401  (re-exported)
     run_replay_backend,
     sim_backend_version,
 )
+from .equiv_replay_testbench import build_testbench
 
 _SIM_DISPLAY_RE = re.compile(r"^EQUIV_SIM (gold|gate) (\S+) ([01xz]+)$")
 
@@ -449,50 +452,3 @@ def confirm_counterexample(
             set(counterexample["diverging_outputs"])
             | set(counterexample["simulation"]["diverging_outputs"])
         )
-
-
-def build_testbench(counterexample: dict[str, Any]) -> str:
-    """Generate a minimal Verilog testbench that drives ``gold``/``gate``
-    (as written by ``write_verilog`` to ``netlist_path``) with the exact
-    concrete counterexample input vector and ``$display``s both modules'
-    output vectors, so :func:`confirm_counterexample` can compare them
-    independently of the SAT solver's own report.
-    """
-    inputs = counterexample["inputs"]
-    outputs = sorted(
-        set(counterexample["gold_outputs"]) | set(counterexample["gate_outputs"])
-    )
-
-    lines = ["module equiv_tb;"]
-    for name, entry in inputs.items():
-        width = entry["width"]
-        if width == 1:
-            lines.append(f"  wire {name} = 1'b{entry['bin']};")
-        else:
-            lines.append(f"  wire [{width - 1}:0] {name} = {width}'b{entry['bin']};")
-
-    for name in outputs:
-        width = counterexample["gold_outputs"].get(
-            name, counterexample["gate_outputs"].get(name)
-        )["width"]
-        if width == 1:
-            lines.append(f"  wire gold_{name}, gate_{name};")
-        else:
-            lines.append(f"  wire [{width - 1}:0] gold_{name}, gate_{name};")
-
-    def _ports(prefix: str) -> str:
-        conns = [f".{name}({name})" for name in inputs]
-        conns += [f".{name}({prefix}_{name})" for name in outputs]
-        return ", ".join(conns)
-
-    lines.append(f"  gold u_gold ({_ports('gold')});")
-    lines.append(f"  gate u_gate ({_ports('gate')});")
-    lines.append("  initial begin")
-    lines.append("    #1;")
-    for name in outputs:
-        lines.append(f'    $display("EQUIV_SIM gold {name} %b", gold_{name});')
-        lines.append(f'    $display("EQUIV_SIM gate {name} %b", gate_{name});')
-    lines.append("    $finish;")
-    lines.append("  end")
-    lines.append("endmodule")
-    return "\n".join(lines) + "\n"

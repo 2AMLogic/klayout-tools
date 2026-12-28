@@ -21,6 +21,8 @@ from pathlib import Path
 
 import pytest
 
+from helpers.batch_aws_shim import SCRIPT as _AWS
+from helpers.batch_status_fakes import NO_INSTANCES
 from klayout_tools import sim_batch_launch_process as launch_process
 from klayout_tools import sim_batch_launch_supervisor as supervisor
 from klayout_tools.sim_batch_observer import launch_phase
@@ -33,6 +35,7 @@ WAIT_S = 30.0
 GRACE_S = 2.0
 
 _LAUNCHER = """#!/usr/bin/env bash
+if [ "$1" = status ]; then cat "$FAKE_DIR/inventory.json"; exit; fi
 job=""
 while [ $# -gt 0 ]; do [ "$1" = --job ] && job="$2"; shift; done
 echo "$job" >> "$FAKE_DIR/launches"
@@ -56,13 +59,6 @@ echo $$ $! > "$FAKE_DIR/tmp.$$" && mv "$FAKE_DIR/tmp.$$" "$FAKE_DIR/pids.$job"
 wait
 """
 
-_AWS = """#!/usr/bin/env bash
-case "$*" in
-    *status.json*) echo "NoSuchKey" >&2; exit 1 ;;
-esac
-exit 0
-"""
-
 _CLIENT = """
 import sys, threading
 from klayout_tools import sim_batch, sim_batch_launch_process
@@ -81,6 +77,7 @@ class _Fleet:
         (root / "bin").mkdir()
         self.script = self._executable(root / "batch-fleet-provision.sh", _LAUNCHER)
         self._executable(root / "bin" / "aws", _AWS)
+        (root / "inventory.json").write_text(NO_INSTANCES)
 
     @staticmethod
     def _executable(path: Path, text: str) -> str:

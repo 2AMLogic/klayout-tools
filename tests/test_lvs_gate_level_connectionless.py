@@ -192,16 +192,39 @@ def test_connectionless_leaf_declared_before_or_after_top(top_first):
 
 def test_convert_gate_level_verilog_expanded_connectionless_unknown_cell_needs_body():
     """The FinFET route shares the pin-order rule, so the pinless registration
-    gets past it and stops at its own missing-body error."""
+    gets past it and stops at its own missing-body error -- naming an
+    undeclared cell as such, with the explicit empty-body declaration that
+    resolves it (issue #11570), never the declared-cell wording."""
     with pytest.raises(
-        VerilogNetlistError, match="'test_cell' has a pin order but no transistor-level"
-    ):
+        VerilogNetlistError,
+        match=(
+            r"'test_cell' is instantiated only with empty connection lists and "
+            r"no pin-order source declares it.*'\.SUBCKT test_cell' / '\.ENDS "
+            r"test_cell' block in a 'reference\.pin_order_files' entry"
+        ),
+    ) as excinfo:
         convert_gate_level_verilog_expanded(
             _CONNECTIONLESS_VERILOG,
             pin_order_lookup=_lookup_without("test_cell"),
             cell_body_lookup=lambda cell: (
                 "M1 Y A VGND VGND nfet\n" if cell == "mylib__inv_1" else None
             ),
+        )
+    assert "has a pin order but" not in str(excinfo.value)
+
+
+def test_convert_gate_level_verilog_expanded_declared_cell_without_body_keeps_wording():
+    """A cell a source declares with pins but no body keeps the original
+    error: nothing is undeclared, so the physical-only recipe does not apply."""
+    verilog = _CONNECTIONLESS_VERILOG.replace("  test_cell test_instance();\n", "")
+    with pytest.raises(
+        VerilogNetlistError,
+        match="'mylib__inv_1' has a pin order but no transistor-level",
+    ):
+        convert_gate_level_verilog_expanded(
+            verilog,
+            pin_order_lookup=_lookup_without("test_cell"),
+            cell_body_lookup=lambda cell: None,
         )
 
 

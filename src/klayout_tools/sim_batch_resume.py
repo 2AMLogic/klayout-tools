@@ -1,13 +1,9 @@
-"""``--resume``'s harvest of a retained batch shard map (issue #5775), plus
-the batch-checkpoint recording helpers it shares with the dispatch path.
+"""Harvest retained batch shards before computing the ``--resume`` dispatch.
 
-A sharded batch run keeps ``<artifacts_dir>/batch-shards.json`` even without
-``--resume`` (issue #3896). On ``--resume`` this module harvests that map
-*before* the dispatch set is computed: every shard whose remote job is
-already terminal is collected through the plain attach machinery, the
-harvested corners are recorded into the live checkpoint, and the dispatch
-that follows covers only the genuinely outstanding units -- never a re-bill
-of work the map already accounted for.
+Even a run without ``--resume`` keeps ``<artifacts_dir>/batch-shards.json``
+(#3896). The harvest collects terminal jobs through the attach path and
+records their corners in the checkpoint (#5775). Dispatch then covers only
+the outstanding units.
 """
 
 from __future__ import annotations
@@ -20,10 +16,12 @@ from typing import Any
 
 from . import sim_batch, sim_batch_resume_status, sim_batch_reuse, sim_batch_shard_map
 from ._broken_pipe import print_diagnostic
+from .sim_batch_corner_recovery import SUBMISSION_FIELD
 from .sim_batch_job_lookup import JOB_UNKNOWN_CODES
 from .sim_batch_launch_fields import set_shared_selection
 from .sim_batch_launch_seen import (
     _AT_WORK_STATES,
+    JobStillAtWork,
     _probe_state,
     publish_shard_map,
 )
@@ -42,6 +40,7 @@ from .sim_batch_resume_status import (
     terminal_resume_status,
 )
 from .sim_batch_shards import load_resume_shard_map, map_records_request
+from .sim_batch_submit_plan import verify_corner_location
 
 #: Diagnostic codes of a ``batch`` corner that never ran: a lost Spot shard,
 #: a job that failed or was stopped by the harness, or a poll that gave up
@@ -66,10 +65,31 @@ NEVER_RAN_CODES = UNRUN_BATCH_CODES | frozenset(
     {"budget_exceeded", "orphaned", "timeout_budget_unreachable"}
 )
 
+#: The never-ran codes a *worker* reports for a unit it skipped itself: the
+#: sweep's wall-clock budget ran out, its launcher exited, or the fail-fast
+#: probe aborted the grid. The client synthesizes the rest of
+#: ``NEVER_RAN_CODES`` (``UNRUN_BATCH_CODES``) for a shard that never returned.
+WORKER_SKIP_CODES = NEVER_RAN_CODES - UNRUN_BATCH_CODES
+
 
 def _is_unrun_batch_corner(corner: dict[str, Any]) -> bool:
     """True when a corner report is a synthesized batch one (never ran)."""
     return any(diag["code"] in UNRUN_BATCH_CODES for diag in corner["diagnostics"])
+
+
+def _split_unrun(corners: list[dict[str, Any]]) -> tuple[int, list[str]]:
+    """``(lost, worker_skips)`` over ``corners``: the count the batch backend
+    reported as unrun, and one code per corner the worker skipped itself
+    (issue #10998); a corner with several takes the first alphabetically."""
+    lost = 0
+    worker_skips: list[str] = []
+    for corner in corners:
+        codes = {diag["code"] for diag in corner["diagnostics"]}
+        lost += bool(codes & UNRUN_BATCH_CODES)
+        skipped = codes & WORKER_SKIP_CODES
+        if skipped:
+            worker_skips.append(min(skipped))
+    return lost, worker_skips
 
 
 def reused_units(pre_completed: dict[str, dict[str, Any]]) -> int:
@@ -204,6 +224,7 @@ def _collect_resume_entry(
             request_dir=request_dir,
             attach=True,
             runner=sim_batch_resume_status.reusing_status(status, job_id),
+            recorded_submission=entry.get(SUBMISSION_FIELD),
         )
         corners, engine_version, environment = sim_batch._require_shard_environment(
             result
@@ -218,10 +239,10 @@ def _collect_resume_entry(
             # Check what the job is doing now, including after a failed lookup.
             state = _probe_state(config, job_id)
             observe_resume_state(entry, state, probed, publish_map)
-        if exc.code == sim_batch.BATCH_UNKNOWN_JOB_CODE and (
-            state not in _AT_WORK_STATES
-            or (state == "interrupted" and expired_interruption(config, entry))
-        ):
+        expired = state == "interrupted" and expired_interruption(config, entry)
+        # A job the fleet still lists is not gone, whatever its status says.
+        at_work = state in _AT_WORK_STATES or isinstance(exc, JobStillAtWork)
+        if exc.code == sim_batch.BATCH_UNKNOWN_JOB_CODE and (expired or not at_work):
             replacement_jobs.add(job_id)
         elif (
             exc.code in JOB_UNKNOWN_CODES
@@ -290,6 +311,7 @@ def harvest_resume_shards(
         timeout_s=timeout_s,
         check_budget_ceiling=False,
     )
+    verify_corner_location(path, document, request, config, "--resume")
     by_id = {point.corner_id: point for point in corner_points}
     probed: dict[str, str | None] = {}
     replacement_jobs: set[str] = set()

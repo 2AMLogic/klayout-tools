@@ -50,8 +50,7 @@ from collections.abc import Iterable
 from fractions import Fraction
 from typing import Any
 
-from ._artifact_envelope import RepoRoot
-from ._artifact_envelope import hashed_path_envelope as _hashed_path_envelope
+from ._artifact_envelope import RepoRoot, path_envelope
 from ._text import read_text
 from .functional_verification_base import (
     SDF_ANNOTATE_MODULE,
@@ -353,9 +352,16 @@ def _sdf_annotation_report(
     was carried by a wrapper (issue #11246), whose own ``timeunit`` is the
     SDF's, that unit stands in. Both are ``None`` when the preflight could
     not read the SDF, which cannot produce this report.
+
+    The file envelope names the caller's input and hashes the captured bytes.
+    The pipeline also settles ``interconnect_delays`` and
+    ``model_path_delays_in_force`` before simulation (issue #11383).
     """
     return {
-        "file": _hashed_path_envelope(sdf["file"], repo_root=repo_root),
+        "file": {
+            **path_envelope(sdf["file"], repo_root=repo_root),
+            "sha256": f"sha256:{sdf['file_sha256']}",
+        },
         "corner": sdf["corner"],
         "entries": sdf["entries"],
         **({"scope": sdf["scope"]} if "scope" in sdf else {}),
@@ -365,6 +371,8 @@ def _sdf_annotation_report(
         **_sdf_renamed_report(renamed),
         **_sdf_output_concat_report(output_concat or [], repo_root),
         **_sdf_cond_wrapper_report(sdf.get("cond_wrappers") or [], repo_root),
+        "interconnect_delays": sdf.get("interconnect_delays"),
+        "model_path_delays_in_force": sdf.get("model_path_delays_in_force"),
         "timescale": sdf.get("timescale"),
         # A carried delay (#11246) lands in its wrapper's own `timeunit`,
         # the SDF's TIMESCALE unit by construction: with no retained entry

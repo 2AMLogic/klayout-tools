@@ -19,19 +19,21 @@ Neither is enough on its own for ``"equivalent"``:
    declares an initial value, every input a defined Boolean, and every pair
    compared for one step more than the induction depth: with the gold
    design's external reset inputs held active when the pair has an
-   asynchronous reset (a register the reset does not drive keeps its initial
-   value there), else from the declared initial values. No other net is
-   held: the gate's own resets, and any computed by logic, must be proven
-   active from those inputs alone. A plain model query first shows that start
-   exists with the mapped registers defined, so the proof holds neither on
-   ``x === x`` nor by contradiction.
+   asynchronous reset, else from the declared initial values. No other net
+   is held: the gate's own resets, and any computed by logic, must be proven
+   active from those inputs alone. A model query first shows that a start
+   exists with the mapped registers defined, and a second that none exists
+   with one undefined, so the proof holds neither on ``x === x`` nor by
+   contradiction nor on a register defined only for some inputs. A
+   **synchronous reset** (issue #10270, :mod:`klayout_tools.equiv_fsm_sync`)
+   is held, through a window of ticking clocks that a search finds for it,
+   only up to that start; the induction covers every input after it.
 
 A proof that fails or cannot be established is never ``"equivalent"``: a map
 that re-encoded no register, a reset the gold's external inputs do not imply,
-no asynchronous reset and no initial value to anchor the start (a synchronous
-reset is folded into the next-state logic and cannot be identified), a
-flip-flop type whose reset is not read, a reset that does not reach the
-mapped registers, constraints that contradict, a timeout or a Yosys error.
+no reset and no initial value to anchor the start, a flip-flop type whose
+reset is not read, a reset that does not reach the mapped registers,
+constraints that contradict, a timeout or a Yosys error.
 """
 
 from __future__ import annotations
@@ -42,13 +44,17 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from . import equiv_fsm_sync
 from ._yosys_error_messages import yosys_error_message
 from .equiv_elaboration import paired_design_lines
 from .equiv_errors import EquivError
-from .equiv_fsm_design import MAP_MODULE, MODULE, ProofPlan, plan_proof
+from .equiv_fsm_design import MAP_MODULE, MODULE, STATES, ProofPlan, plan_proof
 from .equiv_fsm_encoding import _equiv_make_options
 from .equiv_transition_budget import Budget
 from .equiv_yosys import (
+    _SAT_MODEL_RE,
+    _SAT_NO_MODEL_RE,
+    _SAT_PASS_RE,
     _classify_sat_result,
     _write_yosys_log,
 )
@@ -56,30 +62,34 @@ from .equiv_yosys import (
 if TYPE_CHECKING:
     from .equiv_seq_stage1 import _SequentialReportContext
 
-#: Artifact file names, all under the request's ``.klt/equiv/`` directory.
-ANALYSIS_SCRIPT = "equiv_seq_reset_analysis.ys"
-ANALYSIS_LOG = "equiv_seq_reset_analysis.log"
+#: Artifact file names, all under the request's ``.klt/equiv/`` directory:
+#: a Yosys run reads ``<stem>.ys`` and leaves ``<stem>.log``.
+ANALYSIS = "equiv_seq_reset_analysis"
+ANALYSIS_SCRIPT = f"{ANALYSIS}.ys"
+ANALYSIS_LOG = f"{ANALYSIS}.log"
 ANALYSIS_JSON = "equiv_seq_reset_design.json"
-PROOF_SCRIPT = "equiv_seq_reset.ys"
-PROOF_LOG = "equiv_seq_reset.log"
+PROOF = "equiv_seq_reset"
+PROOF_SCRIPT = f"{PROOF}.ys"
+PROOF_LOG = f"{PROOF}.log"
 
 # Yosys logs every encoder it creates, using the same names as write_json.
 _ENCODER_RE = re.compile(r"^Creating encoder/decoder for signal (.+)\.$", re.MULTILINE)
 
-#: ``sat``'s banner, one per invocation in a script.
-_SAT_PASS_RE = re.compile(r"^\d+\. Executing SAT pass.*$", re.MULTILINE)
-_SAT_MODEL_RE = re.compile(r"^SAT solving finished - model found:$", re.MULTILINE)
-_SAT_NO_MODEL_RE = re.compile(
-    r"^SAT solving finished - no model found\.$", re.MULTILINE
-)
-
-#: Why each start could not be established, and what its failed proof means.
+#: Why each start could not be established, why a start the first query found
+#: is not defined for every initial state, and what a failed proof means.
 _NO_START = {
-    "reset": "no start has every mapped state register defined one cycle under "
-    "the reset nets this check found (the reset reaches the state machine "
-    "later, or through another net), or those nets contradict",
+    "reset": "no start has every mapped state register defined at the end of "
+    "the reset's hold (one cycle under an asynchronous reset, the window of "
+    "a synchronous one), where it reaches the state machine later or not at "
+    "all, or the assumptions contradict",
     "initial": "no start has every mapped state register defined by the "
     "declared initial values, or those values contradict",
+}
+_NOT_FORCED = {
+    "reset": "at the end of the reset's hold some initial state leaves a "
+    "mapped state register undefined: the reset does not drive it, or does "
+    "so only for some ordinary inputs",
+    "initial": "some bit of a mapped state register declares no initial value",
 }
 _MISMATCH = {
     "reset": "after reset the re-encoded state registers do not decode to the "
@@ -106,10 +116,9 @@ _UNFAITHFUL = (
 @dataclass(frozen=True)
 class ResetOutcome:
     """What the check established. ``status`` is ``proven``, ``failed`` or
-    ``inconclusive``; ``block`` is the report's
-    ``reset_check`` object; ``diagnostic`` is the entry it contributes
-    (``None`` when it proved); ``artifacts`` holds a path for what it
-    wrote."""
+    ``inconclusive``; ``block`` is the report's ``reset_check`` object;
+    ``diagnostic`` is the entry it contributes (``None`` when it proved);
+    ``artifacts`` holds a path for what it wrote."""
 
     status: str
     elapsed_s: float
@@ -137,8 +146,8 @@ def _analysis_lines(
     same pairs: a wire stage 1 stopped pairing is not compared here either."""
 
     lines = paired_design_lines(
-        report_ctx.gold,
-        report_ctx.gate,
+        report_ctx.inputs.gold,
+        report_ctx.inputs.gate,
         report_ctx.port_map or {},
         report_ctx.elaborated_path,
     )
@@ -149,8 +158,8 @@ def _analysis_lines(
 
 
 def _base(plan: ProofPlan) -> str:
-    """The start this pair is proven from: under reset when it has one, else
-    from its declared initial values."""
+    """The start this pair is proven from: under reset when it has one,
+    asynchronous or not, else from its declared initial values."""
 
     return "reset" if plan.reset_nets else "initial"
 
@@ -159,39 +168,47 @@ def _proof_lines(
     json_path: str, plan: ProofPlan, induction_depth: int, sat_timeout_s: int
 ) -> list[str]:
     """The faithfulness proof, the reset implication when the pair has resets
-    the contract does not hold, then a model query and a proof of the start.
-    The implication is enforced from the second step, where the query first
-    requires the mapped registers to be defined.
+    the contract does not hold, then two model queries and a proof of the
+    start, which covers one step more than the induction depth past
+    :attr:`ProofPlan.start_step`, so the induction has that many equal steps
+    with defined state to stand on. Every module input is a defined Boolean
+    (``-set-def-inputs``: with undef modelling on, an ``x`` input would
+    violate every comparison for free); ``sat`` applies declared initial
+    values with or without a reset held.
 
-    Every module input is a defined Boolean (``-set-def-inputs``: with undef
-    modelling on, an ``x`` input would violate every comparison for free).
-    The proof covers one step more than the induction depth, so the induction
-    has that many equal steps with defined state to stand on. ``sat`` applies
-    declared initial values with or without a reset held.
-
-    The query asks for a start in which every mapped gold register is defined
-    -- one cycle under reset (``-set-def-at 2``), or by its initial value
-    (``-set-def-at 1``). Without such a start the proof would hold on
-    ``x === x`` alone."""
+    The first query asks for a start with every mapped gold register defined
+    -- without one the proof would hold on ``x === x`` alone -- and the
+    second for one with a bit undefined, which must find none. A synchronous
+    reset is held, and every clock ticked, only through the window ending at
+    that step; the comparisons are claimed from there on, with the reset
+    released and the clock free."""
 
     timeout = f"-timeout {sat_timeout_s}"
     faithful = " ".join(f"-prove-x {new} {old}" for new, old in plan.faithful)
-    held = "".join(f" -set {net} 1'b{level}" for net, level in plan.reset_nets.items())
-    step = 2 if plan.reset_nets else 1
-    defined = "".join(f" -set-def-at {step} {net}" for net in plan.state_nets)
-    depth = max(2, induction_depth) + 1
-    start = f"sat -seq {depth} -set-init-undef -enable_undef -set-def-inputs{held}"
     active = "".join(
         f" -prove {net} 1'b{level}" for net, level in plan.implied_nets.items()
     )
-    implication = [f"{start} -prove-skip 1{active} {timeout} {MODULE}"]
+    at = plan.start_step
+    if plan.edges:
+        held = equiv_fsm_sync.window(plan, at)
+        skip, depth = f" -prove-skip {at - 1}", at + max(2, induction_depth)
+    else:
+        held = "".join(
+            f" -set {net} 1'b{level}" for net, level in plan.reset_nets.items()
+        )
+        skip, depth = "", max(2, induction_depth) + 1
+    start = f"sat -seq {depth} -set-init-undef -enable_undef -set-def-inputs{held}"
+    implication = (
+        [f"{start} -prove-skip 1{active} {timeout} {MODULE}"] if active else []
+    )
     return [
         f"read_json {json_path}",
         f"sat -enable_undef -set-def-inputs {faithful} {timeout} {MAP_MODULE}",
         "clk2fflogic",
-        *(implication if active else []),
-        f"{start}{defined} -show-ports {MODULE}",
-        f"{start} -prove-asserts {timeout} {MODULE}",
+        *implication,
+        f"{start} -set-def-at {at} {STATES} -show-ports {MODULE}",
+        f"{start} -set-any-undef-at {at} {STATES} -show-ports {MODULE}",
+        f"{start}{skip} -prove-asserts {timeout} {MODULE}",
     ]
 
 
@@ -213,7 +230,7 @@ def _outcome(
     signals: list[str] | None = None,
     resets: dict[str, str] | None = None,
 ) -> ResetOutcome:
-    """The outcome for ``status``. ``unfaithful`` is a failed check under its
+    """The outcome for ``status``; ``unfaithful`` is a failed check under its
     own diagnostic code."""
 
     severity, code = {
@@ -247,10 +264,31 @@ def _outcome(
 
 
 def _run(
-    report_ctx: _SequentialReportContext, script: str, budget: Budget, log: str
+    report_ctx: _SequentialReportContext,
+    output_dir: str,
+    stem: str,
+    lines: list[str],
+    budget: Budget,
+    what: str,
+    paths: dict[str, str | None] | None = None,
 ) -> tuple[str, str | None]:
-    """One Yosys run of this check: ``(stdout, failure)``."""
+    """Write ``lines`` to ``<output_dir>/<stem>.ys`` and run Yosys on it, one
+    budgeted run of the ``what`` stage leaving ``<stem>.log`` beside it:
+    ``(stdout, failure)``, the failure naming the stage. ``paths``, when
+    given, records the proof's script and log as attempted."""
 
+    script = os.path.join(output_dir, f"{stem}.ys")
+    log = f"{script[:-3]}.log"
+    try:
+        _write_lines(script, lines)
+    except OSError as exc:
+        budget.spent(f"writing the {what} script")
+        return "", f"could not write the {what} script ({exc})"
+    if paths is not None:
+        paths["reset_script_path"] = script
+    expired = budget.spent(f"writing the {what} script")
+    if expired:
+        return "", expired
     remaining = budget.remaining
     try:
         result = report_ctx.run_yosys(script, remaining, report_ctx.yosys_binary)
@@ -259,6 +297,8 @@ def _run(
         return "", str(exc)
     budget.ran(result)
     _write_yosys_log(log, result)
+    if paths is not None:
+        paths["reset_log_path"] = log
     expired = budget.spent("running Yosys and writing its log")
     if result.timed_out:
         return "", f"yosys did not complete within {remaining}s (process killed)"
@@ -277,23 +317,17 @@ def _analyze(
     blacklist_path: str | None,
     budget: Budget,
 ) -> tuple[str, ProofPlan | None, str | None]:
-    """``(status, plan, reason)`` of the analysis: ``"ok"`` with the
-    plan (and the export rewritten with what the plan refers to), else why
-    there is nothing to prove."""
+    """``(status, plan, reason)`` of the analysis: ``"ok"`` with the plan
+    (and the export rewritten with what it refers to), else why there is
+    nothing to prove."""
 
-    script = os.path.join(output_dir, ANALYSIS_SCRIPT)
     design = os.path.join(output_dir, ANALYSIS_JSON)
     try:
-        _write_lines(script, _analysis_lines(report_ctx, design, blacklist_path))
+        lines = _analysis_lines(report_ctx, design, blacklist_path)
     except (OSError, EquivError) as exc:
         budget.spent("writing the analysis script")
         return "inconclusive", None, f"could not write the analysis script ({exc})"
-    expired = budget.spent("writing the analysis script")
-    if expired:
-        return "inconclusive", None, expired
-    stdout, failure = _run(
-        report_ctx, script, budget, os.path.join(output_dir, ANALYSIS_LOG)
-    )
+    stdout, failure = _run(report_ctx, output_dir, ANALYSIS, lines, budget, "analysis")
     if failure is not None:
         return "inconclusive", None, f"the analysis {failure}"
     return _plan_analysis(design, signals, stdout, paths, budget)
@@ -318,6 +352,8 @@ def _plan_analysis(
         expired = budget.spent("planning the reset proof")
         if expired:
             return "inconclusive", None, expired
+        if isinstance(plan, ProofPlan) and plan.synchronous:
+            plan = equiv_fsm_sync.plan(document, plan)
         if not isinstance(plan, ProofPlan):
             return plan[0], None, plan[1]
         with open(design, "w", encoding="utf-8") as handle:
@@ -338,15 +374,32 @@ def _plan_analysis(
     return "ok", plan, None
 
 
+def _queried(section: str, wanted: bool, short: str) -> str | None:
+    """Why the model query in ``section`` falls short: no model where one
+    was ``wanted``, one where none was, or no verdict (``short`` names it)."""
+
+    if _SAT_MODEL_RE.search(section):
+        return None if wanted else short
+    if _SAT_NO_MODEL_RE.search(section):
+        return short if wanted else None
+    return "the solver gave no verdict on the start"
+
+
 def _classify(stdout: str, base: str, implied: bool = False) -> tuple[str, str | None]:
     """``(status, reason)`` of the proof script's ``sat`` invocations: the
-    faithfulness proof, the reset implication when ``implied``, then the model
-    query and the proof of the ``base`` start."""
+    faithfulness proof, the reset implication when ``implied``, the queries
+    for a defined ``base`` start and for one defined for every initial
+    state, then the proof of the start."""
 
     sections = _SAT_PASS_RE.split(stdout)[1:]
-    if len(sections) != 3 + implied:
+    if len(sections) != 4 + implied:
         return "inconclusive", "the solver reported no verdict"
-    faithful, query, proof = sections[0], sections[-2], sections[-1]
+    faithful, query, forced, proof = (
+        sections[0],
+        sections[-3],
+        sections[-2],
+        sections[-1],
+    )
     status, diagnostics = _classify_sat_result(faithful)
     if status == "counterexample":
         return "unfaithful", _UNFAITHFUL
@@ -355,10 +408,11 @@ def _classify(stdout: str, base: str, implied: bool = False) -> tuple[str, str |
         if status == "counterexample":
             return "inconclusive", _NOT_IMPLIED
     if status == "equivalent":
-        if _SAT_NO_MODEL_RE.search(query):
-            return "inconclusive", _NO_START[base]
-        if not _SAT_MODEL_RE.search(query):
-            return "inconclusive", "the solver gave no verdict on the start"
+        reason = _queried(query, True, _NO_START[base]) or _queried(
+            forced, False, _NOT_FORCED[base]
+        )
+        if reason is not None:
+            return "inconclusive", reason
         status, diagnostics = _classify_sat_result(proof)
         if status == "counterexample":
             return "failed", _MISMATCH[base]
@@ -378,27 +432,20 @@ def _prove(
 ) -> tuple[str, str | None]:
     """Run SAT with the budget left after analysis and proof setup."""
 
-    script = os.path.join(output_dir, PROOF_SCRIPT)
-    try:
-        _write_lines(
-            script,
-            _proof_lines(
-                os.path.join(output_dir, ANALYSIS_JSON),
-                plan,
-                report_ctx.induction_depth,
-                max(1, round(budget.remaining)),
-            ),
-        )
-    except OSError as exc:
-        budget.spent("writing the proof script")
-        return "inconclusive", f"could not write the proof script ({exc})"
-    paths["reset_script_path"] = script
-    expired = budget.spent("writing the proof script")
-    if expired:
-        return "inconclusive", expired
-    log = os.path.join(output_dir, PROOF_LOG)
-    stdout, failure = _run(report_ctx, script, budget, log)
-    paths["reset_log_path"] = log
+    stdout, failure = _run(
+        report_ctx,
+        output_dir,
+        PROOF,
+        _proof_lines(
+            os.path.join(output_dir, ANALYSIS_JSON),
+            plan,
+            report_ctx.induction_depth,
+            max(1, round(budget.remaining)),
+        ),
+        budget,
+        "proof",
+        paths,
+    )
     if failure is not None:
         return "inconclusive", f"the proof {failure}"
     verdict = _classify(stdout, _base(plan), bool(plan.implied_nets))
@@ -415,10 +462,8 @@ def run_reset_check(
     report_ctx: _SequentialReportContext, blacklist_path: str | None = None
 ) -> ResetOutcome:
     """Run the check for one map-based pair; never raises, since every
-    failure is an outcome the caller reports. ``timeout_s`` is the check's
-    own budget, shared by its two Yosys runs the way the register-transition
-    check shares its own. ``blacklist_path`` is the one the proof being
-    anchored used, ``None`` when it paired every wire."""
+    failure is an outcome the caller reports. ``timeout_s`` is the budget
+    its Yosys runs share; ``blacklist_path`` is the anchored proof's own."""
 
     paths: dict[str, str | None] = {
         "reset_design_path": None,
@@ -432,6 +477,15 @@ def run_reset_check(
     status, plan, reason = _analyze(
         report_ctx, encoding.encoding.signals, output_dir, paths, blacklist_path, budget
     )
+    if plan is not None and plan.synchronous:
+        status, plan, reason = equiv_fsm_sync.run_search(
+            report_ctx,
+            output_dir,
+            os.path.join(output_dir, ANALYSIS_JSON),
+            plan,
+            budget,
+            _run,
+        )
     signals, resets = None, None
     if plan is not None:
         signals, resets = plan.signals, plan.resets
