@@ -34,6 +34,7 @@ from .equiv_replay_backends import (  # noqa: F401  (re-exported)
     SIM_BACKEND_LABEL,
     SIM_ENGINE_LABEL,
     SUPPORTED_SIM_BACKENDS,
+    check_replay_compile_timeout_s,
     replay_backends,
     resolve_iverilog_binary,
     resolve_sim_backend,
@@ -41,6 +42,7 @@ from .equiv_replay_backends import (  # noqa: F401  (re-exported)
     run_replay_backend,
     sim_backend_version,
 )
+from .equiv_replay_linewrap import instance_lines
 
 _SIM_DISPLAY_RE = re.compile(r"^EQUIV_SIM (gold|gate) (\S+) ([01xz]+)$")
 
@@ -480,13 +482,13 @@ def build_testbench(counterexample: dict[str, Any]) -> str:
         else:
             lines.append(f"  wire [{width - 1}:0] gold_{name}, gate_{name};")
 
-    def _ports(prefix: str) -> str:
+    def _ports(prefix: str) -> list[str]:
         conns = [f".{name}({name})" for name in inputs]
         conns += [f".{name}({prefix}_{name})" for name in outputs]
-        return ", ".join(conns)
+        return conns
 
-    lines.append(f"  gold u_gold ({_ports('gold')});")
-    lines.append(f"  gate u_gate ({_ports('gate')});")
+    lines += instance_lines("gold u_gold", _ports("gold"))
+    lines += instance_lines("gate u_gate", _ports("gate"))
     lines.append("  initial begin")
     lines.append("    #1;")
     for name in outputs:

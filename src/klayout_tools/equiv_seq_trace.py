@@ -22,6 +22,7 @@ from .equiv_replay import (
     diverging_names,
     run_counterexample_confirmation,
 )
+from .equiv_replay_linewrap import instance_lines
 from .equiv_seq_ports import (  # noqa: F401  (re-exported)
     _MODULE_END_RE,
     _MODULE_START_RE,
@@ -346,17 +347,17 @@ def _build_sequential_testbench(
             )
         )
 
-    def _conns(prefix: str) -> str:
+    def _conns(prefix: str) -> list[str]:
         conns = [
             f".{_verilog_ident(name)}({_verilog_ident(name)})" for name in input_names
         ]
         conns += [
             f".{_verilog_ident(name)}({_tb_net(prefix, name)})" for name in output_names
         ]
-        return ", ".join(conns)
+        return conns
 
-    lines.append(f"  gold u_gold ({_conns('gold')});")
-    lines.append(f"  gate u_gate ({_conns('gate')});")
+    lines += instance_lines("gold u_gold", _conns("gold"))
+    lines += instance_lines("gate u_gate", _conns("gate"))
     lines.append("  initial begin")
     for cycle in cycles:
         if clock_names:

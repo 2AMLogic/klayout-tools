@@ -77,6 +77,7 @@ from .equiv_replay import (  # noqa: F401 -- sim-backend constants stay public h
     CANONICAL_SIM_BACKEND,
     DEFAULT_SIM_BACKEND,
     SUPPORTED_SIM_BACKENDS,
+    check_replay_compile_timeout_s,
     confirm_counterexample,
     replay_evidence_is_untrustworthy,
     resolve_sim_backend,
@@ -252,12 +253,17 @@ def run_equiv(
 
     effective_sim_backend = resolve_sim_backend(sim_backend, request_doc)
     effective_timeout_s = _effective_timeout_s(timeout_s, request_doc)
+    # #11624: a malformed replay compile budget is refused before any proof
+    # runs, as `timeout_s` just above is, rather than only when a
+    # counterexample happens to reach the replay compile that reads it.
+    check_replay_compile_timeout_s(request_doc)
 
     # The checks above run in this fixed order on purpose (engine, then the
-    # yosys binary, then sim backend, then timeout, then the sides -- with
-    # the top-level `pdk` selector resolved first, issue #10194 -- then
-    # `port_map`): it decides which error a request with several problems
-    # reports, so it must not be reshuffled by a tidy-up.
+    # yosys binary, then sim backend, then timeout, then the replay compile
+    # budget, then the sides -- with the top-level `pdk` selector resolved
+    # first, issue #10194 -- then `port_map`): it decides which error a
+    # request with several problems reports, so it must not be reshuffled by
+    # a tidy-up.
     gold, gate, pdk_liberty = _resolve_request_sides(
         request_doc, request_dir, _resolve_side
     )
