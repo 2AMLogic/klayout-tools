@@ -530,6 +530,16 @@ DEFAULT_ADDER_MIN_WIDTH = 8
 #:   picofarad figure (which would be a physically implausible 6000 fF,
 #:   5x the driving cell's own ``pin (X) { max_capacitance : 1.2; }``, i.e.
 #:   1200 fF).
+#: - ``sg13cmos5l_stdcell`` (issue #11776) -> ``sg13cmos5l_buf_4`` / ``6.0``
+#:   fF, from that library's own LibreLane platform config
+#:   (``ihp-sg13cmos5l/libs.tech/librelane/sg13cmos5l_stdcell/config.tcl``,
+#:   IHP-Open-PDK commit ``f7bca32694fe``: ``SYNTH_DRIVING_CELL
+#:   "sg13cmos5l_buf_4"`` / ``OUTPUT_CAP_LOAD "6.0"``; v.0.4.0 has the same
+#:   values, its driving cell spelled ``sg13cmos5l_buf_4/X``). Liberty
+#:   cross-check against that commit's
+#:   ``sg13cmos5l_stdcell_typ_1p20V_25C.lib`` (``capacitive_load_unit
+#:   (1,pf)``): ``sg13cmos5l_buf_4``'s input pin ``A`` has ``capacitance :
+#:   0.00370215``, so ``6.0`` is femtofarads, as for ``sg13g2``.
 #:
 #: ORFS is **reference data only**, never a runtime dependency -- nothing
 #: here shells out to, reads, or requires an ORFS checkout, and no ORFS file
@@ -542,6 +552,7 @@ _ABC_CONSTR_INPUTS: dict[str, tuple[str, float]] = {
     "gf180mcu_fd_sc_mcu9t5v0": ("gf180mcu_fd_sc_mcu9t5v0__buf_4", 13.43),
     "gf180mcu_fd_sc_mcu7t5v0": ("gf180mcu_fd_sc_mcu7t5v0__buf_4", 13.43),
     "sg13g2_stdcell": ("sg13g2_buf_4", 6.0),
+    "sg13cmos5l_stdcell": ("sg13cmos5l_buf_4", 6.0),
 }
 
 #: How a request's own ``constraints.dont_use`` list combines with the
@@ -634,6 +645,13 @@ _DEFAULT_DONT_USE_MODE = "additive"
 #:   (``function : "0"``, ``driver_type : open_source``). Same
 #:   two-distinct-cells shape as gf180mcu, not sky130's single dual-output
 #:   cell -- this library has no ``conb``-equivalent either.
+#: - ``sg13cmos5l_stdcell`` (issue #11776) -> ``sg13cmos5l_tiehi`` port
+#:   ``L_HI`` and ``sg13cmos5l_tielo`` port ``L_LO``: the
+#:   ``SYNTH_TIEHI_PORT``/``SYNTH_TIELO_PORT`` values of the ``config.tcl``
+#:   cited for this library on :data:`_ABC_CONSTR_INPUTS` (v.0.4.0 names the
+#:   same pairs ``SYNTH_TIEHI_CELL``/``SYNTH_TIELO_CELL``). The cited typ
+#:   liberty gives ``L_HI`` ``function : "1"`` and ``L_LO`` ``function :
+#:   "0"``.
 #: - ``asap7sc7p5t_rvt`` and ``asap7sc7p5t_28_R`` (issue #4273) -> two
 #:   distinct cells, ``TIEHIx1_ASAP7_75t_R`` port ``H`` and
 #:   ``TIELOx1_ASAP7_75t_R`` port ``L``. Both keys name the same RVT
@@ -680,6 +698,10 @@ _TIE_CELLS: dict[str, tuple[tuple[str, str], tuple[str, str]]] = {
     "sg13g2_stdcell": (
         ("sg13g2_tiehi", "L_HI"),
         ("sg13g2_tielo", "L_LO"),
+    ),
+    "sg13cmos5l_stdcell": (
+        ("sg13cmos5l_tiehi", "L_HI"),
+        ("sg13cmos5l_tielo", "L_LO"),
     ),
     "asap7sc7p5t_rvt": (
         ("TIEHIx1_ASAP7_75t_R", "H"),
