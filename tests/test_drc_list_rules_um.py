@@ -34,6 +34,7 @@ def test_list_rules_exposes_thresholds_in_um(capsys, deck_name):
         "comp_coverage",
         "tap_distance",
         "edge_straddle",
+        "no_overlap",
     }
     for rule in get_deck(deck_name):
         entry = by_id[rule.id]

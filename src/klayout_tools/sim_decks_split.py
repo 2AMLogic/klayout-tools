@@ -52,6 +52,7 @@ from .sim_decks_split_failure import (
 from .sim_decks_split_plan import DeckJob
 from .sim_decks_split_plan import plan_slices as plan_slices
 from .sim_errors import SimError
+from .sim_report_destination import enable_error_report, protect_recovery_files
 
 
 def _shard_summary(
@@ -178,11 +179,11 @@ def _run_prepared(
     occupied: int,
 ) -> dict[str, Any]:
     config0 = sim_decks_split_plan.launch_config(prepared)
+    enable_error_report()
     refusal = RunnerVersionRefusal()
     interrupted = Event()
     watch = sim_batch._CapacityWatch(len(prepared))
-    # Ends a backoff or poll wait once a handled signal stops the run (issue
-    # #11158). Its event is never set: a bare KeyboardInterrupt drains collectors.
+    # A handled signal ends backoff/poll waits (#11158). Ctrl-C drains collectors.
     watch.sleep = sim_batch._abortable_sleep(Event())
     followed = sum(job.follow is not None for job in prepared)
     slots = sim_decks_reattach.JobSlots(config0.max_concurrent_jobs, followed, occupied)
@@ -415,6 +416,7 @@ def attach_split(
     shard's decks are reported unfinished, not waited for. A cancelled job is one
     failed shard among the others (#9906). Reports get the submit's launch facts
     from the map (#10200). No pre-launch runner gate runs (#11251)."""
+    protect_recovery_files(manifest_path)
     document = _load_shard_map(request, manifest_path)
     manifest = DeckShardManifest.from_document(manifest_path, document)
     slices = document[SLICES_KEY]

@@ -53,6 +53,7 @@ from .sim_batch_knobs import dry_run_batch_fields
 from .sim_batch_refusal import BatchLaunchUnknown
 from .sim_decks import DECKS_FIELD
 from .sim_errors import SimError
+from .sim_report_destination import enable_error_report
 
 
 @dataclass
@@ -373,6 +374,7 @@ def _run_decks_batch(
             receipt = sim_decks_jobs.JobReceipt(
                 outdir, config, job_id, request, deck_inputs
             )
+            enable_error_report()
             timestamps.client_submitted_at = sim_batch._utc_now()
             sim_batch.submit_job(config, job_id, spec, staged_inputs_root=root)
         observed = sim_batch.launch_single_job(config, job_id, on_phase=receipt.mark)
@@ -420,6 +422,7 @@ def _submit_decks_batch_only(
             receipt = sim_decks_jobs.JobReceipt(
                 outdir, config, job_id, request, deck_inputs
             )
+            enable_error_report()
             payload = sim_batch_async.launch_prepared_job(
                 config=config,
                 spec=spec,

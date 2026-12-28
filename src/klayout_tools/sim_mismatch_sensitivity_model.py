@@ -40,7 +40,7 @@ from typing import Any
 
 from . import _spice_number
 from ._spice_tokens import split_spice_tokens
-from .sim_mismatch_declarations import merge_equals, scan_library_declared_params
+from .sim_mismatch_declarations import deck_regions, merge_equals
 
 #: Primitive inputs a probe may perturb -> ``(units, nominal, default step)``.
 #: The steps are the ones the reference measurement in issue #10179 used.
@@ -140,27 +140,34 @@ class _Collector:
 
 
 def read_wrappers(
-    sources: list[tuple[str, str | None]], wanted: set[str]
+    netlist_path: str | None,
+    param_file: str | None,
+    decks: list[list[tuple[str, str]]],
+    wanted: set[str],
 ) -> dict[str, list[str]]:
     """The definition of each ``wanted`` subcircuit (lower-cased names) as the
-    run's decks see it: ``sources`` are ``(file, section)`` pairs -- a model
-    library with the ``.lib`` section a corner selects, or the netlist with
-    ``None`` -- each read with its ``.include``/``.lib`` closure.
+    run's decks see it: each of ``decks`` is one corner's ``(library,
+    section)`` cards, read after ``param_file`` and ``netlist_path`` and in
+    deck order, each with its ``.include``/``.lib`` closure
+    (:func:`~klayout_tools.sim_mismatch_declarations.deck_regions`).
 
-    Corners may select different sections; a subcircuit they define
-    differently is refused, because one generated copy runs at every point."""
+    Corners may select different sections; a subcircuit they define differently is
+    refused, because one generated copy runs at every point."""
     found: dict[str, list[str]] = {}
-    for path, section in sources:
-        collector = _Collector(wanted)
-        scan_library_declared_params(path, section, {}, visit=collector)
-        for name, lines in collector.found.items():
-            if found.setdefault(name, lines) != lines:
-                raise ModelError(
-                    f"subcircuit {name!r} is defined differently by the model "
-                    "sections this request's corners select; "
-                    "mismatch_sensitivity runs one generated copy of it at "
-                    "every point, so probe those corners in separate requests"
-                )
+    for sections in decks or [[]]:
+        for cards in deck_regions(netlist_path, param_file, sections):
+            collector = _Collector(wanted)
+            for card in cards:
+                if card.kind != "section" and card.raw:
+                    collector(card.path, card.raw, card.first, card.last, card.code)
+            for name, lines in collector.found.items():
+                if found.setdefault(name, lines) != lines:
+                    raise ModelError(
+                        f"subcircuit {name!r} is defined differently by the model "
+                        "sections this request's corners select; "
+                        "mismatch_sensitivity runs one generated copy of it at "
+                        "every point, so probe those corners in separate requests"
+                    )
     return found
 
 
