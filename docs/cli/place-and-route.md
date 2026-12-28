@@ -1022,7 +1022,9 @@ or left in from the original request, untouched and unread. A request
 setting `post_route_spef` is refused by name: that pass needs the route
 stage's own OpenSTA checkpoint, which only a placement run produces. So is
 one setting `macro_views`: those views are written from the routed
-database.
+database. `dont_touch` may be left in but is not read: the merge changes no
+netlist, so neither its shape nor its names are checked here and nothing is
+echoed.
 
 **Response.** `status`, `hdl_toplevel`, `def_path` (the supplied DEF),
 `gds_path`, `gds_dbu_um`, and the merge's own report fields — `layer_map`,
