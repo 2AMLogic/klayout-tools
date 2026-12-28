@@ -1020,11 +1020,16 @@ The following passes use a single circuit in top coordinates.
   Label-position reporting and device instance-path attribution also walk the
   final top circuit.
 
-A production mode needs to preserve per-instance net identity and geometry
-through these passes and verify matching and mismatching LVS verdicts on
-routed layouts. [Implementation follow-up](https://github.com/2AMLogic/klayout-tools/issues/11418).
-The existing `--hierarchical-cells` option reconstructs hierarchy for output
-after flat extraction.
+The production mode is `klt lvs`'s `layout.hierarchical` opt-in (issue
+#11418, see `docs/cli/lvs.md` "Hierarchical inline extraction"): it derives
+the sky130 layers hierarchically, reconciles every label to its own
+occurrence and flattens, so the post-processing sees the flat circuit. Its
+progress timer reports `region_preparation`, `l2n_extract_netlist`,
+`occurrence_resolution` and `netlist_postprocess` in each mode, so the native
+saving above can be read against the post-processing it pays for
+(`tests/test_lvs_hierarchical.py::test_stage_timings_recorded_in_each_mode`).
+The existing `--hierarchical-cells` option is unchanged: it reconstructs
+hierarchy for output after flat extraction, and is not the opt-in.
 
 ### Deck modules (issue #11060)
 

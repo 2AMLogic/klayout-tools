@@ -6166,6 +6166,68 @@ extracts:
   same field stages a copy of the stream instead, and the report is diagnostic.
   See [Top-cell label scope under a runset](#top-cell-label-scope-under-a-runset-layoutlabel_scope-issue-10608).
 
+### Hierarchical inline extraction (opt-in): `layout.hierarchical` (issue #11418)
+
+```json
+{"layout": {"file": "block.gds", "deck": "sky130", "hierarchical": true}}
+```
+
+The default inline extraction flattens every layer before it reaches KLayout's
+extractor, so a layout built from one repeated device-bearing cell pays the
+native device and connectivity extraction once per *instance*. With
+`layout.hierarchical: true` the derived layers are handed to KLayout on a
+`RecursiveShapeIterator` instead, so each cell *definition* is extracted once
+(the native benchmark of #11249: 13.4 s flat against 2.9 s hierarchical on a
+533 x 533 PMOS array). Every label is then reconciled to its own physical
+occurrence -- two private nets of neighbouring instances stay distinct, and
+connections that cross an instance boundary stay connected -- and the netlist
+is flattened, so the compare, the report and the written netlist see exactly
+the circuit the flat path produces: same devices, nets, pin names and verdict.
+
+**Supported inputs.** The curated `sky130` deck, drawn only on its core MOS
+and interconnect layers (`diff`, `poly`, `nwell`, `tap`, `licon1`, the
+`li1`/`met*`/via stack and their label purposes), with `layout.top`,
+`layout.deck_options`, `layout.label_layers` and the name-based pin options
+(`declared_pins`, `label_scope`, `rename_declared_pins`).
+Everything else is refused with an error naming the field or the layer, before
+any device extraction runs:
+
+- another deck, or a FinFET deck;
+- an instance with a magnification other than 1, or a rotation that is not a
+  multiple of 90 degrees, anywhere under the selected top (90, 180 and 270
+  degrees and mirroring are fine);
+- a source/drain diffusion shared between an NFET and a PFET gate, that is one
+  diffusion crossing the nwell edge between them, including across instance
+  boundaries (flat extraction apportions its area and perimeter between the
+  two);
+- `layout.def_net_names`, `layout.def_pins`, `layout.pin_source_cells`,
+  `layout.top_cell_pins`, `layout.abstract_cells`/`abstract_cell_lef`/
+  `abstract_cell_pins`, `layout.ignore_devices_in_cells`,
+  `layout.join_same_named_nets`, `layout.hierarchical_cells` (which is
+  `klt extract`'s separate output-format option and keeps its meaning);
+- geometry that switches on a device family this path does not model: a
+  resistor, MiM-capacitor, bipolar, diode, inductor or MOS-flavour marker, the
+  deep-substrate isolation layer (`dnwell`), the dummy marker or any shape on
+  a reserved annotation layer (990-999, at any depth). Implants the flat deck
+  never reads (`nsdm`, `psdm`, ...) are fine.
+
+On `layout.netlist` the field is an error: a pre-extracted netlist has already
+been extracted. The report echoes the applied opt-in as `"hierarchical": true`
+and a rerun replays it.
+
+**No layout locations.** A hierarchical extraction does not record where each
+net is drawn. Its report omits `layout_locations` on `net.merged` / `net.split`
+entries, `net_correspondence[].layout_anchor` is `null`, and `--markers` gets no
+locations to write. To locate a mismatch, rerun without `layout.hierarchical`.
+
+**Stages.** The progress timer reports `region_preparation`,
+`l2n_extract_netlist`, `occurrence_resolution` (the occurrence reconciliation,
+hierarchical only) and `netlist_postprocess` in both modes, so the native
+saving can be read against the post-processing it pays for;
+`tests/test_lvs_hierarchical.py::test_stage_timings_recorded_in_each_mode`
+records the per-stage split on the same routed layout, and
+`scripts/sky130_hierarchical_extract_bench.py` reproduces the native figures.
+
 ### Mixed-level LVS: a transistor-level region plus black-box cells (`layout.abstract_cells`, issue #2853)
 
 A layout can hold a transistor-level region, such as an analog block or a
