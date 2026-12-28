@@ -1021,11 +1021,16 @@ The following passes use a single circuit in top coordinates.
   Label-position reporting and device instance-path attribution also walk the
   final top circuit.
 
-A production mode needs to preserve per-instance net identity and geometry
-through these passes and verify matching and mismatching LVS verdicts on
-routed layouts. [Implementation follow-up](https://github.com/2AMLogic/klayout-tools/issues/11418).
-The existing `--hierarchical-cells` option reconstructs hierarchy for output
-after flat extraction.
+The production mode is `klt lvs`'s `layout.hierarchical` opt-in (issue
+#11418, see `docs/cli/lvs.md` "Hierarchical inline extraction"): it derives
+the sky130 layers hierarchically, reconciles every label to its own
+occurrence and flattens, so the post-processing sees the flat circuit. Its
+progress timer reports `region_preparation`, `l2n_extract_netlist`,
+`occurrence_resolution` and `netlist_postprocess` in each mode, so the native
+saving above can be read against the post-processing it pays for
+(`tests/test_lvs_hierarchical.py::test_stage_timings_recorded_in_each_mode`).
+The existing `--hierarchical-cells` option is unchanged: it reconstructs
+hierarchy for output after flat extraction, and is not the opt-in.
 
 ### Deck modules (issue #11060)
 
@@ -1935,7 +1940,8 @@ every occurrence of that type):
    master never vouches for another one. Neither step probes a LEF pin
    whose every `PORT` box is on a substrate layer (`pwell`/`psub`/`subs`);
    a pin that also declares a routing box is probed as usual, its substrate
-   boxes included: see "Substrate-layer LEF pins" below.
+   boxes included, though only its routing boxes decide its net: see
+   "Substrate-layer LEF pins" below.
 
    Passing `--pdk` matters for a **hard macro** here. Its ports sit on an
    upper metal, while a routed parent's power grid runs on a lower one
@@ -2012,16 +2018,32 @@ wrong operation for these pins: a probe lands on whatever conductor crosses
 the box centre inside the cell — the fill cell's own ground rail, the diode's
 own `DIODE` pad — which leaves one pin name on several nets and fails `klt
 lvs` `power_connectivity` with `power.inconsistent_pin_net` on that pin. A
-label of the cell's own that names the pin wins over the LEF as above, and a
-pin that also declares a routing box is an ordinary probed pin. No new flag or
-JSON field: `abstracted_cells[].pin_count` is unchanged, and a pin that used
-to reach a rail or a signal now reaches `vsubs`. The global-net-only warning
-above is not emitted for a cell that carries such a pin.
+label of the cell's own that names the pin wins over the LEF as above. No new
+flag or JSON field: `abstracted_cells[].pin_count` is unchanged, and a pin
+that used to reach a rail or a signal now reaches `vsubs`. The global-net-only
+warning above is not emitted for a cell that carries such a pin.
+
+**Mixed substrate pins (issue #11003).** A pin that declares a routing box
+beside its substrate box — sky130 `tap_1`'s `VNB`, on `pwell` and `li1` — is
+still probed, because the routing box is the cell's tap strap and a routed
+parent may wire it to a real net. Only the routing boxes decide the pin's
+net: the substrate box is probed too, but only as a non-landing candidate
+for the pad-join check above, never as the pin's net. When the routing
+box reaches nothing routed — no conductor at all, or a net with no name, no
+device terminal and no other pin, which is what an unwired tap's own strap
+is — the pin is bound to `vsubs` for that instance instead. Before, each such
+instance took an isolated net of its own, so a block with two or more
+unwired taps kept a `power.inconsistent_pin_net` finding on `VNB` after the
+binding above. The decision is per instance: of one cell type, an instance
+whose strap is wired keeps that net while an unwired one is bound. A bound
+instance's strap then joins no net in the emitted netlist and is reported
+in `dead_metal[]` like any other in-cell wiring that carries no pin.
 
 **Isolated substrate global (issue #5632).** If the extracted netlist connects
-the substrate global only to substrate-layer LEF pins, `warnings[]` identifies
-the net and counts the affected instances and cell types. This can happen
-when a physical tap is abstracted and its LEF has only rail pins. The same
+the substrate global only to bound substrate-role pins, `warnings[]` identifies
+the net and counts the bound pins, instances and cell types — per instance, so
+a mixed pin's wired instances are left out (#11003). This can happen when a
+physical tap is abstracted and its LEF has only rail pins. The same
 warning can arise on a layout with no tap. If you have verified the physical
 tie, disclose it for comparison with `hints.layout_short_nets`
 (`{"nets": [["vsubs", "VGND"]]}`, see `docs/cli/lvs.md`). To represent a tie
@@ -8761,6 +8783,10 @@ reader parses it back), so this is a no-op for correctness but means running
 the same `--spef` request twice in a row against an unchanged input layout
 produces byte-identical output, matching the same reproducibility guarantee
 `klt place-and-route`'s DEF→GDS merge makes for GDS2 output (issue #1367).
+That holds at one klt version: `*DATE` is fixed, but the `*VERSION` line names
+the klt version, so a byte-compare across klt pins needs the one-line
+normalization in ["Comparing SPEFs across klt pins"](#comparing-spefs-across-klt-pins-version-issue-11544)
+below.
 
 **`--def-net-connections <def_path>` (issue #961)** parses a routed DEF's
 own `NETS` section for each net's real `(instance, pin)` connections — in
@@ -9059,12 +9085,60 @@ therefore never carries the producing checkout's absolute path, so a committed
 the file's location. `spef_content_hash` binds the report to the SPEF's bytes
 instead — the SPEF is reproducible (fixed `*DATE`, issue #1627), so the digest
 is the same from any checkout at one klt version (the `*VERSION` header line
-names the klt version). `klt sta` reports its own `spef_content_hash` in the
+names the klt version, so the digest changes on a klt pin bump even when the
+parasitics did not — "Comparing SPEFs across klt pins", below). `klt sta`
+reports its own `spef_content_hash` in the
 same form. Reports committed at `schema_version` 4 keep the plain absolute
 string (docs/json-contract.md, "Path fields: envelope vs. plain string");
 `--format text` prints either shape without a traceback (`spef_path:
 layout/block.spef`, or `<outside repo>` for an external SPEF). Rationale and
 the #9226/#9187 precedent: `docs/json-contract.md`.
+
+#### Comparing SPEFs across klt pins (`*VERSION`, issue #11544)
+
+Three header lines look alike and are not the same kind of thing. The
+`*SPEF "IEEE 1481-1999"` line is the **format declaration** — the standard the
+file is written against, the same on every klt pin. `*DATE` is the **fixed
+placeholder** above, the same on every pin too. `*VERSION` is **producer
+metadata**: the klt version that wrote the file (`klt --version`'s own build
+identity, `"unknown"` when no git provenance can be recovered). It is the one
+line the writer derives from the klt version, so it changes on every klt
+bump whether or not the extraction did: for identical parasitics, a bump
+moves exactly this one line and nothing else (checked on
+`sky130_fd_sc_hd__inv_1.gds` with the sky130 deck: 723 bytes at 0.10.0, 724
+at 0.10.12, line 6 the only difference —
+`tests/test_extract_spef_sha256.py` pins it).
+
+`spef_content_hash` and `spef_sha256` are digests of the **original emitted
+bytes**, header included, so both change on that bump along with the file —
+as does any whole-file SHA-256 a gate takes itself, and the
+`spef_content_hash` a `klt sta` run on that SPEF reports. A regeneration gate
+that byte-compares SPEFs, or pins those digests, across a klt pin bump
+therefore reports drift on **every** bump, identical parasitics or not: the
+difference means "the files differ", not "the parasitics differ".
+
+To compare **parasitics** across pins, normalize just the `*VERSION` header
+in comparison copies and compare those. The committed files stay as written:
+
+```sh
+sed '/^\*VERSION /d' old.spef | sha256sum
+sed '/^\*VERSION /d' new.spef | sha256sum
+```
+
+`*VERSION` occurs exactly once, in the header, and the column-0-anchored
+pattern drops that line and nothing else (a `//` comment mentioning it does
+not match). A header-only version difference then compares **equal**; a
+changed `*CAP` or `*RES` value — copied verbatim from `parasitics.nets[]` —
+still compares **different**. Normalize no more than that one line: dropping
+the whole header would also hide a changed `*DESIGN`, which is a real
+difference. The normalized digest belongs to the comparison copy only — it
+is not `spef_content_hash` or `spef_sha256`, which stay the digests of the
+original bytes, and `--backend batch` verifies the SPEF it collects against
+`spef_sha256` exactly as written.
+
+[`klt place-and-route`](place-and-route.md)'s `post_route_spef` pass writes
+its SPEF with this same writer, so the same rule applies there
+(["Comparing the SPEF across klt pins"](place-and-route.md#comparing-the-spef-across-klt-pins-version-issue-11544)).
 
 ### Slimming the parasitics report (`--report-parasitics {full,slim}`, issue #5816)
 
@@ -10626,9 +10700,40 @@ without the flag — output is byte-identical to a run that never had it):
 | `terminals` | Terminal names, sorted. `via@x,y` is a contact/via where current leaves the modelled conductor (µm, centre of the cut); `device@x,y` is a device card terminal's port -- a device-body cut edge (a fragment edge strictly inside the role's drawn layer), a MOS face on a deck with diffusion contacts, or, on a net admitted by contact grouping, the group of one-sided contacts one card terminal owns (issue #10135), named after the group's first contact. `plate@x,y` is a MiM capacitor plate's attachment to a modelled conductor (issue #10577), named after the centre of its first rectangle: a bottom plate attaches over its device's plate overlap on the declared `bottom_plate` metal, a top plate where the `top_plate_via` cuts on its own plate land on `top_plate_via_metal`. `pin:<name>@x,y` is a promoted pin at its drawn anchor. `[]` when `unsupported`. |
 | `pair_resistance_ohm` | `T x T` symmetric effective resistance between terminals, ohms, `0.0` diagonal, `null` for two terminals in different connected components (with `terminals_disconnected`). `[]` unless `ok`. |
 | `legacy_resistance_ohm` | The unchanged series-sum `resistance_ohm` of the same net, as a cross-check. |
+| `pair_sheet_resistance_ohm` / `pair_cut_resistance_ohm` | Issue #11573 (additive): the two parts of every `pair_resistance_ohm` entry, same `T x T` shape and `null` placement. A pair resistance is the power a unit current dissipates, so it splits exactly along the graph's edges by the solved current distribution: `in_plane` edges (conductor sheet resistance, port and landing attachments included) give the sheet part, `via` edges (the deck's per-cut values, `--resistance-graph-r-cut` when given) the per-cut part. The two add up to the pair value to rounding. On a meshed, multi-path net the split is each kind's share of the dissipation under that pair's excitation -- not a count of squares. A reduced `--resistance-network` resistor is a Kron-reduction artifact with no split of its own; the pair matrix it came from does. |
+| `terminal_details[]` | Issue #11573 (additive): one `{name, site, roles}` per `terminals[]` entry, in the same order. `roles` are the conductor roles the port's patches sit on. `site` is `resistor_body_edge` (a drawn resistor's port on its body's cut edge, on the head conductor: every ampere to it crosses that head, and its contact when the per-cut part is non-zero), `resistor_contacted_end` (the port on the conductor the head's own contact lands on: head poly and contact are left to the device card), `device_face` (a MOS, gate or capacitor-plate face), `via` (a one-sided contact), `pin` (a promoted pin), `plate`, or `declared_port` under `--resistance-port`. |
+| `selected_resistance_split_ohm` | Issue #11573 (additive): `{sheet_ohm, cut_ohm}` -- the parts of `selected_resistance_ohm` when `resistance_source` is `graph`, else `null`. |
 | `selected_resistance_ohm` / `resistance_source` / `resistance_source_reason` | Scalar selection (issue #2983, see below). `resistance_source` is `"graph"` or `"legacy"`; `selected_resistance_ohm` is the number a caller wanting the topology-aware scalar should read (never `null`). |
 | `nodes` / `edges` | Counts only; full node/edge lists are not part of this output. |
 | `diagnostics` | `{code, message, detail}` as produced by the builder/solver: `sheet_resistance_unknown`, `via_resistance_unknown`, `unsupported_geometry`, `graph_too_large`, `singular_system`, `terminals_disconnected`, `floating_component`, `too_few_terminals`, `unattached_port`, `spreading_mesh_reduced`. An `ok` net can carry the last one: its values may read high (see the limits below). |
+
+**Drawn-resistor terminal convention (issue #11573).** A drawn resistor's
+body is cut out of its conductor, so the graph finds the device at the
+body's cut edge -- the `resistor_body_edge` site -- and every ampere reaching
+that port crosses the device's own head poly and its contact. A compact
+model whose card already carries that end term would count it twice. So for
+every `ResistorDevice` whose card value carries the model's end term (the
+deck entries with `fixed_offset_ohm` / `end_term_ohm_um`: sky130
+`res_high_po`, sg13g2 / sg13cmos5l `rsil`, `rppd`, `rhigh`; issues #518,
+#2652) the port sits instead at the **contacted end**: on the conductor the
+head's own contact lands on (`resistor_contacted_end`). The port covers
+the cuts on the local overlap of head and routed conductor. On a shared
+head conductor, each cut belongs to the uniquely nearest device face;
+an equidistant cut stays part of the routing. Contacts on a separate,
+more distant overlap stay on the path. This rule also identifies Metal1
+landings on decks such as SG13G2 that omit poly sheet resistance.
+
+A modelled body face with no attributable head contact keeps its body-edge
+port. Resistors with no deck end term (for example sky130 `res_generic_po`)
+use the body-edge convention and expect an `rsh`-only card or a bare
+resistance. When a terminal sits at a contacted end, the extract report
+records the convention in `parasitics.model.resistor_terminal`. By default
+the deck correction is applied to the extracted device resistance.
+With `--defer-resistor-fixed-offset`, the port stays at the contacted end
+and the report marks the correction as deferred. The unbound card contains
+the body resistance, and its downstream consumer supplies the end term. `selected - legacy` is not a measure of
+the duplicated term (the legacy sum counts head poly differently): read the
+split and the sites instead.
 
 **Boundary conditions and limits.**
 
@@ -12027,8 +12132,8 @@ numbering described in
 | `label_scope`      | string                     | Additive field (issue #9298), present only under `--label-scope`: the applied scope, `"top"` -- nets were named from the labels drawn directly in the top cell `top` only, sub-cell labels were ignored, and `warnings[]` carries the "extraction is flat" disclosure. `klt extract --check <report> --rerun` replays the flag from it. Absent on an unflagged run. See "Top-cell label scope" below. |
 | `label_layers`     | object \| `null`           | Additive field (issue #2656). The `--label-layer` override this run read net/pin names through — `{"<role>": [layer, datatype] \| null, ...}`, keys sorted — or `null` when the flag was never given. The record of *which GDS purpose a run read names from*, which the `deck` name alone no longer answers once it can be overridden; `klt extract --check <report> --rerun` reads it back and replays the same purposes. See "Overriding a deck's label layers". |
 | `spef_path`        | object \| `null`           | Additive field (issue #948). The written SPEF file as a `{"path", "scope"}` envelope when `--spef` was given (`schema_version` 5, issue #9586; a plain absolute path string in `schema_version` 4 reports): `scope: "repo"` with a repo-relative `path` inside the checkout containing the input layout, `{"path": null, "scope": "external"}` outside it. `null` when `--spef` was omitted. See "SPEF export".                       |
-| `spef_content_hash` | string \| `null`          | Additive field (issue #9586). `sha256:<hex>` of the written SPEF file's bytes when `--spef` was given; `null` otherwise. Stable across checkouts (the SPEF's `*DATE` is fixed, issue #1627), and the same form `klt sta`'s `spef_content_hash` reports. **Same digest of the same bytes as `spef_sha256` (next row)**, differing only in the `sha256:` prefix: a deliberate dual encoding (issue #9611), not an accident. This prefixed form is for a consumer that cites the SPEF the way `klt sta` does, so a committed extract report and a committed STA report match; the bare-hex `spef_sha256` is the form `--backend batch` verifies against. Both are `null` when `--spef` was omitted. See "SPEF export". |
-| `spef_sha256`      | string \| `null`           | Additive field (issue #9587). SHA-256 hex digest of the written SPEF bytes. **Same digest of the same bytes as `spef_content_hash` (previous row)**, without its `sha256:` prefix: a deliberate dual encoding (issue #9611), not an accident. This bare-hex form is the one `--backend batch` verifies the collected SPEF against, matching `netlist_sha256`; the `sha256:`-prefixed `spef_content_hash` is the form `klt sta` records. Both are `null` when `--spef` was omitted, and neither is removed or renamed without a `schema_version` bump. `null` exactly when `spef_path` is, for a report this client derives; under `--backend batch` the report is the runner's, passed through, so the key is always present but may be `null` independently of `spef_path` when the runner omits it (e.g. a runner behind the client under a relaxed `batch.runner_version_check`). The SPEF header's `*DATE` is a fixed placeholder, so repeated runs on one build give the same digest; like `netlist_sha256` it hashes written bytes, so do not pin it across `klayout` builds. `--backend batch` checks the SPEF it collects from the runner against it (see "Batch backend"). |
+| `spef_content_hash` | string \| `null`          | Additive field (issue #9586). `sha256:<hex>` of the written SPEF file's bytes when `--spef` was given; `null` otherwise. Stable across checkouts at one klt version (the SPEF's `*DATE` is fixed, issue #1627; `*VERSION` names the klt version, so a pin bump moves the digest even when the parasitics did not — see "Comparing SPEFs across klt pins", issue #11544), and the same form `klt sta`'s `spef_content_hash` reports. **Same digest of the same bytes as `spef_sha256` (next row)**, differing only in the `sha256:` prefix: a deliberate dual encoding (issue #9611), not an accident. This prefixed form is for a consumer that cites the SPEF the way `klt sta` does, so a committed extract report and a committed STA report match; the bare-hex `spef_sha256` is the form `--backend batch` verifies against. Both are `null` when `--spef` was omitted. See "SPEF export". |
+| `spef_sha256`      | string \| `null`           | Additive field (issue #9587). SHA-256 hex digest of the written SPEF bytes. **Same digest of the same bytes as `spef_content_hash` (previous row)**, without its `sha256:` prefix: a deliberate dual encoding (issue #9611), not an accident. This bare-hex form is the one `--backend batch` verifies the collected SPEF against, matching `netlist_sha256`; the `sha256:`-prefixed `spef_content_hash` is the form `klt sta` records. Both are `null` when `--spef` was omitted, and neither is removed or renamed without a `schema_version` bump. `null` exactly when `spef_path` is, for a report this client derives; under `--backend batch` the report is the runner's, passed through, so the key is always present but may be `null` independently of `spef_path` when the runner omits it (e.g. a runner behind the client under a relaxed `batch.runner_version_check`). The SPEF header's `*DATE` is a fixed placeholder, so repeated runs on one build give the same digest; like `netlist_sha256` it hashes written bytes, so do not pin it across `klayout` builds or klt pins (`*VERSION` names the klt version — "Comparing SPEFs across klt pins", issue #11544). `--backend batch` checks the SPEF it collects from the runner against it (see "Batch backend"). |
 | `subcircuit`       | object \| `null`           | Additive field (issue #2245). The sliced sub-circuit deck when `--subcircuit` was given -- `{"cell", "path", "sha256", "pins": [{"name", "role"}, ...], "device_count", "net_count", "instance_line", "excluded_parasitics": {"r_count", "c_count", "l_count", "resistance_ohm", "capacitance_ff"}, "warnings": [...]}` -- `null` otherwise. `pins` is in the order the written `.SUBCKT` header declares them (`role`: `"boundary"` for a real port, `"parasitic"` for a reference node only a kept parasitic element needs); `device_count`/`net_count` count what that `.SUBCKT` carries, parasitic R/C/L included (unlike the top-level counts, which stay the schematic-equivalent whole-extraction figures); `excluded_parasitics` accounts for every element the boundary rule attributed to the parent deck. `path` is the written deck as a `{"path", "scope"}` envelope since `schema_version` 7 (issue #9639; a plain absolute path string in `schema_version` <= 6 reports): `scope: "repo"` with a repo-relative `path` inside the checkout containing the input layout, `{"path": null, "scope": "external"}` outside it or in a git-ignored directory — so a `--subcircuit` report passes `klt env-provenance lint-envelope`. **A caller chaining on the written deck** takes the path it passed as `--subcircuit-output` (or the default derived from its `-o`), or `subcircuit.path.path` resolved against the layout's checkout; `subcircuit.sha256` binds the report to the written bytes whatever the scope, and the Python `run_extract` return keeps the real path. See "Sub-circuit isolation". |
 | `provenance`       | object                     | Shared reproducibility block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input`) defined once in [`docs/json-contract.md`](../json-contract.md). Its `pdk` mirrors the resolved PDK as `{name, source, version}` (the richer `pdk` field above carries `root`); `deck` pins the extraction deck by name and `sha256:` content hash, plus a `released` tri-state signal (issue #1193, non-fatal) for whether that hash ships in any released `klayout-tools` version -- `false` flags an unreleased/dev-edited deck, `null` when unresolvable (e.g. the generated deck history table is missing) -- and an `options` key (issue #595) echoing `--deck-option`'s resolved mapping when non-empty (omitted entirely otherwise) -- see "Selecting a shared-geometry resistor flavour" below; `input` pins the input layout file (`path`, distinct from `netlist_sha256`, which hashes the *written* netlist) by `sha256:` content hash. |
 

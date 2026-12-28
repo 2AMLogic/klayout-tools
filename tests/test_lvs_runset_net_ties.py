@@ -398,7 +398,6 @@ def test_a_net_in_two_groups_is_refused():
         {"same_nets": []},
         {"constant_nets": {"a": "b"}},
         {"equivalent_pins": {}},
-        {"layout_short_nets": {"nets": [["a", "b"]]}},
         {"short_nets": {"devices": ["R1"]}},
         {"short_nets": {"nets": TIE, "devices": ["R1"]}},
     ],
@@ -408,7 +407,9 @@ def test_every_other_hint_stays_refused_with_the_engines_message(hints):
         LvsError, match="only supported for engine 'klayout' -- "
     ) as info:
         parse_runset_short_nets(hints, _ENGINE)
-    assert "only hints.short_nets.nets is accepted here" in str(info.value)
+    assert "only hints.short_nets.nets and hints.layout_short_nets.nets are" in str(
+        info.value
+    )
 
 
 @pytest.mark.parametrize(

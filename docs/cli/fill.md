@@ -88,7 +88,8 @@ given. A small file:
       "fill_size_um": [0.05, 0.30],
       "fill_gap_um": 0.05,
       "grid_um": [0.46, 0.35],
-      "exclude_layers": [[90, 5]],
+      "exclude_layers": [[90, 5], {"layer": [95, 5], "spacing_um": 0.5}],
+      "spacing_to": {"20/0": 0.30},
       "min_density": 0.05,
       "max_density": 0.70
     }
@@ -103,7 +104,8 @@ given. A small file:
 | `fill_size_um` | yes | a number (both edges), or `[width, length]` |
 | `fill_gap_um` | no | a number, or `[gap_x, gap_y]`; default `spacing_um` |
 | `grid_um` | no | `[x, y]` alignment pitch (below) |
-| `exclude_layers` | no | keep-out marker layers, `[[layer, datatype], ...]`; fill never enters their shapes |
+| `exclude_layers` | no | keep-out marker layers, `[[layer, datatype], ...]`; fill never enters their shapes. An item may be `{"layer": [l, d], "spacing_um": f}` to keep fill `f` away as well |
+| `spacing_to` | no | `{"layer/datatype": f}`, the distances to keep from neighbouring drawing layers (below) |
 | `min_density`, `max_density` | no | density targets per window, each in `(0, 1]`, with minimum ≤ maximum |
 | `enclosed_by` | no | groups of other layers' fill this entry's fill must lie inside, by a margin ([below](#enclosure)) |
 
@@ -116,23 +118,45 @@ given. A small file:
   its own, and the rounded pitch must still be at least the rounded edge plus
   the rounded gap: a grid that loses the gap that way exits `1` and nothing is
   written. Without a grid the lattice starts at the lower-left corner of the
-  free area (the bounding box of what the blockers, `--exclude` boxes and
-  keep-out layers leave of the boundary), as the built-in fill's does.
-- An entry's fill layer is that entry's alone, each of the two when it names
-  two: no other entry may name it, as its `fill_layer`, its `layer` or in
-  its `exclude_layers`. Each entry is
-  filled from the input layout, so it would not see the fill the other one
-  adds, and could pass a maximum or enter that fill. `enclosed_by` is the one
-  place an entry names another entry's `fill_layer`: there the other entry is
-  filled first, so the fill it adds is seen. An entry may name its own
-  `fill_layer` (fill on the drawing layer itself).
+  free area (the bounding box of what the blockers, `--exclude` boxes,
+  keep-out layers and `spacing_to` neighbours leave of the boundary), as
+  the built-in fill's does.
+- Each fill destination belongs to one entry. Other entries can reference it
+  as the `fill_layer` of an [`enclosed_by`](#enclosure) group, or as a
+  `spacing_to` neighbour if the owner also draws on that layer. An entry
+  may use its own drawing layer as a fill destination.
 - `--exclude` boxes and `--top` apply as above. `--layers` is optional here:
   it narrows the run to those drawing layers of the file, and a layer the
-  file does not map exits `1`. With `enclosed_by` it must also include every
-  entry whose fill a selected entry must lie inside ([below](#enclosure)).
+  file does not map exits `1`. Neighbour spacing still uses the whole file.
+  With `enclosed_by`, the selection must also include every entry whose fill
+  a selected entry must lie inside ([below](#enclosure)).
 - `--spacing`, `--fill-size`, `--fill-gap` and `--target-density` are refused
   with `--rules`: each would apply to every layer, where the file gives each
   layer its own. `--window` (default 100 um) stays a command-line value.
+
+### Keep-out distances and neighbour spacing
+
+Each distance is measured from the edges of the shapes it names, with square
+corners, and a fill rectangle may sit exactly at the distance. What counts
+for each:
+
+- `spacing_um`: the entry's own drawing layer, and the fill already on its
+  fill layer (on both, when it names [two](#two-fill-layers)).
+- An `exclude_layers` marker: the marker's shapes, in any cell. A plain
+  `[layer, datatype]` keeps fill out of them and no further, so fill may
+  touch the marker; `{"layer": ..., "spacing_um": f}` keeps fill `f` away.
+- A `spacing_to` neighbour: its drawn shapes; the fill on its fill layer
+  (on both, when it names two), when the file has an entry for the
+  neighbour; and the fill that entry received earlier in the same run. A
+  neighbour without an entry counts its drawn shapes alone.
+
+A `spacing_to` distance holds in both directions. When only one entry names
+the other, the fill of both keeps the distance, whichever entry the file
+lists first; when both name each other, the larger distance applies. A
+`spacing_to` key may not be the entry's own `layer` (`spacing_um` is for
+that). These distances only limit where fill goes: a neighbour's shapes are
+not added to the entry's density, and each `misses` entry still counts the
+entry's own layers alone.
 
 ### Two fill layers
 
@@ -165,12 +189,13 @@ site then produces one shape on one of the two destinations:
   density limit that drops sites leaves the others where they were. With
   `grid_um` the origin is fixed, so an obstruction that removes sites leaves
   the others on their destinations too. Without it, an obstruction (drawing,
-  existing fill, a keep-out layer or `--exclude`) that moves the free area's
-  lower-left corner moves the origin, and the sites that remain may move or
+  existing fill, a keep-out layer, a `spacing_to` neighbour or `--exclude`)
+  that moves the free area's lower-left corner moves the origin, and the
+  sites that remain may move or
   change destination. Set `grid_um` where the assignment has to hold across
-  such changes. If all selected sites lie in columns of the same parity, they go to the same
-  destination. For example, if only column 3 has sites, all its shapes go to
-  the second destination.
+  such changes. If all selected sites lie in columns of the same parity, they
+  go to the same destination. For example, if only column 3 has sites, all its
+  shapes go to the second destination.
 - **Spacing.** Blockers are the drawing layer and the fill already on
   **either** destination, each at `spacing_um`. `fill_gap_um` holds between
   every pair of new rectangles on the level, whichever destination each goes
@@ -184,8 +209,7 @@ site then produces one shape on one of the two destinations:
   and a window already above its maximum.
 - **Validation.** A list of two pairs is the only other form: one pair or
   three in the list exits `1`, and so does a pair named twice in one entry.
-  Each destination obeys the ownership rule above on its own: no other
-  entry may name it, except in an [`enclosed_by`](#enclosure) group.
+  Each destination obeys the rules-file ownership rule on its own.
 - **Report.** `fill_layer` is the list of the two `"l/d"` names, in file
   order, `fill_shape_count` the number of new shapes on both together, and
   `fill_counts` the new shapes per destination, zero included; the counts
@@ -229,9 +253,9 @@ must sit under fill on the metal levels above and below it is written as:
   Spacing, `fill_gap_um`, `grid_um`, keep-outs, `--exclude` and the density
   limits all still apply. A rectangle refused by enclosure adds no density,
   so a window left below `min_density` is reported in `misses` as before.
-- Every entry a group names is filled before the entry that names it, in
-  whatever order the file lists them. Reversing the file changes neither
-  layer's geometry, and the report's rows follow the file order.
+- The fill run takes the first entry in file order whose enclosure producers
+  have been filled. A `spacing_to` distance applies to new fill in this
+  placement order. The report's rows follow the file order.
 - `--layers` must include every entry a selected entry names; a selection
   that leaves one out exits `1` and writes nothing. A selection that leaves
   out the dependent fills the producer on its own, as any other entry.
@@ -266,9 +290,10 @@ With `--rules` the report is the same envelope with `pdk`, `spacing_um`,
 its own) and `rules` naming the file. Each layer adds `fill_counts` (its new
 shapes per fill layer, keyed by `"l/d"`), `spacing_um`,
 `fill_size_um` `[w, l]`, `fill_gap_um` `[gx, gy]`, `grid_um` (`[x, y]` or
-`null`), `exclude_layers`, `min_density` and `max_density` (`null` when
-unset), `enclosed_by` (one `{fill_layer, drawn_layers, margin_um}` object per
-group, `[]` without one) and `misses`:
+`null`), `exclude_layers`, `exclude_spacing_um` (per keep-out marker),
+`spacing_to` (per neighbouring layer), `min_density` and `max_density`
+(`null` when unset), `enclosed_by` (one `{fill_layer, drawn_layers, margin_um}`
+object per group, `[]` without one) and `misses`:
 
 ```json
 {
@@ -284,6 +309,8 @@ group, `[]` without one) and `misses`:
   "fill_gap_um": [0.0, 0.0],
   "grid_um": null,
   "exclude_layers": ["90/5"],
+  "exclude_spacing_um": {"90/5": 0.0},
+  "spacing_to": {"20/0": 0.3},
   "min_density": 0.2,
   "max_density": 0.3,
   "enclosed_by": [],
@@ -316,10 +343,12 @@ Exit `1` with the shared error envelope on stderr, nothing written:
   an object, an unknown key, a missing `spacing_um` or `fill_size_um`, a pair
   of the wrong shape, a `fill_layer` that is neither a pair nor a list of two
   pairs or that names one pair twice, a pitch too small for its rectangle, a
-  density outside `(0, 1]`, a minimum above the maximum, a drawing layer
-  named twice, or an entry's fill layer named by another entry, in any role
-  but an `enclosed_by` group's `fill_layer`.
-  This is checked over the whole
+  density outside `(0, 1]`, a minimum above the maximum, a keep-out item that
+  is neither a pair nor a `layer` / `spacing_um` object or whose distance is
+  negative, a `spacing_to` that is not an object, whose key is not
+  `"layer/datatype"`, whose distance is negative, or that names the entry's
+  own `layer`, a drawing layer named twice, or a reference to another entry's
+  fill layer that violates the ownership rule. This is checked over the whole
   file, even when `--layers` narrows the run. The message names the entry or
   the layer: `--rules layers[0]: missing fill_size_um`.
 - a malformed `enclosed_by` group (not an object, an unknown key, a missing

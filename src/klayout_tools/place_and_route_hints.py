@@ -17,6 +17,7 @@ from .place_and_route_base import (
     _CONGESTION_REPORT_VAR,
 )
 from .place_and_route_detour import detour_lines
+from .place_and_route_progress import route_operation_lines
 from .place_and_route_reports import parse_global_route_congestion
 
 
@@ -80,6 +81,9 @@ def global_route_lines(
     bytes: an empty path (no report written) or garbage (``[ERROR ODB-0269]
     Unable to open <bytes> to write markers``). A ``set`` variable holds the
     Tcl object, so the aliased string lives until the script ends.
+
+    Issue #11564: the call, with its detour branch, sits between flushed
+    boundaries naming ``global_route``.
     """
     flags = ""
     if critical_nets_percentage:
@@ -91,7 +95,7 @@ def global_route_lines(
     )
     return [
         f"set {_CONGESTION_REPORT_VAR} {report}",
-        *detour_lines(call, flags),
+        *route_operation_lines("global_route", detour_lines(call, flags)),
     ]
 
 
