@@ -2563,7 +2563,13 @@ digest ([#10900](https://github.com/2AMLogic/klayout-tools/issues/10900)).
 and reports just its corners. It leaves that map in place and writes no
 completion record, so the other shards stay collectible
 ([#10913](https://github.com/2AMLogic/klayout-tools/issues/10913)); use the
-shard-map attach for the merged report.
+shard-map attach for the merged report. The report says that the map, not
+the request, chose the units: `environment.remote.shard` is
+`{unit_start, unit_count, request_unit_count}` — where the job's units sit
+in the request, how many it returned and how many the request declares —
+`environment.remote.corner_ids` names them, and stderr carries a notice
+naming the map
+([#11633](https://github.com/2AMLogic/klayout-tools/issues/11633)).
 
 A **deck-list request** (`decks`, [#3958](https://github.com/2AMLogic/klayout-tools/issues/3958))
 is one job with one job id, so it supports the same flow: `--submit-only`
@@ -3017,7 +3023,24 @@ it does not stage, upload, or launch anything, polls until the job is
 terminal (or `batch.poll_timeout_s` elapses), and collects and grades it
 exactly as the original invocation would have. Pass the **same request** the
 job was submitted from — the request supplies the unit list and the
-measurement limits; it is not re-uploaded. A job id with no `job.json` in the
+measurement limits; it is not re-uploaded.
+
+The collected report is then held to those units
+([#11633](https://github.com/2AMLogic/klayout-tools/issues/11633)). A report
+naming only some of the requested `corner_id`s is refused with `error.code:
+"batch_report_invalid"` naming the first missing corner. One naming none of
+them is refused the same way unless something on record ties the job to
+exactly these units: the submit receipt in `-o`, when it is this job's and
+its `request_sha256` matches the request, or a `batch-shards.json` there
+listing the job with them. A standalone job may spell a unit's id its own
+way, so its rows also collect when each names a requested unit by process,
+supplies and temperature (and Monte Carlo sample); an equal row count alone
+never establishes that. From a directory holding neither record,
+`--attach <shard job id>` with the whole request therefore fails with `no
+result for 2 of 4 requested corner(s)` rather than returning two rows as a
+four-unit report, and a request for other corners is refused outright.
+
+A job id with no `job.json` in the
 bucket fails with exit `1` and `error.code: "batch_unknown_job"`. That code is
 reserved for a plain "not found" answer: a lookup that fails any other way
 (`AccessDenied`, S3 throttling, a timeout) has

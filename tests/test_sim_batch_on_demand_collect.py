@@ -61,7 +61,8 @@ def test_corner_attach_reports_the_stored_capacity(
 ):
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
-    runner.outputs = {"report.json": _sim_report()}
+    # The request's one unit: with no receipt, nothing else ties job to it.
+    runner.outputs = {"report.json": _sim_report(corner_ids=("default/novdd/27C",))}
     runner.queue(
         "/job.json -", fake_completed(json.dumps({"cmd": "klt sim", **stored}))
     )

@@ -6874,7 +6874,7 @@ def test_attach_poll_timeout_reports_unrun_corners(tmp_path):
 def test_run_sim_attach_end_to_end_and_unknown_job_envelope(tmp_path, monkeypatch):
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
-    runner.outputs = {"report.json": _sim_report()}
+    runner.outputs = {"report.json": _sim_report(corner_ids=("default/novdd/27C",))}
     _install_fake_batch_transport(monkeypatch, runner=runner)
     _write_body(tmp_path)
     path = _write_request(tmp_path, _batch_request(tmp_path))

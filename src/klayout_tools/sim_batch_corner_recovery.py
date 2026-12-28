@@ -14,6 +14,7 @@ from . import _warn, sim_batch_observer
 from ._broken_pipe import print_diagnostic
 from ._digest import sha256_file_required
 from ._jsonnum import is_finite_number, is_int
+from .sim_batch_attach_scope import matches_sample, missing_corner_ids
 from .sim_batch_contract import (
     BATCH_ARTIFACTS_DIRNAME,
     BATCH_REPORT_FILENAME,
@@ -138,18 +139,6 @@ def _valid_measurement(row: dict[str, Any]) -> bool:
     ) and all(row[k] is None or is_finite_number(row[k]) for k in ("value", "margin"))
 
 
-def _matches_sample(corner: dict[str, Any], point: CornerPoint) -> bool:
-    sample = corner["monte_carlo"]
-    if point.mc_seed is None:
-        return sample is None
-    return (
-        sample["sample_index"] == point.sample_index
-        and sample["seed"] == point.mc_seed["rndseed"]
-        and sample["process_seed"] == point.mc_seed["process_seed"]
-        and sample["mismatch_seed"] == point.mc_seed["mismatch_seed"]
-    )
-
-
 def _valid_result(
     corner: dict[str, Any], point: CornerPoint, measurements: list[dict[str, Any]]
 ) -> bool:
@@ -158,7 +147,7 @@ def _valid_result(
         and corner["temperature_c"] == point.temperature_c
         and corner["process"] == point.process
         and corner["supply_v"] == point.supply_v
-        and _matches_sample(corner, point)
+        and matches_sample(corner, point)
         and corner["status"] in ("pass", "fail", "error", "inconclusive")
         and is_finite_number(corner["runtime_s"])
         and corner["runtime_s"] >= 0
@@ -357,26 +346,6 @@ def recovered_timeout(environment: dict[str, Any] | None) -> bool:
     )
 
 
-def _missing_corner_ids(
-    job_id: str, corners: list[dict[str, Any]], points: list[CornerPoint]
-) -> list[str]:
-    reported = {
-        cid for row in corners if isinstance(cid := row.get("corner_id"), str) and cid
-    }
-    missing = [p.corner_id for p in points if p.corner_id not in reported]
-    if len(missing) == len(points):
-        followed = followed_job(job_id)
-        if followed is None:
-            return []
-        # A complete standalone job can return its worker's own ID spelling.
-        # Joining to shards or checkpointed rows needs each requested ID.
-        if not followed.require_corner_ids and len(reported) == len(corners) == len(
-            points
-        ):
-            return []
-    return missing
-
-
 def collected_failure(
     job_id: str,
     report: dict[str, Any],
@@ -387,10 +356,10 @@ def collected_failure(
     """Judge a downloaded report against the units it has to cover.
 
     ``None`` when it can be used. A worker's klt error envelope becomes the
-    requested corners' failed rows, keeping its diagnosis. A report covering
-    only some of the requested corner ids (or missing any ID needed for
-    shard or checkpoint reassembly) raises ``batch_report_invalid``, as does
-    an unrecognized report shape."""
+    requested corners' failed rows, keeping its diagnosis. A report that does
+    not cover every requested unit -- by corner id or, for a job no receipt
+    or shard map ties to the request, by unit -- raises ``batch_report_invalid``,
+    as does an unrecognized report shape."""
     if not points:
         return None
     kind, error = classify_collected_report(report)
@@ -405,7 +374,7 @@ def collected_failure(
         )
     problem = "has an unrecognized shape"
     if kind == "report":
-        missing = _missing_corner_ids(job_id, report["corners"], points)
+        missing = missing_corner_ids(job_id, report["corners"], points)
         if not missing:
             return None
         problem = (

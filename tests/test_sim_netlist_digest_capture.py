@@ -178,7 +178,7 @@ def test_run_sim_attach_reports_client_at_collection_scope(
     claiming a pre-dispatch ("staged") capture it cannot have made."""
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
-    runner.outputs = {"report.json": _sim_report()}
+    runner.outputs = {"report.json": _sim_report(corner_ids=("default/novdd/27C",))}
     _install_fake_batch_transport(monkeypatch, runner=runner)
     _write_body(tmp_path)
     path = _write_request(tmp_path, _batch_request(tmp_path))

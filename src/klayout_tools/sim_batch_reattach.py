@@ -452,10 +452,12 @@ def attach_recorded_job(
     collection or launch -- then collect the job without submitting it.
     A closure that only the nonces of worker-read includes keep from the
     receipt's is collected too, and the report names those entries as
-    unverified (issue #11346).
+    unverified (issue #11346). With neither the receipt nor a shard map tying
+    the job to these units, the report must cover them by identity (#11633).
     ``BatchError`` becomes the ``SimError`` every backend entry point raises.
     """
     from .sim_batch import _run_batch_job
+    from .sim_batch_attach_scope import map_ties_units, shard_environment, units_tied
 
     checked = sim_batch_receipt.check_attach_receipt(
         artifacts_dir,
@@ -464,24 +466,29 @@ def attach_recorded_job(
         batch_netlist.sha256,
         batch_netlist.closure_key(),
     )
+    tied = checked.receipt_matched or map_ties_units(
+        artifacts_dir, job_id, corner_points
+    )
     try:
-        corners, engine_version, environment = _run_batch_job(
-            config=config,
-            job_id=job_id,
-            corner_points=corner_points,
-            netlist_path=netlist_path,
-            timeout_s=timeout_s,
-            keep_artifacts=keep_artifacts,
-            want_waveforms=want_waveforms,
-            artifacts_dir=artifacts_dir,
-            request=request,
-            measurements_spec=measurements_spec,
-            request_dir=request_dir,
-            attach=True,
-            batch_netlist=batch_netlist,
-        )
+        with units_tied(tied):
+            corners, engine_version, environment = _run_batch_job(
+                config=config,
+                job_id=job_id,
+                corner_points=corner_points,
+                netlist_path=netlist_path,
+                timeout_s=timeout_s,
+                keep_artifacts=keep_artifacts,
+                want_waveforms=want_waveforms,
+                artifacts_dir=artifacts_dir,
+                request=request,
+                measurements_spec=measurements_spec,
+                request_dir=request_dir,
+                attach=True,
+                batch_netlist=batch_netlist,
+            )
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+    environment = shard_environment(job_id, environment)
     if checked.closure_verified:
         sim_batch_receipt.note_closure_verification(environment, "receipt")
     elif checked.unverified and environment is not None:

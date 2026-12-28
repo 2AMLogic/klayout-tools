@@ -17,6 +17,7 @@ from . import (
     sim_batch_shard_map,
 )
 from ._broken_pipe import print_diagnostic
+from .sim_batch_attach_scope import map_entry_for, note_shard_scope
 from .sim_batch_launch_seen import observed_state, record_observed_launch
 from .sim_batch_shard_fingerprint import mismatch_error
 from .sim_errors import SimError
@@ -233,15 +234,15 @@ def shard_points_for_job(
     read from the shard map in ``artifacts_dir`` (issue #4878); ``None`` when
     no map there lists ``job_id`` (a plain single-job attach)."""
     try:
-        path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
-        with open(path, encoding="utf-8") as handle:
-            document = json.load(handle)
-        hosts = int(document["hosts"])
-        entry = next(e for e in document["shards"] if e.get("job_id") == job_id)
-        wanted = entry["units_sha256"]
-    except (OSError, ValueError, KeyError, TypeError, StopIteration):
+        found = map_entry_for(artifacts_dir, job_id)
+        if found is None:
+            return None
+        document, entry = found
+        shards = sim_batch._shard_corner_points(corner_points, int(document["hosts"]))
+    except (ValueError, TypeError):
         return None
-    for points in sim_batch._shard_corner_points(corner_points, hosts):
+    wanted = entry.get("units_sha256")
+    for points in shards:
         if points and sim_batch._units_digest(points) == wanted:
             return points
     return None
@@ -251,16 +252,23 @@ def shard_scoped_points(resolved: Any, attach_job_id: str | None) -> list[Any]:
     """``resolved.corner_points`` narrowed to one shard's slice when
     ``--attach`` names a shard job of a sharded submit: a bare shard job
     returns only its own corners, so the echo is compared against that slice
-    (issue #4878). Otherwise unchanged."""
+    (issue #4878). Otherwise unchanged. A narrowing is recorded for the
+    report (issue #11633)."""
     points = resolved.corner_points
-    if (
-        resolved.backend != "batch"
+    shard = (
+        None
+        if resolved.backend != "batch"
         or attach_job_id is None
         or attach_job_id.endswith(".json")
         or resolved.artifacts_dir is None
-    ):
-        return points
-    shard = shard_points_for_job(resolved.artifacts_dir, attach_job_id, points)
+        else shard_points_for_job(resolved.artifacts_dir, attach_job_id, points)
+    )
+    note_shard_scope(
+        attach_job_id,
+        points,
+        points if shard is None else shard,
+        resolved.artifacts_dir,
+    )
     return points if shard is None else shard
 
 

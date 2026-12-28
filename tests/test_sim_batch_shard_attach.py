@@ -415,7 +415,7 @@ def test_single_unit_attach_with_host_batch_default_names_effective_backend(
 ):
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
-    runner.outputs = {"report.json": _sim_report()}
+    runner.outputs = {"report.json": _sim_report(corner_ids=("default/novdd/27C",))}
     _install_fake_batch_transport(monkeypatch, runner=runner)
     _write_body(tmp_path)
     request = _batch_request(tmp_path)

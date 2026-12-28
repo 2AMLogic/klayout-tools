@@ -187,15 +187,20 @@ def test_a_resumed_run_harvesting_a_terminal_shard_lists_its_values_artifacts(
         assert Path(corner["artifacts"]["values"]).read_bytes() == VALUES_BYTES
 
 
+def _unit_dir(corner):
+    """The unit's artifact directory, spelled as the worker spells a slug."""
+    return corner["corner_id"].replace("/", "_")
+
+
 def _worker_values_path(corner):
-    return f"{REMOTE}/{corner['corner_id']}/{sva.FILENAME}"
+    return f"{REMOTE}/{_unit_dir(corner)}/{sva.FILENAME}"
 
 
 def _collected_values_path(corner):
-    return f"artifacts/{corner['corner_id']}/{sva.FILENAME}"
+    return f"artifacts/{_unit_dir(corner)}/{sva.FILENAME}"
 
 
-def _kept_batch_job(tmp_path, monkeypatch, *, with_file):
+def _kept_batch_job(tmp_path, monkeypatch, *, with_file, corner_ids=None):
     """A one-unit fake job whose report lists a values artifact; with
     ``with_file`` its collected `outputs/` also carries the file."""
     _write_body(tmp_path)
@@ -204,7 +209,7 @@ def _kept_batch_job(tmp_path, monkeypatch, *, with_file):
     )
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
-    document = json.loads(_sim_report())
+    document = json.loads(_sim_report(corner_ids=corner_ids or ("tt_1.800_27",)))
     corner = document["corners"][0]
     corner["artifacts"]["values"] = _worker_values_path(corner)
     runner.outputs = {"report.json": json.dumps(document)}
@@ -215,7 +220,10 @@ def _kept_batch_job(tmp_path, monkeypatch, *, with_file):
 
 
 def test_attach_collects_the_values_artifact(tmp_path, monkeypatch):
-    path = _kept_batch_job(tmp_path, monkeypatch, with_file=True)
+    # The request's one unit: with no receipt, nothing else ties job to it.
+    path = _kept_batch_job(
+        tmp_path, monkeypatch, with_file=True, corner_ids=("default/novdd/27C",)
+    )
     out = tmp_path / "kept"
 
     report = sim.run_sim(str(path), attach_job_id="job-1", artifacts_dir=str(out))

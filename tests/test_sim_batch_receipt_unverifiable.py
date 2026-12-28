@@ -142,7 +142,7 @@ def test_an_unchanged_worker_read_deck_reattaches_with_its_entries_unverified(
     checked = check_attach_receipt(str(tmp_path), "job-7", request, None, later)
 
     assert checked == AttachCheck(
-        False, ({"target": target, "unhashed_reason": reason},)
+        False, ({"target": target, "unhashed_reason": reason},), True
     )
     # --resume keeps its own rule (#10652): never beside a job that may run.
     assert (
@@ -178,7 +178,7 @@ def test_attach_collects_a_closure_only_nonces_keep_apart(
     the worker-read targets are the same, so only the nonces differ. The
     receipt vouches for nothing, and names what it cannot."""
     assert _check(tmp_path, recorded, _again(recorded)) == AttachCheck(
-        False, tuple(unverified)
+        False, tuple(unverified), True
     )
 
 
