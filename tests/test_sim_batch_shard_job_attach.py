@@ -405,15 +405,29 @@ def test_units_out_of_request_order_are_no_shards_scope(tmp_path, capsys):
     assert scope.shard_environment("job", {"job_id": "job"}) == {"job_id": "job"}
 
 
+def test_a_shards_scope_is_found_by_unit_id_not_object(tmp_path, capsys):
+    """Rebuilt copies of a shard's points are still its slice of the request,
+    so the narrowing is still said aloud."""
+    points = [_unit(temp) for temp in range(4)]
+
+    scope.note_shard_scope("job", points, [_unit(2), _unit(3)], str(tmp_path))
+
+    assert "narrows this request's 4 units" in capsys.readouterr().err
+    assert scope.shard_environment("job", {})["shard"]["unit_start"] == 2
+
+
+@pytest.mark.parametrize("hosts", ["many", None], ids=["unreadable", "absent"])
 def test_a_map_whose_shard_count_cannot_be_read_neither_narrows_nor_ties(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, hosts
 ):
     """The submit directory's map lists the job, but with no usable host
     count: it selects no slice, so the whole request is held to the job."""
     runner, path, payload, out = _submit(tmp_path, monkeypatch, echo=True)
     job = _jobs(payload["manifest_path"])[0]
     document = json.loads(open(payload["manifest_path"]).read())
-    document["hosts"] = "many"
+    document["hosts"] = hosts
+    if hosts is None:
+        del document["hosts"]
     open(payload["manifest_path"], "w").write(json.dumps(document))
 
     with pytest.raises(sim.SimError, match="2 of 4") as error:

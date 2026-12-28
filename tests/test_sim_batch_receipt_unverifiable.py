@@ -379,3 +379,18 @@ def test_attach_still_refuses_an_edited_deck_before_any_collection(
 
     assert error.value.code == REFUSED
     assert not runner.calls
+
+
+@pytest.mark.parametrize("digest", [True, False], ids=["recorded", "absent"])
+def test_only_a_recorded_request_digest_ties_the_job_to_the_request(tmp_path, digest):
+    """A receipt naming only the job says it was submitted from this
+    directory, not from this request (#11633)."""
+    request = {"netlist": "body.spice"}
+    receipt = {"job_id": "job-7"}
+    if digest:
+        receipt["request_sha256"] = sim_batch_receipt.receipt_request_sha256(request)
+    (tmp_path / sb.BATCH_RECEIPT_FILENAME).write_text(json.dumps(receipt))
+
+    checked = check_attach_receipt(str(tmp_path), "job-7", request)
+
+    assert checked.receipt_matched is digest

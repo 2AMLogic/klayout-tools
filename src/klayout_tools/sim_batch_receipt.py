@@ -308,7 +308,8 @@ class AttachCheck(NamedTuple):
     #: #11346): the job was collected because everything else matched, and
     #: these entries stay unverified.
     unverified: tuple[dict[str, str], ...] = ()
-    #: This job's receipt: any ``request_sha256`` it recorded matched (#11633).
+    #: This job's receipt recorded a ``request_sha256``, and it matched. One
+    #: recording no digest does not tie the job to this request (#11633).
     receipt_matched: bool = False
 
 
@@ -361,8 +362,9 @@ def check_attach_receipt(
         unverified = check_recorded_closure(
             receipt["netlist_closure"], netlist_closure, job_id=job_id, path=path
         )
-        return AttachCheck(False, unverified, True)
-    return AttachCheck(_records_closure(receipt, netlist_closure), (), True)
+        return AttachCheck(False, unverified, isinstance(recorded, str))
+    verified = _records_closure(receipt, netlist_closure)
+    return AttachCheck(verified, (), isinstance(recorded, str))
 
 
 def units_digest(corner_points: list[Any]) -> str | None:

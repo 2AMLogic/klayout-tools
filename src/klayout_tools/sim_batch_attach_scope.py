@@ -199,17 +199,18 @@ def _shard_scope(
 ) -> dict[str, Any] | None:
     """Where ``corner_points`` sit in ``request_points``, when a strict
     contiguous slice of it; ``None`` otherwise."""
-    if not corner_points or len(corner_points) >= len(request_points):
+    count = len(corner_points)
+    if not count or count >= len(request_points):
         return None
-    first = corner_points[0]
-    start = next((i for i, p in enumerate(request_points) if p is first), None)
-    if start is None or request_points[start : start + len(corner_points)] != list(
-        corner_points
-    ):
+    ids = [point.corner_id for point in request_points]
+    wanted = [point.corner_id for point in corner_points]
+    starts = range(len(ids) - count + 1)
+    start = next((i for i in starts if ids[i : i + count] == wanted), None)
+    if start is None:
         return None
     return {
         "unit_start": start,
-        "unit_count": len(corner_points),
+        "unit_count": count,
         "request_unit_count": len(request_points),
     }
 

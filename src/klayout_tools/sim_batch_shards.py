@@ -239,7 +239,7 @@ def shard_points_for_job(
             return None
         document, entry = found
         shards = sim_batch._shard_corner_points(corner_points, int(document["hosts"]))
-    except (ValueError, TypeError):
+    except (KeyError, ValueError, TypeError):
         return None
     wanted = entry.get("units_sha256")
     for points in shards:
