@@ -14,12 +14,21 @@ describe the cards written here and nothing else.
 Under the runset engine, the merged route honours the critical-net selectors
 on the parasitic side (issue #11075). Selected lateral coupling pairs reach
 the matched hubs through the same correspondence as vertical pairs.
+
+A matched net's series R is written as a star over its runset device
+terminals wherever the terminal join (:mod:`klayout_tools.pex_merged_terminals`)
+can map them -- each mapped terminal moves to its own leg node with the
+curated star's leg resistance back to the net, so extracted R sits in a
+signal path (issue #11528). A net with no mappable terminal keeps the
+older form: one lumped R from the node holding every terminal to the hub
+holding the capacitors, which only shields the capacitance.
+``extraction.net_correspondence.series_resistance[]`` says, per matched
+net, which form was written and which terminals stayed on the hub and why.
 """
 
 from __future__ import annotations
 
 import os
-import re
 import tempfile
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
@@ -33,25 +42,25 @@ from .extract_netlist_target import OutputPathError, resolve_netlist_target
 from .extract_netselect import split_exact_net_selectors
 from .extract_preflight import preflight_layout
 from .pex_errors import PexError
+from .pex_merged_cards import (
+    MERGED_MODEL_RESISTANCE,
+    _format_number,
+    attachment_source,
+    circuit_bounds,
+    plan_resistance,
+    rewrite_netlist,
+    shielding_resistance,
+    write_legs,
+)
 from .pex_merged_names import fresh_name, instance_names
-from .pex_merged_pins import bind_declared_ports, replace_port_header
+from .pex_merged_pins import bind_declared_ports
+from .pex_merged_terminals import NetResistance
 from .pex_net_correspondence import (
     build_probes,
     correspondence,
     preferred_renames,
 )
 from .pex_runset import PexExtractOptions, carry_critical_net_selectors
-
-#: The leg header line the merged writer replaces when it attaches cards.
-_HEADER_NO_PARASITICS = (
-    "* no parasitics: this engine extracts devices and connectivity only\n"
-)
-
-
-def _format_number(value: float) -> str:
-    """SPICE number formatting in the curated writer's own style
-    (``0.055``, ``8.738e-17``)."""
-    return f"{value:.6g}"
 
 
 def _substrate_return(
@@ -127,12 +136,24 @@ def merge_parasitics(
     report_block: dict[str, Any],
     renames: dict[str, str] | None = None,
     coefficient_file: str | None = None,
+    runset_devices: Sequence[Mapping[str, Any]] | None = None,
+    runset_nets: Sequence[Mapping[str, Any]] | None = None,
+    curated_devices: Sequence[Mapping[str, Any]] | None = None,
 ) -> int:
     """Attach the per-cluster lumped network to the selected runset circuit.
 
     ``deck_name`` names the curated deck the cards came from, or is ``None``
     when a ``--parasitics-file`` (``coefficient_file``, its name) supplied
-    the coefficients and the layers on its own."""
+    the coefficients and the layers on its own.
+
+    With the two reports' ``devices[]`` and the runset's ``nets[]`` (names
+    as the merged netlist spells them), a matched net's series R is written
+    over the device terminals the terminal join maps
+    (:mod:`klayout_tools.pex_merged_terminals`, issue #11528): the net is
+    the hub, every mapped terminal moves to its own leg node with a series
+    resistor to it, and the capacitors stay on the hub exactly once. Without
+    them -- or for a net nothing mapped -- the R runs from the node holding
+    every terminal to a fresh hub and the report says so."""
     matched = report_block["matched"]
     if renames is None:
         renames = preferred_renames(matched, all_runset_nets)
@@ -148,35 +169,48 @@ def merge_parasitics(
     }
     used.update(net.casefold() for net in (*all_runset_nets, *nodes.values()))
     # Instance names are apart from nodes and local to this subcircuit.
-    start, end = _circuit_bounds(lines, top) if matched else (0, 0)
+    start, end = circuit_bounds(lines, top) if matched else (0, 0)
     instances = instance_names(lines[start + 1 : end])
     ground = _substrate_return(
         substrate, curated_nets, parasitics, matched, nodes, used
     )
     cards: list[str] = []
     hubs: dict[int, str] = {}
+    moves: dict[str, dict[int, str]] = {}
     wrote_ground_cap = False
     parasitic_nets = parasitics.get("nets") or []
+    plan, devices = plan_resistance(
+        lines,
+        start,
+        end,
+        nodes,
+        renames,
+        report_block,
+        parasitic_nets,
+        runset_devices=runset_devices,
+        runset_nets=runset_nets,
+        curated_devices=curated_devices,
+        curated_nets=curated_nets,
+    )
     for entry in parasitic_nets:
         cluster = entry["net_id"]
         if cluster not in nodes:
             continue
-        node = nodes[cluster]
-        hub = node
-        resistance = float(entry["resistance_ohm"])
-        capacitance = float(entry["capacitance_ff"])
-        if resistance > 0.0:
-            hub = fresh_name(f"{node}__kltph", used)
-            instance = fresh_name(f"R{node}_plr", instances)
-            cards.append(f"{instance} {node} {hub} {_format_number(resistance)}")
-        hubs[cluster] = hub
-        if capacitance > 0.0 and ground:
-            wrote_ground_cap = True
-            instance = fresh_name(f"C{node}_plc", instances)
-            cards.append(
-                f"{instance} {hub} {ground['node']} "
-                f"{_format_number(capacitance * 1e-15)}"
-            )
+        hubs[cluster], wrote_cap = _attach_net(
+            entry,
+            nodes[cluster],
+            plan.get(cluster),
+            ground,
+            devices,
+            cards,
+            moves,
+            used,
+            instances,
+        )
+        wrote_ground_cap = wrote_ground_cap or wrote_cap
+    for net in plan.values():
+        net.hub = hubs[net.cluster_id]
+    report_block["series_resistance"] = [net.report() for net in plan.values()]
     coupled, omitted = _coupling_cards(parasitic_nets, hubs, nodes, instances)
     cards.extend(coupled)
     report_block["omitted_couplings"] = omitted
@@ -191,26 +225,49 @@ def merge_parasitics(
         )
         report_block["substrate_return"] = ground
     if cards or renames or "declared_ports" in report_block:
-        _rewrite_netlist(
+        rewrite_netlist(
             path,
             lines,
             top,
             renames,
             cards,
             global_node,
-            _attachment_source(deck_name, coefficient_file),
+            attachment_source(deck_name, coefficient_file),
             report_block,
+            moves=moves,
+            devices=devices,
         )
     return len(cards)
 
 
-def _attachment_source(deck_name: str | None, coefficient_file: str | None) -> str:
-    """How the netlist header names what the parasitic cards came from."""
-    if coefficient_file is None:
-        return f"curated deck '{deck_name}'"
-    if deck_name is None:
-        return f"parasitics coefficient file '{coefficient_file}'"
-    return f"curated deck '{deck_name}' with coefficients from '{coefficient_file}'"
+def _attach_net(
+    entry: Mapping[str, Any],
+    node: str,
+    net: NetResistance | None,
+    ground: Mapping[str, Any] | None,
+    devices: Mapping[str, Mapping[str, Any]],
+    cards: list[str],
+    moves: dict[str, dict[int, str]],
+    used: set[str],
+    instances: set[str],
+) -> tuple[str, bool]:
+    """Write one matched net's series R (over its mapped terminals, or as the
+    shielding form) and its one ground capacitor; ``(hub, wrote C)``."""
+    resistance = float(entry["resistance_ohm"])
+    if net is not None:
+        hub = write_legs(net, node, devices, cards, moves, used, instances)
+    elif resistance > 0.0:
+        hub = shielding_resistance(node, resistance, cards, used, instances)
+    else:
+        hub = node
+    capacitance = float(entry["capacitance_ff"])
+    if capacitance <= 0.0 or not ground:
+        return hub, False
+    instance = fresh_name(f"C{node}_plc", instances)
+    cards.append(
+        f"{instance} {hub} {ground['node']} {_format_number(capacitance * 1e-15)}"
+    )
+    return hub, True
 
 
 def _adopt_written_names(report: dict[str, Any], renames: Mapping[str, str]) -> None:
@@ -228,90 +285,6 @@ def _adopt_written_names(report: dict[str, Any], renames: Mapping[str, str]) -> 
     report["netlist_normalized_sha256"] = normalized_netlist_sha256(
         report["devices"], report["nets"]
     )
-
-
-def _circuit_bounds(lines: Sequence[str], top: str) -> tuple[int, int]:
-    start = None
-    for i, line in enumerate(lines):
-        words = line.split()
-        if not words:
-            continue
-        if words[0].upper() == ".SUBCKT":
-            if start is not None:
-                break
-            if len(words) > 1 and words[1].casefold() == top.casefold():
-                start = i
-        elif words[0].upper() == ".ENDS" and start is not None:
-            return start, i
-    raise PexError(f"merged leg: missing complete .SUBCKT block for '{top}'")
-
-
-def _rename_nodes(card: str, renames: Mapping[str, str]) -> str:
-    """Rewrite node tokens on a KLayout header or device card, across continuations."""
-    tokens = [m for m in re.finditer(r"\S+", card) if m[0] != "+"]
-    if not tokens or tokens[0][0].startswith("*"):
-        return card
-    start = 1
-    end = next((i for i, token in enumerate(tokens) if "=" in token[0]), len(tokens))
-    if tokens[0][0].upper() == ".SUBCKT":
-        start = 2  # skip the circuit name
-    elif tokens[0][0][0].upper() == "X":
-        end -= 1  # the final positional argument is the called circuit
-    elif tokens[0][0].startswith("."):
-        return card
-    chunks: list[str] = []
-    offset = 0
-    for token in tokens[start:end]:
-        chunks.extend((card[offset : token.start()], renames.get(token[0], token[0])))
-        offset = token.end()
-    return "".join(chunks) + card[offset:]
-
-
-def _rewrite_netlist(
-    path: Path,
-    lines: list[str],
-    top: str,
-    renames: Mapping[str, str],
-    cards: Sequence[str],
-    global_node: str | None,
-    source: str,
-    report: Mapping[str, Any],
-) -> None:
-    """Preserve other circuits byte-for-byte and insert cards at this circuit's end."""
-    start, end = _circuit_bounds(lines, top)
-    i = start
-    while i < end:
-        following = i + 1
-        while following < end and lines[following].lstrip().startswith("+"):
-            following += 1
-        lines[i:following] = _rename_nodes(
-            "".join(lines[i:following]), renames
-        ).splitlines(keepends=True)
-        i = following
-    lines[end:end] = [f"{card}\n" for card in cards]
-    if "declared_ports" in report:
-        replace_port_header(lines, start, top, report["declared_ports"])
-    if global_node:
-        lines.insert(start, f".GLOBAL {global_node}\n")
-    if cards:
-        header = (
-            f"* parasitics attached from {source} via "
-            f"geometric net correspondence (issue #6606): {len(report['matched'])} "
-            f"net(s) matched, {len(report['unmatched_runset_nets'])} unmatched "
-            "runset net(s), "
-            f"{len(report['disagreements'])} disagreement(s) -- see the report's "
-            "extraction.net_correspondence\n"
-        )
-        if _HEADER_NO_PARASITICS in lines:
-            lines[lines.index(_HEADER_NO_PARASITICS)] = header
-        else:
-            lines.insert(0, header)
-    path.write_text("".join(lines), encoding="utf-8")
-
-
-# --------------------------------------------------------------------------- #
-# The merged-route driver
-# --------------------------------------------------------------------------- #
 
 
 @contextmanager
@@ -485,12 +458,23 @@ def merged_runset_extract(
             coefficient_file=(
                 coefficient_file.comment_name if coefficient_file is not None else None
             ),
+            runset_devices=report["devices"],
+            runset_nets=report["nets"],
+            curated_devices=curated["devices"],
         )
         report["label_layers"] = curated["label_layers"]
         report["net_correspondence"] = corr
-        # The curated integrity rows describe its own star, while this writer
-        # emits a lumped network over just the matched clusters.
-        report["parasitics"] = {"model": parasitics.get("model")}
+        # The curated integrity rows describe its own star over curated
+        # devices; this writer emits the matched clusters' network over the
+        # runset devices, and its model text says what it wrote (issue #11528).
+        model = parasitics.get("model")
+        report["parasitics"] = {
+            "model": (
+                {**model, "resistance": MERGED_MODEL_RESISTANCE}
+                if isinstance(model, Mapping)
+                else model
+            )
+        }
         if "coefficient_file" in parasitics:
             report["parasitics"]["coefficient_file"] = parasitics["coefficient_file"]
         carry_critical_net_selectors(report, parasitics, curated["warnings"])
