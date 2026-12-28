@@ -6,6 +6,9 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
+
+import pytest
 
 from helpers.subprocess_fakes import fake_completed, uploaded_request_of
 from klayout_tools import sim
@@ -80,16 +83,47 @@ def _jobs(manifest_path):
 
 
 def test_attach_one_shard_by_job_id_keeps_the_map(tmp_path, monkeypatch):
-    _, path, payload, out = _submit(tmp_path, monkeypatch)
+    runner, path, payload, out = _submit(tmp_path, monkeypatch)
     manifest = payload["manifest_path"]
     jobs = _jobs(manifest)
+    launches = len(runner.argvs_matching("launch"))
     assert len(jobs) == 2
 
     report = sim.run_sim(path, attach_job_id=jobs[0], artifacts_dir=out)
 
     assert [c["corner_id"] for c in report["corners"]] == _CORNER_IDS[:2]
+    assert {c["job_id"] for c in report["corners"]} == {jobs[0]}
+    assert len(runner.argvs_matching("launch")) == launches
     assert _jobs(manifest) == jobs  # the sibling shard is still collectible
     assert not os.path.exists(sbc.record_path(out))
+
+
+@pytest.mark.parametrize(
+    "damage", ["corrupt-units", "bad-legacy-digest", "bad-legacy-hosts"]
+)
+def test_bare_attach_refuses_a_shard_with_unverifiable_units(
+    tmp_path, monkeypatch, damage
+):
+    runner, path, payload, out = _submit(tmp_path, monkeypatch)
+    manifest = Path(payload["manifest_path"])
+    document = json.loads(manifest.read_text())
+    entry = document["shards"][0]
+    if damage == "corrupt-units":
+        entry["units"] = document["shards"][1]["units"]
+    else:
+        entry.pop("units")
+        if damage == "bad-legacy-digest":
+            entry["units_sha256"] = "bad-digest"
+        else:
+            document["hosts"] = "invalid"
+    manifest.write_text(json.dumps(document))
+    calls = len(runner.calls)
+
+    with pytest.raises(sim.SimError, match="cannot recover the shard's units") as error:
+        sim.run_sim(path, attach_job_id=entry["job_id"], artifacts_dir=out)
+
+    assert error.value.code == sb.BATCH_SHARD_MANIFEST_CODE
+    assert len(runner.calls) == calls
 
 
 def test_map_attach_after_a_one_shard_attach_collects_both_and_launches_nothing(

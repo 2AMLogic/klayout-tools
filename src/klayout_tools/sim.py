@@ -215,7 +215,7 @@ from .sim_batch import (
     attach_engine_build_comparison,
     attach_staged_model_comparison,
 )
-from .sim_batch_async import refuse_hosts_over_units, shard_scoped_points
+from .sim_batch_async import refuse_hosts_over_units, shard_attach_scope
 from .sim_batch_async import submit_only as _submit_batch_only
 from .sim_batch_features import (
     apply_worker_engine_build,
@@ -2642,7 +2642,6 @@ def _run_sim_corners(
     budget_s = resolved.budget_s
     capture_only = resolved.capture_only
     convergence_retry = resolved.convergence_retry
-    corner_points = shard_scoped_points(resolved, attach_job_id)
     corner_section_libs = resolved.corner_section_libs
     deadline = resolved.deadline
     dispatch_netlist_path = resolved.dispatch_netlist_path
@@ -2702,8 +2701,7 @@ def _run_sim_corners(
     # ngspice, #10329; no `.lib` only a batch worker reads, #10632), which are
     # never re-dispatched. The backend persists each newly-completed corner to
     # `checkpoint`, so an interrupted run loses only the corners completed here.
-    # Issue #2770: own every persistent artifact root before the first write to
-    # it. Temporary-only local runs never touch `artifacts_dir`, so no lock.
+    # Lock persistent artifact roots before reading or writing them (#2770).
     sim_outdir.own_persistent_roots(
         _ownership,
         artifacts_dir,
@@ -2716,6 +2714,7 @@ def _run_sim_corners(
     sim_report_destination.protect_corner_recovery(
         artifacts_dir, checkpoint_path, backend, resume, dry_run, attach_job_id
     )
+    corner_points, attach_evidence = shard_attach_scope(resolved, attach_job_id)
     fingerprint_inputs: dict[str, Any] = {
         "pdk_requirement": sim_batch_pdk.checkpoint_requirement(request),
         "netlist_path": dispatch_netlist_path,
@@ -3068,6 +3067,7 @@ def _run_sim_corners(
                     "shard_fingerprint": shard_fingerprint,
                     "batch_netlist": netlist_digests,
                     "capacity_wait_flag": capacity_wait_s,
+                    "attach_evidence": attach_evidence,
                     "explicit_points": dispatch_points if resume_subset else None,
                 }
                 if backend == "batch"

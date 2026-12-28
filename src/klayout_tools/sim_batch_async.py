@@ -61,8 +61,8 @@ from .sim_batch_shards import (  # noqa: F401
     corner_request_sha256,
     refuse_capped_submit,
     request_sha256,
+    shard_attach_scope,
     shard_map_request_fields,
-    shard_scoped_points,
 )
 from .sim_batch_stale import stale_fields
 from .sim_batch_submit_plan import (

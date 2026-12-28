@@ -1651,6 +1651,31 @@ fields and two new diagnostic codes; no `schema_version` bump. Field-level
 record: [`docs/cli/sim.md`](cli/sim.md) "Wall-clock budget, orphan safety, and
 resume".
 
+**Which batch job ran a corner (issue #11576).** Every `corners[]` entry of
+a `klt sim` report whose `environment.backend` resolved to `batch` gains the
+additive `job_id` string: the fleet job the report came from -- the one that
+ran the corner, or the one whose failure, timeout or interruption the report
+describes. A split run (`batch.max_units_per_job`,
+`batch.job_ceiling_check: "split"` or `remote.hosts > 1`) used to record
+which job ran which units only in the `batch-shards.json` it drops on
+completion, and `environment.remote` names jobs at run level alone, so a
+corner could be attributed to its job only by parsing an `artifacts.*` path.
+The key is absent -- never `null`, never a sibling's job -- on a corner no
+job returned a report for (a lost shard, one never launched, one held back
+for capacity or refused for credentials) and on every other backend; an
+unsplit batch job's corners all carry that job's `environment.remote.job_id`.
+It rides unchanged in `checkpoint.json`, `batch-complete.json` and a
+`--resume` / `--attach` report, so a corner reused from an earlier run keeps
+the job that ran it even when that job is absent from the final `fleet[]`
+and `job_ids`. A completion record written before the field is reused with
+it absent. The rows the client writes itself for a failed or timed-out job
+name it only when the client can show the job was sent that unit and
+launched: a bare `--attach <job_id>` with no shard-map row reads this from
+the job's submit receipt, and without one those rows have no `job_id`.
+Additive field only; no `schema_version` bump. Field-level
+record: [`docs/cli/sim.md`](cli/sim.md) "Fleet sharding" and the `corners[]`
+table under "JSON schema (the contract)".
+
 **Capacity-wait provenance in `klt sim` batch reports (issue #9729).** For a
 corner-mode `batch` job that the reporting client launched,
 `environment.remote` (and each `fleet[]` member of a sharded run) gains the

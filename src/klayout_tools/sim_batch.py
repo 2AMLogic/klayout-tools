@@ -351,6 +351,13 @@ from .sim_batch_contract_worker import (  # noqa: F401
     runner_ngspice_init,
     runner_threads_per_worker,
 )
+from .sim_batch_corner_jobs import (
+    DISPATCHED,
+    AttachEvidence,
+    _require_shard_environment,
+    _ShardResult,
+    attribute_to_job,
+)
 from .sim_batch_job_timeout import (
     BATCH_POLL_KNOB_CODE,
     _resolve_job_ceiling_check,
@@ -2326,6 +2333,7 @@ def _run_batch_job(
     sleep: Any = time.sleep,
     request_dir: str | None = None,
     attach: bool = False,
+    attach_evidence: AttachEvidence = DISPATCHED,
     now: Callable[[], str] = _utc_now,
     receipt_name: str | None = None,
     shard_record: tuple[_ShardManifest, int] | None = None,
@@ -2341,9 +2349,8 @@ def _run_batch_job(
     """Submit and collect one corner job, either standalone or part of a fleet run.
 
     Each shard supplies ``explicit_points`` (including derived Monte Carlo
-    seeds). A single job forwards the original corner matrix. Fleet failures
-    and poll timeouts yield unrun corner reports; transport errors raise
-    :class:`BatchError`.
+    seeds). A single job forwards the original corner matrix. Fleet failures and
+    poll timeouts yield unrun corner reports; transport errors raise BatchError.
 
     Attach verifies job.json before tracking stalls and polling (#2978). It
     launches only a recorded unlaunched job with no status.json (#3896).
@@ -2351,9 +2358,7 @@ def _run_batch_job(
     ``on_state`` is the poller's per-observed-state-change hook (issue #8518:
     a fleet run stamps ``interrupted_at`` into its shard map). On a submit,
     ``captured_netlist`` is the closure its fleet staged once (#8947).
-
-    The environment records client-observed phase times via ``now``.
-    A phase that was not reached is ``None``, never fabricated.
+    Client-observed phase times come from ``now``, or are ``None`` if unreached.
     A job this client launched also reports its ``capacity_wait`` (#9729).
     """
     notify = on_phase if on_phase is not None else sim_batch_observer.ignore_phase
@@ -2398,7 +2403,7 @@ def _run_batch_job(
         def attached_include_sources() -> dict[str, str]:
             return sim_batch_receipt.staged_include_sources(snapshot.staged)
 
-        return _poll_and_collect(
+        collected = _poll_and_collect(
             config=submitted,
             attach_target=attach_target,
             job_id=job_id,
@@ -2420,6 +2425,7 @@ def _run_batch_job(
             capacity_wait=observed,
             recorded_submission=recorded_submission,
         )
+        return attribute_to_job(collected, job_id, attach_evidence)
     spec = _prepare_batch_job_spec(
         request,
         netlist_path,
@@ -2483,7 +2489,7 @@ def _run_batch_job(
         f"klt sim: batch job {job_id} launched; "
         f"re-attach with `klt sim <request> --backend batch --attach {job_id}`"
     )
-    return _poll_and_collect(
+    collected = _poll_and_collect(
         config=config,
         attach_target=attach_target,
         job_id=job_id,
@@ -2504,6 +2510,7 @@ def _run_batch_job(
         on_state=on_state,
         capacity_wait=observed,
     )
+    return attribute_to_job(collected, job_id)
 
 
 def _poll_and_collect(
@@ -2716,6 +2723,7 @@ def _run_batch(
     probe_abort: dict[str, Any] | None = None,
     request_dir: str | None = None,
     attach_job_id: str | None = None,
+    attach_evidence: AttachEvidence = DISPATCHED,
     collect_partial: bool = False,
     shard_fingerprint: str | Callable[[], str] | None = None,
     netlist_sha256: str | None = None,
@@ -2778,6 +2786,7 @@ def _run_batch(
         return attach_recorded_job(
             config=config,
             job_id=attach_job_id,
+            attach_evidence=attach_evidence,
             corner_points=corner_points,
             netlist_path=netlist_path,
             batch_netlist=job_netlist(
@@ -2939,15 +2948,6 @@ def _abortable_sleep(abort: threading.Event) -> Callable[[float], None]:
             remaining -= step
 
     return _sleep
-
-
-_ShardResult = tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]
-
-
-def _require_shard_environment(result: _ShardResult) -> _ShardResult:
-    if result[2] is None:
-        raise BatchError("batch shard returned no remote environment")
-    return result
 
 
 def _credential_corners(
