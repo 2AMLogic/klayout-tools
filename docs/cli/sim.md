@@ -101,7 +101,14 @@ this document (and the code) win.
 - `--max-concurrent-jobs` — backend `batch`, sharded runs (`remote.hosts > 1`
   or a split): keep at most this many shard jobs in flight at once and start
   the rest as earlier ones finish; overrides `batch.max_concurrent_jobs`.
-  Unset submits every shard at once. Applies to a split `decks` request too. See the `batch.max_concurrent_jobs` row
+  Unset submits every shard at once. Applies to a split `decks` request too.
+  A `--submit-only` is refused before any S3 write, with `error.code:
+  "submit_only_concurrency_cap"`, when the effective cap is below the shard
+  count of a corner split (`--hosts`, `--max-units-per-job` or
+  `job_ceiling_check: "split"`) as of a split deck list
+  ([#11253](https://github.com/2AMLogic/klayout-tools/issues/11253)).
+  A corner shard-map `--attach` accepts a cap below the shard count and uses
+  it to limit concurrent collection. See the `batch.max_concurrent_jobs` row
   in the `batch.*` table.
 - `--hosts` — shard the expanded corner/Monte-Carlo unit list across this
   many hosts and merge the per-shard reports, overriding the request's own
@@ -2196,7 +2203,7 @@ fails before the simulator writes a report, inspect the per-corner
 | `batch.max_job_seconds` | number > 0 | The **whole-job ceiling** the pre-submit check compares the job's bound against ([#2833](https://github.com/2AMLogic/klayout-tools/issues/2833)). Resolution order: this field, then `$KLT_BATCH_MAX_JOB_SECONDS`, then the selected profile’s fleet setting (`BATCH_SIMLONG_MAX_JOB_SECONDS` for `simlong`, otherwise `BATCH_MAX_JOB_SECONDS`) in the `batch-fleet.env` beside the provision script, else `3600` (the harness's own fallback when its `MaxJobSeconds` tag is absent). The value used and its source are reported; see "Three budgets, and the fleet's whole-job ceiling" below. **This field is the client's pre-submit budget, not the fleet's kill** ([#10328](https://github.com/2AMLogic/klayout-tools/issues/10328)): the harness kills the job at the selected `image_profile`'s `MaxJobSeconds`, which the fleet sets from that profile's `batch-fleet.env` key, so a value above it never raises the ceiling. A request value above the selected profile's configured limit is therefore refused before any S3 write or launch, under every `job_ceiling_check`, with `error.code: "batch_image_profile_invalid"` and a message naming the request value, the profile and its limit; a `--dry-run` on a host with the fleet config refuses the same way. An equal or lower value is accepted and is the budget the bound is compared with. `$KLT_BATCH_MAX_JOB_SECONDS` is held to the same limit when it supplies the budget ([#10357](https://github.com/2AMLogic/klayout-tools/issues/10357)): a value above the selected profile's configured limit is refused the same way, with a message naming the variable, its value, the profile and its limit, and an equal or lower one is the budget, reported with source `"env"`. A valid request value is used before the variable is read, so it takes precedence even when the variable is above the limit. The other batch verbs and a host without the fleet config (which assumes no limit) are unchanged. The budget from the selected source must be a positive, finite number. When the request or the environment supplies the budget, the client compares it with the profile’s fleet setting only if that setting gives a positive, finite number. The `simlong` profile still requires its fleet key to be present and nonblank. Only a submission or a dry run is compared: `--attach` and collection are not, and a `--resume` with units still to dispatch is refused (see "Only a submission or a dry run is compared" below). |
 | `batch.job_ceiling_check` | `"warn"` \| `"enforce"` \| `"split"` | What the pre-submit check does when the job's conservative bound exceeds `max_job_seconds`: `"warn"` (default) submits and warns, `"enforce"` refuses before any S3 write with `error.code: "batch_job_ceiling_exceeded"`, `"split"` ([#3446](https://github.com/2AMLogic/klayout-tools/issues/3446)) submits the request as the fewest balanced jobs that each fit (each holds at most `max_units_per_job = floor((max_job_seconds - 120) / options.timeout_s)` units). A split corner request reports `environment.remote` as an object carrying a `fleet[]` list (one block per job, even with `remote.hosts: 1`) with the `job_ids` / `runner_compatibility` roll-ups as sibling keys on that same object, beside `fleet`, so per-job fields must be read from `fleet[]` -- see "Fleet sharding" below. Any other value is rejected before any S3 write. |
 | `batch.max_units_per_job` | integer ≥ 1 | Opt-in cap on the units of one job ([#3446](https://github.com/2AMLogic/klayout-tools/issues/3446)); `--max-units-per-job` overrides it. The request is split into balanced jobs of at most `N` units each, even when it would have fit one: `ceil(units / N)` jobs with `remote.hosts: 1`. The cap applies to an explicit `remote.hosts > 1` as well (`job_ceiling_check: "warn"` and `"split"` alike): the request then runs as `max(remote.hosts, ceil(units / N))` jobs, so the launched job count can exceed the requested hosts -- 45 units with `remote.hosts: 5` and `N: 5` run as nine 5-unit jobs. The launched count is reported as `environment.remote.job_ceiling.effective_hosts`, and the assessment's bound (`job_bound_s`, `job_unit_count`, `exceeds_ceiling`) is that of the largest shard of *that* count, never of the whole request as one job ([#9355](https://github.com/2AMLogic/klayout-tools/issues/9355)). That split reports `environment.remote.fleet[]` (one block per job) with only the `job_ids` / `runner_compatibility` roll-ups beside it on `environment.remote`, so per-job fields must be read from `fleet[]` (see "Fleet sharding" below). The ceiling bound is a fully-serial upper bound, not a runtime estimate, so for a corner request an explicit cap is honored even when `timeout_s x shard units + 120` exceeds `max_job_seconds` ([#4982](https://github.com/2AMLogic/klayout-tools/issues/4982)); a stderr warning states the bound is a serial upper bound, and the harness still kills a job that actually runs past the ceiling. A deck list is the exception ([#11105](https://github.com/2AMLogic/klayout-tools/issues/11105)): the cap slices it by count and never sizes slices by time, so every deck slice must fit the ceiling, and with a cap or `job_ceiling_check: "split"` in play a planned slice over the ceiling is refused with `batch_job_ceiling_exceeded`, even under `"warn"`, even when the cap is at least the deck count and leaves the list as one slice (the same list with no cap only warns). State a deck list's real whole-job bound with `batch.job_timeout_s`; a stated bound over the ceiling is still refused when a cap or `"split"` is in play (see "Deck-list jobs and the fleet's whole-job ceiling"). A request that should be sized automatically should omit the cap and use `job_ceiling_check: "split"` (largest shard `floor((max_job_seconds - 120) / options.timeout_s)`). Rejected before any S3 write with `error.code: "batch_max_units_per_job_invalid"` when not a positive integer, or when combined with `job_ceiling_check: "enforce"`. |
-| `batch.max_concurrent_jobs` | integer ≥ 1 | Opt-in bound on the shard jobs in flight at once for a sharded run (`remote.hosts > 1`, or a split) ([#3914](https://github.com/2AMLogic/klayout-tools/issues/3914)); `--max-concurrent-jobs` overrides it. Unset submits every shard at once, as before. With a cap of K, at most K jobs sit between submit and collected; the remaining shards start as earlier ones finish, and the merge order, `fleet[]`, `batch-shards.json` and `--resume` are unchanged. For a split deck list, a job still running when the client stops waiting for it keeps its slot, and a shard left without one reports `batch_concurrency_held`. The effective value is echoed as `environment.remote.max_concurrent_jobs` only when set. Use it to stay under the fleet's instance cap (`BATCH_MAX_CONCURRENT_INSTANCES`) instead of letting refused shards come back as `lost_shard`; it composes with `capacity_wait_s` (a retry of a refused launch, each shard drawing on its own budget under a cap, [#8558](https://github.com/2AMLogic/klayout-tools/issues/8558)) and with `--resume`, which re-submits only the `lost_shard` / failed units. A cap also lowers the default `batch.interrupted_grace_s` for the run's shards to 300 s, so a Spot-interrupted shard does not hold the member's slot for the full window ([#8518](https://github.com/2AMLogic/klayout-tools/issues/8518)). Rejected before any S3 write with `error.code: "batch_max_concurrent_jobs_invalid"` when not a positive integer. A split deck-list `--submit-only` is likewise refused before any S3 write, with `error.code: "submit_only_concurrency_cap"`, when the effective cap is below the slice count ([#9978](https://github.com/2AMLogic/klayout-tools/issues/9978)): a submit-only client launches every job before it exits and collects nothing, so it could never start a queued slice. On retry the same minimum applies to the full recorded slice count. After this check the client launches all eligible slices subject to profile capacity. |
+| `batch.max_concurrent_jobs` | integer ≥ 1 | Opt-in bound on the shard jobs in flight at once for a sharded run (`remote.hosts > 1`, or a split) ([#3914](https://github.com/2AMLogic/klayout-tools/issues/3914)); `--max-concurrent-jobs` overrides it. Unset submits every shard at once, as before. With a cap of K, at most K jobs sit between submit and collected; the remaining shards start as earlier ones finish, and the merge order, `fleet[]`, `batch-shards.json` and `--resume` are unchanged. For a split deck list, a job still running when the client stops waiting for it keeps its slot, and a shard left without one reports `batch_concurrency_held`. The effective value is echoed as `environment.remote.max_concurrent_jobs` only when set. Use it to stay under the fleet's instance cap (`BATCH_MAX_CONCURRENT_INSTANCES`) instead of letting refused shards come back as `lost_shard`; it composes with `capacity_wait_s` (a retry of a refused launch, each shard drawing on its own budget under a cap, [#8558](https://github.com/2AMLogic/klayout-tools/issues/8558)) and with `--resume`, which re-submits only the `lost_shard` / failed units. A cap also lowers the default `batch.interrupted_grace_s` for the run's shards to 300 s, so a Spot-interrupted shard does not hold the member's slot for the full window ([#8518](https://github.com/2AMLogic/klayout-tools/issues/8518)). Rejected before any S3 write with `error.code: "batch_max_concurrent_jobs_invalid"` when not a positive integer. A `--submit-only` is likewise refused before any S3 write, with `error.code: "submit_only_concurrency_cap"`, when the effective cap is below its shard count -- a split deck list's slice count ([#9978](https://github.com/2AMLogic/klayout-tools/issues/9978)) or a corner split's (`remote.hosts`, `batch.max_units_per_job` or `job_ceiling_check: "split"`, [#11253](https://github.com/2AMLogic/klayout-tools/issues/11253)): a submit-only client launches every job before it exits and collects nothing, so it could never start a queued shard. On retry the same minimum applies to the full recorded shard count, and raising the cap then resumes the map (the cap is not part of the request fingerprint); a corner shard-map `--attach` accepts a cap below the shard count and uses it to limit concurrent collection. After this check the client launches all eligible slices subject to profile capacity. A corner submit-only split must publish its initial shard map: if that write fails, the run exits `1` with `resume_fingerprint_mismatch` (the shard-map error code), launches nothing and keeps the completed run's record. |
 | `batch.job_timeout_s` | number > 0 | The caller's stated **whole-job wall bound** for one batch job ([#5544](https://github.com/2AMLogic/klayout-tools/issues/5544)). A job's units run **concurrently** on the job instance, so covering per-unit contention means raising `options.timeout_s` -- and the serial bound formula (`options.timeout_s x units + 120`) then multiplies that inflated number by the unit count again. This key breaks that coupling: it replaces the serial bound everywhere it is used -- `job.json`'s `timeout_seconds` (the harness still clamps *down* to the fleet's ceiling, never up), the pre-submit ceiling assessment (`environment.remote.job_ceiling` then reports `basis: "caller_job_timeout"`; every field is defined by the stated bound -- see the field table in "Three budgets, and the fleet's whole-job ceiling"), and the default `batch.poll_timeout_s`. `options.timeout_s` keeps its single meaning, the per-unit engine timeout, and every shard of a split run carries the same stated bound. A stated bound that exceeds `max_job_seconds` behaves like any over-ceiling request (warn, or refuse under `"enforce"` / `"split"` -- splitting cannot help, because every shard would carry the same over-ceiling bound), and the warning names `batch.job_timeout_s` as the value to lower. Choose a bound that gives the whole job time to finish. At a ceiling kill, only units with verified completion records retain their results. Rejected before any S3 write when not a positive, finite number (a `bool` is refused). Unset, everything is sized from the serial bound exactly as before. For a deck-list request, a `decks[]` entry whose own `timeout_s` exceeds the stated bound is announced before any S3 write (`--dry-run` included) as an advisory `klt sim: warning:` naming the largest such unit and how many are over the bound, with the fix -- lower `decks[].timeout_s` to at most the bound, or raise `batch.job_timeout_s` -- under every `job_ceiling_check` mode: never a refusal, and no new `job_ceiling` field. `--batch-set` announces it at the member's submit, not in its silent preflight ([#8987](https://github.com/2AMLogic/klayout-tools/issues/8987)). |
 | `batch.max_launch_attempts` | integer from 1 through 999,999,999 | Maximum paid launches per fleet job ID. Omit for unlimited launches. A limit of two permits the initial launch and one replacement, including an unattended replacement after the submitter exits. A refusal that starts no instance consumes zero attempts. |
 | `batch.capacity` | `"spot"` or `"on-demand"` | The purchase model the fleet requests for every job of a `klt sim` batch run ([#10198](https://github.com/2AMLogic/klayout-tools/issues/10198)): `"spot"`, the default, is cheap and reclaimable; `"on-demand"` runs the same profile on capacity Spot cannot reclaim, at the fleet's on-demand rates and outside the Spot vCPU budget. An omitted key and an explicit `"spot"` both run on Spot. A named value is written to each job's `job.json` as `capacity` (an omitted key writes none) and the resolved choice is echoed as `environment.remote.capacity`. Any other value -- another string, `null`, a number, a boolean, a list or an object -- is rejected before any S3 write, dry run included, with `error.code: "batch_capacity_invalid"`; `--resume` refuses it too, even when every unit is already complete. See "On-demand capacity" below. |
@@ -2422,9 +2429,10 @@ A token names **one** job. A request that is split into several
 (`--hosts`, `--max-units-per-job`, a `split` ceiling check), corners or decks,
 refuses it before any S3 write with
 `error.code: "batch_submit_token_unsupported"`; its shard map already holds
-every job id before that job is uploaded. A deck list whose `-o` directory
-already holds a `batch-shards.json` refuses it the same way, even when the map
-lists one job, because a retry from the map does not store it. Without `--submit-only`, or with
+every job id before that job is uploaded. A submit, corners or decks, whose
+`-o` directory already holds a `batch-shards.json` refuses it the same way,
+even when the map lists one job, because a retry from the map does not store it.
+Without `--submit-only`, or with
 `--batch-set`, `--dry-run`, `--attach`, `--job-status`, `--cancel`,
 `--list-jobs`, `--op-lint`, `--check` or `--regrade`, the token is a usage
 error (exit `2`) that names the flag. It is never accepted and then dropped.
@@ -2513,7 +2521,8 @@ submits and launches **every shard** and exits `0` with a different payload
 | `sharded` | `true` (absent for a one-job submit) |
 | `shards[]` | One entry per shard: `index`, `job_id`, `job_uri`, `unit_start`, `unit_count` (its contiguous slice of the unit list) |
 | `manifest_path` | The `batch-shards.json` shard map written under the artifacts dir (the `--resume` shard map, plus the top-level `request_sha256`) |
-| `request_sha256`, `unit_count`, `job_ceiling`, `bucket`, `region`, `jobs_prefix`, `launched_at`, `diagnostics[]` | As above (the last only under the same condition); there is no single `job_id` |
+| `request_sha256` | The request digest recorded in the corner shard map. For a new map, the client removes `batch.capacity_wait_s` and `batch.max_concurrent_jobs`, omits an empty `batch` object, and hashes the canonical JSON. A retry returns the verified digest from the map, even if an older writer included `"batch": {}` when hashing. |
+| `unit_count`, `job_ceiling`, `bucket`, `region`, `jobs_prefix`, `launched_at`, `diagnostics[]` | As above (the last only under the same condition); there is no single `job_id` |
 
 With `--format text` (the default) the same receipt prints one
 `shard <index>: <job_id>  <job_uri>` line per shard, then the `manifest_path`,
@@ -2524,6 +2533,94 @@ repeats the submit-time flags `--attach` needs (`--backend`, `--hosts`,
 `--pdk-root`, `--timeout-s`, `--require-pdk-match` and `-o`, each only as it
 was given), so run it as printed: it never carries `--wait-for-capacity`, which
 `--attach` refuses, or `--max-concurrent-jobs`, which is not compared.
+
+A submit cannot honor a cap below the shard count: the blocking run starts a
+queued shard as an earlier one is collected, and a submit-only client collects
+nothing. So before the first upload -- no S3 write, launch or shard map -- an
+effective `--max-concurrent-jobs` / `batch.max_concurrent_jobs` below the shard
+count is refused with `error.code: "submit_only_concurrency_cap"`, as a split
+deck list's is ([#11253](https://github.com/2AMLogic/klayout-tools/issues/11253)).
+The message names the shard count and the cap: raise the cap to at least the
+shard count, unset it, or run without `--submit-only`. A retry uses the full
+shard count from the recorded plan, even if the current fleet ceiling would
+choose a different split. Raising or unsetting the cap lets the retry reuse
+the recorded job IDs when their layout still satisfies the split policy.
+On a partial map from an older writer, the retry fills missing slots only
+when every recorded job matches its slice of the original balanced split.
+On a resumed map, each receipt range refers to the original request order.
+If a single job spans disjoint ranges, use `--attach` on the map or
+`--resume`. A submit-only refusal leaves the map untouched.
+A corner submit-only split writes `launching` to the map before each launch
+command. If that write fails, the job is not launched and the run exits `1` with
+`error.code: "batch_receipt_unwritable"`; jobs launched before it keep
+running. A map can also lag behind the fleet, so before a retry launches or
+uploads again a job the map calls `pending` or `submitted`, it reads the fleet's
+inventory once and then, for each job with no listed instance, its
+`status.json`. A job with a listed instance or a status is recorded as
+`launched` and left alone; the instance covers the time before the job publishes
+its first status. A job with neither is launched only if the inventory could be
+read and names the job of every instance. Otherwise, and for a status read that
+fails for any reason but a missing object, the retry stops with
+`error.code: "batch_job_status_unreadable"` (or the credential failure's own code).
+Repeating a submit therefore needs a readable inventory even when the earlier
+run stopped before starting its launcher: the map row reads the same as one
+whose later writes were lost.
+A recorded job that was uploaded but never launched keeps the
+`timeout_seconds` in its `job.json`; the retry's settings cannot change it. If
+it exceeds the retry's `job_ceiling.job_bound_s`, the retry is refused with
+`error.code: "batch_job_ceiling_exceeded"` before anything is uploaded or
+launched; restore the timeout and ceiling settings it was submitted with, or
+use a distinct `-o` directory. A failed read of `job.json` keeps the
+transport's own error: transient credential failures get the usual bounded
+retries, and persistent ones report `batch_launch_credentials`. If the read
+succeeds but the object is not a JSON object (empty or truncated, say), reading
+it again cannot help: a never-launched job is uploaded again under the same job
+ID, from this request, and a launched one that the retry has to verify (see
+below) is refused. A JSON object without a positive integer `timeout_seconds`
+is refused. Both refusals use `error.code: "resume_fingerprint_mismatch"`.
+When the request differs from the map's in `batch` settings, every recorded
+job, launched or not, must have the `job.json` this request would upload, apart
+from the command's identity line. So a retry cannot change `capacity`,
+`image_profile`, `runner_version_check`, `max_launch_attempts` or
+`job_timeout_s` once a job is uploaded
+(`error.code: "resume_fingerprint_mismatch"`, naming the differing fields).
+Scheduling settings such as the cap, the capacity wait and the split size may
+change. After a compatible change, `--attach` and `--resume` use each reused
+job's original submission identity to verify any corner results it wrote
+before timing out. Jobs uploaded by the retry use their own identity.
+`--attach <manifest_path>` accepts a cap below the recorded shard count and
+uses it to limit how many jobs it collects concurrently.
+
+A retry reuses a recorded job only when the map shows it is this request's, at
+this location; both refusals use `error.code: "resume_fingerprint_mismatch"`
+and happen before any upload or launch. The retry's request digest must match
+the map's `request_sha256` or the `dispatch_request_sha256` recorded by a
+blocking run; the one other change accepted against `request_sha256` is one
+confined to `batch` settings, described below. `dispatch_request_sha256`
+leaves out `models.pdk_expect` and `options.require_pdk_match`, whose effect the
+resume fingerprint already covers. An attach keeps the dispatch
+digest. A blocking resume keeps it when the execution settings still match, so
+an unchanged retry can return the original job IDs. If a map has no verifiable digest, collect it with
+`--attach`, finish it with `--resume`, or give the new submission its own
+`-o` directory. With `options.stage_model_inputs: true`, a submit-only retry
+also checks each recorded job's staged inputs, including model dependencies.
+While any job of the plan exists, a digest recorded for a pending shard whose
+`job.json` was never uploaded binds too; such a shard without a digest is staged
+like a new one. A submit that has shards to upload reads every shard's inputs
+twice when staging models, so one receipt cannot combine different revisions.
+All new upload copies are prepared locally before the submit replaces run
+state or sends any inputs. If a checked file changes during staging, the
+submit refuses and leaves the previous map and completion record available.
+Restore the original inputs if they changed. For older maps that lack this
+evidence, collect the existing jobs with `--attach` or submit into a distinct
+`-o` directory. Submit, attach and resume all check the resolved jobs prefix,
+region, profile and bucket before using recorded jobs. An older map
+without `bucket_sha256` needs `batch.bucket` in a request that matches its
+recorded digest, or one of its jobs must be found at the resolved location.
+A map with a recorded job ID that is not a non-empty string of
+`[A-Za-z0-9._-]`, or with two rows sharing a shard index or job ID, is refused
+with `error.code: "resume_fingerprint_mismatch"`, before anything is collected
+or launched or the map rewritten.
 
 `klt sim request.json --backend batch --attach <manifest_path>` waits for all
 shards and merges them exactly as the blocking sharded run does. The shard
@@ -3331,7 +3428,8 @@ made. Things worth knowing:
     starts **when its own launch does**, however long the run has already been
     going. A shard that meets a refusal waits out the full `capacity_wait_s`
     whatever came before it -- an earlier shard spending the budget no longer
-    costs a later one its retry.
+    costs a later one its retry. (`--submit-only` refuses this combination
+    instead: see the `batch.max_concurrent_jobs` row.)
 
   In both cases a shard whose budget runs out is first re-launched in the
   run's capacity-retry passes (`--capacity-retries`, default `3`,
@@ -5091,9 +5189,11 @@ the fresh run executes and writes its record, but that record is refused on
 reuse — the client cannot see an edit to a file it does not have. The same
 holds for a netlist `.lib` the worker reads from its own PDK
 ([rule](#resume-worker-resolved-lib)).
-A fresh `batch` run deletes the old record before dispatch. If deletion fails,
-the command reports the path and exits before submitting a job.
-`--dry-run` and `--attach` leave the record alone. The record is written
+A fresh `batch` run deletes the old record before dispatch. `--dry-run` and
+`--attach` leave it alone. A `--submit-only` deletes it only once admitted
+and staged, just before its uploads, so a refused one (the concurrency cap,
+the job ceiling) keeps it. If deletion fails, the command reports the path
+and exits before submitting a job. The record is written
 before the map is removed, so a client killed in between leaves both and
 `--resume` uses the record. If the write fails, a sharded run keeps its
 map for the harvest. An unsharded resume keeps its previous checkpoint and
