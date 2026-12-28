@@ -336,8 +336,8 @@ def build_job_command(
     runner-capability gate).
 
     ``extra_setup`` lines join the prologue just before ``cd "$w"`` (the
-    place-and-route unit-request install). ``tree_root_subdir`` records the
-    runner's scratch root in :data:`BATCH_TREE_ROOT_FILENAME` for
+    place-and-route unit-request install, and its signal trap). ``tree_root_subdir``
+    records the runner's scratch root in :data:`BATCH_TREE_ROOT_FILENAME` for
     :func:`read_runner_roots` -- ``""`` for the tree root itself, a
     tree-relative path for a stage directory under it, ``None`` to record
     none. The filename comes from this module's constant, so the reader and

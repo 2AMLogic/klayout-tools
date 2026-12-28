@@ -37,19 +37,49 @@ def resolve_resume(request: dict[str, Any], resume: bool | None) -> bool:
     return bool((request.get("options") or {}).get("resume", False))
 
 
+#: The ``code`` of the one error-severity diagnostic a collected corner may
+#: carry: a constraint probe's ``.meas`` that captured nothing.
+PROBE_MISS_CODE = "measurement"
+
+#: The severities that never mean the analysis failed.
+_NON_BLOCKING_SEVERITIES = ("info", "warning")
+
+
+def blocking_diagnostics(corner: dict[str, Any]) -> list[dict[str, Any]]:
+    """The corner's diagnostics that say its analysis did not complete.
+
+    Empty when the corner actually ran. A probe that fails to capture leaves
+    its ``.meas`` without a crossing -- the probe's answer, not a simulation
+    failure -- and a non-error diagnostic never blocks: ngspice's recovered
+    DC-homotopy note (``info`` ``dc_homotopy_recovery``) rides on every deck
+    of a cell whose storage nodes float at t=0, and recovered stepping
+    narration is downgraded to a warning (issue #11627). Anything else at
+    ``error`` (timeout, ``netlist``, ``analysis_aborted``, unrecovered
+    stepping, ...) means no trustworthy result exists; so does an entry that
+    does not say its severity.
+    """
+    return [
+        d
+        for d in corner.get("diagnostics") or []
+        if d.get("code") != PROBE_MISS_CODE
+        and d.get("severity") not in _NON_BLOCKING_SEVERITIES
+    ]
+
+
+def corner_collected(corner: dict[str, Any]) -> bool:
+    """True when the corner actually ran: a ``pass``, or an ``error`` whose
+    only error diagnostics are probe misses (:func:`blocking_diagnostics`)."""
+    status = corner.get("status")
+    return status == "pass" or (status == "error" and not blocking_diagnostics(corner))
+
+
 def report_collected(report: dict[str, Any]) -> bool:
-    """True when every corner actually ran (a pass, or only a `.meas` that
-    captured nothing -- a constraint probe's answer): a report holding an
-    un-run/errored corner is re-simulated, not reused."""
+    """True when every corner actually ran (:func:`corner_collected`): a
+    report holding an un-run/errored corner is re-simulated, not reused."""
     corners = report.get("corners")
     if not isinstance(corners, list) or not corners:
         return False
-    return all(
-        c.get("status") == "pass"
-        or all(d.get("code") == "measurement" for d in c.get("diagnostics") or [])
-        for c in corners
-        if isinstance(c, dict)
-    )
+    return all(corner_collected(c) for c in corners if isinstance(c, dict))
 
 
 def run_sim_leg(
