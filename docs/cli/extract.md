@@ -7788,7 +7788,7 @@ other nets exactly this way.
 
 `--parasitics` now **reports** that geometry. It does not model it: no
 capacitance is estimated for the overlap, coupling to device poly is out of
-scope, and no R or C value changes (`model_revision` stays `4`).
+scope, and the reporting itself changes no R or C value.
 
 - **Geometry.** For each level pair `(lo, hi)` of the deck's routing stack
   with `hi - lo >= 2`, the *exposure zone* is the drawn geometry common to
@@ -10270,7 +10270,7 @@ moves, and `model_revision` is unchanged.
 | `distributed_rc`       | boolean         | `true` only when `--distributed-rc` was given (issue #977). `false` otherwise, `--critical-net`-only runs included. |
 | `resistance_paths`     | array\<object\> | Additive field (issue #2765), **present only when `--resistance-path` was given** (absent otherwise). One shortest-series-path-resistance result per query, in request order — see "Point-to-point series resistance over a distributed ladder (`--resistance-path`)" above for the entry shape and status values. |
 | `model`                | object          | Machine-readable declaration of the parasitic model's own scope — static text, the same regardless of the file/deck (issue #728). See "Parasitic model scope (`parasitics.model`)" below. |
-| `model_revision`       | integer         | Additive field (issue #2957). Revision of the R/C extraction model itself, bumped by a code constant whenever a change alters the R or C values extracted from identical input. Compare it across klt versions to tell "tool bumped, model unchanged" from "model changed". `1` = 0.6.0 and earlier; `2` = 0.7.0 onward (series-R squares counted per conductor fragment rather than per merged net, #2392); `3` = issue #9516 onward (coupling keyed by `net_id`, so overlap between two nets sharing a label is a coupling capacitor rather than ground capacitance); `4` = issue #9918 onward (a lumped star with both MOS gate and non-gate terminals puts the measured dead-end gate poly on the gate legs only, so a non-gate leg carries the metal and the through poly; `resistance_ohm` and `by_layer[]` are unchanged). Present only with `--parasitics`; `schema_version` is unchanged. |
+| `model_revision`       | integer         | Additive field (issue #2957). Revision of the R/C extraction model itself, bumped by a code constant whenever a change alters the R or C values extracted from identical input. Compare it across klt versions to tell "tool bumped, model unchanged" from "model changed". `1` = 0.6.0 and earlier; `2` = 0.7.0 onward (series-R squares counted per conductor fragment rather than per merged net, #2392); `3` = issue #9516 onward (coupling keyed by `net_id`, so overlap between two nets sharing a label is a coupling capacitor rather than ground capacitance); `4` = issue #9918 onward (a lumped star with both MOS gate and non-gate terminals puts the measured dead-end gate poly on the gate legs only, so a non-gate leg carries the metal and the through poly; `resistance_ohm` and `by_layer[]` are unchanged); `5` = issue #11781 onward (on `sg13g2`, a recognised MiM capacitor's TopMetal1 landing over its own Metal5 plate carries no ground area term — see "Recognised MiM capacitors are not double-counted" below). Present only with `--parasitics`; `schema_version` is unchanged. |
 | `mom_crosscheck`       | object \| null  | Additive field (issue #798). `null` unless `--mom-net <net>` was given, in which case it is the swap-and-measure report for that one net — see "`klt mom` cross-check for one net" above and the field list below. |
 | `mom_rlc_override`     | object \| null  | Additive field (issue #988). `null` unless `--mom-rlc-net <net>` was given, in which case it is the substitution report for that one net — see "Substitute a caller-supplied `klt mom` R/L/C for a critical net" above and the field list below. |
 | `substrate_dc_tie`     | object          | Additive field (issue #1263, extended by issue #1503). The DC reference written for every synthesized substrate net — see "Substrate DC reference" above and the field list below. Always present (never `null`); `nets` is `[]` when this extraction synthesized no substrate identity at all. |
@@ -10363,7 +10363,15 @@ Each `nets[]` entry:
 | `delay_model` | string \| `null` | Additive field (issue #9674), only under `--parasitics-delay`. `"elmore_star"` or `"elmore_ladder"` — the emitted topology the delay was taken on; `null` when `delay_ps` is. |
 | `delay_driver` | string \| `null` | Additive field (issue #9674), only under `--parasitics-delay`. The requested `DEVICE.TERMINAL` found on this net; `null` when `delay_ps` is. |
 
-**Recognised MiM capacitors are not double-counted (issue #3021).** For the two plate nets of a recognised `CapacitorDevice`, the plate overlap lying under that capacitor's top-plate marker is excluded from `coupled[]`: the device's own `C` already is the capacitance there, and the excluded area stays on both nets' ground term (no charge is dropped). Only overlap outside the marker (unit gaps, plate margins) remains as parallel parasitic coupling. Layouts without a recognised capacitor are unchanged; no JSON field is added.
+**Recognised MiM capacitors are not double-counted (issue #3021).** For the two plate nets of a recognised `CapacitorDevice`, the plate overlap lying under that capacitor's top-plate marker is excluded from `coupled[]`: the device's own `C` already is the capacitance there. Only overlap outside the marker (unit gaps, plate margins) remains as parallel parasitic coupling. What happens to the excluded area's ground term depends on the deck (below). Layouts without a recognised capacitor are unchanged; no JSON field is added.
+
+**The bottom plate shields the landing on `sg13g2` (issue #11781).** For `cap_cmim` and `rfcmim`, the area of a plate net's TopMetal1 that lies inside the `MIM` marker *and* over the Metal5 plate does not see the substrate, so it is removed from that net's ground **area** term (`capacitance_ff`, its `by_layer[]` row and the written shunt `C` card alike). No coupling element replaces it — the device already is that capacitance. Three limits apply:
+
+- The **perimeter** (fringe) term is unchanged: the landing's whole drawn perimeter is still charged, edges over the plate included.
+- Only the landing level (TopMetal1) is shielded by this rule. TopMetal2 over the capacitor is treated as it is anywhere else.
+- The Metal5 plate keeps its own ground term.
+
+The result does not depend on whether `--parasitics-net` also names the bottom-plate net, nor on where the coefficients come from (`--deck sg13g2 --parasitics-file` included). On the `sky130` and `gf180mcu` MiM stacks the excluded area still stays on both nets' ground term, so the upper plate metal there is charged to substrate even over its own bottom plate.
 
 Two device terminals on the same net now sit in series through their two
 `terminals[]` legs (`leg_a --Ra--> hub_net <--Rb-- leg_b`) — the

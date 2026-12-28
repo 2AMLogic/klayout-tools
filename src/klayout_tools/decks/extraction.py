@@ -1922,9 +1922,8 @@ class CapacitorDevice:
     upstream PDK-LVS-deck source this entry's ``area_cap_f_um2`` (and, when
     set, ``perim_cap_f_um``) was transcribed from -- the device-recognition
     analogue of :class:`DrcRule.provenance` (see :class:`RuleProvenance`'s
-    own docstring). ``None`` (the default) means no structured provenance
-    has been backfilled yet -- the deck module's inline prose citation
-    remains the only record, as for every entry before this field existed.
+    own docstring). ``None`` (the default) means none has been backfilled
+    yet: the deck module's inline prose citation is then the only record.
     """
 
     name: str
@@ -1943,6 +1942,7 @@ class CapacitorDevice:
     flavour_option: str | None = None
     flavours: tuple[CapacitorFlavour, ...] = ()
     provenance: RuleProvenance | None = None
+    bottom_plate_shields_landing: bool = False  # see add_shielded_landing_deductions
 
 
 @dataclass(frozen=True)
