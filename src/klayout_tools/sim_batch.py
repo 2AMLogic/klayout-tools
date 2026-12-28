@@ -489,7 +489,8 @@ class BatchConfig:
 
     def announce_held(self) -> None:
         """Print the held pre-launch warning, once. Call only after every
-        refusal check: :func:`submit_job` and the dry runs do."""
+        refusal check: :func:`submit_job`, :func:`launch_job` and the dry runs
+        do, so a job that is only collected prints nothing."""
         if self.held_warning is not None:
             self.held_warning.announce()
 
@@ -1176,6 +1177,7 @@ def launch_job(
                 if needs_report:
                     _verify_launch_limit(config, [*launch, *options], run)
                     needs_report = False
+                config.announce_held()  # a retry launches without uploading
                 with hold_launch(abort), sim_batch_observer.launch_phase(on_phase):
                     result = _run_checked(
                         run,
@@ -2867,8 +2869,6 @@ def _run_batch(
                 **environment,
                 "job_ceiling": job_ceiling,
                 "image_profile": config.image_profile or "sim",
-                **_feature_diagnostic_field(config),
-                **_engine_minimum_diagnostic_field(config),
             }
         return corners, engine_version, environment
     # Issue #8400: the receipt's closure key decides whether --resume may re-attach.
@@ -2929,6 +2929,21 @@ def _engine_minimum_diagnostic_field(config: BatchConfig) -> dict[str, Any]:
     if config.engine_minimum_diagnostic is None:
         return {}
     return {"engine_minimum_diagnostic": config.engine_minimum_diagnostic}
+
+
+def _with_prelaunch_fields(
+    config: BatchConfig,
+    result: tuple[list[dict[str, Any]], str | None, dict[str, Any] | None],
+) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
+    """A fleet ``result`` whose environment carries the pre-launch warnings."""
+    corners, engine_version, environment = result
+    if environment is not None:
+        environment = {
+            **environment,
+            **_feature_diagnostic_field(config),
+            **_engine_minimum_diagnostic_field(config),
+        }
+    return corners, engine_version, environment
 
 
 def _prerecord_shards(
@@ -3388,7 +3403,7 @@ def _run_batch_fleet(
         attach_only=attach_only,
     )
     if followed is not None:
-        return followed
+        return _with_prelaunch_fields(config, followed)
     manifest = open_shard_manifest(
         artifacts_dir,
         shard_fingerprint,
@@ -3456,11 +3471,10 @@ def _run_batch_fleet(
             environment = sim_batch_shards.with_unfinished(
                 environment, fleet.unfinished, manifest
             )
-        return (
-            corners,
-            engine_version,
-            sim_batch_resume_receipt.with_replaced_launch(environment, replaced_launch),
+        environment = sim_batch_resume_receipt.with_replaced_launch(
+            environment, replaced_launch
         )
+        return _with_prelaunch_fields(config, (corners, engine_version, environment))
     finally:
         if in_main:
             _signal_handlers_restore(prev_handlers)

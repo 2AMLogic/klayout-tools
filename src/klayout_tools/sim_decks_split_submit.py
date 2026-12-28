@@ -33,6 +33,7 @@ from . import (
     sim_outdir,
 )
 from .output_lock import hold_output_dir
+from .sim_batch_prelaunch import reconcile_engine_minimum
 from .sim_decks_jobs import REPORT_OUT_COLLISION_CODE as REPORT_OUT_COLLISION_CODE
 from .sim_errors import SimError
 
@@ -183,10 +184,9 @@ def _prepare(
             )
         except sim_batch.BatchError as exc:
             raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-        if prepared and (held := prepared[0].config.held_warning):  # #11264
-            config = replace(config, held_warning=held)  # one line per run
         prepared.append(_Slice(index, ids, config, spec, ceiling))
-    return prepared
+    configs = reconcile_engine_minimum(request, [item.config for item in prepared])
+    return [replace(item, config=c) for item, c in zip(prepared, configs, strict=True)]
 
 
 def _refuse_capped_concurrency(prepared: list[_Slice]) -> None:

@@ -35,7 +35,9 @@ from __future__ import annotations
 
 import re
 import threading
-from typing import Any, Final, Literal
+from collections.abc import Sequence
+from dataclasses import replace
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from . import _warn
 from .sim_batch_contract import BATCH_RUNNER_FEATURE_CODE
@@ -55,6 +57,9 @@ from .sim_engine_version import (
     validate_engine_version_pin,
 )
 from .sim_errors import SimError
+
+if TYPE_CHECKING:
+    from .sim_batch import BatchConfig
 
 # --- the request-feature gate (issues #2901, #3249) --------------------- #
 
@@ -360,3 +365,36 @@ def engine_minimum_diagnostic(
         "client_klt_version": assessment.get("client_klt_version"),
         "source": "manifest",
     }
+
+
+def reconcile_engine_minimum(
+    request: dict[str, Any], configs: Sequence[BatchConfig]
+) -> list[BatchConfig]:
+    """``configs`` -- one per job of a split deck list, each holding its own
+    pointer read -- sharing one minimum-pin finding and one stderr line. The
+    finding is rebuilt from every image any read returned, so a read that
+    failed cannot hide an old runner another one saw."""
+    found = [c.engine_minimum_diagnostic for c in configs]
+    first = next((diagnostic for diagnostic in found if diagnostic), None)
+    if first is None:
+        return list(configs)
+    images = {
+        (image.get("pdk"), image.get("region"), image.get("klt_version")): image
+        for config in configs
+        for image in config.runner_images or []
+    }
+    diagnostic = engine_minimum_diagnostic(
+        request,
+        {
+            "images": list(images.values()),
+            "reason": next(
+                (c.runner_read_reason for c in configs if c.runner_read_reason), None
+            ),
+            "client_klt_version": first["client_klt_version"],
+        },
+    )
+    held = HeldWarning(diagnostic) if diagnostic else None
+    return [
+        replace(config, engine_minimum_diagnostic=diagnostic, held_warning=held)
+        for config in configs
+    ]

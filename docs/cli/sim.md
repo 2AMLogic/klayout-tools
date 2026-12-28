@@ -532,9 +532,15 @@ second read -- and, under either `runner_version_check`, prints a
 `klt sim: warning:` line naming the published `klt` version, the support
 boundary and the remedy (update the runner image, or rebuild it from a build
 that has the form). The line is printed once, immediately before the first S3
-write (a dry run prints it after its job assessment), so a request that another
-pre-submit check refuses -- runner features or version, engine pin, PDK variant,
-deck-list support, job ceiling -- gets the refusal alone.
+write or launch the invocation makes -- a retry or `--resume` that launches
+already-uploaded inputs prints it before that launch, and one that only collects
+prints nothing (a dry run prints it after its job assessment) -- so a request
+that another pre-submit check refuses -- runner features or version, engine pin,
+PDK variant, deck-list support, job ceiling -- gets the refusal alone.
+
+A split deck list reads the pointer once per job, before any of them is
+dispatched. The warning and the reports then describe every image any of those
+reads returned, so one failed read does not hide an old runner another one saw.
 
 **Under `--format json` the stderr line comes late.** As with every `klt`
 warning there, it is held until the report is written, so that stderr can carry

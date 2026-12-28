@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Any
 
 from . import (
@@ -21,6 +21,7 @@ from . import (
     sim_decks_shard_map,
 )
 from ._broken_pipe import print_diagnostic
+from .sim_batch_prelaunch import reconcile_engine_minimum
 from .sim_decks_shard_map import BLOCKING_RUN_KEY, SLICES_KEY, slice_request
 from .sim_errors import SimError
 from .sim_request_overrides import _with_capacity_retries_override
@@ -209,8 +210,6 @@ def _stage_jobs(
         config, spec, ceiling = sim_decks_batch._prepare_decks_batch(
             sub, files, worker, capacity_wait_flag=wait
         )
-        if prepared and (held := prepared[0].config.held_warning):  # #11264
-            config = replace(config, held_warning=held)  # one line per run
         root, digest = sim_decks_shard_map.stage_inputs(spec, index, staging)
         prepared.append(
             DeckJob(
@@ -225,7 +224,9 @@ def _stage_jobs(
                 upload_root=root,
             )
         )
-
+    configs = reconcile_engine_minimum(pending_request, [j.config for j in prepared])
+    for job, config in zip(prepared, configs, strict=True):
+        job.config = config
     return prepared
 
 

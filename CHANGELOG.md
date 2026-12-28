@@ -37,8 +37,10 @@ not `klt --version`, if you need to detect this kind of drift. See
   candidates under `images[]` with their `support` -- a current candidate
   does not clear the request, since the fleet chooses the image. No published
   release has the form as of 0.10.13 (`first_supporting_release: null` until
-  one is recorded), so every released runner warns today. Advisory only: the
-  submission proceeds, the existing refusals come first, and exact pins,
+  one is recorded), so every released runner warns today. A retry that only
+  launches already-uploaded inputs warns before that launch, and a split deck
+  list describes every image its per-job pointer reads returned. Advisory only:
+  the submission proceeds, the existing refusals come first, and exact pins,
   unpinned requests, `local` / `remote` runs and `--attach`, `--job-status`
   and `--job-cancel` are unchanged.
 
