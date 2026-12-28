@@ -7,8 +7,9 @@
   The new optional `replay_compile_timeout_s` (a positive number of
   seconds; `null` or omitted keeps each backend's default) applies to
   whichever `sim_backend` compiles, is refused with exit `1` before any
-  proof runs when malformed, and a compile that still exceeds it is
-  reported naming the limit actually applied. Independently, both engines'
+  proof runs when malformed or above `2000000`, and a compile that still
+  exceeds it is stopped together with the processes it started and reported
+  naming the limit actually applied. Independently, both engines'
   testbenches put each `gold`/`gate` instance's whole connection list on
   one line, which Verilator's preprocessor rejects past 40 000 tokens
   (`Too many preprocessor tokens on a line`) — a few thousand one-bit

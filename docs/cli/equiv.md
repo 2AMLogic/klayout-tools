@@ -867,21 +867,33 @@ bounds the Yosys proof:
 | `request.replay_compile_timeout_s` | `"iverilog"` compile budget | `"verilator"` compile budget |
 | --- | --- | --- |
 | omitted or `null` (the default) | `30` s | `300` s |
-| a positive number, e.g. `600` | `600` s | `600` s |
+| a positive number up to `2000000`, e.g. `600` | `600` s | `600` s |
 
 Verilator's budget is the larger default because it front-ends *and then
 C++-compiles* the design; Icarus only parses. On a netlist with many
 thousands of port bits, Icarus's parse can exceed 30 s on a loaded host, and
 the replay was then lost to a `simulation_unavailable` diagnostic that no
-request field could prevent. A value that is not a positive finite number is
-exit `1` naming the field, before any proof runs.
+request field could prevent. A value that is not a positive finite number,
+or that is above `2000000` seconds (about 23 days; the operating system
+wait cannot count much beyond that), is exit `1` naming the field, before any
+proof runs.
 
-A compile that exceeds the budget still degrades exactly as before —
-`confirmed_by_simulation: null`, the solver's verdict left standing, and a
-`simulation_unavailable` warning naming the limit actually applied
+A compile that exceeds the budget is stopped along with every process it
+started (Verilator's `make` and C++ compiler included), and the solver's
+verdict is left standing. The warning names the limit actually applied
 (`iverilog did not complete within 600s while compiling the
-counterexample-confirmation testbench`). The run step keeps its own fixed
-30 s budget under both backends.
+counterexample-confirmation testbench`). What else the report says depends on
+which replay timed out:
+
+- **The only replay, or the canonical `iverilog` replay under `"both"`** —
+  `confirmed_by_simulation: null` and a `simulation_unavailable` warning.
+  Under `"both"` the cross-check is then not attempted.
+- **The `verilator` cross-check under `"both"`** — `confirmed_by_simulation`
+  keeps the canonical `iverilog` result,
+  `simulation_cross_check.agreement` is `"unavailable"`, and the warning is
+  `sim_backend_cross_check_unavailable`.
+
+The run step keeps its own fixed 30 s budget under both backends.
 
 **Generated testbench on a many-port design.** Verilator's preprocessor
 rejects a line of more than 40 000 tokens, and both engines' testbenches
@@ -930,7 +942,7 @@ already wrap their own port lists.
 | `engine` | string | `"yosys"` (default, combinational) or `"yosys-sequential"` (register-correspondence sequential, #1313). |
 | `sim_backend` | string | Which simulator replays a counterexample: `"iverilog"` (default, canonical), `"verilator"` (compiled fast path), or `"both"` (run both, require agreement). Overridden by `--sim-backend` when given. See "Replay backend" above. |
 | `timeout_s` | number | Overall wall-clock timeout in seconds (default `60`). Overridden by `--timeout-s` when given. Must be positive. Applied independently to *each* stage of the `"yosys-sequential"` engine's run — stage 1, the register-transition check, stage 2, and for a map-based run (issue #10176) the reset base case — so a worst-case run may take up to 3x this budget (4x with a map, or with an `opaque_cut`, whose planning pass takes the same budget first; see "Timeout and the inconclusive verdict"). |
-| `replay_compile_timeout_s` | number \| `null` \| omitted | Issue #11624. Budget in seconds for the simulator **compile** step of the counterexample replay, whichever `sim_backend` runs it; `null` is the same as omitted. Must be a positive finite number (exit `1`, named, before any proof runs). Omitted, each backend keeps its own default: `30` for `"iverilog"`, `300` for `"verilator"`. Independent of `timeout_s`, which bounds the Yosys proof only. See "Replay compile budget" above. |
+| `replay_compile_timeout_s` | number \| `null` \| omitted | Issue #11624. Budget in seconds for the simulator **compile** step of the counterexample replay, whichever `sim_backend` runs it; `null` is the same as omitted. Must be a positive finite number, at most `2000000` (exit `1`, named, before any proof runs). Omitted, each backend keeps its own default: `30` for `"iverilog"`, `300` for `"verilator"`. Independent of `timeout_s`, which bounds the Yosys proof only. See "Replay compile budget" above. |
 | `induction_depth` | integer | **`"yosys-sequential"` only.** `equiv_induct -seq`/stage-2 `sat -seq` depth (default `4`, matching `equiv_induct`'s own Yosys-internal default). Must be a positive integer. Ignored (no effect) for the `"yosys"` engine. |
 | `opaque_cut` | string \| omitted | Issue #10869. **`"yosys-sequential"` only** (the `"yosys"` engine refuses it, exit `1`). The *flattened* instance name of one instance of a declared blackbox: `u_sram`, or `u_a.u_sram` for a nested one (`u_a/u_sram` under `flatten_separator: "/"`) -- simple identifiers joined by `.` or `/`, no wildcards; an explicit `null` is refused, not read as omitted. The instance is cut out of the proof on both sides, so the logic *around* the macro is proven instead of the run stopping at it: each macro output becomes one shared, unconstrained input and each macro input is compared like a design output. Validated against both elaborated sides before any proof is built (see "Proving around one macro"). It cannot be combined with `fsm_encoding` (exit `1`). Omit it for the behavior of issue #9652 (`"inconclusive"`). |
 | `fsm_encoding` | string \| omitted | #10176. Path to an FSM **encoding map** — Yosys's `.fsm`/`.map` text that `synth -encfile` writes and `klt synthesize` reports as `fsm_encoding_path` — naming the recoding of every state machine synthesis detected. **`"yosys-sequential"` only:** `equiv_make` decodes the gate's re-encoded state registers back onto the gold's code through it (see "FSM encoding map" above); ignored (no effect) for the `"yosys"` engine. Resolved like `sources` (relative to the request; `~` and `$VAR` are expanded). Validated when read: a malformed line, a pattern of the wrong width or a file naming no state machine is exit `1` naming the line; so is a file that cannot be read as UTF-8 text, naming the path. Its contents are covered by `provenance.input.aux_content_hash`, the stage fingerprint and `--check`. |

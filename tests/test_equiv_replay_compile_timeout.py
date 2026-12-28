@@ -5,8 +5,9 @@ The replay compile step had one fixed budget per backend (30 s for
 ``iverilog``, 300 s for ``verilator``) that no request field could raise,
 so on a large netlist the replay was lost to ``simulation_unavailable``.
 ``request.replay_compile_timeout_s`` now overrides both defaults, is
-refused up front when malformed, and a compile that exceeds the budget is
-reported naming the budget actually applied. Split out of
+refused up front when malformed or too large for the OS wait, and a compile
+that exceeds the budget is stopped with its children and reported naming the
+budget actually applied. Split out of
 ``tests/test_equiv.py`` to keep that file under its per-file size ceiling
 (issue #2766).
 """
@@ -14,15 +15,20 @@ reported naming the budget actually applied. Split out of
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import signal
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
 
+from helpers.proc_liveness import alive
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import _paths as paths_module
 from klayout_tools import equiv_replay, equiv_replay_backends
+from klayout_tools.cli import main
 from klayout_tools.equiv import EquivError, run_equiv
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
@@ -56,6 +62,8 @@ End of script.
 """
 
 _REPLAY_DIVERGES = "EQUIV_SIM gold y 0\nEQUIV_SIM gate y 1\n"
+
+_MAX = equiv_replay_backends.MAX_REPLAY_COMPILE_TIMEOUT_S
 
 
 @pytest.fixture(autouse=True)
@@ -92,7 +100,10 @@ def test_request_field_overrides_either_backend(backend):
     assert equiv_replay_backends.replay_compile_timeout_s(backend, {_FIELD: 900}) == 900
 
 
-@pytest.mark.parametrize("bad", [0, -5, "300", True, float("inf"), float("nan")])
+@pytest.mark.parametrize(
+    "bad",
+    [0, -5, "300", True, float("inf"), float("nan"), _MAX + 1, 2_592_000, 1e300],
+)
 def test_malformed_field_is_a_request_error(bad):
     with pytest.raises(
         EquivError, match=f"request.{_FIELD} must be a positive finite number"
@@ -187,6 +198,79 @@ def test_compile_timeout_diagnostic_names_the_budget_applied(
         f"{tool} did not complete within {budget}s while compiling the "
         "counterexample-confirmation testbench"
     )
+
+
+# --- the compile process itself --------------------------------------------- #
+
+
+def _script(path: Path, body: str) -> str:
+    path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    path.chmod(0o755)
+    return str(path)
+
+
+def _replay_with_fake_compiler(
+    tmp_path: Path, monkeypatch, *, backend: str, body: str, budget: float
+):
+    """``run_replay_backend`` with a shell script standing in for the
+    compiler, launched by the real ``subprocess.run``."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    compiler = _script(bin_dir / backend, body)
+    vvp = _script(bin_dir / "vvp", "exit 0")
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    request_doc: dict = {_FIELD: budget}
+    if backend == "iverilog":
+        request_doc.update(iverilog_binary=compiler, vvp_binary=vvp)
+    return equiv_replay_backends.run_replay_backend(
+        backend=backend,
+        netlist_path=str(tmp_path / "netlist.v"),
+        tb_path=str(tmp_path / "tb.v"),
+        output_dir=str(tmp_path),
+        stem="equiv_tb",
+        request_doc=request_doc,
+        request_dir=str(tmp_path),
+    )
+
+
+@pytest.mark.skipif(not hasattr(os, "killpg"), reason="needs POSIX process groups")
+@pytest.mark.parametrize("backend", ["iverilog", "verilator"])
+def test_timed_out_compile_takes_its_children_with_it(tmp_path, monkeypatch, backend):
+    """Verilator runs ``make`` and a C++ compiler underneath; none of them may
+    keep writing into the build directory once the budget has expired."""
+    pid_file = tmp_path / "child.pid"
+    child_pid = None
+    try:
+        stdout, failure, _ = _replay_with_fake_compiler(
+            tmp_path,
+            monkeypatch,
+            backend=backend,
+            body=f'sleep 60 &\necho $! > "{pid_file}"\nwait',
+            budget=2,
+        )
+        assert stdout is None
+        assert f"{backend} did not complete within 2s" in failure
+        child_pid = int(pid_file.read_text(encoding="utf-8"))
+        deadline = time.monotonic() + 5
+        while alive(child_pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not alive(child_pid)
+    finally:
+        if child_pid is not None and alive(child_pid):
+            os.kill(child_pid, signal.SIGKILL)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="needs a POSIX shell")
+@pytest.mark.parametrize("backend", ["iverilog", "verilator"])
+def test_largest_accepted_budget_is_one_the_os_can_wait_for(
+    tmp_path, monkeypatch, backend
+):
+    """The upper bound itself must reach a real wait without overflowing."""
+    _, failure, _ = _replay_with_fake_compiler(
+        tmp_path, monkeypatch, backend=backend, body="exit 1", budget=_MAX
+    )
+
+    assert failure.startswith(f"{backend} failed to compile")
 
 
 # --- through ``run_equiv`` -------------------------------------------------- #
@@ -296,4 +380,24 @@ def test_malformed_field_is_refused_before_any_proof_runs(tmp_path, monkeypatch,
     with pytest.raises(EquivError, match=f"request.{_FIELD} must be a positive"):
         run_equiv(_broken_pair_request(tmp_path, **{_FIELD: bad}))
 
+    assert [cmd for cmd, _ in calls if cmd[0] == "yosys"] == []
+
+
+def test_cli_refuses_an_unrepresentable_budget_as_a_json_error(
+    tmp_path, monkeypatch, capsys
+):
+    """A finite budget the OS wait cannot count is an ordinary request error on
+    the public surface, not a traceback after the proof has run."""
+    calls: list = []
+    monkeypatch.setattr(
+        equiv_replay_backends.subprocess, "run", _mock_pipeline_run(calls)
+    )
+    request = _broken_pair_request(tmp_path, **{_FIELD: 2_592_000})
+
+    assert main(["equiv", request, "--format", "json"]) == 1
+
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert error["message"] == (
+        f"request.{_FIELD} must be a positive finite number, at most {_MAX}"
+    )
     assert [cmd for cmd, _ in calls if cmd[0] == "yosys"] == []

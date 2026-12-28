@@ -13,6 +13,7 @@ import re
 import subprocess
 from typing import Any
 
+from ._engine_proc import run_in_group
 from ._jsonnum import is_finite_number
 from ._paths import resolve_tool_binary
 from .equiv_errors import EquivError
@@ -75,8 +76,14 @@ _VERILATOR_COMPILE_TIMEOUT_S = 300
 _REPLAY_RUN_TIMEOUT_S = 30
 
 #: Request field that overrides both compile-step defaults (#11624): a
-#: positive finite number of seconds, or ``null``/omitted for the defaults above.
+#: positive number of seconds up to :data:`MAX_REPLAY_COMPILE_TIMEOUT_S`, or
+#: ``null``/omitted for the defaults above.
 REPLAY_COMPILE_TIMEOUT_FIELD = "replay_compile_timeout_s"
+
+#: The longest accepted compile budget, in seconds (about 23 days). The OS
+#: wait behind it counts milliseconds in a C ``int`` and raises
+#: ``OverflowError`` a little above this.
+MAX_REPLAY_COMPILE_TIMEOUT_S = 2_000_000
 
 #: Replay-binary env overrides / PATH names (issue #2423), resolved like
 #: ``KLT_YOSYS_BINARY`` in ``equiv.py``.
@@ -125,16 +132,20 @@ def replay_compile_timeout_s(backend: str, request_doc: dict[str, Any]) -> float
     backend's own default (:data:`_IVERILOG_COMPILE_TIMEOUT_S` or
     :data:`_VERILATOR_COMPILE_TIMEOUT_S`) -- so a request that sets nothing
     gets exactly the budget it always had. Raises :class:`EquivError` for a
-    value that is not a positive finite number; ``null`` is the same as omitted.
+    value that is not a positive finite number of at most
+    :data:`MAX_REPLAY_COMPILE_TIMEOUT_S`; ``null`` is the same as omitted.
     """
     requested = request_doc.get(REPLAY_COMPILE_TIMEOUT_FIELD)
     if requested is None:
         if backend == "verilator":
             return _VERILATOR_COMPILE_TIMEOUT_S
         return _IVERILOG_COMPILE_TIMEOUT_S
-    if not is_finite_number(requested) or requested <= 0:
+    if not is_finite_number(requested) or not (
+        0 < requested <= MAX_REPLAY_COMPILE_TIMEOUT_S
+    ):
         raise EquivError(
-            f"request.{REPLAY_COMPILE_TIMEOUT_FIELD} must be a positive finite number"
+            f"request.{REPLAY_COMPILE_TIMEOUT_FIELD} must be a positive finite "
+            f"number, at most {MAX_REPLAY_COMPILE_TIMEOUT_S}"
         )
     return requested
 
@@ -214,7 +225,9 @@ def run_replay_backend(
     (issue #2423 adds no override for that backend -- see this module's own
     docstring, "Replay backend"). The compile step runs under
     :func:`replay_compile_timeout_s` of ``backend`` and ``request_doc``, and
-    a compile that exceeds that budget is reported naming it (#11624).
+    a compile that exceeds that budget is reported naming it (#11624). The
+    compile is stopped as a process group, so ``verilator``'s ``make``/C++
+    compiler children do not outlive the attempt.
 
     Never raises for a plain "not installed" absence -- an unavailable
     backend is reported as unavailable, never fabricated, per this repo's
@@ -290,7 +303,7 @@ def run_replay_backend(
         run_tool = "vvp"
 
     try:
-        compiled = subprocess.run(
+        compiled = run_in_group(
             compile_cmd,
             capture_output=True,
             text=True,
