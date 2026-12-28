@@ -7214,9 +7214,10 @@ MOS flavour -- and `role` names what it faces: a `metals` index, a
 `sub_metals` level name, or `"contact"` for the deck's own contact cut
 layer. `role` must not be `"poly"` (the gate edge *is* poly). Unlike the
 cross-layer and same-layer rows, a gate row runs for **every** net pair
-with no `--critical-net` selection: a gate edge only faces its own
-source/drain contact conductor, so the cost is bounded by the transistor
-count, not by routing. At 0.2 fF/µm, a 0.5 µm gate edge 0.02 µm from a bar
+with no `--critical-net` selection. Only shapes within `lookback_um` of a
+gate region are paired with it (a spatial query), so the cost follows the
+number of gates and what is drawn beside them, not the number of net pairs;
+anything of the named role within the lookback couples, routing included. At 0.2 fF/µm, a 0.5 µm gate edge 0.02 µm from a bar
 couples 0.1 fF; a bar at or beyond `lookback_um` couples nothing, and the
 term scales with the channel width. A gate edge is never charged twice: it
 is in the gate region and in no `poly` row, and `cross_layer_pairs` lists
@@ -7260,11 +7261,19 @@ region), a `metals` index, or another level's `name` (never its own). A
 level is read like any conductor: it joins nets, takes part in the
 resistance graph, and reports `by_layer[]` under its name. Its cut
 resistances are not curated here: `cut_landings[]` and
-`--resistance-graph` do not price them. Every `sub_metals` layer must be
+`--resistance-graph` do not price them. The lumped `R` of each conductor a
+cut joins (the level and the other end) treats that cut's shapes as a port.
+On a net with `sub_metals` cuts on poly, the dead-end gate-poly split is not
+computed. Every `sub_metals` layer must be
 distinct from every other bound layer. **Works with `--deck`**: the levels
 are bound in the file itself (a `layers` block is still refused), and
 extend the curated deck's layer set; without `--deck` they extend the
-`layers` block's. No built-in deck declares a level.
+`layers` block's. A conductor or cut on a layer the curated deck already
+reads is refused. Because the levels change connectivity, `klt pex
+--device-only-leg` applies them to both legs, and `klt extract` accepts such
+a file without `--parasitics` (the report then names it under
+`provenance.deck.coefficient_file`, which `--check` verifies). A FinFET
+`--deck` refuses `sub_metals`. No built-in deck declares a level.
 
 A **conductor object** carries `sheet_res_ohm_sq`, `cap_area_ff_um2` and
 `cap_perim_ff_um` (required, numbers ≥ 0) and may carry the optional
@@ -8126,7 +8135,7 @@ Output, additive:
 
 | Field | Meaning |
 |---|---|
-| `parasitics.cross_layer_pairs_without_coefficient` | Present only when a critical-net selection was requested: one `{"role_a", "role_b", "layer_a", "datatype_a", "layer_b", "datatype_b"}` entry per uncurated role pair, `"poly"` first and then ascending metal indices. See below. |
+| `parasitics.cross_layer_pairs_without_coefficient` | Present only when a critical-net selection was requested: one `{"role_a", "role_b", "layer_a", "datatype_a", "layer_b", "datatype_b"}` entry per uncurated role pair, `"poly"` first, then `sub_metals` level names, then ascending metal indices. See below. |
 | `parasitics.nets[].coupled[].cross_layer_pairs` | Present only on the pairs this pass fed: the sorted list of `[role, role]` pairs (`["poly", 0]` is poly against `metals[0]`, `["gate", 0]` a `gate_sidewalls` row from the gate edge to `metals[0]`, issue #11529) whose rows contributed to `capacitance_ff`. |
 
 ### Selecting a net by probe (`probe:<name>`, issue #10207)

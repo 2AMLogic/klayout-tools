@@ -338,7 +338,7 @@ def test_roles_without_gate_rows_measure_no_gate_geometry():
         "nfet_gate": 2,
         "pfet_gate": 3,
         "poly": 4,
-        "sub_metal_li": 5,
+        "sub_metal_level.li": 5,
     }
     parasitics = ParasiticsDeck(
         poly=None,

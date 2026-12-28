@@ -10,6 +10,7 @@ role may also be ``"contact"``, the deck's own contact cut layer.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -21,7 +22,14 @@ from .decks.extraction_sub_metal import (
     SubMetalCut,
     SubMetalLevel,
 )
-from .decks.parasitics import CONTACT_ROLE, GATE_ROLE, POLY_ROLE, CrossLayerRC, LayerRC
+from .decks.parasitics import (
+    CONTACT_ROLE,
+    GATE_ROLE,
+    POLY_ROLE,
+    CrossLayerRC,
+    LayerRC,
+    ParasiticsDeck,
+)
 from .parasitics_file_schema import (
     UNBOUND_LAYER,
     ParasiticsFileError,
@@ -35,6 +43,8 @@ from .parasitics_file_schema import (
 )
 
 _ROLE_NAMES = frozenset({POLY_ROLE, GATE_ROLE, CONTACT_ROLE})
+#: ``by_layer[].layer`` spellings the ground pass already uses.
+_RESERVED_NAME = re.compile(r"diffusion|metal\d+")
 _SUB_METAL_RC_KEYS = ("sheet_res_ohm_sq", "cap_area_ff_um2", "cap_perim_ff_um")
 _SUB_METAL_KEYS = frozenset(
     {
@@ -116,7 +126,7 @@ def _sub_metal_levels(
         _reject_unknown(where, obj, _SUB_METAL_KEYS)
         _require_keys(where, obj, ("name", "layer", "cuts"))
         name = _text(f"{where}.name", obj["name"])
-        if name in _ROLE_NAMES:
+        if name in _ROLE_NAMES or _RESERVED_NAME.fullmatch(name):
             raise ParasiticsFileError(
                 f"{where}.name must not be the reserved role {name!r}"
             )
@@ -157,7 +167,7 @@ def _role(
 ) -> str | int:
     """A coupling role: ``"poly"``, a ``metals`` index or a ``sub_metals``
     name; ``extra`` (``"contact"`` for gate rows) is allowed too."""
-    if value == POLY_ROLE or value == extra:
+    if value == POLY_ROLE or (extra is not None and value == extra):
         return value
     if is_int(value) and 0 <= value < n_metals:
         return value
@@ -247,6 +257,26 @@ def gate_rows(
     )
 
 
+def reject_occupied_layers(
+    deck: ExtractionDeck, levels: tuple[SubMetalLevel, ...]
+) -> None:
+    """A ``sub_metals`` conductor or cut may not sit on a layer the resolved
+    curated ``deck`` already reads (taps, labels, device markers included)."""
+    occupied = deck.connectivity_layers
+    for i, level in enumerate(levels):
+        entries = [(f"sub_metals[{i}].layer", level.layer)]
+        entries += [
+            (f"sub_metals[{i}].cuts[{j}].layer", cut.layer)
+            for j, cut in enumerate(level.cuts)
+        ]
+        for where, layer in entries:
+            if layer in occupied:
+                raise ParasiticsFileError(
+                    f"{where} is {layer[0]}/{layer[1]}, a layer the curated "
+                    "--deck already reads"
+                )
+
+
 def reject_duplicate_layers(deck: ExtractionDeck) -> None:
     """Two conductor roles on one layer/datatype would silently merge nets.
     Covers every layer a ``layers`` block binds and every ``sub_metals``
@@ -270,3 +300,26 @@ def reject_duplicate_layers(deck: ExtractionDeck) -> None:
                 f"{role} duplicates {first} on {layer[0]}/{layer[1]} "
                 "-- each role needs its own layer/datatype"
             )
+
+
+def require_beol_roles(parasitics: ParasiticsDeck, sub_metals: bool) -> None:
+    """The FinFET engine registers no poly or diffusion geometry, so it can
+    apply coefficients to the metal stack only."""
+    bound = [
+        key
+        for key, modelled in (
+            ("diffusion", parasitics.diffusion is not None),
+            ("poly", parasitics.poly is not None),
+            ("cross_layer_sidewalls", "poly" in parasitics.cross_layer_roles),
+            ("gate_sidewalls", bool(parasitics.gate_sidewalls)),
+            ("poly_contact", parasitics.poly_contact is not None),
+            ("diffusion_contacts", bool(parasitics.diffusion_contacts)),
+            ("sub_metals", sub_metals),
+        )
+        if modelled
+    ]
+    if bound:
+        raise ParasiticsFileError(
+            f"{', '.join(map(repr, bound))} cannot be applied with a FinFET "
+            "--deck, which extracts metal-stack parasitics only"
+        )

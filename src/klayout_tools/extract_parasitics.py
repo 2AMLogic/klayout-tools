@@ -115,6 +115,7 @@ from .extract_parasitics_roles import (
     _build_non_metal_roles,
     _build_top_cell_masks,
     measure_coupling_regions,
+    role_ports,
 )
 from .extract_parasitics_unmodelled_overlap import (
     compute_unmodelled_overlaps,
@@ -124,6 +125,7 @@ from .extract_pin_split import PinLabelScope, split_pin_names
 from .extract_poly_dead_end import poly_dead_end_ohm
 from .extract_resistance_network import reduced_network_plan
 from .extract_star_gate_poly import poly_dominance_fields
+from .extract_sub_metals import sub_metal_ports
 
 # Re-exported (issue #8384): these moved to `extract_terminal_topology` so the
 # emitters can import them without a cycle. `extract_subcircuit` and the tests
@@ -277,22 +279,17 @@ class _GroundMeasurements:
     base_r_ohm: dict[kdb.Net, float] = field(default_factory=dict)
     # Physical plates used for coupling, including levels without ground R/C.
     metal_regions: list[dict[kdb.Net, kdb.Region]] = field(init=False)
-    # role_regions[role]: {net: Region} for every non-metal role with
-    # non-empty geometry -- the counterpart of `metal_regions` that the
-    # cross-layer coupling pass (`extract_parasitics_cross`) reads for poly
-    # -- plus the gate and contact-cut regions a gate-sidewall row reads
-    # (issue #11529; `extract_parasitics_roles.measure_coupling_regions`).
+    # role_regions[role]: {net: Region} per non-empty non-metal role, plus the
+    # gate and contact-cut regions of gate-sidewall rows (issue #11529), read
+    # by the cross-layer coupling pass (`extract_parasitics_cross`).
     role_regions: dict[str, dict[kdb.Net, kdb.Region]] = field(default_factory=dict)
+    sub_ports: dict = field(default_factory=dict)  # current net's `sub_metals` cuts
     net_metal_area_um2: dict[tuple[kdb.Net, int], float] = field(default_factory=dict)
     net_metal_perim_um: dict[tuple[kdb.Net, int], float] = field(default_factory=dict)
-    # Per-(net, role-name)/(net, metal-index) R/C, retained past the
-    # summation into `base_c_ff`/`base_r_ohm` purely to populate each net's
-    # `by_layer[]` breakdown (issue #1701) -- these are the exact
-    # per-role/per-level terms already folded into the scalar totals, not a
-    # second computation. Metal capacitance is *not* cached here: it still
-    # needs the coupling deduction (Pass 2/3) applied first, so its
-    # `by_layer` counterpart is captured where that deduction is known
-    # (`_finalize_net_ground_c`).
+    # Per-(net, role-name)/(net, metal-index) R/C, the exact terms folded into
+    # `base_c_ff`/`base_r_ohm`, kept for each net's `by_layer[]` breakdown
+    # (issue #1701). Metal capacitance is not cached here: it needs the
+    # coupling deduction first (`_finalize_net_ground_c`).
     net_role_r_ohm: dict[tuple[kdb.Net, str], float] = field(default_factory=dict)
     net_role_c_ff: dict[tuple[kdb.Net, str], float] = field(default_factory=dict)
     net_metal_r_ohm: dict[tuple[kdb.Net, int], float] = field(default_factory=dict)
@@ -424,14 +421,16 @@ def _measure_non_metal_roles(
             area_um2 * layer_rc.cap_area_ff_um2 + perim_um * layer_rc.cap_perim_ff_um
         )
         frag_sq: list[float] = []
+        ports = role_ports(role_name, net_contacts, state.sub_ports)
         role_r_ohm = layer_rc.sheet_res_ohm_sq * _region_n_squares(
             role_region,
             dbu,
-            port_region=net_contacts,
+            port_region=ports,
             drawn_region=role_drawn,
             fragment_squares=frag_sq,
         )
-        if role_name == "poly" and subtract:  # dead-end gate poly, issue #9918
+        # Dead-end gate poly, issue #9918; its path search knows no `sub_metals`.
+        if role_name == "poly" and subtract and "poly" not in state.sub_ports:
             dead_ohm = poly_dead_end_ohm(
                 l2n, net, dbu, layer_rc.sheet_res_ohm_sq, role_region, role_r_ohm,
                 frag_sq, subtract, net_contacts, role_drawn,
@@ -451,7 +450,7 @@ def _measure_non_metal_roles(
             top_r_ohm += layer_rc.sheet_res_ohm_sq * _region_n_squares(
                 top_role_region,
                 dbu,
-                port_region=net_contacts,
+                port_region=ports,
                 drawn_region=role_drawn,
             )
     return c_ff, r_ohm, top_c_ff, top_r_ohm
@@ -514,6 +513,7 @@ def _measure_metal_roles(
         state.net_metal_area_um2[(net, i)] = area_um2
         state.net_metal_perim_um[(net, i)] = perim_um
         metal_ports = _metal_port_regions(net_contacts, net_vias, i)
+        metal_ports += state.sub_ports.get(i, [])
         metal_r_ohm = layer_rc.sheet_res_ohm_sq * _region_n_squares(
             region, dbu, port_region=metal_ports, drawn_region=metal_drawn
         )
@@ -603,15 +603,14 @@ def _measure_ground_roles(
     landing_inventory = CutLandingInventory(l2n, deck, parasitics_deck)
 
     for net in nets:
-        # This net's own inter-layer landings, fetched at most once each per
-        # net and shared by every role they can bound: contacts join
-        # poly/diffusion to `metals[0]`, and `vias[i]` joins `metals[i]` to
-        # `metals[i + 1]`.
+        # This net's inter-layer landings, fetched once and shared by every role
+        # they bound: contacts, `vias[i]` and the `sub_metals` cuts.
         net_contacts, net_vias = _net_port_regions(
             l2n, net, contact_layer_index, via_index
         )
         graph_collector.begin_net(net, net_contacts, net_vias)
         landing_inventory.begin_net(net, net_contacts, net_vias)
+        state.sub_ports = sub_metal_ports(l2n, net, deck, layer_index)
         c_ff, r_ohm, top_c_ff, top_r_ohm = _measure_non_metal_roles(
             l2n,
             net,

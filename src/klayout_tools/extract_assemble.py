@@ -347,6 +347,11 @@ def assemble_extract_report(
             parasitics_report["coefficient_file"] = coefficient_file.report_block(
                 repo_root=repo_root
             )
+        elif deck_name is not None:
+            # Its `sub_metals` changed the connectivity, so pin it regardless.
+            result["provenance"]["deck"]["coefficient_file"] = (
+                coefficient_file.report_block(repo_root=repo_root)
+            )
 
     # Additive, independently-optional field (issue #216 addendum): `null`
     # unless `--parasitics` was given, a `parasitics` summary block otherwise.

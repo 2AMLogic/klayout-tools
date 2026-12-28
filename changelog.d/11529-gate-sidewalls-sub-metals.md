@@ -8,4 +8,7 @@
   the cut layers joining it to `poly`, the source/drain regions, a metal
   or another level, and is usable as a coupling role; it works with
   `--deck` too. A file declaring none of the new keys, and every built-in
-  deck, extracts exactly as before.
+  deck, extracts exactly as before. A file with
+  `sub_metals` also supplies connectivity to `klt pex --device-only-leg`;
+  such a level on a layer the curated deck already reads, or with a FinFET
+  `--deck`, is refused.

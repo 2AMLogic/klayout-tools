@@ -21,9 +21,9 @@ if TYPE_CHECKING:
 
 
 def conductor_key(level: SubMetalLevel) -> str:
-    """The ``layer_index`` key of a level's own conductor layer, which is
-    also the role name ``by_layer[]`` and the coupling rows report."""
-    return f"sub_metal_{level.name}"
+    """The internal ``layer_index`` key of a level's own conductor layer
+    (reports and coupling rows use ``level.name`` itself)."""
+    return f"sub_metal_level.{level.name}"
 
 
 def read_sub_metals(
@@ -66,8 +66,9 @@ def _drawn(
 
 
 def cut_key(level: SubMetalLevel, cut: SubMetalCut) -> str:
-    """The ``layer_index`` key of one cut layer of ``level``."""
-    return f"{conductor_key(level)}_cut_{cut.name}"
+    """The ``layer_index`` key of one cut layer of ``level``; the length
+    prefix keeps any two (level, cut) name pairs distinct."""
+    return f"sub_metal_cut.{len(level.name)}.{level.name}.{cut.name}"
 
 
 def register_sub_metals(
@@ -113,6 +114,25 @@ def connect_sub_metals(
                     l2n.connect(cut_layer, metals[cut.joins])
             else:
                 l2n.connect(cut_layer, regions[conductor_key(_level(deck, cut.joins))])
+
+
+def sub_metal_ports(
+    l2n: kdb.LayoutToNetlist,
+    net: kdb.Net,
+    deck: ExtractionDeck,
+    layer_index: dict[str, int],
+) -> dict[str | int, list[kdb.Region]]:
+    """``net``'s ``sub_metals`` cut landings by the conductor role they bound
+    (a level name, ``"poly"``, ``"diffusion"`` or a metal index), one region
+    per cut layer, for the lumped-R estimate. Empty without levels."""
+    ports: dict[str | int, list[kdb.Region]] = {}
+    for level in deck.sub_metals:
+        for cut in level.cuts:
+            shapes = l2n.polygons_of_net(net, layer_index[cut_key(level, cut)])
+            if not shapes.is_empty():
+                ports.setdefault(level.name, []).append(shapes)
+                ports.setdefault(cut.joins, []).append(shapes)
+    return ports
 
 
 def _level(deck: ExtractionDeck, name: str) -> SubMetalLevel:

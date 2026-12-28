@@ -54,6 +54,7 @@ from .extract_runset_flags import (
 )
 from .extract_runset_spice import DeviceParams
 from .extract_spef import ExtractError
+from .parasitics_file import layer_source_file
 from .pex_errors import PexError
 
 
@@ -171,9 +172,8 @@ class PexExtractOptions:
         served: that leg is the testbench's DUT on another run, so it has to
         declare the same interface as the parasitic one -- an over-promoted
         device-only ``.SUBCKT`` would fail to bind exactly as the parasitic
-        one did before the controls were forwarded. So is the coefficient
-        file (issue #11236): without ``--deck`` it is the only source of
-        layers, so even a parasitic-free leg needs it."""
+        one did before the controls were forwarded. So is a coefficient file
+        that supplies layers (issues #11236, #11529)."""
         from .decks.parasitics import device_deck_options
 
         return {
@@ -189,9 +189,8 @@ class PexExtractOptions:
             "pin_source_cells": self.pin_source_cells,
             "label_layers": self.label_layers,
             "device_models": self.device_models,
-            # Only when the file *is* the deck (issue #11236): beside a curated
-            # deck it supplies coefficients, which this leg does not model.
-            "parasitics_file": None if deck_name else self.parasitics_file,
+            # Only when the file supplies layers: the deck, or `sub_metals`.
+            "parasitics_file": layer_source_file(deck_name, self.parasitics_file),
         }
 
 

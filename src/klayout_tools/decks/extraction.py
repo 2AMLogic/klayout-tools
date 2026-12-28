@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import chain
 from typing import Any
 
@@ -783,7 +783,7 @@ class ExtractionDeck:
     poly_interconnect: tuple[int, int] | None = None
     metal_labels: tuple[tuple[int, int] | None, ...] = ()
     vias: tuple[tuple[int, int], ...] = ()
-    sub_metals: tuple[SubMetalLevel, ...] = ()
+    sub_metals: tuple[SubMetalLevel, ...] = field(default=(), kw_only=True)
     nfet_class: str = "nfet"
     pfet_class: str = "pfet"
     substrate_net: str = "vsubs"

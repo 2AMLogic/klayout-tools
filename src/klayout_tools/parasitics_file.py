@@ -55,7 +55,12 @@ from .decks import (
 from .decks.parasitics import device_deck_options
 from .extract_spef import ExtractError
 from .parasitics_file_path import selected_path_field
-from .parasitics_file_roles import reject_duplicate_layers, sub_metal_levels
+from .parasitics_file_roles import (
+    reject_duplicate_layers,
+    reject_occupied_layers,
+    require_beol_roles,
+    sub_metal_levels,
+)
 from .parasitics_file_schema import (
     FILE_DECK_OPTIONS as FILE_DECK_OPTIONS,
 )
@@ -309,28 +314,6 @@ def _read_document(path: str) -> tuple[Mapping[str, Any], str]:
     return document, hashlib.sha256(data).hexdigest()
 
 
-def _require_beol_roles(parasitics: ParasiticsDeck) -> None:
-    """The FinFET engine registers no poly or diffusion geometry, so it can
-    apply coefficients to the metal stack only."""
-    bound = [
-        key
-        for key, modelled in (
-            ("diffusion", parasitics.diffusion is not None),
-            ("poly", parasitics.poly is not None),
-            ("cross_layer_sidewalls", "poly" in parasitics.cross_layer_roles),
-            ("gate_sidewalls", bool(parasitics.gate_sidewalls)),
-            ("poly_contact", parasitics.poly_contact is not None),
-            ("diffusion_contacts", bool(parasitics.diffusion_contacts)),
-        )
-        if modelled
-    ]
-    if bound:
-        raise ParasiticsFileError(
-            f"{', '.join(map(repr, bound))} cannot be applied with a FinFET "
-            "--deck, which extracts metal-stack parasitics only"
-        )
-
-
 def load_parasitics_file(
     path: str,
     *,
@@ -356,9 +339,9 @@ def load_parasitics_file(
     parasitics = _at_corner(
         coefficient_deck(document, n_metals), _selected_corner(deck_options)
     )
-    if isinstance(deck, FinFETExtractionDeck):
-        _require_beol_roles(parasitics)
     levels, _ = sub_metal_levels(document, n_metals)
+    if isinstance(deck, FinFETExtractionDeck):
+        require_beol_roles(parasitics, bool(levels))
     extraction_deck = None
     if layers is not None:
         extraction_deck = layer_deck(layers)
@@ -367,6 +350,8 @@ def load_parasitics_file(
         # Levels below `metals[0]` extend a curated deck's layer set too.
         base = deck if deck is not None else extraction_deck
         assert base is not None
+        if deck is not None:
+            reject_occupied_layers(deck, levels)
         extraction_deck = replace(base, sub_metals=levels)
     if extraction_deck is not None:
         reject_duplicate_layers(extraction_deck)
@@ -378,6 +363,20 @@ def load_parasitics_file(
     )
 
 
+def layer_source_file(deck_name: str | None, path: str | None) -> str | None:
+    """``path`` if a parasitic-free extraction needs the file for layers: it
+    is the deck, or adds ``sub_metals`` connectivity to the curated one. An
+    unreadable file answers ``None`` beside a deck: the parasitic load reports
+    it."""
+    if path is None or deck_name is None:
+        return path
+    try:
+        document, _ = _read_document(os.path.join(os.getcwd(), path))
+    except ParasiticsFileError:
+        return None
+    return path if document.get("sub_metals") else None
+
+
 def validate_parasitics_file_flags(
     parasitics_file: str | None,
     parasitics: bool,
@@ -385,15 +384,19 @@ def validate_parasitics_file_flags(
     substrate_spreading_net: str | None,
 ) -> None:
     """``--parasitics-file``'s own flag rules (issue #11236): it needs
-    ``--parasitics`` unless it is also the run's deck (no ``--deck``), where
-    the file's ``layers`` block is the only source of layers and the
-    parasitic-free leg ``klt pex --device-only-leg`` runs uses it alone; and
+    ``--parasitics`` unless it also supplies layers -- it is the run's deck
+    (no ``--deck``) or declares ``sub_metals`` -- which the parasitic-free leg
+    ``klt pex --device-only-leg`` runs needs as much as the parasitic one; and
     ``--substrate-spreading`` needs a curated deck, whose family name is what
     the stackup's substrate model is keyed on. Raises
     :class:`~klayout_tools.extract.ExtractError`; ``None`` flags are unset."""
     if parasitics_file is None:
         return
-    if not parasitics and deck_name is not None:
+    if (
+        not parasitics
+        and deck_name is not None
+        and layer_source_file(deck_name, parasitics_file) is None
+    ):
         raise ExtractError("--parasitics-file requires --parasitics")
     if deck_name is None and substrate_spreading_net is not None:
         raise ExtractError(
@@ -433,12 +436,11 @@ def resolve_parasitics_file(
         if built is not None and deck_name is not None:
             # A `--deck` file's `sub_metals` levels extend the fully resolved
             # curated deck (device options, label overrides), not the bare one.
-            built = replace(
-                get_extraction_deck(
-                    deck_name, device_deck_options(deck_options), label_layers
-                ),
-                sub_metals=built.sub_metals,
+            resolved = get_extraction_deck(
+                deck_name, device_deck_options(deck_options), label_layers
             )
+            reject_occupied_layers(resolved, built.sub_metals)
+            built = replace(resolved, sub_metals=built.sub_metals)
         elif built is not None and label_layers:
             built = built.with_label_layers(label_layers, deck_name=loaded.name)
     except (ParasiticsFileError, InvalidLabelLayerError) as exc:
@@ -453,8 +455,9 @@ def hash_checks(
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """The ``--check`` rows for the coefficient file a committed
     ``klt extract`` report names: ``(deck row, file row)``, either ``None``
-    when the report carries no ``parasitics.coefficient_file`` (so every
-    older report's check is unchanged).
+    when the report names no coefficient file (so every older report's check
+    is unchanged). A report without a ``parasitics`` block names it under
+    ``provenance.deck.coefficient_file``.
 
     The file row compares ``parasitics.coefficient_file.sha256`` with the
     file's current digest. The deck row is present only when the report has
@@ -464,7 +467,12 @@ def hash_checks(
     no curated deck has.
     """
     block = committed.get("parasitics")
-    record = block.get("coefficient_file") if isinstance(block, Mapping) else None
+    record = (
+        block.get("coefficient_file")
+        if isinstance(block, Mapping)
+        # A parasitic-free run beside `--deck` (`sub_metals`, issue #11529).
+        else get_path(committed, ("provenance", "deck", "coefficient_file"))
+    )
     if not isinstance(record, Mapping):
         return None, None
     path = resolve_committed_path(record.get("path"), report_path=report_path)

@@ -16,6 +16,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from .decks.parasitics import CONTACT_ROLE, GATE_ROLE
+from .extract_sub_metals import conductor_key
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -64,6 +65,21 @@ def measure_coupling_regions(
         contact = l2n.polygons_of_net(net, layer_index["contact"])
         if not contact.is_empty():
             state.role_regions.setdefault(CONTACT_ROLE, {})[net] = contact
+
+
+def role_ports(
+    role: str,
+    contacts: kdb.Region | None,
+    sub_ports: dict[str | int, list[kdb.Region]],
+) -> kdb.Region | list[kdb.Region] | None:
+    """The resistance ports of a non-metal role: the deck's contacts (which
+    reach only poly and diffusion) plus any ``sub_metals`` cuts joining it."""
+    if role not in ("diffusion", "poly"):
+        return sub_ports.get(role)
+    extra = sub_ports.get(role)
+    if not extra:
+        return contacts
+    return extra if contacts is None else [contacts, *extra]
 
 
 def _build_non_metal_roles(
@@ -129,7 +145,7 @@ def _build_non_metal_roles(
     for rc, level in zip(parasitics_deck.sub_metals, deck.sub_metals, strict=False):
         if rc is not None or level.name in coupling_roles:
             non_metal_roles.append(
-                (level.name, rc, [layer_index[f"sub_metal_{level.name}"]], [])
+                (level.name, rc, [layer_index[conductor_key(level)]], [])
             )
     return non_metal_roles
 

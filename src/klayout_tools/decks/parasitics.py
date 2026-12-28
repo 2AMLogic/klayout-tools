@@ -24,7 +24,7 @@ are imported from this module by their callers.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .._deck_refusal import InvalidDeckOptionError
@@ -353,8 +353,8 @@ class ParasiticsDeck:
     metal_sidewalls: tuple[float | None, ...] = ()
     metal_sidewall_lookback_um: tuple[float | None, ...] = ()
     cross_layer_sidewalls: tuple[CrossLayerRC, ...] = ()
-    gate_sidewalls: tuple[CrossLayerRC, ...] = ()
-    sub_metals: tuple[LayerRC | None, ...] = ()
+    gate_sidewalls: tuple[CrossLayerRC, ...] = field(default=(), kw_only=True)
+    sub_metals: tuple[LayerRC | None, ...] = field(default=(), kw_only=True)
     cuts: tuple[CutRC, ...] = ()
     poly_contact: CutRC | None = None
     diffusion_contacts: tuple[tuple[str, CutRC], ...] = ()
