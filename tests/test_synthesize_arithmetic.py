@@ -310,9 +310,9 @@ def _script_lines(tmp_path, **kwargs):
 
 def test_script_is_unchanged_without_the_arithmetic_field(tmp_path):
     lines = _script_lines(tmp_path)
-    assert "\n".join(lines[:6]) == (
-        "read_liberty -lib /abs/lib.lib\nread_verilog /abs/design.v\n"
-        "hierarchy -check -top top\nproc\n"
+    assert "\n".join(lines[:7]) == (
+        "read_liberty -lib /abs/lib.lib\nread_verilog -nowb /abs/design.v\n"
+        "setattr -mod -unset whitebox =A:whitebox\nhierarchy -check -top top\nproc\n"
         "setattr -set keep 1 w:* a:keep %i %ci1:+[Q] c:* %i\n"
         "synth -top top -encfile /abs/top_fsm.enc"
     )

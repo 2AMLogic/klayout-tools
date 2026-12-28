@@ -106,6 +106,7 @@ from . import (
     sim_complex_vectors,
     sim_crossings,
     sim_cycle_mean,
+    sim_dc_waveform,
     sim_decks,
     sim_decks_resume,
     sim_derive,
@@ -116,9 +117,7 @@ from . import (
     sim_injected,
     sim_list_report,
     sim_mc_frozen_stat,
-    sim_mismatch_closure,
     sim_mismatch_declarations,
-    sim_mismatch_gate,
     sim_mismatch_scale,
     sim_mismatch_sensitivity,
     sim_model_bins,
@@ -216,12 +215,7 @@ from .sim_batch import (
     attach_engine_build_comparison,
     attach_staged_model_comparison,
 )
-from .sim_batch_async import (
-    SUBMIT_ONLY_UNSUPPORTED_CODE,
-    refuse_hosts_over_units,
-    refuse_sharded_deck_submit,
-    shard_scoped_points,
-)
+from .sim_batch_async import refuse_hosts_over_units, shard_scoped_points
 from .sim_batch_async import submit_only as _submit_batch_only
 from .sim_batch_features import (
     apply_worker_engine_build,
@@ -234,6 +228,7 @@ from .sim_batch_netlist import BatchNetlist
 from .sim_batch_netlist import capture_digests as _capture_netlist_digests
 from .sim_batch_plan import dry_run_job_ceiling, plan_explicit_batch_fleet
 from .sim_batch_resume import _record_batch_checkpoint, _split_unrun
+from .sim_batch_submit_record import check_submit_token
 from .sim_cause import _NGSPICE_FATAL_CODES
 from .sim_checkpoint import (  # noqa: F401 -- keep runner checkpoint imports working
     DEFAULT_MC_SEED_MODE,
@@ -361,7 +356,6 @@ from .sim_monte_carlo_rollup import (
 from .sim_monte_carlo_rollup import _percentile as _percentile
 from .sim_monte_carlo_rollup import _quantile_key as _quantile_key
 from .sim_monte_carlo_rollup import _sample_statistics as _sample_statistics
-from .sim_netlist_includes import IncludeRelocationError as _IncludeRelocationError
 from .sim_netlist_includes import expand_netlist_includes as _expand_netlist_includes
 from .sim_netlist_source import SUPPORTED_NETLIST_SOURCES, gate_level_caveat
 from .sim_osdi_pin import osdi_pdk_root_pin, resolve_request_osdi
@@ -476,6 +470,7 @@ from .sim_measurement_results import (
     NOT_REACHED_DIAGNOSTIC_CODE as NOT_REACHED_DIAGNOSTIC_CODE,
 )
 from .sim_measurement_results import _corner_measurement_results, expand_request
+from .sim_mismatch_dispatch import maybe_gate_instances as _maybe_gate_instances
 from .sim_param_file import corner_lib_lines as corner_lib_lines
 from .sim_param_file import param_file_environment, resolve_param_file
 from .sim_plot import _measurement_diagnostic_hints as _measurement_diagnostic_hints
@@ -508,6 +503,8 @@ from .sim_request_overrides import (
     _with_capacity_wait_override,
     _with_forwarded_budget,
     refuse_corner_only_flags,
+    refuse_sharded_deck_submit,
+    refuse_unsupported_submit_only,
     with_forwarded_max_workers,
 )
 from .sim_request_overrides import (
@@ -674,7 +671,7 @@ _GRADING_MARKER_CODES: frozenset[str] = frozenset(
         MARGIN_AMBIGUOUS_DIAGNOSTIC_CODE,
         sim_homotopy.DC_HOMOTOPY_RECOVERY_CODE,
         WAVEFORM_TOO_LARGE_CODE,
-        sim_waveform_artifact.VECTORS_MISSING_CODE,
+        *sim_waveform_artifact.POST_GRADING_CODES,
         WAVEFORM_VECTORS_UNSUPPORTED_WORKER_CODE,
         CONVERGENCE_RETRY_DIAGNOSTIC_CODE,
         "engine_log_not_retained",  # sim_batch_kept_artifacts (#7905)
@@ -1314,6 +1311,7 @@ def run_sim(
     collect_partial: bool = False,
     timeout_s: float | None = None,
     report_out: str | None = None,
+    submit_token: str | None = None,
     _ownership: contextlib.ExitStack | None = None,
 ) -> dict[str, Any]:
     """Run the request at ``request_path`` and return its report.
@@ -1399,6 +1397,8 @@ def run_sim(
       bound as ``environment.remote.job_ceiling`` in a blocking report.
       See "Asynchronous submit, status and cancel" and the guide's
       "Deck-list jobs and the fleet's whole-job ceiling".
+    - ``submit_token`` (``--submit-token``): the caller's name for a single-job
+      submit, stored with the job and returned by ``--job-status`` (#10745).
     - ``report_out``: caller's receipt destination for a split deck submit,
       checked against the shard map before launch. The caller writes it.
     - ``capacity_wait_s`` (``--wait-for-capacity``) /
@@ -1444,6 +1444,7 @@ def run_sim(
     See the guide's "Output-directory ownership".
     """
     assert _ownership is not None  # supplied by `owns_run`
+    check_submit_token(submit_token, submit_only=submit_only, dry_run=dry_run)
     request = sim_batch_pdk.apply_request_gate(
         load_request(request_path), require_pdk_match
     )
@@ -1500,6 +1501,7 @@ def run_sim(
             capacity_wait_s=capacity_wait_s,
             capacity_retries=capacity_retries,
             report_out=report_out,
+            submit_token=submit_token,
             _ownership=_ownership,
         )
     return _run_sim_corners(
@@ -1524,6 +1526,7 @@ def run_sim(
         pdk_root=pdk_root,
         collect_partial=collect_partial,
         timeout_s=timeout_s,
+        submit_token=submit_token,
         _ownership=_ownership,
     )
 
@@ -1620,6 +1623,7 @@ def _dispatch_deck_request(
     max_concurrent_jobs: int | None = None,
     collect_partial: bool = False,
     report_out: str | None = None,
+    submit_token: str | None = None,
     _ownership: contextlib.ExitStack | None = None,
 ) -> dict[str, Any]:
     """Route a deck-list request to :mod:`klayout_tools.sim_decks`,
@@ -1646,7 +1650,7 @@ def _dispatch_deck_request(
     )
     # Validate detached deck submissions before dispatching a job or shard map.
     if submit_only:
-        _refuse_unsupported_submit_only(resolved_backend, resume, plot_dir)
+        refuse_unsupported_submit_only(resolved_backend, resume, plot_dir)
         if not resume and plot_dir is None:
             refuse_sharded_deck_submit(hosts)
     _apply_attach(
@@ -1718,27 +1722,12 @@ def _dispatch_deck_request(
         capacity_wait_flag=capacity_wait_s,
         capacity_retries=capacity_retries,
         report_out=report_out,
+        submit_token=submit_token,
     )
     settle_deck_engine_version_pin(
         engine_version_pin, resolved_backend, report, dry_run, submit_only, request_dir
     )
     return sim_list_report.scope_list_outdir(report, outdir, request_dir)
-
-
-def _refuse_unsupported_submit_only(
-    backend: str, resume: bool | None, plot_dir: str | None
-) -> None:
-    """``--submit-only`` is one batch job: refuse everything else by name,
-    before the first S3 write (issue #3073)."""
-    reason = None
-    if backend != "batch":
-        reason = f"requires backend 'batch' (resolved backend: '{backend}')"
-    elif resume:
-        reason = "cannot be combined with --resume"
-    elif plot_dir is not None:
-        reason = "cannot be combined with --plot (nothing is collected)"
-    if reason is not None:
-        raise SimError(f"--submit-only {reason}", code=SUBMIT_ONLY_UNSUPPORTED_CODE)
 
 
 @dataclass(frozen=True)
@@ -1765,6 +1754,7 @@ class _ResolvedSimRequest:
     fail_on_diagnostic_codes: Any
     hosts: Any
     initial_ppid: Any
+    instance_refusal: Any
     keep_artifacts: Any
     max_workers: Any
     pool_environment: Any
@@ -1830,6 +1820,7 @@ def _prepare_sim_request(
     pdk_root: str | None = None,
     capacity_retries: int | None = None,
     timeout_s: float | None = None,
+    dry_run: bool = False,
 ) -> _ResolvedSimRequest:
     """The up-front validate-and-resolve phase of :func:`_run_sim_corners`.
 
@@ -1837,7 +1828,9 @@ def _prepare_sim_request(
     :func:`load_request` result from :func:`run_sim` or batch preflight);
     the file is read and its measurement templates expanded exactly once
     per entry point, never re-read here. ``request_path`` is still used to
-    resolve relative inputs and provenance.
+    resolve relative inputs and provenance. ``dry_run`` reaches only
+    :func:`_maybe_gate_instances` (issue #11404): everything else here is
+    validated exactly as a real run validates it.
 
     Everything here runs before the first artifact write or backend dispatch;
     the order of the checks is the error precedence the JSON reports, so it
@@ -2306,7 +2299,7 @@ def _prepare_sim_request(
     library_context = sim_mismatch_declarations.gate_context(
         models, request_dir, corner_points, _resolve_lib_ref
     )
-    dispatch_netlist_path, monte_carlo_info = _maybe_gate_instances(
+    dispatch_netlist_path, monte_carlo_info, instance_refusal = _maybe_gate_instances(
         netlist_path,
         monte_carlo_spec,
         monte_carlo_info,
@@ -2316,6 +2309,7 @@ def _prepare_sim_request(
         gate_context=library_context,
         roots=sim_staging.host_resolved_roots(request),
         host_probe=backend_from_host_default and not resume and len(corner_points) == 1,
+        dry_run=dry_run,
         pdk_root=(provenance_pdk or {}).get("root"),
     )
 
@@ -2492,6 +2486,7 @@ def _prepare_sim_request(
         fail_on_diagnostic_codes=fail_on_diagnostic_codes,
         hosts=hosts,
         initial_ppid=initial_ppid,
+        instance_refusal=instance_refusal,
         keep_artifacts=keep_artifacts,
         max_workers=max_workers,
         measurements_spec=measurements_spec,
@@ -2572,6 +2567,7 @@ def _run_sim_corners(
     pdk_root: str | None = None,
     collect_partial: bool = False,
     timeout_s: float | None = None,
+    submit_token: str | None = None,
     _ownership: contextlib.ExitStack,
 ) -> dict[str, Any]:
     """The corner-sweep body of :func:`run_sim` -- every parameter, the
@@ -2598,6 +2594,7 @@ def _run_sim_corners(
         capacity_retries=capacity_retries,
         pdk_root=pdk_root,
         timeout_s=timeout_s,
+        dry_run=dry_run,
     )
     analysis = resolved.analysis
     # Issue #11323: `-o` unset means the shared default; read before it is resolved.
@@ -2622,6 +2619,7 @@ def _run_sim_corners(
     fail_on_diagnostic_codes = resolved.fail_on_diagnostic_codes
     hosts = resolved.hosts
     initial_ppid = resolved.initial_ppid
+    instance_refusal = resolved.instance_refusal
     keep_artifacts = resolved.keep_artifacts
     max_workers = resolved.max_workers
     measurements_spec = resolved.measurements_spec
@@ -2759,8 +2757,7 @@ def _run_sim_corners(
     backend = sim_batch_complete.single_unit_yield(
         backend, backend_from_host_default, dispatch_points, artifacts_dir, resume
     )
-    # Issue #5492: the outstanding count is final after recovery. If this
-    # yield moves the run on-host, resolve its OSDI inputs locally.
+    # Issue #5492: if this yield moves the run on-host, resolve OSDI locally.
     yielded_on_host = offhost_before_yield and backend not in OFFHOST_BACKENDS
     osdi_preload, osdi_runner_environment = (  # expression, see the resume site
         resettle_osdi_preload_for_local(
@@ -2963,6 +2960,7 @@ def _run_sim_corners(
         return _build_dry_run_report(
             request,
             feature_diagnostic=feature_diagnostic,
+            instance_refusal=instance_refusal,
             job_ceiling=job_ceiling,
             bin_range_diagnostic=bin_diagnostic,
             save_diagnostic=save_diagnostic,
@@ -2979,7 +2977,7 @@ def _run_sim_corners(
         )
 
     if submit_only:
-        _refuse_unsupported_submit_only(backend, resume, plot_dir)
+        refuse_unsupported_submit_only(backend, resume, plot_dir)
         refuse_hosts_over_units(hosts, len(dispatch_points))
         assert isinstance(netlist_digests, BatchNetlist)
         return _submit_batch_only(
@@ -2994,6 +2992,7 @@ def _run_sim_corners(
             request_dir=request_dir,
             artifacts_dir=artifacts_dir,
             shard_fingerprint=shard_fingerprint,
+            submit_token=submit_token,
         )
 
     history = sim_batch_history.begin(
@@ -3048,7 +3047,6 @@ def _run_sim_corners(
         # A batch shard needs its own job contract. Size it before staging or launch.
         fleet_dispatch = _run_remote_fleet if backend == "remote" else _run_batch_fleet
         shard_kwargs: dict[str, Any] = {}
-        job_ceiling = None
         if backend == "batch":
             config, job_ceiling, fleet_hosts = plan_explicit_batch_fleet(
                 request,
@@ -3059,7 +3057,9 @@ def _run_sim_corners(
             )
             shard_kwargs = {
                 "config": config,
+                "job_ceiling": job_ceiling,
                 "shard_fingerprint": shard_fingerprint,
+                "host_budget": hosts,
                 "resume": bool(resume),
                 "batch_netlist": netlist_digests,
             }
@@ -3076,7 +3076,7 @@ def _run_sim_corners(
             request_dir=request_dir,
             **shard_kwargs,
         )
-        if job_ceiling is not None and remote_environment is not None:
+        if shard_kwargs.get("job_ceiling") and remote_environment is not None:
             remote_environment = {**remote_environment, "job_ceiling": job_ceiling}
     else:
 
@@ -3393,7 +3393,7 @@ def _run_sim_corners(
     environment.update(
         sim_env_report.resume_environment(
             resume,
-            resumed_corners=len(pre_completed),
+            resumed_corners=sim_batch_resume.reused_units(pre_completed),
             checkpoint_path=checkpoint_path,
             checkpoint_retained=checkpoint_retained,
             repo_root=repo_root,
@@ -3633,6 +3633,7 @@ def _build_dry_run_report(
     save_diagnostic: dict[str, Any] | None = None,
     published_runner: dict[str, Any] | None = None,
     supply_warnings: Sequence[dict[str, Any]] = (),
+    instance_refusal: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The ``klt sim --dry-run`` response (issue #3064): the request as
     :func:`_run_sim_corners` expanded it, with nothing simulated or submitted.
@@ -3643,7 +3644,9 @@ def _build_dry_run_report(
     assessment, emitted additively under the ``environment.remote.job_ceiling``
     name and shape; ``None`` leaves the field out. ``supply_warnings`` are the
     report-level ``supply_v_near_miss`` advisories (issue #9463), emitted
-    here exactly as the real run emits them.
+    here exactly as the real run emits them. ``instance_refusal`` (issue
+    #11404) is the ``monte_carlo_instances_offhost`` entry: the dry run gated
+    a request a real run on the resolved backend refuses.
     """
     batch_fields: dict[str, Any] = {}
     if backend == "batch":
@@ -3693,6 +3696,7 @@ def _build_dry_run_report(
         bin_range_diagnostic,
         save_diagnostic,
         gate_diag,
+        instance_refusal,
         *supply_warnings,
     )
     if dry_diags := [d for d in diags if d]:
@@ -3941,82 +3945,6 @@ def _nodeset_failures(point: CornerPoint, log_text: str) -> list[dict[str, Any]]
 # ``AGAUSS``/``GAUSS`` calls in a mismatch-aware model library draw on. See
 # :func:`_expand_monte_carlo` for the seed-derivation contract and docs/cli/sim.md's
 # "Monte Carlo" section for the full request/response shape.
-
-
-def _maybe_gate_instances(
-    netlist_path: str,
-    mc_spec: dict[str, Any] | None,
-    monte_carlo_info: dict[str, Any] | None,
-    pdk: str | None,
-    *,
-    backend: str,
-    explicit_points: bool,
-    gate_context: tuple[Any, ...] = (),
-    roots: tuple[str, ...] = (),
-    host_probe: bool = False,
-    pdk_root: str | None = None,
-) -> tuple[str, dict[str, Any] | None]:
-    """Apply ``request.monte_carlo.instances`` when present (issue #2995):
-    dispatch a gated copy of the netlist in which every instance not selected
-    has its local mismatch switched off, by whichever mechanism the PDK family
-    uses -- a shadowed model-level ``.param`` inside a generated wrapper
-    subcircuit, or ``<param>=0`` on the instance line itself (#5487; see
-    :mod:`klayout_tools.sim_mismatch_gate`). Returns ``(netlist_to_dispatch,
-    monte_carlo_info)`` with the gating report attached as
-    ``instance_mismatch``, unchanged when absent; raises :class:`SimError` for
-    anything unsupported before dispatch. Flat design includes are spliced
-    into the gate input. Retained dependencies follow ngspice's search order,
-    a nested ``$NAME`` include with the corner's ``$PDK_ROOT`` (``pdk_root``)."""
-    if mc_spec is None or "instances" not in mc_spec:
-        return netlist_path, monte_carlo_info
-    vary = (monte_carlo_info or {}).get("vary")
-    if vary not in ("mismatch", "both"):
-        raise SimError(
-            "request.monte_carlo.instances requires monte_carlo.vary "
-            f"'mismatch' or 'both' (got {vary!r})"
-        )
-    offhost = backend in OFFHOST_BACKENDS
-    try:
-        switch, instance_param = sim_mismatch_gate.resolve_gate(
-            pdk, backend=backend, offhost=offhost, explicit_points=explicit_points
-        )
-        include, exclude = sim_mismatch_gate.validate_instances_spec(
-            mc_spec["instances"]
-        )
-        gated_path = os.path.join(
-            sim_subckt_override.scratch_dir(), "netlist.mismatch-gated.cir"
-        )
-        text, _files = sim_mismatch_closure.flatten(
-            netlist_path,
-            roots=roots,
-            offhost=offhost and not host_probe,
-            destination=gated_path,
-            pdk_root=pdk_root,
-        )
-        declared = sim_mismatch_declarations.collect(
-            netlist_path, instance_param, *gate_context
-        )
-        gated, rows = sim_mismatch_gate.gate_netlist(
-            text, include, exclude, switch, instance_param, declared
-        )
-        with open(gated_path, "w", encoding="utf-8", errors="surrogateescape") as fh:
-            fh.write(gated)
-    except _IncludeRelocationError as exc:
-        raise SimError(f"request.monte_carlo.instances: {exc}") from exc
-    except (sim_mismatch_gate.GateError, OSError) as exc:
-        raise SimError(str(exc)) from exc
-    report = {
-        # Whichever gate this run used: the `.param`, or the instance parameter.
-        "switch": switch or instance_param,
-        "include": include,
-        "exclude": exclude,
-        "instances": rows,
-        # All excluded: the run must equal the mismatch-off run (negative control).
-        "negative_control": not any(r["randomised"] for r in rows),
-    }
-    if monte_carlo_info is not None:
-        monte_carlo_info = {**monte_carlo_info, "instance_mismatch": report}
-    return gated_path, monte_carlo_info
 
 
 def _netlist_overrides_environment(report: Any) -> dict[str, Any]:
@@ -5344,9 +5272,9 @@ def _run_corner(
 
         status = _grade_corner(diagnostics, measurement_results, disqualifying)
         diagnostics.extend(sim_homotopy.recovery_diagnostics(engine, log_text))
-        diagnostics.extend(  # issue #8317: outside grading, like the cap warning
-            sim_waveform_artifact.missing_vector_diagnostics(
-                waveform_vectors, raw_path, log_text
+        diagnostics.extend(  # issues #8317/#11331: outside grading, like the cap
+            sim_waveform_artifact.post_grading_diagnostics(
+                save_vectors, waveform_vectors, raw_path, log_text, engine
             )
         )
 
@@ -7042,7 +6970,7 @@ def _recovered_from_stepping(
     classification stays fatal.
 
     For a capture-only request, the original waveform can establish that the
-    transient reached its stop time or ngspice completed the AC sweep.
+    transient reached its stop time or ngspice completed the AC or DC sweep.
     """
     if not measurements_spec:
         return waveform_complete and not aborted_re.search(log_text)
@@ -7098,17 +7026,14 @@ def _capture_only_waveform_complete(
     log_text: str,
 ) -> bool:
     """Check the original waveform only when it could explain stepping recovery."""
-    if (
-        measurements_spec
-        or raw_path is None
-        or not any(
-            d["code"] in sim_stepping_narration.STEPPING_CODES for d in diagnostics
-        )
-        or not os.path.isfile(raw_path)
-    ):
+    if measurements_spec or raw_path is None or not os.path.isfile(raw_path):
+        return False
+    if not any(d["code"] in sim_stepping_narration.STEPPING_CODES for d in diagnostics):
         return False
     if analysis["kind"] == "ac" and engine == "ngspice":
         return sim_ac_waveform.complete(raw_path, analysis.get("args", ""), log_text)
+    if str(analysis["kind"]).lower() == "dc" and engine == "ngspice":
+        return sim_dc_waveform.complete(raw_path, analysis.get("args", ""), log_text)
     try:
         waveform = parse_ascii_rawfile(raw_path)
     except (SimError, ValueError):
@@ -7126,8 +7051,8 @@ def _downgrade_stepping_diagnostics(
             diagnostic["severity"] = "warning"
             if not has_measurements:
                 reached = (
-                    "completed the AC sweep"
-                    if analysis_kind == "ac"
+                    f"completed the {analysis_kind.upper()} sweep"
+                    if analysis_kind.lower() in ("ac", "dc")
                     else "reached the transient stop time"
                 )
                 diagnostic["message"] += (

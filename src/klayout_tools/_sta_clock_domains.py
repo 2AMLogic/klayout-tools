@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection
+from fractions import Fraction
 from typing import Any
 
 from ._sta_period_maps import validate_period, with_duty
@@ -193,6 +194,19 @@ def _port_clock_entry(entry: Any, where: str) -> dict[str, Any]:
     return with_duty({"port": port, "period_ns": period}, entry, where)
 
 
+def clock_fall_ns(period_ns: float, duty_pct: float, field: str = "duty_pct") -> float:
+    """Return the falling edge for a validated period and duty cycle."""
+    # Round only the final result. Multiplying floats first can overflow or
+    # round up to the period, while dividing the duty first can underflow.
+    fall_ns = float(Fraction(period_ns) * Fraction(duty_pct) / 100)
+    if not 0 < fall_ns < period_ns:
+        raise PostRouteStaError(
+            f"{field} must produce a falling edge strictly between 0 and "
+            f"the clock period ({period_ns} ns)"
+        )
+    return fall_ns
+
+
 def create_clock_options(name: str, period_ns: float, duty_pct: float | None) -> str:
     """``-name <n> -period <p>``, then ``-waveform {0 <high>}`` when the
     clock declared a duty cycle (issue #11013): ``high`` is the declared
@@ -200,7 +214,7 @@ def create_clock_options(name: str, period_ns: float, duty_pct: float | None) ->
     two options alone, so its ``create_clock`` line is unchanged."""
     options = f"-name {tcl_literal(name)} -period {period_ns}"
     if duty_pct is not None:
-        options += f" -waveform {{0 {period_ns * duty_pct / 100}}}"
+        options += f" -waveform {{0 {clock_fall_ns(period_ns, duty_pct)}}}"
     return options
 
 

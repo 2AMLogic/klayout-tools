@@ -8,9 +8,10 @@ the evidence) read identically. The refusal now carries a one-entry
 `detail.artifact_binding.members` whose `reason` names the cause -- and,
 being a reading of the git index rather than of the working tree, the same
 one on the producing host and in a fresh clone (#5857's parity). Set
-bindings (`provenance.input.paths`) keep their per-member `status` only.
-Lives beside `tests/test_signoff_input_index_basis.py` (at its size-ratchet
-ceiling), reusing its checkout helpers.
+bindings (`provenance.input.paths`) say the same per member (issue #11247,
+`tests/test_signoff_set_member_reason.py`); one hand-written set is checked
+here. Lives beside `tests/test_signoff_input_index_basis.py` (at its
+size-ratchet ceiling), reusing its checkout helpers.
 """
 
 from __future__ import annotations
@@ -22,7 +23,8 @@ import pytest
 
 from klayout_tools.cli.color import PLAIN
 from klayout_tools.cli.signoff_cmd import _print_tier_report_text
-from klayout_tools.signoff import build_tier_report, input_set_digest
+from klayout_tools.signoff import build_tier_report
+from klayout_tools.signoff_input_set import member_set_digest
 from test_signoff import (
     GENERIC_PASS_ENVELOPE,
     _hash_of,
@@ -341,31 +343,26 @@ def test_absent_recorded_hash_is_refused_before_the_binding(tmp_path):
     assert "artifact_binding" not in item["detail"]
 
 
-def test_set_members_keep_their_status_only_shape(tmp_path):
-    """Out of scope by design: a set binding's members already name each
-    path with a `status`, and gain neither a `reason` nor a `hint`."""
+def test_set_member_gains_its_cause_and_hint(tmp_path):
+    """A set binding (`provenance.input.paths`) says the same per member
+    (issue #11247 -- in full in `tests/test_signoff_set_member_reason.py`):
+    the gitignored member reads `untracked`, and the hint names the remedy."""
     repo = _git_checkout(tmp_path)
     (repo / "scratch").mkdir()
-    notes = repo / "scratch" / "notes.txt"
-    notes.write_text("audit notes\n")
-    members = [{"path": "scratch/notes.txt", "content_hash": _hash_of(notes)}]
-    combined = input_set_digest(
-        (member["path"], member["content_hash"]) for member in members
-    )
-    item = _pinned(repo, {"content_hash": combined, "paths": members}, digest=combined)
+    (repo / "scratch" / "notes.txt").write_text("audit notes\n")
+    notes = {
+        "path": {"path": "scratch/notes.txt", "scope": "repo"},
+        "content_hash": _hash_of(repo / "scratch" / "notes.txt"),
+    }
+    combined = member_set_digest([(notes["path"], notes["content_hash"])])
+
+    item = _pinned(repo, {"content_hash": combined, "paths": [notes]}, digest=combined)
 
     assert item["reason"] == "unverifiable_provenance"
-    assert item["detail"] == {
-        "artifact_binding": {
-            "members": [
-                {
-                    "path": "scratch/notes.txt",
-                    "content_hash": _hash_of(notes),
-                    "status": "unverifiable",
-                }
-            ]
-        }
-    }
+    assert _members(item) == [
+        {**notes, "status": "unverifiable", "reason": "untracked"}
+    ]
+    assert "git add" in item["detail"]["hint"]
 
 
 def test_text_row_names_the_artifact_and_why_it_was_dropped(tmp_path, capsys):

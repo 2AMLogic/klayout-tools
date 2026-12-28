@@ -43,6 +43,7 @@ from . import place_and_route_antenna as _antenna  # issue #11119
 from . import place_and_route_check as _place_and_route_check
 from . import place_and_route_lef_warnings as _lef_warnings  # issue #10982
 from . import place_and_route_library_limits as _library_limits
+from . import place_and_route_macro_pg_pins as _pg_pins
 from . import place_and_route_macro_views as _macro_views
 from . import place_and_route_multicycle as _multicycle
 from . import place_and_route_power_supplies as _power_supplies
@@ -975,7 +976,7 @@ def _run_single_corner(
     pin_access = preflight_pin_access(
         cell_library, library, cell_lef, target_stage, corner_override
     )
-    tap_gap = preflight_tap_gap(
+    tap_gap, tap_gap_risk = preflight_tap_gap(
         cell_library, library, power, cell_lef, tech_lef, corner_override
     )
 
@@ -1096,7 +1097,7 @@ def _run_single_corner(
         )
         _check_request_errors(completed)
         with completed.diagnostics(PlaceAndRouteError):
-            _check_detailed_placement(stage, completed)
+            _check_detailed_placement(stage, completed, tap_gap_risk)
             if completed.returncode != 0:
                 repair = antenna_repair_failure(stage, lines, script_path, completed)
                 raise _route_overflow.route_stage_failure(
@@ -1383,12 +1384,10 @@ def _run_single_corner(
     )
 
     # Additive field (issue #2086): what this run's own DEF says was
-    # *actually placed*, as opposed to the fields above, which report what
-    # the run was *configured* with. A `request.power`-less run completes,
-    # exits 0 and writes a plausible-looking layout with zero tapcells,
-    # zero PDN and zero fillers; `warnings` below turns an absent or partial
-    # power delivery into a loud, machine-readable statement (see
-    # :mod:`klayout_tools.place_and_route_power_audit`).
+    # *actually placed*, as opposed to the configured fields above. A
+    # `request.power`-less run completes with zero tapcells, PDN and fillers;
+    # `power.placed` counts them and `warnings` below says so in the artifact.
+    # See :mod:`klayout_tools.place_and_route_power_audit`.
     #
     # The masters are the *library's*, not `power_info`'s (which are
     # `None`/`[]` exactly when `request.power` was omitted -- the case that
@@ -1427,6 +1426,7 @@ def _run_single_corner(
         cell_lef=cell_lef,
     )
     _split_cuts.attach(power_info, cell_library, power, gds_path, hdl_toplevel)
+    _pg_pins.attach(power_info, power, macros, stages, audited_def_path, tech_lef)
     last_stage = stages[-1]
     warnings = _response_warnings(power_info, stages=stages)
     warnings.extend(_antenna_repair_warnings(target_stage, library))
@@ -1588,9 +1588,9 @@ def _run_single_corner(
         # Additive field (issue #10203): the physical-only cells' N-well inside each
         # `macros[]` footprint, measured on `gds_path`; null unless `"route"`.
         "physical_only_well_overlap": well_overlap_info,
-        # Additive field (issue #4482): the dbu (um) of the merged `gds_path`
-        # -- the tech LEF's native dbu unless `request.output_dbu_um` refined
-        # it. `null` unless `stage_reached` is `"route"`, mirroring `gds_path`.
+        # The dbu (um) of the merged `gds_path` (issue #4482): the family's
+        # required stream dbu (#11211) or the tech LEF's own, unless
+        # `request.output_dbu_um` overrides it; null before the `route` stage.
         "gds_dbu_um": gds_dbu_um,
         # The as-built LVS reference includes CTS and route-stage repairs (#996).
         "verilog_path": verilog_path,
