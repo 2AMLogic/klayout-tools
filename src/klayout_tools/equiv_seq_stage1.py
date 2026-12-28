@@ -1,10 +1,6 @@
-"""Leaf helpers for stage 1 of the ``"yosys-sequential"`` engine: the stage-1
-script writer, ``equiv_status`` unproven-signal parsing, the ``-blacklist``
-writer, the shared report context, the drivers of the register-transition
-stage and of the reset base case, and stage-1 resume reconstruction
-(#8734). Split out of ``equiv_sequential.py``; every name is re-exported
-from :mod:`klayout_tools.equiv_sequential`.
-"""
+"""Stage-1 script and blacklist writers, unproven-signal parsing, report
+context, transition and reset drivers, and resume reconstruction (#8734).
+Names are re-exported from :mod:`klayout_tools.equiv_sequential`."""
 
 from __future__ import annotations
 
@@ -24,6 +20,7 @@ from .equiv_fsm_reset import run_reset_check
 from .equiv_opaque import stage1_failure_report
 from .equiv_pdk import _PdkLiberty
 from .equiv_report import _build_report
+from .equiv_reset_start import with_reset_echo
 from .equiv_stage import (
     EQUIV_ALL_PROVEN_RE,
     STAGE1_ALL_PROVEN,
@@ -244,7 +241,9 @@ class _SequentialReportContext:
     output_dir: str | None = None
     run_yosys: Callable[..., Any] = _run_yosys_subprocess
     elaborated_path: str | None = None
+    stored_path: str | None = None
     stage1_completed: bool = True
+    reset: dict[str, Any] | None = None
 
     def check_transition(self) -> TransitionOutcome:
         return run_transition_check(
@@ -256,6 +255,7 @@ class _SequentialReportContext:
             yosys_binary=self.yosys_binary or "yosys",
             run_yosys=self.run_yosys,
             elaborated_path=self.elaborated_path,
+            stored_path=self.stored_path,
         )
 
     def build(
@@ -357,7 +357,7 @@ class _SequentialReportContext:
             at = [key for key, _ in items].index("port_map") + 1
             items.insert(at, ("fsm_encoding", self.fsm_encoding.path))
             items.append(("reset_check", reset.block if reset is not None else None))
-        return dict(items)
+        return with_reset_echo(dict(items), self.reset)
 
 
 def _finish_stage1(

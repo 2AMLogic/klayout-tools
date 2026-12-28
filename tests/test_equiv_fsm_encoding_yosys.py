@@ -6,7 +6,9 @@ counter against a hand-written one-hot ring counter -- the recoding
 ``synth`` produces, without a PDK -- and pin that the mapped pair proves,
 that a gate leaving the mapped codes and a wrong map never do, and that a
 cached stage-1 proof never skips the reset base case or survives an edited
-map.
+map. A pair with a synchronous reset proves the same way (issue #10270): the
+search finds the input that drives the registers, and the proof holds it
+through a window of ticking clocks before claiming anything.
 """
 
 from __future__ import annotations
@@ -35,6 +37,11 @@ from test_equiv_fsm_encoding import (
     _SWAPPED_MAP,
     _ZERO_HOT_RING_RTL,
 )
+from test_equiv_fsm_encoding_soundness_yosys import _no_reset
+
+#: The asynchronous reset of both counters, made synchronous: the clock
+#: edge alone triggers them and the reset is a term of the next-state logic.
+_ASYNC = "posedge clk or posedge rst"
 
 HAVE_YOSYS = shutil.which("yosys") is not None
 
@@ -303,20 +310,17 @@ def test_cheap_check_refuses_an_unsafe_path_before_elaboration(
     assert launched == []
 
 
-def test_reset_check_alone_catches_a_mismatched_reset_code(tmp_path, gate):
-    """Stage 1 catches a gate that resets to another code already, since
-    Yosys models an asynchronous reset combinationally; the base case is
-    the independent control that names the defect as what it is."""
+def _check_alone(tmp_path: Path):
+    """Run the reset base case by itself on the pair in ``tmp_path``, with
+    the map it holds: the independent control behind a whole run's verdict."""
 
-    request = gate(_RING_RTL.replace("4'b0001", "4'b0010"))
-    report = run_equiv(request)
-    assert report["status"] == "inconclusive"
+    def side(name: str) -> dict:
+        return {"sources": [str(tmp_path / name)], "top": "top", "liberty": None}
 
-    gold = {"sources": [str(tmp_path / "gold.v")], "top": "top", "liberty": None}
-    gate_side = {**gold, "sources": [str(tmp_path / "gate.v")]}
+    gold, gate_side = side("gold.v"), side("gate.v")
     encoding = load_fsm_encoding(str(tmp_path / "map.enc"))
     output_dir = str(tmp_path / ".klt" / "equiv")
-    outcome = equiv_fsm_reset.run_reset_check(
+    return equiv_fsm_reset.run_reset_check(
         equiv_seq_stage1._SequentialReportContext(
             engine="yosys-sequential",
             engine_version=None,
@@ -338,26 +342,99 @@ def test_reset_check_alone_catches_a_mismatched_reset_code(tmp_path, gate):
             output_dir=output_dir,
         )
     )
+
+
+def test_reset_check_alone_catches_a_mismatched_reset_code(tmp_path, gate):
+    """Stage 1 catches a gate that resets to another code already, since
+    Yosys models an asynchronous reset combinationally; the base case is
+    the independent control that names the defect as what it is."""
+
+    request = gate(_RING_RTL.replace("4'b0001", "4'b0010"))
+    report = run_equiv(request)
+    assert report["status"] == "inconclusive"
+
+    outcome = _check_alone(tmp_path)
     assert outcome.status == "failed"
     assert outcome.diagnostic["code"] == "fsm_reset_mismatch"
 
 
-def test_a_synchronous_reset_is_never_equivalent(tmp_path):
-    """A synchronous reset is folded into the next-state logic, where this
-    check cannot identify it: with no start to stand on, the induction's
-    verdict does not stand alone."""
+def _synchronous(rtl: str) -> str:
+    """``rtl`` with its asynchronous reset made synchronous."""
 
-    sync = "posedge clk or posedge rst"
-    request = _request(tmp_path, _RING_RTL.replace(sync, "posedge clk"))
-    gold = tmp_path / "gold.v"
-    gold.write_text(_COUNTER_RTL.replace(sync, "posedge clk"), encoding="utf-8")
+    return rtl.replace(_ASYNC, "posedge clk")
+
+
+@pytest.mark.parametrize("directory", ["plain", "run dir; #1"])
+def test_a_synchronous_reset_establishes_the_start(tmp_path, directory):
+    """A synchronous reset is folded into the next-state logic, where no
+    analysis names it: the search finds the input that drives the registers
+    from every initial state, and the proof holds it, with every clock
+    ticking, through one edge before it claims anything (issue #10270)."""
+
+    proof_dir = tmp_path / directory
+    proof_dir.mkdir()
+    request = _request(proof_dir, _synchronous(_RING_RTL))
+    (proof_dir / "gold.v").write_text(_synchronous(_COUNTER_RTL), encoding="utf-8")
     report = run_equiv(request)
 
-    assert report["status"] == "inconclusive"
-    assert report["reset_check"]["status"] == "inconclusive"
-    assert report["reset_check"]["resets"] is None
-    assert [d["code"] for d in report["diagnostics"]] == ["fsm_reset_inconclusive"]
-    assert "asynchronous reset" in report["diagnostics"][0]["message"]
+    assert report["status"] == "equivalent"
+    assert report["diagnostics"] == []
+    assert report["reset_check"] == {
+        "status": "proven",
+        "signals": ["state"],
+        "resets": {"rst": "1"},
+        "reason": None,
+        "elapsed_s": report["reset_check"]["elapsed_s"],
+    }
+    proof = Path(report["artifacts"]["reset_script_path"]).read_text()
+    window = (
+        "-set-at 1 klt_clock_0 1'b0 -set-at 1 klt_reset_0 1'b1"
+        " -set-at 2 klt_clock_0 1'b1 -set-at 2 klt_reset_0 1'b1"
+    )
+    assert proof.count(window) == 3
+    assert (
+        "-set-def-at 2 klt_states" in proof
+        and "-set-any-undef-at 2 klt_states" in proof
+    )
+    assert "-prove-skip 1 -prove-asserts" in proof
+    # The search asked for a start left undefined, at one edge first.
+    search = (
+        Path(report["artifacts"]["reset_script_path"])
+        .with_name("equiv_seq_reset_search.ys")
+        .read_text()
+    )
+    assert (
+        "-set klt_reset_0 1'b1 -set-at 1 klt_clock_0 1'b0 -set-at 2 klt_clock_0 1'b1"
+        " -set-any-undef-at 2 klt_states" in search
+    )
+
+
+def test_a_synchronous_reset_to_an_unmapped_code_is_a_mismatch(tmp_path):
+    """The gate resets to `4'b0000`, which the map does not list: the start
+    compares a defined gold register with an undefined decode."""
+
+    request = _request(tmp_path, _synchronous(_RING_RTL).replace("4'b0001", "4'b0000"))
+    (tmp_path / "gold.v").write_text(_synchronous(_COUNTER_RTL), encoding="utf-8")
+    report = run_equiv(request)
+    assert report["status"] != "equivalent"
+
+    outcome = _check_alone(tmp_path)
+    assert outcome.status == "failed"
+    assert outcome.diagnostic["code"] == "fsm_reset_mismatch"
+
+
+def test_a_resumed_run_proves_a_synchronous_start_again(tmp_path):
+    request = _request(tmp_path, _synchronous(_RING_RTL))
+    (tmp_path / "gold.v").write_text(_synchronous(_COUNTER_RTL), encoding="utf-8")
+
+    first = run_equiv(request, resume=True)
+    resumed = run_equiv(request, resume=True)
+
+    for report in (first, resumed):
+        assert report["status"] == "equivalent"
+        assert report["reset_check"]["status"] == "proven"
+    assert first["resume"]["resumed_stage"] == 0
+    assert resumed["resume"]["resumed_stage"] == 1
 
 
 def test_text_output_names_the_map_and_the_base_case(tmp_path, capsys, gate):
@@ -373,14 +450,15 @@ def test_text_output_names_the_map_and_the_base_case(tmp_path, capsys, gate):
 
 
 def test_text_output_explains_an_unestablished_base_case(tmp_path, capsys):
-    sync = "posedge clk or posedge rst"
-    request = _request(tmp_path, _RING_RTL.replace(sync, "posedge clk"))
-    (tmp_path / "gold.v").write_text(
-        _COUNTER_RTL.replace(sync, "posedge clk"), encoding="utf-8"
-    )
+    """No reset at all, asynchronous or synchronous, and no initial value:
+    nothing drives the registers from the unknown power-up state."""
+
+    request = _request(tmp_path, _no_reset(_RING_RTL))
+    (tmp_path / "gold.v").write_text(_no_reset(_COUNTER_RTL), encoding="utf-8")
 
     assert main(["equiv", request]) == 4
 
     out = capsys.readouterr().out
     assert "reset_check: inconclusive  signals=[]\n" in out
     assert "  reason: no corresponding start can be established" in out
+    assert "no primary input held active" in out

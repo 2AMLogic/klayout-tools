@@ -103,6 +103,14 @@ _SAT_SUCCESS_RE = re.compile(r"SAT proof finished - no model found: SUCCESS!")
 _SAT_FAIL_RE = re.compile(r"SAT proof finished - model found: FAIL!")
 _SAT_TIMEOUT_RE = re.compile(r"Interrupted SAT solver: TIMEOUT!")
 
+#: A plain ``sat`` model query's two verdicts, and the pass's banner that
+#: opens each invocation's section of a log.
+_SAT_MODEL_RE = re.compile(r"^SAT solving finished - model found:$", re.MULTILINE)
+_SAT_NO_MODEL_RE = re.compile(
+    r"^SAT solving finished - no model found\.$", re.MULTILINE
+)
+_SAT_PASS_RE = re.compile(r"^\d+\. Executing SAT pass.*$", re.MULTILINE)
+
 _SIGNAL_TABLE_HEADER_RE = re.compile(r"Signal Name.*Bin\s*$")
 
 
@@ -243,17 +251,25 @@ def _side_prep_lines(
     port_map: dict[str, str],
     *,
     extra_opt: bool = False,
+    coalesce: bool = True,
 ) -> list[str]:
     """Elaborate one side, or load the already validated opaque-cut design.
 
     The sequential stages map memories and normalize combinational logic with
-    `opt -noff`, preserving registers for name-based correspondence. The
-    combinational engine keeps its narrower dead-code-only normalization.
+    `opt -noff`; the combinational engine keeps its narrower dead-code-only
+    normalization. `-noff` skips `opt_dff`, which can merge, retime or remove
+    registers and so undercut name-based correspondence. It does not keep
+    flip-flops untouched though (issue #11227): `opt_merge` still merges
+    flip-flops whose inputs are visibly identical, and `opt_clean` drops unused
+    ones. ``coalesce=False`` omits it, keeping every register as stored.
     """
     if side.get("opaque_cut"):
         if not extra_opt:
             raise EquivError("request.opaque_cut needs a prepared sequential proof")
-        lines = [f"read_rtlil {yosys_path_token(side['opaque_cut'].design)}"]
+        cut = side["opaque_cut"]
+        lines = [
+            f"read_rtlil {yosys_path_token(cut.design if coalesce else cut.stored)}"
+        ]
     else:
         lines = _side_read_lines(side)
         # Module-qualified overrides defer elaboration until hierarchy (#9770).
@@ -271,7 +287,7 @@ def _side_prep_lines(
             flatten_command(side),
             "opt_clean",
         ]
-        if extra_opt:
+        if extra_opt and coalesce:
             lines.append("opt -noff")
         lines += _port_rename_lines(label, side["top"], port_map)
     lines.append(f"design -stash {label}_design")

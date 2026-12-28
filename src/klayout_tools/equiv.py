@@ -42,7 +42,10 @@ Invariants that live only in code, and must be preserved:
 - ``request.fsm_encoding`` (issue #10176): see ``equiv_fsm_reset``.
 - Stage 2 uses ``-set-init-zero`` to avoid false positives from an
   unconstrained initial register state, and a bounded search that finds
-  nothing is ``"inconclusive"``, never ``"equivalent"``.
+  nothing is ``"inconclusive"``, never ``"equivalent"``. A request that
+  names a reset (``request.reset``, issue #11563) starts that search from
+  the reset's state instead, never by forcing a register: see
+  ``equiv_reset_start``.
 - ``--resume`` skips stage 1 only for a fully corroborated stage record
   (see ``equiv_stage.load_committed_stage1``); a discarded record emits a
   ``resume_stage_record_discarded`` warning. An envelope is never partial.
@@ -100,6 +103,7 @@ from .equiv_rerun import (  # noqa: F401 -- re-exported: the --rerun view (#1125
     RERUN_BOOKKEEPING_KEYS,
     _canonicalize_equiv_report_for_rerun_diff,
 )
+from .equiv_reset_start import resolve_reset
 from .equiv_yosys import (  # noqa: F401 -- re-exported: test-accessed helpers
     _build_counterexample,
     _classify_sat_result,
@@ -263,7 +267,7 @@ def run_equiv(
     # The checks above run in this fixed order on purpose (engine, then the
     # yosys binary, then sim backend, then timeout, then the sides -- with
     # the top-level `pdk` selector resolved first, issue #10194 -- then
-    # `port_map`, the FSM encoding map and the engine paths): it decides
+    # `port_map`, `fsm_encoding`, `reset` and the engine paths): it decides
     # which error a request with several problems reports, so it must not be
     # reshuffled by a tidy-up.
     gold, gate, pdk_liberty = _resolve_request_sides(
@@ -271,6 +275,7 @@ def run_equiv(
     )
     port_map = _validate_port_map(request_doc)
     fsm_encoding = resolve_fsm_encoding(request_doc, request_dir, engine)
+    reset = resolve_reset(request_doc, engine)
     # Issue #10258: last of the request checks, before any engine script is
     # written -- a path Yosys could not open literally is a request error,
     # never a misread file or an injected script command.
@@ -310,6 +315,7 @@ def run_equiv(
                 request_doc=request_doc,
                 request_dir=request_dir,
                 fsm_encoding=fsm_encoding,
+                reset=reset,
             )
         else:
             report = _run_combinational(

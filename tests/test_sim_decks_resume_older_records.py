@@ -99,7 +99,7 @@ def test_an_edited_deck_never_gets_the_old_result_from_a_record_without_digests(
         ({}, {}),
         ({"timeout_s": 30}, {}),
         ({}, {"timeout_s": 30}),
-        ({}, {"timeout_s": 0.5}),
+        ({}, {"timeout_s": 30.5}),
     ],
     ids=["default", "deck", "options", "fraction"],
 )
@@ -107,7 +107,10 @@ def test_unedited_decks_stay_with_their_job_whatever_sets_the_timeout(
     tmp_path, fleet, capsys, deck, options, ended, batch
 ):
     """The default timeout is an integer here and a float in the request the
-    job uploaded. That difference once submitted every deck again."""
+    job uploaded. That difference once submitted every deck again. The
+    fractional value keeps the headroom of the integer ones, because the fake
+    fleet runs the stub under it: half a second timed the decks out on a
+    loaded host (issue #11636)."""
     path = _request(tmp_path, **batch)
     request = json.loads(path.read_text())
     request["decks"] = [{**entry, **deck} for entry in request["decks"]]

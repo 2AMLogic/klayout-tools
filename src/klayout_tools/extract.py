@@ -445,6 +445,7 @@ from .extract_report_canonicalize import (
 from .extract_report_canonicalize import (
     normalized_netlist_sha256 as normalized_netlist_sha256,
 )
+from .extract_resistance_graph_caps import ResistanceGraphCaps
 from .extract_resistor_well import register_resistor_wells, resistor_bulk
 from .extract_spef import ExtractError as ExtractError
 from .extract_spef import def_net_instance_pins as def_net_instance_pins
@@ -665,7 +666,7 @@ def run_extract(
     parasitics_top_cell_only: bool = False,
     resistance_graph: bool = False,
     resistance_graph_r_cut_ohm: float | None = None,
-    resistance_graph_caps: Mapping[str, int] | None = None,
+    resistance_graph_caps: ResistanceGraphCaps | None = None,
     emit_selected_resistance: bool = False,
     emit_resistance_network: bool = False,
     distributed_rc: bool = False,
@@ -1230,11 +1231,10 @@ def run_extract(
     The default uses the deck's cut or poly-contact tables (#6917) and keeps
     unsupported landings on the legacy scalar.
 
-    ``resistance_graph_caps`` (#6964) accepts positive per-net limits keyed by
-    builder argument. The ``--resistance-graph-max-*`` options override the
-    defaults of 64 terminals, 4096 mesh cells, 5000 nodes and 20000 edges.
-    An exceeded cap reports ``graph_too_large`` and its value, keeping the legacy
-    scalar. Requires a graph. See :mod:`.extract_declared_ports` for the ports.
+    ``resistance_graph_caps`` (#6964) takes positive per-net limits by builder
+    argument over the defaults (64 terminals, 4096 mesh cells, 5000 nodes, 20000
+    edges), plus optional ``max_net_seconds`` (#11175). Past a limit a net keeps
+    the legacy scalar. Needs a graph. Ports: :mod:`.extract_declared_ports`.
 
     ``distributed_rc`` (``klt extract --distributed-rc``, issue #977, Epic
     #709 Phase 2b) replaces the single-lumped-element star/Gamma-shunt R/C
@@ -3116,7 +3116,7 @@ def extract_netlist_from_layout(
     parasitics_top_cell_only: bool = False,
     resistance_graph: bool = False,
     resistance_graph_r_cut_ohm: float | None = None,
-    resistance_graph_caps: Mapping[str, int] | None = None,
+    resistance_graph_caps: ResistanceGraphCaps | None = None,
     emit_resistance_network: bool = False,
     def_pins: frozenset[str] | None = None,
     pin_source_cells: frozenset[str] | None = None,
@@ -4854,7 +4854,7 @@ def _extract_netlist(
     parasitics_top_cell_only: bool = False,
     resistance_graph: bool = False,
     resistance_graph_r_cut_ohm: float | None = None,
-    resistance_graph_caps: Mapping[str, int] | None = None,
+    resistance_graph_caps: ResistanceGraphCaps | None = None,
     emit_resistance_network: bool = False,
     def_pins: frozenset[str] | None = None,
     pin_source_cells: frozenset[str] | None = None,

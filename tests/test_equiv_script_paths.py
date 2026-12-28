@@ -243,7 +243,8 @@ def test_stage1_stage2_and_reset_scripts_spell_option_files_for_the_run(
         f"equiv_make -make_assert -blacklist {for_engine(blacklist)} "
         f"-encfile {for_engine(encfile)} gold gate {RESET_MODULE}"
     )
-    assert _proof_lines(json_path, ProofPlan([], {}, {}, [], [], {}), 4, 60)[0] == (
+    plan = ProofPlan(signals=[], resets={}, reset_nets={}, faithful=[], implied_nets={})
+    assert _proof_lines(json_path, plan, 4, 60)[0] == (
         f"read_json {quoted_path(json_path)}"
     )
 

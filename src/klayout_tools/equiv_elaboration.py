@@ -16,7 +16,7 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 
 from ._jsonnum import is_finite_number
-from ._provenance import content_hash
+from ._provenance import combined_content_hash, content_hash
 from ._report_verify import get_path, hash_check
 from ._yosys_script import require_literal_path, yosys_path_needs_quoting
 from .equiv_aux import ProofInputs
@@ -38,6 +38,7 @@ if TYPE_CHECKING:
 ELABORATION_SCRIPT = "equiv_seq_elaborate.ys"
 ELABORATION_LOG = "equiv_seq_elaborate.log"
 ELABORATED_DESIGN = "equiv_seq_inputs.il"
+STORED_DESIGN = "equiv_seq_inputs_stored.il"
 ELABORATION_HASH = "elaboration_hash"
 
 
@@ -46,12 +47,17 @@ def paired_design_lines(
     gate: dict[str, Any],
     port_map: dict[str, str],
     elaborated_path: str | None = None,
+    *,
+    coalesce: bool = True,
 ) -> list[str]:
     """Load the named gold and gate modules for ``equiv_make``."""
     if elaborated_path is not None:
         return [f'read_rtlil "{elaborated_path}"']
-    lines = _side_prep_lines("gold", gold, port_map, extra_opt=True)
-    lines += _side_prep_lines("gate", gate, port_map, extra_opt=True)
+    lines = []
+    for label, side in (("gold", gold), ("gate", gate)):
+        lines += _side_prep_lines(
+            label, side, port_map, extra_opt=True, coalesce=coalesce
+        )
     lines += [
         f"design -copy-from gold_design -as gold {gold['top']}",
         f"design -copy-from gate_design -as gate {gate['top']}",
@@ -67,11 +73,17 @@ def elaborate_pair(
     timeout_s: float,
     yosys_binary: str,
     run_yosys: Callable[..., _YosysRunResult] = _run_yosys_subprocess,
+    *,
+    keep_stored: bool = False,
 ) -> tuple[_YosysRunResult, str | None]:
-    """Write the common RTLIL input and hash the exact bytes the proof reads."""
+    """Prepare and hash the common RTLIL, retaining the uncoalesced pair
+    when a mapless transition proof may need to inspect stored registers."""
     script = Path(output_dir) / ELABORATION_SCRIPT
     design = os.path.join(output_dir, ELABORATED_DESIGN)
-    lines = paired_design_lines(gold, gate, port_map)
+    lines = paired_design_lines(gold, gate, port_map, coalesce=not keep_stored)
+    stored = os.path.join(output_dir, STORED_DESIGN)
+    if keep_stored:
+        lines += [f'write_rtlil "{stored}"', "opt -noff"]
     lines.append(f'write_rtlil "{design}"')
     try:
         script.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -83,7 +95,9 @@ def elaborate_pair(
     _write_yosys_log(os.path.join(output_dir, ELABORATION_LOG), result)
     if result.timed_out or result.returncode != 0:
         return result, None
-    digest = content_hash(design)
+    digest = (
+        combined_content_hash([design, stored]) if keep_stored else content_hash(design)
+    )
     if digest is None:
         raise EquivError(f"could not hash elaborated design '{design}'")
     return result, digest
@@ -129,6 +143,7 @@ def prepare_sequential_inputs(
             remaining,
             report_ctx.yosys_binary or "yosys",
             report_ctx.run_yosys,
+            keep_stored=report_ctx.fsm_encoding is None,
         )
     elapsed = time.monotonic() - started
     # Later stages only read the private RTLIL. An edit after elaboration
@@ -173,7 +188,13 @@ def prepare_sequential_inputs(
         )
     return (
         replace(
-            report_ctx, elaborated_path=os.path.join(output_dir, ELABORATED_DESIGN)
+            report_ctx,
+            elaborated_path=os.path.join(output_dir, ELABORATED_DESIGN),
+            stored_path=(
+                os.path.join(output_dir, STORED_DESIGN)
+                if report_ctx.fsm_encoding is None
+                else None
+            ),
         ),
         elapsed,
         None,
@@ -230,6 +251,7 @@ def check_elaboration(
                     timeout_s,
                     yosys,
                     inputs.snapshot.runner(_run_yosys_subprocess),
+                    keep_stored=request_doc.get(FSM_ENCODING_FIELD) is None,
                 )
                 inputs.verified_hashes()
                 actual = digest

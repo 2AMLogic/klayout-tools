@@ -58,11 +58,9 @@ _NO_SAT_MODEL_RE = re.compile(r"No SAT model available for cell (\S+) \((\S+)\)"
 #: The side fields that declare an opaque module.
 _BLACKBOX_KEYS = ("blackbox_verilog", "blackbox_liberty")
 
-#: A ``request.opaque_cut`` value, matched with :meth:`fullmatch`: a
-#: *flattened* instance name -- simple Verilog identifiers joined by ``.`` or
-#: ``/``, the two ``flatten_separator`` values (``u_sram``, ``u_a/u_sram``) --
-#: so the value can carry neither a selection wildcard nor a command separator
-#: into the ``expose -evert c:<name>`` line it is written to.
+#: A flattened instance name, matched with :meth:`fullmatch`: simple Verilog
+#: identifiers joined by ``.`` or ``/``. Refuse selection wildcards and command
+#: separators in the name consumed by ``expose -evert c:<name>``.
 _INSTANCE_NAME_RE = re.compile(
     r"^[A-Za-z_][A-Za-z0-9_$]*(?:[./][A-Za-z_][A-Za-z0-9_$]*)*$"
 )
@@ -70,17 +68,14 @@ _INSTANCE_NAME_RE = re.compile(
 _CUT_ENGINE = "yosys-sequential"
 _PLAN_NAME = "equiv_opaque_cut"
 _PROBE_NAME = "equiv_opaque_cut_probe"
+_STORED = "equiv_opaque_cut_stored"
 
 
 def opaque_cell_diagnostic(
     stdout: str, stderr: str, gold: dict[str, Any], gate: dict[str, Any]
 ) -> dict[str, str] | None:
-    """The ``opaque_cell_unprovable`` diagnostic for a failed Yosys run that
-    stopped at an instance of a declared opaque module, else ``None``.
-
-    Only a request that declared blackboxes on a side is reclassified: for any
-    other request a "no SAT model" abort stays the application error it always
-    was, so no existing run changes.
+    """Return ``opaque_cell_unprovable`` for Yosys's failure to model a
+    declared opaque instance. Other failures remain application errors.
     """
     if not any(side.get(key) for side in (gold, gate) for key in _BLACKBOX_KEYS):
         return None
@@ -140,13 +135,14 @@ def stage1_failure_report(
 
 class CutPlan(dict[str, Any]):
     """One side's ``opaque_cut`` report echo (the mapping itself), carrying
-    the validated design the proof consumes and its digest (attributes, so
-    that neither enters the report)."""
+    the validated design the proof consumes, its digest and the same design
+    before ``opt -noff`` (attributes, so that none enters the report)."""
 
-    def __init__(self, echo: dict[str, Any], design: str, sha256: str) -> None:
+    def __init__(
+        self, echo: dict[str, Any], design: str, sha256: str, stored: str | None = None
+    ) -> None:
         super().__init__(echo)
-        self.design = design
-        self.sha256 = sha256
+        self.design, self.sha256, self.stored = design, sha256, stored
 
 
 def opaque_cut_checks(
@@ -192,10 +188,10 @@ def plan_opaque_cut(
     timeout_s: float,
     yosys_binary: str,
 ) -> tuple[float, PlanningInputs | None]:
-    """Validate the selected cell in both elaborated designs before cleanup
-    (issue #10869). Derive parameterized interfaces, expose the validated
-    ports and publish the prepared RTLIL used by every proof stage. Return
-    the time charged to the planning budget and the validated input revision.
+    """Validate the flattened instance and its effective interface on both sides.
+    Publish the cut RTLIL before and after optimization so a duplicate proof
+    can inspect the stored registers. Return the planning time and validated
+    input revision. Other planning artifacts stay private to this call.
     """
     if "opaque_cut" not in request_doc:
         return 0.0, None
@@ -322,6 +318,7 @@ def _plan_in(
             "select -clear",
             "memory_map",
             "opt_clean",
+            f"write_rtlil {yosys_path_token(_dump_paths(work_dir, _STORED, label)[1])}",
             "opt -noff",
             *_dump_lines(_dump_paths(work_dir, OPAQUE_CUT_READY, label)),
             "design -reset",
@@ -329,11 +326,13 @@ def _plan_in(
     elapsed += _run_plan(
         lines, OPAQUE_CUT_READY, work_dir, timeout_s - elapsed, yosys_binary
     )
-    ready: dict[str, tuple[str, str]] = {}
+    ready: dict[str, tuple[str, str, str]] = {}
     for label, side in sides.items():
         ready_json, ready_il = _dump_paths(work_dir, OPAQUE_CUT_READY, label)
         verify_cut_ports(ready_json, side["top"], instance, label, interfaces[label])
-        ready[label] = _publish_design(ready_il, output_dir, label)
+        stored_il = _dump_paths(work_dir, _STORED, label)[1]
+        stored = _publish_design(stored_il, output_dir, f"{label}_stored")[0]
+        ready[label] = (*_publish_design(ready_il, output_dir, label), stored)
     plan = {
         "instance": instance,
         "module": interfaces["gold"].module,

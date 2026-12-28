@@ -1,0 +1,117 @@
+name: Merge-queue cleanup
+
+# Cancel the Actions runs of merge-queue groups that no longer exist (#11412).
+#
+# GitHub rebuilds the `main` queue's groups whenever the base branch moves or
+# the queue's composition changes (an entry dequeued, re-pushed or failing),
+# and the replaced groups' `merge_group` runs keep their places in the runner
+# queue. On 2026-12-27 at 03:50 UTC 25 such runs held 64 of about 158 running
+# jobs while live groups waited more than ten minutes for a runner. Groups
+# are rebuilt on composition changes too, with no merge in between: that
+# morning two groups whose runs started at 08:30 and 08:36 UTC were replaced
+# at 08:40, on a base branch that had last moved at 07:54.
+#
+# One pass is `scripts/ci_merge_queue_cleanup.py`: read every entry of the
+# queue (GraphQL), list the repository's `queued` and `in_progress`
+# `merge_group` runs (REST), re-read the queue, and cancel only the runs
+# whose group is absent from both reads. A candidate that is back in the
+# queue on the recheck is preserved. A run younger than 120 s is left alone:
+# a group created moments ago cannot be told from an obsolete one. Live
+# groups, `pull_request` and `push` runs, `main` pushes and other base
+# branches' queues never receive a cancel.
+#
+# Fail closed. Anything the pass cannot read to the end -- an API error, a
+# page that does not finish, a `totalCount` that moves, a malformed entry, a
+# missing queue object -- cancels nothing and exits 3. That reddens this job
+# and nothing else: the job is not a required check, no workflow `needs:` it
+# or re-runs on it, so it cannot fail an otherwise passing group. The next
+# pass tries again.
+#
+# Trigger and delay. A pass runs when a `CI` run of a merge group completes
+# (`workflow_run`) and every ten minutes as the backstop (`schedule`, off the
+# hour because the shared scheduler is congested there). While the queue is
+# active a group that leaves is cleaned up on the next completed run, a
+# minute or two later plus the runner wait; otherwise within ten minutes
+# plus GitHub's schedule lag. When no replacement group starts -- the queue
+# empties, or the entry that left was the last built one -- nothing
+# completes and the schedule is what cleans up; the pass is the same. No
+# pass polls: the job exits after one pass, and the single concurrency group
+# bounds a burst of completions (a cancelled run completes too) to one job
+# running and one pending.
+#
+# Cost, measured 2026-12-27. From a workstation, a steady pass -- 12 queue
+# entries on one page, 10 built groups, 11 active runs, nothing obsolete --
+# made 3 API requests, and a pass with one candidate 4 including the
+# recheck, in 2.0-2.3 s. On a runner the job took 9 s (09:22:45 to 09:22:54)
+# for a rebuild: 13 entries, 19 active runs, 4 obsolete runs cancelled, 8
+# requests (4 + N) in 3.9 s. That job then waited six minutes for the runner
+# -- the saturation this pass exists to relieve. A full rebuild of 15 groups
+# is 4 + N requests, N at most 15 groups x 3 workflows (CI, Tiny Tapeout DRC
+# sample, Merge-queue group check). A 137-entry queue adds one page to each
+# queue read. `timeout-minutes` bounds the job.
+#
+# What a cancel leaves. It stops a run's running jobs at once -- the heavy
+# suites. ci.yml gates `Tests (gate)` and `CI wall-clock budget` on
+# `always()`, so the cancel schedules those two short jobs and the run
+# concludes `cancelled` only once a runner has taken them (observed that
+# morning: about three minutes). Until then it is still `queued` and a later
+# pass requests its cancel again, a no-op the forge accepts, which is why the
+# log says "cancel requested". Those two jobs cannot be cancelled (a
+# job-level cancel answers 404): they are the price of CI principle 6, a
+# required check must always report, and they are all an obsolete CI run
+# leaves behind.
+#
+# Trust. `workflow_run` and `schedule` run this file from the default branch,
+# and the job checks out protected `main` for the script, so PR code never
+# runs with `actions: write`. That permission lives on this job only (the
+# workflow grants nothing); the checkout keeps no credential. A manual
+# `workflow_dispatch` runs the ref it was dispatched from, which needs write
+# access -- the access a push to that ref already has.
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: ["gh-readonly-queue/**"]
+  # Every ten minutes, off the hour (see ci.yml's schedule note).
+  schedule:
+    - cron: "7-59/10 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: merge-queue-cleanup
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    name: Cancel obsolete merge-group runs
+    # Branch names alone do not establish the origin of a workflow run
+    # (merge-group-check.yml's rule): only a same-repository merge-group `CI`
+    # run may trigger a pass.
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.event == 'merge_group' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check out the cleanup script from trusted code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.ref || 'refs/heads/main' }}
+          sparse-checkout: scripts
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Cancel merge-group runs whose group left the queue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_merge_queue_cleanup.py --queue main
