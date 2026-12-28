@@ -19,6 +19,10 @@
   made and checked on a second analysis of both sides without that pass
   (artifacts `equiv_seq_transition_stored.*`); where the stored registers
   cannot be read back (`fsm_encoding`), nothing is joined.
+  That comparison also asserts that no flip-flop input can be `x`, and an
+  asynchronous reset to `x` is `unsupported`, since a register that loads
+  `x` leaves the two-valued states the proofs cover. It shares identical
+  cells across the sides (`opt_merge`), so the reproduction in #11227 proves.
   The map is tried again after any group joins, so a duplicated pipeline
   stage proves once the stage before it is one state bit. Groups are also
   found under the `/`-read-as-`.` reading of #11218 when the exact names

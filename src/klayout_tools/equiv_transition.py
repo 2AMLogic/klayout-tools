@@ -30,7 +30,9 @@ a pair that is equivalent. This stage proves such a pair from the
    only when at most one member feeds a primary output or cell input
    (:mod:`klayout_tools.equiv_transition_startup`). ``opt -noff`` hides such
    members, so a map that needs a join is made on a second export of both
-   sides without it, holding the registers as stored. What is not
+   sides without it, holding the registers as stored. A proof on such a map
+   also asserts that no flip-flop input can be ``x``, since its states are
+   taken to be 0 or 1. What is not
    established, and anything else the map cannot handle, is unsupported and the
    existing fallback (stage 2) runs unchanged.
 3. **Prove.** Remove every flip-flop, make each pair's Q one shared input
@@ -80,7 +82,13 @@ from .equiv_transition_outcome import (
     _fallback,
     _outcome,
 )
-from .equiv_transition_startup import startup_problem
+from .equiv_transition_startup import (
+    require_defined,
+    reset_problem,
+    startup_problem,
+    undefined_reason,
+    unmapped_path,
+)
 from .equiv_yosys import _run_yosys_subprocess
 
 #: Artifact file names, all under the request's ``.klt/equiv/`` directory.
@@ -121,29 +129,36 @@ def _write_analysis_script(
     flip-flop cells), ``check -assert`` (no combinational loop, no conflicting
     driver, no used-but-undriven wire: a circuit whose functions are not well
     defined is unsupported, never proven) and the JSON export the mapping is
-    computed from. Every path is absolute, like stage 1's own scripts."""
+    computed from. Every path is absolute, like stage 1's own scripts. The
+    stored analysis also exports the cells before ``simplemap``."""
 
     lines = paired_design_lines(
         gold, gate, port_map, elaborated_path, coalesce=coalesce
     )
+    if not coalesce:
+        lines.append(f"write_json {unmapped_path(json_path)}")
     lines += ["simplemap", "check -assert", f"write_json {json_path}"]
     _write_lines(path, lines)
 
 
-def _write_proof_script(path: str, *, miter_path: str, sat_timeout_s: int) -> None:
+def _write_proof_script(
+    path: str, *, miter_path: str, sat_timeout_s: int, merge_cells: bool = False
+) -> None:
     """``-set-def-inputs`` makes every module input -- the shared primary
     inputs *and* the shared state bits -- a defined Boolean, so the proof
     covers every state; ``-show-public`` lists the comparison wires so a found
-    model names exactly which bits differ."""
+    model names exactly which bits differ. ``merge_cells`` shares identical
+    combinational cells across the sides first, assertions excepted: without
+    ``opt -noff`` nothing has, and a wide operator then dominates the run."""
 
-    _write_lines(
-        path,
-        [
-            f"read_json {miter_path}",
-            "sat -set-def-inputs -prove-asserts -show-public "
-            f"-timeout {sat_timeout_s} {MODULE}",
-        ],
+    lines = [f"read_json {miter_path}"]
+    if merge_cells:
+        lines.append("opt_merge * t:$assert %d")
+    lines.append(
+        "sat -set-def-inputs -prove-asserts -show-public "
+        f"-timeout {sat_timeout_s} {MODULE}"
     )
+    _write_lines(path, lines)
 
 
 # --------------------------------------------------------------------------- #
@@ -194,18 +209,22 @@ def _analyze(
         else (ANALYSIS_SCRIPT, ANALYSIS_LOG, ANALYSIS_JSON)
     )
     script = os.path.join(output_dir, script_name)
+    json_path = os.path.join(output_dir, json_name)
     try:
         _write_analysis_script(
             script,
             gold=gold,
             gate=gate,
             port_map=port_map,
-            json_path=os.path.join(output_dir, json_name),
+            json_path=json_path,
             elaborated_path=elaborated_path,
             coalesce=not stored,
         )
     except OSError as exc:
         return "inconclusive", f"could not write the analysis script ({exc})", 0.0
+    expired = budget.spent("writing the analysis script")
+    if expired:
+        return "inconclusive", expired, budget.elapsed
     analysis = run_yosys(script, max(round(budget.remaining, 3), 0.001), yosys_binary)
     budget.record_run(analysis, os.path.join(output_dir, log_name))
     if analysis.timed_out:
@@ -223,11 +242,17 @@ def _analyze(
     expired = budget.spent("writing the analysis log")
     if expired:
         return "inconclusive", expired, budget.elapsed
-    document, problem = _load_analysis(os.path.join(output_dir, json_name))
+    document, problem = _load_analysis(json_path)
+    reset = None
+    if stored and not problem:
+        unmapped, problem = _load_analysis(unmapped_path(json_path))
+        reset = reset_problem(unmapped)
     expired = budget.spent("loading the analysis design JSON")
     problem = problem or expired
     if problem:
         return "inconclusive", problem, budget.elapsed
+    if reset:
+        return "unsupported", reset, budget.elapsed
     return "planned", document, budget.elapsed
 
 
@@ -261,7 +286,7 @@ def _map(
         if not isinstance(mapped, str):
             problem = startup_problem(mapped)
             if problem is None:
-                return "planned", mapped, budget.elapsed
+                return "planned", mapped._replace(as_stored=stored), budget.elapsed
             mapped, readings = problem, []
         else:
             readings = duplicate_groups(document, sharing)
@@ -314,11 +339,13 @@ def _prove(
     Never raises: every failure is an outcome to fall back from. The proven
     message names the separator normalisation when it mapped (issue #11218)."""
 
-    gold, gate, pairs, normalised = mapped
+    gold, gate, pairs, normalised, as_stored = mapped
     expired = budget.spent("mapping the registers")
     if expired:
         return _fallback("inconclusive", expired, budget.elapsed, paths)
     miter, comparisons = build_miter(gold, gate, pairs)
+    if as_stored:
+        require_defined(miter, comparisons)
     expired = budget.spent("building the comparison circuit")
     if not comparisons:
         return _fallback(
@@ -339,6 +366,7 @@ def _prove(
             script_path,
             miter_path=miter_path,
             sat_timeout_s=max(1, round(budget.remaining)),
+            merge_cells=as_stored,
         )
     except OSError as exc:
         return _fallback(
@@ -401,6 +429,7 @@ def _prove(
             _diagnostic("info", "equiv_transition_proven", message),
             paths,
         )
+    reason = undefined_reason(violations) or reason
     return _fallback(status, reason or "", elapsed, paths, details, violations)
 
 

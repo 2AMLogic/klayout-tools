@@ -362,11 +362,9 @@ class _FakeYosys:
         return equiv._YosysRunResult(False, 0, self.proof_stdout, "", 0.5)
 
     def _write_design(self, script_path: str) -> None:
-        with open(script_path, encoding="utf-8") as handle:
-            line = next(ln for ln in handle if ln.startswith("write_json "))
-        Path(line.split(maxsplit=1)[1].strip()).write_text(
-            json.dumps(self.design), encoding="utf-8"
-        )
+        for line in Path(script_path).read_text(encoding="utf-8").splitlines():
+            if line.startswith("write_json "):
+                Path(line[11:]).write_text(json.dumps(self.design), encoding="utf-8")
 
 
 def _side(source: str) -> dict:

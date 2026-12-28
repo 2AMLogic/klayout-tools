@@ -322,6 +322,18 @@ exactly that position) the engine therefore proves the pair from its
    cannot reproduce that trace, so the transition check falls back. It also
    falls back when separate reads would be harmless but this test cannot
    establish that.
+
+   A join also has to stay two-valued. A register that starts at 0 can
+   load `x` on a later edge, a state the induction below never visits. So a
+   map made on the stored registers adds one assertion per pair and
+   flip-flop input that the input is not `x` for any defined state and
+   input. A model breaking one is `not_proven`, and the `reason` names the
+   inputs, including for a don't-care `x` that would be harmless. Bit
+   lowering resolves an asynchronous reset to `x` as 0 or 1, so the stored
+   analysis also reads the reset values before it (its `_unmapped.json`
+   export) and is `unsupported` if one holds `x` or `z`. This comparison
+   first shares identical combinational cells across the two sides
+   (`opt_merge`, assertions excepted), since no `opt -noff` has.
 3. *Prove.* Every flip-flop is removed, each pair's Q becomes one shared
    module *input*, and every primary output bit and every flip-flop input
    bit (D, C, R, E, ...) of each pair becomes a case-equality assertion.
@@ -353,7 +365,9 @@ a pair normally fails earlier, in stage 1's `equiv_make`). Of what lowering
 produces, only flip-flops are mapped as registers: latches are unsupported
 here, and read logic has no state to map. The proof is two-valued like the
 rest of `klt equiv`, except that `x` constants are modelled, so two sides
-that resolve an `x` differently do not prove.
+that resolve an `x` differently do not prove. A join, or a one-to-one map
+made on the stored registers, additionally requires that no register can load
+`x` (step 2).
 
 A genuine stage-2 counterexample is independently confirmed by simulation
 exactly as the combinational engine's own counterexample is (see above),

@@ -14,7 +14,12 @@ from pathlib import Path
 
 import pytest
 
-from klayout_tools import equiv, equiv_transition_budget, equiv_transition_duplicate
+from klayout_tools import (
+    equiv,
+    equiv_transition,
+    equiv_transition_budget,
+    equiv_transition_duplicate,
+)
 from klayout_tools.equiv_transition import (
     ANALYSIS_SCRIPT,
     PROOF_SCRIPT,
@@ -333,6 +338,26 @@ def test_solver_log_writes_are_charged_before_the_next_run(
     else:
         assert fake.budgets[PROOF_SCRIPT] == 58.5 - delay
         assert outcome.status == "proven"
+
+
+def test_writing_the_stored_script_is_charged_before_yosys_starts(
+    tmp_path, monkeypatch, frozen_transition_clock
+):
+    real = equiv_transition._write_analysis_script
+
+    def slow(path, **kwargs):
+        if Path(path).name == STORED_SCRIPT:
+            frozen_transition_clock.advance(60.0)
+        real(path, **kwargs)
+
+    monkeypatch.setattr(equiv_transition, "_write_analysis_script", slow)
+    fake = _FakeYosys(_PROVEN, design=_ambiguous(), duplicates=[_PROVEN])
+
+    outcome = _run_outcome(tmp_path, fake)
+
+    assert fake.scripts == [ANALYSIS_SCRIPT]
+    assert outcome.status == "inconclusive"
+    assert "writing the analysis script" in outcome.block["reason"]
 
 
 def test_a_join_without_the_stored_registers_is_unsupported(tmp_path):

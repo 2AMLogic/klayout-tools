@@ -159,12 +159,14 @@ class Plan(NamedTuple):
     """What an established register map hands the proof: the gold and gate
     modules, the ``(gold state bit, gate state bit, label)`` pairs, and
     whether the pairs were matched through stable names with ``/`` read as
-    ``.`` (issue #11218), which the report then records."""
+    ``.`` (issue #11218), which the report then records. ``as_stored`` marks
+    a map made on the registers as stored (issue #11227)."""
 
     gold: dict[str, Any]
     gate: dict[str, Any]
     pairs: list[tuple[StateBit, StateBit, str]]
     separator_normalised: bool = False
+    as_stored: bool = False
 
 
 def _max_bit(module: dict[str, Any]) -> int:
