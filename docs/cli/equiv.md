@@ -592,8 +592,9 @@ and encoded again* in place of the register itself. So every map-based
    so the start compares exactly the pairs the induction assumed — and
    exported as Yosys JSON. From it
    the check reads the decoder and encoder, every flip-flop's
-   **asynchronous** reset net with its active level, and whether any
-   register declares an initial value.
+   **asynchronous** reset net with its active level, its clock, the primary
+   inputs that reach the re-encoded registers' next-state logic, and whether
+   any register declares an initial value.
 2. *The re-encoding is faithful.* For every value of the gate register, each
    defined bit of the re-encoded value equals the register's own
    (`sat -prove-x`); a value the map does not list re-encodes to `x`, which
@@ -608,31 +609,54 @@ and encoded again* in place of the register itself. So every map-based
    register undefined unless it declares an initial value
    (`-set-init-undef -enable_undef`) and every input a defined Boolean,
    every pair compares equal for `max(2, induction_depth) + 1` steps: from
-   reset when the pair has an asynchronous reset, else from the declared
+   reset when the pair has one, else from the declared
    initial values. Only the **gold design's external reset inputs** are held
-   active: the primary inputs that reset a gold flip-flop directly or through
-   inverters and buffers. Ordinary inputs stay free. Every other
+   active: the primary inputs that reset a gold flip-flop, asynchronously
+   or through its next-state logic. Ordinary inputs stay free. Every other
    asynchronous reset net (the gate's own, or one either side computes from
    logic) is not held; a separate `sat -prove` must first show that the
    external inputs alone make it active (from the second step on). So a
    gate-only reset such as `rst & step` is refused, while `rst | (rst &
    step)` proves. Under reset, an initial value stays in force
    on every register the reset does not drive — so one that technology
-   mapping dropped from the netlist is a mismatch. A plain model query first
-   shows that start exists with the mapped registers defined, so the proof
-   cannot hold on `x === x` or by contradiction.
+   mapping dropped from the netlist is a mismatch. Two model queries bracket
+   the proof: one first shows that a start exists with the mapped registers
+   defined, and one that none exists with a bit of them undefined, so the
+   proof holds neither on `x === x` nor by contradiction nor on a register
+   defined only for some inputs.
+
+**A synchronous reset** (issue #10270). When no flip-flop has an
+asynchronous reset and no re-encoded register declares an initial value, the
+reset is a term of the next-state logic and nothing in the paired design
+names it. The check searches for it among the primary inputs that reach the
+re-encoded registers within four flip-flops: with every clock of the pair
+ticked and that input held, it asks the solver whether any initial state
+leaves a mapped gold register undefined after one, two, three and four
+edges. The first input that leaves none, at the fewest edges, is the reset
+the proof holds (`reset_check.resets` names it, `{"rst_n": "0"}` for an
+active-low one), through a window of that many edges; `clk2fflogic` only
+clocks a toggling input, so the window is two steps per edge, each clock
+inactive on odd steps and active on even ones. Whatever input passes is
+sound to hold: the induction covers every later input from the state it
+drives both designs to, a reset of the design's own included. A clock that
+is not a primary input is not ticked; a reset that depends on another input
+(`rst & en`), that is itself computed by logic, or that reaches the state
+machine later than four edges, is not found, and the run is
+`"inconclusive"`.
 
 A check that fails or cannot be established is **never** `"equivalent"`: the
 run reports `"inconclusive"`. A mismatch at the start is
 `fsm_reset_mismatch` — including, without a reset or on a register the reset
-does not drive, an initial value only one side declares.
+does not drive, an initial value only one side declares, or a register
+defined on one side only.
 `fsm_reset_inconclusive` names why no start could be established: a map that
 re-encoded no register, no external reset input in the gold design although
 the pair has asynchronous resets, a reset net those inputs do not imply, **no
-asynchronous reset and no initial value** (a synchronous reset is folded into
-the next-state logic and cannot be identified, so a design that only resets
-synchronously does not reach `"equivalent"` through a map), a reset that does
-not reach the mapped registers, a flip-flop type whose reset is not read
+reset and no initial value** (no asynchronous reset, no declared initial
+value for the re-encoded registers, and no primary input that drives them to
+defined values within four clock edges from every initial state), a start
+the first query found but a later one left undefined, a reset that does not
+reach the mapped registers, a flip-flop type whose reset is not read
 (separate set and reset, or an asynchronous load), or a timeout or Yosys
 error. The analysis accounts for every encoder Yosys reports creating. A
 mismatch with the encoding map or the paired design is `inconclusive`, and so
@@ -945,7 +969,7 @@ stage 1, always run):
 | `artifacts.transition_miter_path` / `artifacts.transition_script_path` / `artifacts.transition_log_path` | string \| null | The exact comparison circuit the check built (Yosys JSON), its `read_json` + `sat` `.ys` script and the raw Yosys log — each `null` when the check never wrote it (it did not run; or stopped at the analysis, at an unsupported map or at a comparison circuit that asserts nothing; or its budget ran out before that artifact, issue #10996). The analysis script, log and design export sit beside them as `equiv_seq_transition_analysis.*` and `equiv_seq_transition_design.json`. |
 | `fsm_encoding` | string | **Issue #10176, present only for a map-based run** (see the main response table). |
 | `reset_check` | object \| null | **Issue #10176, present only for a map-based run:** the reset base case's record (shape below). `null` when it did not run — every run that did not reach a `"proven"` base case, i.e. anything but an `"equivalent"` verdict or one the base case itself turned `"inconclusive"`/kept with a warning. |
-| `artifacts.reset_design_path` / `artifacts.reset_script_path` / `artifacts.reset_log_path` | string \| null | **Issue #10176.** The base case's Yosys JSON export of the paired module, its `read_json` + `clk2fflogic` + two `sat` runs' `.ys` script and the raw Yosys log — each `null` when the check stopped before writing it. The analysis script and log sit beside them as `equiv_seq_reset_analysis.*`. |
+| `artifacts.reset_design_path` / `artifacts.reset_script_path` / `artifacts.reset_log_path` | string \| null | **Issue #10176.** The base case's Yosys JSON export of the paired module, its `read_json` + `clk2fflogic` + `sat` runs' `.ys` script and the raw Yosys log — each `null` when the check stopped before writing it. The analysis script and log sit beside them as `equiv_seq_reset_analysis.*`, and for a synchronous reset (issue #10270) the search's as `equiv_seq_reset_search.*`. |
 
 #### Stage 1 cut-point refinement (issue #1353)
 
@@ -1065,11 +1089,11 @@ Present on every map-based run (see "FSM encoding map", "Reset base case"):
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `status` | string | `"proven"` (the re-encoding is faithful and every comparison holds from the start), `"failed"` (the map is unfaithful, or the start does not correspond — the run is `"inconclusive"`), or `"inconclusive"` (the map re-encoded no register, no start can be established, a process or solver timeout, an unreadable analysis, a Yosys error — the run is `"inconclusive"`). |
+| `status` | string | `"proven"` (the re-encoding is faithful and every comparison holds from the start), `"failed"` (the map is unfaithful, or the start does not correspond — the run is `"inconclusive"`), or `"inconclusive"` (the map re-encoded no register, no start can be established — a synchronous reset none of the primary inputs provides included — a process or solver timeout, an unreadable analysis, a Yosys error — the run is `"inconclusive"`). |
 | `signals` | array\<string\> | The state registers the pairing re-encodes; `[]` when the check stopped before planning its proof. |
-| `resets` | object \| null | `{reset input: active level}` of every external reset input of the gold design the proof held active (every other reset net is proven implied, never held) — `{"rst_n": "0"}` for an active-low reset, `{"rst[1]": "1"}` for one bit of a bus; `{}` when the start is the declared initial values alone; `null` when the check stopped before proving. |
+| `resets` | object \| null | `{reset input: active level}` of every external reset input of the gold design the proof held active — asynchronously, or as the synchronous reset the search found (see "Reset base case") — (every other reset net is proven implied, never held) — `{"rst_n": "0"}` for an active-low reset, `{"rst[1]": "1"}` for one bit of a bus; `{}` when the start is the declared initial values alone; `null` when the check stopped before proving. |
 | `reason` | string \| null | Every status but `proven`: what differs, the timeout, the error, or why no start could be established. `null` when proven. |
-| `elapsed_s` | number | Wall-clock seconds the check itself took, both of its Yosys runs included. The envelope's `elapsed_s` includes it; run-scoped bookkeeping, excluded from the `--rerun` diff like every `elapsed_s`. |
+| `elapsed_s` | number | Wall-clock seconds the check itself took, all of its Yosys runs included (the analysis and the proof; a search between them for a synchronous reset). The envelope's `elapsed_s` includes it; run-scoped bookkeeping, excluded from the `--rerun` diff like every `elapsed_s`. |
 
 The check contributes at most one `diagnostics` entry: none when it
 proved; else `error` `fsm_map_unfaithful`, `fsm_reset_mismatch` or

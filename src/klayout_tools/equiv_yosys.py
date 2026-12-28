@@ -96,6 +96,14 @@ _SAT_SUCCESS_RE = re.compile(r"SAT proof finished - no model found: SUCCESS!")
 _SAT_FAIL_RE = re.compile(r"SAT proof finished - model found: FAIL!")
 _SAT_TIMEOUT_RE = re.compile(r"Interrupted SAT solver: TIMEOUT!")
 
+#: A plain ``sat`` model query's two verdicts, and the pass's banner that
+#: opens each invocation's section of a log.
+_SAT_MODEL_RE = re.compile(r"^SAT solving finished - model found:$", re.MULTILINE)
+_SAT_NO_MODEL_RE = re.compile(
+    r"^SAT solving finished - no model found\.$", re.MULTILINE
+)
+_SAT_PASS_RE = re.compile(r"^\d+\. Executing SAT pass.*$", re.MULTILINE)
+
 _SIGNAL_TABLE_HEADER_RE = re.compile(r"Signal Name.*Bin\s*$")
 
 
