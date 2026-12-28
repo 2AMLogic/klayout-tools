@@ -271,13 +271,20 @@ class FunctionalVerificationError(Exception):
         self.carried = tuple(carried)
 
 
-class _InitialStateError(FunctionalVerificationError):
+class _CarriedMessageError(FunctionalVerificationError):
+    """A diagnostic whose message may hold a string read from the request or
+    from a file it names -- a request path entry, an ``options.includes``
+    directory, an ``options.sdf`` file path, a ``request.pdk`` value: it
+    carries its message whole, for the ``--format text`` error line to show
+    each of its control characters as an escape (issue #11086). ``klt``'s
+    own wording in it has none, so only what was read changes on that line;
+    the JSON envelope is handed the message as composed."""
+
+    def __init__(self, message: str = "", *, code: str | None = None) -> None:
+        super().__init__(message, code=code, carried=(message,))
+
+
+class _InitialStateError(_CarriedMessageError):
     """An ``options.initial_state`` diagnostic whose message may hold a path
     or a name read from the request or from the netlist and cell-model files
-    it names: it carries its message whole, for the ``--format text`` error
-    line to show each of its control characters as an escape (issue #10926).
-    ``klt``'s own wording in it has none, so only what was read changes on
-    that line; the JSON envelope is handed the message as composed."""
-
-    def __init__(self, message: str = "") -> None:
-        super().__init__(message, carried=(message,))
+    it names (issue #10926)."""

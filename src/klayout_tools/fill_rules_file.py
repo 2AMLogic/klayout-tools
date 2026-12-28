@@ -1,10 +1,7 @@
 """The ``klt fill --rules`` file: a layer map and fill rules for any process.
 
-``klt fill --rules <file>`` replaces ``--pdk`` and the single-valued
-``--spacing`` / ``--fill-size`` / ``--fill-gap`` / ``--target-density`` flags
-with a JSON file that maps each drawing layer to its fill layer and carries
-that layer's own values, so a process without a built-in table
-(``fill.FILL_LAYERS``) can be filled without adding its data to this repo::
+``--rules <file>`` reads JSON layer maps and per-layer fill settings in place
+of ``--pdk`` and the command-line fill settings::
 
     {
       "layers": [
@@ -13,7 +10,8 @@ that layer's own values, so a process without a built-in table
           "spacing_um": 0.05,
           "fill_size_um": [0.05, 0.30], "fill_gap_um": 0.05,
           "grid_um": [0.46, 0.35],
-          "exclude_layers": [[90, 5]],
+          "exclude_layers": [[90, 5], {"layer": [95, 5], "spacing_um": 0.5}],
+          "spacing_to": {"20/0": 0.30},
           "min_density": 0.05, "max_density": 0.70
         }
       ]
@@ -21,8 +19,17 @@ that layer's own values, so a process without a built-in table
 
 See ``docs/cli/fill.md`` for field types, defaults and placement rules.
 
-A ``layers`` entry can name two fill destinations as a list of two pairs,
-such as ``[[10, 4], [10, 5]]``. The fill is split by lattice column.
+- ``layer`` / ``fill_layer`` are layer pairs. ``fill_layer`` may give two
+  pairs to split fill by lattice column.
+- ``spacing_um`` and ``fill_size_um`` are required. Size and gap accept
+  scalars or ``[x, y]`` pairs. ``fill_gap_um`` defaults to ``spacing_um``.
+- ``grid_um`` sets an origin-aligned ``[x, y]`` pitch at least as large as
+  the rectangle plus its gap on each axis, including after DBU rounding.
+- ``exclude_layers`` gives marker pairs, or objects with ``layer`` and
+  ``spacing_um`` to keep fill farther away.
+- ``spacing_to`` gives distances to neighbouring drawing layers by ``"l/d"``.
+- ``min_density`` / ``max_density`` set per-window limits in ``(0, 1]``.
+- ``enclosed_by`` gives groups the entry's fill must lie inside by a margin.
 
 Each ``enclosed_by`` group names one fill layer of another entry (its
 producer), drawn layers to add to that fill, and a ``margin_um``; of a
@@ -63,11 +70,15 @@ repeated on its own lattice and placed as a whole (``FillPattern``)::
       ]
     }
 
+A level's ``exclude_layers`` takes the same forms as an entry's. A level
+takes no ``spacing_to`` or ``enclosed_by``, though a ``layers`` entry's
+``spacing_to`` naming a level's drawing layer holds for that level too.
+
 A file needs a ``layers`` array, a ``patterns`` array or both. A drawing
 layer is named once among the ``layers`` entries. Each fill destination is
-owned by one ``layers`` entry or pattern level, and no other entry or level
-may name it as a fill, drawing or keep-out layer. ``enclosed_by`` is the one
-place a ``layers`` entry names another ``layers`` entry's fill layer.
+owned by one ``layers`` entry or pattern level. Another may refer to it only
+through a ``layers`` entry's ``enclosed_by`` group (``fill_layer``), or its
+``spacing_to`` when the owner also draws on that layer.
 
 Every other key, a missing required one, or a value of the wrong shape is
 refused. ``fill_rules.py`` applies the rules; this module (with
@@ -84,6 +95,7 @@ from typing import Any, NamedTuple
 from .fill import FillError
 from .fill_rules_pattern import FillPattern, PatternLevel, _parse_pattern
 from .fill_rules_values import (
+    _keep_outs,
     _kind,
     _layer,
     _layers,
@@ -91,6 +103,7 @@ from .fill_rules_values import (
     _number,
     _pair,
     _refuse_unknown,
+    _spacing_to,
 )
 
 _REQUIRED = ("layer", "fill_layer", "spacing_um", "fill_size_um")
@@ -98,6 +111,7 @@ _OPTIONAL = (
     "fill_gap_um",
     "grid_um",
     "exclude_layers",
+    "spacing_to",
     "min_density",
     "max_density",
     "enclosed_by",
@@ -119,7 +133,9 @@ class EnclosureGroup:
 
 @dataclass(frozen=True)
 class FillRule:
-    """One validated ``layers`` entry of a rules file."""
+    """One validated ``layers`` entry of a rules file. ``exclude_spacing_um``
+    is per ``exclude_layers`` marker, in order; ``spacing_to`` is per
+    neighbouring drawing layer, in file order."""
 
     layer: tuple[int, int]
     fill_layers: tuple[tuple[int, int], ...]
@@ -128,6 +144,8 @@ class FillRule:
     fill_gap_um: tuple[float, float]
     grid_um: tuple[float, float] | None
     exclude_layers: tuple[tuple[int, int], ...]
+    exclude_spacing_um: tuple[float, ...]
+    spacing_to: dict[tuple[int, int], float]
     min_density: float | None
     max_density: float | None
     enclosed_by: tuple[EnclosureGroup, ...] = ()
@@ -201,45 +219,56 @@ def parse_fill_rules(data: Any) -> FillRules:
 
 
 def _check_fill_layers(rules: list[FillRule], patterns: list[FillPattern]) -> None:
-    """Apart from a group's ``fill_layer``, no entry names another's fill
-    layer, and every fill layer is written by one entry alone. Each entry is
-    filled from the input layout alone, so it would not see the fill another
-    one adds: it could pass a maximum, or enter that fill. An ``enclosed_by``
-    group is the exception, since its producer runs first and the dependent
-    sees the fill it placed. A pattern's level owns its fill layer just the
-    same."""
-    writers = [_writer(f"layers[{index}]", rule) for index, rule in enumerate(rules)]
+    """Keep fill destinations exclusive: every fill layer is written by one
+    ``layers`` entry or pattern level alone. Each is filled from the input
+    layout, so it would not see the fill another one adds: it could pass a
+    maximum, or enter that fill. An ``enclosed_by`` group names its
+    producer's fill destination, since the producer runs first, and
+    ``spacing_to`` names a producer by its drawing layer even when it also
+    fills there."""
+    entries = [(f"layers[{index}]", rule) for index, rule in enumerate(rules)]
+    writers: list[tuple[str, FillRule | PatternLevel]] = [*entries]
     writers.extend(
-        _writer(f"patterns[{index}].levels[{sub}]", level)
+        (f"patterns[{index}].levels[{sub}]", level)
         for index, pattern in enumerate(patterns)
         for sub, level in enumerate(pattern.levels)
     )
-    owners: dict[tuple[int, int], str] = {}
-    for label, fill_layers, _read in writers:
-        for fill_layer in fill_layers:
+    owners = _owners(writers)
+    for label, entry in writers:
+        for key, (layer, datatype) in _read_layers(entry):
+            owner = owners.get((layer, datatype))
+            if owner is not None and owner[0] != label:
+                raise FillError(
+                    f"--rules {label}: {key} {layer}/{datatype} is the "
+                    f"fill_layer of {owner[0]}"
+                )
+    for label, rule in entries:
+        _check_neighbours(label, rule, owners)
+
+
+def _owners(
+    writers: list[tuple[str, FillRule | PatternLevel]],
+) -> dict[tuple[int, int], tuple[str, tuple[int, int]]]:
+    """Per fill layer, the ``(label, drawing layer)`` of the one entry or
+    level that writes it."""
+    owners: dict[tuple[int, int], tuple[str, tuple[int, int]]] = {}
+    for label, entry in writers:
+        for fill_layer in entry.fill_layers:
             if fill_layer in owners:
                 layer, datatype = fill_layer
                 raise FillError(
                     f"--rules names fill layer {layer}/{datatype} twice "
-                    f"({owners[fill_layer]} and {label})"
+                    f"({owners[fill_layer][0]} and {label})"
                 )
-            owners[fill_layer] = label
-    for label, _fill_layers, read in writers:
-        for key, (layer, datatype) in read:
-            owner = owners.get((layer, datatype))
-            if owner is not None and owner != label:
-                raise FillError(
-                    f"--rules {label}: {key} {layer}/{datatype} is the "
-                    f"fill_layer of {owner}"
-                )
+            owners[fill_layer] = (label, entry.layer)
+    return owners
 
 
-def _writer(
-    label: str, entry: FillRule | PatternLevel
-) -> tuple[str, tuple[tuple[int, int], ...], list[tuple[str, tuple[int, int]]]]:
-    """``(label, its fill layers, the layers it reads by key)`` of an entry.
-    A group's ``fill_layer`` is not among them: naming another entry's is what
-    it is for."""
+def _read_layers(
+    entry: FillRule | PatternLevel,
+) -> list[tuple[str, tuple[int, int]]]:
+    """The layers an entry or level reads, by key. A group's ``fill_layer`` is
+    not among them: naming another entry's is what it is for."""
     read = [("layer", entry.layer)]
     read += [(f"exclude_layers[{i}]", m) for i, m in enumerate(entry.exclude_layers)]
     groups = entry.enclosed_by if isinstance(entry, FillRule) else ()
@@ -248,7 +277,24 @@ def _writer(
             (f"enclosed_by[{gi}].drawn_layers[{i}]", m)
             for i, m in enumerate(group.drawn_layers)
         ]
-    return label, entry.fill_layers, read
+    return read
+
+
+def _check_neighbours(
+    label: str,
+    rule: FillRule,
+    owners: dict[tuple[int, int], tuple[str, tuple[int, int]]],
+) -> None:
+    """A ``spacing_to`` key may be another's fill layer only where its owner
+    also draws on that layer."""
+    for lay in rule.spacing_to:
+        owner = owners.get(lay)
+        if owner is not None and owner[0] != label and owner[1] != lay:
+            layer, datatype = lay
+            raise FillError(
+                f"--rules {label}: spacing_to['{layer}/{datatype}'] "
+                f"{layer}/{datatype} is the fill_layer of {owner[0]}"
+            )
 
 
 def _check_dependencies(rules: list[FillRule]) -> None:
@@ -315,14 +361,24 @@ def _parse_rule(entry: Any, where: str) -> FillRule:
         grid = _pair(grid, where, "grid_um", False)
         _check_grid(grid, size, gap, where)
     low, high = _limits_of(entry, where)
+    layer = _layer(entry["layer"], where, "layer")
+    spacing_to = _spacing_to(entry.get("spacing_to", {}), where)
+    if layer in spacing_to:
+        raise FillError(
+            f"--rules {where}: spacing_to names the entry's own layer "
+            f"{layer[0]}/{layer[1]}"
+        )
+    keep_outs = _keep_outs(entry.get("exclude_layers", []), where)
     return FillRule(
-        layer=_layer(entry["layer"], where, "layer"),
+        layer=layer,
         fill_layers=_fill_layers(entry["fill_layer"], where),
         spacing_um=_number(entry["spacing_um"], where, "spacing_um", True),
         fill_size_um=size,
         fill_gap_um=gap,
         grid_um=grid,
-        exclude_layers=_layers(entry.get("exclude_layers", []), where),
+        exclude_layers=tuple(marker for marker, _spacing in keep_outs),
+        exclude_spacing_um=tuple(spacing for _marker, spacing in keep_outs),
+        spacing_to=spacing_to,
         min_density=low,
         max_density=high,
         enclosed_by=_enclosures(entry.get("enclosed_by", []), where),

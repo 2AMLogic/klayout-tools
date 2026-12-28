@@ -12,6 +12,7 @@ from .fill import FillError, _area, _density_stats_of, _layer_region, _windows
 from .fill_rules_enclosure import enclosed_candidates
 from .fill_rules_file import FillRule
 from .fill_rules_pattern import PatternLevel
+from .fill_rules_spacing import free_area, spacing_report
 
 #: A window counts as at a density limit while it is within this of it, so a
 #: limit that is exactly met is neither refused nor reported as missed.
@@ -80,24 +81,19 @@ def _free(
     layout: Any,
     top_cell: Any,
     entry: FillRule | PatternLevel,
-    bounds: Any,
-    excluded: Any,
+    area: Any,
     dbu: float,
+    file_rules: Sequence[FillRule | PatternLevel],
+    placed: dict[tuple[int, int], list[Any]],
 ) -> tuple[Any, Any]:
     """``(drawn, free)`` of an entry or a pattern level: its drawing layer
-    and fill destinations merged, and the boundary minus the exclusion boxes,
-    its keep-out layers and the drawn shapes grown by its spacing."""
+    and fill destinations merged, and what of ``area`` its fill may occupy
+    (:func:`~klayout_tools.fill_rules_spacing.free_area`)."""
     drawn = _layer_region(kdb, layout, top_cell, entry.layer)
     for fill_layer in entry.fill_layers:
         drawn = drawn + _layer_region(kdb, layout, top_cell, fill_layer)
     drawn.merge()
-    blocked = excluded
-    for marker in entry.exclude_layers:
-        blocked = blocked + _layer_region(kdb, layout, top_cell, marker)
-    spacing_dbu = round(entry.spacing_um / dbu)
-    keep_off = drawn.sized(spacing_dbu) if spacing_dbu else drawn
-    free = bounds - blocked - keep_off
-    free.merge()
+    free = free_area(kdb, layout, top_cell, entry, drawn, area, file_rules, placed, dbu)
     return drawn, free
 
 
@@ -106,20 +102,20 @@ def _fill_rule(
     layout: Any,
     top_cell: Any,
     rule: FillRule,
-    bounds: Any,
-    excluded: Any,
+    area: Any,
     tiling: _Tiling,
     dbu: float,
-    placed: dict[tuple[int, int], Any],
+    file_rules: Sequence[FillRule | PatternLevel],
+    placed: dict[tuple[int, int], list[Any]],
 ) -> tuple[dict[str, Any], list[tuple[tuple[int, int], list[Any]]]]:
     """Return the report and the new boxes grouped by fill destination.
 
     Select sites against the drawing and existing fill on every destination
-    before assigning each site to its destination. ``placed`` is the fill
-    earlier rules placed, by fill layer, for this rule's ``enclosed_by``
-    groups.
+    before assigning each site to its destination. ``file_rules`` includes
+    all entries and pattern levels. ``placed`` is the fill earlier rules
+    placed, by fill layer, for spacing and enclosure checks.
     """
-    drawn, free = _free(kdb, layout, top_cell, rule, bounds, excluded, dbu)
+    drawn, free = _free(kdb, layout, top_cell, rule, area, dbu, file_rules, placed)
     before = tiling.covered(drawn)
     floors, caps = _limits(rule, tiling.areas)
     dims = _dims(rule, dbu)
@@ -320,6 +316,7 @@ def _entry(
         "spacing_um": entry.spacing_um,
         **geometry,
         "exclude_layers": [_layer_name(marker) for marker in entry.exclude_layers],
+        **spacing_report(entry),
         "min_density": entry.min_density,
         "max_density": entry.max_density,
         **(_enclosure_entry(entry) if isinstance(entry, FillRule) else {}),

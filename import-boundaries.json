@@ -602,6 +602,7 @@
         "klayout_tools.fill_rules_file",
         "klayout_tools.fill_rules_layer",
         "klayout_tools.fill_rules_pattern",
+        "klayout_tools.fill_rules_spacing",
         "klayout_tools.fill_rules_union",
         "klayout_tools.fill_rules_values"
       ]
@@ -884,6 +885,7 @@
         "klayout_tools.lvs_combine_ids",
         "klayout_tools.lvs_combine_lineage",
         "klayout_tools.lvs_combine_origin",
+        "klayout_tools.lvs_committed_verdict",
         "klayout_tools.lvs_compare_parameters",
         "klayout_tools.lvs_comparer_setup",
         "klayout_tools.lvs_composite_reference",
@@ -1261,6 +1263,9 @@
         "klayout_tools.def_backannotation_vias",
         "klayout_tools.place_and_route_gds_merge",
         "klayout_tools.place_and_route_fences",
+        "klayout_tools.place_and_route_fence_audit",
+        "klayout_tools.place_and_route_fence_audit_tcl",
+        "klayout_tools.place_and_route_fence_release",
         "klayout_tools.place_and_route_feedback",
         "klayout_tools.place_and_route_merge_checks",
         "klayout_tools.place_and_route_merge_only",
@@ -2704,6 +2709,11 @@
     },
     {
       "consumer": "place_and_route",
+      "exporter": "gen_compose",
+      "reason": "Issue #11211: the DEF->GDS merge rescales its finished gf180mcu stream onto the family's required stream dbu with the same exact refuse-don't-round measurement `klt gen-compose` applies per block and `klt rescale` to a whole stream (`gen_compose_dbu.rescale_stream`), rather than a second check that could round where those refuse."
+    },
+    {
+      "consumer": "place_and_route",
       "exporter": "synthesize",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
     },
@@ -3065,6 +3075,12 @@
       "exporter": "klayout_tools.drc_deck_includes",
       "symbol": "_deck_script_files",
       "reason": "Issue #9438: the runset engine's text-layer disclosure must follow the same deck include closure (Ruby require/load and KLayout `# %include`, breadth-first, bounded) the DRC engine and its preflight already resolve; a second walker would drift from it. Retire this entry if the walker is promoted to a public or shared name."
+    },
+    {
+      "consumer": "klayout_tools.lvs_finfet_power",
+      "exporter": "klayout_tools.verilog_netlist",
+      "symbol": "_RAIL_PIN_NAMES",
+      "reason": "Issue #11263: the FinFET gate-level power derivation files a device-less cell's pin as a rail by the same set `convert_gate_level_verilog_expanded` ties to the module-level net of that name, so a filler-shaped cell never withholds the derived verdict in one place and counts as a supply in the other. Retire this entry if the set is promoted to a public or shared name."
     }
   ]
 }

@@ -7,6 +7,11 @@ blockers are the drawn shapes and any fill already on the fill destinations, fre
 area is the boundary minus the blockers, the exclusion boxes and the rule's
 keep-out layers, and fill goes into the top cell.
 
+The distances a rule's fill keeps -- its own, each keep-out marker's and
+each neighbouring layer's -- are in :mod:`fill_rules_spacing`. Pattern levels
+keep them too, including one a ``layers`` entry's ``spacing_to`` asks of a
+level's drawing layer.
+
 With ``min_density`` / ``max_density`` a window is filled until it reaches the
 minimum and never past the maximum, counting every tile's clipped area in
 each window it overlaps: a tile that crosses a window edge is one tile for
@@ -115,6 +120,8 @@ def run_fill_rules(
                  "spacing_um": f, "fill_size_um": [w, l],
                  "fill_gap_um": [gx, gy], "grid_um": [x, y] | None,
                  "exclude_layers": ["l/d", ...],
+                 "exclude_spacing_um": {"l/d": f, ...},
+                 "spacing_to": {"l/d": f, ...},
                  "min_density": f | None, "max_density": f | None,
                  "enclosed_by": [{"fill_layer": "l/d", "drawn_layers": ["l/d"],
                                   "margin_um": f}],
@@ -127,7 +134,8 @@ def run_fill_rules(
                  "members": [{"fill_layer": "l/d", "offset_um": [x, y],
                               "size_um": [w, h]}],
                  "levels": [a layer entry without fill_counts, fill_size_um,
-                            fill_gap_um, grid_um and enclosed_by]},
+                            fill_gap_um, grid_um, spacing_to and
+                            enclosed_by]},
             ],
         }
 
@@ -136,11 +144,9 @@ def run_fill_rules(
     the ``fill_shape_count`` new shapes went there, zero included.
     ``target_reached`` is ``None`` for a level with neither density limit,
     else ``False`` when it has a miss. An entry with ``enclosed_by`` gets its
-    fill only where it lies inside each group by the margin; those groups'
-    producers are filled first, whatever the file order, while ``layers``
-    follows the file order. The output is refused when its name selects
-    Magic output or when it names the input, exactly as
-    :func:`~klayout_tools.fill.run_fill` refuses it.
+    fill only where it lies inside each group by the margin. Producers are
+    filled first, while ``layers`` follows the file order. Output restrictions
+    are the same as in :func:`~klayout_tools.fill.run_fill`.
 
     Raises :class:`~klayout_tools.fill.FillError` for a malformed or
     incomplete rules file, a ``layers`` entry the file does not map or one
@@ -162,18 +168,20 @@ def run_fill_rules(
     excluded = _exclusion_region(kdb, exclude_um, dbu)
     tiling = _Tiling(kdb, bounds, window_dbu)
 
-    needed = {group.fill_layer for rule in entries for group in rule.enclosed_by}
-    placed: dict[tuple[int, int], Any] = {}
-    results: dict[tuple[int, int], tuple[dict[str, Any], list[Any]]] = {}
+    levels = [level for pattern in rules.patterns for level in pattern.levels]
+    file_rules: list[FillRule | PatternLevel] = [*rules.layers, *levels]
+    placed: dict[tuple[int, int], list[Any]] = {}
+    reports: dict[tuple[int, int], dict[str, Any]] = {}
+    area = bounds - excluded
     for rule in fill_order(entries):
         report, per_layer = _fill_rule(
-            kdb, layout, top_cell, rule, bounds, excluded, tiling, dbu, placed
+            kdb, layout, top_cell, rule, area, tiling, dbu, file_rules, placed
         )
-        results[rule.layer] = (report, per_layer)
-        for fill_layer, boxes in per_layer:
-            if fill_layer in needed:
-                placed[fill_layer] = _region(kdb, boxes)
-    new_shapes = [pair for rule in entries for pair in results[rule.layer][1]]
+        reports[rule.layer] = report
+        placed.update(per_layer)
+    new_shapes = [
+        (layer, placed[layer]) for rule in entries for layer in rule.fill_layers
+    ]
 
     pattern_reports: list[dict[str, Any]] = []
     for index, pattern in patterns:
@@ -184,9 +192,11 @@ def run_fill_rules(
             pattern,
             f"patterns[{index}]",
             bounds,
-            excluded,
+            area,
             tiling,
             dbu,
+            file_rules,
+            placed,
         )
         pattern_reports.append(report)
         new_shapes.extend(added)
@@ -208,7 +218,7 @@ def run_fill_rules(
         "fill_gap_um": None,
         "target_density": None,
         "status": "filled",
-        "layers": [results[rule.layer][0] for rule in entries],
+        "layers": [reports[rule.layer] for rule in entries],
         "patterns": pattern_reports,
     }
 
@@ -361,9 +371,11 @@ def _fill_pattern(
     pattern: FillPattern,
     where: str,
     bounds: Any,
-    excluded: Any,
+    area: Any,
     tiling: _Tiling,
     dbu: float,
+    file_rules: Sequence[FillRule | PatternLevel],
+    placed: dict[tuple[int, int], list[Any]],
 ) -> tuple[dict[str, Any], list[tuple[tuple[int, int], list[Any]]]]:
     """Place one pattern at every site that takes it; return ``(report
     entry, [(fill layer, boxes)])``."""
@@ -374,17 +386,17 @@ def _fill_pattern(
             kdb,
             index,
             level,
-            *_free(kdb, layout, top_cell, level, bounds, excluded, dbu),
+            *_free(kdb, layout, top_cell, level, area, dbu, file_rules, placed),
             members,
             sites,
             tiling,
         )
         for index, level in enumerate(pattern.levels)
     ]
-    placed = 0
+    count = 0
     for x, y in sites:
         if _place_tile(kdb, x, y, members, levels, tiling):
-            placed += 1
+            count += 1
 
     entries: list[dict[str, Any]] = []
     written: list[tuple[tuple[int, int], list[Any]]] = []
@@ -408,7 +420,7 @@ def _fill_pattern(
         written.append((fill_layer, state.boxes))
     report = {
         "pitch_um": list(pattern.pitch_um),
-        "placement_count": placed,
+        "placement_count": count,
         "members": [
             {
                 "fill_layer": _layer_name(m.fill_layer),

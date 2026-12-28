@@ -20,6 +20,8 @@
   in micrometres or after rounding to the database grid) and
   a fill layer shared between a pattern and any other entry or level are
   refused before anything is written, as is an `enclosed_by` group naming a
-  pattern level's fill layer. The report gains a `patterns` list with
+  pattern level's fill layer. Levels take keep-out distances as entries do,
+  and an entry's `spacing_to` naming a level's drawing layer holds in both
+  directions. The report gains a `patterns` list with
   the pitch, the placement count, the members and a density entry per level.
   Built-in `--pdk` runs and the `layers` report entries are unchanged.

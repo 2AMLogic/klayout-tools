@@ -241,5 +241,23 @@ def test_the_gate_needs_the_probe_the_test_matrix_and_the_coverage_job():
     assert verdict["run"].strip() == "scripts/ci-test-gate.sh"
 
 
+def test_a_hung_checkout_fails_in_its_step_before_the_job_cap():
+    # Issue #11566: a fetch that never returned ate the gate's whole 5-minute
+    # job budget (PR #10334), so the required check reported `cancelled` with
+    # the verdict step `skipped` and a passing suite had no verdict. The
+    # checkout step carries its own bound, strictly inside the job cap, so a
+    # hang fails there -- a named `failure` in that step, not a cancellation --
+    # while the verdict step still has budget to run. The verdict itself is
+    # unchanged and fails closed: a job that never reaches the script fails.
+    job = _jobs()["test-gate"]
+    checkout, _verdict = job["steps"]
+    assert "actions/checkout" in checkout["uses"]
+    step_cap = checkout["timeout-minutes"]
+    assert isinstance(step_cap, int) and step_cap > 0
+    assert step_cap < job["timeout-minutes"], (
+        "the checkout bound must leave the gate's verdict room before the job cap"
+    )
+
+
 def test_exactly_one_job_carries_the_required_check_name():
     assert [job["name"] for job in _jobs().values()].count("Tests (gate)") == 1

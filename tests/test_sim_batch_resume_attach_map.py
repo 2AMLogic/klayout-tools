@@ -67,7 +67,7 @@ def _unfinished(report):
     return {c["corner_id"] for c in report["corners"] if c["status"] != "pass"}
 
 
-def _fleet(tmp_path, monkeypatch):
+def _fleet(tmp_path, monkeypatch, **request_overrides):
     """A run_sim-level sharded batch run over ``UNITS`` units / ``HOSTS`` hosts
     against the fake S3 transport, sharing one artifacts dir. ``failing`` holds
     the unit ids whose shard job reports ``failed``; ``pinned`` forces a job id
@@ -116,6 +116,7 @@ def _fleet(tmp_path, monkeypatch):
     request = _batch_request(
         tmp_path,
         corners={"supply_v": {"vdd": [1.8]}, "temperature_c": TEMPERATURES},
+        **request_overrides,
     )
     path = _write_request(tmp_path, request)
     artifacts = tmp_path / "artifacts"

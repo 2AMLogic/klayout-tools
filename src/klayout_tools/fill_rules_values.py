@@ -5,6 +5,7 @@ the entry and key.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from ._jsonnum import is_finite_number, is_int, is_number
@@ -12,6 +13,9 @@ from .fill import FillError, _finite_positive
 
 #: Largest layer number and datatype a GDSII or OASIS stream carries.
 MAX_LAYER = 65535
+
+_LAYER_KEY = re.compile(r"([0-9]+)/([0-9]+)")
+_KEEP_OUT = ("layer", "spacing_um")
 
 
 def _kind(value: Any) -> str:
@@ -84,11 +88,8 @@ def _layer(value: Any, where: str, name: str) -> tuple[int, int]:
     )
 
 
-def _layers(
-    value: Any, where: str, name: str = "exclude_layers"
-) -> tuple[tuple[int, int], ...]:
-    """``exclude_layers`` and a group's ``drawn_layers``: an array of
-    ``[layer, datatype]`` pairs."""
+def _layers(value: Any, where: str, name: str) -> tuple[tuple[int, int], ...]:
+    """A group's ``drawn_layers`` as an array of layer pairs."""
     if not isinstance(value, list):
         raise FillError(
             f"--rules {where}: {name} must be an array of "
@@ -96,6 +97,66 @@ def _layers(
         )
     return tuple(
         _layer(marker, where, f"{name}[{index}]") for index, marker in enumerate(value)
+    )
+
+
+def _keep_outs(value: Any, where: str) -> tuple[tuple[tuple[int, int], float], ...]:
+    """``exclude_layers``: an array of ``(marker, distance)`` keep-outs, each
+    a ``[layer, datatype]`` pair or a ``{"layer", "spacing_um"}`` object."""
+    if not isinstance(value, list):
+        raise FillError(
+            f"--rules {where}: exclude_layers must be an array of "
+            f"[layer, datatype] pairs or {{layer, spacing_um}} objects, got {value!r}"
+        )
+    return tuple(
+        _keep_out(item, where, f"exclude_layers[{index}]")
+        for index, item in enumerate(value)
+    )
+
+
+def _keep_out(item: Any, where: str, name: str) -> tuple[tuple[int, int], float]:
+    """One ``exclude_layers`` item and the distance its marker keeps fill
+    at: zero for a plain ``[layer, datatype]`` pair, so fill may touch it."""
+    if not isinstance(item, dict):
+        return _layer(item, where, name), 0.0
+    _refuse_unknown(item, f"--rules {where}: {name}", set(_KEEP_OUT))
+    missing = [key for key in _KEEP_OUT if key not in item]
+    if missing:
+        raise FillError(f"--rules {where}: {name}: missing {', '.join(missing)}")
+    return (
+        _layer(item["layer"], where, f"{name}.layer"),
+        _number(item["spacing_um"], where, f"{name}.spacing_um", True),
+    )
+
+
+def _spacing_to(value: Any, where: str) -> dict[tuple[int, int], float]:
+    """``spacing_to``: per neighbouring drawing layer (``"l/d"`` key, in file
+    order), the distance this entry's fill keeps from it."""
+    if not isinstance(value, dict):
+        raise FillError(
+            f"--rules {where}: spacing_to must be an object of "
+            '"layer/datatype": spacing, got '
+            f"{value!r}"
+        )
+    distances: dict[tuple[int, int], float] = {}
+    for key, spacing in value.items():
+        lay = _layer_key(key, where)
+        if lay in distances:
+            raise FillError(
+                f"--rules {where}: spacing_to names {lay[0]}/{lay[1]} twice"
+            )
+        distances[lay] = _number(spacing, where, f"spacing_to[{key!r}]", True)
+    return distances
+
+
+def _layer_key(value: Any, where: str) -> tuple[int, int]:
+    """A ``"layer/datatype"`` string, the key form of ``spacing_to``."""
+    match = _LAYER_KEY.fullmatch(value) if isinstance(value, str) else None
+    if match and all(int(part) <= MAX_LAYER for part in match.groups()):
+        return int(match[1]), int(match[2])
+    raise FillError(
+        f'--rules {where}: spacing_to key {value!r} must be "layer/datatype" '
+        f"with integers in 0..{MAX_LAYER}"
     )
 
 

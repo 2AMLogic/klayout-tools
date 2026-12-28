@@ -11,8 +11,8 @@ from typing import Any, NamedTuple
 
 from .fill import FillError
 from .fill_rules_values import (
+    _keep_outs,
     _layer,
-    _layers,
     _limits_of,
     _number,
     _offset,
@@ -51,6 +51,7 @@ class PatternLevel:
     fill_layer: tuple[int, int]
     spacing_um: float
     exclude_layers: tuple[tuple[int, int], ...]
+    exclude_spacing_um: tuple[float, ...]
     min_density: float | None
     max_density: float | None
 
@@ -63,6 +64,12 @@ class PatternLevel:
     def fill_layers(self) -> tuple[tuple[int, int], ...]:
         """A pattern level has one fill destination."""
         return (self.fill_layer,)
+
+    @property
+    def spacing_to(self) -> dict[tuple[int, int], float]:
+        """A level names no neighbours of its own; a ``layers`` entry's
+        ``spacing_to`` naming the level's drawing layer still holds for it."""
+        return {}
 
 
 @dataclass(frozen=True)
@@ -125,12 +132,14 @@ def _levels(value: Any, where: str) -> list[PatternLevel]:
         if missing:
             raise FillError(f"--rules {label}: missing {', '.join(missing)}")
         low, high = _limits_of(item, label)
+        keep_outs = _keep_outs(item.get("exclude_layers", []), label)
         out.append(
             PatternLevel(
                 layer=_layer(item["layer"], label, "layer"),
                 fill_layer=_layer(item["fill_layer"], label, "fill_layer"),
                 spacing_um=_number(item["spacing_um"], label, "spacing_um", True),
-                exclude_layers=_layers(item.get("exclude_layers", []), label),
+                exclude_layers=tuple(marker for marker, _spacing in keep_outs),
+                exclude_spacing_um=tuple(spacing for _marker, spacing in keep_outs),
                 min_density=low,
                 max_density=high,
             )
