@@ -33,6 +33,21 @@ def commit_all(repo: Path, message: str) -> None:
         assert result.returncode == 0, result.stderr
 
 
+def merge_conflicting(repo: Path, theirs: str) -> list[str]:
+    """Merge ``theirs`` into the current branch, which must conflict (so the
+    merge stays in progress, ``MERGE_HEAD`` set), and return the paths git
+    left unmerged."""
+    merged = git(repo, "merge", "--no-edit", theirs)
+    assert merged.returncode != 0, merged.stdout + merged.stderr
+    assert (repo / ".git" / "MERGE_HEAD").exists()
+    return git(repo, "diff", "--name-only", "--diff-filter=U").stdout.split()
+
+
+def stage(repo: Path, *paths: str) -> None:
+    result = git(repo, "add", "--", *paths)
+    assert result.returncode == 0, result.stderr
+
+
 def init_repo(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Replace the fixture's .git stub and require an explicit Git identity."""
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)

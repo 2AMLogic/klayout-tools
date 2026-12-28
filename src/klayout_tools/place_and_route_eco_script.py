@@ -28,10 +28,10 @@ from typing import Any
 from ._tcl import tcl_literal
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_completeness import routing_completeness_lines
+from .place_and_route_detailed_route import DetailedRouteSettings, detailed_route_lines
 from .place_and_route_eco_edits import BufferEdit, EcoRequest, ResizeEdit
 from .place_and_route_layers import RouteLayerSettings
 from .place_and_route_pin_access import PinAccessSettings
-from .place_and_route_reports import detailed_route_lines
 
 #: Suffix of every artifact the repair writes, after ``<hdl_toplevel>``,
 #: so nothing it writes can be a stage artifact of the original run.
@@ -251,6 +251,7 @@ class EcoSession:
     routing_range: str
     route_layers: RouteLayerSettings
     route_pin_access: PinAccessSettings
+    route_detailed: DetailedRouteSettings
     wire_rc_lines: tuple[str, ...]
     filler_lines: tuple[str, ...]
     remove_cells_masters: tuple[str, ...]
@@ -390,6 +391,7 @@ def repair_script_lines(session: EcoSession) -> list[str]:
             0,
             0,
             pin_access=session.route_pin_access,
+            detailed=session.route_detailed,
         ),
         f'puts "{ROUTED_BEGIN}"',
         'puts "KLT_ECO_DESIGN_IS_ROUTED [design_is_routed]"',

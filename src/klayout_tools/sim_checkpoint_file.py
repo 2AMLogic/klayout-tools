@@ -102,12 +102,6 @@ class _Checkpoint:
     def fingerprint(self) -> str:
         return self._fingerprint
 
-    @property
-    def artifacts_dir(self) -> str:
-        """The directory the checkpoint lives in, which holds the run's other
-        retained state."""
-        return os.path.dirname(self._path)
-
     def __init__(self, path: str, fingerprint: str) -> None:
         self._path = path
         self._fingerprint = fingerprint
@@ -127,6 +121,10 @@ class _Checkpoint:
         #: re-opened each unit that ran and errored (issue #11689). Written with
         #: every flush so the bound outlives an interrupted retry.
         self.retried_units: dict[str, int] = {}
+        #: The fingerprint object that keyed this run, when its opener holds
+        #: one besides the digest (a ``RunFingerprint``, issue #11581): the
+        #: resume readers word their refusals with its worker-resolved entries.
+        self.keyed_by: Any = None
 
     def record(
         self, corner_id: str, report: dict[str, Any], engine_version: str | None
@@ -143,6 +141,11 @@ class _Checkpoint:
         is submitted)."""
         with self._lock:
             self._flush_locked()
+
+    @property
+    def directory(self) -> str:
+        """The artifacts directory this checkpoint is kept in."""
+        return os.path.dirname(self._path)
 
     def record_many(
         self,

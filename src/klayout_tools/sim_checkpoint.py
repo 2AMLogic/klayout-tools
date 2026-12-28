@@ -121,7 +121,7 @@ def _checkpoint_fingerprint(
     stimulus_lines: tuple[str, ...] = (),
     pdk_requirement: dict[str, Any] | None = None,
     ngspice_init: tuple[str, ...] = (),
-    netlist_closure: Sequence[dict[str, Any]] = (),
+    netlist_closure: Sequence[dict[str, Any]] | None = None,
     snapshot: BatchNetlist | None = None,
 ) -> str:
     """A SHA-256 fingerprint of everything that determines what a sweep's
@@ -139,11 +139,19 @@ def _checkpoint_fingerprint(
     changed since the checkpoint was written" -- the checkpoint is treated
     as if it did not exist, never silently reused against a since-modified
     matrix (see ``run_sim``'s docstring).
+
+    With a ``snapshot`` the top deck's digest is the snapshot's own, and the
+    include-closure key is ``netlist_closure`` when given -- a recorded key
+    a caller re-keys the run under (issue #11581) -- else the snapshot's
+    freshly keyed one.
     """
-    netlist_sha256, netlist_closure = (
-        (snapshot.sha256, snapshot.closure_key())
-        if snapshot is not None
-        else (sha256_file(netlist_path), netlist_closure)
+    netlist_sha256 = (
+        snapshot.sha256 if snapshot is not None else sha256_file(netlist_path)
+    )
+    netlist_closure = (
+        netlist_closure
+        if netlist_closure is not None
+        else (snapshot.closure_key() if snapshot is not None else [])
     )
     payload: dict[str, Any] = {
         "netlist_sha256": netlist_sha256,
@@ -293,20 +301,28 @@ def resume_fingerprint(
     shard map share the same captured source bytes. ``pdk_root`` is the
     local runner's PDK-root pin, which a ``local`` closure key expands
     ``$PDK_ROOT`` with (:func:`netlist_closure_key`). The result can also key
-    the same run with another PDK requirement (issue #10900)."""
+    the same run with another PDK requirement (issue #10900), and exposes
+    the closure key it was keyed with, so a recorded key's nonces can be
+    tried in its place (issue #11581)."""
     from . import sim_batch_shards
     from .sim_batch_shard_fingerprint import RunFingerprint
 
-    def keyed(requirement: dict[str, Any] | None) -> str:
-        keyed_inputs = {**inputs, "pdk_requirement": requirement}
+    def closure_key() -> list[dict[str, Any]]:
         if snapshot is not None:
-            return _checkpoint_fingerprint(**keyed_inputs, snapshot=snapshot)
-        closure = netlist_closure_key(
+            return snapshot.closure_key()
+        return netlist_closure_key(
             request, inputs["netlist_path"], local=local, pdk_root=pdk_root
         )
-        return _checkpoint_fingerprint(**keyed_inputs, netlist_closure=closure)
 
-    fingerprint = RunFingerprint(keyed, inputs["pdk_requirement"])
+    def keyed(
+        requirement: dict[str, Any] | None, closure: Sequence[dict[str, Any]] | None
+    ) -> str:
+        keyed_inputs = {**inputs, "pdk_requirement": requirement}
+        return _checkpoint_fingerprint(
+            **keyed_inputs, netlist_closure=closure, snapshot=snapshot
+        )
+
+    fingerprint = RunFingerprint(keyed, inputs["pdk_requirement"], closure_key)
     if snapshot is not None:
         # A batch member may need this identity even on its first, non-resume run.
         # The fingerprint leaves out request fields the worker still reads, so

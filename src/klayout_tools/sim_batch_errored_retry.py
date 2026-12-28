@@ -155,7 +155,7 @@ def reopen(
         return []
     from .sim_batch_complete import record_path  # deferred: it imports this module
 
-    artifacts_dir = checkpoint.artifacts_dir
+    artifacts_dir = checkpoint.directory
     record = record_path(artifacts_dir)
     _refuse_receipt_only(artifacts_dir, pre_completed, record)
     attempts = checkpoint.retried_units
