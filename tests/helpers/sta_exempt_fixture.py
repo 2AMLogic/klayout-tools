@@ -71,6 +71,15 @@ VARIANTS = {
         "",
         "  - conn ( PIN ff/Q ) ( ff DE ) + USE SIGNAL ;\n",
     ),
+    "input_name_collision": (
+        "  - bus[0] + NET conn + DIRECTION INPUT + USE SIGNAL ;\n"
+        r"  - bus\[0\] + NET unused + DIRECTION INPUT + USE SIGNAL ;"
+        "\n",
+        "",
+        "  - conn ( PIN bus[0] ) ( ff DE ) + USE SIGNAL ;\n"
+        r"  - unused ( PIN bus\[0\] ) + USE SIGNAL ;"
+        "\n",
+    ),
     "supply_named_signal": (
         "  - VDD + NET VDD + DIRECTION INPUT + USE SIGNAL ;\n",
         "",

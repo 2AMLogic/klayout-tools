@@ -132,6 +132,45 @@ def test_nothing_missing_is_complete_and_empty():
     }
 
 
+@pytest.mark.parametrize(
+    ("drivers", "floating", "loadless", "net_rows"),
+    [
+        ([r"a\[0\]/Q", "a[0]/Q"], ["a[0]/Q"], [], ["a[0]/Q 1 a_net"]),
+        (["a[0]/Q"], ["a[0]/Q", r"a\[0\]/Q"], [], []),
+        (["a[0]/Q"], ["a[0]/Q"], [r"a\[0\]/Q"], []),
+        (["a[0]/Q"], [], [], ["a[0]/Q 1 a_net", r"a\[0\]/Q 2 another_net"]),
+    ],
+)
+def test_ambiguous_driver_rows_keep_gating(drivers, floating, loadless, net_rows):
+    """A repeated or conflicting key cannot identify an exempt driver or net."""
+    block = _annotation(
+        "\n".join(
+            [
+                _net_check(1, 1, []),
+                _listed_stdout(
+                    drivers + ["unused"], [], floating, loadless + ["unused"]
+                ),
+                sta._DRIVER_NETS_BEGIN,
+                *[f"KLT_DRIVER_NET {row}" for row in net_rows],
+                sta._DRIVER_NETS_END,
+            ]
+        )
+    )
+
+    assert block["annotation_complete"] is False
+    assert block["unannotated_driver_count"] == len(drivers) + 1
+    assert block["floating_driver_count"] == 0
+    assert block["loadless_input_driver_sample"] == ["unused"]
+    assert block["loadless_input_driver_count"] == 1
+    assert block["unannotated_driver_sample"] == drivers
+    assert block["unannotated_driver_detail"] == [
+        {"pin": pin, "net_status": None, "net": None} for pin in drivers
+    ]
+    assert block["full_lists"]["unannotated_drivers"]["names"] == drivers
+    assert block["full_lists"]["unannotated_drivers"]["complete"] is True
+    assert f"{len(drivers)} driver(s)" in block["annotation_warning"]
+
+
 def test_loadless_input_ports_leave_the_full_driver_list_too():
     """Issue #11618: the opt-in full list has the same population as the
     sample -- gating drivers only -- so an exempt port never reads as a

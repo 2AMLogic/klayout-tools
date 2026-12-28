@@ -1932,21 +1932,19 @@ them". The three checks below answer the latter.
   The raw `unannotated_driver_count` still shows it. `null` under the same
   conditions as the floating pair.
 - `unannotated_driver_sample` — capped sample (at most 20) of the unannotated
-  drivers that gate: the ones that are neither floating nor loadless input
-  ports. `null` when pins cannot be listed.
+  drivers that gate, after applying the proven floating and loadless-input
+  exemptions. `null` when pins cannot be listed.
 - `unannotated_driver_detail` (issue #3668) — one `{pin, net_status, net}`
   entry per pin in `unannotated_driver_sample`. When OpenSTA counts one
   instance pin on the driver's net, `net_status` is `single_pin_net` and
   `net` names the net. With two or more instance pins, `net_status` is
   `net_with_other_pins` and `net` is `null`. Top-level ports and pins with
-  missing measurements have `null` for both fields. If a driving port and an
-  instance driver print with the same name, that name also has unknown
-  connectivity and stays in the gating count.
-  A `single_pin_net` driver still gates, because its
-  net may reach a timed port. The whole field is `null` when pins cannot be
-  listed. Pin names are matched
-  spelling-insensitively (escape backslashes ignored) between OpenSTA's
-  unannotated listing and the floating-pin query.
+  missing measurements have `null` for both fields. Pin names are matched
+  with escape backslashes ignored. If that spelling can refer to multiple
+  drivers, including two top-level ports, every listed row with that name
+  still gates and its connectivity is unknown.
+  A `single_pin_net` driver still gates, because its net may reach a timed
+  port. The whole field is `null` when pins cannot be listed.
   Measured on OpenROAD 26Q3 (issue #3668, reduced DEF): an output pin on no
   net and one on a single-pin net are both classified floating; the
   evidence query tolerates the NULL net OpenSTA returns for a no-net pin.
@@ -1987,15 +1985,15 @@ Each `spef_annotation` block (one per `corners[]` entry) then also carries:
   `design_nets_total` but not in `design_nets_annotated`. Exempt nets are in
   neither count, so they are never listed: this is the actual coverage
   shortfall, distinguished from exempt connectivity by `design_nets_exempt`.
-- `unannotated_drivers.names` — every unannotated driver that gates, i.e.
-  neither floating nor a loadless input port.
+- `unannotated_drivers.names` — every unannotated driver that gates, after
+  applying the proven floating and loadless-input exemptions.
 - Names are in engine order, so each `*_sample` field is the first 20 of its
   full list. No bound applies to the full lists.
-- `complete` is `true` only when the listing agrees with the engine's own
-  count (`design_nets_total - design_nets_annotated`, and
-  `unannotated_driver_count`). Check it before reading an empty list as
-  "nothing missing": when it is `false`, `names` is either a partial listing or
-  `null` (nothing could be listed, e.g. an OpenSTA build without
+- `complete` is `true` only when the listing accounts for the full population
+  (`design_nets_total - design_nets_annotated` for design nets, and
+  `unannotated_driver_count` minus proven exemptions for drivers). Check it
+  before reading an empty list as "nothing missing". When it is `false`,
+  `names` is either a partial listing or `null` (e.g. an OpenSTA build without
   `report_parasitic_annotation -report_unannotated`).
 - `floating_excluded` is `false` when the floating split is unknown
   (`floating_driver_count: null`); `loadless_input_excluded` is `false` when

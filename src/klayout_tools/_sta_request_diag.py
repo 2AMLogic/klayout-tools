@@ -254,27 +254,6 @@ def parse_spef_missing_nets(stdout: str) -> list[str]:
     return (_missing_net_names(stdout) or [])[:SPEF_MISSING_NETS_SAMPLE_LIMIT]
 
 
-def pin_key(pin: str) -> str:
-    """Spelling-insensitive pin key: ``report_parasitic_annotation`` may print
-    escaped bus brackets (``a\\[0\\]/Z``) where ``get_full_name`` does not."""
-    return pin.replace("\\", "")
-
-
-def timed_pins(
-    unannotated_pins: list[str] | None,
-    floating: list[str] | None,
-    loadless_inputs: list[str] | None = None,
-) -> list[str] | None:
-    """The unannotated drivers that are neither floating nor loadless input
-    ports, in engine order -- the ones that gate. ``None`` when the pin
-    listing is unavailable."""
-    if unannotated_pins is None:
-        return None
-    skip = {pin_key(p) for p in floating or []}
-    skip.update(pin_key(p) for p in loadless_inputs or [])
-    return [p for p in unannotated_pins if pin_key(p) not in skip]
-
-
 def validate_full_lists(request: dict[str, Any], *, has_spef: bool) -> bool:
     """The optional top-level ``request.spef_annotation_full_lists`` boolean
     (issue #11187), ``False`` when omitted or ``null``. ``true`` needs a
@@ -293,37 +272,32 @@ def full_annotation_lists(
     stdout: str,
     *,
     design_missing_count: int | None,
-    unannotated_count: int | None,
-    unannotated_pins: list[str] | None,
-    floating: list[str] | None,
-    loadless_inputs: list[str] | None = None,
+    gating_count: int | None,
+    gating_pins: list[str] | None,
+    floating_excluded: bool,
+    loadless_input_excluded: bool,
 ) -> dict[str, Any]:
     """The ``spef_annotation.full_lists`` block (issue #11187): every missing
     design net and every gating unannotated driver, uncapped.
 
-    A list is ``complete`` only when its length agrees with the count the
-    engine reported for it, so a short or unavailable listing never reads as
+    A list is ``complete`` only when its length agrees with the count for
+    that population, so a short or unavailable listing never reads as
     "nothing missing"; ``names`` is ``None`` when there is nothing trustworthy
     to show. ``floating_excluded`` / ``loadless_input_excluded`` are ``False``
     when that exempt split is unknown, in which case the driver names may
     include those exempt drivers."""
     missing = _missing_net_names(stdout) if design_missing_count is not None else None
-    drivers = timed_pins(unannotated_pins, floating, loadless_inputs)
-    drivers_complete = (
-        unannotated_pins is not None and len(unannotated_pins) == unannotated_count
-    )
-    if not drivers_complete and not drivers:
-        drivers = None
+    drivers_complete = gating_pins is not None and len(gating_pins) == gating_count
     return {
         "design_nets_missing": {
             "names": missing,
             "complete": missing is not None and len(missing) == design_missing_count,
         },
         "unannotated_drivers": {
-            "names": drivers,
+            "names": gating_pins if drivers_complete or gating_pins else None,
             "complete": drivers_complete,
-            "floating_excluded": floating is not None,
-            "loadless_input_excluded": loadless_inputs is not None,
+            "floating_excluded": floating_excluded,
+            "loadless_input_excluded": loadless_input_excluded,
         },
     }
 

@@ -16,9 +16,10 @@ is under the per-file size ratchet, issue #2766).
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 
-from ._sta_request_diag import extract_block, pin_key, timed_pins
+from ._sta_request_diag import extract_block
 
 #: Brackets the leaf output pins that sit on no net at all (issue #3662) --
 #: the "floating, untimed" drivers (CTS dummy-load cells' outputs) that
@@ -28,49 +29,77 @@ SPEF_FLOATING_DRIVERS_BEGIN = "===KLT_STA_FLOATING_DRIVERS_BEGIN==="
 SPEF_FLOATING_DRIVERS_END = "===KLT_STA_FLOATING_DRIVERS_END==="
 SPEF_FLOATING_DRIVER_PREFIX = "KLT_FLOATING_DRIVER"
 
-# OpenSTA's report identifies drivers by name. A literal port name can
-# equal an instance pin's full name (e.g. both can print as ff/Q). Index
-# ports that might drive and record collisions during the existing floating-pin
-# walk. Match the escape normalization used by pin_key() in the parser.
+# OpenSTA's report identifies drivers by name. Inventory every potential
+# driver before emitting evidence, since ports and instance pins can print
+# the same name (also within either group). Use the parser's normalization.
 SPEF_FLOATING_DRIVER_LINES = (
     f'puts "{SPEF_FLOATING_DRIVERS_BEGIN}"',
     "proc klt_driver_key {obj} {",
     r'  return [string map [list \\ ""] [get_full_name $obj]]',
     "}",
-    "set klt_driver_names_known [expr {![catch {",
-    "  set klt_port_keys {}",
-    "  set klt_driver_clashes {}",
+    "proc klt_unique_driver {drivers obj} {",
+    "  set key [klt_driver_key $obj]",
+    "  return [expr {[dict exists $drivers $key]"
+    " && [dict get $drivers $key] eq [list $obj]}]",
+    "}",
+    "set klt_drivers {}",
+    "set klt_output_pins {}",
+    "if {[catch {",
     "  foreach klt_port [get_ports -quiet *] {",
     "    if {![catch {get_property $klt_port direction} klt_dir]",
     '        && $klt_dir eq "output"} {continue}',
-    "    dict set klt_port_keys [klt_driver_key $klt_port] 1",
+    "    dict lappend klt_drivers [klt_driver_key $klt_port] $klt_port",
     "  }",
     "  foreach klt_pin [get_pins -hierarchical *] {",
     "    if {[catch {get_property $klt_pin direction} klt_dir]} {set klt_dir unknown}",
     '    if {$klt_dir eq "input"} {continue}',
-    "    set klt_key [klt_driver_key $klt_pin]",
-    "    if {[dict exists $klt_port_keys $klt_key]} {",
-    "      dict set klt_driver_clashes $klt_key 1",
-    "      continue",
-    "    }",
-    '    if {$klt_dir ne "output"} {continue}',
-    # An unavailable net lookup for one pin must not truncate the name inventory.
-    "    catch {",
-    "      set klt_nets [get_nets -quiet -of_objects $klt_pin]",
-    "      set klt_floating [expr {[llength $klt_nets] == 0}]",
-    "      if {!$klt_floating} {",
-    "        set klt_net [lindex $klt_nets 0]",
-    "        set klt_floating [expr {"
+    "    dict lappend klt_drivers [klt_driver_key $klt_pin] $klt_pin",
+    '    if {$klt_dir eq "output"} {lappend klt_output_pins $klt_pin}',
+    "  }",
+    "}]} {set klt_drivers {}}",
+    "foreach klt_pin $klt_output_pins {",
+    "  catch {",
+    "    if {![klt_unique_driver $klt_drivers $klt_pin]} {continue}",
+    "    set klt_nets [get_nets -quiet -of_objects $klt_pin]",
+    "    set klt_floating [expr {[llength $klt_nets] == 0}]",
+    "    if {!$klt_floating} {",
+    "      set klt_net [lindex $klt_nets 0]",
+    "      set klt_floating [expr {"
     "[llength [get_pins -quiet -of_objects $klt_net]] <= 1 "
     "&& [llength [get_ports -quiet -of_objects $klt_net]] == 0}]",
-    "      }",
-    "      if {$klt_floating} {",
-    f'        puts "{SPEF_FLOATING_DRIVER_PREFIX} [get_full_name $klt_pin]"',
+    "    }",
+    "    if {$klt_floating} {",
+    f'      puts "{SPEF_FLOATING_DRIVER_PREFIX} [get_full_name $klt_pin]"',
+    "    }",
+    "  }",
+    "}",
+    f'puts "{SPEF_FLOATING_DRIVERS_END}"',
+)
+
+#: Measured instance-pin counts on output drivers' nets (issue #3668).
+SPEF_DRIVER_NETS_BEGIN = "===KLT_STA_DRIVER_NETS_BEGIN==="
+SPEF_DRIVER_NETS_END = "===KLT_STA_DRIVER_NETS_END==="
+SPEF_DRIVER_NET_PREFIX = "KLT_DRIVER_NET"
+
+SPEF_DRIVER_NET_LINES = (
+    f'puts "{SPEF_DRIVER_NETS_BEGIN}"',
+    "foreach klt_pin $klt_output_pins {",
+    # OpenSTA can return a one-element list holding a NULL net. Catch failed
+    # lookups per pin so a failure leaves later drivers' evidence available.
+    "  catch {",
+    "    if {![klt_unique_driver $klt_drivers $klt_pin]} {continue}",
+    "    set klt_nets [get_nets -quiet -of_objects $klt_pin]",
+    "    if {[llength $klt_nets] == 1} {",
+    "      set klt_net [lindex $klt_nets 0]",
+    "      set klt_n [llength [get_pins -quiet -of_objects $klt_net]]",
+    "      if {$klt_n > 0} {",
+    f'        puts "{SPEF_DRIVER_NET_PREFIX} [get_full_name $klt_pin] $klt_n '
+    '[get_full_name $klt_net]"',
     "      }",
     "    }",
     "  }",
-    "}]}]",
-    f'puts "{SPEF_FLOATING_DRIVERS_END}"',
+    "}",
+    f'puts "{SPEF_DRIVER_NETS_END}"',
 )
 
 #: Brackets the loadless input ports (issue #11618). OpenSTA counts the port
@@ -95,8 +124,7 @@ SPEF_LOADLESS_INPUT_LINES = (
     "    if {[llength $klt_ports] == 1} {",
     "      set klt_port [lindex $klt_ports 0]",
     "      if {[sta::is_object $klt_port]",
-    "          && $klt_driver_names_known",
-    "          && ![dict exists $klt_driver_clashes [klt_driver_key $klt_port]]",
+    "          && [klt_unique_driver $klt_drivers $klt_port]",
     '          && [get_property $klt_port direction] eq "input"',
     "          && [llength [get_pins -quiet -of_objects $klt_net]] == 0",
     "          && [[sta::sta_to_db_net $klt_net] getITermCount] == 0} {",
@@ -113,7 +141,9 @@ SPEF_LOADLESS_INPUT_LINES = (
 DRIVER_SAMPLE_LIMIT = 20
 
 
-def _prefixed_block_lines(stdout: str, begin: str, end: str, prefix: str):
+def _prefixed_block_lines(
+    stdout: str, begin: str, end: str, prefix: str
+) -> list[str] | None:
     """The text after ``prefix`` on every line of the ``begin``/``end`` block,
     or ``None`` when the block is absent (an older script / a run that never
     reached it)."""
@@ -152,25 +182,19 @@ def parse_loadless_inputs(stdout: str) -> list[str] | None:
     )
 
 
-def timed_sample(
-    unannotated_pins: list[str] | None,
-    floating: list[str] | None,
-    loadless_inputs: list[str] | None = None,
-) -> list[str] | None:
-    """Capped sample of the unannotated drivers that gate -- the ones that
-    are neither floating nor loadless input ports. ``None`` when the pin
-    listing is unavailable."""
-    pins = timed_pins(unannotated_pins, floating, loadless_inputs)
-    return None if pins is None else pins[:DRIVER_SAMPLE_LIMIT]
+def pin_key(pin: str) -> str:
+    """Match engine spellings that differ only in backslash escaping."""
+    return pin.replace("\\", "")
 
 
 def driver_detail(
-    sample: list[str] | None, driver_nets: dict[str, tuple[int, str]]
+    stdout: str, sample: list[str] | None, gating_pins: list[str] | None
 ) -> list[dict[str, Any]] | None:
     """Describe a sampled driver's net only when its instance-pin count was
-    observed. An unmeasured pin can be a port or a failed output-pin lookup."""
+    observed and the name maps to a single driver."""
     if sample is None:
         return None
+    driver_nets = _parse_driver_nets(stdout, sample, gating_pins or [])
     detail: list[dict[str, Any]] = []
     for pin in sample:
         count, name = driver_nets.get(pin_key(pin), (0, None))
@@ -185,48 +209,62 @@ def driver_detail(
     return detail
 
 
-def exempt_driver_splits(
+def _parse_driver_nets(
+    stdout: str, sample: list[str], gating_pins: list[str]
+) -> dict[str, tuple[int, str]]:
+    if not sample:
+        return {}
+    listed_counts = Counter(map(pin_key, gating_pins))
+    wanted = {key for key in map(pin_key, sample) if listed_counts[key] == 1}
+    rows: dict[str, tuple[int, str]] = {}
+    for line in (
+        _prefixed_block_lines(
+            stdout, SPEF_DRIVER_NETS_BEGIN, SPEF_DRIVER_NETS_END, SPEF_DRIVER_NET_PREFIX
+        )
+        or ()
+    ):
+        parts = line.split(" ", 2)
+        key = pin_key(parts[0])
+        if len(parts) == 3 and key in wanted and parts[1].isdigit():
+            if key in rows:
+                del rows[key]
+                wanted.remove(key)
+            else:
+                rows[key] = (int(parts[1]), parts[2])
+    return rows
+
+
+def classify_unannotated_drivers(
     stdout: str,
     unannotated_drivers: int | None,
     unannotated_pins: list[str] | None,
-) -> tuple[list[str] | None, list[str] | None, int | None]:
-    """``(floating_unannotated, loadless_unannotated, gating)`` over OpenSTA's
-    unannotated-driver listing.
+) -> tuple[list[str] | None, list[str] | None, list[str] | None, int | None]:
+    """Return floating, loadless, and gating rows in report order, plus the
+    gating count. Exempt only a unique row with unique connectivity evidence.
+    A short or missing listing leaves the raw count gating, and a missing
+    evidence block disables just its own exemption."""
+    if unannotated_pins is None or len(unannotated_pins) != unannotated_drivers:
+        return (None, None, unannotated_pins, unannotated_drivers)
 
-    Issue #3662: a driver pin on no net can never carry parasitics and is on
-    no timed path, so it is split out of the gating count. Issue #11618: a
-    loadless input port is split out the same way -- the port is its net's
-    only driver and the net has no load to annotate. Each split rests on its
-    own evidence block plus a trustworthy pin listing (one that accounts for
-    every reported driver); a missing block disables only that exemption, and
-    without a trustworthy listing the raw count keeps gating, as before. The
-    raw count is never rewritten -- only the gating value excludes them."""
-    if unannotated_drivers is None or unannotated_pins is None:
-        return (None, None, unannotated_drivers)
-    if len(unannotated_pins) != unannotated_drivers:
-        return (None, None, unannotated_drivers)
-    floating_unannotated = _listed_exempt(
-        unannotated_pins, parse_floating_drivers(stdout)
-    )
-    loadless_unannotated = _listed_exempt(
-        unannotated_pins, parse_loadless_inputs(stdout)
-    )
-    exempt_keys = {pin_key(p) for p in floating_unannotated or []}
-    exempt_keys.update(pin_key(p) for p in loadless_unannotated or [])
+    floating = parse_floating_drivers(stdout)
+    loadless = parse_loadless_inputs(stdout)
+    floating_counts = Counter(map(pin_key, floating or ()))
+    loadless_counts = Counter(map(pin_key, loadless or ()))
+    listed_counts = Counter(map(pin_key, unannotated_pins))
+    floating_pins: list[str] = []
+    loadless_pins: list[str] = []
+    gating_pins: list[str] = []
+    for pin in unannotated_pins:
+        key = pin_key(pin)
+        if listed_counts[key] != 1 or floating_counts[key] + loadless_counts[key] != 1:
+            gating_pins.append(pin)
+        elif floating_counts[key]:
+            floating_pins.append(pin)
+        else:
+            loadless_pins.append(pin)
     return (
-        floating_unannotated,
-        loadless_unannotated,
-        unannotated_drivers - len(exempt_keys),
+        floating_pins if floating is not None else None,
+        loadless_pins if loadless is not None else None,
+        gating_pins,
+        len(gating_pins),
     )
-
-
-def _listed_exempt(
-    unannotated_pins: list[str] | None, exempt: list[str] | None
-) -> list[str] | None:
-    """The unannotated drivers that fall in ``exempt`` (a floating-pin or
-    loadless-input listing), in engine order; ``None`` when either listing is
-    unknown, which leaves that exemption out of the gating split."""
-    if unannotated_pins is None or exempt is None:
-        return None
-    exempt_keys = {pin_key(p) for p in exempt}
-    return [p for p in unannotated_pins if pin_key(p) in exempt_keys]

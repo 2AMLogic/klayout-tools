@@ -1096,7 +1096,7 @@ def test_parse_floating_drivers_absent_block_is_none():
     assert post_route_sta._parse_floating_drivers(stdout) == ["clkload1/Z"]
 
 
-def _annotation_from(stdout_tail):
+def _annotation_from(stdout_tail, *, full_lists=False):
     completed = post_route_sta.OpenRoadResult(
         returncode=0,
         stdout="\n".join(
@@ -1105,19 +1105,16 @@ def _annotation_from(stdout_tail):
                 "1 1",
                 "1 1",
                 post_route_sta._SPEF_NET_CHECK_END,
-                post_route_sta._DELAY_PRE_BEGIN,
-                _UNANNOTATED_PATH,
-                post_route_sta._DELAY_PRE_END,
-                post_route_sta._DELAY_POST_BEGIN,
-                _ANNOTATED_PATH,
-                post_route_sta._DELAY_POST_END,
+                _delay_blocks(_UNANNOTATED_PATH, _ANNOTATED_PATH),
                 stdout_tail,
             ]
         ),
         stderr="",
         engine_log=None,
     )
-    return post_route_sta._spef_annotation_block(completed, ["n"])
+    return post_route_sta._spef_annotation_block(
+        completed, ["n"], full_lists=full_lists
+    )
 
 
 def test_floating_no_net_drivers_do_not_gate_annotation_complete():
