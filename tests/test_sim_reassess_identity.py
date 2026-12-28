@@ -168,6 +168,7 @@ def test_request_identity_ignores_only_policy_grid_and_cli_gate():
         **base,
         "corners": {"temperature_c": [1]},
         "exclude": [{}],
+        "backend": "local-parallel",
         "options": {"require_pdk_match": True},
         "measurements": [{"name": "m", "spice": "x", "on_unreached": "null"}],
     }

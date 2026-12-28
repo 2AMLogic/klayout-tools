@@ -382,7 +382,7 @@ the message. No `schema_version` bump. See [`docs/cli/sim.md`](cli/sim.md)'s
 
 Corner reports also gain an additive `environment.request_identity` (issue
 #11395): `"sha256:<hex>"` of the request as loaded, leaving out `corners`,
-`exclude`, `options.require_pdk_match` and each
+`exclude`, `backend`, `remote`, `batch`, `options.require_pdk_match` and each
 `measurements[].on_unreached`. [`klt sim-reassess`](cli/sim-reassess.md)
 refuses a request with another identity. No `schema_version` bump.
 

@@ -43,13 +43,17 @@ def check_expected_netlist_identity(
         )
 
 
+#: Request keys that say which corners run and where, not what is measured.
+_NOT_A_DEFINITION = frozenset({"corners", "exclude", "backend", "remote", "batch"})
+
+
 def request_identity(request: dict[str, Any]) -> str:
     """``"sha256:<hex>"`` of the loaded request, before any defaults are
     resolved into it. Left out: ``measurements[].on_unreached`` (the policy a
     reassessment changes), the corner grid (checked against ``corners[]``, and
-    split between merged shards) and ``options.require_pdk_match`` (a CLI flag
-    writes it)."""
-    normal = {k: v for k, v in request.items() if k not in {"corners", "exclude"}}
+    split between merged shards), where it ran (``backend``, ``remote``,
+    ``batch``) and ``options.require_pdk_match`` (a CLI flag writes it)."""
+    normal = {k: v for k, v in request.items() if k not in _NOT_A_DEFINITION}
     options = dict(normal.pop("options", None) or {})
     options.pop("require_pdk_match", None)
     if options:
