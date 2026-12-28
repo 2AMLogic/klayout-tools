@@ -24,6 +24,7 @@ from .sim_batch_job_lookup import JOB_UNKNOWN_CODES
 from .sim_batch_launch_fields import set_shared_selection
 from .sim_batch_launch_seen import (
     _AT_WORK_STATES,
+    JobStillAtWork,
     _probe_state,
     publish_shard_map,
 )
@@ -218,10 +219,10 @@ def _collect_resume_entry(
             # Check what the job is doing now, including after a failed lookup.
             state = _probe_state(config, job_id)
             observe_resume_state(entry, state, probed, publish_map)
-        if exc.code == sim_batch.BATCH_UNKNOWN_JOB_CODE and (
-            state not in _AT_WORK_STATES
-            or (state == "interrupted" and expired_interruption(config, entry))
-        ):
+        expired = state == "interrupted" and expired_interruption(config, entry)
+        # A job the fleet still lists is not gone, whatever its status says.
+        at_work = state in _AT_WORK_STATES or isinstance(exc, JobStillAtWork)
+        if exc.code == sim_batch.BATCH_UNKNOWN_JOB_CODE and (expired or not at_work):
             replacement_jobs.add(job_id)
         elif (
             exc.code in JOB_UNKNOWN_CODES

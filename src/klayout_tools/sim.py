@@ -207,6 +207,7 @@ from .sim_alter_scan import (
 )
 from .sim_alter_scan import resolve_netlist_include as resolve_netlist_include
 from .sim_attach import apply_attach as _apply_attach
+from .sim_attach import select_decks as _select_attach_decks
 from .sim_batch import (
     _run_batch,
     _run_batch_fleet,
@@ -1304,6 +1305,7 @@ def run_sim(
     require_pdk_match: bool | None = None,
     submit_only: bool = False,
     attach_job_id: str | None = None,
+    attach_decks: list[str] | None = None,
     capacity_wait_s: float | None = None,
     capacity_retries: int | None = None,
     command_approvals: str | None = None,
@@ -1390,8 +1392,8 @@ def run_sim(
     - ``submit_only`` (``--submit-only``) / ``attach_job_id`` (``--attach``) apply
       only to ``batch``. Submit-only returns ``status: "submitted"`` without
       polling or collecting. Pass the receipt's ``job_id`` to ``attach_job_id``,
-      or its ``manifest_path`` for sharded corners or split decks (#9978);
-      the latter returns per-shard job IDs and attaches a combined report.
+      or its ``manifest_path`` to collect a sharded report. Use ``attach_decks``
+      to name the submitted decks when a single job ran a subset.
       For a single deck job, ``job_ceiling`` assesses the serial worst case
       of the decks' ``timeout_s`` or stated ``batch.job_timeout_s``, the same
       bound as ``environment.remote.job_ceiling`` in a blocking report.
@@ -1429,25 +1431,19 @@ def run_sim(
     ones that error. The CLI derives its exit codes from the aggregate
     ``status`` (the guide's "Exit codes").
 
-    **Output-directory ownership (issue #2770).** Corner runs lock
-    ``artifacts_dir`` when keeping artifacts, resuming, plotting or using
-    an off-host backend. They also lock ``plot_dir`` when set. Dry runs
-    take no lock. Command-list runs lock their outdir. Deck-list runs lock
-    theirs except for dry runs. A competing run that uses
-    :func:`klayout_tools.output_lock.hold_output_dir` raises
-    :class:`~klayout_tools.output_lock.OutputDirLockedError`; new work refused
-    on the default ``artifacts_dir``, which every request in its directory
-    shares, is offered a distinct ``-o`` as the remedy (issue #11323,
-    :mod:`~klayout_tools.sim_outdir`). A nested run
-    inherits its ancestor's lock. The internal ``_ownership`` exit stack
-    releases locks acquired by this run when it ends.
-    See the guide's "Output-directory ownership".
+    The internal ``_ownership`` stack releases this run's output locks on exit.
+    A nested run inherits its ancestor's lock. Competing runs raise
+    :class:`~klayout_tools.output_lock.OutputDirLockedError`; new work on the
+    default root is offered a distinct ``-o`` (#11323). See the guide's
+    "Output-directory ownership" for which requests lock their outputs.
     """
     assert _ownership is not None  # supplied by `owns_run`
     check_submit_token(submit_token, submit_only=submit_only, dry_run=dry_run)
     request = sim_batch_pdk.apply_request_gate(
         load_request(request_path), require_pdk_match
     )
+    if attach_decks is not None:
+        request = _select_attach_decks(request, attach_job_id, attach_decks)
     # Deck dispatch resolves its output root separately so it also has the
     # original -o spelling the CLI uses for the implicit attach report.
     absolute_artifacts_dir = (
@@ -1676,7 +1672,9 @@ def _dispatch_deck_request(
             "list across its own worker pool (options.max_workers)"
         )
     if resume is None:
-        resume = bool((request.get("options") or {}).get("resume", False))
+        resume = attach_job_id is None and bool(
+            sim_errors.request_options(request).get("resume")
+        )
     sim_decks_resume.refuse(request, resume, resolved_backend)
     _refuse_corner_only_deck_flags(
         budget_s, plot_dir, fail_fast_probe, fail_on_diagnostic
