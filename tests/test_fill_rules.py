@@ -1,6 +1,8 @@
 """``klt fill --rules``: each layer's fill layer, spacing, keep-out layers,
-rectangle and alignment grid, and the report (issue #10983). The process
-is invented (``tests/helpers/fill_rules_fixture.py``).
+rectangle and alignment grid, and the report (issue #10983). Keep-out
+distances and neighbouring-layer spacings are in
+``test_fill_rules_spacing.py``. The process is invented
+(``tests/helpers/fill_rules_fixture.py``).
 """
 
 from __future__ import annotations
@@ -80,6 +82,8 @@ def test_keep_out_layers_apply_to_their_own_layer(tmp_path):
     assert (fin - region(0, 0, 40, 20)).count() > 0
     assert not (gate & region(0, 0, 40, 20)).is_empty()
     assert [e["exclude_layers"] for e in report["layers"]] == [["90/5"], []]
+    assert [e["exclude_spacing_um"] for e in report["layers"]] == [{"90/5": 0.0}, {}]
+    assert [e["spacing_to"] for e in report["layers"]] == [{}, {}]
 
 
 def test_layers_narrows_the_rules_to_a_subset(tmp_path):

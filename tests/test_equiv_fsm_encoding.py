@@ -35,7 +35,7 @@ import pytest
 from klayout_tools import equiv_fsm_reset, equiv_seq_stage1, equiv_sequential
 from klayout_tools._provenance import combined_content_hash, content_hash_bytes
 from klayout_tools.equiv import EquivError
-from klayout_tools.equiv_aux import _equiv_aux_hash
+from klayout_tools.equiv_aux import ProofInputs, _equiv_aux_hash
 from klayout_tools.equiv_fsm_encoding import (
     load_fsm_encoding,
     parse_fsm_encoding,
@@ -302,8 +302,10 @@ def test_cut_point_refinement_never_drops_a_mapped_register(tmp_path):
 
 
 def _context(tmp_path: Path, **extra) -> equiv_seq_stage1._SequentialReportContext:
-    side = _side([str(tmp_path / "g.v")])
+    side = _side([_write(tmp_path / "g.v", _COUNTER_RTL)])
+    encoding = extra.get("fsm_encoding")
     return equiv_seq_stage1._SequentialReportContext(
+        inputs=ProofInputs.capture(side, side, encoding.digest if encoding else None),
         engine="yosys-sequential",
         engine_version=None,
         yosys_binary=None,

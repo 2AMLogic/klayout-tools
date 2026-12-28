@@ -19,12 +19,11 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import subprocess
 
-import klayout.db as kdb
 import pytest
 
 from helpers.extract_inverter_fixtures import _make_sg13cmos5l_inverter_layout
+from helpers.merged_runset_fake import install_fake_runset
 from klayout_tools.pex_merged_leg import merged_runset_extract
 from klayout_tools.pex_net_correspondence import (
     correspondence,
@@ -32,97 +31,30 @@ from klayout_tools.pex_net_correspondence import (
 )
 from klayout_tools.pex_runset import PexExtractOptions, PexRunset
 
-#: The fixture's own layers (see ``_make_sg13cmos5l_inverter_layout``):
-#: activ 1/0, gatpoly 5/0, cont 6/0, metal1 8/0, nwell 31/0, labels 8/2.
-ACTIV, GATPOLY, CONT, METAL1 = (1, 0), (5, 0), (6, 0), (8, 0)
-
 
 def _write_fixture(path: str) -> None:
     _make_sg13cmos5l_inverter_layout().write(path)
 
 
-def _write_lvsdb(
-    gds: str,
-    schem: str,
-    out: str,
-    *,
-    isolate_metals: bool = False,
-    bridge_terminals: bool = False,
-    net_labels: dict | None = None,
-) -> None:
-    """Stand in for the PDK runset on the cmos5l inverter fixture.
-
-    ``isolate_metals`` drops every metal1 join (cont no longer bridges
-    activ to metal1), so each electrical net the curated deck sees becomes
-    two runset clusters -- a **merge** disagreement per labelled net.
-    ``bridge_terminals`` additionally connects diffusion to the gate
-    (something no engine should do), so one runset cluster spans several
-    curated nets -- a **split** disagreement.
-    """
-    ly = kdb.Layout()
-    ly.read(gds)
-    l2n = kdb.LayoutVsSchematic(kdb.RecursiveShapeIterator(ly, ly.top_cell(), []))
-    activ = l2n.make_layer(ly.layer(*ACTIV), "activ")
-    poly = l2n.make_layer(ly.layer(*GATPOLY), "gatpoly")
-    cont = l2n.make_layer(ly.layer(*CONT), "cont")
-    metal1 = l2n.make_layer(ly.layer(*METAL1), "metal1")
-    gate, sd = activ & poly, activ - poly
-    l2n.extract_devices(
-        kdb.DeviceExtractorMOS4Transistor("NMOS"),
-        {"SD": sd, "G": gate, "tG": poly, "W": poly},
-    )
-    for region in (sd, poly, gate, cont, metal1):
-        l2n.connect(region)
-    if bridge_terminals:
-        l2n.connect(sd, gate)
-    if not isolate_metals:
-        l2n.connect(metal1, cont)
-        l2n.connect(cont, sd)
-    l2n.extract_netlist()
-    for net in l2n.netlist().top_circuit().each_net():
-        if net_labels and net.expanded_name() in net_labels:
-            net.name = net_labels[net.expanded_name()]
-    l2n.netlist().make_top_level_pins()
-    ref = kdb.Netlist()
-    ref.read(schem, kdb.NetlistSpiceReader())
-    l2n.reference = ref
-    l2n.compare(kdb.NetlistComparer())
-    l2n.write(out)
-
-
 @pytest.fixture
 def fake_klayout(monkeypatch, tmp_path):
-    """Replace the runset subprocess; ``state`` controls the fake database."""
+    """Replace the runset subprocess; ``state`` controls the fake database
+    (``isolate_metals``, ``bridge_terminals``, ``net_labels``, and
+    ``join_poly``, which no test here sets: the stand-in leaves the gate
+    metal apart from the poly, so every terminal join refuses its devices)."""
     state: dict = {"isolate_metals": False, "bridge_terminals": False}
-    fake_bin = tmp_path / "klayout"
-    fake_bin.write_text("#!/bin/sh\n")
-    fake_bin.chmod(0o755)
-    monkeypatch.setenv("KLT_KLAYOUT_BINARY", str(fake_bin))
-    real_run = subprocess.run
-
-    def fake_run(cmd, *a, **kw):
-        if cmd[0] != str(fake_bin):
-            return real_run(cmd, *a, **kw)
-        if cmd[1:] == ["-v"]:
-            return subprocess.CompletedProcess(cmd, 0, "KLayout 0.30.12\n", "")
-        args = dict(c.split("=", 1) for c in cmd if "=" in c and c != "-rd")
-        _write_lvsdb(
-            args["input"],
-            args["schematic"],
-            args["report"],
-            isolate_metals=state["isolate_metals"],
-            bridge_terminals=state["bridge_terminals"],
-            net_labels=state.get("net_labels"),
-        )
-        return subprocess.CompletedProcess(cmd, 0, "", "")
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    install_fake_runset(monkeypatch, tmp_path, state)
     return state
 
 
-def _merged(tmp_path, fake_klayout, *, pins=None, rename=False):
+def _merged(tmp_path, fake_klayout, *, pins=None, rename=False, layout=None):
+    """The whole merged route over the inverter fixture, or over ``layout``
+    (a builder returning a ``kdb.Layout``) when one is given."""
     gds = tmp_path / "inv.gds"
-    _write_fixture(str(gds))
+    if layout is None:
+        _write_fixture(str(gds))
+    else:
+        layout().write(str(gds))
     deck_file = tmp_path / "pdk.lvs"
     deck_file.write_text("# runset\n")
     return merged_runset_extract(

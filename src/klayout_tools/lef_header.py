@@ -77,6 +77,14 @@ _DIRECTION_RE = Statement(r"DIRECTION\s+(\S+)\s*;")
 _SCALAR = r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)"
 _WIDTH_RE = Statement(rf"WIDTH\s+{_SCALAR}\s*;")
 _SPACING_RE = Statement(rf"SPACING\s+{_SCALAR}\s*;")
+#: The first row of a ``SPACINGTABLE PARALLELRUNLENGTH`` table, its width and
+#: first spacing captured: with no plain ``SPACING``, a zero width makes that
+#: spacing the layer's (issue #10970) -- sky130's and IHP sg13g2's routing
+#: layers state their rule only here.
+_SPACINGTABLE_ROW_RE = Statement(
+    rf"SPACINGTABLE\s+PARALLELRUNLENGTH\s+{_SCALAR}(?:\s+{_SCALAR})*"
+    rf"\s+WIDTH\s+(?P<width>{_SCALAR})\s+(?P<spacing>{_SCALAR})"
+)
 # PITCH/OFFSET take either one value (x == y) or two (x, then y) -- LEF 5.7
 # section 5.4 ("Routing Layer Rules").
 _PITCH_RE = Statement(r"PITCH\s+([0-9.eE+-]+)(?:\s+([0-9.eE+-]+))?\s*;")
@@ -178,10 +186,25 @@ def _parse_site(name: str, body: str) -> dict[str, Any]:
     }
 
 
+def _spacing_um(rules: str) -> float | None:
+    """The layer's spacing: the plain ``SPACING <v> ;`` statement first, else
+    the first spacing of the zero-width row of a ``SPACINGTABLE
+    PARALLELRUNLENGTH`` table (issue #10970). ``None`` when the block
+    declares neither: a ``RANGE``/``ADJACENTCUTS``/``BY`` form, an
+    ``INFLUENCE`` or ``TWOWIDTHS`` table, or a table whose first row has a
+    nonzero width, is not read."""
+    match = _SPACING_RE.search(rules)
+    if match:
+        return float(match.group(1))
+    match = _SPACINGTABLE_ROW_RE.search(rules)
+    if match and float(match["width"]) == 0:
+        return float(match["spacing"])
+    return None
+
+
 def _parse_layer(name: str, body: str) -> dict[str, Any]:
     scalar_rules = _CURRENT_DENSITY_TABLE_RE.sub("", body)
     width_match = _WIDTH_RE.search(scalar_rules)
-    spacing_match = _SPACING_RE.search(scalar_rules)
     pitch_match = _PITCH_RE.search(body)
     offset_match = _OFFSET_RE.search(body)
     thickness_match = _THICKNESS_RE.search(body)
@@ -208,7 +231,7 @@ def _parse_layer(name: str, body: str) -> dict[str, Any]:
         "type": _keyword(_TYPE_RE.search(body)),
         "direction": _keyword(_DIRECTION_RE.search(body)),
         "width_um": _float(width_match.group(1)) if width_match else None,
-        "spacing_um": _float(spacing_match.group(1)) if spacing_match else None,
+        "spacing_um": _spacing_um(scalar_rules),
         "pitch_x_um": pitch_x,
         "pitch_y_um": pitch_y,
         "offset_x_um": offset_x,

@@ -35,6 +35,7 @@ from typing import Any, Literal
 
 from ._jsonnum import is_int
 from ._sta_path_selectors import (
+    NO_TIMED_PATH,
     SelectionField,
     is_qualified,
     resolution_lines,
@@ -125,33 +126,31 @@ def validate_multicycle_paths(
 # --------------------------------------------------------------------------- #
 
 
-# Inside the selector-resolution catch, before any physical floorplan work.
-# One path on either side suffices; P&R never enumerates endpoint slacks.
-_CHECK_CONNECTED = (
-    "        set klt_args [list -from $klt_mcp_from($klt_i) -to $klt_mcp_to($klt_i)]",
-    '        if {$klt_thr ne ""} { lappend klt_args -through $klt_mcp_thr($klt_i) }',
-    "        foreach klt_side {max min} {",
-    "            set klt_paths [find_timing_paths {*}$klt_args -path_delay $klt_side "
-    "-group_path_count 1 -endpoint_path_count 1]",
-    "            if {[llength $klt_paths]} { break }",
-    "        }",
-    "        if {![llength $klt_paths]} {",
-    '            error "no timed path connects the selection"',
-    "        }",
-)
-
-
-def _connected_check(qualified: bool) -> tuple[str, ...]:
-    """``_CHECK_CONNECTED`` for one form: the qualified loop names each
-    entry's own edge-qualified options, so P&R's connectivity probe covers
-    the same paths the applied exception does."""
-    if not qualified:
-        return _CHECK_CONNECTED
+def connected_check(tcl: str, qualified: bool) -> tuple[str, ...]:
+    """:func:`~klayout_tools._sta_path_selectors.resolution_lines`'
+    ``connected_check`` for one exception field
+    (``tcl`` is its ``SelectionField.tcl`` prefix): run per entry once its
+    selectors resolved, it asks the engine for one timed path end over the
+    entry's own selection, either side, and rejects the entry
+    (:data:`~klayout_tools._sta_path_selectors.NO_TIMED_PATH`) when there is
+    none -- before any physical floorplan work in P&R, before the cut for
+    ``false_paths``. The qualified loop names each entry's own edge-qualified
+    options, so the probe covers the same paths the applied exception does."""
+    from_flag, to_flag = ("$klt_fopt", "$klt_topt") if qualified else ("-from", "-to")
     return (
-        _CHECK_CONNECTED[0]
-        .replace("-from ", "$klt_fopt ")
-        .replace("-to ", "$klt_topt "),
-        *_CHECK_CONNECTED[1:],
+        f"        set klt_args [list {from_flag} ${tcl}_from($klt_i) "
+        f"{to_flag} ${tcl}_to($klt_i)]",
+        '        if {$klt_thr ne ""} { '
+        f"lappend klt_args -through ${tcl}_thr($klt_i) }}",
+        "        foreach klt_side {max min} {",
+        "            set klt_paths [find_timing_paths {*}$klt_args "
+        "-path_delay $klt_side "
+        "-group_path_count 1 -endpoint_path_count 1]",
+        "            if {[llength $klt_paths]} { break }",
+        "        }",
+        "        if {![llength $klt_paths]} {",
+        f'            error "{NO_TIMED_PATH}"',
+        "        }",
     )
 
 
@@ -186,7 +185,9 @@ def multicycle_lines(
         entries,
         MULTICYCLE_FIELD,
         connected_check=(
-            _connected_check(is_qualified(entries)) if mode == "validate" else ()
+            connected_check(MULTICYCLE_FIELD.tcl, is_qualified(entries))
+            if mode == "validate"
+            else ()
         ),
     )
     for entry in entries:
