@@ -469,7 +469,7 @@ class DeclaredPortCollector(ResistanceGraphCollector):
             self._l2n,
             net,
             self._sd_layers,
-            self._diffusion_contacts(contacts, sub_metals),
+            self._diffusion_contacts(net, contacts, sub_metals),
             dbu,
             ports,
             self._terminal_owners,

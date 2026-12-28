@@ -96,6 +96,10 @@ from .extract_parasitic_body import (
     star_hub_only_indices as star_hub_only_indices,
 )
 from .extract_parasitics_coupling import compute_coupling
+from .extract_parasitics_coupling_report import (
+    coupled_by_net,
+    coupling_reference_rows,
+)
 from .extract_parasitics_cross import add_cross_layer_coupling
 from .extract_parasitics_drawn import _role_drawn_regions
 from .extract_parasitics_emit import (
@@ -627,9 +631,7 @@ def _measure_ground_roles(
             parasitics_top_cell_only,
         )
         if gate_rows:  # gate edge / contact geometry, issue #11529
-            measure_coupling_regions(
-                l2n, net, deck, layer_index, parasitics_deck, state
-            )
+            measure_coupling_regions(l2n, net, layer_index, parasitics_deck, state)
         state.base_c_ff[net] = c_ff
         state.base_r_ohm[net] = r_ohm
         top_c_ff, top_r_ohm = _measure_metal_roles(
@@ -960,7 +962,7 @@ def _compute_parasitics(
         else []
     )
     for net in references:
-        measure_coupling_regions(l2n, net, deck, layer_index, parasitics_deck, state)
+        measure_coupling_regions(l2n, net, layer_index, parasitics_deck, state)
     coupled_pairs = add_cross_layer_coupling(
         coupled_pairs,
         state.metal_regions,
@@ -1495,7 +1497,7 @@ def _inject_parasitics(
         emit_selected_resistance,
         emit_resistance_network,
     )
-    acc = _InjectionTotals(coupled_by_net=_build_coupled_by_net(coupled_pairs))
+    acc = _InjectionTotals(coupled_by_net=coupled_by_net(coupled_pairs))
     instance_name_counts: dict[str, int] = {}
     for entry in parasitic_nets:
         net = nets_by_id.get(entry["net_id"])
@@ -1509,9 +1511,10 @@ def _inject_parasitics(
             *_emit_single_net_parasitics(ctx, entry, net, instance_name, options),
         )
 
-    # One two-terminal `C` card per coupled net pair, between the two nets'
-    # **hub** nodes -- built only after every entry above has established its
-    # hub, since a pair can name either side in either order (issue #760).
+    # Report the reference hubs before coupling emission adds them to the map.
+    acc.report_nets.extend(
+        coupling_reference_rows(ctx, acc.hub_by_net, nets_by_id, acc.coupled_by_net)
+    )
     total_cc_ff, cc_count = emit_coupling_capacitors(
         ctx,
         () if variants is not None and variants.drop_c_coupling else coupled_pairs,
@@ -1591,47 +1594,6 @@ class _InjectionTotals:
     c_count: int = 0
     l_count: int = 0
     total_l_nh: float = 0.0
-
-
-def _build_coupled_by_net(
-    coupled_pairs: list[dict[str, Any]],
-) -> dict[int, list[dict[str, Any]]]:
-    """The per-net ``coupled[]`` view of ``coupled_pairs`` (issue #760). Each
-    pair is listed under both of its nets, keyed by ``net_id`` so that two
-    nets sharing a label each list only their own pairs (issue #9516), and
-    each net's counterparts are sorted by ``(name, net_id)``. Names stay in
-    the unescaped identity spelling (issue #1162) and are escaped only when
-    the report entry is built. A pair the cross-layer pass fed (issue #11237)
-    also carries its ``cross_layer_pairs``; no other entry does."""
-    coupled_by_net: dict[int, list[dict[str, Any]]] = {}
-    for pair in coupled_pairs:
-        for this_id, other_id, other_name in (
-            (pair["net_a_id"], pair["net_b_id"], pair["net_b"]),
-            (pair["net_b_id"], pair["net_a_id"], pair["net_a"]),
-        ):
-            coupled_by_net.setdefault(this_id, []).append(
-                {
-                    "net": other_name,
-                    # Additive field (issue #9516): the counterpart's own
-                    # `net_id`, which tells same-labelled islands apart.
-                    "net_id": other_id,
-                    "capacitance_ff": pair["capacitance_ff"],
-                    "levels": pair["levels"],
-                    # Additive field (issue #976): same-layer levels that
-                    # contributed lateral coupling to this pair. Always `[]`
-                    # unless `--critical-net` named one side of the pair.
-                    "lateral_levels": pair["lateral_levels"],
-                    # Additive field (issue #11237): only where this pass fed.
-                    **(
-                        {"cross_layer_pairs": pair["cross_layer_pairs"]}
-                        if "cross_layer_pairs" in pair
-                        else {}
-                    ),
-                }
-            )
-    for entries in coupled_by_net.values():
-        entries.sort(key=lambda entry: (entry["net"], entry["net_id"]))
-    return coupled_by_net
 
 
 def _emit_single_net_parasitics(
@@ -1793,10 +1755,7 @@ def _record_injected_net(
             # Additive field (issue #3937): the `order` of the ladder's
             # middle node (the subcircuit pin), `None` off the ladder.
             "pin_order": emission.pin_order,
-            "coupled": [
-                {**c, "net": spice_safe_net_name(c["net"])}
-                for c in acc.coupled_by_net.get(origin_id, [])
-            ],
+            "coupled": acc.coupled_by_net.get(origin_id, []),
         }
     )
     copy_resistance_graph(entry, acc.report_nets[-1])

@@ -205,7 +205,10 @@ def test_gate_sidewall_to_substrate_reference_is_emitted(tmp_path, reference, si
     doc = _document(gate_sidewalls=[_gate_row()])
     doc["layers"]["substrate_net"] = reference
     para, by_net, cards = _run(tmp_path, doc)
-    assert reference not in by_net
+    assert (
+        by_net[reference]["capacitance_ff"] == by_net[reference]["resistance_ohm"] == 0
+    )
+    assert _coupled(by_net, reference, signal)["net_id"] == by_net[signal]["net_id"]
     assert para["cc_count"] == 2
     assert _coupled(by_net, signal, reference)["capacitance_ff"] == pytest.approx(0.1)
     card = next(card for card in cards if card[0] == "Ccc_G_S")
@@ -379,3 +382,56 @@ def test_two_contacts_facing_the_same_gate_span_count_it_once():
     contacts = kdb.Region(kdb.Box(120, 0, 125, 250))
     contacts.insert(kdb.Box(126, 230, 131, 500))
     assert _facing_length_um(edge, contacts, 30.1, 0.001) == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize("recognised_mos", [False, True])
+def test_poly_spur_on_active_has_no_gate_sidewall(tmp_path, recognised_mos):
+    layout = _layout()
+    top = layout.top_cell()
+    poly = top.shapes(layout.layer(100, 0))
+    if recognised_mos:
+        poly.insert(kdb.Box(0, 550, 100, 2100))
+        top.shapes(layout.layer(1, 0)).insert(kdb.Box(-300, 1800, 400, 2300))
+        top.shapes(layout.layer(102, 0)).insert(kdb.Box(120, 1800, 220, 2100))
+        top.shapes(layout.layer(102, 10)).insert(kdb.Text("Q", 170, 1950))
+    else:
+        poly.clear()
+        poly.insert(kdb.Box(0, -100, 100, 300))
+
+    para, by_net, cards = _run(
+        tmp_path, _document(gate_sidewalls=[_gate_row()]), layout
+    )
+    assert para["cc_count"] == len(cards) == (2 if recognised_mos else 0)
+    if recognised_mos:
+        assert {row["net"] for row in by_net["G"]["coupled"]} == {"D", "S"}
+
+
+@pytest.mark.parametrize(
+    ("cap", "lookback", "expected_historical_ff"),
+    [
+        (0.2, 0.0, 0.0008),
+        (0.0, 0.05, 0.0),
+    ],
+)
+def test_legacy_cross_layer_row_keeps_grid_and_zero_cards(
+    tmp_path, cap, lookback, expected_historical_ff
+):
+    # Capture the main-branch result for the original indexed-metal syntax.
+    doc = _document(
+        cross_layer_sidewalls=[
+            {"role_a": "poly", "role_b": 0, "cap_ff_um": cap, "lookback_um": lookback}
+        ]
+    )
+    para, by_net, cards = _run(
+        tmp_path, doc, _layout(source_x=0.1), critical_net_all=True
+    )
+    assert para["cc_count"] == len(cards) == 2
+    for other in ("S", "D"):
+        row = _coupled(by_net, "G", other)
+        assert row["capacitance_ff"] == pytest.approx(expected_historical_ff)
+        assert row["cross_layer_pairs"] == [["poly", 0]]
+    assert all(
+        float(card[-1])
+        == pytest.approx(expected_historical_ff * 1e-15, rel=1e-12, abs=0.0)
+        for card in cards
+    )

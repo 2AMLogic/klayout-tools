@@ -349,7 +349,7 @@ def test_roles_without_gate_rows_measure_no_gate_geometry():
         role[0] for role in _build_non_metal_roles(deck, layer_index, parasitics)
     ] == ["poly", "li"]
     state = _GroundMeasurements(num_metals=0)
-    measure_coupling_regions(None, None, deck, layer_index, parasitics, state)
+    measure_coupling_regions(None, None, layer_index, parasitics, state)
     assert state.role_regions == {}
 
 

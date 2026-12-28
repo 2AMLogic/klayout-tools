@@ -7240,6 +7240,8 @@ Each is `"poly"`, a zero-based integer index into `metals`, or the `name` of
 a `sub_metals` level.
 `cap_ff_um` gives the capacitance per micrometre of facing edge (fF/µm).
 `lookback_um` gives the exclusive edge-to-edge distance limit in µm.
+Rows using only `"poly"` and metal indices round that limit to the layout
+grid with a minimum of one database unit and retain zero-valued pairs.
 Both values must be finite and nonnegative. Reversing the roles names the
 same pair, so a second row in either order is an error. Omitting the table,
 writing `null`, or supplying an empty array models no cross-layer pairs.
@@ -7251,17 +7253,19 @@ A **gate-sidewall row** (issue #11529) is `{"role", "cap_ff_um",
 **gate edge** to the contact conductor beside the channel. The `"poly"`
 cross-layer role is gate-subtracted (issue #226): a contact bar beside the
 channel faces no poly edge there, only the field-poly endcaps. The gate
-role uses the physical poly boundary along each recognised MOS channel.
-The boundary of active inside continuous poly contributes no facing edge.
+role uses the physical poly boundary of extracted MOS gate terminals.
 `role` takes a `metals` index, a `sub_metals` level name, or
 `"contact"` for the deck's own contact cut layer. Unlike the
 cross-layer and same-layer rows, a gate row runs for **every** net pair
 with no `--critical-net` selection. Only shapes within `lookback_um` of a
 gate region are paired with it (a spatial query), so the cost follows the
 number of gates and what is drawn beside them. A qualifying conductor can
-include routing or belong to the substrate reference net; under
-`--parasitics-net` both ends must be named, the reference included. A
-`cross_layer_sidewalls` row between two `sub_metals` levels, which have no
+include routing or belong to a substrate reference net. Under
+`--parasitics-net` both ends must be named, including any references.
+Each coupled reference has a report row with its net ID and coupling
+entries, and has zero ground capacitance and series resistance. SPICE,
+SPEF and merged PEX use those identities to place the coupling capacitor.
+A `cross_layer_sidewalls` row between two `sub_metals` levels, which have no
 physical order, charges the mean of the facing lengths on the two sides, so
 renaming a level changes no value. At 0.2 fF/µm,
 a 0.5 µm gate edge 0.02 µm from a bar couples 0.1 fF. Separation must be

@@ -197,3 +197,174 @@ def test_black_box_counts_the_levels_it_masks(tmp_path):
     assert sorted(n["net"] for n in report["parasitics"]["nets"]) == ["P", "Q"]
     (region,) = report["black_box_regions"]
     assert region["shapes_excluded"] == 1
+
+
+@pytest.mark.parametrize("mode", ["dangling", "landed"])
+def test_sub_metal_diffusion_requires_a_two_sided_landing(tmp_path, mode):
+    from klayout_tools.extract import ExtractError
+    from test_extract_resistance_port_terminals_requests import _sky130_fet
+
+    gds = _sky130_fet(tmp_path)
+    layout = kdb.Layout()
+    layout.read(gds)
+    level = {
+        "name": "local",
+        "layer": "950/0",
+        "sheet_res_ohm_sq": 10,
+        "cap_area_ff_um2": 0,
+        "cap_perim_ff_um": 0,
+        "cuts": [
+            {"name": "down", "layer": "951/0", "joins": "diffusion"},
+            {"name": "up", "layer": "952/0", "joins": 0},
+        ],
+    }
+    coeff = write_file(tmp_path, curated_document("sky130", sub_metals=[level]))
+    output = tmp_path / "fet.spice"
+
+    def extract(**kwargs):
+        return run_extract(
+            gds,
+            "sky130",
+            output=str(output),
+            parasitics=True,
+            parasitics_file=str(coeff),
+            resistance_graph=True,
+            resistance_graph_r_cut_ohm=2,
+            **kwargs,
+        )
+
+    extract(emit_selected_resistance=True)
+    baseline = next(
+        line for line in output.read_text().splitlines() if line.startswith("RS_t0 ")
+    )
+
+    _box(layout, 951, 0.8, 0.4, 0.9, 0.5)
+    if mode == "landed":
+        _box(layout, 950, 0.45, 0.35, 0.95, 0.55)
+        _box(layout, 952, 0.47, 0.4, 0.54, 0.5)
+    layout.write(gds)
+
+    report = extract(emit_selected_resistance=True)
+    source = next(net for net in report["parasitics"]["nets"] if net["net"] == "S")
+    graph = source["resistance_graph"]
+    port_options = {
+        "resistance_ports": [
+            "name=s,net=S,layer=metal0,edge=bottom",
+            "name=device,net=S,terminals=$1.S",
+        ]
+    }
+    if mode == "dangling":
+        assert baseline in output.read_text().splitlines()
+        assert source["unlisted_cut_count"] == 1
+        assert graph["resistance_source"] == "legacy"
+        with pytest.raises(
+            ExtractError, match="has no contacted source or drain diffusion"
+        ):
+            extract(**port_options)
+    else:
+        assert graph["resistance_source"] == "graph"
+        assert graph["selected_resistance_ohm"] > 4
+        assert len(graph["terminals"]) == 2
+        assert any(name.startswith("device@") for name in graph["terminals"])
+        assert any(name.startswith("pin:S@") for name in graph["terminals"])
+        declared = extract(**port_options)
+        source = next(
+            net for net in declared["parasitics"]["nets"] if net["net"] == "S"
+        )
+        assert (
+            source["resistance_graph"]["resistance_source_reason"] == "declared_ports"
+        )
+
+
+def test_isolated_body_pair_reaches_report_spef_and_merged_pex(tmp_path):
+    from test_extract_flavour_isolated_body import _three_unit_layout
+
+    layout = _three_unit_layout((False, False, False), (None, None))
+    for layer, box in (
+        # Connect the first gate to the first well's tap.
+        (33, (-670, -550, -530, -250)),
+        (34, (-700, -500, -500, 1150)),
+        (34, (-700, 1040, 1100, 1150)),
+        (33, (900, 1060, 1080, 1140)),
+        # Connect the bar 20 nm from the gate to the second well's tap.
+        (34, (19350, -850, 19450, -220)),
+        (34, (1220, -850, 19450, -750)),
+        (34, (1220, -850, 1320, 1000)),
+    ):
+        layout.top_cell().shapes(layout.layer(layer, 0)).insert(kdb.Box(*box))
+    gds = tmp_path / "wells.gds"
+    layout.write(str(gds))
+    coeff = write_file(
+        tmp_path,
+        curated_document(
+            "gf180mcu",
+            gate_sidewalls=[
+                {"role": 0, "cap_ff_um": 0.2, "lookback_um": 0.05},
+            ],
+        ),
+    )
+    spice, spef = tmp_path / "wells.spice", tmp_path / "wells.spef"
+    report = run_extract(
+        str(gds),
+        "gf180mcu",
+        output=str(spice),
+        spef_output=str(spef),
+        declared_pins=frozenset({"D0", "S0"}),
+        parasitics=True,
+        parasitics_file=str(coeff),
+    )
+    first, second = "vsubs_iso0", "vsubs_iso1"
+    para = report["parasitics"]
+    assert para["cc_count"] == 1
+    assert f"Ccc_{first}_{second} {first} {second} 2e-16" in spice.read_text()
+    rows = {row["net"]: row for row in para["nets"]}
+    for a, b in ((first, second), (second, first)):
+        row = rows[a]
+        assert row["resistance_ohm"] == row["capacitance_ff"] == 0.0
+        (pair,) = row["coupled"]
+        assert pair["net_id"] == rows[b]["net_id"]
+        assert pair["net"] == b
+        assert pair["capacitance_ff"] == pytest.approx(0.2)
+    contents = spef.read_text()
+    assert f"*D_NET {first} " in contents and f"*D_NET {second} " in contents
+    caps = [
+        fields[1:]
+        for line in contents.splitlines()
+        if len(fields := line.split()) == 4
+        and fields[0].isdigit()
+        and fields[1].startswith(first)
+        and fields[2].startswith(second)
+    ]
+    assert caps == [[f"{first}:1", f"{second}:1", "0.200000"]]
+
+    merged = tmp_path / "merged.spice"
+    merged.write_text(".SUBCKT TOP bodyA bodyB\n.ENDS TOP\n")
+    block = {
+        "matched": [
+            {"cluster_id": rows[name]["net_id"], "runset": node, "curated": name}
+            for name, node in ((first, "bodyA"), (second, "bodyB"))
+        ],
+        "unmatched_runset_nets": [],
+        "unmatched_curated_clusters": [],
+        "disagreements": [],
+    }
+    # Another island with the same display name must not make this ID pair
+    # ambiguous in the merge.
+    curated_nets = report["nets"]
+    duplicate_id = max(net["net_id"] for net in curated_nets) + 1
+    assert (
+        merge_parasitics(
+            str(merged),
+            top="TOP",
+            all_runset_nets=["bodyA", "bodyB"],
+            curated_nets=[*curated_nets, {"name": second, "net_id": duplicate_id}],
+            substrate="vsubs",
+            parasitics=para,
+            deck_name="gf180mcu",
+            report_block=block,
+            renames={},
+        )
+        == 1
+    )
+    assert "CbodyA_bodyB_plcc bodyA bodyB 2e-16" in merged.read_text()
+    assert block["omitted_couplings"] == []

@@ -16,6 +16,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from .decks.parasitics import CONTACT_ROLE, GATE_ROLE
+from .extract_graph_mos import shared_net_gates
 from .extract_sub_metals import conductor_key
 
 if TYPE_CHECKING:
@@ -43,7 +44,6 @@ def _gate_keys(deck: ExtractionDeck) -> list[str]:
 def measure_coupling_regions(
     l2n: kdb.LayoutToNetlist,
     net: kdb.Net,
-    deck: ExtractionDeck,
     layer_index: dict[str, int],
     parasitics_deck: ParasiticsDeck,
     state: _GroundMeasurements,
@@ -57,9 +57,9 @@ def measure_coupling_regions(
 
     if not parasitics_deck.gate_sidewalls:
         return
-    gate = kdb.Region()
-    for key in _gate_keys(deck):
-        gate += l2n.polygons_of_net(net, layer_index[key])
+    # The registered recognition masks can also carry poly that ends inside
+    # active without forming a transistor, including spurs on a real gate net.
+    gate = sum((shape for _, shape in shared_net_gates(l2n, net)), kdb.Region())
     if not gate.is_empty():
         poly = l2n.polygons_of_net(net, layer_index["poly"])
         # The intersection with active also creates polygon edges across

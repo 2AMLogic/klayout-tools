@@ -98,23 +98,26 @@ def _graph_landings_and_ports(
     ``r_cut_for`` resolves each landing's per-cut resistance from the deck
     (or a uniform override) by its ``(lower_role, upper_role)``; a cut with
     no side on the conductor outline (a landing in the interior of a strap)
-    is attached by its whole bounding box."""
+    is attached by its whole bounding box. A declared sub-metal cut is an
+    internal join and supplies a landing only where both graph roles meet."""
     import klayout.db as kdb
 
     from .extract_resistance_graph import LandingInput, PortInput
 
     region_of = {name: region for name, _rs, region, _drawn in roles}
-    joins: list[tuple[kdb.Region, Sequence[str], str]] = []
+    joins: list[tuple[kdb.Region, Sequence[str], str, bool]] = []
     if contacts is not None:
-        joins.append((contacts, [*MOS_SD_ROLES, "diffusion", "poly"], "metal0"))
-    joins.extend((via, [f"metal{i}"], f"metal{i + 1}") for i, via in enumerate(vias))
-    joins.extend((cut.region, *cut.role_pair()) for cut in sub_metals)
+        joins.append((contacts, [*MOS_SD_ROLES, "diffusion", "poly"], "metal0", False))
+    joins.extend(
+        (via, [f"metal{i}"], f"metal{i + 1}", False) for i, via in enumerate(vias)
+    )
+    joins.extend((cut.region, *cut.role_pair(), True) for cut in sub_metals)
 
     landings: list[LandingInput] = []
     cuts: list[GraphCut] = []
     terminals: dict[str, PortInput] = {}
     metal_only_contacts = kdb.Region()
-    for cut_region, lower_names, upper_name in joins:
+    for cut_region, lower_names, upper_name, internal in joins:
         for polygon in checked(cut_region.merged().each()):
             probe = kdb.Region(polygon)
             lower = next(
@@ -133,7 +136,7 @@ def _graph_landings_and_ports(
             )
             box = polygon.bbox()
             attached = [r for r in (lower, upper) if r is not None]
-            if not attached:
+            if len(attached) < (2 if internal else 1):
                 continue
             sides = [boundary_sides(box, region_of[r]) for r in attached]
             shared = [side for side in sides[0] if all(side in s for s in sides)]
@@ -245,13 +248,24 @@ class ResistanceGraphCollector:
             self._roles[net].append((name, sheet_res, region, drawn))
 
     def _diffusion_contacts(
-        self, contacts: kdb.Region | None, sub_metals: Sequence[SubMetalLanding]
+        self,
+        net: kdb.Net,
+        contacts: kdb.Region | None,
+        sub_metals: Sequence[SubMetalLanding],
     ) -> kdb.Region | None:
-        """Cuts on this net that can attach an ordinary or a declared MOS terminal."""
+        """Candidate cuts meeting this net's routing conductor.
+
+        The MOS port builder checks the other side against each terminal's
+        extracted source or drain. Here a sub-metal cut has to land on its
+        declared level as well, even when diffusion already owns the cut.
+        """
         region = contacts if self._deck and self._deck.diffusion_contacts else None
+        conductors = {name: shape for name, _, shape, _ in self._roles[net]}
         for cut in sub_metals:
-            if cut.joins == "diffusion":
-                region = cut.region if region is None else region + cut.region
+            conductor = conductors.get(cut.level)
+            if cut.joins == "diffusion" and conductor is not None:
+                landed = cut.region.merged().overlapping(conductor)
+                region = landed if region is None else region + landed
         return region
 
     @budget.bounded_net_graph
@@ -268,7 +282,7 @@ class ResistanceGraphCollector:
                 self._l2n,
                 net,
                 self._sd_layers,
-                self._diffusion_contacts(contacts, sub_metals),
+                self._diffusion_contacts(net, contacts, sub_metals),
                 dbu,
             )
             plate_ports, unattached = capacitor_plate_ports(
@@ -409,21 +423,27 @@ def _resistance_graph_and_owners(
     )
     if contact_owners is not None and not joins.metal_only_contacts.is_empty():
         port_owners.extend(contact_owners(joins.metal_only_contacts))
-    # Two geometry ports can both be on the same card terminal. Resolve any
-    # contact claims before deciding whether that pair needs a pin port.
+    # Resolve contact claims before deciding whether the pair needs a pin.
     ambiguous_pair = len(ports) == 2 and _pair_ownership_mismatch(port_owners)
     role_inputs = [
         RoleInput(name, sheet_res, tuple(region.merged().each()))
         for name, sheet_res, region, _drawn in roles
     ]
     lone_face = device_count == len(ports) == 1 and ports[0].name.startswith("device@")
+    device_to_pin = (
+        bool(sub_metals and mos_ports) and device_count == external_pins == 1
+    )
     # A grouped reduction must keep the external pin independent of every card.
     if add_pins is not None:
         add_pins(ports, role_inputs)
         external_pins = sum(port.name.startswith("pin:") for port in ports)
-    elif lone_face or ambiguous_pair or len(ports) > max(2, device_count):
+    elif (
+        device_to_pin
+        or lone_face
+        or ambiguous_pair
+        or len(ports) > max(2, device_count)
+    ):
         add_promoted_pin_port(ports, role_inputs, pin_site, dbu)
-    # Card ownership applies to both device faces and one-sided contacts.
     graph, grouping = build_admitted_graph(
         role_inputs, ports, joins.landings, dbu, port_owners, caps
     )
@@ -445,8 +465,14 @@ def _resistance_graph_and_owners(
         grouped_mismatch
         or (unattached_plates > 0 and matrix.status == "ok")
         or (len(matrix.terminals) == 2 and _pair_ownership_mismatch(port_owners))
+        or (
+            device_to_pin
+            and len(matrix.terminals) == 2
+            and _grouped_terminal_mismatch(
+                matrix.terminals, port_owners, device_count, external_pins
+            )
+        )
     )
-    # An unsupported graph's matrix just repeats the graph's diagnostics.
     reported = (
         graph.diagnostics
         if graph.status != "ok"

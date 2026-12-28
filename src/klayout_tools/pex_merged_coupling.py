@@ -1,6 +1,5 @@
-"""The coupling capacitors of the merged ``klt pex`` leg: coupling report
-rows name nets by label only, so each end is resolved to a matched cluster's
-written node, the substrate references included.
+"""The coupling capacitors of the merged ``klt pex`` leg, resolved to the
+written nodes of matched clusters, including substrate references.
 
 A leaf beside :mod:`klayout_tools.pex_merged_leg`, its only caller. A
 **private implementation module, not part of the public API**.
@@ -12,6 +11,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from .decks.parasitics import GATE_ROLE
 from .extract_detect_substrate_label import is_synthesized_substrate_net_name
 from .pex_merged_cards import _format_number
 from .pex_merged_names import fresh_name
@@ -26,11 +26,13 @@ def _substrate_references(
 ) -> dict[str, list[int]]:
     """``{name: clusters}`` of the substrate nets coupling rows can name but no
     ground row describes. A matched one has its written node as its hub."""
-    measured = {entry["net"] for entry in parasitic_nets}
+    measured = {entry["net_id"] for entry in parasitic_nets}
     references: dict[str, list[int]] = defaultdict(list)
     for entry in curated_nets:
         name, cluster = entry["name"], entry["net_id"]
-        if name not in measured and is_synthesized_substrate_net_name(name, substrate):
+        if cluster not in measured and is_synthesized_substrate_net_name(
+            name, substrate
+        ):
             references[name].append(cluster)
             if cluster in nodes:
                 hubs[cluster] = nodes[cluster]
@@ -44,29 +46,38 @@ def _coupling_cards(
     instances: set[str],
     references: Mapping[str, Sequence[int]],
 ) -> tuple[list[str], list[dict[str, Any]]]:
-    """Coupling rows name labels only. Both ends must resolve uniquely across
-    the full curated report, including islands outside the matched set.
-    ``references`` are the substrate clusters, which have no row of their own."""
+    """Deduplicate gate-sidewall pairs by cluster ID and resolve their hubs.
+
+    Other rows retain the unique-label requirement.
+    """
     ids: dict[str, list[int]] = defaultdict(list)
     for name, clusters in references.items():
         ids[name].extend(clusters)
-    pairs: dict[tuple[str, str], float] = {}
     for entry in parasitic_nets:
-        name = entry["net"]
-        ids[name].append(entry["net_id"])
+        ids[entry["net"]].append(entry["net_id"])
+
+    pairs: dict[tuple[tuple[str, int], tuple[str, int]], float] = {}
+    for entry in parasitic_nets:
         for other in entry.get("coupled", []):
-            a, b = sorted((name, other["net"]))
-            pairs[a, b] = float(other["capacitance_ff"])
+            a, b = entry["net"], other["net"]
+            if "net_id" in other and any(
+                role == GATE_ROLE for role, _ in other.get("cross_layer_pairs", ())
+            ):
+                i, j = entry["net_id"], other["net_id"]
+            else:
+                i = ids[a][0] if len(ids[a]) == 1 else -1
+                j = ids[b][0] if len(ids[b]) == 1 else -1
+            left, right = sorted(((a, i), (b, j)))
+            pairs[left, right] = float(other["capacitance_ff"])
 
     cards = []
     omitted = []
-    for (a, b), capacitance in sorted(pairs.items()):
-        if len(ids[a]) != 1 or len(ids[b]) != 1:
+    for ((a, i), (b, j)), capacitance in sorted(pairs.items()):
+        if i == -1 or j == -1:
             reason = "ambiguous_label"
-        elif ids[a][0] not in hubs or ids[b][0] not in hubs:
+        elif i not in hubs or j not in hubs:
             reason = "unmatched_endpoint"
         else:
-            i, j = ids[a][0], ids[b][0]
             # Joined node names can repeat: (A, B_C) and (A_B, C).
             instance = fresh_name(f"C{nodes[i]}_{nodes[j]}_plcc", instances)
             cards.append(

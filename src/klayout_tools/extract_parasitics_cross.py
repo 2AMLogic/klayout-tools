@@ -22,8 +22,8 @@ contribute nothing -- ``Region.separation_check`` reports edge pairs only
 where the two regions do not overlap.
 
 The gate-sidewall pass (issue #11529) is the same measurement from a
-transistor's **gate edge** -- the ``poly``-over-``active`` region the poly
-role subtracts, so no ``poly`` row ever sees it -- to the conductor a
+transistor's **gate edge**, the physical poly boundary of an extracted MOS
+gate in the region the poly role subtracts, to the conductor a
 ``gate_sidewalls`` row names: a ``metals`` index, a ``sub_metals`` level or
 the deck's ``contact`` cut layer. It runs for every net pair whatever
 ``critical_nets`` says. Only nets with a shape within the row's lookback of a
@@ -136,14 +136,14 @@ def _accumulate_role_pair(
     :func:`compute_cross_layer_coupling` owns. ``critical_nets`` ``None``
     (a gate-sidewall row) admits every pair; an empty selection none."""
     roles = row.roles
-    if row.cap_ff_um == 0 or row.lookback_um == 0:
-        return
-    lookback = float(Decimal(str(row.lookback_um)) / Decimal(str(dbu)))
-    radius = ceil(lookback)
     # Files using only the original poly/indexed-metal roles retain their
-    # grid-based measurement. Gate and named-level rows use the physical limit.
+    # minimum one-DBU search and report geometrical pairs at zero coefficient.
     legacy_grid = all(role == POLY_ROLE or isinstance(role, int) for role in roles)
     grid_limit = max(1, round(row.lookback_um / dbu))
+    if not legacy_grid and (row.cap_ff_um == 0 or row.lookback_um == 0):
+        return
+    lookback = float(Decimal(str(row.lookback_um)) / Decimal(str(dbu)))
+    radius = grid_limit if legacy_grid else ceil(lookback)
     # Two ``sub_metals`` names sort by spelling, which says nothing physical,
     # so neither side may be the one the length is measured on.
     named_pair = all(
@@ -175,8 +175,10 @@ def _accumulate_role_pair(
                 if named_pair:
                     reverse = _facing_length_um(region_b, region_a, lookback, dbu)
                     facing_length_um = (facing_length_um + reverse) / 2
-            charge = (facing_length_um or 0.0) * row.cap_ff_um
-            if not charge:
+            if facing_length_um is None:
+                continue
+            charge = facing_length_um * row.cap_ff_um
+            if not legacy_grid and charge == 0.0:
                 continue
             key = _net_pair_key(net_ids[net_a], net_ids[net_b])
             cross_ff[key] = cross_ff.get(key, 0.0) + charge
