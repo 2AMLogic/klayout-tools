@@ -1,28 +1,9 @@
-"""``klt sim-reassess``: re-grade an archived ``klt sim`` report offline after a
-measurement's ``on_unreached`` policy changed (issue #11395).
+"""Reassess archived ngspice window misses without rerunning the solver.
 
-After a costly ngspice campaign an operator may decide that a ``.meas`` target
-the completed analysis never reached should have been graded
-``on_unreached: "null"`` (#3108) rather than ``error``. The archive already
-holds the observations *and* the evidence the live eligibility check reads
--- with ``options.keep_artifacts`` each corner keeps its ``ngspice.log`` --
-so the campaign need not run again. This reads the archived report, the
-request that produced it and the names of the top-level ``spice`` cards to
-re-grade, and returns a **derived report**: the source report with the
-confirmed misses re-graded ``not_reached`` and every aggregate the source
-carried (per-measurement rollup, coverage, corner counts, ``metrics``,
-``diagnostic_counts``, ``not_reached``) recomputed by the helpers
-:func:`klayout_tools.sim.run_sim` itself uses, plus an additive ``reassess``
-block naming the source, the applied policy and each candidate's outcome.
-
-Nothing is simulated: no solver, no fleet job, no PDK. The source report and
-its artifacts are never written. The scope is the scalar ngspice request and
-the opt-in direction; step-scoped cards, Xyce, Monte Carlo statistics, a
-cross-corner ``derive`` entry and reversing a prior opt-in are refused by
-name rather than graded approximately.
-
-The per-corner re-grade is :mod:`klayout_tools.sim_reassess_corner`; see
-``docs/cli/sim-reassess.md``.
+The request and retained evidence identify the original observation.
+:mod:`klayout_tools.sim_reassess_corner` replays its corner grade, and the
+live rollup helpers produce the derived report with additive ``reassess``
+provenance. See ``docs/cli/sim-reassess.md``.
 """
 
 from __future__ import annotations
@@ -34,12 +15,21 @@ import json
 import os
 from typing import Any
 
-from . import env_provenance, env_provenance_repo, sim_derive, sim_report_rollup
+from . import (
+    env_provenance,
+    env_provenance_repo,
+    sim_analysis_overrides,
+    sim_derive,
+    sim_report_rollup,
+)
 from ._jsongz import GZIP_MAGIC, READ_ERRORS
+from .sim_corner_point import CornerPoint
+from .sim_corner_rules import _apply_nodeset_rules
+from .sim_corners import expand_corners, validate_nodeset_rules
 from .sim_errors import SimError
 from .sim_meas_lint import _meas_at_lint
 from .sim_reassess_corner import REGRADED, RETAINED, regrade_corner
-from .sim_reassess_evidence import declared_cards
+from .sim_reassess_evidence import attach_plots, corner_evidence, declared_cards
 
 #: ``schema_version`` of the additive ``reassess`` block.
 SCHEMA_VERSION = 1
@@ -67,34 +57,47 @@ def reassess_report(
     retained evidence is missing or inconclusive keep their archived grade
     and say why in ``reassess.candidates[]``. Never writes to either input.
     """
-    analysis, specs, fail_on_diagnostic = _resolve_request(request_path)
+    _, derived = _reassess(request_path, report_path, names)
+    return derived
+
+
+def _reassess(
+    request_path: str, report_path: str, names: list[str]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return both the source and derived reports for the CLI's write guard."""
+    request, analysis, specs = _resolve_request(request_path)
     selected = _select(specs, names)
     source, content_hash = _read_report(report_path)
     _check_report(source, report_path)
     _check_identity(specs, source["measurements"], selected)
+    points = _corner_grid(request, analysis, source["corners"])
+    legacy_policy = _legacy_diagnostic_policy(source, request)
 
     report = copy.deepcopy(source)
     rows = []
     cards = declared_cards(specs)
     lint = _meas_at_lint(analysis, specs)
+    log_root = os.path.dirname(os.path.abspath(report_path))
     for corner in report["corners"]:
+        evidence = corner_evidence(
+            corner, cards, specs, analysis, points[corner["corner_id"]], log_root
+        )
         rows.extend(
             regrade_corner(
                 corner,
                 specs,
                 selected,
-                analysis_kind=str(analysis["kind"]),
+                analysis_kind=analysis["kind"],
                 lint=lint,
-                cards=cards,
-                fail_on_diagnostic=fail_on_diagnostic,
-                log_root=os.path.dirname(os.path.abspath(report_path)),
+                evidence=evidence,
+                fail_on_diagnostic=_corner_diagnostic_policy(corner, legacy_policy),
             )
         )
     _rollup(report, source, specs, selected)
     report["reassess"] = _block(
         request_path, report_path, report, source, content_hash, specs, selected, rows
     )
-    return report
+    return source, report
 
 
 # --------------------------------------------------------------------------- #
@@ -104,8 +107,8 @@ def reassess_report(
 
 def _resolve_request(
     request_path: str,
-) -> tuple[dict[str, Any], list[dict[str, Any]], tuple[str, ...]]:
-    """``(analysis, measurements_spec, fail_on_diagnostic)`` of the request,
+) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
+    """``(request, analysis, measurements_spec)`` from the request file,
     resolved the way :func:`klayout_tools.sim.run_sim` resolves it, after the
     scope refusals."""
     from . import sim, sim_commands
@@ -139,11 +142,87 @@ def _resolve_request(
         )
     options = request.get("options") or {}
     sim._resolve_plausible_ranges(specs, options)
-    return (
-        analysis,
-        specs,
-        sim._validate_fail_on_diagnostic(options.get("fail_on_diagnostic")),
+    return request, analysis, specs
+
+
+def _corner_grid(
+    request: dict[str, Any], analysis: dict[str, Any], corners: list[dict[str, Any]]
+) -> dict[str, CornerPoint]:
+    """Check the expanded grid and resolve the same per-corner windows as sim."""
+    points = expand_corners(request.get("corners") or {}, request.get("exclude") or [])
+    by_id = {p.corner_id: p for p in points}
+    archived_ids = {corner["corner_id"] for corner in corners}
+    if len(archived_ids) != len(corners) or archived_ids != by_id.keys():
+        missing = sorted(by_id.keys() - archived_ids)
+        extra = sorted(archived_ids - by_id.keys())
+        raise SimError(
+            "the request corner grid does not match the archive "
+            f"(missing from report: {missing}, extra in report: {extra}, "
+            f"duplicate IDs: {len(corners) - len(archived_ids)})"
+        )
+
+    options = request.get("options") or {}
+    ic_label = sim_analysis_overrides.IC_LABEL
+    ic_rules = validate_nodeset_rules(options.get("initial_conditions"), label=ic_label)
+    sim_analysis_overrides.require_plain_tran_for_ic(bool(ic_rules), analysis)
+    _apply_nodeset_rules(points, ic_rules, label=ic_label, attr="initial_conditions")
+    _apply_nodeset_rules(points, validate_nodeset_rules(options.get("nodeset")))
+    overrides = sim_analysis_overrides.validate_analysis_overrides(
+        request.get("analysis_overrides"), analysis, "ngspice"
     )
+    sim_analysis_overrides.resolve(points, overrides)
+    for corner in corners:
+        _check_corner_fields(corner, by_id[corner["corner_id"]])
+    return by_id
+
+
+def _check_corner_fields(corner: dict[str, Any], point: CornerPoint) -> None:
+    # In a single-rail sweep the rail name is not encoded in corner_id.
+    for field in ("process", "supply_v", "temperature_c", "variant", "analysis_args"):
+        if corner.get(field) != getattr(point, field):
+            raise SimError(
+                f"corner {point.corner_id!r}: request {field} differs from the archive"
+            )
+    for field in ("nodeset", "initial_conditions", "params", "options"):
+        if (corner.get(field) or {}) != (getattr(point, field) or {}):
+            raise SimError(
+                f"corner {point.corner_id!r}: request {field} differs from the archive"
+            )
+
+
+def _legacy_diagnostic_policy(
+    report: dict[str, Any], request: dict[str, Any]
+) -> tuple[str, ...]:
+    from . import sim
+
+    codes = set(
+        sim._validate_fail_on_diagnostic(
+            (request.get("options") or {}).get("fail_on_diagnostic")
+        )
+    )
+    # Old reports only attest the effective codes that actually disqualified
+    # a corner. Carry them forward even when they came from a CLI override.
+    prefix = sim.INCONCLUSIVE_DIAGNOSTIC_PREFIX
+    for corner in report["corners"]:
+        if "fail_on_diagnostic" in corner:
+            continue
+        for diagnostic in corner.get("diagnostics") or []:
+            message = diagnostic.get("message", "")
+            if diagnostic.get("code") == sim.INCONCLUSIVE_DIAGNOSTIC_CODE and (
+                message.startswith(prefix)
+            ):
+                codes.update(message.removeprefix(prefix).split(", "))
+    return tuple(sorted(codes))
+
+
+def _corner_diagnostic_policy(
+    corner: dict[str, Any], legacy_policy: tuple[str, ...]
+) -> tuple[str, ...]:
+    from . import sim
+
+    if "fail_on_diagnostic" in corner:
+        return sim._validate_fail_on_diagnostic(corner["fail_on_diagnostic"])
+    return legacy_policy
 
 
 def _select(specs: list[dict[str, Any]], names: list[str]) -> list[str]:
@@ -306,7 +385,8 @@ def _rollup(
 
     corners = report["corners"]
     measurements = sim_report_rollup.rollup_measurements(specs, corners, None)
-    _carry_plots(measurements, source.get("measurements") or [])
+    if "plots" in source or any("plot" in row for row in source["measurements"]):
+        attach_plots(measurements, corners, specs, source.get("plots") or [])
     coverage = sim_report_rollup.build_coverage(
         measurements,
         corners,
@@ -344,17 +424,6 @@ def _with_policy(
         {**spec, "on_unreached": POLICY} if spec["name"] in selected else spec
         for spec in specs
     ]
-
-
-def _carry_plots(
-    measurements: list[dict[str, Any]], source: list[dict[str, Any]]
-) -> None:
-    """Keep each source rollup entry's additive ``plot`` (written after the
-    rollup by a ``--plot`` run) on the recomputed entry of the same name."""
-    plots = {e["name"]: e["plot"] for e in source if "plot" in e}
-    for entry in measurements:
-        if entry["name"] in plots:
-            entry["plot"] = copy.deepcopy(plots[entry["name"]])
 
 
 def _block(

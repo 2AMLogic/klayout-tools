@@ -25,7 +25,7 @@ from collections.abc import Iterable
 
 from .. import env_provenance
 from ..sim_errors import SimError, keeping_request_strings
-from ..sim_reassess import reassess_report
+from ..sim_reassess import _reassess
 from ..sim_reassess_evidence import artifact_paths
 from ._stdout_encoding import escaped
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
@@ -110,7 +110,9 @@ def run(args: argparse.Namespace) -> int:
         return failure
     with keeping_request_strings():
         try:
-            report = reassess_report(args.request, args.report, args.on_unreached_null)
+            source, report = _reassess(
+                args.request, args.report, args.on_unreached_null
+            )
         except SimError as exc:
             return emit_sim_error(
                 exc,
@@ -118,16 +120,26 @@ def run(args: argparse.Namespace) -> int:
                 requests=(args.request,),
                 command="sim-reassess",
             )
-    # An explicit --report-out adds a durable copy of the derived report;
-    # there is no implicit write, so the source report's directory is never
-    # touched.
-    root = os.path.dirname(os.path.abspath(args.report))
-    artifacts = (
-        ("source artifact", os.path.join(root, p)) for p in artifact_paths(report) if p
-    )
-    if (failure := _overwrite_failure(args, artifacts)) is not None:
+    if (failure := _protect_artifacts(args, source)) is not None:
         return failure
     if (failure := _write_report_out(report, args, command="sim-reassess")) is not None:
         return failure
     emit_success(report, args.format, _print_text)
     return _exit_code(report)
+
+
+def _protect_artifacts(args: argparse.Namespace, source: dict) -> int | None:
+    if not args.report_out:
+        return None
+    # A relative --plot path is emitted relative to the invocation directory.
+    # Moved archives can also carry report-relative artifact paths.
+    report_dir = os.path.dirname(os.path.abspath(args.report))
+    return _overwrite_failure(
+        args,
+        (
+            ("source artifact", os.path.join(root, path))
+            for path in artifact_paths(source)
+            if path
+            for root in (os.getcwd(), report_dir)
+        ),
+    )

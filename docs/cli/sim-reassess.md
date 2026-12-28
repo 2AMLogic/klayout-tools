@@ -47,6 +47,7 @@ only when **all** of the following hold:
 | Check | Evidence read | When it fails: `reason` |
 | --- | --- | --- |
 | The log is retained | `corners[].artifacts.log` names a readable, non-empty file | `log_not_retained` |
+| The log belongs to the archived observation | `corners[].log_sha256` matches its bytes when present, and the archived diagnostic agrees with the window miss | `archive_observation_mismatch` |
 | The failed card is identifiable | the retained declaration identifies the card when ngspice substitutes an expression in its echo | `card_identity_unconfirmed` |
 | It is a window miss | the log pairs ngspice's `out of interval` reason with that card's own `failed!` line (matched by `klt sim`'s own matcher) | `not_a_window_miss` |
 | No engine error remains effective | no error-severity engine diagnostic: a diverged solve (`timestep_too_small`), a timeout or ngspice's `simulation(s) aborted` trailer keeps the miss `error`, exactly as at run time | `blocked_by_engine_error` |
@@ -73,15 +74,20 @@ A confirmed miss becomes what the live grader writes for an opted-in card:
   `coverage.skipped` with `reason: "not_reached"`;
 - the corner is re-graded from its *other* measurements (`pass`/`fail`), after
   the recovered-stepping downgrade and `options.fail_on_diagnostic` are applied
-  as at run time. Warnings appended after grading, including DC `AT=` lint,
-  stay outside that policy. A second measurement that still errored keeps the corner
+  as at run time. Each corner's `fail_on_diagnostic` records the policy
+  used to grade it, including any CLI override applied to that run. Older reports supply the policy
+  from the request and any codes named in the archive's inconclusive diagnostics.
+  An override that never appeared in those diagnostics is unavailable in older
+  reports. Warnings appended after grading, including DC `AT=` lint, stay
+  outside that policy. A second measurement that still errored keeps the corner
   `error` even when the selected miss qualifies.
 
 Every aggregate the source report carries is then recomputed over the
 re-graded corners with the helpers `klt sim` itself uses, so they agree with
 the derived statuses: `status`, `passed`, `failed`, `errored`, `inconclusive`,
 `metrics`, `diagnostic_counts`, `coverage`, the per-measurement `measurements[]`
-rollup (each entry keeping its `plot` if the source had one) and the top-level
+rollup (including the retained SVG for each derived worst-case corner when
+the source had plots) and the top-level
 `not_reached` count (present in every derived report; `0` when nothing was
 re-graded). Everything else -- `environment`, artifacts, runtimes, waveforms
 -- is the source report's own, unchanged.
@@ -112,10 +118,12 @@ approximately:
   side; a request whose measurement list differs from the report's
   `measurements[]` rollup; a selected name missing from either input or with
   no `spice` card. Reassessment checks every measurement's archived unit,
-  limits, plausible range, spec row and case. It checks card definitions
-  against each available retained deck and the failed card echoes in its log.
-  When ngspice echoes an evaluated expression, the retained deck supplies
-  the original declaration.
+  limits, plausible range, spec row and case, along with the expanded corner
+  grid. Where a retained deck is available, reassessment checks the effective
+  analysis command and the measurement's `spice` or `expr` definition. Failed
+  card echoes corroborate the declaration. When ngspice substitutes an evaluated
+  value, including a bare `.param` name such as `vlimit`, the retained deck
+  supplies the original declaration.
 - **Ambiguous measurement identity.** A name the report rolls up more than
   once, or that a corner reports more than once.
 - **Out of scope.** A `monte_carlo` request or report, an `analysis_steps[]`

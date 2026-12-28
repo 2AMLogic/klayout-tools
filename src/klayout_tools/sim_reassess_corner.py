@@ -27,6 +27,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import (
+    sim_cause,
     sim_homotopy,
     sim_noise_spectrum,
     sim_stepping_narration,
@@ -36,7 +37,7 @@ from . import (
 from .sim_errors import SimError
 from .sim_measurement_grading import _ABSENT_STATUS, NOT_REACHED_STATUS
 from .sim_measurement_results import not_reached_diagnostic
-from .sim_reassess_evidence import CornerEvidence, corner_evidence
+from .sim_reassess_evidence import CornerEvidence
 from .sim_stepping_narration import blocks_not_reached
 
 #: Outcome tokens of a candidate (``corners[].measurements[]`` entry the
@@ -49,6 +50,7 @@ LOG_NOT_RETAINED = "log_not_retained"
 NOT_A_WINDOW_MISS = "not_a_window_miss"
 BLOCKED_BY_ENGINE_ERROR = "blocked_by_engine_error"
 DIAGNOSTIC_MISSING = "measurement_diagnostic_missing"
+OBSERVATION_MISMATCH = "archive_observation_mismatch"
 
 MEASUREMENT_CODE = "measurement"
 _FALLBACK_PREFIX = "ngspice reported .meas errors not matched to a missing measurement"
@@ -91,9 +93,8 @@ def regrade_corner(
     *,
     analysis_kind: str,
     lint: list[dict[str, str]],
-    cards: dict[str, str | None],
+    evidence: CornerEvidence,
     fail_on_diagnostic: tuple[str, ...],
-    log_root: str,
 ) -> list[dict[str, Any]]:
     """Re-grade ``corner`` in place under the policy; one row per candidate.
 
@@ -101,7 +102,6 @@ def regrade_corner(
     corner is settled, the corner's status before and after. Nothing else in
     the corner changes."""
     entries = _corner_measurements(corner, specs)
-    evidence = corner_evidence(corner, cards, log_root)
     names = [n for n in selected if is_candidate(entries[n])]
     if not names:
         return []
@@ -196,6 +196,11 @@ def _regrade_measurement(
         return _retained(BLOCKED_BY_ENGINE_ERROR, _blocking(codes))
     if evidence.log_problem is not None:
         return _retained(LOG_NOT_RETAINED, evidence.log_problem)
+    if evidence.log_changed:
+        return _retained(
+            OBSERVATION_MISMATCH,
+            "the retained log's digest differs from the archived log",
+        )
     name = spec["name"].lower()
     if name not in evidence.unreached_names:
         return _retained(
@@ -217,6 +222,11 @@ def _regrade_measurement(
             DIAGNOSTIC_MISSING,
             "the archived corner has no unique no-value diagnostic for this "
             "card, so its original grade cannot be attributed to the miss",
+        )
+    if _contradicts_window_miss(window[index]["message"]):
+        return _retained(
+            OBSERVATION_MISMATCH,
+            "the archived measurement diagnostic reports a different engine failure",
         )
     _apply(entry, spec, window, index)
     return {"outcome": REGRADED}
@@ -253,6 +263,14 @@ def _no_value_index(
             and str(d.get("message", "")).startswith(prefix)
         ]
     return hits[0] if len(hits) == 1 else None
+
+
+def _contradicts_window_miss(message: str) -> bool:
+    """Legacy reports may name an engine failure even when a log was replaced."""
+    return (
+        sim_cause._REPORTED_CAUSE_PREFIX in message
+        and not sim_cause.reports_window_miss(message)
+    )
 
 
 def _apply(

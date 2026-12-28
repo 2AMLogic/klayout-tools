@@ -655,6 +655,9 @@ DIAGNOSTIC_CODES: frozenset[str] = frozenset(
 #: disqualified it (issue #2492) -- so the report says *why* a corner that
 #: produced perfectly good-looking numbers is not being reported as a pass.
 INCONCLUSIVE_DIAGNOSTIC_CODE = "inconclusive"
+INCONCLUSIVE_DIAGNOSTIC_PREFIX = (
+    "graded inconclusive: options.fail_on_diagnostic lists "
+)
 
 #: The warning :func:`_run_corner` attaches when ``waveform.raw`` exceeds
 #: ``options.waveform_max_bytes`` and the JSON conversion is skipped (#3211).
@@ -4731,36 +4734,10 @@ def _grade_corner(
 ) -> str:
     """One corner's aggregate ``status``: ``error > inconclusive > fail > pass``.
 
-    Mirrors the response's own aggregate precedence. Any engine-level
-    diagnostic still at severity ``"error"`` (timeout, an *unrecovered*
-    singular matrix/nonconvergence, netlist, unresolvable measurement,
-    unknown) means no trustworthy result exists for this corner, which
-    always outranks a clean limit violation.
-
-    ``disqualifying`` (issue #2492) is the sorted set of this corner's
-    diagnostic codes the caller listed in ``options.fail_on_diagnostic``,
-    sampled by :func:`_run_corner` **before** the recovered-stepping
-    severity downgrade. When nonempty the corner grades ``inconclusive``
-    and gains an :data:`INCONCLUSIVE_DIAGNOSTIC_CODE` marker diagnostic
-    naming those codes -- appended here (mutating ``diagnostics`` in place)
-    so the report always says *why* a corner whose numbers look fine is not
-    a pass.
-
-    The *other* route to ``inconclusive`` (issue #2493) is a measurement
-    whose value fell outside its declared plausibility bound: that is graded
-    onto the measurement itself by :func:`_grade_measurement_value`, which
-    has already run by the time this is called, so it arrives here as a
-    ``measurement_results`` entry already carrying
-    :data:`_INCONCLUSIVE_STATUS` and needs no separate branch. Both reasons
-    land on the same status by design -- see :data:`_INCONCLUSIVE_STATUS`.
-
-    ``inconclusive`` is ranked directly under ``error`` and *above* ``fail``
-    for the same reason ``error`` outranks ``fail``: this corner's numbers
-    are not trusted, and a limit miss computed from untrusted numbers is not
-    a defensible claim about the design -- reporting "the circuit missed its
-    spec" would assert more than the run can support. It stays *below*
-    ``error`` because an errored corner produced no number at all, which is
-    strictly less information than a number the run declines to trust.
+    Engine or measurement errors outrank diagnostic policy. A policy match
+    appends an inconclusive marker, while implausible values already carry an
+    inconclusive measurement status. Both outrank a limit failure. The caller
+    samples ``disqualifying`` before downgrading recovered stepping messages.
     """
     if any(d["severity"] == "error" for d in diagnostics) or any(
         m["status"] == "error" for m in measurement_results
@@ -4771,10 +4748,7 @@ def _grade_corner(
             {
                 "severity": "warning",
                 "code": INCONCLUSIVE_DIAGNOSTIC_CODE,
-                "message": (
-                    "graded inconclusive: options.fail_on_diagnostic lists "
-                    + ", ".join(disqualifying)
-                ),
+                "message": INCONCLUSIVE_DIAGNOSTIC_PREFIX + ", ".join(disqualifying),
             }
         )
         return _INCONCLUSIVE_STATUS
@@ -5288,9 +5262,8 @@ def _run_corner(
             sim_complex_vectors.artifact_fields(complex_vectors, complex_outcome)
         )
         artifacts.update(sim_twoport.artifact_fields(analysis, twoport_outcome))
+        log_identity = {}
         if keep_artifacts:
-            if os.path.isfile(log_path):
-                artifacts["log"] = log_path
             if raw_path is not None and os.path.isfile(raw_path):
                 artifacts["raw"] = raw_path
                 raw_size = os.path.getsize(raw_path)
@@ -5351,6 +5324,13 @@ def _run_corner(
                     corner_dir, deck_path, log_path, portable_roots
                 )
             )
+            if os.path.isfile(log_path):
+                artifacts["log"] = log_path
+                # Bind reassessment to the log after portable path rewriting.
+                with contextlib.suppress(OSError):
+                    log_identity = (
+                        {"log_sha256": sha256_file(log_path)} if not is_xyce else {}
+                    )
             if os.path.isfile(deck_path):
                 artifacts["deck"] = deck_path
             # Issue #11324: the values without the log's runner-dependent framing.
@@ -5398,7 +5378,9 @@ def _run_corner(
         **sim_memory_kill.corner_field(oom_watch.report),  # issue #8357
         "measurements": measurement_results,
         "diagnostics": diagnostics,
+        "fail_on_diagnostic": list(fail_on_diagnostic),
         "artifacts": artifacts,
+        **log_identity,
         **noise_fields,
         **sim_waveform_opts.report_field(
             waveform_decimate, artifacts, waveform_vectors

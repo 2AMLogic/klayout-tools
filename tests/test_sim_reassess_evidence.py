@@ -78,6 +78,7 @@ def test_report_out_preserves_referenced_log_bytes(
 
 def test_reject_different_failed_echo_even_when_deck_matches(tmp_path, monkeypatch):
     request, report = _archive(tmp_path, monkeypatch)
+    _edit(report, lambda d: d["corners"][0].pop("log_sha256", None))
     log = Path(json.loads(report.read_text())["corners"][0]["artifacts"]["log"])
     log.write_text(log.read_text().replace("cross=1", "cross=2"))
     message = _error(tmp_path, request, report, "tcross")
