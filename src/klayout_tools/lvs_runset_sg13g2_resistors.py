@@ -19,9 +19,10 @@ two-terminal in every spelling the PDK's own ``res_devices`` controls use:
    Rm2 net3 net4 res_metal1 \\ l=1.5u w=5u
    Rm3 net5 net6 res_metal1 / length=1u width=6u
 
-The runset takes the first two fields as the nets and the rest as model,
-value and parameters (``rewrite_res_from_model_position``).
-:func:`metal_resistor_card` writes that form for KLayout's stock grammar.
+The runset finds the model by name, takes the value from beside it and keeps
+every other field, the nets among them
+(``rewrite_res_from_model_position``). :func:`metal_resistor_card` writes
+that reading for KLayout's stock grammar.
 Without it, the source census read the first card as a three-terminal
 ``RES3`` -- the wrapped model as a third net -- and the second as a class
 named ``\\``, so ``klt signoff`` refused the matching report as
@@ -107,18 +108,22 @@ def is_metal_resistor_model(model: str) -> bool:
 
 def metal_resistor_card(s: str) -> str:
     """``s`` -- an ``R`` card's text after its element name -- rewritten into
-    the two-terminal model-last form KLayout's stock grammar reads as one
-    resistor of the metal model, ``n1 n2 <value> <model> <params>``; ``s``
-    itself when the card names no metal resistor model.
+    the model-last form KLayout's stock grammar reads as the runset reads the
+    card, ``<prefix> <value> <model> <rest>``; ``s`` itself when the card
+    names no metal resistor model.
 
     The first field naming a resistor model decides
     (``resistor_model_field?``): a poly model leaves the card to the poly
-    readers. For a metal model the nets are the two fields before it, and the
-    value the numeric field before it if there is one, else the first field
-    after it when numeric, else ``0``; every other field is carried on as a
-    parameter (``rewrite_res_from_model_position``). A card with fewer than
-    two fields before the model is left alone: the runset reads the
-    element's own name as a net there, which is not a device to count."""
+    readers. For a metal model the value is the numeric field before it if
+    there is one, else the first field after it when numeric, else ``0``, and
+    every other field -- all of those before the model included, the nets
+    among them wherever parameters stand -- is carried on in order
+    (``rewrite_res_from_model_position``). The value is not written on a card
+    with an ``R=`` parameter: that is the resistance the runset maps, and
+    beside it KLayout would read a positional value as a third net. A card
+    with fewer than two fields before the model is left alone: the runset
+    reads the element's own name as a net there, which is not a device to
+    count."""
     fields = _SPACED_EQUALS.sub("=", _CDL_SEPARATOR.sub(" ", s)).split()
     for index, field in enumerate(fields):
         if PASSIVE_CARD_SHAPES.get(sg13g2_model_name(field, "R")) == ("R", 3):
@@ -126,16 +131,15 @@ def metal_resistor_card(s: str) -> str:
         model = canonical_res_model(field)
         if not is_metal_resistor_model(model):
             continue
-        rest = fields[index + 1 :]
+        prefix, rest = fields[:index], fields[index + 1 :]
         value = "0"
         if rest and _VALUE_FIELD.fullmatch(rest[0]):
             value = rest.pop(0)
-        if index >= 3 and _VALUE_FIELD.fullmatch(fields[index - 1]):
-            value = fields[index - 1]
-            nets = fields[index - 3 : index - 1]
-        elif index >= 2:
-            nets = fields[index - 2 : index]
-        else:
+        if index >= 3 and _VALUE_FIELD.fullmatch(prefix[-1]):
+            value = prefix.pop()
+        elif index < 2:
             return s
-        return " ".join([*nets, value, model, *rest])
+        if any(f.upper().startswith("R=") for f in (*prefix, *rest)):
+            return " ".join([*prefix, model, *rest])
+        return " ".join([*prefix, value, model, *rest])
     return s

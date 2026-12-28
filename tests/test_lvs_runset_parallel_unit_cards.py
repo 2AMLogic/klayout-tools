@@ -358,3 +358,45 @@ def test_metal_resistor_control_accounts_for_its_own_cards(
     assert census["layout"] == {model: 3}
     assert census["reference_source"] == census["reference"] == {model.upper(): 3}
     assert unrecognised_device_gaps(report) == []
+
+
+@pytest.mark.parametrize("pinned", ["pdk_lvs", "cmos5l_lvs"])
+@pytest.mark.parametrize(
+    "cards",
+    [
+        (
+            "Rm1 net1 net2 l=1u w=5u res_metal1",
+            "Rm2 net3 net4 l=1.5u w=5u res_metal1",
+            "Rm3 net5 net6 l=1u w=6u res_metal1",
+        ),
+        (
+            "Rm1 net1 net2 res_metal1 l=1u w=5u R=22m",
+            "Rm2 net3 net4 22m res_metal1 l=1.5u w=5u R=22m",
+            "Rm3 net5 net6 R=22m $[res_metal1] l=1u w=6u",
+        ),
+    ],
+    ids=["params_first", "r_param"],
+)
+def test_metal_resistor_parameters_do_not_displace_the_nets(
+    tmp_path, request, pinned, cards
+):
+    """Issue #11513: the control restated with its parameters before the model,
+    or with an ``R=`` resistance, still matches on the pinned runsets, so the
+    source census must count the same three devices."""
+    deck = request.getfixturevalue(pinned)
+    unit = deck.parent / "testing/testcases/unit/res_devices"
+    if not (unit / "layout/res_metal1.gds").is_file():
+        pytest.skip(f"{deck.name} install lacks the res_devices/res_metal1 control")
+
+    report = _lvs(
+        deck,
+        tmp_path,
+        str(unit / "layout/res_metal1.gds"),
+        "\n".join([".SUBCKT res_metal1", *cards, ".ENDS", ""]),
+        top="res_metal1",
+    )
+
+    census = report["device_census"]
+    assert report["status"] == "match"
+    assert census["reference_source"] == census["reference"] == {"RES_METAL1": 3}
+    assert unrecognised_device_gaps(report) == []

@@ -125,6 +125,38 @@ def test_a_value_before_the_model_and_a_bare_dollar_prefix_read_the_same(
     }
 
 
+@pytest.mark.parametrize("deck_name", _DECKS)
+@pytest.mark.parametrize(
+    ("first", "second", "third"),
+    [
+        # Parameters before the model: the nets are not the two fields
+        # immediately before it.
+        ("l=1u w=5u res_metal1", "l=1.5u w=5u res_metal1", "l=1u w=6u res_metal1"),
+        # The runset's documented ``R=`` spellings, on either side.
+        (
+            "res_metal1 l=1u w=5u R=20k",
+            "22m res_metal1 l=1.5u R=20k",
+            "R=20k $[res_metal1] l=1u w=6u",
+        ),
+    ],
+    ids=["params_first", "r_param"],
+)
+def test_model_last_and_r_parameter_cards_keep_their_nets(
+    tmp_path, deck_name, first, second, third
+):
+    netlist, path, deck = _read(
+        tmp_path,
+        [f"Rm1 net1 net2 {first}", f"Rm2 net3 net4 {second}", f"Rm3 n5 n6 {third}"],
+        deck_name,
+    )
+    assert _devices(netlist) == {
+        "RM1": ("RES_METAL1", ["NET1", "NET2"]),
+        "RM2": ("RES_METAL1", ["NET3", "NET4"]),
+        "RM3": ("RES_METAL1", ["N5", "N6"]),
+    }
+    assert lvs_runset_census._reference_source_census(path, deck) == {"RES_METAL1": 3}
+
+
 def test_a_metal_resistor_beside_valued_poly_resistors_keeps_both_readings(tmp_path):
     """The shipped ``rhigh`` form and a metal card in one file: the poly
     card keeps its substrate and resistance, the metal card its two nets."""
@@ -175,9 +207,18 @@ def test_another_decks_reader_still_refuses_the_separator(tmp_path, model):
         ("a b $res_topmetal1 3.6m l=1u", "a b 3.6m res_topmetal1 l=1u"),
         ("a b RES_METAL2 m=2", "a b 0 res_metal2 m=2"),
         ("1 2 res_metal1 l=1u", "1 2 0 res_metal1 l=1u"),
+        # Every field before the model is carried on: parameters standing
+        # there must not push the nets out of the card.
+        ("a b l=1u w=5u res_metal1", "a b l=1u w=5u 0 res_metal1"),
+        ("a b l = 1u 22m res_metal1", "a b l=1u 22m res_metal1"),
         # The value before the model wins over a numeric field after it, as
-        # in the runset; every other field is carried on.
-        ("a b 22m res_metal1 l=1u R=5 m=2", "a b 22m res_metal1 l=1u R=5 m=2"),
+        # in the runset.
+        ("a b 22m res_metal1 7 l=1u", "a b 22m res_metal1 l=1u"),
+        # ``R=`` is the resistance: no positional value beside it, which
+        # KLayout would read as a third net.
+        ("a b res_metal1 l=1u R=20k", "a b res_metal1 l=1u R=20k"),
+        ("a b 22m res_metal1 l=1u r = 5 m=2", "a b res_metal1 l=1u r=5 m=2"),
+        ("a b R=5 $[res_metal1] 22m", "a b R=5 res_metal1"),
     ],
 )
 def test_metal_resistor_card_writes_the_model_last(card, rewritten):

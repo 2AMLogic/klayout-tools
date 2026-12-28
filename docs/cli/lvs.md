@@ -948,7 +948,10 @@ Rm3 net5 net6 res_metal1 / length=1u width=6u
 
 A `$[model]` wrapper or a bare `$` prefix comes off, a standalone backslash or
 slash is a separator, and a value counts as the resistance whether it stands
-before the model or right after it (a card without one reads `0`), as in
+before the model or right after it (a card without one reads `0`; an `R=`
+parameter is the resistance when the card has one). Every other field is
+carried on, so parameters written before the model
+(`Rm1 net1 net2 l=1u w=5u res_metal1`) leave the nets in place, as in
 `rewrite_res_from_model_position` of `rule_decks/custom_reader.lvs`. Before
 this, the first card read as a three-terminal `RES3` (the wrapped model as a
 third net) and the second as a class named `\`, so `reference_source` sat
