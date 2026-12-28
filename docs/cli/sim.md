@@ -1960,7 +1960,9 @@ unspawnable — is held the same way rather than replaced: its units read
 `lost_shard` with a message naming the job and its `--attach` command, the
 map keeps the job ID, and a later `--resume` collects it without a new launch.
 Only a shard whose outputs are confirmed absent (`batch_outputs_missing`) or
-whose report is unreadable (`batch_report_invalid`) is replaced. Shards the map records
+whose report is unreadable (`batch_report_invalid`) is replaced, once: its
+outstanding units stay together in one new job when the host and job size limits
+allow it, even if a collected sibling has freed another host. Shards the map records
 `pending` or `submitted` (never launched) are skipped without probing —
 their `status.json` is not read and no notice is printed for them — and,
 like shards still `running`/`interrupted`, shards whose `status.json` cannot

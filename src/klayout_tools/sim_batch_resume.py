@@ -185,10 +185,10 @@ def _collect_resume_entry(
     replacement_jobs: set[str],
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None, int] | None:
     """Probe outstanding shards and publish observed launches before collection.
-    Harvest terminal jobs without waiting or launching. Record missing and reclaimed
-    jobs for grouped replacement and hold the units of a shard that could not be
-    probed or collected, unless its outputs are confirmed unusable or it came
-    back with no remote block: those are left for the dispatch to replace."""
+    Harvest terminal jobs without waiting or launching. Record missing, reclaimed
+    and unusable-output jobs for grouped replacement; hold the units of any other
+    shard that could not be probed or collected. A shard that came back with no
+    remote block is neither: it is left for the dispatch."""
     if entry.get("state") in {"pending", "submitted"}:
         # Never launched: nothing to read or harvest (a `pending` shard has not
         # even uploaded its job, #8441). Launching is the dispatch's decision
@@ -235,9 +235,10 @@ def _collect_resume_entry(
         expired = state == "interrupted" and expired_interruption(config, entry)
         # A job the fleet still lists is not gone, whatever its status says.
         at_work = state in _AT_WORK_STATES or isinstance(exc, JobStillAtWork)
-        if exc.code == sim_batch.BATCH_UNKNOWN_JOB_CODE and (expired or not at_work):
+        gone = exc.code == sim_batch.BATCH_UNKNOWN_JOB_CODE and (expired or not at_work)
+        if gone or exc.code in UNUSABLE_OUTPUT_CODES:
             replacement_jobs.add(job_id)
-        elif exc.code not in UNUSABLE_OUTPUT_CODES:
+        else:
             lost = [point for point in points if point.corner_id not in known]
             held.update(held_corners(lost, measurements_spec, exc))
         return None

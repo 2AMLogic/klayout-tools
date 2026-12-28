@@ -17,7 +17,9 @@ import subprocess
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
-from test_sim_batch import FAKE_BUCKET, _launches
+from klayout_tools import sim
+from klayout_tools import sim_batch as sb
+from test_sim_batch import FAKE_BUCKET, _launches, uploaded_request_of
 from test_sim_batch_job_probe import _launched_run, _shards
 
 pytestmark = pytest.mark.usefixtures("bare_name_ngspice_resolution")
@@ -121,12 +123,29 @@ def test_resume_launches_nothing_when_every_download_fails(tmp_path, monkeypatch
     assert len(_launches(runner)) == 2
 
 
+def _record_uploads(monkeypatch) -> list[list[str]]:
+    """The corner ids each job uploaded from here on was asked to run."""
+    uploaded: list[list[str]] = []
+    inner = sb._run_subprocess
+
+    def transport(argv, timeout_s):
+        captured = uploaded_request_of(argv)
+        if captured is not None:
+            points = captured[0]["_explicit_points"]
+            uploaded.append([p.corner_id for p in sim._corner_points_from_wire(points)])
+        return inner(argv, timeout_s)
+
+    monkeypatch.setattr(sb, "_run_subprocess", transport)
+    return uploaded
+
+
 @pytest.mark.parametrize("unusable", ["outputs-missing", "report-invalid"])
-def test_resume_still_replaces_a_shard_whose_outputs_are_unusable(
+def test_resume_replaces_a_shard_whose_outputs_are_unusable_exactly_once(
     tmp_path, monkeypatch, unusable
 ):
-    """Only a confirmed-absent or unreadable report lets the dispatch replace
-    the shard, exactly as before: nothing is held and every unit runs once more."""
+    """A confirmed-absent or unreadable report lets the dispatch replace the
+    shard: one new job carries both of its units, although the collected
+    sibling has freed a second host."""
     runner, run, path = _launched_run(tmp_path, monkeypatch, hosts=2, units=4)
     job_id = _shards(path)[1]["job_id"]
     if unusable == "outputs-missing":
@@ -136,9 +155,11 @@ def test_resume_still_replaces_a_shard_whose_outputs_are_unusable(
         )
     else:
         runner.outputs_by_job[job_id]["report.json"] = "not json"
+    uploaded = _record_uploads(monkeypatch)
 
     report = run(resume=True)
 
     assert [c["status"] for c in report["corners"]] == ["pass"] * 4
-    assert len(_launches(runner)) == 4
+    assert len(_launches(runner)) == 3
+    assert uploaded == [[c["corner_id"] for c in report["corners"][2:]]]
     assert not path.exists()
