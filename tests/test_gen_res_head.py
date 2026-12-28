@@ -241,7 +241,9 @@ def test_gf180_masks_on_grid_across_column_gap(
     for (_, right), (left, _) in pairwise(first_row):
         assert left - right == round(spacing / dbu)
     drc = run_drc(str(output), "gf180mcu")
-    assert drc["status"] == "clean", drc["rule_counts"]
+    # The fold below HRES.3's 0.4um reports its 14 gaps, as the PDK deck does.
+    expected = {"hres.space.poly2.1": 14} if spacing == 0.395 else {}
+    assert drc["rule_counts"] == expected
 
 
 @pytest.mark.parametrize("width", [0.35, 0.355])

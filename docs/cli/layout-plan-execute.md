@@ -468,6 +468,68 @@ width or per-net hint to apply, so such a request is an application error
 (exit `1`) rather than a silently ignored field. `enabled: true` and an
 omitted `enabled` route exactly as before.
 
+## Verified compaction (`options.compact: true`)
+
+Rows place groups at the spacing the plan declares, so a plan that pads its
+rows to leave room for routing keeps that padding in the written layout.
+`options.compact: true` (issue #11307) asks execution to try a smaller
+placement and accept it only after rerouting and verifying it:
+
+```json
+"options": { "cell_name": "glitch_filter_0", "output": "glitch_filter_0.gds", "compact": true }
+```
+
+- **The baseline must verify.** The plan is first executed exactly as written
+  -- rows, abutment, the partial-route fallback and all -- at a staged output,
+  and checked: every net routed, `klt lvs` `match` against `netlist` with the
+  device bodies verified, and no violation under the curated deck of the
+  resolved PDK family (`klt drc`; a `clean_partial` whose only skipped records
+  are the deck's unmodeled rule families passes, as for the route fallback).
+  A baseline that does not verify is an application error (exit `1`) and
+  nothing is written to `options.output` -- including a placement-only plan
+  (`routing.enabled: false`), whose nets are unrouted by request.
+- **What may move.** Each group's origin, and nothing else: the constrained
+  placement solver (#11306) keeps every pair at least its generators' declared
+  clearance apart (`drc_hints.foreign_clearance_um`, else `min_spacing_um`),
+  holds each row's groups to their `align` edge, keeps every `abutment[]`
+  entry at its exact `gap_um`, holds a group that `device_groups[].encloses`
+  names at its baseline offset inside the enclosing group (as it does any pair
+  already nested in the baseline, such as a ring around a device), and
+  reserves between neighbours a channel for the nets that join them directly
+  (one route width to jog through, then one channel-track pitch per further
+  net). `rows[].spacing_um` and `rows[].margin_um` padding may shrink to those
+  floors; row order, orientation, generator parameters and device geometry
+  never change. The request has no symmetry input, so none is derived. A
+  declared `encloses` whose ring does not contain its group in the baseline
+  is an application error under `compact` (exit `1`).
+- **Each candidate is recomposed and rerouted at its origins** through the
+  same path as the baseline (the partial-route fallback included) and verified
+  the same way. Only a strictly smaller verified candidate -- by the composed
+  top-cell bounding box area after routing -- is retained. When a candidate fails, the
+  channel reductions back off: every channel pair's floor moves from its
+  minimum toward the baseline gap by a grid-aligned fraction chosen by a
+  binary search of at most four solver runs, and the best verified result is
+  kept throughout.
+- **Publication.** Every trial writes under a temporary directory;
+  `options.output` is written once -- the smallest verified candidate, or the
+  verified baseline when none was smaller -- and `gds_path` names it. The
+  exit code is `0` in both cases.
+- **The response gains a `compaction` block** (below). With `compact` omitted
+  or `false` the plan runs exactly as before, byte for byte; the normalized
+  plan of [`klt layout-plan validate`](layout-plan.md) echoes the flag only
+  when it is declared.
+
+The optimizer is the `compaction` extra (`uv tool install
+'klayout-tools[compaction]'`); without it the opt-in is an application error.
+A plan whose rows already sit at their floors reports `no_candidate` /
+`already_tight` and keeps its geometry with `area_reduction_fraction: 0.0`.
+`options.compact` is separate from [`klt gen-compose`](gen-compose.md)'s
+`placement.strategy: "compact"` (#8880), which *places* blocks into columns by
+a first fit, unverified; this *shrinks a placed plan* and publishes only what
+reroutes and verifies. The same search runs for a direct `klt gen-compose`
+request that sets `options.compact` and supplies its own `netlist` -- see
+[Verified compaction](gen-compose.md#verified-compaction-optionscompact-11307).
+
 ## Response
 
 Extends [`klt gen-compose`](gen-compose.md)'s response shape (per the
@@ -528,6 +590,7 @@ execution's terminal step *is* a composition:
 | `unrouted_reasons[]` | array\<object\> | Additive (#4966): one `{"net", "reason"}` per `unrouted_nets[]` entry, parsed from `compose()`'s `drc_hints.notes` `net '<n>' could not be routed: <reason>` lines, so a caller sees *why* a net failed. Always present, empty when nothing is unrouted. |
 | `unmapped_netlist_nets[]` | array\<string\> | **The one field with no `gen-compose` analogue.** Every digest net that resolved to *zero* `device_groups[]` ports — including a deliberately unrouted supply net (`VDD`/`VSS`-style) or a BJT collector terminal, which stays deliberately unmapped — a MOS bulk net is bound group-level since #5546, so it only lands here when its group reported no tie port; see "Connectivity derivation". Always present, empty when every netlist net touching a declared group's devices resolved to at least one port. No `netlist.ignore_nets[]`-style opt-out exists — a caller judges an entry here benign or not; nothing is silently dropped. |
 | `well_taps` | object | Present only when a routed endpoint sat on the PDK's well layer (#8879; additive). Straight from `gen-compose.compose()`: `applied` (`{net: [{block, port}]}` -- the well ties the fallback drew; copy each net's list into `connectivity[].well_taps` to replay through `klt gen-compose`), `suggested`, `failed[]` and `stack`. See [Well-tap repair for a bare well pin](gen-compose.md#well-tap-repair-for-a-bare-well-pin-connectivitywell_taps-8879). |
+| `compaction` | object | Present only under `options.compact: true` (#11307; additive): `status` (`"compacted"`, or `"no_candidate"` with `reason` `already_tight`, `rigid` or `infeasible` from the solver, or `rejected` when every candidate failed verification or was not smaller), `detail` (the solver's own reason when it found no placement), `area_before_um2` / `area_after_um2` (the routed top-cell bounding box areas before and after; `area_reduction_fraction` is `0.0` when the verified baseline was published), `critical_path_x` / `critical_path_y` ([`klt economy --critical-paths`](economy.md)'s chains of the published layout, issue #11305), `candidates_considered`, `candidates_rejected`, `rejections[]` (one reason per rejected candidate, naming its back-off fraction) and `search_steps`. See "Verified compaction" above. |
 | `warnings[]` | array\<string\> | A netlist port with no mapped device port (no pin label written, #4966), netlist-derived-vs-override parameter divergences, a `cap_array` plate the netlist could not size (zero/inconsistent `A`/`P`) or was not derived for (a `connect: "parallel"`/`stack: 2` bank, #8615), abutment-overrides-rows notices, connectivity-derivation degradations (an index past a suffix's candidate list), a resolved-generator-output-vs-declared-`device_class` mismatch (issue #1731 — see "Scope decisions" below), plus `gen-compose.compose()`'s own warnings (e.g. an `"explicit"`-placement clearance advisory). |
 
 ## Pin labels and supported scope (mixed-device sky130 blocks)

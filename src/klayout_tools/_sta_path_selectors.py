@@ -12,6 +12,8 @@ exception to the selection; ``constraints.report_paths`` (issue #10679;
 blocks' Tcl variables and stdout markers apart, so one session can carry
 them all. Moved out of ``_sta_multicycle`` when #10679 added the second
 field; the Tcl and the messages ``multicycle_paths`` produces are unchanged.
+The request error a rejected selector becomes is in
+:mod:`klayout_tools._sta_selection_errors`.
 
 Selector grammar (bounded, data-only): ``from``/``to``/``through`` are each
 one non-empty string over ``[A-Za-z0-9_./*?\\[\\]]`` -- ``*`` and ``?`` are
@@ -35,6 +37,14 @@ the ``-from`` / ``-to`` option of every command over the selection into
 qualifier selects the qualified form of the resolution block (the per-entry
 loop tuple carries each endpoint's kind, request key and option); an
 unqualified request keeps the #6921 block byte for byte.
+
+``from_registers`` / ``to_registers`` (issue #11198) are a third endpoint
+kind, ``constraints.report_paths`` only: no pattern, but every clocked
+register that is not a hard macro. They select a third form of the
+resolution block (:func:`resolution_lines`), whose register-side pieces live
+in :mod:`klayout_tools._sta_register_ends`;
+:mod:`klayout_tools.post_route_sta_selected_paths` queries such an end over
+the registers' data pins.
 """
 
 from __future__ import annotations
@@ -43,7 +53,16 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from ._sta_request_diag import extract_block as _extract_block
+from ._sta_register_ends import (
+    REGISTER_KEYS,
+    has_register_endpoint,
+)
+from ._sta_register_ends import (
+    register_proc_lines as _register_proc_lines,
+)
+from ._sta_register_ends import (
+    register_side_resolution as _register_side_resolution,
+)
 from ._tcl import tcl_literal as _tcl_literal
 from .post_route_sta_errors import PostRouteStaError
 
@@ -124,17 +143,29 @@ def _validate_edge(value: Any, field: str) -> str:
     return value
 
 
-def _validate_endpoint(entry: dict[str, Any], field: str, side: str) -> dict[str, Any]:
+def _validate_endpoint(
+    entry: dict[str, Any], field: str, side: str, *, register_endpoints: bool = False
+) -> dict[str, Any]:
     """One endpoint's validated selector keys (``side`` is ``from``/``to``):
     ``{from: sel}`` or ``{from_port: sel}`` -- exactly one of the two, both
     over the same bounded selector grammar -- plus ``{from_edge: ...}`` when
     the edge is qualified. A side naming neither key keeps the #6921
-    ``.from must be a non-empty selector string`` error."""
+    ``.from must be a non-empty selector string`` error. With
+    ``register_endpoints`` (issue #11198) ``{from_registers: True}`` is a
+    third, mutually exclusive alternative; its value must be ``true``."""
+    register_key = f"{side}_registers"
     port_key = f"{side}_port"
-    if side in entry and port_key in entry:
-        raise PostRouteStaError(f"{field} must not give both {side} and {port_key}")
-    key = port_key if port_key in entry else side
-    validated = {key: _validate_selector(entry.get(key), f"{field}.{key}")}
+    validated: dict[str, Any]
+    named = [key for key in (side, port_key, register_key) if key in entry]
+    if len(named) > 1:
+        raise PostRouteStaError(f"{field} must not give both {named[0]} and {named[1]}")
+    if register_key in entry:
+        if entry[register_key] is not True:
+            raise PostRouteStaError(f"{field}.{register_key} must be true")
+        validated = {register_key: True}
+    else:
+        key = port_key if port_key in entry else side
+        validated = {key: _validate_selector(entry.get(key), f"{field}.{key}")}
     edge_key = f"{side}_edge"
     if edge_key in entry:
         validated[edge_key] = _validate_edge(entry[edge_key], f"{field}.{edge_key}")
@@ -147,20 +178,27 @@ def validate_selections(
     *,
     extra_keys: tuple[str, ...] = (),
     validate_extra: Callable[[dict[str, Any], str], dict[str, Any]] | None = None,
+    register_endpoints: bool = False,
 ) -> list[dict[str, Any]] | None:
     """The normalized entries of one selection field, each carrying its
     request ``index``, or ``None`` when the field is omitted *or* empty -- no
     Tcl, no response field, byte-identical script. Every malformed shape is a
     request error naming the entry index. ``extra_keys`` are the keys an entry
     takes beyond :data:`SELECTION_KEYS`, checked by ``validate_extra(entry,
-    field)``, whose result joins the entry. Whether a selector matches anything
-    is the engine session's question (:func:`resolution_lines`)."""
+    field)``, whose result joins the entry. ``register_endpoints`` (issue
+    #11198) also admits :data:`REGISTER_KEYS` as endpoint alternatives.
+    Whether a selector matches anything is the engine session's question
+    (:func:`resolution_lines`)."""
     value = constraints.get(selection_field.name.removeprefix("constraints."))
     if value is None:
         return None
     if not isinstance(value, list):
         raise PostRouteStaError(f"{selection_field.name} must be a list of objects")
-    allowed = (*SELECTION_KEYS, *extra_keys)
+    allowed = (
+        *SELECTION_KEYS,
+        *(REGISTER_KEYS if register_endpoints else ()),
+        *extra_keys,
+    )
     entries = []
     for index, entry in enumerate(value):
         field = f"{selection_field.name}[{index}]"
@@ -179,9 +217,13 @@ def validate_selections(
         entries.append(
             {
                 "index": index,
-                **_validate_endpoint(entry, field, "from"),
+                **_validate_endpoint(
+                    entry, field, "from", register_endpoints=register_endpoints
+                ),
                 "through": through,
-                **_validate_endpoint(entry, field, "to"),
+                **_validate_endpoint(
+                    entry, field, "to", register_endpoints=register_endpoints
+                ),
                 **(validate_extra(entry, field) if validate_extra else {}),
             }
         )
@@ -204,7 +246,10 @@ _QUALIFIED_LOOP_VARS = (
 
 def _endpoint_key(entry: dict[str, Any], side: str) -> str:
     """The request key one validated endpoint's selector came from."""
-    return f"{side}_port" if f"{side}_port" in entry else side
+    for key in (f"{side}_registers", f"{side}_port"):
+        if key in entry:
+            return key
+    return side
 
 
 def endpoint_flag(entry: dict[str, Any], side: str) -> str:
@@ -219,66 +264,34 @@ def endpoint_flag(entry: dict[str, Any], side: str) -> str:
 
 def selector_fields(entry: dict[str, Any], side: str) -> dict[str, Any]:
     """A validated endpoint's request-spelled selector keys, echoed as
-    requested: ``{from: sel}`` or ``{from_port: sel}``, plus ``from_edge``
-    when qualified -- nothing else, so a legacy endpoint's records stay
-    byte-identical."""
+    requested: ``{from: sel}`` or ``{from_port: sel}`` or ``{from_registers:
+    True}``, plus ``from_edge`` when qualified -- nothing else, so a legacy
+    endpoint's records stay byte-identical."""
     return {
         key: entry[key]
-        for key in (side, f"{side}_port", f"{side}_edge")
+        for key in (side, f"{side}_port", f"{side}_registers", f"{side}_edge")
         if key in entry
     }
-
-
-def endpoint_text(entry: dict[str, Any], side: str) -> str:
-    """One endpoint's selection as requested: ``from 'ff_fb'`` or, for a
-    port selector, ``from_port 'clk_in'``, with ``from_edge 'fall'`` after it
-    when the edge is qualified (#10036)."""
-    return " ".join(
-        f"{key} {value!r}" for key, value in selector_fields(entry, side).items()
-    )
-
-
-def selector_text(entry: dict[str, Any]) -> str:
-    """A validated entry's whole selection as requested, the way a request
-    error quotes it: ``from 'ff_fb' through 'u_mux/X' to 'ff_fb'``."""
-    selection = endpoint_text(entry, "from")
-    if entry["through"] is not None:
-        selection += f" through {entry['through']!r}"
-    return f"{selection} {endpoint_text(entry, 'to')}"
-
-
-#: The in-session ``error`` of a connectivity probe -- ``klt sta``'s
-#: ``false_paths`` block (:mod:`klayout_tools._sta_exceptions`) and ``klt
-#: place-and-route``'s multicycle validation: a selection whose objects
-#: exist but that no timed path runs through.
-NO_TIMED_PATH = "no timed path connects the selection"
-
-
-def no_timed_path_error(name: str, entry: dict[str, Any]) -> str:
-    """The request error of an exception entry whose selection matches
-    existing objects but no timed path -- an exception must select at least
-    one timed path, never a silent no-op."""
-    return (
-        f"{name}[{entry['index']}] rejected: the selection ({selector_text(entry)}) "
-        "matches existing objects but no timed path runs through it -- an "
-        "exception must select at least one timed path"
-    )
 
 
 def _resolution_words(entry: dict[str, Any], qualified: bool) -> list[str]:
     """One entry's words in the resolution loop's list: ``index from through
     to``, with each endpoint's kind, request key and option after its
-    selector in the qualified form."""
+    selector in the qualified form. A ``*_registers`` end (issue #11198)
+    carries no selector (``{}``) and kind ``regs``."""
     words = [str(entry["index"])]
     for side in ("from", "to"):
         key = _endpoint_key(entry, side)
-        words.append(_tcl_literal(entry[key]))
+        words.append(_tcl_literal(entry[key]) if isinstance(entry[key], str) else "{}")
         if qualified:
-            words += [
-                "port" if key != side else "cells",
-                key,
-                endpoint_flag(entry, side),
-            ]
+            kind = (
+                "regs"
+                if key == f"{side}_registers"
+                else "port"
+                if key != side
+                else "cells"
+            )
+            words += [kind, key, endpoint_flag(entry, side)]
         if side == "from":
             through = entry["through"]
             words.append(_tcl_literal(through) if through is not None else "{}")
@@ -307,15 +320,21 @@ def _endpoint_resolution(side: str, qualified: bool, tcl: str) -> list[str]:
     ]
 
 
-def selection_words(entry: dict[str, Any], tcl: str) -> str:
+def selection_words(
+    entry: dict[str, Any], tcl: str, *, to_objects: str | None = None
+) -> str:
     """The Tcl words selecting one entry's paths in every session command:
     ``<from option> $<tcl>_from(<i>) [-through $<tcl>_thr(<i>)] <to option>
-    $<tcl>_to(<i>)``, over the objects :func:`resolution_lines` stored."""
+    $<tcl>_to(<i>)``, over the objects :func:`resolution_lines` stored.
+    Pass ``to_objects`` to restrict the capture end to data pins or a single
+    ranked endpoint."""
     index = entry["index"]
     through = f" -through ${tcl}_thr({index})" if entry["through"] is not None else ""
+    if to_objects is None:
+        to_objects = f"${tcl}_to({index})"
     return (
         f"{endpoint_flag(entry, 'from')} ${tcl}_from({index}){through} "
-        f"{endpoint_flag(entry, 'to')} ${tcl}_to({index})"
+        f"{endpoint_flag(entry, 'to')} {to_objects}"
     )
 
 
@@ -353,6 +372,7 @@ def resolution_lines(
     selection_field: SelectionField,
     *,
     connected_check: Sequence[str] = (),
+    register_cells: list[str] | None = None,
     register_pins: bool = True,
 ) -> list[str]:
     """Resolve every entry's selectors against the linked design
@@ -363,13 +383,22 @@ def resolution_lines(
     (#10036). An unclocked register, a selector matching nothing, and a
     ``through`` matching no pin are rows that end the session with exit 3 --
     request errors naming the entry index, surfaced by
-    :func:`selection_request_error`. ``connected_check`` is Tcl run per entry
-    after its selectors resolved, whose own ``error`` rejects the entry too.
-    ``register_pins`` (issue #11551) keeps a selected register's own pins out
-    of the pin result (:data:`_WITHOUT_REGISTER_PINS`); the default keeps the
-    #6921 block byte for byte."""
+    :func:`~klayout_tools._sta_selection_errors.selection_request_error`.
+    ``connected_check`` is Tcl run per entry after its selectors resolved,
+    whose own ``error`` rejects the entry too.
+
+    Issue #11198: an entry with a ``*_registers`` end selects a third form
+    of the loop -- the qualified tuple, with that side resolved through
+    ``<tcl>_regs`` over ``register_cells`` (the ``request.macros`` cell
+    names, the hard macros) and no rejection. A request without one keeps
+    its block byte for byte.
+
+    ``register_pins`` (issue #11551), when false, keeps a selected register's
+    own pins out of the pin result (:data:`_WITHOUT_REGISTER_PINS`); the
+    default keeps the #6921 block byte for byte."""
     tcl, row = selection_field.tcl, selection_field.row
-    qualified = is_qualified(entries)
+    registers = any(has_register_endpoint(entry) for entry in entries)
+    qualified = is_qualified(entries) or registers
     loop_vars = _QUALIFIED_LOOP_VARS if qualified else _LEGACY_LOOP_VARS
     resolved = " ".join(
         " ".join(_resolution_words(entry, qualified)) for entry in entries
@@ -410,15 +439,33 @@ def resolution_lines(
             else _WITHOUT_REGISTER_PINS
         ),
         "}",
+        *(
+            [
+                f"set {tcl}_macros [list "
+                + " ".join(_tcl_literal(cell) for cell in register_cells or [])
+                + "]",
+                *_register_proc_lines(tcl),
+            ]
+            if registers
+            else []
+        ),
         f"foreach {loop_vars} [list " + resolved + "] {",
         "    if {[catch {",
-        *_endpoint_resolution("from", qualified, tcl),
+        *(
+            _register_side_resolution("from", tcl)
+            if registers
+            else _endpoint_resolution("from", qualified, tcl)
+        ),
         '        if {$klt_thr ne ""} {',
         f"            set {tcl}_thr($klt_i) [get_pins -quiet $klt_thr]",
         f"            if {{[llength ${tcl}_thr($klt_i)] == 0}} {{ "
         'error "through matched_nothing" }',
         "        }",
-        *_endpoint_resolution("to", qualified, tcl),
+        *(
+            _register_side_resolution("to", tcl)
+            if registers
+            else _endpoint_resolution("to", qualified, tcl)
+        ),
         *connected_check,
         f"    }} {tcl}_msg]}} {{",
         f"        lappend {tcl}_errors [list $klt_i ${tcl}_msg]",
@@ -433,56 +480,3 @@ def resolution_lines(
         f"    exit {_RESOLUTION_EXIT_CODE}",
         "}",
     ]
-
-
-# --------------------------------------------------------------------------- #
-# Stdout parsing: the request error a rejected selector becomes
-# --------------------------------------------------------------------------- #
-
-
-def _format_resolution_error(
-    index: str, message: str, selection_field: SelectionField
-) -> str:
-    field = f"{selection_field.name}[{index}]"
-    parts = message.split(None, 2)
-    if parts[0] in ("from", "to", "through", "from_port", "to_port") and len(parts) > 1:
-        key, problem = parts[0], parts[1]
-        detail = parts[2] if len(parts) > 2 else ""
-        if problem == "matched_nothing":
-            noun = {"through": "pin", "from_port": "port", "to_port": "port"}.get(
-                key, "register or pin"
-            )
-            return f"{field}.{key} matches no {noun} in the linked design"
-        if problem == "unclocked_register":
-            return (
-                f"{field}.{key} selects unclocked register '{detail}' -- "
-                f"{selection_field.purpose} needs a clocked launch and capture"
-            )
-    if message == NO_TIMED_PATH:
-        return (
-            f"{field} rejected: the selection matches existing objects but no "
-            "timed path runs through it -- an exception must select at least "
-            "one timed path"
-        )
-    return f"{field}: {message}"
-
-
-def selection_request_error(stdout: str, selection_field: SelectionField) -> str | None:
-    """The request-error message for a session whose selector resolution
-    rejected entries (rows between the field's own markers), or ``None``.
-    Names the entry index, like ``post_route_sta``'s own port-check messages
-    do."""
-    block = _extract_block(stdout, selection_field.begin, selection_field.end)
-    if block is None:
-        return None
-    details = []
-    for line in block.splitlines():
-        parts = line.split("\t")
-        if parts[0] != selection_field.row or len(parts) < 3:
-            continue
-        details.append(
-            _format_resolution_error(parts[1], parts[2].strip(), selection_field)
-        )
-    if not details:
-        return None
-    return f"{selection_field.name} rejected: " + "; ".join(details)

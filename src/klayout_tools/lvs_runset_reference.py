@@ -21,6 +21,7 @@ from .lvs_runset_net_ties import refuse_unsupported_fields, request_net_ties
 from .lvs_runset_passthrough import Passthrough
 from .lvs_runset_rf_mos import with_rf_mos_classes
 from .lvs_runset_sg13g2_cards import PASSIVE_CARD_SHAPES, sg13g2_model_name
+from .lvs_runset_sg13g2_resistors import restore_resistor_card, sg13g2_card_fields
 from .lvs_runset_top import (
     prepare_reference_top,
     rename_top_subckt,
@@ -311,38 +312,6 @@ def reference_spice_reader(
 
 
 _VALUE_ELEMENTS = ("C", "R", "L")
-_CDL_SUBSTRATE = re.compile(r"(?<!\S)\$?SUB\s*=\s*", re.IGNORECASE)
-
-
-def _sg13g2_card_fields(
-    reader: kdb.NetlistSpiceReaderDelegate, s: str, element: str
-) -> tuple[str, kdb.ParseElementComponentsData]:
-    """Apply IHP's resistor field separator after identifying a poly model."""
-    parts = reader.parse_element_components(s, reader.variables())
-    if element == "R" and "\\" in parts.strings:
-        model = sg13g2_model_name(parts.strings[-1], element)
-        if PASSIVE_CARD_SHAPES.get(model) == ("R", 3):
-            s = re.sub(r"\s+\\\s+", " ", s)
-            parts = reader.parse_element_components(s, reader.variables())
-    return s, parts
-
-
-def _restore_poly_card(
-    reader: kdb.NetlistSpiceReaderDelegate, s: str, card: kdb.ParseElementData
-) -> None:
-    """Keep KLayout's parsed resistance and recover the IHP model and substrate."""
-    model = sg13g2_model_name(card.model_name, "R")
-    if PASSIVE_CARD_SHAPES.get(model) != ("R", 3):
-        return
-    card.model_name = model
-    if (
-        len(card.net_names) == 2
-        and {"$SUB", "SUB"}.intersection(card.parameters)
-        and (substrate := _CDL_SUBSTRATE.search(s))
-    ):
-        # Read the RHS as a net token so e.g. 007 keeps its spelling.
-        tail = reader.parse_element_components(s[substrate.end() :], reader.variables())
-        card.net_names = [*card.net_names, tail.strings[0]]
 
 
 def _create_generic_device(
@@ -403,7 +372,7 @@ def tolerant_spice_reader(
             s = re.sub(r"\s+/\s+", " ", s)
             if element not in _VALUE_ELEMENTS:
                 return super().parse_element(s, element)
-            s, parts = _sg13g2_card_fields(self, s, element)
+            s, parts = sg13g2_card_fields(self, s, element)
             if parts.strings:
                 *nets, model = parts.strings
                 model = sg13g2_model_name(model, element)
@@ -425,7 +394,7 @@ def tolerant_spice_reader(
                 card = super().parse_element(*stand_in_card(s, element))
 
             if element == "R":
-                _restore_poly_card(self, s, card)
+                restore_resistor_card(self, s, card)
             return card
 
         def element(

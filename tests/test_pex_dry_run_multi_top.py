@@ -31,18 +31,17 @@ def two_top_layout(tmp_path):
     return _write_gds(_make_two_top_resistor_layout(), tmp_path / "two_tops.gds")
 
 
+#: The refused flags a dry run can reach: `--dry-run` does not model
+#: `--engine klayout-runset` (`cli/pex_cmd.py` refuses the pair first).
+_DRY_RUN_REFUSED_FLAGS = [
+    item for item in _MULTI_TOP_REFUSED_FLAGS if item[1] != "--engine klayout-runset"
+]
+
+
 @pytest.mark.parametrize(
     ("kwargs", "flag", "takes_testbenches"),
-    [
-        item
-        for item in _MULTI_TOP_REFUSED_FLAGS
-        if item[1] not in {"--engine klayout-runset", "--submit-only", "--attach"}
-    ],
-    ids=[
-        item[1].lstrip("-")
-        for item in _MULTI_TOP_REFUSED_FLAGS
-        if item[1] not in {"--engine klayout-runset", "--submit-only", "--attach"}
-    ],
+    _DRY_RUN_REFUSED_FLAGS,
+    ids=[item[1].lstrip("-") for item in _DRY_RUN_REFUSED_FLAGS],
 )
 def test_dry_run_multi_top_refuses_every_unsupported_flag_with_same_message(
     tmp_path, two_top_layout, kwargs, flag, takes_testbenches

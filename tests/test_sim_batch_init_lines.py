@@ -8,6 +8,7 @@ simulated by dropping the lines from the fingerprint and removing the marker."""
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -142,6 +143,10 @@ def test_shard_map_naming_the_same_request_stays_usable(tmp_path, monkeypatch, a
     it does not claim the fingerprint it was written under keyed the lines."""
     fleet = _Fleet(monkeypatch)
     path = _mc_request(tmp_path)
+    request_path = Path(path)
+    request = json.loads(request_path.read_text())
+    del request["batch"]["max_concurrent_jobs"]
+    request_path.write_text(json.dumps(request))
     artifacts = tmp_path / "artifacts"
     shard_map = _run_as_old_writer(
         monkeypatch,
@@ -170,8 +175,8 @@ def test_shard_map_naming_the_same_request_stays_usable(tmp_path, monkeypatch, a
 
 
 def test_corrected_pdk_stamp_only_allows_verified_init_lines(tmp_path, monkeypatch):
-    """A blocking map has no request digest. A corrected host stamp permits
-    collection only when the fingerprint also proves the init lines."""
+    """A corrected host stamp permits collection when the map proves which
+    init lines ran, even though the original PDK requirement differs."""
     _host(monkeypatch, tmp_path, _OTHER_TREE)
     runner = _fake_fleet(monkeypatch, tmp_path, worker_stamp=_WORKER_SHA)
     path = _request(tmp_path)
@@ -192,7 +197,7 @@ def test_corrected_pdk_stamp_only_allows_verified_init_lines(tmp_path, monkeypat
     assert _map(manifest) == document
 
     _set_init_lines(path, LINES)
-    del document[INIT_KEYED]
+    del document[INIT_KEYED], document["dispatch_request_sha256"]
     _write_map(manifest, document)
     with pytest.raises(sim.SimError, match="ngspice_init was fingerprinted") as legacy:
         _attach(tmp_path, path, manifest)
