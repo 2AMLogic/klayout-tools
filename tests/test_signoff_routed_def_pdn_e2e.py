@@ -296,6 +296,34 @@ def test_item_11_accepts_the_portable_paths_the_producer_writes(
     assert item["detail"]["routed_def"]["problem"] == "gds_changed"
 
 
+def test_item_11_stale_when_a_pdk_root_token_artifact_changes(
+    tmp_path, monkeypatch, capsys
+):
+    """A DEF under the PDK root is recorded as ``$PDK_ROOT/...``; the grader
+    places the token on this host, so a changed file is stale."""
+    request_path, def_path, gds_path = _build_env(
+        tmp_path, monkeypatch, portable_paths=True
+    )
+    installed = tmp_path / "install/asap7/libs.ref" / _CELL / "def" / "top.def"
+    installed.parent.mkdir()
+    installed.write_bytes(Path(def_path).read_bytes())
+
+    report = _report(capsys, request_path, str(installed), "--gds", gds_path)
+    assert report["from_def"]["def_path"] == (
+        f"$PDK_ROOT/asap7/libs.ref/{_CELL}/def/top.def"
+    )
+    gds_hash = report["from_def"]["gds"]["content_hash"]
+    assert _item_11(_grade(tmp_path, report, gds_hash))["status"] == "met"
+
+    installed.write_text(
+        installed.read_text().replace("SHAPE STRIPE", "SHAPE FOLLOWPIN")
+    )
+    item = _item_11(_grade(tmp_path, report, gds_hash))
+
+    assert item["reason"] == "stale_evidence"
+    assert item["detail"]["routed_def"]["problem"] == "def_changed"
+
+
 def _grade_real_reports(tmp_path, capsys, report, gds_path, spec, lvs_request):
     # Exit 4: no antenna table applies; the connectivity verdict is clean.
     code, erc = _cli(capsys, "erc", gds_path, spec)
@@ -312,8 +340,38 @@ def _grade_real_reports(tmp_path, capsys, report, gds_path, spec, lvs_request):
     return _item_11(result)
 
 
+#: Defects that leave the strap run and the via cut both drawn, but apart.
+_DISCONNECTED = ("shifted-strap", "insulated-landing", "split-strap")
+
+
+def _disconnect(defect: str, text: str, top, strap_layer: int) -> str:
+    """Separate each supply's M2 strap from the grid: ``shifted-strap`` moves
+    it off its via in DEF and GDS alike; ``insulated-landing`` leaves the DEF
+    good and rings the via landing with a one-dbu gap in the GDS;
+    ``split-strap`` cuts the GDS strap with a one-dbu slot."""
+    straps = top.shapes(strap_layer)
+    straps.clear()
+    for x, y in ((200, 2600), (1900, 100)):
+        strap = kdb.Region(kdb.Box(x - 50, 0, x + 50, 2700))
+        landing = kdb.Region(kdb.Box(x - 30, y - 30, x + 30, y + 30))
+        if defect == "shifted-strap":
+            moved = x + 300 if x < 1000 else x - 300
+            text = text.replace(
+                f"( {x} 0 ) ( {x} 2700 )", f"( {moved} 0 ) ( {moved} 2700 )"
+            )
+            strap = strap.moved(moved - x, 0) + landing
+        elif defect == "insulated-landing":
+            strap = (strap - landing.sized(1)) + landing
+        else:
+            strap -= kdb.Region(kdb.Box(x - 50, 1500, x + 50, 1501))
+        straps.insert(strap)
+    return text
+
+
 @pytest.mark.parametrize(
-    "defect", ["landing-only", "inside-pad", "via-before-point", "one-missing-cut"]
+    "defect",
+    ["landing-only", "inside-pad", "via-before-point", "one-missing-cut"]
+    + list(_DISCONNECTED),
 )
 def test_item_11_requires_a_physical_grid_on_each_supply(
     tmp_path, monkeypatch, capsys, defect
@@ -323,7 +381,9 @@ def test_item_11_requires_a_physical_grid_on_each_supply(
     layout = kdb.Layout()
     layout.read(gds)
     top = layout.cell("top")
-    if defect in {"landing-only", "inside-pad"}:
+    if defect in _DISCONNECTED:
+        text = _disconnect(defect, text, top, layout.layer(69, 20))
+    elif defect in {"landing-only", "inside-pad"}:
         stripes = top.shapes(layout.layer(69, 20))
         stripes.clear()
         for x, y in ((200, 2600), (1900, 100)):
@@ -353,3 +413,8 @@ def test_item_11_requires_a_physical_grid_on_each_supply(
     else:
         assert comparison["matches_def"] is False
         assert item["reason"] == "def_gds_mismatch"
+    if defect in _DISCONNECTED:
+        assert comparison["pdn_missing_layers"] == [
+            "VGND: strap continuity",
+            "VPWR: strap continuity",
+        ]

@@ -55,6 +55,7 @@ import contextlib
 import os
 import shutil
 import tempfile
+from collections.abc import Iterator
 from typing import Any
 
 from . import output_lock
@@ -228,6 +229,20 @@ def _snapshot(source: str, directory: str, kind: str) -> str:
     return path
 
 
+@contextlib.contextmanager
+def _naming_sources(sources: dict[str, str]) -> Iterator[None]:
+    """Name the caller's own files in a refusal, not the private copies
+    (``{copy: source}``), which are gone by the time it is read."""
+    try:
+        yield
+    except PlaceAndRouteError as exc:
+        message = str(exc)
+        for copy, source in sources.items():
+            message = message.replace(copy, source)
+        exc.args = (message,)
+        raise
+
+
 def run_merge_from_def(
     request_path: str,
     from_def: str,
@@ -337,37 +352,41 @@ def run_merge_from_def(
         )
         routed = _snapshot(from_def, scratch, "DEF")
         committed = _snapshot(gds, scratch, "GDS") if gds is not None else None
-        merge_info = _merge_def_to_gds(
-            def_path=routed,
-            tech_lef=tech_lef,
-            cell_lef=cell_lef,
-            pdk_info=pdk_info,
-            cell_library=cell_library,
-            hdl_toplevel=hdl_toplevel,
-            macros=macros,
-            out_path=out_path,
-            output_dbu_um=output_dbu_um,
-        )
-        # Issue #11569: collected before the output-dir lock is released, so
-        # `out_path` is still this run's own merge and not a concurrent one's.
-        power = routed_def_power_block(request, routed, cell_library)
-        power["placed"]["def_path"] = from_def
-        def_content_hash = content_hash_required(routed)
-        correspondence: dict[str, Any] = {}
-        if committed is not None:
-            correspondence["gds"] = def_gds_correspondence(
-                out_path,
-                committed,
-                hdl_toplevel,
-                special=read_special_routing(
-                    routed,
-                    tech_lef,
-                    [cell_lef, *(macro["lef"] for macro in macros)],
-                    pdk_info,
-                ),
-                special_nets=power["placed"]["special_nets"] or [],
+        sources = {routed: from_def}
+        if committed is not None and gds is not None:
+            sources[committed] = gds
+        with _naming_sources(sources):
+            merge_info = _merge_def_to_gds(
+                def_path=routed,
+                tech_lef=tech_lef,
+                cell_lef=cell_lef,
+                pdk_info=pdk_info,
+                cell_library=cell_library,
+                hdl_toplevel=hdl_toplevel,
+                macros=macros,
+                out_path=out_path,
+                output_dbu_um=output_dbu_um,
             )
-            correspondence["gds"]["path"] = gds
+            # Issue #11569: collected before the output-dir lock is released, so
+            # `out_path` is still this run's own merge and not a concurrent one's.
+            power = routed_def_power_block(request, routed, cell_library)
+            power["placed"]["def_path"] = from_def
+            def_content_hash = content_hash_required(routed)
+            correspondence: dict[str, Any] = {}
+            if committed is not None:
+                correspondence["gds"] = def_gds_correspondence(
+                    out_path,
+                    committed,
+                    hdl_toplevel,
+                    special=read_special_routing(
+                        routed,
+                        tech_lef,
+                        [cell_lef, *(macro["lef"] for macro in macros)],
+                        pdk_info,
+                    ),
+                    special_nets=power["placed"]["special_nets"] or [],
+                )
+                correspondence["gds"]["path"] = gds
 
     response: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,

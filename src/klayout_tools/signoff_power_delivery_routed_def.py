@@ -31,6 +31,7 @@ from typing import Any
 from ._digest import normalize_sha256, sha256_file
 from ._jsonnum import is_int
 from ._report_verify import LIST_ITEM
+from .pdk_root_token import host_pdk_roots, is_pdk_root_token, resolve_pdk_root_token
 from .signoff_power_delivery_supply_pairing import _closed_over_tie_groups
 from .signoff_store_pin import _checkout_root, _companion_candidates
 from .signoff_unmet_reasons import _REASON_NO_PDN, _REASON_STALE_EVIDENCE
@@ -399,8 +400,11 @@ def routed_def_correspondence_refusal(
 
 def _artifact_candidates(value: Any, spec: dict[str, Any]) -> list[str]:
     """Where a recorded artifact path could be from this grading context;
-    ``scope: "external"`` carries no path, so nothing."""
+    ``scope: "external"`` carries no path, so nothing. A ``$PDK_ROOT/`` token
+    (the producer's ``portable_paths``) is placed on this host's install."""
     if isinstance(value, str):
+        if is_pdk_root_token(value):
+            return [resolve_pdk_root_token(value, host_pdk_roots(value))]
         return _companion_candidates(value, spec)
     if not isinstance(value, dict) or value.get("scope") != "repo":
         return []

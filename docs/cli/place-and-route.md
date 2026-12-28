@@ -1196,7 +1196,12 @@ syntax such as `NEW M2 100 + SHAPE STRIPE ( 200 2600 ) V1`.
 
 `verified_grid_nets` lists the special nets with a drawn strap extending
 beyond the via pads and a drawn via cut on a technology LEF `CUT` layer
-in the committed stream. `matches_def` is `true` only when
+in the committed stream, **joined to each other**: the strap must reach another
+conductor layer through the net's vias (its `FOLLOWPIN` rails, where it draws
+any), and the committed stream must not split any connected piece of the DEF's
+grid. Continuity is not sized by the dbu tolerance, so a one-dbu gap separates.
+A net that fails is listed in `pdn_missing_layers` as
+`"<net>: strap continuity"`. `matches_def` is `true` only when
 the placement multisets agree, neither is empty, and `pdn_missing_layers` is
 empty. Signal routing is **not** compared. The limits follow — a committed
 GDS that was flattened, that renamed its cells, or that was merged from a
@@ -1218,7 +1223,7 @@ field with `--from-def --gds`. The DEF and the committed GDS are re-read at
 grading time, and one that no longer hashes to its recorded value is
 `stale_evidence`; one that cannot be read keeps the grade, as an unreadable
 layout does for a `drc` citation. `portable_paths` responses are resolved
-against the checkout root. With the tie proven, the branch's native rules
+against the checkout root, and a `$PDK_ROOT/` token against this host's install. With the tie proven, the branch's native rules
 apply unchanged to the measured facts.
 
 ### Bisecting a slow pass from a committed routed DEF (issue #10927)

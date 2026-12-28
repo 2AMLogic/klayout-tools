@@ -9351,7 +9351,7 @@ strap and via cut in `from_def.gds.verified_grid_nets`, under its own name
 or a `same_net_as` alias, renders `no_pdn`
 with `detail.supplies_without_grid`. The DEF and the committed GDS are
 re-read at grading time (a `portable_paths` `{path, scope: "repo"}` value
-against the checkout root) and one that no longer hashes to its recorded
+against the checkout root, a `$PDK_ROOT/` token against this host's install) and one that no longer hashes to its recorded
 value is `stale_evidence`, with `detail.routed_def.problem` `"def_changed"`
 or `"gds_changed"` — reported after the electrical reasons, like every late
 part-refusal; a file that cannot be read from the grading context keeps the

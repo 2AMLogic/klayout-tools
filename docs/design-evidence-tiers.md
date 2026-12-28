@@ -698,7 +698,8 @@ written to every block.
       <committed.gds>` measures the same PDN facts from the committed
       routing (`power.pdn`, the placed `tapcell_master` or `tapless`, the
       strap layers) and checks the DEF against that GDS. Each credited
-      supply needs a drawn strap beyond the via pads and a drawn via cut.
+      supply needs a drawn strap beyond the via pads, joined through a drawn
+      via cut to the grid in the committed stream.
       That response satisfies the Digital column only when `klt signoff` can tie
       it to the layout the other citations checked — the GDS it was compared
       against must be the stream the ERC and LVS reports hashed — so a DEF

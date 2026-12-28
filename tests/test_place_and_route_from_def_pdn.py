@@ -265,6 +265,8 @@ def test_cli_names_an_unreadable_or_ambiguous_committed_gds(
     )
     assert code == 1
     assert "could not read the --gds GDS" in err
+    # The caller's file is named, not the private copy that was read.
+    assert "klt-merge-" not in err
 
     ambiguous = kdb.Layout()
     ambiguous.create_cell("a").shapes(ambiguous.layer(*_M1)).insert(kdb.Box(0, 0, 1, 1))

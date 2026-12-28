@@ -26,8 +26,9 @@ This module collects the same facts from the artifacts that already exist:
   multisets. ``klt signoff`` accepts the PDN facts only for a GDS that is the
   one the cited ERC and LVS reports hashed, so this is the fact that lets an
   *existing* GDS -- one no ``klt`` run merged -- carry the claim. The
-  comparison also checks special routing and verifies a strap and a via
-  cut per supply. Signal routing is outside this comparison.
+  comparison also checks special routing and verifies, per supply, a strap
+  run joined through a via cut to the grid on the committed stream. Signal
+  routing is outside this comparison.
 
 Nothing here writes to the caller's DEF or GDS: both are read, hashed and
 reported; the merge's own output keeps its ``_from_def`` name.
@@ -49,6 +50,7 @@ from .place_and_route_cell_libraries import (
     _audit_filler_masters,
     _audit_tapcell_masters,
 )
+from .place_and_route_def_continuity import strap_connected, via_links
 from .place_and_route_def_drcfill import (
     _DEF_UNITS_RE,
     _ITEM_SHAPE_RE,
@@ -99,8 +101,11 @@ def _special_records(text: str) -> dict[str, str]:
     return result
 
 
-def _stripes(record: str) -> Iterator[tuple[str, tuple[int, int, int, int, bool]]]:
-    """Yield positive-width runs between distinct DEF points.
+def _runs(
+    record: str, kind: str = "STRIPE"
+) -> Iterator[tuple[str, tuple[int, int, int, int, bool]]]:
+    """Yield the ``kind``-shaped positive-width runs between distinct DEF
+    points.
 
     The native audit counts wiring statements, including a one-point
     STRIPE that merely attaches a via. Reuse the DRCFILL reader's point
@@ -109,7 +114,7 @@ def _stripes(record: str) -> Iterator[tuple[str, tuple[int, int, int, int, bool]
     for item in _wire_items(record):
         shape = _ITEM_SHAPE_RE.search(item)
         width = _item_width(item)
-        if not shape or shape.group(1) != "STRIPE" or not width:
+        if not shape or shape.group(1) != kind or not width:
             continue
         boxes, _ = _segment_boxes(_item_points(item), _halves(width))
         for box in boxes:
@@ -159,7 +164,7 @@ def routed_def_power_block(
     with open(def_path, encoding="utf-8", errors="surrogateescape") as handle:
         records = _special_records(handle.read())
     runs = {
-        name: list(dict.fromkeys(layer for layer, _ in _stripes(record)))
+        name: list(dict.fromkeys(layer for layer, _ in _runs(record)))
         for name, record in records.items()
     }
     expected = [name for name in (power_net, ground_net) if name]
@@ -205,9 +210,25 @@ _SPECIAL_SECTION = re.compile(
 )
 
 
+#: One special net: its name, isolated layout, the technology's cut layers,
+#: and its STRIPE runs and FOLLOWPIN rails by layer.
+_SpecialNet = tuple[str, Any, set[str], dict[str, Any], dict[str, Any]]
+
+
+def _run_regions(record: str, kind: str, scale: Any) -> dict[str, Any]:
+    import klayout.db as kdb
+
+    regions: dict[str, Any] = {}
+    for layer, (x1, y1, x2, y2, _) in _runs(record, kind):
+        regions.setdefault(layer, kdb.Region()).insert(
+            kdb.Box(x1, y1, x2, y2).transformed(scale)
+        )
+    return regions
+
+
 def read_special_routing(
     def_path: str, tech_lef: str, lefs: list[str], pdk_info: dict[str, Any]
-) -> Iterator[tuple[str, Any, set[str], dict[str, Any]]]:
+) -> Iterator[_SpecialNet]:
     """Read one special net at a time so a via on one supply cannot
     stand in for another. KLayout's via instances carry no net name.
     Remove NETS because mapped regular routing survives routes_only.
@@ -243,13 +264,10 @@ def read_special_routing(
                 header["database_microns"],
                 routes_only=True,
             )
-            stripes: dict[str, Any] = {}
             scale = kdb.ICplxTrans(1 / (int(units.group(1)) * layout.dbu))
-            for layer, (x1, y1, x2, y2, _) in _stripes(record):
-                stripes.setdefault(layer, kdb.Region()).insert(
-                    kdb.Box(x1, y1, x2, y2).transformed(scale)
-                )
-            yield name, layout, cuts, stripes
+            stripes = _run_regions(record, "STRIPE", scale)
+            rails = _run_regions(record, "FOLLOWPIN", scale)
+            yield name, layout, cuts, stripes, rails
 
 
 def def_gds_correspondence(
@@ -257,7 +275,7 @@ def def_gds_correspondence(
     committed_gds: str,
     hdl_toplevel: str,
     *,
-    special: Iterator[tuple[str, Any, set[str], dict[str, Any]]],
+    special: Iterator[_SpecialNet],
     special_nets: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """Whether the committed GDS at ``committed_gds`` is the layout the
@@ -285,11 +303,11 @@ def def_gds_correspondence(
     missing: set[str] = set()
     verified = []
     nets = {net["name"]: net for net in special_nets}
-    for name, layout, cuts, stripes in special:
+    for name, layout, cuts, stripes, rails in special:
         net = nets.get(name)
         if net is None:
             continue
-        gaps, has_cut = _compare_grid(
+        gaps, has_cut, connected = _compare_grid(
             layout,
             layout.cell(hdl_toplevel),
             merged,
@@ -298,14 +316,17 @@ def def_gds_correspondence(
             committed_top,
             cuts,
             stripes,
+            rails,
         )
         missing.update(gaps)
         if gaps or not stripes or not net["vias"]:
             continue
-        if has_cut:
-            verified.append(name)
-        else:
+        if not has_cut:
             missing.add(f"{name}: via cut")
+        elif not connected:
+            missing.add(f"{name}: strap continuity")
+        else:
+            verified.append(name)
     return {
         "path": committed_gds,
         "content_hash": content_hash_required(committed_gds),
@@ -343,9 +364,11 @@ def _compare_grid(
     committed_top: Any,
     cuts: set[str],
     stripes: dict[str, Any],
-) -> tuple[set[str], bool]:
+    rails: dict[str, Any],
+) -> tuple[set[str], bool, bool]:
     """Check routing retained by the merge and require physical evidence
-    of a run outside via pads and a cut on a technology CUT layer.
+    of a run outside via pads, a cut on a technology CUT layer, and
+    (``strap_connected``) the two joined on the committed stream.
     """
     import klayout.db as kdb
 
@@ -364,6 +387,9 @@ def _compare_grid(
 
     missing = set(stripes)
     has_cut = False
+    required_grid: dict[str, Any] = {}
+    present_grid: dict[str, Any] = {}
+    strap_runs: dict[str, Any] = {}
     for index in special.layer_indexes():
         info = special.get_info(index)
         layer = info.name.split(".")[0]
@@ -377,13 +403,26 @@ def _compare_grid(
         if required.is_empty() or not (required - present.sized(tolerance)).is_empty():
             missing.add(f"{info.layer}/{info.datatype}")
             continue
+        required_grid[layer] = required_grid.get(layer, kdb.Region()) + required
+        present_grid[layer] = present_grid.get(layer, kdb.Region()) + (
+            required & present
+        )
         if layer in cuts and (scaled(pads, special) & required & present).area():
             has_cut = True
         if layer in stripes:
-            run = scaled((stripes[layer] & wires) - pads, special)
-            if (run & required & present).area():
+            run = scaled((stripes[layer] & wires) - pads, special) & required & present
+            if run.area():
                 missing.discard(layer)
-    return missing, has_cut
+                strap_runs[layer] = strap_runs.get(layer, kdb.Region()) + run
+    connected = strap_connected(
+        required_grid,
+        present_grid,
+        via_links(special, special_top, cuts),
+        cuts,
+        strap_runs,
+        {layer: scaled(region, special) for layer, region in rails.items()},
+    )
+    return missing, has_cut, connected
 
 
 def _top_cell(layout: Any, path: str, hdl_toplevel: str) -> Any:

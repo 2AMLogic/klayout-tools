@@ -1269,6 +1269,7 @@
         "klayout_tools.place_and_route_batch_single",
         "klayout_tools.place_and_route_blockage_audit",
         "klayout_tools.place_and_route_deck_warnings",
+        "klayout_tools.place_and_route_def_continuity",
         "klayout_tools.place_and_route_def_drcfill",
         "klayout_tools.place_and_route_def_evidence",
         "klayout_tools.place_and_route_def_syntax",
