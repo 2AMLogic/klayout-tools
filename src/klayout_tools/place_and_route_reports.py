@@ -8,12 +8,6 @@ import re
 import tempfile
 from typing import Any
 
-from .place_and_route_base import (
-    _ANTENNA_CANDIDATES_BEGIN,
-    _ANTENNA_CANDIDATES_END,
-    _ANTENNA_REPAIR_PASS_LINE,
-)
-
 # The routing completeness block lives in ``place_and_route_completeness``;
 # its public names stay importable from here for the route script, the flow
 # and the tests that read them.
@@ -31,8 +25,6 @@ from .place_and_route_completeness import (
     routing_completeness_lines as routing_completeness_lines,
 )
 from .place_and_route_detour import detour_congestion
-from .place_and_route_pin_access import PinAccessSettings
-from .place_and_route_progress import route_operation_lines
 
 # Supports both TritonRoute's inline ``on Layer Metal2`` and its multiline
 # ``Layer: met1`` spelling. Retain all four identity fields: two violations
@@ -42,58 +34,6 @@ _DRC_RECORD = re.compile(
     r"\s*(?:on Layer\s+|Layer:\s*)(\S+)",
     re.DOTALL,
 )
-
-
-def detailed_route_lines(
-    output_dir: str,
-    top: str,
-    seed: int,
-    pass_index: int,
-    final_pass: int,
-    *,
-    pin_access: PinAccessSettings | None = None,
-) -> list[str]:
-    """Keep the historical paths for the final pass, isolate earlier passes.
-
-    Delete this pass's artifacts first: rerunning the same request must not
-    append yesterday's violations to today's report. Nonfinal metrics use
-    OpenROAD's metrics-stage formatter so their counters cannot collide with
-    the final pass's unqualified keys (including the entire iteration series).
-    The pre-repair antenna check names candidates for the upcoming repair and
-    attributes its net and pin counts to the detailed route it just measured.
-    API: OpenROAD src/utl/include/utl/Logger.h, log_metric / metrics_stages_.
-    ``pin_access`` (issue #10349) appends ``request.route_pin_access``'s
-    arguments after the seed, so the report and maze paths keep their
-    positions for the parsers that index them. The ``detailed_route`` call
-    itself sits between flushed boundaries (issue #11564).
-    """
-    suffix = "" if pass_index == final_pass else f"_pass_{pass_index}"
-    drc_report = os.path.join(output_dir, f"{top}_route{suffix}_drc.rpt")
-    maze_log = os.path.join(output_dir, f"{top}_route{suffix}_maze.log")
-    lines = [f"file delete -force {drc_report} {maze_log}"]
-    if pass_index != final_pass:
-        lines.append(f'utl::push_metrics_stage "route_pass:{pass_index}__{{}}"')
-    lines += route_operation_lines(
-        f"detailed_route:{pass_index}",
-        [
-            f"detailed_route -output_drc {drc_report} -output_maze {maze_log} "
-            f"-or_seed {seed}{pin_access.tcl_flags() if pin_access else ''}"
-        ],
-    )
-    if pass_index != final_pass:
-        repair_pass = _ANTENNA_REPAIR_PASS_LINE.format(
-            index=pass_index + 1, count=final_pass
-        )
-        lines.extend(
-            [
-                f'puts "{_ANTENNA_CANDIDATES_BEGIN}"',
-                f'puts "{repair_pass}"',
-                "check_antennas -verbose",
-                f'puts "{_ANTENNA_CANDIDATES_END}"',
-                "utl::pop_metrics_stage",
-            ]
-        )
-    return lines
 
 
 def count_route_drc_violations(drc_report_path: str) -> int | None:

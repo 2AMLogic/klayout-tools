@@ -96,6 +96,7 @@ from klayout_tools._macros_blackbox import (
     missing_lef_master_hint,  # noqa: F401 -- re-exported; macro_spec callers
     validate_blackbox_entry,
 )
+from klayout_tools._verilog_identifiers import verilog_identifier
 from klayout_tools.lef_header import lef_bus_bounds, lef_bus_pin, read_lef_header
 from klayout_tools.macro_blackbox import (
     check_blackbox_declares_cell,
@@ -124,12 +125,6 @@ _LEF_DIRECTION_TO_VERILOG = {
     "INOUT": "inout",
     "FEEDTHRU": "inout",
 }
-
-#: A legal Verilog 2001 simple identifier -- what a macro cell/pin name must
-#: be for :func:`blackbox_verilog_text` to emit it unescaped. A name outside
-#: this grammar is emitted in Verilog's escaped form (``\\name `` -- the
-#: trailing space is part of the token), never silently rewritten.
-_SIMPLE_VERILOG_IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*\Z")
 
 #: Yosys's counterpart diagnostic: a module instantiated but never read.
 #: Yosys prefixes a public identifier with a backslash in diagnostics
@@ -473,17 +468,6 @@ def macros_response(
     ]
 
 
-def _verilog_identifier(name: str) -> str:
-    """``name`` as a Verilog identifier token -- bare when it already is a
-    legal simple identifier, else Verilog's escaped form (``\\name``
-    followed by the space that terminates the escape). Never rewritten: a
-    macro port named ``A[0]`` keeps that exact name, which is what makes the
-    generated stub actually link against the vendor's own netlist."""
-    if _SIMPLE_VERILOG_IDENTIFIER_RE.match(name):
-        return name
-    return f"\\{name} "
-
-
 def _blackbox_ports(
     macro: dict[str, Any], *, error_cls: type[Exception]
 ) -> list[tuple[str, str, str]]:
@@ -566,12 +550,20 @@ def blackbox_verilog_text(
     bus whose shape the stub cannot represent faithfully (gapped indices,
     mixed directions, or a scalar pin sharing the bus's base name) raises
     ``error_cls`` rather than emitting an incompatible stub.
+
+    Every name goes through
+    :func:`~klayout_tools._verilog_identifiers.verilog_identifier`: a plain
+    identifier is emitted bare; a Verilog reserved word (``reg``, ``wire``,
+    issue #11634) or a name outside the simple-identifier grammar (``a-b``)
+    as a whitespace-terminated escaped identifier, which keeps the vendor's
+    exact spelling and is the only form a front end parses. The same table
+    and helper serve the ``klt equiv`` replay testbench.
     """
     cell = macro["cell"]
     ports = _blackbox_ports(macro, error_cls=error_cls)
     port_names = [name for name, _, _ in ports]
     declarations = [
-        f"  {direction}{rng} {_verilog_identifier(name)};"
+        f"  {direction}{rng} {verilog_identifier(name)};"
         for name, direction, rng in ports
     ]
     header = (
@@ -579,10 +571,10 @@ def blackbox_verilog_text(
         f"// Blackbox declaration for hard macro '{cell}' (request.macros).\n"
         "(* blackbox *)\n"
     )
-    port_list = ", ".join(_verilog_identifier(name) for name in port_names)
+    port_list = ", ".join(verilog_identifier(name) for name in port_names)
     body = "\n".join(declarations)
     return (
-        f"{header}module {_verilog_identifier(cell)} ({port_list});\n"
+        f"{header}module {verilog_identifier(cell)} ({port_list});\n"
         + (f"{body}\n" if body else "")
         + "endmodule\n"
     )

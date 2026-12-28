@@ -9,12 +9,15 @@ be instantiated at most once, each time as one plain instance that no
 generate construct encloses, and nothing may hide an instantiation from the
 count (an `` `include ``, a macro body naming the module, or a build argument
 that adds sources).
+
+:func:`_locate` finds each cell's declaration through one index of the scope's
+chunk, read in a single pass for every cell (issue #11654): locating does not
+rescan the chunk per cell.
 """
 
 from __future__ import annotations
 
 import re
-from typing import NamedTuple
 
 from .functional_verification_sdf_cond_model import (
     is_flat_module,
@@ -44,16 +47,40 @@ _ITEM_BOUNDARY_RE = re.compile(
 )
 _OPENER_RE = re.compile(r"(?<![\w$])(?:begin|generate|case[xz]?|randcase)(?![\w$])")
 _CLOSER_RE = re.compile(r"(?<![\w$])(?:end|endgenerate|endcase)(?![\w$])")
+#: The head of a plain declaration, ``<module type> <instance> (``: what the
+#: scope chunk is indexed by in one pass for every cell (issue #11654).
+_DECLARATION_RE = re.compile(
+    r"(?<![\w$.])([A-Za-z_][A-Za-z0-9_$]*)\s+([A-Za-z_][A-Za-z0-9_$]*)\s*\("
+)
 
 
-class _Scope(NamedTuple):
+class _Scope:
     """The annotation scope's module, ready to be rewritten: which stripped
-    source holds it, its chunk, that chunk's offset in the source, its name."""
+    source holds it, its chunk, that chunk's offset in the source, its name,
+    and -- once a cell is located -- an index of every plain declaration in
+    the chunk."""
 
-    host: int
-    chunk: str
-    offset: int
-    name: str
+    __slots__ = ("host", "chunk", "offset", "name", "_declarations")
+
+    def __init__(self, host: int, chunk: str, offset: int, name: str) -> None:
+        self.host = host
+        self.chunk = chunk
+        self.offset = offset
+        self.name = name
+        self._declarations: dict[tuple[str, str], list[tuple[int, int]]] | None = None
+
+    def declarations(self) -> dict[tuple[str, str], list[tuple[int, int]]]:
+        """``(module type, instance)`` -> the ``(start, "(" index)`` of every
+        ``<module type> <instance> (`` head of the chunk, in file order, read
+        in one pass the first time a cell is located."""
+        if self._declarations is None:
+            index: dict[tuple[str, str], list[tuple[int, int]]] = {}
+            for match in _DECLARATION_RE.finditer(self.chunk):
+                index.setdefault((match[1], match[2]), []).append(
+                    (match.start(), match.end() - 1)
+                )
+            self._declarations = index
+        return self._declarations
 
 
 def _word(name: str) -> re.Pattern[str]:
@@ -175,32 +202,48 @@ def _scope(
     return _Scope(hosts[0], chunk, stripped[hosts[0]].index(chunk), scope)
 
 
+def _nonspace_before(text: str, position: int) -> str:
+    """The character of ``text`` before ``position``, past any whitespace;
+    ``""`` when nothing precedes it."""
+    while position and text[position - 1].isspace():
+        position -= 1
+    return text[position - 1] if position else ""
+
+
+def _nonspace_after(text: str, position: int) -> str:
+    """The character of ``text`` at or after ``position``, past any
+    whitespace; ``""`` when nothing follows it."""
+    while position < len(text) and text[position].isspace():
+        position += 1
+    return text[position] if position < len(text) else ""
+
+
 def _locate(scope: _Scope, celltype: str, instance: str) -> tuple[int, int, int]:
     """``(source index, start, end)`` of the module-type token of the one
     plain ``celltype instance (`` declaration that is a module item of the
-    scope module; raises :class:`_Uncovered` for every other placement."""
-    found = list(
-        re.finditer(
-            rf"(?<![\w$.]){re.escape(celltype)}(?![\w$])\s+{re.escape(instance)}(?![\w$])\s*\(",
-            scope.chunk,
-        )
-    )
+    scope module; raises :class:`_Uncovered` for every other placement.
+
+    The declaration is looked up in the scope's one-pass index of its chunk
+    (issue #11654), which holds plain identifiers only: the names
+    :func:`functional_verification_sdf_cond_plan._plan` lets through."""
+    found = scope.declarations().get((celltype, instance), ())
     if len(found) != 1:
         raise _Uncovered(
             f"{celltype} {instance} is not declared once as a plain single "
             f"instance in module {scope.name!r}"
         )
-    match = found[0]
-    close = _sdf_matching_paren(scope.chunk, match.end() - 1)
-    if not scope.chunk[: match.start()].rstrip().endswith(";") or not scope.chunk[
-        close + 1 :
-    ].lstrip().startswith(";"):
+    start, paren = found[0]
+    close = _sdf_matching_paren(scope.chunk, paren)
+    if (
+        _nonspace_before(scope.chunk, start) != ";"
+        or _nonspace_after(scope.chunk, close + 1) != ";"
+    ):
         raise _Uncovered(
             f"instance {instance!r} of {celltype} is not a module item of its own "
             "in the annotation scope"
         )
     return (
         scope.host,
-        scope.offset + match.start(),
-        scope.offset + match.start() + len(celltype),
+        scope.offset + start,
+        scope.offset + start + len(celltype),
     )

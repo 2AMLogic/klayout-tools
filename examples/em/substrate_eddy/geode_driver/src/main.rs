@@ -129,9 +129,13 @@ impl Default for Args {
 
 impl Args {
     fn parse() -> Self {
+        let argv: Vec<String> = env::args().skip(1).collect();
+        Self::parse_from(&argv)
+    }
+
+    fn parse_from(argv: &[String]) -> Self {
         let mut a = Self::default();
-        let argv: Vec<String> = env::args().collect();
-        let mut i = 1;
+        let mut i = 0;
         while i < argv.len() {
             let flag = argv[i].as_str();
             let mut next = || {
@@ -183,6 +187,7 @@ impl Args {
             i += 1;
         }
         a.validate_mesh_steps();
+        a.validate_domain_extents();
         assert!(
             a.growth.is_finite()
                 && a.growth > 1.0
@@ -211,6 +216,19 @@ impl Args {
         ] {
             assert!(
                 step.is_finite() && step > 0.0,
+                "{flag} must be finite and positive"
+            );
+        }
+    }
+
+    fn validate_domain_extents(&self) {
+        for (flag, extent) in [
+            ("--box-half-um", self.box_half_um),
+            ("--box-top-um", self.box_top_um),
+            ("--wafer-um", self.wafer_um),
+        ] {
+            assert!(
+                extent.is_finite() && extent > 0.0,
                 "{flag} must be finite and positive"
             );
         }
@@ -292,6 +310,51 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::Args;
+
+    fn parse_error(argv: &[&str]) -> String {
+        let argv: Vec<String> = argv.iter().map(|s| (*s).to_string()).collect();
+        let payload = std::panic::catch_unwind(|| Args::parse_from(&argv))
+            .err()
+            .expect("expected the arguments to be rejected");
+        payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+            .expect("panic payload is a string")
+    }
+
+    #[test]
+    fn rejects_nonfinite_and_nonpositive_domain_extents_before_meshing() {
+        for flag in ["--box-half-um", "--box-top-um", "--wafer-um"] {
+            for bad in ["inf", "NaN", "0", "-1"] {
+                let message = parse_error(&[flag, bad]);
+                assert!(message.contains(flag), "{flag} {bad}: {message}");
+            }
+        }
+    }
+
+    #[test]
+    fn accepts_the_defaults_and_the_recorded_presets() {
+        Args::parse_from(&[]);
+        for preset in [
+            "--box-half-um 304 --box-top-um 261 --growth 2 --max-step-um 64 \
+             --depth-growth 1.9 --depth-max-step-um 80 --iterative",
+            "--box-half-um 368 --box-top-um 325 --growth 2 --max-step-um 64 \
+             --depth-growth 1.9 --depth-max-step-um 80 --iterative",
+            "--box-half-um 496 --box-top-um 389 --growth 2 --max-step-um 64 \
+             --depth-growth 1.9 --depth-max-step-um 80 --iterative",
+            "--box-half-um 496 --box-top-um 389 --growth 2 --max-step-um 64 \
+             --depth-growth 1.9 --depth-max-step-um 80 --step-um 1.5 \
+             --depth-step-um 1.5 --iterative",
+        ] {
+            Args::parse_from(
+                &preset
+                    .split_whitespace()
+                    .map(str::to_string)
+                    .collect::<Vec<_>>(),
+            );
+        }
+    }
 
     #[test]
     fn rejects_nonpositive_and_nonfinite_mesh_steps() {

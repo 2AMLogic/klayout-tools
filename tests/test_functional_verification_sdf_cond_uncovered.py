@@ -288,6 +288,38 @@ def test_the_uncovered_records_name_the_instance_and_cell(tmp_path):
     assert step.carried[0]["instance"] == "v"
 
 
+def test_a_repeated_uncovered_record_is_kept_once_in_first_occurrence_order(
+    tmp_path,
+):
+    sdf = _sdf(
+        _four("u"),
+        _cell("v", _four_entries_text(), kind="INCREMENT"),
+        _four("u"),
+        _cell("w", _four_entries_text(), celltype="a.b"),
+    )
+    step = _apply(tmp_path, sdf, _sources(tmp_path))
+    assert step.carried == [] and not (tmp_path / "out").exists()
+    assert step.uncovered == [
+        {
+            "instance": "u",
+            "celltype": "cellx",
+            "reason": "2 CELL blocks name this instance, and the wrapper carries "
+            "the delays of one block only",
+        },
+        {
+            "instance": "v",
+            "celltype": "cellx",
+            "reason": "its CELL holds an entry the wrapper does not carry (CONDELSE, "
+            "INCREMENT or a non-IOPATH delay entry)",
+        },
+        {
+            "instance": "w",
+            "celltype": "a.b",
+            "reason": "its CELLTYPE 'a.b' is not a plain identifier",
+        },
+    ]
+
+
 def test_the_refusal_names_the_instances_the_wrapper_left(tmp_path):
     path = _write(tmp_path / "t.sdf", _sdf(_cell("u", "(COND B (IOPATH A Y (1) (1)))")))
     counts: dict[str, int] = {}

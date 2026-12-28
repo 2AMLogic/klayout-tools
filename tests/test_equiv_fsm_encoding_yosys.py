@@ -16,14 +16,15 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import tempfile
 from pathlib import Path
 
 import pytest
 
-from klayout_tools import equiv_fsm_reset, equiv_seq_stage1
+from klayout_tools import equiv_fsm_reset, equiv_seq_stage1, equiv_yosys
 from klayout_tools._digest import sha256_file
 from klayout_tools.cli import main
-from klayout_tools.equiv import check_equiv_report, run_equiv
+from klayout_tools.equiv import EquivError, check_equiv_report, run_equiv
 from klayout_tools.equiv_aux import ProofInputs
 from klayout_tools.equiv_fsm_encoding import load_fsm_encoding
 from klayout_tools.equiv_verdict import require_equivalence
@@ -262,6 +263,53 @@ def test_cheap_check_compares_the_map_digest(tmp_path, gate):
     ]
 
 
+def test_mapped_check_in_a_bracketed_scratch_directory(
+    tmp_path, gate, monkeypatch, capsys
+):
+    request = gate(_RING_RTL)
+    report = run_equiv(request)
+    report_path = _write_request(tmp_path / "report.json", report)
+    scratch = tmp_path / "worker[1]"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+
+    assert main(["equiv", request, "--check", report_path, "--format", "json"]) == 0
+    checked = json.loads(capsys.readouterr().out)
+    assert checked["status"] == "match"
+    digest = report["provenance"]["input"]["elaboration_hash"]
+    assert checked["checks"][-1] == {
+        "field": "provenance.input.elaboration_hash",
+        "expected": digest,
+        "actual": digest,
+        "match": True,
+    }
+
+
+def test_cheap_check_refuses_an_unsafe_path_before_elaboration(
+    tmp_path, gate, monkeypatch
+):
+    request = gate(_RING_RTL)
+    report = run_equiv(request)
+    report_path = _write_request(tmp_path / "report.json", report)
+    assert check_equiv_report(report_path, request)["status"] == "match"
+
+    # The renamed file has the same content, so the earlier checks match.
+    unsafe = (tmp_path / "gate.v").rename(tmp_path / 'gate".v')
+    doc = json.loads(Path(request).read_text())
+    doc["gate"]["sources"] = [str(unsafe)]
+    _write_request(Path(request), doc)
+    launched = []
+    monkeypatch.setattr(
+        equiv_yosys, "run_in_group", lambda *args, **kwargs: launched.append(args)
+    )
+
+    with pytest.raises(EquivError, match="request.gate.sources entry") as refused:
+        check_equiv_report(report_path, request)
+
+    assert str(unsafe) in str(refused.value)
+    assert launched == []
+
+
 def _check_alone(tmp_path: Path):
     """Run the reset base case by itself on the pair in ``tmp_path``, with
     the map it holds: the independent control behind a whole run's verdict."""
@@ -316,14 +364,17 @@ def _synchronous(rtl: str) -> str:
     return rtl.replace(_ASYNC, "posedge clk")
 
 
-def test_a_synchronous_reset_establishes_the_start(tmp_path):
+@pytest.mark.parametrize("directory", ["plain", "run dir; #1"])
+def test_a_synchronous_reset_establishes_the_start(tmp_path, directory):
     """A synchronous reset is folded into the next-state logic, where no
     analysis names it: the search finds the input that drives the registers
     from every initial state, and the proof holds it, with every clock
     ticking, through one edge before it claims anything (issue #10270)."""
 
-    request = _request(tmp_path, _synchronous(_RING_RTL))
-    (tmp_path / "gold.v").write_text(_synchronous(_COUNTER_RTL), encoding="utf-8")
+    proof_dir = tmp_path / directory
+    proof_dir.mkdir()
+    request = _request(proof_dir, _synchronous(_RING_RTL))
+    (proof_dir / "gold.v").write_text(_synchronous(_COUNTER_RTL), encoding="utf-8")
     report = run_equiv(request)
 
     assert report["status"] == "equivalent"
