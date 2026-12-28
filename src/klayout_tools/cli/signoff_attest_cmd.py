@@ -26,6 +26,13 @@ from ..signoff_attest_input import input_line, with_entry
 from ..signoff_attest_live import attach_live_fields
 from ..signoff_attest_pin_bump import ToolPinUsageError, update_tool_pin
 from ..signoff_attest_pin_remedy import attach_pin_remedy, pin_remedy_lines
+from ..signoff_attest_resolve import (
+    attach_resolve,
+    resolve_lines,
+)
+from ..signoff_attest_resolve import (
+    input_problem as _resolve_input_problem,
+)
 from ..signoff_attest_retry import scope as retry_scope
 from ..signoff_attest_text import attestation_check_line as _attestation_check_line
 from ..signoff_attest_text import check_label, note_lines
@@ -153,6 +160,64 @@ def _attest_flag_problem(
     return None
 
 
+def _resolve_input_refusal(
+    args: argparse.Namespace, inventory: str | None
+) -> int | None:
+    """``--resolve``'s precondition (issue #5946), asked before any check
+    runs: the inventory and every covered file resolved -- an unmerged one
+    would be attested with its conflict markers in it. The exit code of the
+    refusal, else ``None`` (and nothing at all without ``--resolve``)."""
+    if not getattr(args, "resolve", False):
+        return None
+    assert inventory is not None  # --records requires --inventory and --output.
+    try:
+        unresolved = _resolve_input_problem(inventory, args.records, args.output)
+    except SignoffError as exc:
+        return emit_error("signoff", str(exc), args.format)
+    if unresolved is not None:
+        problem, paths = unresolved
+        return emit_error("signoff", problem, args.format, carried=paths)
+    return None
+
+
+def _publish(
+    args: argparse.Namespace,
+    result: dict,
+    inventory: str | None,
+    output: str | None,
+) -> int | None:
+    """Write a passing generate-mode result to ``--output`` (and, in record
+    format, its records file): the exit code when nothing may be written, else
+    ``None``. A failing attestation writes nothing; ``--resolve`` reconciles
+    the pair with the merge first (issue #5946), so its refusals -- like a
+    destination that is an attested input -- leave both artifacts as they
+    were."""
+    if not (
+        result["status"] == "pass"
+        and output
+        and not getattr(args, "update_tool_pin", False)
+    ):
+        return None
+    if getattr(args, "resolve", False):
+        assert inventory is not None
+        try:
+            refusal = attach_resolve(args, result, inventory, output)
+        except SignoffError as exc:
+            return emit_error("signoff", str(exc), args.format)
+        if refusal is not None:
+            return emit_error(
+                "signoff",
+                refusal.message,
+                args.format,
+                details={"resolve": refusal.resolve},
+                carried=refusal.carried,
+            )
+    problem = write_result(result, output, getattr(args, "records", None))
+    if problem is not None:
+        return emit_error("signoff", problem, args.format)
+    return None
+
+
 def _run_attest(
     args: argparse.Namespace,
     manifest_source: str | None,
@@ -166,7 +231,10 @@ def _run_attest(
     attestation exits ``3`` and writes nothing, so a committed passing
     envelope is never silently replaced by a failing one. ``--check`` writes
     nothing ever and exits ``0`` only when the committed envelope still
-    reproduces *and* still passes."""
+    reproduces *and* still passes. ``--resolve`` (issue #5946) holds a
+    record-format write until the pair is reconciled with the merge in
+    progress (:mod:`..signoff_attest_resolve`); a refusal is exit ``1``
+    with both artifacts as they were."""
     if (
         args.files
         or manifest_source
@@ -190,6 +258,9 @@ def _run_attest(
     problem = _skip_local_only_problem(args)
     if problem is not None:
         return emit_error("signoff", problem, args.format)
+    refused = _resolve_input_refusal(args, inventory)
+    if refused is not None:
+        return refused
     try:
         with retry_scope(getattr(args, "retry_failed", False)):
             if getattr(args, "update_tool_pin", False):
@@ -210,14 +281,9 @@ def _run_attest(
         ok = result["status"] == "match" and result["fresh_status"] == "pass"
         return EXIT_PASS if ok else EXIT_FAIL
 
-    if (
-        result["status"] == "pass"
-        and output
-        and not getattr(args, "update_tool_pin", False)
-    ):
-        problem = write_result(result, output, getattr(args, "records", None))
-        if problem is not None:
-            return emit_error("signoff", problem, args.format)
+    refused = _publish(args, result, inventory, output)
+    if refused is not None:
+        return refused
     attach_live_fields(result)
     attach_pin_remedy(result, args, inventory)
     emit_success(with_entry(result, output), args.format, _print_attestation_text)
@@ -256,6 +322,8 @@ def _print_attestation_text(result: dict) -> None:
     for check in attestation["checks"]:
         _say(_attestation_check_line(check, escaped))
     for line in skip_lines(result, check_label):
+        _say(escaped(line))
+    for line in resolve_lines(result):
         _say(escaped(line))
     _print_pin_remedy(result)
 

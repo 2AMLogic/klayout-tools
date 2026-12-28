@@ -31,6 +31,7 @@ from .signoff_attest_build import add_require_build_match_argument
 from .signoff_attest_build import flag_problem as _build_match_problem
 from .signoff_attest_drift import SKIPPED_CHECK_KEYS
 from .signoff_attest_glob import _inventory_globs
+from .signoff_attest_resolve import resolve_flag_problem as _resolve_flag_problem
 from .signoff_attest_stream import build_stream_attestation, check_stream_attestation
 from .signoff_attest_text import documented_suffix
 from .signoff_input_set import uses_record_format
@@ -116,6 +117,7 @@ def flag_problem(args: Any) -> str | None:
         _skip_local_only_problem(args)
         or _build_match_problem(args)
         or _records_problem(args)
+        or _resolve_flag_problem(args)
         or retry.flag_problem(args)
     )
     if problem is None and args.check is not None and args.output:

@@ -4320,6 +4320,24 @@ no `schema_version` bump, and the classic envelope is unchanged:
   entries whose `field` is `records.<path>.<field>` (or
   `records.<records file>` for a whole-file failure), each carrying the
   additive `check` object that names the member.
+- `--resolve` (issue #5946, with `--records` and `--output`) adds a live-only
+  `resolve` object to the generate-mode result, never written into the
+  envelope: `merge` is `{ours, theirs, base}` -- `HEAD`, `MERGE_HEAD` and
+  their merge base as full SHAs, `base` `null` for unrelated histories --
+  or `null` outside a merge; `members` is `{changed_on_both_sides: [{path,
+  base, ours, theirs, accepted}], changed_on_one_side: [{path, side, change}],
+  same_on_both}` where each side's value is that side's records line (or
+  `null`), `side` is `ours`, `theirs` or `both`, and `change` is `added`,
+  `renewed` or `removed`; `judgments` is `{shared, from_ours, from_theirs,
+  removed, new, incompatible, missing}`, lists of check ids, the last two
+  always empty on success. A refusal is exit `1`, nothing written, and the
+  error envelope carries the same object as `error.resolve` --
+  `members.changed_on_both_sides[]` with `accepted: false` naming each
+  member to review, or `judgments.incompatible[]` (`{id, base, ours,
+  theirs}`) and `judgments.missing[]` naming the ids to settle.
+  `--accept-member PATH` is repeatable; nothing else on the envelope
+  changes. See
+  [`cli/signoff.md`](cli/signoff.md#resolving-a-merge-conflict---resolve-issue-5946).
 
 A `takes_candidate` command of a record-format attest is also handed
 `$KLT_ATTEST_CANDIDATE_RECORDS`, a scratch copy of the records about to be

@@ -3257,8 +3257,9 @@ Edits to the contents of different existing members merge when the covered
 paths and judgments stay the same. Adding, deleting or renaming a file that
 matches an inventory glob changes both the records and `attestation.covered`,
 even when the inventory file is unchanged. For example, two branches adding
-paths at the same sorted position can conflict in both artifacts. The planned
-`--resolve` work in #5946 needs to handle these membership conflicts.
+paths at the same sorted position can conflict in both artifacts.
+[`--resolve`](#resolving-a-merge-conflict---resolve-issue-5946) regenerates
+the pair from the resolved tree when that happens.
 
 A content entry is `{"path", "role", "sha256"}`. A member attested under
 more than one role (an item-9 dependency that is also an inventoried bench)
@@ -3351,7 +3352,8 @@ refused with `--check`, `--update-tool-pin`, `--record-run`, `--bound-by`,
 the inventory and the envelope. An empty name or a directory is refused, and
 so is a records file or `--output` path that matches an inventory glob, even
 before git tracks it: once tracked, the file would be an input of its own
-attestation.
+attestation. `--resolve` and `--accept-member` apply only beside `--records`
+(the next section), and like every flag above only with `--attest`.
 `--skip-local-only` (with `--records` again) and a `takes_candidate` command
 work as for a classic envelope. A refresh that would write a classic envelope
 over a record-format one -- `--skip-local-only` without `--records`, or
@@ -3383,6 +3385,127 @@ lines; `--check` excludes them, so re-attest on the merged tree to settle
 it. And the informational "raw bytes differ; canonical yaml hash unchanged"
 note is not produced for a records-format check, because the raw hash is
 not committed.
+
+#### Resolving a merge conflict (`--resolve`, issue #5946)
+
+Two branches that each re-attested can leave the pair unmerged after
+`git merge`: two PRs that renewed the *same* member's line, or added
+members at one sorted position, conflict in the records file, and two PRs
+that each added an audit command conflict in the judgment envelope. An
+ordinary `--records` write regenerates both files from the merged tree, but
+it cannot say which member both branches changed, and it reconciles nothing.
+`--resolve` is that write with the reconciliation in front of it:
+
+```bash
+klt signoff --attest 1 --inventory attest/item1.json \
+    --records attest/item1.records -o evidence/item1.json --resolve
+# refused, naming the member both branches changed; having reviewed the
+# merged file, accept its bytes and retry:
+klt signoff --attest 1 --inventory attest/item1.json \
+    --records attest/item1.records -o evidence/item1.json \
+    --resolve --accept-member design/ota.sch
+git add attest/item1.records evidence/item1.json && git commit
+```
+
+**Resolve everything else first.** The inventory and every covered file are
+attested inputs, and an unmerged one would be attested with its conflict
+markers in it. Before any check runs, `--resolve` lists the index's
+unmerged paths (`git ls-files -u`) and refuses (exit `1`, nothing written)
+while any is left but the records file and the envelope themselves -- the
+inventory, a covered file, or a path a glob would match. Resolve and `git
+add` those, then retry. The artifacts' own conflicts are what the flag is
+for: they may be unmerged, cleanly merged or already hand-resolved.
+
+**The pair is re-derived, never copied.** Coverage and pins come from the
+normal attestation over the resolved tree and index -- glob membership from
+`git ls-files`, each member by its own raw, canonical-YAML, presence-only or
+pinned-Git rule -- exactly as an ordinary `--records` write would produce
+them. No digest is taken from either branch. What the two branches
+contributed is read from the object database (`HEAD`, `MERGE_HEAD` and their
+merge base) and held against that result:
+
+- **Members.** A line one branch renewed or added stands, and its pin is
+  whatever the merged file hashes to. A member both branches changed, whose
+  pins disagree, is named and refused even when git merged the underlying
+  source cleanly: the merged bytes match neither attested file. Review the
+  merged file, then pass `--accept-member PATH` (repeatable) to pin its
+  merged bytes; every independently renewed member keeps its own pin. A
+  member a branch legitimately removed -- deleted, or renamed away from a
+  glob -- disappears. A literal path the resolved inventory still requires
+  but the tree lacks fails the attestation as ever: exit `3`, both artifacts
+  as they were.
+- **Judgments.** The non-`present` checks are merged three ways by `id`:
+  identical entries once, one side's change kept, and both sides' additions
+  kept, written in the format's canonical `id` order. The same `id` judged
+  differently on both sides, or a judgment a branch made that the resolved
+  inventory and the current checks no longer produce -- a resolution that
+  dropped an audit -- is named and refused. Settle which audit it is in the
+  inventory and, having reviewed both entries, write the pair with the
+  ordinary `--records` write. A judgment the resolution declares that
+  neither branch attested is run like any other and reported as `new`.
+
+**Diagnostics.** A refusal is exit `1` with nothing written, and both
+artifacts exactly as they were. Under `--format json` the error envelope on
+stderr carries the findings as an additive `error.resolve` object (the same
+shape as the success block below, with `members.changed_on_both_sides[]`
+naming each refused member with its `base`, `ours` and `theirs` lines, or
+`judgments.incompatible[]` / `judgments.missing[]` naming the ids); under
+`--format text` the `klt signoff: ...` line names the members or ids and
+the flag or command to run next. A side's records file that is no records
+file or belongs to another inventory, a side's envelope that is not record
+format, an octopus merge (`MERGE_HEAD` naming several parents), and every
+destination refusal of the ordinary write -- a file the audit attests, a
+path under an inventory glob, a records file owned by another inventory --
+are refusals the same way.
+
+On success the live result (`--format json` on stdout) carries an additive
+`resolve` block that is never written into the envelope:
+
+```json
+"resolve": {
+  "merge": {"ours": "<HEAD sha>", "theirs": "<MERGE_HEAD sha>", "base": "<merge-base sha>"},
+  "members": {
+    "changed_on_both_sides": [
+      {"path": "design/ota.sch", "base": {...}, "ours": {...}, "theirs": {...}, "accepted": true}
+    ],
+    "changed_on_one_side": [
+      {"path": "design/bias.sch", "side": "ours", "change": "renewed"}
+    ],
+    "same_on_both": 3
+  },
+  "judgments": {
+    "shared": ["command:audit:name=ci-run"], "from_ours": ["command:audit:name=left"],
+    "from_theirs": ["command:audit:name=right"], "removed": [], "new": [],
+    "incompatible": [], "missing": []
+  }
+}
+```
+
+`change` is `added`, `renewed` or `removed`, and a member both branches
+removed has `side: "both"`. The text render prints the same facts as
+`resolve:` lines after the check rows, ending with a reminder to stage the
+pair. `--records`-period checks still gate the result: the regenerated pair
+passes `--check` and the manifest grader exactly as a fresh attestation
+would.
+
+**Stage the resolved evidence.** `--resolve` writes the two files in the
+working tree and leaves the index alone, so the records file and the
+envelope stay unmerged until you `git add` them (with the resolved
+inventory). `--check` reads the records file from the working tree and
+passes before that; the manifest grader reads the index (issue #5857), so
+stage both before grading or committing. Then `git commit` (or
+`git merge --continue`) completes the merge.
+
+**Outside a merge** there is nothing to reconcile: `--resolve` is the
+ordinary `--records` write with `resolve.merge: null`, and on a current pair
+a byte-for-byte no-op (exit `0`, the files and their mtimes untouched).
+`--accept-member` without a merge is refused, as is one naming a member
+both branches did not change. `--resolve` needs `--records` (so `--output`,
+and never `--check`, item 2 or `--update-tool-pin`); `--skip-local-only`
+and `--retry-failed` combine with it as with any write. Classic
+attestations, and the ordinary `--records` write and `--check`, are
+unchanged: the manual path after a refusal is still that write, run once
+you have reviewed what the refusal named.
 
 #### Item 1: bind a consumed value by its `derived` file, not by the helper that reads it (issue #10831)
 
