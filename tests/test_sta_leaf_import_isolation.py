@@ -76,6 +76,7 @@ CASES = {
     ),
     "post_route_sta_electrical": None,
     "post_route_sta_errors": None,
+    "post_route_sta_input_arrivals": None,
     "post_route_sta_instance_paths": (
         "_validate_report_instances",
         [{"report_instances": False}],

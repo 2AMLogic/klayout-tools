@@ -7292,14 +7292,20 @@ existing field changes meaning, so `schema_version` is unchanged.
 **Opt-in: `require_complete_constraints` (issue #5234).** `klt sta` reports
 `constraint_completeness` per corner ([`sta.md`](sta.md)), separate from
 `timing_status`: a design can have finite slack and still carry unconstrained
-endpoints or unclocked registers. An evidence entry citing a `klt sta`
+endpoints, unclocked registers or inputs without an arrival. An evidence entry citing a `klt sta`
 envelope may add `"require_complete_constraints": true` (same entry-level
 shape as `require_annotation_complete`). Then, for **every** graded corner
 (or the flat envelope), `constraint_completeness.status` must be literal
 `"complete"`; otherwise the item is `unmet` with reason `check_failed` and
 `detail.sta_constraints_incomplete` lists each offending corner as
-`{corner, status, unconstrained_endpoints, unclocked_registers}` (counts
-only; `null` when that check was `unavailable`, never `0`). Semantics:
+`{corner, status, unconstrained_endpoints, unclocked_registers,
+unconstrained_inputs}` (counts only; `null` when that check was
+`unavailable`, never `0`). The third count (issue #11277) is the input ports
+with no arrival on a bound, so a design whose slack is finite and whose
+endpoints and registers are all covered still grades `unmet` when, say, an
+asynchronous reset was never given an input delay — the shortfall names that
+count where an envelope written before the record existed reads `null`.
+Semantics:
 
 - Absent or `false` → grading is unchanged (the default).
 - `incomplete`, `unknown`, missing, `null` or malformed → unmet (fail-closed).

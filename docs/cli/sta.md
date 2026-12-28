@@ -361,7 +361,7 @@ bump. Reports without the field still verify, and `--check` treats
 | `worst_slack_ns` / `total_negative_slack_ns` | number \| null | Setup WNS/TNS from `report_worst_slack_metric -setup`/`report_tns_metric -setup`. Negative values are expected, not an error. A design with **no constrained path at all** reports OpenSTA's own unconstrained sentinel (`1e+39`/`0`) here rather than a real number — check `timing_status` below before treating this as a measurement. |
 | `worst_hold_slack_ns` / `total_negative_hold_slack_ns` | number \| null | Hold WNS/TNS from `report_worst_slack_metric -hold`/`report_tns_metric -hold` — the same field name/pairing convention `klt place-and-route`'s own `worst_hold_slack_ns` uses, so a caller correlating the two commands' output does not hit a naming mismatch on the one field they share. A hold-clean design still reports a real (positive) margin here, not `null` — `null` only when OpenSTA has no hold path to measure at all (e.g. a purely combinational design with no register-to-register path). `klt signoff` accepts `null` as unmeasured by default; its opt-in `require_measured_hold_slack` evidence key grades a cited envelope `unmet` on it ([`signoff.md`](signoff.md)). |
 | `timing_status` | string \| null | Additive field (issue #1865). `"constrained"` \| `"unconstrained"` \| `null` — whether the four slack fields above are measurements at all, or OpenSTA's unconstrained-design sentinel (`1e+39`) restated. `"unconstrained"` whenever either setup or hold WNS carries the sentinel; `null` when the run reported no slack metric at all. **Require `timing_status == "constrained"` before reading any slack number**: `1e+39` is a positive value, so a `worst_slack_ns >= 0` gate otherwise reports "timing closed" on a design that was never timed. The slack fields themselves are unchanged and still report exactly what OpenSTA reported — this field is additive and retypes nothing. Computed identically to `klt place-and-route`'s field of the same name, so the two commands' responses can be correlated directly. See "I/O timing constraints" below. |
-| `constraint_completeness` | object | Additive field (issue #2780), present on every response and every `corners[]` entry. Whether every timing endpoint is constrained and every register is clocked in this session — **separate from `timing_status`**, which only says whether the slack numbers are measurements: a design can report a finite WNS (`timing_status: "constrained"`) and still have unconstrained endpoints or unclocked registers. `{status, unconstrained_endpoints, unclocked_registers, sample_limit}`; `status` is `"complete"` \| `"incomplete"` \| `"unknown"`. Each check is `{status: "ok" \| "unavailable", count, sample, truncated, reason}` — a check that could not run reports `count: null`, never `0`. `unconstrained_endpoints` also carries `clock_ports`, the generated-clock ports removed from that check, whenever there were any (issue #10193). See "Constraint completeness" below. |
+| `constraint_completeness` | object | Additive field (issue #2780), present on every response and every `corners[]` entry. Whether every timing endpoint is constrained, every register is clocked and (issue #11277) every input port has an arrival in this session — **separate from `timing_status`**, which only says whether the slack numbers are measurements: a design can report a finite WNS (`timing_status: "constrained"`) and still have unconstrained endpoints, unclocked registers or undelayed inputs. `{status, unconstrained_endpoints, unclocked_registers, unconstrained_inputs, sample_limit}`; `status` is `"complete"` \| `"incomplete"` \| `"unknown"`. Each check is `{status: "ok" \| "unavailable", count, sample, truncated, reason}` — a check that could not run reports `count: null`, never `0`. `unconstrained_endpoints` also carries `clock_ports`, the generated-clock ports removed from that check, whenever there were any (issue #10193); the `unconstrained_inputs` sample is a list of `{port, bounds}` objects rather than pin names. See "Constraint completeness" below. |
 | `liberty_warnings` | object | Additive field (issue #7411), present on every response and every `corners[]` entry. The OpenSTA Liberty-reader warnings that **discarded a timing model**: `STA-1253` (a timing table names a `lu_table_template` the library does not define) and `STA-1311` (the timing group left with no table models). The group is dropped, so the arc has no delay model and the reported slacks may omit the paths it would have launched — for a sequential cell's CLK-to-Q group, typically every register-launched path. `{count, by_code, sample, sample_limit, truncated}`; `by_code` always carries both keys (zeroed on a clean deck, `count: 0`), and `sample` holds up to 5 verbatim warning lines with the deck quoted by its report identity, never an absolute host path. A warning, not a refusal — `status`/`timing_status`/exit codes are unchanged. See "Liberty model warnings" below. |
 | `fmax_mhz` | number \| null | OpenROAD's `timing__fmax` in Hz, converted to MHz and rounded to four decimals. For each clock, OpenSTA takes the largest `period − path slack` among eligible same-clock, same-edge, single-cycle setup-side paths, including port paths. OpenROAD reports the highest reciprocal across clocks with a usable period. If none qualify, it tries an unconstrained combinational delay estimate. An absent metric yields null. |
 | `setup_violation_count` / `hold_violation_count` | integer | Number of **violating endpoints** (one `report_check_types -violators -format end` row per failing endpoint per path group — not every enumerated timing path), counted over the **same timing-check families** the WNS/TNS fields above measure: setup side = data setup (`-max_delay`, incl. output-delay checks) + asynchronous **recovery** + inferred **clock-gating setup**; hold side = data hold (`-min_delay`) + asynchronous **removal** + inferred **clock-gating hold** (issue #2741). See "Violation counts: check families" below. |
@@ -951,6 +951,10 @@ reports those gaps separately, per analyzed corner:
     "status": "ok", "count": 1, "sample": ["ff_unclk/CLK"],
     "truncated": false, "reason": null
   },
+  "unconstrained_inputs": {
+    "status": "ok", "count": 0, "sample": [],
+    "truncated": false, "reason": null
+  },
   "sample_limit": 20
 }
 ```
@@ -958,20 +962,22 @@ reports those gaps separately, per analyzed corner:
 That block is real output from OpenROAD `26Q3-1510-g6cb3f2b704` for a design
 with one flop clocked by `clk`, one flop clocked from a plain input
 (`other_clk`, not a declared clock), and one AND gate. Scalar I/O delays were
-set. The same response reports `timing_status: "constrained"` and
-`worst_slack_ns: 1.63849`, so the finite WNS covers only part of the design.
+set, so every non-clock input has an arrival. The same response reports
+`timing_status: "constrained"` and `worst_slack_ns: 1.63849`, so the finite
+WNS covers only part of the design.
 
 ### What is counted
 
-Both checks call OpenSTA's structured `sta::check_timing_cmd`, the query
-behind `check_setup`. Each call enables exactly one check, and the response
-uses the pin list the engine returns. Warning text is never parsed. The
-engine defines what counts:
+The two engine checks call OpenSTA's structured `sta::check_timing_cmd`, the
+query behind `check_setup`. Each call enables exactly one check, and the
+response uses the pin list the engine returns. Warning text is never parsed.
+The engine defines what counts:
 
 | Check | Engine flag | An entry is | Counted when |
 | --- | --- | --- | --- |
 | `unconstrained_endpoints` | `-unconstrained_endpoints` | a timing endpoint: a top-level output port (bare port name, e.g. `q2`) or a timing-check pin such as a register `D` (`inst/pin`, e.g. `ff_unclk/D`) | no clocked arrival meets a required time there. Examples: an output with no output delay, a flop `D` whose only fan-in is an input with no input delay, or anything launched or captured by an unclocked register |
 | `unclocked_registers` | `-no_clock` | a register or latch **clock pin** (e.g. `ff_unclk/CLK`), one per sequential cell | no defined clock reaches the pin |
+| `unconstrained_inputs` | none — see [below](#inputs-without-an-arrival-issue-11277) | a top-level input port, bit by bit, `inout` ports included | it has no arrival on at least one of its two bounds |
 
 `count` is the engine's full total, less any port carrying a generated clock
 (see [below](#output-ports-that-carry-a-generated-clock-issue-10193)).
@@ -982,10 +988,10 @@ engine defines what counts:
 **Roll-up `status`:**
 
 - `"incomplete"`: a check that ran found at least one offending pin.
-- `"complete"`: both checks ran and both reported zero.
+- `"complete"`: every check ran and every one reported zero.
 - `"unknown"`: no gap was found, but at least one check could not run.
 
-If one check finds a gap and the other is unavailable, the status is still
+If one check finds a gap and another is unavailable, the status is still
 `"incomplete"`.
 
 `klt signoff`'s opt-in `require_complete_constraints` evidence key grades a
@@ -1032,6 +1038,69 @@ The scalar `output_delay_ns` still applies to every output port, a
 forwarded-clock port included: give a block that forwards its clock
 per-port `output_delays` instead.
 
+### Inputs without an arrival (issue #11277)
+
+An input port with no input delay never becomes a timing startpoint: every
+path it launches is simply untimed, `port_paths` reads `no_paths` for it, and
+neither engine check notices. `-unconstrained_endpoints` fires only when *no*
+clocked arrival reaches an endpoint, so a flop `D` that also takes a path
+from a delayed startpoint, or a register's async reset pin, stays off that
+list. `-no_input_delay` lists a port only when it has no delay on either
+bound — a `min_ns`-only entry is not listed — while listing a port whose paths
+a `set_false_path -from` cut just as readily as an undelayed one.
+
+So the third record is not an engine check. The session inventories
+`[all_inputs]` — bit-level ports, `inout` included — and `klt sta`, which
+emitted every `set_input_delay` line of the session, judges each inventoried
+port against the request:
+
+- The scalar `input_delay_ns` is the default for every input port **absent**
+  from `input_delays`; such a port has both bounds. It is never applied to a
+  mapped port.
+- A mapped port has exactly the bounds its entry gives — both, `min` only or
+  `max` only — whatever declared clock the entry is against: the primary, a
+  secondary, a virtual or a generated one. A derived `after_port` entry
+  ([below](#derived-input-delays-after_port-issue-10952)) has both.
+- Clock ports are never reported: the primary clock port, every
+  `clocks[].port` and every `generated_clocks[].port`.
+- A port in `false_path_from` has every path cut, and a port with both edges
+  in `false_path_edges` has the same cut in two parts; neither is reported.
+  One cut edge leaves the other timed, so such a port is still checked.
+
+```json
+"unconstrained_inputs": {
+  "status": "ok", "count": 2,
+  "sample": [{"port": "d_in", "bounds": ["min", "max"]},
+             {"port": "rst_n", "bounds": ["min", "max"]}],
+  "truncated": false, "reason": null
+}
+```
+
+That is the issue's own design — `a` → `f0/D`; `f0/Q` and `d_in` through an
+AND gate → `f1/D`, with `f1` reset by `rst_n` — with `a` bounded on both
+sides, an `output_delay_ns`, and nothing for `d_in` or `rst_n`. Both engine
+checks report zero and the slack is finite; the block reads `"incomplete"`
+because two inputs have no arrival. Given only `min_ns`, `d_in`'s entry
+becomes `{"port": "d_in", "bounds": ["max"]}`; given only `max_ns`,
+`["min"]`.
+
+`count` is the full number of input ports that lack an arrival on at least
+one bound. `sample` holds the first `sample_limit` (20) of them in engine
+order, each `{port, bounds}` with `bounds` the missing one(s) in `min, max`
+order, and `truncated` is `true` when the count is larger. Bus bits are
+judged one by one, so a `cfg[1]` entry constrains that bit alone while
+`cfg[0]` is reported for both bounds.
+
+**A behaviour change to expect.** The record is additive, but the roll-up
+counts it: a request whose response used to read
+`constraint_completeness.status: "complete"` can now read `"incomplete"` —
+an undelayed asynchronous reset, a configuration input no entry names —
+while the slack fields and `timing_status` keep their values. `klt signoff`'s
+`require_complete_constraints` grades such an envelope `unmet` and carries
+`unconstrained_inputs` in the shortfall. Give the port an `input_delays`
+entry or a scalar `input_delay_ns`, or cut it with `false_path_from`, to
+restore `"complete"`.
+
 ### Timing exceptions
 
 For register-to-register setup and hold exceptions, see [Multicycle paths](#multicycle-paths-constraintsmulticycle_paths-issue-6921);
@@ -1064,9 +1133,12 @@ scalar input `cfg_mode` or bit 3 of `cfg`, to **every** destination. Each name
 must identify one literal input or bidirectional port. The primary clock port
 and duplicate names are errors. Each corner applies `set_false_path -from`
 after the I/O delays. Omitting the list or passing `[]` emits no cut. The
-top-level `false_path_from` echo identifies the selected startpoints. To check
-whether a cut removed a timed path, compare the same path query with and
-without the cut in the same corner.
+top-level `false_path_from` echo identifies the selected startpoints. A port
+in the list is not reported in `unconstrained_inputs`
+([above](#inputs-without-an-arrival-issue-11277)): its paths are cut on
+purpose, so a missing arrival there is not a gap. To check whether a cut
+removed a timed path, compare the same path query with and without the cut
+in the same corner.
 
 Read `constraint_completeness` separately in each corner. In the captured
 engine sessions, a path query to the delayed output `y` found one path before
@@ -1360,6 +1432,12 @@ A check reports `status: "unavailable"` with `count: null`,
 - The rows are malformed. This covers a missing or duplicate total, a
   non-integer total, an empty pin name, or a sample size that disagrees with
   the total and the cap.
+- The input inventory (issue #11277) is unusable. The engine query failed,
+  a port name could not be decoded, a name occurred twice, or the number
+  of port rows differed from the inventory's `CHECK` total. The
+  record needs both the engine's port list and the request's delays, so
+  `unconstrained_inputs` is also `unavailable` in a stream that carries no
+  inventory at all — a capture from before the record existed.
 
 A check that did not run never reports `0`. Other lines interleaved in the
 block, such as engine warnings, are ignored and never count as identities.
