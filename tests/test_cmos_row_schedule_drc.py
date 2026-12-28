@@ -90,9 +90,13 @@ def test_diffusion_is_clean_across_mixed_widths_and_breaks(tmp_path, pdk, widths
     assert drc(tmp_path, pdk, boxes, RULES[pdk]) == []
 
 
-@pytest.mark.parametrize("pdk,offset", [("sky130", 60), ("gf180mcu", 80)])
+@pytest.mark.parametrize("pdk,offset", [("sky130", 75), ("gf180mcu", 80)])
 def test_narrow_channel_between_heads_has_no_notch(pdk, offset):
-    """W=L=0.2um-class channels: the heads stay a diffusion space apart."""
+    """W=L=0.2um-class channels: the heads stay a diffusion space apart.
+
+    On sky130 the field poly beside the 420-DBU heads then also keeps poly.4's
+    0.075um from them, which exceeds the 0.06um the notch alone reserves.
+    """
     row = sizes(cell({"N1": SPECS["N1"]}, {}), w=220, length=150, pdk=pdk)
     geometry = schedule_row(row, layout("N1[S-D]", ""))
     left, right = [r["box_dbu"] for r in regions(geometry, "n")]
@@ -106,7 +110,7 @@ def test_wider_neighbors_enlarge_the_heads_around_a_channel():
     pads = [r["box_dbu"] for r in regions(geometry, "n")]
     assert [b[0] - a[2] for a, b in zip(pads, pads[1:], strict=False)] == [
         250,
-        270,
+        300,
         250,
     ]
 

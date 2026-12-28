@@ -14,9 +14,9 @@ def refuse_report_out(report_out: str | None, map_path: str) -> None:
     """Check the caller's receipt destination against the actual split map."""
     if report_out and os.path.realpath(report_out) == os.path.realpath(map_path):
         raise SimError(
-            f"--report-out '{report_out}' is the shard map this --submit-only "
-            f"writes ('{map_path}'): the submitted receipt would replace the only "
-            "map --attach can read. Pass another --report-out path",
+            f"--report-out '{report_out}' is {os.path.basename(map_path)}, the "
+            f"shard map ('{map_path}') used by --attach and --resume. "
+            "Pass another --report-out path",
             code=REPORT_OUT_COLLISION_CODE,
         )
 

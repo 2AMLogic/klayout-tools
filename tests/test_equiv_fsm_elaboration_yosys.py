@@ -29,6 +29,41 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+@pytest.mark.parametrize(
+    "original,relocated,expected,legacy",
+    [
+        ("run dir", "retrieved", "drifted", False),
+        ("run", "retrieved dir", "match", False),
+        ("run", "retrieved dir", "match", True),
+    ],
+)
+def test_mapless_check_requires_the_pin_used_by_the_original_run(
+    tmp_path, original, relocated, expected, legacy
+):
+    original_dir = tmp_path / original
+    original_dir.mkdir()
+    report = _report(original_dir, _COUNTER_RTL, _COUNTER_RTL, encoding=None)
+    assert report["status"] == "equivalent"
+    pins = report["provenance"]["input"]
+    assert ("elaboration_hash" in pins) == (expected == "drifted")
+    pins.pop("elaboration_hash", None)
+    if legacy:
+        del report["artifacts"]["attempt_dir"]
+    committed = tmp_path / "report.json"
+    committed.write_text(json.dumps(report), encoding="utf-8")
+
+    retrieved_dir = tmp_path / relocated
+    retrieved_dir.mkdir()
+    for name in ("request.json", "gold.v", "gate.v"):
+        shutil.copyfile(original_dir / name, retrieved_dir / name)
+    for directory in (original_dir, retrieved_dir):
+        check = check_equiv_report(str(committed), str(directory / "request.json"))
+        assert check["status"] == expected
+        assert [c["field"] for c in check["checks"] if not c["match"]] == (
+            ["provenance.input.elaboration_hash"] if expected == "drifted" else []
+        )
+
+
 def test_gate_replaced_after_induction_keeps_the_original_start(tmp_path, monkeypatch):
     launch = equiv_sequential._run_yosys_subprocess
 

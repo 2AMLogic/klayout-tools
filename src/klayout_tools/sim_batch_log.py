@@ -1,12 +1,22 @@
-"""Bounded previews and ngspice classification evidence from collected logs."""
+"""Read collected engine logs for bounded previews and fatal diagnostics."""
 
 from __future__ import annotations
 
 import mmap
 import os
 import re
+from typing import Any
 
 from . import sim_cause
+from .sim_batch_contract import BATCH_ARTIFACTS_DIRNAME
+from .sim_batch_hints import (
+    _BATCH_ENGINE_LOG_HEAD_BYTES,
+    _find_engine_logs,
+    attribute_modelname,
+    engine_log_unavailable_note,
+    hint_existing_fatal,
+    with_runner_hints,
+)
 from .sim_diagnostic_patterns import _BIN_RANGE_SUPERSEDERS, _DIAGNOSTIC_PATTERNS
 
 
@@ -59,3 +69,96 @@ def read_collected_log(path: str, limit: int) -> tuple[str, str]:
                 return head, head + "\n" + _late_evidence(log, limit)
     except (OSError, ValueError):
         return head, head
+
+
+#: Lines/chars kept in the failure tail of an engine log.
+_BATCH_ENGINE_LOG_TAIL_LINES = 12
+_BATCH_ENGINE_LOG_TAIL_CHARS = 1500
+
+
+def _fatal_log_diagnostic(
+    log_text: str, worker_environment: dict[str, Any] | None = None
+) -> dict[str, Any] | None:
+    """Classify an ngspice deck abort and record whether analysis started.
+    For a modelname abort, report the PDK stamp captured by the job's worker.
+    Return None if the log contains no classified fatal diagnostic."""
+    from .sim import (
+        _NGSPICE_FATAL_CODES,
+        _mark_analysis_not_started,
+        classify_diagnostics,
+    )
+
+    for diagnostic in classify_diagnostics(log_text):
+        if diagnostic.get("code") in _NGSPICE_FATAL_CODES:
+            _mark_analysis_not_started([diagnostic], log_text)
+            return with_runner_hints(
+                attribute_modelname(diagnostic, log_text, worker_environment)
+            )
+    return None
+
+
+def _surface_log_fatal(
+    corners: list[dict[str, Any]],
+    collected: str,
+    worker_environment: dict[str, Any] | None = None,
+) -> None:
+    """Add the ngspice deck-abort diagnostic (``missing_include``,
+    ``netlist``, ``model_bin_range``, ``ngspice_fatal``) to every errored
+    corner whose retrieved engine log shows ngspice failing while reading the
+    deck but whose report (written by the runner's own, possibly older,
+    ``klt``) carries no such code -- otherwise the caller sees only
+    ``measurement ... produced no value``. Corners are matched to logs through
+    ``artifacts.log`` (``<$EDA_OUTPUT_DIR>/artifacts/<rel>``); with exactly one
+    log in the tree it applies to every such corner. A no-op when no log was
+    collected. ``worker_environment`` (issue #5593) feeds the modelname
+    attribution of :func:`_fatal_log_diagnostic`."""
+    logs = _find_engine_logs(collected)
+    if not logs:
+        return
+    marker = f"/{BATCH_ARTIFACTS_DIRNAME}/"
+    for corner in corners:
+        if corner.get("status") != "error":
+            continue
+        diagnostics = corner.setdefault("diagnostics", [])
+        if hint_existing_fatal(diagnostics):
+            continue
+        log_path = None
+        remote = (corner.get("artifacts") or {}).get("log")
+        if isinstance(remote, str) and marker in remote:
+            candidate = os.path.join(
+                collected,
+                BATCH_ARTIFACTS_DIRNAME,
+                remote[remote.index(marker) + len(marker) :],
+            )
+            if os.path.isfile(candidate):
+                log_path = candidate
+        if log_path is None and len(logs) == 1:
+            log_path = logs[0]
+        if log_path is None:
+            continue
+        _, evidence = read_collected_log(log_path, _BATCH_ENGINE_LOG_HEAD_BYTES)
+        found = _fatal_log_diagnostic(evidence, worker_environment)
+        if found is not None:
+            diagnostics.append(found)
+
+
+def _engine_log_note(
+    collected: str,
+    worker_environment: dict[str, Any] | None = None,
+    unit_dirs: set[str] | None = None,
+) -> tuple[str, dict[str, Any] | None]:
+    """Return a readable engine-log tail and its worker-attributed fatal cause.
+    A job without a collected log gets an explanation and no diagnostic."""
+    logs = found = _find_engine_logs(collected)
+    if unit_dirs is not None:
+        logs = [
+            p for p in logs if os.path.dirname(p) in unit_dirs and not os.path.islink(p)
+        ]
+    if not logs:
+        return engine_log_unavailable_note(len(found)), None
+    text, evidence = read_collected_log(logs[0], _BATCH_ENGINE_LOG_HEAD_BYTES)
+    lines = [line.rstrip() for line in text.splitlines() if line.strip()]
+    tail = "\n".join(lines[-_BATCH_ENGINE_LOG_TAIL_LINES:])
+    tail = tail[-_BATCH_ENGINE_LOG_TAIL_CHARS:]
+    diagnostic = _fatal_log_diagnostic(evidence, worker_environment)
+    return f"{os.path.basename(logs[0])} tail: {tail}", diagnostic

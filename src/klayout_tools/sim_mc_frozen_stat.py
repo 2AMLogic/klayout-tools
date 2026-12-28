@@ -179,11 +179,15 @@ def scan(
     points: list[Any],
     models_lib_ref: str | None,
     resolve: Callable[[str | None], str | None],
+    param_file_ref: str | None = None,
+    netlist_path: str | None = None,
 ) -> tuple[StatCall, ...]:
     """Every short statistical call in the model libraries the decks of
-    ``points`` pull in, each once, in the order the walk meets them.
+    ``points`` pull in, each once, in the order the walk meets them. The
+    libraries are searched after ``param_file_ref`` and ``netlist_path``, as
+    each corner's deck reads them (issue #10657).
 
-    ``models_lib_ref`` and ``resolve`` are the trailing two of
+    ``models_lib_ref``, ``resolve`` and ``param_file_ref`` are the trailing three of
     :func:`klayout_tools.sim_mismatch_declarations.gate_context`: the
     request's ``models.lib`` as declared, and the resolver that answers
     ``None`` for a library this host cannot read -- which then contributes
@@ -192,18 +196,25 @@ def scan(
     """
     calls: list[StatCall] = []
     seen: set[StatCall] = set()
-    libraries = sim_mismatch_declarations.library_sections(
+    param_file = resolve(param_file_ref)
+    inline = bool(param_file) + (netlist_path is not None)
+    for sections in sim_mismatch_declarations.corner_sections(
         points, resolve(models_lib_ref), resolve
-    )
-    for library, section in libraries:
-        collector = _Collector()
-        sim_mismatch_declarations.scan_library_declared_params(
-            library, section, {}, visit=collector
+    ):
+        regions = sim_mismatch_declarations.deck_regions(
+            netlist_path, param_file, sections
         )
-        for call in collector.calls:
-            if call not in seen:
-                seen.add(call)
-                calls.append(call)
+        for index, cards in enumerate(regions):
+            if index < inline:
+                continue
+            collector = _Collector()
+            for card in cards:
+                if card.kind != "section" and card.raw:
+                    collector(card.path, card.raw, card.first, card.last, card.code)
+            for call in collector.calls:
+                if call not in seen:
+                    seen.add(call)
+                    calls.append(call)
     return tuple(calls)
 
 
@@ -283,6 +294,7 @@ def warnings_for(
     corner_points: list[Any],
     pdk: dict[str, Any] | None,
     repo_root: Any,
+    netlist_path: str | None = None,
 ) -> list[dict[str, Any]]:
     """The report-level warnings one ``klt sim`` request earns: empty, or the
     one :data:`FROZEN_STAT_CODE` entry. Without a ``monte_carlo`` block no
@@ -292,11 +304,11 @@ def warnings_for(
     """
     if request.get("monte_carlo") is None:
         return []
-    context = sim_mismatch_declarations.gate_context(
+    points, lib_ref, resolve, param_file = sim_mismatch_declarations.gate_context(
         request.get("models") or {}, request_dir, corner_points, resolve_lib_ref
     )
     found = diagnostic(
-        scan(*context),
+        scan(points, lib_ref, resolve, param_file, netlist_path),
         pdk_root=pdk["root"] if pdk else None,
         repo_root=repo_root,
     )
