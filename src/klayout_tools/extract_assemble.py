@@ -23,7 +23,7 @@ from .decks.user_deck import (
     resolved_deck_source,
 )
 from .extract_base import SCHEMA_VERSION, _build_metrics, instantiated_device_counts
-from .extract_graph_terminals import RESISTOR_TERMINAL_MODEL_NOTE, has_contacted_end
+from .extract_graph_terminals import has_contacted_end, resistor_terminal_note
 from .extract_progress import _staged
 from .extract_report_canonicalize import normalized_netlist_sha256
 from .extract_resistance_network import RESISTANCE_NETWORK_MODEL_NOTE
@@ -54,6 +54,7 @@ def assemble_extract_report(
     dead_metal_summary: Any,
     deck: Any,
     emit_resistance_network: Any = False,
+    apply_resistor_fixed_offset: bool,
     safe_spice_renames: Any = None,
     deck_name: Any,
     deck_options: Any,
@@ -357,7 +358,9 @@ def assemble_extract_report(
     if parasitics_report is not None and emit_resistance_network:
         parasitics_report["model"]["resistance_network"] = RESISTANCE_NETWORK_MODEL_NOTE
     if parasitics_report is not None and has_contacted_end(parasitics_report):  # #11573
-        parasitics_report["model"]["resistor_terminal"] = RESISTOR_TERMINAL_MODEL_NOTE
+        parasitics_report["model"]["resistor_terminal"] = resistor_terminal_note(
+            apply_resistor_fixed_offset
+        )
 
     # Additive field (issue #948): `null` unless `--spef` was given, the
     # written SPEF otherwise -- see `run_extract`'s `spef_output` docstring

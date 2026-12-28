@@ -33,7 +33,9 @@ not `klt --version`, if you need to detect this kind of drift. See
   resistance on top of the model's term; before, every such net counted
   them twice. Its inter-device net resistance drops accordingly (a sky130
   `res_high_po` chain loses about `2 x poly_contact` plus the head poly per
-  link). Every other device keeps the body edge, bit-identical to before.
+  link). Multi-cut heads use the full contacted pad, including one-sided
+  Metal1 contacts on SG13G2. With `--defer-resistor-fixed-offset`, the
+  report identifies the end correction as deferred to the consumer.
   See `docs/cli/extract.md`, "Drawn-resistor terminal convention".
 
 - **`klt functional-verification` locates its outputs when the request's

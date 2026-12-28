@@ -10565,16 +10565,22 @@ every `ResistorDevice` whose card value carries the model's end term (the
 deck entries with `fixed_offset_ohm` / `end_term_ohm_um`: sky130
 `res_high_po`, sg13g2 / sg13cmos5l `rsil`, `rppd`, `rhigh`; issues #518,
 #2652) the port sits instead at the **contacted end**: on the conductor the
-head's own contact lands on (`resistor_contacted_end`), and the head poly
-and the contact are left to the card. The device's contact is the modelled
-landing nearest the body edge among the cuts touching the conductor KLayout
-recorded for the terminal; a poly route leaving the head stays on the path,
-and a terminal with no modelled landing at its head keeps `body_edge`. Every
-other device (sky130 `res_generic_po`, gf180mcu poly and metal resistors,
-MOS, capacitors) is unchanged: its `body_edge` port expects a model with no
-head/contact end term (a bare `R` or an `rsh`-only card). When any terminal
-sits at a contacted end, `parasitics.model` gains the additive
-`resistor_terminal` key saying so. `selected - legacy` is not a measure of
+head's own contact lands on (`resistor_contacted_end`). The port covers
+the cuts on the local overlap of head and routed conductor. On a shared
+head conductor, each cut belongs to the uniquely nearest device face;
+an equidistant cut stays part of the routing. Contacts on a separate,
+more distant overlap stay on the path. This rule also identifies Metal1
+landings on decks such as SG13G2 that omit poly sheet resistance.
+
+A modelled body face with no attributable head contact keeps its body-edge
+port. Resistors with no deck end term (for example sky130 `res_generic_po`)
+use the body-edge convention and expect an `rsh`-only card or a bare
+resistance. When a terminal sits at a contacted end, the extract report
+records the convention in `parasitics.model.resistor_terminal`. By default
+the deck correction is applied to the extracted device resistance.
+With `--defer-resistor-fixed-offset`, the port stays at the contacted end
+and the report marks the correction as deferred. The unbound card contains
+the body resistance, and its downstream consumer supplies the end term. `selected - legacy` is not a measure of
 the duplicated term (the legacy sum counts head poly differently): read the
 split and the sites instead.
 

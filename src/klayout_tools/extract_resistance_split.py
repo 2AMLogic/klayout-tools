@@ -13,7 +13,7 @@ count of squares. ``0.0`` ohm edges (a port overlapping its pieces, a card
 tie) dissipate nothing and belong to neither part.
 
 One injection per non-reference terminal is solved on a factorisation that
-keeps every node of a terminal-bearing component; a pair's edge currents are
+keeps terminal taps and cut endpoints on mixed components; pair currents are
 the difference of two injections, exactly as its resistance is
 (:func:`klayout_tools.extract_resistance_graph.terminal_resistance_matrix`).
 """
@@ -21,15 +21,19 @@ the difference of two injections, exactly as its resistance is
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
-    from .extract_resistance_graph import GraphDiagnostic, ResistanceGraph
-
-#: Per source terminal: aligned with ``_live`` edges, ``(r, I)`` per kind.
-_Currents = tuple[list[tuple[float, float]], list[tuple[float, float]]]
+    from .extract_resistance_graph import (
+        GraphDiagnostic,
+        GraphEdge,
+        ResistanceGraph,
+        TerminalResistanceMatrix,
+    )
+    from .ir_factor import FactoredNetwork
 
 
 def _floating_components(
@@ -63,84 +67,101 @@ def _floating_components(
     )
 
 
-def _live_edges(graph: ResistanceGraph, kept: set[str]) -> list[Any]:
-    """The positive-resistance edges inside ``kept``; the rest carry no
-    dissipation however they are excited."""
-    return [
-        edge
-        for edge in graph.edges
-        if edge.resistance_ohm > 0.0 and edge.a in kept and edge.b in kept
-    ]
+@dataclass(frozen=True)
+class ComponentCuts:
+    """Positive-resistance cuts whose dissipation needs measuring in this component.
+
+    On a single-kind net the total already gives the whole split. On a mixed
+    net only the voltage at cut endpoints is needed beyond the terminal taps.
+    """
+
+    edges: tuple[GraphEdge, ...]
+    cut_only: bool
+
+    def drops(self, volts: Mapping[str, float]) -> list[float]:
+        # A unit injection's voltage drops, weighted so their squared norm
+        # is the per-cut power. The reference terminal has zero drops.
+        return [
+            (volts[e.a] - volts[e.b]) / math.sqrt(e.resistance_ohm) for e in self.edges
+        ]
+
+    def split(
+        self, total: float, a: Sequence[float], b: Sequence[float]
+    ) -> tuple[float, float]:
+        if self.cut_only:
+            return 0.0, total
+        if not self.edges:
+            return total, 0.0
+        power = math.fsum((x - y) ** 2 for x, y in zip(a, b, strict=True))
+        # Power and terminal resistance are obtained independently. Bound
+        # roundoff at a pure-cut pair on an otherwise mixed component.
+        cut = min(power, max(0.0, total))
+        return max(0.0, total - cut), cut
 
 
-def _currents(live: Sequence[Any], volts: Mapping[str, float]) -> _Currents:
-    """``(sheet, cut)``: each kind's live edges as ``(r, I)`` under ``volts``."""
-    sheet: list[tuple[float, float]] = []
-    cut: list[tuple[float, float]] = []
-    for edge in live:
-        current = (volts[edge.a] - volts[edge.b]) / edge.resistance_ohm
-        (sheet if edge.kind == "in_plane" else cut).append(
-            (edge.resistance_ohm, current)
-        )
-    return sheet, cut
-
-
-def _part(a: Sequence[tuple[float, float]], b: Sequence[tuple[float, float]]) -> float:
-    """The dissipation of one kind for the unit current ``a - b``."""
-    return math.fsum(r * (ia - ib) ** 2 for (r, ia), (_r, ib) in zip(a, b, strict=True))
-
-
-def kept_nodes(
-    node_ids: Sequence[str],
-    members: Mapping[int, list[str]],
-    components: Mapping[str, int],
-) -> list[str]:
-    """Every node of a terminal-bearing component: what the matrix's
-    :class:`~klayout_tools.ir_factor.FactoredNetwork` keeps, so its one
-    factorisation also answers the injections the split needs."""
-    bearing = set(members)
-    return [n for n in node_ids if components[n] in bearing]
-
-
-def pair_resistance_split(
+def component_cuts(
     graph: ResistanceGraph,
-    factored: Any,
-    kept: Sequence[str],
-    node: Mapping[str, str],
-    names: Sequence[str],
+    components: Mapping[str, int],
     members: Mapping[int, list[str]],
-) -> tuple[tuple[tuple[float, float] | None, ...], ...]:
-    """``(sheet, cut)`` per terminal pair in ``names`` order, ``None`` across
-    components, from the factorisation ``terminal_resistance_matrix` solved
-    the pair matrix with (keeping ``kept``, see :func:`kept_nodes`)."""
-    if factored.singular:
-        return ()
-    live = _live_edges(graph, set(kept))
-    zeros = (
-        [(edge.resistance_ohm, 0.0) for edge in live if edge.kind == "in_plane"],
-        [(edge.resistance_ohm, 0.0) for edge in live if edge.kind == "via"],
+) -> dict[int, ComponentCuts]:
+    cuts: dict[int, list[GraphEdge]] = {i: [] for i in members}
+    has_sheet: set[int] = set()
+    for edge in graph.edges:
+        i = components[edge.a]
+        if i not in members or edge.resistance_ohm == 0:
+            continue
+        if edge.kind == "via":
+            cuts[i].append(edge)
+        else:
+            has_sheet.add(i)
+    return {
+        i: ComponentCuts(tuple(edges) if i in has_sheet else (), i not in has_sheet)
+        for i, edges in cuts.items()
+    }
+
+
+def component_pairs(
+    group: Sequence[str],
+    nodes: Mapping[str, str],
+    factored: FactoredNetwork,
+    cuts: ComponentCuts,
+    position: Mapping[str, int],
+    matrix: list[list[float | None]],
+    split: list[list[tuple[float, float] | None]],
+) -> tuple[bool, int]:
+    """Use one injection per non-reference terminal for both matrices."""
+    targets = list(
+        dict.fromkeys(
+            [
+                *(nodes[name] for name in group),
+                *(n for e in cuts.edges for n in (e.a, e.b)),
+            ]
+        )
     )
-    currents: dict[str, _Currents] = {group[0]: zeros for group in members.values()}
-    for group in members.values():
-        for source in group[1:]:
-            volts = dict(zip(kept, factored.transfer(node[source], kept), strict=True))
-            currents[source] = _currents(live, volts)
-    position = {name: i for i, name in enumerate(names)}
-    split: list[list[tuple[float, float] | None]] = [[None] * len(names) for _ in names]
-    for i in range(len(names)):
-        split[i][i] = (0.0, 0.0)
-    for group in members.values():
-        for k, a in enumerate(group[1:], start=1):
-            for b in (group[0], *group[k + 1 :]):
-                sheet, cut = currents[a]
-                other_sheet, other_cut = currents[b]
-                pair = (_part(sheet, other_sheet), _part(cut, other_cut))
-                split[position[a]][position[b]] = pair
-                split[position[b]][position[a]] = pair
-    return tuple(tuple(row) for row in split)
+    reference = group[0]
+    transfer = {reference: dict.fromkeys(group, 0.0)}
+    drops = {reference: [0.0] * len(cuts.edges)}
+    for count, source in enumerate(group[1:], start=1):
+        row = factored.transfer(nodes[source], targets)
+        if row is None:
+            return False, count
+        volts = dict(zip(targets, row, strict=True))
+        transfer[source] = {t: volts[nodes[t]] for t in group}
+        drops[source] = cuts.drops(volts)
+
+    for k, a in enumerate(group):
+        i = position[a]
+        for b in group[k + 1 :]:
+            j = position[b]
+            r = transfer[a][a] + transfer[b][b] - 2.0 * transfer[a][b]
+            matrix[i][j] = matrix[j][i] = r
+            split[i][j] = split[j][i] = cuts.split(r, drops[a], drops[b])
+    return True, len(group) - 1
 
 
-def split_report(matrix: Any) -> dict[str, Any]:
+def split_report(
+    matrix: TerminalResistanceMatrix,
+) -> dict[str, list[list[float | None]]]:
     """``pair_sheet_resistance_ohm`` / ``pair_cut_resistance_ohm``: the two
     parts of each ``pair_resistance_ohm`` entry, ``null`` where it is."""
     rows = matrix.pair_split_ohm

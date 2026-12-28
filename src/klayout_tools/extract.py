@@ -2349,8 +2349,7 @@ def run_extract(
     circuit = netlist.circuit_by_name(top_cell_name)
     bend_approximations = _bends.resistor_bend_approximations(circuit, deck)
     if circuit is not None:
-        # The extractor already applied the capacitor perimeter and resistor offset
-        # corrections (#512, #518). Both JSON and SPICE read those same devices.
+        # JSON and SPICE read the same device parameters after any corrections.
         devices, device_counts = _describe_devices(circuit, device_instance_paths)
         nets = _describe_nets(circuit, net_label_positions)
     else:
@@ -2548,6 +2547,7 @@ def run_extract(
         nets=nets,
         parasitics_report=parasitics_report,
         emit_resistance_network=emit_resistance_network,
+        apply_resistor_fixed_offset=apply_resistor_fixed_offset,
         path=path,
         pdk_info=pdk_info,
         report_parasitics_shape=report_parasitics,
@@ -7106,7 +7106,7 @@ def _extract_netlist(
                 resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
                 resistance_graph_caps=resistance_graph_caps,
                 resistance_ports=resistance_ports,
-                # Issue #10720: after every pin promotion and rename above.
+                resistor_bodies={s.name: body for s, body, _head, _split in resistors},
                 pin_labels=pin_label_scope(
                     emit_resistance_network,
                     circuit,

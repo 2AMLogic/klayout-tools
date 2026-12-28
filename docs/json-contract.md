@@ -748,7 +748,8 @@ per-entry shape, absent unless asked for.** Issue #2982's `klt extract
 issue #2983; the additive `terminal_details[]`, `pair_sheet_resistance_ohm`,
 `pair_cut_resistance_ohm` and `selected_resistance_split_ohm` of issue
 #11573, and `parasitics.model.resistor_terminal` when a drawn-resistor
-terminal sits at a contacted end) to each `parasitics.nets[]` entry. Without the flag the key does
+terminal sits at a contacted end, identifying whether the extracted device
+correction was applied or deferred) to each `parasitics.nets[]` entry. Without the flag the key does
 not exist and the output is byte-identical to before; with it, every existing
 field (`resistance_ohm`, `terminals[]`, `by_layer`, the ladder) keeps its
 meaning and value. A consumer must treat the key as optional. No field is

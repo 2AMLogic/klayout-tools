@@ -12,18 +12,16 @@ twice. For those devices :class:`ResistorEnds` puts the port on the
 conductor the head's contact lands on instead, the **contacted-end**
 convention, and the head and the contact are left to the model.
 
-The device's contact is the modelled landing nearest the body edge among
-the cuts that touch the conductor KLayout recorded for the terminal
-(``shapes_of_terminal``: the whole conductor region at the body face, a
-poly route leaving the head included). Landings farther away stay on the
-path. A terminal with no modelled landing at its head keeps ``body_edge``.
+The device's registered body identifies its own face on the terminal
+conductor, including when several cards share that conductor. Its landing
+includes the cuts on the local overlap of head and routed conductor.
 """
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -31,7 +29,8 @@ if TYPE_CHECKING:
     import klayout.db as kdb
 
     from .decks import ExtractionDeck
-    from .extract_resistance_graph import LandingInput, PortInput
+    from .extract_graph_mos import DevicePort
+    from .extract_resistance_graph import PortInput
 
 #: Per-terminal ``site`` values of ``resistance_graph.terminal_details[]``.
 BODY_EDGE = "resistor_body_edge"
@@ -50,17 +49,20 @@ def end_term_resistor_classes(extraction_deck: ExtractionDeck) -> frozenset[str]
     )
 
 
-#: The additive ``parasitics.model.resistor_terminal`` disclosure (issue
-#: #11573), set on the report when some drawn-resistor terminal sits at a
-#: contacted end.
-RESISTOR_TERMINAL_MODEL_NOTE = (
-    "drawn-resistor terminals sit at the contacted end (the conductor the "
-    "head's contact lands on; head poly and contact left to the device "
-    "card) for every device class whose card carries the compact model's "
-    "end term (ResistorDevice fixed_offset_ohm / end_term_ohm_um), and at "
-    "the body edge for every other device; per net: "
-    "resistance_graph.terminal_details[].site"
-)
+def resistor_terminal_note(apply_resistor_fixed_offset: bool) -> str:
+    """Describe the graph boundary and where this run accounts for the end term."""
+    correction = (
+        "applied to the extracted device resistance"
+        if apply_resistor_fixed_offset
+        else "deferred for a downstream consumer. The extracted device resistance "
+        "contains the uncorrected body value"
+    )
+    return (
+        "drawn-resistor terminals with a deck end term sit on the routed conductor "
+        "at their head contacts where available "
+        "(resistance_graph.terminal_details[].site). "
+        f"The graph excludes the device end term. Its correction is {correction}."
+    )
 
 
 def has_contacted_end(parasitics_report: Mapping[str, Any]) -> bool:
@@ -92,157 +94,191 @@ def _key(box: kdb.Box) -> tuple[int, int, int, int]:
     return (box.left, box.bottom, box.right, box.top)
 
 
-def _resistor_heads(
-    l2n: kdb.LayoutToNetlist, net: kdb.Net, drawn_of: Mapping[str, kdb.Region | None]
-) -> list[tuple[Any, str, kdb.Region]]:
-    """``(terminal ref, role, conductor region)`` of every drawn-resistor
-    terminal on ``net`` whose recorded conductor is a role the graph drew."""
-    import klayout.db as kdb
-
-    heads = []
-    for ref in net.each_terminal():
-        if not isinstance(ref.device().device_class(), kdb.DeviceClassResistor):
-            continue
-        for index, region in l2n.shapes_of_terminal(ref).items():
-            role = l2n.layer_name(index)
-            if role in drawn_of and not region.is_empty():
-                heads.append((ref, role, region.merged()))
-    return heads
-
-
-def _head_landing(
-    cut: kdb.Box, role: str, landings: Sequence[LandingInput]
-) -> LandingInput | None:
-    """The landing of ``cut`` with ``role`` on the side of the head."""
-    return next(
-        (
-            landing
-            for landing in landings
-            if role in (landing.lower_role, landing.upper_role)
-            and landing.box.inside(cut)
-        ),
-        None,
-    )
-
-
-def _other_role(landing: LandingInput, role: str) -> str:
-    return landing.upper_role if role == landing.lower_role else landing.lower_role
+def index_resistor_bodies(
+    bodies: Mapping[str, kdb.Region],
+) -> dict[tuple[str, int, int], kdb.Polygon]:
+    """Index the recognised bodies by the placement stamped by KLayout's
+    resistor extractor (bounding-box centre, as for resistor bend models)."""
+    return {
+        (name, body.bbox().center().x, body.bbox().center().y): body
+        for name, region in bodies.items()
+        for body in region.merged().each()
+    }
 
 
 @dataclass
-class _Head:
+class ResistorHead:
+    ref: kdb.NetTerminalRef
     role: str
-    ref: Any
-    #: Body cut edges of the head's conductor, by box.
-    edges: set[tuple[int, int, int, int]]
-    #: The contacted-end port, when the terminal's card carries an end term.
-    port: PortInput | None = None
+    region: kdb.Region
+    faces: tuple[kdb.Box, ...]
+    has_end_term: bool
 
 
-@dataclass(frozen=True)
+def resistor_heads(
+    l2n: kdb.LayoutToNetlist,
+    net: kdb.Net,
+    dbu: float,
+    bodies: Mapping[tuple[str, int, int], kdb.Polygon],
+    classes: frozenset[str],
+) -> list[ResistorHead]:
+    """Intersect each terminal conductor with its own device's body boundary."""
+    import klayout.db as kdb
+
+    from .extract_graph_mos import edge_boxes
+
+    if not bodies:
+        return []
+    heads = []
+    for ref in net.each_terminal():
+        dev = ref.device()
+        name = dev.device_class().name
+        center = dev.trans.disp
+        body = bodies.get((name, round(center.x / dbu), round(center.y / dbu)))
+        if body is None or ref.terminal_def().name not in ("A", "B"):
+            continue
+        boundary = kdb.Region(body).edges()
+        for index, region in l2n.shapes_of_terminal(ref).items():
+            region = region.merged()
+            faces = tuple(sorted(edge_boxes(region.edges() & boundary), key=_key))
+            if faces:
+                heads.append(
+                    ResistorHead(
+                        ref, l2n.layer_name(index), region, faces, name in classes
+                    )
+                )
+    return heads
+
+
+class GraphCut(NamedTuple):
+    """Physical cut polygon and its modelled patch on the neighbouring roles."""
+
+    polygon: kdb.Polygon
+    lower: str | None
+    upper: str | None
+    patch: kdb.Box
+
+    def routed_role(self, role: str) -> str | None:
+        if self.lower == role:
+            return self.upper
+        if self.upper == role:
+            return self.lower
+        # SG13G2 and similar decks price Metal1 but omit head poly.
+        if self.lower is None and self.upper == "metal0" and role == "poly":
+            return self.upper
+        return None
+
+
+class _Candidate(NamedTuple):
+    distance: float
+    cut: GraphCut
+    routed: str
+
+
+def _nearest_head(
+    cut: GraphCut, heads: Sequence[ResistorHead]
+) -> tuple[int, _Candidate] | None:
+    """Assign a physical cut to the uniquely nearest face on its conductor."""
+    import klayout.db as kdb
+
+    box = cut.polygon.bbox()
+    probe = kdb.Region(cut.polygon)
+    candidates = []
+    for i, head in enumerate(heads):
+        routed = cut.routed_role(head.role)
+        if routed is None or not box.overlaps(head.region.bbox()):
+            continue
+        if (head.region & probe).is_empty():
+            continue
+        distance = min(_box_distance(face, box) for face in head.faces)
+        candidates.append((distance, i, routed))
+    candidates.sort()
+    if not candidates or (len(candidates) > 1 and candidates[1][0] == candidates[0][0]):
+        return None
+    distance, i, routed = candidates[0]
+    return i, _Candidate(distance, cut, routed)
+
+
+def _head_contacts(
+    head: ResistorHead,
+    candidates: Sequence[_Candidate],
+    conductors: Mapping[str, kdb.Region],
+) -> list[_Candidate]:
+    """Include the whole contacted pad, leaving remote routing contacts in place."""
+    import klayout.db as kdb
+
+    if not candidates:
+        return []
+    nearest = min(c.distance for c in candidates)
+    seeds: dict[str, kdb.Region] = {}
+    for c in candidates:
+        if c.distance == nearest:
+            seeds.setdefault(c.routed, kdb.Region()).insert(c.cut.polygon)
+    pads = {
+        role: (head.region & conductors[role]).merged().overlapping(seed)
+        for role, seed in seeds.items()
+    }
+    return [
+        c
+        for c in candidates
+        if c.routed in pads
+        and not (pads[c.routed] & kdb.Region(c.cut.polygon)).is_empty()
+    ]
+
+
+@dataclass
 class ResistorEnds:
-    """One net's drawn-resistor terminals (``heads``), each with its body
-    edges and, under the contacted-end convention, the port replacing them."""
+    ports: list[DevicePort] = field(default_factory=list)
+    replaced: set[tuple[str, str]] = field(default_factory=set)
+    sites: dict[str, str] = field(default_factory=dict)
 
-    heads: tuple[_Head, ...] = ()
-
-    def port_for(self, port: PortInput) -> tuple[PortInput, Any] | None:
-        """The port to build in place of an unowned ``device@`` ``port``:
-        itself at a resistor body edge, the terminal's contacted-end port
-        (owned by the terminal) under that convention, or ``None`` when an
-        later body edge of an already replaced terminal repeats it."""
-        if len(port.patches) != 1:
-            return port, None
-        role, box = port.patches[0]
-        for head in self.heads:
-            if head.role == role and _key(box) in head.edges:
-                if head.port is None:
-                    return port, None
-                return (head.port, head.ref) if head.port.name == port.name else None
-        return port, None
-
-    def site_of(self, name: str, ports: Mapping[str, PortInput]) -> str:
-        """The ``site`` of graph terminal ``name``."""
-        if not name.startswith("device@"):
-            kind = name.replace(":", "@").split("@", 1)[0]
-            return _SITES.get(kind, kind)
-        patches = ports[name].patches
-        for head in self.heads:
-            if head.port is not None and head.port.name == name:
-                return CONTACTED_END
-            if head.role == patches[0][0] and all(
-                _key(box) in head.edges for _role, box in patches
-            ):
-                return BODY_EDGE
-        return DEVICE_FACE
-
-    @property
-    def contacted(self) -> bool:
-        """Whether any terminal sits at a contacted end."""
-        return any(head.port is not None for head in self.heads)
+    def site_of(self, name: str) -> str:
+        kind = name.replace(":", "@").split("@", 1)[0]
+        return self.sites.get(name, _SITES.get(kind, kind))
 
 
 def resistor_ends(
-    l2n: kdb.LayoutToNetlist,
-    net: kdb.Net,
-    contacts: kdb.Region | None,
-    vias: Sequence[kdb.Region],
-    landings: Sequence[LandingInput],
+    heads: Sequence[ResistorHead],
+    cuts: Sequence[GraphCut],
+    conductors: Mapping[str, kdb.Region],
     dbu: float,
-    end_term_classes: frozenset[str],
-    drawn_of: Mapping[str, kdb.Region | None],
 ) -> ResistorEnds:
-    """Classify ``net``'s drawn-resistor terminals against its cut
-    ``landings``: ``contacts`` join the head conductor to ``metal0`` and
-    ``vias[i]`` joins ``metal{i}`` to ``metal{i + 1}``. A terminal of a
-    class in ``end_term_classes`` whose head touches a modelled landing gets
-    a contacted-end port on the landings nearest its first body edge, named
-    as that edge's body-edge port is."""
-    import klayout.db as kdb
-
-    from .extract_graph_mos import edge_boxes, graph_port_name
+    """Replace each owned face and any one-sided contacts by one card terminal."""
+    from .extract_graph_mos import graph_port_name
     from .extract_resistance_graph import PortInput
 
-    heads: list[_Head] = []
-    for ref, role, region in _resistor_heads(l2n, net, drawn_of):
-        drawn = drawn_of[role]
-        edges = (
-            {_key(box) for box in edge_boxes(region.edges().inside_part(drawn))}
-            if drawn is not None
-            else set()
+    ends = ResistorEnds()
+    by_head: dict[int, list[_Candidate]] = {}
+    if any(head.has_end_term for head in heads):
+        for cut in cuts:
+            owner = _nearest_head(cut, heads)
+            if owner is not None:
+                i, candidate = owner
+                by_head.setdefault(i, []).append(candidate)
+    for i, head in enumerate(heads):
+        names = [graph_port_name("device", face, dbu) for face in head.faces]
+        ends.sites.update(dict.fromkeys(names, BODY_EDGE))
+        owned = (
+            _head_contacts(head, by_head.get(i, []), conductors)
+            if head.has_end_term
+            else []
         )
-        head = _Head(role, ref, edges)
-        heads.append(head)
-        if ref.device().device_class().name not in end_term_classes or not edges:
+        if not owned:
             continue
-        touching = []
-        joins = [contacts, *vias]
-        for cut_region in joins:
-            if cut_region is None:
-                continue
-            for polygon in cut_region.merged().each():
-                probe = kdb.Region(polygon)
-                if (probe & region).is_empty():
-                    continue
-                landing = _head_landing(polygon.bbox(), role, landings)
-                if landing is not None:
-                    touching.append(landing)
-        if not touching:
-            continue
-        first = kdb.Box(*min(edges))
-        nearest = min(_box_distance(first, landing.box) for landing in touching)
-        patches = tuple(
-            sorted(
-                (
-                    (_other_role(landing, role), landing.box)
-                    for landing in touching
-                    if _box_distance(first, landing.box) == nearest
-                ),
-                key=lambda patch: _key(patch[1]),
-            )
+        ends.replaced.update((name, head.role) for name in names)
+        patches = []
+        for _, cut, routed in owned:
+            patches.append((routed, cut.patch))
+            if cut.lower is None:
+                ends.replaced.add(
+                    (graph_port_name("via", cut.polygon.bbox(), dbu), routed)
+                )
+        port = PortInput(
+            names[0], tuple(sorted(patches, key=lambda p: (p[0], _key(p[1]))))
         )
-        head.port = PortInput(graph_port_name("device", first, dbu), tuple(patches))
-    return ResistorEnds(tuple(heads))
+        ends.ports.append((port, head.ref))
+        ends.sites[port.name] = CONTACTED_END
+    return ends
 
 
 def terminal_details(
@@ -254,7 +290,7 @@ def terminal_details(
     return [
         {
             "name": name,
-            "site": ends.site_of(name, by_name),
+            "site": ends.site_of(name),
             "roles": sorted({role for role, _box in by_name[name].patches}),
         }
         for name in terminals

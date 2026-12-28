@@ -19,7 +19,7 @@ import pytest
 
 from klayout_tools.extract import run_extract
 from klayout_tools.pex import run_pex
-from test_extract import _write_gds
+from test_extract import _make_pdk_install, _write_gds
 from test_extract_resistance_network import _nodal_pair_resistances
 from test_extract_resistance_network_fingers import _cards
 
@@ -80,7 +80,7 @@ def _resistor_chain(device_class="res_high_po", *, head=W, gap=1000, third=False
     return layout
 
 
-def _run(tmp_path, layout, *, network=False, r_cut=None):
+def _run(tmp_path, layout, *, network=False, r_cut=None, **options):
     path = _write_gds(layout, tmp_path / "chain.gds")
     out = tmp_path / "chain.spice"
     report = run_extract(
@@ -92,6 +92,7 @@ def _run(tmp_path, layout, *, network=False, r_cut=None):
         resistance_graph_r_cut_ohm=r_cut,
         emit_selected_resistance=True,
         emit_resistance_network=network,
+        **options,
     )
     return report, Path(out)
 
@@ -290,3 +291,160 @@ def test_pin_net_of_a_resistor_without_end_term_keeps_its_body_edge(tmp_path):
     assert graph["selected_resistance_split_ohm"]["sheet_ohm"] == pytest.approx(
         graph["selected_resistance_ohm"] - 2.0, rel=1e-9
     )
+
+
+def test_shared_poly_keeps_each_bound_resistors_own_face(tmp_path):
+    layout = _resistor_chain()
+    layout.top_cell().shapes(layout.layer(66, 20)).insert(kdb.Box(8000, 0, 9680, W))
+    report, path = _run(
+        tmp_path,
+        layout,
+        network=True,
+        pdk_variant="sky130A",
+        pdk_root=_make_pdk_install(tmp_path, "sky130A"),
+    )
+    entry = _link(report)
+    graph = entry["resistance_graph"]
+    assert sum("sky130_fd_pr__res_high_po" in c for c in _cards(path)) == 2
+    assert graph["terminals"] == ["device@8.0000,0.0850", "device@9.6800,0.0850"]
+    assert [d["site"] for d in graph["terminal_details"]] == [
+        "resistor_contacted_end"
+    ] * 2
+    assert graph["network"]["written"] == "scalar"
+    legs = _legs(path, entry["net_id"])
+    assert len(legs) == 2
+    assert sum(r for _, _, r in legs.values()) == pytest.approx(
+        graph["selected_resistance_ohm"]
+    )
+
+
+def test_multiple_cuts_on_a_resistor_head_form_one_terminal(tmp_path):
+    head = 850
+    layout = _resistor_chain(head=head)
+    top = layout.top_cell()
+    left = 8000 + head
+    right = left + W + 1000
+    cuts = top.shapes(layout.layer(66, 44))
+    for x in (left - 2 * W, right + 2 * W):
+        cuts.insert(kdb.Box(x, 0, x + W, W))
+    top.shapes(layout.layer(67, 20)).insert(kdb.Box(left - 2 * W, 0, right + 3 * W, W))
+    report, path = _run(tmp_path, layout, network=True)
+    entry = _link(report)
+    graph = entry["resistance_graph"]
+    parts = graph["selected_resistance_split_ohm"]
+    assert [d["site"] for d in graph["terminal_details"]] == [
+        "resistor_contacted_end"
+    ] * 2
+    assert parts["cut_ohm"] == pytest.approx(0, abs=1e-15)
+    assert parts["sheet_ohm"] == pytest.approx(graph["selected_resistance_ohm"])
+    assert sum(r for _, _, r in _legs(path, entry["net_id"]).values()) == pytest.approx(
+        parts["sheet_ohm"]
+    )
+
+
+def test_sg13g2_one_sided_contacts_report_resistor_ownership(tmp_path):
+    from test_sg13g2_deck import _FLAVOUR_MASKS, _make_pcell_poly_resistor_layout
+
+    layout = _make_pcell_poly_resistor_layout(_FLAVOUR_MASKS["rppd"])
+    top = layout.top_cell()
+    top.shapes(layout.layer(8, 25)).clear()
+    for layer in layout.layer_indexes():
+        shapes = top.shapes(layer)
+        for box in [s.box for s in shapes.each()]:
+            shapes.insert(box.moved(8000, 0))
+    top.shapes(layout.layer(8, 0)).insert(kdb.Box(6500, 200, 8400, 800))
+    path = _write_gds(layout, tmp_path / "sg13.gds")
+    report = run_extract(
+        path,
+        "sg13g2",
+        output=str(tmp_path / "r.spice"),
+        parasitics=True,
+        resistance_graph=True,
+        emit_resistance_network=True,
+        emit_selected_resistance=True,
+    )
+    graph = _link(report)["resistance_graph"]
+    assert [d["roles"] for d in graph["terminal_details"]] == [["metal0"], ["metal0"]]
+    assert [d["site"] for d in graph["terminal_details"]] == [
+        "resistor_contacted_end"
+    ] * 2
+    assert graph["network"]["written"] == "scalar"
+    assert graph["selected_resistance_split_ohm"]["cut_ohm"] == 0
+    assert report["parasitics"]["model"]["resistor_terminal"]
+    pex = run_pex(
+        path,
+        [],
+        "sg13g2",
+        top="TOP",
+        output=str(tmp_path / "pex.spice"),
+        artifacts_dir=str(tmp_path / "art"),
+        extract_only=True,
+        resistance_graph=True,
+    )
+    echo = pex["extraction"]["resistance_graph"]
+    assert echo["resistor_terminal"]["card_end_term"] == "contacted_end"
+    assert any(n["terminal_details"] == graph["terminal_details"] for n in echo["nets"])
+
+
+def test_deferred_correction_is_disclosed_and_keeps_contacted_end(tmp_path):
+    def extract(applied):
+        report, path = _run(
+            tmp_path, _resistor_chain(), apply_resistor_fixed_offset=applied
+        )
+        cards = [c for c in _cards(path) if c[0].startswith("X") and "res_high_po" in c]
+        assert len(cards) == 2
+        values = [
+            float(next(t[2:] for t in card if t.startswith("r="))) for card in cards
+        ]
+        assert values == pytest.approx(
+            [d["params"]["r_ohm"] for d in report["devices"]]
+        )
+        note = report["parasitics"]["model"]["resistor_terminal"]
+        assert (
+            "applied to the extracted"
+            if applied
+            else "deferred for a downstream consumer"
+        ) in note
+        return values[0], _link(report)["resistance_graph"][
+            "selected_resistance_split_ohm"
+        ]
+
+    corrected, split = extract(True)
+    raw, deferred_split = extract(False)
+    assert raw < corrected
+    assert deferred_split == split
+    assert split["cut_ohm"] == 0.0
+
+
+def test_contact_on_a_remote_poly_route_is_not_part_of_the_head_pad(tmp_path):
+    layout = _resistor_chain()
+    top = layout.top_cell()
+    # Route the left resistor's head north in poly to a second licon.
+    # A separate li1 strip from there to the right end carries parallel current.
+    x, y = 8000 + W, 1000
+    right = x + W + 1000
+    top.shapes(layout.layer(66, 20)).insert(kdb.Box(x, 0, x + W, y + W))
+    top.shapes(layout.layer(66, 44)).insert(kdb.Box(x, y, x + W, y + W))
+    li1 = top.shapes(layout.layer(67, 20))
+    li1.insert(kdb.Box(x, y, right + W, y + W))
+    li1.insert(kdb.Box(right, 0, right + W, y + W))
+    report, _ = _run(tmp_path, layout, network=True)
+    graph = _link(report)["resistance_graph"]
+    assert [d["site"] for d in graph["terminal_details"]] == [
+        "resistor_contacted_end"
+    ] * 2
+    assert 0 < graph["selected_resistance_split_ohm"]["cut_ohm"] < 2 * LICON
+
+
+def test_shared_equidistant_cut_keeps_both_body_faces(tmp_path):
+    layout = _resistor_chain()
+    top = layout.top_cell()
+    top.shapes(layout.layer(66, 20)).insert(kdb.Box(8000, 0, 9680, W))
+    cuts = top.shapes(layout.layer(66, 44))
+    for s in [s for s in cuts.each() if 8000 < s.box.left < 9680]:
+        s.delete()
+    mid = (8000 + 9680 - W) // 2
+    cuts.insert(kdb.Box(mid, 0, mid + W, W))
+    report, _ = _run(tmp_path, layout)
+    graph = _link(report)["resistance_graph"]
+    assert [d["site"] for d in graph["terminal_details"]] == ["resistor_body_edge"] * 2

@@ -71,8 +71,8 @@ from .extract_graph_mesh import (
 )
 from .extract_resistance_split import (
     _floating_components,
-    kept_nodes,
-    pair_resistance_split,
+    component_cuts,
+    component_pairs,
 )
 from .ir_factor import FactoredNetwork
 from .ir_solver import solve_ir_drop
@@ -757,7 +757,9 @@ def terminal_resistance_matrix(
     members: dict[int, list[str]] = {}  # component index -> sorted names
     for name in names:
         members.setdefault(grouping["node_component"][node[name]], []).append(name)
-    kept = kept_nodes(node_ids, members, grouping["node_component"])
+    cuts = component_cuts(graph, grouping["node_component"], members)
+    kept = set(node.values())
+    kept.update(n for c in cuts.values() for e in c.edges for n in (e.a, e.b))
     factored = FactoredNetwork(
         node_ids,
         edges,
@@ -767,16 +769,19 @@ def terminal_resistance_matrix(
 
     position = {name: i for i, name in enumerate(names)}
     matrix: list[list[float | None]] = [[None] * len(names) for _ in names]
+    split: list[list[tuple[float, float] | None]] = [[None] * len(names) for _ in names]
     for i in range(len(names)):
         matrix[i][i] = 0.0
+        split[i][i] = (0.0, 0.0)
 
     solves = 0
-    for group in members.values():
-        transfer, used = _component_transfer(group, factored, node)
+    for component, group in members.items():
+        ok, used = component_pairs(
+            group, node, factored, cuts[component], position, matrix, split
+        )
         solves += used
-        if transfer is None:
+        if not ok:
             return _singular(names, solves)
-        _fill_component(matrix, position, group, transfer)
 
     diagnostics: list[GraphDiagnostic] = []
     if len(members) > 1:
@@ -797,44 +802,8 @@ def terminal_resistance_matrix(
         tuple(tuple(row) for row in matrix),
         tuple(sorted(diagnostics, key=_diagnostic_sort_key)),
         solves,
-        pair_resistance_split(graph, factored, kept, node, names, members),
+        tuple(tuple(row) for row in split),
     )
-
-
-def _component_transfer(
-    group: list[str], factored: FactoredNetwork, node: dict[str, str]
-) -> tuple[dict[str, dict[str, float]] | None, int]:
-    """One unit-current injection per non-reference terminal of ``group``.
-
-    Returns ``(transfer, solves)`` where ``transfer[source][t]`` is the voltage
-    at ``t`` when injecting at ``source``; ``transfer`` is ``None`` when a
-    solve has no finite solution."""
-    targets = [node[t] for t in group]
-    transfer: dict[str, dict[str, float]] = {}
-    for solves, source in enumerate(group[1:], start=1):
-        row = factored.transfer(node[source], targets)
-        if row is None:
-            return None, solves
-        transfer[source] = dict(zip(group, row, strict=True))
-    return transfer, len(transfer)
-
-
-def _fill_component(
-    matrix: list[list[float | None]],
-    position: dict[str, int],
-    group: list[str],
-    transfer: dict[str, dict[str, float]],
-) -> None:
-    """Write ``R_{i,ref} = Z_ii`` and ``R_ij = Z_ii + Z_jj - 2 Z_ij`` for one
-    component's terminals into the symmetric ``matrix``."""
-    reference = group[0]
-    for k, a in enumerate(group[1:], start=1):
-        matrix[position[a]][position[reference]] = transfer[a][a]
-        matrix[position[reference]][position[a]] = transfer[a][a]
-        for b in group[k + 1 :]:
-            r = transfer[a][a] + transfer[b][b] - 2.0 * transfer[a][b]
-            matrix[position[a]][position[b]] = r
-            matrix[position[b]][position[a]] = r
 
 
 def effective_resistance(
