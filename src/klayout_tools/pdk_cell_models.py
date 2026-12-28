@@ -59,6 +59,16 @@ from typing import Any
 from .pdk import PdkNotFoundError, descriptor_views, find_pdk
 
 
+def file_identity(path: str) -> tuple[int, int] | str:
+    """What makes two paths one file: device and inode, so a symlink and a
+    hard link both match. An unstattable path compares by its resolved name."""
+    try:
+        status = os.stat(path)
+    except OSError:
+        return os.path.realpath(path)
+    return status.st_dev, status.st_ino
+
+
 def resolve_cell_models_for_cell_library(
     cell_library: str,
     error_cls: Callable[..., Exception],
@@ -170,9 +180,9 @@ def resolve_cell_models_for_cell_library(
             code="pdk_no_cell_models",
         )
     models.append(library_model)
-    # One entry per resolved file, first name wins: an install may alias one
-    # probed name to another, and compiling both redeclares its modules.
-    first_name: dict[str, str] = {}
+    # One entry per file, first name wins: an install may link one probed
+    # name to another, and compiling both redeclares its modules.
+    first_name: dict[tuple[int, int] | str, str] = {}
     for path in models:
-        first_name.setdefault(os.path.realpath(path), path)
+        first_name.setdefault(file_identity(path), path)
     return list(first_name.values()), info

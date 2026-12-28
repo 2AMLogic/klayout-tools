@@ -23,6 +23,7 @@ from ._report_verify import hash_check, load_committed_report, resolve_committed
 from .functional_verification_base import (
     FunctionalVerificationError,
 )
+from .pdk_cell_models import file_identity
 from .request_paths import resolve_readable_files, resolve_request_path
 
 FROM_SYNTHESIZE_KEYS = ("report", "netlist")
@@ -192,17 +193,24 @@ def resolve_sources_with_synthesize(
     *,
     pdk_input: Any = None,
     verify_synthesis_pin: bool = True,
-) -> tuple[list[str], dict[str, Any] | None, dict[str, Any] | None, str | None]:
+) -> tuple[
+    list[str],
+    dict[str, Any] | None,
+    dict[str, Any] | None,
+    str | None,
+    dict[str, str],
+]:
     """The effective ``sources``, the response block, the PDK install the cell
-    models came from, and one of those models: ``(sources, block, pdk_info,
-    pdk_model_path)``. ``block`` is ``None`` when ``options.from_synthesize`` is
-    unused.
+    models came from, one of those models, and the caller entries folded into a
+    model: ``(sources, block, pdk_info, pdk_model_path, moved)``. ``block`` is
+    ``None`` when ``options.from_synthesize`` is unused.
 
     Composition order (issue #5782): ``[verified netlist, *resolved PDK cell
     models, *caller sources]`` -- netlist and models both precede the
     testbench's own sources, and the models' own order is the resolver's
     dependency order (UDP files before ``<lib>.v``). A model the
-    caller lists in ``sources`` through a symlink also compiles once.
+    caller lists in ``sources`` through a symlink or hard link also compiles
+    once; ``moved`` maps each such entry's path to the model that replaced it.
 
     ``pdk_input`` is the merged :class:`~.functional_verification_pdk.PdkInput`
     or ``None`` (no pdk input: byte-identical to before the issue).
@@ -232,8 +240,8 @@ def resolve_sources_with_synthesize(
     )
     if pdk_input is None:
         if synth is None:
-            return sources, None, None, None
-        return [synth[0], *sources], synth[1], None, None
+            return sources, None, None, None, {}
+        return [synth[0], *sources], synth[1], None, None, {}
     from .functional_verification_pdk import resolve_pdk_cell_models
 
     models, pdk_info = resolve_pdk_cell_models(pdk_input)
@@ -241,13 +249,18 @@ def resolve_sources_with_synthesize(
     # resolver's dependency order -- the caller's copy moves to the model
     # block rather than staying put (which would leave ``<lib>.v`` compiling
     # before the UDPs it instantiates).
-    model_paths = {os.path.realpath(model) for model in models}
-    sources = [
-        source for source in sources if os.path.realpath(source) not in model_paths
-    ]
+    model_files = {file_identity(model): model for model in models}
+    kept: list[str] = []
+    moved: dict[str, str] = {}
+    for source in sources:
+        model = model_files.get(file_identity(source))
+        if model is None:
+            kept.append(source)
+        else:
+            moved[source] = model
     if synth is None:
-        return [*models, *sources], None, pdk_info, models[0]
-    return [synth[0], *models, *sources], synth[1], pdk_info, models[0]
+        return [*models, *kept], None, pdk_info, models[0], moved
+    return [synth[0], *models, *kept], synth[1], pdk_info, models[0], moved
 
 
 def with_from_synthesize(

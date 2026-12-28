@@ -3,4 +3,5 @@
   `sg13g2_udp.v` / `sg13cmos5l_udp.v` sibling of the library model is now
   compiled ahead of it, so gate-level runs no longer fail elaboration with
   `Unknown module type: ihp_dff_r`. Listing the UDP file in `request.sources`
-  as a workaround still compiles it once.
+  as a workaround still compiles it once, including through a symlink or hard
+  link, and an `options.source_defines` entry for it still applies.
