@@ -1,6 +1,7 @@
 """The flattened-netlist port parser of the ``"yosys-sequential"`` engine:
 what each top-level port of the netlist stage 1 wrote is called, which way
-it points, and how wide it is declared (issue #10930).
+it points, how wide it is declared (issue #10930), and which input ports
+clock its registers (issue #10948).
 
 Split out of ``equiv_seq_trace.py`` when the declared width was added
 beside the direction and that file reached its file-size ceiling -- the
@@ -85,12 +86,45 @@ def _header_port_names(first: str, lines: Iterator[str]) -> list[str]:
         for token in _HEADER_TOKEN_RE.findall(line):
             if token == ")":
                 return names
-            names.append(token.lstrip("\\"))
+            names.append(token.removeprefix("\\"))
     return names
 
 
+def _module_scope(
+    netlist_path: str, module_name: str, *, require_complete: bool = False
+) -> tuple[list[str], list[str]]:
+    """Read the module header and body, excluding local function and task scopes."""
+    header: list[str] | None = None
+    body: list[str] = []
+    in_subroutine = False
+    try:
+        with open(netlist_path, encoding="utf-8") as lines:
+            for line in lines:
+                if header is None:
+                    match = _MODULE_START_RE.match(line)
+                    if match and match.group(1) == module_name:
+                        header = _header_port_names(line[match.end() :], lines)
+                elif _MODULE_END_RE.match(line):
+                    return header, body
+                elif _MODULE_START_RE.match(line):
+                    break
+                elif in_subroutine:
+                    in_subroutine = not _SUBROUTINE_END_RE.match(line)
+                elif _SUBROUTINE_START_RE.match(line):
+                    in_subroutine = True
+                else:
+                    body.append(line.rstrip("\n"))
+    except OSError as exc:
+        raise EquivError(
+            f"could not read generated netlist '{netlist_path}': {exc}"
+        ) from exc
+    if require_complete:
+        raise EquivError(f"no complete module '{module_name}' in '{netlist_path}'")
+    return header or [], body
+
+
 def _parse_module_port_decls(
-    netlist_path: str, module_name: str
+    netlist_path: str, module_name: str, *, require_complete: bool = False
 ) -> dict[str, tuple[str, int]]:
     """Parse ``module_name``'s ``input``/``output``/``inout`` port
     declarations out of the flattened Verilog ``write_verilog -noattr``
@@ -117,47 +151,23 @@ def _parse_module_port_decls(
     the miter does not have, and they hide a same-named internal wire from
     stage 1's cut-point refinement.
 
-    Port names are returned with Yosys's leading ``\\`` escape stripped --
-    the same spelling :func:`_parse_unproven_equiv_signals` produces, which
-    is what makes `_run_sequential`'s "is this unproven signal a top-level
-    port?" test comparable at all (issue #1999), and the same spelling
-    ``sat -show``'s own signal table is parsed back into by
-    :func:`_parse_multicycle_signal_table`. Use :func:`_verilog_ident` when
-    emitting one of these names back into generated Verilog.
+    Port names are returned with the Verilog escape prefix stripped.
+    Blacklist checks strip the RTLIL escape prefix when comparing a log
+    or checkpoint name against these ports. Use :func:`_verilog_ident`
+    when emitting a port name back into generated Verilog.
     """
-    try:
-        with open(netlist_path, encoding="utf-8") as handle:
-            text = handle.read()
-    except OSError as exc:
-        raise EquivError(
-            f"could not read generated netlist '{netlist_path}': {exc}"
-        ) from exc
-
+    header, body = _module_scope(
+        netlist_path, module_name, require_complete=require_complete
+    )
     decls: dict[str, tuple[str, int]] = {}
-    header: list[str] | None = None
-    in_subroutine = False
-    lines = iter(text.splitlines())
-    for line in lines:
-        if header is None:
-            match = _MODULE_START_RE.match(line)
-            if match and match.group(1) == module_name:
-                header = _header_port_names(line[match.end() :], lines)
-            continue
-        if _MODULE_END_RE.match(line):
-            break
-        if in_subroutine:
-            in_subroutine = not _SUBROUTINE_END_RE.match(line)
-            continue
-        if _SUBROUTINE_START_RE.match(line):
-            in_subroutine = True
-            continue
+    for line in body:
         match = _PORT_DECL_RE.match(line)
         if match:
             direction, range_text, name = match.groups()
             decls.setdefault(
-                name.lstrip("\\"), (direction, _port_decl_width(range_text))
+                name.removeprefix("\\"), (direction, _port_decl_width(range_text))
             )
-    unread = [name for name in header or () if name not in decls]
+    unread = [name for name in header if name not in decls]
     if unread:
         raise EquivError(
             f"could not read the declaration of port(s) {', '.join(unread)} of "
@@ -177,3 +187,102 @@ def _parse_module_ports(netlist_path: str, module_name: str) -> dict[str, str]:
             netlist_path, module_name
         ).items()
     }
+
+
+#: The header line of an ``always`` block. ``write_verilog`` renders every
+#: flip-flop cell as one, with its whole sensitivity list on that line:
+#: `always @(posedge clk, posedge rst)`. Whatever follows the list on the
+#: same line is the start of the block's body.
+_ALWAYS_HEADER_RE = re.compile(r"^(\s*)always\s*@\s*\(([^)]*)\)(.*)$")
+
+#: One edge event of a sensitivity list, `posedge clk` or `negedge \rst_n `.
+#: The net is a simple or an escaped identifier; a bit-select's `[..]` is
+#: left unread, so `posedge clk[0]` still names the port `clk`.
+_EDGE_EVENT_RE = re.compile(r"\b(?:posedge|negedge)\s+(\\\S+|[A-Za-z_][A-Za-z0-9_$]*)")
+
+#: The condition of an `if` in the body of an ``always`` block, where a
+#: flip-flop's block tests its own asynchronous set, reset or load.
+_IF_CONDITION_RE = re.compile(r"\bif\s*\(([^)]*)\)")
+
+
+def _deeper_than(line: str, indent: str) -> bool:
+    """Whether ``line`` is indented past ``indent``: a statement that belongs
+    to the ``always`` block whose header is indented by ``indent``, since
+    ``write_verilog`` indents a block's body deeper than its header."""
+    stripped = line.lstrip()
+    return bool(stripped) and len(line) - len(stripped) > len(indent)
+
+
+def _names_signal(condition: str, name: str) -> bool:
+    """Whether the expression ``condition`` reads ``name`` as a whole
+    identifier: ``rst`` in ``!rst`` but not in ``rst_n``."""
+    return (
+        re.search(rf"(?<![A-Za-z0-9_$]){re.escape(name)}(?![A-Za-z0-9_$])", condition)
+        is not None
+    )
+
+
+def _parse_module_clock_ports(netlist_path: str, module_name: str) -> set[str]:
+    """The ``input`` ports of ``module_name`` that clock its flip-flops
+    (issue #10948): the ports an ``always`` block of the flattened netlist
+    is sensitive to an edge of, minus the asynchronous set, reset or load.
+
+    ``write_verilog`` renders a flip-flop as ``always @(posedge clk)`` for a
+    plain register, ``always @(posedge clk, posedge rst)`` followed by
+    ``if (rst) q <= 1'h0; else q <= d;`` for one with an asynchronous reset,
+    and a single ``posedge clk`` event with the reset or enable tested in
+    the body for a synchronous one. So of the edge events of a block, a net
+    the same block tests in an ``if`` is the asynchronous control and every
+    other net is the clock. A synchronous reset or enable never appears in
+    a sensitivity list at all. The replay testbench drives the clocks of
+    one step before the step's other inputs and the asynchronous controls
+    after them -- see :func:`klayout_tools.equiv_seq_trace._build_sequential_testbench`.
+
+    Only an edge of a top-level input port counts. A register clocked by an
+    internal net (a gated clock) names no port, so none is reported and the
+    testbench drives every input of a step together. Raises
+    :class:`EquivError` when the netlist cannot be read.
+    """
+    _, lines = _module_scope(netlist_path, module_name)
+    inputs = {
+        match.group(3).lstrip("\\")
+        for line in lines
+        if (match := _PORT_DECL_RE.match(line)) and match.group(1) == "input"
+    }
+    clocks: set[str] = set()
+    index = 0
+    while index < len(lines):
+        header = _ALWAYS_HEADER_RE.match(lines[index])
+        index += 1
+        if header is None or not _EDGE_EVENT_RE.search(header.group(2)):
+            continue
+        body = [header.group(3)]
+        while index < len(lines) and _deeper_than(lines[index], header.group(1)):
+            body.append(lines[index])
+            index += 1
+        tested = " ".join(_IF_CONDITION_RE.findall("\n".join(body)))
+        for net in _EDGE_EVENT_RE.findall(header.group(2)):
+            name = net.lstrip("\\")
+            if name in inputs and not _names_signal(tested, name):
+                clocks.add(name)
+    return clocks
+
+
+def _clock_inputs(netlist_path: str) -> set[str]:
+    """The input ports that clock a register of ``gold`` or of ``gate``
+    (issue #10948): the union over both sides, since a port that clocks
+    either side's registers directly needs the clock phase of the replay
+    whatever the other side does with it.
+
+    ``set()`` when the netlist cannot be read. The counterexample replay
+    compiles that same netlist next and reports the failure itself; without
+    the clocks its testbench drives every input of a step together, as
+    every testbench used to (see
+    :func:`klayout_tools.equiv_seq_trace._build_sequential_testbench`).
+    """
+    try:
+        return _parse_module_clock_ports(
+            netlist_path, "gold"
+        ) | _parse_module_clock_ports(netlist_path, "gate")
+    except EquivError:
+        return set()

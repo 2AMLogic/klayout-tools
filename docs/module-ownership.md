@@ -33,6 +33,20 @@ The `characterize` verb turns one standard cell's SPICE netlist — or a batch o
 - **liberty_writer** (`liberty_writer.py`) renders Liberty text and re-exports the NLDM data model from `liberty_writer_model.py`, including `Library`, `Cell`, `Pin`, `TimingArc`, `ConstraintArc`, `InternalPower`, `LeakagePower`, and `Table2D`. The writer's docstring explains how it complements the reader in `native/statime/src/liberty.rs`.
 - **liberty_compare** (`liberty_compare.py`): arc-by-arc comparison of two Liberty files (delay, transition, internal power, leakage) under per-field `max(rel * |ref|, abs)` tolerances — the `--compare-to` accuracy harness. Pure: two paths in, a JSON-serialisable report out
 
+### chip
+
+The `chip` verb assembles a chip in stages from three JSON documents (a die file, an I/O library description and a request); `check` is the first stage shipped, and today it validates a [`klt.io_library/1`](schemas/io-library.schema.json) I/O library description against the LEF, Liberty and GDS of its source (issue #11567; contract: [design/chip-assembly.md](design/chip-assembly.md) sections 3.2, 5 and 6.1).
+
+- **chip_cmd** (`cli/chip_cmd.py`): CLI adapter — exit codes, the shared envelope, `-o`, the shipped-name shortcut
+- **chip_check** (`chip_check.py`): the stage — resolves the document (a path or a shipped library name), runs the loader, wraps the result in the design note's stage envelope with the shared `provenance` block
+- **io_library** (`io_library.py`): the loader's orchestration — resolve the source, read every LEF, the Liberty corner and the GDS, run the per-cell checks, the library policy, assemble the `io_library` report block
+- **io_library_description** (`io_library_description.py`): the `klt.io_library/1` vocabulary — format id, roles, io_types, limit kinds, `IoLibraryError`, the `chip.*` finding shape and their `checks[]` rows
+- **io_library_description_rules** (`io_library_description_rules.py`): the hand validation of a description against `docs/schemas/io-library.schema.json`, including the cross-references the schema cannot express
+- **io_library_views** (`io_library_views.py`): where the views come from (`libs.ref/<library>` of the resolved PDK, or a project's stream files) and the Liberty corner — `current_unit`, `drive_current`
+- **io_library_stream** (`io_library_stream.py`): the metal-and-vias-only `LayoutToNetlist` extraction behind `feeds`/`joins`, on the PDK's curated stackup and layer map
+- **io_library_cells** (`io_library_cells.py`): the LEF-side checks per cell — macro, rail pin `USE`, bond landing, core terminals and their core-edge access, modes, feed rail, breaker rails
+- **io_library_cell_facts** (`io_library_cell_facts.py`): the stream-, Liberty- and GDS-side checks per cell (`feeds`/`joins`, `pad_current`, ESD sub-cells), `load_cell`, and the library-level policy
+
 ### deck
 
 The `deck` verb identifies a built-in DRC/LVS rule deck and resolves it back to the release that shipped it.
@@ -125,6 +139,7 @@ The `place_and_route` verb runs placement, global/detail routing, and post-PnR o
 - **place_and_route_sta** (`place_and_route_sta.py`): Post-routing static timing analysis integration (timing closure, slew/delay annotation)
 - **place_and_route_stage_output** (`place_and_route_stage_output.py`): Per-stage OpenROAD output interpretation — engine-failure diagnosis and the multicycle request-error check, the antenna-violation count, and the `stages[]` entry built from each stage's `-metrics` dump (issue #8224); re-exported from `place_and_route`
 - **place_and_route_power_audit** (`place_and_route_power_audit.py`): Power-delivery audit of the produced DEF — measured tapcell/endcap/filler counts and PDN `SPECIALNETS` structure behind the response's `power.placed` block and `warnings` (issue #2086)
+- **place_and_route_blockage_audit** (`place_and_route_blockage_audit.py`): The tap and end-cap instances inside a macro `halo`/`keepout` placement blockage — the additive `power.placed.tapcells_in_blockage`/`endcaps_in_blockage` counts, measured off the produced DEF against the rectangle the floorplan Tcl emitted, and the `warnings` entry a nonzero count raises; the blockage does not bind `tapcell` (issue #10925)
 
 ### signoff
 
@@ -134,6 +149,10 @@ The `signoff` verb grades digital RTL-flow blocks and coordinates multi-stage ve
 - **signoff** (`signoff.py`): Core digital RTL-flow grading, multi-stage verification coordination (STA/functional verification per kind)
 - **signoff_envelopes** (`signoff_envelopes.py`): Typed evidence-envelope shapes the ingestion boundary validates against — one `TypedDict` per `_classify` kind, the `_EvidenceEnvelope` union they narrow to, and the `_ENVELOPE_SHAPES`/`_SCALAR_CHECKS`/`_UNION_ORIGINS` lookup tables `signoff_classify`'s validator walks them with (issue #2313). Pure declarations, no runtime logic
 - **signoff_classify** (`signoff_classify.py`): Envelope classification and typed validation — `_classify` detects an ingested envelope's kind through the ordered `_STRUCTURAL_KINDS` predicate table (one `_is_*_shape` per kind) and `_validate_envelope` checks it against that kind's declared shape; imported by `signoff.py`'s `--manifest` grading and by `signoff_attest_item8` so both recognise the same envelopes (issues #2033, #2198; moved out of `signoff.py` in #8165)
+- **signoff_coverage_disclosure** (`signoff_coverage_disclosure.py`): T1 item 3's DRC coverage disclosure — what a cited `klt drc` report states about its deck's coverage, how it is quoted onto a citation and refused under the `require_coverage_disclosure` ratchets (issues #2002, #5789, #10182) — and the dispatch point for the two modules below
+- **signoff_coverage_ratchet** (`signoff_coverage_ratchet.py`): the leaf vocabulary of those ratchets — the manifest keys (`require_coverage_disclosure`, `require_full_coverage_disclosure`, `redact_coverage_names`), the coverage fields each compares, the `CoverageRatchet` one read produces and the private salt read from the environment (issues #5789, #10182, #11001)
+- **signoff_coverage_redaction** (`signoff_coverage_redaction.py`): the redacted disclosure form for a confidential deck (issue #11001) — the salted per-field digest, the `{count, sha256}` declaration and its grading, the rewrite of every name-carrying citation block into counts and digests, and the text of the redacted lines
+- **signoff_drc_waiver** (`signoff_drc_waiver.py`): the `klt drc --waivers` disclosure of a citation (issue #9549) — the waived marker count, per-rule counts and waiver-file pin quoted onto the same citation, and its text line
 - **signoff_power_delivery** (`signoff_power_delivery.py`): T1 item 11's ("Power delivery (structural)") grading subsystem — reading and hash-verifying a cited `klt erc` supply spec, the LVS and place-and-route halves of the item's two branches, and rendering the item's report entry (issue #2626)
 - **signoff_store_pin** (`signoff_store_pin.py`): Store-pinned evidence companions (issue #5963) — resolving a `yield` citation's samples-document hash offline from a committed artifact-store manifest, plus the report-relative companion-path resolvers shared by the yield/erc lookups (issues #2197, #2608; moved out of `signoff.py` for its size-ratchet ceiling)
 
@@ -176,6 +195,8 @@ The `synthesize` verb maps RTL to a standard-cell netlist against a resolved lib
 - **synthesize_cmd** (`cli/synthesize_cmd.py`): CLI interface, JSON envelope output, request document handling
 - **synthesize** (`synthesize.py`): Core synthesis engine — request/PDK/liberty resolution, `.ys` script generation and Yosys invocation, `stat`/ABC/`sta` report parsing, the `klt equiv` acceptance gate, and the timing-restructuring pass
 - **synthesize_arithmetic** (`synthesize_arithmetic.py`): Arithmetic-architecture selection subsystem (`request.arithmetic`, issue #1722) — `$add` width probing, per-architecture adder generation and its `klt equiv` proof, per-candidate trial synthesis, and the winner-selection rule
+- **synthesize_genlib** (`synthesize_genlib.py`): The `synthesis.abc_genlib` path (issue #11667) — the gate library generated from a resolved liberty's `area`/`function` attributes for a library ABC's own reader refuses, its placeholder-gate check, and the path's constraint staging and capability warning
+- **synthesize_cell_exclusions** (`synthesize_cell_exclusions.py`): The `cell_exclusions` response block (issue #2382) — the `-dont_use` glob list handed to ABC, its engine probe, and the disclosure when the genlib path applies the list by omission instead
 
 ### trajectory
 
@@ -214,11 +235,13 @@ Both fit the single-implementation-module pattern (see "Single-File Verbs" below
 
 The following verbs have all their implementation in a single module (`src/klayout_tools/<verb>.py`) with a corresponding CLI module (`src/klayout_tools/cli/<verb>_cmd.py`):
 
-arith_gen, cells, clip, components, cut, design_centering, draw, drc, economy, env_provenance, equiv, erc, eval, interface_check, kb, layers, layout_metrics, lef_abstract, mom, pex, power, power_intent, precheck, render, report, reset_coverage, rescale, ring_check, seam_check, socket_check, stats, tap_distance, techmap, version, wave, yield_campaign, yield_sensitivity
+arith_gen, cells, clip, components, cut, design_centering, draw, drc, economy, env_provenance, equiv, erc, eval, interface_check, kb, layers, layout_metrics, lef_abstract, mom, pex, polygons, power, power_intent, precheck, render, report, reset_coverage, rescale, ring_check, seam_check, socket_check, stats, tap_distance, techmap, version, wave, yield_campaign, yield_sensitivity
 
 These verbs follow the simpler pattern: a single implementation module (e.g., `extract.py`) paired with a CLI command module (e.g., `cli/extract_cmd.py`). Some register their arguments from `cli/parsers/<verb>.py` instead of `cli/parser.py` (`components`, `cut`, `rescale`).
 
 **Naming trap**: `klt inspect` follows the same pair, but its core module is `stream_inspect.py`, not `inspect.py` — a top-level `inspect.py` in the package would be able to shadow the standard library's `inspect` module. Its CLI pair is `cli/inspect_cmd.py`, registered from `cli/parsers/inspect.py`.
+
+`klt polygons` (issue #11108) follows the pair with its argument parser in `cli/parsers/polygons.py`. Its merge rule is not its own: `_merged_region.merged_region()` is the one flattened-and-merged region both `klt stats` (for `merged_area_um2`) and `klt polygons` (for the vertex lists) read, so the number and the polygons behind it cannot drift apart.
 
 **Naming trap**: `version` is an exception to the `<verb>.py` naming pattern above — there is no `src/klayout_tools/version.py`. `klt version`'s core module is `build_identity.py` (`cli/version_cmd.py` imports `version_report` from `..build_identity`).
 

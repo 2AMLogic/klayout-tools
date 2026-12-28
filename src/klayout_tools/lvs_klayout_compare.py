@@ -6,12 +6,13 @@ Per-pass ``NetlistComparer`` construction lives in
 
 from __future__ import annotations
 
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from .lvs_combine_ids import drop_renewed_device_class_mismatches
-from .lvs_comparer_setup import _setup_comparer
+from .lvs_comparer_setup import _ComparerSetup, _setup_comparer
 from .lvs_device_class_pairs import (
     device_class_pair_disclosures,
     equivalent_class_names,
@@ -21,6 +22,7 @@ from .lvs_device_correspondence import build_device_correspondence
 from .lvs_placeholder_values import _apply_layout_placeholder_values
 from .lvs_progress import COMPARE, staged
 from .lvs_resistor_bends import enable_bend_parameter_comparison
+from .lvs_tolerance_passes import run_tolerance_passes
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -209,6 +211,11 @@ def _run_klayout_compare(
     )
     excluded_parameters.update(placeholder_excluded)
 
+    # Issue #11197: `None` for `layout.netlist`, which has no drawn labels.
+    label_positions = (
+        None if layout_net_locations is None else layout_net_locations.label_positions
+    )
+    compare_started = time.monotonic()
     (
         comparer,
         logger,
@@ -228,6 +235,7 @@ def _run_klayout_compare(
         derive_net_anchors=opts.derive_net_anchors,
         compare_timeout_s=opts.compare_timeout_s,
         device_class_pairs=class_pairs,
+        label_positions=label_positions,
     )
 
     # 2-arg overload: `logger` is already bound to the comparer by `_setup_comparer`.
@@ -245,26 +253,12 @@ def _run_klayout_compare(
         # `status`, since this module never re-derives the verdict from its
         # own event classification (see the module docstring). Skipped
         # entirely when the option is omitted, so the default path is
-        # byte-identical to before.
-        for _pass in range(lvs._MAX_TOLERANCE_PASSES):
-            snaps = lvs._collect_tolerance_snaps(
-                logger,
-                opts.parameter_tolerance,
-                excluded_parameters,
-                equivalent_classes,
-            )
-            if not snaps:
-                break
-            lvs._apply_tolerance_snaps(reference_netlist, snaps)
-            tolerance_warnings.extend(
-                lvs._tolerance_disclosure(snap, opts.parameter_tolerance)
-                for snap in snaps
-            )
-            # The fresh comparer goes through the same setup as the first pass
-            # (hints, bindings and anchors are comparer state, not netlist
-            # state); re-validation cannot raise here -- the first pass already
-            # accepted every hint against these same circuits.
-            (
+        # byte-identical to before. Issue #11339: the passes live in
+        # `lvs_tolerance_passes`, which also recovers in-tolerance pairs the
+        # comparer never made behind an unmatched device (proposed by
+        # `lvs_tolerance_pairing`, kept only once a compare confirms them).
+        outcome, tolerance_warnings = run_tolerance_passes(
+            _ComparerSetup(
                 comparer,
                 logger,
                 compare_budget,
@@ -275,22 +269,40 @@ def _run_klayout_compare(
                 anchored_pins,
                 anchor_warnings,
                 derived,
-            ) = _setup_comparer(
-                request.get("hints") or {},
-                layout_circuit,
-                reference_circuit,
-                anchor_top_level_pins=reference.anchor_top_level_pins,
-                derive_net_anchors=opts.derive_net_anchors,
-                compare_timeout_s=opts.compare_timeout_s,
-                device_class_pairs=class_pairs,
-            )
-            compare_result, compare_timeout = compare_budget.guarded_compare(
-                comparer, layout_netlist, reference_netlist, compare_context
-            )
-            if compare_result or compare_timeout:
-                break
+            ),
+            first_result=compare_result,
+            first_timeout=compare_timeout,
+            tolerance=opts.parameter_tolerance,
+            request_hints=request.get("hints") or {},
+            layout_netlist=layout_netlist,
+            reference_netlist=reference_netlist,
+            layout_circuit=layout_circuit,
+            reference_circuit=reference_circuit,
+            compare_context=compare_context,
+            anchor_top_level_pins=reference.anchor_top_level_pins,
+            derive_net_anchors=opts.derive_net_anchors,
+            compare_timeout_s=opts.compare_timeout_s,
+            device_class_pairs=class_pairs,
+            label_positions=label_positions,
+            excluded_parameters=excluded_parameters,
+            equivalent_classes=equivalent_classes,
+        )
+        (
+            comparer,
+            logger,
+            compare_budget,
+            same_nets_hints,
+            equivalent_pins_applied,
+            constant_bindings,
+            constant_warnings,
+            anchored_pins,
+            anchor_warnings,
+            derived,
+        ) = outcome.setup
+        compare_result, compare_timeout = outcome.result, outcome.timeout
 
-    # Issue #4798: one neutral-name retry for repeated-label pin families
+    # Issues #4798, #10604: neutral-name retries for repeated-label pin
+    # families, then for anonymous `$n` nets that share names across the sides
     # (see `_retry_with_neutral_family_names`). Hands the first-pass state
     # back unchanged unless the retry reaches a real `match`.
     (
@@ -324,8 +336,10 @@ def _run_klayout_compare(
         anchor_top_level_pins=reference.anchor_top_level_pins,
         derive_net_anchors=opts.derive_net_anchors,
         compare_timeout_s=opts.compare_timeout_s,
+        compare_started=compare_started,
         compare_context=compare_context,
         device_class_pairs=class_pairs,
+        label_positions=label_positions,
     )
     # Issue #9451: a device class rebuilt before combining leaves its emptied
     # original in the netlist; it is not a class the layout extracted.

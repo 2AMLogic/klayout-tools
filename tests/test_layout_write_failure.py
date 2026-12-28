@@ -359,15 +359,18 @@ def test_cli_failure_is_one_error_and_changes_nothing(
 
 
 @pytest.mark.parametrize(("name", "words"), FAILURES)
-@pytest.mark.parametrize("command", [_draw, _clip])
-def test_cli_in_place_failure_keeps_the_input(tmp_path, capfd, command, name, words):
+def test_cli_in_place_failure_keeps_the_input(tmp_path, capfd, name, words):
     """The stream is recognised by content on input and by name on output, so
-    a misnamed file is an input its own name cannot be written back to."""
+    a misnamed file is an input its own name cannot be written back to.
+
+    Only ``klt draw`` gets that far: ``klt clip``, ``klt cut`` and ``klt
+    fill`` refuse an output that is the input before they read it (#10882).
+    """
     source = tmp_path / name
     _source(tmp_path, name).rename(source)
     before = _tree(tmp_path)
 
-    _assert_one_error(command(source, source), source, words, capfd)
+    _assert_one_error(_draw(source, source), source, words, capfd)
 
     assert _tree(tmp_path) == before
 
@@ -389,14 +392,12 @@ def test_cli_standard_output_is_refused(tmp_path, monkeypatch, capfd, name):
     assert os.readlink("link.gds") == "/dev/stdout"
 
 
-def test_cli_magic_output_keeps_every_cell_file(tmp_path, capfd):
-    """KLayout writes one Magic file per cell and names the top cell after the
-    output, so the stream cannot be staged under another name. The input is
-    GDSII carrying the `lambda` the Magic writer needs: Magic input is
-    refused (issue #10749)."""
+def test_magic_output_keeps_every_cell_file(tmp_path, capfd):
+    """The shared writer preserves every cell file when writing Magic output
+    from GDSII carrying the required lambda. Test it directly because cut
+    and fill refuse Magic output before calling the writer (#10748)."""
     layout = _layout()
     top, sub = layout.top_cell(), layout.create_cell("SUB")
-    top.shapes(layout.layer(9, 0)).insert(kdb.Box(0, 0, 500, 500))  # `klt cut` drops it
     sub.shapes(layout.layer(1, 0)).insert(kdb.Box(0, 0, 1000, 1000))
     top.insert(kdb.CellInstArray(sub.cell_index(), kdb.Trans(5000, 0)))
     layout.add_meta_info(kdb.LayoutMetaInfo("lambda", "0.1", "", True))
@@ -405,7 +406,9 @@ def test_cli_magic_output_keeps_every_cell_file(tmp_path, capfd):
     output.parent.mkdir()
     layout.write(str(source))
 
-    assert main([*_cut(source, output), "--format", "json"]) == 0
+    loaded = kdb.Layout()
+    loaded.read(str(source))  # carries the lambda the MAG writer needs
+    write_layout(loaded, str(output), _WriteError)
 
     assert "not corresponding to an existing cell name" not in capfd.readouterr().err
     assert sorted(os.listdir(output.parent)) == ["SUB.mag", "TOP.mag"]

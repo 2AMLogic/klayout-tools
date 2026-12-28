@@ -64,12 +64,14 @@ from .remote_launcher import RemoteLaunchError
 from .sim_echo_checks import check_runner_option_echoes
 from .sim_errors import SimError
 from .sim_mismatch_gate import worker_request
+from .sim_population_limits import without_population_limits
 from .sim_remote_common import (
     build_remote_environment,
     build_remote_launcher,
     require_remote_config,
     wait_for_remote_ssh,
 )
+from .sim_report_destination import enable_error_report
 
 if TYPE_CHECKING:
     from .remote_launcher import RemoteLauncher
@@ -461,11 +463,10 @@ def _run_remote(
     (see decision 4).
 
     ``max_workers`` (the caller's *local* worker-pool override) is ignored --
-    the provisioned box was already sized to fit
-    ``corner_count * threads_per_corner`` with headroom
-    (``remote_launcher.select_instance_type``), so its own
-    ``local-parallel`` default (``_default_max_workers``, derived from that
-    box's own CPU count) is already right-sized without an override.
+    the provisioned box was already sized to fit ``corner_count *
+    threads_per_corner`` with headroom (``remote_launcher.select_instance_type``),
+    so its own ``local-parallel`` default (``_default_max_workers``, derived from
+    that box's own CPU count) is already right-sized without an override.
 
     Teardown is guaranteed on every exit path -- normal completion, any
     exception raised in this function's body (including a transport
@@ -483,9 +484,8 @@ def _run_remote(
     Wiring the remote backend into the same budget/orphan/resume machinery
     is tracked as follow-up work, not silently promised by this signature.
 
-    ``request_dir`` (issue #2668) is the original request file's directory,
-    used only when ``options.stage_model_inputs`` asks for the request's
-    model inputs to be staged (:func:`sim_staging.stage_sim_job`).
+    ``request_dir`` (issue #2668), the request file's directory, matters only when
+    ``options.stage_model_inputs`` is set (:func:`sim_staging.stage_sim_job`).
 
     ``probe_abort`` (issue #1694) is likewise accepted but never populated
     for this backend today -- ``run_sim`` only runs the calibration probe
@@ -516,6 +516,7 @@ def _run_remote(
     info: dict[str, Any] | None = None
     corners: list[dict[str, Any]] | None = None
     engine_version: str | None = None
+    enable_error_report()
     try:
         with launcher:
             info = launcher.provision()
@@ -707,10 +708,9 @@ def _build_remote_request(
     The host resolves the forwarded model library against its own PDK_ROOT;
     models.pdk_root must be accessible on the host (see docs/cli/sim.md).
     Dropping options.max_workers lets the host size its pool to its CPUs.
-    Explicit points replace the original expansion axes. They carry resolved
-    seeds on a single job and restrict a fleet job to its assigned shard.
-    Each regrade shard receives the corresponding part of the client's
-    ordered selection. Without explicit points the worker expands the request.
+    Explicit points replace the expansion axes, drop ``population_limits`` and
+    carry resolved seeds; a fleet job gets its shard and that part of a regrade
+    selection. Without explicit points the worker expands the request.
 
     ``max_workers`` (issue #2084) -- when given -- pins the remote pool to
     that many concurrent units, which is how a multi-wave single-host run
@@ -747,7 +747,7 @@ def _build_remote_request(
     if max_workers is not None:
         options["max_workers"] = max_workers
     remote_request["options"] = options
-    return remote_request
+    return without_population_limits(remote_request)
 
 
 # --------------------------------------------------------------------------- #
@@ -792,10 +792,9 @@ def _run_remote_fleet(
     ``status: "error"``/``lost_shard`` corner report
     (:func:`_lost_shard_corner`) rather than aborting the fleet.
 
-    ``hosts`` exceeding ``len(corner_points)`` is rejected up front (unlike
-    the local shard/merge engine, which just runs an empty shard's worth of
-    nothing) -- an idle fleet member is still billed, so there is no benign
-    reading of "more hosts than units" here.
+    ``hosts`` exceeding ``len(corner_points)`` is rejected up front (unlike the
+    local shard/merge engine, which just runs an empty shard's worth of nothing)
+    -- an idle fleet member is still billed, so "more hosts than units" is refused.
     """
     from .sim import _shard_corner_points
 
@@ -851,6 +850,7 @@ def _run_remote_fleet(
             request_dir=request_dir,
         )
 
+    enable_error_report()
     try:
         fleet_result = remote_fleet.run_fleet(
             region=region,

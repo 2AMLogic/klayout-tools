@@ -141,7 +141,7 @@ _CLASSIFICATIONS = ("all_proven", "unproven_cells")
 #: wall clock, the additive ``resume`` block, and the diagnostics list, which
 #: :func:`_assert_same_verdict` compares on its own -- a discard warning,
 #: when there is one, comes first.
-_RUN_SCOPED_FIELDS = frozenset({"elapsed_s", "resume", "diagnostics"})
+_RUN_SCOPED_FIELDS = frozenset({"elapsed_s", "resume", "diagnostics", "attempt_dir"})
 
 
 # --------------------------------------------------------------------------- #
@@ -268,6 +268,22 @@ def test_every_blacklisted_port_is_named(tmp_path):
 
     assert reason is not None
     assert "top-level port(s) 'y', 'z'" in reason
+
+
+def test_rtlil_escape_cannot_hide_a_blacklisted_port_from_resume(tmp_path):
+    _commit_record(
+        tmp_path,
+        classification="all_proven",
+        blacklist=[r"\0sig"],
+        netlist=(
+            "module gold(clk, \\0sig );\n  input clk;\n  output \\0sig ;\nendmodule\n"
+        ),
+    )
+
+    record, reason = _load(tmp_path)
+
+    assert record is None
+    assert reason is not None and "blacklist names top-level port(s)" in reason
 
 
 @pytest.mark.parametrize("classification", _CLASSIFICATIONS)
@@ -404,7 +420,8 @@ def test_resume_discards_a_port_blacklisting_record_and_reruns_stage1(
 
     resumed = run_equiv(request_path, resume=True)
 
-    assert scripts == [str(Path(_equiv_dir(tmp_path)) / "equiv_seq_stage1.ys")], (
+    attempt_dir = Path(resumed["artifacts"]["attempt_dir"])
+    assert scripts == [str(attempt_dir / "equiv_seq_stage1.ys")], (
         "stage 1 must re-run exactly once"
     )
     assert resumed["resume"] == {

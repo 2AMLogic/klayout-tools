@@ -45,9 +45,15 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import _batch_approvals, _batch_common, _batch_tree, _provenance, sim_batch
-from ._jsonnum import is_number
 from .sim_case_names import claim_unit_id
-from .sim_errors import SimError, ensure_fresh_dir, ensure_outdir, request_options
+from .sim_errors import (
+    SimError,
+    ensure_fresh_dir,
+    ensure_outdir,
+    positive_seconds,
+    request_options,
+)
+from .sim_report_destination import enable_error_report
 from .sim_scratch import ScratchDirectory
 
 #: Top-level request field and report ``mode`` of a command-list request.
@@ -330,7 +336,7 @@ def _plan_unit(
         "steps": steps,
         "inputs": inputs,
         "outputs": outputs,
-        "timeout_s": _timeout(
+        "timeout_s": positive_seconds(
             entry.get("timeout_s"), f"{where}.timeout_s", default_timeout
         ),
     }
@@ -349,7 +355,7 @@ def plan_command_units(
 
     commands = _validate_request_shape(request)
     options = request_options(request)  # issue #7720
-    default_timeout = _timeout(
+    default_timeout = positive_seconds(
         options.get("timeout_s"), "request.options.timeout_s", DEFAULT_TIMEOUT_S
     )
     seen_ids: dict[str, tuple[str, str]] = {}
@@ -364,12 +370,6 @@ def plan_command_units(
         )
         for index, entry in enumerate(commands)
     ]
-
-
-def _timeout(value: Any, where: str, default: float) -> float:
-    if value is not None and (not is_number(value) or value <= 0):
-        raise _error(f"{where} must be a positive number of seconds")
-    return float(default if value is None else value)
 
 
 # --------------------------------------------------------------------------- #
@@ -518,10 +518,10 @@ def _failed_units_report(
 
 
 def run_command_unit(unit: dict[str, Any], *, unit_dir: str) -> dict[str, Any]:
-    """Run one unit's steps in a fresh ``unit_dir``: stop at the first
-    non-zero step; each step is bounded by the unit's ``timeout_s``. Raises
-    ``SimError`` if the unit directory cannot be created."""
+    """Run one unit's steps in a fresh ``unit_dir``, stopping at the first non-zero
+    step (each bounded by ``timeout_s``); ``SimError`` if it cannot be created."""
     ensure_fresh_dir(unit_dir)
+    enable_error_report()
     for item in unit["inputs"]:
         dest = os.path.join(unit_dir, item["name"])
         ensure_outdir(os.path.dirname(dest))
@@ -578,6 +578,7 @@ def _run_local(
     if backend == "local" or max_workers <= 1 or len(units) <= 1:
         reports = [run(unit) for unit in units]
     else:
+        enable_error_report()  # pool threads do not carry the destination
         with ThreadPoolExecutor(max_workers=min(max_workers, len(units))) as pool:
             reports = list(pool.map(run, units))
     return _build_report(reports, backend=backend, outdir=outdir)
@@ -654,7 +655,6 @@ def build_job_spec(
     client_version: str | None = None,
 ) -> sim_batch.BatchJobSpec:
     """The commands job: every unit's script run in sequence on one job.
-
     Each unit redirects and publishes its own stdout/stderr/exit code, so the
     job itself has no ``report.json`` and always exits 0 -- a failed unit is a
     reported outcome, not a failed job.
@@ -820,8 +820,7 @@ def run_command_request(
     max_workers: int | None = None,
     artifacts_dir: str | None = None,
 ) -> dict[str, Any]:
-    """Validate, approval-gate and run a command-list request on ``backend``
-    (``local``, ``local-parallel`` or ``batch``) and return its report."""
+    """Validate, approval-gate and run a command list; return its report."""
     if backend == "remote":
         raise _error(
             "command-list requests do not support backend 'remote' -- use "

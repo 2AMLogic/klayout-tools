@@ -47,6 +47,14 @@ PROBE_SELECTOR_PREFIX = "probe:"
 LITERAL_SELECTOR_PREFIX = "literal:"
 
 
+class SelectorWarning(str):
+    """A warning about a net selection itself, marked where it is raised.
+
+    A consumer that carries only these (``klt pex``'s merged runset leg,
+    issue #11075) cannot go by the wording: other diagnostics quote layout
+    labels, which may spell a flag. Serializes as a plain string."""
+
+
 @dataclass(frozen=True)
 class ExactNetSelectors:
     """An exact-name list (``--critical-net`` / ``--parasitics-net``) with
@@ -451,4 +459,24 @@ def _report_net_selectors(
 ) -> None:
     if net_selectors is not None:
         parasitics_report.update(net_selectors.echo())
-        warnings.extend(net_selectors.warnings)
+        warnings.extend(map(SelectorWarning, net_selectors.warnings))
+
+
+def _adopt_resolved_net_selectors(
+    net_selectors: NetSelectors | None,
+    critical_nets_set: frozenset[str] | None,
+    parasitics_nets_set: frozenset[str] | None,
+    distributed_rc: bool,
+) -> tuple[frozenset[str] | None, frozenset[str] | None]:
+    """Take the net sets :class:`NetSelectors` resolved during extraction
+    (issue #2974); ``--distributed-rc`` needs the resolved set non-empty."""
+    if net_selectors is None:
+        return critical_nets_set, parasitics_nets_set
+    critical_nets_set = net_selectors.critical_nets or critical_nets_set
+    parasitics_nets_set = net_selectors.parasitics_nets or parasitics_nets_set
+    if distributed_rc and not critical_nets_set:
+        raise ExtractError(
+            "--distributed-rc requires --critical-net: the requested "
+            "--critical-net-pattern/--critical-net-all resolved to no net"
+        )
+    return critical_nets_set, parasitics_nets_set

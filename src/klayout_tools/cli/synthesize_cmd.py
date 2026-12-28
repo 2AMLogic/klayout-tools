@@ -22,7 +22,11 @@ Exit codes (see ``docs/cli/synthesize.md`` for the full table):
         multiply-driven net (issue #1588). Follows `klt drc`'s own
         convention of a nonzero exit on findings from an otherwise
         successful run.
-    4 - generic ABC timed out with a retained pre-ABC checkpoint
+    4 - generic ABC timed out with a retained pre-ABC checkpoint (the report
+        carries it and `status` stays `"inconclusive"`); under `--check`
+        without `--rerun`, a recorded `netlist_sha256` whose netlist is not on
+        disk while nothing else drifted (`status: "unverifiable"`, issue
+        #10946)
 (2 is reserved for argparse usage errors, as with every other ``klt``
 subcommand. A failed equivalence gate is folded into exit 1 rather than
 reusing `klt equiv`'s own 3/4 split -- `klt synthesize`'s own pass/fail
@@ -36,8 +40,10 @@ Cheap mode (default): re-resolve and re-hash the request's RTL sources and
 liberty and compare against the recorded ``provenance`` digests, no Yosys
 run. Full mode (``--check <report> --rerun``): actually re-synthesize and
 diff verdict-bearing fields. Both report ``status: "match"`` (exit 0) or
-``"drifted"`` (exit 3); a report that cannot be verified at all is exit 1,
-never a false pass.
+``"drifted"`` (exit 3). Cheap mode alone also reports ``"unverifiable"``
+(exit 4) when the netlist a recorded ``netlist_sha256`` names cannot be read
+and no check drifted (issue #10946); a report that cannot be verified at all
+is exit 1, never a false pass.
 """
 
 import argparse
@@ -60,7 +66,11 @@ from .output import (
     render_check_text,
     render_rerun_drift,
 )
-from .synthesize_text import _print_arithmetic, print_sensitivity
+from .synthesize_text import (
+    _print_arithmetic,
+    print_sensitivity,
+    print_unused_sources,
+)
 
 #: Returned when a successful run's `structural.has_critical` is `true` --
 #: see this module's docstring "Exit codes" and `docs/cli/synthesize.md`.
@@ -74,6 +84,14 @@ EXIT_STRUCTURAL_CRITICAL = 3
 #: its own to confuse it with.
 EXIT_MATCH = 0
 EXIT_DRIFTED = 3
+#: Cheap `--check` could not read a file whose digest the report records (the
+#: netlist, issue #10946) and no check drifted -- the code `klt extract
+#: --check` (`extract_cmd.EXIT_UNVERIFIABLE`) and `klt lvs --check` return for
+#: an unavailable input. Not `EXIT_DRIFTED`: an absent file is not evidence
+#: that anything moved, and calling it drift would train a reader to ignore
+#: that verdict. Not `EXIT_MATCH` either: #4313's rule that a missing netlist
+#: is never silently skipped stands.
+EXIT_UNVERIFIABLE = 4
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -209,7 +227,9 @@ def _run_check(args: argparse.Namespace) -> int:
     text_renderer = render_rerun_drift if args.rerun else render_check_text
     emit_success(result, args.format, text_renderer)
 
-    return EXIT_MATCH if result["status"] == "match" else EXIT_DRIFTED
+    return {"match": EXIT_MATCH, "unverifiable": EXIT_UNVERIFIABLE}.get(
+        result["status"], EXIT_DRIFTED
+    )
 
 
 def _print_abc_timing(report: dict) -> None:
@@ -284,6 +304,17 @@ def _print_memory_mapping(report: dict) -> None:
         print(f"blackbox_modules (area not included): {', '.join(blackboxes)}")
 
 
+def _print_elaborated_design(report: dict) -> None:
+    """Render the opt-in elaborated design (issue #11250): one line only
+    when the request asked for it, nothing for every other report."""
+    elaborated = report.get("elaborated_design_path")
+    if elaborated is not None:
+        print(
+            f"elaborated_design_path: {render_path_field(elaborated)} "
+            f"(sha256 {report['elaborated_design_sha256']})"
+        )
+
+
 def _print_partial(report: dict) -> None:
     partial = report["partial"]
     print(f"status: {report['status']} ({report['reason']})")
@@ -309,6 +340,7 @@ def _print_text(report: dict) -> None:
 
     _print_abc_timing(report)
     _print_sta(report)
+    _print_genlib(report)
 
     instance_counts_by_type = report["instance_counts_by_type"]
     if instance_counts_by_type:
@@ -325,6 +357,7 @@ def _print_text(report: dict) -> None:
             print(f"  {cell_type}: {leakage_by_type_nw[cell_type]}")
 
     _print_cell_exclusions(report)
+    print_unused_sources(report)
 
     structural = report["structural"]
     print()
@@ -343,6 +376,7 @@ def _print_text(report: dict) -> None:
         print(f"  {category}: {warnings['by_category'][category]}")
 
     _print_memory_mapping(report)
+    _print_elaborated_design(report)
     _print_preplacement_repair(report.get("preplacement_repair"))
 
     print()
@@ -414,11 +448,26 @@ def _print_preplacement_repair(stage: dict | None) -> None:
         print(f"  repaired_netlist_path: {render_path_field(path)}")
     if (checks := stage.get("verification")) is not None:
         instances = checks["deltas"]["instances"]
+        proof = checks.get("equivalence", {})
+        proven = "accepted_on" not in proof
         print(
-            "  verified: connectivity, scope, equivalence, determinism; "
-            f"{instances['after'] - instances['before']:+d} instances"
+            f"  verified: connectivity, scope, {'equivalence, ' if proven else ''}"
+            f"determinism; {instances['after'] - instances['before']:+d} instances"
         )
+        if not proven:
+            print(f"  equivalence NOT proven: {proof['reason']}")
     print(f"  {stage['disclosure']}")
+
+
+def _print_genlib(report: dict) -> None:
+    """Render the genlib path's `synthesis.abc_genlib` block (issue #11667) --
+    one line naming the generated library, only when the run used one."""
+    genlib = (report.get("synthesis") or {}).get("abc_genlib") or {}
+    if genlib.get("path"):
+        print(
+            f"abc_genlib: {render_path_field(genlib['path'])} "
+            f"({len(genlib['cells'])} liberty cells; ABC constraints not applied)"
+        )
 
 
 def _print_cell_exclusions(report: dict) -> None:

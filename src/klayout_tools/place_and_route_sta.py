@@ -27,7 +27,6 @@ from urllib.parse import quote
 from . import macros as macro_spec
 from ._artifact_envelope import ANCHOR_CWD, RepoRoot
 from ._openroad_engine import (
-    count_violations,
     run_openroad,
     timing_status,
     write_sdf_line,
@@ -35,7 +34,7 @@ from ._openroad_engine import (
 from ._openroad_io import read_metrics, write_script
 from ._paths import count_spef_nets_annotated, tcl_net_list
 from ._sta_multicycle import multicycle_lines
-from ._sta_request_diag import SPEF_SKIP_DRIVER_ONLY
+from ._sta_request_diag import SPEF_SKIP_EXEMPT_NET
 from ._tcl import tcl_literal as _tcl_literal
 from .place_and_route_base import (
     _HOLD_VIOLATIONS_BEGIN,
@@ -55,6 +54,7 @@ from .place_and_route_base import (
     _SPEF_NET_CHECK_RE,
     PlaceAndRouteError,
     _require_extract_deck_for_cell_library,
+    reported_violation_count,
 )
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_library_limits import library_limit_fields, prepare_reports
@@ -67,7 +67,7 @@ from .place_and_route_script import (
 )
 from .place_and_route_spef_macros import abstract_cell_kwargs
 from .place_and_route_stage_output import _check_request_errors, _engine_error_message
-from .sdf_time_unit import deliver_prefixed as _deliver_sdf_unit
+from .sdf_time_unit import deliver_for_spef_sta as _deliver_sdf_unit
 
 
 def _write_stage_script(script: str, lines: list[str]) -> None:
@@ -281,8 +281,8 @@ def _spef_sta_script_lines(
       is expected to sit well below 1 even on a perfectly-correlated run.
       ``-quiet`` suppresses OpenSTA's own "not found" error, so a mismatched
       name degrades to "not annotated" rather than aborting the script.
-    - *design-side* (linked nets after excluding confirmed empty or
-      driver-only internal nets, as in standalone ``klt sta``):
+    - *design-side* (linked nets minus supply, empty, driver-only and
+      loadless-input nets, as in standalone ``klt sta``):
       how many timed nets the SPEF names; ``annotation_complete`` keys on it.
 
     Net names are embedded verbatim, not glob-escaped. ``tcl_net_list``
@@ -347,7 +347,7 @@ def _spef_sta_script_lines(
         "set klt_design_total 0",
         "set klt_design_annotated 0",
         "foreach klt_design_net [get_nets -quiet *] {",
-        *SPEF_SKIP_DRIVER_ONLY,
+        *SPEF_SKIP_EXEMPT_NET,
         "    incr klt_design_total",
         "    if {[info exists klt_spef_have([get_full_name $klt_design_net])]} {",
         "        incr klt_design_annotated",
@@ -487,6 +487,7 @@ def _post_route_spef_metrics(
     checkpoint_in: str,
     write_sdf: bool = False,
     sdf_time_unit: str | None = None,
+    trailing_lines: list[str] | tuple[str, ...] = (),
     max_transition_ns: float | None = None,
     max_capacitance_pf: float | None = None,
     max_fanout: float | None = None,
@@ -508,10 +509,7 @@ def _post_route_spef_metrics(
     checkpoint) via ``read_spef`` -- the real-parasitics A/B counterpart to
     that stage's own ``estimate_parasitics -global_routing``-derived
     top-level fields. See ``docs/design/post-route-sta-survey.md`` §4.1 and
-    ``docs/cli/place-and-route.md``'s ``spef_sta`` field for the full
-    contract.
-
-    Returns::
+    ``docs/cli/place-and-route.md``'s ``spef_sta`` field. Returns::
 
         {
             "spef_path": str,
@@ -519,8 +517,8 @@ def _post_route_spef_metrics(
             "worst_slack_ns": float | None,
             "total_negative_slack_ns": float | None,
             "timing_status": str | None,
-            "setup_violation_count": int,
-            "hold_violation_count": int,
+            "setup_violation_count": int | None,
+            "hold_violation_count": int | None,
             "nets_annotated": int,
             "nets_total": int,
             "design_nets_annotated": int,
@@ -535,6 +533,8 @@ def _post_route_spef_metrics(
     functional-verification``'s ``options.sdf`` consumes (flags:
     :func:`_spef_sta_script_lines`). ``sdf_time_unit`` (#8332) converts it
     and adds ``sdf_time_unit``/``sdf_converted_from``/``sdf_content_hash``.
+    ``trailing_lines`` (#11141) run in that session after every report; the
+    two violation counts are ``None`` without a complete report (#11363).
 
     Two independent coverage ratios are reported, because they answer
     different questions (see :func:`_spef_sta_script_lines`):
@@ -700,7 +700,7 @@ def _post_route_spef_metrics(
         output_delay_ns=output_delay_ns,
         multicycle=multicycle,
     )
-    _write_stage_script(script_path, lines)
+    _write_stage_script(script_path, [*lines, *trailing_lines])
 
     completed = run_openroad(
         script_path,
@@ -730,10 +730,10 @@ def _post_route_spef_metrics(
 
         unit_fields = _deliver_sdf_unit(sdf_path, sdf_time_unit, PlaceAndRouteError)
         metrics = _read_stage_metrics(metrics_path, "route_spef_sta")
-    setup_violation_count = count_violations(
+    setup_violation_count = reported_violation_count(
         completed.stdout, _SETUP_VIOLATIONS_BEGIN, _SETUP_VIOLATIONS_END
     )
-    hold_violation_count = count_violations(
+    hold_violation_count = reported_violation_count(
         completed.stdout, _HOLD_VIOLATIONS_BEGIN, _HOLD_VIOLATIONS_END
     )
     nets_check = count_spef_nets_annotated(
@@ -976,12 +976,12 @@ def _run_corner_sweep(
     tns_hold = round(tns_hold_raw, 5) if tns_hold_raw is not None else None
 
     # Issue #1709: the effective design-rule verdict, worst case across loaded corners.
-    max_transition_violations = count_violations(
+    max_transition_violations = reported_violation_count(
         completed.stdout,
         _MAX_TRANSITION_VIOLATIONS_BEGIN,
         _MAX_TRANSITION_VIOLATIONS_END,
     )
-    max_capacitance_violations = count_violations(
+    max_capacitance_violations = reported_violation_count(
         completed.stdout,
         _MAX_CAPACITANCE_VIOLATIONS_BEGIN,
         _MAX_CAPACITANCE_VIOLATIONS_END,
@@ -1084,13 +1084,12 @@ def _run_corner_sweep(
                 ),
                 # Issue #1865: see the single-corner branch above.
                 "timing_status": timing_status((corner_setup, corner_hold)),
-                # Per-corner Liberty verdicts in docs/cli/place-and-route.md (#1709).
-                "max_transition_violation_count": count_violations(
+                "max_transition_violation_count": reported_violation_count(
                     corner_completed.stdout,
                     _MAX_TRANSITION_VIOLATIONS_BEGIN,
                     _MAX_TRANSITION_VIOLATIONS_END,
                 ),
-                "max_capacitance_violation_count": count_violations(
+                "max_capacitance_violation_count": reported_violation_count(
                     corner_completed.stdout,
                     _MAX_CAPACITANCE_VIOLATIONS_BEGIN,
                     _MAX_CAPACITANCE_VIOLATIONS_END,

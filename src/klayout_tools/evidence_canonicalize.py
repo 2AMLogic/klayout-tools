@@ -42,11 +42,14 @@ on serialized reports. :data:`_KIND_SOURCES` names them by module attribute and
 module imports this one at module scope, so a module-scope import back the
 other way would be a cycle.
 
-``lvs`` caveat: ``klt lvs --check … --rerun`` additionally tolerates fields
-the *committed* report never carried (``lvs.py``'s pair-dependent
-exclusions, issues #1952/#2692). That tolerance is a property of a *pair* of
-reports and cannot be expressed on one, so the canonical ``lvs`` view
-applies only the static set -- see ``docs/cli/evidence.md``.
+``lvs``/``equiv`` caveat: ``klt lvs --check … --rerun`` additionally
+tolerates fields the *committed* report never carried (``lvs.py``'s
+pair-dependent exclusions, issues #1952/#2692), and so does ``klt equiv``
+for the ``coverage`` block and ``provenance.input.source_hashes`` a report
+committed before #11252 lacks (``equiv_rerun.RERUN_TOLERATED_ABSENT_PATHS``).
+That tolerance is a property of a *pair* of reports and cannot be expressed
+on one, so the canonical ``lvs`` and ``equiv`` views apply only the static
+set -- see ``docs/cli/evidence.md``.
 """
 
 from __future__ import annotations
@@ -197,8 +200,10 @@ def rerun_result_for(
 
     The single call every verb's ``rerun_*_report`` makes, so ``--rerun``
     and :func:`canonicalize` provably see the same view. ``extra_exclude``
-    carries the one *pair-dependent* addition any verb makes (``klt lvs``
-    excludes fields the committed report never carried, issues #1952/#2692)
+    carries the *pair-dependent* additions verbs make (``klt lvs`` excludes
+    fields the committed report never carried, issues #1952/#2692; ``klt
+    equiv`` the ``coverage`` block and ``source_hashes`` a report committed
+    before #11252 lacks, via ``equiv_rerun.tolerated_absent_paths``)
     -- deliberately a caller-supplied argument rather than a registry
     entry, because it is a function of the pair being diffed and so has no
     single-report counterpart. ``fresh_view_exclude`` is the other such
@@ -223,6 +228,34 @@ def rerun_result_for(
         committed_for_diff=committed_view,
         fresh_for_diff=fresh_view,
     )
+
+
+def rerun_not_run_result(
+    report_path: str,
+    *,
+    field: str,
+    committed: Any,
+    fresh: Any,
+    reason: str,
+) -> dict[str, Any]:
+    """``kind``-agnostic ``--rerun`` payload for a verification that found
+    drift *before* it could re-run, so no fresh report exists (issue #11060:
+    a deck module whose bytes no longer match the recorded hash is not
+    imported).
+
+    Same ``{schema_version, mode, report, status, drift}`` shape
+    :func:`rerun_result_for` returns -- ``status`` is ``"drifted"`` and
+    ``drift`` the one entry named -- minus ``fresh``, which would be a
+    fabricated report, plus an additive ``not_rerun`` explaining why. The
+    text renderer reads only ``report``/``status``/``drift``."""
+    return {
+        "schema_version": 1,
+        "mode": "rerun",
+        "report": report_path,
+        "status": "drifted",
+        "drift": [{"field": field, "committed": committed, "fresh": fresh}],
+        "not_rerun": reason,
+    }
 
 
 def _with_sorted_keys(value: Any) -> Any:
@@ -257,9 +290,9 @@ def canonicalize(report: Mapping[str, Any], kind: str) -> dict[str, Any]:
     committed report carries is ``match`` (surfaced as ``not_compared``,
     issue #5866) while the two views differ; ``klt drc`` across the #5660
     ``klayout_version_mismatch`` redefinition drops the flag from the
-    fresh view only (``match``, views differ); and the ``lvs``
-    pair-dependent tolerance (this module's ``lvs`` caveat). A whole-file
-    diff of canonical views is therefore the *stricter* check.
+    fresh view only (``match``, views differ); and the ``lvs``/``equiv``
+    pair-dependent tolerance (this module's caveat of that name). A
+    whole-file diff of canonical views is therefore the *stricter* check.
     Verdict-bearing fields are untouched: nothing outside the kind's
     exclusion set / canonicalizer is removed or rewritten.
 

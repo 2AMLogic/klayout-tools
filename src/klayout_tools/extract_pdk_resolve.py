@@ -16,6 +16,7 @@ from .decks import (
     UnknownExtractionDeckError,
     get_extraction_deck,
 )
+from .extract_preflight import extraction_deck_error
 from .extract_spef import ExtractError
 from .pdk import PdkNotFoundError, find_pdk, normalize_root
 from .pdk_models import DeviceBinding, ModelBindingError, resolve_device_bindings
@@ -38,6 +39,7 @@ def resolve_pdk_and_model_bindings(
     from .extract_finfet import refuse_run_options
 
     refuse_run_options(deck_name, pdk_variant=pdk_variant, pdk_root=pdk_root)
+    _require_deck_for_pdk(deck_name, pdk_variant, pdk_root)
     pdk_info: dict[str, Any] | None = None
     # Populated only when a PDK resolves: `{<deck's device class name>:
     # DeviceBinding}` for every device class this deck extracts that has a
@@ -65,7 +67,7 @@ def resolve_pdk_and_model_bindings(
         try:
             deck_for_models = get_extraction_deck(deck_name, deck_options)
         except (UnknownExtractionDeckError, InvalidDeckOptionError) as exc:
-            raise ExtractError(str(exc), carried=(deck_name,)) from exc
+            raise extraction_deck_error(exc, deck_name) from exc
         try:
             model_bindings = resolve_device_bindings(
                 deck_name,
@@ -81,6 +83,19 @@ def resolve_pdk_and_model_bindings(
             primitive_resistor_bindings(deck_name, pdk_info["variant"])
         )
     return pdk_info, model_bindings
+
+
+def _require_deck_for_pdk(
+    deck_name: Any, pdk_variant: str | None, pdk_root: str | None
+) -> None:
+    """Issue #11236: a run with no curated deck (a ``--parasitics-file``
+    without ``--deck``) can bind no PDK device models -- the binding table is
+    keyed by deck family, so ``--pdk``/``--pdk-root`` is refused by name."""
+    if deck_name is None and (pdk_variant is not None or pdk_root is not None):
+        raise ExtractError(
+            "--pdk/--pdk-root requires --deck: PDK device models bind to a "
+            "curated deck, and a parasitics coefficient file names none"
+        )
 
 
 def _require_pdk_for_device_models(

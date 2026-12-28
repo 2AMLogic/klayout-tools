@@ -9,7 +9,7 @@ from typing import Any
 
 from . import remote_transport, sim_batch
 from ._jsonnum import is_int
-from .sim_batch_contract import BatchError
+from .sim_batch_contract import BatchClientInterrupted, BatchError
 from .sim_errors import SimError
 
 _UNREADABLE = "batch_fleet_status_unreadable"
@@ -166,7 +166,11 @@ def list_fleet_jobs(
     """Use the configured profile and region for a single read-only fleet command."""
     try:
         config = sim_batch.resolve_batch_config(
-            request, corner_count=0, timeout_s=0.0, check_runner=False
+            request,
+            corner_count=0,
+            timeout_s=0.0,
+            check_runner=False,
+            check_budget_ceiling=False,
         )
     except SimError as exc:
         raise SimError(str(exc), code=exc.code or _UNREADABLE) from exc
@@ -177,8 +181,10 @@ def read_fleet_inventory(
     config: sim_batch.BatchConfig,
     *,
     runner: remote_transport.CommandRunner | None = None,
+    within_s: float | None = None,
 ) -> dict:
-    """Read live instances using an already resolved batch destination."""
+    """Read live instances using an already resolved batch destination.
+    ``within_s`` shortens the command's timeout for a caller with less left."""
     argv = [config.provision_script, "status", "--json", "--profile", config.profile]
     if config.region:
         argv.extend(["--region", config.region])
@@ -186,10 +192,12 @@ def read_fleet_inventory(
         result = sim_batch._run_checked(
             runner if runner is not None else sim_batch._run_subprocess,
             argv,
-            90.0,
+            90.0 if within_s is None else min(90.0, within_s),
             "batch-fleet-provision.sh status --json",
             redact=config.bucket,
         )
+    except BatchClientInterrupted:
+        raise  # a signal, not an unreadable fleet (issue #11158)
     except (BatchError, UnicodeError) as exc:
         raise SimError(
             str(exc).replace(config.bucket, "<bucket>"), code=_UNREADABLE

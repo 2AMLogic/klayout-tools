@@ -29,6 +29,13 @@ model matched its pin, so a bad download never leaves a partial root. A
 cached model that is missing or changed is fetched again and re-checked; when
 that repair cannot succeed (upstream unreachable, or serving other bytes) the
 error names the offending file and no root is returned.
+
+A fetch that fails *transiently* -- HTTP 429 or 5xx, a connection that was
+reset, refused or timed out, or closed before the response was complete -- is
+tried again within the same invocation: only that model, at most
+:data:`FETCH_ATTEMPTS` times, waiting :data:`FETCH_RETRY_DELAYS` in between.
+Any other failure ends the run at the first attempt, and when the attempts
+run out the error describes the final one.
 """
 
 from __future__ import annotations
@@ -39,7 +46,6 @@ import http.client
 import json
 import os
 import shutil
-import sys
 import tempfile
 import time
 import urllib.error
@@ -47,8 +53,10 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from time import sleep
 from typing import Any, NamedTuple
 
+from ._file_lock import lock_writer as _lock_writer
 from ._pdk_descriptor_reader import DESCRIPTOR_FILENAME, SCHEMA_VERSION
 from .liberty_merge import cache_root
 
@@ -81,6 +89,29 @@ FETCH_TIMEOUT_S = 60.0
 
 #: Largest model accepted; the pinned files are all far below this.
 MAX_MODEL_BYTES = 8 << 20
+
+#: How many times one model is fetched when the upstream keeps failing
+#: transiently (:func:`_is_transient`): the first attempt plus one retry per
+#: wait in :data:`FETCH_RETRY_DELAYS`.
+FETCH_ATTEMPTS = 5
+
+#: Backoff before the first retry of a transiently failed fetch, doubled for
+#: every further retry and never more than ``FETCH_BACKOFF_MAX_S``.
+FETCH_BACKOFF_INITIAL_S = 1.0
+FETCH_BACKOFF_MAX_S = 8.0
+
+#: The wait before each retry, in order. The final attempt is never followed
+#: by a wait, so a model that keeps failing costs at most their sum.
+FETCH_RETRY_DELAYS: tuple[float, ...] = tuple(
+    min(FETCH_BACKOFF_INITIAL_S * 2**retry, FETCH_BACKOFF_MAX_S)
+    for retry in range(FETCH_ATTEMPTS - 1)
+)
+
+#: Errnos of a connection that was reset, refused or timed out.
+_TRANSIENT_ERRNOS = frozenset({errno.ECONNRESET, errno.ETIMEDOUT, errno.ECONNREFUSED})
+
+#: What a failed ``fetch`` raises: the transport, ``http.client`` and a bad URL.
+_FETCH_ERRORS = (OSError, http.client.HTTPException, ValueError)
 
 
 class PinnedModel(NamedTuple):
@@ -246,12 +277,16 @@ def _checked_url_base(url_base: str) -> str:
     return parsed._replace(path=parsed.path.rstrip("/")).geturl()
 
 
+def _cause(exc: BaseException) -> BaseException | str:
+    """The transport's own exception: a ``URLError`` carries it in ``reason``."""
+    return exc.reason if isinstance(exc, urllib.error.URLError) else exc
+
+
 def _failure_reason(exc: BaseException) -> str:
     """A path-free description of a failed fetch (``HTTP 404``, ``ECONNREFUSED``)."""
     if isinstance(exc, urllib.error.HTTPError):
         return f"HTTP {exc.code}"
-    # URLError wraps the transport's own OSError in ``reason``.
-    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    reason = _cause(exc)
     if isinstance(reason, OSError):
         return errno.errorcode.get(reason.errno or 0) or type(reason).__name__
     if isinstance(reason, BaseException):
@@ -259,24 +294,58 @@ def _failure_reason(exc: BaseException) -> str:
     return str(reason)[:80]
 
 
+def _is_transient(exc: BaseException) -> bool:
+    """Whether a failed fetch may succeed if tried again: the upstream answered
+    429 or 5xx, the connection was reset, refused or timed out, or it closed
+    before the response was complete. Anything else fails for good."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code == 429 or 500 <= exc.code < 600
+    cause = _cause(exc)
+    if isinstance(cause, (http.client.RemoteDisconnected, http.client.IncompleteRead)):
+        return True
+    # ``socket.timeout`` is ``TimeoutError``, which may carry no errno.
+    return isinstance(cause, TimeoutError) or (
+        isinstance(cause, OSError) and cause.errno in _TRANSIENT_ERRNOS
+    )
+
+
 def _fetch_url(url: str, timeout: float) -> bytes:
-    # The scheme was allow-listed by _checked_url_base, and the caller checks
-    # the bytes against the pinned SHA-256 whatever the transport returned.
+    # _checked_url_base allow-listed the scheme and the caller checks the pin.
+    # A bounded read returns a cut-short body silently; HTTP then owes ``length``.
     with urllib.request.urlopen(url, timeout=timeout) as response:  # noqa: S310
-        return response.read(MAX_MODEL_BYTES + 1)
+        data = response.read(MAX_MODEL_BYTES + 1)
+        owed = getattr(response, "length", None)
+    if owed and len(data) <= MAX_MODEL_BYTES:
+        raise http.client.IncompleteRead(data, owed)
+    return data
+
+
+def _fetch_error(model: PinnedModel, exc: BaseException) -> Asap7ModelsError:
+    reason = _failure_reason(exc)
+    return Asap7ModelsError(
+        "asap7_model_fetch_failed",
+        f"cannot fetch {model.name}: {reason}",
+        file=model.name,
+        reason=reason,
+    )
+
+
+def _fetched(fetch: Fetch, url: str, model: PinnedModel) -> bytes:
+    """``fetch(url)``, tried again after each wait in :data:`FETCH_RETRY_DELAYS`
+    while the failure is transient; any other failure raises at once."""
+    delays = iter(FETCH_RETRY_DELAYS)
+    while True:
+        try:
+            return fetch(url, FETCH_TIMEOUT_S)
+        except _FETCH_ERRORS as exc:
+            delay = next(delays, None)
+            if delay is None or not _is_transient(exc):
+                raise _fetch_error(model, exc) from exc
+            sleep(delay)
 
 
 def _pinned_bytes(fetch: Fetch, url_base: str, model: PinnedModel) -> bytes:
-    try:
-        data = fetch(f"{url_base}/{model.name}", FETCH_TIMEOUT_S)
-    except (OSError, http.client.HTTPException, ValueError) as exc:
-        reason = _failure_reason(exc)
-        raise Asap7ModelsError(
-            "asap7_model_fetch_failed",
-            f"cannot fetch {model.name}: {reason}",
-            file=model.name,
-            reason=reason,
-        ) from exc
+    data = _fetched(fetch, f"{url_base}/{model.name}", model)
     if len(data) > MAX_MODEL_BYTES:
         raise Asap7ModelsError(
             "asap7_model_fetch_failed",
@@ -333,26 +402,6 @@ def _report(root: Path, pins: _PINS, states: Sequence[str]) -> dict[str, Any]:
     }
 
 
-def _lock_writer(fd: int) -> None:
-    """Wait for the cache writer. Closing the file releases the lock."""
-    if sys.platform == "win32":
-        import msvcrt
-
-        # LK_LOCK waits for ten seconds per attempt. A cold download may
-        # take longer, so keep waiting if the region is still locked.
-        while True:
-            try:
-                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
-                return
-            except OSError as exc:
-                if exc.errno != errno.EDEADLK:
-                    raise
-    else:
-        import fcntl
-
-        fcntl.flock(fd, fcntl.LOCK_EX)
-
-
 def _install_models(
     root: Path, pins: _PINS, url_base: str, fetch: Fetch
 ) -> dict[str, Any]:
@@ -393,7 +442,9 @@ def acquire_asap7_models(
 
     A root that already verifies is returned with nothing fetched. Otherwise
     each model is taken from the root when its bytes still match, else
-    fetched from ``url_base`` (``<url_base>/<name>``) and checked; the
+    fetched from ``url_base`` (``<url_base>/<name>``) and checked -- a
+    transient fetch failure is retried within this call (:data:`FETCH_ATTEMPTS`
+    attempts at most, :data:`FETCH_RETRY_DELAYS` in between) -- the
     complete set, descriptor and sidecar are staged beside the root and the
     verified stage is renamed onto it. Raises :class:`Asap7ModelsError` --
     naming ``file`` -- when a model cannot be fetched or does not match its

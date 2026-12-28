@@ -1,10 +1,16 @@
-"""Emit I/O timing constraints for ``klt sta``."""
+"""Emit I/O timing constraints for ``klt sta``, and echo them in the report.
+
+:func:`_io_constraints_block` is the response half (issue #11279): the I/O
+delays and output loads every analyzed corner applied, hoisted once to the
+top level of both response shapes.
+"""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Protocol
 
+from . import _sta_reference_pin as _reference_pin
 from ._openroad_io_delay import io_delay_lines
 from ._sta_false_paths import _false_path_edge_lines, _false_path_lines
 from ._sta_io_delay_clock import IoDelayMap
@@ -22,6 +28,56 @@ from .post_route_sta_port_check import (  # noqa: F401 -- re-exported
     port_check_error_message as _port_check_error_message,
 )
 from .post_route_sta_port_check import port_check_lines as _port_check_lines
+
+
+class _IoConstraintValues(Protocol):
+    """What :func:`_io_constraints_block` reads off the ``klt sta``
+    constraints record (:class:`klayout_tools.post_route_sta._StaConstraints`,
+    a frozen dataclass -- hence read-only properties)."""
+
+    @property
+    def input_delay_ns(self) -> float | None: ...
+
+    @property
+    def output_delay_ns(self) -> float | None: ...
+
+    @property
+    def input_delays(self) -> IoDelayMap | None: ...
+
+    @property
+    def output_delays(self) -> IoDelayMap | None: ...
+
+    @property
+    def boundary(self) -> dict[str, Any] | None: ...
+
+
+def _io_constraints_block(constraints: _IoConstraintValues) -> dict[str, Any]:
+    """Issue #11279: the ``io_constraints`` response block -- the I/O delays
+    and output loads every analyzed corner applied, in the request's own
+    shape, so a committed report states its boundary conditions without the
+    request beside it.
+
+    Six keys, always present. ``input_delay_ns``/``output_delay_ns`` are the
+    all-port defaults and ``input_delays``/``output_delays`` the per-port
+    maps, each entry exactly as validated -- only the ``min_ns``/``max_ns``
+    bounds, ``clock`` and ``reference_pin`` the request gave, since an omitted
+    bound stays unconstrained and is never filled from the scalar default. A
+    derived ``after_port`` input entry (issue #10952) is echoed in that form;
+    its applied bounds are per corner, in ``derived_input_delays``.
+    ``output_load_pf``/``output_loads`` are the output load and its per-port
+    overrides. A field the request omitted (or gave as an empty map) is
+    ``null``; an explicit zero is ``0.0``. Driving cells and input
+    transitions are not part of this block.
+    """
+    boundary = constraints.boundary or {}
+    return {
+        "input_delay_ns": constraints.input_delay_ns,
+        "output_delay_ns": constraints.output_delay_ns,
+        "input_delays": constraints.input_delays,
+        "output_delays": constraints.output_delays,
+        "output_load_pf": boundary.get("output_load_pf"),
+        "output_loads": boundary.get("output_loads"),
+    }
 
 
 def _io_delay_lines(
@@ -70,21 +126,20 @@ def _request_io_delay_lines(
     ``input_transitions``, no ``report_ports``, no ``false_path_from`` and no
     ``false_path_edges`` this is exactly :func:`_io_delay_lines` (the
     scalar-only contract, byte-for-byte the same Tcl as before issue #2740);
-    otherwise :func:`_port_check_lines` (once, covering the delay maps, the
-    issue #3227 ``input_transitions`` map, the issue #3042 ``report_ports``
-    names, the issue #2968 ``false_path_from`` names and the issue #10036
-    ``false_path_edges`` ports) followed by the delay Tcl --
-    :func:`_port_io_delay_lines` when a delay map is present, else
-    :func:`_io_delay_lines` -- then :func:`_input_transition_lines` (nothing
-    when no transition field was given) and, last, the
-    :func:`_false_path_lines` and :func:`_false_path_edge_lines` exceptions.
-    ``other_clock_ports`` reaches the delay Tcl only."""
+    otherwise :func:`_port_check_lines`, the delay Tcl
+    (:func:`_port_io_delay_lines` with a delay map, else :func:`_io_delay_lines`),
+    :func:`_input_transition_lines`, then the :func:`_false_path_lines` and
+    :func:`_false_path_edge_lines` exceptions. ``other_clock_ports`` reaches
+    the delay Tcl only. Issue #11037: a ``reference_pin`` entry's pin is
+    resolved after the port check and checked against its clock's network
+    after every delay line (:mod:`klayout_tools._sta_reference_pin`)."""
     scalars = (clock_port, input_delay_ns, output_delay_ns)
     if input_delays or output_delays:
         maps = (input_delays, output_delays)
         delay_lines = _port_io_delay_lines(*scalars, *maps, other_clock_ports)
     else:
         delay_lines = _io_delay_lines(*scalars, other_clock_ports)
+    delay_lines += _reference_pin.check_lines(input_delays, output_delays, clock_port)
     if (
         input_delays
         or output_delays
@@ -106,6 +161,7 @@ def _request_io_delay_lines(
                 boundary,
                 false_path_edges,
             )
+            + _reference_pin.resolve_lines(input_delays, output_delays, clock_port)
             + delay_lines
         )
     return (
@@ -140,9 +196,9 @@ def _port_io_delay_lines(
     (built by :func:`_port_check_lines`, always emitted first) -- never
     re-looked-up by name through ``get_ports``.
 
-    Issue #7399: an entry naming a declared ``clock`` is emitted
-    ``-clock`` that clock instead of the primary (the scalar default and
-    every clock-less entry keep the primary).
+    Issue #7399: an entry naming a declared ``clock`` is emitted ``-clock``
+    that clock instead of the primary (the scalar default and clock-less
+    entries keep it); #11037: a ``reference_pin`` entry adds ``-reference_pin``.
     """
     lines: list[str] = []
     sides = (
@@ -185,11 +241,12 @@ def _port_io_delay_lines(
             # Issue #7399: an entry that names a declared `clock` is emitted
             # relative to that clock (e.g. a strobe), not the primary.
             port_clock = _entry_clock(bounds, clock_port)
+            reference = _reference_pin.tcl_arg(bounds)
             for bound, flag in (("min_ns", "-min"), ("max_ns", "-max")):
                 if bound in bounds:
                     lines.append(
                         f"{command} {flag} {bounds[bound]!r} "
-                        f"-clock {_tcl_literal(port_clock)} "
+                        f"-clock {_tcl_literal(port_clock)}{reference} "
                         f"[dict get $klt_ports_by_name {_tcl_literal(port)}]"
                     )
     return lines

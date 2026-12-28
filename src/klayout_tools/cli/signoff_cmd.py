@@ -36,6 +36,8 @@
    :mod:`..signoff_report_diff` and :mod:`.signoff_diff_cmd`.
 7. **Which inventories bind a file** (``--bound-by PATH...``): the read-only
     reverse of the binding ``--attest`` records (#10832). See :mod:`..signoff_bound_by`.
+8. **Convert classic attestations to the record format** in place
+   (``--migrate-records``, issue #5947): :mod:`..signoff_attest_migrate`.
 
 The modes are mutually exclusive: ``--manifest``/``--fleet``/
 ``--describe-grader``/``--attest``/``--diff-reports``/``--bound-by`` each
@@ -143,6 +145,8 @@ from ..signoff_coverage_disclosure import drc_citation_lines, format_undisclosed
 from ..signoff_coverage_disclosure import format_coverage as _format_coverage
 from ..signoff_details import _pex_citation_lines
 from ..signoff_evidence_pin import INPUT_VERIFIED_NOTE_GLOSSES
+from ..signoff_fleet_reduction import drc_coverage_row_has_gap
+from ..signoff_foundry_cell import disclosed_exception_text
 from ..signoff_generator_batch import (
     GeneratorApprovalError,
     GeneratorExecution,
@@ -163,7 +167,7 @@ from .signoff_flags import (
     mode_flag_problem,
     pre_dispatch_problem,
 )
-from .signoff_repin_cmd import run_repin
+from .signoff_migrate_cmd import run_manifest_writer
 from .signoff_scorer_text import command_scorer_suffix, print_command_scorers
 from .signoff_tier_text import (
     _composed_suffix,
@@ -209,11 +213,9 @@ def run(args: argparse.Namespace) -> int:
     problem = pre_dispatch_problem(args, manifest_source, fleet_source)
     if problem:
         return emit_error("signoff", problem, args.format)
-    if getattr(args, "repin", False):
-        # Checked before every other mode so `--repin --attest 9` refuses the
-        # combination rather than quietly running the attestation (issue
-        # #5527): a flag that writes to a manifest must never be ignored.
-        return run_repin(args, manifest_source)
+    # Modes that rewrite what the manifest cites come first (#5527, #5947).
+    if (code := run_manifest_writer(args, manifest_source)) is not None:
+        return code
     attest_result = maybe_run_attest(args, manifest_source, fleet_source)
     if attest_result is not None:
         return attest_result
@@ -559,10 +561,8 @@ def _print_regeneration(regeneration: Any) -> None:
 
 def _print_foundry_cell_exceptions(citation: dict) -> None:
     for exc in citation.get("foundry_cell_exceptions") or []:
-        rules = ", ".join(f"{rule}={count}" for rule, count in exc["rules"].items())
-        cell = exc["cell"] + (f" x{exc['instances']}" if "instances" in exc else "")
         print_report_line(
-            f"        foundry-cell exception: {cell} ({exc['cell_hash']}): {rules}"
+            f"        foundry-cell exception: {disclosed_exception_text(exc)}"
         )
 
 
@@ -801,7 +801,7 @@ def _print_fleet_report_text(result: dict, palette: Palette) -> None:
         # block to a fleet-wide listing. The JSON always carries every
         # `drc_coverage` row, gaps or not.
         for row in block.get("drc_coverage") or []:
-            if not row["layers_in_stream_without_rules"] and not row["rules_skipped"]:
+            if not drc_coverage_row_has_gap(row):
                 continue
             row_partition = f" [{row['partition']}]" if row["partition"] else ""
             print_report_line(

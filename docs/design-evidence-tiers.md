@@ -237,7 +237,17 @@ written to every block.
    (#10182) widens that comparison to the deck's `unmodeled_rules` and
    `approximated_rules` as well, which this item's text does not name. The
    default remains claimant-enforced; the tool-enforced form is something a
-   project opts into per manifest.
+   project opts into per manifest. **Confidential decks** (operator ruling
+   2026-12-24, #11001): a project whose deck is under a confidentiality
+   agreement may not commit those names, and satisfies this item with the
+   redacted disclosure form instead — per coverage field, a count and a
+   salted SHA-256 digest of the entries, declared under the manifest key
+   `redact_coverage_names` — which `klt signoff` grades by count and digest
+   and marks as redacted in its report. The claimant keeps the full list
+   (the private `klt drc` report) and shows it, with the salt, to every
+   reviewer entitled to the deck; the public record states the size of each
+   gap and no name, and cannot be checked against names without them
+   (`docs/cli/signoff.md` → "DRC coverage is reported, not graded").
    **Disclosed exception for unmodified foundry cells** (operator ruling
    2026-10-28): DRC violations inside an unmodified foundry-library cell
    (a stock I/O pad, a foundry SRAM macro) do not block `met`, provided all
@@ -300,7 +310,12 @@ written to every block.
    the compare mismatched, the check was opted out, the allowlist is empty
    (`options.supply_nets: []` proves nothing), or no requested supply net
    pairs (a reference whose expanded rails float on internal nets under
-   other names proves nothing about the top-level grid). A derived
+   other names proves nothing about the top-level grid) — and, since
+   issue #11263, when a cell beneath the reference top holds no device,
+   its own or through its sub-calls, and declares a pin that is neither a
+   rail pin nor an entry of that allowlist: a hard macro's pins took no
+   part in the compare, so the `reason` names each such cell and all of
+   its pins instead. A derived
    `"match"` is this item's
    `"match"` for every purpose below, including item 11's requirement. And
    even where it does run it is *not* a geometric rail/grid
@@ -414,10 +429,10 @@ written to every block.
    verb needs the `yield` extra.** Unlike every other T1 item's
    evidence verb (`drc`, `lvs`, `extract`, `sim`, `pex`, `sta`,
    `functional-verification`, `erc`, `place-and-route`), `klt yield`
-   requires the `klt_yield_native` Rust extension: install it with the
-   `[yield]` extra (`pip install 'klayout-tools[yield]'`). As of 2026-11-06 the
-   prebuilt `klt-yield-native` 0.1.0 wheel (Linux x86_64, macOS arm64) is on
-   PyPI and the extra resolves for klayout-tools 0.9.1 and later. A bare
+   requires the Rust extension `klt-yield-native>=0.2.0,<0.3`. Install it
+   with `pip install --upgrade 'klayout-tools[yield]'`. Regenerate evidence
+   that relied on count entries or per-corner sigma limits with the 0.1.0
+   wheel, which could silently ignore them. A bare
    `pip install klayout-tools` and the git-pinned form do not include it. A
    consumer on another platform (Linux aarch64, Windows, Intel macOS) needs a
    repo checkout with a Rust toolchain; see
@@ -666,8 +681,10 @@ written to every block.
       satisfy this item, unlike item 4 itself, where it means "the question
       does not apply here". On the FinFET `gate-level-verilog` route the
       `"match"` is the verdict derived from the expanded-cell compare
-      (issue #5757; the compare matched and a requested supply net —
-      `options.supply_nets` — paired in `net_correspondence`) — it
+      (issue #5757; the compare matched, a requested supply net —
+      `options.supply_nets` — paired in `net_correspondence`, and no
+      device-less cell beneath the reference top declares a pin the
+      compare could not grade, issue #11263) — it
       satisfies this item exactly as a
       stub-form `"match"` does, and the report's own `reason` says which
       form it took. For a hand-captured full-custom digital

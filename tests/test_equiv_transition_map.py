@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from klayout_tools.equiv_transition_map import plan
+from klayout_tools.equiv_transition_map import Sharing, duplicate_groups, plan
 from klayout_tools.equiv_transition_miter import build_miter
 
 _CLK = {"direction": "input", "bits": [2]}
@@ -53,6 +53,7 @@ def test_plan_pairs_registers_by_stable_names_only():
     pairs = mapped[2]
     assert [(pair[0].q, pair[1].q, pair[2]) for pair in pairs] == [(10, 70, "state[0]")]
     assert pairs[0][0].keys == pairs[0][1].keys == {("state", 0)}
+    assert mapped.separator_normalised is False
 
 
 def test_plan_without_registers_is_an_empty_total_map():
@@ -73,7 +74,7 @@ def test_plan_without_registers_is_an_empty_total_map():
 
     assert not isinstance(mapped, str)
     assert mapped[2] == []
-    miter, comparisons = build_miter(*mapped)
+    miter, comparisons = build_miter(mapped.gold, mapped.gate, mapped.pairs)
     assert sorted(miter["equiv_transition"]["ports"]) == ["in_a", "in_b"]
     assert [c.label for c in comparisons] == ["out.y[0]"]
 
@@ -145,6 +146,26 @@ def test_plan_refuses_unmatched_register_names(gold_name, gate_name):
         "incomplete register map: 0 of 1 gold and 1 gate registers are paired "
         "by a shared stable RTL name (0 carry no stable name at all)"
     )
+
+
+def test_incomplete_map_names_added_state_only_when_the_gate_has_more():
+    gold = _dut({"state": [10]}, 10, 11, 2)
+    more = _module(
+        {
+            "c": _flip_flop("$_DFF_P_", 70, 71, 62),
+            "d": _flip_flop("$_DFF_P_", 72, 73, 62),
+        },
+        {"state": [70], "$mem": [72]},
+    )
+
+    reason = plan(_document(gold, more))
+
+    assert "the gate has more registers than gold" in reason
+    assert "ROM's read port" in reason
+    assert "request.synthesis.memory_nordff" in reason
+    assert "FSM re-encoding" in reason
+    renamed = _dut({"other": [70]}, 70, 71, 62)
+    assert "more registers" not in plan(_document(gold, renamed))
 
 
 def test_plan_refuses_incompatible_initial_values():
@@ -407,7 +428,8 @@ def test_build_miter_shares_nets_and_asserts_every_compared_bit():
         },
     )
 
-    miter, comparisons = build_miter(*plan(_document(gold, gate)))
+    mapped = plan(_document(gold, gate))
+    miter, comparisons = build_miter(mapped.gold, mapped.gate, mapped.pairs)
 
     module = miter["equiv_transition"]
     assert all(not c["type"].startswith("$_DFF") for c in module["cells"].values())
@@ -424,3 +446,53 @@ def test_build_miter_shares_nets_and_asserts_every_compared_bit():
     assert eqx["type"] == "$eqx"
     assert eqx["connections"]["A"] == eqx["connections"]["B"] == [11]
     assert module["netnames"]["klt_cmp.reg.state[0].D"]["hide_name"] == 0
+
+
+def _merged_pair() -> tuple[dict, dict]:
+    """Gold with two registers under the stable names ``a`` and ``b``, gate
+    with one flip-flop under both (issue #11227)."""
+
+    return (
+        _two_registers({"a": [10], "b": [12]}, 10),
+        _dut({"a": [20], "b": [20]}, 20, 21, 2),
+    )
+
+
+def test_duplicate_groups_and_plan_share_the_one_group_a_proof_joins():
+    """``duplicate_groups`` names what a proof could join; given a proof's
+    ``Sharing`` the group is one state bit and the pair's own conditions
+    apply to every member (the proof itself is the driver's job, see
+    ``tests/test_equiv_transition_duplicate*.py``)."""
+
+    document = _document(*_merged_pair())
+    (groups,) = duplicate_groups(document, Sharing())
+
+    assert [group.label for group in groups["gold"]] == ["a[0]"]
+    assert [member.cell for member in groups["gold"][0].members] == ["r0", "r1"]
+    assert "gate" not in groups  # one flip-flop on its own is nothing to prove
+    sharing = Sharing()
+    assert sharing.merge("gold", [10, 12])
+    mapped = plan(document, sharing)
+
+    assert not isinstance(mapped, str), mapped
+    (pair,) = mapped[2]
+    assert [member.q for member in pair[0].members] == [10, 12]
+    assert pair[0].keys == {("a", 0), ("b", 0)}
+    assert (pair[1].q, pair[2]) == (20, "a[0]")
+    for name in ("a", "b"):
+        document["modules"]["gold"]["netnames"][name]["attributes"] = {"init": "1"}
+    assert plan(document, sharing) == (
+        "register a[0] has initial value ['1'] in gold but none in gate"
+    )
+
+
+def test_plan_refuses_a_sharing_that_joins_unlike_flip_flops():
+    gold, gate = _merged_pair()
+    gold["cells"]["r1"] = _flip_flop("$_DFF_P_", 12, 13, 2, reset=9)
+    sharing = Sharing()
+
+    assert duplicate_groups(_document(gold, gate), Sharing()) == []
+    sharing.merge("gold", [10, 12])
+    assert plan(_document(gold, gate), sharing) == (
+        "register a[0] joins gold flip-flops that are not duplicates"
+    )

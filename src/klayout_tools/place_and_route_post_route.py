@@ -27,7 +27,10 @@ merge installs none; :func:`narrated` gives it a log that writes ahead:
 * :func:`post_route_pass` names one pass on the active log -- a ``started``
   line and a ``finished in <s>`` line on stderr, each flushed as it happens
   (:class:`~klayout_tools.extract_progress.StageTimer`, heartbeat included),
-  and stdout untouched;
+  and stdout untouched; inside a pass :func:`post_route_note` writes one
+  further line (the M4 grid repair's target count) and
+  :func:`post_route_count` puts a ``-- done/total`` count on its heartbeat
+  and ``finished`` lines;
 * ``<GDS stem>_post_route_progress.json``, beside the GDS the merge writes,
   is rewritten before each pass starts and after it ends. It holds the pass in
   progress, the passes finished with their seconds, and a ``status`` that
@@ -182,6 +185,15 @@ class _MergeProgress:
         )
         self._write("in_progress")
 
+    def note(self, note: str) -> None:
+        """One flushed line ``<pass> <note>`` about the open pass."""
+        self._timer.note(note)
+
+    def count(self, done: int, total: int, unit: str) -> None:
+        """``-- done/total unit`` on the open pass's next heartbeat and
+        ``finished`` lines."""
+        self._timer.stage_count(done, total, unit=unit)
+
     def __enter__(self) -> None:
         self._timer.start()
         self._write("in_progress")
@@ -271,6 +283,28 @@ def post_route_step(step: str) -> Iterator[None]:
         raise
     except Exception as exc:
         raise PostRouteStepError(step, exc) from exc
+
+
+def post_route_note(note: str) -> None:
+    """Write one flushed line ``<open pass> <note>`` on the active log; a
+    no-op without one or with no open pass.
+
+    For a pass that learns the size of its job before doing it: the M4 grid
+    repair names its target count once its scan is done, so a run ended
+    inside the repairs still says how many there were (issue #11644).
+    """
+    progress = _active.get()
+    if progress is not None:
+        progress.note(note)
+
+
+def post_route_count(done: int, total: int, unit: str) -> None:
+    """Record ``done`` of ``total`` ``unit`` for the open pass: its next
+    heartbeat lines and its ``finished`` line end with ``-- done/total unit``.
+    A no-op without a log."""
+    progress = _active.get()
+    if progress is not None:
+        progress.count(done, total, unit)
 
 
 def narrated(merge: Callable[_P, _R]) -> Callable[_P, _R]:

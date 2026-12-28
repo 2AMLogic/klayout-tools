@@ -120,13 +120,21 @@ update_work_plan() {
   # same config-read pattern and env > config > default precedence as
   # `update_work_log()`'s `workLogDebounceSecs` above (see its #6327 note).
   local debounce_secs last_merged_epoch now_epoch elapsed
-  debounce_secs="${LOOM_WORK_PLAN_DEBOUNCE_SECS:-$(jq -r '.guide.docsMaintenance.workPlanDebounceSecs // 3600' .loom/config.json 2>/dev/null)}"
-  [ -n "$debounce_secs" ] || debounce_secs=3600
+  debounce_secs="${LOOM_WORK_PLAN_DEBOUNCE_SECS:-$(jq -r '.guide.docsMaintenance.workPlanDebounceSecs // 86400' .loom/config.json 2>/dev/null)}"
+  [ -n "$debounce_secs" ] || debounce_secs=86400
   last_merged_epoch="$(last_work_plan_write_epoch)"
   now_epoch="${LOOM_WORK_PLAN_DEBOUNCE_NOW:-$(date -u +%s)}"
   elapsed=$(( now_epoch - last_merged_epoch ))
 
-  if [ "$last_merged_epoch" -gt 0 ] && [ "$elapsed" -lt "$debounce_secs" ]; then
+  # A tick that already wrote WORK_LOG.md (Step 2) files a docs PR regardless,
+  # so the plan rides along instead of needing its own PR later. Read from the
+  # worktree, not a shell variable: Steps 2 and 3 may be separate shells.
+  # Exit 1 means "differs"; any other failure is a git error, not a pending write.
+  local work_log_pending=0
+  git -C "$DOCS_WT" diff --quiet HEAD -- WORK_LOG.md 2>/dev/null
+  [ "$?" -eq 1 ] && work_log_pending=1
+
+  if [ "$work_log_pending" -eq 0 ] && [ "$last_merged_epoch" -gt 0 ] && [ "$elapsed" -lt "$debounce_secs" ]; then
     record_work_plan_receipt "debounced (elapsed ${elapsed}s < window ${debounce_secs}s)"
     echo "WORK_PLAN.md differs, but only ${elapsed}s since WORK_PLAN.md was last written by a merged docs-maintenance PR (< ${debounce_secs}s debounce) — suppressing this tick's rewrite."
     return 1
@@ -167,8 +175,10 @@ update_work_plan() {
 # unrelated titles. Zero bullets passes; a failed lookup fails closed.
 #
 # SUFFIX LOCKSTEP: Approved rows append ` — closes #A, #B` for the PR's
-# sorted closing refs, then the approved_hold_suffix() hold marker (#15325;
-# Operator Attention rows are title + that marker alone). "Issues with Open PRs (Not Dispatchable)" rows
+# sorted closing refs, then the approved_hold_suffix() hold marker (#15325),
+# then the approved_draft_suffix() draft marker (#17930). Operator Attention
+# rows are title + those two markers alone, and only for a genuinely held
+# PR — a draft marker on its own never earns a row there. "Issues with Open PRs (Not Dispatchable)" rows
 # (#14785) append the open_pr_annotation() suffix, verified against a fresh
 # inventory read through the SAME helper the render used. Other sections may
 # append one section tag (` *(curated)*` / ` *(architect)*` / ` *(hermit)*`)
@@ -176,7 +186,7 @@ update_work_plan() {
 # can be title text.
 # Keep these rules paired with the render in test-guide-work-plan-provenance.sh.
 verify_plan_provenance() {
-  local body="$1" line num rest got tag ok bad=0 approved=0 openpr=0 opatt=0 approved_json="" openpr_inv="" ann refs hsfx
+  local body="$1" line num rest got tag ok bad=0 approved=0 openpr=0 opatt=0 approved_json="" openpr_inv="" ann refs hsfx dsfx
   while IFS= read -r line; do
     case "$line" in
       '## Approved (Awaiting Merge)') approved=1; openpr=0; opatt=0; continue ;;
@@ -212,9 +222,11 @@ verify_plan_provenance() {
     if [ "$approved" -eq 1 ] || [ "$opatt" -eq 1 ]; then
       # Fetch once on the first Approved / Operator Attention row, even a
       # plain one: omitting every ref must fail just as changing a single
-      # number does. `body` rides along for approved_hold_suffix() (#15325).
+      # number does. `body` rides along for approved_hold_suffix() (#15325)
+      # and `isDraft` for approved_draft_suffix() (#17930) — the inventory
+      # fetch already carries it; this is the same flag from the same forge.
       if [ -z "$approved_json" ]; then
-        approved_json=$("$GH_READ" pr list --label "loom:pr" --state open --limit 200 --json number,labels,body,closingIssuesReferences \
+        approved_json=$("$GH_READ" pr list --label "loom:pr" --state open --limit 200 --json number,labels,body,isDraft,closingIssuesReferences \
           --jq '[.[] | select(any(.labels[]?.name; . == "loom:frozen") | not)]') || return 1
       fi
       # jq 1.6 exits 0 on zero-byte or whitespace-only input without consuming
@@ -233,12 +245,16 @@ verify_plan_provenance() {
       # Operator Attention section carries the suffix but never the closes
       # list (held rows stay `title` + suffix).
       hsfx="$(jq -c --argjson n "$num" '.[] | select(.number == $n)' <<<"$approved_json" | approved_hold_suffix)" || return 1
+      # #17930: likewise the draft marker, from the same object's `isDraft`.
+      # The emptiness test below stays the HOLD's alone: a draft marker
+      # without a hold is not an Operator Attention row.
+      dsfx="$(jq -c --argjson n "$num" '.[] | select(.number == $n)' <<<"$approved_json" | approved_draft_suffix)" || return 1
       if [ "$opatt" -eq 1 ]; then
-        if [ -z "$hsfx" ] || [ "$rest" != "$got$hsfx" ]; then
+        if [ -z "$hsfx" ] || [ "$rest" != "$got$hsfx$dsfx" ]; then
           echo "provenance: #$num Operator Attention row does not match a held approval in $GUIDE_REPO" >&2; bad=1
         fi
-      elif [ "$rest" != "$got${refs:+ — closes $refs}$hsfx" ]; then
-        echo "provenance: #$num Approved title, closing refs or hold suffix differ from $GUIDE_REPO" >&2; bad=1
+      elif [ "$rest" != "$got${refs:+ — closes $refs}$hsfx$dsfx" ]; then
+        echo "provenance: #$num Approved title, closing refs, hold suffix or draft marker differ from $GUIDE_REPO" >&2; bad=1
       fi
       continue
     fi

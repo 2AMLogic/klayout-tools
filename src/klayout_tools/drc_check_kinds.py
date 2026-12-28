@@ -5,6 +5,7 @@ Split out of :mod:`klayout_tools.drc` to satisfy the per-file size ratchet.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 # Check kinds that operate on a single region (no other_layer).
@@ -46,6 +47,13 @@ _TWO_LAYER_CHECKS = {
 # `_run_area_check` rather than `_run_check`. See `DrcRule.area_min_dbu2`/
 # `area_max_dbu2`.
 _AREA_CHECKS = {"area"}
+# Two-layer check kind (issue #11665) that is a plain boolean rather than a
+# distance: every whole `other_layer` polygon sharing *area* with the checked
+# region is one violation (`Region.overlapping`; a boundary touch alone is
+# not). Reports polygons, not edge pairs -- `drc_no_overlap.run_no_overlap_check`. The
+# user is gf180mcu's `MIMTM.10` (`mim.no_overlap.via3.1`): no `Via3` on the MiM
+# virtual bottom plate, a `DerivedLayer` region. No threshold is read.
+_NO_OVERLAP_CHECKS = {"no_overlap"}
 # Single-layer check kind (issue #812) with no native `Region` primitive at
 # all -- computed via windowed area accounting, `_run_density_check`. See
 # `DrcRule.density_window_um`/`density_min`/`density_max`.
@@ -65,9 +73,26 @@ _BOUNDARY_CHECKS = _GRID_CHECKS | {"angle", "edge_orientation"}
 # distance primitive.
 _COMP_COVERAGE_CHECKS = {"comp_coverage"}
 _TAP_DISTANCE_CHECKS = {"tap_distance"}
+# Marker-selected poly-resistor statements (issue #11185): a region rule too,
+# evaluated by `drc_poly_res`; its `threshold_dbu` is a real distance.
+_POLY_RES_CHECKS = {"poly_res"}
 # Two-mask checks (issue #10984), run by `drc_two_mask.run_mask_rule`: they
 # resolve their own layers, and `threshold_dbu` is a spacing in all three.
 _MASK_CHECKS = {"same_mask_space", "diff_mask_space", "mask_split"}
+# Clipped-operand checks (issue #11358), run by `drc_operand.run_operand_rule`
+# on a boolean clip of two or three layers (`DrcRule.region_spec`). The
+# threshold is an enclosure or a spacing in all but `edge_straddle`, an edge
+# difference that reads no distance.
+OPERAND_ENCLOSED = "operand_enclosed"
+EDGE_STRADDLE = "edge_straddle"
+EDGE_LENGTH_SPACE = "edge_length_space"
+OPERAND_SEPARATION = "operand_separation"
+_OPERAND_CHECKS = {
+    OPERAND_ENCLOSED,
+    EDGE_STRADDLE,
+    EDGE_LENGTH_SPACE,
+    OPERAND_SEPARATION,
+}
 
 # Check kinds that do not read ``DrcRule.threshold_dbu`` as a distance:
 # ``--list-rules`` reports ``threshold_um: null`` for these rather than the
@@ -79,6 +104,8 @@ _NON_DISTANCE_CHECKS = (
     | _BOUNDARY_CHECKS
     | _COMP_COVERAGE_CHECKS
     | _TAP_DISTANCE_CHECKS
+    | _NO_OVERLAP_CHECKS
+    | {EDGE_STRADDLE}
 )
 
 
@@ -95,3 +122,30 @@ def rule_threshold_fields(rule: Any, nominal_dbu_um: float) -> dict[str, float |
         "threshold_um": _dbu_to_um(rule.threshold_dbu, nominal_dbu_um),
         "threshold_max_um": _dbu_to_um(rule.threshold_max_dbu, nominal_dbu_um),
     }
+
+
+def derived_layer_fields(
+    derived: Any, fmt: Callable[[tuple[int, int] | None], str | None]
+) -> dict[str, Any] | None:
+    """The ``derived_layer`` / ``other_derived_layer`` object of a
+    ``--list-rules`` entry (issues #345, #1110, #11308): ``None`` when the
+    rule does not carry one. ``subtract`` (#11308) appears only when set, the
+    way the two well-context stages do."""
+    if derived is None:
+        return None
+    fields: dict[str, Any] = {
+        "mode": derived.mode,
+        "base": fmt(derived.base),
+        "intersect_with": fmt(derived.intersect_with),
+        "sized_by_um": derived.sized_by_um,
+    }
+    for stage in ("context", "context2"):
+        mode = getattr(derived, stage)
+        if mode is not None:
+            fields[stage] = mode
+            stage_layers = getattr(derived, f"{stage}_layers")
+            fields[f"{stage}_layers"] = [fmt(c) for c in stage_layers]
+            fields[f"{stage}_sized_by_um"] = getattr(derived, f"{stage}_sized_by_um")
+    if derived.subtract:
+        fields["subtract"] = [fmt(s) for s in derived.subtract]
+    return fields

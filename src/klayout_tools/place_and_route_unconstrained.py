@@ -24,6 +24,7 @@ from .place_and_route_feedback import (
     feedback_reconnect_lines,
     feedback_report_lines,
 )
+from .place_and_route_fence_audit import FenceAuditTcl
 from .place_and_route_timing_repair import TimingRepairMargins
 
 
@@ -76,6 +77,7 @@ def cts_stage_lines(
     output_dir: str,
     hdl_toplevel: str,
     margins: TimingRepairMargins | None = None,
+    fence: FenceAuditTcl | None = None,
 ) -> list[str]:
     """Only clock nets with registered fanout are candidates for TritonCTS (#1506).
 
@@ -104,7 +106,18 @@ def cts_stage_lines(
     hold-buffer insertion, the hold margin sets the target hold slack. The
     hold-only pass stays last: hold repair refuses to create a setup
     violation unless asked to, so it never undoes the setup repair. With
-    neither margin requested the lines are the bare calls."""
+    neither margin requested the lines are the bare calls.
+
+    With a generated clock declared, both repairs and every later session
+    run under propagated clocks (issue #10707). A generated clock is late
+    by its source flop's CLK->Q delay whether or not CTS built it a tree,
+    and an ideal clock leaves that delay out, so hold repair would pass a
+    path that violates hold. Root clocks keep ``clock_tree_synthesis``'s own
+    mode: with no tree the two agree, and their scripts are unchanged.
+
+    ``fence`` (issue #11303) splices a hard fence's repeater binder in before
+    ``detailed_placement``; it defaults to nothing."""
+    bind = fence.before_legalization if fence else []
     if unconstrained:
         return [
             *wire_rc_lines,
@@ -112,6 +125,7 @@ def cts_stage_lines(
             'puts "klt place-and-route: no clock constraint (request.'
             "constraints.clock_period_ns omitted) -- skipping "
             'clock_tree_synthesis and repair_timing -hold"',
+            *bind,
             "detailed_placement",
             f"write_def {os.path.join(output_dir, f'{hdl_toplevel}.cts.def')}",
         ]
@@ -121,6 +135,7 @@ def cts_stage_lines(
     net_filter = ' -clk_nets [join $klt_cts_nets " "]' if explicit_roots else ""
     generated_names = " ".join(row["name"] for row in clocks.generated)
     repair = margins or TimingRepairMargins()
+    propagated = ["set_propagated_clock [all_clocks]"] if clocks.generated else []
     return [
         *wire_rc_lines,
         "estimate_parasitics -placement",
@@ -156,6 +171,7 @@ def cts_stage_lines(
         *feedback_reconnect_lines(clocks.generated),
         "estimate_parasitics -placement",
         *feedback_after_lines(clocks.generated),
+        *propagated,
         repair.repair_timing_line(),
         repair.repair_timing_line("-hold"),
         *feedback_report_lines(clocks.generated),
@@ -173,6 +189,7 @@ def cts_stage_lines(
         # error when no clock tree was built in the `else` branch above, it
         # simply reports on the (unbuffered) ideal clock same as it would
         # if this stage never ran at all.
+        *bind,
         "detailed_placement",
         # A post-CTS, still-unrouted DEF (issue #1826, reversing #785's own
         # "internal artifact only" decision for the `"place"`-stage DEF in

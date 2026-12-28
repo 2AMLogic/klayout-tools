@@ -27,7 +27,15 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 
-from klayout_tools import _openroad_engine, sim, sim_batch, synthesize
+from klayout_tools import (
+    _openroad_engine,
+    remote_launcher,
+    sim,
+    sim_batch,
+    sim_batch_launch_process,
+    synthesize,
+)
+from klayout_tools.sim_batch_image import PointerRead
 
 
 def fake_completed(
@@ -101,7 +109,9 @@ def read_job_contract(argv, specs):
         return fake_completed(content)
     assert uri.endswith("/job.json") and destination == "-"
     spec = specs.get(uri.split("/")[-2])
-    return fake_completed(json.dumps(spec.to_job_json() if spec else {"cmd": "true"}))
+    # A submitted job always states its bound; the smallest fits any assessment.
+    stored = spec.to_job_json() if spec else {"cmd": "true", "timeout_seconds": 1}
+    return fake_completed(json.dumps(stored))
 
 
 class FakePopen:
@@ -145,8 +155,26 @@ def _git_passes_through(monkeypatch, fake_run: Callable, module) -> Callable:
     return run
 
 
-def patch_openroad_run(monkeypatch, fake_run: Callable) -> None:
-    """Share one stub between blocking probes and the isolated OpenROAD launch."""
+def _answering_gap_probe(fake_run: Callable) -> Callable:
+    def run(cmd, *args, **kwargs):
+        if str(cmd[-1]).endswith("_macro_gaps.tcl"):
+            return fake_completed()
+        return fake_run(cmd, *args, **kwargs)
+
+    return run
+
+
+def patch_openroad_run(
+    monkeypatch, fake_run: Callable, *, answer_gap_probe: bool = False
+) -> None:
+    """Share one stub between blocking probes and the isolated OpenROAD launch.
+
+    ``answer_gap_probe`` is for a ``fake_run`` that only knows the stage
+    scripts: the macro pin gap probe's own run (issue #11124) then succeeds
+    with no output and never reaches it.
+    """
+    if answer_gap_probe:
+        fake_run = _answering_gap_probe(fake_run)
 
     def popen(argv, **kwargs):
         return FakePopen(subprocess.run(argv, **kwargs))
@@ -347,6 +375,16 @@ def job_id_of(s3_uri: str) -> str:
     return s3_uri.partition("/jobs/")[2].split("/")[0]
 
 
+def pointer_from_manifest(path) -> Callable:
+    """A stand-in for ``sim_batch_image.read_batch_runner_pointer`` that
+    answers every read with the identities of the AMI manifest at ``path``
+    (no read failure, so no ``reason``), whatever PDK, region or budget it is
+    asked for -- for gate tests that inject normalized candidates."""
+    return lambda *args, **_kw: PointerRead(
+        remote_launcher.published_runner_identities(args[0], args[1], path), None
+    )
+
+
 def fail_shard_uploads(
     monkeypatch,
     *,
@@ -433,3 +471,18 @@ def write_yosys_stats(
             path = os.path.join(cwd or os.getcwd(), path)
         with open(path, "w", encoding="utf-8") as handle:
             json.dump(payload, handle)
+
+
+def stub_subprocess_run(monkeypatch, stub):
+    """Fake ``subprocess.run`` for Batch tests, the launcher included.
+
+    A real launch is spawned through a supervisor, not ``subprocess.run``
+    (issue #11158), so faking ``subprocess.run`` alone would let the
+    launcher start for real.
+    """
+
+    def launcher(argv, timeout_s, env):
+        return stub(argv, capture_output=True, text=True, timeout=timeout_s, env=env)
+
+    monkeypatch.setattr(subprocess, "run", stub)
+    monkeypatch.setattr(sim_batch_launch_process, "_run_launcher", launcher)

@@ -17,6 +17,14 @@ import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
+from .pex_attach_replay import (
+    SKIPS_KEY,
+    netlist_verified,
+    replayed_extraction,
+)
+from .pex_attach_replay import (
+    keeps_submitted_netlist as keeps_submitted_netlist,
+)
 from .pex_errors import PexError
 from .sim_errors import SimError
 
@@ -181,9 +189,11 @@ class AsyncLegs:
         self._recorded: dict[tuple[str, str], dict[str, Any]] = {}
         self._manifest: dict[str, Any] = {}
         self._schematic_top: str | None = None
+        self._bind_pins_by_name = False
         self._extracted_netlist_sha256: str | None = None
         self._request_sha256: dict[str, str] = {}
         self._collected: set[tuple[str, str]] = set()
+        self._skips: list[list[Any]] | None = None
         # Issue #4686: a re-run of an interrupted --submit-only replays the
         # legs the earlier run recorded instead of submitting them again.
         if self.mode == "attach" or (
@@ -195,6 +205,18 @@ class AsyncLegs:
             }
             if self.submitting:
                 self._legs = list(self._manifest["legs"])
+
+    def extract(self, extract: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """Run the extraction, repeating a recorded manifest's per-net
+        time-budget choices (issue #11175)."""
+        result, self._skips = replayed_extraction(
+            extract,
+            *args,
+            manifest=self._manifest,
+            attaching=self.mode == "attach",
+            **kwargs,
+        )
+        return result
 
     def _flag(self) -> str:
         return "--submit-only" if self.submitting else "--attach"
@@ -222,6 +244,7 @@ class AsyncLegs:
         extracted_netlist_sha256: str | None,
         request_sha256: Mapping[str, str],
         schematic_top: str | None = None,
+        bind_pins_by_name: bool = False,
     ) -> None:
         """Refuse a manifest recorded for different inputs than this
         invocation extracted/loaded (the sim ``--attach`` precedent), one
@@ -230,6 +253,7 @@ class AsyncLegs:
         self._schematic_top = (
             schematic_top.lower() if schematic_top is not None else None
         )
+        self._bind_pins_by_name = bind_pins_by_name
         self._extracted_netlist_sha256 = extracted_netlist_sha256
         self._request_sha256 = dict(request_sha256)
         if not self._manifest:
@@ -237,6 +261,11 @@ class AsyncLegs:
         if self._manifest.get("schematic_top") != self._schematic_top:
             raise PexError(
                 f"{self._flag()}: schematic DUT selection differs from the manifest",
+                code=FINGERPRINT_MISMATCH_CODE,
+            )
+        if self._manifest.get("bind_pins_by_name", False) != bind_pins_by_name:
+            raise PexError(
+                f"{self._flag()}: --bind-pins-by-name differs from the manifest",
                 code=FINGERPRINT_MISMATCH_CODE,
             )
         recorded = {
@@ -255,6 +284,7 @@ class AsyncLegs:
         self._refuse_unrequested_legs()
         if self.mode == "attach":
             self._refuse_missing_legs()
+        netlist_verified()
 
     def _expected(self) -> set[tuple[str, str]]:
         """Every ``(testbench, side)`` leg this invocation requests."""
@@ -409,6 +439,7 @@ class AsyncLegs:
                 if self._schematic_top is not None
                 else {}
             ),
+            **({"bind_pins_by_name": True} if self._bind_pins_by_name else {}),
             "complete": complete,
             "extracted_netlist_sha256": self._extracted_netlist_sha256,
             "testbenches": [
@@ -419,6 +450,8 @@ class AsyncLegs:
         }
         if self._request is not None:
             payload["request"] = self._request
+        if self._skips is not None:
+            payload[SKIPS_KEY] = self._skips
         path = self.manifest_path or ""
         tmp_path = f"{path}.tmp"
         with open(tmp_path, "w", encoding="utf-8") as handle:

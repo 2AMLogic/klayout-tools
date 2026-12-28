@@ -49,6 +49,12 @@ from typing import Any
 #:   with no other `USE POWER`/`USE GROUND` pin name anywhere in the file --
 #:   so this entry is deliberately just the two primary patterns, no
 #:   `is_primary=False` aliases.
+#: - `sg13cmos5l_stdcell` (issue #11310) -> the same two primaries, on the
+#:   same two citations read from IHP-Open-PDK v.0.4.0's `ihp-sg13cmos5l/`
+#:   tree: `libs.tech/librelane/config.tcl` names `SCL_POWER_PINS "VDD"` /
+#:   `SCL_GROUND_PINS "VSS"`, and all 84 macros of the installed
+#:   `libs.ref/sg13cmos5l_stdcell/lef/sg13cmos5l_stdcell.lef` carry only
+#:   `VDD` (`USE POWER`) / `VSS` (`USE GROUND`) as power/ground pins.
 _POWER_PIN_PATTERNS: dict[str, tuple[tuple[str, str, bool], ...]] = {
     "sky130_fd_sc_hd": (
         ("power", "^VDD$", True),
@@ -89,6 +95,10 @@ _POWER_PIN_PATTERNS: dict[str, tuple[tuple[str, str, bool], ...]] = {
         ("power", "^VDD$", True),
         ("ground", "^VSS$", True),
     ),
+    "sg13cmos5l_stdcell": (
+        ("power", "^VDD$", True),
+        ("ground", "^VSS$", True),
+    ),
 }
 
 
@@ -100,6 +110,21 @@ def applied_power_pins(
     return _POWER_PIN_PATTERNS[cell_library]
 
 
+_RAIL_LABELS = (("VPWR", "power"), ("VGND", "ground"))
+
+
+def _may_rerail(rule: dict[str, Any], label: str, role: str) -> bool:
+    """True when a caller ``global_connections`` rule (issue #10923) can bind
+    ``label`` to the other rail's net: its pattern matches the label, or
+    cannot be read here and might."""
+    if rule["net_role"] == role:
+        return False
+    try:
+        return re.search(rule["pin_pattern"], label) is not None
+    except re.error:
+        return True
+
+
 def hd_rail_labels(
     power: dict[str, Any], pins: Sequence[tuple[str, str, bool]]
 ) -> dict[str, str] | None:
@@ -107,7 +132,15 @@ def hd_rail_labels(
 
     Arbitrary OpenROAD regular expressions stay opaque. A literal that only
     partly matches a rail is also inconclusive without the engine's matcher.
+    So is a table a caller's ``global_connections`` rule may re-rail: one
+    that can match ``VPWR`` or ``VGND`` and names the other role's net.
     """
+    if any(
+        _may_rerail(rule, label, role)
+        for rule in power.get("global_connections", ())
+        for label, role in _RAIL_LABELS
+    ):
+        return None
     matched: dict[str, set[str]] = {"VPWR": set(), "VGND": set()}
     for role, pattern, _primary in pins:
         literal = re.fullmatch(r"\^?([A-Za-z0-9_]+)\$?", pattern)

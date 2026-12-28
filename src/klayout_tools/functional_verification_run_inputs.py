@@ -75,10 +75,27 @@ class RunInputs(NamedTuple):
     #: recorded as a deck: ``provenance.deck`` stays ``null`` for this verb.
     pdk_model_path: str | None
 
+    def rekey_defines(
+        self,
+        source_defines: dict[str, dict[str, str | None]],
+        build_sources: list[str],
+    ) -> dict[str, dict[str, str | None]]:
+        """``options.source_defines`` re-keyed to ``build_sources``, so a
+        build-dir copy keeps the scoped defines of the source it replaced
+        (issue #11246). A copy takes its source's position; generated files
+        are appended after the request's sources."""
+        return {
+            build: source_defines[source]
+            for source, build in zip(self.source_paths, build_sources, strict=False)
+            if source in source_defines
+        }
+
     def pin_sdf(self, sdf: dict[str, str] | None) -> None:
+        """Use the captured digest for a run. The drift check hashes the live input."""
         if sdf is not None:
             try:
-                self.provenance["sdf_sha256"] = sha256_file_required(sdf["file"])
+                digest = sdf.get("file_sha256") or sha256_file_required(sdf["file"])
+                self.provenance["sdf_sha256"] = digest
             except OSError as exc:
                 raise FunctionalVerificationError(
                     f"Cannot hash original SDF {sdf['file']!r}: {exc}"

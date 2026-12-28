@@ -21,7 +21,7 @@ from .extract_base import (
     substrate_tie_written_ohms,
 )
 from .extract_mom_crosscheck import _mom_ground_entry_for_crosscheck
-from .extract_netselect import _report_net_selectors, _selects_critical
+from .extract_netselect import SelectorWarning, _report_net_selectors, _selects_critical
 from .extract_progress import stage
 from .extract_star_leg_spread import attach_star_leg_spread
 from .extract_validate import _attach_resistance_paths
@@ -88,6 +88,7 @@ def build_parasitics_report(
         spice_safe_net_name,
     )
     from .extract_report_checks import (
+        _critical_net_coupling_fields,
         _describe_parasitics_metal_gaps,
         _describe_parasitics_overlap_gaps,
     )
@@ -300,17 +301,16 @@ def build_parasitics_report(
             if _selects_critical(net_selectors)
             else (list(critical_nets) if critical_nets else [])
         )
-        # Additive field (issue #5742): machine-readable capability signal
-        # for the `--critical-net` lateral coupling pass -- "computed" when
-        # the deck curates a `metal_sidewalls` coefficient, "unmodelled"
-        # when it curates none, `null` when no critical-net selection was
-        # requested (requested-ness, not matched-ness; full contract in
-        # docs/cli/extract.md). Same `any(...)` predicate as the warning
-        # below, which only fires for a resolved critical set.
-        parasitics_report["lateral_coupling"] = (
-            ("computed" if any(parasitics_deck.metal_sidewalls) else "unmodelled")
-            if (_selects_critical(net_selectors) or bool(critical_nets))
-            else None
+        # Additive fields (issues #5742, #11237): the `--critical-net` coupling
+        # passes' capability signal and the cross-layer gap list. `null` /
+        # absent when no critical-net selection was requested; contract in
+        # docs/cli/extract.md.
+        parasitics_report.update(
+            _critical_net_coupling_fields(
+                deck,
+                parasitics_deck,
+                _selects_critical(net_selectors) or bool(critical_nets),
+            )
         )
         # Additive field (issue #1700): echoes the `--parasitics-net` request
         # back verbatim (as given, not sorted/deduplicated) -- `[]` when the
@@ -377,11 +377,10 @@ def build_parasitics_report(
                     "docs/cli/extract.md's '--parasitics-net' section."
                 )
         if critical_nets_set:
+            selection: list[str] = []  # warnings about the selection itself
             # `ground_nets[].net` is the unescaped identity spelling (issue
-            # #1162, see `_net_identity_name`'s docstring); `critical_nets_set`
-            # is caller-supplied and named using the escaped spelling this
-            # module reports everywhere else, so the comparison set below
-            # re-escapes each entry.
+            # #1162, see `_net_identity_name`'s docstring), so each entry is
+            # re-escaped to compare with the caller's `critical_nets_set`.
             matched_net_names = {
                 spice_safe_net_name(entry["net"]) for entry in ground_nets
             }
@@ -399,7 +398,7 @@ def build_parasitics_report(
                 else []
             )
             if scoped_out_critical:
-                warnings.append(
+                selection.append(
                     "--critical-net name(s) "
                     f"{', '.join(repr(name) for name in scoped_out_critical)} "
                     "were not also named --parasitics-net -- that flag scopes "
@@ -411,7 +410,7 @@ def build_parasitics_report(
                 critical_nets_set - matched_net_names - set(scoped_out_critical)
             )
             if unmatched:
-                warnings.append(
+                selection.append(
                     "--critical-net name(s) "
                     f"{', '.join(repr(name) for name in unmatched)} match no "
                     "net with ground-eligible parasitics geometry in this "
@@ -419,14 +418,15 @@ def build_parasitics_report(
                     "them. See docs/cli/extract.md's '--critical-net' "
                     "section."
                 )
-            if not any(parasitics_deck.metal_sidewalls):
-                warnings.append(
+            if not parasitics_deck.has_sidewall:
+                selection.append(
                     f"'{deck_name}' deck's PARASITICS.metal_sidewalls curates "
                     "no lateral (same-layer) coupling coefficient for any "
                     "metal level -- --critical-net reports zero lateral "
                     "coupling capacitance for every requested net. See "
                     "docs/cli/extract.md's '--critical-net' section."
                 )
+            warnings.extend(map(SelectorWarning, selection))
         # Additive field (issue #977): `True` only when `--distributed-rc`
         # was given (always `False` otherwise, `--critical-net`-only runs
         # included) -- distinguishes "lateral coupling only" (Phase 2a) runs

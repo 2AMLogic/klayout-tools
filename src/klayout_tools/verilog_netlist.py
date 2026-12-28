@@ -352,7 +352,10 @@ def convert_gate_level_verilog_expanded(
     pin (:data:`_RAIL_PIN_NAMES`) is tied to the module-level net of the same
     name; any other unconnected pin gets its own ``__NC_`` net. A cell with no
     body is :class:`VerilogNetlistError` naming the cell -- never a silent
-    skip."""
+    skip. For a cell no pin-order source declares (issue #8291's
+    connectionless registration, which carries an empty pin order), the error
+    says so and names the fix: an explicitly empty ``.SUBCKT`` block for a
+    master verified to have no pins and no devices (issue #11570)."""
     modules, _ = _parse_with_names(text, for_spice=True)
     real_orders = _library_pin_orders(modules, pin_order_lookup)
     bound, _ = _bind_all_instances(
@@ -364,9 +367,7 @@ def convert_gate_level_verilog_expanded(
         body = cell_body_lookup(cell)
         if body is None:
             raise VerilogNetlistError(
-                f"library cell '{cell}' has a pin order but no transistor-level "
-                "'.subckt' body in the resolved PDK library, so it cannot be "
-                "expanded for a FinFET compare"
+                _missing_cell_body_error(cell, pin_order_lookup(cell) is not None)
             )
         bodies[cell] = body
 
@@ -401,6 +402,29 @@ def convert_gate_level_verilog_expanded(
 
     out.extend(body.rstrip("\n") for body in bodies.values())
     return "\n".join(out) + "\n"
+
+
+def _missing_cell_body_error(cell: str, declared: bool) -> str:
+    """Why :func:`convert_gate_level_verilog_expanded` cannot expand ``cell``:
+    a declared cell whose source carries no body, or -- issue #11570 -- one
+    no pin-order source declares, every instance of which is connectionless
+    (issue #8291); that error names the explicit empty-body declaration."""
+    if not declared:
+        return (
+            f"library cell '{cell}' is instantiated only with empty connection "
+            "lists and no pin-order source declares it, so it has no "
+            "transistor-level '.subckt' body to expand for a FinFET compare"
+            " -- for a master verified to have no pins and no devices (a "
+            "filler or tap cell), declare it as an explicitly empty "
+            f"'.SUBCKT {cell}' / '.ENDS {cell}' block in a "
+            "'reference.pin_order_files' entry beside the library "
+            "(see docs/cli/lvs.md, 'Physical-only cells absent from the CDL')"
+        )
+    return (
+        f"library cell '{cell}' has a pin order but no transistor-level "
+        "'.subckt' body in the resolved PDK library, so it cannot be "
+        "expanded for a FinFET compare"
+    )
 
 
 def _library_pin_orders(

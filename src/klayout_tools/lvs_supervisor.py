@@ -14,7 +14,9 @@ from multiprocessing.connection import Connection
 from typing import Any, NamedTuple
 
 from . import _warn
+from ._deck_refusal import RegistryRefusal
 from .lvs_base import LvsError
+from .lvs_crash_diagnostics import INPUT_PREPARATION, report_stages
 from .lvs_timeout import CompareProcessExited
 
 _Report = tuple[dict[str, Any], list[str]]
@@ -36,13 +38,14 @@ def _worker_report(
     from .lvs import _run_loaded_lvs
 
     warnings = _warn.arm() if defer_warnings else []
-    report = _run_loaded_lvs(
-        request,
-        request_dir,
-        progress=progress,
-        omit_mismatches=omit_mismatches,
-        on_stage=stages.send,
-    )
+    with report_stages(stages.send):
+        report = _run_loaded_lvs(
+            request,
+            request_dir,
+            progress=progress,
+            omit_mismatches=omit_mismatches,
+            on_stage=stages.send,
+        )
     return report, warnings
 
 
@@ -53,10 +56,12 @@ def _send_report(compute: Callable[[], _Report], channel: Connection) -> None:
         return  # EOF uses the last stage sent before the preflight died.
     except BaseException as exc:
         # Pickle drops exception causes. Preserve the worker traceback (including
-        # chained KLayout errors), as the CLI's previous executor did.
+        # chained KLayout errors), as the CLI's previous executor did, and the
+        # registry refusal an LvsError's cause chain holds (issue #10875).
         channel.send(
             _WorkerError(f"{type(exc).__name__}: {exc}", traceback.format_exc())
         )
+        _carry_refusal(exc)
         try:
             channel.send(exc)
         except Exception:
@@ -64,6 +69,23 @@ def _send_report(compute: Callable[[], _Report], channel: Connection) -> None:
             return
     else:
         channel.send(result)
+
+
+def _carry_refusal(exc: BaseException) -> None:
+    """Keep the registry refusal ``exc``'s cause chain holds on ``exc`` itself.
+
+    The pickle that sends ``exc`` to the CLI process drops the chain, and the
+    ``klt lvs`` ``--format text`` line reads the refusal the inline
+    extraction's deck lookup raised -- a rejected deck option, an unknown
+    label-layer role (issues #10859, #10875) -- off ``LvsError.refusal`` to
+    escape the caller's fields in it.
+    """
+    if not isinstance(exc, LvsError):
+        return
+    refusal = exc.__cause__
+    while refusal is not None and not isinstance(refusal, RegistryRefusal):
+        refusal = refusal.__cause__
+    exc.refusal = refusal
 
 
 def _kill_on_disconnect(channel: Connection) -> None:
@@ -96,7 +118,7 @@ def _supervise_worker(
 
 
 def _receive_report(channel: Connection) -> _Report | BaseException:
-    stage = "LVS input preparation"
+    stage = INPUT_PREPARATION
     try:
         while True:
             message = channel.recv()

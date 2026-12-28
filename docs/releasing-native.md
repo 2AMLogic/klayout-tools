@@ -38,45 +38,44 @@ change to `native/wave/Cargo.lock` (a Dependabot bump included), run
 
 ## Release sequence
 
-Order matters: each extra pins its wheel line (`yield` pins
-`klt-yield-native>=0.1.0,<0.2`, `wave` pins `klt-wave-native>=0.1.0,<0.2`), so
-a klayout-tools release that carries the extra must come **after** the matching
-native publication; otherwise `pip install 'klayout-tools[<extra>]'` fails with
-"no matching distribution" (a bare install is unaffected).
+Publish each required native wheel **before** the klayout-tools release that
+requires it. The `yield` extra pins `klt-yield-native>=0.2.0,<0.3`, and the
+`wave` extra pins `klt-wave-native>=0.1.0,<0.2`. The 0.1.0 `yield` wheel can
+report a pass while skipping count entries or per-corner sigma limits.
 
-1. Bump `version` in `native/<crate>/pyproject.toml` (and `Cargo.toml`) when
-   the crate changed.
+1. Bump `version` in `native/<crate>/pyproject.toml` and `Cargo.toml` when
+   the crate changes. Keep the yield extra and the runtime version check in
+   `src/klayout_tools/_native.py` in sync and refresh both lockfiles.
 2. Optional dry run: Actions -> "Publish native wheels to PyPI" ->
    *Run workflow* with the crate name. Builds and tests the installed wheel
    on both platforms, does not publish.
-3. Push tag `klt-<crate>-native-v<version>` (e.g. `klt-yield-native-v0.1.0`).
+3. After merge, the release operator pushes `klt-<crate>-native-v<version>`
+   (e.g. `klt-yield-native-v0.2.0` or `klt-wave-native-v0.1.0`) at the merged
+   commit.
    `.github/workflows/publish-native.yml` builds wheels + sdist, installs each
    built wheel into a clean venv next to klayout-tools and runs
    `tests/test_<crate>*.py` against it (skips count as failure), then
    publishes with trusted publishing. For a `pyo3` crate the tests import the
    installed extension module. For `wave`, the `installed_wheel` tests check
-   both packaged FST licenses against their upstream digests and run
+   the packaged third-party license bundle against the committed file and run
    `klt wave build` and `query` through the wheel's executable.
    The tag must not start with `v`, so it never fires `publish.yml`.
-4. Then follow `RELEASING.md` for the klayout-tools `v*` tag.
-
-The same holds for any crate whose first tag is still pending: until the
-`klt-wave-native` PyPI project and its `klt-wave-native-v0.1.0` publication
-exist, the `[wave]` extra resolves to nothing on PyPI and a klayout-tools
-release is held back by the guard below (the checkout `cargo build` path
-still works).
+4. Run `python3 scripts/check_native_extras.py` with Python 3.11+ to verify
+   the native version floors on PyPI. Then follow `RELEASING.md` for the
+   klayout-tools `v*` tag.
+5. In a clean environment, run `pip install 'klayout-tools[yield]'` from PyPI
+   and then `klt yield examples/yield/count-criteria.json --format json`.
+   Expect exit **3**. The report must show `source.native.version` on the
+   0.2.x line and grade both criteria under `operating_points`. The example
+   deliberately fails `delivery` and passes `transaction_loss`.
 
 **Guard (issue #2900).** `publish.yml` runs `scripts/check_native_extras.py`
 before `uv publish`: every `klt-*-native` pin in `pyproject.toml`'s extras must
 resolve at `https://pypi.org/pypi/<pkg>/<version>/json`, otherwise the release
 fails (exit 1 for an unpublished pin, exit 2 when PyPI cannot be queried).
 
-**Ordering miss on record.** v0.6.0 and v0.7.0 shipped the `[yield]` extra
-pinning `klt-yield-native>=0.1.0,<0.2` before that package was ever published
-(the one-time setup above and the `klt-yield-native-v0.1.0` tag were never
-done), so `pip install 'klayout-tools[yield]'` is unresolvable for both. It
-becomes resolvable only for a klayout-tools release cut after the first native
-publication.
+The guard prevents a repeat of v0.6.0 and v0.7.0, which shipped the
+`[yield]` extra before its first native wheel was available.
 
 ## From-source development is unchanged
 

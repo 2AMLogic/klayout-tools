@@ -56,6 +56,7 @@ GROUPS: list[tuple[str, str, list[str]]] = [
             "stats",
             "diff",
             "inspect",
+            "polygons",
             "clip",
             "cut",
             "rescale",
@@ -94,7 +95,15 @@ GROUPS: list[tuple[str, str, list[str]]] = [
     (
         "simulate",
         "Simulation and sizing",
-        ["sim", "sim-plan", "sim-merge", "corner-matrix", "size", "characterize"],
+        [
+            "sim",
+            "sim-plan",
+            "sim-merge",
+            "sim-replay",
+            "corner-matrix",
+            "size",
+            "characterize",
+        ],
     ),
     (
         "yield",

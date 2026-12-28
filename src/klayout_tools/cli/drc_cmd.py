@@ -60,7 +60,6 @@ from ..drc import (
     REQUEST_SCHEMA,
     DrcError,
     drc_exit_code,
-    list_deck_rules,
     load_request_arg,
     load_rule_category_manifest,
     parse_rule_selectors,
@@ -69,7 +68,13 @@ from ..drc import (
 from ..drc_crosscheck import crosscheck_exit_code, run_drc_crosscheck
 from ..drc_klayout_artifacts import check_deck_artifact_paths, hold_deck_artifacts_dir
 from ..drc_klayout_repeat import check_repeat_engine, run_drc_klayout_engine_repeated
-from . import _drc_batch_cmd, _drc_list_categories, _drc_portable
+from . import (
+    _drc_batch_cmd,
+    _drc_deck_hash,
+    _drc_deck_output,
+    _drc_list_categories,
+    _drc_portable,
+)
 from . import _drc_native as native_deck
 from . import _request_document as reqdoc
 from ._drc_check import run_check as _run_check
@@ -78,7 +83,7 @@ from ._drc_request_fields import (
     _expect_rule_categories,
     _request_rules,
 )
-from .drc_text import _print_crosscheck_text, _print_rule_list, _print_text
+from .drc_text import _print_crosscheck_text, _print_text
 from .output import (
     emit_error,
     emit_success,
@@ -101,7 +106,9 @@ def run(args: argparse.Namespace) -> int:
     # errors (exit 2) enforced by `parser._require_one_input` before `run()`
     # is ever called. `file` may accompany `--check` (issue #2699) as an
     # explicit input override.
-    if (rc := _drc_batch_cmd.maybe_run(args)) is not None:  # issue #8360
+    if (rc := _drc_deck_hash.maybe_run(args)) is not None or (  # issue #11421
+        rc := _drc_batch_cmd.maybe_run(args)  # issue #8360
+    ) is not None:
         return rc
     if args.check is not None:
         return _run_check(args)
@@ -110,7 +117,7 @@ def run(args: argparse.Namespace) -> int:
         return emit_error("drc", "--rerun requires --check <report>", args.format)
 
     if args.list_rules:
-        return _run_list_rules(args)
+        return _drc_list_categories.run_list_rules(args, _non_default_flags, EXIT_CLEAN)
 
     # Issue #5444: the native-deck counterpart of `--list-rules` -- what a
     # PDK-native deck *declares*, derived by running it on a tool-generated
@@ -131,6 +138,7 @@ def run(args: argparse.Namespace) -> int:
             args = _apply_request(args)
         if args.keep_deck_artifacts is not None and args.engine == "curated":
             raise DrcError("--keep-deck-artifacts requires --engine klayout or both")
+        _drc_deck_output.check_engine(args)
         with hold_deck_artifacts_dir(args.keep_deck_artifacts):
             check_deck_artifact_paths(args.keep_deck_artifacts, args.output)
             return _emit_report(_drc_portable.apply(_run(args), args), args)
@@ -142,6 +150,7 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _emit_report(report: dict, args: argparse.Namespace) -> int:
+    report = _drc_deck_output.apply(report, args)
     write_failure = _write_output(report, args)
     if write_failure is not None:
         return write_failure
@@ -178,39 +187,6 @@ def _write_output(report: dict, args: argparse.Namespace) -> int | None:
     return None
 
 
-def _run_list_rules(args: argparse.Namespace) -> int:
-    """``--list-rules`` (issue #2768): enumerate a curated deck's rules.
-
-    Listing reads no layout and runs no check, so the only inputs it takes
-    are ``--deck`` (required) and the default ``--engine curated``; any other
-    input flag is rejected rather than silently ignored -- a caller passing
-    ``--rules`` or ``--top`` here almost certainly meant to run DRC. Exit 0
-    on success: a listing has no verdict, so it never borrows a DRC status.
-    """
-    try:
-        if args.engine == "klayout":
-            raise DrcError(
-                "--list-rules is not supported with --engine klayout: a "
-                "PDK-native runset does not share the curated rule "
-                "registry. Use --list-rule-categories to list what a "
-                "native deck declares (see docs/cli/drc.md, 'Rule listing "
-                "and selection')"
-            )
-        extra = _non_default_flags(args, allowed=("deck", "engine"))
-        if extra:
-            raise DrcError(
-                f"--list-rules takes only --deck; also given: {', '.join(extra)}"
-            )
-        if not args.deck:
-            raise DrcError("--list-rules requires --deck <name>")
-        listing = list_deck_rules(args.deck)
-    except DrcError as exc:
-        return emit_error("drc", str(exc), args.format)
-
-    emit_success(listing, args.format, _print_rule_list)
-    return EXIT_CLEAN
-
-
 def _non_default_flags(
     args: argparse.Namespace, *, allowed: tuple[str, ...]
 ) -> list[str]:
@@ -237,6 +213,7 @@ _REQUEST_FIELD_DESTS = {
     "timeout_s": "timeout_s",
     "allow_deck_errors": "allow_deck_errors",
     "keep_deck_artifacts": "keep_deck_artifacts",
+    "omit_deck_output": "omit_deck_output",
     "allow_missing_host_tools": "allow_missing_host_tools",
     "expect_rule_categories": "expect_rule_categories",
     "expect_rule_categories_file": "expect_rule_categories_file",
@@ -265,7 +242,8 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
     ``expect_rule_categories_file``, ``waivers_file``) resolve against the
     document's own directory (the cwd for stdin/inline) -- ``klt lvs``'s
     convention, via the same shared helper -- except a ``deck_file`` spelled as
-    a ``$PDK_ROOT/`` token: :func:`.native_deck.request_deck_file` keeps that.
+    a ``$PDK_ROOT/`` token: :func:`.native_deck.request_deck_file` keeps that,
+    the ``$VAR``s after it expanded (issue #11043).
     """
     request, base_dir = load_request_arg(args.file)
     reqdoc.check_schema(
@@ -320,6 +298,7 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
             "min_klayout_version": _str("min_klayout_version"),
             "klayout_binary": _path("klayout_binary"),
             "keep_deck_artifacts": _path("keep_deck_artifacts"),
+            "omit_deck_output": _drc_deck_output.request_field(request),
             # Issue #3076: resolved against the request document's own
             # directory, like every other path field.
             "negative_control": _path("negative_control"),
@@ -369,7 +348,7 @@ def _run_crosscheck(args: argparse.Namespace) -> dict:
         repeat=args.repeat,
         native_unavailable_reason=native_deck.native_family_error(args),
         native_kwargs={
-            "timeout_s": args.timeout_s,
+            "timeout_s": native_deck.deck_timeout_s(args),
             "deck_vars": deck_vars,
             "native_deck": native,
             "allow_deck_errors": args.allow_deck_errors,
@@ -413,7 +392,7 @@ def _run_klayout_engine(args: argparse.Namespace) -> dict:
         args.file,
         deck_file,
         top=args.top,
-        timeout_s=args.timeout_s,
+        timeout_s=native_deck.deck_timeout_s(args),
         deck_vars=deck_vars,
         native_deck=native,
         pdk_variant=args.pdk,

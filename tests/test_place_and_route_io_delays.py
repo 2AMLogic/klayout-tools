@@ -184,12 +184,32 @@ def test_omitted_or_empty_map_is_not_carried(field, omitted):
         ({"input_delays": {"clk_slow": {"max_ns": 1}}}, "must not name the clock port"),
         ({"output_delays": []}, "output_delays must be a JSON object"),
         ({"output_delays": {"q": {"max_ns": "1"}}}, "must be a finite number"),
+        # Issue #11280: the per-corner {corner: ns} map is `klt sta`-only.
+        (
+            {"input_delays": {"a": {"max_ns": {"tt": 1, "ss": 2}}}},
+            r"input_delays\['a'\]\.max_ns is a per-corner map, which requires "
+            "request.pdk.corners",
+        ),
     ],
 )
 def test_invalid_maps_are_this_verb_s_request_errors(extra, message):
     with pytest.raises(PlaceAndRouteError, match=message) as exc:
         _mapped(**extra)
     assert type(exc.value) is PlaceAndRouteError
+
+
+@pytest.mark.parametrize("field", ["input_delays", "output_delays"])
+@pytest.mark.parametrize("pin", ["missing/PIN", "clk_slow", 1])
+def test_klt_sta_s_reference_pin_is_refused_by_name(field, pin):
+    """No stage script emits ``-reference_pin`` (issue #11037), so the key is
+    a request error rather than a pin echoed as applied."""
+    entry = {"min_ns": 0.5, "reference_pin": pin}
+    with pytest.raises(
+        PlaceAndRouteError,
+        match=rf"{field}\['data'\]\.reference_pin is not supported by klt "
+        "place-and-route",
+    ):
+        _mapped(**{field: {"data": entry}})
 
 
 def test_negative_bounds_are_accepted_as_in_klt_sta():

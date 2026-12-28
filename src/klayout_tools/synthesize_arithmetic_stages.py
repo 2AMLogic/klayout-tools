@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import env_provenance
-from ._verilog_params import chparam_lines, read_verilog_line
+from ._verilog_params import chparam_lines, synthesize_source_lines
 from .arith_gen import ArithGenError, emit_techmap_verilog, generate_adder
 from .synthesize_abc import FastMode
 from .synthesize_abc_stages import run_mapping
@@ -32,6 +32,9 @@ class _EngineOptions:
     abc_fast: FastMode = None
     abc_script_path: str | None = None
     abc_timeout_s: float | None = None
+    memory_nordff: bool = False
+    #: Issue #11667: the staged genlib every trial maps through, or `None`.
+    genlib_path: str | None = None
 
     @property
     def target_period_ns(self) -> float | None:
@@ -58,7 +61,9 @@ def _probe_add_widths(
     regexed out of the RTL: a ``+`` in the source can be constant-folded
     away, widened by context, or shared, and only the elaborated netlist
     knows the width Yosys will actually build -- which is the width the
-    ``techmap`` rule has to match on.
+    ``techmap`` rule has to match on. The sources are read ``-nowb`` as the
+    production script reads them (issue #10949), so an adder inside a
+    ``(* whitebox *)`` module is elaborated and seen.
     """
     from .synthesize import SynthesizeError, _run_yosys
 
@@ -71,7 +76,7 @@ def _probe_add_widths(
 
     script_path = os.path.join(output_dir, f"probe_{hdl_toplevel}.ys")
     json_path = os.path.join(output_dir, f"probe_{hdl_toplevel}.json")
-    lines = [read_verilog_line(path, defines, parameters) for path in resolved_sources]
+    lines = synthesize_source_lines(resolved_sources, defines, parameters)
     lines += chparam_lines(parameters or {}, hdl_toplevel)
     lines += [
         f"hierarchy -check -top {hdl_toplevel}",
@@ -340,6 +345,7 @@ def _measure_candidate(
         abc_timeout_s=engine_options.abc_timeout_s,
         abc_fast=engine_options.abc_fast,
         abc_script_path=engine_options.abc_script_path,
+        memory_nordff=engine_options.memory_nordff,
         script_path=script_path,
         sources=resolved_sources,
         hdl_toplevel=hdl_toplevel,
@@ -356,6 +362,7 @@ def _measure_candidate(
         parameters=parameters,
         defines=defines,
         stats_capture=capture,
+        genlib_path=engine_options.genlib_path,
     )
 
     try:

@@ -338,7 +338,11 @@
 # NEITHER form (a typo, or a pin for a file upstream has since retired) is a
 # silent no-op no longer: every run ends with a `pin had no effect: '<entry>'`
 # warning for each dead entry, naming the closest walked path when one shares
-# its basename.
+# its basename. An entry naming a file that is present in the repo and that
+# the Loom source does not ship is NOT dead (#17777): the walk only visits
+# shipped files, so that pin is never matched by design. It is the documented
+# way to declare a repo-owned file (defaults/docs/repo-owned-files.md) and is
+# reported as such instead.
 #
 # RETIRED PAYLOAD FILES (#5981): the walk above only ever visits files that
 # CURRENTLY exist under defaults/, so a file retired upstream (deleted from
@@ -1451,21 +1455,95 @@ is_ignored() {
     return 1
 }
 
+# ---------- repo-owned pins (#17777) ----------
+#
+# The walk only visits files the Loom source ships, so a pin on a repo-owned
+# file upstream never ships can never be hit: "not hit" alone does not make a
+# pin dead. Such a pin is the documented way to declare a file the repo's
+# (defaults/docs/repo-owned-files.md), so report_dead_pins() below tells it
+# apart from a typo by asking whether the path it names is present in the
+# repo AND absent from the source.
+
+# pin_installed_path <pin line>
+#   The repo-relative path a `.loom/resync-ignore` entry names on disk: the
+#   inverse of the two spellings is_ignored() accepts (#6515). A repo-relative
+#   entry names its path as written; a report label resolves through its
+#   surface's install location, the same map resync_pin.rs keeps. Prints
+#   nothing for an entry no call site compares against (a bare top-level name
+#   such as package.json is checked whenever its file exists, so an unmatched
+#   pin there means the file is absent).
+pin_installed_path() {
+    local line="${1#./}"
+    case "$line" in
+        hooks/*|scripts/*|roles/*|docs/*|runtimes/*|bin/*) printf '.loom/%s' "$line" ;;
+        commands/loom/*|agents/*)                          printf '.claude/%s' "$line" ;;
+        agents-skills/*)                                   printf '.agents/skills/%s' "${line#agents-skills/}" ;;
+        .loom/*|.claude/*|.github/*|.agents/*)             printf '%s' "$line" ;;
+    esac
+    return 0
+}
+
+# installed_path_is_shipped <repo-relative installed path>
+#   True when the Loom source ships a file at that installed path: the copy
+#   walk's own inventory for a walked surface (#17592), the shipped skill set
+#   for .agents/skills/, and the defaults/ counterpart for a single-file
+#   surface (two install under a different name than they ship under). An
+#   unloaded skill inventory (no source skills/, or a linked destination)
+#   counts as shipped, so an unchecked pin keeps its warning.
+installed_path_is_shipped() {
+    local p="$1"
+    if loom_source_installed_origin "$p"; then
+        loom_source_ships "$p"
+        return
+    fi
+    case "$p" in
+        .agents/skills/?*)  [[ -z "$AGENT_SKILL_SOURCE_MODE" ]] || agent_skill_is_shipped "${p#.agents/skills/}" ;;
+        .loom/README.md)    [[ -e "$DEFAULTS_DIR/.loom-README.md" ]] ;;
+        .loom/pricing.json) [[ -e "$DEFAULTS_DIR/pricing.json" ]] ;;
+        *)                  [[ -e "$DEFAULTS_DIR/$p" ]] ;;
+    esac
+}
+
+# pin_file_present <repo-relative installed path>
+#   True when the path exists in the destination tree. Under --output the
+#   destination is a staging worktree checked out from a commit, so an
+#   untracked repo-owned file is only in the invoking or primary checkout
+#   (the same reference roots migrate_repo_owned_to_project() consults).
+pin_file_present() {
+    local p="$1"
+    [[ -e "$WRITE_ROOT/$p" || -L "$WRITE_ROOT/$p" ]] && return 0
+    [[ "$WRITE_ROOT" != "$REPO_ROOT" ]] || return 1
+    [[ -e "$REPO_ROOT/$p" || -L "$REPO_ROOT/$p" ]] && return 0
+    [[ -n "$WORKTREE_TOP" && "$WORKTREE_TOP" != "$REPO_ROOT" && "$WORKTREE_TOP" != "$WRITE_ROOT" ]] || return 1
+    [[ -e "$WORKTREE_TOP/$p" || -L "$WORKTREE_TOP/$p" ]]
+}
+
 # #6515: warn loudly, once per run, for every `.loom/resync-ignore` entry
 # that matched nothing this run — either a typo or a pin for a file upstream
 # has since retired. Either way the pin is doing nothing, and previously that
 # was silent forever: the pin *looks* installed and does nothing. Must run
 # AFTER the full walk (every is_ignored call site has already populated
 # SEEN_RELS/PIN_HIT by then).
+#
+# #17777: a pin naming a present file the source does not ship is skipped
+# first, with a note in its own terms — it was never walked, so it cannot
+# have been matched, and warning would invite deleting a pin that is doing
+# its documented job.
 report_dead_pins() {
     [[ -f "$IGNORE_FILE" ]] || return 0
-    local line base rel closest=""
+    local line base rel closest="" installed
     while IFS= read -r line || [[ -n "$line" ]]; do
         line="${line%%#*}"
         line="${line#"${line%%[![:space:]]*}"}"
         line="${line%"${line##*[![:space:]]}"}"
         [[ -z "$line" ]] && continue
         _pin_was_hit "$line" && continue
+
+        installed="$(pin_installed_path "$line")"
+        if [[ -n "$installed" ]] && ! installed_path_is_shipped "$installed" && pin_file_present "$installed"; then
+            note "${BLUE}[resync] pin protects a repo-owned file: '${line}' (present here, not shipped by the Loom source, so never walked)${NC}"
+            continue
+        fi
 
         # "did you mean" hint: the walked "$rel" (if any) sharing this pin's
         # basename — cheap and good enough to catch the common cases (a
@@ -2519,6 +2597,16 @@ agent_skill_is_shipped() {
     return 1
 }
 
+# Does the Git index still name this path? Its own entry, or one for an ancestor
+# (a tracked symlink where a directory of pages was). Empty for release trees.
+agent_skill_is_tracked() {
+    local needle="$1" path
+    for path in ${TRACKED_AGENT_SKILL_PATHS[@]+"${TRACKED_AGENT_SKILL_PATHS[@]}"}; do
+        [[ "$needle" == "$path" || "$needle" == "$path"/* ]] && return 0
+    done
+    return 1
+}
+
 agent_skill_source_contains() {
     local src_dir="$1" name="$2" path
     if [[ "$AGENT_SKILL_SOURCE_MODE" == find ]]; then
@@ -2562,6 +2650,49 @@ resync_agent_skills() {
 # must stay.
 RETIRED_AGENT_SKILL_PATHS=()
 
+# retire_agent_skill_file <installed file> <path relative to the skills dir>
+#                          <reason>
+#   The one removal retire_agent_skills() makes, shared by a retired SKILL.md
+#   and a retired file beside it: the caller has already proven the three
+#   ownership facts (under `loom-*/`, no shipped counterpart, marker in the
+#   installed file). Here the .loom/resync-ignore pin is honored, then the file
+#   is removed -- or, under --dry-run, only reported. Either way its path is
+#   recorded for the manifest prune (#15475, #15478) and, on a real removal, for
+#   the dirt classifier (#15519). Returns 0 when the file is gone or its removal
+#   is planned, 1 when it was pinned or could not be removed.
+retire_agent_skill_file() {
+    local dst="$1" rel="$2" why="$3"
+    local report="agents-skills/$rel" gone=".agents/skills/$rel"
+    if is_ignored "$report" "${dst#"$WRITE_ROOT/"}"; then
+        note "  ${YELLOW}skipped${NC}   $report ${YELLOW}(pinned in .loom/resync-ignore)${NC}"
+        N_SKIPPED=$((N_SKIPPED + 1))
+        return 1
+    fi
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        printf '%b\n' "  ${BOLD}would remove${NC} $report ${YELLOW}($why)${NC}"
+        # #15478: record the planned removal so the manifest prune preview
+        # names this entry exactly as the apply does. Both arrays are
+        # needed: the first passes the .agents/skills/* ownership gate,
+        # the second relaxes the on-disk check.
+        RETIRED_AGENT_SKILL_PATHS+=("$gone")
+        PLANNED_REMOVAL_PATHS+=("$gone")
+        N_REMOVED=$((N_REMOVED + 1))
+        return 0
+    fi
+    if rm -f "$dst" 2>/dev/null; then
+        # #15475: the manifest prune drops this entry on the strength of THIS
+        # removal alone -- the marker that proved ownership went with the file.
+        RETIRED_AGENT_SKILL_PATHS+=("$gone")
+        RESYNC_REMOVED_PATHS+=("$gone")
+        printf '%b\n' "  ${GREEN}removed${NC}   $report ${YELLOW}($why)${NC}"
+        N_REMOVED=$((N_REMOVED + 1))
+        return 0
+    fi
+    err "failed to remove retired skill $report"
+    record_failure "$report"
+    return 1
+}
+
 # retire_agent_skills: delete-side counterpart of resync_agent_skills() (#12507),
 # matching native stage_skills() (loom-daemon/src/init/payload/surfaces.rs).
 # The walk above only visits skills defaults/ ships today, so an installed
@@ -2569,14 +2700,24 @@ RETIRED_AGENT_SKILL_PATHS=()
 # forever. The retired set is derived (installed minus shipped), not listed in
 # .loom-retired.list, because ownership has to be proven by the marker.
 #
-# Removes only a regular-file (non-symlink) SKILL.md that carries
-# $AGENT_SKILL_MARKER, in a `loom-*` dir with no source counterpart and no
-# .loom/resync-ignore pin; then `rmdir`s the dir if now empty (never rm -r).
-# Does nothing unless the shipped set includes at least one marker-carrying
-# loom-*/SKILL.md. For Git sources only the tracked set establishes absence,
-# including when a current skill is missing from a sparse working tree.
-# Every path it removes is recorded in RETIRED_AGENT_SKILL_PATHS (#15475) so
-# the manifest prune can drop its entry in the same run.
+# Two removals, one rule -- a generated file Loom no longer ships:
+#
+#   * a regular-file (non-symlink) SKILL.md that carries $AGENT_SKILL_MARKER,
+#     in a `loom-*` dir with no source counterpart (#12507); the dir is then
+#     `rmdir`ed if now empty (never rm -r);
+#   * any OTHER regular file under a `loom-*` dir that carries the marker and
+#     has no shipped or tracked counterpart at the same relative path (#17871)
+#     -- a `references/` page whose source sub-document left the command tree while
+#     the skill itself still ships. A skill dir that still ships is not skipped
+#     here: only its shipped files are. Emptied directories below the skill dir
+#     go with the file.
+#
+# Either way a .loom/resync-ignore pin keeps the file. Nothing happens unless
+# the shipped set includes at least one marker-carrying loom-*/SKILL.md. For
+# Git sources only the tracked set establishes absence, including when a
+# current skill or page is missing from a sparse working tree. Every path removed is
+# recorded in RETIRED_AGENT_SKILL_PATHS (#15475) so the manifest prune can drop
+# its entry in the same run.
 retire_agent_skills() {
     local src_dir="$1" dst_dir="$2"
     [[ -d "$src_dir" && -d "$dst_dir" ]] || return 0
@@ -2596,44 +2737,43 @@ retire_agent_skills() {
     done
     [[ "$valid" -eq 1 ]] || return 0
 
-    local d name dst
+    local d name dst f p
     for d in "$dst_dir"/loom-*/; do
         d="${d%/}"
         [[ -d "$d" && ! -L "$d" ]] || continue
         name="${d##*/}"
+        # A skill whose SKILL.md path holds something other than a regular
+        # file (a directory sits there) is the workspace's, as sync_one treats
+        # it: nothing under it is retired.
+        [[ -e "$d/SKILL.md" && ! -f "$d/SKILL.md" ]] && continue
+
+        # #17871: a file beside the SKILL.md. `find` does not follow symlinks,
+        # so neither a linked file nor a file under a linked directory is ever
+        # a candidate. Before the SKILL.md pass, so a retired skill's last
+        # reference goes before the `rmdir` of its dir.
+        while IFS= read -r -d '' f; do
+            rel="${f#"$dst_dir/"}"
+            agent_skill_is_shipped "$rel" && continue
+            # Tracked but not on disk (sparse checkout) is not absent.
+            agent_skill_is_tracked "$rel" && continue
+            grep -qF "$AGENT_SKILL_MARKER" "$f" 2>/dev/null || continue
+            retire_agent_skill_file "$f" "$rel" "retired generated skill file, #17871" || continue
+            # Up to, never including, the skill dir: a skill that still ships
+            # keeps its directory.
+            [[ "$DRY_RUN" -eq 1 ]] && continue
+            p="$(dirname "$f")"
+            while [[ "$p" != "$d" ]]; do
+                rmdir "$p" 2>/dev/null || break
+                p="$(dirname "$p")"
+            done
+        done < <(find "$d" -type f ! -name SKILL.md -print0 2>/dev/null | sort -z)
+
         agent_skill_source_contains "$src_dir" "$name" && continue
         dst="$d/SKILL.md"
         [[ -f "$dst" && ! -L "$dst" ]] || continue
         grep -qF "$AGENT_SKILL_MARKER" "$dst" 2>/dev/null || continue
-        rel="agents-skills/$name/SKILL.md"
-        if is_ignored "$rel" "${dst#"$WRITE_ROOT/"}"; then
-            note "  ${YELLOW}skipped${NC}   $rel ${YELLOW}(pinned in .loom/resync-ignore)${NC}"
-            N_SKIPPED=$((N_SKIPPED + 1))
-            continue
-        fi
-        if [[ "$DRY_RUN" -eq 1 ]]; then
-            printf '%b\n' "  ${BOLD}would remove${NC} $rel ${YELLOW}(retired generated skill, #12507)${NC}"
-            # #15478: record the planned removal so the manifest prune preview
-            # names this entry exactly as the apply does. Both arrays are
-            # needed: the first passes the .agents/skills/* ownership gate,
-            # the second relaxes the on-disk check.
-            RETIRED_AGENT_SKILL_PATHS+=(".agents/skills/$name/SKILL.md")
-            PLANNED_REMOVAL_PATHS+=(".agents/skills/$name/SKILL.md")
-            N_REMOVED=$((N_REMOVED + 1))
-            continue
-        fi
-        if rm -f "$dst" 2>/dev/null; then
-            # #15475: the manifest prune drops this entry on the strength of
-            # THIS removal alone -- the marker that proved ownership went with
-            # the file.
-            RETIRED_AGENT_SKILL_PATHS+=(".agents/skills/$name/SKILL.md")
-            RESYNC_REMOVED_PATHS+=(".agents/skills/$name/SKILL.md")
-            printf '%b\n' "  ${GREEN}removed${NC}   $rel ${YELLOW}(retired generated skill, #12507)${NC}"
-            N_REMOVED=$((N_REMOVED + 1))
-            rmdir "$d" 2>/dev/null || true
-        else
-            err "failed to remove retired skill $rel"
-            record_failure "$rel"
+        if retire_agent_skill_file "$dst" "$name/SKILL.md" "retired generated skill, #12507"; then
+            [[ "$DRY_RUN" -eq 1 ]] || rmdir "$d" 2>/dev/null || true
         fi
     done
 }

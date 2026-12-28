@@ -377,6 +377,9 @@ def test_timing_repair_parasitic_basis(
         "placement_density",
         "route_congestion_iterations",
         "route_allow_congestion",
+        "route_detailed_iterations",
+        "route_disable_via_gen",
+        "antenna_repair_ratio_margin",
         "signal_layers",
     }
 

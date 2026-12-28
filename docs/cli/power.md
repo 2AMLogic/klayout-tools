@@ -11,7 +11,7 @@ activity-weighted current mode) of the power/IR-drop + EM signoff epic
 [#712](https://github.com/2AMLogic/klayout-tools/issues/712).
 
 ```
-klt power <file> <spec> [--top <cell>] [--deck <name> [--resistance-corner nominal|high|low]] [--format text|json]
+klt power <file> <spec> [--top <cell>] [--deck <name> [--resistance-corner nominal|high|low]] [--max-ir-iterations N] [--progress | --no-progress] [--format text|json]
 ```
 
 - `<file>` — path to a routed GDSII (`.gds`) or OASIS (`.oas`) layout, e.g.
@@ -35,6 +35,21 @@ klt power <file> <spec> [--top <cell>] [--deck <name> [--resistance-corner nomin
   deck's published interconnect-resistance corners defaults a via. Not
   `klt stackup --corner` (a tech-LEF min/nom/max corner). Requires `--deck`
   (an error otherwise, never silently ignored).
+- `--max-ir-iterations` — a positive integer capping the IR solve's
+  conjugate-gradient iterations per component (issue
+  [#11561](https://github.com/2AMLogic/klayout-tools/issues/11561)). An
+  island that runs out is reported `unsolved_reason: "not_converged"` with
+  `null` voltages and currents, named in `warnings`, and the rest of the
+  report is still emitted — the run ends instead of grinding on until it
+  is killed. Overrides the spec's `max_ir_iterations`; without either, the
+  solver's own cap (`max(500, 10 * unknowns)`) applies, which does not
+  bound run time in practice.
+- `--progress` / `--no-progress` — a solve running longer than 5 s writes
+  one line per 10 s to **stderr** naming the net and island, the iteration
+  count and the current relative residual, then a closing line
+  (`finished ...` or `stopped unconverged ...`); stdout stays the pure
+  response and a sub-second solve prints nothing. On by default (issue
+  #11561).
 - `--format` — `text` (default, a human-readable summary) or `json`.
 
 The command is headless (`klayout.db` batch API only, no GUI) and safe to
@@ -278,6 +293,15 @@ The spec file is a JSON object:
   a boolean, or is below 1 exits `1`. Larger caps cost memory and solve
   time; the report echoes the effective value as top-level
   `max_decomposition_cells`.
+- `max_ir_iterations` (optional positive integer) — the IR solve's
+  iteration cap per component (issue #11561), the spec-file form of
+  `--max-ir-iterations`: an island that runs out is reported
+  `unsolved_reason: "not_converged"` instead of solving until the caller
+  kills it. `--max-ir-iterations` overrides it. A value that is not an
+  integer, is a boolean, or is below 1 exits `1`. An
+  iteration cap is deliberate where a wall-time one would not be: whether an
+  island solves then depends on the network alone, never on how fast the
+  host is.
 - `current_model` (optional object) — what each instance draws:
   - `supply_net` / `ground_net` (strings, optional) — per-model defaults for
     the instances below; each must be one of `power_nets`.
@@ -585,11 +609,41 @@ question this declaration deliberately does not answer.
 
 The solve is a plain DC operating point on the extracted network: modified
 nodal analysis with the pad nodes held at their fixed voltages (a Dirichlet
-boundary), solved per island with Jacobi-preconditioned conjugate gradients.
-The linear algebra lives in `klayout_tools/ir_solver.py`, deliberately
+boundary), solved per island with preconditioned conjugate gradients. The
+linear algebra lives in `klayout_tools/ir_solver.py`, deliberately
 **geometry-free** — its input is node ids, resistor edges, pad voltages and
 current injections — so it can be validated against networks whose answers
 are known analytically, with no layout involved.
+
+**How a large network is made to converge** (issue #11561). Pure Python
+matvec costs about a quarter second per iteration on a 400k-node network,
+so the solve is built to need few iterations rather than cheap ones. Two
+steps, both exact (they change how the answer is reached, never the
+answer):
+
+- **Series and leaf reduction first.** The decomposition models every mesh
+  cell as a centre node joined to a port on each side, so a long straight
+  arm is a chain of two-neighbour nodes and an unused port is a leaf. Such
+  a node is eliminated by its Schur complement before the iteration — two
+  edges in series become one resistor, a leaf disappears, a node's current
+  injection is folded into its neighbours — which adds no fill-in, and its
+  voltage is recovered afterwards as one weighted average of its
+  neighbours'. A tree-shaped or single-loop island therefore solves with no
+  iteration at all; a two-dimensional mesh keeps only its junctions.
+- **SSOR on what remains.** Symmetric successive over-relaxation
+  (`klayout_tools/_ir_solver_ssor.py`) costs about two matrix products per
+  application and, on a grid-like network, cuts the iteration count 5 to 7
+  times below Jacobi's: where Jacobi needed ~1,500 iterations for a 65k-node
+  single-pad grid, this needs ~230, and the count grows far slower than the
+  grid side does. The relaxation factor is a fixed function of the unknown
+  count, so the solve stays deterministic.
+
+On a 632 x 632 single-pad grid (399,424 nodes, a load at every node) the
+solve converges to `1e-6` in about 5 minutes single-threaded; the
+Jacobi-preconditioned iteration it replaces was on course for well over
+half an hour. `tests/test_ir_solver_scale.py` guards the iteration count on
+a smaller grid, so a regression that brings the growth back fails in CI
+without any timing dependence.
 
 - **Sign convention.** An instance *draws* its `current_a` off `supply_net`
   (a negative injection there) and *returns* the same current to
@@ -627,7 +681,21 @@ are known analytically, with no layout involved.
 - **Convergence is reported, never hidden.** Every island carries its
   `iterations` and achieved relative `residual`; an island whose residual
   is worse than `1e-6` is reported `unsolved_reason: "not_converged"`
-  rather than returning numbers nobody should trust.
+  rather than returning numbers nobody should trust. `iterations` counts
+  the reduced system's iterations; `residual` is recomputed on the full
+  network from the voltages actually reported.
+- **A slow solve shows itself and can be bounded** (issue #11561). Once a
+  solve has run 5 s, `klt power` writes its iteration count and relative
+  residual to stderr every 10 s (`--no-progress` silences it), so a long
+  solve can be told from a hung one. `--max-ir-iterations N` / the spec's
+  `max_ir_iterations` caps the iteration per component: an island that runs
+  out is reported `unsolved_reason: "not_converged"` — `null` voltages and
+  currents, a `warnings` entry naming the island with the iterations and
+  residual it stopped at — and the rest of the report is emitted as usual.
+  Its edges count as skipped in `coverage`, so the overall `status` is never
+  `pass` (`pass_partial` when other islands solved, `not_checked` when none
+  did). The cap is in iterations rather than seconds on purpose: the same
+  network then solves or fails the same way on every host.
 - **`resistance_ohm: 0` edges are ideal shorts**, merged into one supernode
   rather than divided by. Such a branch's own current is not recoverable
   from node voltages, so its `current_a` is `null`. Two pads shorted to

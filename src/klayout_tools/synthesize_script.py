@@ -7,7 +7,8 @@ repo-relative form, #1870's ``$PDK_ROOT`` token form), the commit/run
 sibling headers, and the line rendering shared by both forms -- and, since
 issue #10226 (``synthesize.py``'s file-size ratchet), the sibling writer
 itself (:func:`_publish_script`/:func:`_write_script_text`), every helper of
-which lives here.
+which lives here. The ``abc -constr`` file writer (:func:`_write_constr`)
+followed under the same ratchet (issue #11130).
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ import functools
 import os
 
 from . import env_provenance, env_provenance_repo, synthesize_abc
-from ._verilog_params import chparam_lines, read_verilog_line
+from ._verilog_params import chparam_lines, synthesize_source_lines
 from .synthesize_abc_stages import SynthesizeError
 from .synthesize_abc_timing import AbcStatsCapture
 
@@ -160,6 +161,24 @@ def _write_script_text(script_path: str, text: str) -> None:
         ) from exc
 
 
+def _write_constr(constr_path: str, driving_cell: str, load_ff: float) -> None:
+    """Write the two-line ABC constraint file ``abc -constr`` consumes --
+    ``set_driving_cell <cell>`` / ``set_load <femtofarads>``, the exact
+    shape ``help abc`` documents and ORFS's own
+    ``flow/scripts/synth_preamble.tcl`` generates.
+
+    Kept in ``.klt/synthesize/`` alongside the ``.ys`` script and the mapped
+    netlist, as a debuggable artifact, never deleted.
+    """
+    try:
+        with open(constr_path, "w", encoding="utf-8") as handle:
+            handle.write(f"set_driving_cell {driving_cell}\nset_load {load_ff:g}\n")
+    except OSError as exc:
+        raise SynthesizeError(
+            f"could not write ABC constraint file '{constr_path}': {exc}"
+        ) from exc
+
+
 def _publish_script(
     script_path: str,
     lines: list[str],
@@ -267,11 +286,17 @@ def _abc_pass_command(
     delay_target_ps: int | None,
     dont_use_globs: tuple[str, ...],
     repo_root: str | None,
+    genlib_text: str | None = None,
 ) -> str:
     """The ``abc`` line :func:`_write_script_lines` embeds: the liberty
     mapping command (with the issue #7010 statistics-dump flag when the
     capture is staged), plus the ``-constr``/``-D``/``-dont_use`` arguments
-    and -- when constrained -- the ``tee`` that captures ABC's own log."""
+    and -- when constrained -- the ``tee`` that captures ABC's own log.
+
+    ``genlib_text`` (issue #11667) selects the genlib path instead, whose
+    command carries the library and nothing else."""
+    if genlib_text is not None:
+        return synthesize_abc.genlib_command(genlib_text, abc_fast)
     script_text = (
         _script_path_text(abc_script_path, repo_root=repo_root)
         if abc_script_path
@@ -325,12 +350,27 @@ def _write_script_lines(
     abc_fast: synthesize_abc.FastMode,
     pdk_root: str | None,
     repo_root: str | None,
+    genlib_path: str | None = None,
 ) -> tuple[list[str], list[str]]:
     """One full ``(frontend, tail)`` line set for :func:`_write_script`, in
     the path form ``repo_root`` selects (issue #1844's repo-relative commit
     form, or the absolute run form issue #7010's capture executes from the
     run directory). Extracted from the docstring-heavy :func:`_write_script`
-    to keep that function inside the repo's complexity ratchet."""
+    to keep that function inside the repo's complexity ratchet.
+
+    Issue #10908: the frontend runs ``proc`` after ``hierarchy`` and ends
+    with one ``setattr`` that copies a register wire's ``keep`` attribute
+    onto the flop ``proc`` created for it. ``proc`` gives that cell a
+    ``src`` attribute only, and ``opt_merge`` -- inside ``synth``, before
+    ``dfflibmap`` -- folds same-``D`` flops unless the *cell* carries
+    ``keep``. In the selection, ``w:* a:keep %i`` is the ``keep`` wires
+    alone (never a kept cell or module), ``%ci1:+[Q]`` adds the ``Q``-ported
+    cells wired to them and stops one step out (``Q`` is the output port of
+    every internal flop, latch and set/reset cell, so no cell-type list is
+    needed), and ``c:* %i`` drops the wires. It runs before any ``synth``
+    pass in every script this frontend feeds, including the staged
+    ``synth -noabc`` one. A design with no ``keep`` wire selects nothing
+    and maps as before."""
     path = functools.partial(_script_path_text, repo_root=repo_root)
     constr_text = None if constr_path is None else path(constr_path)
     abc_log_text = None if abc_log_path is None else path(abc_log_path)
@@ -344,18 +384,19 @@ def _write_script_lines(
         delay_target_ps=delay_target_ps,
         dont_use_globs=dont_use_globs,
         repo_root=repo_root,
+        # Issue #11667: the genlib is a run artifact beside the script, so
+        # it takes the same path form as every other one (repo-relative in
+        # the commit form, absolute in the runnable sibling).
+        genlib_text=None if genlib_path is None else path(genlib_path),
     )
 
     # Issue #4205: load the request's own cell library as cell definitions
     # first, so RTL may instantiate a library cell by name with no stub.
     # `read_verilog` of a legacy stub for the same cell still works.
     frontend = [f"read_liberty -lib {liberty_text}"]
-    frontend += [
-        read_verilog_line(
-            path(source), defines, parameters, (include_dirs or {}).get(source, ())
-        )
-        for source in sources
-    ]
+    frontend += synthesize_source_lines(
+        sources, defines, parameters, include_dirs, spell=path
+    )
     # Issue #2635: every declared hard macro's blackbox declaration, before
     # `hierarchy` -- see :func:`_write_script`'s own docstring for why the
     # position and the `-lib` flag are both load-bearing.
@@ -377,6 +418,9 @@ def _write_script_lines(
         frontend += ["proc", "opt_expr", "opt_clean"]
         frontend += [f"read_verilog {path(source)}" for source in adder_sources]
         frontend.append(f"techmap -map {path(adder_techmap_path)}")
+    else:
+        frontend.append("proc")
+    frontend.append("setattr -set keep 1 w:* a:keep %i %ci1:+[Q] c:* %i")
 
     tail: list[str] = []
     if latch_techmap_path is not None:

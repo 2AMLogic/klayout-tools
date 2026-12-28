@@ -32,7 +32,11 @@ from pathlib import Path
 import pytest
 
 from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
-from helpers.sta_register_nets import without_register_net_lookup
+from helpers.sta_register_nets import (
+    without_group_report,
+    without_post_capture_spef_evidence,
+    without_register_net_lookup,
+)
 from helpers.subprocess_fakes import fake_completed, patch_openroad_run
 from klayout_tools import post_route_sta
 from klayout_tools._openroad_engine import container_runtime_hint
@@ -1092,7 +1096,7 @@ def test_parse_floating_drivers_absent_block_is_none():
     assert post_route_sta._parse_floating_drivers(stdout) == ["clkload1/Z"]
 
 
-def _annotation_from(stdout_tail):
+def _annotation_from(stdout_tail, *, full_lists=False):
     completed = post_route_sta.OpenRoadResult(
         returncode=0,
         stdout="\n".join(
@@ -1101,19 +1105,16 @@ def _annotation_from(stdout_tail):
                 "1 1",
                 "1 1",
                 post_route_sta._SPEF_NET_CHECK_END,
-                post_route_sta._DELAY_PRE_BEGIN,
-                _UNANNOTATED_PATH,
-                post_route_sta._DELAY_PRE_END,
-                post_route_sta._DELAY_POST_BEGIN,
-                _ANNOTATED_PATH,
-                post_route_sta._DELAY_POST_END,
+                _delay_blocks(_UNANNOTATED_PATH, _ANNOTATED_PATH),
                 stdout_tail,
             ]
         ),
         stderr="",
         engine_log=None,
     )
-    return post_route_sta._spef_annotation_block(completed, ["n"])
+    return post_route_sta._spef_annotation_block(
+        completed, ["n"], full_lists=full_lists
+    )
 
 
 def test_floating_no_net_drivers_do_not_gate_annotation_complete():
@@ -1178,7 +1179,7 @@ def test_floating_match_ignores_escape_backslashes():
 def test_gating_driver_detail_names_pin_and_net_status():
     stdout = _with_driver_nets(
         _listed_stdout(["clkload1/Z", "u2/X", "u7/Y"], [], ["clkload1/Z"]),
-        [("u2/X", 1, "dangling_n")],
+        [("u2/X", 1, "dangling_n"), ("u7/Y", 2, "loaded_n")],
     )
     block = _annotation_from(stdout)
 
@@ -4389,8 +4390,8 @@ def test_clock_capture_fixture_matches_module_tcl():
         input_delay_ns=0.0,
         propagated_clock=True,
     )
-    # The capture predates the register-net, constraint and electrical queries.
-    fresh = without_register_net_lookup(fresh)
+    # Predates the group report and the register-net/constraint/electrical queries.
+    fresh = without_register_net_lookup(without_group_report(fresh))
     completeness = post_route_sta._constraint_completeness_lines()
     assert fresh[-len(completeness) :] == completeness
     electrical = post_route_sta._electrical_check_lines()
@@ -4401,18 +4402,12 @@ def test_clock_capture_fixture_matches_module_tcl():
     pin_idx = pinned.index(post_route_sta._UNIT_PIN_LINE)
     assert pinned[pin_idx + 1].startswith("create_clock")
     current = pinned[:pin_idx] + pinned[pin_idx + 1 :]
-    # ...and the #7417 sink-count query, spliced in right after the
-    # latency block the captured sessions end their evidence with.
     sink_at = current.index(sink_block[0])
     assert current[sink_at : sink_at + len(sink_block)] == sink_block
     current = current[:sink_at] + current[sink_at + len(sink_block) :]
-    # The historical capture includes every linked net. Its buffered design
-    # has no driver-only nets, so the #6970 predicate leaves its counts intact.
-    at = stored.index("    incr klt_design_total")
-    assert (
-        current
-        == stored[:at] + list(post_route_sta.SPEF_SKIP_DRIVER_ONLY) + stored[at:]
-    )
+    # The driver identity, connectivity and correlation probes postdate this capture.
+    expected = without_post_capture_spef_evidence(stored)
+    assert without_post_capture_spef_evidence(current) == expected
 
 
 def test_unit_pin_precedes_clock_and_metrics_issue_4089():
@@ -5949,7 +5944,7 @@ def test_run_sta_without_completeness_block_is_unknown_not_zero(tmp_path, monkey
 
     completeness = report["constraint_completeness"]
     assert completeness["status"] == "unknown"
-    for key in ("unconstrained_endpoints", "unclocked_registers"):
+    for key in completeness.keys() - {"status", "sample_limit"}:
         check = completeness[key]
         assert check["status"] == "unavailable"
         assert check["count"] is None
@@ -6073,8 +6068,8 @@ def test_cli_text_prints_constraint_completeness(tmp_path, monkeypatch, capsys):
 
     out = capsys.readouterr().out
     assert (
-        "constraint_completeness: incomplete "
-        "(unconstrained_endpoints=50, unclocked_registers=25)"
+        "constraint_completeness: incomplete (unconstrained_endpoints=50, "
+        "unclocked_registers=25, unconstrained_inputs=0)"
     ) in out
     assert "unclocked_registers (sample): u00/CLK, u01/CLK" in out
     assert "... (25 total)" in out
@@ -6088,8 +6083,8 @@ def test_cli_text_prints_unavailable_not_zero(tmp_path, monkeypatch, capsys):
 
     out = capsys.readouterr().out
     assert (
-        "constraint_completeness: unknown "
-        "(unconstrained_endpoints=unavailable, unclocked_registers=unavailable)"
+        "constraint_completeness: unknown (unconstrained_endpoints=unavailable, "
+        "unclocked_registers=unavailable, unconstrained_inputs=unavailable)"
     ) in out
 
 
@@ -6594,36 +6589,6 @@ def test_sta_script_lines_sdf_without_spef_is_a_programming_error():
             clock_period_ns=2.5,
             sdf_path="/out/top.sdf",
         )
-
-
-@pytest.mark.parametrize("sdf_value", [False, None])
-def test_run_sdf_false_or_omitted_keeps_script_byte_identical(
-    tmp_path, monkeypatch, sdf_value
-):
-    (tmp_path / "top.spef").write_text("*D_NET clk 0.01\n*END\n", encoding="utf-8")
-    request_path = _setup_success_env(tmp_path, monkeypatch, spef="top.spef")
-    _stub_openroad_success(monkeypatch, spef_check=(1, 1, 1, 1))
-    baseline = run_sta(request_path)
-    script = tmp_path / ".klt" / "sta" / "sta_top.tcl"
-    baseline_tcl = script.read_bytes()
-
-    request = json.loads(Path(request_path).read_text(encoding="utf-8"))
-    request["sdf"] = sdf_value
-    Path(request_path).write_text(json.dumps(request), encoding="utf-8")
-    report = run_sta(request_path)
-
-    assert script.read_bytes() == baseline_tcl
-    # `engine_log.invocation_id` is unique per run by design; every other
-    # field must match the request without `sdf` exactly.
-    assert (
-        report["engine_log"]["script_sha256"]
-        == (baseline["engine_log"]["script_sha256"])
-    )
-    report.pop("engine_log")
-    baseline.pop("engine_log")
-    assert report == baseline
-    assert report["sdf"] is None
-    assert not list((tmp_path / ".klt" / "sta").glob("*.sdf"))
 
 
 def test_run_sdf_single_corner_reports_path_scope_and_hash(tmp_path, monkeypatch):
@@ -7187,6 +7152,7 @@ def test_live_engine_spef_name_map_annotation(tmp_path):
     assert annotation["design_nets_annotated"] > 0
     assert annotation["design_nets_annotated"] == annotation["design_nets_total"]
     assert annotation["design_nets_missing_sample"] == []
+    assert 0 < annotation["design_nets_annotated"] <= annotation["nets_annotated"]
 
 
 @_LIVE_ONLY
@@ -7554,8 +7520,8 @@ def _clocks_constraints(**overrides) -> dict:
 
 
 def test_validate_clocks_primary_is_first_entry():
-    port, period, _, _ = post_route_sta._validate_constraints(_clocks_constraints())
-    assert (port, period) == ("clk_a", 2.0)
+    port, period, duty, *_ = post_route_sta._validate_constraints(_clocks_constraints())
+    assert (port, period, duty) == ("clk_a", 2.0, None)
     extras = post_route_sta._validate_clock_extras(_clocks_constraints())
     assert extras == {"clocks": [{"port": "clk_b", "period_ns": 5.0}], "groups": []}
 

@@ -16,9 +16,7 @@ from . import (
     fill_cmd,
     keepout_check_cmd,
     lef_abstract_cmd,
-    mom_cmd,
     route_cmd,
-    techmap_cmd,
     wave_cmd,
     yield_csv_cmd,
 )
@@ -35,6 +33,7 @@ from .parser_economy import add_economy_parser
 from .parser_functional_verification import add_functional_verification_parser
 from .parser_netlist import add_netlist_parser
 from .parsers.array_check import add_array_check_parser
+from .parsers.chip import add_chip_parser
 from .parsers.components import add_components_parser
 from .parsers.cut import add_cut_parser
 from .parsers.deck import add_deck_parser
@@ -66,6 +65,7 @@ from .parsers.layout_inspect import (
 )
 from .parsers.liberty import add_liberty_parser
 from .parsers.mcp import add_mcp_parser
+from .parsers.mom import add_mom_parser
 from .parsers.pdk import add_pdk_parser
 from .parsers.pex import add_pex_parser
 from .parsers.physical_checks import (
@@ -73,21 +73,23 @@ from .parsers.physical_checks import (
     add_interface_check_parser,
     add_power_intent_parser,
     add_reset_coverage_parser,
-    add_ring_check_parser,
     add_seam_check_parser,
     add_socket_check_parser,
     add_tap_distance_parser,
 )
+from .parsers.polygons import add_polygons_parser
 from .parsers.rescale import add_rescale_parser
+from .parsers.ring_check import add_ring_check_parser
 from .parsers.signoff import add_signoff_parser
 from .parsers.sim import add_sim_parser
-from .parsers.sim_shards import add_sim_merge_parser, add_sim_plan_parser
+from .parsers.sim_shards import add_sim_report_parsers
 from .parsers.sizing_opt import (
     add_design_centering_parser,
     add_report_parser,
     add_size_parser,
     add_trajectory_parser,
 )
+from .parsers.techmap import add_techmap_parser
 from .parsers.verification import (
     add_clip_parser,
     add_equiv_parser,
@@ -203,6 +205,7 @@ def create_parser() -> argparse.ArgumentParser:
     cell_hash_cmd.add_parser(subparsers, _add_format_arg)
     add_clip_parser(subparsers, _add_format_arg)
     add_inspect_parser(subparsers, _add_format_arg)
+    add_polygons_parser(subparsers, _add_format_arg)
     add_components_parser(subparsers, _add_format_arg)
     add_cut_parser(subparsers, _add_format_arg)
     add_rescale_parser(subparsers, _add_format_arg)
@@ -233,6 +236,7 @@ def create_parser() -> argparse.ArgumentParser:
     fill_cmd.add_parser(subparsers, _add_format_arg)
     add_array_check_parser(subparsers, _add_format_arg)
     add_tap_distance_parser(subparsers, _add_format_arg)
+    add_chip_parser(subparsers, _no_subcommand_handler, _add_pdk_args, _add_format_arg)
 
     add_layout_metrics_parser(
         subparsers, _add_format_arg, _drc_deck_names_str, _deck_names_str
@@ -270,7 +274,7 @@ def create_parser() -> argparse.ArgumentParser:
 
     _add_arith_gen_parser(subparsers)
 
-    _add_techmap_parser(subparsers)
+    add_techmap_parser(subparsers, _add_format_arg)
 
     add_equiv_parser(subparsers, _add_format_arg)
 
@@ -302,8 +306,7 @@ def create_parser() -> argparse.ArgumentParser:
 
     add_sim_parser(subparsers, _add_pdk_args, _add_format_arg)
 
-    add_sim_merge_parser(subparsers, _add_format_arg)
-    add_sim_plan_parser(subparsers, _add_format_arg)
+    add_sim_report_parsers(subparsers, _add_format_arg)
 
     add_pex_parser(
         subparsers,
@@ -322,7 +325,7 @@ def create_parser() -> argparse.ArgumentParser:
 
     add_kb_parser(subparsers, _no_subcommand_handler, _add_format_arg)
 
-    _add_mom_parser(subparsers)
+    add_mom_parser(subparsers, _add_format_arg)
 
     add_em_parser(subparsers, _add_format_arg)
 
@@ -424,63 +427,6 @@ def _add_eval_parser(subparsers: argparse._SubParsersAction) -> None:
     eval_parser.set_defaults(func=eval_cmd.run)
 
 
-def _add_mom_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register the ``mom`` verb for Method-of-Moments capacitance extraction.
-
-    Discretises conductor surfaces from a layout per a stackup spec and
-    solves for the Maxwell capacitance matrix (issue #718, Phase 0/1 of the
-    Method-of-Moments epic #701). Numerics run in the klt_mom_native Rust
-    extension. See docs/cli/mom.md.
-    """
-    mom_parser = subparsers.add_parser(
-        "mom",
-        help="quasi-static capacitance extraction (Method of Moments)",
-        description=(
-            "Discretise conductor surfaces from a GDSII/OASIS layout per a "
-            "stackup spec, fill the potential-coefficient matrix, and solve "
-            "for the Maxwell capacitance matrix -- issue #718, Phase 0/1 of "
-            "the Method-of-Moments epic #701. Numerics run in the "
-            "klt_mom_native Rust extension (native/mom/); see "
-            "docs/cli/mom.md for the spec-file schema, the JSON contract, "
-            "and how to build the extension."
-        ),
-    )
-    mom_parser.add_argument("file", help="path to a GDSII or OASIS layout file")
-    mom_parser.add_argument(
-        "spec",
-        help=(
-            "path to a JSON spec file: a non-empty 'stackup' array mapping "
-            "GDS layer/datatype pairs to conductor names + z-extents, plus "
-            "'background_permittivity' and optional 'panel_size_um' -- see "
-            "docs/cli/mom.md's 'Spec file' section"
-        ),
-    )
-    mom_parser.add_argument(
-        "--top",
-        default=None,
-        help=(
-            "top cell to discretise when the stream has more than one "
-            "(required in that case -- klt mom operates on exactly one "
-            "top cell, unlike klt layers' default of summing across all)"
-        ),
-    )
-    mom_parser.add_argument(
-        "--touchstone",
-        default=None,
-        metavar="PATH",
-        help=(
-            "write a standard 2-port Touchstone (.s2p) file to PATH from the "
-            "report's full_wave_sweep S-parameters (issue #1518) -- requires "
-            "'ports' (exactly two entries) in the spec file; errors clearly if "
-            "the report has no S-parameters or the two ports' "
-            "reference_impedance_ohm differ. See docs/cli/mom.md's Touchstone "
-            "export section"
-        ),
-    )
-    _add_format_arg(mom_parser)
-    mom_parser.set_defaults(func=mom_cmd.run)
-
-
 def _add_arith_gen_parser(subparsers: argparse._SubParsersAction) -> None:
     """Register the ``arith-gen`` verb for generating parallel-prefix adders.
 
@@ -566,63 +512,6 @@ def _add_arith_gen_parser(subparsers: argparse._SubParsersAction) -> None:
     arith_gen_parser.set_defaults(func=arith_gen_cmd.run)
 
 
-def _add_techmap_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register the ``techmap`` verb for Liberty-driven technology mapping.
-
-    Map a generic gate netlist onto a resolved standard-cell Liberty via the
-    native `klt-techmap` binary. See docs/cli/techmap.md for full details.
-    """
-    techmap_parser = subparsers.add_parser(
-        "techmap",
-        help="Liberty-driven technology mapping of a generic netlist (native Rust)",
-        description=(
-            "Map a `klt.synth.generic-netlist/1` (a small, technology-"
-            "independent 10-primitive gate netlist -- see "
-            "docs/design/synth-techmap-stage-contract.md section 2) onto a "
-            "resolved standard-cell Liberty via `native/techmap`'s own "
-            "Liberty-driven cell selection (issue #874), reporting instance "
-            "count, area, and cell-type breakdown -- Phase 2 of Epic #704. "
-            "Invokes the standalone `klt-techmap` binary as a subprocess "
-            "(built via `cargo build --release` inside native/techmap/); "
-            "never re-implements the mapping algorithm in Python. Takes a "
-            "request-document path (like `klt lvs`/`klt sim`/`klt "
-            "synthesize`), not positional netlist file args. "
-            "`--verify-equivalence` optionally gates the mapped netlist "
-            "through `klt equiv` against the pre-mapping generic netlist "
-            "before returning -- a hard failure on a non-equivalent "
-            "verdict, never a silent warning (#704 Phase 2c, issue #875)."
-        ),
-    )
-    techmap_parser.add_argument(
-        "request", help="path to a klt.synth.techmap.request/1 JSON file"
-    )
-    techmap_parser.add_argument(
-        "--verify-equivalence",
-        dest="verify_equivalence",
-        action="store_true",
-        help=(
-            "gate the mapped netlist through `klt equiv` against the "
-            "pre-mapping generic netlist before returning -- a non-"
-            "equivalent or inconclusive verdict is a hard failure (exit "
-            "1), never a silent warning. Combinational designs only (klt "
-            "equiv's own Phase 0 scope, #707); off by default."
-        ),
-    )
-    techmap_parser.add_argument(
-        "--equiv-timeout-s",
-        dest="equiv_timeout_s",
-        type=float,
-        default=None,
-        help=(
-            "overall wall-clock timeout in seconds for the `--verify-"
-            "equivalence` proof (default: klt equiv's own 60s default); "
-            "has no effect unless `--verify-equivalence` is given."
-        ),
-    )
-    _add_format_arg(techmap_parser)
-    techmap_parser.set_defaults(func=techmap_cmd.run)
-
-
 def _add_flow_verify_args(
     parser: argparse.ArgumentParser,
     *,
@@ -631,13 +520,13 @@ def _add_flow_verify_args(
     engine: str,
     docs: str,
     rerun_extra: str = "",
+    check_extra: str = "",
 ) -> None:
-    """Register the shared ``--check``/``--rerun`` committed-evidence
-    verification flags on a *flow* verb (issue #2224).
+    """Register the shared ``--check``/``--rerun`` flags of a flow verb (#2224).
 
-    Deliberately **not** the input-exclusive group ``klt drc``/``klt lvs``/
-    ``klt extract``/``klt erc`` use: their reports echo their own inputs; a flow
-    verb's report does not, so ``request`` stays required for the re-run inputs.
+    Not the input-exclusive group ``klt drc``/``klt lvs``/``klt extract``/``klt
+    erc`` use: a flow verb's report echoes no inputs, so ``request`` supplies
+    them. ``rerun_extra``/``check_extra`` extend either flag's help (#5863, #10946).
     """
     parser.add_argument(
         "--check",
@@ -651,7 +540,7 @@ def _add_flow_verify_args(
             "compare against REPORT's recorded provenance.input.content_hash"
             f"/provenance.deck.content_hash -- no {engine} run. Combine with "
             "--rerun for full mode. Exits 0 if still consistent, 3 if "
-            f"drifted -- see {docs}, '--check'"
+            f"drifted{check_extra} -- see {docs}, '--check'"
         ),
     )
     parser.add_argument(

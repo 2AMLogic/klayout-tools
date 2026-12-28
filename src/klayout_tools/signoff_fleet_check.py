@@ -8,8 +8,9 @@ report still reproduces from its manifest (:func:`check_tier_report`,
 exclusions the comparison applies (:data:`VOLATILE_REPORT_PATHS`,
 :data:`DOC_PROSE_REPORT_PATHS`, :data:`RUN_IDENTITY_REPORT_PATHS`), the
 install-relative ``deck_drift`` disclosure it drops likewise
-(:data:`DECK_DRIFT_REPORT_PATHS`, issue #9550), and
-the committed-report loading and diffing both checks share
+(:data:`DECK_DRIFT_REPORT_PATHS`, issue #9550), a file-backed citation's
+derived ``exit_status`` (issue #11672), and the committed-report loading and
+diffing both checks share
 (:func:`_load_committed_signoff_report`, :func:`_check_signoff_report`).
 
 ``signoff_fleet.py`` re-exports the public checks, exclusion paths and
@@ -29,6 +30,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from . import signoff_check_members as check_members
 from ._report_verify import (
     LIST_ITEM,
     build_rerun_result,
@@ -37,7 +39,9 @@ from ._report_verify import (
     strip_path_patterns,
 )
 from .signoff_base import SignoffError
+from .signoff_exit_status import without_file_backed_exit_status
 from .signoff_generator_batch import GeneratorExecution
+from .signoff_pex_inputs import drop_unrecorded_pex_layout_verified
 from .signoff_reference_drift import REFERENCE_DRIFT_REPORT_PATHS
 from .signoff_sta_geometry import drop_unrecorded_sta_timing_failed
 from .signoff_unmet_reasons import DERIVED_REPORT_PATHS
@@ -323,11 +327,17 @@ def _check_signoff_report(
         | DECK_DRIFT_REPORT_PATHS
         | REFERENCE_DRIFT_REPORT_PATHS
     )
-    committed_graded = strip_path_patterns(committed, ignored)
-    # Issue #10448: a listing the committed report predates is not drift.
-    fresh_graded = drop_unrecorded_sta_timing_failed(
-        committed_graded, strip_path_patterns(fresh, ignored)
+    # Issue #11672: a file-backed citation's `exit_status` is derived from
+    # its `check_status`, never observed, so a record's pre-#11672 inferred
+    # `0` is not drift. The embedded `fresh` report is left whole.
+    committed_graded = strip_path_patterns(
+        without_file_backed_exit_status(committed), ignored
     )
+    fresh_graded = strip_path_patterns(without_file_backed_exit_status(fresh), ignored)
+    # Issues #10448 and #11577: a listing or citation field the committed
+    # report predates is not drift.
+    fresh_graded = drop_unrecorded_pex_layout_verified(committed_graded, fresh_graded)
+    fresh_graded = drop_unrecorded_sta_timing_failed(committed_graded, fresh_graded)
     result = build_rerun_result(
         report_path=report_path,
         committed=committed,
@@ -382,7 +392,10 @@ def check_tier_report(
     issue #9550 -- already a comparison against the running install, so it
     is read off the embedded ``fresh`` report, never graded here) and the
     ``lvs`` ``reference_drift`` disclosure (issue #9684; a moved reference
-    still shows as the item's own ``status``/``reason``).
+    still shows as the item's own ``status``/``reason``). A file-backed
+    citation's ``exit_status`` is dropped from both sides likewise (issue
+    #11672): it is derived from ``kind`` and ``check_status``, which stay
+    compared, and a record committed before #11672 carries the old ``0``.
     ``status: "match"`` when nothing else moved; ``"drifted"``, naming every
     field that did, otherwise -- a changed item ``status``/``reason``, a moved
     citation ``content_hash``, a different ``t1_met_count``.
@@ -400,6 +413,9 @@ def check_tier_report(
     :data:`VOLATILE_REPORT_PATHS`), and again on any upstream rewording of
     the bundled checklist (see :data:`DOC_PROSE_REPORT_PATHS`).
 
+    A drifted item a bound file is behind also names that file, in
+    ``drift_files[]`` (issue #11186, :mod:`.signoff_check_members`).
+
     Raises :class:`SignoffError` for a missing/unparseable committed report,
     or one that is not a tier report at all -- never a traceback.
     """
@@ -408,13 +424,16 @@ def check_tier_report(
     committed = _load_committed_signoff_report(
         report_path, "items", "--manifest --check"
     )
-    fresh = build_tier_report(
-        manifest,
-        tiers_doc=tiers_doc,
-        repo_root=repo_root,
-        generator_exec=generator_exec,
-    )
-    return _check_signoff_report(report_path, committed, fresh)
+    with check_members.recording(repo_root) as findings:
+        fresh = build_tier_report(
+            manifest,
+            tiers_doc=tiers_doc,
+            repo_root=repo_root,
+            generator_exec=generator_exec,
+        )
+    result = _check_signoff_report(report_path, committed, fresh)
+    check_members.annotate(result, findings)  # issue #11186: drift_files
+    return result
 
 
 def check_fleet_report(

@@ -21,15 +21,27 @@ from typing import Any
 from . import env_provenance_repo
 from ._layout import load_layout, resolve_top_cell
 from ._provenance import INPUT_ROLE_LAYOUT, INPUT_ROLE_SOURCE, build_provenance
+from .lef_abstract_antenna import annotate_read_back, pin_antenna
 from .lef_abstract_no_layout import (
     resolve_dbu_um,
     resolve_tech_context,
     tech_lef_reference,
 )
-from .lef_abstract_pins import group_pins_by_name, unroutable_pins
+from .lef_abstract_obs_access import report_written_obs_coverage
+from .lef_abstract_pins import (
+    _lef_tokens,
+    check_power_pins,
+    group_pins_by_name,
+    report_pins,
+    unroutable_pins,
+    warn_oversize_pin_shapes,
+)
 from .lef_abstract_resource import resolve_obs_regions, routing_resource
 from .lef_abstract_write import (
+    _decompose_pin_polygon,
+    _polygon_points_um,
     _polygon_to_um_shape,
+    _rect_tuple,
     _write_lef,
     dedupe_emission,
 )
@@ -83,11 +95,19 @@ def run_lef_abstract(
     pdk_variant: str | None = None,
     pdk_root: str | None = None,
     obs_mode: str = "detailed",
+    antenna: bool = False,
 ) -> dict[str, Any]:
     """Write a LEF abstract to ``output_path`` and return a report dictionary.
 
     Use the layout at ``layout_path`` and the socket descriptor at ``socket_path``.
     For a descriptor-only black box, pass ``layout_path=None`` and omit ``top``.
+
+    ``antenna=True`` (the CLI's ``--antenna``, issue #11330) additionally
+    traces each ``PIN``'s net through the layout and writes its
+    ``ANTENNAGATEAREA`` / ``ANTENNADIFFAREA`` / ``ANTENNAPARTIALMETALAREA``
+    statements; every pin's ``antenna`` report block then carries the areas
+    written, or the reason none were computed. Off, no ``ANTENNA*``
+    statement is written. See docs/cli/lef-abstract.md, "Antenna areas".
 
     The structural self-check reads the written LEF back from disk. Check
     ``report["self_check"]["status"] == "pass"`` before using the file. On
@@ -98,7 +118,9 @@ def run_lef_abstract(
     Raises ``LefAbstractError`` if the layout or socket descriptor cannot be
     read, the descriptor or an option such as ``obs_mode`` is invalid, the
     top cell is missing or ambiguous, the PDK or tech LEF cannot be
-    resolved, or the output file cannot be written or read back.
+    resolved, the output file cannot be written or read back, or -- with
+    ``antenna`` -- the connectivity extraction behind the antenna areas
+    fails.
     """
     # Issue #5714: ``layout_path=None`` is the layout-free (``--no-layout``)
     # mode -- a black-box abstract emitted from the socket descriptor alone.
@@ -137,7 +159,7 @@ def run_lef_abstract(
     height_um = outline["y1"] - outline["y0"]
 
     warnings: list[str] = []
-    pins_report, pin_boxes_by_layer = _resolve_pins(
+    pins_report, pin_boxes_by_layer, pin_polygons_by_layer = _resolve_pins(
         layout=layout,
         top_cell=top_cell,
         pins=descriptor["pins"],
@@ -148,6 +170,25 @@ def run_lef_abstract(
         dbu_um=dbu_um,
         warnings=warnings,
     )
+    # Issue #11330: every resolved pin gets its `antenna` block -- the areas
+    # `--antenna` traced (written by `_write_lef` off the same entry) or the
+    # reason none were computed.
+    antenna_blocks = pin_antenna(
+        layout=layout,
+        top_cell=top_cell,
+        pins_report=pins_report,
+        gds_to_lef=gds_to_lef,
+        routing_layers=routing_layers,
+        cut_layers={
+            layer["name"] for layer in tech_header["layers"] if layer["type"] == "CUT"
+        },
+        pdk_variant=pdk_info["variant"],
+        requested=antenna,
+        error=LefAbstractError,
+        warnings=warnings,
+    )
+    for pin in pins_report:
+        pin["antenna"] = antenna_blocks[pin["name"]]
 
     obs_regions = resolve_obs_regions(
         layout=layout,
@@ -155,11 +196,15 @@ def run_lef_abstract(
         gds_to_lef=gds_to_lef,
         routing_layers=routing_layers,
         pin_boxes_by_layer=pin_boxes_by_layer,
+        pin_polygons_by_layer=pin_polygons_by_layer,
         origin_x_dbu=origin_x_dbu,
         origin_y_dbu=origin_y_dbu,
         width_dbu=round(width_um / dbu_um),
         height_dbu=round(height_um / dbu_um),
         obs_mode=obs_mode,
+        routing_stack=tuple(routing_layers),  # declaration order: bottom to top
+        dbu_um=dbu_um,
+        warnings=warnings,
     )
     obs_report = [
         (name, [_polygon_to_um_shape(poly, dbu_um) for poly in region.each_merged()])
@@ -169,6 +214,14 @@ def run_lef_abstract(
     # layer, so the report's counts are the counts of what is written.
     pins_report, obs_report, duplicate_shapes_dropped = dedupe_emission(
         pins_report, obs_report
+    )
+    report_written_obs_coverage(
+        pins_report=pins_report,
+        obs_report=obs_report,
+        routing_stack=tuple(routing_layers),
+        size_um=(width_um, height_um),
+        obs_mode=obs_mode,
+        warnings=warnings,
     )
 
     try:
@@ -198,6 +251,7 @@ def run_lef_abstract(
     )
     # Issue #2839: the supply-pin verdict, also graded on the bytes on disk.
     power_pins = check_power_pins(pins_report, lef_text)
+    annotate_read_back(pins_report, lef_text, warnings)
 
     provenance = build_provenance(
         deck_name=cell_library,
@@ -222,21 +276,7 @@ def run_lef_abstract(
         "frame_shift_um": {"x": round(frame_um[0], 6), "y": round(frame_um[1], 6)},
         "cell_library": cell_library,
         "tech_lef": tech_lef_reference(tech_lef, pdk_info),
-        "pins": [
-            {
-                "name": pin["name"],
-                "direction": pin["direction"],
-                "use": pin["use"],
-                "layer": pin["lef_layer"],
-                # Issue #2839: the descriptor's declared GDS (layer,
-                # datatype), so a consumer can match this PIN against the
-                # same pin's `klt socket-check` port facts.
-                "gds_layer": pin["gds_layer"],
-                "geometry_source": pin["geometry_source"],
-                "rects_um": pin["rects_um"],
-            }
-            for pin in pins_report
-        ],
+        "pins": report_pins(pins_report),
         "pin_count": len(pins_report),
         "unroutable_pins": unroutable_pins(pins_report),
         "obs_mode": obs_mode,
@@ -309,20 +349,18 @@ def _invert_gds_to_lef(
 # --------------------------------------------------------------------------- #
 
 
-def _match_drawn_boxes(
+def _match_drawn_shapes(
     layout: Any,
     top_cell: Any,
     search_layers: list[tuple[int, int]],
     point: Any,
-) -> list[tuple[int, int, int, int]]:
-    """Return the placed bboxes of every polygon on ``search_layers`` that
-    contains ``point``.
-
-    Issue #4283: tests the polygon itself (edges inclusive), not its bbox --
-    a notched/holed polygon whose bbox merely covers the pin must not become
-    the pin's PORT.
+) -> list[Any]:
+    """Return every placed polygon on ``search_layers`` that contains
+    ``point``. The polygon itself is tested (edges inclusive), not its bbox
+    (issue #4283), and returned as drawn, so the PORT and the OBS subtraction
+    use the drawn metal (issue #10897).
     """
-    boxes: list[tuple[int, int, int, int]] = []
+    shapes: list[Any] = []
     for search_layer in search_layers:
         layer_index = layout.find_layer(*search_layer)
         if layer_index is None:
@@ -332,11 +370,10 @@ def _match_drawn_boxes(
             polygon = iterator.shape().polygon
             if polygon is not None:
                 placed = polygon.transformed(iterator.trans())
-                bbox = placed.bbox()
-                if bbox.contains(point) and placed.inside(point):
-                    boxes.append((bbox.left, bbox.bottom, bbox.right, bbox.top))
+                if placed.bbox().contains(point) and placed.inside(point):
+                    shapes.append(placed)
             iterator.next()
-    return boxes
+    return shapes
 
 
 def _resolve_pins(
@@ -350,18 +387,25 @@ def _resolve_pins(
     origin_y_dbu: int,
     dbu_um: float,
     warnings: list[str],
-) -> tuple[list[dict[str, Any]], dict[str, list[tuple[int, int, int, int]]]]:
+) -> tuple[
+    list[dict[str, Any]],
+    dict[str, list[tuple[int, int, int, int]]],
+    dict[str, list[Any]],
+]:
     """Resolve each descriptor pin's LEF layer, direction/use, and port
-    geometry. Returns ``(pins_report, pin_boxes_by_lef_layer_dbu)`` -- the
-    second value (macro-local dbu boxes, keyed by LEF layer name) is reused
-    by :func:`~klayout_tools.lef_abstract_resource.resolve_obs_regions` to
-    subtract declared pin geometry back out of the obstruction region.
+    geometry. Returns ``(pins_report, pin_boxes, pin_polygons)``; the last
+    two (macro-local dbu PORT rectangles and non-rectangular outlines, by LEF
+    layer) are what
+    :func:`~klayout_tools.lef_abstract_resource.resolve_obs_regions`
+    subtracts back out of the obstruction region.
     """
     import klayout.db as kdb
 
     pins_report: list[dict[str, Any]] = []
     pin_boxes_by_layer: dict[str, list[tuple[int, int, int, int]]] = {}
+    pin_polygons_by_layer: dict[str, list[Any]] = {}
     lef_layer_to_gds = _invert_gds_to_lef(gds_to_lef)
+    to_local = kdb.Trans(kdb.Vector(-origin_x_dbu, -origin_y_dbu))
 
     for pin in pins:
         layer_tuple = pin["layer"]
@@ -385,6 +429,7 @@ def _resolve_pins(
                     "geometry_source": "none",
                     "rects_um": [],
                     "rects_dbu": [],
+                    "polygons_um": [],
                 }
             )
             continue
@@ -405,16 +450,26 @@ def _resolve_pins(
         y_dbu = round(pin["y"] / dbu_um)
         point = kdb.Point(x_dbu, y_dbu)
 
-        drawn_boxes = (
-            _match_drawn_boxes(layout, top_cell, search_layers, point)
+        drawn_shapes = (
+            _match_drawn_shapes(layout, top_cell, search_layers, point)
             if layout is not None
             else []
         )
+        boxes_dbu: list[tuple[int, int, int, int]] = []
+        polygons_dbu: list[Any] = []
 
-        if drawn_boxes:
+        if drawn_shapes:
             geometry_source = "drawn"
-            boxes_dbu = drawn_boxes
-            _warn_oversize_pin_rects(pin, drawn_boxes, dbu_um, warnings)
+            warn_oversize_pin_shapes(
+                pin,
+                [_rect_tuple(shape.bbox()) for shape in drawn_shapes],
+                dbu_um,
+                warnings,
+            )
+            for shape in drawn_shapes:
+                rects, polygons = _decompose_pin_polygon(shape)
+                boxes_dbu.extend(rects)
+                polygons_dbu.extend(polygons)
         else:
             geometry_source = "synthesized"
             boxes_dbu = [
@@ -450,7 +505,9 @@ def _resolve_pins(
             )
             for x0, y0, x1, y1 in boxes_dbu
         ]
+        local_polygons = [polygon.transformed(to_local) for polygon in polygons_dbu]
         pin_boxes_by_layer.setdefault(lef_layer, []).extend(local_boxes)
+        pin_polygons_by_layer.setdefault(lef_layer, []).extend(local_polygons)
 
         direction, use = _pin_classification(pin)
         pins_report.append(
@@ -465,11 +522,20 @@ def _resolve_pins(
                     [round(v * dbu_um, 6) for v in box] for box in local_boxes
                 ],
                 "rects_dbu": local_boxes,
+                "polygons_um": [
+                    _polygon_points_um(polygon, dbu_um) for polygon in local_polygons
+                ],
+                # Issue #11330: the declared point and the PORT geometry
+                # (absolute dbu), where `--antenna` probes the pin's net on
+                # `lef_layer` and which it leaves out of the metal area.
+                "point_dbu": (x_dbu, y_dbu),
+                "port_dbu": boxes_dbu,
+                "port_polygons_dbu": polygons_dbu,
             }
         )
 
     pins_report.sort(key=lambda p: p["name"])
-    return pins_report, pin_boxes_by_layer
+    return pins_report, pin_boxes_by_layer, pin_polygons_by_layer
 
 
 def _sibling_lef_layer(
@@ -491,33 +557,6 @@ def _sibling_lef_layer(
         return None
     candidates.sort(key=lambda item: (item[0] != 20, item[0]))
     return candidates[0][1]
-
-
-def _warn_oversize_pin_rects(
-    pin: dict[str, Any],
-    boxes_dbu: list[tuple[int, int, int, int]],
-    dbu_um: float,
-    warnings: list[str],
-) -> None:
-    """Warn (never drop) when a matched drawn rect exceeds the pin's
-    declared ``width_um``/``height_um`` (issue #4283)."""
-    width_um = pin.get("width_um")
-    height_um = pin.get("height_um")
-    if width_um is None and height_um is None:
-        return
-    tol_um = dbu_um
-    for x0, y0, x1, y1 in boxes_dbu:
-        w_um = (x1 - x0) * dbu_um
-        h_um = (y1 - y0) * dbu_um
-        if (width_um is not None and w_um > width_um + tol_um) or (
-            height_um is not None and h_um > height_um + tol_um
-        ):
-            warnings.append(
-                f"pin '{pin['name']}': PORT rectangle "
-                f"({round(x0 * dbu_um, 6)}, {round(y0 * dbu_um, 6)}, "
-                f"{round(x1 * dbu_um, 6)}, {round(y1 * dbu_um, 6)}) um is larger "
-                f"than the declared {width_um} x {height_um} um pin size"
-            )
 
 
 def _pin_classification(pin: dict[str, Any]) -> tuple[str, str]:
@@ -594,23 +633,6 @@ def _read_back_lef(output_path: str) -> str:
 #: Keywords that open or close a block in the emitter's subset. Only
 #: recognised in statement-initial position.
 _LEF_BLOCK_KEYWORDS = frozenset({"MACRO", "PIN", "PORT", "OBS", "END"})
-
-
-def _lef_tokens(text: str) -> list[tuple[str, int, bool]]:
-    """Tokenise LEF text into ``(token, line_number, first_on_line)``
-    triples, dropping ``#`` comments and splitting a trailing ``;`` off any
-    token it is glued to."""
-    tokens: list[tuple[str, int, bool]] = []
-    for line_number, raw in enumerate(text.splitlines(), start=1):
-        first = True
-        for word in raw.split("#", 1)[0].split():
-            pieces = (
-                [word[:-1], ";"] if len(word) > 1 and word.endswith(";") else [word]
-            )
-            for piece in pieces:
-                tokens.append((piece, line_number, first))
-                first = False
-    return tokens
 
 
 def _finding(
@@ -1041,100 +1063,6 @@ def check_lef_structure(
         "findings": findings,
         "missing_macros": missing,
         "unexpected_macros": unexpected,
-    }
-
-
-def _read_back_pin_uses(text: str) -> dict[str, str]:
-    """``{pin_name: USE value}`` as actually written in LEF ``text`` (issue
-    #2839) -- the ``USE`` statement inside each ``PIN <name>`` ... ``END
-    <name>`` block. A pin with no ``USE`` statement is absent."""
-    uses: dict[str, str] = {}
-    tokens = _lef_tokens(text)
-    current: str | None = None
-    for index, (token, line, first) in enumerate(tokens):
-        following = tokens[index + 1] if index + 1 < len(tokens) else None
-        if token == "PIN" and first and following and following[1] == line:
-            current = following[0]
-        elif token == "END" and current is not None and following:
-            if following[1] == line and following[0] == current:
-                current = None
-        elif token == "USE" and first and current is not None and following:
-            uses.setdefault(current, following[0])
-    return uses
-
-
-def check_power_pins(pins: list[dict[str, Any]], lef_text: str) -> dict[str, Any]:
-    """The LEF abstract's supply-pin verdict (issue #2839, T1 item 11 port
-    accessibility -- provisional until 2AMLogic/product#134 ratifies the
-    amendment). ``pins`` are this command's own resolved pins (``use``,
-    ``geometry_source``, ``lef_layer``); ``lef_text`` is the file read back
-    from disk, whose ``USE`` statements are what is checked.
-
-    Returns::
-
-        {
-            "status": "pass" | "fail",
-            "findings": [{"code", "pin", "message"}, ...],
-            "pins": [{"name", "use", "use_read_back", "layer",
-                      "geometry_source"}, ...],   # supply pins only
-        }
-
-    Finding codes: ``no_power_pin``/``no_ground_pin`` (no pin is ``USE
-    POWER``/``USE GROUND``; ``pin`` is ``null``), ``use_not_written`` (the
-    file's own ``USE`` for a supply pin is absent or differs), and
-    ``port_not_drawn`` (a supply pin's ``PORT`` is a synthesized placeholder
-    or missing, not drawn layout geometry). ``status`` is ``"pass"`` iff
-    there are no findings.
-    """
-    read_back = _read_back_pin_uses(lef_text)
-    supply = [pin for pin in pins if pin["use"] in ("POWER", "GROUND")]
-    findings: list[dict[str, Any]] = []
-    uses = {pin["use"] for pin in supply}
-    for use, code in (("POWER", "no_power_pin"), ("GROUND", "no_ground_pin")):
-        if use not in uses:
-            findings.append(
-                {
-                    "code": code,
-                    "pin": None,
-                    "message": f"no PIN with USE {use} in the abstract",
-                }
-            )
-    for pin in supply:
-        if read_back.get(pin["name"]) != pin["use"]:
-            findings.append(
-                {
-                    "code": "use_not_written",
-                    "pin": pin["name"],
-                    "message": (
-                        f"PIN {pin['name']}: expected USE {pin['use']} in the "
-                        f"written file, found {read_back.get(pin['name'])!r}"
-                    ),
-                }
-            )
-        if pin["geometry_source"] != "drawn":
-            findings.append(
-                {
-                    "code": "port_not_drawn",
-                    "pin": pin["name"],
-                    "message": (
-                        f"PIN {pin['name']}: PORT geometry is "
-                        f"{pin['geometry_source']!r}, not drawn layout geometry"
-                    ),
-                }
-            )
-    return {
-        "status": "fail" if findings else "pass",
-        "findings": findings,
-        "pins": [
-            {
-                "name": pin["name"],
-                "use": pin["use"],
-                "use_read_back": read_back.get(pin["name"]),
-                "layer": pin["lef_layer"],
-                "geometry_source": pin["geometry_source"],
-            }
-            for pin in supply
-        ],
     }
 
 

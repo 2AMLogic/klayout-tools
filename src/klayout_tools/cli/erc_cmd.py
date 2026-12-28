@@ -60,6 +60,7 @@ from ..erc_pnr import supply_spec_from_pnr
 from ..erc_spec import DISCLOSURE_KIND_UNEXPRESSIBLE
 from ._request_file import RequestFileError, load_request_file
 from ._stdout_encoding import escaped
+from .erc_short_text import print_short_location, print_short_path
 from .output import (
     emit_error,
     emit_success,
@@ -270,6 +271,30 @@ def _print_declared_nets(report: dict) -> None:
             )
 
 
+def _print_same_net_groups(report: dict) -> None:
+    """Each ``nets[].same_net_as`` group's island count (issue #11204) -- the
+    JSON payload's ``same_net_groups``, rendered whether or not the group
+    produced a finding.
+
+    The per-name ``matched_islands`` lines above cannot show a group split
+    in two, so a group that is not one island carrying every member also
+    lists the members on each island. ``.get`` because this renderer is also
+    pointed at stored payloads produced before the field existed; skipped
+    entirely when the spec declares no ``same_net_as``, so text output is
+    byte-identical for every spec that does not use the key.
+    """
+    groups = report.get("same_net_groups") or []
+    if not groups:
+        return
+    print(f"same_net_groups: {len(groups)}")
+    for group in groups:
+        members = json.dumps(group["members"])
+        print(f"  {members}: island_count={group['island_count']}")
+        if group["islands"] != [group["members"]]:
+            for i, island in enumerate(group["islands"]):
+                print(f"    island {i + 1}: {json.dumps(island)}")
+
+
 def _print_skipped_coverage(report: dict) -> None:
     """Name each skipped ``erc_coverage`` entry and its reason (issue #3745).
 
@@ -434,6 +459,7 @@ def _print_text(report: dict) -> None:
         if undeclared:
             print(f"  undeclared classes: {', '.join(map(escaped, undeclared))}")
     _print_declared_nets(report)
+    _print_same_net_groups(report)
     _print_skipped_coverage(report)
     print(f"erc_findings: {report['erc_finding_count']}")
     for finding in report["erc_findings"]:
@@ -457,3 +483,8 @@ def _print_text(report: dict) -> None:
                 f"    island {i + 1}: {where}  layer={escaped(island['layer'])}  "
                 f"shapes={island['shape_count']}"
             )
+        # A metal `erc.supply_short` (issue #10716) has no islands to list:
+        # its two names share one. It says where that island is, which
+        # labels the short joins, and the conductor path between them.
+        print_short_location(finding)
+        print_short_path(finding)

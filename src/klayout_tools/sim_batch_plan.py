@@ -12,7 +12,7 @@ import io
 import math
 from typing import Any
 
-from . import _warn
+from . import _warn, sim_decks_pool_width, sim_errors
 from .remote_transport import CommandRunner
 from .sim_batch import (
     BatchConfig,
@@ -108,6 +108,7 @@ def plan_batch_job(
     hosts: int = 1,
     runner: CommandRunner | None = None,
     deck_list: bool = False,
+    recorded_shard_size: int | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Assess one job against the fleet's whole-job ceiling and plan its split
     (issues #2833, #3446): the single implementation the submit paths use and
@@ -118,16 +119,12 @@ def plan_batch_job(
     single-threaded, before any worker starts.
 
     ``hosts`` is the request's resolved ``remote.hosts`` (issue #8011). A
-    sharded request runs one job per shard, so the assessment sizes its bound
-    by the largest shard, ``ceil(unit_count / hosts)`` units, and warns or
-    refuses on *that* -- never on the whole request as one job, which the
-    submit path does not run. The returned job count is then at least
-    ``hosts``, and the assessment says so through its ``split`` /
-    ``effective_hosts`` annotation. When the split itself raises the job
-    count above ``hosts`` (a ``max_units_per_job`` cap, or
-    ``job_ceiling_check: "split"``), the assessment is sized by the largest
-    shard of *that* plan too (issue #9355), so the bound never describes a
-    job the split does not submit.
+    sharded request runs one job per shard, so the bound is sized by the
+    largest shard, ``ceil(unit_count / hosts)`` units, and warns or refuses
+    on *that*. The returned job count is at least ``hosts`` (``split`` /
+    ``effective_hosts``). If the split raises it (``max_units_per_job``, or
+    ``job_ceiling_check: "split"``), that plan's largest shard sizes the bound
+    (issue #9355). A retry sizes its map's jobs via ``recorded_shard_size``.
 
     ``request`` is the request ``config`` was resolved from. Every submit
     path passes it, and with ``options.mem_per_worker_mb`` set the
@@ -148,6 +145,7 @@ def plan_batch_job(
             per_unit_timeout_s=timeout_s,
             config=config,
             hosts=hosts,
+            shard_size=recorded_shard_size,
         )
         if (
             deck_list
@@ -177,7 +175,9 @@ def plan_batch_job(
         if instance_memory is not None:
             job_ceiling["instance_memory"] = instance_memory
             enforce_instance_memory(instance_memory, quiet=quiet)
-        assessment, effective_hosts = _apply_job_split(job_ceiling, config, hosts)
+        assessment, effective_hosts = _apply_job_split(
+            job_ceiling, config, hosts, recorded_shard_size=recorded_shard_size
+        )
         if effective_hosts > hosts and config.job_timeout_s is None:
             assessment = _reassess_raised_split(
                 assessment,
@@ -233,28 +233,25 @@ def plan_deck_job(
     quiet: bool = False,
     request: dict[str, Any] | None = None,
     advisory_units: list[dict[str, Any]] | None = None,
+    advisory_slices: list[list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
-    """Assess a deck list's **one** batch job against the fleet's whole-job
-    ceiling (issue #5337): :func:`plan_batch_job` with the job as a single
-    unit whose timeout is :func:`deck_serial_worst_s` of ``units`` -- the
-    list in worker form, as :func:`~klayout_tools.sim_decks.plan_deck_units`
-    produces it. The one definition the ``--batch-set`` preflight
-    (:func:`~klayout_tools.sim_decks_batch.preflight_deck_member`) and the submit path
-    (:func:`~klayout_tools.sim_decks_batch._prepare_decks_batch`, issue #8243)
-    share, so both refuse the same list; ``quiet`` only silences the stderr
-    notices, as the preflight needs. ``request`` is passed through for the
-    instance-memory assessment, as :func:`plan_batch_job` takes it.
+    """Assess one deck job for both preflight and submission.
 
-    First, a unit whose own ``timeout_s`` is above a stated
-    ``batch.job_timeout_s`` is announced (issue #8987,
-    :func:`deck_unit_over_bound_warning`) unless ``quiet``. Advisory under
-    every ``job_ceiling_check`` mode: it never refuses, and never reaches
-    the ``job_ceiling`` assessment. A dry run counts these units across the
-    whole list (``advisory_units``), even when the ceiling is per slice."""
+    Pass one unit at the decks' combined timeout to :func:`plan_batch_job`,
+    then describe the individual decks in the returned assessment.
+    A split dry run assesses one slice but checks all ``advisory_units`` for
+    deck timeouts above ``batch.job_timeout_s`` and each of ``advisory_slices``
+    for worker pool width. ``quiet`` silences notices while policy still applies.
+    """
+    from .sim_decks_batch import describe_deck_units
+
     if not quiet:
         warning = deck_unit_over_bound_warning(advisory_units or units, config)
         if warning is not None:
             _warn.warn(f"klt sim: warning: {warning}")
+        sim_decks_pool_width.announce_pool_width_warnings(
+            advisory_slices or [units], config, request
+        )
     job_ceiling, _hosts = plan_batch_job(
         config,
         unit_count=1,
@@ -263,7 +260,7 @@ def plan_deck_job(
         request=request,
         quiet=quiet,
     )
-    return job_ceiling
+    return describe_deck_units(job_ceiling, units, config)
 
 
 def plan_explicit_batch_fleet(
@@ -354,8 +351,8 @@ def print_dry_run_plan_line(report: dict[str, Any]) -> None:
     the planned job count, read from the report's ``job_ceiling``
     assessment. No-op when none was made (non-batch backend,
     command-list request, unresolvable batch configuration), and for a deck
-    list: its assessment sizes the whole job as one unit (issue #10488), so
-    the counts here would misstate the list."""
+    list: its assessment is one slice's, and deck slicing is not its
+    ``effective_hosts``, so these counts would misstate it (issue #10488)."""
     ceiling = report.get("job_ceiling")
     if not ceiling or report.get("mode") == "decks":
         return
@@ -401,6 +398,7 @@ def preflight_batch_request(
     )
 
     request = load_request(request_path)
+    sim_errors.refuse_non_finite_preflight(request)  # issue #10405
     for_launch = not dry_run and attach_job_id is None
     if "decks" in request:
         # The effective pool is assessed, as the submit path stages it:
@@ -418,7 +416,11 @@ def preflight_batch_request(
         )
         request = _with_max_units_override(request, overrides.get("max_units_per_job"))
         return preflight_deck_member(
-            request, request_path, for_launch=for_launch, plan_out=plan_out
+            request,
+            request_path,
+            for_launch=for_launch,
+            check_budget_ceiling=attach_job_id is None,
+            plan_out=plan_out,
         )
     if sim_commands.COMMANDS_FIELD in request:
         # A command list occupies one job, with no ceiling assessment (#5317).
@@ -454,6 +456,7 @@ def preflight_batch_request(
         timeout_s=resolved.timeout_s,
         check_runner=False,
         for_launch=for_launch,
+        check_budget_ceiling=attach_job_id is None,
     )
     job_ceiling, hosts = plan_batch_job(
         config,

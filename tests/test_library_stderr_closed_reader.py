@@ -28,6 +28,7 @@ import pytest
 
 from klayout_tools import artifact_verify, drc_checkpoint, drc_rule_progress
 from klayout_tools._broken_pipe import print_best_effort
+from klayout_tools._ir_solve_progress import SolveProgress
 from klayout_tools.extract_progress import StageTimer
 from test_artifact_verify import vendor as vendor
 from test_cli import (
@@ -117,6 +118,28 @@ def test_heartbeat_thread_keeps_the_exit_code_without_a_stderr_reader(
     assert deserted.stdout == connected.stdout == b""
     beats = connected.stderr.splitlines()
     assert beats and all(re.fullmatch(line, beat) for beat in beats)
+
+
+# Every iteration is due a line, so both writes of a long solve happen at once.
+_IR_SOLVE_PROGRESS = """
+    import sys
+    from klayout_tools import _ir_solve_progress
+
+    _ir_solve_progress.QUIET_SECONDS = 0.0
+    progress = _ir_solve_progress.SolveProgress("klt power", sys.stderr)
+    progress.step(1, 0.5)
+    progress.finish(2, 1e-9, True)
+    sys.exit(4)
+"""
+
+
+@posix_pipes
+def test_ir_solve_progress_keeps_the_exit_code_without_a_stderr_reader(tmp_path):
+    connected, deserted = _run_child(_IR_SOLVE_PROGRESS, tmp_path)
+
+    assert deserted.returncode == connected.returncode == 4
+    assert deserted.stdout == connected.stdout == b""
+    assert len(connected.stderr.splitlines()) == 2
 
 
 def _write_narrow_poly_layout(path: Path) -> Path:
@@ -242,6 +265,30 @@ def test_forwarded_native_stdout_keeps_the_exit_code_without_a_stderr_reader(
 
 
 @posix_pipes
+def test_discarding_output_keeps_the_exit_code_without_a_stderr_reader(tmp_path):
+    # A partial line is still buffered when the deck import's redirect starts.
+    # The flush then meets the closed pipe; the one made while descriptor 2 is
+    # the null device has to drain it, or the shutdown flush exits 120.
+    child = """
+        import os, sys
+        from klayout_tools._process_output import discard_process_output
+
+        sys.stderr.write("buffered before")
+        with discard_process_output():
+            print("discarded", file=sys.stderr)
+            os.write(2, b"discarded too")
+        sys.exit(4)
+    """
+
+    # `-E`: an inherited PYTHONUNBUFFERED would leave no partial line behind.
+    connected, deserted = _run_child(child, tmp_path, "-E")
+
+    assert deserted.returncode == connected.returncode == 4
+    assert deserted.stdout == connected.stdout == b""
+    assert connected.stderr == b"buffered before"
+
+
+@posix_pipes
 @pytest.mark.parametrize("fmt", ["json", "text"])
 def test_vendored_verifier_error_keeps_exit_1_without_a_stderr_reader(
     tmp_path, vendor, fmt
@@ -311,6 +358,8 @@ _BROKEN_STREAMS = {
 _BEST_EFFORT_LINES = {
     "drc-slow-rule": lambda: drc_rule_progress._report_slow_rule("poly.width.1", 6.0),
     "drc-checkpoint-note": lambda: drc_checkpoint._note("drc: checkpoint disabled"),
+    # `klt power` hands the solve's reporter `sys.stderr` (issue #11561).
+    "ir-solve-progress": lambda: SolveProgress("klt power", sys.stderr)._emit("1"),
     # The timer takes its default stream when it is built.
     "stage-timer": lambda: StageTimer(progress="heartbeat")._emit("devices started"),
     "artifact-verify-progress": lambda: artifact_verify.progress_to_stderr("1 of 2"),
@@ -322,9 +371,9 @@ _BEST_EFFORT_LINES = {
 def test_best_effort_line_raises_nothing_on_a_broken_stderr(
     tmp_path, monkeypatch, line, broken
 ):
-    # These four promised, before issue #10414, that a stderr nobody can
-    # write to never fails the run; silencing the stream on EPIPE must not
-    # narrow that to EPIPE.
+    # A stderr nobody can write to never fails the run (promised before issue
+    # #10414, and by every progress writer since); silencing the stream on
+    # EPIPE must not narrow that to EPIPE.
     monkeypatch.setattr(sys, "stderr", _BROKEN_STREAMS[broken](tmp_path))
 
     _BEST_EFFORT_LINES[line]()
