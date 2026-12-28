@@ -73,6 +73,7 @@ def stage_fingerprint(
     sim_backend: str,
     fsm_encoding_digest: str | None = None,
     elaboration_hash: str | None = None,
+    reset: dict[str, Any] | None = None,
     source_hashes: dict[str, Any] | None = None,
 ) -> str:
     """A SHA-256 fingerprint of everything that determines what a
@@ -109,6 +110,11 @@ def stage_fingerprint(
 
     The stage-1 proof version invalidates earlier recipes even when the
     request and Yosys version are identical.
+
+    ``reset`` (issue #11563), the request's ``request.reset``, is included
+    when given: stage 2 computes from it, and a record is for the whole
+    request, so one committed under another reset -- or none -- must not be
+    adopted. Absent, the payload is what it was before.
     """
     payload: dict[str, Any] = {
         "stage1_proof_version": _STAGE1_PROOF_VERSION,
@@ -131,6 +137,8 @@ def stage_fingerprint(
     # Invalidate both edited-map records and records predating snapshots.
     if fsm_encoding_digest is not None:
         payload["fsm_encoding_snapshot_sha256"] = fsm_encoding_digest
+    if reset is not None:
+        payload["reset"] = reset
     blob = json.dumps(payload, sort_keys=True).encode("utf-8")
     return hashlib.sha256(blob).hexdigest()
 

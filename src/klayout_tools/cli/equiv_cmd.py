@@ -143,6 +143,9 @@ def _print_text(report: dict) -> None:
         print(f"port_map: {report['port_map']}")
     if report.get("fsm_encoding") is not None:
         print(f"fsm_encoding: {report['fsm_encoding']}")
+    if report.get("reset") is not None:
+        reset = report["reset"]
+        print(f"reset: input={reset['input']} active_level={reset['active_level']}")
     print(f"status: {report['status']}")
     _print_opaque_cut(report["gold"].get("opaque_cut"))
     print(f"timeout_s: {report['timeout_s']}  elapsed_s: {report['elapsed_s']}")
@@ -215,6 +218,11 @@ def _print_counterexample(counterexample: dict | None) -> None:
         # see docs/cli/equiv.md's "Sequential equivalence" section.
         first_diverging = counterexample["first_diverging_cycle"]
         print(f"counterexample (first diverging cycle: {first_diverging}):")
+        if counterexample.get("reset_cycles") is not None:
+            print(
+                f"  first {counterexample['reset_cycles']} cycles hold "
+                "request.reset active"
+            )
         for cycle in counterexample["cycles"]:
             _print_vectors(cycle, f"t={cycle['time']} ")
     else:

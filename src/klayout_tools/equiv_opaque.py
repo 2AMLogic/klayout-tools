@@ -69,6 +69,7 @@ _BLACKBOX_KEYS = ("blackbox_verilog", "blackbox_liberty")
 _CUT_ENGINE = "yosys-sequential"
 _PLAN_NAME = "equiv_opaque_cut"
 _PROBE_NAME = "equiv_opaque_cut_probe"
+_STORED = "equiv_opaque_cut_stored"
 
 
 def opaque_cell_diagnostic(
@@ -139,14 +140,15 @@ def stage1_failure_report(
 
 class CutPlan(dict[str, Any]):
     """One side's ``opaque_cut`` report echo (the mapping itself), carrying
-    the validated design the proof consumes, its digest and the selection
-    key the fingerprint compares (attributes, so that none of the three
-    beyond the echo itself enters the report)."""
+    the validated design the proof consumes, its digest, the same design
+    before ``opt -noff`` and the selection key the fingerprint compares
+    (attributes, so that only the echo itself enters the report)."""
 
-    def __init__(self, echo: dict[str, Any], design: str, sha256: str) -> None:
+    def __init__(
+        self, echo: dict[str, Any], design: str, sha256: str, stored: str | None = None
+    ) -> None:
         super().__init__(echo)
-        self.design = design
-        self.sha256 = sha256
+        self.design, self.sha256, self.stored = design, sha256, stored
         self.selection = selection_key(echo)
 
 
@@ -203,9 +205,10 @@ def plan_opaque_cut(
     effective interface. Evert exactly those cells in each validated
     snapshot, then check the exported proof ports after optimization. Every
     proof stage consumes the resulting RTLIL, named by content and
-    fingerprinted for resume. Other planning files stay private to this
-    call. Return the time charged to the Yosys planning budget and the
-    input revision it validated.
+    fingerprinted for resume. It is also published as it was before
+    optimization, so a duplicate proof can inspect the stored registers.
+    Other planning files stay private to this call. Return the time charged
+    to the Yosys planning budget and the input revision it validated.
     """
     if "opaque_cut" not in request_doc:
         return 0.0, None
@@ -331,6 +334,7 @@ def _plan_in(
             "select -clear",
             "memory_map",
             "opt_clean",
+            f"write_rtlil {_dump_paths(work_dir, _STORED, label)[1]}",
             "opt -noff",
             *_dump_lines(_dump_paths(work_dir, OPAQUE_CUT_READY, label)),
             "design -reset",
@@ -338,14 +342,16 @@ def _plan_in(
     elapsed += _run_plan(
         lines, OPAQUE_CUT_READY, work_dir, timeout_s - elapsed, yosys_binary
     )
-    ready: dict[str, tuple[str, str]] = {}
+    ready: dict[str, tuple[str, str, str]] = {}
     for label, side in sides.items():
         ready_json, ready_il = _dump_paths(work_dir, OPAQUE_CUT_READY, label)
         for name in names:
             verify_cut_ports(
                 ready_json, side["top"], name, label, interfaces[label][name]
             )
-        ready[label] = publish_cut_design(ready_il, output_dir, label)
+        stored_il = _dump_paths(work_dir, _STORED, label)[1]
+        stored = publish_cut_design(stored_il, output_dir, f"{label}_stored")[0]
+        ready[label] = (*publish_cut_design(ready_il, output_dir, label), stored)
     plan = cut_echo(shape, names, interfaces["gold"], ports)
     for label, side in sides.items():
         cut = CutPlan(copy.deepcopy(plan), *ready[label])

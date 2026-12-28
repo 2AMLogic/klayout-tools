@@ -55,7 +55,7 @@ from .lef_blocks import Statement, lef_statements, top_level_blocks
 #: A ``PIN name ... END name`` block nested inside a ``MACRO`` body. Its own
 #: nested ``PORT ... END`` (bare, no name) is never mistaken for the pin's
 #: closing ``END name``: the match is non-greedy and anchored on that name.
-_PIN_RE = re.compile(
+PIN_RE = re.compile(
     r"^[ \t]*(?i:PIN)[ \t]+(\S+)[ \t]*\n(.*?)^[ \t]*(?i:END)[ \t]+\1[ \t]*$",
     re.MULTILINE | re.DOTALL,
 )
@@ -117,7 +117,7 @@ _RESISTANCE_OHMS_RE = Statement(r"RESISTANCE\s+([0-9.eE+-]+)\s*;")
 _USE_RE = Statement(r"USE\s+(\S+)\s*;")
 
 #: Presence (not geometry) of a nested ``PORT`` block inside a ``PIN`` body --
-#: a bare-``END``-closed block (see :data:`_PIN_RE`'s own docstring note on
+#: a bare-``END``-closed block (see :data:`PIN_RE`'s own docstring note on
 #: why ``PORT``'s nameless ``END`` cannot be confused with the pin's own
 #: named closing ``END <name>``). Detecting *presence* only (not parsing
 #: ``RECT``/``POLYGON`` geometry -- this module's own "declarative header
@@ -135,9 +135,9 @@ _PORT_OPEN = r"(?:^|(?<=;))[ \t]*(?i:PORT)\b"
 #: A ``PORT ... END`` block nested inside a ``PIN`` body. ``PORT`` closes with
 #: a *bare* ``END`` (no name) and never nests another ``PORT``, so a
 #: non-greedy match up to the next bare ``END`` line is exact. Only ever
-#: applied to a ``PIN`` body already carved out by :data:`_PIN_RE`, so the
+#: applied to a ``PIN`` body already carved out by :data:`PIN_RE`, so the
 #: pin's own ``END <name>`` line is never in range.
-_PORT_BLOCK_RE = re.compile(
+PORT_BLOCK_RE = re.compile(
     _PORT_OPEN + r"\s(.*?)^[ \t]*(?i:END)[ \t]*$", re.MULTILINE | re.DOTALL
 )
 
@@ -146,7 +146,7 @@ _PORT_BLOCK_RE = re.compile(
 #: 0.4 ;``, ``POLYGON x y x y ... ;``), so a single sweep in source order is
 #: enough to associate each geometry statement with the ``LAYER`` currently
 #: in effect.
-_PORT_STATEMENT_RE = re.compile(r"([A-Za-z][A-Za-z0-9_]*)([^;]*);", re.DOTALL)
+PORT_STATEMENT_RE = re.compile(r"([A-Za-z][A-Za-z0-9_]*)([^;]*);", re.DOTALL)
 
 
 def lef_bus_pin(name: str) -> tuple[str, int] | None:
@@ -289,7 +289,7 @@ def _parse_macro(name: str, body: str) -> dict[str, Any]:
     site_match = _SITE_REF_RE.search(body)
 
     pins = [
-        _parse_pin(pin_name, pin_body) for pin_name, pin_body in _PIN_RE.findall(body)
+        _parse_pin(pin_name, pin_body) for pin_name, pin_body in PIN_RE.findall(body)
     ]
     pins.sort(key=lambda pin: pin["name"])
 
@@ -383,7 +383,7 @@ def parse_lef_header(text: str, *, sort_layers: bool = True) -> dict[str, Any]:
 def _port_boxes(body: str) -> Iterator[dict[str, Any] | None]:
     """Yield one box per PORT shape, or None for an unclassified shape."""
     layer: str | None = None
-    for keyword, raw_args in _PORT_STATEMENT_RE.findall(body):
+    for keyword, raw_args in PORT_STATEMENT_RE.findall(body):
         key = keyword.upper()
         args = raw_args.split()
         if key == "LAYER":
@@ -415,7 +415,7 @@ def _shape_bbox(key: str, args: list[str]) -> list[float] | None:
 
 
 def _pin_boxes(pin_body: str, require_complete: bool) -> list[dict[str, Any]]:
-    port_bodies = _PORT_BLOCK_RE.findall(pin_body)
+    port_bodies = PORT_BLOCK_RE.findall(pin_body)
     if require_complete:
         # Count possible openings independently of the supported block layout.
         # For example, consecutive ports may share a line as `END PORT`.
@@ -464,7 +464,7 @@ def parse_lef_macro_pin_ports(
             continue
         macros[name] = {
             pin_name: _pin_boxes(pin_body, require_complete)
-            for pin_name, pin_body in _PIN_RE.findall(body)
+            for pin_name, pin_body in PIN_RE.findall(body)
         }
     return macros
 

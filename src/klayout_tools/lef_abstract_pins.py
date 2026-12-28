@@ -1,8 +1,9 @@
-"""Per-pin helpers for ``klt lef-abstract`` that work on the resolved
-``pins_report`` entries alone: the report's ``pins[]`` array, grouping
+"""Per-pin helpers for ``klt lef-abstract``: what works on the resolved
+``pins_report`` entries alone -- the report's ``pins[]`` array, grouping
 same-named socket pins into one LEF ``PIN`` (issue #8336), the
-``unroutable_pins[]`` echo (issue #464), and the supply-pin verdict graded
-on the written bytes (issue #2839). Kept out of ``lef_abstract.py`` so that
+``unroutable_pins[]`` echo (issue #464), and the supply-pin verdict graded on
+the written bytes (issue #2839) -- plus the oversize-port warning a matched
+drawn shape raises (issue #4283). Kept out of ``lef_abstract.py`` so that
 file, pinned by ``file-size-baseline.json``'s ratchet, does not grow;
 ``lef_abstract`` imports ``_lef_tokens`` (moved here with the verdict,
 issue #11330) and ``check_power_pins`` back by name, so
@@ -13,6 +14,36 @@ are unaffected.
 from __future__ import annotations
 
 from typing import Any
+
+
+def warn_oversize_pin_shapes(
+    pin: dict[str, Any],
+    extents_dbu: list[tuple[int, int, int, int]],
+    dbu_um: float,
+    warnings: list[str],
+) -> None:
+    """Warn (never drop) when a matched drawn shape's extent exceeds the
+    pin's declared ``width_um``/``height_um`` (issue #4283). Each entry of
+    ``extents_dbu`` is one whole matched shape's ``(left, bottom, right,
+    top)``, not a piece of its PORT: splitting a shape into PORT rectangles
+    must not silence the warning (issue #10897)."""
+    width_um = pin.get("width_um")
+    height_um = pin.get("height_um")
+    if width_um is None and height_um is None:
+        return
+    tol_um = dbu_um
+    for x0, y0, x1, y1 in extents_dbu:
+        w_um = (x1 - x0) * dbu_um
+        h_um = (y1 - y0) * dbu_um
+        if (width_um is not None and w_um > width_um + tol_um) or (
+            height_um is not None and h_um > height_um + tol_um
+        ):
+            warnings.append(
+                f"pin '{pin['name']}': PORT rectangle "
+                f"({round(x0 * dbu_um, 6)}, {round(y0 * dbu_um, 6)}, "
+                f"{round(x1 * dbu_um, 6)}, {round(y1 * dbu_um, 6)}) um is larger "
+                f"than the declared {width_um} x {height_um} um pin size"
+            )
 
 
 def report_pins(pins_report: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -33,6 +64,7 @@ def report_pins(pins_report: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "gds_layer": pin["gds_layer"],
             "geometry_source": pin["geometry_source"],
             "rects_um": pin["rects_um"],
+            "polygons_um": pin["polygons_um"],
             "antenna": pin["antenna"],
             "obs_covering_layers": pin["obs_covering_layers"],
         }

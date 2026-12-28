@@ -46,7 +46,6 @@ import http.client
 import json
 import os
 import shutil
-import sys
 import tempfile
 import time
 import urllib.error
@@ -57,6 +56,7 @@ from pathlib import Path
 from time import sleep
 from typing import Any, NamedTuple
 
+from ._file_lock import lock_writer as _lock_writer
 from ._pdk_descriptor_reader import DESCRIPTOR_FILENAME, SCHEMA_VERSION
 from .liberty_merge import cache_root
 
@@ -400,26 +400,6 @@ def _report(root: Path, pins: _PINS, states: Sequence[str]) -> dict[str, Any]:
         ],
         "pdk": {"variant": VARIANT, "root": str(root), "cell_library": CELL_LIBRARY},
     }
-
-
-def _lock_writer(fd: int) -> None:
-    """Wait for the cache writer. Closing the file releases the lock."""
-    if sys.platform == "win32":
-        import msvcrt
-
-        # LK_LOCK waits for ten seconds per attempt. A cold download may
-        # take longer, so keep waiting if the region is still locked.
-        while True:
-            try:
-                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
-                return
-            except OSError as exc:
-                if exc.errno != errno.EDEADLK:
-                    raise
-    else:
-        import fcntl
-
-        fcntl.flock(fd, fcntl.LOCK_EX)
 
 
 def _install_models(
