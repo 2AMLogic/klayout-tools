@@ -15325,7 +15325,23 @@ values), *and* reduced to a per-measurement statistical verdict under
     resolved libraries at request time — names and nominals are never
     hardcoded in `klt`, so a PDK pin bump cannot leave a stale value
     behind — and writes one `.param <name>=<nominal × scale>` card per
-    sigma. Echoed as `environment.monte_carlo.mismatch_scale` plus
+    sigma. The libraries are read as each corner's deck reads them
+    ([#10657](https://github.com/2AMLogic/klayout-tools/issues/10657)):
+    includes are searched in ngspice's order, and a sigma's nominal is the
+    last value that deck assigns it. One card per sigma is written for the
+    whole request, so corners that give a sigma **different** nominals are
+    refused; run them in separate requests. So is a sigma that one corner
+    scales and another uses outside any mismatch section. The parameter file,
+    a repeated section and the netlist's own assignments count, and a file the deck
+    names that this host cannot read refuses the scale, since it could
+    reassign a sigma. So does a form of `.include`/`.lib` that klt does not
+    follow (`.incl`, or extra words on a `.lib` card). `$PDK_ROOT` in an
+    include is the request's `models.pdk_root`. `monte_carlo.instances`
+    likewise refuses a relative control-block `source` that follows
+    `cd`/`sourcepath` or an earlier `source`, one for which the whole deck
+    (parameter file, model libraries, netlist) may load another file, or one
+    where part of that deck cannot be read: name it absolutely.
+    Echoed as `environment.monte_carlo.mismatch_scale` plus
     `mismatch_params` (an object: parameter name → value written), so the
     response names exactly what was changed. **The reach is MOS-only**:
     only `mos_*_mismatch` sections are scanned, so sg13g2's resistor,
