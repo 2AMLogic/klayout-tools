@@ -87,6 +87,10 @@ CASES = {
     "post_route_sta_multicycle": None,
     "post_route_sta_path_groups": None,
     "post_route_sta_port_check": None,
+    "post_route_sta_port_paths": (
+        "_validate_report_ports",
+        [{"report_ports": False}, "clk"],
+    ),
     "post_route_sta_reg_to_reg": (
         "_validate_report_reg_to_reg",
         [{"report_reg_to_reg": "yes"}],

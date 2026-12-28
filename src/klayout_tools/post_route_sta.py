@@ -454,15 +454,18 @@ from .post_route_sta_io_constraints import (  # noqa: F401 -- re-exported names
     _request_io_delay_lines,
 )
 from .post_route_sta_path_groups import (  # noqa: F401 -- re-exported names
-    _PORT_PATHS_BEGIN,
-    _PORT_PATHS_END,
     _WORST_PATHS_BEGIN,
     _WORST_PATHS_END,
     _empty_path_record,
-    _port_paths,
-    _validate_report_ports,
     _worst_paths,
     _worst_paths_by_group,
+)
+from .post_route_sta_port_paths import (  # noqa: F401 -- re-exported names
+    _PORT_PATHS_BEGIN,
+    _PORT_PATHS_END,
+    _port_path_lines,
+    _port_paths,
+    _validate_report_ports,
 )
 from .post_route_sta_reg_to_reg import (
     _reg_to_reg_corner_field,
@@ -2460,60 +2463,6 @@ def _extra_clock_lines(clock_extras: dict[str, Any] | None) -> list[str]:
         _PORT_CHECK_END,
         _PORT_CHECK_EXIT_CODE,
     )
-
-
-def _port_path_lines(report_ports: list[str] | None) -> list[str]:
-    """Per-port worst setup (``max``) and hold (``min``) path ends,
-    marker-delimited (issue #3042); no lines at all without
-    ``report_ports``, so an unrequested session is byte-identical.
-
-    For each port: its direction, then ``find_timing_paths -from <port>``
-    when the port can launch a path (``input``/``inout``/``bidirect``) and
-    ``-to <port>`` when it can capture one (``output``/``inout``/
-    ``bidirect``), each with ``-group_path_count 1 -endpoint_path_count 1``
-    -- so output is bounded by (ports x path groups x 2), never by design
-    size. Every port is ``catch``-wrapped on its own: a failed query yields
-    an ``ERROR`` row for that port (reported as ``status: "unavailable"``),
-    never a fabricated path. Port names were verified by
-    :func:`_port_check_lines` before this runs."""
-    if not report_ports:
-        return []
-    ports = " ".join(_tcl_literal(port) for port in report_ports)
-    query = "find_timing_paths {flag} $klt_rp_port -path_delay $klt_rp_side "
-    query += "-group_path_count 1 -endpoint_path_count 1"
-    row = (
-        'puts "PATH\\t$klt_rp_name\\t$klt_rp_side\\t[$klt_pe check_role]\\t'
-        "[$klt_pe slack]\\t[get_full_name [get_property $klt_pe startpoint]]\\t"
-        '[get_full_name [get_property $klt_pe endpoint]]"'
-    )
-    lines = [
-        f'puts "{_PORT_PATHS_BEGIN}"',
-        f"foreach klt_rp_name [list {ports}] {{",
-        "    if {[catch {",
-        "        set klt_rp_port [get_ports $klt_rp_name]",
-        "        set klt_rp_dir [get_property $klt_rp_port direction]",
-        '        puts "DIR\\t$klt_rp_name\\t$klt_rp_dir"',
-        "        foreach klt_rp_side {max min} {",
-    ]
-    for flag, excluded in (("-from", "output"), ("-to", "input")):
-        lines += [
-            f'            if {{$klt_rp_dir ne "{excluded}"}} {{',
-            f"                foreach klt_pe [{query.format(flag=flag)}] {{",
-            f"                    {row}",
-            f"                    {_register_nets.note_path_pins('klt_pe')}",
-            "                }",
-            "            }",
-        ]
-    lines += [
-        "        }",
-        "    } klt_rp_error]} {",
-        '        puts "ERROR\\t$klt_rp_name\\t'
-        '[string map [list \\n { } \\t { }] $klt_rp_error]"',
-        "    }",
-        "}",
-        f'puts "{_PORT_PATHS_END}"',
-    ]
-    return lines
 
 
 def _delay_fingerprint_lines(begin: str, end: str) -> list[str]:

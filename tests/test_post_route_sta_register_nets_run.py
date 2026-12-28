@@ -60,11 +60,12 @@ def _net_block(nets: dict[str, str]) -> str:
 
 def _optional_blocks() -> str:
     """The stdout of the requested queries the boundary capture did not make."""
+    no_arrival = "\t" * 5  # the arrival columns (issue #11786), all empty
     port_rows = [
         "DIR\ta_in\tinput",
-        "PATH\ta_in\tmax\tsetup\t1.29511e-9\ta_in\tff_a/D",
+        "PATH\ta_in\tmax\tsetup\t1.29511e-9\ta_in\tff_a/D" + no_arrival,
         "DIR\tq_a\toutput",
-        "PATH\tq_a\tmax\toutput setup\t1.18789e-9\tff_a/Q\tq_a",
+        "PATH\tq_a\tmax\toutput setup\t1.18789e-9\tff_a/Q\tq_a" + no_arrival,
     ]
     violating = [
         "VPATH\tmin\tremoval\t-2.9559e-10\trst_n\tff_a/RESET_B\tasynchronous",

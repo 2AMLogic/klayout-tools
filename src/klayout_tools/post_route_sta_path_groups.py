@@ -1,10 +1,10 @@
 """Worst-path-record parsing for ``klt sta``: the per-path-group
 ``find_timing_paths`` block, the single ``worst_setup_path`` /
 ``worst_hold_path`` records reduced from it (issue #2740), the unreduced
-``worst_paths_by_group`` list (issue #5424), and the per-port ``port_paths``
-block and records a ``constraints.report_ports`` request emits (issue
-#3042), with that field's own validator. The bounded ``violating_endpoints``
-list (issue #7418) lives in its own
+``worst_paths_by_group`` list (issue #5424). The per-port ``port_paths``
+block (issue #3042) lives in its own
+:mod:`klayout_tools.post_route_sta_port_paths`, the bounded
+``violating_endpoints`` list (issue #7418) in
 :mod:`klayout_tools.post_route_sta_violating_endpoints`, and the
 register-to-register rows (issue #10955) in
 :mod:`klayout_tools.post_route_sta_reg_to_reg`, which builds its block with
@@ -12,10 +12,9 @@ the shared :func:`_paths_by_group_block`.
 
 Split out of :mod:`klayout_tools.post_route_sta` to keep that module under its
 file-size ceiling, the same way :mod:`klayout_tools.post_route_sta_electrical`
-was (issues #3005, #5241). The Tcl producers are
-:func:`~klayout_tools.post_route_sta_stages._worst_path_lines` and
-:func:`~klayout_tools.post_route_sta._port_path_lines`. This module defines
-the markers they emit and parses the rows between them, and hosts the row
+was (issues #3005, #5241). The Tcl producer is
+:func:`~klayout_tools.post_route_sta_stages._worst_path_lines`. This module
+defines the markers it emits and parses the rows between them, and hosts the row
 parsers every STA path query shares (issue #8106): :func:`parse_path_fields`
 for one row's path payload and :func:`parse_side_path_block` for a whole
 ``{"max": [...], "min": [...]}`` marker block.
@@ -27,7 +26,6 @@ import math
 from typing import Any
 
 from ._sta_request_diag import extract_block as _extract_block
-from ._sta_request_diag import validate_name_list
 from .post_route_sta_register_nets import REGISTER_NET_FIELDS
 
 #: Issue #2740: brackets the per-path-group worst setup/hold path records
@@ -341,126 +339,3 @@ def _paths_by_group_block(
             for row in sorted(rows["min"], key=lambda row: row["slack_ns"])
         ],
     }
-
-
-#: Issue #3042: brackets the per-port worst-path records
-#: (:func:`post_route_sta._port_path_lines`) a ``constraints.report_ports``
-#: request emits. Per requested port: one ``DIR\t<port>\t<direction>`` row,
-#: then ``PATH\t<port>\t<max|min>\t<check_role>\t<slack_s>\t<startpoint>\t
-#: <endpoint>`` rows (an ``inout`` port contributes its ``-from`` and its
-#: ``-to`` paths), or a single ``ERROR\t<port>\t<message>`` row when that
-#: port's query failed. Moved here verbatim (issue #5754) so the per-instance
-#: parser in ``post_route_sta_instance_paths`` can sit beside its own
-#: markers without growing ``post_route_sta`` past its file-size ceiling;
-#: ``post_route_sta`` re-imports every name below.
-_PORT_PATHS_BEGIN = "===KLT_STA_PORT_PATHS_BEGIN==="
-_PORT_PATHS_END = "===KLT_STA_PORT_PATHS_END==="
-
-
-def _validate_report_ports(
-    constraints: dict[str, Any], clock_port: str
-) -> list[str] | None:
-    """``constraints.report_ports`` (issue #3042): optional list of unique
-    literal port names (one scalar port or one bus bit, e.g. ``data[3]`` --
-    the same key rules as the :func:`_validate_port_delay_maps` maps) whose
-    own worst setup/hold path is reported as ``port_paths``. Returns the
-    list, or ``None`` when the field is omitted *or* empty (nothing is
-    emitted, so the generated Tcl is byte-identical to a request without
-    it). Existence and direction are verified inside the engine session
-    (:func:`_port_check_lines`); the clock port is rejected here.
-
-    Moved verbatim out of :mod:`klayout_tools.post_route_sta` (issue
-    #10955) to keep that module under its file-size ceiling;
-    ``post_route_sta`` re-imports this name, so its call sites and tests
-    are unchanged."""
-    return validate_name_list(
-        constraints,
-        "report_ports",
-        clock_port=clock_port,
-        clock_reason="it has no data path of its own",
-    )
-
-
-def _apply_port_record(
-    parts: list[str],
-    line: str,
-    directions: dict[str, str],
-    port_rows: dict[str, list[dict[str, Any]]],
-) -> str | None:
-    """Fold one ``DIR``/``PATH``/``ERROR`` record into ``directions`` /
-    ``port_rows``; return a failure reason when the record is bad, else
-    ``None``."""
-    kind, port = parts[0], parts[1]
-    if kind == "ERROR":
-        return "engine path introspection failed: " + "\t".join(parts[2:]).strip()
-    if kind == "DIR":
-        if len(parts) != 3 or not parts[2]:
-            return f"malformed port record: {line!r}"
-        directions[port] = "inout" if parts[2] == "bidirect" else parts[2]
-        return None
-    side, row, reason = parse_path_fields(parts[2:], line, label="port path")
-    if side is None or row is None:
-        return reason
-    port_rows[side].append(row)
-    return None
-
-
-def _parse_port_path_rows(
-    stdout: str, ports: list[str]
-) -> dict[str, tuple[str | None, dict[str, list[dict[str, Any]]] | None, str | None]]:
-    """``{port: (direction, rows, reason)}`` from ``post_route_sta``'s
-    ``_port_path_lines`` block, in request order. ``rows`` is
-    ``{"max": [...], "min": [...]}`` (``None`` with a ``reason`` when the
-    port's query failed, its record was malformed, or the block/port is
-    absent). Lines that are neither ``DIR``, ``PATH`` nor ``ERROR`` rows
-    (stray engine warnings) are ignored."""
-    block = _extract_block(stdout, _PORT_PATHS_BEGIN, _PORT_PATHS_END)
-    if block is None:
-        reason = "per-port path records absent from engine output"
-        return {port: (None, None, reason) for port in ports}
-    directions: dict[str, str] = {}
-    rows: dict[str, dict[str, list[dict[str, Any]]]] = {
-        port: {"max": [], "min": []} for port in ports
-    }
-    failures: dict[str, str] = {}
-    for line in block.splitlines():
-        parts = line.split("\t")
-        if parts[0] not in ("DIR", "PATH", "ERROR") or len(parts) < 2:
-            continue
-        port = parts[1]
-        if port not in rows or port in failures:
-            continue
-        failure = _apply_port_record(parts, line, directions, rows[port])
-        if failure is not None:
-            failures[port] = failure
-    parsed: dict[
-        str, tuple[str | None, dict[str, list[dict[str, Any]]] | None, str | None]
-    ] = {}
-    for port in ports:
-        if port in failures:
-            parsed[port] = (directions.get(port), None, failures[port])
-        elif port not in directions:
-            parsed[port] = (None, None, "no record emitted for this port")
-        else:
-            parsed[port] = (directions[port], rows[port], None)
-    return parsed
-
-
-def _port_paths(stdout: str, report_ports: list[str]) -> dict[str, dict[str, Any]]:
-    """``port_paths`` for one session (issue #3042): per requested port, in
-    request order, its ``direction`` and the worst ``setup``/``hold``
-    records. There is no per-port aggregate to cross-check against, so
-    ``consistent_with_aggregate`` stays ``null`` and ``inconsistent`` is
-    never produced; a side with no constrained path is ``no_paths``."""
-    result: dict[str, dict[str, Any]] = {}
-    for port, (direction, rows, reason) in _parse_port_path_rows(
-        stdout, report_ports
-    ).items():
-        if rows is None:
-            setup = _empty_path_record("unavailable", reason)
-            hold = _empty_path_record("unavailable", reason)
-        else:
-            setup = _worst_path_record(rows["max"], None)
-            hold = _worst_path_record(rows["min"], None)
-        result[port] = {"direction": direction, "setup": setup, "hold": hold}
-    return result
