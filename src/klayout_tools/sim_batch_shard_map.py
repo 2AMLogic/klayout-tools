@@ -35,12 +35,12 @@ def replacement_job_ids(document: dict[str, Any]) -> frozenset[str]:
     return frozenset(jobs)
 
 
-#: Entry field a resumed dispatch stamps once it has waited out a ``launching``
-#: shard that never published a ``status.json`` (issue #10613, the bound of
-#: #9100). It keeps its ``job_id`` -- a late ``done`` is still harvested by id --
-#: and a later ``--resume`` that still cannot read it submits the units again;
-#: one that reads any state clears the stamp.
-UNSTARTED_WAITED_FIELD = "unstarted_waited_at"
+#: A field no client writes any more (issue #10613: a resume stamped a
+#: ``launching`` shard it had waited out, and the next one submitted its units
+#: again under a new job id). Since #11574 such a shard is launched again
+#: under its recorded id, so there is nothing to give up; a stamp an earlier
+#: client left is cleared when the job is seen launched.
+LEGACY_UNSTARTED_WAITED_FIELD = "unstarted_waited_at"
 #: A resume poll confirmed continuous interruption through the grace period.
 INTERRUPTED_GRACE_EXPIRED = "interrupted_grace_expired_at"
 
@@ -51,24 +51,15 @@ _NOT_RUNNING = frozenset({"pending", "submitted", "collected"})
 _UNPROBED = object()
 
 
-def given_up(entry: dict[str, Any], probed: dict[str, Any]) -> bool:
-    """Whether a resume already waited out a ``launching`` shard and this
-    one's harvest (``probed``) could not read it either (issue #10613): its
-    units take a new job. Never a ``launched``, timed-out or unread shard."""
-    waited = entry.get("state") == "launching" and entry.get(UNSTARTED_WAITED_FIELD)
-    if not waited or entry.get(OUTCOME_UNKNOWN):
-        return False
-    return probed.get(str(entry["job_id"]), _UNPROBED) is None
-
-
 def attached(entry: dict[str, Any], probed: dict[str, Any]) -> bool:
     """Whether a recorded shard's job may still be running, so a resumed
     dispatch keeps its job id and units and polls it instead of launching them
     again (issue #10613). ``False`` for a shard that never launched or was
     collected, one the harvest did not probe (nothing says the job is alive),
-    one it read terminal, and one a resume gave up. One it could not read
-    counts: re-attaching is what tells a slow job from a missing one."""
-    if entry.get("state") in _NOT_RUNNING or given_up(entry, probed):
+    and one it read terminal. One it could not read counts: re-attaching is
+    what tells a slow job from a missing one, and a ``launching`` one is no
+    exception (issue #11574)."""
+    if entry.get("state") in _NOT_RUNNING:
         return False
     observed = probed.get(str(entry["job_id"]), _UNPROBED)
     return observed is not _UNPROBED and observed not in sim_batch.BATCH_TERMINAL_STATES
@@ -162,14 +153,15 @@ def pending_entry(index: int, job_id: str, digest: str, **extra: Any) -> dict[st
         "launched_at": None,
         "collected_at": None,
         "interrupted_at": None,
-        UNSTARTED_WAITED_FIELD: None,
         **{k: v for k, v in extra.items() if v is not None},
     }
 
 
 def advance_entry(entry: dict[str, Any], phase: str) -> dict[str, Any] | None:
     """Apply a launch phase to one shard. ``launching`` marks the outcome
-    unknown before paying; success, refusal or a non-timeout failure clears it."""
+    unknown before paying; success, refusal or a non-timeout failure clears it.
+    A second paid attempt on a shard already ``launching`` (#11574) is marked
+    like a first one, from its own start."""
     current = entry.get("state")
     doubt = {OUTCOME_UNKNOWN: None} if entry.get(OUTCOME_UNKNOWN) else {}
     if phase == "launch_unknown":
@@ -187,9 +179,10 @@ def advance_entry(entry: dict[str, Any], phase: str) -> dict[str, Any] | None:
     if phase == "allocated" and entry.get("allocation_confirmed") is not True:
         evidence["allocation_confirmed"] = True
     if state == "launched":
-        stale = (UNSTARTED_WAITED_FIELD, OUTCOME_UNKNOWN)
+        stale = (LEGACY_UNSTARTED_WAITED_FIELD, OUTCOME_UNKNOWN)
         evidence.update({f: None for f in stale if entry.get(f) is not None})
-    if current in order and order.index(current) >= order.index(state):
+    again = phase == "launching" and current == "launching"
+    if not again and current in order and order.index(current) >= order.index(state):
         return {**entry, **evidence} if evidence else None
     unknown = {OUTCOME_UNKNOWN: True} if state == "launching" else {}
     updated = {**entry, "state": state, **evidence, **unknown}
@@ -271,7 +264,7 @@ def _kept_entry(
     or replaceable job may move with its group. Its recorded ID stays
     in the map until a replacement is admitted and starts submitting."""
     own = prior.get(key)
-    if own is not None and _records(own, units, digest) and not given_up(own, probed):
+    if own is not None and _records(own, units, digest):
         return key, own
     moved = sorted(
         (
@@ -296,8 +289,7 @@ def dispatch_entries(
     """Plan the whole dispatch, separating reusable jobs from new pending
     jobs. A shard keeps the prior entry that records exactly its units
     (:func:`_kept_entry`), re-indexed to the shard's place; ``probed`` is the
-    harvest's record (issue #10613), which says what was given up and which
-    entries may have moved."""
+    harvest's record (issue #10613), which says which entries may have moved."""
     reusable: dict[str, dict[str, Any]] = {}
     pending: dict[str, dict[str, Any]] = {}
     taken: set[str] = set()

@@ -5,7 +5,10 @@ recorded outcome.
 The receipt is how ``--resume`` finds a job instead of paying for another, so
 it names the job before the launch command runs, and a launch that cannot be
 recorded is refused. A sharded run keeps that record in ``batch-shards.json``
-instead; its per-shard receipts are still written after the launch.
+instead; its per-shard receipts are still written after the launch. A shard
+row left ``launching`` with a known outcome follows the same rule
+(:func:`shard_never_launched`, issue #11574); one whose paid launch timed out
+is only ever confirmed, never launched (:func:`confirmed_shard`).
 """
 
 from __future__ import annotations
@@ -28,7 +31,11 @@ from .sim_batch_contract import (
     DEFAULT_POLL_INTERVAL_S,
     BatchError,
 )
-from .sim_batch_refusal import BatchLaunchUnknown, attach_through
+from .sim_batch_refusal import (
+    UNCONFIRMED_SHARD_WAY_OUT,
+    BatchLaunchUnknown,
+    attach_through,
+)
 from .sim_batch_transport import BatchCredentialError, run_aws
 from .sim_errors import SimError
 
@@ -298,8 +305,11 @@ def wait_for_unknown_launch(
     job_id: str,
     run: CommandRunner,
     sleep: Callable[[float], None] | None = None,
+    way_out: str | None = None,
 ) -> None:
-    """Wait for evidence of a timed-out paid launch without authorizing a retry."""
+    """Wait for evidence of a timed-out paid launch without authorizing a retry.
+    ``way_out`` is appended to the refusal for a caller whose error is
+    reported as is, with no command built from the request."""
     remaining_s = grace_s = min(_ATTACH_UNSTARTED_GRACE_S, config.poll_timeout_s)
     while True:
         confirmed, unreadable = _probe_launch(config, job_id, run)
@@ -307,7 +317,9 @@ def wait_for_unknown_launch(
             return
         if remaining_s <= 0:
             raise BatchLaunchUnknown(
-                job_id, "The recorded paid launch is still unconfirmed"
+                job_id,
+                "The recorded paid launch is still unconfirmed",
+                recovery_hint=way_out,
             ) from unreadable
         if remaining_s == grace_s:
             print_diagnostic(
@@ -341,7 +353,11 @@ def confirmed_shard(
 
     with attach_through(manifest.path):
         wait_for_unknown_launch(
-            config, str(entry["job_id"]), sim_batch._run_subprocess, sleep
+            config,
+            str(entry["job_id"]),
+            sim_batch._run_subprocess,
+            sleep,
+            way_out=UNCONFIRMED_SHARD_WAY_OUT,
         )
     manifest.mark(index, "launched")
     return {**entry, "state": "launched"}
@@ -367,15 +383,50 @@ def never_launched(config: BatchConfig, job: sim_batch_receipt.ResumableJob) -> 
     Until then this waits, looking again every poll interval. Age decides
     nothing while the status cannot be read, since the job may be running or
     finished: that raises, after a second look at the least."""
-    from . import sim_batch
+    return _never_launched(config, job.job_id, job.receipt, time.sleep)
 
-    job_id, receipt = job.job_id, job.receipt
+
+def shard_never_launched(
+    config: BatchConfig,
+    manifest: _ShardManifest,
+    index: int,
+    entry: dict[str, Any],
+    sleep: Callable[[float], None] | None = None,
+) -> bool:
+    """Whether a resumed dispatch may launch the job of a ``launching`` shard
+    map entry under its recorded id (issue #11574): :func:`never_launched` on
+    a shard row with no unknown outcome. The row records no
+    ``launch_ended_at``, so its window is :data:`_LAUNCHING_UNSTARTED_LIMIT_S`
+    from ``launch_started_at`` when the inventory is readable and does not
+    list the job, and :data:`_BATCH_PROVISION_SLACK_S` when it cannot be read.
+    Evidence that the job did land is recorded ``launched``, as a read state
+    is, so that no later ``--resume`` pays for it twice."""
+    job_id = str(entry["job_id"])
+    if shard_launch_unconfirmed(entry):
+        return False
+    if _never_launched(config, job_id, entry, sleep or time.sleep):
+        return True
+    from .sim_batch_launch_seen import record_observed_launch
+
+    # The job did land after all: that is worth what a read state is.
+    record_observed_launch(manifest, index, job_id, "launched")
+    return False
+
+
+def _never_launched(
+    config: BatchConfig,
+    job_id: str,
+    receipt: dict[str, Any],
+    sleep: Callable[[float], None],
+) -> bool:
     confirmed = receipt.get("allocation_confirmed") is True
     if confirmed or receipt.get("state") != LAUNCHING_STATE:
         return False
+    from . import sim_batch
+
     run = sim_batch._run_subprocess
     if receipt.get(OUTCOME_UNKNOWN) is True:
-        wait_for_unknown_launch(config, job_id, run)
+        wait_for_unknown_launch(config, job_id, run, sleep)
         return False
     started_s = _age_s(receipt, "launch_started_at")
     landed_by_s = _landed_by_s(receipt, started_s)
@@ -403,7 +454,7 @@ def never_launched(config: BatchConfig, job: sim_batch_receipt.ResumableJob) -> 
         # Count the time slept rather than re-reading the clock, so a clock
         # that is stepped back cannot prolong the wait.
         pause_s = min(DEFAULT_POLL_INTERVAL_S, remaining_s)
-        time.sleep(pause_s)
+        sleep(pause_s)
         started_s += pause_s
 
 
