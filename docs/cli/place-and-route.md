@@ -9219,8 +9219,8 @@ keeps its `error` message compared, job id included.
 
 Re-run a single-unit batch report with `--backend batch` (or set
 `request.backend`). A host-default `$KLT_SIM_BACKEND=batch` keeps one unit
-[local](#single-unit-batch-run-issue-5799), and a local re-run has no
-`environment.remote` to compare.
+[local](#single-unit-batch-run-issue-5799); a local re-run carries no
+`environment.remote`, so it reports `drifted` on `environment`.
 
 **`--rerun` overwrites this request's own artifacts.** Unlike `klt
 synthesize`'s retained per-`run_id` directories, the output directory is
