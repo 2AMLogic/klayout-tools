@@ -8,7 +8,6 @@ imports this module only inside ``run_lvs`` so the import graph stays acyclic
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -20,9 +19,9 @@ from .lvs import (
     _parse_layout_abstract_cells,
     _parse_layout_def_net_names,
     _parse_layout_def_pins,
-    _parse_layout_label_layers,
     _parse_strict_top_level_pin_count,
 )
+from .lvs_checkpoint import parse_resume_extract
 from .lvs_combine import (
     _parse_combine_devices,
     _parse_combine_devices_max_attempts,
@@ -35,11 +34,17 @@ from .lvs_device_class_pairs import parse_device_class_pairs
 from .lvs_extraction_deck import parse_extract_report
 from .lvs_finfet import prepare_finfet_request
 from .lvs_ignore_devices import parse_ignore_devices_in_cells
+from .lvs_label_layers import _parse_layout_label_layers
+from .lvs_layout_connectivity import (
+    parse_join_same_named_nets,
+    parse_layout_hierarchical,
+)
 from .lvs_layout_short_nets import parse_layout_short_nets
 from .lvs_mismatch import _parse_parameter_tolerance
 from .lvs_mos_options import parse_ignore_mos_bulk
 from .lvs_netgen_sources import SERIALIZED_ROUTE_OPTION
 from .lvs_pin_options import _parse_layout_label_scope
+from .lvs_portable import _validate_portable_paths as _validate_portable_paths
 from .lvs_power import _parse_power_connectivity
 from .lvs_power_domains import parse_power_domains
 from .lvs_reference_parameters import parse_strict_reference_parameters
@@ -76,6 +81,7 @@ _REQUEST_SECTION_FIELDS = {
         "extract_report",
         "file",
         "form",
+        "hierarchical",
         "ignore_devices_in_cells",
         "join_same_named_nets",
         "label_layers",
@@ -168,6 +174,7 @@ class _LvsRunOptions:
     def_net_names: Any
     def_pins: Any
     def_pins_echo: Any
+    hierarchical: bool
     options: Any
     finfet_layout: Any
     finfet_bulk: Any
@@ -222,18 +229,6 @@ def _parse_flatten_reference(
             )
         return list(value) if value else False
     return bool(value)
-
-
-def _parse_join_same_named_nets(layout_spec: dict[str, Any]) -> bool:
-    value = layout_spec.get("join_same_named_nets", False)
-    if not isinstance(value, bool):
-        raise LvsError("request.layout.join_same_named_nets must be a boolean")
-    if value and not (layout_spec.get("file") and layout_spec.get("deck")):
-        raise LvsError(
-            "request.layout.join_same_named_nets requires inline extraction "
-            "with request.layout.file and request.layout.deck"
-        )
-    return value
 
 
 def _refuse_runset_only_options(options: Any, engine: str) -> None:
@@ -307,6 +302,9 @@ def _parse_lvs_run_options(
     # --def-net-names`/`--def-pins` for inline extraction only.
     def_net_names = _parse_layout_def_net_names(layout_spec)
     def_pins, def_pins_echo = _parse_layout_def_pins(layout_spec, request_dir)
+    # Issue #11418: `layout.hierarchical` keeps the hierarchy through inline
+    # extraction; inline-extraction only, like `def_net_names` above.
+    hierarchical = parse_layout_hierarchical(layout_spec)
 
     options = request.get("options") or {}
     # Issue #2813: a FinFET extraction deck's devices are only correct with
@@ -321,7 +319,7 @@ def _parse_lvs_run_options(
     # Issue #11647: read the retained extraction of an earlier run of this
     # request instead of extracting again -- the inline `layout.file` shape
     # of the `klayout` engine alone, the one shape that extracts.
-    resume_extract = _parse_resume_extract(options, layout_spec, engine)
+    resume_extract = parse_resume_extract(options, layout_spec, engine)
     # Issue #1370: `true`/`false` (the original shape) or a list of
     # device-class names restricting which classes are combined at all --
     # see `_parse_combine_devices`. `combine_devices` below is the resolved
@@ -448,12 +446,13 @@ def _parse_lvs_run_options(
     return _LvsRunOptions(
         deck_options=deck_options,
         label_layers=label_layers,
-        join_same_named_nets=_parse_join_same_named_nets(layout_spec),
+        join_same_named_nets=parse_join_same_named_nets(layout_spec),
         layout_abstraction=layout_abstraction,
         ignore_devices_in_cells=ignore_devices_in_cells,
         def_net_names=def_net_names,
         def_pins=def_pins,
         def_pins_echo=def_pins_echo,
+        hierarchical=hierarchical,
         options=options,
         finfet_layout=finfet_layout,
         finfet_bulk=finfet_bulk,
@@ -493,35 +492,3 @@ def _parse_lvs_run_options(
             options, reference_spec
         ),
     )
-
-
-def _validate_portable_paths(value: Any) -> bool:
-    """Optional ``request.portable_paths`` (issue #3798, mirroring
-    ``klt place-and-route``'s from #3820): rewrite every absolute host path in
-    the response to a committable form (see
-    :mod:`klayout_tools.place_and_route_portable`). Omitted/``None`` is
-    ``False``: the default response is unchanged."""
-    if value is None:
-        return False
-    if not isinstance(value, bool):
-        raise LvsError("request.portable_paths must be a boolean")
-    return value
-
-
-def _parse_resume_extract(
-    options: Mapping[str, Any], layout_spec: Any, engine: str
-) -> bool:
-    """``options.resume_extract`` (issue #11647): ``true`` or ``false``, and
-    only for the inline ``layout.file`` shape under the ``klayout`` engine."""
-    value = options.get("resume_extract", False)
-    if not isinstance(value, bool):
-        raise LvsError("options.resume_extract must be true or false")
-    if value and engine != "klayout":
-        raise LvsError("options.resume_extract is only supported for engine 'klayout'")
-    if value and "netlist" in layout_spec:
-        raise LvsError(
-            "options.resume_extract applies to inline extraction "
-            "(request.layout.file + request.layout.deck): a pre-extracted "
-            "request.layout.netlist is already the saved extraction"
-        )
-    return value

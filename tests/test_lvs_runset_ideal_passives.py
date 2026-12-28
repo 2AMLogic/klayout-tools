@@ -202,7 +202,7 @@ def test_net_ties_rewrite_bound_resistor_nodes_and_replay(tmp_path, fake_klayout
         (R, {**RESISTOR, "w": "-1u"}, "w"),
         (R, {**RESISTOR, "w": "4K7"}, "w"),
         (R, {**RESISTOR, "substrate": "sub\n.ends"}, "substrate"),
-        (C, {**CAPACITOR, "m": "8"}, "m"),
+        (C, {**CAPACITOR, "m": 0}, "m must be a positive integer"),
     ],
 )
 def test_bad_binding_names_the_card(tmp_path, fake_klayout, card, binding, why, runset):

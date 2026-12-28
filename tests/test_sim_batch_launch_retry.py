@@ -276,7 +276,8 @@ def test_an_ambiguous_apply_credential_timeout_is_not_relaunched(tmp_path):
     assert isinstance(error, sb.BatchError)
     assert error.code == "batch_launch_credentials"
     assert len(runner.argvs_matching("--apply")) == 1 and clock.sleeps == []
-    assert phases == ["launching"] and "AWS_METADATA_SERVICE_TIMEOUT" in str(error)
+    assert phases == ["launching", "launch_ended"]
+    assert "AWS_METADATA_SERVICE_TIMEOUT" in str(error)
 
     masked = _RefusingRunner(
         refusals=1, stderr=f"{_IMDS_TIMEOUT}\n{_RESERVATION_REFUSAL}"

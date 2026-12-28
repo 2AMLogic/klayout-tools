@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
+from .lvs_checkpoint import checkpoint_block
 from .lvs_composite_report import environment_block, report_conversion_echo
 from .lvs_derived_anchors import derived_net_anchors_block
 from .lvs_extraction_deck import extraction_deck_provenance
@@ -128,13 +129,13 @@ def assemble_lvs_report(
         SCHEMA_VERSION,
         _constant_nets_echo,
         _finish_response,
-        _label_layers_echo,
         _layout_abstraction_echo,
         _reference_conversion_echo,
     )
     from .lvs_finfet_power import derive_finfet_gate_level_power
     from .lvs_include_closure import closure_environment, reference_closure
     from .lvs_label_coverage import pin_set_difference
+    from .lvs_label_layers import _label_layers_echo
     from .verilog_module_names import reference_module_names
 
     join_echo = _implicit_connect_disclosure(opts.join_same_named_nets, mismatches)
@@ -255,6 +256,9 @@ def assemble_lvs_report(
         # options. Absent when not requested (byte-identical reports).
         **({"def_net_names": True} if opts.def_net_names else {}),
         **({"def_pins": opts.def_pins_echo} if opts.def_pins_echo is not None else {}),
+        # Issue #11418: the applied `layout.hierarchical` opt-in. Absent when
+        # not requested (byte-identical reports).
+        **({"hierarchical": True} if opts.hierarchical else {}),
         # Issues #2853/#9874: abstraction and ignored-device-cell echoes.
         **_layout_abstraction_echo(opts.layout_abstraction, layout_abstracted_cells),
         **ignore_devices_echo(
@@ -479,25 +483,3 @@ def assemble_lvs_report(
         request_dir=request_dir,
         pdk_root=pdk_root,
     )
-
-
-def checkpoint_block(checkpoint: Mapping[str, Any]) -> dict[str, Any]:
-    """The ``layout_checkpoint`` block of a run that asked for
-    ``options.resume_extract`` (issue #11647): whether it read a retained
-    extraction instead of extracting, where that netlist is, what wrote it,
-    and -- when it extracted after all -- why the checkpoint was not used."""
-    record: Mapping[str, Any] = checkpoint.get("record") or {}
-    return {
-        "requested": True,
-        "resumed": bool(checkpoint.get("resumed")),
-        "path": checkpoint.get("path"),
-        "written_by": (
-            {
-                "klt_version": record.get("klt_version"),
-                "klayout_version": record.get("klayout_version"),
-            }
-            if checkpoint.get("resumed")
-            else None
-        ),
-        "reason": checkpoint.get("reason"),
-    }

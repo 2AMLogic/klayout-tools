@@ -15,6 +15,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from .extract_graph_terminals import resistor_terminal_rule
 from .extract_resistance_graph_caps import effective_resistance_graph_caps
 from .pex_errors import PexError
 
@@ -73,10 +74,16 @@ def _resistance_graph_echo(
     no extra flag. Each entry also carries the graph's ``diagnostics``
     verbatim, structured ``detail`` included (issue #10135): a
     ``graph_too_large`` net names there the cap it hit and, for the
-    terminal cap, the raw and ownership-adjusted port counts."""
+    terminal cap, the raw and ownership-adjusted port counts. Each entry
+    also carries where every terminal sits (``terminal_details``), the
+    sheet / per-cut parts of every pair and of the selected scalar (issue
+    #11573); ``resistor_terminal`` is present when a drawn-resistor
+    terminal sits at a contacted end and names the convention rule."""
     resistance_network = bool((parasitics.get("model") or {}).get("resistance_network"))
     nets = []
     graph_derived = 0
+    # Set when a drawn-resistor terminal sits at a contacted end (issue #11573).
+    contacted = bool((parasitics.get("model") or {}).get("resistor_terminal"))
     for entry in parasitics.get("nets") or []:
         graph = entry.get("resistance_graph") if isinstance(entry, dict) else None
         if not isinstance(graph, dict):
@@ -90,8 +97,16 @@ def _resistance_graph_echo(
             "fallback_reason": _resistance_graph_fallback_reason(graph),
             "terminals": graph.get("terminals"),
             "pair_resistance_ohm": graph.get("pair_resistance_ohm"),
+            "pair_sheet_resistance_ohm": graph.get("pair_sheet_resistance_ohm"),
+            "pair_cut_resistance_ohm": graph.get("pair_cut_resistance_ohm"),
+            "terminal_details": graph.get("terminal_details"),
+            "selected_resistance_split_ohm": graph.get("selected_resistance_split_ohm"),
             "diagnostics": list(graph.get("diagnostics") or []),
         }
+        contacted = contacted or any(
+            detail.get("site") == "resistor_contacted_end"
+            for detail in net_echo["terminal_details"] or []
+        )
         if resistance_network:
             network = graph.get("network") or {}
             net_echo["network"] = graph.get("network")
@@ -103,6 +118,8 @@ def _resistance_graph_echo(
     echo: dict[str, Any] = {"r_cut_ohm": r_cut_ohm}
     if resistance_network:
         echo["resistance_network"] = True
+    if contacted:
+        echo["resistor_terminal"] = resistor_terminal_rule(True)
     if caps:
         echo["caps"] = effective_resistance_graph_caps(caps)
     echo["graph_derived_nets"] = graph_derived

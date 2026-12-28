@@ -25,8 +25,10 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Mapping
 from typing import Any, NamedTuple
 
+from ._digest import sha256_file
 from .lvs_base import LvsError
 from .lvs_portable import lvs_artifacts_dir
 
@@ -62,12 +64,14 @@ def extraction_identity(
     ignore_devices_in_cells: tuple[str, ...],
     apply_resistor_fixed_offset: bool,
     engine: str,
+    hierarchical: bool,
 ) -> dict[str, Any]:
     """Every request input that shapes the inline extraction, as JSON.
 
     Two requests with the same identity extract the same netlist from the
     same layout under the same deck and KLayout, so one's checkpoint stands
-    for the other's extraction.
+    for the other's extraction. An ``abstract_cell_lef`` file is named by path
+    and content hash, since editing it in place changes the pins extracted.
     """
     return {
         "deck": deck,
@@ -77,7 +81,10 @@ def extraction_identity(
             for role, pair in sorted((label_layers or {}).items())
         },
         "abstract_cells": sorted(abstraction.patterns) if abstraction else [],
-        "abstract_cell_lef": sorted(abstraction.lef_paths) if abstraction else [],
+        "abstract_cell_lef": [
+            [path, sha256_file(path)]
+            for path in sorted(abstraction.lef_paths if abstraction else ())
+        ],
         "abstract_cell_pins": {
             cell: sorted(texts)
             for cell, texts in sorted((abstraction.pins if abstraction else {}).items())
@@ -96,6 +103,7 @@ def extraction_identity(
         "ignore_devices_in_cells": sorted(ignore_devices_in_cells),
         "apply_resistor_fixed_offset": apply_resistor_fixed_offset,
         "engine": engine,
+        "hierarchical": hierarchical,
     }
 
 
@@ -228,3 +236,89 @@ def read_checkpoint_netlist(
         return None, f"could not parse '{path}': {exc}"
     return netlist, None
 
+
+def parse_resume_extract(
+    options: Mapping[str, Any], layout_spec: Any, engine: str
+) -> bool:
+    """``options.resume_extract`` (issue #11647): ``true`` or ``false``, and
+    only for the inline ``layout.file`` shape under the ``klayout`` engine."""
+    value = options.get("resume_extract", False)
+    if not isinstance(value, bool):
+        raise LvsError("options.resume_extract must be true or false")
+    if value and engine != "klayout":
+        raise LvsError("options.resume_extract is only supported for engine 'klayout'")
+    if value and "netlist" in layout_spec:
+        raise LvsError(
+            "options.resume_extract applies to inline extraction "
+            "(request.layout.file + request.layout.deck): a pre-extracted "
+            "request.layout.netlist is already the saved extraction"
+        )
+    return value
+
+
+def resume_layout_checkpoint(
+    layout_file: str,
+    request_dir: str,
+    top: str | None,
+    deck_name: str,
+    deck_options: Mapping[str, str] | None,
+    identity: Mapping[str, Any],
+) -> tuple[tuple[Any, str, Mapping[str, Any], dict[str, Any]] | None, str | None]:
+    """Issue #11647: the retained netlist of an earlier run of this request,
+    read back in place of the extraction: ``(resumed, None)``, or ``(None,
+    why)`` when there is none this run can use. Narrates either outcome."""
+    from ._digest import sha256_file_required
+    from ._provenance import klayout_version
+    from .decks import deck_content_hash
+    from .extract_progress import announce
+
+    layout_sha256 = sha256_file_required(layout_file)
+    found = find_checkpoint(request_dir, top=top, layout_sha256=layout_sha256)
+    if found is None:
+        reason: str | None = (
+            "no extraction checkpoint of this layout is retained under "
+            f"{lvs_artifacts_dir(request_dir)} (write one with "
+            "`options.keep_extracted: true`)"
+        )
+    else:
+        reason = refusal(
+            found.record,
+            deck=deck_name,
+            deck_hash=deck_content_hash(deck_name),
+            extraction=dict(identity),
+            klayout_version=klayout_version(),
+        )
+        if reason is None:
+            netlist, error = read_checkpoint_netlist(
+                found.path, deck_name, deck_options
+            )
+            reason = error
+            if error is None:
+                announce(f"extract_layout resumed from {found.path}")
+                state = found.record.get("state") or {}
+                return (netlist, found.path, state, found.record), None
+        reason = f"{found.path} was not used: {reason}"
+    announce(f"extract_layout runs again: {reason}")
+    return None, reason
+
+
+def checkpoint_block(checkpoint: Mapping[str, Any]) -> dict[str, Any]:
+    """The ``layout_checkpoint`` block of a run that asked for
+    ``options.resume_extract`` (issue #11647): whether it read a retained
+    extraction instead of extracting, where that netlist is, what wrote it,
+    and -- when it extracted after all -- why the checkpoint was not used."""
+    record: Mapping[str, Any] = checkpoint.get("record") or {}
+    return {
+        "requested": True,
+        "resumed": bool(checkpoint.get("resumed")),
+        "path": checkpoint.get("path"),
+        "written_by": (
+            {
+                "klt_version": record.get("klt_version"),
+                "klayout_version": record.get("klayout_version"),
+            }
+            if checkpoint.get("resumed")
+            else None
+        ),
+        "reason": checkpoint.get("reason"),
+    }

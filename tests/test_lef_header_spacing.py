@@ -1,7 +1,8 @@
 """``layers[].spacing_um`` in ``klayout_tools.lef_header`` (issue #10902):
-the plain ``SPACING <v> ;`` statement only. Split from
-``tests/test_lef_header.py``, which sits at its file-size ratchet ceiling;
-the full layer dict and the ``SPACINGTABLE`` stanza are covered there.
+the plain ``SPACING <v> ;`` statement, and, where a layer declares none, the
+zero-width row of a ``SPACINGTABLE PARALLELRUNLENGTH`` table (issue #10970).
+Split from ``tests/test_lef_header.py``, which sits at its file-size
+ratchet ceiling; the full layer dict is covered there.
 """
 
 from __future__ import annotations
@@ -90,3 +91,59 @@ def test_scalar_current_density_is_kept_beside_a_table():
         "  WIDTH 0.2 ;\n"
     )
     assert (layer["width_um"], layer["dc_current_density"]) == (0.2, 2.8)
+
+
+#: sky130's ``met1`` rule (``sky130_fd_sc_hd__nom.tlef``): a plain ``WIDTH``,
+#: the plain ``SPACING`` commented out -- here with another value, to tell
+#: it from the table's -- and a ``SPACINGTABLE``.
+_SKY130_MET1 = (
+    "  WIDTH 0.14 ;\n  # SPACING 0.99 ;\n"
+    "  SPACINGTABLE\n    PARALLELRUNLENGTH 0\n    WIDTH 0 0.14\n"
+    "    WIDTH 3 0.28 ;\n"
+)
+#: IHP sg13g2's ``Metal1`` rule (``sg13g2_tech.lef``): three run-length
+#: columns, a tab-separated width and further rows up to the semicolon.
+_SG13G2_METAL1 = (
+    "  WIDTH\t\t0.16 ;\n  SPACINGTABLE\n"
+    "  PARALLELRUNLENGTH 0.00    1.00    10.00\n"
+    "  WIDTH 0.00        0.18    0.18    0.18\n"
+    "  WIDTH 0.30        0.18    0.22    0.22\n"
+    "  WIDTH 10.0        0.18    0.22    0.60 ;\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("statements", "expected"),
+    [
+        (_SKY130_MET1, 0.14),
+        (_SG13G2_METAL1, 0.18),
+        # Keywords in any case; a zero and a spacing however LEF spells them.
+        ("  spacingtable parallelrunlength 0 width .0 1.4e-1 ;\n", 0.14),
+        # An INFLUENCE part after the rows does not hide them.
+        (
+            "  SPACINGTABLE\n    PARALLELRUNLENGTH 0\n    WIDTH 0 0.14\n"
+            "    INFLUENCE WIDTH 0.4 WITHIN 1.0 SPACING 0.5 ;\n",
+            0.14,
+        ),
+        # A plain statement is still the first choice.
+        ("  SPACING 0.3 ;\n" + _SKY130_MET1, 0.3),
+    ],
+)
+def test_zero_width_table_row_is_read_without_a_plain_statement(statements, expected):
+    assert _layer(statements)["spacing_um"] == expected
+
+
+@pytest.mark.parametrize(
+    "statements",
+    [
+        "  SPACINGTABLE\n    INFLUENCE WIDTH 0.4 WITHIN 1.0 SPACING 0.5 ;\n",
+        "  SPACINGTABLE TWOWIDTHS WIDTH 0.2 RUNLENGTH1 0 WIDTH 0.2 RUNLENGTH2 0"
+        " SPACING 0.1 ;\n",
+        # Only the first row is read, and only at width zero: a row of
+        # nonzero width is not the narrowest wire's rule.
+        "  SPACINGTABLE PARALLELRUNLENGTH 0 WIDTH 0.1 0.2 ;\n",
+        "  SPACINGTABLE PARALLELRUNLENGTH 0 WIDTH 0.1 0.2 WIDTH 0 0.14 ;\n",
+    ],
+)
+def test_other_table_forms_alone_are_not_read(statements):
+    assert _layer(statements)["spacing_um"] is None

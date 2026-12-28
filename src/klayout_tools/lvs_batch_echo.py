@@ -34,11 +34,11 @@ from typing import Any
 
 from ._provenance import explicit_deck_options
 from ._report_verify import get_path
-from .lvs import _label_layers_echo
 from .lvs_abstract_cells import _layout_abstraction_echo
 from .lvs_composite_reference import FIELD as VERILOG_FIELD
 from .lvs_composite_report import conversion_echo
 from .lvs_ignore_devices import ignore_devices_echo
+from .lvs_label_layers import _label_layers_echo
 from .lvs_options_echo import options_echo
 from .lvs_pin_options import PIN_OPTION_KEYS, parse_layout_pin_options
 from .lvs_replay import _reference_conversion_echo, _validate_omit_mismatches
@@ -122,6 +122,7 @@ def expected_echo(runner_request: dict[str, Any], root: str) -> dict[str, Any]:
         "label_layers": _label_layers_echo(opts.label_layers).get("label_layers"),
         "join_same_named_nets": True if opts.join_same_named_nets else None,
         "def_net_names": True if opts.def_net_names else None,
+        "hierarchical": True if opts.hierarchical else None,
         "ignore_devices_in_cells": ignore_devices_echo(
             opts.ignore_devices_in_cells, []
         ).get("ignore_devices_in_cells"),

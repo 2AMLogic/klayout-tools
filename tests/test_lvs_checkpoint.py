@@ -279,3 +279,45 @@ def test_resume_is_refused_for_another_engine(pads):
     request["engine"] = "netgen"
     with pytest.raises(LvsError, match="only supported for engine 'klayout'"):
         run_lvs(json.dumps(request))
+
+
+def _identity(**overrides: object) -> dict:
+    from klayout_tools.lvs_checkpoint import extraction_identity
+    from klayout_tools.lvs_pin_options import parse_layout_pin_options
+
+    given: dict = dict(
+        deck="sky130",
+        deck_options=None,
+        label_layers=None,
+        abstraction=None,
+        def_net_names=False,
+        def_pins=None,
+        join_same_named_nets=False,
+        top="top",
+        pin_options=parse_layout_pin_options({}, engine="klayout"),
+        ignore_devices_in_cells=(),
+        apply_resistor_fixed_offset=True,
+        engine="klayout",
+        hierarchical=False,
+    )
+    given.update(overrides)
+    return extraction_identity(**given)
+
+
+def test_a_hierarchical_extraction_does_not_stand_for_a_flat_one():
+    assert _identity() != _identity(hierarchical=True)
+
+
+def test_an_edited_abstract_cell_lef_changes_the_identity(tmp_path):
+    from klayout_tools.lvs_abstract_cells import _LayoutAbstraction
+
+    lef = tmp_path / "cells.lef"
+    abstraction = _LayoutAbstraction(("pad*",), (str(lef),), {}, {})
+    # A missing LEF is extraction's error to report, not the identity's.
+    missing = _identity(abstraction=abstraction)
+    assert missing["abstract_cell_lef"] == [[str(lef), None]]
+    lef.write_text("MACRO pad\nEND pad\n")
+    before = _identity(abstraction=abstraction)
+    assert _identity(abstraction=abstraction) == before
+    lef.write_text("MACRO pad\n  PIN A\n  END A\nEND pad\n")
+    assert _identity(abstraction=abstraction) != before

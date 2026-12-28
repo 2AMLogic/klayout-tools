@@ -162,6 +162,7 @@ def _resolve_layout_stage(
         ignored_device_cells_out=ignored_device_cells,
         apply_resistor_fixed_offset=opts.apply_resistor_fixed_offset,
         deck_missing_findings_out=deck_missing_warnings,
+        hierarchical=opts.hierarchical,
         resume_extract=opts.resume_extract,
         checkpoint_out=checkpoint,
     )
