@@ -689,20 +689,39 @@ call to a separately defined subcircuit keeps its hierarchy.
 which turns only `M`/`C`/`R`/`Q`/`L`/`D` cards into devices, so under
 `reference.form: "subckt-call"` these calls are written as the native card, in
 the form the PDKs' own xschem symbols emit for LVS (C/B/E/S or D/G/S/B pin
-order). Either runset name selects the conversion; before issue #9437 only
-`sg13g2.lvs` did, so the same reference under `sg13cmos5l.lvs` still landed
-under `nfet`/`pfet`, lost its poly resistors and dropped its `pnpMPA` calls:
+order) -- the NPNs excepted, see below. Either runset name selects the
+conversion; before issue #9437 only `sg13g2.lvs` did, so the same reference
+under `sg13cmos5l.lvs` still landed under `nfet`/`pfet`, lost its poly
+resistors and dropped its `pnpMPA` calls:
 
 | Call | Native card |
 | --- | --- |
-| `X.. npn13G2v Nx= El=` | `Q.. npn13G2v le=<El>u we=120n m=<Nx>` |
-| `X.. npn13G2l Nx= El=` | `Q.. npn13G2l le=<El>u we=70n m=<Nx>` |
-| `X.. npn13G2 Nx=` | `Q.. npn13G2 le=900n we=70n m=<Nx>` |
+| `X.. npn13G2v Nx= El= [m=]` | `Q.. npn13G2v le=<El>u we=120n nx=<Nx> m=<m>` |
+| `X.. npn13G2l Nx= El= [m=]` | `Q.. npn13G2l le=<El>u we=70n nx=<Nx> m=<m>` |
+| `X.. npn13G2 Nx= [m=]` | `Q.. npn13G2 le=900n we=70n nx=<Nx> m=<m>` |
 | `X.. c b e pnpMPA a= p= m=` | `Q.. c b e pnpMPA a=<m²> p=<m> m=<m>` |
 | `X.. sg13_{lv,hv}_{n,p}mos w= l= ng= m=` | `M.. <same model> w= l= ng= m=` |
 
-`El` is in micrometres (the symbol's `El * 1e-6` is the `u` suffix) and `Nx`
-defaults to `1`. The MOS card keeps the runset's own class name, so it pairs
+`El` is in micrometres (the symbol's `El * 1e-6` is the `u` suffix); `Nx`
+and `m` each default to `1`.
+
+**The NPN rows differ from the pinned symbols' `lvs_format`** (issue
+#11558). All three `sg13g2_pr/npn13G2*.sym` emit
+`Q.. C B E S <model> le= we= m=@Nx`, which disagrees with the runset that
+reads it: `rule_decks/custom_bjt_extractor.lvs` sets `Nx` to the number of
+emitters in the device marker and `m` to `1`, `CustomBJT4` compares `we`,
+`le`, `Nx` and `m`, and `map_bjt_params` in `rule_decks/custom_reader.lvs`
+reads `nx` and `m` as two independent parameters, each defaulting to `1`. A
+card written the symbol's way reads a multi-emitter device as `Nx=1,
+m=<count>` against the layout's `Nx=<count>, m=1` and never pairs, and it
+has nowhere to put the call's own `m` (which was dropped: `npn13G2v Nx=1
+m=4` read `m=1`). So the call's `Nx` and `m` are written as themselves. A
+schematic that uses `Nx=4` to stand for four separate parallel single-emitter
+devices paired with the layout's combined `Nx=1, m=4` before and mismatches
+now; under the deck's definition of `Nx` that mismatch is correct. A `Q`
+card already native in the source is kept as written (issue #8983), so
+xschem's own LVS export still reads `m=<Nx>` as `m`, with `Nx=1`. The MOS
+card keeps the runset's own class name, so it pairs
 with the layout side instead of landing under the generic `nfet`/`pfet`. The
 card keeps the call's instance name (`XQ2` becomes `QXQ2`, device name
 `XQ2`). The lateral `pnpMPA` is a three-terminal device whose reader takes
@@ -728,17 +747,27 @@ because a side declares a device class of that name: their reader converts no
 is how a dropped `pnpMPA` used to leave nothing but a census gap.
 Live-verified with klayout 0.30.12 and the pinned IHP-Open-PDK v0.3.0
 (`5cccb161`) `sg13g2.lvs` on the PDK's `bjt_devices/npn13G2v` testcase: all 67
-bipolars rewritten as `X.. npn13G2v Nx= El=` calls compare with the same device
-tallies and findings as the native `Q` netlist, and one swapped card keeps the
-reference count at 67 (it read 66 with no finding before). Also with the
-pinned `dev@f7bca32` (`0d91cb6e`) `sg13cmos5l.lvs` on the PDK's
-`mos_devices/sg13_hv_{n,p}mos`, `res_devices/rppd` and `bjt_devices/pnpMPA`
-testcases: every card rewritten as a call compares with the same device tallies
-and findings as the native netlist (84 of 84 `rppd` paired, where none did).
+bipolars rewritten as `X.. npn13G2v El= [m=]` calls (the control's `m` as the
+call's `m`) compare with the same device tallies and findings as the native
+`Q` netlist, and one swapped card keeps the reference count at 67 (it read 66
+with no finding before). Also, for issue #11558, on the PDK's
+`bjt_devices/npn_adv` testcase, whose layout carries six multi-emitter devices
+(`Nx` 2 to 10 over all three NPN models) and two `Nx`/`m` combinations: all
+ten cards rewritten as calls compare with the same tallies and findings as
+the native netlist (none paired when written the symbol's way), one `Nx=8`
+call pairs on its own among native cards, and a wrong `Nx`, the pinned
+symbol's own `m=8` card for that device, or a dropped `m=2` leaves exactly
+that device unpaired. Also with the pinned `dev@f7bca32` (`0d91cb6e`)
+`sg13cmos5l.lvs` on the PDK's `mos_devices/sg13_hv_{n,p}mos`,
+`res_devices/rppd` and `bjt_devices/pnpMPA` testcases: every card rewritten as
+a call compares with the same device tallies and findings as the native
+netlist (84 of 84 `rppd` paired, where none did).
 Regression tests: `tests/test_lvs_runset_sg13g2_cards.py` and
 `tests/test_lvs_runset_cmos5l_cards.py` (pinned readers),
 `tests/test_lvs_runset_reference.py` and `tests/test_lvs_runset_cmos5l.py`
-(hermetic).
+(hermetic), and `tests/test_lvs_runset_sg13g2_npn.py` (the `nx=`/`m=` form
+of issue #11558: hermetic cards over all three models, and the pinned
+`npn_adv` multi-emitter control).
 
 **IHP `cap_cmim` and poly-resistor calls (issues #7855, #9437).** The same
 conversion, under either IHP runset, writes native `C`/`R` cards for the
