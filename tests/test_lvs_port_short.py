@@ -238,6 +238,51 @@ def test_sky130_strap_shorts_ports_with_or_without_hierarchy(tmp_path, hierarchi
     assert finding["details"]["ports"] == ["A", "B"]
 
 
+def test_ports_joined_only_through_the_substrate_are_not_a_short(tmp_path):
+    # Two labelled sky130 substrate taps: one extracted net, no wire between.
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("top")
+    for name, x in (("A", 0), ("B", 10000)):
+        for layer, box in (
+            ((65, 44), kdb.Box(x, 0, x + 400, 400)),
+            ((66, 44), kdb.Box(x + 100, 100, x + 300, 300)),
+            ((67, 20), kdb.Box(x, 0, x + 400, 400)),
+        ):
+            top.shapes(layout.layer(*layer)).insert(box)
+        label = kdb.Text(name, kdb.Trans(x + 50, 50))
+        top.shapes(layout.layer(67, 5)).insert(label)
+    layout.write(str(tmp_path / "taps.gds"))
+    (tmp_path / "ref.spice").write_text(".subckt top A B\n.ends\n")
+    request = {
+        "layout": {"file": str(tmp_path / "taps.gds"), "deck": "sky130"},
+        "reference": {"netlist": str(tmp_path / "ref.spice")},
+    }
+
+    report = lvs.run_lvs(json.dumps(request))
+
+    assert report["counts"]["nets"]["layout"] == 1
+    assert not _shorts(report)
+
+
+def test_a_strap_drawn_inside_a_sub_cell_still_shorts_the_top_ports(tmp_path):
+    request = _cell_request(tmp_path, strapped=False)
+    layout = kdb.Layout()
+    layout.read(str(tmp_path / "cell.gds"))
+    strap = layout.create_cell("strap")
+    for layer, box in (
+        (STRAP_METAL, kdb.Box(0, 9000, 18000, 15000)),
+        (STRAP_VIA, kdb.Box(2000, 11000, 4000, 13000)),
+        (STRAP_VIA, kdb.Box(14000, 11000, 16000, 13000)),
+    ):
+        strap.shapes(layout.layer(*layer)).insert(box)
+    top = layout.cell("top")
+    top.insert(kdb.CellInstArray(strap.cell_index(), kdb.Trans()))
+    layout.write(str(tmp_path / "cell.gds"))
+
+    _assert_a_b_short(lvs.run_lvs(str(request)))
+
+
 def test_ports_the_reference_ties_together_are_one_node():
     netlist = kdb.Netlist()
     circuit = kdb.Circuit()

@@ -88,19 +88,6 @@ def top_cell_texts(
     return kdb.Texts(cell.shapes(layer_index))
 
 
-def top_cell_label_anchors(
-    layout: kdb.Layout, cell: kdb.Cell, deck: ExtractionDeck
-) -> set[tuple[str, float, float]]:
-    """``(text, x_um, y_um)`` of every label ``cell`` draws directly on
-    ``deck``'s label layers, rounded as ``nets[].label_positions_um`` is, so
-    ``klt lvs`` can tell a net's top-cell labels from a sub-cell's (#11759)."""
-    return {
-        (text.string, round(text.x * layout.dbu, 6), round(text.y * layout.dbu, 6))
-        for layer in _deck_label_layers(deck)
-        for text in top_cell_texts(layout, cell, layer).each()
-    }
-
-
 def label_scope_field(label_scope: str | None) -> dict[str, Any]:
     """The response field recording an applied scope (``{"label_scope":
     "top"}``), or ``{}`` so a request without the setting reports exactly the

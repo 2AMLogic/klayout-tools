@@ -9760,15 +9760,17 @@ and no devices — a layout that straps two ports together compared
 drawn on each layout net are read against the reference's ports. No request
 option is needed, and `options.supply_nets` does not affect it.
 
-One entry per layout net that carries, drawn **directly in the top cell**, the
-labels of pins the reference top circuit holds on two or more separate nets.
+One entry per piece of drawn routing that carries, drawn **directly in the top
+cell**, the labels of pins the reference top circuit holds on two or more
+separate nets. A piece of drawn routing is the deck's poly, contact, metals and
+vias where they connect, read straight off the layout.
 
 | field | value |
 | ----- | ----- |
 | `category` | `"pin.short"` |
 | `severity` | `"error"` |
 | `side` | `"layout"` |
-| `net.layout` | the shorted layout net, in the written netlist's `\|`-joined spelling; the other `net` keys are `null` |
+| `net.layout` | the layout net carrying the short, in the written netlist's `\|`-joined spelling; the other `net` keys are `null` |
 | `details.ports` | the sorted reference pin names on that net |
 | `details.labels` | one drawn label per port: `{"text", "x_um", "y_um"}`, in top-cell coordinates, sorted by upper-cased text |
 
@@ -9797,6 +9799,9 @@ case-insensitively. **Not** reported:
 - a single literal `A|B` text (it is one label, whatever the net's name looks
   like);
 - a label naming no reference pin;
+- ports extraction puts on one net without a wire between them: through the
+  deck's synthesized substrate (the grounds of separately tapped cells), a
+  well or a diffusion. Also not checked: a label on a well label layer;
 - ports the compared reference itself holds on one net (a
   `hints.short_nets.nets` join, a gate-level `assign` alias) — which is how to
   declare an intentional tie;
