@@ -21,6 +21,13 @@ Once the symbol is loaded, xschem skips a definition a line at a time to the
 first line that starts with ``]``. The reports inside a definition differ
 from a sheet's, which is this gate's own concern.
 
+A symbol file (``.sym``) on disk is read by the same ``load_sym_def()``, so a
+short record before a pin discards the pin with it (issue #10619): the
+subcircuit and each instance of it then lack that port, and the exit status
+says nothing. The in-process probe records the resolved files as xschem
+loads symbols, including primitives the deck does not name. Embedded
+definitions are read as part of the sheet.
+
 Kept out of :mod:`klayout_tools.netlist_diagnostics`, whose gates read the
 export or xschem's output alone.
 """
@@ -39,9 +46,9 @@ from .netlist_schematic_records import (
     line_end,
     line_number,
     records,
-    schematics,
     shown,
 )
+from .netlist_sources import schematics, symbols
 
 #: ``error.code`` of the gate (:func:`check_no_short_record`).
 SHORT_DRAWING_RECORD_CODE = "short_drawing_record"
@@ -180,6 +187,8 @@ def _short_records(
     layer_count: int | None = None,
     layer_reports: set[str] | None = None,
     loaded: set[bytes | None] | None = None,
+    *,
+    embedded: bool = False,
 ) -> list[tuple[int, int, int, int, str]]:
     """Each drawing or text record in schematic ``data`` whose numbers ran out
     past a line break, and so made xschem discard the rest of a later line.
@@ -193,11 +202,19 @@ def _short_records(
     not report its layer count; it decides where a record with a rejected
     layer ends, and when it is empty the reader's own position stands.
     ``loaded`` holds the symbol references xschem has loaded before this
-    sheet, and gains this sheet's.
+    sheet, and gains this sheet's. A symbol file starts inside its
+    definition: read it with ``embedded=True``, as xschem's ``load_sym_def()``
+    does, for its reports and its polygon rule.
     """
     found: list[tuple[int, int, int, int, str]] = []
     resume = partial(_resume_without_layer_count, reports=layer_reports)
-    for record in records(data, layer_count, loaded=loaded, resume=resume):
+    for record in records(
+        data,
+        layer_count,
+        loaded=loaded,
+        embedded=embedded,
+        resume=resume,
+    ):
         reader, kind, embedded = record.reader, record.tag.group(), record.embedded
         if record.resume != reader.pos:
             continue
@@ -231,7 +248,7 @@ def check_no_short_record(
     layer_count: int | None = None,
 ) -> None:
     """Fail when a drawing or text record that is short of its numbers made
-    xschem discard the rest of a later line (issue #10586).
+    xschem discard the rest of a later line (issues #10586, #10619).
 
     ``stderr`` is xschem's, and ``decks`` the names of the files it wrote in
     ``work_dir``. A run whose stderr has none of xschem's reports for a
@@ -243,6 +260,10 @@ def check_no_short_record(
     prints is on stderr. Measured on xschem 3.4.7: such a record discards the
     instance written after it, in the top sheet and in a subcircuit's
     schematic.
+
+    The same reading covers symbol files confirmed by the xschem probe
+    (see :func:`symbols`). A pin discarded there is missing from the
+    subcircuit and from every instance of it.
 
     A record that is short but stops on its own line, such as
     ``T {note} 0 0 0 0 0.4 {}``, costs only that record, and the run passes
@@ -260,16 +281,19 @@ def check_no_short_record(
     count = 0
     listed: list[dict[str, Any]] = []
     loaded: set[bytes | None] = set()
-    for path, data in schematics(schematic, work_dir, decks):
-        found = [
-            item
-            for item in _short_records(data, layer_count, layer_reports, loaded)
-            if item[4] in reported
-        ]
+
+    def keep(
+        where: str,
+        path: str,
+        data: bytes,
+        found: list[tuple[int, int, int, int, str]],
+    ) -> None:
+        """Count the records and keep the first of them for the report."""
+        nonlocal count, listed
         count += len(found)
         listed += [
             {
-                "schematic": path,
+                where: path,
                 "line": line_number(data, start),
                 "record": shown(data, start, end),
                 "discarded_line": line_number(data, discarded),
@@ -279,6 +303,31 @@ def check_no_short_record(
                 : _MAX_REPORTED_RECORDS - len(listed)
             ]
         ]
+
+    for path, data in schematics(schematic, work_dir, decks):
+        keep(
+            "schematic",
+            path,
+            data,
+            [
+                item
+                for item in _short_records(data, layer_count, layer_reports, loaded)
+                if item[4] in reported
+            ],
+        )
+    for path, data in symbols(work_dir):
+        keep(
+            "symbol",
+            path,
+            data,
+            [
+                item
+                for item in _short_records(
+                    data, layer_count, layer_reports, embedded=True
+                )
+                if item[4] in reported
+            ],
+        )
     if not count:
         return
     more = count - len(listed)
@@ -287,16 +336,18 @@ def check_no_short_record(
         "so xschem read past a line break for the next number and discarded "
         "the rest of the line it stopped on: "
         + "; ".join(
-            f"{item['schematic']} line {item['line']}: {item['record']!r} "
-            f"discarded line {item['discarded_line']}: {item['discarded']!r}"
+            f"{item.get('symbol', item.get('schematic'))} line {item['line']}: "
+            f"{item['record']!r} discarded line {item['discarded_line']}: "
+            f"{item['discarded']!r}"
             for item in listed
         )
         + (f"; ... and {more} more" if more else "")
         + ". xschem then ignores the record and the rest of that line, so an "
         "instance or a wire written there is missing from the netlist (after "
         "a discarded ']' of an embedded symbol, so are the records that "
-        "follow) and nothing was written. Add the missing numbers, or remove "
-        "the record.",
+        "follow), and a pin written there is missing from its symbol, its "
+        "subcircuit and every instance of it. Nothing was written. Add the "
+        "missing numbers, or remove the record.",
         code=SHORT_DRAWING_RECORD_CODE,
         details={
             "short_drawing_records": listed,

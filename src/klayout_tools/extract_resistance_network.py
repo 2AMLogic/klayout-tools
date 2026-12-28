@@ -45,7 +45,9 @@ from dataclasses import dataclass
 from itertools import combinations
 from typing import Any
 
+from ._time_budget import checked
 from .extract_base import _MIN_PARASITIC_R_OHM
+from .extract_graph_budget import bounded_network_plan
 from .extract_network_mapping import (
     PAIR_RESISTANCE_REL_TOL,
     TerminalMapping,
@@ -117,7 +119,7 @@ def _invert_spd(matrix: list[list[float]]) -> list[list[float]] | None:
         list(row) + [1.0 if i == j else 0.0 for j in range(n)]
         for i, row in enumerate(matrix)
     ]
-    for col in range(n):
+    for col in checked(range(n)):
         pivot_row = max(range(col, n), key=lambda r: abs(work[r][col]))
         if abs(work[pivot_row][col]) <= 1e-12 * scale:
             return None
@@ -225,7 +227,7 @@ def _short_device_ports(
     """Update the effective resistances for the ideal shorts within each group."""
     for group in groups:
         a = group[0]
-        for b in group[1:]:
+        for b in checked(group[1:]):
             r_ab = matrix[a][b]
             if r_ab == 0:
                 continue
@@ -311,7 +313,7 @@ def _verify_pair_resistances(
     if grounded is None:
         return "pair_resistance_unavailable"
     impedance = [[0.0] * n, *[[0.0, *row] for row in grounded]]
-    for i in range(n):
+    for i in checked(range(n)):
         for j in range(i):
             resistance = math.fsum(
                 (impedance[i][i], impedance[j][j], -impedance[i][j], -impedance[j][i])
@@ -427,6 +429,7 @@ def reduced_network_report(
     graph_report["legacy_star_comparison"] = _legacy_star_comparison(graph_report)
 
 
+@bounded_network_plan
 def reduced_network_plan(
     entry: dict[str, Any],
     terminal_refs: list[Any],
