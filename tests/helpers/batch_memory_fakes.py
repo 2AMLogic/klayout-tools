@@ -10,6 +10,7 @@ provision script, or the network.
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 from helpers.subprocess_fakes import fake_completed, read_job_contract
@@ -169,6 +170,9 @@ def install_fake_batch(monkeypatch, fleet):
             source, local_dir = argv[argv.index("cp") + 1 :][:2]
             assert source.endswith("/inputs/")
             return _inputs_read(fleet, source.split("/")[-3], local_dir)
+        if argv[1:3] == ["status", "--json"]:  # a missing job: nothing listed
+            empty = '{"queue_depth": 0, "instances": []}'
+            return subprocess.CompletedProcess(argv, 0, empty, "")
         return deck_fleet_read(argv, fleet.specs)
 
     monkeypatch.setattr(sb, "_run_subprocess", run)

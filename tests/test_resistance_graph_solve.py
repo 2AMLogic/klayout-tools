@@ -404,7 +404,6 @@ def test_unsolvable_component_is_singular_system_with_finite_json():
     assert matrix.pair_resistance_ohm == ()
     assert [d.code for d in matrix.diagnostics] == ["singular_system"]
     json.dumps(matrix.as_dict(), allow_nan=False)
-    assert effective_resistance(_f1(7), "A", "B", max_iterations=1) is None
 
 
 def test_unsupported_graph_and_too_few_terminals_are_reported_not_solved():

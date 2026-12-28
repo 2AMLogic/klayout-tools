@@ -10,7 +10,9 @@ written as native ``Q`` cards (and, for #7855, its ``cap_devices`` / ``res_devic
 / ``ind_devices`` counterparts). Everything skips cleanly when the standalone
 ``klayout`` binary, the IHP install or the pinned runset is absent -- the
 hermetic coverage of the same conversion is in
-``tests/test_lvs_runset_reference.py``.
+``tests/test_lvs_runset_reference.py``. The NPN card's ``nx=``/``m=`` form
+(issue #11558) and its ``bjt_devices/npn_adv`` multi-emitter control are in
+``tests/test_lvs_runset_sg13g2_npn.py``, which reuses this module's rigs.
 """
 
 from __future__ import annotations
@@ -86,18 +88,29 @@ def _lvs(pdk_lvs: Path, tmp_path: Path, gds: str, spice: str, **reference) -> di
 
 
 def _as_calls(cdl: str, only: set[str] | None = None) -> str:
-    """Rewrite the control's ``Q`` cards as the xschem simulation form
-    ``X.. C B E S npn13G2v Nx= El=`` (``m`` -> ``Nx``, ``le`` metres -> ``El``
-    micrometres), for every card or just the named ones."""
-    card = re.compile(r"(?i)^(Q\S*)\s+(\S+\s+\S+\s+\S+\s+\S+)\s+npn13G2v\s+(.*)$")
+    """Rewrite a control's ``Q`` cards as the xschem simulation form of the
+    pinned ``sg13g2_pr`` symbols, ``X.. C B E S <model> Nx= [El=] [m=]``, for
+    every card or just the named ones. ``Nx`` and ``m`` are carried as
+    themselves (issue #11558: the native card states both, so a control's
+    ``m``, its parallel devices, is the call's ``m``); ``El`` is the card's
+    ``le`` in micrometres, for the two models whose symbol has one."""
+    card = re.compile(r"(?i)^(Q\S*)\s+(\S+\s+\S+\s+\S+\s+\S+)\s+(npn13g2[vl]?)\s+(.*)$")
     out = []
     for line in cdl.splitlines():
         m = card.match(line)
         if m and (only is None or m.group(1) in only):
-            fields = dict(re.findall(r"(\w+)=(\S+)", m.group(3)))
-            le = fields["le"].lower().removesuffix("u")
-            nx = f" Nx={fields['m']}" if "m" in fields else ""
-            line = f"X{m.group(1)} {m.group(2)} npn13G2v{nx} El={le}"
+            fields = dict(re.findall(r"(\w+)=(\S+)", m.group(4)))
+            model = m.group(3)
+            params = f" Nx={fields['Nx']}" if "Nx" in fields else ""
+            if model.lower() != "npn13g2":
+                le = fields["le"].lower()
+                micrometres = float(le[:-1])
+                if le.endswith("n"):
+                    micrometres /= 1000
+                params += f" El={micrometres:g}"
+            if "m" in fields:
+                params += f" m={fields['m']}"
+            line = f"X{m.group(1)} {m.group(2)} {model}{params}"
         out.append(line)
     return "\n".join(out) + "\n"
 

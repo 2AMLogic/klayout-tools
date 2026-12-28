@@ -90,8 +90,41 @@ def _header_port_names(first: str, lines: Iterator[str]) -> list[str]:
     return names
 
 
+def _module_scope(
+    netlist_path: str, module_name: str, *, require_complete: bool = False
+) -> tuple[list[str], list[str]]:
+    """Read the module header and body, excluding local function and task scopes."""
+    header: list[str] | None = None
+    body: list[str] = []
+    in_subroutine = False
+    try:
+        with open(netlist_path, encoding="utf-8") as lines:
+            for line in lines:
+                if header is None:
+                    match = _MODULE_START_RE.match(line)
+                    if match and match.group(1) == module_name:
+                        header = _header_port_names(line[match.end() :], lines)
+                elif _MODULE_END_RE.match(line):
+                    return header, body
+                elif _MODULE_START_RE.match(line):
+                    break
+                elif in_subroutine:
+                    in_subroutine = not _SUBROUTINE_END_RE.match(line)
+                elif _SUBROUTINE_START_RE.match(line):
+                    in_subroutine = True
+                else:
+                    body.append(line.rstrip("\n"))
+    except OSError as exc:
+        raise EquivError(
+            f"could not read generated netlist '{netlist_path}': {exc}"
+        ) from exc
+    if require_complete:
+        raise EquivError(f"no complete module '{module_name}' in '{netlist_path}'")
+    return header or [], body
+
+
 def _parse_module_port_decls(
-    netlist_path: str, module_name: str
+    netlist_path: str, module_name: str, *, require_complete: bool = False
 ) -> dict[str, tuple[str, int]]:
     """Parse ``module_name``'s ``input``/``output``/``inout`` port
     declarations out of the flattened Verilog ``write_verilog -noattr``
@@ -123,39 +156,18 @@ def _parse_module_port_decls(
     or checkpoint name against these ports. Use :func:`_verilog_ident`
     when emitting a port name back into generated Verilog.
     """
-    try:
-        with open(netlist_path, encoding="utf-8") as handle:
-            text = handle.read()
-    except OSError as exc:
-        raise EquivError(
-            f"could not read generated netlist '{netlist_path}': {exc}"
-        ) from exc
-
+    header, body = _module_scope(
+        netlist_path, module_name, require_complete=require_complete
+    )
     decls: dict[str, tuple[str, int]] = {}
-    header: list[str] | None = None
-    in_subroutine = False
-    lines = iter(text.splitlines())
-    for line in lines:
-        if header is None:
-            match = _MODULE_START_RE.match(line)
-            if match and match.group(1) == module_name:
-                header = _header_port_names(line[match.end() :], lines)
-            continue
-        if _MODULE_END_RE.match(line):
-            break
-        if in_subroutine:
-            in_subroutine = not _SUBROUTINE_END_RE.match(line)
-            continue
-        if _SUBROUTINE_START_RE.match(line):
-            in_subroutine = True
-            continue
+    for line in body:
         match = _PORT_DECL_RE.match(line)
         if match:
             direction, range_text, name = match.groups()
             decls.setdefault(
                 name.removeprefix("\\"), (direction, _port_decl_width(range_text))
             )
-    unread = [name for name in header or () if name not in decls]
+    unread = [name for name in header if name not in decls]
     if unread:
         raise EquivError(
             f"could not read the declaration of port(s) {', '.join(unread)} of "
@@ -191,30 +203,6 @@ _EDGE_EVENT_RE = re.compile(r"\b(?:posedge|negedge)\s+(\\\S+|[A-Za-z_][A-Za-z0-9
 #: The condition of an `if` in the body of an ``always`` block, where a
 #: flip-flop's block tests its own asynchronous set, reset or load.
 _IF_CONDITION_RE = re.compile(r"\bif\s*\(([^)]*)\)")
-
-
-def _module_body_lines(netlist_path: str, module_name: str) -> list[str]:
-    """The lines between ``module <module_name>(...)`` and its
-    ``endmodule`` in the flattened netlist; ``[]`` when there is no such
-    module. Raises :class:`EquivError` when the netlist cannot be read."""
-    try:
-        with open(netlist_path, encoding="utf-8") as handle:
-            text = handle.read()
-    except OSError as exc:
-        raise EquivError(
-            f"could not read generated netlist '{netlist_path}': {exc}"
-        ) from exc
-    body: list[str] = []
-    in_module = False
-    for line in text.splitlines():
-        if not in_module:
-            match = _MODULE_START_RE.match(line)
-            in_module = match is not None and match.group(1) == module_name
-        elif _MODULE_END_RE.match(line):
-            return body
-        else:
-            body.append(line)
-    return body
 
 
 def _deeper_than(line: str, indent: str) -> bool:
@@ -255,7 +243,7 @@ def _parse_module_clock_ports(netlist_path: str, module_name: str) -> set[str]:
     testbench drives every input of a step together. Raises
     :class:`EquivError` when the netlist cannot be read.
     """
-    lines = _module_body_lines(netlist_path, module_name)
+    _, lines = _module_scope(netlist_path, module_name)
     inputs = {
         match.group(3).lstrip("\\")
         for line in lines
