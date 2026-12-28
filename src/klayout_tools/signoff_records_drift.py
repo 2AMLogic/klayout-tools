@@ -17,6 +17,7 @@ from .signoff_records import (
     render_records,
     sort_key,
 )
+from .signoff_records_index import untracked
 
 #: The per-line fields ``--check`` compares.
 _LINE_FIELDS = ("sha256", "role", "attest", "select")
@@ -27,6 +28,17 @@ def _file_drift(records_rel: str, committed: str) -> dict[str, Any]:
         "field": f"records.{records_rel}",
         "committed": committed,
         "fresh": "sorted, compact, one line per covered member",
+    }
+
+
+def _index_drift(records_rel: str) -> dict[str, Any]:
+    """The entry for a records file the git index does not track (issue
+    #11578): the grader drops it before reading, so this gate must not pass
+    it either."""
+    return {
+        "field": f"records.{records_rel}",
+        "committed": "untracked",
+        "fresh": "tracked by the git index",
     }
 
 
@@ -107,8 +119,12 @@ def add_records_drift(
 ) -> None:
     """Extend a record-format ``--check`` result, in place, with its records
     file's ``drift[]`` entries (:func:`diff_records` against the live
-    ``fresh`` result) and settle ``status`` on them."""
+    ``fresh`` result) and settle ``status`` on them. A records file the git
+    index does not track is one entry of its own, first (issue #11578): the
+    manifest grader refuses that file, so ``match`` here would disagree."""
     drift = diff_records(read_text(records_file), fresh, records_rel)
+    if untracked(records_file):
+        drift.insert(0, _index_drift(records_rel))
     result["drift"].extend(drift)
     if drift:
         result["status"] = "drifted"

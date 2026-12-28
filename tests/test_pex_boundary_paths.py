@@ -61,8 +61,11 @@ def test_merged_paths_describe_the_cards_the_writer_wrote():
     assert PARASITIC_MODEL_SCOPE["coupling"] not in coupling["scope"]
     supply = paths["shared_supply_ground"]
     assert (supply["modelled"], supply["distributed_rc"]) == (False, False)
-    assert supply["scope"].startswith("one lumped series resistance per matched net")
-    assert "every device terminal of the net stays on the node" in supply["scope"]
+    assert supply["scope"].startswith(
+        "per matched net, a star over the runset device terminals"
+    )
+    assert "contact and via (cut) resistance not included" in supply["scope"]
+    assert "extraction.net_correspondence.series_resistance" in supply["scope"]
     assert "the taps share no impedance" in supply["scope"]
     assert supply["scope"].endswith("not a power-grid solve")
     assert PARASITIC_MODEL_SCOPE["resistance"] not in supply["scope"]
