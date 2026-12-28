@@ -15,6 +15,7 @@ from typing import Any, NamedTuple
 
 from .fill import FillError
 from .fill_rules_file import FillRule
+from .fill_rules_union import local_origin
 
 
 class _Dims(NamedTuple):
@@ -30,6 +31,7 @@ def select_sizes(
     kdb: Any,
     rule: FillRule,
     free: Any,
+    anchor: tuple[int, int],
     before: list[float],
     tiling: Any,
     floors: list[float] | None,
@@ -47,7 +49,6 @@ def select_sizes(
     """
     have = list(before)
     free_box = free.bbox()
-    anchor = (0, 0) if rule.grid_um is not None else (free_box.left, free_box.bottom)
     gap_x, gap_y = (round(value / dbu) for value in rule.fill_gap_um)
     sizes = rule.fill_sizes_um
     # Validate every size even when no more fill is needed.
@@ -118,6 +119,11 @@ def _candidates(
     or the lower-left corner of the rule's free area otherwise. Tiles stay
     separate even where they touch.
     """
+    # KLayout uses the extreme coordinates as sentinels in region selection.
+    # Test the same lattice in local coordinates, then return layout boxes.
+    cx, cy = local_origin(free.bbox())
+    free = free.moved(-cx, -cy)
+    reserved = reserved.moved(-cx, -cy)
     box = free.bbox()
     if not reserved.is_empty():
         # Narrow the lattice bounds using only axis-aligned boxes. Clipping
@@ -125,7 +131,7 @@ def _candidates(
         box = (kdb.Region(box) - reserved).bbox()
     if box.empty():
         return []
-    anchor_x, anchor_y = anchor
+    anchor_x, anchor_y = anchor[0] - cx, anchor[1] - cy
     rects = kdb.Region()
     rects.merged_semantics = False
     # A tile must fit inside the bounding box before testing the region.
@@ -142,7 +148,7 @@ def _candidates(
     # touching lattice tiles are still tested individually.
     rects.select_inside(free)
     rects.select_not_overlapping(reserved)
-    boxes = [polygon.bbox() for polygon in rects.each()]
+    boxes = [polygon.bbox().moved(cx, cy) for polygon in rects.each()]
     boxes.sort(key=lambda b: (b.bottom, b.left))
     return boxes
 

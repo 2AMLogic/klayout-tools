@@ -17,5 +17,5 @@
   (a sloped `prBoundary` included), clearances and window areas are now
   decided exactly from the shapes as drawn, for one size too, so a rectangle
   that crossed a sloped edge or passed a density cap by rounding is no longer
-  placed. A keep-out distance that is not a whole number of database units is
-  now rounded up, not to the nearest unit.
+  placed. Rectilinear keep-outs retain their spacing at the layout coordinate
+  limits. Sloped-edge clearance uses the requested fractional distance.

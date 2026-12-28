@@ -8,6 +8,7 @@ import klayout.db as kdb
 import pytest
 
 from helpers.fill_rules_fixture import (
+    DBU,
     FIN,
     FIN_FILL,
     GATE,
@@ -17,6 +18,7 @@ from helpers.fill_rules_fixture import (
     fill_in,
     rules,
     run,
+    write,
 )
 from klayout_tools.fill_rules_exact import covered_areas
 
@@ -214,3 +216,128 @@ def test_a_fractional_distance_is_kept_in_full(tmp_path, layer, overrides, shape
             )
         else:
             assert max(x0 - 8, 0) ** 2 + max(y0 - 8, 0) ** 2 >= 1.45**2
+
+
+def _distance_rule(layer, distance, **options):
+    if layer == NO_FILL:
+        return entry(
+            exclude_layers=[{"layer": list(layer), "spacing_um": distance}], **options
+        )
+    if layer == GATE:
+        return entry(spacing_to={"20/0": distance}, **options)
+    return entry(spacing_um=distance, **options)
+
+
+@pytest.mark.parametrize("layer", [FIN, FIN_FILL, NO_FILL, GATE])
+def test_spacing_at_coordinate_limits_matches_the_translated_fill(tmp_path, layer):
+    """Moving the blocker next to the GDS limit must preserve every output tile."""
+    rule = _distance_rule(layer, 0.00145, fill_size_um=[[0.004, 0.004], [0.001, 0.001]])
+    path = rules(tmp_path, rule)
+    highest = 2**31 - 1
+    lowest = -(2**31)
+
+    def placed_at(x, y):
+        blocker = (x + 8, y, x + 11, y + 6)
+        src = write(tmp_path / "in.gds", [(layer, tuple(v * DBU for v in blocker))])
+        out = tmp_path / "out.gds"
+        extent = tuple(v * DBU for v in (x, y, x + 11, y + 6))
+
+        report = run(src, path, out, extent_um=extent, window_um=0.020)
+
+        tiles = _boxes(out, FIN_FILL)
+        if layer == FIN_FILL:
+            tiles.remove(blocker)
+        expected_area = 54 if layer in (FIN, FIN_FILL) else 36
+        assert report["layers"][0]["density_after"]["max"] == round(
+            expected_area / 66, 6
+        )
+        return sorted((x0 - x, y0 - y, x1 - x, y1 - y) for x0, y0, x1, y1 in tiles)
+
+    reference = placed_at(0, 0)
+    assert all(x1 <= 6 for _, _, x1, _ in reference)
+    assert sum((x1 - x0) * (y1 - y0) for x0, y0, x1, y1 in reference) == 36
+    for x, y in [
+        (highest - 12, 0),
+        (highest - 11, 0),
+        (0, highest - 6),
+        (0, lowest),
+        (lowest, 0),
+    ]:
+        assert placed_at(x, y) == reference
+
+
+@pytest.mark.parametrize("layer", [FIN, FIN_FILL, NO_FILL, GATE])
+@pytest.mark.parametrize(
+    ("corner", "distance", "fits"),
+    [
+        ((3, 5), 1.1, True),
+        ((3, 5), 1.28, False),
+        ((2, 7), 1.55, True),
+        ((2, 7), 1.63, False),
+    ],
+)
+def test_single_tile_at_a_fractional_sloped_clearance(
+    tmp_path, layer, corner, distance, fits
+):
+    """The corners are 11 / sqrt(74) and 14 / sqrt(74) units from the hypotenuse."""
+    triangle = [(0, 0), (5, 0), (0, 7)]
+    src = _whole_um(tmp_path, [(layer, triangle)])
+    rule = _distance_rule(
+        layer, distance, fill_size_um=[1, 1], grid_um=[1, 1], min_density=1
+    )
+    out = tmp_path / "out.gds"
+
+    x, y = corner
+    extent = (x, y, x + 1, y + 1)
+    report = run(src, rules(tmp_path, rule), out, extent_um=extent, window_um=1)
+
+    # The existing triangle, if on FIN_FILL, is the only non-box in the file.
+    layout = kdb.Layout()
+    layout.read(str(out))
+    shapes = layout.top_cell().shapes(layout.layer(*FIN_FILL))
+    assert [s.box for s in shapes.each() if s.is_box()] == (
+        [kdb.Box(*extent)] if fits else []
+    )
+    assert report["layers"][0]["target_reached"] is fits
+
+
+def test_fractional_spacing_preserves_the_ungridded_lattice(tmp_path):
+    """Nearest-unit spacing anchors this 3-wide lattice at x=3. The first
+    tile falls short of 1.1, and the next tile clears it."""
+    src = _whole_um(tmp_path, [(FIN, [(0, 0), (2, 0), (2, 1), (0, 1)])])
+    path = rules(tmp_path, entry(fill_size_um=[3, 1], spacing_um=1.1))
+    out = tmp_path / "out.gds"
+    run(src, path, out, extent_um=(0, 0, 10, 1), window_um=10)
+
+    assert _boxes(out, FIN_FILL) == [(6, 0, 9, 1)]
+
+
+def test_a_rectilinear_keepout_leaves_its_concave_corner_open(tmp_path):
+    """Inflating this L by 1.1 leaves precisely the 3 x 3 corner beyond (4, 4)."""
+    src = _whole_um(tmp_path, [(FIN, [(0, 0), (7, 0), (7, 2), (2, 2), (2, 7), (0, 7)])])
+    out = tmp_path / "out.gds"
+    run(src, rules(tmp_path, entry(spacing_um=1.1)), out, extent_um=(0, 0, 7, 7))
+
+    assert sorted(_boxes(out, FIN_FILL)) == [
+        (x, y, x + 1, y + 1) for x in range(4, 7) for y in range(4, 7)
+    ]
+
+
+def test_sloped_keepout_and_lattice_translate_together(tmp_path):
+    rule = entry(spacing_um=1.55, fill_size_um=[[3, 2], [1, 1]])
+    path = rules(tmp_path, rule)
+    out = tmp_path / "out.gds"
+
+    def placed_at(x):
+        # One sloping blocker spans the left edge and fixes the ungridded lattice.
+        shape = [(x, 0), (x + 5, 0), (x + 2, 8), (x, 8)]
+        src = _whole_um(tmp_path, [(FIN, shape)])
+        run(src, path, out, extent_um=(x, 0, x + 12, 8), window_um=12)
+        return sorted(
+            (x0 - x, y0, x1 - x, y1) for x0, y0, x1, y1 in _boxes(out, FIN_FILL)
+        )
+
+    expected = placed_at(0)
+    assert expected
+    assert placed_at(-(2**31)) == expected
+    assert placed_at(2**31 - 13) == expected

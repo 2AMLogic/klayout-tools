@@ -27,6 +27,11 @@ Segment = tuple[int | Fraction, int | Fraction, int | Fraction, int | Fraction]
 _Edge = tuple[int, int, int, int]
 
 
+def local_origin(box: Any) -> tuple[int, int]:
+    """Centre a box with an offset representable in both directions."""
+    return (box.left + box.right + 1) // 2, (box.bottom + box.top + 1) // 2
+
+
 def areas_in(kdb: Any, polygons: Sequence[Any], boxes: Sequence[Any]) -> list[Fraction]:
     """The area of ``polygons``' union inside each of ``boxes``, in dbu^2."""
     rectilinear, sloped = kdb.Region(), kdb.Shapes()

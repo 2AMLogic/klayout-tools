@@ -134,7 +134,8 @@ given. A small file:
   written. Without a grid the lattice starts at the lower-left corner of the
   free area (the bounding box of what the blockers, `--exclude` boxes,
   keep-out layers and `spacing_to` neighbours leave of the boundary), as
-  the built-in fill's does.
+  the built-in fill's does. The spacing used to locate this origin is rounded
+  to the nearest database unit. The full requested clearance applies at each site.
 - Each fill destination belongs to one entry. Other entries can reference it
   as the `fill_layer` of an [`enclosed_by`](#enclosure) group, or as a
   `spacing_to` neighbour if the owner also draws on that layer. An entry
@@ -150,11 +151,12 @@ given. A small file:
 
 ### Keep-out distances and neighbour spacing
 
-Each distance is measured from the edges of the shapes it names, with square
-corners, and a fill rectangle may sit exactly at the distance. A distance
-that is not a whole number of database units is never rounded down: it is
-rounded up to the next unit (beside a sloped edge too, where the exact test
-then confirms the distance asked for). What counts for each:
+Each distance is measured from the edges of the shapes it names. A fill
+rectangle may sit exactly at the requested distance. Rectilinear shapes
+have square-cornered keep-outs. A fractional spacing beside a horizontal
+or vertical side requires the next whole database unit. Beside a sloped
+edge the Euclidean clearance can fall between units. For example, a site
+1.28 units from that edge can satisfy a spacing of 1.1 units.
 
 - `spacing_um`: the entry's own drawing layer, and the fill already on its
   fill layer (on both, when it names [two](#two-fill-layers)).

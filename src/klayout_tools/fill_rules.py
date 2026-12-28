@@ -59,7 +59,6 @@ from .fill import (
     _density_stats_of,
     _exclusion_region,
     _finite_positive,
-    _layer_region,
     _load_scene,
     _require_safe_output,
     _windows,
@@ -69,7 +68,7 @@ from .fill_rules_enclosure import _drawn_polygons, enclosed_candidates
 from .fill_rules_exact import covered_areas
 from .fill_rules_file import FillRule, fill_order, load_fill_rules
 from .fill_rules_sizes import select_sizes
-from .fill_rules_spacing import free_area, slope_filter, spacing_report
+from .fill_rules_spacing import placement_area, spacing_report, subtract_keepouts
 from .fill_rules_union import areas_in
 
 #: A window counts as at a density limit while it is within this of it, so a
@@ -161,7 +160,7 @@ def run_fill_rules(
 
     placed: dict[tuple[int, int], list[Any]] = {}
     reports: dict[tuple[int, int], dict[str, Any]] = {}
-    area = bounds - excluded
+    area = subtract_keepouts(bounds, excluded)
     for rule in fill_order(chosen):
         report, per_layer = _fill_rule(
             kdb, layout, top_cell, rule, area, tiling, dbu, file_rules, placed
@@ -241,6 +240,7 @@ class _Tiling:
             float(area) for area in areas_in(kdb, outline, self.windows)
         ]
         box = bounds.bbox()
+        self.bounds = box
         self.origin = (box.left, box.bottom)
         self.columns = -(-(box.right - box.left) // window_dbu)
 
@@ -292,24 +292,21 @@ def _fill_rule(
     sizes, then shared out. ``file_rules`` is every entry, for the neighbour
     distances. ``placed`` is the fill earlier rules placed, by fill layer,
     for those distances and this rule's ``enclosed_by`` groups."""
-    drawn = _layer_region(kdb, layout, top_cell, rule.layer)
-    for fill_layer in rule.fill_layers:
-        drawn = drawn + _layer_region(kdb, layout, top_cell, fill_layer)
-    drawn.merge()
-    free = free_area(kdb, layout, top_cell, rule, drawn, area, file_rules, placed, dbu)
-
     shapes = [
         polygon
         for lay in (rule.layer, *rule.fill_layers)
-        for polygon in _drawn_polygons(kdb, layout, top_cell, lay)
+        for polygon in _drawn_polygons(kdb, layout, top_cell, lay, tiling.bounds)
     ]
     before = tiling.covered(shapes)
     floors, caps = _limits(rule, tiling.areas)
-    clear = slope_filter(kdb, layout, top_cell, rule, tiling.outline, file_rules, dbu)
+    free, anchor, clear = placement_area(
+        kdb, layout, top_cell, rule, area, tiling.outline, file_rules, placed, dbu
+    )
     split, used, covered = select_sizes(
         kdb,
         rule,
         free,
+        anchor,
         before,
         tiling,
         floors,

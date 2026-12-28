@@ -16,78 +16,57 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Sequence
 from fractions import Fraction
-from math import ceil
+from math import ceil, floor
 from typing import Any
 
-from .fill import _layer_region
-from .fill_rules_enclosure import _drawn_polygons, _within, dbu_units
+from .fill_rules_enclosure import _HIGHEST, _LOWEST, _drawn_polygons, _within, dbu_units
 from .fill_rules_exact import clear_of
 from .fill_rules_file import FillRule
-from .fill_rules_union import ExactUnion
+from .fill_rules_union import ExactUnion, local_origin
 
 
-def free_area(
+def placement_area(
     kdb: Any,
     layout: Any,
     top_cell: Any,
     rule: FillRule,
-    drawn: Any,
     area: Any,
+    outline: Sequence[Any],
     file_rules: Sequence[FillRule],
     placed: dict[tuple[int, int], list[Any]],
     dbu: float,
-) -> Any:
-    """What of ``area`` (the boundary minus the exclusion boxes) ``rule``'s
-    fill may occupy.
+) -> tuple[Any, tuple[int, int], Callable[[list[Any]], list[Any]]]:
+    """Candidate area, shared lattice origin and exact checks for one rule.
 
-    It keeps ``spacing_um`` from ``drawn`` (the entry's drawing layer and the
-    fill already on its fill layers), each ``exclude_layers`` distance from
-    that marker, and each neighbour distance (:func:`_neighbours`) from the
-    neighbour's shapes (:func:`_neighbour_shapes`). ``file_rules`` is every
-    entry of the file and ``placed`` the new fill of the entries filled
-    before this one, by fill layer."""
+    Rectilinear keep-outs have square corners and whole-unit coordinates.
+    Sloped polygons keep their drawn edges for clearance checks. Their old
+    whole-unit offsets locate the ungridded lattice, independently of which
+    sites pass the exact check.
+    """
+    extent = area.bbox()
     blocked = kdb.Region()
-    for marker, spacing in zip(
-        rule.exclude_layers, rule.exclude_spacing_um, strict=True
-    ):
-        blocked = blocked + _sized(
-            _layer_region(kdb, layout, top_cell, marker), spacing, dbu
-        )
-    keep_off = _sized(drawn, rule.spacing_um, dbu)
-    fill_layers = {other.layer: other.fill_layers for other in file_rules}
-    for neighbour, spacing in _neighbours(rule, file_rules).items():
-        shapes = _neighbour_shapes(
-            kdb, layout, top_cell, neighbour, fill_layers, placed
-        )
-        keep_off = keep_off + _sized(shapes, spacing, dbu)
-    free = area - blocked - keep_off
-    free.merge()
-    return free
-
-
-def slope_filter(
-    kdb: Any,
-    layout: Any,
-    top_cell: Any,
-    rule: FillRule,
-    outline: Sequence[Any],
-    file_rules: Sequence[FillRule],
-    dbu: float,
-) -> Callable[[list[Any]], list[Any]]:
-    """A filter for the sites :func:`free_area` yields: those that do keep
-    ``rule``'s distances from the sloped edges as drawn, and lie inside a
-    sloped boundary ``outline`` as drawn. The free area itself has those edges
-    rounded to the dbu. Exclusion boxes and the fill placed in this run are
-    rectangles, so need no such test."""
+    lattice_blocked = None
     groups = []
-    for lay, spacing in _keep_outs(rule, file_rules):
-        sloped = [
-            polygon
-            for polygon in _drawn_polygons(kdb, layout, top_cell, lay)
-            if not polygon.is_rectilinear()
-        ]
+    for layer, spacing, new_boxes in _keep_outs(rule, file_rules, placed):
+        margin = dbu_units(spacing, dbu)
+        # Include square corners of the whole-unit offset in the search.
+        search = _expanded_box(kdb, extent, 2 * ceil(margin))
+        polygons = _drawn_polygons(kdb, layout, top_cell, layer, search)
+        mask, origin_mask, sloped = _layer_masks(
+            kdb, polygons, new_boxes, margin, extent, rule.grid_um is None
+        )
+        # Most rules use whole-unit distances. Keep a separate origin mask
+        # only when rounding changes a layer's keep-out.
+        if origin_mask is not mask and lattice_blocked is None:
+            lattice_blocked = blocked.dup()
+        if lattice_blocked is not None:
+            lattice_blocked += origin_mask
+        blocked += mask
         if sloped:
-            groups.append((sloped, dbu_units(spacing, dbu)))
+            groups.append((sloped, margin))
+
+    free = subtract_keepouts(area, blocked)
+    anchor = _lattice_origin(rule, free, area, lattice_blocked)
     boundary = None
     if any(not polygon.is_rectilinear() for polygon in outline):
         boundary = ExactUnion(kdb, outline)
@@ -99,21 +78,133 @@ def slope_filter(
             sites = clear_of(kdb, sloped, margin, sites)
         return sites
 
-    return clear
+    return free, anchor, clear
+
+
+def _lattice_origin(
+    rule: FillRule, free: Any, area: Any, lattice_blocked: Any
+) -> tuple[int, int]:
+    if rule.grid_um is not None:
+        return 0, 0
+    box = free.bbox()
+    if lattice_blocked is not None:
+        nominal = subtract_keepouts(area, lattice_blocked).bbox()
+        if not nominal.empty():
+            box = nominal
+    return box.left, box.bottom
+
+
+def subtract_keepouts(area: Any, blocked: Any) -> Any:
+    """Subtract without using a coordinate-limit endpoint for the boolean sweep."""
+    if blocked.is_empty():
+        return area
+    box = area.bbox() + blocked.bbox()
+    cx, cy = local_origin(box)
+    return (area.moved(-cx, -cy) - blocked.moved(-cx, -cy)).moved(cx, cy)
+
+
+def _layer_masks(
+    kdb: Any,
+    polygons: Sequence[Any],
+    new_boxes: Sequence[Any],
+    margin: Fraction,
+    extent: Any,
+    needs_origin: bool,
+) -> tuple[Any, Any, list[Any]]:
+    """The candidate and lattice-origin keep-outs, and the edges to check exactly."""
+    rectilinear = kdb.Region(list(new_boxes))
+    sloped = []
+    for polygon in polygons:
+        if polygon.is_rectilinear():
+            rectilinear.insert(polygon)
+        else:
+            sloped.append(polygon)
+
+    # An axis-aligned separation is a whole number of units. A sloped
+    # separation can fall between units: keep the whole-unit candidate
+    # mask and let the exact predicate decide the remaining fraction.
+    upper, lower = ceil(margin), floor(margin)
+    rect_mask = _grown_rectilinear(kdb, rectilinear, upper, extent)
+    slope_mask = _grown_sloped(kdb, sloped, lower, extent)
+    mask = rect_mask + slope_mask
+    if not needs_origin or upper == lower:
+        return mask, mask, sloped
+    nearest = round(margin)
+    if nearest == lower:
+        rect_mask = _grown_rectilinear(kdb, rectilinear, nearest, extent)
+    else:
+        slope_mask = _grown_sloped(kdb, sloped, nearest, extent)
+    return mask, rect_mask + slope_mask, sloped
 
 
 def _keep_outs(
-    rule: FillRule, file_rules: Sequence[FillRule]
-) -> Iterator[tuple[tuple[int, int], float]]:
-    """``(layer, distance)`` of every layer of the input ``rule``'s fill keeps
-    off, as :func:`free_area` does."""
-    fill_layers = {other.layer: other.fill_layers for other in file_rules}
+    rule: FillRule,
+    file_rules: Sequence[FillRule],
+    placed: dict[tuple[int, int], list[Any]],
+) -> Iterator[tuple[tuple[int, int], float, Sequence[Any]]]:
+    """Each input layer, its clearance and any same-run neighbour fill."""
     for lay in (rule.layer, *rule.fill_layers):
-        yield lay, rule.spacing_um
-    yield from zip(rule.exclude_layers, rule.exclude_spacing_um, strict=True)
+        yield lay, rule.spacing_um, ()
+    for lay, spacing in zip(rule.exclude_layers, rule.exclude_spacing_um, strict=True):
+        yield lay, spacing, ()
+    fill_layers = {other.layer: other.fill_layers for other in file_rules}
     for neighbour, spacing in _neighbours(rule, file_rules).items():
-        for lay in (neighbour, *fill_layers.get(neighbour, ())):
-            yield lay, spacing
+        yield neighbour, spacing, ()
+        for lay in fill_layers.get(neighbour, ()):
+            yield lay, spacing, placed.get(lay, ())
+
+
+def _expanded_box(kdb: Any, box: Any, distance: int) -> Any:
+    """Grow in Python integers, then intersect with the layout coordinate domain."""
+    return kdb.Box(
+        max(_LOWEST, box.left - distance),
+        max(_LOWEST, box.bottom - distance),
+        min(_HIGHEST, box.right + distance),
+        min(_HIGHEST, box.top + distance),
+    )
+
+
+def _grown_rectilinear(kdb: Any, region: Any, reach: int, extent: Any) -> Any:
+    """Square-cornered growth distributes over a union of rectangles."""
+    if not reach or region.is_empty():
+        return region
+    grown = kdb.Region()
+    for polygon in region.each():
+        pieces = (
+            [polygon]
+            if polygon.is_box()
+            else polygon.decompose_trapezoids(kdb.Polygon.TD_htrapezoids)
+        )
+        for piece in pieces:
+            clipped = _expanded_box(kdb, piece.bbox(), reach) & extent
+            if not clipped.empty():
+                grown.insert(clipped)
+    return grown
+
+
+def _grown_sloped(kdb: Any, polygons: list[Any], reach: int, extent: Any) -> Any:
+    """Whole-unit sloped keep-outs, clipped safely where sizing could overflow."""
+    region = kdb.Region(polygons)
+    if not polygons or not reach:
+        return region
+    # Bias around the geometry, so translating a layout never consumes the
+    # space needed by its offset. Only the part inside the extent moves back.
+    box = region.bbox()
+    cx, cy = local_origin(box)
+    local = region.moved(-cx, -cy)
+    frame = local.bbox()
+    room = min(
+        frame.left - _LOWEST,
+        frame.bottom - _LOWEST,
+        _HIGHEST - frame.right,
+        _HIGHEST - frame.top,
+    )
+    # Mode 2 bevels angles sharper than 90 degrees. Two bias lengths leave
+    # room for each offset vertex. If even a centred shape spans the domain,
+    # reduce only this preliminary mask; clear_of still checks the full margin.
+    bias = min(reach, max(0, (room - 1) // 2))
+    clip = _expanded_box(kdb, box, 2 * bias) & extent
+    return (local.sized(bias) & kdb.Region(clip.moved(-cx, -cy))).moved(cx, cy)
 
 
 def spacing_report(rule: FillRule) -> dict[str, dict[str, float]]:
@@ -132,15 +223,6 @@ def spacing_report(rule: FillRule) -> dict[str, dict[str, float]]:
     }
 
 
-def _sized(region: Any, spacing_um: float, dbu: float) -> Any:
-    """``region`` grown by ``spacing_um`` on every side (square corners):
-    what fill keeps out of. A distance that is not a whole number of database
-    units is rounded up, so that it is kept in full. A spacing of zero leaves
-    the region as it is, so fill may touch."""
-    spacing_dbu = ceil(dbu_units(spacing_um, dbu))
-    return region.sized(spacing_dbu) if spacing_dbu else region
-
-
 def _neighbours(
     rule: FillRule, rules: Sequence[FillRule]
 ) -> dict[tuple[int, int], float]:
@@ -154,24 +236,3 @@ def _neighbours(
         if back is not None:
             distances[other.layer] = max(back, distances.get(other.layer, 0.0))
     return distances
-
-
-def _neighbour_shapes(
-    kdb: Any,
-    layout: Any,
-    top_cell: Any,
-    lay: tuple[int, int],
-    fill_layers: dict[tuple[int, int], tuple[tuple[int, int], ...]],
-    placed: dict[tuple[int, int], list[Any]],
-) -> Any:
-    """A neighbour's shapes: its drawn shapes, the fill on each of its
-    entry's fill layers when the file has an entry for it, and the fill this
-    run has already added for it. A neighbour without an entry counts its
-    drawn shapes alone."""
-    shapes = _layer_region(kdb, layout, top_cell, lay)
-    for fill_layer in fill_layers.get(lay, ()):
-        shapes = shapes + _layer_region(kdb, layout, top_cell, fill_layer)
-        for box in placed.get(fill_layer, []):
-            shapes.insert(box)
-    shapes.merge()
-    return shapes

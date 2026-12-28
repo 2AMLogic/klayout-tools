@@ -64,14 +64,20 @@ def dbu_units(value_um: float, dbu: float) -> Fraction:
 
 
 def _drawn_polygons(
-    kdb: Any, layout: Any, top_cell: Any, lay: tuple[int, int]
+    kdb: Any, layout: Any, top_cell: Any, lay: tuple[int, int], search: Any = None
 ) -> list[Any]:
     """The shapes on ``lay`` under ``top_cell``, each as drawn: merging them
-    would move the points where sloped edges cross."""
+    would move the points where sloped edges cross. A search box selects
+    complete shapes by their bounding boxes."""
     index = layout.find_layer(*lay)
     if index is None:
         return []
-    region = kdb.Region(layout.begin_shapes(top_cell, index))
+    iterator = (
+        top_cell.begin_shapes_rec_touching(index, search)
+        if search is not None
+        else top_cell.begin_shapes_rec(index)
+    )
+    region = kdb.Region(iterator)
     return [polygon.dup() for polygon in region.each()]
 
 
