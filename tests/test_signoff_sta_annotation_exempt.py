@@ -98,4 +98,4 @@ def test_require_annotation_complete_still_refuses_a_connected_omission(tmp_path
     (shortfall,) = item["detail"]["sta_annotation_incomplete"]
     assert "only 3 of 4 nets" in shortfall["annotation_warning"]
     assert "1 driver(s)" in shortfall["annotation_warning"]
-    assert "(first: conn, net_with_other_pins)" in shortfall["annotation_warning"]
+    assert "(first: conn)" in shortfall["annotation_warning"]

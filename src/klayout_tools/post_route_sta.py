@@ -328,6 +328,7 @@ from ._sta_driver_evidence import (
     SPEF_FLOATING_DRIVERS_END as _FLOATING_DRIVERS_END,
 )
 from ._sta_driver_evidence import SPEF_LOADLESS_INPUT_LINES
+from ._sta_driver_evidence import driver_detail as _driver_detail
 from ._sta_driver_evidence import exempt_driver_splits as _exempt_driver_splits
 from ._sta_driver_evidence import (  # noqa: F401 -- re-exported name
     parse_floating_drivers as _parse_floating_drivers,
@@ -1807,7 +1808,8 @@ def _spef_annotation_block(
         )
         if driver_detail:
             first = driver_detail[0]
-            reason += f" (first: {first['pin']}, {first['net_status']})"
+            status = f", {first['net_status']}" if first["net_status"] else ""
+            reason += f" (first: {first['pin']}{status})"
         reasons.append(reason)
 
     annotation_complete = not reasons
@@ -3084,26 +3086,3 @@ def _parse_driver_nets(stdout: str) -> dict[str, tuple[int, str]] | None:
         if len(parts) == 3 and parts[1].isdigit():
             rows[_pin_key(parts[0])] = (int(parts[1]), parts[2])
     return rows
-
-
-def _driver_detail(
-    sample: list[str] | None, driver_nets: dict[str, tuple[int, str]] | None
-) -> list[dict[str, Any]] | None:
-    """Per-pin account of the gating unannotated drivers: which pin, and what
-    its net looks like (``single_pin_net`` = no other instance pin on it, so
-    an unconnected or port-only net; otherwise ``net_with_other_pins``).
-    ``None`` when the pin listing is unavailable."""
-    if sample is None:
-        return None
-    nets = driver_nets or {}
-    detail: list[dict[str, Any]] = []
-    for pin in sample:
-        found = nets.get(_pin_key(pin))
-        detail.append(
-            {
-                "pin": pin,
-                "net_status": "single_pin_net" if found else "net_with_other_pins",
-                "net": found[1] if found else None,
-            }
-        )
-    return detail

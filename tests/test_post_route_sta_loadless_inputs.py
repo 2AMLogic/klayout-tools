@@ -7,6 +7,9 @@ one-flop fixture on the live engine. The stubs and correlation helpers are
 shared with ``test_post_route_sta_spef_design_nets``.
 """
 
+import shutil
+import subprocess
+
 import pytest
 
 from helpers.sta_exempt_fixture import write_fixture as _fixture
@@ -33,6 +36,7 @@ from test_post_route_sta import (
     _delay_blocks,
     _listed_stdout,
     _parasitic_block,
+    _with_driver_nets,
     run_sta,
 )
 from test_post_route_sta_spef_design_nets import _net_check, _run_correlation
@@ -86,8 +90,59 @@ def test_loadless_input_without_its_evidence_keeps_the_raw_driver_gating():
     assert block["loadless_input_driver_sample"] is None
     assert block["unannotated_driver_sample"] == ["unused"]
     assert block["unannotated_driver_detail"] == [
-        {"pin": "unused", "net_status": "net_with_other_pins", "net": None}
+        {"pin": "unused", "net_status": None, "net": None}
     ]
+    assert "(first: unused)" in block["annotation_warning"]
+    assert "net_with_other_pins" not in block["annotation_warning"]
+
+
+def test_failed_terminal_lookup_reports_unknown_connectivity(tmp_path):
+    """The evidence Tcl itself, with `getITermCount` unavailable: the port is
+    not exempted, so it gates, and since no query established another pin on
+    its net the detail and warning claim none."""
+    tclsh = shutil.which("tclsh")
+    if tclsh is None:
+        pytest.skip("needs tclsh")
+    script = tmp_path / "loadless.tcl"
+    script.write_text(
+        "\n".join(
+            [
+                "namespace eval sta {}",
+                "proc sta::is_object {obj} {return 1}",
+                "proc sta::sta_to_db_net {net} {return dbnet}",
+                'proc dbnet {method} {error "no such method"}',
+                "proc get_nets {args} {return unused}",
+                "proc get_ports {args} {return unused}",
+                "proc get_pins {args} {return {}}",
+                "proc get_property {obj prop} {return input}",
+                "proc get_full_name {obj} {return $obj}",
+                *SPEF_LOADLESS_INPUT_LINES,
+            ]
+        )
+    )
+    output = subprocess.run(
+        [tclsh, str(script)], text=True, capture_output=True, check=True
+    )
+    assert parse_loadless_inputs(output.stdout) == []
+
+    stdout = _with_driver_nets(_listed_stdout(["unused"], [], []), [])
+    block = _annotation_from(stdout + "\n" + output.stdout)
+
+    assert block["annotation_complete"] is False
+    assert block["unannotated_driver_count"] == 1
+    assert block["unannotated_driver_detail"] == [
+        {"pin": "unused", "net_status": None, "net": None}
+    ]
+    assert "net_with_other_pins" not in block["annotation_warning"]
+
+
+def test_instance_driver_without_the_driver_net_block_is_unknown():
+    block = _annotation_from(_listed_stdout(["u2/X"], [], []))
+
+    assert block["unannotated_driver_detail"] == [
+        {"pin": "u2/X", "net_status": None, "net": None}
+    ]
+    assert "(first: u2/X)" in block["annotation_warning"]
 
 
 def test_loadless_input_exemption_rests_on_a_trustworthy_pin_listing():

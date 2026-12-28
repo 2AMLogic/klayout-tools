@@ -1786,10 +1786,13 @@ them". The three checks below answer the latter.
   entry per pin in `unannotated_driver_sample`, saying *why* it lacks
   parasitics as far as the netlist shows: `net_status` is `single_pin_net`
   (the pin's net has no other instance pin — an unconnected stub or a net
-  that only reaches a port; `net` names it) or `net_with_other_pins` (a real
-  net the SPEF failed to cover; `net` is `null`). Evidence only: a
-  `single_pin_net` driver still gates, because its net may reach a timed
-  port. `null` when pins cannot be listed. Pin names are matched
+  that only reaches a port; `net` names it), `net_with_other_pins` (an
+  instance pin on a real net the SPEF failed to cover; `net` is `null`) or
+  `null` when no query established the connectivity: the driver is a
+  top-level port, which that query does not walk, or the query's output is
+  absent. Evidence only: a `single_pin_net` driver still gates, because its
+  net may reach a timed port. The whole field is `null` when pins cannot be
+  listed. Pin names are matched
   spelling-insensitively (escape backslashes ignored) between OpenSTA's
   unannotated listing and the floating-pin query.
   Measured on OpenROAD 26Q3 (issue #3668, reduced DEF): an output pin on no

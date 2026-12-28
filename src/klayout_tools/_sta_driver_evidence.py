@@ -16,6 +16,8 @@ is under the per-file size ratchet, issue #2766).
 
 from __future__ import annotations
 
+from typing import Any
+
 from ._sta_request_diag import extract_block, pin_key, timed_pins
 
 #: Brackets the leaf output pins that sit on no net at all (issue #3662) --
@@ -114,6 +116,34 @@ def timed_sample(
     listing is unavailable."""
     pins = timed_pins(unannotated_pins, floating, loadless_inputs)
     return None if pins is None else pins[:DRIVER_SAMPLE_LIMIT]
+
+
+def driver_detail(
+    sample: list[str] | None, driver_nets: dict[str, tuple[int, str]] | None
+) -> list[dict[str, Any]] | None:
+    """Per-pin account of the gating unannotated drivers: which pin, and what
+    its net looks like. ``single_pin_net``: the driver-net query listed it (no
+    other instance pin on its net, so unconnected or port-only).
+    ``net_with_other_pins``: an instance pin that query walked and did not
+    list. ``None``: unknown -- the block is absent, or the driver is a
+    top-level port (no ``/`` in its name), which the query never walks (issue
+    #11618). The whole result is ``None`` when the pin listing is
+    unavailable."""
+    if sample is None:
+        return None
+    nets = driver_nets or {}
+    detail: list[dict[str, Any]] = []
+    for pin in sample:
+        found = nets.get(pin_key(pin))
+        status = None
+        if found:
+            status = "single_pin_net"
+        elif driver_nets is not None and "/" in pin:
+            status = "net_with_other_pins"
+        detail.append(
+            {"pin": pin, "net_status": status, "net": found[1] if found else None}
+        )
+    return detail
 
 
 def exempt_driver_splits(
