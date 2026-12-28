@@ -41,7 +41,7 @@ from .sim_batch_resume_status import (
     expired_interruption,
     terminal_resume_status,
 )
-from .sim_batch_shards import load_resume_shard_map, map_records_request
+from .sim_batch_shards import load_resume_shard_map, retained_map_names_no_request
 
 #: Diagnostic codes of a ``batch`` corner that never ran: a lost Spot shard,
 #: a job that failed or was stopped by the harness, or a poll that gave up
@@ -381,6 +381,11 @@ def harvest_resume_shard_map(
     Without ``--resume`` a sharded run persists no checkpoint, so this -- not
     ``checkpoint.json`` -- is what makes ``environment.remote.resumable:
     true`` satisfiable by ``--resume`` alone.
+
+    A retained map that names no request leaves ``checkpoint.request_sha256``
+    unset whether or not anything was harvested (issue #11034): a shard still
+    running is collected by the dispatch, which re-attaches to its recorded
+    job (#10613), and nothing ties those corners to the resuming request.
     """
     held: dict[str, dict[str, Any]] = {}
     corners, engine_version, environment = harvest_resume_shards(
@@ -398,10 +403,10 @@ def harvest_resume_shard_map(
         held=held,
     )
     pre_completed.update(held)
+    if retained_map_names_no_request(artifacts_dir):
+        checkpoint.request_sha256 = None
     if not corners:
         return None, environment
-    if not map_records_request(artifacts_dir):
-        checkpoint.request_sha256 = None
     _record_batch_checkpoint(checkpoint, "batch", corners, engine_version, environment)
     pre_completed.update(
         {corner["corner_id"]: corner for corner in corners if _corner_ran(corner)}

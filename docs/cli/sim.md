@@ -1899,6 +1899,11 @@ waited on or launched by the harvest. A shard whose job may still be running
 recorded job id and unit list: dispatch re-attaches to it and polls it, so
 its units are not launched again because a sibling shard finished
 ([#10613](https://github.com/2AMLogic/klayout-tools/issues/10613)). The units
+collected that way come from a blocking run's map, which names no request,
+so the completion record leaves out its `request_sha256` for them exactly as
+for a harvested shard
+([#11034](https://github.com/2AMLogic/klayout-tools/issues/11034)); only a
+`--submit-only` map's polled jobs keep it. The units
 of a terminally failed shard and of a never-launched one are
 re-dispatched as new jobs, split under the hosts the kept shards leave free
 (a `submitted` shard whose grouping is
