@@ -1,10 +1,11 @@
 """The units a ``--attach <job id>`` holds a batch job to (issue #11633).
 
-A direct attach needs exactly one distinct row per requested unit. A row
-using the requested ID must agree with its coordinates. Without a matching
-receipt or shard map, a row with a worker-specific ID also needs matching
-coordinates. With either record, a complete report can use worker-specific
-IDs throughout. The report records any narrowing by the shard map.
+A direct attach needs exactly one distinct row per requested unit, and each
+row must agree with its unit's coordinates, under the requested ID or a
+worker's own. A matching receipt or shard map says which units the job was
+sent, not what its report measured, so it lifts only the check of the job's
+submitted request (process sections, injected mismatch scale). The report
+records any narrowing by the shard map.
 
 Covering by unit says which units the rows are, not what order they came in:
 rows are passed on in the worker's report order. A row matched under a
@@ -127,14 +128,6 @@ def same_unit(corner: dict[str, Any], point: CornerPoint) -> bool:
         return False
 
 
-def _consume_unit(rows: list[dict[str, Any]], point: CornerPoint) -> bool:
-    matching = [index for index, row in enumerate(rows) if same_unit(row, point)]
-    if len(matching) != 1:
-        return False
-    del rows[matching[0]]
-    return True
-
-
 def _missing_problem(missing: list[str], expected: int) -> str:
     return (
         f"has no result for {len(missing)} of {expected} requested "
@@ -148,77 +141,64 @@ def _row_count_problem(returned: int, expected: int) -> str | None:
     return f"has {returned} corner rows for {expected} requested corner(s)"
 
 
-def _direct_attach_problem(
-    rows: dict[str, dict[str, Any]],
-    row_count: int,
-    points: list[CornerPoint],
-    *,
-    tied: bool,
-) -> str | None:
-    if len(rows) != row_count:
-        return "has missing or duplicate corner_id values"
+def _match_units(
+    corners: list[dict[str, Any]], points: list[CornerPoint]
+) -> tuple[str | None, list[tuple[dict[str, Any], str]]]:
+    """Hold a direct attach's rows to ``points``, one distinct row per unit.
+
+    Every row agrees with its unit's coordinates, under the requested ID or a
+    worker's own. Returns ``(problem, pairs)``: ``pairs`` is ``(row, requested
+    corner_id)`` for each row matched under a worker's ID.
+    """
+    rows = {
+        cid: row
+        for row in corners
+        if isinstance(cid := row.get("corner_id"), str) and cid
+    }
+    if len(rows) != len(corners):
+        return "has missing or duplicate corner_id values", []
     requested = {point.corner_id: point for point in points}
-    if tied and requested.keys().isdisjoint(rows):
-        return _row_count_problem(row_count, len(points))
 
     # Reserve exact IDs for their corresponding points. Another row cannot
     # make up for a contradiction between a row's ID and its coordinates.
-    respelled = (
-        [] if tied else [row for cid, row in rows.items() if cid not in requested]
-    )
+    respelled = [row for cid, row in rows.items() if cid not in requested]
+    pairs = []
     missing = []
     for cid, point in requested.items():
-        row = rows.get(cid)
-        covered = (
-            same_unit(row, point)
-            if row is not None
-            else _consume_unit(respelled, point)
-        )
-        if not covered:
-            missing.append(cid)
-    if missing:
-        return _missing_problem(missing, len(points))
-    return _row_count_problem(row_count, len(points))
-
-
-def _respelled_units(
-    corners: list[dict[str, Any]], points: list[CornerPoint]
-) -> list[tuple[dict[str, Any], str]]:
-    """``(row, requested corner_id)`` for each row under a worker's own ID
-    whose coordinates name one requested unit."""
-    requested = {point.corner_id for point in points}
-    present = {row.get("corner_id") for row in corners}
-    respelled = [row for row in corners if row.get("corner_id") not in requested]
-    pairs = []
-    for point in points:
-        if point.corner_id in present:
+        if cid in rows:
+            if not same_unit(rows[cid], point):
+                missing.append(cid)
             continue
         matching = [row for row in respelled if same_unit(row, point)]
-        if len(matching) == 1:
-            respelled.remove(matching[0])
-            pairs.append((matching[0], point.corner_id))
-    return pairs
+        if len(matching) != 1:
+            missing.append(cid)
+            continue
+        respelled.remove(matching[0])
+        pairs.append((matching[0], cid))
+    if missing:
+        return _missing_problem(missing, len(points)), []
+    return _row_count_problem(len(corners), len(points)), pairs
 
 
 def report_scope_problem(
     job_id: str, corners: list[dict[str, Any]], points: list[CornerPoint]
 ) -> str | None:
     """Describe unusable unit coverage before the report is graded."""
+    scope = _ATTACH_SCOPE.get()
+    if scope is not None:
+        tied, verify_processes = scope
+        problem, pairs = _match_units(corners, points)
+        if problem is None:
+            if not tied:
+                verify_processes(points)
+            note_row_units(pairs)
+        return problem
+
     rows = {
         cid: row
         for row in corners
         if isinstance(cid := row.get("corner_id"), str) and cid
     }
-    scope = _ATTACH_SCOPE.get()
-    if scope is not None:
-        tied, verify_processes = scope
-        problem = _direct_attach_problem(rows, len(corners), points, tied=tied)
-        if problem is None:
-            if not tied:
-                verify_processes(points)
-            note_row_units(_respelled_units(corners, points))
-        return problem
-
     missing = [point.corner_id for point in points if point.corner_id not in rows]
     if not missing:
         return None

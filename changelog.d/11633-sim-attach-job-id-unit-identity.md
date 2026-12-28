@@ -12,10 +12,9 @@
   Carlo samples, must agree even when the ID matches. The row of a unit that
   never ran now reports its `initial_conditions`, `mismatch_scale` and
   injected draws, as the row of one that ran does. A worker's own spelling can still
-  collect by coordinates, or throughout a complete report when a receipt
-  or shard map ties the job to those units by request fingerprint. When a
-  reduced request has a different fingerprint, the reported coordinates
-  must match, including any applied sample injections. Named processes are
+  collect, by coordinates only: a receipt or shard map that ties the job to
+  those units does not excuse a report for other ones, such as a sibling
+  shard's. Named processes are
   checked against the submitted model sections (and the PDK a relative
   library resolves under), and the injected mismatch scale against the
   submitted request, when no local record proves them. A request for zero

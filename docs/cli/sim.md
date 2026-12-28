@@ -3292,14 +3292,15 @@ voltages, temperature, parameters, solver options, variant and Monte Carlo
 sample, including its applied injections. It must match the unit's `nodeset`,
 `initial_conditions`, `analysis_overrides` window (`analysis_args`) and
 `supply_waveforms` rails too, none of which shows in the ID; an errored row may
-omit the waveform levels, which are computed as the corner runs. A submit receipt in `-o` with
-the job ID and matching `request_sha256`, or a shard map with a matching
-original request fingerprint and an entry for the job's units, allows a
-complete report that uses worker-specific IDs throughout. When a reduced
-request has a different fingerprint, each row must match a requested unit
-by its coordinates. The same check applies in a fresh directory. Such
-reports may mix exact and worker-specific IDs and retain the worker's row
-order. If a named process lacks a matching local record, the client reads
+omit the waveform levels, which are computed as the corner runs. A row under a
+worker-specific ID must match a requested unit by the same coordinates. A
+report may mix exact and worker-specific IDs and retains the worker's row
+order. A submit receipt in `-o` with the job ID and matching `request_sha256`,
+or a shard map with a matching original request fingerprint and an entry for
+the job's units, is the matching local record: it says which units the job was
+sent, and the returned rows are still checked against them, so a report for a
+sibling shard's units is refused. If a named process lacks a matching local
+record (a reduced request has a different fingerprint), the client reads
 the job's `inputs/request.json` to verify the ordered model sections and
 their libraries. For staged libraries it also checks the worker's file
 digests. A library named relative to a PDK must have been resolved under the

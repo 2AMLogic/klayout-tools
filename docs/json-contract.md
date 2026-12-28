@@ -1619,13 +1619,12 @@ the request's unit order (`null` when they are not one contiguous run of it, as
 a resumed shard map's job can be), how many the job returned, and how many the
 request declares. `corner_ids` names them. The key is absent when the job is held to
 the whole request. Direct job-ID attach requires exactly one row with a
-distinct ID per scoped unit. Rows with exact IDs must agree with the
-requested coordinates, including any applied Monte Carlo injections.
-A shard map's request fingerprint must match before its unit IDs can
-narrow the request. Without a matching receipt or map, worker-specific
-IDs require matching coordinates, and the job's submitted request must
-confirm any named processes (with the PDK a relative library resolves under)
-and the injected mismatch scale. A request for zero units accepts only zero
+distinct ID per scoped unit. Every row, under an exact or a worker-specific
+ID, must agree with the requested coordinates, including any applied Monte
+Carlo injections. A shard map's request fingerprint must match before its unit
+IDs can narrow the request. Without a matching receipt or map, the job's
+submitted request must also confirm any named processes (with the PDK a
+relative library resolves under) and the injected mismatch scale. A request for zero units accepts only zero
 rows. Statistics that join rows to requested units use the matched unit, while
 `corners[]` keeps the worker's `corner_id`.
 Violations raise `error.code: "batch_report_invalid"`. Additive field; no

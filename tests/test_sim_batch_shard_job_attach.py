@@ -350,6 +350,45 @@ def test_an_equal_count_of_other_units_is_no_identity(tmp_path, monkeypatch):
     assert error.value.code == "batch_report_invalid"
 
 
+@pytest.mark.parametrize("labels", [None, ["worker-0", "worker-1"]])
+def test_a_tied_job_returning_its_siblings_report_is_refused(
+    tmp_path, monkeypatch, labels
+):
+    """The map says which units the job was sent, not what its report
+    measured: rows naming the other shard's temperatures are refused, under
+    the requested spelling of those units or a worker's own."""
+    runner, path, payload, out = _submit(tmp_path, monkeypatch, echo=True)
+    jobs = _jobs(payload["manifest_path"])
+    runner.outputs_by_job[jobs[0]] = dict(runner.outputs_by_job[jobs[1]])
+    if labels:
+        _spell_units(runner, jobs[0], labels)
+
+    with pytest.raises(sim.SimError, match="2 of 2") as error:
+        sim.run_sim(path, attach_job_id=jobs[0], artifacts_dir=out)
+
+    assert error.value.code == "batch_report_invalid"
+    assert len(runner.argvs_matching("launch")) == 2
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [["worker-0", "worker-1"], [_UNIT_IDS[0], "worker-1"]],
+    ids=["all-respelled", "mixed"],
+)
+def test_a_tied_job_collects_its_own_units_under_a_worker_spelling(
+    tmp_path, monkeypatch, labels
+):
+    runner, path, payload, out = _submit(tmp_path, monkeypatch, echo=True)
+    job = _jobs(payload["manifest_path"])[0]
+    _spell_units(runner, job, labels)
+
+    report = sim.run_sim(path, attach_job_id=job, artifacts_dir=out)
+
+    assert [c["corner_id"] for c in report["corners"]] == labels
+    assert [c["temperature_c"] for c in report["corners"]] == [0, 1]
+    assert report["environment"]["remote"]["shard"]["unit_start"] == 0
+
+
 # --- the identity rule and the recorded scope, directly ----------------------
 
 
