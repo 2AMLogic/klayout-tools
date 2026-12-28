@@ -18,7 +18,7 @@ from ._dont_use import effective_patterns
 from ._openroad_engine import timing_violation_report_lines
 from ._sta_multicycle import multicycle_lines
 from ._tcl import tcl_literal as _tcl_literal
-from .place_and_route_antenna import antenna_check_lines, repair_antennas_call
+from .place_and_route_antenna import antenna_check_lines, repair_pass_lines
 from .place_and_route_base import (
     _GLOBAL_PLACEMENT_DENSITY,
     _HOLD_VIOLATIONS_BEGIN,
@@ -43,7 +43,7 @@ from .place_and_route_cell_libraries import (
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_clock import _clock_lines as _clock_lines
 from .place_and_route_clock import _io_delay_lines as _io_delay_lines
-from .place_and_route_detour import finish_detour_lines, reroute_detour_lines
+from .place_and_route_detour import finish_detour_lines
 from .place_and_route_fence_audit import fence_audit_lines
 from .place_and_route_fences import placement_fence_lines
 from .place_and_route_groups import fixed_group_commands
@@ -857,7 +857,7 @@ def _stage_script_lines(
         margin = antenna_repair_ratio_margin
         for pass_index in range(1, max_antenna_repair_iterations + 1):
             assert diode_cell is not None  # no diode: zero passes
-            lines += [repair_antennas_call(diode_cell, margin), *reroute_detour_lines()]
+            lines += repair_pass_lines(diode_cell, margin, pass_index)
             lines += route_pass(output_dir, hdl_toplevel, seed, pass_index)
         # Issue #11364: then the as-built guides `--eco` reads back with a DEF.
         lines += finish_detour_lines(max_antenna_repair_iterations) + [

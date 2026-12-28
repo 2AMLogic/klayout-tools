@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
-from klayout_tools import equiv, equiv_sequential
+from klayout_tools import equiv, equiv_opaque, equiv_sequential
+from klayout_tools._digest import sha256_file
+from klayout_tools.equiv_opaque_sources import PlanningInputs
 from test_equiv_opaque_cut import _SEQ, _commit, _request, needs_yosys
 from test_equiv_opaque_cut_boundary import _assert_refused, _wired
 from test_synthesize_equiv_gate import _write
@@ -145,14 +148,59 @@ def test_an_edit_while_hashing_the_planned_design_aborts_before_stage_one(
     tmp_path, monkeypatch
 ):
     request = _request(tmp_path, opaque_cut="u_sram")
-    capture = equiv_sequential._equiv_provenance
+    capture = PlanningInputs.provenance
 
-    def edit(gold, gate, pdk):
+    def edit(inputs, request_dir):
         (tmp_path / "gate.v").write_text(_SEQ.replace(".A(r)", ".A(~r)"))
-        return capture(gold, gate, pdk)
+        return capture(inputs, request_dir)
 
-    monkeypatch.setattr(equiv_sequential, "_equiv_provenance", edit)
-    _assert_refused(tmp_path, request, "gate.v.*changed during planning")
+    monkeypatch.setattr(PlanningInputs, "provenance", edit)
+    _assert_refused(tmp_path, request, "gate.v.*changed during the proof")
+
+
+@needs_yosys
+def test_cut_planning_reads_the_same_source_snapshot_the_report_hashes(
+    tmp_path, monkeypatch
+):
+    request = Path(_request(tmp_path, opaque_cut="u_sram"))
+    document = json.loads(request.read_text())
+    document["gate"]["sources"] = ["build/lane[0].v"]
+    request.write_text(json.dumps(document))
+    build, other, parked = (tmp_path / p for p in ("build", "other", "parked"))
+    build.mkdir()
+    other.mkdir()
+    source = build / "lane[0].v"
+    _write(source, _SEQ)
+    changed = _SEQ.replace(".A(r)", ".A(~r)")
+    _write(build / "lane0.v", changed)
+    _write(other / source.name, changed)
+    launch = equiv_opaque._run_yosys_subprocess
+
+    def swap_during_planning(*args):
+        build.rename(parked)
+        other.rename(build)
+        try:
+            return launch(*args)
+        finally:
+            build.rename(other)
+            parked.rename(build)
+
+    monkeypatch.setattr(equiv_opaque, "_run_yosys_subprocess", swap_during_planning)
+    report = equiv.run_equiv(str(request), resume=True)
+
+    assert report["status"] == "equivalent"
+    assert report["coverage"]["output_bits"] == {
+        "count": 9,
+        "ports": [
+            {"name": "u_sram.A", "width": 4},
+            {"name": "u_sram.clk", "width": 1},
+            {"name": "y", "width": 4},
+        ],
+    }
+    assert report["provenance"]["input"]["source_hashes"]["gate"] == [
+        {"path": str(source), "sha256": sha256_file(str(source))}
+    ]
+    assert equiv.run_equiv(str(request), resume=True)["resume"]["resumed_stage"] == 1
 
 
 @needs_yosys

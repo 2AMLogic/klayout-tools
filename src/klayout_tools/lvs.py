@@ -238,6 +238,7 @@ from .lvs_combine import (
     _validate_combine_device_classes,
 )
 from .lvs_combine_lineage import FoldLineage
+from .lvs_committed_verdict import with_committed_verdict
 from .lvs_compare_parameters import apply_compare_parameters  # noqa: F401
 from .lvs_composite_reference import read_netlist
 from .lvs_coverage import _coverage_kind, _geometry_disclosure_kind, _warning_absent
@@ -296,6 +297,7 @@ from .lvs_include_closure import (
 )
 from .lvs_known_limits import note_known_limit
 from .lvs_label_coverage import REFERENCE_PORT_ALIAS_CATEGORY  # noqa: F401
+from .lvs_layout_connectivity import layout_connectivity_replay
 from .lvs_mismatch import (
     _apply_tolerance_snaps,  # noqa: F401
     _build_mismatches,  # noqa: F401
@@ -373,6 +375,7 @@ from .lvs_replay import (
     _omit_mismatches_replay,
     _reference_conversion_echo,  # noqa: F401 (re-export: lvs_report)
     _reference_conversion_replay,
+    _strict_top_level_pin_count_replay_options,
     _supply_nets_replay_options,
     _validate_omit_mismatches,
     rerun_with_conversion_paths,
@@ -1616,9 +1619,11 @@ def check_lvs_report(
     includes (#8306), ``provenance.deck``/``provenance.extraction_deck`` (#11045)
     or ``provenance.runset``, and ``environment.*_netlist_closure`` (#8424, #9551).
     ``--layout`` (#2699), ``--reference`` (#5845) and the #9886 pin-order options
-    override or waive recorded inputs. Curated-deck drift alone is marked
-    ``deck_only_drift`` (#11456). Raises :class:`LvsError` for a missing or
-    unparseable report or bad override; ``advisories`` (#1373) never affects ``status``.
+    override or waive recorded inputs. Curated-deck drift alone sets ``deck_only_drift``
+    (#11456). ``status`` describes the input checks; ``report_status`` and
+    ``report_error_count`` echo the committed LVS verdict (#11112).
+    Raises :class:`LvsError` for a missing or unparseable report or bad override.
+    Version ``advisories`` (#1373) never affect the check's verdict.
     """
     committed = _load_committed_report(report_path, LvsError)
     pin_checks, skipped = pin_order_source_checks(
@@ -1664,18 +1669,8 @@ def check_lvs_report(
     overrides = layout_path, reference_path
     result = closure_check_result(committed, report_path, checks, overrides, skipped)
     result["advisories"] = version_drift_advisories(committed)
-    return mark_deck_only_drift(result, committed)
-
-
-def _strict_top_level_pin_count_replay_options(
-    echoed: Mapping[str, Any],
-) -> dict[str, Any]:
-    """Issue #2845: re-assert ``strict_top_level_pin_count`` only when it was
-    on (``false`` is the default). A helper keeps
-    :func:`_reconstruct_lvs_request` within its complexity baseline."""
-    # Issues #2845/#3650/#5125: each is re-asserted only when it was on.
-    keys = ("strict_top_level_pin_count", "compare_mos_flavour", "ignore_mos_bulk")
-    return {key: True for key in keys if echoed.get(key) is True}
+    result = mark_deck_only_drift(result, committed)
+    return with_committed_verdict(result, committed)
 
 
 def _reconstruct_runset_request(
@@ -1804,7 +1799,7 @@ def _reconstruct_lvs_request(
         # roles included; a report without the echo replays without one.
         layout_spec.update(_label_layers_replay(committed))
         # Replay the applied connectivity and DEF naming options.
-        layout_spec.update(_layout_connectivity_replay(committed))
+        layout_spec.update(layout_connectivity_replay(committed))
         # Issue #2853: replay the cell-level black-box abstraction too.
         layout_spec.update(_layout_abstraction_replay(committed))
         layout_spec.update(ignore_devices_replay(committed))
@@ -2058,6 +2053,11 @@ def rerun_lvs_report(
     ``provenance.deck.content_hash``: an edited module is never imported, and the
     response is ``status: "drifted"`` on that field with a ``not_rerun`` reason.
 
+    ``status`` is the check's own verdict here too (issue #11112): a committed
+    ``mismatch`` report is ``"match"`` only if its re-run reproduces every
+    compared field (mismatching again is not enough); the fresh verdict is in
+    ``fresh``, the committed one in ``report_status``/``report_error_count``.
+
     Raises :class:`LvsError` for a missing/unparseable committed report, a
     report with no layout/reference to rerun (both sides tested
     post-override, issue #6461, so either flag rescues a missing echo), one
@@ -2093,7 +2093,7 @@ def rerun_lvs_report(
     try:
         fresh = rerun_with_conversion_paths(request, committed, report_path, run)
     except DeckChanged as exc:
-        return deck_drift_result(report_path, exc)
+        return with_committed_verdict(deck_drift_result(report_path, exc), committed)
     exclude = (
         passthrough_rerun_excludes(committed)
         | netlist_closures_rerun_excludes(committed)
@@ -2143,9 +2143,10 @@ def rerun_lvs_report(
         _combine_lineage_rerun_excludes(committed, fresh),
         net_location_rerun_excludes(committed, fresh),
     )
-    return rerun_result_for(
+    result = rerun_result_for(
         "lvs", report_path, committed=committed, fresh=fresh, extra_exclude=exclude
     )
+    return with_committed_verdict(result, committed)
 
 
 # --------------------------------------------------------------------------- #
@@ -2231,20 +2232,6 @@ def _parse_layout_label_layers(
     return overrides
 
 
-def _layout_connectivity_replay(committed: dict[str, Any]) -> dict[str, Any]:
-    """Rebuild the layout-side DEF and implicit-connect options for replay.
-    ``join_same_named_nets`` and ``def_pins`` pass through verbatim, so a
-    malformed recorded value is rejected by the request parsers on replay."""
-    replay: dict[str, Any] = {}
-    if "join_same_named_nets" in committed:
-        replay["join_same_named_nets"] = committed["join_same_named_nets"]
-    if committed.get("def_net_names") is True:
-        replay["def_net_names"] = True
-    if committed.get("def_pins") is not None:
-        replay["def_pins"] = committed["def_pins"]
-    return replay
-
-
 def _label_layers_echo(
     label_layers: Mapping[str, tuple[int, int] | None] | None,
 ) -> dict[str, Any]:
@@ -2307,6 +2294,7 @@ def _resolve_layout(
     apply_resistor_fixed_offset: bool = True,
     deck_missing_findings_out: list[dict[str, Any]] | None = None,
     extractor_out: list[kdb.LayoutToNetlist] | None = None,
+    hierarchical: bool = False,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -2417,6 +2405,14 @@ def _resolve_layout(
     half. ``deck_missing_findings_out`` (same issue), like
     ``ignored_device_cells_out``, is an optional output collector for the
     ``device.deck_missing`` warnings (:mod:`klayout_tools.lvs_deck_x_cards`).
+
+    ``hierarchical`` (issue #11418, ``request.layout.hierarchical``) forwards
+    the opt-in to :func:`~klayout_tools.extract.extract_netlist_from_layout`
+    for the ``layout.file`` shape: inline extraction keeps the layout
+    hierarchy through KLayout's native device and connectivity extraction
+    and flattens afterwards, so each repeated cell definition is extracted
+    once. ``False`` (the default) is the unchanged flat path; ``True`` with
+    any input the opt-in does not model is an :class:`LvsError` naming it.
     """
     import klayout.db as kdb
 
@@ -2519,6 +2515,7 @@ def _resolve_layout(
                 extractor_out=extractor_out,
                 ignore_devices_in_cells=ignore_devices_in_cells,
                 ignored_device_cells_out=ignored_device_cells_out,
+                hierarchical=hierarchical,
             )
         except ExtractError as exc:
             raise LvsError(str(exc)) from exc

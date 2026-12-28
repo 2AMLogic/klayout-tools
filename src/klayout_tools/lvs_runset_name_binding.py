@@ -16,6 +16,11 @@ The runset silently ignores a ``same_nets!`` it cannot resolve, so the wrapper
 resolves each binding against the reference first and records the failures;
 :func:`name_binding_findings` turns those into errors. The report names the
 mode that produced the verdict (:func:`record_name_binding`).
+
+The wrapper is also where :mod:`klayout_tools.lvs_runset_layout_ties` runs its
+section (issue #11557): :func:`name_binding_script` takes it as
+``pre_compare``, Ruby run at the top of the same ``compare``, so one wrapper
+serves either or both.
 """
 
 from __future__ import annotations
@@ -49,13 +54,28 @@ NAME_BINDING_SCRIPT = "abstract_name_binding.lvs"
 NAME_BINDING_INPUT = "abstract_name_binding_input.json"
 NAME_BINDING_RECORD = "abstract_name_binding.json"
 
+#: The same wrapper's basename when it carries only a caller's
+#: ``pre_compare`` section (issue #11557's layout ties) and no name binding.
+OVERLAY_SCRIPT = "compare_overlay.lvs"
+
 #: The wrapper's record, as :func:`read_name_binding` returns it.
 NameBinding = dict[str, list[dict[str, str]]]
 
+#: The comparison wrapper: its ``compare`` runs :data:`_BINDING_BODY` (the
+#: name binding) and whatever ``pre_compare`` Ruby the caller hands
+#: :func:`name_binding_script` (issue #11557's layout ties), then the foundry
+#: compare; the foundry runset is included by absolute path.
 _WRAPPER = """require "json"
 
 def compare(*args)
-  selected = JSON.parse(File.read(%(input)s))
+%(body)s  super(*args)
+end
+
+# %%include %(deck)s
+"""
+
+#: The name binding itself, the body of the wrapper's ``compare``.
+_BINDING_BODY = """  selected = JSON.parse(File.read(%(input)s))
   bound = []
   unbound = []
   label_key = ->(name) { netlist.is_case_sensitive? ? name : name.upcase }
@@ -93,10 +113,6 @@ def compare(*args)
     end
   end
   File.write(%(record)s, JSON.generate({"bound" => bound, "unbound" => unbound}))
-  super(*args)
-end
-
-# %%include %(deck)s
 """
 
 
@@ -115,6 +131,15 @@ def validate_name_binding_option(
     return enabled
 
 
+def name_binding_enabled(options: dict[str, Any], echo: dict[str, Any]) -> bool:
+    """Whether :func:`name_binding_script` will bind names: the opt-in is on
+    and an instance was abstracted (#8560). ``read_name_binding`` takes this,
+    since a wrapper may now run for the layout ties alone."""
+    return validate_name_binding_option(options, echo) and bool(
+        echo["abstracted_cells"]
+    )
+
+
 def _selected_ports(echo: dict[str, Any]) -> dict[str, list[str]]:
     """Selected cell types (upper-cased) -> their CDL ports (upper-cased),
     without the substrate port ``prepare_abstract_inputs`` appends: the
@@ -128,41 +153,58 @@ def _selected_ports(echo: dict[str, Any]) -> dict[str, list[str]]:
 
 
 def name_binding_script(
-    work_dir: str, deck_file: str, echo: dict[str, Any], options: dict[str, Any]
+    work_dir: str,
+    deck_file: str,
+    echo: dict[str, Any],
+    options: dict[str, Any],
+    pre_compare: str = "",
 ) -> str:
     """The script the launcher runs: the wrapper when the opt-in is on and an
-    instance was abstracted, else ``deck_file`` itself (#8560).
+    instance was abstracted, or when ``pre_compare`` is Ruby that must run
+    before the foundry compare (issue #11557's layout ties); else ``deck_file``
+    itself (#8560).
 
     The opt-in without ``layout.abstract_cells`` is an error. A glob matching
-    no instance keeps the stock execution path."""
-    if not validate_name_binding_option(options, echo):
-        return deck_file
-    if not echo["abstracted_cells"]:
+    no instance keeps the stock execution path, unless ``pre_compare`` wraps
+    the deck anyway."""
+    binding = validate_name_binding_option(options, echo)
+    if binding:
+        binding = bool(echo["abstracted_cells"])
+    if not binding and not pre_compare:
         return deck_file
     # run_runset starts KLayout in work_dir. Keep caller data out of the script.
-    with open(
-        os.path.join(work_dir, NAME_BINDING_INPUT), "w", encoding="utf-8"
-    ) as data:
-        json.dump(_selected_ports(echo), data)
-    path = os.path.join(work_dir, NAME_BINDING_SCRIPT)
+    body = pre_compare
+    if binding:
+        with open(
+            os.path.join(work_dir, NAME_BINDING_INPUT), "w", encoding="utf-8"
+        ) as data:
+            json.dump(_selected_ports(echo), data)
+        body += _BINDING_BODY % {
+            "input": json.dumps(NAME_BINDING_INPUT),
+            "record": json.dumps(NAME_BINDING_RECORD),
+        }
+    path = os.path.join(work_dir, NAME_BINDING_SCRIPT if binding else OVERLAY_SCRIPT)
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(
             _WRAPPER
             % {
-                "input": json.dumps(NAME_BINDING_INPUT),
-                "record": json.dumps(NAME_BINDING_RECORD),
+                "body": body,
                 "deck": json.dumps(os.path.abspath(deck_file), ensure_ascii=False),
             }
         )
     return path
 
 
-def read_name_binding(script: str, deck_file: str) -> NameBinding | None:
+def read_name_binding(
+    script: str, deck_file: str, ran: bool | None = None
+) -> NameBinding | None:
     """The wrapper's record: ``bound`` and ``unbound`` rows, each sorted by
     ``(circuit, net)``; ``None`` when ``script`` is ``deck_file`` itself, so
-    no overlay ran. Raises ``LvsError`` when the overlay ran but left no
-    readable record -- a silent "nothing was bound" is not an answer."""
-    if script == deck_file:
+    no overlay ran -- or, ``ran`` being false, when the wrapper ran for the
+    layout ties alone (issue #11557). Raises ``LvsError`` when the overlay ran
+    but left no readable record -- a silent "nothing was bound" is not an
+    answer."""
+    if script == deck_file or ran is False:
         return None
     path = os.path.join(os.path.dirname(script), NAME_BINDING_RECORD)
 
