@@ -1,4 +1,4 @@
-"""Unrouted single-pin DEF net markers keep even source-dbu edges (#9197).
+"""Unrouted single-pin DEF net markers follow the selected stream grid.
 
 `klt place-and-route` stamps a 2 dbu marker box on an unrouted single-pin
 net's pin centre so that `klt extract --def-net-names` can recover the name
@@ -6,10 +6,9 @@ net's pin centre so that `klt extract --def-net-names` can recover the name
 edges, and `klt gen-compose` moves a block onto a twice-as-coarse stream dbu
 (a gf180mcu DEF at 0.0005 um composed at the family's 0.001 um) only when
 every coordinate halves exactly (#6062) -- so one such marker made a whole
-routed block uncomposable. The marker is now the even-edged 2 dbu box
-nearest the pin centre, and falls back to the centred box only where the
-drawn conductor does not cover the even-edged one, so no net that resolved
-before stops resolving.
+routed block uncomposable. The native stream prefers even-edged boxes
+(#9197) and falls back to a centred box when necessary. Coarsened streams
+require a covered box on the target grid (#11211).
 
 Split out of ``tests/test_place_and_route.py`` so the new coverage carries
 no entry in that file's own per-file size ratchet (``file-size-baseline.json``).
@@ -29,6 +28,17 @@ from test_place_and_route import (
     _stamped_def_net_names,
     _tie_cell_merge_inputs,
     _write_tie_cell_def,
+)
+from test_place_and_route_output_dbu import (
+    _CELL as _GF180MCU_CELL,
+)
+from test_place_and_route_output_dbu import (
+    _GF180MCU_CELL_LIBRARY,
+    _build_gf180mcu_fixture,
+    _read,
+)
+from test_place_and_route_output_dbu import (
+    _METAL1 as _GF180MCU_METAL1,
 )
 
 #: The tie-cell fixture's `li1` conductor pair (`tests/test_place_and_route.py`).
@@ -195,3 +205,60 @@ def test_stamped_markers_halve_exactly_under_the_composers_2x_dbu_coarsening(
         for layer_index in markers.layer_indexes()
         for box in (shape.bbox() for shape in markers_top.shapes(layer_index).each())
     ) == [(900, 250, 901, 251), (3900, 4250, 3901, 4251)]
+
+
+@pytest.mark.parametrize(
+    ("output_dbu_um", "pin_vertices", "marker_count"),
+    [
+        (
+            None,
+            [(0, 0), (0, 400), (1, 400), (400, 1), (400, 0)],
+            1,
+        ),
+        (0.002, None, 1),
+        (None, [(0, 0), (0, 1), (1, 0)], 0),
+    ],
+    ids=["default-chamfered-pin", "explicit-factor-four", "no-covered-grid-box"],
+)
+def test_gf180mcu_single_pin_markers_use_the_stream_grid(
+    tmp_path, output_dbu_um, pin_vertices, marker_count
+):
+    kwargs = _build_gf180mcu_fixture(tmp_path, "unrouted")
+    def_path = Path(kwargs["def_path"])
+    def_path.write_text(
+        def_path.read_text().replace("\n  + ROUTED Metal1 ( 1000 1000 ) Via1_HH", "")
+    )
+    cell_path = next(tmp_path.rglob(f"{_GF180MCU_CELL_LIBRARY}.gds"))
+    library = _read(cell_path)
+    metal = library.cell(_GF180MCU_CELL).shapes(library.find_layer(*_GF180MCU_METAL1))
+    if pin_vertices is not None:
+        metal.clear()
+        metal.insert(kdb.Polygon([kdb.Point(x, y) for x, y in pin_vertices]))
+        library.write(str(cell_path))
+        port = " ".join(
+            f"{x * library.dbu:g} {y * library.dbu:g}" for x, y in pin_vertices
+        )
+        lef = Path(kwargs["cell_lef"])
+        lef.write_text(lef.read_text().replace("RECT 0 0 0.1 0.1", f"POLYGON {port}"))
+
+    info = place_and_route._merge_def_to_gds(**kwargs, output_dbu_um=output_dbu_um)
+    stream_dbu = output_dbu_um or 0.001
+    merged = _read(kwargs["out_path"])
+    assert merged.dbu == pytest.approx(stream_dbu)
+    top = merged.top_cell()
+    metal_index = merged.find_layer(*_GF180MCU_METAL1)
+    markers = [
+        shape.bbox()
+        for shape in top.shapes(metal_index).each()
+        if shape.property(DEF_NET_NAME_PROPERTY_ID) == "net1"
+    ]
+    assert len(markers) == marker_count
+    assert all(box.width() == box.height() == 1 for box in markers)
+    assert info["def_net_names"] == {
+        "single_pin_markers": len(markers),
+        "unresolved_single_pin_nets": [] if markers else ["net1"],
+    }
+    expected_metal = kdb.Region(metal).transformed(
+        kdb.ICplxTrans(library.dbu / stream_dbu)
+    )
+    assert (kdb.Region(top.begin_shapes_rec(metal_index)) ^ expected_metal).is_empty()
