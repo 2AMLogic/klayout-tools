@@ -1875,8 +1875,11 @@ that ([#5364](https://github.com/2AMLogic/klayout-tools/issues/5364)).
 
 **What `--resume` does with a retained shard map**
 ([#5775](https://github.com/2AMLogic/klayout-tools/issues/5775)). A deck with
-an include or a `.lib` the worker reads from its own PDK is refused
-([rule](#resume-worker-resolved-lib)). For any other deck, before the
+a `.lib` the worker reads from its own PDK is refused
+([rule](#resume-worker-resolved-lib)), and so is one with a worker-read
+`.include`, which is refused naming the collects that reach the paid-for
+shards ([rule](#resume-worker-read-include-shard-map)). For any other deck,
+before the
 outstanding units are dispatched, `--resume` **harvests** the map: each
 recorded shard's `status.json` is read (an unreadable read is re-read a
 small fixed number of times before it counts as `unknown`,
@@ -1970,7 +1973,11 @@ uncovered units as `lost_shard`. A further `--resume` can use the same map,
 which retains `schema_version: 1`. A map
 written for a different request refuses with
 `error.code: "resume_fingerprint_mismatch"` rather than attaching stale
-results. `--attach <batch-shards.json> --collect-partial` remains the
+results -- except that a map of a deck with a worker-read `.include` whose
+fingerprint differs only in the nonces keyed on that include is collected,
+with those entries reported unverified
+([rule](#resume-worker-read-include-shard-map)). `--attach
+<batch-shards.json> --collect-partial` remains the
 non-blocking form of the same read-once collect, and `--attach` (explicit)
 takes precedence when both are given; `--collect-partial` still requires
 `--attach <shard map>`. The two-command recovery (`--collect-partial`, then
@@ -2563,7 +2570,13 @@ digest ([#10900](https://github.com/2AMLogic/klayout-tools/issues/10900)).
 and reports just its corners. It leaves that map in place and writes no
 completion record, so the other shards stay collectible
 ([#10913](https://github.com/2AMLogic/klayout-tools/issues/10913)); use the
-shard-map attach for the merged report.
+shard-map attach for the merged report. Under a `-o` dir with no map listing
+that job there is nothing to narrow the request with, so the whole grid is
+asked for and one shard's report cannot cover it: the command fails with
+`error.code: "batch_report_invalid"` naming the supported form -- the `-o`
+dir of the submitting run, or `--attach <that dir>/batch-shards.json` for
+every shard together
+([#11581](https://github.com/2AMLogic/klayout-tools/issues/11581)).
 
 A **deck-list request** (`decks`, [#3958](https://github.com/2AMLogic/klayout-tools/issues/3958))
 is one job with one job id, so it supports the same flow: `--submit-only`
@@ -3657,6 +3670,45 @@ since this host cannot verify them
 new job without waiting, drop `--resume`. The passes of `--retry-interrupted`
 continue the job their own command submitted, so they still collect or
 replace it.
+
+<a id="resume-worker-read-include-shard-map"></a>
+**A shard map of a deck with a worker-read `.include` attaches by its
+recorded key; `--resume` refuses and names the collects**
+([#11581](https://github.com/2AMLogic/klayout-tools/issues/11581)). The
+resume fingerprint of such a deck carries the nonce keyed on each worker-read
+include, so it differs on every run, even of an unchanged deck. A sharded
+run's map (`batch-shards.json`) stores that fingerprint, and a later run
+compared it for equality: `--attach <shard map>` and `--resume` refused a map
+the same request had just written, and only the per-shard `--attach <job id>`
+with the original `-o` could still reach the jobs. A map written since also
+records the include-closure key it was keyed with (`netlist_closure`), and
+`--attach <shard map>` hashes this run again under that recorded key:
+
+- **Only the nonces differ** (the netlist, every staged include, the set of
+  worker-read targets, the analysis, the measurements and the corners are as
+  they were): the map is collected -- every shard that finished, or only
+  those with `--collect-partial` -- and one stderr notice says so. Each
+  collected shard's `environment.remote.fleet[]` entry lists the worker-read
+  entries under `netlist_closure_unverified`, as a single job's `--attach`
+  does (above), and the receipt is never cited as having verified them. It
+  works whether or not the submitting run used `--wait-for-capacity`.
+- **Anything this host can read differs**: refused with `error.code:
+  "resume_fingerprint_mismatch"` (exit `1`) before any collection, as for any
+  other request, and the map is kept.
+- **A map written before the key was recorded** (by a klt before #11581)
+  cannot be compared on its nonces: it is kept and refused the same way, and
+  the message names this run's worker-read entries and the per-shard route
+  below.
+
+`--resume` reuses what the map records, so it takes no such map: it refuses
+with `error.code: "resume_fingerprint_mismatch"` before any S3 read, naming
+the worker-read entries and the commands that reach the paid-for shards --
+`--attach <batch-shards.json> --collect-partial` with the same `-o` for the
+shards that finished (a plain `--attach <batch-shards.json>` also waits for
+the rest and launches shards that were submitted but never launched), or
+`--attach <shard job_id>` with the same `-o` for one shard. The map is never
+to be deleted for this; units still unmeasured after the collect can be run
+from a request narrowed to them.
 
 **Terminating the client does not cancel the job.** A SIGINT/SIGTERM during
 the wait prints one stderr line naming the job id and region and stating that

@@ -15,10 +15,11 @@ from . import (
     sim_batch_init_lines,
     sim_batch_shard_fingerprint,
     sim_batch_shard_map,
+    sim_batch_shard_nonce,
 )
 from ._broken_pipe import print_diagnostic
 from .sim_batch_launch_seen import observed_state, record_observed_launch
-from .sim_batch_shard_fingerprint import mismatch_error
+from .sim_batch_shard_fingerprint import RunFingerprint, mismatch_error
 from .sim_errors import SimError
 
 #: ``request.batch`` fields that steer submission only (how long to wait for
@@ -286,14 +287,15 @@ def check_shard_map_filename(manifest_path: str) -> None:
 
 
 def load_resume_shard_map(
-    path: str, fingerprint: str, request: dict[str, Any]
+    path: str, fingerprint: str, request: dict[str, Any], *, run: Any = None
 ) -> tuple[dict[str, Any], list[dict[str, Any]], int] | None:
     """Read + validate the retained shard map at ``path`` (issue #5775):
     ``None`` when there is no map, or a well-formed one listing no shards --
     an inert file, not a stale one. An unreadable map, or one written for a
     different fingerprint/request, refuses with
     :data:`sim_batch.BATCH_SHARD_MANIFEST_CODE` -- never a silent attach of
-    stale results."""
+    stale results. ``run`` (the run's ``RunFingerprint``) only words that
+    refusal (issue #11581)."""
     if not os.path.isfile(path):
         return None
     try:
@@ -311,7 +313,7 @@ def load_resume_shard_map(
     if not document["shards"]:
         return None
     if map_fingerprint != fingerprint:
-        raise mismatch_error(path, document, fingerprint, False)
+        raise mismatch_error(path, document, fingerprint, False, run=run)
     mismatch = shard_map_mismatch(document, request)
     if mismatch is not None:
         raise SimError(
@@ -439,7 +441,9 @@ def attach_batch_shards(
     sharded ``--submit-only`` recorded and merge them exactly as the blocking
     sharded run does. The map must belong to this request (digest and
     fingerprint; only the PDK requirement changing is tolerated, issue
-    #10900); a shard whose job is gone is reported lost, never resubmitted."""
+    #10900, or only the nonces keyed on worker-resolved includes, #11581 --
+    then every collected shard reports those entries unverified); a shard
+    whose job is gone is reported lost, never resubmitted."""
     check_shard_map_filename(manifest_path)
     try:
         with open(manifest_path, encoding="utf-8") as handle:
@@ -466,7 +470,7 @@ def attach_batch_shards(
         manifest_path, document, request, shard_fingerprint
     )
     try:
-        return sim_batch._run_batch_fleet(
+        corners, engine_version, environment = sim_batch._run_batch_fleet(
             corner_points=corner_points,
             netlist_path=netlist_path,
             timeout_s=timeout_s,
@@ -485,3 +489,10 @@ def attach_batch_shards(
         )
     except sim_batch.BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+    run = shard_fingerprint if isinstance(shard_fingerprint, RunFingerprint) else None
+    unverified = sim_batch_shard_nonce.tolerance(document, run)
+    return (
+        corners,
+        engine_version,
+        sim_batch_shard_nonce.mark_unverified(environment, unverified),
+    )

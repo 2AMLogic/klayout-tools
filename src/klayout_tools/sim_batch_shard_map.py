@@ -21,6 +21,11 @@ from typing import Any
 from . import sim_batch, sim_batch_init_lines
 from .sim_batch_resume_plan import kept_groups, resumed_shards  # noqa: F401
 
+#: Top-level key of a shard map written for a deck with worker-resolved
+#: includes (issue #11581): the include-closure key, nonces included, that
+#: its fingerprint was computed with, so an attach can re-key a later run.
+CLOSURE_KEY = "netlist_closure"
+
 #: Top-level key the ``--resume`` harvest writes (issue #10613): what its
 #: probe read of each launched shard's ``status.json`` -- the state, or
 #: ``None`` when it could not be read -- by job id. An entry's ``state`` says
@@ -92,18 +97,21 @@ def active_entries(document: dict[str, Any], hosts: int) -> list[dict[str, Any]]
 
 
 #: The submitted request identity (#4878) and, for a gated unpinned run,
-#: the host PDK requirement used to fingerprint it (#10900).
-IDENTITY_FIELDS = ("request_sha256", "request_sections", "pdk_requirement")
+#: the host PDK requirement used to fingerprint it (#10900); with worker-
+#: resolved includes, the closure key the fingerprint was keyed with (#11581).
+IDENTITY_FIELDS = ("request_sha256", "request_sections", "pdk_requirement", CLOSURE_KEY)
+#: Both describe the stored fingerprint alone: a rewrite never takes the new run's.
+_STORED_ONLY = ("pdk_requirement", CLOSURE_KEY)
 
 
 def retained_identity(
     stored: dict[str, Any], location: dict[str, Any] | None
 ) -> dict[str, Any]:
     """Keep the map's recorded identity through collection (#9983). A submit
-    may supply its own request digest, but the PDK requirement and init-line
-    marker describe the stored fingerprint alone (#10900, #11270)."""
+    may supply its own request digest; the PDK requirement, the init-line
+    marker and the closure key describe the stored fingerprint alone."""
     kept = {key: stored[key] for key in IDENTITY_FIELDS if key in stored}
-    new = {k: v for k, v in (location or {}).items() if k != "pdk_requirement"}
+    new = {k: v for k, v in (location or {}).items() if k not in _STORED_ONLY}
     marked = stored.get(sim_batch_init_lines.INIT_KEYED) is True
     return {**kept, **new, sim_batch_init_lines.INIT_KEYED: marked}
 

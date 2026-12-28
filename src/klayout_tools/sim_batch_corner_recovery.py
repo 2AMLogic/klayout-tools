@@ -377,20 +377,42 @@ def _missing_corner_ids(
     return missing
 
 
+def unlisted_shard_hint(artifacts_dir: str, job_id: str) -> str | None:
+    """What a ``--attach <job id>`` collection says when no shard map in
+    ``artifacts_dir`` lists ``job_id`` (issue #11581): nothing narrowed the
+    request, and one shard of a split request covers its own units only."""
+    from . import sim_batch
+
+    name = sim_batch.BATCH_SHARDS_FILENAME
+    try:
+        with open(os.path.join(artifacts_dir, name), encoding="utf-8") as handle:
+            if any(e.get("job_id") == job_id for e in json.load(handle)["shards"]):
+                return None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return (
+        f"; no {name} in {artifacts_dir} lists job {job_id}: if it is one shard of "
+        "a split request, pass the -o directory of the submitting run, whose "
+        f"shard map names the units that shard ran (or `--attach <that dir>/{name}`)"
+    )
+
+
 def collected_failure(
     job_id: str,
     report: dict[str, Any],
     points: list[CornerPoint],
     measurements_spec: list[dict[str, Any]],
     status: dict[str, Any],
+    *,
+    attach_dir: str | None = None,
 ) -> list[dict[str, Any]] | None:
     """Judge a downloaded report against the units it has to cover.
 
     ``None`` when it can be used. A worker's klt error envelope becomes the
     requested corners' failed rows, keeping its diagnosis. A report covering
-    only some of the requested corner ids (or missing any ID needed for
-    shard or checkpoint reassembly) raises ``batch_report_invalid``, as does
-    an unrecognized report shape."""
+    only some of the requested corner ids (or missing any ID needed for shard
+    or checkpoint reassembly) raises ``batch_report_invalid``, with the hint
+    for an attached job's ``attach_dir`` (#11581); so does an odd shape."""
     if not points:
         return None
     kind, error = classify_collected_report(report)
@@ -408,9 +430,10 @@ def collected_failure(
         missing = _missing_corner_ids(job_id, report["corners"], points)
         if not missing:
             return None
+        hint = unlisted_shard_hint(attach_dir, job_id) or "" if attach_dir else ""
         problem = (
             f"has no result for {len(missing)} of {len(points)} requested "
-            f"corner(s), first {missing[0]!r}"
+            f"corner(s), first {missing[0]!r}{hint}"
         )
     raise BatchError(
         f"collected {BATCH_REPORT_FILENAME} {problem}", code=BATCH_REPORT_INVALID_CODE
