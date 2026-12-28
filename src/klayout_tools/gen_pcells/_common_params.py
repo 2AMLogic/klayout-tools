@@ -277,9 +277,10 @@ def declare_mos_array_extra_params(pcell: Any, kdb: Any) -> None:
     (``mos_array``, ``diff_pair``) add beyond :func:`declare_mos_stack_params`:
     the source/drain implant box knobs (issue #1577), the gate-pad
     clearance floor, and the npc plumbing (:func:`.gen_npc.declare_npc_params`,
-    shared with ``res_array`` since #11397). ``esd_device`` declares its own
-    singular-wording ``sd_implant_present``/``sd_implant_margin_um`` and
-    has no ``sd_implant_min_space_um``/``gate_pad_clearance_um``/npc params."""
+    shared with ``res_array`` and ``esd_device`` since #11397). ``esd_device``
+    declares its own singular-wording ``sd_implant_present``/
+    ``sd_implant_margin_um`` and has no
+    ``sd_implant_min_space_um``/``gate_pad_clearance_um`` params."""
     pcell.param(
         "sd_implant_present",
         pcell.TypeBoolean,

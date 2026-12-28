@@ -58,7 +58,8 @@ three layers, through the ``region_spec`` check kinds of
   drops a licon on ``diff`` or ``tap``; ``licon.14``/``licon.17`` keep those
   off ``poly`` (declared ``source_operand``). ``klt gen`` draws the ``npc``
   itself: every generator that lands a licon on poly caps it (``mos_array``,
-  ``diff_pair``, ``res_array`` in every flavour), and a contact some other
+  ``diff_pair``, ``esd_device``, ``res_array`` in every flavour), and a
+  contact some other
   party lands on a bare-poly gate port is that party's to cap (issue #11397).
 
 Not transcribed, and staying in ``UNMODELED_RULES``: the ``urpm`` forms of

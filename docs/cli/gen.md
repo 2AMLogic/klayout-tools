@@ -744,8 +744,9 @@ still has to be contacted by hand. **sky130 note (issue #11397):** whoever
 lands that contact draws its `npc` cap too. sky130's `licon.15` asks `0.1` µm
 of `npc` `(95, 20)` around every `licon` on `poly`, and the curated deck
 enforces it as `licon.enclosed.npc.1`; the generator draws the cap around
-every poly contact *it* draws — the `gate_contact` stack, and every
-`res_array` end contact, whatever the flavour — but a bare-poly landing pad
+every poly contact *it* draws — the `gate_contact` stack of `mos_array`,
+`diff_pair` and `esd_device`, and every `res_array` end contact, whatever the
+flavour — but a bare-poly landing pad
 carries none, so a cut landed on it by hand is reported unless the lander
 grows `npc` `0.1` µm past the cut as well (and keeps `npc.1`/`npc.2`: at
 least `0.27` µm wide, and nearer shapes merged). `gate_contact: true` is the

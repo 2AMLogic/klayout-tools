@@ -3710,11 +3710,11 @@ three layers (an `OperandSpec`, see the check kinds below), and since
   `npc`, a poly licon with no `npc` at all included (`source_operand`: the
   published `poly_licon` also drops a licon on `diff` or `tap`, which
   `licon.14`/`licon.17` keep off `poly`). `klt gen` draws the `npc` around
-  every poly contact it draws on sky130 (`mos_array`/`diff_pair` with
-  `gate_contact`, and every flavour of `res_array`, issue #11397), so a
+  every poly contact it draws on sky130 (`mos_array`/`diff_pair`/`esd_device`
+  with `gate_contact`, and every flavour of `res_array`, issue #11397), so a
   generated cell is clean here. A contact landed **by hand** on the bare-poly
-  gate port of a `mos_array`/`diff_pair` without `gate_contact` is the
-  lander's to cap — 0.1 µm of `npc` around the cut — or it is reported; see
+  gate port of a `mos_array`/`diff_pair`/`esd_device` without `gate_contact`
+  is the lander's to cap — 0.1 µm of `npc` around the cut — or it is reported; see
   `gen.md`'s `gate_contact` note.
 
 NOT ENFORCED, from the same two source tables:

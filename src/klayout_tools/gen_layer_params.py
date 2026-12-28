@@ -2539,6 +2539,7 @@ def _esd_device_layer_params(
         ),
         "sd_implant_present": sd_implant is not None and sd_implant_margin > 0,
         "sd_implant_margin_um": sd_implant_margin if sd_implant is not None else 0.0,
+        **npc_layer_params(family),
         "ring_implant_layer": (
             ring_implant if ring_implant is not None else kdb.LayerInfo(0, 0)
         ),

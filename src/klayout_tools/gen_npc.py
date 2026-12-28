@@ -7,13 +7,14 @@ hidden ``npc_*`` PCell parameters (:func:`declare_npc_params`), the per-family
 resolvers of :mod:`klayout_tools.gen_layer_params` fill them
 (:func:`npc_layer_params`), and the PCell caps its cuts through
 :func:`klayout_tools.gen._draw_npc_over_poly_contacts` -- ``mos_array`` and
-``diff_pair`` since #2934, ``res_array`` in every flavour since #11397. A
+``diff_pair`` since #2934, ``res_array`` in every flavour and ``esd_device``'s
+``gate_contact`` stack since #11397. A
 contact some other party lands on a bare-poly gate port is that party's to
 cap (``docs/cli/gen.md``, ``gate_contact``).
 
 Split out of :mod:`klayout_tools.gen_layer_params` and
 :mod:`klayout_tools.gen_pcells._common_params` when #11397 gave
-``res_array`` the plumbing too, to respect their per-file size ratchets.
+more generators the plumbing, to respect their per-file size ratchets.
 This module imports nothing from the generators.
 """
 
