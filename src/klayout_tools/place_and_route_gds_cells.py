@@ -13,13 +13,128 @@ every cell of it whose name the stream already defines is either
 
 The macro master a view is declared to provide cannot be renamed -- the DEF
 places that name -- so a second, different definition of it is an error.
+Every other declared master name is reserved: a view's own cell of that name
+never fills the master, whether another view provides it later or, for a
+LEF-only macro, none does.
 """
 
 from __future__ import annotations
 
+import os
+import tempfile
 from typing import Any
 
+from ._c_stdout import native_stdout_to_stderr, read_layout
+from ._layout import write_layout
 from .place_and_route_base import PlaceAndRouteError
+
+
+def macro_gds_views(
+    kdb: Any, macros: list[dict[str, Any]]
+) -> list[tuple[str, frozenset[str], frozenset[str]]]:
+    """The macro GDS views to merge, as ``(path, provides, reserved)``: the
+    masters the file is declared for, and the other declared masters, whose
+    names its own cells may not take.
+
+    Every placement of a shared hard-macro master may declare the same GDS.
+    KLayout merges same-named cells on read, so importing one file once per
+    placement piles its geometry into the shared master again each time
+    (issue #9682). Key on the canonical path so a relative, absolute or
+    symlinked spelling of one file counts once, under the first declaration's
+    own path. Declaration order is kept, except that a view drawing another
+    view's master follows that view, so an identical copy is reused.
+    """
+    declared = frozenset(m["cell_name"] for m in macros if m.get("cell_name"))
+    paths: dict[str, str] = {}
+    names: dict[str, set[str]] = {}
+    for macro in macros:
+        if macro["gds"] is None:
+            continue
+        canonical = os.path.realpath(macro["gds"])
+        paths.setdefault(canonical, macro["gds"])
+        provided = names.setdefault(canonical, set())
+        if macro.get("cell_name"):
+            provided.add(macro["cell_name"])
+    views = [
+        (paths[key], frozenset(provided), declared - provided)
+        for key, provided in names.items()
+    ]
+    if len(views) > 1 and declared:
+        views.sort(key=lambda view: _reserved_cells_drawn(kdb, view[0], view[2]))
+    return views
+
+
+def _reserved_cells_drawn(kdb: Any, gds_path: str, reserved: frozenset[str]) -> int:
+    """How many other views' masters ``gds_path`` draws itself. In a hierarchy
+    an outer view draws strictly more of them than the view it wraps."""
+    layout = kdb.Layout()
+    try:
+        read_layout(layout, gds_path)
+    except Exception:  # the merge reads it again and names the failure
+        return 0
+    cells = (layout.cell(name) for name in reserved)
+    return sum(1 for cell in cells if cell is not None and not _is_empty(cell))
+
+
+def _merge_gds_view(
+    kdb: Any,
+    main_layout: Any,
+    gds_path: str,
+    *,
+    provides: frozenset[str] | None = None,
+    reserved: frozenset[str] = frozenset(),
+    sources: dict[str, str] | None = None,
+) -> None:
+    """Merge a GDS view (the standard-cell library GDS, or a macro's own
+    declared ``gds``) into ``main_layout``, preserving ``main_layout``'s own
+    DBU regardless of ``gds_path``'s own declared DBU (issue #1090).
+
+    A plain ``main_layout.read(gds_path)`` on an existing, non-empty
+    ``Layout`` silently *adopts* the incoming GDS stream's own DBU whenever
+    it differs from ``main_layout.dbu``, without rescaling geometry already
+    present: every DEF-derived shape (correct at the DEF's own DBU, itself
+    resolved from the tech LEF per #1032) then gets silently *reinterpreted*
+    at the GDS's own DBU, doubling (or halving) every DEF-derived coordinate
+    in real microns while the standard-cell/macro geometry from this same
+    read stays correct -- a plausible-looking but wrong merged GDS that
+    passes the "empty (unmatched) cells"/"orphan cells" checks below.
+
+    Reading the incoming view into its own scratch ``Layout``, rescaling it
+    (only when its DBU differs) to ``main_layout.dbu``, and re-serializing
+    it via a temp file keeps both sides in one coordinate system: the
+    DBU-adoption above then only ever applies to the scratch layout's own
+    (already-rescaled) content, never to ``main_layout``'s existing geometry.
+
+    A Magic view is refused (issue #10749) through the shared guarded reader.
+
+    ``provides`` marks a macro view (the standard-cell view, read first,
+    passes none): its cells are first settled against those the stream
+    already defines (:func:`resolve_shared_cells`, issue #11290), so
+    ``Layout.read`` never lays one definition over another.
+    """
+    scratch = kdb.Layout()
+    read_layout(scratch, gds_path)
+    if scratch.dbu != main_layout.dbu:
+        scratch.transform(kdb.ICplxTrans(scratch.dbu / main_layout.dbu))
+        scratch.dbu = main_layout.dbu
+    if provides is not None:
+        resolve_shared_cells(
+            kdb,
+            main_layout,
+            scratch,
+            gds_path=gds_path,
+            provides=provides,
+            reserved=reserved,
+            sources={} if sources is None else sources,
+        )
+
+    # Temp-file round trip rather than ``Layout.write_bytes``/``read_bytes``:
+    # the in-memory byte API is 0.30-only (issue #5768).
+    with tempfile.TemporaryDirectory() as tmp:
+        scratch_path = os.path.join(tmp, "scratch.gds")
+        write_layout(scratch, scratch_path, PlaceAndRouteError)
+        with native_stdout_to_stderr():
+            main_layout.read(scratch_path, kdb.LoadLayoutOptions())
 
 
 def resolve_shared_cells(
@@ -29,12 +144,14 @@ def resolve_shared_cells(
     *,
     gds_path: str,
     provides: frozenset[str],
+    reserved: frozenset[str],
     sources: dict[str, str],
 ) -> None:
     """Rewrite ``scratch`` (one macro view, already at ``main_layout``'s DBU)
     so that reading it into ``main_layout`` changes no cell already defined
-    there. ``provides`` names the macro masters ``gds_path`` is declared for;
-    ``sources`` maps a cell name to the macro view that defined it, and gains
+    there and fills no other view's master. ``provides`` names the macro
+    masters ``gds_path`` is declared for, ``reserved`` the other declared
+    ones; ``sources`` maps a cell name to the macro view that defined it, and gains
     this view's definitions.
 
     Cells are settled children first, so a parent is compared by the names
@@ -46,18 +163,7 @@ def resolve_shared_cells(
         if _is_empty(cell):
             continue
         name = cell.name
-        candidate, number = name, 0
-        while True:
-            if candidate == name or scratch.cell(candidate) is None:
-                taken = main_layout.cell(candidate)
-                if taken is None or _is_empty(taken):
-                    reuse = False
-                    break
-                if _same_definition(kdb, (main_layout, taken), (scratch, cell)):
-                    reuse = True
-                    break
-            number += 1
-            candidate = f"{name}${number}"
+        candidate, reuse = _settle_name(kdb, main_layout, scratch, cell, reserved)
         if candidate != name:
             if name in provides:
                 earlier = sources.get(name, "an earlier view")
@@ -71,6 +177,25 @@ def resolve_shared_cells(
             cell.clear()
         else:
             sources[candidate] = gds_path
+
+
+def _settle_name(
+    kdb: Any, main_layout: Any, scratch: Any, cell: Any, reserved: frozenset[str]
+) -> tuple[str, bool]:
+    """``(name, reuse)``: the first of ``<name>``, ``<name>$1``, ... that
+    ``cell`` may carry, and whether the stream already draws it there."""
+    name = cell.name
+    candidate, number = name, 0
+    while True:
+        if candidate == name or scratch.cell(candidate) is None:
+            taken = main_layout.cell(candidate)
+            if taken is None or _is_empty(taken):
+                if candidate not in reserved:
+                    return candidate, False
+            elif _same_definition(kdb, (main_layout, taken), (scratch, cell)):
+                return candidate, True
+        number += 1
+        candidate = f"{name}${number}"
 
 
 def _is_empty(cell: Any) -> bool:

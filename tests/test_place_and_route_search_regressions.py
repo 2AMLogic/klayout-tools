@@ -321,8 +321,10 @@ def test_the_winners_macro_views_are_published_and_check(tmp_path, monkeypatch):
     # beside the trial directory they were written in.
     assert [
         (m["corner"], m["lib"]["path"]) for m in report["macro_views"]["timing_models"]
-    ] == [(c, str(root / f"gcd__{c}.lib")) for c in corners]
-    assert all((root / f"gcd__{c}.lib").is_file() for c in corners)
+    ] == [(c, str(root / "gcd.timing_models" / f"gcd__{c}.lib")) for c in corners]
+    assert all(
+        (root / "gcd.timing_models" / f"gcd__{c}.lib").is_file() for c in corners
+    )
     path = _write(tmp_path / "report.json", json.dumps(report))
     assert check_place_and_route_report(path, request_path)["status"] == "match"
 
@@ -333,7 +335,7 @@ def test_the_winners_macro_views_are_published_and_check(tmp_path, monkeypatch):
     _stub_view_writers(monkeypatch)
     run_place_and_route(request_path)
     assert _published(root) == []
-    assert not list(root.glob("gcd__*.lib"))
+    assert not list(root.glob("gcd.timing_models/*.lib"))
 
 
 def test_an_unlaunchable_engine_is_not_a_density_failure(tmp_path, monkeypatch):

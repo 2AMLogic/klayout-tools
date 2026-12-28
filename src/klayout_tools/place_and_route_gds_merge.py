@@ -16,7 +16,7 @@ import tempfile
 from functools import cache
 from typing import Any
 
-from ._c_stdout import native_stdout_to_stderr, read_layout
+from ._c_stdout import native_stdout_to_stderr
 from ._layout import write_layout
 from .gen_compose_dbu import (
     MAX_DBU_FACTOR,
@@ -29,7 +29,7 @@ from .gen_compose_dbu import (
 from .pdk_output_dbu import required_stream_dbu
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_def_syntax import _reject_def_empty_statements
-from .place_and_route_gds_cells import resolve_shared_cells
+from .place_and_route_gds_cells import _merge_gds_view, macro_gds_views
 from .place_and_route_m4_grid import repair_m4_grid
 from .place_and_route_merge_checks import (
     check_die_area_bounds,
@@ -54,66 +54,6 @@ from .place_and_route_single_pin_nets import stamp_single_pin_def_net_names
 from .place_and_route_via_pad import trim_via_pads
 
 
-def _merge_gds_view(
-    kdb: Any,
-    main_layout: Any,
-    gds_path: str,
-    *,
-    provides: frozenset[str] | None = None,
-    sources: dict[str, str] | None = None,
-) -> None:
-    """Merge a GDS view (the standard-cell library GDS, or a macro's own
-    declared ``gds``) into ``main_layout``, preserving ``main_layout``'s own
-    DBU regardless of ``gds_path``'s own declared DBU (issue #1090).
-
-    A plain ``main_layout.read(gds_path)`` on an existing, non-empty
-    ``Layout`` silently *adopts* the incoming GDS stream's own DBU whenever
-    it differs from ``main_layout.dbu``, without rescaling geometry already
-    present: every DEF-derived shape (correct at the DEF's own DBU, itself
-    resolved from the tech LEF per #1032) then gets silently *reinterpreted*
-    at the GDS's own DBU, doubling (or halving) every DEF-derived coordinate
-    in real microns while the standard-cell/macro geometry from this same
-    read stays correct -- a plausible-looking but wrong merged GDS that
-    passes the "empty (unmatched) cells"/"orphan cells" checks below.
-
-    Reading the incoming view into its own scratch ``Layout``, rescaling it
-    (only when its DBU differs) to ``main_layout.dbu``, and re-serializing
-    it via a temp file keeps both sides in one coordinate system: the
-    DBU-adoption above then only ever applies to the scratch layout's own
-    (already-rescaled) content, never to ``main_layout``'s existing geometry.
-
-    A Magic view is refused (issue #10749) through the shared guarded reader.
-
-    ``provides`` marks a macro view (the standard-cell view, read first,
-    passes none): its cells are first settled against those the stream
-    already defines (:func:`~klayout_tools.place_and_route_gds_cells.
-    resolve_shared_cells`, issue #11290), so ``Layout.read`` never lays one
-    definition over another.
-    """
-    scratch = kdb.Layout()
-    read_layout(scratch, gds_path)
-    if scratch.dbu != main_layout.dbu:
-        scratch.transform(kdb.ICplxTrans(scratch.dbu / main_layout.dbu))
-        scratch.dbu = main_layout.dbu
-    if provides is not None:
-        resolve_shared_cells(
-            kdb,
-            main_layout,
-            scratch,
-            gds_path=gds_path,
-            provides=provides,
-            sources={} if sources is None else sources,
-        )
-
-    # Temp-file round trip rather than ``Layout.write_bytes``/``read_bytes``:
-    # the in-memory byte API is 0.30-only (issue #5768).
-    with tempfile.TemporaryDirectory() as tmp:
-        scratch_path = os.path.join(tmp, "scratch.gds")
-        write_layout(scratch, scratch_path, PlaceAndRouteError)
-        with native_stdout_to_stderr():
-            main_layout.read(scratch_path, kdb.LoadLayoutOptions())
-
-
 def _merge_library_views(
     kdb: Any, layout: Any, cell_gds: str, macros: list[dict[str, Any]]
 ) -> None:
@@ -126,30 +66,9 @@ def _merge_library_views(
             ) from exc
 
     merge_view(cell_gds, "standard-cell")
-    # Every placement of a shared hard-macro master may declare the same GDS.
-    # KLayout merges same-named cells on read, so importing one file once per
-    # placement piles its geometry into the shared master again each time
-    # (issue #9682). Key on the canonical path so a relative, absolute or
-    # symlinked spelling of one file counts once; the first declaration's own
-    # path is the one imported, and views stay in declaration order.
-    imported: set[str] = set()
     sources: dict[str, str] = {}
-    for macro in macros:
-        gds = macro["gds"]
-        if gds is None:
-            continue
-        canonical = os.path.realpath(gds)
-        if canonical in imported:
-            continue
-        imported.add(canonical)
-        provides = frozenset(
-            other["cell_name"]
-            for other in macros
-            if other.get("cell_name")
-            and other["gds"] is not None
-            and os.path.realpath(other["gds"]) == canonical
-        )
-        merge_view(gds, "macro", provides=provides, sources=sources)
+    for gds, provides, reserved in macro_gds_views(kdb, macros):
+        merge_view(gds, "macro", provides=provides, reserved=reserved, sources=sources)
 
 
 def _output_dbu_step(current_dbu_um: float, output_dbu_um: float | None) -> int:

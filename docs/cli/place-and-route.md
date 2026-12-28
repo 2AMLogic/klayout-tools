@@ -1942,7 +1942,7 @@ the request error.
 | `lef` | string | Path to the macro's LEF abstract (e.g. `klt lef-abstract`'s own `output`). Required; must declare exactly one `MACRO`. Resolved relative to the request file's own directory. |
 | `x_um` / `y_um` | number | The macro's lower-left corner, in micrometres, in `place_macro -location`'s own coordinate space. Both required. |
 | `orientation` | string | One of `R0` (default) `R90` `R180` `R270` `MX` `MY` `MXR90` `MYR90` — OpenROAD's own orientation vocabulary. |
-| `gds` | string \| omitted | The macro's own GDS view. When given, merged into the final `gds_path` alongside the standard-cell GDS view (same "0 missing/orphan cells" check). A cell the view names like one already merged — a routed block used as a macro carries the library masters it placed (issue #11290) — is reused when the two definitions agree (same geometry, labels and child placements), so nothing is laid over it. A different definition is kept beside the first as `<name>$<n>`, referenced only by the view that carries it. Two different definitions of one declared macro master are an error naming the cell and both files, since the DEF places a single definition of that name. When omitted, this instance's cell is expected to stay empty in the merged GDS — not an error — for a caller only after this issue's own DEF-level placement/obstruction verification. |
+| `gds` | string \| omitted | The macro's own GDS view. When given, merged into the final `gds_path` alongside the standard-cell GDS view (same "0 missing/orphan cells" check). A cell the view names like one already merged — a routed block used as a macro carries the library masters it placed (issue #11290) — is reused when the two definitions agree (same geometry, labels and child placements), so nothing is laid over it. A different definition is kept beside the first as `<name>$<n>`, referenced only by the view that carries it. Two different definitions of one declared macro master are an error naming the cell and both files, since the DEF places a single definition of that name. Another view's own cell that happens to carry a declared master's name never fills that master, whatever the order of the entries and also when the master is LEF-only: unless it matches the master's own view, it is kept as `<name>$<n>`. When omitted, this instance's cell is expected to stay empty in the merged GDS — not an error — for a caller only after this issue's own DEF-level placement/obstruction verification. |
 | `cell` | string \| null \| omitted | Netlist module name. Omitting it — or giving an explicit `null`, which means the same in all three verbs that take `macros` — uses the LEF’s own `MACRO` name. A different name binds the LEF to that module for this run. |
 | `lib` (alias `liberty`) | object\<string, string\> \| omitted | Additive field (issue #2635), the same per-corner liberty map `klt synthesize`/`klt sta` accept: `{"<corner>": "<path>"}`, with a reserved `"default"` fallback key. `read_liberty`'d alongside the standard-cell liberty in every stage (the floorplan stage's own load, and every later stage's post-`read_db` reload) and in the `post_route_spef` session (issue #9322), at whichever corner each stage runs, and once per swept corner in the post-route multi-corner sweep (issue #9340) — a macro `lib` map with no entry for the corner a session runs at (and no `"default"`) is an error naming the macro, the corner, and the keys that are available: at request validation, for `pdk.corner` and for every corner the sweep covers, before any stage runs (issue #9346). **Timing-driven stages need an output-transition table on every output arc** (issue #10204): each file resolved for the run's corner and for every swept corner is checked before any stage runs, and an output-pin `timing()` group that states `cell_rise`/`cell_fall` with no matching `rise_transition`/`fall_transition` is a `PlaceAndRouteError` (exit 1) naming the file, cell, pin, related pin and missing table(s) — per resolved file, so a per-corner map can fail on one corner's file alone. A pin declared inside a `bus()` or `bundle()` group is read the same way (issue #11223), whether the `timing()` group sits on the inner pin or on the group itself, and the inner pin takes the group's `direction` when it states none — the shape the sky130 SRAM macros use, `bus(dout0)` with `direction : output` and the `clk0` arc on `pin(dout0[31:0])`; the line names it `output pin 'dout0[31:0]' (bus 'dout0')`, or `output bus 'dout0'` for an arc on the group. OpenROAD otherwise reads such a delay-only arc without complaint, `floorplan` passes, and the `place` stage ends in exit 139 whose only hint is `sta::GateTableModel::driveResistance` in a stack trace; add the transition tables or drop the delay tables. A file the check cannot parse is left to OpenROAD as before. Omitted leaves every stage script and the sweep script byte-identical to before this field existed; the instance is still placed and merged into the GDS exactly as it was. |
 | `halo` | number \| object \| omitted | Additive field (issue #2635). A keep-out margin around the macro, in micrometres: either one non-negative number (uniform on all four sides) or an object naming any of `left`/`right`/`top`/`bottom` (each defaulting to `0`). Honored two ways during `"floorplan"` — see "Macro halos" below. Omitted emits neither and leaves the floorplan/PDN Tcl byte-identical. |
@@ -6450,13 +6450,12 @@ directory:
 | `<hdl_toplevel>.abstract.lef` | OpenROAD `write_abstract_lef` | `macro_views.lef` |
 | `<hdl_toplevel>.timing.lib` | OpenROAD `write_timing_model` (`-library_name <hdl_toplevel>.timing`, the file stem; `-cell_name hdl_toplevel`), at `pdk.corner` | `macro_views.lib` |
 | `<hdl_toplevel>.timing-estimate.lib` | the `route` session's `write_timing_model`: the global-routing estimate `timing.lib` is published from without `post_route_spef`, as OpenROAD wrote it | none (not for a parent) |
-| `<hdl_toplevel>__<corner>.lib` | `write_timing_model` (`-library_name <hdl_toplevel>__<corner>`, `-cell_name hdl_toplevel`), once per corner `pdk.sweep_corners` covers (issue #11290) | `macro_views.timing_models[]` |
-| `<hdl_toplevel>.timing_models.json` | `klt`: the names of the per-corner models this design wrote here | none |
+| `<hdl_toplevel>.timing_models/<hdl_toplevel>__<corner>.lib` | `write_timing_model` (`-library_name <hdl_toplevel>__<corner>`, `-cell_name hdl_toplevel`), once per corner `pdk.sweep_corners` covers (issue #11290) | `macro_views.timing_models[]` |
 
 The LEF `MACRO` and every Liberty `cell` are named `hdl_toplevel`. The files
 are what a parent request's [`macros[]`](#hard-macro-placement-requestmacros)
 entry takes: `lef` is the LEF, `gds` is this run's `gds_path`, and `lib` is
-the per-corner map `{"<corner>": "<hdl_toplevel>__<corner>.lib"}` built from
+the per-corner map `{"<corner>": "<timing_models[].lib.path>"}` built from
 `timing_models[]` — `{"default": "<hdl_toplevel>.timing.lib"}` where the
 sweep was not used.
 
@@ -6474,13 +6473,13 @@ sweep was not used.
   "timing_models": [
     {
       "corner": "ss_100C_1v60",
-      "lib": {"path": ".../ctr__ss_100C_1v60.lib", "content_hash": "sha256:..."},
+      "lib": {"path": ".../ctr.timing_models/ctr__ss_100C_1v60.lib", "content_hash": "sha256:..."},
       "parasitics_source": "post_route_spef",
       "liberty_check": {"status": "pass", "finding_count": 0, "findings": []}
     },
     {
       "corner": "tt_025C_1v80",
-      "lib": {"path": ".../ctr__tt_025C_1v80.lib", "content_hash": "sha256:..."},
+      "lib": {"path": ".../ctr.timing_models/ctr__tt_025C_1v80.lib", "content_hash": "sha256:..."},
       "parasitics_source": "post_route_spef",
       "liberty_check": {"status": "pass", "finding_count": 0, "findings": []}
     }
@@ -6513,9 +6512,11 @@ sweep was not used.
   `--resume` can rebuild the published `<hdl_toplevel>.timing.lib` from the
   checkpoint or the SPEF pass without re-running `route`
   (see [Skipping the `post_route_spef` pass on resume](#skipping-the-post_route_spef-pass-on-resume-issue-11401)).
-- Only this design's files are removed. Per-corner models are identified by
-  `<hdl_toplevel>.timing_models.json`, never by a name pattern, so a run of
-  `gcd` leaves the views of `gcd__tile` in the same directory alone.
+- Only this design's files are removed. Its per-corner models sit in a
+  directory of their own, `<hdl_toplevel>.timing_models/`, so no other design
+  writing to the same output directory can name them: a flat
+  `<hdl_toplevel>__<corner>.lib` could be, for one, the `timing.lib` of a
+  design called `<hdl_toplevel>__<name>`.
 - `--backend batch` runs the request unchanged on the fleet and copies the
   views back; a runner too old to know the field rejects the request.
   `--from-def` rejects it (there is no routed database to write from).
@@ -6530,7 +6531,8 @@ each of them. `timing_models[]` holds one entry per corner the sweep covers
 [`corners[]`](#per-corner-breakdown-corners-and-request-scoped-sweeping-pdksweep_corners-issue-1092)
 — and `[]` when nothing is swept (`pdk.sweep_corners: []`). Each entry's
 `corner`, `lib` (`{path, content_hash}`), `parasitics_source` and
-`liberty_check` describe one `<hdl_toplevel>__<corner>.lib`.
+`liberty_check` describe one `<hdl_toplevel>__<corner>.lib` in
+`<hdl_toplevel>.timing_models/`.
 
 - **One session per corner, one layout.** After the stages (and after the
   `read_spef` session, where the SPEF comes from), one more OpenROAD session
@@ -8511,12 +8513,12 @@ aspect ratio frontier is by requested utilization instead: the search's
 `verilog_path` are copied to the stage root beside `density_search.json`,
 after the report is complete; if a copy or the report write fails, neither is
 left. With `macro_views: true`, the winner's `.abstract.lef`, `.timing.lib` and
-per-corner `<hdl_toplevel>__<corner>.lib` are published the same way and
+per-corner `<hdl_toplevel>.timing_models/` files are published the same way and
 `macro_views.*.path` names the copies, which is where `--check` re-hashes
 them. A search first removes what an earlier run left
 under the stage root — `trials/`, `density_search.json` and
 `<hdl_toplevel>.def`/`.gds`/`.v`/`.abstract.lef`/`.timing.lib`, plus the
-per-corner models `<hdl_toplevel>.timing_models.json` records — so no
+per-corner models in `<hdl_toplevel>.timing_models/` — so no
 checkpoint or artifact is inherited; it refuses, removing nothing, when a
 request input (the netlist or a macro view) is one of those.
 With **no winner**, `status` is `"failed"`, the exit code is `1`, the report

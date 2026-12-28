@@ -194,7 +194,9 @@ def test_rerouting_without_the_field_removes_earlier_views(tmp_path, monkeypatch
 
     assert not (_stage_dir(tmp_path) / "gcd.abstract.lef").exists()
     assert not (_stage_dir(tmp_path) / "gcd.timing.lib").exists()
-    assert not (_stage_dir(tmp_path) / "gcd__tt_025C_1v80.lib").exists()
+    assert not (
+        _stage_dir(tmp_path) / "gcd.timing_models" / "gcd__tt_025C_1v80.lib"
+    ).exists()
     assert not (_stage_dir(tmp_path) / "gcd.timing-estimate.lib").exists()
 
 
@@ -270,7 +272,7 @@ def test_check_text_names_the_drifted_file(tmp_path, monkeypatch, capsys):
 def test_check_text_names_a_drifted_timing_model(tmp_path, monkeypatch, capsys):
     request_path, _calls = _setup(tmp_path, monkeypatch, macro_views=True)
     report_path = _commit(tmp_path, run_place_and_route(request_path))
-    (_stage_dir(tmp_path) / "gcd__tt_025C_1v80.lib").unlink()
+    (_stage_dir(tmp_path) / "gcd.timing_models" / "gcd__tt_025C_1v80.lib").unlink()
 
     assert main(["place-and-route", request_path, "--check", report_path]) != 0
     assert "gcd__tt_025C_1v80.lib" in capsys.readouterr().out
@@ -307,7 +309,7 @@ def test_rerun_ignores_location_and_run_dependent_header(tmp_path, monkeypatch):
     for name in (
         "gcd.timing.lib",
         "gcd.abstract.lef",
-        *(f"gcd__{c}.lib" for c in CORNERS),
+        *(f"gcd.timing_models/gcd__{c}.lib" for c in CORNERS),
     ):
         assert "run " not in (_stage_dir(tmp_path) / name).read_text()
     # A consumer's scrubbed copy: only the file names still agree.
@@ -357,21 +359,25 @@ def test_each_rebuild_corner_emits_and_checks_its_own_views(tmp_path, monkeypatc
             assert os.path.dirname(views[key]["path"]) == run["output_dir"]
         # Each unit sweeps both shipped corners, into its own directory.
         assert [m["corner"] for m in views["timing_models"]] == SWEPT
+        models_dir = os.path.join(run["output_dir"], "gcd.timing_models")
         assert all(
-            os.path.dirname(m["lib"]["path"]) == run["output_dir"]
+            os.path.dirname(m["lib"]["path"]) == models_dir
             for m in views["timing_models"]
         )
     report_path = _commit(tmp_path, report)
     assert check_place_and_route_report(report_path, request_path)["status"] == "match"
 
-    (_stage_dir(tmp_path) / CORNERS[1] / f"gcd__{CORNERS[1]}.lib").write_text(
-        "edited\n"
-    )
+    (
+        _stage_dir(tmp_path)
+        / CORNERS[1]
+        / "gcd.timing_models"
+        / f"gcd__{CORNERS[1]}.lib"
+    ).write_text("edited\n")
     result = check_place_and_route_report(report_path, request_path)
     assert _drifted(result) == [
         (
             f"corner_runs[{CORNERS[1]}].macro_views.timing_models[{CORNERS[1]}].lib.content_hash",
-            f".klt/place-and-route/{CORNERS[1]}/gcd__{CORNERS[1]}.lib",
+            f".klt/place-and-route/{CORNERS[1]}/gcd.timing_models/gcd__{CORNERS[1]}.lib",
         )
     ]
 

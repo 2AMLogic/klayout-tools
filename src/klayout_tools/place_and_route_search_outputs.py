@@ -13,10 +13,10 @@ from collections.abc import Sequence
 from typing import Any
 
 from .place_and_route_base import STAGE_ORDER, PdnCoreFitError, PlaceAndRouteError
-from .place_and_route_macro_views import (
+from .place_and_route_macro_files import (
+    corner_lib_dir,
     corner_lib_path,
     corner_lib_paths,
-    corner_record_path,
     view_paths,
 )
 
@@ -27,7 +27,8 @@ TRIALS_DIRNAME = "trials"
 REPORT_FILENAME = "density_search.json"
 
 #: The last two are ``request.macro_views``' files (issue #11141). The
-#: per-corner timing models (issue #11290) follow by their own name pattern.
+#: per-corner timing models (issue #11290) follow from the design's own
+#: ``<hdl_toplevel>.timing_models/`` directory.
 PUBLISHED_SUFFIXES = ("def", "gds", "v", "abstract.lef", "timing.lib")
 
 
@@ -71,7 +72,6 @@ def clear_previous_run(
         )
     ]
     files += corner_lib_paths(stage_root, hdl_toplevel)
-    files.append(corner_record_path(stage_root, hdl_toplevel))
     doomed = {os.path.realpath(path) for path in files}
     prefix = os.path.realpath(trials) + os.sep
     for path in map(os.path.realpath, inputs):
@@ -84,6 +84,8 @@ def clear_previous_run(
         for path in files:
             with contextlib.suppress(FileNotFoundError):
                 os.remove(path)
+        with contextlib.suppress(OSError):  # absent, or holds other files
+            os.rmdir(corner_lib_dir(stage_root, hdl_toplevel))
         if os.path.islink(trials):
             os.remove(trials)
         elif os.path.isdir(trials):
@@ -98,18 +100,16 @@ def artifact_paths(
     stage_root: str, hdl_toplevel: str, trial_output_dir: str
 ) -> dict[str, tuple[str, str]]:
     """``key -> (source, target)`` for each artifact the winner produced: the
-    suffix for a ``<hdl_toplevel>.<suffix>`` file, the file name for a
-    per-corner timing model (issue #11290)."""
+    suffix for a ``<hdl_toplevel>.<suffix>`` file, the path under the output
+    directory for a per-corner timing model (issue #11290)."""
     paths = {}
     for suffix in PUBLISHED_SUFFIXES:
         name = f"{hdl_toplevel}.{suffix}"
         source = os.path.join(trial_output_dir, name)
         if os.path.isfile(source):
             paths[suffix] = (source, os.path.join(stage_root, name))
-    record = corner_record_path(trial_output_dir, hdl_toplevel)
-    records = [record] if os.path.isfile(record) else []
-    for source in [*corner_lib_paths(trial_output_dir, hdl_toplevel), *records]:
-        name = os.path.basename(source)
+    for source in corner_lib_paths(trial_output_dir, hdl_toplevel):
+        name = os.path.relpath(source, trial_output_dir)
         paths[name] = (source, os.path.join(stage_root, name))
     return paths
 
@@ -151,6 +151,7 @@ def publish(
     try:
         os.makedirs(stage_root, exist_ok=True)
         for source, target in artifacts.values():
+            os.makedirs(os.path.dirname(target), exist_ok=True)
             written.append(target)
             shutil.copy2(source, target)
         written.append(report)

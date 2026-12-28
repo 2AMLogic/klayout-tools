@@ -239,7 +239,7 @@ def _drifted(result: dict) -> list[tuple[str, str | None]]:
 
 def _timing_model(tmp_path, corner: str, source: str) -> dict:
     """The ``timing_models[]`` record of a model that passed its check."""
-    lib = _stage_dir(tmp_path) / f"gcd__{corner}.lib"
+    lib = _stage_dir(tmp_path) / "gcd.timing_models" / f"gcd__{corner}.lib"
     return {
         "corner": corner,
         "lib": {"path": str(lib), "content_hash": _sha(lib)},

@@ -310,3 +310,98 @@ def test_corrupt_distinct_macro_view_still_names_the_macro_gds(tmp_path):
         rf"could not read macro GDS view '{re.escape(str(bad))}' for GDS merge: ",
         str(excinfo.value),
     )
+
+
+def _write_cell(layout, name: str, width: int):
+    cell = layout.create_cell(name)
+    cell.shapes(layout.layer(*_M1)).insert(kdb.Box(0, 0, width, 40))
+    return cell
+
+
+def _write_wrapper(path: Path, inner: str, width: int) -> None:
+    """A view of ``WRAP`` placing its own cell named ``inner``."""
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("WRAP")
+    leaf = _write_cell(layout, inner, width)
+    top.insert(kdb.CellInstArray(leaf.cell_index(), kdb.Trans(10, 10)))
+    layout.write(str(path))
+
+
+def _wrap_and_tile(tmp_path, monkeypatch, capsys, tile_width: int | None, order: str):
+    """``--from-def`` with two placed macros: ``WRAP``, whose private cell is
+    named ``TILE`` (20 wide), and ``TILE`` itself, ``tile_width`` wide, or
+    LEF-only for ``None``. Returns the reopened merged GDS."""
+    request, routed_def = _build_env(tmp_path, monkeypatch)
+    _write_wrapper(tmp_path / "WRAP.gds", "TILE", 20)
+    views = {"WRAP": "WRAP.gds"}
+    if tile_width is not None:
+        source = kdb.Layout()
+        source.dbu = 0.001
+        _write_cell(source, "TILE", tile_width)
+        source.write(str(tmp_path / "TILE.gds"))
+        views["TILE"] = "TILE.gds"
+    macros = []
+    for name, x_um in (("WRAP", 1.5), ("TILE", 2.5)):
+        _write_cell_lef(tmp_path / f"{name}.lef", name)
+        macros.append(
+            {
+                "instance": f"u_{name}",
+                "lef": f"{name}.lef",
+                "x_um": x_um,
+                "y_um": 0,
+                "orientation": "R0",
+                **({"gds": views[name]} if name in views else {}),
+            }
+        )
+    fields = json.loads(Path(request).read_text(encoding="utf-8"))
+    fields["macros"] = macros if order == "wrap-first" else macros[::-1]
+    Path(request).write_text(json.dumps(fields), encoding="utf-8")
+    def_file = Path(routed_def)
+    def_file.write_text(
+        def_file.read_text(encoding="utf-8")
+        .replace("COMPONENTS 1 ;", "COMPONENTS 3 ;")
+        .replace(
+            "END COMPONENTS",
+            "- u_WRAP WRAP + PLACED ( 1500 0 ) N ;\n"
+            "- u_TILE TILE + PLACED ( 2500 0 ) N ;\n"
+            "END COMPONENTS",
+        ),
+        encoding="utf-8",
+    )
+    _fail_if_openroad_invoked(monkeypatch)
+
+    report = _run_cli_json(capsys, request, routed_def)
+    assert report["status"] == "ok"
+    return _reopen(report["gds_path"])
+
+
+@pytest.mark.parametrize("order", ["wrap-first", "tile-first"])
+def test_a_private_cell_never_fills_a_lef_only_master(
+    tmp_path, monkeypatch, capsys, order
+):
+    merged = _wrap_and_tile(tmp_path, monkeypatch, capsys, None, order)
+
+    assert _widths(merged, "WRAP") == {"TILE$1": 20}
+    assert merged.cell("TILE").bbox().empty()
+
+
+@pytest.mark.parametrize("order", ["wrap-first", "tile-first"])
+def test_a_private_cell_never_takes_another_views_master(
+    tmp_path, monkeypatch, capsys, order
+):
+    merged = _wrap_and_tile(tmp_path, monkeypatch, capsys, 60, order)
+
+    assert _widths(merged, "WRAP") == {"TILE$1": 20}
+    assert merged.cell("TILE").bbox().width() == 60
+
+
+@pytest.mark.parametrize("order", ["wrap-first", "tile-first"])
+def test_an_identical_copy_of_another_views_master_is_reused(
+    tmp_path, monkeypatch, capsys, order
+):
+    # What `WRAP`'s own `TILE` holds, so the two definitions agree.
+    merged = _wrap_and_tile(tmp_path, monkeypatch, capsys, 20, order)
+
+    assert _widths(merged, "WRAP") == {"TILE": 20}
+    assert merged.cell("TILE$1") is None

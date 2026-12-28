@@ -1,8 +1,9 @@
 """Per-corner Liberty timing models of the routed block (issue #11290).
 
 With ``request.macro_views: true``, a run that reaches ``"route"`` writes
-``<hdl_toplevel>__<corner>.lib`` for every corner its sweep covers, so a
-parent can stamp the one routed layout into a multi-corner sign-off. Each
+``<hdl_toplevel>.timing_models/<hdl_toplevel>__<corner>.lib`` for every
+corner its sweep covers, so a parent can stamp the one routed layout into a
+multi-corner sign-off. Each
 model comes from its own single-corner OpenROAD session over the routed
 checkpoint, reading that corner's standard-cell and macro Liberty; with
 ``post_route_spef`` every session reads the one SPEF the run extracted,

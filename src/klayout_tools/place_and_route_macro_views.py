@@ -12,14 +12,13 @@ the cell after ``hdl_toplevel``:
   ``<hdl_toplevel>.timing-estimate.lib``; the reported file is published from
   that checkpoint or, with ``post_route_spef``, written by the ``read_spef``
   session, so an estimate is never presented as a post-route model;
-- ``<hdl_toplevel>__<corner>.lib``, one per corner ``pdk.sweep_corners``
-  covers, each from its own single-corner session
+- ``<hdl_toplevel>.timing_models/<hdl_toplevel>__<corner>.lib``, one per
+  corner ``pdk.sweep_corners`` covers, each from its own single-corner session
   (:mod:`klayout_tools.place_and_route_macro_models`). The file stem is the
   ``library`` it declares, so ``klt liberty check`` accepts it; together they
-  are the ``{corner: path}`` map a parent's ``macros[].lib`` takes;
-- ``<hdl_toplevel>.timing_models.json``, naming the per-corner models this
-  design wrote there. Only those are ever removed or published: another
-  design's name may start with ``<hdl_toplevel>__``.
+  are the ``{corner: path}`` map a parent's ``macros[].lib`` takes. The
+  directory is this design's alone
+  (:mod:`klayout_tools.place_and_route_macro_files`).
 
 This module is the plan (which session writes what, where), the finishing of
 each written file, its check against the abstract LEF, and the report /
@@ -31,7 +30,6 @@ Without the field nothing here adds a script line or a response key.
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import shutil
@@ -47,9 +45,9 @@ from .liberty_parse import LibertyParseError, parse_liberty_text
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_macro_files import (
     CORNER_LIB_SEPARATOR,
+    corner_lib_dir,
     corner_lib_path,
     corner_lib_paths,
-    corner_record_path,
     is_corner_name,
     view_paths,
 )
@@ -336,35 +334,29 @@ class MacroViews(NamedTuple):
     def _discard_corner_models(self) -> None:
         for path in corner_lib_paths(self.output_dir, self.hdl_toplevel):
             _discard(path)
-        _discard(corner_record_path(self.output_dir, self.hdl_toplevel))
+        with suppress(OSError):  # absent, or holds files that are not models
+            os.rmdir(corner_lib_dir(self.output_dir, self.hdl_toplevel))
 
     def claim_corner_models(self) -> None:
-        """Before the per-corner sessions run: remove every model this design
-        wrote earlier and whatever sits at a path about to be written, so a
-        model found afterwards is this invocation's (``--resume`` skips
-        :meth:`discard_stale`), then record the new ones as this design's."""
-        paths = []
+        """Before the per-corner sessions run: remove every model an earlier
+        run of this design wrote, so a model found afterwards is this
+        invocation's (``--resume`` skips :meth:`discard_stale`), and make the
+        directory the sessions write into."""
         for corner in self.corners:
             if not is_corner_name(corner["name"]):
                 raise PlaceAndRouteError(
                     f"request.macro_views: corner name '{corner['name']}' cannot "
                     "be part of a timing model's file name"
                 )
-            paths.append(
-                corner_lib_path(self.output_dir, self.hdl_toplevel, corner["name"])
-            )
         self._discard_corner_models()
-        if not paths:
+        if not self.corners:
             return
-        for path in paths:
-            _discard(path)
-        record = corner_record_path(self.output_dir, self.hdl_toplevel)
+        models = corner_lib_dir(self.output_dir, self.hdl_toplevel)
         try:
-            with open(record, "w", encoding="utf-8") as handle:
-                json.dump([os.path.basename(path) for path in paths], handle)
+            os.makedirs(models, exist_ok=True)
         except OSError as exc:
             raise PlaceAndRouteError(
-                f"request.macro_views: could not write '{record}': {exc}"
+                f"request.macro_views: could not create '{models}': {exc}"
             ) from exc
 
     def run_corner_model(self, target_stage: str) -> dict[str, Any] | None:

@@ -9,7 +9,6 @@ report keys, ``--resume`` and ``--check`` that follow. Shares the fakes of
 
 from __future__ import annotations
 
-import json
 import os
 
 import pytest
@@ -67,7 +66,7 @@ def test_each_swept_corner_gets_its_own_timing_model_session(tmp_path, monkeypat
         assert lines[-2] == f"read_spef {spef}"
         assert lines[-1] == (
             f"write_timing_model -library_name gcd__{corner} -cell_name gcd "
-            f"{_stage_dir(tmp_path) / f'gcd__{corner}.lib'}"
+            f"{_stage_dir(tmp_path) / 'gcd.timing_models' / f'gcd__{corner}.lib'}"
         )
         assert "estimate_parasitics" not in "\n".join(lines)
         assert any(
@@ -103,7 +102,9 @@ def test_only_the_swept_corners_are_modelled(tmp_path, monkeypatch):
         == [CORNERS[1]]
     )
     assert report["macro_views"]["liberty_corner"] == CORNERS[0]
-    assert not (_stage_dir(tmp_path) / f"gcd__{CORNERS[0]}.lib").exists()
+    assert not (
+        _stage_dir(tmp_path) / "gcd.timing_models" / f"gcd__{CORNERS[0]}.lib"
+    ).exists()
 
 
 def test_an_empty_sweep_models_nothing(tmp_path, monkeypatch):
@@ -158,7 +159,10 @@ def test_every_written_model_is_finished_and_passes_its_check(tmp_path, monkeypa
     # OpenROAD's `area` with no `;` is terminated, and the LEF's power pins
     # -- which `write_timing_model` leaves out -- are declared, in every
     # model including the pdk.corner one.
-    for name in ("gcd.timing.lib", *(f"gcd__{corner}.lib" for corner in CORNERS)):
+    for name in (
+        "gcd.timing.lib",
+        *(f"gcd.timing_models/gcd__{corner}.lib" for corner in CORNERS),
+    ):
         text = (_stage_dir(tmp_path) / name).read_text()
         assert "    area : 4267.827;\n" in text
         assert "    pg_pin(VPWR) {\n      pg_type : primary_power;\n    }\n" in text
@@ -172,7 +176,8 @@ def test_every_written_model_is_finished_and_passes_its_check(tmp_path, monkeypa
     lef = _stage_dir(tmp_path) / "gcd.abstract.lef"
     for corner in CORNERS:
         verdict = check_timing_model(
-            str(_stage_dir(tmp_path) / f"gcd__{corner}.lib"), str(lef)
+            str(_stage_dir(tmp_path) / "gcd.timing_models" / f"gcd__{corner}.lib"),
+            str(lef),
         )
         assert verdict["status"] == "pass"
 
@@ -229,22 +234,42 @@ def test_another_designs_prefixed_views_survive_cleanup(tmp_path, monkeypatch):
     """``gcd__tile``'s files start with ``gcd__``; they are not ``gcd``'s."""
     request_path, _calls = _setup(tmp_path, monkeypatch, macro_views=True, pdk=SWEEP)
     stage_dir = _stage_dir(tmp_path)
-    stage_dir.mkdir(parents=True)
-    sibling = {
-        "gcd__tile.timing.lib": "library",
-        f"gcd__tile__{CORNERS[0]}.lib": "library",
-        "gcd__tile.timing_models.json": f'["gcd__tile__{CORNERS[0]}.lib"]',
-    }
-    for name, text in sibling.items():
-        (stage_dir / name).write_text(text)
+    sibling = [
+        stage_dir / "gcd__tile.timing.lib",
+        stage_dir / "gcd__tile.timing_models" / f"gcd__tile__{CORNERS[0]}.lib",
+    ]
+    for path in sibling:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("library")
 
     run_place_and_route(request_path)
     _write_request(tmp_path / "request.json", _base_request(pdk=SWEEP))
     run_place_and_route(request_path)
 
-    assert {name: (stage_dir / name).read_text() for name in sibling} == sibling
-    assert not list(stage_dir.glob("gcd__ss_*.lib"))
-    assert not (stage_dir / "gcd.timing_models.json").exists()
+    assert [path.read_text() for path in sibling] == ["library"] * len(sibling)
+    assert not (stage_dir / "gcd.timing_models").exists()
+
+
+def test_a_dotted_corner_name_cannot_overwrite_another_designs_model(
+    tmp_path, monkeypatch
+):
+    """Corner ``tile.timing`` of ``gcd`` and ``gcd__tile``'s own
+    ``<name>.timing.lib`` share a file name, so they may not share a
+    directory."""
+    pdk = {**SWEEP, "sweep_corners": ["tile.timing"]}
+    request_path, _calls = _setup(tmp_path, monkeypatch, macro_views=True, pdk=pdk)
+    other = _stage_dir(tmp_path) / "gcd__tile.timing.lib"
+    other.parent.mkdir(parents=True)
+    other.write_text("library")
+
+    report = run_place_and_route(request_path)
+
+    assert other.read_text() == "library"
+    (model,) = report["macro_views"]["timing_models"]
+    assert model["liberty_check"]["status"] == "pass"
+    assert model["lib"]["path"] == str(
+        _stage_dir(tmp_path) / "gcd.timing_models" / "gcd__tile.timing.lib"
+    )
 
 
 def test_resume_never_certifies_an_earlier_runs_model(tmp_path, monkeypatch):
@@ -254,7 +279,7 @@ def test_resume_never_certifies_an_earlier_runs_model(tmp_path, monkeypatch):
         tmp_path, monkeypatch, macro_views=True, post_route_spef=True, pdk=SWEEP
     )
     run_place_and_route(request_path)
-    stale = _stage_dir(tmp_path) / f"gcd__{SWEPT[0]}.lib"
+    stale = _stage_dir(tmp_path) / "gcd.timing_models" / f"gcd__{SWEPT[0]}.lib"
     stale.write_text(stale.read_text().replace("0.28301", "8.00000"))
     _stub_view_writers(monkeypatch, omit="write_timing_model")
 
@@ -272,7 +297,7 @@ def test_a_corner_the_writer_accepts_is_one_check_can_read(tmp_path, monkeypatch
         pdk={**SWEEP, "sweep_corners": [CORNERS[0], "_cold"]},
     )
     report = run_place_and_route(request_path)
-    assert (_stage_dir(tmp_path) / "gcd___cold.lib").exists()
+    assert (_stage_dir(tmp_path) / "gcd.timing_models" / "gcd___cold.lib").exists()
 
     result = check_place_and_route_report(_commit(tmp_path, report), request_path)
 
@@ -289,8 +314,12 @@ def test_rerouting_removes_a_model_for_a_corner_no_longer_swept(tmp_path, monkey
 
     run_place_and_route(request_path)
 
-    assert (_stage_dir(tmp_path) / f"gcd__{CORNERS[0]}.lib").exists()
-    assert not (_stage_dir(tmp_path) / f"gcd__{CORNERS[1]}.lib").exists()
+    assert (
+        _stage_dir(tmp_path) / "gcd.timing_models" / f"gcd__{CORNERS[0]}.lib"
+    ).exists()
+    assert not (
+        _stage_dir(tmp_path) / "gcd.timing_models" / f"gcd__{CORNERS[1]}.lib"
+    ).exists()
 
 
 def test_resume_regenerates_the_models_without_rerouting_route(tmp_path, monkeypatch):
@@ -299,7 +328,7 @@ def test_resume_regenerates_the_models_without_rerouting_route(tmp_path, monkeyp
     )
     first = run_place_and_route(request_path)
 
-    (_stage_dir(tmp_path) / f"gcd__{CORNERS[1]}.lib").unlink()
+    (_stage_dir(tmp_path) / "gcd.timing_models" / f"gcd__{CORNERS[1]}.lib").unlink()
     reused = run_place_and_route(request_path, resume=True)
 
     # Written after the stages, like the read_spef session's model: a missing
@@ -362,18 +391,13 @@ def test_check_reports_a_delay_only_output_arc(tmp_path):
     assert "rise_transition missing" in verdict["findings"][0]["message"]
 
 
-def test_corner_lib_paths_are_the_ones_the_design_recorded(tmp_path):
-    names = ["gcd__tt.lib", "gcd___x.lib", "gcd__tile__tt.lib", "other__x.lib"]
-    for name in names:
-        (tmp_path / name).write_text("")
-    assert corner_lib_paths(str(tmp_path), "gcd") == []  # no record owns nothing
-
-    # A record cannot name anything outside the design's own `<top>__*.lib`.
-    (tmp_path / "gcd.timing_models.json").write_text(
-        json.dumps(
-            ["gcd__tt.lib", "gcd___x.lib", "gcd__gone.lib", "other__x.lib", "../x", 1]
-        )
-    )
+def test_corner_lib_paths_are_the_ones_in_the_designs_directory(tmp_path):
+    assert corner_lib_paths(str(tmp_path), "gcd") == []
+    models = tmp_path / "gcd.timing_models"
+    models.mkdir()
+    for name in ["gcd__tt.lib", "gcd___x.lib", "other__x.lib", "gcd__notes.txt"]:
+        (models / name).write_text("")
+    (tmp_path / "gcd__tile.timing.lib").write_text("")
 
     assert [os.path.basename(p) for p in corner_lib_paths(str(tmp_path), "gcd")] == [
         "gcd___x.lib",
@@ -399,18 +423,18 @@ def test_check_rehashes_each_timing_model(tmp_path, monkeypatch, portable):
     )["lib"]
     if portable:
         assert model["path"] == {
-            "path": ".klt/place-and-route/gcd__ss_100C_1v60.lib",
+            "path": ".klt/place-and-route/gcd.timing_models/gcd__ss_100C_1v60.lib",
             "scope": "repo",
         }
     report_path = _commit(tmp_path, report)
     assert check_place_and_route_report(report_path, request_path)["status"] == "match"
 
-    edited = _stage_dir(tmp_path) / f"gcd__{CORNERS[1]}.lib"
+    edited = _stage_dir(tmp_path) / "gcd.timing_models" / f"gcd__{CORNERS[1]}.lib"
     edited.write_text(edited.read_text().replace("0.28301", "0.28302"))
     assert _drifted(check_place_and_route_report(report_path, request_path)) == [
         (
             f"macro_views.timing_models[{CORNERS[1]}].lib.content_hash",
-            ".klt/place-and-route/gcd__ss_100C_1v60.lib",
+            ".klt/place-and-route/gcd.timing_models/gcd__ss_100C_1v60.lib",
         )
     ]
 
@@ -433,7 +457,7 @@ def test_check_never_passes_on_a_timing_model_record_it_cannot_read(
 def test_check_text_names_a_drifted_timing_model(tmp_path, monkeypatch, capsys):
     request_path, _calls = _setup(tmp_path, monkeypatch, macro_views=True)
     report_path = _commit(tmp_path, run_place_and_route(request_path))
-    (_stage_dir(tmp_path) / "gcd__tt_025C_1v80.lib").unlink()
+    (_stage_dir(tmp_path) / "gcd.timing_models" / "gcd__tt_025C_1v80.lib").unlink()
 
     assert main(["place-and-route", request_path, "--check", report_path]) != 0
     assert "gcd__tt_025C_1v80.lib" in capsys.readouterr().out
