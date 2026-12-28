@@ -6597,15 +6597,18 @@ PDK's own `sky130A_mr.drc` before signoff.
 
 **`unmodeled_rules` is not an exhaustive inventory of the published rule
 tables.** For sky130, every id the open KLayout runsets emit is either
-checked by the deck or in this list. A published row that no open runset
-emits is listed only by hand; today those are the W11 `hvntm` rows
+checked by the deck (under that id or another) or in this list. A
+published row that no open runset emits is listed only by hand. Examples
+are the resistor rows `rpm.1h` and `rpm.1i`, and the W11 `hvntm` rows
 (issue #10997): `hvntm.6b`, p+ tap to `hvntm` spacing along the
 diff-butting edge (0.000 µm); `hvntm.7`, the ESD tap enclosure described
 below; and `hvntm.10`, `hvntm` must overlap `hvi`. Every published `hvntm`
-row is therefore checked or listed. Other published rows have no such
-match, so a row that no open runset emits and the deck does not list is
-neither checked nor disclosed here. The PDK design-rule manual is the
-complete rule set.
+row is checked or listed. In general, though, a published id that is
+neither an open runset output id nor in this list has undetermined
+coverage. For example, `x.1b` is in neither (on `poly`, the runset emits
+`poly_OFFGRID`), yet the deck checks it on `poly` with `poly.ongrid.1`,
+which cites `x.1b`. The PDK design-rule manual is the complete rule
+set.
 
 **The curated sky130 deck checks no latch-up or ESD layout rule.**
 The open KLayout runsets omit these checks. The published W11 periphery
