@@ -16913,8 +16913,9 @@ code, like the `ppolyf_u_1k_dw` guard: its models stay in the option's
 `undecided`. A condition on a bound option constant that is not one of the
 shapes above (`METAL_LEVEL == '5LM' && CONSIDER_DN_DW_FEATURES`,
 `METAL_LEVEL.start_with?('5')`, two constants, an `==` joined by `&&`), or an
-`elsif` branch, leaves the option `unknown` (`branch_values_not_literal`): its
-models are `undecided`, and `unjudged` when instantiated — never `clean`, never
+`elsif` branch, leaves every option it depends on `unknown`
+(`branch_values_not_literal`): their models, the block's included, are
+`undecided`, and `unjudged` when instantiated — never `clean`, never
 excluded. A gate that declares no device (the installed `res_derivations.lvs`
 gates its layer derivations the same way its extractions are gated) is no
 family. A value an option can take is whatever the deck lists for it: a `when`

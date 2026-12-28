@@ -56,7 +56,8 @@ from typing import Any
 
 from .pdk import _klayout_lvs_dir, lvs_deck_file, variant_dir_of
 from .pdk_option_closure import runset_closure
-from .pdk_option_deck import Family, deck_families, unread_declarations
+from .pdk_option_deck import deck_families, unread_declarations
+from .pdk_option_family import Family
 from .pdk_option_runner import Runner, read_runner
 
 #: The runner a variant ships beside its LVS runset (gf180mcuD and sky130A
