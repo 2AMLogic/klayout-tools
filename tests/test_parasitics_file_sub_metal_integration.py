@@ -18,6 +18,7 @@ from klayout_tools.parasitics_file import resolve_parasitics_file
 from test_extract import _draw_gf180mcu_nmos
 from test_extract_resistance_graph_budget import _assert_skipped
 from test_extract_resistance_graph_budget import clock as clock
+from test_extract_resistance_port_terminals_requests import _sky130_fet
 from test_parasitics_file_sub_metals import DIFF_CONTACT, RC, _document
 
 
@@ -102,6 +103,38 @@ def test_abstraction_keeps_sub_metal_routing(tmp_path, bridge_in_leaf):
         abstract_cell_patterns=("LEAF",),
     )
     assert "XLEAF_0 PAD LEAF" in spice.read_text().splitlines()
+
+
+@pytest.mark.parametrize(
+    ("joins", "reason"),
+    [
+        ("poly", "this deck has no diffusion contacts"),
+        ("diffusion", "has no contacted source or drain diffusion on this net"),
+    ],
+)
+def test_undrawn_sub_metal_cut_cannot_attach_a_declared_mos_terminal(
+    tmp_path, joins, reason
+):
+    """Ordinary sky130 contacts connect this FET but cannot locate a graph face."""
+    level = {
+        "name": "local",
+        "layer": "950/0",
+        "cuts": [{"name": "down", "layer": "951/0", "joins": joins}],
+    }
+    coeff = write_file(tmp_path, curated_document("sky130", sub_metals=[level]))
+    with pytest.raises(ExtractError, match=reason):
+        run_extract(
+            _sky130_fet(tmp_path),
+            "sky130",
+            parasitics=True,
+            parasitics_file=str(coeff),
+            resistance_graph=True,
+            resistance_graph_r_cut_ohm=2.0,
+            resistance_ports=(
+                "name=pad,net=S,layer=metal0,edge=bottom",
+                "name=face,net=S,terminals=$1.S",
+            ),
+        )
 
 
 @pytest.fixture

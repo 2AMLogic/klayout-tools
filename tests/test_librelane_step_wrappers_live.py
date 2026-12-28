@@ -295,5 +295,7 @@ def test_live_openroad_globalrouting_001_success(
         "route_allow_congestion": True,
         "antenna_repair_ratio_margin": 0,
         "signal_layers": "met1-met4",
+        "route_detailed_iterations": None,
+        "route_disable_via_gen": False,
     }
     assert report["route_drc_violation_count"] == 0

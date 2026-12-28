@@ -13,7 +13,7 @@ post-hoc ``model_bin_range`` message and the non-fatal pre-run
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from . import sim_model_bins
@@ -106,10 +106,31 @@ def bin_miss_diagnostic(miss: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _decks(
+    points: Sequence[Any], models_lib: str | None
+) -> list[tuple[tuple[str, str], ...]]:
+    """Each distinct corner deck's ``(library, section)`` cards."""
+    decks = []
+    for point in points:
+        sections = point.process_sections
+        if sections is None:
+            sections = [point.process] if point.process else []
+            pairs = [(models_lib, section) for section in sections]
+        else:
+            pairs = [
+                (point.section_lib(index, models_lib), section)
+                for index, section in enumerate(sections)
+            ]
+        decks.append(tuple((path, section) for path, section in pairs if path))
+    return [deck for deck in dict.fromkeys(decks) if deck]
+
+
 def preflight_with_bins(
     netlist_path: str,
     models_lib: str | None,
     find_culprit: Callable[[str], Culprit | None],
+    param_file: str | None = None,
+    points: Sequence[Any] = (),
 ) -> dict[str, Any] | None:
     """Bin-aware preflight; falls back to the width heuristic. Never raises."""
     try:
@@ -118,7 +139,16 @@ def preflight_with_bins(
     except (OSError, ValueError):
         return None
     try:
-        miss = sim_model_bins.find_miss(text, sim_model_bins.parse_bins(models_lib))
+        miss = sim_model_bins.find_miss(
+            text,
+            sim_model_bins.parse_bins(
+                models_lib,
+                netlist_path,
+                netlist_text=text,
+                param_file=param_file,
+                decks=_decks(points, models_lib),
+            ),
+        )
     except Exception:  # advisory only
         miss = None
     if miss is not None:

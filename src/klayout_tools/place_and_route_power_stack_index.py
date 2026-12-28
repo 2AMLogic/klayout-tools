@@ -95,12 +95,13 @@ class PatchedLayer:
                 found.append((self._kdb.Polygon(patch), self._root(conductor)))
         return found
 
-    def _conductors_at(self, box: Any) -> set[int]:
-        """The conductors ``Region.interacting`` reports for ``box``."""
-        probe = self._kdb.Region(box)
+    def _conductors_at(self, at: Any) -> set[int]:
+        """The conductors ``Region.interacting`` reports for ``at``, a box
+        or a patch polygon."""
+        probe = self._kdb.Region(at)
         return {
             conductor
-            for polygon, conductor in self._near(box)
+            for polygon, conductor in self._near(at.bbox())
             if not self._kdb.Region(polygon).interacting(probe).is_empty()
         }
 
@@ -124,12 +125,13 @@ class PatchedLayer:
         ).merged()
 
     def add(self, patch: Any) -> None:
-        """Add the patch box, joining it to every conductor it touches."""
+        """Add the patch (a box or a polygon), joining it to every conductor
+        it touches."""
         touched = self._conductors_at(patch)
         conductor = self._new_conductor(self._kdb.Polygon(patch))
         for other in touched:
             self._join(conductor, other)
-        for tile in self._tiles_of(patch):
+        for tile in self._tiles_of(patch.bbox()):
             self._tiles.setdefault(tile, []).append(len(self._patches))
         self._patches.append((patch, conductor))
 

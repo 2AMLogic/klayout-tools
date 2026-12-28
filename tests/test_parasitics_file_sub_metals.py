@@ -353,14 +353,22 @@ def test_roles_without_gate_rows_measure_no_gate_geometry():
     assert state.role_regions == {}
 
 
-@pytest.mark.parametrize("priced", [False, True])
-def test_diffusion_cut_connects_device_face_to_its_promoted_pin(tmp_path, priced):
+@pytest.fixture(
+    params=[False, True], ids=["no_deck_diffusion_price", "priced_deck_contacts"]
+)
+def diffusion_contact_doc(request):
     prices = {
         role: {"name": role, "nominal_ohm": 7.0} for role in ("nfet_sd", "pfet_sd")
     }
+    return _document(diffusion_contacts=prices if request.param else None)
+
+
+def test_diffusion_cut_connects_device_face_to_its_promoted_pin(
+    tmp_path, diffusion_contact_doc
+):
     _, by_net = _run(
         tmp_path,
-        _document(diffusion_contacts=prices if priced else None),
+        diffusion_contact_doc,
         resistance_graph=True,
         resistance_graph_r_cut_ohm=2.0,
     )
@@ -372,6 +380,32 @@ def test_diffusion_cut_connects_device_face_to_its_promoted_pin(tmp_path, priced
         assert graph["resistance_source"] == "graph"
         assert graph["pair_cut_resistance_ohm"][0][1] == pytest.approx(4.0)
         assert graph["selected_resistance_ohm"] == graph["pair_resistance_ohm"][0][1]
+
+
+def test_declared_device_port_reaches_metal_through_both_sub_metal_cuts(
+    tmp_path, diffusion_contact_doc
+):
+    """The metal pad reaches the MOS face only through dlicon and dup."""
+    # The symmetric MOS may exchange source and drain during extraction.
+    _, nets = _run(tmp_path, diffusion_contact_doc)
+    terminal = nets["S"]["terminals"][0]
+    selection = f"{terminal['device']}.{terminal['terminal']}"
+    ports = [
+        "name=pad,net=S,layer=metal0,box=0.12:0.3:0.22:0.5",
+        f"name=face,net=S,terminals={selection}",
+    ]
+    _, nets = _run(
+        tmp_path,
+        diffusion_contact_doc,
+        resistance_graph=True,
+        resistance_graph_r_cut_ohm=2.0,
+        resistance_ports=ports,
+    )
+    graph = nets["S"]["resistance_graph"]
+    assert graph["status"] == "ok"
+    assert graph["terminals"] == ["pad", "face"]
+    assert graph["pair_cut_resistance_ohm"][0][1] == pytest.approx(4.0)
+    assert graph["pair_resistance_ohm"][0][1] > 4.0
 
 
 def test_default_cut_inventory_counts_both_declared_cuts(tmp_path):

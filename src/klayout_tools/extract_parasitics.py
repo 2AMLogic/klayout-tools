@@ -566,7 +566,7 @@ def _measure_ground_roles(
     *,
     resistance_ports: Sequence[ResistancePort],
     resistor_bodies: Mapping[str, kdb.Region] | None,
-) -> tuple[_GroundMeasurements, ResistanceGraphCollector, dict[str, kdb.Region]]:
+) -> tuple[_GroundMeasurements, DeclaredPortCollector, dict[str, kdb.Region]]:
     """Pass 1 over ``nets``, in order: each net's non-metal ground R/C
     (unaffected by coupling) plus, per net, each metal level's raw region/
     area/perimeter -- cached for the coupling pass and for the final
@@ -1056,28 +1056,28 @@ def _build_ground_entries(
     non_metal_roles: list[tuple[str, Any, list[int], list[int]]],
     state: _GroundMeasurements,
     deduction_um2: Mapping[tuple[kdb.Net, int], float],
-    graph_collector: ResistanceGraphCollector,
+    graph_collector: DeclaredPortCollector,
     dbu: float,
 ) -> list[dict[str, Any]]:
-    """Pass 3: the ground list ``_compute_parasitics`` returns -- one entry
-    per measured net that passes the inclusion test, sorted by ``(net,
-    net_id)`` for deterministic output -- with each net's ground C finalized
-    against the coupling ``deduction_um2`` (:func:`_finalize_net_ground_c`),
-    its ``by_layer[]`` breakdown (:func:`_build_net_by_layer`) and, when the
-    resistance graph was requested, that graph attached
-    (:meth:`ResistanceGraphCollector.attach`)."""
+    """Report ground RC, layer contributions and optional graphs by (net, net_id).
+
+    Only nets with measured conductors or cuts can host a declared terminal."""
     results: list[dict[str, Any]] = []
     conductor_nets = {
         net
         for regions in (*state.metal_regions, *state.role_regions.values())
         for net in regions
     }
-    for net in nets:
+    measured_nets = [
+        net
+        for net in nets
+        if net in conductor_nets
+        or state.net_cuts[net]["cut_landings"]
+        or state.net_cuts[net]["unlisted_cut_count"]
+    ]
+    graph_collector.resolve_terminals(measured_nets)
+    for net in measured_nets:
         cuts = state.net_cuts[net]
-        if net not in conductor_nets and not (
-            cuts["cut_landings"] or cuts["unlisted_cut_count"]
-        ):
-            continue
         c_ff, metal_c_ff = _finalize_net_ground_c(
             net, parasitics_deck, state, deduction_um2
         )

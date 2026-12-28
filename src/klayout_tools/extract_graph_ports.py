@@ -203,7 +203,14 @@ class ResistanceGraphCollector:
             mos_sd_layers(l2n, extraction_deck.mos_flavours)
             if enabled
             and deck
-            and (deck.diffusion_contacts or extraction_deck.sub_metals)
+            and (
+                deck.diffusion_contacts
+                or any(
+                    cut.joins == "diffusion"
+                    for level in extraction_deck.sub_metals
+                    for cut in level.cuts
+                )
+            )
             else None
         )
         self._plates = (
@@ -237,6 +244,16 @@ class ResistanceGraphCollector:
         if self._enabled:
             self._roles[net].append((name, sheet_res, region, drawn))
 
+    def _diffusion_contacts(
+        self, contacts: kdb.Region | None, sub_metals: Sequence[SubMetalLanding]
+    ) -> kdb.Region | None:
+        """Cuts on this net that can attach an ordinary or a declared MOS terminal."""
+        region = contacts if self._deck and self._deck.diffusion_contacts else None
+        for cut in sub_metals:
+            if cut.joins == "diffusion":
+                region = cut.region if region is None else region + cut.region
+        return region
+
     @budget.bounded_net_graph
     def attach(self, entry: dict[str, Any], net: Any, dbu: float) -> None:
         """Add the additive ``resistance_graph`` key to a finished ground entry."""
@@ -247,17 +264,12 @@ class ResistanceGraphCollector:
             scope = self._pin_labels
             plan = scope.record_labels(entry, *labels) if scope is not None else None
             contacts, vias, sub_metals = self._landings[net]
-            # Only cuts that actually join diffusion can locate a MOS terminal.
-            sd_contacts = (
-                contacts if self._deck and self._deck.diffusion_contacts else None
-            )
-            for cut in sub_metals:
-                if cut.joins == "diffusion":
-                    sd_contacts = (
-                        cut.region if sd_contacts is None else sd_contacts + cut.region
-                    )
             mos_roles, mos_ports = mos_graph_inputs(
-                self._l2n, net, self._sd_layers, sd_contacts, dbu
+                self._l2n,
+                net,
+                self._sd_layers,
+                self._diffusion_contacts(contacts, sub_metals),
+                dbu,
             )
             plate_ports, unattached = capacitor_plate_ports(
                 self._l2n, net, self._plates, dbu
