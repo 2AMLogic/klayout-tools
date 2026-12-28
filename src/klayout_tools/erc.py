@@ -90,6 +90,7 @@ from .erc_antenna import (  # noqa: F401 -- preserve ERC helper and reason impor
     _resolve_antenna_limits,
     _skipped_accumulation_levels,
 )
+from .erc_antenna_gate import GATE_KEY, grade_gate_antenna, validate_gate_antenna
 from .erc_antenna_names import match_antenna_layers as match_antenna_layers
 from .erc_antenna_summary import antenna_summary, project_gates
 from .erc_antenna_supply import _supply_net_exemption, _supply_nets
@@ -1775,7 +1776,7 @@ def _parse_erc_spec(spec_path: str) -> tuple[Any, ...]:
     spec = load_spec_json(spec_path, ErcError)
     reject_unknown_keys(
         spec,
-        _SPEC_KEYS + (FLOATING_GATE_ALLOWED_KEY, RAIL_BINDING_KEY),
+        _SPEC_KEYS + (FLOATING_GATE_ALLOWED_KEY, RAIL_BINDING_KEY, GATE_KEY),
         spec_path,
         "",
         ErcError,
@@ -1803,6 +1804,7 @@ def _parse_erc_spec(spec_path: str) -> tuple[Any, ...]:
     )
     spec_antenna_limits = _validate_antenna_limits(spec, spec_path, stackup)
     validate_floating_gate_allowed(spec, spec_path)  # issue #4820
+    validate_gate_antenna(spec, spec_path)  # issue #11774
     return (
         spec,
         stackup,
@@ -2386,6 +2388,10 @@ def run_erc(
         antenna_limits=antenna_limits,
         supply_nets=supply_nets,
     )
+    # (issue #11774) The opt-in gate-layer rule, or the disclosure without it.
+    gate_rules = grade_gate_antenna(
+        spec, pdk, findings_only, gates, gate_regions, layout, top_cell, stackup
+    )
 
     # (issue #2896) A passive-only cell (poly resistors, MoM/MiM caps, no
     # transistor) has no gates by construction, but its declared supplies and
@@ -2486,26 +2492,19 @@ def run_erc(
         ):
             raise ErcError(
                 "--omit-antenna-tables would drop graded antenna verdicts "
-                "(the spec's antenna_limits graded at least one level); "
+                "(spec antenna_limits/gate_antenna graded at least one level); "
                 "pass --findings-only or drop --omit-antenna-tables"
             )
     coverage = _antenna_coverage(
         gates, pdk, findings_only, omit_antenna_tables and not projected, compact
     )
 
-    # The common rollup rule (issue #2109, this adapter's own #2115) decides
-    # `status` from `coverage` plus the two violation signals above, rather
-    # than re-deriving zero/full/partial locally the way this module did
-    # before #2115: `any finding/violation` still wins outright (`"failed"`
-    # outranks coverage), known zero graded antenna levels is
-    # `"not_checked"`/exit 4 exactly as before, and -- new here -- a clean
-    # run that nonetheless skipped requested antenna work (e.g. a full sky130
-    # stack whose met3-5 roles have no limit in
-    # `_SKY130_ANTENNA_RATIO_MAX_EGAR`) now reports `"clean_partial"` rather
-    # than the unconditional `"clean"` it used to: a partial result must
-    # never be indistinguishable from a fully-graded one. Per-gate
-    # `antenna_verdict` (`"pass_partial"`, #1997) is unchanged -- this only
-    # changes the top-level roll-up across every gate.
+    # The common rollup rule (issues #2109, #2115) decides `status` from
+    # `coverage` plus the two violation signals above: any finding/violation
+    # wins outright, zero graded antenna levels is `"not_checked"`/exit 4,
+    # and a clean run that skipped requested antenna work (e.g. sky130 met3-5,
+    # which have no built-in limit) is `"clean_partial"`, never `"clean"`.
+    # Per-gate `antenna_verdict` (`"pass_partial"`, #1997) is separate.
     status = _status_from_coverage(
         coverage, failed=bool(erc_finding_count or any_antenna_violation)
     )
@@ -2627,6 +2626,7 @@ def run_erc(
         # table, or a `--pdk` run's passing rows; every count came from the full list.
         "antenna_tables_omitted": omit_antenna_tables,
         "gates": kept_gates,
+        **gate_rules,
         **({"antenna_summary": antenna_summary(gates)} if projected else {}),
         # (issue #2497) One entry per declared `nets[]` entry, in spec
         # order: the island count `erc.unconnected_net` graded it on, even

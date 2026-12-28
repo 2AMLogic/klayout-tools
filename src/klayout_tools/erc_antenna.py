@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 
 from . import erc_antenna_gf180mcu as _gf180
 from .coverage import build_check_coverage, work_id
+from .erc_antenna_gate import GATE_KEY, SKY130_POLY_LIMIT, graded_levels
+from .erc_antenna_gate import SKY130_ANTENNA_SOURCE_URL as _SKY130_ANTENNA_SOURCE_URL
+from .erc_antenna_gate import antenna_verdict as _antenna_verdict  # noqa: F401
 from .erc_antenna_names import match_antenna_layers
 from .erc_spec import ErcError
 
@@ -36,26 +40,41 @@ def _antenna_skip_reason(pdk: str | None, findings_only: bool) -> str:
     return REASON_MISSING_ANTENNA_PDK if pdk is None else "missing_antenna_limit"
 
 
+def _level_skip_reason(level: dict[str, Any], run_reason: str) -> str:
+    """A requested gate level says why it was not evaluated; every other
+    unchecked level shares the run's reason."""
+    return level.get(GATE_KEY, {}).get("unavailable_reason") or run_reason
+
+
 def _counted_antenna_records(
-    gates: list[dict[str, Any]], reason: str, checked_count: int, omit_tables: bool
+    gates: list[dict[str, Any]], reason: str, omit_tables: bool
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Each gate has one reference, and all unchecked non-reference levels
-    share the run's skip reason. The groups partition those two sets."""
-    skipped_count = sum(len(gate["levels"]) - 1 for gate in gates) - checked_count
+    """Each gate has one reference unless its gate level is requested, and
+    unchecked graded levels group by skip reason -- the run's, plus at most
+    one of the gate rule's own. The groups partition those two sets."""
+    skips = Counter(
+        _level_skip_reason(level, reason)
+        for gate in gates
+        for level in graded_levels(gate["levels"])
+        if level["verdict"] == "unchecked"
+    )
     skip_id = work_id("antenna") if omit_tables else work_id("antenna", "levels")
     reference = "gate_reference_level" if omit_tables else "gate_reference_levels"
-    skipped = (
-        [{"id": skip_id, "reason": reason, "count": skipped_count}]
-        if skipped_count
-        else []
-    )
-    return skipped, [
+    skipped = [
         {
-            "id": work_id("antenna", reference),
-            "reason": "gate_reference_level",
-            "count": len(gates),
+            "id": skip_id if why == reason else work_id("antenna", "gate_levels"),
+            "reason": why,
+            "count": count,
         }
+        for why, count in skips.items()
     ]
+    references = sum(GATE_KEY not in gate["levels"][0] for gate in gates)
+    record = {
+        "id": work_id("antenna", reference),
+        "reason": "gate_reference_level",
+        "count": references,
+    }
+    return skipped, [record] if references else []
 
 
 def _antenna_coverage(
@@ -77,7 +96,7 @@ def _antenna_coverage(
             work_id("antenna", gate["gate_id"], level["layer"])
             for gate in gates
             if "antenna_exemption" not in gate
-            for level in gate["levels"][1:]
+            for level in graded_levels(gate["levels"])
             if level["verdict"] in {"pass", "violate"}
         ]
     skipped: list[dict[str, Any]] = []
@@ -97,20 +116,19 @@ def _antenna_coverage(
         # skipped -- no antenna work was requested that failed to run.
         inapplicable.append({"id": work_id("antenna"), "reason": REASON_NO_GATES})
     elif graded and (checked or omit_tables or compact):
-        skipped, counted = _counted_antenna_records(
-            graded, reason, len(checked), omit_tables
-        )
+        skipped, counted = _counted_antenna_records(graded, reason, omit_tables)
         inapplicable.extend(counted)
     else:
         for gate in graded:
             for index, level in enumerate(gate["levels"]):
                 identity = work_id("antenna", gate["gate_id"], level["layer"])
-                if index == 0:
+                if index == 0 and GATE_KEY not in level:
                     inapplicable.append(
                         {"id": identity, "reason": "gate_reference_level"}
                     )
                 else:
-                    skipped.append({"id": identity, "reason": reason})
+                    why = _level_skip_reason(level, reason)
+                    skipped.append({"id": identity, "reason": why})
     return {
         "scope": "antenna",
         **build_check_coverage(
@@ -145,6 +163,9 @@ def _antenna_coverage(
 #: `klt erc` cannot tell which stack option a layout was built for:
 #: callers supply those via spec `antenna_limits` (#10217; docs/cli/erc.md).
 #:
+#: `poly` is the gate role's own rule, on a perimeter quantity: only
+#: :mod:`klayout_tools.erc_antenna_gate` applies it, when the spec opts in.
+#:
 #: `licon1`/`mcon`/`via1` are kept here for citation completeness but are
 #: never matched against a `stackup` role in practice: those are `klt erc`
 #: *via* roles (see `_validate_vias`), not `stackup` roles, so they never
@@ -155,7 +176,7 @@ def _antenna_coverage(
 #: `stackup` roles use, a distinction this connectivity-area-only model
 #: does not represent either way.
 _SKY130_ANTENNA_RATIO_MAX_EGAR: dict[str, tuple[float, str]] = {
-    "poly": (50.0, ".poly.1"),
+    "poly": SKY130_POLY_LIMIT,
     "licon1": (3.0, ".licon.1"),
     "li1": (75.0, ".li.1"),
     "mcon": (3.0, ".mcon.1"),
@@ -163,11 +184,6 @@ _SKY130_ANTENNA_RATIO_MAX_EGAR: dict[str, tuple[float, str]] = {
     "via1": (6.0, ".via.1"),
     "met2": (400.0, ".met2.1"),
 }
-
-_SKY130_ANTENNA_SOURCE_URL = (
-    "https://github.com/google/skywater-pdk/blob/main/docs/rules/antenna/"
-    "table-Ia-antenna-rules-s8d.csv"
-)
 
 #: IHP SG13G2 antenna-ratio limit (maximum cumulative metal area / gate area
 #: *without* a protection diode), from IHP-Open-PDK v0.3.0
@@ -393,11 +409,9 @@ def _accumulated_levels(
 
         # `cumulative_area_um2 / gate_area_um2` per docs/cli/erc.md's
         # own Phase-1a "Phase scope" note on what 1b delivers. The gate
-        # role itself (i == 0) is never PDK-checked: its ratio is
-        # trivially 1.0 (cumulative == gate area at that level), and
-        # the source table's own poly rule measures a different
-        # quantity entirely (poly perimeter, not cumulative connected
-        # area) -- not something this area-only model computes.
+        # role itself (i == 0) is never checked here: the PDK's poly rule
+        # measures perimeter, not area -- the opt-in pass in
+        # `erc_antenna_gate` grades it.
         antenna_ratio = round(cumulative_um2 / gate_area_um2, 6)
         limit_entry = (
             None
@@ -469,30 +483,3 @@ def _skipped_accumulation_levels(
         }
         for entry in stackup
     ]
-
-
-def _antenna_verdict(levels: list[dict[str, Any]]) -> str:
-    """One gate's aggregate ``antenna_verdict`` (issue #1997).
-
-    Only ``levels[1:]`` (the non-gate roles) count towards "graded"
-    coverage: ``levels[0]`` (the gate role itself) is *always*
-    ``"unchecked"`` by construction (see :func:`_accumulated_levels`), so
-    its presence must never, on its own, downgrade an otherwise
-    fully-graded gate to ``"pass_partial"``. Among the graded levels:
-    ``"violate"`` wins outright regardless of coverage; absent a violation,
-    ``"pass_partial"`` reports that at least one graded level passed but at
-    least one other graded level's own role wasn't in the selected PDK's
-    limit table (e.g. sky130's table has no met3-5 entries -- see "Sky130
-    antenna-ratio limits" in docs/cli/erc.md) or ``--pdk`` was omitted
-    entirely for some otherwise-checkable subset; plain ``"pass"`` only
-    when every graded level was actually compared against a limit and none
-    violated; ``"unchecked"`` when no graded level was ever compared at all
-    (e.g. ``--pdk`` omitted, a ``findings_only`` run, or a single-role
-    stackup).
-    """
-    graded_verdicts = {level["verdict"] for level in levels[1:]}
-    if "violate" in graded_verdicts:
-        return "violate"
-    if "pass" in graded_verdicts:
-        return "pass_partial" if "unchecked" in graded_verdicts else "pass"
-    return "unchecked"
