@@ -15,6 +15,28 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt pex` multi-top mode accepts `--resume`, `--submit-only` and
+  `--attach`** (#11583, additive — `schema_version` unchanged). Two or more
+  `--top` values no longer refuse the batch-recovery family with
+  `pex_multi_top_unsupported`; the two stated grounds had both gone stale. A
+  sharded leg's resume fingerprint already content-hashes every `.include`d
+  file (#8395) and the extracted leg's DUT `.include` names the *combined*
+  netlist, so a retained shard map or completion record written for one
+  `--top` list is refused for another's with `resume_fingerprint_mismatch`
+  and nothing of the first list's is reused; re-extracting the same layout
+  with the same list gives a byte-identical combined netlist, so `--resume`
+  accepts its own run. The schema-2 manifest already round-trips `top` as a
+  list in its `request` block and compares the combined netlist's hash, so a
+  bare `--attach` restores every top in order and an `--attach` with another
+  list is refused -- including a `--top` list typed on a bare `--attach`,
+  which was previously restored over (single-`--top` runs too). A multi-top
+  run now reads, hashes and simulates its own
+  `<outdir>/extracted-dut.combined.spice`, so a concurrent run publishing to the same
+  default `-o` cannot change what it simulates or resumes. `--dry-run
+  --resume` validates a multi-top request;
+  `--dry-run` with `--submit-only`/`--attach` keeps the dry run's own
+  refusal. The other multi-top refusals are unchanged.
+
 - **`klt gen res_array` caps every sky130 poly end contact with `npc`, and
   the curated `sky130` deck enforces `licon.15`** (#11397, additive). The
   plain `res_generic_po` flavour drew its end contacts with no `npc`, which
@@ -1065,6 +1087,12 @@ not `klt --version`, if you need to detect this kind of drift. See
   gains an additive `pad_sides_um` map (`"layer/datatype"` -> pad side
   certified) so a caller drawing the ladder itself draws exactly the checked
   footprint. `schema_version` is unchanged.
+- **`klt lvs` names the preparation stage if its KLayout worker exits early**
+  (#5630). The stderr diagnostic identifies layout resolution, FinFET bulk
+  join, layout flatten and FinFET combine, or reference read. The CLI exits 1
+  with empty stdout. With `--format json`, the stage is in `error.message`.
+  See `docs/cli/lvs.md` for the original routed ASAP7 crash and the measured
+  no-reproduction cases.
 - **`klt signoff --attest 2` inventories can pin the generator's input files**
   (#5724, 2026-11-17): an item-2 inventory may declare `inputs`, a non-empty
   list of repo-relative paths. Each becomes a hash-pinned `{"check": "present",

@@ -229,18 +229,27 @@ def status_published(config: BatchConfig, job_id: str, run: CommandRunner) -> bo
     ) from cause
 
 
-def instance_listed(
-    config: BatchConfig, job_id: str, run: CommandRunner
-) -> bool | None:
-    """Whether the fleet's inventory lists an instance for ``job_id``; ``None``
-    when it cannot be read, or lists an instance without saying whose it is."""
+def listed_jobs(config: BatchConfig, run: CommandRunner) -> set[str | None] | None:
+    """The job IDs the fleet's inventory lists an instance for, holding ``None``
+    for an instance that does not say whose it is; ``None`` instead of a set when
+    the inventory cannot be read."""
     from .sim_batch_fleet_status import read_fleet_inventory
 
     try:
         jobs = read_fleet_inventory(config, runner=run)["jobs"]
     except SimError:
         return None
-    listed = {job["job_id"] for job in jobs}
+    return {job["job_id"] for job in jobs}
+
+
+def instance_listed(
+    config: BatchConfig, job_id: str, run: CommandRunner
+) -> bool | None:
+    """Whether the fleet's inventory lists an instance for ``job_id``; ``None``
+    when it cannot be read, or lists an instance without saying whose it is."""
+    listed = listed_jobs(config, run)
+    if listed is None:
+        return None
     if job_id in listed:
         return True
     return None if None in listed else False

@@ -18,7 +18,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from .netlist_export import NetlistError
-from .netlist_schematic_records import line_number, records, schematics, shown
+from .netlist_schematic_records import line_number, records, shown
+from .netlist_sources import schematics
 
 #: ``error.code`` of the gate (:func:`check_no_dropped_wire`).
 INCOMPLETE_WIRE_RECORD_CODE = "incomplete_wire_record"

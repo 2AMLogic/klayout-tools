@@ -169,6 +169,7 @@ A's digest adapter) — never a private SPICE parse.
 | `abutment[].edge` | string | **yes** | `"top"`/`"bottom"`/`"left"`/`"right"` — which edge of `a` touches `b`. |
 | `abutment[].gap_um` | number | no (default `0.0`) | Gap at the declared edge, typically `0.0` for a true abutment. Must be `>= 0`. |
 | `options.cell_name` / `options.output` | string | no | Same semantics as `klt gen-compose`'s own `options` fields. Recorded, not acted on, at Phase B. |
+| `options.compact` | boolean | no | Issue #11307: opts into reroute-and-verify compaction when the plan is executed ([`klt layout-plan execute`](layout-plan-execute.md#verified-compaction-optionscompact-true)); recorded, not acted on, at Phase B, and echoed only when declared. A non-boolean is a usage error (exit `2`). |
 
 **Connectivity is not declared.** Unlike `klt gen-compose`'s hand-written
 `connectivity[]`, a plan's wiring comes from the ingested netlist itself: a
@@ -278,7 +279,7 @@ see [`docs/json-contract.md`](../json-contract.md)):
 | `netlist` | object | The plan's own `path`/`top`/`form`/`deck`/`device_map`, plus what the digest resolved: `circuit` (the digested circuit's name), `device_count`, `net_count`. |
 | `pdk` | object | The plan's `variant`/`root`, echoed (`null` when unset). The request accepts that `null` too (issue #8699), so the echoed `pdk` block can be copied back into a request unchanged. Not resolved against an installed PDK at Phase B. |
 | `device_groups[]` | array\<object\> | Per group: `id`, `generator`, `topology` (`null` when undeclared; the request accepts that `null` too, issue #8699), `devices` (**fully qualified** — see "Device references are per-class"), `encloses`, `orientation` (`"none"` when undeclared, #1166). |
-| `rows[]` / `abutment[]` / `options` | — | The plan's own values, normalized with defaults applied (`gap_um` as a float, `align` defaulted to `"bottom"`; an omitted or `null` `rows[].spacing_um` / `rows[].margin_um` is echoed as `null` — "derive it at execute time" — and a number, including `0.0`, as a float). The request accepts that `null` too (issue #8660), so the echoed `rows[]` can be copied back into a request unchanged. |
+| `rows[]` / `abutment[]` / `options` | — | The plan's own values, normalized with defaults applied (`gap_um` as a float, `align` defaulted to `"bottom"`; an omitted or `null` `rows[].spacing_um` / `rows[].margin_um` is echoed as `null` — "derive it at execute time" — and a number, including `0.0`, as a float). The request accepts that `null` too (issue #8660), so the echoed `rows[]` can be copied back into a request unchanged; `options.compact` is echoed only when the request declared it). |
 | `unmapped_devices[]` | array\<object\> | Every digest device (`{name, device_class}`) that no `device_groups[]` entry claims — always present, empty when the plan covers the whole netlist. This is *not* an error: a plan may deliberately cover part of a circuit. It is the "always report the array, never silently drop" discipline `klt gen-compose`'s `unrouted_nets[]` already applies. |
 | `warnings[]` | array\<string\> | Always present. Empty at Phase B — the divergence classes the spike names as warning-worthy (e.g. a `params` override contradicting the schematic's own device sizing) are only detectable once Phase C resolves netlist-derived parameters. |
 

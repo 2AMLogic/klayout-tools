@@ -27,12 +27,10 @@ from ._sta_multicycle import (
     MULTICYCLE_FIELD,
     without_script_lines,
 )
-from ._sta_path_selectors import no_timed_path_error as _no_timed_path_error
-from ._sta_path_selectors import (
-    selection_request_error,
-    selector_fields,
-)
+from ._sta_path_selectors import selector_fields
 from ._sta_request_diag import extract_block as _extract_block
+from ._sta_selection_errors import no_timed_path_error as _no_timed_path_error
+from ._sta_selection_errors import selection_request_error
 from .post_route_sta_errors import PostRouteStaError
 
 # --------------------------------------------------------------------------- #

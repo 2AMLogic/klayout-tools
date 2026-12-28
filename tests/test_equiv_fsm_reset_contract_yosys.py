@@ -4,7 +4,10 @@ real Yosys and no PDK.
 - only the gold design's external reset inputs are held active: a reset of the
   gate's own, or one computed by logic, must be implied by them, or ordinary
   inputs would be constrained and traces the designs differ on dropped;
-- a map that matches no register of the flattened pair proves no start.
+- a map that matches no register of the flattened pair proves no start;
+- a synchronous reset (issue #10270) is found by what it does, through an
+  inverter or a register on its way; one that depends on an ordinary input
+  is no start, and a register it leaves undefined on one side is a mismatch.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ import pytest
 from klayout_tools.equiv import run_equiv
 from test_equiv_fsm_encoding import _COUNTER_RTL, _RING_RTL
 from test_equiv_fsm_encoding_soundness_yosys import _assert_refused, _report
+from test_equiv_fsm_encoding_yosys import _check_alone
 
 pytestmark = pytest.mark.skipif(
     shutil.which("yosys") is None, reason="yosys is not installed on this machine"
@@ -84,12 +88,13 @@ def test_a_gate_reset_the_contract_implies_proves(tmp_path):
     assert "-set klt_implied" not in script
 
 
-def test_a_gold_reset_behind_an_inverter_names_its_input(tmp_path):
-    def inverted(rtl: str) -> str:
-        rtl = rtl.replace("input rst,", "input rst_n,")
-        return rtl.replace("  always", "  wire rst = ~rst_n;\n  always", 1)
+def _inverted(rtl: str) -> str:
+    rtl = rtl.replace("input rst,", "input rst_n,")
+    return rtl.replace("  always", "  wire rst = ~rst_n;\n  always", 1)
 
-    report = _report(tmp_path, inverted(_COUNTER_RTL), inverted(_RING_RTL))
+
+def test_a_gold_reset_behind_an_inverter_names_its_input(tmp_path):
+    report = _report(tmp_path, _inverted(_COUNTER_RTL), _inverted(_RING_RTL))
 
     assert report["status"] == "equivalent", report["diagnostics"]
     assert report["reset_check"]["resets"] == {"rst_n": "0"}
@@ -106,6 +111,98 @@ def test_a_gold_reset_computed_by_logic_is_no_contract(tmp_path):
 
     _assert_refused(report, "fsm_reset_inconclusive")
     assert "no reset contract" in report["reset_check"]["reason"]
+
+
+# --------------------------------------------------------------------------- #
+# A synchronous reset (issue #10270)
+# --------------------------------------------------------------------------- #
+
+_ASYNC = "posedge clk or posedge rst"
+
+
+def _synchronous(rtl: str) -> str:
+    """``rtl`` with its reset a term of the next-state logic: the clock edge
+    alone triggers it."""
+
+    return rtl.replace(_ASYNC, "posedge clk")
+
+
+def test_a_synchronous_reset_behind_an_inverter_names_its_input(tmp_path):
+    report = _report(
+        tmp_path,
+        _synchronous(_inverted(_COUNTER_RTL)),
+        _synchronous(_inverted(_RING_RTL)),
+    )
+
+    assert report["status"] == "equivalent", report["diagnostics"]
+    assert report["reset_check"]["resets"] == {"rst_n": "0"}
+
+
+def test_a_synchronous_reset_through_a_register_takes_two_edges(tmp_path):
+    """``rst_sync`` samples ``rst`` and resets the state machine: the search
+    asks for one edge, finds the registers still undefined, and proves the
+    start after two."""
+
+    def delayed(rtl: str) -> str:
+        rtl = _synchronous(rtl)
+        rtl = rtl.replace(
+            "  always",
+            "  reg rst_sync;\n  always @(posedge clk) rst_sync <= rst;\n  always",
+            1,
+        )
+        return rtl.replace("if (rst)", "if (rst_sync)")
+
+    report = _report(tmp_path, delayed(_COUNTER_RTL), delayed(_RING_RTL))
+
+    assert report["status"] == "equivalent", report["diagnostics"]
+    assert report["reset_check"]["resets"] == {"rst": "1"}
+    proof = Path(report["artifacts"]["reset_script_path"]).read_text()
+    assert (
+        "-set-at 4 klt_clock_0 1'b1 -set-at 4 klt_reset_0 1'b1 -set-def-at 4" in proof
+    )
+    assert "-prove-skip 3 -prove-asserts" in proof
+
+
+def test_a_synchronous_reset_gated_by_an_input_is_no_start(tmp_path):
+    """``rst & en`` resets: holding ``rst`` alone leaves the registers at
+    ``en``'s mercy, and holding ``en`` alone at ``rst``'s, so no primary
+    input drives them from every initial state."""
+
+    def gated(rtl: str) -> str:
+        rtl = _synchronous(rtl).replace("input rst,", "input rst, input en,")
+        return rtl.replace("if (rst)", "if (rst & en)")
+
+    report = _report(tmp_path, gated(_COUNTER_RTL), gated(_RING_RTL))
+
+    _assert_refused(report, "fsm_reset_inconclusive")
+    assert "no primary input held active" in report["reset_check"]["reason"]
+
+
+def test_a_register_a_synchronous_reset_leaves_undefined_on_one_side_is_a_mismatch(
+    tmp_path,
+):
+    """``seen`` is reset with the state machine on the gold side and never
+    defined on the gate's: at the start one is 0 and the other ``x``. Stage 1
+    refuses the pair before the base case runs; alone, the base case names
+    the defect."""
+
+    def seen(rtl: str, reset: bool) -> str:
+        rtl = _synchronous(rtl).replace(
+            "output done);", "output done, output reg seen);"
+        )
+        clear = "if (rst) seen <= 1'b0; else " if reset else ""
+        return rtl.replace(
+            "  assign done",
+            f"  always @(posedge clk) {clear}seen <= seen ^ state[0];\n  assign done",
+        )
+
+    report = _report(tmp_path, seen(_COUNTER_RTL, True), seen(_RING_RTL, False))
+    assert report["status"] == "inconclusive"
+    assert report["reset_check"] is None
+
+    outcome = _check_alone(tmp_path)
+    assert outcome.status == "failed"
+    assert outcome.diagnostic["code"] == "fsm_reset_mismatch"
 
 
 # --------------------------------------------------------------------------- #

@@ -2731,6 +2731,80 @@ These alternatives and the option to inherit the original layer determine
 request above is tried), and `candidates_evaluated` counts the trials used. If the original layout has an
 open net and all nets are already pinned, the command reports an input error.
 
+## Verified compaction (`options.compact`, #11307)
+
+Set `options.compact` to `true` to have the command try a smaller placement
+and accept it only after rerouting and verifying it (issue #11307). The
+request must also carry its reference netlist as a top-level `netlist` object
+(the `klt lvs` reference shape), since the baseline and every candidate are
+accepted only by an LVS `match` against it. Opting in without `netlist` is an
+application error (exit `1`) before anything is composed. The optimizer is the
+`compaction` extra (`uv tool install 'klayout-tools[compaction]'`); without it
+the opt-in is an application error too.
+
+```sh
+jq '.options.compact = true
+    | .options.output = "compacted.gds"
+    | .netlist = {"path": "glitch_filter.spice", "top": "glitch_filter",
+                  "form": "subckt-call", "deck": "sky130"}' \
+  compose.json > compact.json
+klt gen-compose compact.json --format json > compact-report.json
+jq '.compaction | {status, area_before_um2, area_after_um2, area_reduction_fraction}' \
+  compact-report.json
+```
+
+The search runs in this order:
+
+1. **The baseline** -- this request exactly as written, through this command's
+   ordinary path (`routing.suggest_layers` included) -- is composed at a
+   staged output and verified: every net routed, LVS `match` with the device
+   bodies verified, and no violation under the curated deck of the resolved
+   PDK family (`klt drc`; a `clean_partial` whose only skipped records are the
+   deck's unmodeled rule families passes). A baseline that does not verify --
+   an unrouted net, a declare-only request, a DRC finding, an LVS mismatch --
+   is an application error (exit `1`) and `options.output` is left untouched:
+   compaction accepts a candidate only by comparison with a layout known to
+   be good.
+2. **Candidates** come from the constrained placement solver (#11306) over the
+   baseline's own footprints and origins. Every pair of blocks keeps at least
+   its generators' declared clearance (`drc_hints.foreign_clearance_um`, else
+   `min_spacing_um`; a `blocks[].cell` claims none), a `blocks[].abuts` pair is
+   held at its baseline offset, a block already nested inside another (a ring
+   around a device) keeps its offset inside it, and neighbours reserve a
+   channel for the nets joining them directly: one route width to jog through
+   and one channel-track pitch per further net. `placement.strategy: "row"`
+   and `"explicit"` origins may therefore shrink to those floors; block
+   orientation, `connectivity[]`, `routing` and every pin stay as declared.
+   Under `"array"` nothing is tried: the one block's pitch is the request's
+   own, so the response reports `no_candidate` / `already_tight`.
+3. **Each candidate is recomposed and rerouted at its origins** through the
+   same path as the baseline and verified the same way. Only a strictly
+   smaller verified candidate -- by the routed top-cell bounding box area
+   -- is retained. When a candidate fails, the channel reductions back off:
+   every channel pair's floor moves from its minimum toward the baseline gap
+   by a grid-aligned fraction chosen by a binary search of at most four solver
+   runs, and the best verified result is kept throughout.
+4. **Publication.** Every trial writes under a temporary directory.
+   `options.output` is written once -- the smallest verified candidate, or the
+   verified baseline when none was smaller -- and `gds_path` names it. The
+   exit code is `0` in both cases, and the published layout is one the
+   ordinary command produces for the same placement.
+
+Read `compaction.status` and `compaction.reason`:
+
+| Status | Saved layout and next action |
+| --- | --- |
+| `compacted` | A strictly smaller verified placement. `area_after_um2` is its routed top-cell bounding box area; `critical_path_x` / `critical_path_y` say which chain of child placements holds each axis open, for a further pass by hand. |
+| `no_candidate`, `already_tight` | The verified baseline, unchanged: no placement smaller than it satisfies the constraints. `area_reduction_fraction` is `0.0`. |
+| `no_candidate`, `rejected` | The verified baseline, unchanged: every candidate failed verification or was not smaller. `rejections[]` names each candidate's back-off fraction and why it failed. Widen the channels by hand or accept the baseline. |
+| `no_candidate`, `infeasible` / `rigid` | The verified baseline, unchanged: the baseline itself breaks a solver constraint (two blocks closer than their declared clearance with no `abuts` between them, an origin off the manufacturing grid, ...) or every block is pinned; `detail` says which. |
+
+This is not `placement.strategy: "compact"` (#8880): that strategy *places*
+blocks into columns by a first fit, unverified, before any routing; this
+*shrinks an already placed request* and publishes only what reroutes and
+verifies. The two compose: a `"compact"` request may set `options.compact` to
+tighten its columns under verification.
+
 ## CLI shape (a Builder decision, per the spike's own flag)
 
 The spike's contract section names `klt gen compose` as a working name only
@@ -2966,6 +3040,8 @@ exit codes).
 | `routing.suggest_layers` | boolean | Optional (issue #1962), default `false`. The opt-in **per-net layer suggestion mode**: a bounded, deterministic search over `connectivity[].layer_role` assignments for the nets the caller left unpinned, each candidate evaluated by a full ordinary compose pass (the exact request a replay of the suggestion would run). The response gains an additive `layer_suggestions` block whose `assignments` mapping — `{net: layer_role}` — a caller copies into `connectivity[].layer_role` and replays through the ordinary command to obtain the reported route outcome. Caller-pinned roles, pins, `waypoints_um`, placement and widths are honoured verbatim. See [Layer suggestion mode](#layer-suggestion-mode-routingsuggest_layers-1962). A non-boolean value is an application error (exit 1); `false`/omitted is byte-for-byte today's behaviour. |
 | `routing.suggest_layers_budget` | integer | Optional (issue #1962). A positive integer capping how many compose runs (baseline included; the winning final run is not counted) one suggestion request may spend before the search stops and reports `status: "budget_exhausted"` in the `layer_suggestions` block. Defaults to `32`. Each unit is one full compose evaluation, so this is the knob that keeps the mode bounded on large compositions. A zero/negative/non-integer value is an application error (exit 1). |
 | `options.cell_name`/`options.output` | string | Same semantics as `klt gen`'s own `options` fields — see [`docs/cli/gen.md`](gen.md). `cell_name` defaults to `"gen_compose_0"`; `output` defaults to `"<cell_name>.gds"`. The output is a new file: one that names the stream of any block — `blocks[].cell.gds_path` or `generator_report.gds_path`, given or defaulted — is an application error (exit 1) before anything is written, and every block keeps its bytes. The name is followed to the file it denotes, so another spelling of a block's path, a symbolic link to it, a hard link to it and a `file:` name are refused too. A name that selects KLayout's Magic writer (`.mag`, `.MAG`, `.mag.gz`) is an application error too (exit 1, before anything is written, issue #10753): a Magic layout is one file per cell, which KLayout writes beside the output path under each cell's own name rather than into `options.output`, so the write reaches files the output never named and, failing, emptied an existing file of that name. Where that name is also a block's stream, the Magic refusal is the one reported. This is the refusal `klt cut` and `klt fill` make ([Magic output](cut.md#magic-output)); name a GDSII (`.gds`) or OASIS (`.oas`) output. Under `routing.suggest_layers` the trials are staged as GDSII elsewhere and the result is published to `options.output`, where it is refused the same way. A separate output works as before. |
+| `options.compact` | boolean | Optional (issue #11307), default `false`. The opt-in **verified compaction**: the request is first composed and verified as written, then smaller placements are proposed by the constrained placement solver, each recomposed and rerouted through this same command and verified the same way; only a strictly smaller verified candidate is published. The response gains a `compaction` block with the before/after areas and the economy critical paths. Requires the top-level `netlist` below and the `compaction` extra. A non-boolean value is an application error (exit `1`); `false`/omitted is byte-for-byte today's behaviour. See [Verified compaction](#verified-compaction-optionscompact-11307). |
+| `netlist` | object | Optional; **read only under `options.compact: true`**, when it is required (issue #11307). The reference every published layout must `klt lvs`-match: `{path, top, form, deck, device_map}` -- the same shape [`klt layout-plan execute`](layout-plan-execute.md)'s `netlist` and `klt lvs`'s `reference` accept. `path` is required and resolves against **the request file's own directory**; `form` defaults to `"plain-element"`. Under `strategy: "explicit"` and `"row"` the block origins (and so `spacing_um`) may shrink to the generators' declared clearances; under `"array"` the pitch is kept. |
 | `options.boundary` | object | Optional (#3998). `{"bbox_um": {"x0", "y0", "x1", "y1"}}` draws exactly one rectangle on layer 235/4 (`prBoundary.boundary`, shared by sky130 and gf180mcu) in the top cell. The extent is exactly the caller-given `bbox_um`, never derived from the placed content (containment is advisory, not enforced). Density decks (e.g. `gf180mcu_density.lydrc`) need this layer to evaluate their whole-design ratios; without it they silently check nothing. Invalid (`boundary` not an object, missing/non-numeric corner, `x1 <= x0` or `y1 <= y0`) is an application error (exit 1). Omitted or `null`: output is unchanged. Example: `"options": {"cell_name": "chip_top", "output": "chip_top.gds", "boundary": {"bbox_um": {"x0": 0, "y0": 0, "x1": 2000, "y1": 2000}}}`. |
 | `options.check_placement` | boolean | Optional (#6942), default `false`. The opt-in **hard placement gate** — the fail-fast counterpart to the advisory checks above. With `true`, the request fails (exit 1, before any routing is drawn and before `options.output` is created or replaced) when any two blocks' declared placed footprints intersect with positive width **and** height, or when any block's real, stream-measured footprint extends past its own declared `bbox_um` beyond the containment tolerance — even with no other block nearby. Edge and corner contact passes (abut-by-design flows are not penalized); a `blocks[].abuts` declaration suppresses only the *clearance* advisory and never exempts a positive-area intersection. Under `strategy: "array"` the growth rule compares the base tile's measured footprint against that tile's own declaration (the array union can hide one tile's growth). A non-boolean value is an application error (exit 1). `false`/omitted: today's behavior byte-for-byte. The same rules are exposed as a library function, `klayout_tools.gen_compose.check_placement_overlap(declared_um, measured_um=None)`, so a hand-rolled merge (`Layout.read` + `Cell.copy_tree` + `CellInstArray`) can run the identical gate as a preflight with no request document, PDK, or second CLI — see "Opt-in placement gate (`options.check_placement`, #6942)" below. |
 
@@ -3076,6 +3152,7 @@ exit codes).
 | `unrouted_nets[]` | array\<string\> | Net labels the router could not *fully* connect — an unroutable 2-pin net, or a bundle net whose pins could not all be joined into one spanning tree (#1073), including a `status: "partial"` net that drew some but not all of its legs (#1169; see `nets[].status` to tell partial from fully-unrouted). Under a declare-only request (#1188), **every** `connectivity[]` net lands here (nothing was routed by request, not by failure — see `nets[].legs[].reason`). Always present, empty when everything routed. **A non-empty array is a partial success** (exit code `3`), not silently dropped connectivity. A listed net's *drawn* legs (if any — `nets[].legs[]`/`nets[].status` say which) are still real, DRC-checked metal; only the stranded pins are left for the caller to wire themselves. To find which already-routed net blocked a listed net's rejected legs, look the label up in `nets[]` and read `legs[].blocking_net` (#6961, see the section below) — no reason-prose parsing needed. |
 | `layer_suggestions` | object | Present only when the request set `routing.suggest_layers` (issue #1962; additive). The per-net layer-assignment search's verdict: `status` (`"resolved"` / `"conflict"` / `"budget_exhausted"`), `assignments` (`{net: layer_role}` to copy into `connectivity[].layer_role` — empty unless resolved), `nets_searched`, `candidates_evaluated`, `candidate_space`, `roles` (the alternative metal roles in search order), and, on failure, `unresolved_nets` (the nets the closest candidate still left unrouted) and `note`. On `conflict` and `budget_exhausted`, when a trial left fewer nets open than the original request, it also carries `closest_trial` (#9071): `assignments` (**partial** `{net: layer_role}` for the nets that trial moved — replay it like a `resolved` mapping to reproduce its `unresolved_nets`, not a routed composition), `unresolved_nets` (the same list as the block's), `nets_closed` / `nets_opened` (that list against top-level `unrouted_nets`, in declaration order; `nets_opened` can be non-empty) and, with a bare-well repair, `well_taps`. See [Layer suggestion mode](#layer-suggestion-mode-routingsuggest_layers-1962). When the search is `resolved` with a bare well pin repaired, it also carries `well_taps` (`{net: [{block, port}]}`, see [Well-tap repair](#well-tap-repair-for-a-bare-well-pin-connectivitywell_taps-8879)). |
 | `well_taps` | object | Present only when a routed `connectivity[]` endpoint sits on the PDK's well layer (issue #8879; additive). `suggested` (`{net: [{block, port}]}` -- the ties to add to `connectivity[].well_taps` for nets this run left open at a bare well pin; copy it and run the command again), `applied` (the ties this run drew, same shape -- an endpoint is listed only when a routed leg ends there, so a tie on a net that stayed open at that pin is not), `failed[]` (`{net, block, port, reason}` for a requested tie with no legal site) and `stack` (the family's tie: `well`, `tap`, `implant`, `contact` and `conductor`, each `{layer, datatype}` -- `implant` is `null` where the family's tie carries none). See [Well-tap repair for a bare well pin](#well-tap-repair-for-a-bare-well-pin-connectivitywell_taps-8879). |
+| `compaction` | object | Present only when the request set `options.compact: true` (issue #11307; additive): `status` (`"compacted"`, or `"no_candidate"` with `reason` `already_tight`, `rigid` or `infeasible` from the solver, or `rejected` when every candidate failed verification or was not smaller), `detail` (the solver's own reason when it found no placement), `area_before_um2` / `area_after_um2` (the routed top-cell bounding box areas before and after), `area_reduction_fraction` (`0.0` when the verified baseline was published), `critical_path_x` / `critical_path_y` ([`klt economy --critical-paths`](economy.md)'s chains of the published layout, issue #11305; `null` when nothing is drawn), `candidates_considered`, `candidates_rejected`, `rejections[]` (one reason per rejected candidate, naming its back-off fraction) and `search_steps`. See [Verified compaction](#verified-compaction-optionscompact-11307). |
 | `drc_hints` | object | Advisory, same "not authoritative" semantics as `klt gen`'s own `drc_hints` — `klt drc` remains the actual authority on rule compliance. See fields below. |
 | `warnings[]` | array\<string\> | Non-fatal notes. Always present, empty when there is nothing to report. **A gateable signal** (#2638): the `"explicit"`-placement clearance advisory below no longer fires on the two placements that violate a declared minimum *legitimately* — an intra-array pitch a generator reported as its own `drc_hints.min_spacing_um`, and a pair the request declares via `blocks[].abuts` — so a downstream flow can assert `warnings[] == []` rather than asserting a count it has to re-baseline every time a block moves. A composition whose two distinct nets draw touching or overlapping route metal also reports one entry per net pair and layer (#9605; see "Two distinct nets whose drawn route metal meets…" above), so a gate on `warnings[] == []` now also catches that short; a leg whose drawn metal meets another net's metal inside a `generator_report` block (attributed through that block's reported `ports[]`) reports one entry per net, block, layer and other net (#9620; see "A route through another net's metal inside a `generator_report` block is reported…" above). A drawn route that touches or overlaps a placed block's own metal of another declared net reports one entry per route net, block, block net and layer too (#9621; see "A leg drawn over a block's own metal of another net…" above). |
 | `provenance` | object | The shared `provenance` block (issue #2035) — see [`json-contract.md`](../json-contract.md#shared-provenance-block). A compose request involves no rule/model deck and no single input layout stream (it composes parameters plus block sub-reports, not a layout file), so `provenance.deck`/`provenance.input` are always `null`; `provenance.pdk` mirrors the top-level `pdk` field's identity. |
