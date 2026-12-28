@@ -1847,9 +1847,11 @@ The planner exposes the selected cell before memory mapping and checks each
 generated port's direction and width after optimization. A parameter probe
 uses the preprocessed Verilog from the same read that built the flattened
 design, including the expanded headers. If Yosys discovers additional inputs
-such as nested headers or memory images, the planner records their file
-identities and repeats that read within the planning timeout. A changed input
-during validation stops the run with exit `1`. The report captures the source,
+such as nested headers or memory images, the planner records their file,
+symlink and directory identities and repeats that read within the planning
+timeout. A read of a live file during which a directory above it moved is
+repeated, up to a fixed number of times. A changed input, or directories that
+keep changing, stop the run with exit `1`. The report captures the source,
 auxiliary, and selected PDK deck hashes before the solver starts. If a source
 or declaration changes during the proof, cheap `--check` reports drift
 against the saved report. Files that no request field names (included headers,
@@ -1942,8 +1944,12 @@ surviving engine still has only its own output paths.
 - **Input edits.** Both engines copy every declared input file into a private
   directory under the run's attempt directory, then hash those copies. Yosys
   reads the copies, so a digest in the report names the bytes that were
-  proved even if a directory is swapped during a read. Reports use the
-  original paths. Ordinary proofs check the originals' file identity,
+  proved even if a directory is swapped during a read. The declared files and
+  the directories above them must also hold still across the copy, so that two
+  files (or two links to one file) are not taken from different revisions of a
+  swapped directory. A directory that moved repeats the copy; an edited file,
+  or directories that keep changing, end the run. Reports use the original
+  paths. Ordinary proofs check the originals' file identity,
   modification time and change time before publishing the verdict or
   committing stage 1 for reuse. A changed or removed input ends the command
   with exit code 1. For an FSM map or opaque cut, the check takes place after

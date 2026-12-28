@@ -1,19 +1,23 @@
 """What the opaque-instance check reads, and what it takes for opaque (#10887).
 
 Live-Yosys regressions on both engines: an input that changes between the
-check's reads of gold and of gate, a top module that is itself a declared
-stub, and RTL that carries the check's own marker attribute. The reported
-instance cases are in ``tests/test_equiv_opaque_instances.py``.
+reads of gold and of gate (by the declared-file copy, the check, or the cut
+planner), a top module that is itself a declared stub, and RTL that carries the
+check's own marker attribute. The reported instance cases are in
+``tests/test_equiv_opaque_instances.py``.
 """
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
 
-from klayout_tools import equiv, equiv_yosys
+from klayout_tools import equiv, equiv_opaque, equiv_yosys
 from klayout_tools.equiv_errors import EquivError
+from test_equiv_opaque_cut import _SEQ
+from test_equiv_opaque_cut import _request as _cut_request
 from test_equiv_opaque_instances import ENGINES, _run, needs_yosys
 from test_synthesize_equiv_gate import _write, _write_request
 
@@ -139,6 +143,130 @@ def test_a_shared_include_directory_swapped_and_restored_is_an_error(
     assert header.stat().st_ino == original.st_ino
     assert header.stat().st_ctime_ns == original.st_ctime_ns
     assert header.read_text() == "`define PLACE 0\n"
+
+
+def _swap(active: Path, alternate: Path, parked: Path) -> None:
+    active.rename(parked)
+    alternate.rename(active)
+
+
+def _unswap(active: Path, alternate: Path, parked: Path) -> None:
+    active.rename(alternate)
+    parked.rename(active)
+
+
+# Both tops live in one file, which gold.v and gate.v link to.
+_PAIR = (
+    "module gold_t(input d, output y); {gold}assign y = d; endmodule\n"
+    "module gate_t(input d, output y); {gate}assign y = d; endmodule\n"
+)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("persists", [False, True], ids=["once", "every-copy"])
+def test_aliases_of_one_source_are_copied_at_one_revision(
+    tmp_path, engine, persists, monkeypatch
+):
+    """Only gate has the macro in one revision and only gold in the other, so
+    a gold copy of the first beside a gate copy of the second has none."""
+    dirs = tuple(tmp_path / name for name in ("active", "alt", "hold"))
+    active, alternate, _ = dirs
+    instance = "monitor u(.A(d)); "
+    for directory, gold, gate in ((active, "", instance), (alternate, instance, "")):
+        directory.mkdir()
+        _write(directory / "pair.v", _PAIR.format(gold=gold, gate=gate))
+    _write(tmp_path / "bb.v", _MONITOR)
+    request = {"engine": engine}
+    for label in ("gold", "gate"):
+        (tmp_path / f"{label}.v").symlink_to(active / "pair.v")
+        request[label] = {
+            "sources": [f"{label}.v"],
+            "top": f"{label}_t",
+            "blackbox_verilog": ["bb.v"],
+        }
+    path = _write_request(tmp_path / "eq.json", request)
+    copy, swaps = shutil.copyfile, []
+
+    def swapping_copy(source, destination, **kwargs):
+        if str(source) != str(tmp_path / "gate.v") or (swaps and not persists):
+            return copy(source, destination, **kwargs)
+        swaps.append(source)
+        _swap(*dirs)
+        try:
+            return copy(source, destination, **kwargs)
+        finally:
+            _unswap(*dirs)
+
+    monkeypatch.setattr(shutil, "copyfile", swapping_copy)
+
+    if persists:
+        with pytest.raises(EquivError, match="read at one revision"):
+            equiv.run_equiv(path)
+    else:
+        report = equiv.run_equiv(path)
+        assert report["status"] == "inconclusive"
+        [diagnostic] = report["diagnostics"]
+        assert "cell 'gate.u' instantiates 'monitor'" in diagnostic["message"]
+    assert swaps
+
+
+@pytest.mark.parametrize("swapped_passes", [2, 99], ids=["both-passes", "every-pass"])
+def test_cut_planning_reads_a_shared_include_at_one_revision(
+    tmp_path, swapped_passes, monkeypatch
+):
+    """Gold reads the header before the directory swap and gate after it, so
+    neither has the second macro; the header itself is never touched."""
+    dirs = tuple(tmp_path / name for name in ("inc", "alt", "hold"))
+    active, alternate, parked = dirs
+    for directory, flag in ((active, 0), (alternate, 1)):
+        directory.mkdir()
+        _write(directory / "place.vh", f"`define PLACE {flag}\n")
+    gold, gate = (
+        '`include "inc/place.vh"\n'
+        + _SEQ.replace(
+            "  always",
+            f"  generate if (`PLACE == {here}) begin : g monitor m(.A(r)); "
+            "end endgenerate\n  always",
+        )
+        for here in (1, 0)
+    )
+    request = _cut_request(
+        tmp_path,
+        rtl=gold,
+        gate_rtl=gate,
+        extra_blackboxes="(* blackbox *) module monitor(input [3:0] A); endmodule\n",
+        opaque_cut="u_sram",
+    )
+    launch = equiv_yosys.run_in_group
+    passes = []
+
+    def run(cmd, **kwargs):
+        if cmd[1] == "-s" and cmd[2].endswith(f"{equiv_opaque._PLAN_NAME}.ys"):
+            passes.append(cmd)
+            if len(passes) <= swapped_passes:
+                script = Path(cmd[2])
+                first, reset, second = script.read_text().partition("design -reset\n")
+                swap = (
+                    f"exec -- mv {active} {parked}\nexec -- mv {alternate} {active}\n"
+                )
+                undo = (
+                    f"exec -- mv {active} {alternate}\nexec -- mv {parked} {active}\n"
+                )
+                second = second.replace(reset, undo + reset, 1)
+                script.write_text(first + swap + reset + second)
+        return launch(cmd, **kwargs)
+
+    monkeypatch.setattr(equiv_yosys, "run_in_group", run)
+
+    if swapped_passes > 2:
+        with pytest.raises(EquivError, match="changed during planning"):
+            equiv.run_equiv(request)
+    else:
+        report = equiv.run_equiv(request)
+        assert report["status"] == "inconclusive"
+        [diagnostic] = report["diagnostics"]
+        assert "cell 'gate.g.m' instantiates 'monitor'" in diagnostic["message"]
+    assert len(passes) > 2
 
 
 @pytest.mark.parametrize("engine", ENGINES)

@@ -22,6 +22,7 @@ import tempfile
 import weakref
 from collections.abc import Callable, Iterable
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -48,9 +49,14 @@ class InputSnapshot:
     """A mirror of ``paths`` under ``parent`` (default: the system temporary
     directory), removed when this object is collected. A run puts it in its
     own output directory, which a sandboxed Yosys that can read the script
-    there can read too."""
+    there can read too. ``guard`` runs the file copy, and may run it again."""
 
-    def __init__(self, paths: Iterable[str], parent: str | None = None) -> None:
+    def __init__(
+        self,
+        paths: Iterable[str],
+        parent: str | None = None,
+        guard: Callable[[Callable[[], list[str]]], list[str]] | None = None,
+    ) -> None:
         files = list(dict.fromkeys(os.path.abspath(path) for path in paths))
         for path in files:
             _check_representable(path)
@@ -58,7 +64,8 @@ class InputSnapshot:
             created = tempfile.mkdtemp(prefix="klt-equiv-inputs-", dir=parent)
             self.root = os.path.realpath(created)
             weakref.finalize(self, shutil.rmtree, self.root, True)
-            copies = self._copy_files(files)
+            copy = partial(self._copy_files, files)
+            copies = guard(copy) if guard else copy()
             directories = {parent for path in copies for parent in Path(path).parents}
             for directory in directories:
                 self._link_entries(str(directory))
@@ -67,6 +74,7 @@ class InputSnapshot:
 
     def _copy_files(self, files: list[str]) -> list[str]:
         """Keep directory symlinks inside the mirror so `link/..` stays physical."""
+        self._clear()
         copies: dict[str, str] = {}
         aliases: dict[str, str] = {}
         for path in files:
@@ -87,6 +95,15 @@ class InputSnapshot:
             os.makedirs(parent_dir, exist_ok=True)
             os.symlink(os.path.relpath(target, parent_dir), link)
         return list(copies)
+
+    def _clear(self) -> None:
+        """Drop an earlier copy. The root stays, so its parent is untouched."""
+        with os.scandir(self.root) as entries:
+            for entry in list(entries):
+                if entry.is_dir(follow_symlinks=False):
+                    shutil.rmtree(entry.path)
+                else:
+                    os.unlink(entry.path)
 
     def _link_entries(self, directory: str) -> None:
         try:

@@ -16,7 +16,11 @@ from typing import Any
 from ._provenance import content_hash, content_hash_bytes
 from ._verilog_params import yosys_output_filename
 from ._yosys_error_messages import yosys_error_message
-from .equiv_aux import DependencyRevision, dependency_revision
+from .equiv_aux import (
+    REVISION_ATTEMPTS,
+    DependencyRevision,
+    dependency_revision,
+)
 from .equiv_errors import EquivError
 from .equiv_yosys import (
     DECLARED_BLACKBOX_ATTR,
@@ -210,7 +214,7 @@ def _read_stable_pair(
         # A directory change can be unrelated to the input files (e.g.
         # another process created a sibling). Retry validation a bounded
         # number of times within the same timeout; never accept an unstable read.
-        for attempt in range(9):
+        for attempt in range(REVISION_ATTEMPTS):
             deps = Path(scratch) / f"{attempt}.d"
             _write_script(script_path, lines)
             run = run_yosys(

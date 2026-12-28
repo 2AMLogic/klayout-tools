@@ -16,6 +16,7 @@ import pytest
 
 from klayout_tools import equiv, equiv_opaque, equiv_seq_stage1, equiv_sequential
 from klayout_tools.equiv_opaque_pins import pin_states
+from klayout_tools.equiv_opaque_sources import PlanningInputs
 from test_equiv_opaque_cut import (
     _SEQ,
     _commit,
@@ -431,14 +432,15 @@ def test_parameter_probe_uses_the_header_revision_that_built_the_cut(
                 link.symlink_to(initial)
                 link.replace(header)
 
-    _assert_refused(tmp_path, request, "parameter 'MODE'.*0 on gold but 1 on gate")
+    derived = "parameter 'MODE'.*0 on gold but 1 on gate"
+    _assert_refused(tmp_path, request, derived)
     monkeypatch.setattr(equiv_opaque, "_run_plan", edit_before_probe)
-    expected = (
-        "parameter 'MODE'.*0 on gold but 1 on gate"
-        if restore
-        else "revision.vh.*changed during planning"
-    )
-    _assert_refused(tmp_path, request, expected)
+    # A link retargeted and restored is refused, like a replaced file.
+    _assert_refused(tmp_path, request, "revision.vh.*changed during planning")
+    if restore:  # Unchecked, the probe still reads MODE from the captured unit.
+        with monkeypatch.context() as unchecked:
+            unchecked.setattr(PlanningInputs, "verify", lambda self, name: True)
+            _assert_refused(tmp_path, request, derived)
     monkeypatch.setattr(equiv_opaque, "_run_plan", run_plan)
     _write(header, "`define REV 1\n")
     assert equiv.run_equiv(request)["status"] == "counterexample"

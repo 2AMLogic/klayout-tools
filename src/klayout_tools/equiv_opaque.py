@@ -256,10 +256,16 @@ def _plan_in(
     # A header or data file which only the frontend can discover had no
     # before-read identity. Repeat the read under its newly recorded identity.
     if revision.discover(_PLAN_NAME):
-        elapsed += _run_plan(
-            lines, _PLAN_NAME, work_dir, timeout_s - elapsed, yosys_binary
+        elapsed += revision.read(
+            _PLAN_NAME,
+            lambda spent: _run_plan(
+                lines,
+                _PLAN_NAME,
+                work_dir,
+                timeout_s - elapsed - spent,
+                yosys_binary,
+            ),
         )
-        revision.verify(_PLAN_NAME)
     for label, side in captured.items():
         refuse_two_state(_side_read_lines(side), logs[label], label)
     if port_map:
@@ -271,17 +277,20 @@ def _plan_in(
 
     probed = [label for label in sides if interfaces[label].probe]
     if probed:
-        elapsed += _run_probe(
-            {
-                label: probe_reads(_side_read_lines(captured[label]), logs[label])
-                for label in probed
-            },
-            {label: interfaces[label] for label in probed},
-            work_dir,
-            timeout_s - elapsed,
-            yosys_binary,
+        probes = {
+            label: probe_reads(_side_read_lines(captured[label]), logs[label])
+            for label in probed
+        }
+        elapsed += revision.read(
+            _PROBE_NAME,
+            lambda spent: _run_probe(
+                probes,
+                {label: interfaces[label] for label in probed},
+                work_dir,
+                timeout_s - elapsed - spent,
+                yosys_binary,
+            ),
         )
-        revision.verify(_PROBE_NAME)
         for label in probed:
             dumps = _dump_paths(work_dir, _PROBE_NAME, label)
             interfaces[label] = read_elaboration(

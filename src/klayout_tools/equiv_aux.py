@@ -18,10 +18,11 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from ._digest import content_hash_bytes, sha256_file
 from ._report_verify import get_path, hash_check
@@ -30,6 +31,10 @@ from .equiv_coverage import source_hashes_by_side
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import resolve_fsm_encoding
 from .equiv_snapshot import InputSnapshot
+
+_T = TypeVar("_T")
+#: Reads tried before a directory that keeps changing ends the run.
+REVISION_ATTEMPTS = 9
 
 _AUX_FILE_KEYS = ("liberty", "liberty_fallback", "blackbox_verilog", "blackbox_liberty")
 _AUX_HASH_KEY = "aux_content_hash"
@@ -187,14 +192,21 @@ class DependencyRevision:
 def dependency_revision(
     deps: Path, script_path: str, context: str, private_root: str | None
 ) -> DependencyRevision:
-    """Record identities for the inputs Yosys actually opened in discovery.
+    """:func:`input_revision` of the inputs a Yosys run opened. A later read
+    must have this same dependency set and these same identities."""
+    paths = read_dependencies(deps, context) - {Path(script_path).absolute()}
+    return input_revision(paths, context, private_root)
 
-    A later read must have this same dependency set and these same identities.
+
+def input_revision(
+    paths: set[Path], context: str, private_root: str | None
+) -> DependencyRevision:
+    """What must hold still for two reads of ``paths`` to see the same inputs.
+
     File change times catch edits and replacement even when bytes are restored.
     Check the directory chain too: moving a directory away and back can
     substitute every file underneath without modifying the original files.
     """
-    paths = read_dependencies(deps, context) - {Path(script_path).absolute()}
     files = {str(path): _file_state(str(path)) for path in paths}
     try:
         locations = paths | {path.resolve(strict=True) for path in paths}
@@ -227,6 +239,28 @@ def dependency_revision(
             f"{context}: cannot verify dependency directories: {exc}"
         ) from exc
     return DependencyRevision(files, directory_states)
+
+
+def read_at_one_revision(
+    paths: Iterable[str | Path], private_root: str | None, read: Callable[[], _T]
+) -> _T:
+    """``read``'s result, repeated until ``paths`` and their directories held
+    still around it. A directory swapped away and back between two files of
+    one read leaves each file's own identity intact (#10887)."""
+    watched = {Path(path).absolute() for path in paths}
+    before = input_revision(watched, "equivalence inputs", private_root)
+    for _ in range(REVISION_ATTEMPTS):
+        result = read()
+        after = input_revision(watched, "equivalence inputs", private_root)
+        if after == before:
+            return result
+        if after.files != before.files:
+            break  # an input itself changed: no retry
+        before = after
+    raise EquivError(
+        "an equivalence input changed during the proof: the inputs could not be "
+        "read at one revision"
+    )
 
 
 def _engine_files(key: str, value: Any) -> list[str]:
@@ -279,8 +313,10 @@ class ProofInputs:
     ) -> ProofInputs:
         paths = gold["sources"] + gate["sources"] + _equiv_aux_files(gold, gate)
         states = {path: _file_state(path) for path in dict.fromkeys(paths)}
-        files = _input_files(gold) + _input_files(gate)
-        snapshot = InputSnapshot(files, scratch_dir)
+        files = [os.path.abspath(p) for p in _input_files(gold) + _input_files(gate)]
+        snapshot = InputSnapshot(
+            files, scratch_dir, partial(read_at_one_revision, files, None)
+        )
         copies = _mirrored_side(gold, snapshot), _mirrored_side(gate, snapshot)
         try:
             hashes = _equiv_input_provenance(*copies, encoding_digest)

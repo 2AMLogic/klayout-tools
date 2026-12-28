@@ -10,14 +10,21 @@ from __future__ import annotations
 import io
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, TextIO
 
 from ._provenance import content_hash
 from ._report_verify import get_path, hash_check
-from .equiv_aux import ProofInputs, read_dependencies
+from .equiv_aux import (
+    REVISION_ATTEMPTS,
+    DependencyRevision,
+    ProofInputs,
+    input_revision,
+    read_at_one_revision,
+    read_dependencies,
+)
 from .equiv_errors import EquivError
 from .equiv_opaque_check import OpaqueStop
 from .equiv_opaque_parameters import CUT_FIELD, check_parameter_declarations
@@ -210,7 +217,8 @@ class PlanningInputs:
 
     A pass with previously unknown inputs is discovery only. Yosys's make
     dependency file names the files actually opened, including transitive
-    Verilog includes and memory images. Later passes must use pinned inputs.
+    Verilog includes and memory images. Later passes must use pinned inputs,
+    and one that read a live file is repeated until its directories held still.
     """
 
     def __init__(
@@ -231,11 +239,21 @@ class PlanningInputs:
             for paths in fields.values()
             for path in paths
         )
-        self.states = {p: _file_state(p) for p in self.declared}
+        self.pinned = set(self.declared)
+        self.revision = self._revision()
+
+    def _revision(self) -> DependencyRevision:
+        return input_revision(self.pinned, CUT_FIELD, self.inputs.snapshot.root)
 
     def provenance(self, request_dir: str) -> dict[str, Any]:
         """Pin discovered inputs and the request file selection that led to them."""
         mirror = Path(self.inputs.snapshot.root)
+        external = sorted(self.pinned - self.declared)
+
+        def hashes() -> dict[Path, str | None]:
+            return {path: content_hash(str(path)) for path in external}
+
+        digests = read_at_one_revision(external, str(mirror), hashes)
         found = [
             {
                 "path": _lookup_path(
@@ -244,10 +262,9 @@ class PlanningInputs:
                     else path,
                     request_dir,
                 ),
-                "content_hash": content_hash(str(path)),
+                "content_hash": digests[path],
             }
-            for path in sorted(self.states)
-            if path not in self.declared
+            for path in external
         ]
         if not found:
             return {}
@@ -262,28 +279,49 @@ class PlanningInputs:
         return {p for p in deps if p.parent != self.work_dir}
 
     def discover(self, name: str) -> bool:
-        unknown = self._external_inputs(name) - self.states.keys()
+        unknown = self._external_inputs(name) - self.pinned
         self.check_revision()
-        self.states.update((p, _file_state(p)) for p in unknown)
+        self.pinned |= unknown
+        self.revision = self._revision()
         return bool(unknown)
 
-    def verify(self, name: str) -> None:
-        unknown = self._external_inputs(name) - self.states.keys()
-        if unknown:
+    def read(self, name: str, run: Callable[[float], float]) -> float:
+        """Repeat ``run`` (given the seconds already spent, returning its own)
+        until a pass read only pinned inputs at one revision."""
+        spent = 0.0
+        for _ in range(REVISION_ATTEMPTS):
+            spent += run(spent)
+            if self.verify(name):
+                return spent
+        raise EquivError(
+            f"{CUT_FIELD}: input directories changed during planning; "
+            "rerun with stable inputs"
+        )
+
+    def verify(self, name: str) -> bool:
+        """Refuse a new or changed input. ``False`` if the pass read a live
+        file and a directory moved since the last one, so it cannot be used."""
+        opened = self._external_inputs(name)
+        if unknown := opened - self.pinned:
             raise EquivError(
                 f"{CUT_FIELD}: Yosys opened a new input during validation: "
                 f"{min(unknown)}"
             )
-        self.check_revision()
+        previous, self.revision = self.revision, self.check_revision()
+        return (
+            opened <= self.declared or self.revision.directories == previous.directories
+        )
 
-    def check_revision(self) -> None:
+    def check_revision(self) -> DependencyRevision:
         self.inputs.verified_hashes()
-        for path, state in self.states.items():
-            if _file_state(path) != state:
+        current = self._revision()
+        for path, state in current.files.items():
+            if self.revision.files[path] != state:
                 raise EquivError(
-                    f"{CUT_FIELD}: input '{path}' changed during planning; "
-                    "rerun with stable inputs"
+                    f"{CUT_FIELD}: input '{self.inputs.snapshot.restore(path)}' "
+                    "changed during planning; rerun with stable inputs"
                 )
+        return current
 
 
 def _root_files(sides: dict[str, dict[str, Any]]) -> dict[str, dict[str, list[str]]]:
@@ -365,11 +403,3 @@ def recorded_input_checks(
             }
         )
     return checks
-
-
-def _file_state(path: Path) -> tuple[int, ...]:
-    try:
-        stat = path.stat()
-    except OSError as exc:
-        raise EquivError(f"{CUT_FIELD}: cannot verify input '{path}': {exc}") from exc
-    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns

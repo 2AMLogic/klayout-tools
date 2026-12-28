@@ -15,6 +15,8 @@ from klayout_tools import equiv, equiv_coverage, equiv_sequential
 from klayout_tools._digest import sha256_file
 from klayout_tools._verilog_params import yosys_filename
 from klayout_tools.equiv import check_equiv_report, run_equiv
+from klayout_tools.equiv_aux import read_at_one_revision
+from klayout_tools.equiv_errors import EquivError
 from klayout_tools.equiv_snapshot import InputSnapshot
 
 needs_yosys = pytest.mark.skipif(
@@ -138,6 +140,18 @@ endmodule
     assert "klt-equiv-inputs-" not in json.dumps(report)
     committed = _write(tmp_path / "report.json", json.dumps(report))
     assert check_equiv_report(str(committed), request)["status"] == "match"
+
+
+def test_an_input_edited_during_a_guarded_read_is_not_retried(tmp_path):
+    source = _write(tmp_path / "top.v", BUFFER)
+    reads = []
+
+    def read():
+        reads.append(source.write_text(BUFFER + "\n"))
+
+    with pytest.raises(EquivError, match="read at one revision"):
+        read_at_one_revision([source], None, read)
+    assert len(reads) == 1
 
 
 def test_mirror_links_to_undeclared_neighbours_are_relative(tmp_path):
