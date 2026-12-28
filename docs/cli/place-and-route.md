@@ -1198,7 +1198,9 @@ the before/after numbers are measured the way the route stage measures its
 own. Only `hdl_toplevel` and `pdk.cell_library` are required -- the
 `--from-def` contract. `post_route_spef`, `macro_views` and
 `utilization_search` are refused by name: each names flow work a repair
-never does.
+never does. `route_detailed_iterations`, `route_disable_via_gen` and
+`route_pin_access` apply to the repair's one `detailed_route` exactly as to
+the route stage's passes.
 
 The ECO document names the database, the parasitics and the edits; relative
 paths resolve against the document's own directory:
@@ -2244,6 +2246,12 @@ iteration finding below are the full record.
   `"route"` stage's `repair_antennas`/`detailed_route` reroute pair that
   many times, unconditionally (no Tcl-level early exit on a zero-violation
   `check_antennas` result).
+- **Inside** one `detailed_route` call, `-droute_end_iter` caps the router's
+  own optimization iterations, and `-disable_via_gen` turns off on-the-fly
+  via generation: `route_detailed_iterations` and `route_disable_via_gen`
+  (issue #11677) pass both to every pass. See
+  [Bounding detailed-route iterations](#bounding-detailed-route-iterations-route_detailed_iterations-route_disable_via_gen-issue-11677)
+  for how that bound composes with the two above.
 
 Each detailed-routing pass writes a separate DRC report and maze log (issue
 #2089). Intermediate passes use `<top>_route_pass_<n>_drc.rpt` and
@@ -5473,6 +5481,8 @@ live re-measurement above.
 | `max_antenna_repair_iterations` | integer \| omitted | 0–8, default `1`. Zero disables antenna repair/reroute passes; initial routing and the final antenna check still run. Repeats the `"route"` stage's `repair_antennas`/`detailed_route` reroute pair this many times (issue #939), a bounded flow-level generalisation of the single pass issue #759 shipped. No early exit on a zero-violation `check_antennas` result — every pass runs unconditionally. |
 | `antenna_repair_ratio_margin` | integer \| omitted | Additive field (issue #11366). `0..99`, default `0` (no flag, Tcl unchanged). Passed to every `repair_antennas` pass as `-ratio_margin <m>`: the percentage by which the pass lowers each LEF antenna ratio limit before choosing nets to protect, so it acts on nets a signoff deck with a lower diffusion weight fails but the LEF's `ANTENNAGATEPLUSDIFF` credit spares (`100 * (1 - 2 / 15)` rounds up to `87` for gf180mcu's 15-vs-2 gap). One global value: nets without diffusion are tightened equally. `check_antennas` has no margin, so `antenna_violation_count` and `antenna_violations` stay judged at the unmargined LEF limit, and router-model clean is not deck clean. Refused with `max_antenna_repair_iterations: 0` or `library.antenna_diode: null`. Echoed in `applied.antenna_repair_ratio_margin`. See [Antenna repair's ratio margin](#antenna-repairs-ratio-margin-antenna_repair_ratio_margin-issue-11366). |
 | `route_pin_access` | object \| omitted | Additive field (issue #10349). Opt-in OpenROAD `detailed_route` pin-access arguments, passed to the initial pass and every antenna-repair reroute: `via_access_layer`, `via_in_pin_bottom_layer`, `via_in_pin_top_layer` (routing-layer names), `min_access_points` (integer `1..2147483647`) and `no_pin_access` (boolean). Unknown keys, a malformed value, a layer outside the routing stack or a one-sided via-in-pin range are request errors naming the field. Omitted, the Tcl is unchanged. These controls steer the router only; packaged-deck clearance still depends on the exported geometry. See [Detailed-route pin-access controls](#detailed-route-pin-access-controls-route_pin_access-issue-10349). |
+| `route_detailed_iterations` | integer \| omitted | Additive field (issue #11677). `0..64`; omitted emits no flag (the engine's own default, every pass). Passed as `detailed_route -droute_end_iter <n>` on every `detailed_route` call: the initial pass, each antenna-repair reroute and the `--eco` route. The last repair iteration the router runs -- iteration 0 is the initial route -- so `4` is the initial pass plus four optimization iterations and `0` is the initial pass alone. A bounded run that still has violations is `status: "ok"` with `route_drc_violation_count` nonzero and `congestion.detailed_route.converged: false`. A non-integer (a boolean included) or a value outside `0..64` is a request error naming the field. Echoed in `applied`. See [Bounding detailed-route iterations](#bounding-detailed-route-iterations-route_detailed_iterations-route_disable_via_gen-issue-11677). |
+| `route_disable_via_gen` | boolean \| omitted | Additive field (issue #11677). Default `false` (no flag). `true` adds `detailed_route -disable_via_gen` to the same calls, turning off on-the-fly via generation. A non-boolean is a request error naming the field. Echoed in `applied`. |
 | `library` | object \| omitted | Additive field (issue #4086): per-library inputs for a standard-cell library with no built-in table, or an override of a built-in entry. Unknown keys are rejected. All keys optional: `cts_buffer` (non-empty string, the `clock_tree_synthesis` buffer cell); `power_pins` (list of `{"net_role": "power"\|"ground", "pattern": str, "primary": bool}`, exactly one primary per role, emitted as the `add_global_connection` lines a table entry would produce); `wire_rc` (`{"resistance_ohm_per_um": >0, "capacitance_pf_per_um": >0}`, emitted as `set_wire_rc -signal`/`-clock -resistance … -capacitance …` in place of `set_wire_rc -layer <io.layer_v>` in the `place`, `cts` and post-route STA scripts; values are passed to OpenROAD verbatim. Capacitance is always pF/um: the scripts emit `set_cmd_units -time ns -capacitance pF` before `set_wire_rc`, independent of the Liberty `capacitive_load_unit`, so convert from fF first, e.g. ASAP7's 0.16579 fF/um is `0.00016579`. The resistance unit is not pinned: OpenROAD reads it in the first Liberty file's resistance unit (ASAP7 `report_units` prints `resistance 1kohm`), so convert if that is not what you supply). For `asap7sc7p5t_rvt` and `asap7sc7p5t_28_R`, omitted keys inherit the seven [ASAP7 RVT defaults and pinned sources](#pdk--lef--liberty-resolution) above. A powered route can omit the entire `library` object. Routing and power inputs (issue #4127): `route_layers` (`{"low": str, "high": str}`, emitted as `set_routing_layers`'s `low-high` range at `route`; it also **caps the signal routing layers** (issue #4802), e.g. `{"low": "Metal2", "high": "Metal4"}` for `gf180mcu_fd_sc_mcu7t5v0` to reserve the top metal for power/clock, and a cap that excludes `io.layer_h`/`io.layer_v` is rejected at request time naming the cap and the layer; the resolved range is echoed in `applied.signal_layers`. A cap that starts two or more layers above the cells' pin layer is warned about before any stage runs -- see "Standard-cell pin access below the signal range" (#10010); it is not rejected); `antenna_diode` (`{"cell": str, "pin": str}`, the `repair_antennas` diode, or JSON `null` (issue #4274) to state the library has no antenna diode and no antenna rules, e.g. ASAP7: the `route` stage then emits no `repair_antennas` call and no reroute pass, exactly like `max_antenna_repair_iterations: 0`, while the initial `detailed_route`, `check_antennas` and routing-completeness still run, and the response `warnings` states that antenna repair did not run; distinct from omitting the key, i.e. "unverified", which is still rejected at `route` for a library with no built-in entry); `tapcell` (`{"master": str, "endcap": str\|null, "distance_um": >0}` for the `request.power` `tapcell` call, or JSON `null` to state the library has no tap/endcap cells, which is distinct from omitting it, i.e. "unverified"; issue #10203 adds one optional key, `row_cut_halo` (`{"x_um": >=0, "y_um": >=0}`, either axis omittable, in µm) — the distance `tapcell` keeps between a hard macro's outline and the rows it cuts, passed as `-halo_width_x`/`-halo_width_y`; an explicit object replaces the per-library default whole, `endcap: null` still disables end caps and `null` still declares the library tapless. Validation rejects a non-object, an unknown key, an empty object, or a value that is not a finite nonnegative number. See "Row cut around a hard macro" below); `filler` (non-empty list of filler master names for `filler_placement` and the power audit). Together with `cts_buffer`, `power_pins` and `wire_rc` these let a library with no built-in table reach `route` with a `power` block. A supplied key overrides a built-in entry. A request missing several per-library inputs is rejected up front with **one** error listing all of them, each naming the `library` field that supplies it (`[supply request.library.<key>]`). For a library with no built-in CTS/power table, a tech-LEF `io.layer_v` without `RESISTANCE RPERSQ` is also reported (it otherwise fails at `place` with OpenROAD `RSZ-0089`). |
 | `library.dont_use` | non-empty array of strings | Additional case-sensitive Liberty cell patterns to exclude in OpenROAD. See “Library cell exclusions” below. |
 | `post_route_spef` | boolean \| omitted | Default `false`. Opts in to the real-parasitics A/B pass described in "Post-route SPEF STA" above — populates the response's `spef_sta` field. Off by default (real added wall-clock cost); has no effect unless `target_stage` reaches `"route"` (issue #948). With `request.macros`, that pass abstracts every macro whose pins resolve in its own extraction (issue #9312), and it abstracts the platform's standard cells (issue #9324) — see "Hard macros are abstracted" above; on a FinFET deck (`asap7`) `klt extract` refuses both abstractions and the pass extracts flat (issue #10309). Changing this field preserves the [`--resume` stage hashes](#skipping-the-post_route_spef-pass-on-resume-issue-11401) (issue #11401). |
@@ -5527,7 +5537,7 @@ and the request file (exit 1, nothing written), instead of being dropped in
 silence — a misspelt `post_route_spef` can no longer pass for a deliberate
 default. Recognised keys: `schema`, `engine`, `netlist`, `hdl_toplevel`, `pdk`,
 `floorplan`, `io`, `macros`, `power`, `constraints`, `seed`, `target_stage`,
-`route_critical_nets_percentage`, `placement_density`, `route_congestion_iterations`, `route_allow_congestion`, `fail_on_skipped_lef_rule`, `route_layer_adjustments`, `route_clock_layers`, `route_pin_access`, `max_antenna_repair_iterations`, `antenna_repair_ratio_margin`, `library`,
+`route_critical_nets_percentage`, `placement_density`, `route_congestion_iterations`, `route_allow_congestion`, `fail_on_skipped_lef_rule`, `route_layer_adjustments`, `route_clock_layers`, `route_pin_access`, `route_detailed_iterations`, `route_disable_via_gen`, `max_antenna_repair_iterations`, `antenna_repair_ratio_margin`, `library`,
 `post_route_spef`, `post_route_sdf`, `post_route_sdf_time_unit`, `portable_paths`, `output_dbu_um`, `backend`, `batch`, `outputs`,
 `instance_groups`, `macro_views`, `utilization_search`; the `_comment` annotation is also accepted (its contents are never read). The same
 check applies to `--check` and `pdk.rebuild_corners`. Nested objects (`pdk`,
@@ -5847,6 +5857,104 @@ ORFS flow given `-via_access_layer bogus` printed `[WARNING DRT-0609] via
 access layer bogus not found.` and routed on. The ASAP7 residual counts are
 the reporter's.
 
+### Bounding detailed-route iterations (`route_detailed_iterations`, `route_disable_via_gen`, issue #11677)
+
+`detailed_route` ends when its violation count reaches 0 or its repair
+iterations run out, and the engine's own table holds 64 of them after the
+initial pass. On a design whose route plateaus, every `detailed_route` call
+ran all 64, and each antenna-repair reroute ran them again: a gf180mcuC block
+of about 1.2k cells spent more than two hours in one call and still ended
+with about 29 Metal1 `Short` violations. Two optional top-level fields bound
+the call instead, so a non-converging route returns a report of what remains:
+
+```json
+{
+  "route_detailed_iterations": 4,
+  "route_disable_via_gen": false
+}
+```
+
+| Key | Type | `detailed_route` argument | What it does |
+|---|---|---|---|
+| `route_detailed_iterations` | integer `0..64` \| omitted | `-droute_end_iter` | The last repair iteration the router runs. Iteration 0 is the initial route and iterations 1..64 its optimization passes, so `4` is the initial pass plus four optimization iterations and `0` is the initial pass alone. A pass still ends early when its violations reach 0; the bound only shortens a route that would otherwise run on. Omitted emits no flag, which is the engine's own default: every pass. |
+| `route_disable_via_gen` | boolean \| omitted | `-disable_via_gen` | Bare switch. `true` turns off on-the-fly via generation for the call, so the router uses only the tech LEF's via definitions; `false` or omitted adds nothing. |
+
+Every `detailed_route` call the flow emits gets the same arguments, after
+the seed and after any [pin-access flag](#detailed-route-pin-access-controls-route_pin_access-issue-10349):
+the initial pass, each `max_antenna_repair_iterations` reroute, and the
+`--eco` repair's route.
+
+```tcl
+detailed_route -output_drc <output_dir>/<top>_route_pass_0_drc.rpt -output_maze <output_dir>/<top>_route_pass_0_maze.log -or_seed <seed> -droute_end_iter 4 -disable_via_gen
+```
+
+With both fields omitted the Tcl is byte-identical to the one the command
+emitted before they existed. The response's `applied` block echoes both
+(`null` and `false` when omitted).
+
+**Errors, before OpenROAD runs.** Each is a `PlaceAndRouteError` naming the
+field. For `--backend batch` the submitter raises it before any upload, and
+the two fields reach each worker's request document verbatim.
+
+- `route_detailed_iterations` is not an integer (a boolean, a float such as
+  `1.5`, a string) or is outside `0..64`. The engine's wrapper accepts `0`
+  and rejects a negative or non-integer with `[ERROR STA-0574]`, but it
+  clamps anything above 64 to 64 with `[WARNING DRT-0518]` rather than
+  failing; the request range stops at 64 so a value is never silently clamped.
+- `route_disable_via_gen` is not a boolean.
+
+**What a bounded run reports.** The bound changes how long the router runs,
+not what the report means. A route that still has violations at its last
+iteration is `status: "ok"` with a nonzero `route_drc_violation_count` and
+`congestion.detailed_route.converged: false` -- `drc_violations_per_iteration`
+is the first `detailed_route` pass's series and `iteration_count` its length
+-- exactly as an unbounded route that plateaued reports itself. It is not an
+engine error. A run that would converge inside the bound converges as before.
+
+Measured 2026-12-28 (OpenROAD `26Q3-1510-g6cb3f2b704`, sky130A, the 12-stage
+feedback fixture in a 100 µm square, `max_antenna_repair_iterations: 0`;
+wall clock for the floorplan-to-route run on this host):
+
+| Request | `drc_violations_per_iteration` | `converged` | Whole run |
+|---|---|---|---|
+| both omitted | `[3, 0]` | `true` | 27 s |
+| `route_detailed_iterations: 0` | `[3]` | `false`, `route_drc_violation_count: 3` | 14 s |
+| `route_detailed_iterations: 2`, `route_disable_via_gen: true` | `[3, 0]` | `true` | 15 s |
+
+The transcript of the bounded run holds one `DRT-0199` violation count and
+no `DRT-0518`, `STA-0574` or `STA-0564`. The gf180mcuC block was not
+reproduced here: whether a bound, a seed or a pin-access change yields a
+clean route on that 7-track library remains open.
+
+**Relation to the other bounds.** Three fields bound different things and
+compose:
+
+- `route_detailed_iterations` bounds the work inside one `detailed_route`
+  call. It is the only one that shortens the router's own optimization.
+- `max_antenna_repair_iterations` bounds how many
+  `repair_antennas`/`detailed_route` pairs follow the initial route (default
+  `1`; `0` none). Each reroute is a full `detailed_route` call under the same
+  `route_detailed_iterations`, so a stage runs at most
+  `(1 + max_antenna_repair_iterations) × (route_detailed_iterations + 1)`
+  router iterations -- `65` per call when the bound is omitted.
+- `stage_timeout_s` bounds the wall clock of a whole stage invocation. It is
+  a backstop for a run that is still too long, not a way to learn what
+  remains: an expired stage is a CLI error with partial logs, not a report,
+  and it says nothing about the violations left behind.
+
+**Engine semantics, read at the pinned commit.** `src/drt/src/TritonRoute.tcl`
+(`6cb3f2b704`) checks `-droute_end_iter` with `sta::check_positive_integer`
+(`string is integer` and `>= 0`), clamps a larger value to 64 with `DRT 518`,
+and passes `-1` when the flag is absent, which leaves the engine's own
+`END_ITERATION = 80` (`src/drt/src/drt-global.h`). `FlexDR::main`
+(`src/drt/src/dr/FlexDR.cpp`) walks the 65-entry `strategy()` table under
+`if (iter_ > END_ITERATION) break`: entry 0 is the initial route and entries
+1..64 the optimization passes, so the default reaches the table's end and
+`-droute_end_iter 64` is the same work. `-disable_via_gen` is parsed as a
+flag with no value (`detailed_route -disable_via_gen true` is `STA-0564`).
+Neither option detects a plateau: the engine has no "stop when the violation
+count stalls" argument.
+
 ### `io.layer_h`/`io.layer_v` and downstream `klt extract`/`klt lvs` (#1385)
 
 `io.layer_h`/`io.layer_v` are otherwise passed straight through to OpenROAD's
@@ -5897,6 +6005,8 @@ be within the target `--deck`'s own label-layer coverage (cross-check with
     "placement_density": 0.6,
     "route_congestion_iterations": null,
     "route_allow_congestion": false,
+    "route_detailed_iterations": null,
+    "route_disable_via_gen": false,
     "antenna_repair_ratio_margin": 0,
     "signal_layers": "met1-met5"
   },
@@ -6157,7 +6267,7 @@ uncapped.
 | `seed` | integer | Echo of the request. |
 | `netlist` | `{path, scope}` | Additive field (issue #3751). The gate-level netlist the run placed — the file `request.netlist` names — as the `{path, scope}` envelope (`docs/json-contract.md`): `{"path": "<repo-relative POSIX path>", "scope": "repo"}`, or `{"path": null, "scope": "external"}` when it lies outside the repo (an absolute path is never emitted). `provenance.input.content_hash` is the `sha256:` digest of the **raw bytes of this file**, with no transform, concatenation or temp copy, so `sha256sum <path>` reproduces it offline. In a `--backend batch` report each `corner_runs[]` entry carries the field as the runner emitted it (that unit's own netlist). |
 | `interconnect_corner` | string | Additive field (issue #1100). The tech-LEF parasitic-extraction corner actually resolved (`"min"`/`"nom"`/`"max"`) — echo of `request.pdk.interconnect_corner`, or `"nom"` when omitted. Distinct from the liberty (device) corner, which `provenance.deck.name` encodes; the two can differ in the same response (e.g. `interconnect_corner: "max"` alongside a `deck.name` ending in `__ss_125C_3v00`). |
-| `applied` | object | Additive field (issue #4716). The resolved global-placement / global-route knobs actually applied, defaults included: `placement_density` (number), `route_congestion_iterations` (integer or `null` when no flag was emitted), `route_allow_congestion` (boolean), `antenna_repair_ratio_margin` (integer, additive issue #11366: the request's margin, `0` when omitted), `signal_layers` (string `"<low>-<high>"`, additive, issue #4802: the range passed to `set_routing_layers -signal`, i.e. `library.route_layers` if supplied, else the built-in per-library range; `null` only for a library with neither). When specified, `route_clock_layers` and nonempty `route_layer_adjustments` echo the validated settings. |
+| `applied` | object | Additive field (issue #4716). The resolved global-placement / global-route knobs actually applied, defaults included: `placement_density` (number), `route_congestion_iterations` (integer or `null` when no flag was emitted), `route_allow_congestion` (boolean), `route_detailed_iterations` (integer or `null` when no flag was emitted) and `route_disable_via_gen` (boolean), both additive issue #11677: the request's detailed-route bound, `null`/`false` when omitted, `antenna_repair_ratio_margin` (integer, additive issue #11366: the request's margin, `0` when omitted), `signal_layers` (string `"<low>-<high>"`, additive, issue #4802: the range passed to `set_routing_layers -signal`, i.e. `library.route_layers` if supplied, else the built-in per-library range; `null` only for a library with neither). When specified, `route_clock_layers` and nonempty `route_layer_adjustments` echo the validated settings. |
 | `timing_repair` | object | Additive field (issue #8464); no `schema_version` bump. `{"setup_margin_ns": number\|null, "hold_margin_ns": number\|null, "parasitic_basis": "placement"\|null}` — the `constraints.setup_margin_ns`/`hold_margin_ns` actually passed to `repair_timing` (`null` when omitted), next to the parasitic basis that repair decision was made against. `parasitic_basis` is `"placement"` whenever `repair_timing` ran — a constrained run whose `stage_reached` is `place` or later, where every repair pass runs right after `estimate_parasitics -placement` — and `null` when no repair ran (`target_stage: "floorplan"`, or an unconstrained run). It names the basis, never a different one: no repair runs at `route` or against the `post_route_spef` SPEF, so `corners[]` and `spef_sta` slacks can read worse than this basis by the estimate's own optimism. Each rebuilt corner carries its own block. See [Timing-repair margins](#timing-repair-margins). |
 | `die_area_um2` / `core_area_um2` / `utilization_pct` | number | From `initialize_floorplan`/`report_design_area_metrics`, at `stage_reached`. |
 | `wirelength_um` | number \| null | HPWL at `stage_reached`; `null` before placement. |
