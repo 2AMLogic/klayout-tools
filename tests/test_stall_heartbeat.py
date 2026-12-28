@@ -12,16 +12,19 @@ from __future__ import annotations
 
 import ctypes
 import io
+import json
 import os
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 
 import pytest
 
+from klayout_tools import _stall_heartbeat as stall_heartbeat
 from klayout_tools import lvs_timeout
-from klayout_tools._stall_heartbeat import ACK_TIMEOUT_S
+from klayout_tools._stall_heartbeat import ACK_TIMEOUT_S, Stall
 from klayout_tools.extract_progress import (
     StageTimer,
     active_timer,
@@ -36,6 +39,8 @@ posix_only = pytest.mark.skipif(sys.platform == "win32", reason="needs fork")
 _HOLD_S = 2
 _INTERVAL_S = 0.2
 _STALL_S = 1.0  # `_stall_heartbeat.MIN_STALL_S`: longer than 3 intervals here
+#: A pid no process has: above the default pid maximum.
+_NO_SUCH_PID = 2**22 + 7
 
 
 def _hold_gil(seconds: int) -> None:
@@ -198,3 +203,73 @@ def test_the_child_stops_once_its_parent_is_gone():
         time.sleep(0.05)
     os.kill(pid, 9)
     pytest.fail("the heartbeat child outlived its parent")
+
+
+@posix_only
+def test_the_child_loop_reads_its_pipe_and_beats_in_place(monkeypatch):
+    """The loop the forked child runs, driven on the pipes a fork gives it:
+    a stage opened for it is acknowledged, a count reaches its line, a beat
+    comes once nothing reports, and the parent's end closing ends it."""
+    monkeypatch.setattr(stall_heartbeat, "MIN_STALL_S", 0.05)
+    stream = io.StringIO()
+    timer = StageTimer(progress="heartbeat", heartbeat_s=0.02, stream=stream)
+    from_parent, to_child = os.pipe()
+    from_child, to_parent = os.pipe()
+    child = threading.Thread(
+        target=stall_heartbeat._run,
+        args=(timer, from_parent, to_parent, 0.02),
+        daemon=True,
+    )
+    child.start()
+
+    def send(message: dict) -> None:
+        os.write(to_child, json.dumps(message).encode() + b"\n")
+
+    send({"seq": 7, "current": ["compare", time.monotonic(), None], "ack": True})
+    assert os.read(from_child, 16) == b"7\n"
+    send({"seq": 8, "count": [3, 9, "instances"]})
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and not stream.getvalue():
+        time.sleep(0.01)
+    os.close(to_child)
+    child.join(10)
+
+    assert not child.is_alive()
+    lines = stream.getvalue().splitlines()
+    assert lines
+    assert all(
+        line.startswith("klt extract: compare still running (")
+        and line.endswith(" -- 3/9 instances")
+        for line in lines
+    )
+
+
+@posix_only
+def test_an_acknowledgement_nobody_writes_is_not_waited_for():
+    parent_read, child_write = os.pipe()
+    stall = Stall(_NO_SUCH_PID, parent_read, child_write)
+    os.close(child_write)  # the child's end is gone: nothing will answer
+
+    assert stall.acknowledged(1) is False
+    stall.stop()  # nothing to kill or reap under that pid: no error
+    stall.stop()  # a second close finds nothing left and raises nothing
+
+
+@posix_only
+def test_a_child_reaped_by_someone_else_is_closed_cleanly():
+    """`close` kills and reaps its child; one a host's SIGCHLD handler has
+    already reaped is no error, and the thread goes with it."""
+    timer = StageTimer(progress="heartbeat", heartbeat_s=_INTERVAL_S)
+    timer.start()
+    stall = timer._stall
+    pid = stall._pid
+    os.kill(pid, 9)
+    os.waitpid(pid, 0)  # reaped by someone else first
+
+    timer.close()
+
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+    assert not any(
+        thread.name == "klt-extract-heartbeat" for thread in threading.enumerate()
+    )

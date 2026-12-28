@@ -122,7 +122,7 @@ class _Beat:
                 self._handle(json.loads(line), writer)
 
     def _handle(self, message: dict[str, Any], writer: int) -> None:
-        if message["ack"]:
+        if message.get("ack"):
             os.write(writer, f"{message['seq']}\n".encode())
         if "current" in message:
             self._current = _tuple(message["current"])
@@ -135,7 +135,7 @@ class _Beat:
                     self._current[1],
                     _count(message["count"]),
                 )
-        elif message["reported"]:
+        elif message.get("reported"):
             self._reported = time.monotonic()
             self._starved = False
 

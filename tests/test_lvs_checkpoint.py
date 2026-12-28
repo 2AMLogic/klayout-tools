@@ -183,3 +183,99 @@ def test_resume_needs_the_inline_extraction_shape(pads):
         LvsError, match="options.resume_extract applies to inline extraction"
     ):
         run_lvs(json.dumps(request))
+
+
+def test_a_missing_or_unreadable_checkpoint_is_found_as_none(tmp_path):
+    from klayout_tools.lvs_checkpoint import KIND, find_checkpoint
+
+    # No artifacts directory at all.
+    assert find_checkpoint(str(tmp_path), top="top", layout_sha256="a" * 64) is None
+    (tmp_path / ".klt" / "lvs").mkdir(parents=True)
+    assert find_checkpoint(str(tmp_path), top="top", layout_sha256="a" * 64) is None
+    # A sidecar of another kind, or not JSON, is passed over.
+    (tmp_path / ".klt" / "lvs" / "top.spice.checkpoint.json").write_text("{")
+    assert find_checkpoint(str(tmp_path), top="top", layout_sha256="a" * 64) is None
+    (tmp_path / ".klt" / "lvs" / "top.spice.checkpoint.json").write_text(
+        json.dumps({"kind": "something.else", "layout": {"sha256": "a" * 64}})
+    )
+    assert find_checkpoint(str(tmp_path), top="top", layout_sha256="a" * 64) is None
+    # The right kind and digest, but the netlist beside it is gone.
+    (tmp_path / ".klt" / "lvs" / "top.spice.checkpoint.json").write_text(
+        json.dumps({"kind": KIND, "layout": {"sha256": "a" * 64}})
+    )
+    assert find_checkpoint(str(tmp_path), top=None, layout_sha256="a" * 64) is None
+    (tmp_path / ".klt" / "lvs" / "top.spice").write_text(".end\n")
+    found = find_checkpoint(str(tmp_path), top=None, layout_sha256="a" * 64)
+    assert found is not None and found.path.endswith("top.spice")
+    # With a top named, only that top's netlist is looked at.
+    (tmp_path / ".klt" / "lvs" / "other.spice").write_text(".end\n")
+    (tmp_path / ".klt" / "lvs" / "other.spice.checkpoint.json").write_text(
+        json.dumps({"kind": KIND, "layout": {"sha256": "b" * 64}})
+    )
+    assert find_checkpoint(str(tmp_path), top="top", layout_sha256="b" * 64) is None
+
+
+def test_a_checkpoint_is_refused_for_any_changed_input():
+    from klayout_tools.lvs_checkpoint import refusal
+
+    record = {
+        "deck": {"name": "sky130", "content_hash": "sha256:1"},
+        "extraction": {"top": "top"},
+        "klayout_version": "0.30.14",
+    }
+    same = dict(
+        deck="sky130",
+        deck_hash="sha256:1",
+        extraction={"top": "top"},
+        klayout_version="0.30.14",
+    )
+
+    assert refusal(record, **same) is None
+    assert "extracted with deck 'sky130', not 'gf180mcu'" in refusal(
+        record, **{**same, "deck": "gf180mcu"}
+    )
+    assert "deck has changed" in refusal(record, **{**same, "deck_hash": "sha256:2"})
+    assert "extraction inputs differ" in refusal(
+        record, **{**same, "extraction": {"top": "TOP"}}
+    )
+    assert "KLayout is 0.30.15 now" in refusal(
+        record, **{**same, "klayout_version": "0.30.15"}
+    )
+    # A deck with no resolvable hash is not held against the record.
+    assert refusal(record, **{**same, "deck_hash": None}) is None
+
+
+def test_an_unreadable_retained_netlist_is_an_error_not_a_verdict(tmp_path):
+    from klayout_tools.lvs_checkpoint import read_checkpoint_netlist
+
+    netlist, error = read_checkpoint_netlist(
+        str(tmp_path / "gone.spice"), "sky130", None
+    )
+    assert netlist is None and "could not read" in error
+    broken = tmp_path / "broken.spice"
+    broken.write_text(".subckt top a b\nR1 a\n.ends\n")
+    netlist, error = read_checkpoint_netlist(str(broken), "sky130", None)
+    assert netlist is None and error is not None
+
+
+def test_a_checkpoint_that_cannot_be_written_is_a_clean_error(tmp_path):
+    from klayout_tools.lvs_checkpoint import write_checkpoint
+
+    with pytest.raises(LvsError, match="could not write the extraction checkpoint"):
+        write_checkpoint(
+            str(tmp_path / "top.spice"),
+            top="top",
+            layout_path="x.gds",
+            layout_sha256="a" * 64,
+            deck="sky130",
+            deck_hash=None,
+            extraction={},
+            state={"abstracted_cells": [object()]},
+        )
+
+
+def test_resume_is_refused_for_another_engine(pads):
+    request = json.loads(_request(resume_extract=True))
+    request["engine"] = "netgen"
+    with pytest.raises(LvsError, match="only supported for engine 'klayout'"):
+        run_lvs(json.dumps(request))
