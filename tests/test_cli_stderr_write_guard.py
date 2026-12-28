@@ -50,6 +50,10 @@ _GUARDED = {
     ("cli/parser.py", "_no_subcommand_handler._handler"): (
         "DocArgumentParser._print_message prints inside ignore_closed_stderr"
     ),
+    ("cli/power_cmd.py", "run"): (
+        "hands it to run_power as the progress stream; SolveProgress._emit asks "
+        "accepts_line, then writes it with print_best_effort"
+    ),
     ("cli/pex_cmd.py", "_fail"): (
         "finish_progress_line drops EPIPE; emit_error, next, silences the stream"
     ),

@@ -18,7 +18,6 @@ from typing import TYPE_CHECKING, Any
 from ._jsonnum import is_finite_number
 from ._provenance import content_hash
 from ._report_verify import get_path, hash_check
-from .equiv_aux import _equiv_aux_provenance, _equiv_input_hash
 from .equiv_errors import EquivError
 from .equiv_opaque import stage1_failure_report
 from .equiv_yosys import (
@@ -89,17 +88,13 @@ def elaborate_pair(
 def prepare_mapped_inputs(
     report_ctx: _SequentialReportContext,
     output_dir: str,
+    started: float,
 ) -> tuple[_SequentialReportContext, float, dict[str, Any] | None]:
     """Capture provenance and elaborate once, using stage 1's budget."""
     encoding = report_ctx.fsm_encoding
     if encoding is None:
         return report_ctx, 0.0, None
-    gold, gate = report_ctx.gold, report_ctx.gate
-    started = time.monotonic()
-    hashes = {
-        "content_hash": _equiv_input_hash(gold, gate),
-        **_equiv_aux_provenance(gold, gate, encoding.digest),
-    }
+    gold, gate = report_ctx.inputs.gold, report_ctx.inputs.gate
     remaining = report_ctx.timeout_s - (time.monotonic() - started)
     result, digest = None, None
     if remaining > 0:
@@ -113,7 +108,12 @@ def prepare_mapped_inputs(
             report_ctx.run_yosys,
         )
     elapsed = time.monotonic() - started
-    report_ctx = replace(report_ctx, input_hashes={**hashes, ELABORATION_HASH: digest})
+    # Later stages only read the private RTLIL. An edit after elaboration
+    # cannot affect them or change the pins for the original source files.
+    hashes = {**report_ctx.inputs.verified_hashes(), ELABORATION_HASH: digest}
+    report_ctx = replace(
+        report_ctx, inputs=replace(report_ctx.inputs, hashes=hashes, file_states={})
+    )
     if result is None or result.timed_out or elapsed >= report_ctx.timeout_s:
         report_ctx = replace(
             report_ctx,

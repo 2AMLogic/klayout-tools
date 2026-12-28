@@ -18,6 +18,7 @@ _SPEC_KEYS = (
     "pads",
     "current_model",
     "max_decomposition_cells",
+    "max_ir_iterations",
 )
 _POWER_NET_KEYS = ("name", "match")
 _STACKUP_KEYS = (
@@ -441,6 +442,18 @@ def _validate_max_decomposition_cells(
             f"spec '{spec_path}': 'max_decomposition_cells' must be a positive "
             f"integer, got {raw!r}"
         )
+    return raw
+
+
+def _validate_max_ir_iterations(raw: Any, label: str) -> int | None:
+    """Validate an IR-solve iteration cap (issue #11561): ``raw`` is the
+    spec's ``max_ir_iterations`` or ``--max-ir-iterations``'s value and
+    ``label`` names it in the error. ``None`` (nothing given) means the
+    solver's own default; anything given must be a positive integer."""
+    if raw is None:
+        return None
+    if not is_int(raw) or raw < 1:
+        raise PowerError(f"{label} must be a positive integer, got {raw!r}")
     return raw
 
 

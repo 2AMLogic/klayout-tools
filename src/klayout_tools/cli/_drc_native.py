@@ -12,7 +12,7 @@ from typing import Any
 
 from .. import pdk
 from .._drc_gf180_3lm import configure_prelude
-from ..drc import DrcError
+from ..drc import KLAYOUT_ENGINE_DEFAULT_TIMEOUT_S, DrcError
 from ..pdk_native_drc import (
     OPT_IN_OFF_VALUES,
     OPT_IN_SIBLING_DECKS,
@@ -110,6 +110,19 @@ def request_deck_file(
         reqdoc.get_str(request, "deck_file", verb="drc", error_cls=DrcError)
     )
     return token if token is not None else resolve("deck_file")
+
+
+def deck_timeout_s(args: argparse.Namespace) -> float:
+    """The ``klayout`` subprocess budget a local run launches with:
+    ``--timeout-s`` / request ``timeout_s`` when stated, else
+    :data:`~klayout_tools.drc.KLAYOUT_ENGINE_DEFAULT_TIMEOUT_S`.
+
+    The parser default is ``None``, never that default, so a stated ``300``
+    and an unstated budget are distinguishable: ``--backend batch`` derives
+    the latter from ``--batch-timeout-s`` (:mod:`klayout_tools.drc_batch`)
+    instead of forwarding the local default (issue #11420)."""
+    timeout_s = args.timeout_s
+    return KLAYOUT_ENGINE_DEFAULT_TIMEOUT_S if timeout_s is None else timeout_s
 
 
 def resolve_native_deck(

@@ -17,6 +17,7 @@ subcommand.)
 """
 
 import argparse
+import sys
 
 from ..power import PowerError, run_power
 from .output import emit_error, emit_success
@@ -30,6 +31,10 @@ def run(args: argparse.Namespace) -> int:
             top=args.top,
             deck=args.deck,
             resistance_corner=args.resistance_corner,
+            max_iterations=args.max_ir_iterations,
+            # A long solve's progress goes to stderr, never stdout (issue
+            # #11561); a sub-second solve prints nothing either way.
+            progress=None if args.progress is False else sys.stderr,
         )
     except PowerError as exc:
         return emit_error("power", str(exc), args.format)
