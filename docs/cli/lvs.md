@@ -3900,6 +3900,58 @@ produces a `device.deck_missing` warning naming the cards and the deck (see
 the three deck tables above only; give `layout.deck`/`reference.deck`
 whenever a pre-extracted netlist may contain a custom device class.
 
+### `cap_cmomi` reference dimensions are marker extents (issue #11789)
+
+`W`/`L` on a `cap_cmomi` reference card are compared against the layout's
+`w_um`/`l_um`, which are the **recognition marker's extents, not the PCell's
+`w`/`l`**. A reference carrying the parameters the cell was generated from
+(for example the simulation netlist's own `W=30U L=30U`) does not match. The
+LVS reference has to state the extents `klt extract` reports (`W=30.01U
+L=31.2U` for that cell with `feed=double`).
+
+The PCell rounds `w`/`l` down to whole tiles and draws the marker around the
+tiles and the feed pads, with `nx = max(1, floor(l/0.84))` and
+`ny = max(2, floor(w/0.89))`:
+
+| `feed`   | `l_um`            | `w_um`            |
+|----------|-------------------|-------------------|
+| `double` | `nx*0.84 + 1.8`   | `ny*0.89 + 0.64`  |
+| `same`   | `nx*0.84 + 1.25`  | `ny*0.89 + 0.42`  |
+| `none`   | `nx*0.84 + 0.1`   | `ny*0.89`         |
+
+Because a simulator floors `W`/`L` to tiles again, the marker extents are not
+a substitute for the cell parameters in simulation — see
+[`docs/cli/extract.md`](extract.md#cap_cmomi-w_uml_um-are-marker-extents-not-the-pcells-wl).
+
+`klt lvs` does not compare by cell parameters. On the `"klayout"` engine, a
+`device.property` entry for `w_um`/`l_um` says that the layout value is a
+marker extent, both in its `description` and in `details.marker_extent`:
+
+```json
+{
+  "feed": "double",
+  "pcell_parameter": "l",
+  "tile_um": 0.84,
+  "overhang_um": 1.8,
+  "layout_tiles": 35,
+  "reference_as_pcell_tiles": 35
+}
+```
+
+`layout_tiles` is `nx` (`ny` on a `w_um` entry), and the layout value is
+`layout_tiles * tile_um + overhang_um`. `reference_as_pcell_tiles` is what the
+reference's value would draw **if it is a PCell `w`/`l`**: equal to
+`layout_tiles` means the reference names this very cell and only needs the
+marker extents, different means it names another size. It is omitted when the
+reference does not state the dimension. The verdict and `property` values are
+the same with or without this explanation.
+
+Nothing is said about PCell parameters when the layout's `feed` was not
+measured (a hand-drawn marker), or when either extent is not one the PCell
+draws for that variant (hand-drawn, or rotated by 90°/270°). An entry the
+comparer could not turn into `device.property` (`device.unmatched` alone)
+carries no explanation either.
+
 ### Migrating a plain-element sg13cmos5l reference from 0.6 (issue #4424)
 
 For a GDS layout and a caller-generated SPICE reference, set

@@ -2761,6 +2761,36 @@ MOS or bipolar device already does not. No new JSON schema field or
 `schema_version` bump was needed for this — see "JSON response" below and
 `docs/json-contract.md`'s own capacitor-devices note.
 
+#### `cap_cmomi` `w_um`/`l_um` are marker extents, not the PCell's `w`/`l`
+
+(Issue #11789.) `w_um`/`l_um`, and the written card's `W=`/`L=`, are the
+recognition marker's bounding box, matching what the PDK's own LVS runset
+extracts. The `cap_cmomi` PCell does **not** draw a marker of its `w` × `l`:
+it rounds them down to whole unit tiles of 0.84 µm (X, `l`) by 0.89 µm
+(Y, `w`), then draws the marker around the tiles *and* the feed pads:
+
+- `nx = max(1, floor(l/0.84))`, `ny = max(2, floor(w/0.89))` (both floors
+  carry a `1e-6` epsilon, so an exact multiple of the pitch keeps its tile)
+
+| `feed`   | `l_um` (X)        | `w_um` (Y)        |
+|----------|-------------------|-------------------|
+| `double` | `nx*0.84 + 1.8`   | `ny*0.89 + 0.64`  |
+| `same`   | `nx*0.84 + 1.25`  | `ny*0.89 + 0.42`  |
+| `none`   | `nx*0.84 + 0.1`   | `ny*0.89`         |
+
+A `w=30u l=30u feed=double` cell therefore has `nx=35`, `ny=33` and extracts
+as `w_um=30.01`, `l_um=31.2`. The requested `w`/`l` cannot be recovered from
+the layout, only `nx`/`ny`: every value within one tile draws the same cell.
+
+This applies to `cap_cmomi` on both `sg13g2` and `sg13cmos5l` (their PCells
+draw the same geometry, IHP-Open-PDK `f7bca326`). `cap_cmomf` is not
+affected: its PCell draws the marker as exactly `l` × `w` (snapped to grid).
+The table holds for the cell as drawn, or mirrored, or rotated by 180°; a
+90°/270° instance reports the two extents swapped (and its `double` feed
+reads as unmeasured). See
+[`docs/cli/lvs.md`](lvs.md#cap_cmomi-reference-dimensions-are-marker-extents-issue-11789)
+for what this means for a reference netlist.
+
 **Finger-stack metal range: `mmin`/`mmax` (issue #2435).** Alongside
 `w_um`/`l_um`, `devices[].params` carries `mmin`/`mmax` — the **inclusive,
 1-based metal-index range** the device's fingers are drawn on (`1` =
@@ -2912,13 +2942,24 @@ applies unchanged to a value that is still not measured:
   nothing at all today.
 
 **What this means for a consumer.** A `--pdk`-bound extraction's MoM-cap
-card is value-accurate for `W`/`L` and for the drawn finger stack's
-`MMIN`/`MMAX`, and relies on the PDK subcircuit's own defaults for
-`subblock`/`mm_ok` (and for `feed` when the port layout matches no PCell
-variant). Diffing an extracted card against a design's own
-instantiation will therefore *not* show a mismatch when the design chose a
-non-default `subblock`: the extracted card is simply silent on that. If your design overrides it, rewrite the card (or supply your own
-wrapper `.subckt`) before simulating. Note this also means an extracted card
+card states the drawn finger stack's `MMIN`/`MMAX`, and relies on the PDK
+subcircuit's own defaults for `subblock`/`mm_ok` (and for `feed` when the
+port layout matches no PCell variant). Its `W`/`L` are marker extents (see
+above). For `cap_cmomf` those are the PCell's own `w`/`l`. **For `cap_cmomi`
+they are not, and simulating the card as written is not value-accurate**: the
+compact model floors `W`/`L` to tiles (`cap_cmomi.va`: `floor(w/0.89)`,
+`floor(l/0.84)`). `W` still floors to the drawn `ny`, but `L` includes the
+feed pads, so the model reads two columns more than drawn with `feed=double`
+and one more with `feed=same` (`feed=none` is read correctly). In the example
+above `L=31.2U` reads as 37 columns where 35 are drawn, about 5.7% too much
+active area. To simulate the drawn cell, rewrite the card with the tile
+extents (`W = ny*0.89`, `L = nx*0.84`; here `W=29.37U L=29.4U`) or use the
+schematic's own instantiation.
+
+Diffing an extracted card against a design's own instantiation will also
+*not* show a mismatch when the design chose a non-default `subblock`: the
+extracted card is simply silent on that. If your design overrides it, rewrite
+the card (or supply your own wrapper `.subckt`) before simulating. Note this also means an extracted card
 and a hand-written reference card can legitimately disagree on
 `mmin`/`mmax` — a reference that omits them is *not* asserting `1`/`4`, it
 is saying nothing, which is why `klt lvs` never compares these two
