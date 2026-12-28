@@ -334,6 +334,34 @@ def test_macro_without_lef_takes_its_pins_from_its_liberty(tmp_path):
     assert scan["open_input_pins"] == []
     assert scan["unchecked_cells"] == ["ram"]
 
+    # A liberty that does not declare the cell is no better than none.
+    foreign = {"cell": "rom", "lef": None, "lib": str(liberty), "pins": []}
+    scan = open_input_scan(str(netlist), str(tmp_path / "absent.lib"), [foreign], "top")
+    assert scan["unchecked_cells"] == ["ram"]
+
+
+def test_macro_with_lef_takes_its_pins_from_the_validated_records(tmp_path):
+    """A macro with a LEF is known through the validated record's own pin
+    list -- the LEF master's pins, supply excluded -- without re-reading
+    the LEF."""
+    netlist = tmp_path / "top.v"
+    _write(netlist, "module top(q);\n  output q;\n  ram u_ram (.Q(q));\nendmodule\n")
+    macro = {
+        "cell": "ram",
+        "lef": str(tmp_path / "absent.lef"),
+        "lib": None,
+        "pins": [
+            {"name": "CLK", "direction": "INPUT", "use": "SIGNAL"},
+            {"name": "Q", "direction": "OUTPUT", "use": "SIGNAL"},
+            {"name": "VDD", "direction": "INPUT", "use": "POWER"},
+        ],
+    }
+
+    scan = open_input_scan(str(netlist), str(tmp_path / "absent.lib"), [macro], "top")
+
+    assert [f["port"] for f in scan["open_input_pins"]] == ["CLK"]
+    assert scan["unchecked_cells"] == []
+
 
 def test_rerun_tolerates_a_committed_report_predating_the_fields():
     """`--check --rerun` drops the four members from the fresh side when the

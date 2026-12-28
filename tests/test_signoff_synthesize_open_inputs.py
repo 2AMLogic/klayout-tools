@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import pytest
 
+from klayout_tools.signoff_synthesize_grade import synthesize_structural_clean
 from test_signoff import _synth_item_1, _synthesize_envelope
 
 
@@ -37,11 +38,22 @@ def test_counts_absent_from_older_evidence_still_grade_met(tmp_path):
     assert _synth_item_1(tmp_path, envelope)["status"] == "met"
 
 
-def test_missing_structural_block_grades_unmet(tmp_path):
-    envelope = _synthesize_envelope()
-    envelope["structural"] = None
+@pytest.mark.parametrize(
+    "field", ["unexpected_latches", "comb_loops", "multi_driven"], ids=str
+)
+def test_original_defect_counts_still_grade_not_clean(field):
+    """The three counts issue #4015 graded, unchanged by the move."""
+    structural = {"unexpected_latches": 0, "comb_loops": 0, "multi_driven": 0}
+    structural[field] = 1
 
-    assert _synth_item_1(tmp_path, envelope)["status"] == "unmet"
+    assert synthesize_structural_clean({"structural": structural}) is False
+
+
+def test_missing_structural_block_is_not_clean():
+    """An envelope without a ``structural`` object cannot be graded clean
+    (the classifier never routes one here; the grade itself still says so)."""
+    assert synthesize_structural_clean({"structural": None}) is False
+    assert synthesize_structural_clean({}) is False
 
 
 @pytest.mark.parametrize(
