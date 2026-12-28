@@ -288,6 +288,9 @@ that step 4 selected**:
    in step 4, then take the post-update snapshot and compare the two so a
    pre-existing dirty tree is never folded into the update commit. Stage
    **only** the paths the installer actually changed — never `git add -A`.
+   (Loom's staged form on the `tooling` shape is the one exception: its
+   staging checkout is fresh, so its own status is the footprint — the guide
+   says why.)
 2. **Cross-check the flagged set before committing.** **Any file from step 4's
    `LOCAL MODIFICATIONS` set whose net delta is negative must be called out by
    name in the landing summary** — never let it land silently. If the operator

@@ -36,7 +36,13 @@ def recipe(runtime: str, reference: str, marker: str) -> str:
     return block
 
 
-def run_recipe(repo: Path, script: str) -> subprocess.CompletedProcess[str]:
+def run_recipe(
+    repo: Path, script: str, scratch: Path
+) -> subprocess.CompletedProcess[str]:
+    # Keep the published recipes' scratch paths private to this pytest case.
+    script = script.replace(
+        "/tmp/update-tools-", f"{shlex.quote(str(scratch))}/update-tools-"
+    )
     return subprocess.run(
         ["bash", "-e", "-c", script],
         cwd=repo,
@@ -50,6 +56,7 @@ def run_recipe(repo: Path, script: str) -> subprocess.CompletedProcess[str]:
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.delenv("GIT_CONFIG_COUNT", raising=False)
     directory = tmp_path / "repo"
     directory.mkdir()
     git(directory, "init", "-b", "main")
@@ -93,17 +100,15 @@ def test_update_tools_force_branch(
     landing = recipe(
         runtime, "update-tools-landing", 'if [ "$LAND_SHAPE" = "tooling" ]'
     )
-    update = (
-        'printf "%s\\n" updated > "$LAND/version.txt"\n'
-        'git -C "$LAND" add -- version.txt\n'
-        'MSG="fixture update"\n'
-    )
     script = "\n".join(
         (
             f"FORCE_BRANCH=1\nISSUE_NUMBER={issue}",
             protection,
             selection,
-            update,
+            recipe(runtime, "update-tools-landing", "> /tmp/update-tools-pre.txt"),
+            'echo updated > "$LAND/version.txt"',
+            recipe(runtime, "update-tools-landing", "> /tmp/update-tools-post.txt"),
+            'MSG="fixture update"',
             landing,
         )
     )
@@ -112,6 +117,7 @@ def test_update_tools_force_branch(
         script.replace("<this-repo>", shlex.quote(str(repo)))
         .replace("<tool>", "demo")
         .replace("<new>", "1.2.3"),
+        repo.parent,
     )
 
     assert git(repo, "rev-parse", "HEAD") == original_head
@@ -126,6 +132,70 @@ def test_update_tools_force_branch(
             returned_branch or TOOLING_BRANCH
         )
         assert git(worktree, "show", "HEAD:version.txt") == "updated"
+
+
+def start_staged_update(land: Path, runtime: str, scratch: Path) -> Path:
+    binding = recipe(runtime, "update-tools-update", 'RESYNC+=("--output"')
+    script = "\n".join(
+        (
+            'LAND="$PWD"\nLAND_SHAPE=tooling',
+            binding.replace("<tool-root>", ".loom"),
+            'git worktree add --detach "$APPLY" HEAD >&2',
+            'echo "$APPLY"',
+        )
+    )
+    result = run_recipe(land, script, scratch)
+    assert result.returncode == 0, result.stderr
+    return Path(result.stdout.strip())
+
+
+@pytest.mark.parametrize("runtime", [".claude", ".agents"])
+@pytest.mark.parametrize("failure", ["rejected-commit", "dirty-overlap"])
+def test_staged_update_preserves_complete_update(
+    repo: Path, runtime: str, failure: str
+) -> None:
+    (repo / "payload").write_text("v1\n")
+    git(repo, "add", "payload")
+    git(repo, "commit", "-m", "install v1")
+    old_head = git(repo, "rev-parse", "HEAD")
+    land = repo.parent / "tooling"
+    git(repo, "worktree", "add", "-b", TOOLING_BRANCH, str(land))
+    stage = start_staged_update(land, runtime, repo.parent)
+    if failure == "dirty-overlap":
+        (land / "payload").write_text("local edit\n")
+    else:
+        hook = repo / ".git/hooks/pre-commit"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+
+    script = "\n".join(
+        (
+            f'LAND="$PWD"\nLAND_SHAPE=tooling\nBRANCH={TOOLING_BRANCH}',
+            f"APPLY={shlex.quote(str(stage))}",
+            recipe(runtime, "update-tools-landing", "> /tmp/update-tools-pre.txt"),
+            'echo v2 > "$APPLY/payload"\necho added > "$APPLY/new-file"',
+            recipe(runtime, "update-tools-landing", "> /tmp/update-tools-post.txt"),
+            # A refused git command must stop the published block even without errexit.
+            'MSG="install v2"\nset +e',
+            recipe(runtime, "update-tools-landing", 'if [ "$LAND_SHAPE" = "tooling" ]'),
+        )
+    )
+    result = run_recipe(land, script, repo.parent)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert str(stage) in result.stderr
+    assert "Landed on" not in result.stdout
+    assert git(land, "rev-parse", "HEAD") == old_head
+    if failure == "dirty-overlap":
+        assert (land / "payload").read_text() == "local edit\n"
+        assert git(stage, "rev-parse", "HEAD^") == old_head
+        assert git(stage, "show", "HEAD:payload") == "v2"
+        assert git(stage, "show", "HEAD:new-file") == "added"
+    else:
+        # A new invocation can allocate its own checkout while recovery is pending.
+        assert start_staged_update(land, runtime, repo.parent) != stage
+        assert git(stage, "rev-parse", "HEAD") == old_head
+        assert git(stage, "show", ":payload") == "v2"
+        assert git(stage, "show", ":new-file") == "added"
 
 
 @pytest.mark.parametrize("runtime", [".claude", ".agents"])
@@ -146,12 +216,11 @@ def test_resync_local_modification_check(
     resync.chmod(0o755)
 
     check = recipe(runtime, "update-tools-update", "update-tools-would-update.txt")
-    # Isolate the published scratch files and let the recipe handle the exit status.
     script = (
         'set +e\nLAND="$PWD"\nRESYNC=("$LAND/.loom/scripts/resync-installed.sh")\n'
-        + check.replace("/tmp/update-tools-", '"$PWD"/update-tools-')
+        + check
     )
-    result = run_recipe(tmp_path, script)
+    result = run_recipe(tmp_path, script, tmp_path)
     paths = tmp_path / "update-tools-would-update.txt"
     if dry_run_status == 1:
         assert result.returncode != 0
@@ -175,7 +244,7 @@ def test_antigravity_handoff_preflight(repo: Path, runtime: str) -> None:
         shutil.copy2(ROOT / relative, destination)
 
     preflight = recipe(runtime, "handoff-runtimes", "AGY_CMDS=")
-    result = run_recipe(repo, preflight)
+    result = run_recipe(repo, preflight, repo.parent)
     assert result.returncode == 0, result.stdout + result.stderr
 
     (repo / ".claude/handoff.md").write_text("Local session context\n")

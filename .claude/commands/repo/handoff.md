@@ -53,10 +53,10 @@ the detected runtime:
   **Read before running this step:** `.claude/skills/repo/references/handoff-runtimes.md`
   (or `.agents/skills/repo/references/handoff-runtimes.md`). Run its
   preflight block; a non-zero exit is a blocking failure, and the guide gives
-  the repair.
+  the repair. Its check-4 line never blocks.
 
-- **Codex CLI:** no `SessionStart` hook runs. Only run check 4 below, and say in
-  step 5 that the operator must read the note by hand.
+- **Codex CLI:** no `SessionStart` hook runs. Only run check 4 below. The
+  operator reads a saved note by hand.
 
 - **Claude Code (default):** the reader is a `session-start-handoff.sh`
   **SessionStart hook** in two halves — a script, and its wiring in
@@ -261,9 +261,8 @@ the receipt. A re-link writes `.claude/settings.json` through a temp file as
 the copy installer does, and when that write fails it warns `Failed to update
 … — left unchanged` and leaves the consumer as it was.
 
-Offer to run the repair, then re-run the preflight. `--force` proceeds anyway
-and must say plainly, in the step-5 restart block, that the note will **not**
-be announced on restart and has to be read by hand.
+Offer to run the repair, then re-run the preflight. `--force` bypasses a failed
+reader check. Follow step 5 for the note delivered in step 4.
 
 Three advisories that never block:
 
@@ -324,9 +323,10 @@ reset actually did — any earlier and it is speculative.
 
 **Where it lives (both halves required):**
 
-1. `.claude/handoff.md` in this repo — repo-scoped and discoverable. Ensure
-   it is gitignored (step 0 already checked this; add a `.claude/handoff.md`
-   entry if not already covered) — the note is session state, never a commit.
+1. `.claude/handoff.md`, never committed. Just before writing, run
+   `git check-ignore -q` on it, adding the `.gitignore` entry if missing. If
+   it fails (tracked, or a `!` rule wins), write neither half: say why and give
+   the note in chat.
 2. **Claude Code only:** a pointer in the agent's auto-memory index
    (`MEMORY.md` in the memory directory, when one exists): a single line —
    `- Handoff note at .claude/handoff.md — READ FIRST, then delete note + this line.`
@@ -376,18 +376,21 @@ note short enough to be read.
 `[attempted]` (tried, outcome uncertain). A handoff that overstates completion
 is worse than none, because the next session builds on it.
 
-**One-shot contract:** the note describes a single moment. The next session
-reads it, absorbs it, then deletes both the note and the memory pointer —
-promoting anything durable into real memory files or issues. A stale handoff
-lying around is a trap of its own.
+**One-shot contract:** The next session reads this handoff's on-disk note,
+promotes anything durable into memory files or issues, then deletes the note
+and its memory pointer.
 
 Under `--dry-run`, print the note to the conversation instead of writing it.
 
 ### 5. Emit the restart block — and stop
 
-The agent cannot quit, upgrade, or relaunch its own process. Do not pretend
-to. End by printing an exact, copy-pasteable block for the human, e.g.
-(Claude Code):
+If step 4 gave the note only in chat, even under `--force`, end with this reminder.
+
+> Copy the note above before quitting and paste it into your next session.
+> If a hook announces an older file, leave it untouched.
+
+Only print a restart block after step 4 writes the new note to disk.
+For Claude Code, give the operator this block to run.
 
 ```
 # In this terminal:
@@ -404,17 +407,15 @@ On Antigravity (`agy update`) or Codex, use that runtime's row in
 `.claude/skills/repo/references/handoff-runtimes.md` (or
 `.agents/skills/repo/references/handoff-runtimes.md`).
 
-Under `--force` past a failed step-0 preflight, replace the announcement
-comment lines with the truth — the note will not be announced, and the
-operator has to open it by hand:
+Under `--force` past a failed step-0 preflight, replace the saved note's
+announcement in the restart block with this manual read.
 
 ```
-# NO SessionStart hook is wired in this repo: the note will NOT be announced.
+# Reader preflight failed. The new note will NOT be announced.
 # After relaunching, read it yourself:  cat .claude/handoff.md
 ```
 
-Then stop. The ritual is complete when the note is durable and the
-instructions are on screen — the restart itself belongs to the human.
+Then stop. The operator handles the restart.
 
 ## Principles
 

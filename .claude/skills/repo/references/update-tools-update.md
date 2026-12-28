@@ -285,8 +285,17 @@ if [ "$LAND_SHAPE" = "tooling" ] && [ "<tool-root>" = .loom ]; then
   # untouched; <dir> must not exist (a --dry-run creates and removes it, so
   # a preview leaves nothing behind), and step 5 fast-forwards the commit
   # made there onto the tooling branch.
-  RESYNC+=("--output" /tmp/update-tools-loom-staging)
-  APPLY=/tmp/update-tools-loom-staging
+  #
+  # A private parent per invocation (repo#1614): the resync refuses an
+  # --output path that already exists, and a fixed one made a second run
+  # fail against — or, by the old recovery advice, force-remove — a first
+  # run's pending staging worktree. mktemp -d reserves a unique directory
+  # and leaves <dir> itself absent for --output; step 5 removes the parent
+  # together with the worktree.
+  STAGING_ROOT="$(mktemp -d /tmp/update-tools-loom-XXXXXXXX)" \
+    || { echo "ERROR: could not reserve a Loom staging directory under /tmp — stopping before any update." >&2; exit 1; }
+  APPLY="$STAGING_ROOT/worktree"
+  RESYNC+=("--output" "$APPLY")
 fi
 ```
 
@@ -310,10 +319,28 @@ cd "$LAND"
 Report the preview (where supported), check for repo-local modifications
 using the procedure below, and obtain the operator's choice. For the default
 commit flow, read the landing guide and take its pre-update snapshot in
-`$LAND` before running any of the apply commands. Never hand-copy files.
+`$LAND` before running any of the apply commands (it applies to a direct
+update; Loom's staged form is read from its staging checkout instead). Never
+hand-copy files.
 
 ```bash
-"${RESYNC[@]}"              # apply after the confirmation and snapshot gates
+if [ "$APPLY" != "$LAND" ]; then
+  # Loom's staged apply (repo#1614): its exit status decides whether step 5
+  # may stage anything. 0 applied — 75 too: the sync succeeded and only a
+  # non-essential check did not run, which the script names. 3 means the
+  # local-divergence protection held files back; 1 is an error or a refusal.
+  # Either stops the run here, before anything is staged, and the staging
+  # worktree stays where it is for inspection.
+  rc=0; "${RESYNC[@]}" || rc=$?
+  case "$rc" in
+    0|75) ;;
+    *)
+      echo "ERROR: the staged resync exited $rc — the update is incomplete, so nothing will be staged or landed. Review its output above and the staging worktree at $APPLY, which is left in place. If the error says the --output directory already exists, that checkout is another run's: leave it intact and start a fresh invocation." >&2
+      exit 1 ;;
+  esac
+else
+  "${RESYNC[@]}"              # apply after the confirmation and snapshot gates
+fi
 # (Loom's --output staging form was selected once, in the resync block above —
 # never --allow-worktree, which writes the primary checkout.)
 # Installer-only tools — the landing checkout is the positional target:
@@ -386,16 +413,33 @@ checkout that will be committed.
   (`--base <ref>` overrides) — on the `tooling` shape, invoke it from `$LAND`,
   which makes that base `$BRANCH`. In this recipe the resync block above
   selects that form on the `tooling` shape (where the bare form cannot run at
-  all), and step 5 lands it: footprint-isolated `git add` and the commit with
-  the subject above, made in `<dir>`, then a fast-forward of `$LAND`'s branch
-  onto that commit and `git worktree remove <dir>` — the commit fast-forwards
-  because `<dir>` was based on `$LAND`'s HEAD. Run by hand, the script prints
-  the `git add` / `git commit` / `git push` sequence from `<dir>` instead; with
-  `--base`, it points at `git cherry-pick <sha>`.
-  If a run stops with `--output directory already exists`, an earlier one was
-  interrupted after its apply and the staging worktree is still registered:
-  `git -C "$LAND" worktree remove --force /tmp/update-tools-loom-staging`,
-  then re-run the preview.
+  all), into a staging path private to the invocation, and step 5 lands it:
+  the staging checkout's own status is staged there, the commit is made with
+  the subject above, and it fast-forwards onto `$LAND`'s branch because `<dir>`
+  was based on `$LAND`'s HEAD; the tooling block then removes the worktree and
+  its parent directory. Run by hand, the script prints the `git add` /
+  `git commit` / `git push` sequence from `<dir>` instead; with `--base`, it
+  points at `git cherry-pick <sha>`.
+  **Each invocation gets its own staging parent** (`mktemp -d`; the resync
+  refuses an `--output` path that already exists, and the fixed path this
+  recipe used to name made a second run fail against — or force-remove — a
+  first run's pending worktree, repo#1614). So if the resync ever stops with
+  `--output directory already exists`, that checkout belongs to another run
+  that may still hold an uncommitted update: **leave it intact, report it, and
+  start a fresh invocation**, which binds a fresh path. Never force-remove a
+  staging worktree this run did not create.
+  **The apply's exit status is a gate** (the apply block above): only `0`
+  proceeds to step 5 — and `75`, where the sync succeeded and one non-essential
+  check did not run. `3` means the local-divergence protection held files
+  back and `1` an error or a refusal; the run stops on either before anything
+  is staged, and the staging worktree stays at `$APPLY`. On `3`, show the
+  `blocked` lines and let the operator choose: land the partial update by hand
+  from `$APPLY` (stage the paths the resync reported `updated` or `created`,
+  commit with `$MSG`, fast-forward `$LAND` as the tooling block does), or —
+  only on explicit confirmation, since the held-back files' local lines go
+  away — bind a fresh staging path by re-running the staging block, re-run the
+  apply there with `--force`, and repeat step 5; deal with the superseded
+  `$APPLY` only after the update has landed.
   `--allow-worktree` is the **fallback** for when you deliberately mean to write
   the primary checkout from a linked worktree; it is unsafe while the fleet is
   live, and it writes `.loom/install-metadata.json` there too, not on your
