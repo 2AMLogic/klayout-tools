@@ -24,24 +24,65 @@ stagers do.
 
 from __future__ import annotations
 
+import functools
 import os
+import re
 from collections.abc import Callable, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
 from ._spice_text import spice_lib_tokens
+from .sim_include_env import engine_env, expand_leading_variable
 from .sim_include_search import IncludeSearchPath, UnsearchedLibrary
 from .sim_netlist_includes import (
     _LIB_DIRECTIVE,
     _NETLIST_INCLUDE_RE,
     IncludeRelocationError,
     _ClosureWalk,
+    _LibraryReference,
     _read,
+    _Source,
 )
 
 #: A file in a directory known only by its name: ``IncludeSearchPath`` takes a
 #: directory from the file it opened, and only the directory is known here.
 _ANY_FILE = "netlist.cir"
+
+#: ``PDK_ROOT`` as the run's corner processes see it (``models.pdk_root``).
+_PDK_ROOT: ContextVar[str | None] = ContextVar("klt_deck_pdk_root", default=None)
+_ANYWHERE_VAR_RE = re.compile(r"\$(\w+)|\$\{(\w+)\}")
+
+
+def scoped_deck_env(func: Callable[..., Any]) -> Callable[..., Any]:
+    """Undo, on return, the :func:`set_deck_pdk_root` calls made by ``func``."""
+
+    @functools.wraps(func)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        token = _PDK_ROOT.set(_PDK_ROOT.get())
+        try:
+            return func(*args, **kwargs)
+        finally:
+            _PDK_ROOT.reset(token)
+
+    return wrapper
+
+
+def set_deck_pdk_root(root: str | None) -> None:
+    """Readers expand ``$PDK_ROOT`` as the engine will: from the request's root."""
+    _PDK_ROOT.set(root)
+
+
+def deck_env() -> Mapping[str, str]:
+    return engine_env(_PDK_ROOT.get())
+
+
+def _expand_anywhere(target: str, env: Mapping[str, str]) -> str:
+    """What ``klt sim`` does to the netlist body's own includes: every set
+    variable expands, wherever it stands; an unset one stays."""
+    return _ANYWHERE_VAR_RE.sub(
+        lambda m: env.get(m.group(1) or m.group(2), m.group(0)), target
+    )
 
 
 class ClosureReader:
@@ -80,11 +121,16 @@ class ClosureReader:
         known here."""
         self.search.visit(os.path.join(directory, _ANY_FILE))
 
-    def include(self, target: str, directory: str, number: int = 0) -> str | None:
+    def include(
+        self, target: str, directory: str, number: int = 0, *, body: bool = False
+    ) -> str | None:
         """The file an inline ``.include`` card of a file in ``directory``
         (line ``number``) names, or ``None`` when the engine resolves it or
-        no file is found. ``directory`` is as ngspice spells it."""
-        return self._resolve(target, directory, number, include=True, library=None)
+        no file is found. ``directory`` is as ngspice spells it; ``body``
+        marks a card of the netlist itself."""
+        return self._resolve(
+            target, directory, number, include=True, library=None, body=body
+        )
 
     def library(
         self, target: str, directory: str, number: int = 0, *, library: str | None
@@ -107,10 +153,12 @@ class ClosureReader:
         *,
         include: bool,
         library: str | None,
+        body: bool = False,
     ) -> str | None:
         target = target.strip().strip("'\"")
         if self.expand_variables:
-            target = os.path.expandvars(target)
+            expand = _expand_anywhere if body else expand_leading_variable
+            target = expand(target, deck_env())
         if not target or "$" in target:
             return None
         self.search.library = library
@@ -152,6 +200,31 @@ class Closure:
 
     files: list[ClosureFile]
     complete: bool
+    search: IncludeSearchPath | None = None  # as it stands after every read
+
+
+class _DeckWalk(_ClosureWalk):
+    """A walk that expands the netlist body's variables as the run will."""
+
+    def _expand_target(self, source: _Source, target: str) -> str:
+        if source.path == self.netlist_path:
+            return _expand_anywhere(target, self.env)
+        return super()._expand_target(source, target)
+
+
+def _section_cards(
+    walk: _ClosureWalk, sections: Sequence[tuple[str, str]]
+) -> list[_LibraryReference]:
+    """The generated deck's own ``.lib <path> <section>`` cards, as references."""
+    references = []
+    for path, section in sections:
+        card = f".lib {path} {section}"
+        source = _Source(walk.netlist_path, [card], [], walk.netlist_path, False)
+        span = (5, 5 + len(path))
+        references.append(
+            _LibraryReference(source, 0, 0, span, section.lower(), None, None)
+        )
+    return references
 
 
 def closure_files(
@@ -161,43 +234,89 @@ def closure_files(
     skip: Callable[[str], bool] | None = None,
     env: Mapping[str, str] | None = None,
     max_files: int | None = None,
+    leading: Sequence[str] = (),
+    sections: Sequence[tuple[str, str]] = (),
+    whole_deck: bool = False,
 ) -> Closure:
     """Read ``netlist_path`` -- ``text`` when the caller has it, so each file
     is read once -- and every file its cards reach, each once, in ngspice's
     read order: the inline includes as their cards are met, then the
     ``.lib <file> <section>`` cards, each library whole whatever section a
     deck selects. An unreadable target is left out and makes the read
-    incomplete."""
+    incomplete.
+
+    ``leading`` (``models.param_file``) and ``sections`` (the deck's own
+    ``(library, section)`` cards) are what the deck reads besides: they are
+    searched first, in deck order. The section libraries are read only when a
+    later ``.lib`` card could be affected, and are not returned; with
+    ``whole_deck`` they are always read and returned, and ``complete`` covers
+    every card the deck follows."""
     complete = True
     opened = 1  # the netlist
+    bound = max_files
 
     def read(path: str) -> str:
         # The walk skips what this raises for, so note the gap here.
         nonlocal complete, opened
         try:
-            if max_files is not None and opened >= max_files:
-                raise OSError(f"file bound {max_files} passed at {path}")
+            if bound is not None and opened >= bound:
+                raise OSError(f"file bound {bound} passed at {path}")
             opened += 1
             return _read(path)
         except OSError:
             complete = False
             raise
 
-    walk = _ClosureWalk(netlist_path, skip=skip, env=env, read_file=read)
+    walk = _DeckWalk(
+        netlist_path,
+        skip=skip,
+        env=deck_env() if env is None else env,
+        read_file=read,
+    )
+    deck_only: dict[str, Any] = {}
+    first = [path for path in leading if os.path.isfile(path)]
     try:
-        libraries = walk.read(netlist_path, text or _read(netlist_path), strict=False)
-        walk.resolve_libs(libraries, strict=False)
+        libraries = []
+        for path in first:
+            libraries += walk.read(path, _read(path), strict=False)
+            walk.search.drop_empty_param_dirs()
+        own = walk.read(netlist_path, text or _read(netlist_path), strict=False)
+        if sections and (whole_deck or libraries or own):
+            before = set(walk.sources)
+            bound = None
+            walk.resolve_libs(libraries + _section_cards(walk, sections), strict=False)
+            bound = None if max_files is None else max_files + opened
+            if not whole_deck:
+                deck_only = {k: walk.sources[k] for k in set(walk.sources) - before}
+            libraries = []
+        walk.resolve_libs(libraries + own, strict=False)
     except IncludeRelocationError:
         complete = False  # a repeated file names another file on its later read
     except OSError:
         return Closure([], False)
-    top_level = _top_level_files(os.path.realpath(netlist_path), walk.sources)
+    root = os.path.realpath(netlist_path)
+    top_level = _top_level_files(root, walk.sources)
+    for path in first:
+        top_level |= _top_level_files(os.path.realpath(path), walk.sources)
     files = [
         ClosureFile(source.path, "\n".join(source.lines), key not in top_level)
-        for key, source in walk.sources.items()
+        for key, source in sorted(walk.sources.items(), key=lambda i: i[0] != root)
+        if deck_only.get(key) is not source
     ]
-    resolved = all(_cards_resolved(source) for source in walk.sources.values())
-    return Closure(files, complete and resolved)
+    check = _followed_resolved if whole_deck else _cards_resolved
+    resolved = all(check(source) for source in walk.sources.values())
+    return Closure(files, complete and resolved, walk.search)
+
+
+def _followed_resolved(source: Any) -> bool:
+    """Whether every card the deck followed from ``source`` named a file: an
+    unselected section's ``.lib`` cards are not followed."""
+    found = {ref.card_index for ref in source.refs if os.path.isfile(ref.hit)}
+    return not source.missed and all(
+        index in found
+        for index, line in enumerate(source.lines)
+        if _NETLIST_INCLUDE_RE.match(line) is not None
+    )
 
 
 def _top_level_files(root: str, sources: Mapping[str, Any]) -> set[str]:
@@ -260,7 +379,7 @@ def deck_search(
     search = IncludeSearchPath(error, skip)
     if root is None:
         return search
-    walk = _ClosureWalk(root, skip=skip, env=env)
+    walk = _DeckWalk(root, skip=skip, env=deck_env() if env is None else env)
     pending = []
     for path in paths:
         pending += walk.read(path, _read(path), strict=False)

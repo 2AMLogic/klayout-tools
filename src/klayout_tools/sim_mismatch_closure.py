@@ -100,7 +100,7 @@ def flatten(
     offhost: bool = False,
     destination: str | None = None,
     pdk_root: str | None = None,
-    deck_files: tuple[str | None, Sequence[str]] = (None, ()),
+    deck_files: tuple[str | None, Sequence[Sequence[tuple[str, str]]]] = (None, ()),
 ) -> tuple[str, list[str]]:
     """``(text, files)``: ``netlist_path`` as the gate reads it, and the
     files that text came from -- the netlist first, then each spliced file
@@ -118,8 +118,9 @@ def flatten(
     an include of a spliced file named through a variable other than
     ``$PDK_ROOT``, each naming its file and line.
 
-    ``deck_files`` is ``(models.param_file, model libraries)``: what the deck
-    reads besides the netlist, which a control-block ``source`` also searches.
+    ``deck_files`` is ``(models.param_file, each corner deck's (library,
+    section) cards)``: what the deck reads besides the netlist, which a
+    control-block ``source`` also searches.
     """
     files: list[str] = []
     budget = _Budget(offhost)
@@ -159,56 +160,69 @@ class _SourceReader(ClosureReader):
     ngspice load another file than the netlist's own reads find."""
 
     def __init__(
-        self, walk: _ClosureWalk, deck_files: tuple[str | None, Sequence[str]]
+        self,
+        walk: _ClosureWalk,
+        deck_files: tuple[str | None, Sequence[Sequence[tuple[str, str]]]],
     ) -> None:
         super().__init__(GateError, strict=True, search=walk.search)
-        self.moved = False  # a `cd` or `sourcepath` command has run
+        self.moved = False  # a command may have changed the execution context
+        self._netlist = walk.netlist_path
         self._deck_files = deck_files
-        self._directories: list[str] | None = None
+        self._searches: list[ClosureReader] | None = None
 
-    def check_source(self, target: str, candidate: str | None) -> None:
+    def check_source(self, target: str, directory: str, candidate: str | None) -> None:
         """Refuse to pin the relative ``source <target>`` to ``candidate``
         unless that is the file ngspice loads when the command runs."""
         if os.path.isabs(target):
             return
         if self.moved:
             raise GateError(
-                f"control-block `source {target}` follows a command that "
-                "changes where ngspice searches (`cd`/`sourcepath`), so "
-                "monte_carlo.instances cannot tell which file the gated copy "
-                "should load: name it by an absolute path"
+                f"control-block `source {target}` follows a command that may "
+                "change where ngspice searches (`cd`, `sourcepath` or an earlier "
+                "`source`), so monte_carlo.instances cannot tell which file the "
+                "gated copy should load: name it by an absolute path"
             )
         if candidate is None:
             return  # left as written
-        for directory in self._deck_directories(target):
-            other = os.path.join(directory, target)
-            if os.path.isfile(other) and not os.path.samefile(other, candidate):
+        for reader in self._deck_searches(target):
+            other = reader.include(target, directory)
+            if (
+                other is None
+                or not os.path.isfile(other)
+                or not os.path.samefile(other, candidate)
+            ):
                 raise GateError(
-                    f"control-block `source {target}` may load '{other}', in a "
-                    "directory models.param_file or models.lib reads, rather "
+                    f"control-block `source {target}` may load '{other}', found "
+                    "through what models.param_file or models.lib reads, rather "
                     f"than '{candidate}': name it by an absolute path"
                 )
 
-    def _deck_directories(self, target: str) -> list[str]:
-        """The directories the parameter file and the libraries read."""
-        if self._directories is None:
-            param_file, libraries = self._deck_files
-            found: list[str] = []
-            for path in (param_file, *libraries):
-                if path is None or not os.path.isfile(path):
-                    continue
-                closure = closure_files(path)
-                if path == param_file and not closure.complete:
+    def _deck_searches(self, target: str) -> list[ClosureReader]:
+        """The search each whole generated deck ends with."""
+        if self._searches is None:
+            param_file, decks = self._deck_files
+            found: list[ClosureReader] = []
+            named = [deck for deck in decks if deck]
+            for sections in named or ([()] if param_file else []):
+                closure = closure_files(
+                    self._netlist,
+                    leading=[param_file] if param_file else [],
+                    sections=sections,
+                    whole_deck=True,
+                )
+                if not closure.complete or closure.search is None:
                     raise GateError(
                         f"control-block `source {target}`: cannot read every "
-                        f"file models.param_file '{path}' includes, so its "
-                        "search is unknown: name it by an absolute path"
+                        "file the deck reads through models.param_file, "
+                        "models.lib and the netlist, so its search is unknown: "
+                        "name it by an absolute path"
                     )
-                for file in closure.files:
-                    found.append(os.path.dirname(file.path))
-                    found.append(os.path.dirname(os.path.realpath(file.path)))
-            self._directories = list(dict.fromkeys(found))
-        return self._directories
+                closure.search.library = None
+                found.append(
+                    ClosureReader(GateError, strict=True, search=closure.search)
+                )
+            self._searches = found
+        return self._searches
 
 
 def _read(path: str) -> str:
@@ -425,6 +439,7 @@ def _pin_source(line: str, directory: str, reader: _SourceReader) -> str:
     if match is None:
         return line
     pinned = _pinned(match.group("target"), directory, reader)
+    reader.moved = True  # the script it runs may move the search
     if pinned is None:
         return line
     start = match.start("target")
@@ -444,7 +459,7 @@ def _pinned(raw: str, directory: str, reader: _SourceReader) -> str | None:
     candidate = reader.include(target, directory)
     if candidate is not None and not os.path.isfile(candidate):
         candidate = None
-    reader.check_source(target, candidate)
+    reader.check_source(target, directory, candidate)
     if candidate is None:
         return None
     if any(ch.isspace() for ch in candidate):

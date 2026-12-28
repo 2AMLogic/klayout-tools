@@ -41,6 +41,9 @@ _MAX_EXPANSIONS = 4096
 #: A ``.include``/``.lib`` operand that starts with a variable. The shared
 #: comment rule reads its ``$`` as a comment, so these are matched as written.
 _VARIABLE_RE = re.compile(r"^\$[A-Za-z_{(]")
+#: Spellings ngspice takes for a file-naming card that klt does not follow.
+_INCLUDE_LIKE_RE = re.compile(r"^\s*\.inc\S*\s+\S", re.IGNORECASE)
+_LIB_LIKE_RE = re.compile(r"^\s*\.lib\w+\s+\S+\s+\S", re.IGNORECASE)
 _VARIABLE_LIB_RE = re.compile(
     r"^\s*\.lib\s+[\"']?(\$[A-Za-z_{(][^\s\"';]*)[\"']?\s+([^\s;$]+)",
     re.IGNORECASE,
@@ -81,6 +84,7 @@ class DeckExpansion:
         #: Each file's own cards, parsed once however often it is included.
         self._parsed = {} if parsed is None else parsed
         self._libraries: dict[str, list[Card] | None] = {}
+        self.body: str | None = None  # the netlist's real path, once read
 
     def include(self, path: str) -> list[Card] | None:
         """``path`` read as an include, or ``None`` when it was not read."""
@@ -98,7 +102,28 @@ class DeckExpansion:
     def netlist(self, path: str) -> Iterator[Card]:
         """What including ``path`` puts in the deck: its cards outside section
         definitions, then the sections its own ``.lib`` cards name."""
-        cards = self.include(path) or []
+        yield from self.body_cards(self.include(path) or [])
+
+    def deck_reads(
+        self, param_file: str | None, netlist_path: str | None
+    ) -> tuple[list[Card] | None, list[Card] | None]:
+        """Read what a generated deck ``.include``s, the parameter file then
+        the netlist: ngspice reads every inline include before it expands any
+        ``.lib`` card. ``None`` for a file that was not named or not read."""
+        if netlist_path is not None:
+            self.body = os.path.realpath(netlist_path)
+        found: list[list[Card] | None] = [None, None]
+        for index, path in enumerate((param_file, netlist_path)):
+            if path is None:
+                continue
+            found[index] = self.include(path)
+            self.reader.finish(path)
+            if index == 0:
+                self.reader.search.drop_empty_param_dirs()
+        return found[0], found[1]
+
+    def body_cards(self, cards: Iterable[Card]) -> Iterator[Card]:
+        """:meth:`netlist` over cards already read."""
         references = []
         for card in _region(cards, None):
             if card.kind == "lib":
@@ -191,7 +216,7 @@ class DeckExpansion:
             if target is None:
                 cards.append(card)
                 continue
-            hit = self.reader.include(target, directory)
+            hit = self.reader.include(target, directory, body=real == self.body)
             child = None
             if hit is not None and os.path.isfile(hit):
                 child = self._read(hit, library=False, active=active | {real})
@@ -210,7 +235,11 @@ def _cards_of(real: str, text: str) -> list[tuple[Card, str | None]]:
     for first, last, code, _comment, _folded in logical_lines_with_comments(text):
         include = _NETLIST_INCLUDE_RE.match(code) or _variable_include(raw[first])
         target = None if include is None else _split_include_target(include)[1]
-        parsed.append((_card(real, raw, first, last, code), target))
+        card = _card(real, raw, first, last, code)
+        if target is None and _INCLUDE_LIKE_RE.match(code):
+            # ngspice reads `.incl x` too: a form klt does not follow.
+            card = replace(card, kind="unresolved", target=code.strip())
+        parsed.append((card, target))
     return parsed
 
 
@@ -228,7 +257,10 @@ def _card(path: str, raw: list[str], first: int, last: int, code: str) -> Card:
         section = spice_lib_section(variable.group(2))
         return Card(path, raw, first, last, code, "lib", variable.group(1), section)
     if _LIB_DIRECTIVE.match(code):
-        tokens = spice_lib_tokens(raw, first)
+        # A library's comment rule: `//` ends the card's words.
+        tokens = spice_lib_tokens(raw, first, library=True)
+        if len(tokens) > 2:
+            return Card(path, raw, first, last, code, "unresolved", code.strip())
         if len(tokens) == 2:
             target = tokens[0][1].group().strip("'\"")
             section = spice_lib_section(tokens[1][1].group())
@@ -236,6 +268,8 @@ def _card(path: str, raw: list[str], first: int, last: int, code: str) -> Card:
         if len(tokens) == 1:
             section = spice_lib_section(tokens[0][1].group())
             return Card(path, raw, first, last, code, "section", section=section)
+    elif _LIB_LIKE_RE.match(code):
+        return Card(path, raw, first, last, code, "unresolved", code.strip())
     return Card(path, raw, first, last, code)
 
 

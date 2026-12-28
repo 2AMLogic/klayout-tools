@@ -66,13 +66,36 @@ def _deck_sigma_params(
     deck read first, then beside the library. A card naming a file this host
     did not read, or a search it cannot reproduce, refuses the scan.
     """
+    scaled, assigned = _deck_assignments(
+        field, deck, search, param_file=param_file, netlist_path=netlist_path
+    )
+    return {
+        name: _literal(field, assigned[key][1], name, assigned[key][0])
+        for key, name in scaled.items()
+    }
+
+
+def _deck_assignments(
+    field: str,
+    deck: Sequence[tuple[str, str, bool]],
+    search: IncludeSearchPath | None = None,
+    *,
+    param_file: str | None = None,
+    netlist_path: str | None = None,
+) -> tuple[dict[str, str], dict[str, tuple[str, str]]]:
+    """``(scaled, assigned)`` of one deck (:func:`_deck_sigma_params`), both
+    keyed by lower-cased name: the name as written of each sigma a mismatch
+    section defines, and the ``(value, file)`` of every ``_mm`` assignment the
+    deck ends up with."""
     walk = DeckExpansion(
         ClosureReader(SimError, strict=True, expand_variables=True, search=search)
     )
     # ngspice reads every inline include before it expands any `.lib` card.
-    param_cards = _read_inline(walk, field, param_file)
-    walk.reader.search.drop_empty_param_dirs()
-    netlist_cards = _read_inline(walk, field, netlist_path)
+    read = walk.deck_reads(param_file, netlist_path)
+    for path, found in zip((param_file, netlist_path), read, strict=True):
+        if path is not None and found is None:
+            raise SimError(f"{field} cannot read {path!r}, which the deck includes")
+    param_cards, netlist_cards = read[0] or [], read[1] or []
     # (the mismatch section being read, or None; its cards), in deck order.
     steps: list[tuple[str | None, Iterable[Card]]] = []
     steps.append((None, walk.in_place(param_cards)))
@@ -97,21 +120,7 @@ def _deck_sigma_params(
                         _literal(field, card.path, name, value)
                         scaled.setdefault(name.lower(), name)
                     assigned[name.lower()] = (value, card.path)
-    return {
-        name: _literal(field, assigned[key][1], name, assigned[key][0])
-        for key, name in scaled.items()
-    }
-
-
-def _read_inline(walk: DeckExpansion, field: str, path: str | None) -> list[Card]:
-    """The cards of a file the deck ``.include``s, its own includes followed."""
-    if path is None:
-        return []
-    cards = walk.include(path)
-    if cards is None:
-        raise SimError(f"{field} cannot read {path!r}, which the deck includes")
-    walk.reader.finish(path)
-    return cards
+    return scaled, assigned
 
 
 def _refuse_card(field: str, card: Card, section: str | None) -> None:
@@ -206,13 +215,17 @@ def scan_nominals(
             "(e.g. mos_tt_mismatch) or drop the field"
         )
     nominals: dict[str, tuple[str, float]] = {}  # SPICE names ignore case
+    unscaled: dict[str, str] = {}  # assigned by a deck that does not scale it
     for deck in decks:
-        if not any(_is_scanned(name, prefix) for name, _ in deck):
-            continue
-        for name, nominal in _deck_nominals(
+        scaled, assigned = _deck_values(
             prefix, field, deck, models, request_dir, resolve_lib_ref, netlist_path
-        ).items():
-            first = nominals.setdefault(name.lower(), (name, nominal))[1]
+        )
+        unscaled.update(
+            (key, value) for key, (value, _) in assigned.items() if key not in scaled
+        )
+        for key, name in scaled.items():
+            nominal = _literal(field, assigned[key][1], name, assigned[key][0])
+            first = nominals.setdefault(key, (name, nominal))[1]
             if first != nominal:
                 raise SimError(
                     f"{field} cannot scale {name!r}: the selected corners give "
@@ -220,6 +233,13 @@ def scan_nominals(
                     f"{nominal!r}), and one request writes one value for every "
                     "corner -- run those corners in separate requests"
                 )
+    for key in sorted(nominals.keys() & unscaled.keys()):
+        raise SimError(
+            f"{field} cannot scale {nominals[key][0]!r}: one selected corner "
+            f"scales it, another uses it as {unscaled[key]} outside any "
+            "mismatch section, and one request writes one value for every "
+            "corner -- run those corners in separate requests"
+        )
     if not nominals:
         read = ", ".join(sorted(set(wanted)))
         raise SimError(
@@ -230,7 +250,7 @@ def scan_nominals(
     return dict(nominals.values())
 
 
-def _deck_nominals(
+def _deck_values(
     prefix: str,
     field: str,
     deck: tuple[tuple[str, str | None], ...],
@@ -238,10 +258,10 @@ def _deck_nominals(
     request_dir: str,
     resolve_lib_ref: Callable[[str, dict[str, Any], str], str] | None,
     netlist_path: str | None,
-) -> dict[str, float]:
-    """One deck's nominals. A section of another family is read for what it
-    opens and redefines; one this host cannot resolve is left to the model
-    resolution to refuse."""
+) -> tuple[dict[str, str], dict[str, tuple[str, str]]]:
+    """One deck's :func:`_deck_assignments`. A section of another family is
+    read for what it opens and redefines; one this host cannot resolve is left
+    to the model resolution to refuse."""
     steps: list[tuple[str, str, bool]] = []
     for name, ref in deck:
         mismatch = _is_scanned(name, prefix)
@@ -254,7 +274,7 @@ def _deck_nominals(
                 raise
             continue
         steps.append((path, name, mismatch))
-    return _deck_sigma_params(
+    return _deck_assignments(
         field,
         steps,
         param_file=_param_file(models, request_dir, resolve_lib_ref),

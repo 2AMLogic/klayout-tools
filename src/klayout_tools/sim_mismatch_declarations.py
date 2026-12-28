@@ -31,8 +31,8 @@ from ._spice_logical import logical_lines_with_comments
 from ._spice_logical import split_eol_comment as split_eol_comment
 from ._spice_tokens import split_spice_tokens
 from .sim_errors import SimError
-from .sim_include_expand import Card, DeckExpansion
-from .sim_include_reader import ClosureReader, deck_search
+from .sim_include_expand import MAX_FILES, Card, DeckExpansion
+from .sim_include_reader import ClosureReader
 
 #: What :func:`scan_library_declared_params` hands its ``visit`` callback for
 #: each logical line of a region the deck pulls in: ``(path, raw_lines, first,
@@ -160,31 +160,19 @@ def deck_regions(
     sections: Sequence[tuple[str, str]],
 ) -> Iterator[Iterable[Card]]:
     """One generated deck's regions: the parameter file, the netlist, then
-    each ``(library, section)``, the libraries searched from the directories
-    the first two were read in (issue #10657). Consume each region before
-    taking the next: the read order is the search order."""
-    leading = [param_file] if param_file else []
-    inline = DeckExpansion(
-        ClosureReader(expand_variables=True, search=_search(None, leading))
-    )
-    for path in (*leading, netlist_path):
-        if path is not None:
-            yield inline.netlist(path)
-    libraries = DeckExpansion(
-        ClosureReader(expand_variables=True, search=_search(netlist_path, leading))
-    )
-    for path, section in sections:
-        yield libraries.section(path, section)
-
-
-def _search(netlist_path: str | None, leading: list[str]) -> Any:
-    """:func:`deck_search`, or ``None`` (a search that starts at the file
-    itself) where this host cannot walk the netlist: these readers never
-    fail a run over an include."""
-    try:
-        return deck_search(netlist_path, leading=leading)
-    except (OSError, ValueError, SimError):
-        return None
+    each ``(library, section)``. All are read on one search in ngspice's
+    order (issue #10657): every inline include first, then the ``.lib`` cards
+    in deck order -- the parameter file's, the deck's, the netlist's."""
+    walk = DeckExpansion(ClosureReader(expand_variables=True), max_files=2 * MAX_FILES)
+    param, netlist = walk.deck_reads(param_file, netlist_path)
+    param_region = list(walk.body_cards(param or []))
+    section_regions = [list(walk.section(path, name)) for path, name in sections]
+    netlist_region = list(walk.body_cards(netlist or []))
+    if param_file:
+        yield param_region
+    if netlist_path is not None:
+        yield netlist_region
+    yield from section_regions
 
 
 def corner_sections(
@@ -207,6 +195,16 @@ def corner_sections(
         if sections not in decks:
             decks.append(sections)
     return decks
+
+
+def preflight_reads(
+    netlist_path: str, corner_points: list[Any], context: tuple[Any, ...]
+) -> tuple[Any, ...]:
+    """``(netlist, points, param_file, decks)`` for the checks that read the
+    netlist's closure as the deck does; ``context`` is :func:`gate_context`'s."""
+    _points, models_lib_ref, resolve, param_file_ref = context
+    decks = corner_sections(corner_points, resolve(models_lib_ref), resolve)
+    return netlist_path, corner_points, resolve(param_file_ref), decks
 
 
 def _record_declaration(
@@ -268,14 +266,14 @@ def deck_files(
     models_lib_ref: str | None = None,
     resolve: Any = None,
     param_file_ref: str | None = None,
-) -> tuple[str | None, list[str]]:
-    """``(parameter file, model libraries)`` the run's decks read besides the
-    netlist; takes :func:`gate_context`'s values, or nothing."""
+) -> tuple[str | None, list[list[tuple[str, str]]]]:
+    """``(parameter file, decks)``: what the run's decks read besides the
+    netlist, each deck its ``(library, section)`` cards; takes
+    :func:`gate_context`'s values, or nothing."""
     if resolve is None:
         return None, []
     decks = corner_sections(list(corner_points), resolve(models_lib_ref), resolve)
-    libraries = [path for deck in decks for path, _section in deck]
-    return resolve(param_file_ref), list(dict.fromkeys(libraries))
+    return resolve(param_file_ref), decks
 
 
 def library_sections(

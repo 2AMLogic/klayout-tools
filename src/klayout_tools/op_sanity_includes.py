@@ -32,7 +32,16 @@ class IncludedLine(str):
 class IncludeState:
     """Files one parse read, and ngspice's search so far (:class:`ClosureReader`)."""
 
-    __slots__ = ("seen", "base_dir", "reader", "texts", "active", "scope", "done")
+    __slots__ = (
+        "seen",
+        "base_dir",
+        "reader",
+        "texts",
+        "active",
+        "scope",
+        "done",
+        "replays",
+    )
     #: Names each ``.subckt`` body met, so two bodies never share a scope.
     bodies = itertools.count(1)
 
@@ -44,6 +53,7 @@ class IncludeState:
         self.active: set[str] = set()  # files being expanded, for cycles
         self.scope: list[int] = [0]  # the `.subckt` bodies open here
         self.done: set[tuple[str, int]] = set()  # (file, body) expanded
+        self.replays = 0
 
 
 def expand_includes(
@@ -82,8 +92,29 @@ def expand_includes(
             entries = expand_includes(included, os.path.dirname(path), state)
             out.extend(IncludedLine(entry) for entry in entries)
             state.active.discard(real)
+        else:
+            _replay(path, real, state, set())
         state.reader.finish(path)  # ngspice reads it, cap or no cap
     return out
+
+
+def _replay(path: str, real: str, state: IncludeState, active: set[str]) -> None:
+    """A repeated file adds no cards, but ngspice reads it again, by the path
+    this card spells: that directory, and those of its includes, join the
+    search."""
+    state.reader.enter(os.path.dirname(path))
+    if real in active or real not in state.texts or state.replays >= _MAX_EXPANSIONS:
+        return
+    state.replays += 1
+    for line in state.texts[real]:
+        card = INCLUDE_CARD_RE.match(line)
+        reference = "" if card is None else card.group(2).strip().strip("\"'")
+        if not reference or "$" in reference:
+            continue
+        hit = state.reader.include(reference, os.path.dirname(path))
+        if hit is not None and os.path.isfile(hit):
+            _replay(hit, os.path.realpath(hit), state, active | {real})
+            state.reader.finish(hit)
 
 
 def _lines_of(path: str, real: str, state: IncludeState) -> list[str] | None:

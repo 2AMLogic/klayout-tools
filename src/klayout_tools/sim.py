@@ -200,7 +200,6 @@ from .remote_launcher import RemoteLauncher as RemoteLauncher
 from .remote_launcher import RemoteLaunchError as RemoteLaunchError
 from .sim_alter_scan import (
     AlterNetlistScan,
-    _included_declarations,
     _included_elements,
     _netlist_declarations,
     _top_level_waveform_sources,
@@ -402,7 +401,13 @@ from .sim_analysis_overrides import (  # isort: skip
 )
 
 #: Moved to `sim_validate.py` / `sim_errors.py` (issue #3689); re-exported self-aliased.
-from . import sim_errors, sim_population_limits, sim_regrade, sim_xspice_bridge
+from . import (
+    sim_errors,
+    sim_include_reader,
+    sim_population_limits,
+    sim_regrade,
+    sim_xspice_bridge,
+)
 from .sim_errors import DEFAULT_TIMEOUT_S as DEFAULT_TIMEOUT_S
 from .sim_errors import SimError as SimError
 from .sim_meas_lint import (  # noqa: F401 -- keep lint imports working
@@ -519,6 +524,7 @@ from .sim_slug import refuse_shared_corner_dirs
 from .sim_slug import write_corner_manifest as _write_corner_manifest
 from .sim_supply_targets import (
     SUPPLY_V_NEAR_MISS_CODE,
+    _validate_param_targets,
     _validate_supply_override_targets,
 )
 from .sim_supply_waveform import scale_supply_waveforms
@@ -1809,6 +1815,7 @@ class _ResolvedSimRequest:
     waveform_vectors: Any
 
 
+@sim_include_reader.scoped_deck_env
 def _prepare_sim_request(
     request_path: str,
     *,
@@ -1944,6 +1951,7 @@ def _prepare_sim_request(
             )
         except PdkNotFoundError:
             provenance_pdk = None
+    sim_include_reader.set_deck_pdk_root((provenance_pdk or {}).get("root"))
 
     # Issue #2482: either the scalar `analysis` (unchanged) or an ordered
     # `analysis_steps[]` sequence, resolved -- every structural error raised
@@ -2340,7 +2348,9 @@ def _prepare_sim_request(
 
     # Issue #2706: refuse before dispatch an override of a waveform source;
     # #9463: a near-miss key over an unresolved include closure only warns.
-    checked = (netlist_path, corner_points, library_context[2](library_context[3]))
+    checked = sim_mismatch_declarations.preflight_reads(
+        netlist_path, corner_points, library_context
+    )
     report_warnings = _validate_supply_override_targets(*checked)
     # Issue #9655: the static `gauss`/`agauss` check rides the same report-level list.
     report_warnings += sim_mc_frozen_stat.warnings_for(
@@ -2367,7 +2377,9 @@ def _prepare_sim_request(
     )
     refuse_shared_corner_dirs(corner_points, keep_artifacts)
     # Issue #8279: the same for an XSPICE bridge card wider than ngspice-47 survives.
-    sim_xspice_bridge.validate_netlist(dispatch_netlist_path, engine=engine)
+    sim_xspice_bridge.validate_netlist(
+        dispatch_netlist_path, engine=engine, param_file=checked[2], decks=checked[3]
+    )
     supply_maps = [point.supply_v for point in corner_points]
     sim_crossings.validate_supply_relative_levels(measurements_spec, supply_maps)
     sim_supply_relative.validate_limits(
@@ -2382,7 +2394,7 @@ def _prepare_sim_request(
     # before any corner is dispatched (an off-host worker re-expands it
     # from the forwarded request).
     stimulus_signals, stimulus_by_corner = _resolve_stimulus(
-        request, analysis, engine, netlist_path, corner_points
+        request, analysis, engine, *checked
     )
     stimulus_lines = (
         sim_stimulus.corner_deck_lines(
@@ -2562,6 +2574,7 @@ def _open_resume_checkpoint(
     return open_resume_checkpoint(checkpoint_path, resume, fingerprint, run, netlist)
 
 
+@sim_include_reader.scoped_deck_env
 def _run_sim_corners(
     request_path: str,
     *,
@@ -2660,6 +2673,7 @@ def _run_sim_corners(
     portable_artifacts = resolved.portable_artifacts
     preflight_warning = resolved.preflight_warning
     provenance_pdk = resolved.provenance_pdk
+    sim_include_reader.set_deck_pdk_root((provenance_pdk or {}).get("root"))
     repo_root = resolved.repo_root
     request = resolved.request
     request_dir = resolved.request_dir
@@ -4402,6 +4416,7 @@ def _resolve_stimulus(
     engine: str,
     netlist_path: str,
     corner_points: list[CornerPoint],
+    *deck: Any,
 ) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]] | None]:
     """The request's resolved ``stimulus`` signals (issue #2977), every
     problem raised as a coded :class:`SimError` before any corner runs.
@@ -4430,7 +4445,7 @@ def _resolve_stimulus(
                 "it is expanded into the ngspice deck only",
                 sim_stimulus.CODE_UNSUPPORTED,
             )
-        existing = _stimulus_existing_elements(netlist_path)
+        existing = _stimulus_existing_elements(netlist_path, *deck)
         sim_stimulus.check_collisions(signals, existing)
         sim_stimulus.check_supply_conflict(
             signals,
@@ -4441,7 +4456,7 @@ def _resolve_stimulus(
     return signals, by_corner
 
 
-def _stimulus_existing_elements(netlist_path: str) -> set[str]:
+def _stimulus_existing_elements(netlist_path: str, *deck: Any) -> set[str]:
     """Lower-cased top-level element names of the netlist and every
     ``.include``/``.lib`` file the lexical scan can resolve."""
     try:
@@ -4450,51 +4465,9 @@ def _stimulus_existing_elements(netlist_path: str) -> set[str]:
     except OSError:
         return set()
     elements = set(decl.elements)
-    if decl.includes:
-        elements |= _included_elements(netlist_path, text) or set()
+    if decl.includes or deck:
+        elements |= _included_elements(netlist_path, text, *deck) or set()
     return elements
-
-
-def _validate_param_targets(
-    netlist_path: str, corner_points: list[CornerPoint], param_file: str | None = None
-) -> None:
-    """Reject a ``corners.params`` name that no top-level ``.param`` declares
-    (issue #3035), before any dispatch.
-
-    ngspice's ``alterparam`` of an unknown name only logs ``parameter ... not
-    found`` and carries on, which would let every corner simulate the
-    nominal value and pass. Lexical, with the same conclusiveness rule as
-    :func:`_classify_declared_targets`: the scan covers the top-level file
-    and its resolved ``.include``/``.lib`` closure, and when any reference
-    cannot be read nothing is reported here -- :func:`_run_corner` still
-    fails the corner if the engine itself rejects the target. A name only
-    declared inside a ``.subckt`` is not a top-level ``.param`` and is
-    reported (subcircuit-local targeting is out of scope)."""
-    targets = sorted({name for point in corner_points for name in point.params})
-    if not targets:
-        return
-    try:
-        with open(netlist_path, encoding="utf-8") as handle:
-            decl = _netlist_declarations(text := handle.read())
-    except (OSError, UnicodeDecodeError):
-        return
-    declared = set(decl.params)
-    if decl.includes or param_file:
-        closure = _included_declarations(netlist_path, text, param_file)
-        if closure is None:
-            return
-        declared |= closure[1]
-    for target in targets:
-        if target not in declared:
-            raise SimError(
-                f"corners.params name {target!r} is not declared by any "
-                "top-level `.param` in the netlist (including every "
-                ".include/.lib it pulls in): ngspice's `alterparam` of an "
-                "unknown name changes nothing, so every corner would "
-                "silently simulate the nominal value. Declare "
-                f"`.param {target}=<default>` at the top level (subcircuit-"
-                "local parameters cannot be targeted)"
-            )
 
 
 def _prepare_corner_run(

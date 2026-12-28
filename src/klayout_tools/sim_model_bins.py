@@ -83,7 +83,7 @@ def parse_bins(
     an unused section's files are not looked up. Without it every library
     reference of ``library_path`` is followed."""
     bins: dict[str, list[Bin]] = {}
-    if not library_path:
+    if not library_path and not decks:
         return bins
     parsed: dict[str, Any] = {}  # each file's cards, shared by the decks
     counted: set[tuple[str, int]] = set()
@@ -103,7 +103,8 @@ def parse_bins(
             parsed=parsed,
         )
         if deck is None:
-            _read_bins(walk, library_path, bins, set(), counted)
+            if library_path:
+                _read_bins(walk, library_path, bins, set(), counted)
             continue
         for path, section in deck:
             _record_bins(walk.section(path, section), bins, counted)

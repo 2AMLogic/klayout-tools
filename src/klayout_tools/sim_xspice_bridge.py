@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Any, NamedTuple
 
 from ._spice_text import circuit_lines, logical_lines
@@ -150,15 +150,31 @@ def _card_violation(
     return None
 
 
-def netlist_closure(netlist_path: str) -> list[tuple[str, str]]:
+def netlist_closure(
+    netlist_path: str,
+    param_file: str | None = None,
+    decks: Sequence[Sequence[tuple[str, str]]] = (),
+) -> list[tuple[str, str]]:
     """``(path, text)`` of a corner request's netlist and every file its
     ``.include``/``.inc``/``.lib <file> <section>`` directives reach,
     recursively, each file once (by real path), in the order ngspice reads
     them (issue #10657), at most :data:`_MAX_CLOSURE_FILES` in total. A
     target that does not resolve to a readable file here -- ``$VAR``, a PDK
-    root, a missing file -- is skipped without being read."""
-    closure = closure_files(netlist_path, max_files=_MAX_CLOSURE_FILES)
-    return [(file.path, file.text) for file in closure.files]
+    root, a missing file -- is skipped without being read.
+
+    ``param_file`` and each corner deck's library sections (``decks``) are
+    read ahead of the netlist, as the deck reads them."""
+    found: dict[str, str] = {}
+    for sections in decks or [()]:
+        closure = closure_files(
+            netlist_path,
+            leading=[param_file] if param_file else [],
+            sections=sections,
+            max_files=_MAX_CLOSURE_FILES,
+        )
+        for file in closure.files:
+            found.setdefault(file.path, file.text)
+    return list(found.items())
 
 
 def deck_unit_closure(unit: dict[str, Any]) -> list[tuple[str, str]]:
@@ -189,12 +205,18 @@ def deck_unit_closure(unit: dict[str, Any]) -> list[tuple[str, str]]:
     return texts
 
 
-def validate_netlist(netlist_path: str, *, engine: str) -> None:
+def validate_netlist(
+    netlist_path: str,
+    *,
+    engine: str,
+    param_file: str | None = None,
+    decks: Sequence[Sequence[tuple[str, str]]] = (),
+) -> None:
     """Refuse an over-wide XSPICE bridge card anywhere in a corner request's
     netlist closure; a no-op for every engine but ngspice."""
     if engine != "ngspice":
         return
-    _refuse(scan_texts(netlist_closure(netlist_path)))
+    _refuse(scan_texts(netlist_closure(netlist_path, param_file, decks)))
 
 
 def validate_deck_units(units: Iterable[dict[str, Any]]) -> None:

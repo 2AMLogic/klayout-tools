@@ -4,5 +4,5 @@
   on sg13g2 now takes each sigma's nominal as the corner's deck ends up with it,
   and refuses a request whose corners disagree on one, or whose deck names a
   file this host cannot read. `monte_carlo.instances` refuses a control-block
-  `source` whose file it cannot pin (after `cd`/`sourcepath`, or with another
-  copy where `models.param_file`/`models.lib` reads).
+  `source` whose file it cannot pin (after `cd`/`sourcepath` or an earlier
+  `source`, or where the whole deck may load another copy).
