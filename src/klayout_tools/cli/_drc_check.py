@@ -110,6 +110,16 @@ def _reject_conflicting_args(args: argparse.Namespace) -> int | None:
             "the committed report's own recorded rule selection",
             args.format,
         )
+    if getattr(args, "deck_define", None) is not None:
+        # Issue #11721: the overrides a report was run with are recorded in
+        # its provenance and replayed by `--check --rerun`.
+        return emit_error(
+            "drc",
+            "--deck-define cannot be combined with --check: --check --rerun "
+            "replays the committed report's own recorded overrides "
+            "(provenance.deck.defines)",
+            args.format,
+        )
     return None
 
 

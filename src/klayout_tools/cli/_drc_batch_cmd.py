@@ -123,20 +123,20 @@ def to_request(args: argparse.Namespace, field_dests: dict[str, str]) -> dict[st
         value = getattr(args, dest, None)
         if value is None or value is False:
             continue
-        if field == "deck_vars":
-            value = _deck_var_map(value)
+        if field in ("deck_vars", "deck_defines"):
+            value = _pair_map(value, f"--{dest.replace('_', '-')}")
         elif field == "repeat":
             value = _repeat_int(value)
         request[field] = value
     return request
 
 
-def _deck_var_map(pairs: list[str]) -> dict[str, str]:
+def _pair_map(pairs: list[str], flag: str) -> dict[str, str]:
     mapping: dict[str, str] = {}
     for pair in pairs:
         name, sep, value = pair.partition("=")
         if not sep or not name:
-            raise DrcError(f"--deck-var must be NAME=VALUE (got {pair!r})")
+            raise DrcError(f"{flag} must be NAME=VALUE (got {pair!r})")
         mapping[name] = value
     return mapping
 

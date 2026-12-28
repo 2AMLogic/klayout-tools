@@ -250,9 +250,22 @@ A `--engine klayout` run, with the native deck's own script globals:
   "schema": "klt.drc.request/1",
   "file": "design.gds",
   "engine": "klayout",
-  "deck_file": "decks/sky130A.lydrc",
-  "deck_vars": { "FEOL": true, "BEOL": true },
+  "deck_file": "decks/vendor.drc",
+  "deck_vars": { "metal_top": "6LM", "seal": true },
   "timeout_s": 900
+}
+```
+
+A switch the deck hard-codes as a constant (sky130A's `sky130A.lydrc` reads
+no `$feol`; see "Overriding a deck constant"):
+
+```json
+{
+  "schema": "klt.drc.request/1",
+  "file": "design.gds",
+  "engine": "klayout",
+  "pdk": "sky130A",
+  "deck_defines": { "FEOL": true }
 }
 ```
 
@@ -266,6 +279,7 @@ A `--engine klayout` run, with the native deck's own script globals:
 | `engine` | string | `--engine` (`"curated"` or `"klayout"`) |
 | `deck_file` | string | `--deck-file`. A leading `$PDK_ROOT/` or `${PDK_ROOT}/` is a token placed as the flag's is — against this request's `pdk_root` when given, else by the host order — and never joined onto the document's directory; the `$VAR`s after the token are expanded first (issue #11043) and what they produce is a path under the selected root, in which `~` is a literal directory name (see [Relative paths](#relative-paths)); any other value is a path resolved like every other field. |
 | `deck_vars` | object\<string, string\|number\|bool\> | repeatable `--deck-var NAME=VALUE`. JSON `true`/`3` are rendered as the strings `"true"`/`"3"`, so a deck flag can be written as a natural JSON boolean. A key containing `=` is rejected (the flag encoding cannot represent it). |
+| `deck_defines` | object\<string, bool\> | repeatable `--deck-define NAME=VALUE` (`klayout` or `both`; refused under the curated engine). The same object encoding as `deck_vars`; every value must be `true`/`false` (a JSON boolean, or the string), and each name must be a constant the resolved deck assigns exactly once as a lone boolean literal — otherwise a clean error (exit `1`) before anything launches. See "Overriding a deck constant". |
 | `timeout_s` | number | `--timeout-s` (`klayout` or `both`). Omitted: the local default `300`, or under `--backend batch` a budget derived from `--batch-timeout-s` (see [Batch backend](#batch-backend)). |
 | `allow_deck_errors` | boolean | `--allow-deck-errors` |
 | `allow_missing_host_tools` | boolean | `--allow-missing-host-tools` |
@@ -497,12 +511,18 @@ closed on your real layout, naming every `missing`/`unexpected` category.
 Reads no layout of yours and reaches no verdict: `<file>`, `--check` and
 `--list-rules` are rejected by argparse (exit `2`), and the only other flags
 accepted are the native-deck selectors and run knobs — `--deck`,
-`--deck-file`, `--pdk`, `--pdk-root`, `--deck-var`, `--timeout-s`,
-`--klayout-binary`, `--min-klayout-version`, `--allow-missing-host-tools`.
+`--deck-file`, `--pdk`, `--pdk-root`, `--deck-var`, `--deck-define`,
+`--timeout-s`, `--klayout-binary`, `--min-klayout-version`,
+`--allow-missing-host-tools`.
 Anything else (`--top`, `--rules`, `--waivers`, `--tile`, `-o`, either
 `--expect-rule-categories*` flag, ...) is a clean error (exit `1`) rather
 than silently ignored. `--pdk`/`--pdk-root` resolve the deck — and any
-family-defaulted deck vars — exactly as they do for a run.
+family-defaulted deck vars — exactly as they do for a run. A `--deck-define`
+is honoured the way a run honours it: the derived deck is what gets listed,
+`deck_file` and `provenance.deck.content_hash` stay the installed deck's, and
+`provenance.deck.defines` records the override (the text form prints
+`deck defines (derived deck launched): FEOL=true` on stderr), so a manifest
+for an overridden section is derived under the same override a run uses.
 
 **`--format text` is the manifest.** stdout is *only* the names, one per
 line; the count, the limitations and any deck-globals warning go to stderr.
@@ -537,7 +557,7 @@ klt drc design.gds --engine klayout --deck-file D.lydrc --deck-var feol=true \
 | Field | Meaning |
 | ----- | ------- |
 | `mode` | Always `"list_rule_categories"` — a listing, not a report. |
-| `deck_file` / `deck_vars` | The resolved deck and the **effective** `-rd` globals it ran under (including any defaulted by `--pdk` family resolution, or by the sky130A `--deck-var feol=true` opt-in of issue #9294). The listing is valid only for this pair. |
+| `deck_file` / `deck_vars` | The resolved deck and the **effective** `-rd` globals it ran under (including any defaulted by `--pdk` family resolution, or by the sky130A `--deck-var feol=true` opt-in of issue #9294). With `--deck-define`, `deck_file` is still the installed deck and the override is under `provenance.deck.defines` (issue #11721). The listing is valid only for this deck, this global set and these overrides. |
 | `basis` | Always `"empty_layout_run"` — a stable token naming the derivation, so a consumer need not parse `limitations` to tell it from a future one. |
 | `rule_category_count` / `rule_categories` | The sorted, deduplicated names. Never empty: see "fails closed" below. |
 | `limitations[]` | `{category, text}` entries stating what the listing does **not** establish. Fixed per release, never derived from the deck, so it is always present. |
@@ -557,7 +577,8 @@ klt drc design.gds --engine klayout --deck-file D.lydrc --deck-var feol=true \
   names all listed correctly. The assertion still fails closed on such a
   category — it is named as `unexpected` on the layout that exercises it.
 - **Switch-set dependence.** The listing is valid only for the `--deck-var`
-  set in `deck_vars`, exactly as the assertion is.
+  set in `deck_vars` and any `--deck-define` override in
+  `provenance.deck.defines`, exactly as the assertion is.
 - **Deck revision.** A listing is only valid for the deck revision it was
   made from; `provenance.deck.content_hash` is what pins that. (The hash
   currently covers the deck's own bytes, not its `%include` closure — see
@@ -726,7 +747,11 @@ Rules:
   exactly as a run takes it (a document, or a layout plus flags); every
   other field is ignored and the layout is not read. Not with `--check`,
   `--rerun`, the listing modes or `--engine both`. It is how the batch
-  runner's own resolution is asked for a pin (issue #11421).
+  runner's own resolution is asked for a pin (issue #11421). A
+  `--deck-define` override leaves the hash the installed deck's — the pin
+  names the deck, not the scratch copy a run launches — and is validated
+  here, so an override the runner cannot honour fails in seconds
+  (issue #11721).
 - An assertion against a run that recorded **no deck hash** never passes
   silently: it is the same error envelope, because an expectation that cannot
   be checked must fail loudly, not vacuously.
@@ -850,6 +875,16 @@ klt drc layout/top.gds --deck sky130 --pdk sky130A --format json \
   command is byte-identical. Each such field's floor is declared beside the
   selection it governs (`OPT_IN_SIBLING_DECKS` in
   `src/klayout_tools/pdk_native_drc.py`).
+- **`deck_defines` under batch** (issue #11721). The overrides travel in
+  `request.json` as the flag's own field, and the runner's `klt drc` derives
+  the deck from the runner's own install exactly as a local run would; the
+  collected report carries the usual `provenance.deck.defines`. No floor is
+  declared for it: a runner whose klt predates the field does not read it
+  another way, it rejects the request as an unknown field (exit `1`, the job
+  fails, `error.details` carries the runner's message) — never a run without
+  the override. The runner-side deck pin (`--print-deck-hash`) names the
+  installed deck and validates the override, so one the runner cannot honour
+  fails in seconds rather than after the whole run.
 - **Capacity wait.** `--wait-for-capacity SECONDS`, or the request
   document's `batch.capacity_wait_s` (the flag wins), waits through a
   `batch_no_capacity` / `batch_concurrency_cap` launch refusal exactly as
@@ -1692,7 +1727,11 @@ already get for that engine mismatch. A `--deck-var` reaches only a global
 the deck reads: the DRC thread count is the deck's to set, and the installed
 sky130A and gf180mcu decks name it differently or not at all — see
 [Engine crash: `klayout_crashed` and the deck's thread
-count](#engine-crash-klayout_crashed-and-the-decks-thread-count).
+count](#engine-crash-klayout_crashed-and-the-decks-thread-count). A switch
+the deck hard-codes as a Ruby constant rather than reads as a global
+(sky130A's `FEOL = false`) is out of its reach — and a `--deck-var` for it is
+recorded with no effect; that takes
+[`--deck-define`](#overriding-a-deck-constant---deck-define-issue-11721).
 
 **Comparing `sky130A_mr.drc` with the curated sky130 deck (issue #4472).**
 `sky130A_mr.drc` defaults `beol`, `feol` and `offgrid` to `false`, so a bare
@@ -1748,6 +1787,106 @@ unset or `false`, and two `capm.1` findings (exit 3) with `feol=true`. The
 opt-in's `provenance.deck` and `rule_counts` match an explicit
 `--deck-file .../sky130A_mr.drc --deck-var feol=true --deck-var beol=true
 --deck-var offgrid=true` run.
+
+#### Overriding a deck constant (`--deck-define`, issue #11721)
+
+`--deck-var` reaches only `-rd` globals. A deck that hard-codes its section
+switches as Ruby constants is out of its reach — and the flag used to be
+*accepted* beside such a deck and recorded under `provenance.deck.options`
+with nothing in the report saying it had no effect. `sky130A.lydrc` is one:
+`FEOL = false`, `BEOL = true`, `OFFGRID = true` at lines 46–48, no `$feol`
+read anywhere. Its FEOL block — `hvi.2`/`hvi.4`, the `hvdifftap.*`,
+`hvpoly.*`, `hv.diff.*`/`hv.poly.*`/`hv.nwell.1` rules, `capm.6`–`capm.10`,
+and more — could be run only from a hand-edited copy of the installed deck.
+`--deck-define NAME=VALUE` (repeatable) derives that copy:
+
+```sh
+klt drc design.gds --engine klayout --pdk sky130A --deck-define FEOL=true --format json
+```
+
+klt reads the deck the request resolves, rewrites each named constant's
+literal, writes the result under the deck's own basename in the run's scratch
+directory, and launches **that** with `klayout -r`. The installed deck is
+never written. `--engine klayout` and `both` honour it; `--engine curated`
+refuses it (`--deck-define requires --engine klayout or both`) rather than
+dropping it. Request field: `deck_defines`, an object —
+`{"FEOL": true}`.
+
+What is accepted, and every refusal is an error envelope (exit 1) **before
+anything launches**:
+
+- `VALUE` is a Ruby boolean literal, `true` or `false` (case-insensitive on
+  the command line; written lower-case). Anything else — `1`, `yes`, a
+  string — is refused: only a boolean constant assignment can be rewritten.
+- `NAME` is assigned **exactly once** in the deck, as `NAME = true` or
+  `NAME = false` and nothing else, at the start of a line (any indent; a
+  trailing comment may follow). A comparison (`NAME ==`), an `op=`
+  assignment, a namespaced constant (`DRC::NAME =`), a commented-out line and
+  a right-hand side with another operand (`NAME = false || other`) are not
+  assignments. `sky130A_mr.drc` sets `FEOL` in both branches of an `if`
+  (lines 83 and 85), so `--deck-define FEOL=true` against it — or against the
+  `--deck-var feol=true` opt-in that selects it — is refused as
+  "assigns FEOL as a boolean constant 2 times"; that deck reads the global,
+  so `--deck-var` is its route. A name the deck assigns nowhere, or assigns
+  to something else (`backend_flow = AL`), is refused too.
+- The deck is a **single file**. The derived copy lives in a scratch
+  directory, where a `# %include` or `__dir__`-relative include would not
+  resolve, so a deck that loads other files is refused (copy the deck tree
+  and pass `--deck-file`); the gf180mcu family script, which selects through
+  `-rd` globals, takes `--deck-var`.
+
+`provenance.deck` keeps the **installed** deck's `name` and `content_hash` —
+so `--check`'s re-hash, `--expect-deck-hash`, `klt deck resolve
+--content-hash` and the batch deck pin all still name the deck the request
+resolved — and gains a `defines` block (issue #11721):
+
+```json
+"defines": {
+  "source_content_hash": "sha256:81cf4f99…",
+  "launched_content_hash": "sha256:efa5c6c9…",
+  "changes": [{"name": "FEOL", "from": "false", "to": "true", "line": 46}]
+}
+```
+
+`source_content_hash` equals `content_hash`; `launched_content_hash` is the
+SHA-256 of the exact bytes `klayout -r` was given; `changes` lists each
+rewrite with the 1-based line it was made at. The top-level `deck` stays the
+installed deck's path (`$PDK_ROOT/…` token as before); the scratch copy is
+gone when the run ends. An override to the value the deck already holds
+(`--deck-define BEOL=true`) is recorded with `from == to` and derives
+byte-identical content.
+
+Every mode that touches the deck either honours the override or refuses it:
+
+- `--check --rerun` replays the recorded `changes` (`{name: to}`) and
+  re-derives the copy from the installed deck; the fresh report carries the
+  same `defines` block, so a changed rewrite or deck shows as drift.
+  `--check` (cheap mode) re-hashes the installed deck as ever. Passing
+  `--deck-define` to `--check` is refused — the committed report's own
+  overrides are what get replayed.
+- `--list-rule-categories` lists the **derived** deck: `deck_file` and
+  `provenance.deck.content_hash` stay the installed deck's,
+  `provenance.deck.defines` records the override, and the text form prints
+  `deck defines (derived deck launched): FEOL=true` on stderr. Derive a
+  manifest for an overridden section under the same override a run uses.
+- `--engine both` passes it to the native side (`reports.native`); an
+  impossible override is an input error before either engine runs, like an
+  invalid `--repeat`.
+- `--negative-control` runs under the same override; an impossible one is
+  the caller's own error, never attributed to the control.
+- `--print-deck-hash` prints the installed deck's hash and validates the
+  override, so a batch runner that cannot honour it fails in seconds.
+- `--backend batch` forwards `deck_defines` in the request the runner
+  executes; a runner whose klt predates the field rejects it as an unknown
+  field (exit 1, the job fails) — never a run without the override.
+
+Measured on the ciel sky130A install (`f6eeac7dad085`, KLayout 0.30.12):
+two 2 × 2 µm `hvi` (75/20) squares 0.3 µm apart — below `hvi.2`'s 0.7 µm
+spacing, a rule the curated deck does not transcribe and `sky130A_mr.drc`
+does not declare — give no `hvi.2` finding through `--deck-var feol=true`
+and one `hvi.2` finding (exit 3) through `--deck-define FEOL=true`, with
+`rule_counts` and `violations` identical to a `--deck-file` run of a
+hand-edited copy whose SHA-256 is the recorded `launched_content_hash`.
 
 **Discovering a deck's globals, and the `deck_globals_not_supplied` warning
 (issue #3816).** `klt pdk decks --pdk <variant>` lists the sibling decks a PDK
@@ -7073,7 +7212,7 @@ checked work and zero findings is `clean_partial` (exit 0), never `clean`, and
   "id": "drc.unmodeled_family:[\"capm\"]",
   "reason": "unmodeled_rule_family",
   "count": 10,
-  "missing": ["A capm (89/44) plate lies over met3: capm.1, capm.2a, capm.3, capm.4 and capm.5 from sky130A_mr.drc are transcribed. The distinct met2/via2 variants of capm.3, capm.4 and capm.5 from sky130A.lydrc are among the missing checks. Check them with the PDK's own decks: klt drc --engine klayout --pdk sky130A --deck-var feol=true runs sky130A_mr.drc. The other listed checks and deck-qualified variants sit in sky130A.lydrc's FEOL block, which ships disabled (docs/cli/drc.md, 'Geometry-scoped unmodeled rule families'). Not transcribed: capm.10, capm.11, capm.2b, capm.2b_a, capm.3 (sky130A.lydrc), capm.4 (sky130A.lydrc), capm.5 (sky130A.lydrc), capm.6, capm.7, capm.8."]
+  "missing": ["A capm (89/44) plate lies over met3: capm.1, capm.2a, capm.3, capm.4 and capm.5 from sky130A_mr.drc are transcribed. The distinct met2/via2 variants of capm.3, capm.4 and capm.5 from sky130A.lydrc are among the missing checks. Check them with the PDK's own decks (open_pdks f6eeac7d): klt drc --engine klayout --pdk sky130A --deck-var feol=true runs sky130A_mr.drc, which declares 3 of the 10 listed ids (capm.11, capm.2b, capm.2b_a) and not the other 7. 7 of them exist only in sky130A.lydrc's FEOL block, which ships disabled (FEOL = false, a constant no --deck-var reaches): run klt drc --engine klayout --pdk sky130A --deck-define FEOL=true to launch that deck with the block on. See docs/cli/drc.md, 'Geometry-scoped unmodeled rule families'. Not transcribed: capm.10, capm.11, capm.2b, capm.2b_a, capm.3 (sky130A.lydrc), capm.4 (sky130A.lydrc), capm.5 (sky130A.lydrc), capm.6, capm.7, capm.8."]
 }
 ```
 
@@ -7115,30 +7254,38 @@ the inventory qualifies those three entries with `(sky130A.lydrc)`. The other
 thick-oxide markers (`hvtp`, `hvtr`, `hvntm`, `uhvi`, `vhvi`) keep their deck-static
 disclosure only.
 
-**Checking the missing rules.** Run the PDK's own decks with the native
-engine. `--engine klayout --pdk sky130A` on its own resolves the default
-`sky130A.lydrc`, which ships with `FEOL = false` and no switch for it, so
-pass `--deck-var feol=true` to select the maintained `sky130A_mr.drc` with its
-front-end rules on (issue #9294, see "FEOL checks on sky130A" above):
+**Checking the missing rules.** Each family's `missing` text says which
+PDK-native route runs which of its ids, derived from a table of what each deck
+declares (`decks/unmodeled_families.py`, issue #11721). The two decks are not
+interchangeable, and neither covers everything:
 
-```bash
-klt drc design.gds --engine klayout --pdk sky130A --deck-var feol=true --format json
-```
+- `klt drc --engine klayout --pdk sky130A --deck-var feol=true` runs the
+  maintained `sky130A_mr.drc` with its front-end rules on (issue #9294, see
+  "FEOL checks on sky130A" above). It declares the whole `cap2m` family,
+  `hvi.1`/`hvi.2a` and `capm.2b`/`capm.2b_a`/`capm.11` — and **not** the other
+  28 `hvi` ids or the other 7 `capm` ids. A layout that violates one of those
+  passes this route with zero findings.
+- The rest exist only in `sky130A.lydrc`'s `FEOL` block, which ships disabled
+  (`FEOL = false`, a Ruby constant: no `--deck-var` reaches it, and the flag is
+  recorded with no effect). Run that deck with the block on —
+  `klt drc --engine klayout --pdk sky130A --deck-define FEOL=true`, see
+  "Overriding a deck constant" above — which declares `hvi.2`/`hvi.4`,
+  `hvdifftap.*`, `hvpoly.*`, `hv.diff.*`, `hv.poly.*` (but not `hv.poly.6`),
+  `hv.nwell.1`, `hvnwel.9`, `hvnwell.8`, `capm.6`–`capm.8`/`capm.10` and the
+  met2/via2 variants of `capm.3`–`capm.5`.
+- `hv.poly.6` is declared by neither deck in open_pdks `f6eeac7d`: its only
+  line in `sky130A.lydrc` is commented out, so no `klt drc` route checks it.
 
-Some of the checks in a family's record exist only in `sky130A.lydrc`.
 Checked 2026-12-20 against open_pdks `f6eeac7d` (the deck's own pin, KLayout
-0.30.12): with `feol=true`, `sky130A_mr.drc` declares `hvi.1`, `hvi.2a`,
-`capm.1`/`capm.2a`/`capm.3`/`capm.4`/`capm.5`, `capm.2b`, `capm.2b_a`,
-`capm.11` and the whole `cap2m` family; `hvdifftap.*`, `hvpoly.*`,
-`hv.diff.*`, `hv.poly.*`, `hv.nwell.1`, `hvnwel.9`, `hvnwell.8` and
-`capm.6`–`capm.8`/`capm.10` and the distinct met2/via2 definitions of
-`capm.3`–`capm.5` exist only in `sky130A.lydrc`'s disabled `FEOL` block, so
-they need that deck with `FEOL = true` or the foundry signoff flow.
+0.30.12); `tests/test_drc_sky130_unmodeled_route.py` holds the table to the
+families' rules, and to the deck sources where sky130A is installed.
 
 A native run reports `coverage_unknown` (exit 4) unless you vouch for the rule
 categories it must run, so pair it with `--expect-rule-categories-file` and a
-manifest derived from `--list-rule-categories` under the same `--deck-var` set
-(see "Rule listing and selection" above).
+manifest derived from `--list-rule-categories` under the same `--deck-var` and
+`--deck-define` set (see "Rule listing and selection" above). On the pinned
+install the empty-layout listing declares 381 categories under
+`--deck-define FEOL=true` against 145 under the default deck.
 
 #### `coverage.deck_scope`
 
@@ -7303,8 +7450,11 @@ klt drc --check design.drc.json --rerun           # full mode
 `--check` takes no `--deck`/`--top`/`--engine`: the deck and engine are
 always read from `<report.json>` itself, and so is the input path unless you
 pass the positional `<file>` (below). `-o/--output`, `--portable-paths`,
-`--waivers`, `--tile` and `--rules` are clean exit-1 errors (the report's own
-recorded values are replayed). The honoured overrides are the positional
+`--waivers`, `--tile`, `--rules` and `--deck-define` are clean exit-1 errors
+(the report's own recorded values are replayed — for a native run, the
+`-rd` globals in `provenance.deck.options` and the `--deck-define` overrides
+in `provenance.deck.defines.changes`, re-derived from the installed deck;
+issue #11721). The honoured overrides are the positional
 `<file>` (input), `--deck-file` (deck; a `$PDK_ROOT/` token in it is placed
 first, against `--pdk-root` alone when given, else the host's own roots —
 issue #11018), `--pdk-root` in either mode (it places

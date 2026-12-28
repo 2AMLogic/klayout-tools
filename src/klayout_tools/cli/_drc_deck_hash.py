@@ -6,7 +6,10 @@ engine's deck is whichever script the request's ``--pdk``/``--deck``/
 ``--deck-file``/``--deck-var`` resolve on this host, so only the resolving
 klt can name it: a batch DRC job asks the runner's klt for it before the
 deck runs (:mod:`klayout_tools._drc_batch_deck_pin`), and a pinned hash the
-runner cannot honour fails in seconds instead of after the whole run.
+runner cannot honour fails in seconds instead of after the whole run. A
+``--deck-define`` override leaves the hash the installed deck's (the pin
+names the deck, not the scratch copy) and is validated here for the same
+reason (issue #11721).
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ from .. import pdk
 from .._paths import looks_like_request_document
 from .._provenance import UnknownProvenanceDeckError, deck_block, deck_identity
 from ..drc import DrcError
+from ..drc_deck_define import validate_deck_defines
 from . import _drc_native as native_deck
 from .output import emit_error, emit_success
 
@@ -81,8 +85,11 @@ def _resolve(args: argparse.Namespace) -> dict:
         deck_file, _, _, _ = native_deck.resolve_native_deck(args)
         name = os.path.basename(deck_file) if deck_file is not None else None
         block = deck_block(name, deck_file)
-        if block is None:
+        if block is None or deck_file is None:
             raise DrcError(native_deck.no_deck_message(args))
+        # The pin names the installed deck; a --deck-define the runner cannot
+        # honour fails here, before the whole run (issue #11721).
+        validate_deck_defines(deck_file, native_deck.deck_defines(args))
     return {
         "schema_version": 1,
         "deck": block["name"],

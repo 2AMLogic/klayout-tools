@@ -2491,9 +2491,9 @@ def rerun_drc_report(
     diffing the fresh report against the committed one.
 
     Replays the recorded file and deck using the original engine: the recorded
-    ``top`` cell for both engines (default: all tops for curated, a single top
-    for KLayout), the negative control for both engines (issue #8217, its file
-    resolved as recorded), and rule selectors and tile for curated reruns.
+    ``top`` cell for both engines (default: all tops for curated, a single top for
+    KLayout), the negative control (issue #8217, file as recorded), a native run's
+    ``--deck-define`` overrides (#11721), and a curated rerun's rule selectors and tile.
 
     Diffs the fresh report against the committed one via
     :func:`~klayout_tools.drc_rerun_replay.rerun_result` (a portable committed
@@ -2522,7 +2522,7 @@ def rerun_drc_report(
         _recorded_rule_selectors,
         _recorded_tile,
         _rerun_pdk_selection,
-        recorded_native_deck_vars,
+        recorded_native_options,
         recorded_waivers_file,
         rerun_input_path,
         rerun_result,
@@ -2565,7 +2565,7 @@ def rerun_drc_report(
         native_kwargs = replay_prelude_kwargs(committed, deck)
         if native_kwargs and pdk_variant is None and pdk_root is None:
             eff_root = recorded_pdk_root(committed, deck, eff_variant)
-        native_kwargs["deck_vars"] = recorded_native_deck_vars(committed)
+        native_kwargs.update(recorded_native_options(committed))
         fresh = run_drc_klayout_engine(
             file_path,
             deck,
