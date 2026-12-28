@@ -118,7 +118,9 @@ def preflight_with_bins(
     except (OSError, ValueError):
         return None
     try:
-        miss = sim_model_bins.find_miss(text, sim_model_bins.parse_bins(models_lib))
+        miss = sim_model_bins.find_miss(
+            text, sim_model_bins.parse_bins(models_lib, netlist_path, netlist_text=text)
+        )
     except Exception:  # advisory only
         miss = None
     if miss is not None:

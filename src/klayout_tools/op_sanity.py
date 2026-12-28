@@ -119,8 +119,8 @@ from .op_sanity_diagnostics import (
     _triode_margin_v,
     _wiring_findings,
 )
+from .op_sanity_includes import IncludeState, expand_includes
 from .op_sanity_pdk import resolve_lint_pdk
-from .sim_alter_scan import resolve_netlist_include
 from .sim_case_names import validate_request_measurements
 from .sim_corner_point import CornerPoint
 from .sim_corners import expand_corners
@@ -364,12 +364,10 @@ def _op_candidates(instance: str, model: str, override: str | None) -> list[str]
 #: total number of subcircuit instances expanded (a deep fan-out hierarchy
 #: grows exponentially even within the depth cap).
 _MAX_SUBCKT_DEPTH = 16
-_MAX_INCLUDE_FILES = 64
 _MAX_EXPANDED_INSTANCES = 20000
 
 _SUBCKT_CARD_RE = re.compile(r"^\.subckt\b", re.IGNORECASE)
 _ENDS_CARD_RE = re.compile(r"^\.(ends|eom)\b", re.IGNORECASE)
-INCLUDE_CARD_RE = re.compile(r"^\.(include|inc)\s+(.+)$", re.IGNORECASE)
 
 
 class _SubcktDef:
@@ -384,51 +382,6 @@ class _SubcktDef:
         self.ports = ports
         self.lines = lines
         self.from_include = from_include
-
-
-class IncludeState:
-    """Bookkeeping for one parse's include expansion."""
-
-    __slots__ = ("seen", "base_dir")
-
-    def __init__(self, base_dir: str | None) -> None:
-        self.seen: dict[str, str] = {}  # real path -> path as included
-        self.base_dir = base_dir
-
-
-def expand_includes(
-    lines: list[str], base_dir: str | None, state: IncludeState
-) -> list[str]:
-    """Replace each resolvable ``.include``/``.inc`` card with the logical
-    lines of the file it names (recursively, relative to that file's own
-    directory). A reference that is unresolved, uses a ``$VAR``, or would
-    exceed the file cap is dropped rather than failing -- the structural lint
-    never assumes more than it can read."""
-    out: list[str] = []
-    for line in lines:
-        card = INCLUDE_CARD_RE.match(line)
-        if card is None:
-            out.append(line)
-            continue
-        if base_dir is None:
-            continue
-        reference = card.group(2).strip().strip("\"'")
-        if "$" in reference:
-            continue
-        path = resolve_netlist_include(reference, base_dir)
-        if path is None:
-            continue
-        real = os.path.realpath(path)
-        if real in state.seen or len(state.seen) >= _MAX_INCLUDE_FILES:
-            continue
-        state.seen[real] = path
-        try:
-            with open(path, encoding="utf-8", errors="replace") as handle:
-                text = handle.read()
-        except OSError:
-            continue
-        out.extend(expand_includes(_logical_lines(text), os.path.dirname(path), state))
-    return out
 
 
 def _split_subckts(
@@ -470,8 +423,8 @@ def parse_netlist(
     is how the supply rails are identified).
 
     User subcircuits -- ``.subckt`` blocks in the body or in files it
-    ``.include``s (resolved relative to ``base_dir``, the netlist's own
-    directory) -- are expanded where an ``X`` line instantiates them: their
+    ``.include``s (each read as ngspice loads it, from ``base_dir``, the netlist's
+    own directory) -- are expanded where an ``X`` line instantiates them: their
     MOS devices are reported with hierarchical names (``xdut.m1``) and their
     nodes mapped through the port list. A definition nothing instantiates
     contributes nothing. An ``X`` line whose subcircuit cannot be resolved
@@ -486,13 +439,15 @@ def parse_netlist(
     body_lines = _logical_lines(text)
     defs: dict[str, _SubcktDef] = {}
     # Definitions in the body win over same-named ones from an include.
-    top_lines = _split_subckts(body_lines, defs, from_include=False)
-    top_lines = expand_includes(top_lines, base_dir, state)
-    # Includes can also sit inside a subckt body; expand those before the
-    # definitions are used so the flat DUT file is visible to the walk.
-    for definition in list(defs.values()):
-        definition.lines = expand_includes(definition.lines, base_dir, state)
-    top_lines = _split_subckts(top_lines, defs, from_include=True)
+    _split_subckts(body_lines, defs, from_include=False)
+    # Includes are read in textual order, as ngspice reads them, wherever they sit.
+    spliced: dict[str, _SubcktDef] = {}
+    top_lines = _split_subckts(
+        expand_includes(body_lines, base_dir, state), spliced, from_include=True
+    )
+    for name, definition in spliced.items():
+        definition.from_include = name not in defs
+        defs[name] = definition
     for definition in list(defs.values()):
         if any(_SUBCKT_CARD_RE.match(entry) for entry in definition.lines):
             definition.lines = _split_subckts(definition.lines, defs, True)

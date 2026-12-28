@@ -29,6 +29,7 @@ from typing import Any, NamedTuple
 
 from . import _spice_number as spice_number
 from ._spice_text import fold_spice_continuations, logical_lines
+from .sim_include_reader import ClosureReader, deck_search
 
 #: Cap on library files followed through ``.include``/``.lib`` per run.
 _MAX_FILES = 64
@@ -39,7 +40,8 @@ Bin = tuple[float, float, float, float]
 _MODEL_RE = re.compile(r"^\s*\.model\s+(\S+)\s+(.*)$", re.IGNORECASE)
 _BIN_NAME_RE = re.compile(r"^(?P<base>.+)\.(?P<idx>\d+)$")
 _KEY_RE = re.compile(r"\b(lmin|lmax|wmin|wmax)\s*=\s*([^\s)]+)", re.IGNORECASE)
-_INCLUDE_RE = re.compile(r"^\s*\.(?:include|inc|lib)\s+(.+)$", re.IGNORECASE)
+#: An ``.include``/``.inc`` card, or a file-bearing ``.lib <file> <section>``.
+_INCLUDE_RE = re.compile(r"^\s*\.(include|inc|lib)\s+(.+)$", re.IGNORECASE)
 #: An ``M`` (plain-element) or ``X`` (subcircuit-call) MOS-shaped instance
 #: line: ``<name> node node node node <model-or-subckt> [params...]``. Both
 #: card kinds share this 4-terminal-then-model shape -- gf180mcu's own
@@ -69,63 +71,133 @@ def _logical_lines(text: str) -> list[str]:
     shared with them (issue #5417). Full-line ``*`` comments are kept --
     none of this module's patterns match one, so they cost nothing -- and
     inline ``$``/``;`` tails are kept because ``_INCLUDE_RE`` must still see
-    a ``$``-bearing include target in order to skip it (:func:`_include_targets`
-    refuses any reference containing ``$``). Stripping comments here would
-    only narrow what this best-effort, advisory parser can see.
+    a ``$``-bearing include target in order to skip it (:func:`_file_cards`
+    hands a reference containing ``$`` to a reader that leaves it to the
+    engine). Stripping comments here would only narrow what this best-effort,
+    advisory parser can see.
     """
     return fold_spice_continuations(text.splitlines())
 
 
-def _include_targets(line: str, base_dir: str) -> list[str]:
+def _file_cards(line: str) -> tuple[bool, str] | None:
+    """``(is an inline include, target)`` of a file-naming card, else
+    ``None``: a one-token ``.lib <section>`` defines a section and names no
+    file."""
     match = _INCLUDE_RE.match(line)
     if match is None:
-        return []
-    first = match.group(1).split()[0].strip("'\"")
-    if not first or "$" in first:
-        return []
-    return [first if os.path.isabs(first) else os.path.join(base_dir, first)]
+        return None
+    words = match.group(2).split()
+    include = match.group(1).lower() != "lib"
+    if not words or (not include and len(words) < 2):
+        return None
+    return include, words[0].strip("'\"")
 
 
-def parse_bins(library_path: str | None) -> dict[str, list[Bin]]:
+def parse_bins(
+    library_path: str | None,
+    netlist_path: str | None = None,
+    *,
+    netlist_text: str | None = None,
+) -> dict[str, list[Bin]]:
     """``{lowercased model base name: [bin, ...]}`` for ``library_path`` and
-    the files it ``.include``s/``.lib``s (bounded; never raises)."""
+    the files it ``.include``s/``.lib``s (bounded; never raises).
+
+    Each card names the file ngspice loads for it (issue #10657): with
+    ``netlist_path``, from the directories the deck read before the library
+    and then from the library's own reads, in order; without it, from the
+    library's reads alone, which differs only where the netlist reached a
+    directory holding another copy of a file the library names."""
     bins: dict[str, list[Bin]] = {}
     if not library_path:
         return bins
-    seen: set[str] = set()
-    queue = [library_path]
-    while queue and len(seen) < _MAX_FILES:
-        path = os.path.normpath(queue.pop(0))
-        if path in seen:
-            continue
-        seen.add(path)
-        try:
-            with open(path, encoding="utf-8", errors="replace") as handle:
-                text = handle.read()
-        except OSError:
-            continue
-        base_dir = os.path.dirname(path)
-        for line in _logical_lines(text):
-            queue.extend(_include_targets(line, base_dir))
-            model = _MODEL_RE.match(line)
-            if model is None:
-                continue
-            name = _BIN_NAME_RE.match(model.group(1).strip("`'\""))
-            if name is None:
-                continue
-            keys = {k.lower(): _num(v) for k, v in _KEY_RE.findall(model.group(2))}
-            if not keys or any(v is None for v in keys.values()):
-                continue
-            inf = math.inf
-            bins.setdefault(name.group("base").lower(), []).append(
-                (
-                    keys.get("lmin") if keys.get("lmin") is not None else 0.0,  # type: ignore[arg-type]
-                    keys.get("lmax") if keys.get("lmax") is not None else inf,
-                    keys.get("wmin") if keys.get("wmin") is not None else 0.0,
-                    keys.get("wmax") if keys.get("wmax") is not None else inf,
-                )
-            )
+    try:
+        search = deck_search(netlist_path, text=netlist_text)
+    except (OSError, ValueError):  # advisory: the netlist's own reads are not known
+        search = None
+    _read_bins(
+        library_path,
+        ClosureReader(search=search, expand_variables=True),
+        bins,
+        set(),
+        True,
+    )
     return bins
+
+
+def _read_bins(
+    path: str,
+    reader: ClosureReader,
+    bins: dict[str, list[Bin]],
+    seen: set[str],
+    library: bool,
+) -> None:
+    """One library file's model cards, then what it pulls in: its inline
+    includes as their cards are met, then its ``.lib <file> <section>``
+    cards, which ngspice looks up once the includes are read."""
+    real = os.path.normpath(os.path.realpath(path))
+    if real in seen or len(seen) >= _MAX_FILES:
+        return
+    seen.add(real)
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            text = handle.read()
+    except OSError:
+        return
+    origin = reader.open(path, library=library)
+    directory = os.path.dirname(origin)
+    nested: list[str] = []
+    for line in _logical_lines(text):
+        card = _file_cards(line)
+        if card is None:
+            binned = _bin_of(line)
+            if binned is not None:
+                bins.setdefault(binned[0], []).append(binned[1])
+            continue
+        if card[0]:
+            _follow(reader, directory, card[1], bins, seen)
+        else:
+            nested.append(card[1])
+    for target in nested:
+        hit = reader.library(target, directory, library=origin)
+        if hit is not None and os.path.isfile(hit):
+            _read_bins(hit, reader, bins, seen, True)
+
+
+def _follow(
+    reader: ClosureReader,
+    directory: str,
+    target: str,
+    bins: dict[str, list[Bin]],
+    seen: set[str],
+) -> None:
+    """Read the file an inline include names, then note it as read last."""
+    hit = reader.include(target, directory)
+    if hit is not None and os.path.isfile(hit):
+        _read_bins(hit, reader, bins, seen, False)
+        reader.finish(hit)
+
+
+def _bin_of(line: str) -> tuple[str, Bin] | None:
+    """``(model base name, bin)`` of one binned ``.model`` card whose four
+    bounds are numeric, or ``None``; an unbounded side is ``0`` or infinite."""
+    model = _MODEL_RE.match(line)
+    if model is None:
+        return None
+    name = _BIN_NAME_RE.match(model.group(1).strip("`'\""))
+    if name is None:
+        return None
+    keys = {k.lower(): _num(v) for k, v in _KEY_RE.findall(model.group(2))}
+    if not keys or any(v is None for v in keys.values()):
+        return None
+    low_l, high_l, low_w, high_w = (
+        keys.get(k) for k in ("lmin", "lmax", "wmin", "wmax")
+    )
+    return name.group("base").lower(), (
+        low_l if low_l is not None else 0.0,
+        high_l if high_l is not None else math.inf,
+        low_w if low_w is not None else 0.0,
+        high_w if high_w is not None else math.inf,
+    )
 
 
 def _distance(bin_: Bin, w: float, length: float) -> float:

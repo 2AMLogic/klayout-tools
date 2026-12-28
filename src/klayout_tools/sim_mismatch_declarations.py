@@ -24,10 +24,12 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ._spice_tokens import split_spice_tokens
 from .sim_errors import SimError
+from .sim_include_reader import ClosureReader
 
 #: Caps on the model-library walk :func:`scan_library_declared_params` does,
 #: so a pathological ``.include`` tree cannot turn a refusal check into an
@@ -224,7 +226,7 @@ def scan_declared_params(text: str, acc: dict[str, set[str]]) -> dict[str, set[s
     skipped: a plain ``.include`` of this file does not pull those in. Use
     :func:`scan_library_declared_params` to read a named section.
     """
-    _scan(text, acc, section=None, base_dir=None, seen=None, budget=None, depth=0)
+    _scan(text, acc, section=None, refs=None)
     return acc
 
 
@@ -233,42 +235,39 @@ def scan_library_declared_params(
     section: str | None,
     acc: dict[str, set[str]],
     visit: Visit | None = None,
+    reader: ClosureReader | None = None,
 ) -> dict[str, set[str]]:
     """Like :func:`scan_declared_params`, for the model library ``path`` as
     the deck's ``.lib <path> <section>`` card pulls it in: only the named
     section's content (and the ``.include``/``.lib`` closure it reaches) is
     scanned. Unreadable files are skipped rather than raised on -- a missing
     declaration refuses the instance downstream, which is the safe direction.
+    Each card names the file ngspice loads for it (issue #10657), searched
+    from what ``reader`` read first: scan the netlist on it before its libraries.
 
     ``visit`` (issue #9655), when given, also sees every scanned line as a
     :data:`Visit` tuple, so another reader of the same closure -- one reading
     ``gauss``/``agauss`` calls, not declarations -- walks exactly the regions
     ngspice reads instead of keeping a second walk.
     """
+    reader = reader or ClosureReader(expand_variables=True)
     _scan_file(
-        path, section, acc, seen=set(), budget=[_MAX_LIB_FILES], depth=0, visit=visit
+        path, section, acc, _Refs(acc, reader, set(), [_MAX_LIB_FILES], 0, visit)
     )
     return acc
 
 
 def _scan_file(
-    path: str,
-    section: str | None,
-    acc: dict[str, set[str]],
-    *,
-    seen: set[tuple[str, str]],
-    budget: list[int],
-    depth: int,
-    visit: Visit | None = None,
+    path: str, section: str | None, acc: dict[str, set[str]], refs: _Refs
 ) -> None:
-    if depth > _MAX_LIB_DEPTH or budget[0] <= 0:
+    if refs.depth > _MAX_LIB_DEPTH or refs.budget[0] <= 0:
         return
     real = os.path.realpath(path)
     key = (real, (section or "").lower())
-    if key in seen:
+    if key in refs.seen:
         return
-    seen.add(key)
-    budget[0] -= 1
+    refs.seen.add(key)
+    refs.budget[0] -= 1
     try:
         with open(real, encoding="utf-8", errors="surrogateescape") as handle:
             text = handle.read()
@@ -278,28 +277,9 @@ def _scan_file(
         text,
         acc,
         section=section,
-        base_dir=os.path.dirname(real),
-        seen=seen,
-        budget=budget,
-        depth=depth,
         path=real,
-        visit=visit,
+        refs=refs.enter(path, section is not None),
     )
-
-
-def _resolve_ref(target: str, base_dir: str | None) -> str | None:
-    """A ``.include``/``.lib`` target as a readable absolute path, or ``None``."""
-    cleaned = target.strip().strip("\"'")
-    if not cleaned:
-        return None
-    cleaned = os.path.expanduser(os.path.expandvars(cleaned))
-    if "$" in cleaned:
-        return None
-    if not os.path.isabs(cleaned):
-        if base_dir is None:
-            return None
-        cleaned = os.path.join(base_dir, cleaned)
-    return cleaned
 
 
 def _scan(
@@ -307,19 +287,15 @@ def _scan(
     acc: dict[str, set[str]],
     *,
     section: str | None,
-    base_dir: str | None,
-    seen: set[tuple[str, str]] | None,
-    budget: list[int] | None,
-    depth: int,
+    refs: _Refs | None,
     path: str | None = None,
-    visit: Visit | None = None,
 ) -> None:
     """Walk ``text``'s logical lines, recording parameter declarations from
     the regions a ``.lib <section>`` card (or a plain include, ``section is
     None``) would actually pull in."""
+    visit = refs.visit if refs is not None else None
     lib_stack: list[bool] = []
     subckt_stack: list[str] = []
-    refs = _Refs(acc, base_dir, seen, budget, depth, visit)
     raw = text.split("\n") if visit is not None else []
     for first, last, joined, _comment, _folded in logical_lines_with_comments(text):
         stripped = joined.strip()
@@ -331,48 +307,64 @@ def _scan(
             continue
         if visit is not None:
             visit(path or "", raw, first, last, joined)
-        if low.startswith((".include", ".inc ")):
+        if refs is not None and low.startswith((".include", ".inc ")):
             tokens = split_spice_tokens(stripped)
             refs.follow(tokens[1] if len(tokens) >= 2 else None, None)
             continue
         _record_declaration(stripped, low, acc, subckt_stack)
+    if refs is not None:
+        refs.flush()
 
 
+@dataclass
 class _Refs:
     """The ``.include`` / ``.lib <file> <section>`` recursion one :func:`_scan`
-    pass may make, with its file budget and cycle set -- ``None`` when the
-    caller asked for a text-only scan (:func:`scan_declared_params`)."""
+    pass may make: the shared :class:`ClosureReader` with its file budget and
+    cycle set (``None`` for a text-only scan). Each card names the file ngspice
+    loads for it (issue #10657); a ``.lib`` card's file is looked up once the
+    carrying file's inline includes are read, and falls back to ``library``, the
+    library being expanded -- also for a card in a file that library includes.
+    """
 
-    def __init__(
-        self,
-        acc: dict[str, set[str]],
-        base_dir: str | None,
-        seen: set[tuple[str, str]] | None,
-        budget: list[int] | None,
-        depth: int,
-        visit: Visit | None = None,
-    ) -> None:
-        self._acc = acc
-        self._base_dir = base_dir
-        self._seen = seen
-        self._budget = budget
-        self._depth = depth
-        self._visit = visit
+    acc: dict[str, set[str]]
+    reader: ClosureReader
+    seen: set[tuple[str, str]]
+    budget: list[int]
+    depth: int
+    visit: Visit | None
+    directory: str = ""
+    library: str | None = None
+    deferred: list[tuple[str, str]] = field(default_factory=list)
+
+    def enter(self, path: str, library: bool) -> _Refs:
+        """The recursion for a file ngspice opens now: its directory joins
+        the search, and a library a ``.lib`` card opens is its own cards' fallback."""
+        return replace(
+            self,
+            directory=os.path.dirname(self.reader.open(path, library=library)),
+            library=os.path.realpath(path) if library else self.library,
+        )
 
     def follow(self, ref: str | None, into: str | None) -> None:
-        if ref is None or self._seen is None or self._budget is None:
+        if ref is None:
             return
-        target = _resolve_ref(ref, self._base_dir)
-        if target is not None:
-            _scan_file(
-                target,
-                into,
-                self._acc,
-                seen=self._seen,
-                budget=self._budget,
-                depth=self._depth + 1,
-                visit=self._visit,
+        if into is not None:
+            self.deferred.append((ref, into))
+            return
+        hit = self.reader.include(ref, self.directory)
+        self._read(hit, None)
+        if hit is not None:
+            self.reader.finish(hit)
+
+    def flush(self) -> None:
+        for ref, into in self.deferred:
+            self._read(
+                self.reader.library(ref, self.directory, library=self.library), into
             )
+
+    def _read(self, target: str | None, into: str | None) -> None:
+        if target is not None and os.path.isfile(target):
+            _scan_file(target, into, self.acc, self.enter(target, into is not None))
 
 
 def _track_lib_line(
@@ -380,7 +372,7 @@ def _track_lib_line(
     low: str,
     lib_stack: list[bool],
     section: str | None,
-    refs: _Refs,
+    refs: _Refs | None,
 ) -> None:
     """Keep ``lib_stack`` tracking which ``.lib`` section definitions we are
     inside, and follow a file-bearing ``.lib <file> <section>`` reference."""
@@ -389,7 +381,7 @@ def _track_lib_line(
             lib_stack.pop()
         return
     tokens = split_spice_tokens(stripped)
-    if len(tokens) >= 3:
+    if len(tokens) >= 3 and refs is not None:
         # `.lib <file> <section>` is a *reference*, not a definition.
         if _is_active(lib_stack, section):
             refs.follow(tokens[1], tokens[2])
@@ -443,10 +435,12 @@ def collect(
     declared: dict[str, set[str]] = {}
     if instance_param is None:
         return declared
-    scan_library_declared_params(netlist_path, None, declared)
+    # One search: the netlist is read before the deck expands its `.lib` cards.
+    reader = ClosureReader(expand_variables=True)
+    scan_library_declared_params(netlist_path, None, declared, reader=reader)
     models_lib = resolve(models_lib_ref)
     for lib, section in library_sections(corner_points, models_lib, resolve):
-        scan_library_declared_params(lib, section, declared)
+        scan_library_declared_params(lib, section, declared, reader=reader)
     return declared
 
 

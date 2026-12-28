@@ -55,6 +55,7 @@ from collections.abc import Sequence
 from . import sim_staging
 from ._spice_text import strip_spice_inline_comment
 from .sim_include_env import engine_env
+from .sim_include_reader import ClosureReader
 from .sim_mismatch_gate import GateError
 from .sim_netlist_includes import (
     _NETLIST_INCLUDE_RE,
@@ -131,7 +132,15 @@ def flatten(
     libs = walk.read(netlist_path, _read(netlist_path), strict=destination is not None)
     walk.resolve_libs(libs, strict=destination is not None)
     placed = walk.write_dependencies(*os.path.split(destination)) if destination else {}
-    text = _flatten_file(netlist_path, walk, placed, frozenset(), budget, files)
+    text = _flatten_file(
+        netlist_path,
+        walk,
+        placed,
+        frozenset(),
+        budget,
+        files,
+        ClosureReader(GateError, strict=True),
+    )
     return text, files
 
 
@@ -153,12 +162,14 @@ def _flatten_file(
     active: frozenset[str],
     budget: _Budget,
     files: list[str],
+    reader: ClosureReader,
 ) -> str:
     if path not in files:
         files.append(path)
     real = os.path.realpath(path)
-    # Control-block source commands retain the original carrying directory.
-    base = os.path.dirname(os.path.abspath(path))
+    # A control-block source command is searched as an include is: from the
+    # directories ngspice has read by then, then the carrying file's own.
+    directory = os.path.dirname(reader.open(path))
     out: list[str] = []
     in_subckt = 0
     in_control = False
@@ -181,25 +192,79 @@ def _flatten_file(
         target = None if in_control or in_subckt else _splice_target(line, ref, walk)
         if target is None or os.path.realpath(target) in active | {real}:
             end = _card_end(lines, index)
-            card = lines[index:end]
-            pinned = pin_file_references(
-                card, base, in_control=in_control, ref=ref, placed=placed
+            out.extend(
+                _kept_card(
+                    lines[index:end],
+                    walk,
+                    placed,
+                    path,
+                    directory,
+                    index + 1,
+                    in_control,
+                    ref,
+                    reader,
+                    budget,
+                )
             )
-            if budget.offhost and path != walk.netlist_path:
-                _refuse_host_variable(path, index + 1, card[0])
-            if budget.offhost and pinned != card and not _stager_ships(pinned):
-                raise GateError(_unshippable(path, index + 1, card))
-            out.extend(pinned)
             index = end
             continue
         index += 1
         _charge(target, budget)
         out.extend(
-            _flatten_file(target, walk, placed, active | {real}, budget, files).split(
-                "\n"
-            )
+            _flatten_file(
+                target, walk, placed, active | {real}, budget, files, reader
+            ).split("\n")
         )
+        reader.finish(target)
     return "\n".join(out)
+
+
+def _kept_card(
+    card: list[str],
+    walk: _ClosureWalk,
+    placed: dict[str, str],
+    path: str,
+    directory: str,
+    number: int,
+    in_control: bool,
+    ref: _Reference | None,
+    reader: ClosureReader,
+    budget: _Budget,
+) -> list[str]:
+    """A card kept as written in the gated copy (it starts at line ``number``
+    of ``path``), its references pinned, after the includes it names are
+    registered as ngspice reads them."""
+    pinned = pin_file_references(
+        card, directory, in_control=in_control, ref=ref, placed=placed, reader=reader
+    )
+    if budget.offhost and path != walk.netlist_path:
+        _refuse_host_variable(path, number, card[0])
+    if budget.offhost and pinned != card and not _stager_ships(pinned):
+        raise GateError(_unshippable(path, number, card))
+    if ref is not None and _NETLIST_INCLUDE_RE.match(card[0]):
+        _searched(reader, walk, ref.hit)  # read here, though kept as a card
+        reader.finish(ref.hit)
+    return pinned
+
+
+def _searched(
+    reader: ClosureReader,
+    walk: _ClosureWalk,
+    path: str,
+    active: frozenset[str] = frozenset(),
+) -> None:
+    """Register ``path`` and the inline includes ngspice reads through it, in
+    its order, on the search a later ``source`` card is resolved with. A file
+    the walk left to the executing host is registered, not followed."""
+    reader.open(path)
+    real = os.path.realpath(path)
+    source = walk.sources.get(real)
+    if source is None or real in active:
+        return
+    for ref in source.refs:
+        if _NETLIST_INCLUDE_RE.match(source.lines[ref.card_index]):
+            _searched(reader, walk, ref.hit, active | {real})
+            reader.finish(ref.hit)
 
 
 def _stager_ships(card: Sequence[str]) -> bool:
@@ -257,11 +322,12 @@ def _card_end(lines: Sequence[str], index: int) -> int:
 
 def pin_file_references(
     card: list[str],
-    base: str,
+    directory: str,
     *,
     in_control: bool,
     ref: _Reference | None,
     placed: dict[str, str],
+    reader: ClosureReader,
 ) -> list[str]:
     """``card`` (one line, or a ``.lib`` line with its ``+`` continuations)
     with its resolved target pinned for a gate running outside the source tree.
@@ -281,7 +347,8 @@ def pin_file_references(
     - ``.lib <section>`` and ``.endl``: a section definition names no file, so
       it is left as written.
     - ``source <file>`` inside ``.control``: pinned. ngspice resolves it like
-      an include, beside the carrying file. Only a single bare argument whose
+      an include (issue #10657): from the directories it read first, in order,
+      then beside the carrying file. Only a single bare argument whose
       pinned path has no whitespace is rewritten: ngspice-46 does not read a
       quoted ``source`` path, so a path with whitespace cannot be written.
     - ``osdi``/``pre_osdi <file>`` and ``load <rawfile>`` inside ``.control``,
@@ -292,13 +359,13 @@ def pin_file_references(
       carrying file, so moving the text does not change what they name.
     - ``PWL file=...``: ngspice-46 has no such form (a parse error either way).
 
-    A target that is absolute, names an environment variable, starts with
-    ``~`` or has no file beside the carrying file is left as written: the
-    executing host resolves it, or the engine reports it as it would have
-    without a gate. A target under ``models.pdk_root`` or this host's
-    ``$PDK_ROOT`` is absolute already, or, written relative, is pinned like
-    any other (off-host, such a ``.lib`` or ``source`` is refused with the
-    rest: write the absolute path).
+    A target that names an environment variable, starts with ``~`` or names
+    no file ngspice finds is left as written: the executing host resolves it,
+    or the engine reports it as it would have without a gate. A ``source``
+    search this host cannot reproduce is a :class:`GateError`. A target under
+    ``models.pdk_root`` or this host's ``$PDK_ROOT`` is absolute already, or,
+    written relative, is pinned like any other (off-host, such a ``.lib`` or
+    ``source`` is refused with the rest: write the absolute path).
     """
     if ref is not None and (
         _NETLIST_INCLUDE_RE.match(card[0]) or not any(c.isspace() for c in ref.hit)
@@ -307,35 +374,35 @@ def pin_file_references(
         pinned[ref.index - ref.card_index] = ref.relocated(placed)
         return pinned
     if in_control:
-        return [_pin_source(card[0], base), *card[1:]]
+        return [_pin_source(card[0], directory, reader), *card[1:]]
     return card
 
 
-def _pin_source(line: str, base: str) -> str:
+def _pin_source(line: str, directory: str, reader: ClosureReader) -> str:
     match = _SOURCE_RE.match(strip_spice_inline_comment(line))
     if match is None:
         return line
-    pinned = _pinned(match.group("target"), base)
+    pinned = _pinned(match.group("target"), directory, reader)
     if pinned is None:
         return line
     start = match.start("target")
     return line[:start] + pinned + line[match.end("target") :]
 
 
-def _pinned(raw: str, base: str) -> str | None:
+def _pinned(raw: str, directory: str, reader: ClosureReader) -> str | None:
     """``raw`` (a target as written, maybe quoted) as the absolute path of the
-    file beside ``base``, quoted the same way; ``None`` to leave it. A path
-    with whitespace is left: ngspice-46 reads neither a ``.lib`` nor a
+    file ngspice loads for it, quoted the same way; ``None`` to leave it. A
+    path with whitespace is left: ngspice-46 reads neither a ``.lib`` nor a
     ``source`` path containing whitespace, quoted or not, so no pin of one
     would be read (a ``.lib`` in such a directory fails ungated too)."""
     quote = raw[0] if raw[0] in "\"'" else ""
     target = raw[1:-1] if quote else raw
     if not target or "$" in target or target.startswith("~"):
         return None
-    if os.path.isabs(target):
+    candidate = reader.include(target, directory)
+    if candidate is None or not os.path.isfile(candidate):
         return None
-    candidate = os.path.join(base, target)
-    if not os.path.isfile(candidate) or any(ch.isspace() for ch in candidate):
+    if any(ch.isspace() for ch in candidate):
         return None
     return f"{quote}{candidate}{quote}"
 

@@ -206,7 +206,6 @@ from .sim_alter_scan import (
     _netlist_declarations,
     _top_level_waveform_sources,
 )
-from .sim_alter_scan import resolve_netlist_include as resolve_netlist_include
 from .sim_attach import apply_attach as _apply_attach
 from .sim_batch import (
     _run_batch,
@@ -2256,6 +2255,7 @@ def _prepare_sim_request(
                 corner_points=corner_points,
                 models=_model_resolution_models(request, models),
                 request_dir=request_dir,
+                netlist_path=netlist_path,
             ),
         )
         monte_carlo_info = _with_family_mismatch(
@@ -4614,12 +4614,12 @@ def _stimulus_existing_elements(netlist_path: str) -> set[str]:
     ``.include``/``.lib`` file the lexical scan can resolve."""
     try:
         with open(netlist_path, encoding="utf-8", errors="replace") as handle:
-            decl = _netlist_declarations(handle.read())
+            decl = _netlist_declarations(text := handle.read())
     except OSError:
         return set()
     elements = set(decl.elements)
     if decl.includes:
-        elements |= _included_elements(netlist_path, decl.includes) or set()
+        elements |= _included_elements(netlist_path, text) or set()
     return elements
 
 
@@ -4643,12 +4643,12 @@ def _validate_param_targets(
         return
     try:
         with open(netlist_path, encoding="utf-8") as handle:
-            decl = _netlist_declarations(handle.read())
+            decl = _netlist_declarations(text := handle.read())
     except (OSError, UnicodeDecodeError):
         return
     declared = set(decl.params)
     if decl.includes:
-        closure = _included_declarations(netlist_path, decl.includes)
+        closure = _included_declarations(netlist_path, text)
         if closure is None:
             return
         declared |= closure[1]

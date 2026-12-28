@@ -33,6 +33,7 @@ from . import sim_mismatch_gate
 from ._jsonnum import is_finite_number, is_int
 from .pdk_families import pdk_variant_family
 from .sim_errors import SimError
+from .sim_include_reader import deck_search
 from .sim_mismatch_scan import SIGMA_SUFFIX, _section_sigma_params
 
 #: ``diagnostics[].code`` for a selected ``*_mismatch`` section whose device
@@ -140,6 +141,7 @@ def resolve(
     models: dict[str, Any] | None = None,
     request_dir: str = "",
     resolve_lib_ref: Callable[[str, dict[str, Any], str], str] | None = None,
+    netlist_path: str | None = None,
 ) -> MismatchScale | None:
     """Validate ``request.monte_carlo.mismatch_scale`` and resolve the deck
     cards that apply it, or ``None`` when the request omits the field.
@@ -152,6 +154,12 @@ def resolve(
     undeterminable (no mismatch section selected, an unreadable library, no
     sigma ``.param`` found) is a :class:`SimError` here, before any corner is
     dispatched, never a silently unscaled run.
+
+    ``netlist_path`` is the netlist whose deck reads the libraries: ngspice
+    searches each library card from the directories the deck read first
+    (issue #10657), so the scan does too. Without it the search starts at the
+    library, which is right only when no file it names sits in a directory
+    the netlist reached.
     """
     if "mismatch_scale" not in mc_spec:
         return None
@@ -179,6 +187,7 @@ def resolve(
         models or {},
         request_dir,
         resolve_lib_ref,
+        netlist_path,
     )
     cards = tuple((name, nominal * scale) for name, nominal in sorted(nominals.items()))
     return MismatchScale(scale, None, cards)
@@ -219,6 +228,7 @@ def _scan_nominals(
     models: dict[str, Any],
     request_dir: str,
     resolve_lib_ref: Callable[[str, dict[str, Any], str], str] | None,
+    netlist_path: str | None,
 ) -> dict[str, float]:
     """The sigma ``.param`` name -> nominal map of every selected
     ``<prefix>_*_mismatch`` section, or a :class:`SimError` naming what was
@@ -232,12 +242,20 @@ def _scan_nominals(
             f"selected (selected: {selected}); select one via corners.process "
             "(e.g. mos_tt_mismatch) or drop the field"
         )
+    # The deck reads the parameter file, then the netlist, before its `.lib`
+    # cards expand; the selected sections expand in deck order, so one search
+    # carries what each read to the next.
+    search = deck_search(
+        netlist_path,
+        leading=_param_file(models, request_dir, resolve_lib_ref),
+        error=SimError,
+    )
     nominals: dict[str, float] = {}
     for name, ref in wanted:
         path = _resolve_section_lib(
             field, name, ref, models, request_dir, resolve_lib_ref
         )
-        nominals.update(_section_sigma_params(field, path, name))
+        nominals.update(_section_sigma_params(field, path, name, search))
     if not nominals:
         read = ", ".join(sorted({name for name, _ in wanted}))
         raise SimError(
@@ -246,6 +264,22 @@ def _scan_nominals(
             f"{read} pull in -- refusing rather than running an unscaled sweep"
         )
     return nominals
+
+
+def _param_file(
+    models: dict[str, Any],
+    request_dir: str,
+    resolve_lib_ref: Callable[[str, dict[str, Any], str], str] | None,
+) -> list[str]:
+    """``models.param_file`` as the deck includes it, or nothing when the
+    request declares none (its own errors are reported where it is read)."""
+    ref = models.get("param_file")
+    if not ref or resolve_lib_ref is None:
+        return []
+    try:
+        return [resolve_lib_ref(ref, models, request_dir)]
+    except SimError:
+        return []
 
 
 def _is_scanned(section: str, prefix: str) -> bool:

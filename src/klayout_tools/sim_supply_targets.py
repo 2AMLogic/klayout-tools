@@ -111,7 +111,7 @@ def _validate_supply_override_targets(
                 "corners.supply_v" + hint
             )
     decl = _netlist_declarations(text)
-    included, _, complete = _walk_included_declarations(netlist_path, decl.includes)
+    included, _, complete = _walk_included_declarations(netlist_path, text)
     param_only, unknown = _classify_declared_targets(
         decl, included if complete else None, targets
     )
