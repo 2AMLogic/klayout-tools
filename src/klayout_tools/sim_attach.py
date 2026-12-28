@@ -53,7 +53,9 @@ def apply_attach(
             code="collect_partial_requires_attach",
         )
     if adopt_legacy:
-        sim_batch_legacy_fingerprint.refuse_misapplied(resume, attach_job_id)
+        sim_batch_legacy_fingerprint.refuse_misapplied(
+            resume, attach_job_id, collect_partial
+        )
         if backend == "batch":
             engine_kwargs["adopt_legacy_fingerprint"] = True
     if attach_job_id is None:

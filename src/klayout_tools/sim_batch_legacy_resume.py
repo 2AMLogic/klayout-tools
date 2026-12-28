@@ -2,9 +2,11 @@
 and checkpoint (issue #11555), split out of
 :mod:`sim_batch_legacy_fingerprint` (size ratchet).
 
-Nothing is written until the whole map has been validated. The checkpoint is
-written first: interrupted before the map, the map is still a legacy one and
-the flag adopts it again, while the checkpoint already loads as it stands.
+Nothing is written until the resume has passed every check it makes on what it
+would reuse (:func:`_admit`): the map, the fleet location, the circuit inputs
+and any completion record. The checkpoint is written first: interrupted before
+the map, the map is still a legacy one and the flag adopts it again, while the
+checkpoint already loads as it stands.
 
 A legacy ``checkpoint.json`` sits beside the map but nothing ties it to the
 map's jobs, and that scheme's hash does not tell apart requests that differ
@@ -42,6 +44,9 @@ def adopt_for_resume(
     *,
     requested: bool,
     active: bool,
+    timeout_s: float,
+    netlist: Any,
+    report_netlist: Any,
 ) -> legacy.LegacyAdoption | None:
     """``--resume``'s hook, run before the checkpoint is opened.
 
@@ -49,10 +54,12 @@ def adopt_for_resume(
     dry run, submit-only nor attach). Returns ``None`` when there is nothing
     to adopt: no map, one already under the current fingerprint, or one of
     any other scheme -- the harvest's own refusal then follows. A legacy map
-    is refused unless ``requested`` and its provenance verifies; then the map
-    and checkpoint are rewritten under the current fingerprint, so the rest
-    of the run needs no flag, and the adoption is returned."""
-    from . import sim_batch, sim_batch_resume_map
+    is refused unless ``requested``, its provenance verifies and the resume
+    could reuse it (``netlist`` and ``report_netlist`` are the run's captured
+    netlist identities); then the map and checkpoint are rewritten under the
+    current fingerprint, so the rest of the run needs no flag, and the adoption
+    is returned."""
+    from . import sim_batch
     from .sim_batch_launch_seen import publish_shard_map
     from .sim_checkpoint import _checkpoint_path
 
@@ -74,9 +81,16 @@ def adopt_for_resume(
             f"{legacy.FLAG}, or delete it or drop --resume",
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         )
-    # A map the harvest would refuse as unreadable is refused before any write.
-    sim_batch_resume_map.read_shard_map(
-        path, stored, attach=False, submit_only=False, request=request
+    _admit(
+        path,
+        document,
+        request,
+        now,
+        corner_points,
+        artifacts_dir=artifacts_dir,
+        timeout_s=timeout_s,
+        netlist=netlist,
+        report_netlist=report_netlist,
     )
     adoption = legacy.LegacyAdoption(path, stored, now)
     kept = _adopt_checkpoint(
@@ -102,6 +116,57 @@ def adopt_for_resume(
     )
     legacy.notice_unverified(adoption, "--resume")
     return adoption
+
+
+def _admit(
+    path: str,
+    document: dict[str, Any],
+    request: dict[str, Any],
+    now: str,
+    corner_points: list[CornerPoint],
+    *,
+    artifacts_dir: str,
+    timeout_s: float,
+    netlist: Any,
+    report_netlist: Any,
+) -> None:
+    """Raise what ``--resume`` would raise about the state it is to reuse, while
+    the map and checkpoint are still as the older client wrote them: an
+    unreadable map, a library only the worker reads (#10632), a completion
+    record of another run, or jobs at another location than this environment
+    resolves."""
+    from . import (
+        sim_batch,
+        sim_batch_complete,
+        sim_batch_resume_map,
+        sim_batch_submit_plan,
+        sim_batch_worker_library,
+    )
+
+    stored = str(document["fingerprint"])
+    sim_batch_resume_map.read_shard_map(
+        path, stored, attach=False, submit_only=False, request=request
+    )
+    record = sim_batch_complete.record_path(artifacts_dir)
+    sim_batch_worker_library.refuse_retained_results(
+        netlist, record, artifacts_dir, stored, request
+    )
+    sim_batch_complete.load(
+        record,
+        now,
+        corner_points,
+        sim_batch_complete.netlist_identity(report_netlist),
+        request,
+    )
+    config = sim_batch.resolve_batch_config(
+        request,
+        corner_count=len(corner_points),
+        timeout_s=timeout_s,
+        check_budget_ceiling=False,
+    )
+    sim_batch_submit_plan.verify_corner_location(
+        path, document, request, config, "--resume"
+    )
 
 
 def _adopt_checkpoint(
@@ -133,12 +198,7 @@ def _adopt_checkpoint(
     verified: dict[str, dict[str, Any]] = {}
     unverified: dict[str, str] = {}
     for corner_id, corner in completed.items():
-        point = by_id.get(corner_id)
-        reason = (
-            legacy.NO_EVIDENCE
-            if point is None or legacy.never_ran(corner)
-            else legacy.seed_evidence(corner, point)
-        )
+        reason = legacy.bound_evidence(corner_id, corner, by_id.get(corner_id))
         if reason is None:
             verified[corner_id] = corner
         else:

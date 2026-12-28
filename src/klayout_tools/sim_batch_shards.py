@@ -404,7 +404,6 @@ def attach_batch_shards(
         document,
         request,
         shard_fingerprint,
-        collect_partial=collect_partial,
         requested=adopt_legacy_fingerprint,
     )
     try:

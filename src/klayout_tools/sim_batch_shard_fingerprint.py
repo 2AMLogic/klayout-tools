@@ -315,18 +315,13 @@ def attach_admitted(
     request: dict[str, Any],
     current: ShardFingerprint | None,
     *,
-    collect_partial: bool,
     requested: bool,
 ) -> tuple[str | None, Any]:
     """``--attach <shard map>``'s fingerprint and, for a pre-#8390 map read
     under ``--collect-partial --adopt-legacy-fingerprint``, the adoption its
     collected corners are verified through (issue #11555); ``None`` otherwise."""
     legacy = sim_batch_legacy_fingerprint.attach_adoption(
-        document,
-        path,
-        current,
-        collect_partial=collect_partial,
-        requested=requested,
+        document, path, current, requested=requested
     )
     return (
         attach_fingerprint(path, document, request, current, adopt_legacy=requested),

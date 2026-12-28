@@ -119,6 +119,18 @@ def test_a_changed_model_library_ends_the_recognition(tmp_path, body):
     assert not legacy.is_legacy(old_map, again)
 
 
+def test_a_request_without_drawn_seeds_is_never_legacy(tmp_path, body):
+    """Without a Monte Carlo schedule the two schemes hash alike, so a map that
+    differs only in init lines (a client before #11270) is not adopted."""
+    inputs = dict(netlist_path=body, models_lib=None, corner_points=_base())
+    older = _run_fingerprint(tmp_path, body, **inputs)
+    current = _run_fingerprint(tmp_path, body, **inputs, ngspice_init=("set x=1",))
+
+    assert current() != older()
+    assert current.legacy() is None
+    assert not legacy.is_legacy({"fingerprint": older()}, current)
+
+
 # --- --resume with the flag ---------------------------------------------------
 
 

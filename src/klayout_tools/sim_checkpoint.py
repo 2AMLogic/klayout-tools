@@ -316,10 +316,13 @@ def resume_fingerprint(
             fingerprint_scheme=LEGACY_FINGERPRINT_SCHEME,
         )
 
+    # #8390 changed the hash of a drawn Monte Carlo schedule only. Without one
+    # the two schemes coincide, so an older client's map is not evidently ours.
+    drawn = any(point.mc_seed for point in inputs["corner_points"])
     fingerprint = RunFingerprint(
         keyed,
         inputs["pdk_requirement"],
-        legacy=as_before_8390,
+        legacy=as_before_8390 if drawn else None,
         closure=snapshot.closure_key if snapshot is not None else None,
     )
     if snapshot is not None:

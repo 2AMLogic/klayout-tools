@@ -23,9 +23,10 @@ This module is the explicit way back, ``--adopt-legacy-fingerprint``:
   must be empty: that scheme did not key it, and nothing retained can show
   which bytes its shards ran (#8395). A missing piece is named in the refusal.
 - **Worker evidence, per unit.** Under an adopted map every collected corner
-  must carry the seeds this request draws for it. A client-synthesized
-  placeholder carries the expected seeds too, so it is no evidence of a run;
-  a unit without matching evidence runs again (:func:`verified_result`).
+  must carry the seeds this request draws for it, in the one row the report
+  files under that corner id. A client-synthesized row (never ran, or withheld
+  by the PDK gate) carries the expected seeds too, so it is no evidence of a
+  run; a unit without matching evidence runs again (:func:`verified_result`).
 - **Durable.** ``--resume`` rewrites the map and checkpoint under the current
   fingerprint and scheme (:mod:`sim_batch_legacy_resume`), recording the
   adoption (:data:`ADOPTED_KEY`), so the next ``--resume`` needs no flag. Every
@@ -71,12 +72,16 @@ LEGACY_SCHEME = (
     "the pre-#8390 fingerprint scheme (written before #8390 keyed the "
     "Monte Carlo drawn seeds)"
 )
-#: ``reason`` of an unverified unit: the report names no seeds, or is a
-#: client placeholder (which carries the expected ones without a run).
+#: ``reason`` of an unverified unit: no single row of the report is this
+#: unit's, the row names no seeds, or it is one the client synthesized (which
+#: carries the expected ones without showing a run).
 NO_EVIDENCE = "no worker evidence of the drawn seeds"
 #: ``reason`` of an unverified unit: the worker's seeds differ from those
 #: this request draws for it.
 OTHER_SEEDS = "worker evidence names other seeds than this request draws"
+#: Codes of the rows the client's PDK gate puts in place of a worker's
+#: (``sim_batch``). They are built from the request, seeds included.
+PDK_WITHHELD_CODES = frozenset({"pdk_stamp_mismatch", "pdk_stamp_not_comparable"})
 
 _ShardResult = tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]
 
@@ -120,10 +125,27 @@ class LegacyAdoption:
         return {**(environment or {}), "legacy_fingerprint": self.report()}
 
 
-def refuse_misapplied(resume: bool | None, attach_job_id: str | None) -> None:
+def refuse_misapplied(
+    resume: bool | None, attach_job_id: str | None, collect_partial: bool
+) -> None:
     """Refuse ``FLAG`` where it has nothing to adopt: it recovers on
-    ``--resume``, or reads on ``--attach <shard map> --collect-partial``."""
-    if resume or (attach_job_id is not None and attach_job_id.endswith(".json")):
+    ``--resume``, or reads on ``--attach <shard map> --collect-partial``.
+
+    A map attach needs ``--collect-partial`` whatever the map holds: a plain
+    attach may launch a shard, so the same command must not turn from a
+    refusal into a paid launch once a ``--resume`` has migrated the map."""
+    from . import sim_batch
+
+    if attach_job_id is not None and attach_job_id.endswith(".json"):
+        if collect_partial:
+            return
+        raise SimError(
+            f"{FLAG} with --attach reads a pre-#8390 shard map without writing "
+            "it, so it needs --collect-partial (a plain attach may launch "
+            "shards the map must then record)",
+            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+        )
+    if resume:
         return
     raise SimError(
         f"{FLAG} recovers a retained shard map: pass it with --resume, or with "
@@ -227,21 +249,28 @@ def require_resolvable_circuit(
     )
 
 
+def _codes(corner: dict[str, Any]) -> set[str]:
+    return {
+        str(d.get("code"))
+        for d in corner.get("diagnostics") or ()
+        if isinstance(d, dict)
+    }
+
+
 def never_ran(corner: dict[str, Any]) -> bool:
     """Whether ``corner`` is a client-synthesized report of a unit that never
     ran: its seeds are the request's own expectation, not evidence."""
     from .sim_batch_resume import NEVER_RAN_CODES
 
-    return any(
-        isinstance(d, dict) and d.get("code") in NEVER_RAN_CODES
-        for d in corner.get("diagnostics") or ()
-    )
+    return not NEVER_RAN_CODES.isdisjoint(_codes(corner))
 
 
 def seed_evidence(corner: dict[str, Any], point: CornerPoint) -> str | None:
     """Why a collected ``corner`` that ran is not worker evidence for
-    ``point``: ``None`` when it carries exactly the seeds this request draws
-    for that unit."""
+    ``point``: ``None`` when it is the worker's own row and carries exactly
+    the seeds this request draws for that unit."""
+    if not PDK_WITHHELD_CODES.isdisjoint(_codes(corner)):
+        return NO_EVIDENCE
     sample = corner.get("monte_carlo")
     if point.mc_seed is None:
         return None if sample is None else OTHER_SEEDS
@@ -256,46 +285,69 @@ def seed_evidence(corner: dict[str, Any], point: CornerPoint) -> str | None:
     return None if all(sample[k] == v for k, v in expected.items()) else OTHER_SEEDS
 
 
+def bound_evidence(
+    corner_id: str, corner: dict[str, Any] | None, point: CornerPoint | None
+) -> str | None:
+    """:func:`seed_evidence` for the row filed under ``corner_id``, which must
+    name that id itself and be a run of the request's unit of that id."""
+    if (
+        corner is None
+        or point is None
+        or corner.get("corner_id") != corner_id
+        or never_ran(corner)
+    ):
+        return NO_EVIDENCE
+    return seed_evidence(corner, point)
+
+
 def verified_result(
     result: _ShardResult,
     points: list[CornerPoint],
     measurements_spec: list[dict[str, Any]],
     adoption: LegacyAdoption,
 ) -> _ShardResult:
-    """One collected shard under an adopted map. A corner that ran is kept
-    when its worker evidence names the seeds this request draws for its unit;
-    each other unit that claims a run becomes an unrun ``lost_shard`` corner
-    saying why, so it runs again and never stands as this request's result.
-    A unit the shard already reports as unrun passes through: it is
-    outstanding, not unverifiable, and the dispatch runs it anyway."""
+    """One collected shard under an adopted map, in the order of ``points``.
+    Each unit takes the one row the report files under its corner id, never
+    the row at its position. A corner that ran is kept when its worker
+    evidence names the seeds this request draws for its unit; each other unit
+    becomes an unrun ``lost_shard`` corner saying why, so it runs again and
+    never stands as this request's result. A unit the shard already reports as
+    unrun passes through: it is outstanding, not unverifiable, and the
+    dispatch runs it anyway."""
     from .sim_remote import _unrun_corner_report
 
     corners, engine_version, environment = result
+    rows: dict[Any, list[dict[str, Any]]] = {}
+    for row in corners:
+        rows.setdefault(row.get("corner_id"), []).append(row)
     kept: list[dict[str, Any]] = []
     verified: list[str] = []
     unverified: dict[str, str] = {}
-    for position, point in enumerate(points):
-        corner = corners[position] if position < len(corners) else None
+    for point in points:
+        matches = rows.get(point.corner_id, [])
+        corner = matches[0] if len(matches) == 1 else None
         if corner is not None and never_ran(corner):
             kept.append(corner)
             continue
-        reason = None if corner is None else seed_evidence(corner, point)
+        reason = bound_evidence(point.corner_id, corner, point)
         if reason is None and corner is not None:
             kept.append(corner)
             verified.append(point.corner_id)
             continue
         unverified[point.corner_id] = reason or NO_EVIDENCE
-        kept.append(
-            _unrun_corner_report(
-                point,
-                measurements_spec,
-                "lost_shard",
-                message=(
-                    f"legacy fingerprint adoption: {unverified[point.corner_id]} "
-                    "for this unit; it runs again"
-                ),
-            )
+        unrun = _unrun_corner_report(
+            point,
+            measurements_spec,
+            "lost_shard",
+            message=(
+                f"legacy fingerprint adoption: {unverified[point.corner_id]} "
+                "for this unit; it runs again"
+            ),
         )
+        if corner is not None and not PDK_WITHHELD_CODES.isdisjoint(_codes(corner)):
+            # The PDK gate's refusal is still why this unit has no result.
+            unrun["diagnostics"] = [*corner["diagnostics"], *unrun["diagnostics"]]
+        kept.append(unrun)
     adoption.record(verified, unverified)
     return kept, engine_version, environment
 
@@ -359,22 +411,29 @@ def verified_entry(
     entry: dict[str, Any],
     by_id: dict[str, Any],
     measurements_spec: list[dict[str, Any]],
+    replacement_jobs: set[str],
 ) -> list[dict[str, Any]]:
     """``corners`` of one harvested shard, unchanged unless the map records an
     adoption (issue #11555): then each corner without matching worker
     evidence is replaced by an unrun unit, so it is neither checkpointed nor
-    reused and the dispatch runs it again."""
+    reused and the dispatch runs it again. Its job joins ``replacement_jobs``:
+    re-attaching to it would only return the same rows."""
     from . import sim_batch_shard_map
 
     if adoption is None:
         return corners
     unit_ids = sim_batch_shard_map.recorded_units(entry) or []
-    return verified_result(
+    found = LegacyAdoption(adoption.path, adoption.stored, adoption.current)
+    rows = verified_result(
         (corners, None, None),
         [by_id[unit] for unit in unit_ids],
         measurements_spec,
-        adoption,
+        found,
     )[0]
+    adoption.record(found.verified, found.unverified)
+    if found.unverified:
+        replacement_jobs.add(str(entry["job_id"]))
+    return rows
 
 
 def harvested_block(adoption: LegacyAdoption | None) -> dict[str, Any]:
@@ -391,25 +450,14 @@ def attach_adoption(
     path: str,
     current: ShardFingerprint | None,
     *,
-    collect_partial: bool,
     requested: bool,
 ) -> LegacyAdoption | None:
     """``--attach <shard map>``'s reading of a pre-#8390 map (issue #11555):
-    ``None`` unless the map is one and ``requested``. Refused without
-    ``--collect-partial``: the read writes nothing, so a plain attach could
-    launch a shard the map must then record. :func:`attach_fingerprint`
-    checks the provenance before the map is opened."""
-    from . import sim_batch
-
+    ``None`` unless the map is one and ``requested``.
+    :func:`refuse_misapplied` has already required ``--collect-partial``, and
+    :func:`attach_fingerprint` checks the provenance before the map is opened."""
     if not requested or not is_legacy(document, current):
         return None
-    if not collect_partial:
-        raise SimError(
-            f"{FLAG} with --attach reads a pre-#8390 shard map without writing "
-            "it, so it needs --collect-partial (a plain attach may launch "
-            "shards the map must then record)",
-            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
-        )
     return LegacyAdoption(path, str(document["fingerprint"]), _resolve(current))
 
 

@@ -2745,6 +2745,9 @@ def _run_sim_corners(
         corner_points,
         requested=adopt_legacy_fingerprint,
         active=harvesting and not (dry_run or submit_only),
+        timeout_s=timeout_s,
+        netlist=netlist_digests,
+        report_netlist=report_netlist_digests,
     )
     pre_completed, loaded_engine_version, checkpoint = _open_resume_checkpoint(
         checkpoint_path, resume, shard_fingerprint, resolved, netlist_digests

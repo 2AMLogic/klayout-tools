@@ -11,8 +11,11 @@
   client before #8390 computed it, the map's `request_sha256` must name the
   request (a `--submit-only` map records one; a blocking run's does not, and
   is refused by name), and the deck must include nothing, since that scheme
-  keyed no `.include` closure. Each collected corner must carry the seeds the
-  request draws for its unit; one that does not is set aside to run again.
+  keyed no `.include` closure. Only a request that draws Monte Carlo seeds is
+  recognised. Each collected corner, found by its `corner_id`, must carry the
+  seeds the request draws for its unit; one that does not (or that the client
+  synthesized, a PDK-gate refusal included) is set aside to run again in a new
+  job. Nothing is rewritten unless `--resume` could reuse the state.
   Checkpointed units are taken only from a `checkpoint.json` that records the
   request's digest (a pre-#8390 client wrote none); otherwise they are
   collected again from their shard jobs. The map and checkpoint are rewritten

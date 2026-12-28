@@ -8796,13 +8796,16 @@ for exactly that format, on sharded `batch` work only:
   checkpoint under the current fingerprint and scheme, records the adoption
   in the map (`adopted_legacy_fingerprint`: the stored hash and its scheme)
   and resumes: finished units are reused once, only the outstanding ones are
-  submitted. A refused map leaves both files as they were. The next
-  `--resume` needs no flag.
+  submitted. Every check `--resume` makes on what it would reuse runs before
+  the first write (the map, the resolved fleet location, a library only the
+  worker reads, a completion record), so a refused resume leaves both files as
+  they were. The next `--resume` needs no flag.
 - `klt sim <request> --attach <batch-shards.json> --collect-partial
   --adopt-legacy-fingerprint` reports the finished shards without writing
-  anything: the map and checkpoint are left byte for byte. It is refused
-  without `--collect-partial`, since a plain attach may launch a shard the
-  map must then record.
+  anything: the map and checkpoint are left byte for byte. The flag on a map
+  attach is refused without `--collect-partial`, also once the map has been
+  adopted, since a plain attach may launch a shard the map must then
+  record.
 
 The flag never widens what counts as the same request. A map is recognised as
 pre-#8390 only when its stored fingerprint is *this* request's hash
@@ -8810,7 +8813,9 @@ recomputed as a client before #8390 computed it (netlist, model library,
 analysis, measurements and corner ids, with no seeds, `.include` closure or
 init lines keyed), so an edited netlist, model library or measurement
 specification is refused as before. A map that records any
-`fingerprint_scheme` is never adopted. On top of that hash the adoption needs
+`fingerprint_scheme` is never adopted, and neither is the map of a request
+that draws no Monte Carlo seeds (#8390 did not move its hash, so a mismatch
+there has another cause). On top of that hash the adoption needs
 evidence for what it cannot hold:
 
 - **The drawn seeds**: the map's `request_sha256` must name this request (a
@@ -8831,10 +8836,15 @@ evidence for what it cannot hold:
 
 Under an adopted map every collected corner must also carry the seeds this
 request draws for its unit, in that invocation and every later one that
-collects from the map. A unit whose worker report names other seeds, or
-none, is set aside to run again; a client-synthesized report of a unit that
-never ran carries the expected seeds too, so it is no evidence. Every run that
-reads an adopted map records what it found under
+collects from the map. The corner is found by its `corner_id`, not by its
+position in the report, and a `checkpoint.json` entry must name the id it is
+filed under. A unit whose worker report names other seeds, none, or not
+exactly one row for its id is set aside to run again. A client-synthesized row
+carries the expected seeds too, so it is no evidence: neither a unit that
+never ran nor one the PDK gate withheld (`pdk_stamp_mismatch`,
+`pdk_stamp_not_comparable`, still reported beside `lost_shard`). A harvested
+job with a unit set aside is not re-attached: its outstanding units take a new
+job. Every run that reads an adopted map records what it found under
 `environment.remote.legacy_fingerprint`:
 
 ```json

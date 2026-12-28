@@ -343,7 +343,7 @@ def harvest_resume_shards(
             continue
         corners, entry_engine_version, environment, index = outcome
         corners = legacy.verified_entry(
-            adoption, corners, entry, by_id, measurements_spec
+            adoption, corners, entry, by_id, measurements_spec, replacement_jobs
         )
         corners_out.extend(corners)
         if any(_corner_ran(corner) for corner in corners):
