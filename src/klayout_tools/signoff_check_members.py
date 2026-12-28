@@ -28,7 +28,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import wraps
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from ._digest import sha256_file
 from .signoff_artifact import input_artifact_value
@@ -40,6 +40,7 @@ from .signoff_justified_gap import (
     _REASON_STRUCTURAL_ARTIFACT_STALE,
     _REASON_STRUCTURAL_ARTIFACT_UNREADABLE,
 )
+from .signoff_pex_inputs import PEX_LAYOUT_VERIFIED
 from .signoff_unmet_reasons import (
     _REASON_STALE_EVIDENCE,
     _REASON_UNREADABLE_EVIDENCE,
@@ -82,6 +83,8 @@ _DECLARED_ARTIFACT_REASONS = {
 #: ``(path, status, role)`` of one bound file that did not verify.
 _File = tuple[str, str, str | None]
 
+_Member = TypeVar("_Member")
+
 
 @dataclass(frozen=True)
 class _Finding:
@@ -99,14 +102,16 @@ class Findings:
 
     repo_root: str | Path | None
     entries: list[_Finding] = field(default_factory=list)
-    #: A ``pex`` citation's own unverified layout, by ``(row, block, file,
-    #: command)`` -- kept apart so a layout verdict names nothing else.
+    #: A ``pex`` citation's own unverified layout, by ``(row, block, member
+    #: position)`` -- kept apart so a layout verdict names nothing else. Not by
+    #: file or command: two members may share both (a ``pointer``, a ``cwd``).
     layouts: dict[tuple[Any, ...], list[_File]] = field(default_factory=dict)
 
 
 _ACTIVE: ContextVar[Findings | None] = ContextVar("signoff_findings", default=None)
 _ROW: ContextVar[tuple[int, str] | None] = ContextVar("signoff_row", default=None)
 _BLOCK: ContextVar[str | None] = ContextVar("signoff_block", default=None)
+_MEMBER: ContextVar[int] = ContextVar("signoff_member", default=0)
 
 
 @contextlib.contextmanager
@@ -134,6 +139,14 @@ def row(item_id: int, partition: str) -> contextlib.AbstractContextManager[None]
 def sub_block(name: str) -> contextlib.AbstractContextManager[None]:
     """Scope the grading of one ``composed_of`` sub-block."""
     return _scoped(_BLOCK, name)
+
+
+def each_member(members: Iterable[_Member]) -> Iterator[_Member]:
+    """Yield each member of a list-form entry, scoping its position while the
+    caller grades it (a single-form entry is position 0)."""
+    for position, member in enumerate(members):
+        with _scoped(_MEMBER, position):
+            yield member
 
 
 def _add(when: str, files: Iterable[_File]) -> None:
@@ -176,11 +189,20 @@ def _primary_file(
         return
     recorded = resolution.get("content_hash")
     value = input_artifact_value(resolution["kind"], resolution["envelope"])
+    label = _label(value)
     if (
         resolution.get("content_hash_basis") is not None
         or not isinstance(recorded, str)
-        or _label(value) is None
+        or label is None
     ):
+        return
+    if resolution["kind"] == "pex":
+        # Not read again: attribution states the verdict grading recorded, so
+        # the two cannot contradict each other (issue #11577).
+        key = PEX_LAYOUT_VERIFIED if resolution.get("pex_inputs") else "input_verified"
+        if (verdict := resolution.get(key)) is not True:
+            status = _STALE if verdict is False else _UNVERIFIABLE
+            yield label, status, None
         return
     yield from _listed(
         verify_generic_input_set(
@@ -248,7 +270,7 @@ def resolved(resolution: Mapping[str, Any]) -> None:
     _add(_MOVED, _member_files(resolution))
     _add(_PIN, _pin_file(resolution))
     if resolution.get("kind") == "pex":
-        key = (_ROW.get(), _BLOCK.get(), resolution["file"], resolution["command"])
+        key = (_ROW.get(), _BLOCK.get(), _MEMBER.get())
         findings.layouts[key] = list(_primary_file(resolution, findings.repo_root))
 
 
@@ -358,37 +380,36 @@ def _item_files(
         yield detail["file"], status, detail.get("document"), None
 
 
+def _member_position(item: Mapping[str, Any], slot: str, listed: str | None) -> int:
+    """The position of the member a :data:`_LAYOUT_FIELD` slot cites."""
+    if listed is not None:
+        return int(listed)
+    if slot == "citation":
+        return 0
+    graded = item.get("citations_graded") or ()  # cited_evidence: first not `met`
+    return next((i for i, row in enumerate(graded) if row.get("status") != "met"), 0)
+
+
 def _layout_moves(
     result: Mapping[str, Any],
-) -> tuple[list[tuple[int, str]], set[str]]:
-    """``(item index, slot)`` of each drifted layout verdict, and the drift
-    paths that only restate one: its own field and the ``input_verified`` it
-    folds into, on that citation and on its ``citations_graded[]`` row."""
-    moves: list[tuple[int, str]] = []
+) -> tuple[list[tuple[int, int]], set[str]]:
+    """``(item index, member position)`` of each drifted layout verdict, and
+    the drift paths that only restate one: its own field and the
+    ``input_verified`` it folds into, on that citation and on its
+    ``citations_graded[]`` row."""
+    moves: list[tuple[int, int]] = []
     restated: set[str] = set()
     for entry in result["drift"]:
         if not (matched := _LAYOUT_FIELD.match(entry["field"])):
             continue
-        index, slot, position = int(matched[1]), matched[2], matched[3]
-        moves.append((index, slot))
+        index, slot = int(matched[1]), matched[2]
+        item = result["fresh"]["items"][index]
+        position = _member_position(item, slot, matched[3])
+        moves.append((index, position))
         restated.add(entry["field"])
         restated.add(f"items.{index}.{slot}.input_verified")
-        if slot == "detail.cited_evidence":  # the first member not `met`
-            graded = result["fresh"]["items"][index].get("citations_graded") or ()
-            position = next(
-                (i for i, row in enumerate(graded) if row.get("status") != "met"), None
-            )
-        if position is not None:
-            restated.add(f"items.{index}.citations_graded.{position}.input_verified")
+        restated.add(f"items.{index}.citations_graded.{position}.input_verified")
     return moves, restated
-
-
-def _slot_citation(item: Mapping[str, Any], slot: str) -> Mapping[str, Any]:
-    """The citation a :data:`_LAYOUT_FIELD` slot names."""
-    value: Any = item
-    for part in slot.split("."):
-        value = value[int(part)] if part.isdigit() else value[part]
-    return value
 
 
 def annotate(result: dict[str, Any], findings: Findings) -> None:
@@ -410,18 +431,14 @@ def annotate(result: dict[str, Any], findings: Findings) -> None:
         if index < len(fresh["items"])
         for found in _item_files(fresh["items"][index], fresh["kind"], findings, moved)
     ]
-    for index, slot in moves:
+    for index, position in moves:
         item = fresh["items"][index]
-        citation = _slot_citation(item, slot)
-        key = (
-            (item.get("id"), item.get("partition") or fresh["kind"]),
-            None,
-            citation.get("file"),
-            citation.get("command"),
-        )
+        graded_row = (item.get("id"), item.get("partition") or fresh["kind"])
         behind.extend(
             (index, (path, status, role, None))
-            for path, status, role in findings.layouts.get(key, ())
+            for path, status, role in findings.layouts.get(
+                (graded_row, None, position), ()
+            )
         )
     files: dict[tuple[int, str, str, str | None], dict[str, Any]] = {}
     for index, (path, status, role, block) in sorted(behind, key=lambda b: b[0]):

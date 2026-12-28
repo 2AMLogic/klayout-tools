@@ -5376,7 +5376,10 @@ def _grade_multi_citation(
     if members is None:
         return invalid(problem or "malformed evidence entry")
 
-    graded = [(spec, rows, grade_spec(spec)) for spec, rows in members]
+    graded = [
+        (spec, rows, grade_spec(spec))
+        for spec, rows in check_members.each_member(members)
+    ]
     failed = failed_members(graded)
     # Rows each member is credited with, whether that was machine-derived,
     # and the issue-#5490 `reported` case (needs kind + the unratified set).

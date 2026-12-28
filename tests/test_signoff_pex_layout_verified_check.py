@@ -9,6 +9,7 @@ import json
 
 import pytest
 
+from klayout_tools import signoff
 from klayout_tools.cli import main
 from klayout_tools.signoff import build_tier_report, check_tier_report
 from klayout_tools.signoff_pex_inputs import drop_unrecorded_pex_layout_verified
@@ -186,6 +187,94 @@ def test_check_names_only_the_layout_of_an_unmet_citation(tmp_path, capsys):
         entry["field"] for entry in result["drift"]
     ]
     assert _named(result) == [(str(files["layout.oas"]), "unverifiable")]
+
+
+def _pointer_members(tmp_path, envelopes):
+    """Two citations of one JSON file, apart only by their ``pointer``."""
+    both = _write(tmp_path, "both.json", envelopes)
+    return [{"file": both, "pointer": f"/{name}"} for name in envelopes]
+
+
+def _command_members(tmp_path, envelopes):
+    """Two citations running one command, apart only by their ``cwd``."""
+    return [
+        {"command": ["cat", "pex.json"], "cwd": str(tmp_path / name)}
+        for name in envelopes
+    ]
+
+
+@pytest.mark.parametrize("bind", [_pointer_members, _command_members])
+@pytest.mark.parametrize("sibling", ["matches", "changed"])
+def test_check_keeps_each_members_layout_when_their_bindings_look_alike(
+    tmp_path, capsys, bind, sibling
+):
+    built = {
+        "a": _pex(tmp_path / "a"),
+        "b": _pex(tmp_path / "b", layout=sibling),
+    }
+    envelopes = {
+        name: json.loads(open(path).read()) for name, (path, _) in built.items()
+    }
+    manifest = _manifest(evidence={"7": bind(tmp_path, envelopes)})
+    committed = _write(tmp_path, "committed.json", build_tier_report(manifest))
+    layout = built["a"][1]["layout.oas"]
+    layout.unlink()
+
+    code, result = _check_cli(tmp_path, capsys, manifest, committed)
+
+    assert code == 3
+    assert f"items.{_ROW}.citations.0.pex_layout_verified" in [
+        entry["field"] for entry in result["drift"]
+    ]
+    assert _named(result) == [(str(layout), "unverifiable")]
+
+
+def test_check_names_the_unmet_members_layout_in_a_list(tmp_path, capsys):
+    """``detail.cited_evidence`` echoes the first member not ``met``."""
+    (first, _), (second, b) = _pex(tmp_path / "a"), _pex(tmp_path / "b")
+    envelope = json.loads(open(second).read())
+    second = _write(tmp_path / "b", "pex.json", {**envelope, "status": "fail"})
+    b["req.json"].unlink()
+    manifest = _manifest(evidence={"7": [first, second]})
+    committed = _write(tmp_path, "committed.json", build_tier_report(manifest))
+    b["layout.oas"].unlink()
+
+    _code, result = _check_cli(tmp_path, capsys, manifest, committed)
+
+    assert f"items.{_ROW}.detail.cited_evidence.pex_layout_verified" in [
+        entry["field"] for entry in result["drift"]
+    ]
+    assert _named(result) == [(str(b["layout.oas"]), "unverifiable")]
+
+
+def test_check_attributes_the_layout_grading_read(tmp_path, capsys, monkeypatch):
+    """The layout is replaced right after grading reads it: a second read
+    would call stale the file the same response reports as verified."""
+    pex, files = _pex(tmp_path, external=True)
+    layout = files["layout.oas"]
+    original = layout.read_bytes()
+    layout.unlink()
+    manifest, committed = _committed(tmp_path, pex)
+    layout.write_bytes(original)
+    real = signoff.sha256_file
+
+    def replace_after_read(path):
+        digest = real(path)
+        if str(path) == str(layout):
+            layout.write_text("replaced\n")
+        return digest
+
+    monkeypatch.setattr(signoff, "sha256_file", replace_after_read)
+
+    code, result = _check_cli(tmp_path, capsys, manifest, committed)
+
+    assert code == 3
+    assert layout.read_text() == "replaced\n"
+    assert [entry["field"] for entry in result["drift"]] == [
+        f"items.{_ROW}.citation.pex_layout_verified"
+    ]
+    assert result["drift"][0]["fresh"] is True
+    assert _named(result) == []
 
 
 @pytest.mark.parametrize("rule_id", ["pex_layout_verified", "control_rule"])
