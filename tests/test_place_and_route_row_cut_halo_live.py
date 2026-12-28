@@ -24,6 +24,7 @@ from pathlib import Path
 import klayout.db as kdb
 import pytest
 
+from helpers.lef_rule_skips import GF180MCU_SKIPPED_LEF_RULES, assert_lef_rule_skips
 from klayout_tools import drc
 from klayout_tools.place_and_route import run_place_and_route
 from klayout_tools.place_and_route_cell_libraries import _TAPCELL_CELLS
@@ -242,14 +243,26 @@ def _overlap_warnings(report: dict) -> list[str]:
     return [w for w in report["warnings"] if w.startswith(_WARNING)]
 
 
+def _route_on_gate_variant(work: Path, library: dict | None) -> dict:
+    """:func:`_route` on the 5LM variant the skip gate resolved. Without
+    this, default PDK resolution may load a 3-metal variant's tech LEF and
+    the preset's ``Metal5`` straps fail with PDN-1023 (issue #11134)."""
+    root, variant = _REAL_GF180MCU_PNR_VARIANT
+    # The fixtures are module-scoped, so not the function-scoped monkeypatch.
+    with pytest.MonkeyPatch.context() as env:
+        env.setenv("PDK_ROOT", root)
+        env.setenv("PDK", variant)
+        return _route(work, library)
+
+
 @pytest.fixture(scope="module")
 def old_clearance(tmp_path_factory) -> dict:
-    return _route(tmp_path_factory.mktemp("old"), _OLD_CLEARANCE)
+    return _route_on_gate_variant(tmp_path_factory.mktemp("old"), _OLD_CLEARANCE)
 
 
 @pytest.fixture(scope="module")
 def default_halo(tmp_path_factory) -> dict:
-    return _route(tmp_path_factory.mktemp("default"), None)
+    return _route_on_gate_variant(tmp_path_factory.mktemp("default"), None)
 
 
 # --------------------------------------------------------------------------- #
@@ -278,7 +291,8 @@ def test_installed_endcap_well_overhang_matches_the_table():
 
 def test_old_clearance_leaves_the_endcap_wells_inside_the_macro(old_clearance):
     report = old_clearance
-    assert report["status"] == "ok" and report["stage_reached"] == "route"
+    assert report["stage_reached"] == "route"
+    assert_lef_rule_skips(report, GF180MCU_SKIPPED_LEF_RULES, check_warnings=False)
     assert report["route_drc_violation_count"] == 0
     assert _tapcell_call(report).endswith("-halo_width_x 2 -halo_width_y 2")
     assert report["power"]["row_cut_halo_um"] == {"x_um": 2, "y_um": 2}
@@ -309,7 +323,8 @@ def test_old_clearance_leaves_the_endcap_wells_inside_the_macro(old_clearance):
 
 def test_default_halo_clears_the_endcap_wells_from_the_macro(default_halo):
     report = default_halo
-    assert report["status"] == "ok" and report["stage_reached"] == "route"
+    assert report["stage_reached"] == "route"
+    assert_lef_rule_skips(report, GF180MCU_SKIPPED_LEF_RULES, check_warnings=False)
     assert report["route_drc_violation_count"] == 0
     call = _tapcell_call(report)
     assert call.endswith("-halo_width_x 4.0") and "-halo_width_y" not in call

@@ -27,7 +27,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from . import signoff_attest_gaprows as gaprows
-from ._broken_pipe import print_diagnostic
+from ._broken_pipe import print_best_effort
 from .signoff_attest_glob import is_glob_entry
 from .signoff_attest_item9_depends_on import (
     bench_depends_on_map,
@@ -38,7 +38,9 @@ from .signoff_attest_item9_depends_on import (
 from .signoff_base import AttestationError
 
 #: Item 9's accepted inventory keys (``signoff_attest._ITEM_KEYS[9]``).
-ITEM9_KEYS = frozenset({"testbenches", "cold_start", "pins", "unbenched_rows"})
+ITEM9_KEYS = frozenset(
+    {"testbenches", "cold_start", "pins", "unbenched_rows", "documentation"}
+)
 
 
 #: The emitted-check fields a validation-only cold start adds (issue #5463).
@@ -402,7 +404,7 @@ def with_progress(
         if silent_for is not None and silent_for(spec):
             return run(spec, role, **identity)
         label = label_of(role, identity)
-        print_diagnostic(f"attest item 9: running {label} ...")
+        print_best_effort(f"attest item 9: running {label} ...")
         started = time.monotonic()
         check = run(spec, role, **identity)
         outcome = (
@@ -410,7 +412,7 @@ def with_progress(
             if check.get("skipped")
             else ("ok" if check["passed"] else "FAILED")
         )
-        print_diagnostic(
+        print_best_effort(
             f"attest item 9: {label} {outcome} in {time.monotonic() - started:.1f}s"
         )
         return check

@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     import klayout.db as kdb
 
-from .._c_stdout import native_stdout_to_stderr
+from .._c_stdout import read_layout
 from ._common_params import DynamicPCellAttrs, declare_vpp_gds_path
 
 
@@ -66,8 +66,7 @@ def _build_fixed_cell_array_pcell(
 
         def produce_impl(self) -> None:
             src = kdb.Layout()
-            with native_stdout_to_stderr():
-                src.read(self.vpp_gds_path)
+            read_layout(src, self.vpp_gds_path)
             src_cell = src.cell(self.pdk_cell)
             # Importing from the stream keeps the source cell tree intact
             # (the fixed cell may reference subcells).

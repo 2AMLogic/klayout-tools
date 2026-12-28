@@ -7,6 +7,7 @@ home of these names. Report checks use the legacy digest helpers here.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 
@@ -21,6 +22,14 @@ def normalize_sha256(value: object) -> str | None:
     if isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F]{64}", value):
         return value.lower()
     return None
+
+
+def canonical_json_sha256(document: object) -> str:
+    """SHA-256 hex digest of ``document``'s canonical JSON (sorted keys, no
+    insignificant whitespace, ASCII escapes): reformatting a document does not
+    move it, changing any value does."""
+    canonical = json.dumps(document, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def sha256_file(path: str | None) -> str | None:
@@ -121,6 +130,42 @@ def content_hash_bytes(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
+def _per_file_digests(paths: list[str]) -> list[str] | None:
+    """Each file's SHA-256 hex digest, in ``paths`` order; ``None`` if any file
+    cannot be hashed."""
+    digests = []
+    for path in paths:
+        digest = sha256_file(path)
+        if digest is None:
+            return None
+        digests.append(digest)
+    return digests
+
+
+ORDERED_SOURCE_HASH_LABEL = "klt-ordered-sources-v1:"
+
+
+def ordered_content_hash(paths: list[str]) -> str | None:
+    """:func:`klayout_tools._provenance.combined_content_hash`'s
+    order-sensitive counterpart (issue #10945): a ``sha256:``-prefixed digest
+    of the per-file digests concatenated in *list* order, after
+    :data:`ORDERED_SOURCE_HASH_LABEL`. ``None`` if any file cannot be hashed.
+
+    Like the combined hash it covers file *contents* only, so the same files
+    at the same list positions hash identically in another checkout; unlike
+    it, the same files in another order hash differently. The label keeps an
+    ordered pin from ever equalling what either order-independent format
+    records for the same files, so no tolerance written for those formats can
+    accept a reordered request against one. Only ``klt synthesize`` records
+    it (``provenance.input.ordered_content_hash``): the shared ``content_hash``
+    stays what every source-role verb compares.
+    """
+    digests = _per_file_digests(paths)
+    if digests is None:
+        return None
+    return content_hash_bytes(f"{ORDERED_SOURCE_HASH_LABEL}{''.join(digests)}".encode())
+
+
 def legacy_combined_content_hash(
     paths: list[str], *, current_hash: str | None = None
 ) -> str | None:
@@ -139,12 +184,9 @@ def legacy_combined_content_hash(
     """
     if not all(paths):
         return None
-    digests = []
-    for path in sorted(paths):
-        digest = sha256_file(path)
-        if digest is None:
-            return None
-        digests.append(digest)
+    digests = _per_file_digests(sorted(paths))
+    if digests is None:
+        return None
     if current_hash is not None and current_hash != content_hash_bytes(
         "".join(sorted(digests)).encode()
     ):

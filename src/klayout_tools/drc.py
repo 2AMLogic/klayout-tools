@@ -40,12 +40,13 @@ from __future__ import annotations
 import fnmatch
 import itertools
 import json
+import math
 import os
 import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import env_provenance, env_provenance_repo
+from . import drc_operand, env_provenance, env_provenance_repo
 from ._drc_edge_pair_hull import _edge_pair_hull_points
 from ._layout import cells_in_hierarchy, load_layout
 from ._layout import select_top_cells as _select_top_cells
@@ -53,10 +54,7 @@ from ._paths import load_request_arg as _shared_load_request_arg
 from ._paths import load_request_json
 from ._paths import validate_request_shape as _shared_validate_request_shape
 from ._provenance import build_provenance, content_hash
-from ._report_verify import (
-    build_check_result,
-    resolve_committed_path,
-)
+from ._report_verify import build_check_result
 from ._report_verify import load_committed_report as _load_committed_report
 from .coverage import (
     REASON_ALL_RULES_SKIPPED,
@@ -80,8 +78,9 @@ from .decks import (
 )
 from .decks.sky130_cuts import CUT_SELECTION_LAYERS
 from .decks.unmodeled_notes import unmodeled_coverage
+from .drc_antenna import run_antenna_check as _run_antenna_check
+from .drc_attribution import Attribution, attribute_violation
 from .drc_attribution import attribute_to_instance as _attribute_to_instance  # noqa: F401 -- re-exported
-from .drc_attribution import attribute_violation
 from .drc_butted_diffusion import butted_fields, select_not_butted, validate_butted
 from .drc_check_kinds import (
     _ANTENNA_CHECKS,
@@ -90,26 +89,40 @@ from .drc_check_kinds import (
     _COMP_COVERAGE_CHECKS,
     _DENSITY_CHECKS,
     _GRID_CHECKS,
+    _MASK_CHECKS,
     _MAX_BOUND_CHECKS,
+    _OPERAND_CHECKS,
     _SINGLE_LAYER_CHECKS,
     _TAP_DISTANCE_CHECKS,
     _TWO_LAYER_CHECKS,
+    derived_layer_fields,
     rule_threshold_fields,
 )
+from .drc_coverage_fields import approximated_rule_coverage, drm_rule_id_coverage
 from .drc_edge_band import edge_band_fields, run_edge_band_check, validate_edge_band
 from .drc_enclosing_reduction import two_layer_edge_pairs
 from .drc_implant_extension import run_implant_extension, validate_implant_extension
 from .drc_layer_selection import (
+    carve,
     cell_other_region,
     cell_primary_region,
+    derived_layer_dependencies,
+    derived_other_region,
+    other_derived_absent,
+    required_derived_layers,
+    scope_other,
     select_other_region,
-    selection_empties_every_top_cell,
+    selection_is_empty,
+    validate_derived_contexts,
+    validate_other_derived_layer,
+    voltage_warning_layers,
 )
 from .drc_plate_spacing import separate_peer_plates
 from .drc_report_check import report_checks, resolve_report_deck
 from .drc_rule_progress import run_rules as _run_rules
 from .drc_sg13g2_implant import implant_coverage
 from .drc_text_exempt import text_exempt
+from .drc_two_mask import run_mask_rule
 from .drc_unmodeled_families import _marker_interacts_in_cell, unmodeled_family_skips
 from .drc_variant_rules import bind_deck_variant, variant_rule_coverage
 from .drc_via_side_overlap import (
@@ -161,10 +174,8 @@ _DERIVED_LAYER_MODES = {
     "holes",
     "union",
     "gate_endcap",
+    "scope_other",
 }
-
-# Every `DerivedLayer.context` value (issue #3484); `None` = no partition.
-_DERIVED_CONTEXTS = {None, "near", "far"}
 
 # Every `DrcRule.other_layer_selection` value `run_drc()` knows how to apply
 # (issues #2688, #7970) -- validated per rule for the same "fail loudly, never
@@ -322,7 +333,7 @@ SKIP_REASON_GRID_NOT_REPRESENTABLE = "grid_not_representable"
 #: is the actionable one: it is what says "look for the sibling rule family
 #: that *does* cover the geometry class this stream actually draws".
 #:
-#: Two narrowings reach it, both grading the region the check itself measures:
+#: A clip with nothing to measure (#11358) reaches it, as do these selectors:
 #:
 #: - a ``"comp_coverage"`` rule's marker exemption (issue #3587): every COMP
 #:   polygon sits under an exempting marker -- see
@@ -331,7 +342,8 @@ SKIP_REASON_GRID_NOT_REPRESENTABLE = "grid_not_representable"
 #:   all of the layer's geometry in every top cell (sg13g2's
 #:   ``layer_selection="squares"`` contact rules against a stream whose Cont
 #:   population is entirely bars) -- see
-#:   :func:`~klayout_tools.drc_layer_selection.selection_empties_every_top_cell`.
+#:   :func:`~klayout_tools.drc_layer_selection.selection_is_empty`;
+#: - a derived zone that selects no secondary polygons (#11285).
 INAPPLICABLE_REASON_EMPTY_CHECKED_REGION = "inapplicable_empty_checked_region"
 
 
@@ -393,7 +405,7 @@ def _rule_skipped_before_evaluation(rule: DrcRule, layout: Any) -> bool:
     """Whether ``rule`` is skipped by a gate that applies *before*
     :func:`run_drc` resolves its input layers at all.
 
-    Two gates, both of which land the rule in ``coverage.rules_skipped``
+    Three gates, each of which lands the rule in ``coverage.rules_skipped``
     exactly as a missing ``layer``/``other_layer`` does (the reason code each
     reports is :func:`_classify_skipped_rules`' decision, not this
     function's):
@@ -409,7 +421,12 @@ def _rule_skipped_before_evaluation(rule: DrcRule, layout: Any) -> bool:
       checked geometry.
     - an ``"ongrid"`` rule whose grid this stream's database unit cannot
       express exactly (issue #2642) -- see :func:`_grid_is_representable`.
+    - an ``other_derived_layer`` whose own inputs are absent (issue #11308):
+      the missing-input skip the checked side's ``derived_layer`` gets in
+      :func:`_evaluate_rule`, asked here because it needs only ``find_layer``.
     """
+    if other_derived_absent(rule, layout):
+        return True
     if rule.requires_any_layer is not None and not any(
         layout.find_layer(*context_layer) is not None
         for context_layer in rule.requires_any_layer
@@ -450,15 +467,17 @@ def _vacuity_layers(rule: DrcRule) -> set[tuple[int, int]]:
 
     The checked region's own source layers are ``rule.layer``, or -- for a
     ``derived_layer`` rule -- the layers the derivation actually reads:
-    ``base`` always, plus ``intersect_with`` for the two modes that *scope*
-    the region by intersecting it (``"sized_intersection"``,
-    ``"overlapping"``). ``"not_interacting"`` and ``"holes"`` derive from
+    ``base`` always, plus ``intersect_with`` for the modes that *scope* the
+    region by intersecting it (``"sized_intersection"``, ``"overlapping"``,
+    ``"gate_endcap"``); ``"scope_other"`` (#11285) also reads the raw
+    ``layer`` its selected ``other_layer`` shapes are measured against.
+    ``"not_interacting"`` and ``"holes"`` derive from
     ``base`` alone and are never skipped for an absent marker in the first
-    place (see :class:`~klayout_tools.decks.DerivedLayer`). ``"union"``
-    (issue #2688) contributes *neither* input here: its region is empty
-    only when **both** are absent, an "all absent" condition a set of
-    "any absent" layers cannot express -- :func:`_union_inputs_all_absent`
-    answers it instead.
+    place (see :class:`~klayout_tools.decks.DerivedLayer`). ``"union"`` (#2688)
+    contributes *neither* input: its region is empty only when **both** are
+    absent, which :func:`_union_inputs_all_absent` answers instead. An
+    ``other_derived_layer`` (#11308) contributes the inputs of its own
+    derivation the same way, through :func:`required_derived_layers`.
 
     A new check kind must decide its own entry here deliberately: the
     fallthrough treats ``other_layer`` as vacuity-forcing, matching every
@@ -467,6 +486,8 @@ def _vacuity_layers(rule: DrcRule) -> set[tuple[int, int]]:
     :data:`_ANTENNA_CHECKS` is excluded below, or it will report a real gap
     as inapplicable.
     """
+    if rule.check in _OPERAND_CHECKS:  # their cover can fault when absent
+        return drc_operand.required_layers(rule)
     if rule.require_containment and rule.other_layer is not None:
         # Required containment (#2726): only the cut layer's absence makes the
         # rule vacuous; an absent conductor is the very defect it reports.
@@ -477,11 +498,15 @@ def _vacuity_layers(rule: DrcRule) -> set[tuple[int, int]]:
         layers = {rule.derived_layer.base}
         if rule.derived_layer.intersect_with is not None and (
             rule.derived_layer.mode
-            in ("sized_intersection", "overlapping", "gate_endcap")
+            in ("sized_intersection", "scope_other", "overlapping", "gate_endcap")
         ):
             layers.add(rule.derived_layer.intersect_with)
+        if rule.derived_layer.mode == "scope_other":
+            layers.add(rule.layer)
     else:
         layers = {rule.layer}
+    if rule.other_derived_layer is not None:
+        layers.update(required_derived_layers(rule.other_derived_layer))
     if rule.other_layer is not None and rule.check not in _ANTENNA_CHECKS:
         layers.add(rule.other_layer)
     return layers
@@ -503,13 +528,13 @@ def _union_inputs_all_absent(rule: DrcRule, layout: Any) -> bool:
 
 
 def _derived_inputs_absent(
-    rule: DrcRule, base_index: int | None, intersect_index: int | None
+    rule: DrcRule, base: int | None, intersect: int | None, layer: int | None
 ) -> bool:
     """Whether a ``derived_layer`` rule's resolved inputs make its checked
     region provably empty, so :func:`run_drc` skips it like any other
-    missing-layer rule. ``base_index``/``intersect_index`` are the
-    ``layout.find_layer`` results for ``derived_layer.base`` /
-    ``derived_layer.intersect_with`` (``None`` = absent from the stream).
+    missing-layer rule. ``base``/``intersect``/``layer`` are the
+    ``layout.find_layer`` results for ``derived_layer.base``/``intersect_with``
+    / ``rule.layer`` (``None`` = absent); ``"scope_other"`` alone reads ``layer``.
 
     - ``"union"`` (#2688) joins its two inputs: either one alone is a
       complete enclosing region (a mask-only HBT contact window draws no
@@ -517,23 +542,23 @@ def _derived_inputs_absent(
       absent. An absent input contributes an empty region instead.
     - Every other mode: an absent ``base`` means the derived region's own
       source shapes are missing -> no violations possible, skip.
-    - An absent second input empties both the ``"sized_intersection"`` and
-      ``"overlapping"`` derivations, so there is nothing to check.
+    - An absent second input empties the ``"sized_intersection"``,
+      ``"overlapping"`` and ``"scope_other"`` derivations: nothing to check.
       ``"not_interacting"`` is the exception: "base polygons that touch no
       marker" is every base polygon when the marker layer was never drawn,
       so that rule must still run against the full base region (see
       ``DerivedLayer``'s docstring) -- the ordinary thin-oxide-only layout,
       which must stay checked against the unmarked column. ``"holes"`` is
       the other exception: it never reads a second layer at all
-      (``intersect_with`` is always ``None`` for it), so ``intersect_index``
-      being ``None`` is expected, not a missing-layer condition.
+      (``intersect_with`` is always ``None`` for it), so ``intersect`` being
+      ``None`` is expected, not a missing-layer condition.
     """
     mode = rule.derived_layer.mode
     if mode == "union":
-        return base_index is None and intersect_index is None
-    if base_index is None:
+        return base is None and intersect is None
+    if base is None or (mode == "scope_other" and layer is None):
         return True
-    return intersect_index is None and mode not in ("not_interacting", "holes")
+    return intersect is None and mode not in ("not_interacting", "holes")
 
 
 def _cell_region_or_empty(cell: Any, layer_index: int | None) -> Any:
@@ -676,9 +701,9 @@ def _derived_region_unscoped(
         # Whole `base` polygons touching no marker geometry at all -- the
         # unmarked ("_LV") half of the pair.
         return base_region.not_interacting(marker_region)
-    # "sized_intersection" (the default, issue #345): shapes of
-    # `intersect_with` that already touch the *unsized* `base` region
-    # somewhere, clipped to `base`'s outline oversized by `sized_by_um`.
+    # "sized_intersection" (the default, issue #345; also the zone
+    # "scope_other" only selects with, #11285): shapes of `intersect_with`
+    # that already touch the *unsized* `base` region, clipped to `base` oversized.
     return intersect_region.interacting(base_region) & (base_region.sized(size_dbu))
 
 
@@ -716,13 +741,14 @@ def _rule_outside_voltage_gate(
             return True
     # A `"union"` derivation (issue #2688) *adds* its inputs to the checked
     # region rather than scoping it, so reading the marker as one of them
-    # does not mean the rule applied the marker's column.
-    return (
-        rule.derived_layer is not None and rule.derived_layer.mode != "union"
-    ) and marker in (
-        rule.derived_layer.base,
-        rule.derived_layer.intersect_with,
-    )
+    # does not mean the rule applied the marker's column. The other operand
+    # (`other_derived_layer`, #11308) scopes the rule the same way.
+    scoped = [
+        d
+        for d in (rule.derived_layer, rule.other_derived_layer)
+        if d is not None and d.mode != "union"
+    ]
+    return any(marker in (d.base, d.intersect_with) for d in scoped)
 
 
 def _classify_skipped_rules(
@@ -789,9 +815,9 @@ def _classify_skipped_rules(
 
     ``empty_checked_region_ids`` (issues #3587, #5435) names the rules whose
     checked layer *is* drawn but whose own checked region came out empty
-    anyway (:data:`INAPPLICABLE_REASON_EMPTY_CHECKED_REGION`): a
-    ``"comp_coverage"`` rule whose marker exemption exempted every polygon,
-    or a rule whose ``layer_selection`` selected all of them away. Either way
+    anyway (:data:`INAPPLICABLE_REASON_EMPTY_CHECKED_REGION`). For example,
+    a marker exemption or a layer selection removed every polygon, or the
+    intersection of the operand layers was empty in every selected top. Then
     it constrains nothing in this stream, so inapplicable rather than
     skipped -- and, unlike the absent-layer case above, the rule's layer is
     present, which is the signal that some sibling rule family may be the one
@@ -1023,7 +1049,6 @@ def list_deck_rules(deck_name: str) -> dict[str, Any]:
     scope_counts: dict[str, int] = {}
     check_counts: dict[str, int] = {}
     for rule in deck:
-        derived = rule.derived_layer
         rules.append(
             {
                 "id": rule.id,
@@ -1033,41 +1058,16 @@ def list_deck_rules(deck_name: str) -> dict[str, Any]:
                 "layer_name": _name(rule.layer),
                 "other_layer": _fmt_layer(rule.other_layer),
                 "other_layer_name": _name(rule.other_layer),
-                "derived_layer": None
-                if derived is None
-                else {
-                    "mode": derived.mode,
-                    "base": _fmt_layer(derived.base),
-                    "intersect_with": _fmt_layer(derived.intersect_with),
-                    "sized_by_um": derived.sized_by_um,
-                    **(
-                        {}
-                        if derived.context is None
-                        else {
-                            "context": derived.context,
-                            "context_layers": [
-                                _fmt_layer(c) for c in derived.context_layers
-                            ],
-                            "context_sized_by_um": derived.context_sized_by_um,
-                        }
-                    ),
-                    **(
-                        {}
-                        if derived.context2 is None
-                        else {
-                            "context2": derived.context2,
-                            "context2_layers": [
-                                _fmt_layer(c) for c in derived.context2_layers
-                            ],
-                            "context2_sized_by_um": derived.context2_sized_by_um,
-                        }
-                    ),
-                },
+                "derived_layer": derived_layer_fields(rule.derived_layer, _fmt_layer),
+                "other_derived_layer": derived_layer_fields(
+                    rule.other_derived_layer, _fmt_layer
+                ),
                 "scope": rule.scope or None,
                 **rule_threshold_fields(rule, nominal_dbu_um),
                 **edge_band_fields(rule, nominal_dbu_um),
                 **butted_fields(rule),
                 **via_side_overlap_fields(rule, nominal_dbu_um),
+                **drc_operand.operand_fields(rule, nominal_dbu_um),
             }
         )
         if rule.layer_selection:
@@ -1378,11 +1378,9 @@ def _deck_layer_tuples(deck: Any) -> set[tuple[int, int]]:
         if rule.layer_selection:
             deck_layer_tuples.update(CUT_SELECTION_LAYERS.get(rule.layer_selection, ()))
         deck_layer_tuples.update(_spec_layers(rule) | set(rule.other_layer_subtract))
-        if rule.derived_layer is not None:
-            # Derived rules also read their source layers.
-            deck_layer_tuples.add(rule.derived_layer.base)
-            if rule.derived_layer.intersect_with is not None:
-                deck_layer_tuples.add(rule.derived_layer.intersect_with)
+        for derived in (rule.derived_layer, rule.other_derived_layer):
+            if derived is not None:
+                deck_layer_tuples.update(derived_layer_dependencies(derived))
     return deck_layer_tuples
 
 
@@ -1475,9 +1473,13 @@ def _record_violation(
     cell: Any,
     bbox: Any,
     points: list[list[int]] | None,
+    *,
+    attribution: Attribution | None = None,
 ) -> None:
     """Append one ``violations[]`` entry for ``rule`` and bump its count."""
-    source_cell, source_path = attribute_violation(rule, cell, bbox)
+    source_cell, source_path = (
+        attribute_violation(rule, cell, bbox) if attribution is None else attribution
+    )
     state.violations.append(
         {
             "rule": rule.id,
@@ -1507,9 +1509,8 @@ def _cell_check_regions(
     base_index: int | None,
     intersect_index: int | None,
     other_index: int | None,
-) -> tuple[Any, Any, Any, Any | None]:
-    """Build ``(region, other_region, base_region, peer_edge_pairs)`` for
-    ``rule`` on one top ``cell``."""
+) -> tuple[Any, Any, Any | None] | None:
+    """Build the operands and any peer edge pairs, or skip an empty selection."""
     import klayout.db as kdb
 
     layout = setup.layout
@@ -1517,12 +1518,9 @@ def _cell_check_regions(
 
     base_region = None
     if rule.derived_layer is not None:
-        # Virtual/derived region (#345, marker-scoped modes #1110) -- see
-        # `DerivedLayer`'s docstring for each mode's full derivation and why an
-        # unscoped check against either raw input layer would be wrong, not just
-        # conservative. `sized_by_um` is a real micrometre distance, rescaled against
-        # this layout's own `dbu` directly (unlike `rule.threshold_dbu`, which is
-        # rescaled via `dbu_scale` against the deck's nominal dbu).
+        # Virtual/derived region (#345, #1110): see `DerivedLayer`'s docstring for
+        # each mode's derivation. `sized_by_um` is a real micrometre distance,
+        # rescaled against this layout's own `dbu`, unlike `rule.threshold_dbu`.
         base_region = _cell_region_or_empty(cell, base_index)
         region = _derived_region(
             rule,
@@ -1534,26 +1532,37 @@ def _cell_check_regions(
         )
     else:
         region = cell_primary_region(rule, cell, layer_index)
-    other_region = (
-        select_other_region(rule, cell_other_region(rule, cell, layout, other_index))
-        if other_index is not None
-        else (kdb.Region() if rule.require_containment else None)
-    )
+    if rule.derived_layer is not None:
+        region = carve(region, cell, layout, rule.derived_layer.subtract)
+    if rule.other_derived_layer is not None:
+        other_region = derived_other_region(rule, cell, layout)
+    else:
+        other_region = (
+            select_other_region(
+                rule, cell_other_region(rule, cell, layout, other_index)
+            )
+            if other_index is not None
+            else (kdb.Region() if rule.require_containment else None)
+        )
     if rule.other_layer_selection == "not_butted":
         other_region = select_not_butted(rule, cell, layout, other_region, base_region)
+    region, other_region = scope_other(rule, cell, layer_index, region, other_region)
+
+    if selection_is_empty(rule, region, other_region):
+        return None
 
     # Issue #5442: whole checked polygons interacting with a text-recognised
     # device drop out here, as the PDK runset's own operand drops them.
     region = text_exempt(rule, cell, region)
 
     # Supplementary edge pairs reported under the same rule id, alongside whatever
-    # `_run_check` returns -- the same additive pattern `_run_check`'s own
-    # `outside_region` escape term already uses (#318). Only ever set for the
-    # derived+`"separation"` same-drawn-layer case (issue #1033).
+    # `_run_check` returns -- the additive pattern its own `outside_region` escape
+    # term uses (#318); only for the derived+`"separation"` same-layer case (#1033).
     peer_edge_pairs: Any | None = None
 
     if (
         rule.derived_layer is not None
+        and rule.derived_layer.mode == "sized_intersection"
         and rule.check == "separation"
         and other_region is not None
         and rule.other_layer == rule.derived_layer.intersect_with
@@ -1563,7 +1572,7 @@ def _cell_check_regions(
             region, other_region, base_region, round(rule.threshold_dbu * dbu_scale)
         )
 
-    return region, other_region, base_region, peer_edge_pairs
+    return region, other_region, peer_edge_pairs
 
 
 def _record_polygons(
@@ -1659,17 +1668,19 @@ def _check_rule_on_cell(
     base_index: int | None,
     intersect_index: int | None,
     other_index: int | None,
-) -> None:
-    """Evaluate one resolved ``rule`` against one top ``cell``, recording
-    every violation in ``state``."""
-    region, other_region, _, peer_edge_pairs = _cell_check_regions(
+) -> bool:
+    """Record this cell's violations and return whether the rule applied."""
+    regions = _cell_check_regions(
         rule, cell, setup, layer_index, base_index, intersect_index, other_index
     )
 
+    if regions is None:
+        return False
+    region, other_region, peer_edge_pairs = regions
     if _check_non_edge_pair_rule(
         rule, cell, setup, state, layer_label, region, other_region
     ):
-        return
+        return True
 
     edge_pairs, outside_region = _edge_pairs_for_rule(
         rule, cell, setup, region, other_region
@@ -1723,6 +1734,7 @@ def _check_rule_on_cell(
     merge = rule.check != "via_side_overlap"
     for polygon_term in polygon_terms:
         _record_polygons(state, rule, layer_label, cell, polygon_term, merge)
+    return True
 
 
 def _evaluate_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> None:
@@ -1738,9 +1750,12 @@ def _evaluate_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> None:
     _validate_require_containment(rule)
     _validate_other_layer_selection(rule)
     _validate_layer_selection(rule)
+    _validate_derived_layer(rule)
+    validate_other_derived_layer(rule)
     validate_edge_band(rule)
     validate_implant_extension(rule)
     validate_via_side_overlap(rule)
+    drc_operand.validate_operand_rule(rule)
 
     # Gates that skip a rule before any layer resolution below -- see
     # `_rule_skipped_before_evaluation` for each one and why. Like a missing
@@ -1750,42 +1765,27 @@ def _evaluate_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> None:
         state.rules_skipped.append(rule.id)
         return
 
-    # For a `derived_layer` rule (#345), the region actually checked is computed from
-    # two *different* drawn layers (`derived_layer.base`/`intersect_with`) rather than
-    # `rule.layer`'s own raw shapes -- see `DerivedLayer`'s docstring. `rule.layer`
-    # itself is resolved only for `coverage`/`layer_label` reporting below, never used
-    # to build the checked region in this branch.
-    if _dispatch_region_rule(
-        rule,
-        layout,
-        setup.top_cells,
-        setup.layer_names,
-        state.violations,
-        state.rule_counts,
-        state.rules_checked,
-        state.rules_skipped,
-        state.empty_checked_region_ids,
-    ):
+    # A `derived_layer` rule (#345) is checked on `base`/`intersect_with`, not the
+    # raw `rule.layer` shapes -- which `"scope_other"` (#11285) measures against.
+    if _dispatch_region_rule(rule, setup, state):
         return
 
     base_index: int | None = None
     intersect_index: int | None = None
-    layer_index: int | None = None
+    layer_index = layout.find_layer(*rule.layer)
 
     if rule.derived_layer is not None:
-        _validate_derived_layer(rule)
         base_index = layout.find_layer(*rule.derived_layer.base)
         intersect_index = (
             layout.find_layer(*rule.derived_layer.intersect_with)
             if rule.derived_layer.intersect_with is not None
             else None
         )
-        if _derived_inputs_absent(rule, base_index, intersect_index):
+        if _derived_inputs_absent(rule, base_index, intersect_index, layer_index):
             # See `_derived_inputs_absent` for each mode's skip condition.
             state.rules_skipped.append(rule.id)
             return
     else:
-        layer_index = layout.find_layer(*rule.layer)
         if layer_index is None and not (
             rule.require_containment
             and _containment_layers(rule)[1] == rule.layer
@@ -1808,27 +1808,13 @@ def _evaluate_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> None:
             state.rules_skipped.append(rule.id)
             return
 
-    # The rule's input layers all resolved, but a `layer_selection` can
-    # still leave it nothing to measure: the selected primary region may be
-    # empty in every top cell (issue #5435). That is a coverage hole, not a
-    # pass -- grade it `inapplicable` with the same reason #3587 uses for an
-    # empty checked region, and do not record it as checked.
-    if selection_empties_every_top_cell(rule, layout, setup.top_cells):
-        state.rules_skipped.append(rule.id)
-        state.empty_checked_region_ids.add(rule.id)
-        return
-
-    # Every return above is a skip; reaching here means this rule's
-    # input layer(s) all resolved, so it is about to be evaluated against
-    # real geometry -- record it so `coverage.rules_checked` (and the
-    # `coverage.nothing_checked` roll-up derived from it) can state what
-    # this verdict was actually measured over (issue #1996).
-    state.rules_checked.append(rule.id)
-
     layer_label = setup.layer_names.get(rule.layer, f"{rule.layer[0]}/{rule.layer[1]}")
 
+    # Preserve layer-presence grading on a layout with no tops. Otherwise a
+    # selection must leave something to measure in at least one evaluated cell.
+    checked = not setup.top_cells
     for cell in setup.top_cells:
-        _check_rule_on_cell(
+        checked |= _check_rule_on_cell(
             rule,
             cell,
             setup,
@@ -1839,6 +1825,12 @@ def _evaluate_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> None:
             intersect_index,
             other_index,
         )
+
+    if checked:
+        state.rules_checked.append(rule.id)
+    else:
+        state.rules_skipped.append(rule.id)
+        state.empty_checked_region_ids.add(rule.id)
 
 
 def _voltage_domain_warnings(
@@ -1880,7 +1872,7 @@ def _voltage_domain_warnings(
         for rule in setup.deck:
             if _rule_outside_voltage_gate(rule, marker, skipped_rule_ids):
                 continue
-            unscoped_layers |= _voltage_warning_layers(rule)
+            unscoped_layers |= voltage_warning_layers(rule)
         unscoped_layers &= stream_layer_tuples
         unscoped_layers.discard(marker)
         if any(
@@ -1917,7 +1909,7 @@ def _build_coverage(setup: _DrcSetup, state: _DrcState) -> dict[str, Any]:
         if layer in stream_layer_tuples
     ]
 
-    # Area markers the deck accepts but does not model (#3815).
+    # Area markers present in scope whose rules have incomplete coverage (#3815).
     marker_blind_layers_in_stream = sorted(
         _layer_str(layer)
         for layer in get_marker_blind_layers(deck_name)
@@ -1942,10 +1934,10 @@ def _build_coverage(setup: _DrcSetup, state: _DrcState) -> dict[str, Any]:
             layer
             for rule in deck
             if rule.id in checked_ids
-            for layer in _voltage_warning_layers(rule)
+            for layer in voltage_warning_layers(rule)
         },
     )
-    coverage = {
+    return {
         "deck_layers": [_layer_str(t) for t in sorted(deck_layer_tuples)],
         "layers_checked": [_layer_str(t) for t in sorted(layers_checked)],
         "layers_in_stream_without_rules": [
@@ -1953,6 +1945,7 @@ def _build_coverage(setup: _DrcSetup, state: _DrcState) -> dict[str, Any]:
         ],
         "rules_checked": sorted(rules_checked),
         "rules_skipped": sorted(rules_skipped),
+        **drm_rule_id_coverage(deck, rules_checked, rules_skipped),
         "voltage_domain_warnings": voltage_domain_warnings,
         "unchecked_rules": unchecked_rules,
         **implant_coverage(setup),
@@ -1969,16 +1962,8 @@ def _build_coverage(setup: _DrcSetup, state: _DrcState) -> dict[str, Any]:
                 deck, rules_checked
             ),
         ),
+        **approximated_rule_coverage(deck, checked_ids),
     }
-    approximated_rules = [
-        {"rule": rule.id, **note}
-        for rule in sorted(deck, key=lambda rule: rule.id)
-        if rule.id in checked_ids
-        for note in (rule.approximations or ())
-    ]
-    if approximated_rules:
-        coverage["approximated_rules"] = approximated_rules
-    return coverage
 
 
 def _assemble_report(
@@ -2123,6 +2108,7 @@ def run_drc(
                 "layers_in_stream_without_rules": ["<layer>/<datatype>", ...],
                 "rules_checked": [<rule id>, ...],
                 "rules_skipped": [<rule id>, ...],
+                "drm_rule_ids": {<rule id>: <official rule id>, ...},
                 "voltage_domain_warnings": [
                     {"marker": "<layer>/<datatype>", "description": str}, ...
                 ],
@@ -2515,7 +2501,9 @@ def rerun_drc_report(
     other difference, violations and the input content hash ``--check`` verifies.
 
     Raises :class:`DrcError` for a missing/unparseable committed report, a
-    report missing ``file``/``deck`` to rerun, or any error the rerun itself
+    report missing ``file``/``deck`` to rerun, a ``scope: "repo"`` ``file``
+    whose report sits outside every checkout (issue #11361: named as an
+    unresolvable input, never a missing field), or any error the rerun itself
     raises (bad file, unknown deck, engine error) -- never a traceback.
 
     Explicit ``--pdk`` and ``--pdk-root`` flags select the fresh run's PDK;
@@ -2534,6 +2522,7 @@ def rerun_drc_report(
         _rerun_pdk_selection,
         recorded_native_deck_vars,
         recorded_waivers_file,
+        rerun_input_path,
         rerun_result,
         shared_rerun_kwargs,
     )
@@ -2545,11 +2534,7 @@ def rerun_drc_report(
             f"{report_path} is an --engine both (crosscheck) report "
             "(use --check without --rerun)"
         )
-    file_path = resolve_committed_path(
-        committed.get("file"), report_path=report_path, override=input_path
-    )
-    if not file_path:
-        raise DrcError(f"committed report has no 'file' field to rerun: {report_path}")
+    file_path = rerun_input_path(committed, report_path, input_path)
     deck = committed.get("deck")
     if not deck:
         raise DrcError(f"committed report has no 'deck' field to rerun: {report_path}")
@@ -2661,7 +2646,9 @@ def _run_check(
     fix targeted at genuine escapes of a feature this rule already covers.
     """
     check = rule.check
-    d = round(rule.threshold_dbu * dbu_scale)
+    distance = rule.threshold_dbu * dbu_scale
+    # Native separation rounds a half database unit up before the strict check.
+    d = math.floor(distance + 0.5) if check == "separation" else round(distance)
 
     # Merge each checked region before measuring anything (#995). A layer
     # drawn as several abutting (touching, non-overlapping) shapes rather
@@ -2690,7 +2677,7 @@ def _run_check(
         if other_region is None:
             raise DrcError(f"rule '{rule.id}': check '{check}' requires other_layer")
         if check == "enclosing_adjacent":
-            return _run_enclosing_adjacent_check(region, other_region, d)
+            return _run_enclosing_adjacent_check(region, other_region, rule, dbu_scale)
         edge_pairs = two_layer_edge_pairs(check, region, other_region, d)
 
         outside_region = None
@@ -2798,25 +2785,6 @@ def _run_net_space_check(
     )
 
 
-def _voltage_warning_layers(rule: DrcRule) -> set[tuple[int, int]]:
-    """Layers whose overlap with a voltage marker can trigger a warning (#1110).
-
-    A derived rule contributes its source layers. Subtraction masks only
-    select geometry on the other operand, so their shapes alone cannot
-    trigger the warning.
-    """
-    layers = set()
-    if rule.derived_layer is not None:
-        layers.add(rule.derived_layer.base)
-        if rule.derived_layer.intersect_with is not None:
-            layers.add(rule.derived_layer.intersect_with)
-    else:
-        layers.add(rule.layer)
-    if rule.other_layer is not None:
-        layers.add(rule.other_layer)
-    return layers
-
-
 def _validate_require_containment(rule: DrcRule) -> None:
     """Reject a malformed ``require_containment`` declaration (issue #2726).
 
@@ -2848,62 +2816,24 @@ def _containment_layers(rule: DrcRule) -> tuple[tuple[int, int], tuple[int, int]
 
 
 def _validate_derived_layer(rule: DrcRule) -> None:
-    """Reject a :class:`~klayout_tools.decks.DrcRule` whose
-    ``derived_layer.mode`` names a derivation this engine has no branch for
-    (issue #1110).
-
-    Mirrors ``_run_area_check``'s own "a deck-authoring mistake fails loudly
-    with the rule id, never silently returns nothing" contract: an unknown
-    mode would otherwise fall through to the default ``"sized_intersection"``
-    derivation and quietly check a completely different region than the deck
-    author asked for.
-
-    Also rejects a ``"union"`` derivation with no ``intersect_with``
-    (issue #2688), which would silently degrade to a plain ``base`` check.
-    """
+    """Reject incomplete or unknown derivations before resolving input layers."""
     derived = rule.derived_layer
-    if derived is not None and derived.mode not in _DERIVED_LAYER_MODES:
+    if derived is None:
+        return
+    if derived.mode not in _DERIVED_LAYER_MODES:
         raise DrcError(
             f"rule '{rule.id}': unknown derived_layer mode "
             f"'{derived.mode}' (known: {', '.join(sorted(_DERIVED_LAYER_MODES))})"
         )
-    if (
-        derived is not None
-        and derived.mode == "union"
-        and derived.intersect_with is None
-    ):
+    if derived.mode in ("union", "scope_other") and derived.intersect_with is None:
         raise DrcError(
-            f"rule '{rule.id}': derived_layer mode 'union' requires intersect_with"
+            f"rule '{rule.id}': mode '{derived.mode}' requires intersect_with"
         )
-    if derived is not None and derived.context not in _DERIVED_CONTEXTS:
-        raise DrcError(
-            f"rule '{rule.id}': unknown derived_layer context "
-            f"'{derived.context}' (known: near, far, or unset)"
-        )
-    if derived is not None and (derived.context is None) == bool(
-        derived.context_layers
-    ):
-        raise DrcError(
-            f"rule '{rule.id}': derived_layer context and context_layers "
-            "must be set together"
-        )
-    if derived is not None and derived.context2 not in _DERIVED_CONTEXTS:
-        raise DrcError(
-            f"rule '{rule.id}': unknown derived_layer context2 "
-            f"'{derived.context2}' (known: near, far, or unset)"
-        )
-    if derived is not None and (derived.context2 is None) == bool(
-        derived.context2_layers
-    ):
-        raise DrcError(
-            f"rule '{rule.id}': derived_layer context2 and context2_layers "
-            "must be set together"
-        )
-    if derived is not None and derived.context2 is not None and derived.context is None:
-        raise DrcError(
-            f"rule '{rule.id}': derived_layer context2 requires context "
-            "(stage 2 applies after stage 1)"
-        )
+    if derived.mode == "scope_other" and rule.other_layer is None:
+        raise DrcError(f"rule '{rule.id}': 'scope_other' mode requires other_layer")
+    if derived.mode == "scope_other" and rule.check not in _TWO_LAYER_CHECKS:
+        raise DrcError(f"rule '{rule.id}': 'scope_other' requires a two-layer check")
+    validate_derived_contexts(rule.id, derived, "derived_layer")
 
 
 def _validate_other_layer_selection(rule: DrcRule) -> None:
@@ -3275,19 +3205,9 @@ def _run_density_check(region: Any, rule: DrcRule, dbu: float) -> list[Any]:
     return violations
 
 
-def _dispatch_region_rule(
-    rule: DrcRule,
-    layout: Any,
-    top_cells: list[Any],
-    layer_names: dict[tuple[int, int], str],
-    violations: list[dict[str, Any]],
-    rule_counts: dict[str, int],
-    rules_checked: list[str],
-    rules_skipped: list[str],
-    empty_checked_region_ids: set[str],
-) -> bool:
-    """Run a :data:`_REGION_CHECKS` rule (issues #3587, #3607), recording its
-    outcome in the caller's accumulators; ``False`` when ``rule`` is not one.
+def _dispatch_region_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> bool:
+    """Run a :data:`_REGION_CHECKS` rule (issues #3587, #3607) or a two-mask
+    rule (#10984), recording its outcome in ``state``; ``False`` otherwise.
 
     A region rule resolves its own layers (named layers other than the
     checked one may be absent) and decides checked-vs-inapplicable itself --
@@ -3295,25 +3215,31 @@ def _dispatch_region_rule(
     an empty checked region lands the rule in ``rules_skipped`` (the latter
     also in ``empty_checked_region_ids``).
     """
+    if rule.check in _MASK_CHECKS:
+        run_mask_rule(rule, setup, state, _record_violation)
+        return True
+    if rule.check in _OPERAND_CHECKS:
+        drc_operand.run_operand_rule(rule, setup, state, _record_violation)
+        return True
     if rule.check not in _REGION_CHECKS:
         return False
-    if layout.find_layer(*rule.layer) is None:
-        rules_skipped.append(rule.id)  # absent checked layer
+    if setup.layout.find_layer(*rule.layer) is None:
+        state.rules_skipped.append(rule.id)  # absent checked layer
         return True
     runner = (
         _run_tap_distance_check
         if rule.check in _TAP_DISTANCE_CHECKS
         else _run_comp_coverage_check
     )
-    found = runner(rule, layout, top_cells, layer_names)
+    found = runner(rule, setup.layout, setup.top_cells, setup.layer_names)
     if found is None:
-        rules_skipped.append(rule.id)
-        empty_checked_region_ids.add(rule.id)
+        state.rules_skipped.append(rule.id)
+        state.empty_checked_region_ids.add(rule.id)
         return True
-    rules_checked.append(rule.id)
-    violations.extend(found)
+    state.rules_checked.append(rule.id)
+    state.violations.extend(found)
     if found:
-        rule_counts[rule.id] = rule_counts.get(rule.id, 0) + len(found)
+        state.rule_counts[rule.id] = state.rule_counts.get(rule.id, 0) + len(found)
     return True
 
 
@@ -3460,59 +3386,6 @@ def _run_tap_distance_check(
             violating = candidates.not_interacting(good)
         found.extend(_polygon_violations(rule, cell, violating, layer_label))
     return found if any_checked else None
-
-
-def _run_antenna_check(region: Any, other_region: Any | None, rule: DrcRule) -> Any:
-    """``check="antenna"`` (issue #812): a flat, connectivity-free
-    approximation of an antenna/process-antenna-area-ratio (PAAR) check.
-
-    **This is not a net-aware antenna check.** A real antenna/PAAR rule
-    accumulates conductor area *per net*, reset at each via level -- a
-    question this purely-geometric engine cannot answer without net
-    extraction (``extract.py``'s ``LayoutToNetlist`` machinery, a different
-    code path entirely, not wired into this module). Instead, this sums
-    ``region``'s and ``other_region``'s total merged area across the whole
-    checked cell (no per-net split) and reports at most one flat violation
-    per ``(rule, cell)`` when ``area(region) / area(other_region)`` exceeds
-    ``rule.antenna_ratio_max`` -- or when ``region`` has nonzero area but
-    ``other_region`` has none at all (an undefined/infinite ratio, treated
-    as a violation whenever ``region`` is present). Mirrors how
-    ``"enclosing"``/``"enclosed"`` already document their own approximation
-    of the official rule they check (see ``DrcRule``'s docstring); a future
-    golden-pair author must not assume more precision than this primitive
-    actually has.
-
-    Returns ``region``'s own bounding box (``kdb.Box``) as the violation's
-    reported location when the ratio is exceeded, or ``None`` when it is
-    not -- there is no single real polygon that "is" this flat, whole-cell
-    violation the way there is for ``"area"``, so the caller reports
-    ``polygon: null`` for it (see ``run_drc``'s ``_ANTENNA_CHECKS`` branch).
-
-    Raises :class:`DrcError` if ``rule.antenna_ratio_max`` is unset or
-    ``other_region`` is ``None`` (a two-layer check kind missing its second
-    layer, the same requirement ``_run_check`` enforces for
-    ``_TWO_LAYER_CHECKS``).
-    """
-    if other_region is None:
-        raise DrcError(f"rule '{rule.id}': check 'antenna' requires other_layer")
-    if rule.antenna_ratio_max is None:
-        raise DrcError(f"rule '{rule.id}': check 'antenna' requires antenna_ratio_max")
-
-    layer_area = sum(p.area() for p in region.each_merged())
-    if layer_area == 0:
-        return None
-
-    other_area = sum(p.area() for p in other_region.each_merged())
-    if other_area == 0:
-        # Nonzero antenna-layer area with zero protection-layer area
-        # anywhere in this cell -- an undefined ratio, always worse than any
-        # finite `antenna_ratio_max`.
-        return region.bbox()
-
-    ratio = layer_area / other_area
-    if ratio > rule.antenna_ratio_max:
-        return region.bbox()
-    return None
 
 
 #: Names that moved to :mod:`klayout_tools.drc_klayout_engine` (issue #3704).

@@ -235,11 +235,20 @@ def _print_slack_fields(fields: dict, *, indent: str) -> None:
     for port, entry in (fields.get("port_paths") or {}).items():
         for side in ("setup", "hold"):
             _print_path_record(f"{indent}port_paths[{port}].{side}", entry[side])
+    for entry in fields.get("derived_input_delays") or ():
+        print(
+            f"{indent}derived_input_delays[{entry['port']}]: after "
+            f"{entry['after_port']} + {entry['delay_ns']} ns "
+            f"(clock {entry['clock']}) min_ns={entry['min_ns']} "
+            f"max_ns={entry['max_ns']}"
+        )
     _print_instance_paths(fields, indent=indent)
     _print_selected_paths(fields, indent=indent)
+    _print_reg_to_reg(fields.get("reg_to_reg"), indent=indent)
     print(f"{indent}clock_skew_ns: {fields['clock_skew_ns']}")
     _print_clock_propagation(fields.get("clock_propagation"), indent=indent)
     print(f"{indent}estimated_power_mw: {fields['estimated_power_mw']}")
+    _print_power_breakdown(fields.get("power_breakdown_mw"), indent=indent)
     basis = fields.get("power_basis")
     if basis is not None:
         print(
@@ -252,6 +261,22 @@ def _print_slack_fields(fields: dict, *, indent: str) -> None:
     sdf = fields.get("sdf")
     if sdf is not None:
         print(f"{indent}sdf: {_render_input_path(sdf)} ({sdf['content_hash']})")
+
+
+def _print_power_breakdown(block: dict | None, *, indent: str) -> None:
+    """Issue #11113: the total's internal / switching / leakage terms (mW),
+    then one line per cell group when the by-group split is available."""
+    if block is None:
+        return
+    rows = [("power_breakdown_mw", block)] + [
+        (f"  {group}", terms) for group, terms in (block["by_group"] or {}).items()
+    ]
+    for label, terms in rows:
+        values = " ".join(
+            f"{key}={terms[key]}"
+            for key in ("internal", "switching", "leakage", "total")
+        )
+        print(f"{indent}{label}: {values}")
 
 
 def _print_clock_propagation(block: dict | None, *, indent: str) -> None:
@@ -300,6 +325,25 @@ def _print_selected_paths(fields: dict, *, indent: str) -> None:
         print(f"{label}: {selection}")
         for side in ("setup", "hold"):
             _print_path_record(f"{label}.{side}", entry[side])
+
+
+def _print_reg_to_reg(block: dict | None, *, indent: str) -> None:
+    """Issue #10955: one line per register-to-register path, worst first, or
+    the block's status and reason when the query did not run. Nothing is
+    printed for a request without ``report_reg_to_reg``, and a side with no
+    such path prints no line."""
+    if not block:
+        return
+    if block["status"] != "ok":
+        print(f"{indent}reg_to_reg: {block['status']} ({block['reason']})")
+        return
+    for side in ("setup", "hold"):
+        for index, row in enumerate(block[side]):
+            print(
+                f"{indent}reg_to_reg.{side}[{index}]: {row['check_type']} "
+                f"{row['startpoint']} -> {row['endpoint']} "
+                f"slack_ns={row['slack_ns']}"
+            )
 
 
 def _print_constraint_completeness(block: dict | None, *, indent: str) -> None:

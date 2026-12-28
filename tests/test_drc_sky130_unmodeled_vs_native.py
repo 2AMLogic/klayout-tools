@@ -77,8 +77,11 @@ def test_native_aliases_resolve_to_deck_rules():
     assert not missing, f"alias targets absent from the deck: {missing}"
 
 
-def test_ct4_and_li5_are_disclosed():
-    assert {"ct.4", "li.5"} <= UNMODELED
+def test_ct4_is_disclosed_and_li5_is_implemented():
+    """ct.4 has no curated rule; li.5 left the list with #10366, when
+    `li1.enclosing_adjacent.licon1.1` began to enforce it."""
+    assert "ct.4" in UNMODELED
+    assert "li.5" in IMPLEMENTED - UNMODELED
 
 
 def test_cut_rectangularity_is_disclosed_beside_the_size_rules():
@@ -220,6 +223,7 @@ def test_run_drc_sky130_coverage_lists_unmodeled_rules(tmp_path):
         "hvntm.4",
         "hvntm.5",
         "hvntm.6a",
+        "hvntm.7",
         "hvntm.9",
         "hvnwel.9",
         "hvnwell.8",
@@ -238,7 +242,6 @@ def test_run_drc_sky130_coverage_lists_unmodeled_rules(tmp_path):
         "ldntm.2",
         "li.1a",
         "li.3a",
-        "li.5",
         "li.6",
         "li.7",
         "li.8",
@@ -257,12 +260,8 @@ def test_run_drc_sky130_coverage_lists_unmodeled_rules(tmp_path):
         "licon.1_c",
         "licon.1b/c",
         "licon.2",
-        "licon.2b",
-        "licon.2c",
-        "licon.2d",
         "licon.4",
         "licon.6",
-        "licon.7",
         "licon.8a",
         "lvtn.1",
         "lvtn.12",
@@ -277,7 +276,6 @@ def test_run_drc_sky130_coverage_lists_unmodeled_rules(tmp_path):
         "m1.3ab",
         "m1.4a",
         "m1.4a_a",
-        "m1.5",
         "m1.x",
         "m2.11",
         "m2.3ab",
@@ -380,11 +378,10 @@ def test_run_drc_sky130_coverage_lists_unmodeled_rules(tmp_path):
         "rfdiode.1",
         "rfdiode.2",
         "rpm.10",
+        "rpm.1h",
+        "rpm.1i",
         "rpm.2",
-        "rpm.4",
-        "rpm.5",
         "rpm.6",
-        "rpm.8",
         "rpm.9",
         "thkox.1",
         "thkox.2",

@@ -4,23 +4,29 @@ coefficient tables for ``klt extract --parasitics``.
 Split out of ``decks/__init__.py`` (issue #1821) as a self-contained
 domain: :class:`LayerRC` (per-conductor-role sheet-resistance/capacitance
 coefficients) and :class:`ParasiticsDeck` (the per-PDK-family collection of
-them), plus the two lookup-failure exceptions
-:func:`~klayout_tools.decks.get_extraction_deck`/
-:func:`~klayout_tools.decks.get_parasitics_deck` raise --
-:class:`UnknownExtractionDeckError` and :class:`InvalidDeckOptionError`.
-Neither type here references the DRC rule domain (``rules.py``) or the
-extraction device domain (``extraction.py``).
+them), plus the lookup-failure exception
+:func:`~klayout_tools.decks.get_parasitics_deck` raises,
+:class:`UnknownExtractionDeckError`. The other lookup failure these lookups
+raise, :class:`~klayout_tools.decks.InvalidDeckOptionError`, is
+``_deck_refusal.py``'s with the base it shares. Nothing here references the DRC
+rule domain (``rules.py``) or the extraction device domain
+(``extraction.py``).
 
 The registry/lookup functions that use these types
 (:func:`get_extraction_deck`, :func:`get_parasitics_deck`, etc.) stay in
-``decks/__init__.py``, which re-exports every public name below so existing
-``from klayout_tools.decks import X`` call sites are unaffected.
+``decks/__init__.py``, which re-exports the deck types below so existing
+``from klayout_tools.decks import X`` call sites are unaffected. The helpers
+added since -- ``device_deck_options``, ``resolve_parasitic_corner``,
+``corner_deck``, :data:`POLY_ROLE` and :func:`cross_layer_role_order` -- are
+imported from this module by their callers.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+
+from .._deck_refusal import InvalidDeckOptionError
 
 NOMINAL_CORNER = "nominal"
 HIGH_CORNER = "high"
@@ -123,6 +129,95 @@ class CutRC:
 
 
 @dataclass(frozen=True)
+class CornerCapacitances:
+    """The capacitance rows of one Magic ``variants`` corner block, in fF
+    (Magic states aF; divided by 1000, as the nominal table is):
+    ``area_ff_um2`` / ``fringe_ff_um`` one row for ``poly`` then each
+    ``metals`` level; ``overlap_ff_um2`` one per adjacent metal pair
+    (``metal_overlaps`` order); ``sidewall_ff_um`` one per metal level
+    (``metal_sidewalls`` order).
+    """
+
+    area_ff_um2: tuple[float, ...]
+    fringe_ff_um: tuple[float, ...]
+    overlap_ff_um2: tuple[float, ...]
+    sidewall_ff_um: tuple[float, ...]
+
+
+#: A deck's named Magic extraction styles: each style's name maps to the
+#: resistance corner its ``variants`` block selects (``high`` or ``low``, a
+#: :data:`RESISTANCE_CORNERS` name) and that block's capacitance rows.
+CornerStyles = Mapping[str, tuple[str, CornerCapacitances]]
+
+
+#: The one non-metal conductor role a :class:`CrossLayerRC` pair can name.
+#: Every other role is an ``int``: a :class:`ParasiticsDeck` ``metals`` index.
+POLY_ROLE = "poly"
+
+#: A conductor role in a :class:`CrossLayerRC` pair: ``"poly"`` or a
+#: ``metals`` index (``0`` is ``metals[0]``, sky130's ``li1``).
+CrossLayerRole = str | int
+
+
+def cross_layer_role_order(role: CrossLayerRole) -> int:
+    """Sort key for a cross-layer coupling role: ``"poly"`` sorts before
+    every metal level (it is the lowest conductor in the stack), then each
+    ``metals`` index ascending. Two roles are a canonical, unordered pair
+    once sorted by this key."""
+    return -1 if role == POLY_ROLE else int(role)
+
+
+@dataclass(frozen=True)
+class CrossLayerRC:
+    """Lateral (sidewall) coupling between two conductors on *different*
+    layers (issue #11237).
+
+    ``role_a``/``role_b`` name the pair's two conductor roles, unordered:
+    ``"poly"`` is the poly role and an ``int`` a ``ParasiticsDeck.metals``
+    index, the same index convention ``metal_overlaps``/``metal_sidewalls``
+    use. The two must differ -- coupling between two nets on one layer is
+    what ``metal_sidewalls`` curates.
+
+    ``cap_ff_um`` is femtofarads per micrometre of facing-edge length
+    between two *distinct* nets' conductors on the two roles.
+    ``lookback_um`` is how far apart (edge to edge, in micrometres) the two
+    shapes may be and still couple: only edges strictly closer than it are
+    charged. Unlike ``metal_overlaps`` this term is additive: it is not
+    deducted from either net's ground capacitance, like ``metal_sidewalls``.
+
+    The poly side is the gate-subtracted poly region the ground pass
+    measures (issue #226), so a poly edge running along a transistor's gate
+    over diffusion is not a facing edge here -- only field poly is.
+
+    **No built-in deck curates a row.** The decks transcribe magic's
+    ``defaultsidewall`` (same plane) and ``defaultoverlap``; no verified
+    public value exists for the side-by-side term between two planes, so
+    ``klt extract --critical-net`` reports every uncurated role pair in
+    ``parasitics.cross_layer_pairs_without_coefficient`` instead of letting
+    it read as zero.
+    """
+
+    role_a: CrossLayerRole
+    role_b: CrossLayerRole
+    cap_ff_um: float
+    lookback_um: float
+
+    def __post_init__(self) -> None:
+        if self.role_a == self.role_b:
+            raise ValueError(
+                "CrossLayerRC role_a and role_b must differ: coupling between "
+                "two nets on one layer belongs in metal_sidewalls"
+            )
+
+    @property
+    def roles(self) -> tuple[CrossLayerRole, CrossLayerRole]:
+        """The pair's two roles in canonical order (see
+        :func:`cross_layer_role_order`)."""
+        role_a, role_b = sorted((self.role_a, self.role_b), key=cross_layer_role_order)
+        return role_a, role_b
+
+
+@dataclass(frozen=True)
 class ParasiticsDeck:
     """Per-PDK-family first-order lumped-RC coefficient set for
     ``klt extract --parasitics`` (see ``docs/cli/extract.md`` -> "Parasitic
@@ -177,7 +272,8 @@ class ParasiticsDeck:
     ``separation_check(d)``-style query only reports edges *closer than*
     ``d``, so a 1x lookback can only ever fire on a DRC-*illegal* layout,
     making it a near-no-op on any real, DRC-clean design -- see
-    ``decks/sky130.py``'s own ``metal_sidewall_lookback_um`` comment for the
+    ``decks/sky130_parasitics.py``'s own ``metal_sidewall_lookback_um`` comment
+    for the
     measured ``gcd`` corpus evidence behind the 2x choice. Unlike
     ``metal_overlaps`` (unconditional across every net pair on the whole
     layout, issue #760), lateral coupling is only ever computed for a net
@@ -190,6 +286,20 @@ class ParasiticsDeck:
     that same docstring's "known simplification" note. Both empty by default,
     so a deck that never populates them (or a run that never names a
     ``critical_nets`` entry) behaves exactly as before this field existed.
+
+    ``cross_layer_sidewalls`` (issue #11237) curates the same lateral term
+    between two conductor roles on *different* layers that run side by side
+    without overlapping -- a gate poly line beside a local-interconnect
+    line, which neither ``metal_overlaps`` (overlap area only) nor
+    ``metal_sidewalls`` (one layer at a time) sees. One :class:`CrossLayerRC`
+    row per unordered role pair (``"poly"`` or a ``metals`` index against
+    another), each with its own fF/um coefficient and lookback in um. The
+    pass runs under the same ``critical_nets`` restriction as
+    ``metal_sidewalls`` and is likewise additive (no ground deduction), so a
+    pair that also couples vertically or on one layer gets one capacitor
+    with the sum. Empty by default: no built-in deck curates a value, and
+    every uncurated pair is listed in
+    ``parasitics.cross_layer_pairs_without_coefficient`` instead.
 
     ``cuts`` (issue #3053) curates the per-cut resistance of each via/contact
     layer between adjacent ``metals`` levels, as :class:`CutRC` rows with
@@ -222,9 +332,22 @@ class ParasiticsDeck:
     metal_overlaps: tuple[float | None, ...] = ()
     metal_sidewalls: tuple[float | None, ...] = ()
     metal_sidewall_lookback_um: tuple[float | None, ...] = ()
+    cross_layer_sidewalls: tuple[CrossLayerRC, ...] = ()
     cuts: tuple[CutRC, ...] = ()
     poly_contact: CutRC | None = None
     diffusion_contacts: tuple[tuple[str, CutRC], ...] = ()
+
+    @property
+    def cross_layer_roles(self) -> frozenset[CrossLayerRole]:
+        """Conductors used by cross-layer rows, including those without ground R/C."""
+        return frozenset(
+            role for row in self.cross_layer_sidewalls for role in row.roles
+        )
+
+    @property
+    def has_sidewall(self) -> bool:
+        """Whether any level publishes a lateral coefficient, ``0.0`` included."""
+        return any(value is not None for value in self.metal_sidewalls)
 
 
 def describe_cut_resistance_gaps(
@@ -250,19 +373,6 @@ class UnknownExtractionDeckError(Exception):
     """Raised by :func:`get_extraction_deck` for an unknown deck name."""
 
 
-class InvalidDeckOptionError(Exception):
-    """Raised by :func:`get_extraction_deck` for a ``deck_options`` entry
-    that names a key no declared :class:`ResistorDevice.flavour_option`
-    matches, or a value not among that entry's declared
-    :class:`ResistorFlavour.value` set (issue #595).
-
-    ``extract.py`` turns this into an
-    :class:`~klayout_tools.extract.ExtractError` (a clean exit-1 message, not
-    a traceback), the same treatment it already gives
-    :class:`UnknownExtractionDeckError`.
-    """
-
-
 def device_deck_options(options: Mapping[str, str] | None) -> Mapping[str, str] | None:
     """Device recognition uses its own options independently of RC extraction."""
     if options is None or "parasitic_corner" not in options:
@@ -270,20 +380,87 @@ def device_deck_options(options: Mapping[str, str] | None) -> Mapping[str, str] 
     return {key: value for key, value in options.items() if key != "parasitic_corner"}
 
 
+def corner_styles(name: str) -> CornerStyles:
+    """The interconnect corner styles deck ``name`` publishes beyond ``nominal``.
+
+    Empty for a deck whose corner blocks are not transcribed, so only
+    ``nominal`` is accepted. Imported lazily: a deck module imports this one
+    for the types its table is built from.
+    """
+    if name == "gf180mcu":
+        from .gf180mcu_parasitics import CORNER_STYLES
+
+        return CORNER_STYLES
+    if name == "sky130":
+        from .sky130_parasitics import CORNER_STYLES
+
+        return CORNER_STYLES
+    return {}
+
+
+def corner_deck(
+    nominal: ParasiticsDeck, styles: CornerStyles, corner: str
+) -> ParasiticsDeck:
+    """Apply the named Magic extraction style to ``nominal``'s coefficients.
+
+    The style's resistance corner re-prices every modelled conductor's sheet
+    resistance and every cut (:meth:`LayerRC.sheet_res` /
+    :meth:`CutRC.resistance`); its capacitance rows replace the poly and metal
+    ground, adjacent-overlap and sidewall tables. ``diffusion`` and
+    ``cross_layer_sidewalls`` are untouched: no deck with styles models them
+    and no corner block publishes their rows.
+    """
+    resistance, caps = styles[corner]
+
+    def conductor(layer: LayerRC | None, area: float, fringe: float) -> LayerRC:
+        assert layer is not None  # A deck with styles models poly and every metal.
+        sheet = layer.sheet_res(resistance)
+        assert sheet is not None  # A deck with styles publishes both R corners.
+        return replace(
+            layer, sheet_res_ohm_sq=sheet, cap_area_ff_um2=area, cap_perim_ff_um=fringe
+        )
+
+    def cut_at_corner(cut: CutRC) -> CutRC:
+        ohms = cut.resistance(resistance)
+        assert ohms is not None  # Zero is a published low-corner value.
+        return replace(cut, nominal_ohm=ohms)
+
+    poly, *metals = (
+        conductor(layer, area, fringe)
+        for layer, area, fringe in zip(
+            (nominal.poly, *nominal.metals),
+            caps.area_ff_um2,
+            caps.fringe_ff_um,
+            strict=True,
+        )
+    )
+    return replace(
+        nominal,
+        poly=poly,
+        metals=tuple(metals),
+        metal_overlaps=caps.overlap_ff_um2,
+        metal_sidewalls=caps.sidewall_ff_um,
+        cuts=tuple(cut_at_corner(cut) for cut in nominal.cuts),
+        poly_contact=cut_at_corner(nominal.poly_contact)
+        if nominal.poly_contact
+        else None,
+        diffusion_contacts=tuple(
+            (role, cut_at_corner(cut)) for role, cut in nominal.diffusion_contacts
+        ),
+    )
+
+
 def parasitic_corner(name: str, options: Mapping[str, str] | None) -> str:
     """Validate the requested style for this deck, including provenance-only lookups."""
     corner = (options or {}).get("parasitic_corner", NOMINAL_CORNER)
     if corner == NOMINAL_CORNER:
         return corner
-    available = [NOMINAL_CORNER]
-    if name == "gf180mcu":
-        from .gf180mcu_parasitics import CORNER_STYLES
-
-        available.extend(CORNER_STYLES)
+    available = [NOMINAL_CORNER, *corner_styles(name)]
     if corner not in available:
-        raise InvalidDeckOptionError(
-            f"deck '{name}' has no parasitic_corner={corner} "
-            f"(available: {', '.join(available)})"
+        raise InvalidDeckOptionError.with_fields(
+            "deck '",
+            (name, "' has no parasitic_corner="),
+            (corner, f" (available: {', '.join(available)})"),
         )
     return corner
 
@@ -295,6 +472,4 @@ def resolve_parasitic_corner(
     corner = parasitic_corner(name, options)
     if corner == NOMINAL_CORNER:
         return deck
-    from .gf180mcu_parasitics import corner_deck
-
-    return corner_deck(deck, corner)
+    return corner_deck(deck, corner_styles(name), corner)

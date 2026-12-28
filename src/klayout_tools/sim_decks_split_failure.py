@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from threading import Lock
-from typing import Any
+from threading import Event, Lock
+from typing import TYPE_CHECKING, Any
 
-from . import sim_batch, sim_decks
+from . import sim_batch, sim_batch_launch_process, sim_decks
 from .sim_batch_contract import BATCH_RUNNER_MISMATCH_CODE
+
+if TYPE_CHECKING:
+    from .sim_decks_shard_map import DeckShardManifest
 
 #: Per-unit diagnostic code of a shard still running under ``--collect-partial``.
 SHARD_UNFINISHED_CODE = "batch_shard_unfinished"
@@ -39,6 +42,25 @@ class RunnerVersionRefusal:
                             f"{diagnostic['message']}"
                         )
                 return
+
+
+def recheck_dispatch(
+    refusal: RunnerVersionRefusal,
+    interrupted: Event,
+    manifest: DeckShardManifest,
+    index: int,
+    job_id: str,
+) -> None:
+    """Recheck both stop signals at every launch, including after backoff."""
+    if (message := refusal.message) is not None:
+        manifest.mark(index, "launch_skipped")
+        raise sim_batch.BatchError(message, code=sim_batch.BATCH_RUNNER_MISMATCH_CODE)
+    if interrupted.is_set() or sim_batch_launch_process.stop_requested():
+        manifest.mark(index, "launch_skipped")
+        sim_batch_launch_process.refuse_if_stopped(job_id)
+        raise sim_batch.BatchError(
+            "client interrupted before dispatch", code=sim_batch.BATCH_INTERRUPTED_CODE
+        )
 
 
 def failure_report(
@@ -94,14 +116,18 @@ def unfinished_report(
 
 
 def held_back_report(
-    worker: dict[str, Any], message: str, outdir: str
+    worker: dict[str, Any],
+    message: str,
+    outdir: str,
+    *,
+    code: str = BATCH_RUNNER_MISMATCH_CODE,
 ) -> dict[str, Any]:
     sim_decks._install_unit_trees(
         worker[sim_decks.DECKS_FIELD], outdir=outdir, source_root=None
     )
     return failure_report(
         worker,
-        code=BATCH_RUNNER_MISMATCH_CODE,
+        code=code,
         message=message,
         outdir=outdir,
     )

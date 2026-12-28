@@ -3,7 +3,12 @@
 
 from __future__ import annotations
 
-from typing import Any
+import json
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from .remote_transport import CommandRunner
+    from .sim_batch import BatchConfig
 
 #: Errored/failed units named individually in ``exit_reason.units`` (bounded so a
 #: 210-unit report cannot bloat the envelope).
@@ -17,6 +22,18 @@ def status_exit_code(status: dict[str, Any]) -> int | None:
         return int(str(status.get("exit_code", "")).strip())
     except (TypeError, ValueError):
         return None
+
+
+def failed_job_detail(status: dict[str, Any]) -> str:
+    """Keep harness detail and include the structured exit code when known."""
+    detail = str(status.get("detail") or "").strip()
+    exit_code = status_exit_code(status)
+    if exit_code is None:
+        return detail
+    exit_detail = f"job command exited {exit_code}"
+    if not detail or detail == exit_detail:
+        return exit_detail
+    return f"{detail}; {exit_detail}"
 
 
 def _unit_summary(report: dict[str, Any]) -> dict[str, Any] | None:
@@ -92,3 +109,30 @@ def exit_reason_env(status: dict[str, Any], report: dict[str, Any]) -> dict[str,
     if units is not None:
         reason["exit_reason"]["units"] = units
     return reason
+
+
+def failed_job_exit_reason(
+    config: BatchConfig,
+    job_id: str,
+    status: dict[str, Any],
+    run: CommandRunner,
+) -> dict[str, Any]:
+    """``{"exit_reason": ...}`` for a terminal ``failed`` job with a verdict
+    exit (3/4), from one bounded read of ``outputs/report.json``. Any read or
+    parse failure yields ``{}`` -- never turns a good status read into an
+    error (issue #5019)."""
+    from .sim_batch import _aws_argv, job_uri  # it imports this module at load time
+
+    if status_exit_code(status) not in (3, 4):
+        return {}
+    argv = _aws_argv(
+        config, "s3", "cp", f"{job_uri(config, job_id)}/outputs/report.json", "-"
+    )
+    try:
+        result = run(argv, 60.0)
+        if result.returncode != 0:
+            return {}
+        report = json.loads(result.stdout or "")
+    except Exception:  # - best-effort enrichment
+        return {}
+    return exit_reason_env(status, report) if isinstance(report, dict) else {}

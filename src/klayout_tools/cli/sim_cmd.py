@@ -45,6 +45,7 @@ from ..sim import SimError, run_sim
 from ..sim_batch_plan import print_dry_run_plan_line
 from ..sim_batch_refusal import refusal_fields
 from ..sim_batch_worker_engine_build import portable_batch_report
+from ..sim_errors import keeping_request_strings
 from ..sim_set import DEFAULT_MAX_IN_FLIGHT, print_set_text, run_sim_set
 from ._stdout_encoding import escaped
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
@@ -55,6 +56,7 @@ from .sim_job_status import _run_job_status as _run_job_status
 from .sim_job_text import print_sharded_submit_text
 from .sim_measurement_text import (
     print_corner,
+    print_diagnostic,
     print_engine,
     print_measurement_head,
     print_monte_carlo,
@@ -83,10 +85,25 @@ def _print_dry_run_text(report: dict[str, Any]) -> None:
         )
         print(f"  {escaped(unit.get('corner_id') or unit['id'])}{seeds}")
     for staged in report["staged_files"]:
-        print(f"  stage: {escaped(staged['name'])} ({escaped(staged['kind'])})")
+        print(_stage_row(staged, staged["kind"]))
+    for item in report.get("staged_includes", ()):
+        print(_stage_row(item, "include"))
     print_dry_run_plan_line(report)
     for warning in report["warnings"]:
         print(f"  warning: {escaped(warning)}")
+    # Report-level findings, e.g. a request a real run would refuse (#11404).
+    for diagnostic in report.get("diagnostics", ()):
+        print_diagnostic(diagnostic, indent="  ")
+
+
+def _stage_row(staged: dict[str, Any], kind: str) -> str:
+    """One ``stage:`` row: the staged name and what the file is, plus -- where
+    the dry run reports them (issue #11335) -- the client path it ships from
+    and the sha256 of those bytes."""
+    detail = kind
+    if "source_path" in staged:
+        detail += f" from {staged['source_path']}, sha256 {staged['sha256']}"
+    return f"  stage: {escaped(staged['name'])} ({escaped(detail)})"
 
 
 def _reject_single_request_misuse(args: argparse.Namespace) -> int | None:
@@ -159,6 +176,7 @@ def run(args: argparse.Namespace) -> int:
     return _run_sweep(args)
 
 
+@keeping_request_strings()
 def _run_sweep(args: argparse.Namespace) -> int:
     try:
         report = run_sim(
@@ -177,6 +195,7 @@ def _run_sweep(args: argparse.Namespace) -> int:
             max_concurrent_jobs=args.max_concurrent_jobs,
             dry_run=getattr(args, "dry_run", False),
             submit_only=getattr(args, "submit_only", False),
+            submit_token=getattr(args, "submit_token", None),
             attach_job_id=getattr(args, "attach_job_id", None),
             capacity_wait_s=getattr(args, "wait_for_capacity", None),
             capacity_retries=getattr(args, "capacity_retries", None),
@@ -187,7 +206,9 @@ def _run_sweep(args: argparse.Namespace) -> int:
             report_out=getattr(args, "report_out", None),
         )
     except (SimError, OutputLockError) as exc:
-        return emit_sim_error(exc, args.format, details=refusal_fields(exc))
+        return emit_sim_error(
+            exc, args.format, details=refusal_fields(exc), requests=(args.request,)
+        )
 
     report = portable_batch_report(
         report, enabled=getattr(args, "portable_paths", False), backend=args.backend
@@ -261,6 +282,7 @@ def _print_submitted_text(report: dict) -> None:
     print(f"poll with: klt sim <request> --job-status {report['job_id']}")
 
 
+@keeping_request_strings()
 def _run_batch_set(args: argparse.Namespace) -> int:
     """Submit a request set. Validation and usage failures return 1 and 2;
     a completed or partial set returns its worst member exit code."""
@@ -319,7 +341,7 @@ def _run_batch_set(args: argparse.Namespace) -> int:
             collect_partial=bool(getattr(args, "collect_partial", False)),
         )
     except SimError as exc:
-        return emit_sim_error(exc, args.format)
+        return emit_sim_error(exc, args.format, requests=args.batch_set)
 
     if (write_failure := _write_report_out(report, args)) is not None:
         return write_failure

@@ -93,11 +93,11 @@ fi
 # ---------- shared fixture: stub `ps` + `systemctl`, scoped to THIS suite ----------
 # BOTH stubs exist from the very first invocation below, not just in the
 # systemd-specific test. On a Linux host the quiesce script's step 2a runs
-# whenever `is_linux_systemd` succeeds, which is a function of the OS plus
+# on Linux whenever the systemctl client is available, a function of the OS plus
 # `command -v systemctl` -- so without a stub on PATH from the start, running
 # this suite on a real Linux fleet host would enumerate and stop that host's
 # REAL `loom-agent-*.scope` units, i.e. its live agents. The stub answers
-# list-units from a fixture file (empty unless a test populates it), so the
+# scope queries from a fixture file (empty unless a test populates it), so the
 # real user manager is never consulted on any platform.
 STUB_DIR="$WORKDIR/stub-bin"
 mkdir -p "$STUB_DIR"
@@ -115,26 +115,47 @@ SD_STOP_LOG="$WORKDIR/sd-stop.log"
 : > "$SD_STOP_LOG"
 SD_UNITS_FIXTURE="$WORKDIR/sd-units.txt"
 : > "$SD_UNITS_FIXTURE"
-cat > "$STUB_DIR/systemctl" <<EOF
+export SD_STATE_FILE SD_UNITS_FIXTURE SD_STOP_LOG
+cat > "$STUB_DIR/systemctl" <<'EOF'
 #!/usr/bin/env bash
-args=("\$@")
-[[ "\${args[0]:-}" == "--user" ]] && args=("\${args[@]:1}")
-case "\${args[0]:-}" in
+[[ "${1:-}" == "--user" ]] && shift
+if [[ "${STUB_REQUIRE_BUS:-0}" == 1 && "${DBUS_SESSION_BUS_ADDRESS:-}" != unix:path=/fixture/bus ]]; then
+    [[ "$1" != is-system-running ]] || echo offline
+    exit 1
+fi
+case "$1" in
+  is-system-running)
+    [[ "${STUB_NO_MANAGER_STATUS:-0}" == 1 ]] || echo degraded
+    exit 1
+    ;;
   is-active)
-    [[ -f "$SD_STATE_FILE" ]] && exit 0 || exit 1
+    if [[ "${!#}" == *.scope ]]; then
+        echo active
+        exit 0
+    fi
+    [[ -f "$SD_STATE_FILE" ]]
     ;;
-  is-enabled)
+  is-enabled) exit 0 ;;
+  disable) rm -f "$SD_STATE_FILE" ;;
+  show)
+    if [[ -n "${STUB_REFUSE_PROPERTY:-}" && " $* " == *" --property=$STUB_REFUSE_PROPERTY "* ]]; then
+        exit 1
+    fi
+    selector=${!#}
+    while read -r name _ active _ description; do
+        [[ "$name" == $selector ]] || continue
+        [[ " $* " == *" --state=active "* && "$active" != active ]] && continue
+        case " $* " in
+            *" --property=Id "*) printf 'Id=%s\n\n' "$name" ;;
+            *" --property=Description "*) echo "Description=$description" ;;
+            *) exit 1 ;;
+        esac
+    done < "$SD_UNITS_FIXTURE"
     exit 0
-    ;;
-  disable)
-    rm -f "$SD_STATE_FILE"
-    exit 0
-    ;;
-  list-units)
-    cat "$SD_UNITS_FIXTURE"
     ;;
   stop)
-    echo "\${args[1]:-}" >> "$SD_STOP_LOG"
+    [[ "${!#}" != "${STUB_REFUSE_STOP:-}" ]] || exit 1
+    echo "${!#}" >> "$SD_STOP_LOG"
     ;;
   *) exit 0 ;;
 esac
@@ -243,16 +264,45 @@ rm -f "$DAEMON_PID_FILE"
 # 4. Linux systemd --user path (#6129 naming): with LOOM_SYSTEMD_FORCE=1 driving
 #    the shared stub `systemctl`, the daemon-stop step takes the systemd tier
 #    (disable --now) and the agent-drain step enumerates + stops every active
-#    `loom-agent-*.scope` unit. The ps fixture is left EMPTY so this test
+#    Loom scope, including the unnamed fallback. The ps fixture is empty so this test
 #    isolates the scope-based path from the process-pattern fallback; the unit
 #    fixture is populated here (it is empty for every other test).
 : > "$PS_FIXTURE"
 : > "$SD_STATE_FILE"
 : > "$SD_STOP_LOG"
 {
-    echo "loom-agent-1111-22.scope loaded active running"
-    echo "loom-agent-3333-44.scope loaded active running"
+    echo "loom-agent-1111-22.scope loaded active running Legacy named scope"
+    echo "loom-agent-3333-44.scope loaded active running Loom agent"
+    echo "run-r123.scope loaded active running Loom agent"
+    echo "run-r456.scope loaded active running Loom agent backup"
+    echo "run-r789.scope loaded active running User command: Loom agent"
+    echo "run-r987.scope loaded inactive dead Loom agent"
+    echo "unrelated.service loaded active running Loom agent"
 } > "$SD_UNITS_FIXTURE"
+
+out4_preview=$( cd "$WORKDIR" && PATH="$STUB_DIR:$PATH" LOOM_SYSTEMD_FORCE=1 \
+    bash "$QUIESCE_SCRIPT" --dry-run 2>&1 )
+assert_eq "0" "$?" "systemd dry-run: quiesce exits 0"
+expected_scopes=$'loom-agent-1111-22.scope\nloom-agent-3333-44.scope\nrun-r123.scope'
+assert_eq "$expected_scopes" "$(sed -n 's/^DRY-RUN: would systemctl --user stop //p' <<<"$out4_preview")" \
+    "systemd dry-run: preview names both legacy and unnamed Loom scopes only"
+assert_eq "" "$(cat "$SD_STOP_LOG")" "systemd dry-run: no scopes are stopped"
+
+if [[ "$(uname -s)" == Linux ]]; then
+    out_bus=$( cd "$WORKDIR" && env -u LOOM_SYSTEMD_FORCE -u XDG_RUNTIME_DIR \
+        PATH="$STUB_DIR:$PATH" STUB_REQUIRE_BUS=1 STUB_NO_MANAGER_STATUS=1 \
+        DBUS_SESSION_BUS_ADDRESS=unix:path=/fixture/bus \
+        bash "$QUIESCE_SCRIPT" --dry-run 2>&1 )
+    assert_eq "0" "$?" "systemd dry-run: an explicit session bus works without XDG_RUNTIME_DIR"
+    assert_eq "$expected_scopes" "$(sed -n 's/^DRY-RUN: would systemctl --user stop //p' <<<"$out_bus")" \
+        "systemd dry-run: the explicit bus finds the named and unnamed Loom scopes"
+
+    out_offline=$( cd "$WORKDIR" && env -u LOOM_SYSTEMD_FORCE -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS \
+        PATH="$STUB_DIR:$PATH" STUB_REQUIRE_BUS=1 bash "$QUIESCE_SCRIPT" --dry-run 2>&1 )
+    assert_eq "0" "$?" "systemd dry-run: an offline manager allows the process scan"
+    assert_eq "" "$(sed -n 's/^DRY-RUN: would systemctl --user stop //p' <<<"$out_offline")" \
+        "systemd dry-run: no scope targets from an offline manager"
+fi
 
 out4=$( cd "$WORKDIR" && PATH="$STUB_DIR:$PATH" LOOM_SYSTEMD_FORCE=1 \
     bash "$QUIESCE_SCRIPT" 2>&1 )
@@ -267,15 +317,20 @@ else
     echo -e "${RED}✗${NC} systemd scope path: the daemon unit is disabled --now (step 1)"
     echo "$out4" | sed 's/^/    /'
 fi
-TESTS_RUN=$((TESTS_RUN + 1))
-if grep -qx 'loom-agent-1111-22.scope' "$SD_STOP_LOG" && grep -qx 'loom-agent-3333-44.scope' "$SD_STOP_LOG"; then
-    TESTS_PASSED=$((TESTS_PASSED + 1))
-    echo -e "${GREEN}✓${NC} systemd scope path: every active loom-agent-*.scope unit is stopped (step 2, #6129 naming)"
-else
-    TESTS_FAILED=$((TESTS_FAILED + 1))
-    echo -e "${RED}✗${NC} systemd scope path: every active loom-agent-*.scope unit is stopped (step 2, #6129 naming)"
-    echo "  stop log: $(cat "$SD_STOP_LOG")"
-fi
+assert_eq "$expected_scopes" "$(cat "$SD_STOP_LOG")" \
+    "systemd drain: stop named and unnamed Loom scopes and leave unrelated user scopes running"
+
+out4_refused=$( cd "$WORKDIR" && PATH="$STUB_DIR:$PATH" LOOM_SYSTEMD_FORCE=1 \
+    STUB_REFUSE_STOP=run-r123.scope bash "$QUIESCE_SCRIPT" 2>&1 )
+assert_eq "1" "$?" "systemd drain: a still-active worker makes the drain fail"
+assert_eq "Could not stop scope run-r123.scope." "$(grep -F 'Could not stop scope' <<<"$out4_refused")" \
+    "systemd drain: identify the worker that could not be stopped"
+
+for property in Id Description; do
+    ( cd "$WORKDIR" && PATH="$STUB_DIR:$PATH" LOOM_SYSTEMD_FORCE=1 \
+        STUB_REFUSE_PROPERTY="$property" bash "$QUIESCE_SCRIPT" --dry-run ) >/dev/null 2>&1
+    assert_eq "1" "$?" "systemd dry-run: an unreadable $property makes the preview incomplete"
+done
 
 # 5. A failed daemon-stop step aborts BEFORE touching any agent process (never
 #    escalate to a host-wide process scan on top of a stop that didn't work).

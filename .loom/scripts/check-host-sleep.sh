@@ -99,20 +99,21 @@ info_oneliner() {
 # host-sleep-config.sh that fails to source, e.g. a stale/partial install)
 # resolves to the exact same "0"/"" defaults this script has always used —
 # byte-for-byte unchanged output below.
-find_repo_root() {
-    local dir="$PWD"
-    while [[ "$dir" != "/" ]]; do
-        if [[ -d "$dir/.loom" ]]; then
-            echo "$dir"
-            return 0
-        fi
-        dir="$(dirname "$dir")"
-    done
-    echo "$PWD"
-}
-REPO_ROOT="$(find_repo_root)"
-
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)"
+
+# The project whose config is read, through the shared resolvers
+# (lib/repo-root.sh): $LOOM_PROJECT_ROOT, else the cwd's git root, else the
+# nearest non-git `.loom` workspace above the cwd. With none of those (or with
+# the library missing from a partial install) it is the cwd, whose absent
+# config resolves to the defaults.
+REPO_ROOT=""
+if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/lib/repo-root.sh" ]]; then
+    # shellcheck source=./lib/repo-root.sh
+    source "$SCRIPT_DIR/lib/repo-root.sh" 2>/dev/null || true
+    REPO_ROOT="$(_find_repo_root 2>/dev/null || _find_workspace_root_from 2>/dev/null || true)"
+fi
+REPO_ROOT="${REPO_ROOT:-$PWD}"
+
 HOST_SLEEP_CONFIG_LIB="${SCRIPT_DIR:-}/lib/host-sleep-config.sh"
 PREVENT_SLEEP_ENABLED="0"
 SLEEP_MITIGATION_ACK=""
@@ -249,7 +250,7 @@ case "$PLATFORM" in
             # Look for any active sleep/idle inhibitor. The exact column layout
             # varies across systemd versions, so we just grep for the lock
             # types of interest in the listing text.
-            if printf '%s' "$inhibit_list" | grep -Eq '(idle:sleep|sleep:idle|^[^:]*sleep)'; then
+            if grep -Eq '(idle:sleep|sleep:idle|^[^:]*sleep)' <<< "$inhibit_list"; then
                 info_oneliner "${GREEN}[sleep-check] Linux: an idle/sleep inhibitor is active. Host should stay awake.${NC}"
                 return 0
             fi

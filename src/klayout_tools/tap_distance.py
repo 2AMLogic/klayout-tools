@@ -48,9 +48,10 @@ import math
 import re
 from typing import Any
 
-from ._layout import bbox_um_dict, clip_box, load_layout, region, resolve_top_cell
+from ._layout import bbox_um_dict, load_layout, region, resolve_top_cell
 from ._paths import load_request_json, parse_layer_datatype
 from ._provenance import sha256_file
+from ._region_box import region_box
 from .build_identity import require_supported_klayout
 
 #: Stable rule ids -- never renumbered/repurposed once shipped.
@@ -407,8 +408,7 @@ def _resolve_geometry(
 
     subject_region = _expr_region(layout, top_cell, terms["subject"])
     if region_um is not None:
-        window = kdb.Region(clip_box(kdb, region_um, layout.dbu))
-        subject_region = subject_region & window
+        subject_region &= region_box(kdb, region_um, layout.dbu, TapDistanceError)
     if subject_region.is_empty():
         detail = f"subject expression {base['subject']!r} resolves to no geometry"
         return _unsupported(base, "subject_empty", detail), None, None, []
@@ -505,8 +505,10 @@ def run_tap_distance(
     region_um: tuple[float, float, float, float] | None = None,
     top: str | None = None,
 ) -> dict[str, Any]:
-    """Assert every point of ``subject`` is within ``max_distance_um`` (Euclidean) of a
-    qualifying tap.
+    """Check the Euclidean distance to a qualifying tap for every subject point
+    remaining after the optional ``region_um`` clip and ``island`` restriction.
+    The same ``max_distance_um`` applies throughout, including inside sky130's
+    ``areaid.ld`` (81/14) waiver marker (issue #10385).
 
     ``subject`` / ``taps`` / ``island`` are layer expressions (see
     :func:`parse_layer_expr`). ``island``, when given, partitions the check: each merged
@@ -514,14 +516,11 @@ def run_tap_distance(
     that touch or overlap the island count for it (taps are not clipped, so a tap
     straddling an island edge counts for each island it touches). Subject outside every
     island is not checked. ``tap_nets`` restricts taps to those wired to one of the
-    named nets through the ``net_spec`` connectivity (``{"stackup", "vias",
-    "tap_connect_to"}``); asking for a net filter without a ``net_spec`` is reported
-    ``"unsupported"``. ``region_um`` is an optional micrometre clip window applied to
-    the subject.
-
-    Status is ``"pass"``, ``"fail"``, or ``"unsupported"`` (a rule that could not be
-    evaluated -- empty/absent layer, unknown net, no extraction available; never a
-    pass). See ``docs/cli/tap-distance.md``."""
+    named nets through ``net_spec`` (``{"stackup", "vias", "tap_connect_to"}``); a net
+    filter without a ``net_spec`` is ``"unsupported"``. ``region_um`` is an optional
+    micrometre clip window on the subject. Status is ``"pass"``, ``"fail"`` or
+    ``"unsupported"`` (not evaluable: empty or absent layer, unknown net, no
+    extraction; never a pass). See docs/cli/tap-distance.md."""
     if not isinstance(max_distance_um, (int, float)) or max_distance_um <= 0:
         raise TapDistanceError("--max-distance-um must be a positive number")
     terms = {
@@ -549,6 +548,7 @@ def run_tap_distance(
         "tap_nets": nets,
         "net_spec": net_spec,
         "max_distance_um": float(max_distance_um),
+        "max_distance_scope": "all_subject_geometry",
         "region_um": list(region_um) if region_um else None,
         "dbu_um": dbu,
         "reason": None,

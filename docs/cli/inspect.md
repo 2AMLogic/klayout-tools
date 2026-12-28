@@ -213,8 +213,9 @@ the same whether the stream is GDSII or OASIS.
   context is the caller's call: narrow it with `--layer`/`--window`, or lower
   `--max-items`, first.
 - **Not reported.** Polygon vertices, shape properties, a label's size and
-  orientation, and which cell a flattened record was drawn in. Connectivity
-  is out of scope: `klt extract` and `klt components` own that.
+  orientation, and which cell a flattened record was drawn in. The merged
+  polygons of a layer, as vertex lists, are [`klt polygons`](polygons.md).
+  Connectivity is out of scope: `klt extract` and `klt components` own that.
 
 ## Text format
 
@@ -244,7 +245,7 @@ line `(output truncated at --max-items N; see JSON counts)` after its counts.
 | Exit code | Meaning                                                              |
 | --------- | --------------------------------------------------------------------- |
 | `0`       | Success — report written to stdout.                                   |
-| `1`       | The file is missing, unreadable or not a recognisable layout; the stream has no top cell or more than one and no `--top` was given; `--top`/`--cell` names no cell; a `--layer` is malformed or not carried by the stream; `--window` is malformed, has no area in micrometres, or rounds to zero width or height at the layout's database unit; `--max-items` is negative. |
+| `1`       | The file is missing, unreadable or not a recognisable layout; the stream has no top cell or more than one and no `--top` was given; `--top`/`--cell` names no cell; a `--layer` is malformed or not carried by the stream; `--window` is malformed, has no area in micrometres, rounds to zero width or height at the layout's database unit, or lies outside the layout's coordinate range; `--max-items` is negative. |
 | `2`       | Usage error (missing argument, both of `--top`/`--cell`, a non-integer `--max-items`, bad `--format` value) — from argparse. |
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive
@@ -274,6 +275,8 @@ descriptor 1 as it reads. This verb forwards them to **stderr**, so under
   and bounding boxes, without per-record geometry.
 - [`klt layers --flattened`](layers.md) — per-layer totals of the instantiated
   content, without per-record geometry.
+- [`klt polygons`](polygons.md) — the merged geometry of a layer as
+  hull-plus-hole vertex lists, where this verb lists the drawn records' boxes.
 - [`klt clip`](clip.md) — writes a window or a cell's subtree out as its own
   stream.
 - [`klt cut`](cut.md) — writes a copy of a stream with selected shapes

@@ -37,16 +37,24 @@ CASES = {
         "validate_port_delay_maps",
         [{"input_delays": {"data": {"min_ns": 0.1, "clock": "missing"}}}, "clk"],
     ),
+    "_sta_macro_inputs": None,
     "_sta_multicycle": ("validate_multicycle_paths", [{"multicycle_paths": False}]),
     "_sta_path_selectors": None,
     "_sta_period_maps": ("validate_period", [0, "clock"]),
+    "_sta_power_report": None,
     "_sta_request_diag": (
         "validate_name_list",
         [{"report_ports": False}, "report_ports"],
     ),
+    "_sta_reference_pin": (
+        "check_request",
+        [{"d0": {"min_ns": 0.5, "reference_pin": "ff1/CLK"}}, None, "clk", False, None],
+    ),
     "_sta_sdc_multicycle": None,
+    "_sta_sdc_reader": None,
     "_sta_sdf_request": None,
     "_sta_sdc_check": ("resolve_sdc_check", [False, "."]),
+    "_sta_sdc_compare": None,
     "_sta_spef_inputs": ("resolve_spef", [False, "."]),
     "_sta_timing_derate": ("validate_timing_derate", [{"timing_derate": False}]),
     "_sta_wire_load": None,
@@ -54,6 +62,14 @@ CASES = {
     "_sta_work_dir": ("resolve_work_dir", [".", "/dev/null/klt-sta"]),
     "post_route_sta_clock_propagation": None,
     "post_route_sta_completeness": None,
+    "post_route_sta_derived_input_delay": (
+        "check",
+        [
+            "===KLT_STA_DERIVED_BEGIN===\n"
+            "DERIVEDERR\td_in\tnope\tafter_port_not_found\n"
+            "===KLT_STA_DERIVED_END===\n"
+        ],
+    ),
     "post_route_sta_electrical": None,
     "post_route_sta_errors": None,
     "post_route_sta_instance_paths": (
@@ -61,8 +77,14 @@ CASES = {
         [{"report_instances": False}],
     ),
     "post_route_sta_io_constraints": None,
+    "post_route_sta_limit_census": None,
     "post_route_sta_multicycle": None,
     "post_route_sta_path_groups": None,
+    "post_route_sta_port_check": None,
+    "post_route_sta_reg_to_reg": (
+        "_validate_report_reg_to_reg",
+        [{"report_reg_to_reg": "yes"}],
+    ),
     "post_route_sta_register_nets": None,
     "post_route_sta_selected_paths": (
         "validate_report_paths",

@@ -22,8 +22,10 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from . import env_provenance
+from ._provenance import content_hash
 from .extract import SPICE_GLOBAL_GROUND_NODE
-from .pex_body_bias import _body_bias_report
+from .extract_runset_flags import RUNSET_ENGINE
+from .pex_body_bias import _COMBINED_BODY_BIAS, _body_bias_report, _combine_body_bias
 
 #: ``parasitics.integrity`` counters that are sums across extractions
 #: (issue #5494). The remaining keys (``short_threshold_ohm``,
@@ -56,7 +58,7 @@ def _union_in_top_order(values: Sequence[Sequence[str]]) -> list[str]:
 
     The lists differ only when the names were *resolved* per top rather than
     echoed (``--critical-net-pattern`` / ``--critical-net-all``, which
-    :func:`klayout_tools.extract._adopt_resolved_net_selectors` replaces with
+    :func:`klayout_tools.extract_netselect._adopt_resolved_net_selectors` replaces with
     the set that matched *that* cell). Then the union is taken, so the
     combined field names every net scoped as critical anywhere in the
     combined netlist instead of the first top's resolution only -- the same
@@ -160,6 +162,11 @@ def _combine_extract_reports(
       :func:`_body_bias_report` reports ``unbiased`` when *any* top is and
       carries every top's entries. A reader of ``klt signoff``'s item-7
       citation sees the disclosure, which is the whole point of the field.
+    - A runset leg has no such array: its body bias is read off each top's
+      own netlist, whose anonymous nets are numbered per top. So the combined
+      report carries :func:`klayout_tools.pex_body_bias._combine_body_bias`'s
+      worst-top reduction of the per-top blocks (issue #11088), and the first
+      top's ``devices[]`` never stands for every top.
     - ``unsupported_devices`` (issue #5477, forwarded here since #5523) is
       the concatenation in ``--top`` order, for the same reason. It is
       **not** a flag echo:
@@ -199,6 +206,10 @@ def _combine_extract_reports(
     combined["parasitics"] = _combine_parasitics(
         [report.get("parasitics") or {} for report in reports]
     )
+    if any(report.get("engine") == RUNSET_ENGINE for report in reports):
+        combined[_COMBINED_BODY_BIAS] = _combine_body_bias(
+            [_body_bias_report(report) for report in reports]
+        )
     return combined
 
 
@@ -349,6 +360,14 @@ def _extraction_block(
         # (verbatim per-net payloads, `parasitics.nets[]` order). See
         # `_parasitic_integrity_report`.
         "parasitic_integrity": _parasitic_integrity_report(parasitics),
+        # Additive field (issue #11236): the `--parasitics-file` the
+        # coefficients came from (`{name, path, sha256}`), present only
+        # when the flag was given.
+        **(
+            {"coefficient_file": parasitics["coefficient_file"]}
+            if "coefficient_file" in parasitics
+            else {}
+        ),
         # Additive field (issue #3056): echoes `--parasitic-variant`
         # back so a variant run is attributable -- present only when
         # the flag was given, byte-identical to before otherwise.
@@ -369,6 +388,27 @@ def _extraction_block(
             else {}
         ),
         **(pin_controls or {}),
+    }
+
+
+def _device_only_result_fields(
+    device_only_netlist_path: str | None,
+    device_only_parity: dict[str, Any] | None,
+    *,
+    repo_root: Any,
+) -> dict[str, Any]:
+    """Additive report fields (issue #3298), present only under
+    ``--device-only-leg`` so a run without it is byte-identical to before.
+    Moved here verbatim from :mod:`klayout_tools.pex` (file-size ratchet,
+    issue #11236)."""
+    if device_only_netlist_path is None:
+        return {}
+    return {
+        "device_only_netlist": env_provenance.repo_relative_path(
+            device_only_netlist_path or None, repo_root=repo_root
+        ),
+        "device_only_netlist_sha256": content_hash(device_only_netlist_path),
+        **(device_only_parity or {}),
     }
 
 

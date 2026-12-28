@@ -94,7 +94,8 @@
           "parameter": "PD",
           "reason": "secondary"
         }
-      ]
+      ],
+      "warning_absent_reason": "The ['AD', 'AS', 'PD', 'PS'] parameter(s) of this mos class are *secondary* -- KLayout declares them non-primary and kdb.NetlistComparer compares primary parameters only -- so none of them took part in this compare and each is NOT verified: they could differ between the two sides by any amount and this run would still report 'match'. No device.geometry_not_compared entry is raised for them. That warning is reserved for resistor and capacitor classes, whose whole geometry sits outside a default compare; a MOS class's L/W are primary and compared by default, so a warning here would land on essentially every klt lvs run. The compared parameter(s) in this run were ['L', 'W']. Only this block names these secondary parameters: mismatches[] and category_counts carry nothing about them, so a gate that must reject an unverified parameter has to read not_compared (see docs/cli/lvs.md, 'device.geometry_not_compared')."
     }
   ],
   "mismatches_omitted": false,
@@ -206,6 +207,80 @@
       "reference_circuit": "CURRENT_MIRROR",
       "reference_anchor": null,
       "pin": true
+    }
+  ],
+  "device_correspondence": [
+    {
+      "reference": {
+        "circuit": "CURRENT_MIRROR",
+        "class": "NFET",
+        "name": "1",
+        "members": [
+          {
+            "name": "1",
+            "class": "NFET",
+            "placement": null,
+            "source": {
+              "circuit": "CURRENT_MIRROR",
+              "device": "1",
+              "instance": "M1"
+            }
+          }
+        ]
+      },
+      "layout": {
+        "circuit": "CURRENT_MIRROR",
+        "class": "NFET",
+        "name": "A",
+        "members": [
+          {
+            "name": "A",
+            "class": "NFET",
+            "placement": null,
+            "source": {
+              "circuit": "CURRENT_MIRROR",
+              "device": "A",
+              "instance": "MA"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "reference": {
+        "circuit": "CURRENT_MIRROR",
+        "class": "NFET",
+        "name": "2",
+        "members": [
+          {
+            "name": "2",
+            "class": "NFET",
+            "placement": null,
+            "source": {
+              "circuit": "CURRENT_MIRROR",
+              "device": "2",
+              "instance": "M2"
+            }
+          }
+        ]
+      },
+      "layout": {
+        "circuit": "CURRENT_MIRROR",
+        "class": "NFET",
+        "name": "B",
+        "members": [
+          {
+            "name": "B",
+            "class": "NFET",
+            "placement": null,
+            "source": {
+              "circuit": "CURRENT_MIRROR",
+              "device": "B",
+              "instance": "MB"
+            }
+          }
+        ]
+      }
     }
   ]
 }
