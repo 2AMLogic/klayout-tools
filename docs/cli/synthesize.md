@@ -1183,9 +1183,9 @@ each carry a verified `sg13g2_stdcell` entry, sourced from a real fetched
 IHP-Open-PDK v0.3.0 install's own LibreLane platform config
 (`libs.tech/librelane/{,sg13g2_stdcell/}config.tcl` — IHP ships no ORFS
 platform config to cross-check against, unlike sky130/gf180mcu) and
-cross-checked against that same install's liberty/LEF files directly. See
-each table's own docstring in `synthesize.py` for the full per-value
-citation.
+cross-checked against that same install's liberty/LEF files directly. The
+per-value citations are under
+[IHP library data provenance](#ihp-library-data-provenance).
 
 **Naming convention (resolved, issue #1790).** A real IHP-Open-PDK v0.3.0
 fetch does not follow the open_pdks-wide `_fd_sc_`-marker/double-underscore
@@ -1210,6 +1210,41 @@ own `gcd.v` to a `status: "ok"` response — 369 instances, 5831.48 µm² area,
 in the mapped netlist) and leakage totalled through the existing
 `_LEAKAGE_UNIT_TO_NW["pw"]` entry this library's `"1pW"` liberty unit already
 matched.
+
+### IHP library data provenance
+
+Where the built-in `sg13g2_stdcell` and `sg13cmos5l_stdcell` values come from.
+Neither library has an ORFS platform config, so the source is IHP-Open-PDK's
+own LibreLane platform config, the analog of ORFS's `config.mk`. Paths are
+under each variant's `libs.tech/librelane/<cell_library>/`, and `<prefix>`
+below is `sg13g2` or `sg13cmos5l`.
+
+| | `sg13g2_stdcell` (#1784) | `sg13cmos5l_stdcell` (#11776) |
+| --- | --- | --- |
+| IHP-Open-PDK revision read | v0.3.0 | commit `f7bca32694fe` (`ihp-sg13cmos5l/`) |
+| Typ liberty cross-checked | `sg13g2_stdcell_typ_1p20V_25C.lib` | `sg13cmos5l_stdcell_typ_1p20V_25C.lib` |
+
+**Driving cell and load** (`config.tcl`): `SYNTH_DRIVING_CELL` is the library's
+`buf_4` and `OUTPUT_CAP_LOAD` is `6.0`. For `sg13cmos5l`, v.0.4.0 has the same
+values, with the driving cell spelled `sg13cmos5l_buf_4/X`. Both liberties
+declare `capacitive_load_unit (1,pf)` and give `buf_4` input pin `A`
+`capacitance : 0.00370215` (3.70 fF), so `6.0` is femtofarads, about 1.6
+single-input loads. Read as picofarads it would be an implausible 6000 fF
+(for `sg13g2`, 5x the buffer's own output `max_capacitance` of 1.2 pF).
+
+**Tie cells** (`config.tcl`, `SYNTH_TIEHI_PORT`/`SYNTH_TIELO_PORT`, verbatim):
+`<prefix>_tiehi L_HI` and `<prefix>_tielo L_LO`. v.0.4.0 names the
+`sg13cmos5l` pairs `SYNTH_TIEHI_CELL`/`SYNTH_TIELO_CELL`. In each liberty
+`L_HI` has `function : "1"` and `L_LO` has `function : "0"`. In the `sg13g2`
+liberty these are each cell's only non-power pin, with `driver_type` of
+`open_drain` and `open_source` respectively.
+
+**Excluded cells** (`synth_exclude.cells`, the config's
+`SYNTH_EXCLUDED_CELL_FILE`): `<prefix>_lgcp_1`, `<prefix>_sighold`,
+`<prefix>_slgcp_1`, `<prefix>_sdfbbp_1` and `<prefix>_dfrbp_2`, the
+clock-gate, scan and sign-hold cells the PDK's own flow keeps out of mapping.
+The `sg13cmos5l` file is identical at v.0.4.0, and each of its five names is
+defined in the typ liberty above.
 
 ## Multicycle timing on the mapped netlist
 

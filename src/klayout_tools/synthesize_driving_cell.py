@@ -55,25 +55,12 @@ from .liberty_parse import Group, LibertyParseError, parse_liberty_text
 #:   ``synthesize.py``'s :data:`_ABC_CONSTR_INPUTS`; a caller wanting ORFS's
 #:   P&R-oriented exclusion can be served
 #:   later by an explicit request field, measured on its own terms.
-#: - ``sg13g2_stdcell`` (issue #1784) -> the five literal cell names IHP's
-#:   own LibreLane platform config names as its
-#:   ``SYNTH_EXCLUDED_CELL_FILE``
-#:   (``libs.tech/librelane/sg13g2_stdcell/synth_exclude.cells``,
-#:   IHP-Open-PDK v0.3.0): ``sg13g2_lgcp_1``, ``sg13g2_sighold``,
-#:   ``sg13g2_slgcp_1``, ``sg13g2_sdfbbp_1``, ``sg13g2_dfrbp_2`` -- clock-
-#:   gate/scan/sign-hold sequential cells this PDK's own flow keeps out of
-#:   mapping, the same "keep non-logic/special-purpose cells out of the
-#:   netlist" intent as the sky130hd entry above (not a drive-strength
-#:   policy like gf180mcu's deliberately-omitted one). ``abc -dont_use``'s
-#:   glob support degrades gracefully to an exact match for a pattern with
-#:   no wildcard, so these plain cell names are passed through unchanged
-#:   rather than turned into an invented glob.
-#: - ``sg13cmos5l_stdcell`` (issue #11776) -> the five names in
-#:   ``ihp-sg13cmos5l/libs.tech/librelane/sg13cmos5l_stdcell/
-#:   synth_exclude.cells`` (IHP-Open-PDK commit ``f7bca32694fe``, identical
-#:   at v.0.4.0), each defined in that commit's
-#:   ``sg13cmos5l_stdcell_typ_1p20V_25C.lib``. The same cell classes as the
-#:   ``sg13g2`` list above.
+#: - ``sg13g2_stdcell`` (issue #1784) and ``sg13cmos5l_stdcell`` (issue
+#:   #11776) -> the five literal cell names (clock-gate/scan/sign-hold cells)
+#:   in IHP's own LibreLane ``synth_exclude.cells`` for each library -- the
+#:   sky130hd entry's intent, not gf180mcu's omitted drive-strength policy.
+#:   ``abc -dont_use`` matches a pattern with no wildcard exactly. Paths and
+#:   revisions: ``docs/cli/synthesize.md``, "IHP library data provenance".
 #:
 #: A ``cell_library`` with no entry gets no ``-dont_use`` flags at all --
 #: this command's pre-#807 behaviour -- rather than a guessed exclusion.
