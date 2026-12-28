@@ -255,7 +255,7 @@ electrically separate.
 | `access` | One `{net, layer, box_dbu, device_id, terminal}` per device S and D terminal, n strip first, with its region's net, its pad box and the family's local-metal layer name (`li1.drawing`, `Metal1`). A shared region repeats its box for both occurrences. Gate access arrives with the poly contact stack in #11297. |
 
 For the sky130 `pair` planned without pins, `schedule_row(row, plan_row(row))`
-is 1760 DBU wide: XN1 and XP share column 545 and the shared `MID` pad spans
+is 1820 DBU wide: XN1 and XP share column 545 and the shared `MID` pad spans
 670 to 1090. The whole document is kept as
 [JSON](../../tests/data/cmos_row/sky130-pair.geometry.json).
 
@@ -266,6 +266,13 @@ from a `RowInput` and the schedule above to the completed
 `klt.cmos_row.geometry/1` document; `row_layout` writes it as a `klayout.db`
 layout and `write_row_geometry` as GDS. Every coordinate is in the input DBU
 and on the manufacturing grid (sky130 0.005 µm).
+
+The schedule must be the one `schedule_row` gives for this input. Completion
+reads the plan back from the document (device order, orientation, breaks and
+aligned columns), schedules the row again and compares `strips` and
+`bounds_dbu`. An edited coordinate, size or net is rejected, and so is a saved
+document an earlier scheduler wrote with other clearances: schedule the row
+again.
 
 * **Stack.** Bottom to top: the VSS rail (met1 over an li1 stripe, joined by
   mcons), a p+ substrate tie band, the n strip, the gate landing pads, the p
@@ -280,7 +287,7 @@ and on the manufacturing grid (sky130 0.005 µm).
   licon-mcon-met1 stack; a pair shares the pad and the shape. The met1 pad of
   the gate is centred on the column reference, the pad of a terminal on its
   region.
-* **Ties and rails.** A tie band is a tap under its implant with lic-ons on a
+* **Ties and rails.** A tie band is a tap under its implant with licons on a
   li1 stripe; the stripe joins the rail's when the body net is the rail net,
   and otherwise the band keeps its own met1 pad. Both bands always carry a
   met1 pad on the leftmost S/D track, the `n_body` / `p_body` access. The
@@ -290,6 +297,8 @@ and on the manufacturing grid (sky130 0.005 µm).
   the met1 pin layer. `shapes` lists every rectangle as
   `{layer, box_dbu, net, role}` with the net it conducts, or null for an
   implant, an npc or the diffusion under a gate.
+* **npc.** Gate licons whose npc squares would sit nearer than `npc.2`
+  (0.27 µm) share one bridged npc shape, whatever their nets.
 * **Rules.** Deck values come from the curated deck by rule id; the rest are
   cited `sky130A.lydrc` ids in `cmos_row_stack_rules`. The completed rows are
   clean on the curated deck and every diffusion point lies within tap reach.
@@ -298,7 +307,9 @@ Errors, all `RowError`: `unsupported_pdk` for a family other than sky130 until
 #11298; `unsupported_scale` when `dbu_um` does not divide the grid;
 `offgrid_dimension` when an `l_dbu` is not a multiple of two grids or a
 `w_dbu` of one; `invalid_geometry` for a document that is not the schedule of
-this input or a channel shorter than the minimum poly width;
+this input or a channel shorter than the minimum poly width; `narrow_width` for
+a channel below the minimum gate width (`difftap.2`, 0.42 µm; the stack draws
+no `areaid.sc`);
 `unsupported_model` for devices outside the standard sky130 1.8 V pair
 (including variants requiring marker layers). Generic MOS names select the
 standard pair. Geometry reports `no_room` for insufficient endcap or well

@@ -1,5 +1,7 @@
 """Rejected CMOS row inputs and schedules."""
 
+import json
+
 import pytest
 
 from cmos_row_geometry_support import (
@@ -9,12 +11,13 @@ from cmos_row_geometry_support import (
     sized,
     tied,
 )
-from cmos_row_plan_support import cell, fixture
+from cmos_row_plan_support import FIXTURES, cell, fixture
 from cmos_row_schedule_support import layout
 from klayout_tools.cmos_row import RowError
-from klayout_tools.cmos_row_geometry import complete_row_geometry
+from klayout_tools.cmos_row_geometry import _frame, complete_row_geometry
 from klayout_tools.cmos_row_plan import plan_row
 from klayout_tools.cmos_row_schedule import schedule_row
+from klayout_tools.cmos_row_stack_rules import stack_rules
 
 
 def test_named_errors():
@@ -45,26 +48,21 @@ def test_named_errors():
     schedule["strips"]["n"]["segments"][0]["devices"][0]["w_dbu"] += 5
     with pytest.raises(RowError) as exc:
         complete_row_geometry(row, schedule)
-    assert exc.value.code == "invalid_geometry" and "differently" in str(exc.value)
+    assert exc.value.code == "invalid_geometry"
+    assert "schedule the row again" in str(exc.value)
     with pytest.raises(RowError) as exc:
         complete_row_geometry(row, {"schema_version": "klt.cmos_row.geometry/2"})
     assert exc.value.code == "invalid_geometry"
 
 
 def test_no_room_when_the_p_strip_leaves_no_endcap():
+    """A verified schedule always leaves the endcap, so the band placement is
+    called directly with a p strip 400 DBU too low."""
     row = sized(tied(NAND))
     schedule = schedule_row(row, NAND_PLAN)
-    for held in (
-        schedule["strips"]["p"]["segments"][0]["regions"]
-        + schedule["strips"]["p"]["segments"][0]["devices"]
-    ):
-        held["box_dbu" if "box_dbu" in held else "channel_dbu"][1:4:2] = [
-            v - 400
-            for v in held["box_dbu" if "box_dbu" in held else "channel_dbu"][1:4:2]
-        ]
     schedule["strips"]["p"]["y_dbu"] -= 400
     with pytest.raises(RowError) as exc:
-        complete_row_geometry(row, schedule)
+        _frame(schedule["strips"], *stack_rules(row), schedule["bounds_dbu"])
     assert exc.value.code == "no_room" and "endcap" in str(exc.value)
 
 
@@ -130,9 +128,44 @@ def test_schedule_must_cover_each_device_and_diffusion_terminal_once(change):
     assert exc.value.code == "invalid_geometry"
 
 
+@pytest.mark.parametrize("change", ["channel", "region", "bounds", "malformed"])
+def test_schedule_rectangles_must_match_the_input(change):
+    """The drawing reads the rectangles, not only the W and L beside them."""
+    row = inverter()
+    schedule = schedule_row(row, plan_row(row))
+    segment = schedule["strips"]["n"]["segments"][0]
+    if change == "channel":
+        channel = segment["devices"][0]["channel_dbu"]
+        channel[3] = channel[1] + 500
+    elif change == "region":
+        segment["regions"][0]["box_dbu"][2] += 5
+    elif change == "bounds":
+        schedule["bounds_dbu"][2] += 5
+    else:
+        segment["regions"][0]["terminals"] = [None]
+    with pytest.raises(RowError) as exc:
+        complete_row_geometry(row, schedule)
+    assert exc.value.code == "invalid_geometry"
+
+
+def test_schedule_saved_before_the_field_poly_rule_is_rejected():
+    """The saved v1 ``pair`` schedule keeps XN2 45 DBU from its taller
+    neighbour, inside poly.4's 75 DBU."""
+    saved = json.loads((FIXTURES / "sky130-pair.geometry.pre-poly4.json").read_text())
+    with pytest.raises(RowError) as exc:
+        complete_row_geometry(fixture("sky130"), saved)
+    assert exc.value.code == "invalid_geometry"
+    assert "schedule the row again" in str(exc.value)
+
+
 @pytest.mark.parametrize("index", [0, 1])
 @pytest.mark.parametrize(
-    "length,width,code", [(100, 1000, "invalid_geometry"), (150, 8000, "no_room")]
+    "length,width,code",
+    [
+        (100, 1000, "invalid_geometry"),
+        (150, 415, "narrow_width"),
+        (150, 8000, "no_room"),
+    ],
 )
 def test_physical_limits(index, length, width, code):
     row = inverter()

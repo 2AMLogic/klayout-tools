@@ -42,6 +42,7 @@ _DECK_RULES = {
     "met1_space": "met1.space.1",  # m1.2
     "met1_enclosure": "met1.enclosing_adjacent.mcon.1",  # m1.5, two adjacent edges
     "npc_width": "npc.width.1",  # npc.1
+    "npc_merge": "npc.space.1",  # npc.2: nearer npc shapes are merged
 }
 
 #: Values the curated deck does not transcribe, in micrometres with their ids.
@@ -56,6 +57,8 @@ _LITERAL_RULES = {
     "implant": ("0.125", "n/psdm.5a and n/psdm.5b", _SKY130_LYDRC),
     "implant_width": ("0.38", "nsdm.1 and psdm.1", _SKY130_LYDRC),
     "tap_gate_space": ("0.3", "poly.6", _SKY130_LYDRC),
+    # The stack draws no areaid.sc, so the standard cells' 0.36 does not apply.
+    "gate_width": ("0.42", "difftap.2", _SKY130_LYDRC),
 }
 
 #: The manufacturing grid every FEOL vertex must sit on (``x.1b``).
@@ -82,6 +85,7 @@ class StackRules:
     met1_space: int
     met1_enclosure: int
     npc_width: int
+    npc_merge: int
     poly_field_tap: int
     gate_licon_space: int
     npc_margin: int
@@ -92,6 +96,7 @@ class StackRules:
     implant: int
     implant_width: int
     tap_gate_space: int
+    gate_width: int
     #: The landing pad's side: a cut enclosed by the local-interconnect margin.
     pad: int
     #: A tie band's height: one contact region, holding a cut by the licon.7 margin.

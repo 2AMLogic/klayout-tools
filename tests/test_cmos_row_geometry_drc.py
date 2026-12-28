@@ -3,10 +3,12 @@
 import klayout.db as kdb
 import pytest
 
-from cmos_row_geometry_support import build, cases
-from klayout_tools.cmos_row import RowError
+from cmos_row_geometry_support import build, cases, placed, region, written
+from cmos_row_plan_support import ROLES
+from klayout_tools.cmos_row import RowError, normalize_spice_row
 from klayout_tools.cmos_row_geometry import write_row_geometry
 from klayout_tools.cmos_row_grid import build_row_grid
+from klayout_tools.cmos_row_plan import plan_row
 from klayout_tools.drc import run_drc
 from klayout_tools.tap_distance import run_tap_distance
 
@@ -65,6 +67,30 @@ def test_curated_sky130_drc_is_clean(name, tmp_path):
         [],
     )
     assert set(EXERCISED) <= set(report["coverage"]["rules_checked"])
+
+
+def test_close_npc_shapes_are_merged(tmp_path):
+    """Gate contacts 635 DBU apart leave 265 DBU between their npc squares,
+    under npc.2's 270 DBU: the two are bridged into one shape."""
+    spice = tmp_path / "cell.spice"
+    spice.write_text(
+        ".subckt cell Z A B C Q R VDD VSS\n"
+        "M1 MID A VSS VSS nmos W=1u L=0.15u\n"
+        "M2 Z B MID VSS nmos W=1u L=0.38u\n"
+        "M3 Z A VDD VDD pmos W=1u L=0.15u\n"
+        "M4 Q C R VDD pmos W=1u L=0.27u\n"
+        ".ends\n"
+    )
+    row = normalize_spice_row(spice, top="cell", pdk="sky130", dbu_um=0.001, **ROLES)
+    doc = build(row, plan_row(row))
+    columns = sorted({d["column_dbu"] for pol in "np" for d in placed(doc, pol)})
+    assert [b - a for a, b in zip(columns, columns[1:], strict=False)][-1] == 635
+    loaded, top = written(doc, tmp_path / "row.gds")
+    npc = region(loaded, top, doc["layers"]["npc.drawing"])
+    assert npc.count() == len(columns) - 1
+    assert npc.space_check(270).count() == 0
+    report = run_drc(str(tmp_path / "row.gds"), "sky130")
+    assert (report["status"], report["violations"]) == ("clean", [])
 
 
 def test_drc_sees_a_tie_outside_its_well(tmp_path):

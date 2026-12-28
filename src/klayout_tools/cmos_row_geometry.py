@@ -29,7 +29,10 @@ Model
 * **Grid.** Every vertex lies on the manufacturing grid. A device whose L is
   not a multiple of two grids, or whose W is not a multiple of one, cannot be
   drawn on it and is ``offgrid_dimension``.
-* **Rejected.** Two gates closer than their poly shapes need are a ``gate_conflict``
+* **npc.** Gate contacts nearer than the npc spacing share one merged npc shape.
+* **Rejected.** A schedule that is not what ``schedule_row`` gives for the row
+  is ``invalid_geometry``, and a gate narrower than ``difftap.2`` allows is
+  ``narrow_width``. Two gates closer than their poly shapes need are a ``gate_conflict``
   unless they share a column and a net: the scheduler constrains columns
   through shared strips only, so unpaired gates of the two strips can land on
   one column.
@@ -127,12 +130,7 @@ class _Plan:
         for pol in POLARITIES:
             for segment in strips[pol]["segments"]:
                 for placed in segment["devices"]:
-                    on_grid(placed, stack.grid)
-                    if placed["l_dbu"] < stack.poly_width:
-                        raise RowError(
-                            "invalid_geometry",
-                            f"{placed['id']}: L below poly min {stack.poly_width} DBU",
-                        )
+                    _drawable(placed, stack)
         frame = _frame(strips, rules, stack, schedule["bounds_dbu"])
         return cls(
             row=row,
@@ -239,15 +237,16 @@ class _Plan:
         s, rules = self.stack, self.rules
         half = rules.contact_region // 2
         cy = (self.pad_y0 + self.pad_y1) // 2
+        cuts = [square(gate.column + self.dx, cy, s.cut) for gate in self.gates]
+        for npc in _npc_shapes([grown(c, s.npc_margin) for c in cuts], s.npc_merge):
+            d.add("npc", npc, None)
         for gate in self.gates:
             cx = gate.column + self.dx
             landing = box(
                 cx - half, self.pad_y0, cx - half + rules.contact_region, self.pad_y1
             )
             d.add("gate", landing, gate.net)
-            licon = square(cx, cy, s.cut)
-            pad = d.cut(licon, gate.net)
-            d.add("npc", grown(licon, s.npc_margin), None)
+            pad = d.cut(square(cx, cy, s.cut), gate.net)
             # The li pad spans the inter-strip gap outside the S/D pads' li.
             d.add(
                 "wire",
@@ -266,6 +265,36 @@ class _Plan:
                 else:
                     d.add("gate", box(x0, self.pad_y1, x1, y1 + rules.endcap), gate.net)
                 d.reach(pad, gate.net, placed["id"], "G")
+
+
+def _npc_shapes(around: list[list[int]], merge: int) -> list[list[int]]:
+    """The npc squares of the gate licons, bridged where too near to stay apart.
+
+    ``around`` is in column order on one Y span. npc conducts nothing, so a
+    bridge between two nets' contacts joins no nets.
+    """
+    bridges = [
+        box(a[2], a[1], b[0], a[3])
+        for a, b in zip(around, around[1:], strict=False)
+        if 0 < b[0] - a[2] < merge
+    ]
+    return around + bridges
+
+
+def _drawable(placed: Mapping, stack: StackRules) -> None:
+    """The channel is on the grid and no smaller than the sky130 gate minima."""
+    on_grid(placed, stack.grid)
+    if placed["l_dbu"] < stack.poly_width:
+        raise RowError(
+            "invalid_geometry",
+            f"{placed['id']}: L below poly min {stack.poly_width} DBU",
+        )
+    if placed["w_dbu"] < stack.gate_width:
+        raise RowError(
+            "narrow_width",
+            f"{placed['id']}: W {placed['w_dbu']} DBU is below the "
+            f"{stack.gate_width} DBU minimum gate width (difftap.2)",
+        )
 
 
 class _Frame(TypedDict):
@@ -354,7 +383,8 @@ def complete_row_geometry(row: RowInput, geometry: Mapping) -> RowGeometry:
 
     Raise :class:`RowError` with ``invalid_geometry``, ``unsupported_pdk``,
     ``unsupported_model``, ``unsupported_scale``, ``offgrid_dimension``,
-    ``gate_conflict`` or ``no_room``; no partial document is returned.
+    ``narrow_width``, ``gate_conflict`` or ``no_room``; no partial document is
+    returned.
     """
     schedule = checked(row, geometry)
     plan = _Plan.resolve(row, schedule)

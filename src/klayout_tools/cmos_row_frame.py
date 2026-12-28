@@ -11,10 +11,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TypedDict
+from typing import TypedDict, cast
 
-from .cmos_row import RowError, RowInput
+from .cmos_row import GatePair, OrientedDevice, RowError, RowInput, RowPlan
+from .cmos_row_schedule import schedule_row
 from .cmos_row_stack_rules import StackRules
+from .cmos_row_strip_rules import RowScheduleError
 from .decks import get_extraction_deck, get_layer_names
 from .gen_layer_tables import PDK_ROLE_LAYERS
 from .pdk_models import resolve_mos_model_table_for_deck
@@ -123,88 +125,82 @@ def layer_pairs(pdk: str) -> dict[str, list[int]]:
 
 
 def checked(row: RowInput, geometry: object) -> Mapping:
-    """The schedule checked against ``row``; ``invalid_geometry`` otherwise."""
+    """The schedule ``geometry`` records for ``row``, or ``invalid_geometry``.
+
+    The document fixes only the plan: each strip's device order, orientation,
+    breaks and aligned columns. The row is scheduled again from that plan and
+    every strip coordinate, net, size and terminal must come out as the
+    document has it. An edited document, one of another netlist and one an
+    earlier scheduler wrote with other clearances all fail the comparison.
+    The recomputed schedule is returned, so the drawing reads no caller value.
+    """
     if (
         row.get("schema_version") != "klt.cmos_row.input/1"
         or not isinstance(geometry, Mapping)
         or geometry.get("schema_version") != GEOMETRY
-        or not isinstance(geometry.get("strips"), Mapping)
     ):
         raise RowError("invalid_geometry", f"Expected a {GEOMETRY} document")
-    devices = {d["id"]: d for d in row["devices"]}
+    try:
+        plan = _plan_of(row, geometry["strips"])
+        expected = schedule_row(row, plan)
+    except RowScheduleError as exc:
+        if exc.code not in ("invalid_plan", "alignment_conflict"):
+            raise
+        raise RowError("invalid_geometry", str(exc)) from exc
+    except (KeyError, TypeError, IndexError, AttributeError, ValueError) as exc:
+        raise RowError("invalid_geometry", f"Malformed schedule: {exc!r}") from exc
+    for key in ("strips", "bounds_dbu"):
+        if geometry.get(key) != expected[key]:
+            raise RowError(
+                "invalid_geometry",
+                f"{key} differs from what schedule_row gives for this input; "
+                "schedule the row again",
+            )
+    return expected
+
+
+def _plan_of(row: RowInput, strips: Mapping) -> RowPlan:
+    """The plan a schedule document was sized from, read back from its strips.
+
+    Two gates on one column and one net count as a pair: that constrains the
+    scheduler no further than the columns already coinciding.
+    """
+    rows: dict[str, list[OrientedDevice]] = {}
+    breaks: dict[str, list[str]] = {}
+    columns: dict[str, dict] = {pol: {} for pol in POLARITIES}
     for pol in POLARITIES:
-        strip = geometry["strips"].get(pol)
-        if not isinstance(strip, Mapping) or not isinstance(
-            strip.get("segments"), list
-        ):
-            raise RowError("invalid_geometry", f"strips.{pol} must hold segments")
-        for segment in strip["segments"]:
-            _checked_segment(segment, pol, devices)
-    if devices:
-        raise RowError("invalid_geometry", f"Missing devices: {sorted(devices)}")
-    return geometry
-
-
-def _checked_segment(segment: object, pol: str, devices: dict) -> None:
-    where = f"strips.{pol} segment"
-    if not isinstance(segment, Mapping) or not isinstance(segment.get("devices"), list):
-        raise RowError("invalid_geometry", f"{where} must hold devices and regions")
-    regions = segment.get("regions")
-    if (
-        not segment["devices"]
-        or not isinstance(regions, list)
-        or len(regions) != len(segment["devices"]) + 1
-    ):
-        raise RowError("invalid_geometry", f"{where}: wrong region count")
-    expected: list[set[str]] = [set() for _ in regions]
-    nets = {}
-    for i, placed in enumerate(segment["devices"]):
-        name = placed.get("id") if isinstance(placed, Mapping) else None
-        device = devices.pop(name, None) if isinstance(name, str) else None
-        if device is None or device["polarity"] != pol:
-            raise RowError("invalid_geometry", f"{where}: no {pol} device {placed!r}")
-        _check_device(device, placed)
-        name = device["id"]
-        nets[name] = device["terminals"]
-        expected[i].add(name)
-        expected[i + 1].add(name)
-    seen: set[tuple[str, str]] = set()
-    for region, adjacent in zip(regions, expected, strict=True):
-        _check_region(region, adjacent, nets, seen)
-
-
-def _check_device(device: Mapping, placed: Mapping) -> None:
-    if placed.get("net") != device["terminals"]["G"]:
-        raise RowError("invalid_geometry", f"{device['id']}: wrong gate net")
-    if device["w_dbu"] != placed.get("w_dbu") or device["l_dbu"] != placed.get("l_dbu"):
-        raise RowError(
-            "invalid_geometry",
-            f"{device['id']}: the schedule sizes it differently from the input",
-        )
-
-
-def _check_region(region: object, adjacent: set, nets: dict, seen: set) -> None:
-    if not isinstance(region, Mapping) or not isinstance(region.get("terminals"), list):
-        raise RowError("invalid_geometry", "Expected a region with terminals")
-    for ref in region["terminals"]:
-        if not isinstance(ref, Mapping):
-            raise RowError("invalid_geometry", "Expected a terminal reference")
-        name, pin = ref.get("device_id"), ref.get("terminal")
-        if (
-            not isinstance(name, str)
-            or name not in adjacent
-            or pin not in ("S", "D")
-            or (name, pin) in seen
-        ):
-            raise RowError("invalid_geometry", f"Unexpected region terminal {ref!r}")
-        if region.get("net") != nets[name][pin]:
-            raise RowError("invalid_geometry", f"{name}.{pin}: wrong diffusion net")
-        adjacent.remove(name)
-        seen.add((name, pin))
-    if adjacent:
-        raise RowError(
-            "invalid_geometry", f"Missing region terminals for {sorted(adjacent)}"
-        )
+        rows[pol], breaks[pol] = [], []
+        for k, segment in enumerate(strips[pol]["segments"]):
+            if k:
+                breaks[pol].append(segment["devices"][0]["id"])
+            for i, placed in enumerate(segment["devices"]):
+                left, right = (
+                    next(
+                        (
+                            t["terminal"]
+                            for t in region["terminals"]
+                            if t["device_id"] == placed["id"]
+                        ),
+                        None,
+                    )
+                    for region in segment["regions"][i : i + 2]
+                )
+                # The scheduler validates the labels, missing ones included.
+                entry = {"id": placed["id"], "left": left, "right": right}
+                rows[pol].append(cast(OrientedDevice, entry))
+                columns[pol][placed["column_dbu"]] = placed["id"]
+    nets = {d["id"]: d["terminals"]["G"] for d in row["devices"]}
+    pairs = [
+        GatePair(n=n, p=columns["p"][x], net=nets[n])
+        for x, n in columns["n"].items()
+        if x in columns["p"] and nets.get(n) == nets.get(columns["p"][x])
+    ]
+    return RowPlan(
+        schema_version="klt.cmos_row.plan/1",
+        rows=rows,
+        breaks_before=breaks,
+        gate_pairs=pairs,
+    )
 
 
 def check_models(row: RowInput) -> None:
