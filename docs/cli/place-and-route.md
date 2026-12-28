@@ -8261,7 +8261,9 @@ concurrently. Per job:
   host's `.klt/place-and-route/<corner>/`. Paths in the unit's report point
   there, so `--check` and `--rerun` work on a batch-produced report.
 - A failed upload, launch, poll or worker run remains a batch failure. The
-  submitting host never falls back to running OpenROAD locally.
+  submitting host never falls back to running OpenROAD locally. What a failed
+  or timed-out job leaves on this host: see
+  [What a failed job recovers](#what-a-failed-job-recovers-issue-11572) below.
 - `request.batch.job_timeout_s` (default 14400) bounds the whole job. A worker also honors `stage_timeout_s` when it runs the individual stages locally.
 
 #### Capacity wait (`--wait-for-capacity`, `request.batch.capacity_wait_s`, issue #9692)
@@ -8380,6 +8382,9 @@ above, with these differences:
   the `corner_runs` aggregate.
 - A failed upload, launch, poll or job is an error (exit `1`) carrying the
   `batch_*` code in its error envelope; OpenROAD is never run on this host.
+  A failed job's stage files are installed under
+  `.klt/place-and-route/failed-<job_id>/`, and the error names that directory
+  and the job's S3 `outputs/` ([below](#what-a-failed-job-recovers-issue-11572)).
 - `--resume` and `request.outputs.dir` are refused with the batch backend: the
   fleet runs the whole flow and copies its artifacts back.
 - The submitting `klt` polls until the job ends. To hand the run off instead,
@@ -8409,7 +8414,7 @@ klt place-and-route request.json --backend batch \
 | --- | --- | --- |
 | `--submit-only` | The blocking run's preflight, upload and launch (and `--wait-for-capacity`), then writes `.klt/place-and-route/par-submit.json` and exits `0`. | Poll, collect or install anything. |
 | `--job-status JOB_ID` | One status read, the one `klt sim --job-status` makes. The payload is `klt sim --job-status`'s (`state`, `terminal`, `instance`, `stale`, ...). Exit `0` whenever the read succeeded, whatever state the *job* is in. | Submit, launch or collect. |
-| `--attach MANIFEST` | Waits for the manifest's job (bounded by `request.batch.poll_timeout_s`), installs its artifacts into `.klt/place-and-route/` and emits the report a blocking run emits, `environment.remote` included; the exit code is the blocking run's (`0` ok, `1` failed or a confirmed open). | Launch a job, or run OpenROAD here. |
+| `--attach MANIFEST` | Waits for the manifest's job (bounded by `request.batch.poll_timeout_s`), installs its artifacts into `.klt/place-and-route/` — a failed job's partial stage tree into `failed-<job_id>/` there, see below — and emits the report a blocking run emits, `environment.remote` included; the exit code is the blocking run's (`0` ok, `1` failed or a confirmed open). | Launch a job, or run OpenROAD here. |
 
 `--submit-only` and `--attach` take the **same request** and `--backend batch`
 (`--pdk` too, when the submit used it); `--job-status` takes the request for
@@ -8465,6 +8470,72 @@ also match the attaching host's fleet config.
 Every other batch failure (`batch_job_failed`, `batch_deck_mismatch`,
 `batch_no_capacity`, ...) carries its usual code, from `--submit-only` or
 `--attach` alike, and nothing ever falls back to a local OpenROAD run.
+
+#### What a failed job recovers (issue #11572)
+
+A job that ends `failed` or `timeout` is still an error — exit `1`, the same
+`error.code` as before (`batch_job_timeout` for `timeout`; the runner's own
+code when its klt error envelope was recovered, else `batch_job_failed`) —
+but what the runner had written is no longer lost with the instance. A
+blocking batch run and `--attach` recover the same files.
+
+**On the job.** The generated job command copies the runner's
+`.klt/place-and-route/` into `$EDA_OUTPUT_DIR/artifacts/` when `klt
+place-and-route` returns, whether or not the route passed, and once more when
+the harness ends the job at its ceiling: the harness runs the command under
+`timeout`, whose `TERM` reaches the job's shell as well as `klt`, and the
+shell copies the tree before it exits. A route that outlives the lower of the
+profile's ceiling ([`BATCH_HEAVY_MAX_JOB_SECONDS`](#fleet-image-profile-requestbatchimage_profile-issue-9421))
+and `request.batch.job_timeout_s` therefore still uploads what it had written
+so far:
+
+- the stage records: every finished stage's `<top>_<stage>.commit.json` and
+  `<top>_<stage>_metrics.json`, the generated scripts, and whatever else the
+  runner wrote there;
+- the engine transcripts: `openroad-logs/<invocation_id>/` with the
+  `stdout.log`/`stderr.log` OpenROAD had flushed — the stage that was running
+  included, cut where the job ended — and its `invocation.json`: `interrupted`
+  where the runner stopped its engine in time, else the launch-time snapshot
+  with `outcome` still `running`.
+
+**On this host.** Those `outputs/artifacts/` are installed under
+`.klt/place-and-route/failed-<job_id>/` (`.klt/place-and-route/<corner>/failed-<job_id>/`
+for a multi-corner run's failed unit), and the error says where they are:
+`error.message` ends with
+`-- stage files written so far: <that directory> (collected from s3://<bucket>/<jobs-prefix>/<job_id>/outputs/)`
+before the usual no-local-fallback clause — `corner_runs[].error` for a
+multi-corner unit. With nothing collected the clause is
+`-- the job's outputs: s3://<bucket>/<jobs-prefix>/<job_id>/outputs/` alone.
+The bucket is elided in these messages as it is for `harness.log`; `job_uri`
+in the `--submit-only` payload names it.
+
+**Not a run.** `failed-<job_id>/` sits beside the artifacts of whatever run
+the unit directory already held, and nothing of either is written into the
+other: `--check`/`--rerun` and `--resume` read the unit directory alone, so
+an earlier successful run's leftovers and the failed job's partial files
+never read as one completed result, and that earlier run is left as it was.
+The files are evidence to read, not a checkpoint to continue: `--resume`
+does not look inside `failed-<job_id>/`. Attaching again re-collects the same
+job into the same directory.
+
+**What is still lost:**
+
+- A runner that disappears before the upload. On a Spot reclamation notice
+  the harness uploads what is in `outputs/` at that moment — for this job,
+  nothing, since the stage tree is copied only when `klt` returns or the job
+  is signalled — and the instance is reclaimed about two minutes later while
+  the flow still runs; an instance that dies, or loses power, uploads
+  nothing. The error then names the S3 prefix alone, and `status.json` on
+  the fleet reads `interrupted`. Re-run the job.
+- A job killed outright. The harness's `timeout -k 30` sends `SIGKILL` thirty
+  seconds after `TERM`: a stage tree too large to copy in that window is cut
+  short, and a `klt` that ignores `TERM` holds the copy back until it exits
+  (the real runner does not — it stops its engine and re-raises the signal).
+  Whatever reached `outputs/artifacts/` before that is still collected.
+- A job that fails before its stage tree exists — a runner preflight
+  rejection, a request the runner's klt refuses — has nothing to copy.
+- A failed `outputs/` download on this host: `[output recovery: ...]` in the
+  message names why, and the clause points at the S3 prefix.
 
 Not covered: a checkpoint *inside* the route stage that `--resume` continues,
 an upload root wider than the request directory (`batch_input_outside_tree`),
@@ -8801,7 +8872,13 @@ rejected its command line and printed only its usage text), the message also
 gains ` -- first stderr lines: <up to 5 lines, joined with " | ">` (omitted when
 the existing last-three-lines tail already shows all of stderr) and
 ` -- openroad -version: <version>` (omitted when the version cannot be
-resolved). An existing DEF, ODB,
+resolved). A run that died on a signal (a negative exit code, such as `-11`
+for a segmentation fault) is read by its stack trace instead: when its output
+holds the numbered frames OpenROAD's crash handler prints
+(`<n># <symbol> in <object>`), the message carries all of them in place of
+the last-three-lines tail — which named only the outermost frames — and
+leaves out the stderr head (issue #11572); a signal death that printed no
+trace keeps the tail. An existing DEF, ODB,
 or SPEF does not turn a nonzero engine exit into success. A log-write error
 also does not replace the original engine error; a successful engine run
 reports retention problems in its `engine_logs` entry.
