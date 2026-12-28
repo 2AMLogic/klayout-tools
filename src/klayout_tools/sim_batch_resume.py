@@ -1,13 +1,7 @@
-"""``--resume``'s harvest of a retained batch shard map (issue #5775), plus
-the batch-checkpoint recording helpers it shares with the dispatch path.
+"""Harvest terminal shards before dispatch and record batch checkpoints (#5775).
 
-A sharded batch run keeps ``<artifacts_dir>/batch-shards.json`` even without
-``--resume`` (issue #3896). On ``--resume`` this module harvests that map
-*before* the dispatch set is computed: every shard whose remote job is
-already terminal is collected through the plain attach machinery, the
-harvested corners are recorded into the live checkpoint, and the dispatch
-that follows covers only the genuinely outstanding units -- never a re-bill
-of work the map already accounted for.
+Resume reads the retained batch-shards.json (#3896) through the attach machinery
+so dispatch can skip completed units and avoid billing for them twice.
 """
 
 from __future__ import annotations
@@ -18,18 +12,14 @@ from collections.abc import Callable, Sequence
 from functools import partial
 from typing import Any
 
-from . import (
-    sim_batch,
-    sim_batch_legacy_fingerprint,
-    sim_batch_resume_status,
-    sim_batch_reuse,
-    sim_batch_shard_map,
-)
+from . import sim_batch, sim_batch_resume_status, sim_batch_reuse, sim_batch_shard_map
+from . import sim_batch_legacy_fingerprint as legacy
 from ._broken_pipe import print_diagnostic
 from .sim_batch_job_lookup import JOB_UNKNOWN_CODES
 from .sim_batch_launch_fields import set_shared_selection
 from .sim_batch_launch_seen import (
     _AT_WORK_STATES,
+    JobStillAtWork,
     _probe_state,
     publish_shard_map,
 )
@@ -64,18 +54,35 @@ UNRUN_BATCH_CODES = frozenset(
 )
 
 
-#: Every code that marks a unit that never started: the synthesized batch ones
-#: above plus the budget, orphan and fail-fast-probe ones, i.e. the "Units that
-#: never ran" block of ``sim.DIAGNOSTIC_CODES``. Resume excludes all these
-#: codes. The lost-corner count uses only the synthesized batch codes above.
+#: Resume excludes both batch losses and worker skips. Only batch losses
+#: count toward the lost-corner total.
 NEVER_RAN_CODES = UNRUN_BATCH_CODES | frozenset(
     {"budget_exceeded", "orphaned", "timeout_budget_unreachable"}
 )
+
+#: Workers report budget, orphan and fail-fast skips. The client synthesizes
+#: UNRUN_BATCH_CODES for shards that never returned.
+WORKER_SKIP_CODES = NEVER_RAN_CODES - UNRUN_BATCH_CODES
 
 
 def _is_unrun_batch_corner(corner: dict[str, Any]) -> bool:
     """True when a corner report is a synthesized batch one (never ran)."""
     return any(diag["code"] in UNRUN_BATCH_CODES for diag in corner["diagnostics"])
+
+
+def _split_unrun(corners: list[dict[str, Any]]) -> tuple[int, list[str]]:
+    """``(lost, worker_skips)`` over ``corners``: the count the batch backend
+    reported as unrun, and one code per corner the worker skipped itself
+    (issue #10998); a corner with several takes the first alphabetically."""
+    lost = 0
+    worker_skips: list[str] = []
+    for corner in corners:
+        codes = {diag["code"] for diag in corner["diagnostics"]}
+        lost += bool(codes & UNRUN_BATCH_CODES)
+        skipped = codes & WORKER_SKIP_CODES
+        if skipped:
+            worker_skips.append(min(skipped))
+    return lost, worker_skips
 
 
 def reused_units(pre_completed: dict[str, dict[str, Any]]) -> int:
@@ -224,10 +231,10 @@ def _collect_resume_entry(
             # Check what the job is doing now, including after a failed lookup.
             state = _probe_state(config, job_id)
             observe_resume_state(entry, state, probed, publish_map)
-        if exc.code == sim_batch.BATCH_UNKNOWN_JOB_CODE and (
-            state not in _AT_WORK_STATES
-            or (state == "interrupted" and expired_interruption(config, entry))
-        ):
+        expired = state == "interrupted" and expired_interruption(config, entry)
+        # A job the fleet still lists is not gone, whatever its status says.
+        at_work = state in _AT_WORK_STATES or isinstance(exc, JobStillAtWork)
+        if exc.code == sim_batch.BATCH_UNKNOWN_JOB_CODE and (expired or not at_work):
             replacement_jobs.add(job_id)
         elif (
             exc.code in JOB_UNKNOWN_CODES
@@ -282,17 +289,15 @@ def harvest_resume_shards(
     Return corners, engine version and fleet provenance in map order. Only
     shards with executed corners contribute provenance, possibly ``None``; a
     held shard keeps a ``None`` slot. Checkpointing filters out unrun corners.
-    A harvest that finds nothing returns ``([], None, None)``. A mismatched
-    request raises ``batch_shard_manifest``.
+    Legacy adoption is reported even with no collected shards. A request
+    mismatch raises ``batch_shard_manifest``.
     """
     path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
     loaded = load_resume_shard_map(path, fingerprint, request)
     if loaded is None:
         return [], None, None
     document, entries, hosts = loaded
-    adoption = sim_batch_legacy_fingerprint.recorded_adoption(
-        document, path, fingerprint
-    )
+    adoption = legacy.recorded_adoption(document, path, fingerprint)
     config = config or sim_batch.resolve_batch_config(
         request,
         corner_count=len(corner_points),
@@ -335,7 +340,7 @@ def harvest_resume_shards(
                 fleet.append(None)  # a lost shard keeps its fleet[] slot
             continue
         corners, entry_engine_version, environment, index = outcome
-        corners = sim_batch_legacy_fingerprint.verified_entry(
+        corners = legacy.verified_entry(
             adoption, corners, entry, by_id, measurements_spec
         )
         corners_out.extend(corners)
@@ -362,7 +367,7 @@ def harvest_resume_shards(
         _mark_map_collected(path, document, collected_indexes)
     _report_harvest(corners_out, harvested_indexes, path)
     # An adoption is reported however many shards this harvest collected.
-    block = sim_batch_legacy_fingerprint.harvested_block(adoption)
+    block = legacy.harvested_block(adoption)
     if not fleet:
         return corners_out, engine_version, block or None
     harvested = {"fleet": fleet, **block}

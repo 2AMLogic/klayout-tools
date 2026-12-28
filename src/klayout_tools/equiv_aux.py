@@ -16,13 +16,19 @@ the ``--check`` body import it.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import os
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from ._digest import content_hash_bytes, sha256_file
-from ._provenance import combined_content_hash, content_hash
 from ._report_verify import get_path, hash_check
+from ._verilog_params import engine_liberty_target
+from .equiv_coverage import source_hashes_by_side
+from .equiv_errors import EquivError
 from .equiv_fsm_encoding import resolve_fsm_encoding
+from .equiv_snapshot import InputSnapshot
 
 _AUX_FILE_KEYS = ("liberty", "liberty_fallback", "blackbox_verilog", "blackbox_liberty")
 _AUX_HASH_KEY = "aux_content_hash"
@@ -33,15 +39,30 @@ _AUX_UNRECORDED_REASON = (
 )
 
 
+def _combined_digest(digests: Sequence[str | None]) -> str | None:
+    """One file's digest as its content hash, several as the order-independent
+    combined one (:func:`klayout_tools._provenance.combined_content_hash`'s
+    recipe, over digests already read); ``None`` if any file was unreadable."""
+    known = [digest for digest in digests if digest is not None]
+    if len(known) != len(digests):
+        return None
+    if len(known) == 1:
+        return f"sha256:{known[0]}"
+    return content_hash_bytes("".join(sorted(known)).encode())
+
+
+def _sources_hash(by_side: dict[str, Any]) -> str | None:
+    """``content_hash`` of the captured per-file ``source_hashes``."""
+    entries = by_side["gold"] + by_side["gate"]
+    return _combined_digest([entry["sha256"] for entry in entries])
+
+
 def _equiv_input_hash(gold: dict[str, Any], gate: dict[str, Any]) -> str | None:
     """The ``provenance.input.content_hash`` a fresh run of this request
     would record -- the one recipe :func:`_build_report` writes for both
     engines and :func:`check_equiv_report` re-derives **without invoking
     Yosys**, so a committed report can never drift from its own ``--check``."""
-    all_sources = gold["sources"] + gate["sources"]
-    if len(all_sources) == 1:
-        return content_hash(all_sources[0])
-    return combined_content_hash(all_sources)
+    return _sources_hash(source_hashes_by_side(gold, gate))
 
 
 def _equiv_aux_files(gold: dict[str, Any], gate: dict[str, Any]) -> list[str]:
@@ -69,9 +90,7 @@ def _equiv_aux_hash(
         digests.append(digest)
     if fsm_encoding_digest is not None:
         digests.append(fsm_encoding_digest.removeprefix("sha256:"))
-    if len(digests) == 1:
-        return f"sha256:{digests[0]}"
-    return content_hash_bytes("".join(sorted(digests)).encode()) if digests else None
+    return _combined_digest(digests) if digests else None
 
 
 def _equiv_aux_provenance(
@@ -83,6 +102,133 @@ def _equiv_aux_provenance(
     if fsm_encoding_digest is None and not _equiv_aux_files(gold, gate):
         return {}
     return {_AUX_HASH_KEY: _equiv_aux_hash(gold, gate, fsm_encoding_digest)}
+
+
+def _equiv_input_provenance(
+    gold: dict[str, Any], gate: dict[str, Any], fsm_encoding_digest: str | None = None
+) -> dict[str, Any]:
+    """Every input hash ``provenance.input`` records, read in one go:
+    ``content_hash``, its per-file breakdown ``source_hashes`` (issue #11252)
+    and the aux digest. Each source is read once, and
+    ``content_hash`` is derived from the digests ``source_hashes`` records."""
+    by_side = source_hashes_by_side(gold, gate)
+    return {
+        "content_hash": _sources_hash(by_side),
+        "source_hashes": by_side,
+        **_equiv_aux_provenance(gold, gate, fsm_encoding_digest),
+    }
+
+
+def _link_states(path: str) -> tuple[int, ...]:
+    """Track links that could be retargeted while the file itself stays intact."""
+    pending = [Path(path)]
+    seen: set[Path] = set()
+    states: list[int] = []
+    while pending:
+        target = pending.pop()
+        for part in (target, *target.parents):
+            if part.is_symlink():
+                link = Path(os.path.realpath(part.parent)) / part.name
+                if link not in seen:
+                    seen.add(link)
+                    stat = link.lstat()
+                    states.extend((stat.st_dev, stat.st_ino, stat.st_ctime_ns))
+                    pending.append(link.parent / link.readlink())
+    return tuple(states)
+
+
+def _file_state(path: str) -> tuple[int, ...]:
+    try:
+        stat = os.stat(path)
+        return (
+            stat.st_dev,
+            stat.st_ino,
+            stat.st_size,
+            stat.st_mtime_ns,
+            stat.st_ctime_ns,
+            *_link_states(path),
+        )
+    except OSError as exc:
+        raise EquivError(f"could not verify equivalence input '{path}': {exc}") from exc
+
+
+def _engine_files(key: str, value: Any) -> list[str]:
+    """The files a side's ``key`` has Yosys open."""
+    files = value if isinstance(value, list) else [value]
+    if "liberty" in key:
+        return [engine_liberty_target(path) for path in files]
+    return files
+
+
+def _mirrored_side(side: dict[str, Any], snapshot: InputSnapshot) -> dict[str, Any]:
+    """``side`` with each input file replaced by its private copy."""
+    mirrored = dict(side)
+    for key in ("sources", *_AUX_FILE_KEYS):
+        value = side.get(key)
+        if value:
+            copies = [snapshot.path(path) for path in _engine_files(key, value)]
+            mirrored[key] = copies if isinstance(value, list) else copies[0]
+    return mirrored
+
+
+def _input_files(side: dict[str, Any]) -> list[str]:
+    return [
+        path
+        for key in ("sources", *_AUX_FILE_KEYS)
+        if side.get(key)
+        for path in _engine_files(key, side[key])
+    ]
+
+
+@dataclass(frozen=True)
+class ProofInputs:
+    """The input hashes, and the private copies they were taken from: ``gold``
+    and ``gate`` are the sides Yosys reads. The request's own files are
+    watched too, since a source can read one that was not declared."""
+
+    hashes: dict[str, Any]
+    file_states: dict[str, tuple[int, ...]]
+    gold: dict[str, Any]
+    gate: dict[str, Any]
+    snapshot: InputSnapshot
+
+    @classmethod
+    def capture(
+        cls,
+        gold: dict[str, Any],
+        gate: dict[str, Any],
+        encoding_digest: str | None = None,
+        scratch_dir: str | None = None,
+    ) -> ProofInputs:
+        paths = gold["sources"] + gate["sources"] + _equiv_aux_files(gold, gate)
+        states = {path: _file_state(path) for path in dict.fromkeys(paths)}
+        files = _input_files(gold) + _input_files(gate)
+        snapshot = InputSnapshot(files, scratch_dir)
+        copies = _mirrored_side(gold, snapshot), _mirrored_side(gate, snapshot)
+        try:
+            hashes = _equiv_input_provenance(*copies, encoding_digest)
+        except OSError as exc:
+            raise EquivError(f"could not hash equivalence inputs: {exc}") from exc
+        named = gold["sources"] + gate["sources"]
+        by_side = hashes["source_hashes"]
+        for path, entry in zip(named, by_side["gold"] + by_side["gate"], strict=True):
+            entry["path"] = path
+        return cls(hashes, states, *copies, snapshot)
+
+    def verified_hashes(self) -> dict[str, Any]:
+        for path, before in self.file_states.items():
+            if _file_state(path) != before:
+                raise EquivError(f"equivalence input '{path}' changed during the proof")
+        return self.hashes
+
+    def restore_diagnostics(
+        self, diagnostics: list[dict[str, str]]
+    ) -> list[dict[str, str]]:
+        """``diagnostics`` naming the original files, not the private copies."""
+        return [
+            {**entry, "message": self.snapshot.restore(entry["message"])}
+            for entry in diagnostics
+        ]
 
 
 def _equiv_aux_check(

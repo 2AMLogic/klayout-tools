@@ -10,6 +10,23 @@ from . import sim_batch_legacy_fingerprint
 from .sim_errors import SimError
 
 
+def select_decks(
+    request: dict[str, Any], job_id: str | None, ids: list[str]
+) -> dict[str, Any]:
+    """Scope a single-job attach before it checks the job's submitted deck IDs."""
+    from .sim_decks import DECKS_FIELD
+
+    entries = request.get(DECKS_FIELD)
+    if not isinstance(entries, list) or not job_id or job_id.endswith(".json"):
+        raise SimError("--attach-deck requires a deck-list request and --attach JOB_ID")
+    selected = [
+        entry for entry in entries if isinstance(entry, dict) and entry.get("id") in ids
+    ]
+    if not ids or len({entry["id"] for entry in selected}) != len(ids):
+        raise SimError("--attach-deck IDs must be distinct decks in the request")
+    return {**request, DECKS_FIELD: selected}
+
+
 def apply_attach(
     engine_kwargs: dict[str, Any],
     attach_job_id: str | None,

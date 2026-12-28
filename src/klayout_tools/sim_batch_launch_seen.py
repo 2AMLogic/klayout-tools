@@ -151,7 +151,7 @@ def lost_shard_error(
     """Probe once for the diagnostic and the retry decision, including after
     a fresh launch whose command failed before reporting success."""
     state = _probe_state(config, job_id)
-    keep = (
+    keep = isinstance(exc, JobStillAtWork) or (
         manifest is not None
         and index is not None
         and _keep_job(manifest, index, job_id, state, exc)
