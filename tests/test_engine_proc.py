@@ -9,21 +9,10 @@ import time
 
 import pytest
 
+from helpers.proc_liveness import alive as _alive
 from klayout_tools._engine_proc import _kill_group, run_in_group
 
 pytestmark = pytest.mark.skipif(not hasattr(os, "killpg"), reason="POSIX only")
-
-
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    try:  # a zombie still answers kill(0); treat it as gone
-        with open(f"/proc/{pid}/stat") as fh:
-            return fh.read().rsplit(")", 1)[1].split()[0] != "Z"
-    except OSError:
-        return True
 
 
 def _gone(pid: int, wait_s: float = 3.0) -> bool:
