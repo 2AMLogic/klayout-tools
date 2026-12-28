@@ -59,6 +59,7 @@ from .gen_layer_tables import (  # noqa: F401
     SD_PAD_GATE_GAP_MIN_UM,
     UNIT_MIN_W_UM,
 )
+from .gen_npc import npc_layer_params
 from .gen_res_head import (
     _res_body_masks,  # noqa: F401 -- re-exported
     _res_end_contact_um,
@@ -363,17 +364,6 @@ _PDK_RING_IMPLANT_MARGIN_UM: dict[str, float] = {
 #: ``nsdm``/``psdm`` around it and ``difftap.10``/``n/psdm.8`` tie the
 #: implant type to the well underneath (issue #2934).
 _DISTINCT_TAP_IMPLANT_FAMILIES = frozenset({"sky130"})
-
-
-#: Margin (um) the ``npc`` box grows beyond each poly-contact licon (issue
-#: #2934): 0.1um, sky130 rule ``licon.15`` from the PDK's ``sky130A.lydrc``
-#: (``sky130A.tech``'s cifoutput grows only 0.095um; ``sky130A_mr.drc`` has
-#: no such rule). A family absent here draws no ``npc``.
-_PDK_NPC_MARGIN_UM: dict[str, float] = {"sky130": 0.1}
-
-#: ``npc.2`` same-layer spacing (um); closer ``npc`` shapes are merged
-#: (``sky130A_mr.drc`` marks it "should be manually merged").
-_PDK_NPC_MIN_SPACE_UM: dict[str, float] = {"sky130": 0.27}
 
 
 def _bjt_unit_implant_margin_um(family: str) -> float:
@@ -1816,8 +1806,6 @@ def _device_layer_params(
         )
     flavor = params.get("flavor", "nfet")
     sd_implant, sd_implant_margin, sd_implant_space = _device_implant(family, flavor)
-    npc = _role_layer_info(family, "npc")
-    npc_margin = _PDK_NPC_MARGIN_UM.get(family, 0.0)
     # MOS capacitor (issue #3283): the marker layer must resolve and `w_um`
     # must clear the deck's own COMP min-width rule for the selected oxide,
     # else the request fails here rather than drawing an unmarked or
@@ -1869,10 +1857,7 @@ def _device_layer_params(
         ),
         "sd_implant_present": sd_implant is not None and sd_implant_margin > 0,
         "sd_implant_margin_um": sd_implant_margin if sd_implant is not None else 0.0,
-        "npc_layer": npc if npc is not None else kdb.LayerInfo(0, 0),
-        "npc_present": npc is not None and npc_margin > 0,
-        "npc_margin_um": npc_margin if npc is not None else 0.0,
-        "npc_min_space_um": _PDK_NPC_MIN_SPACE_UM.get(family, 0.0),
+        **npc_layer_params(family),
         "device_well_enclosure_um": _device_well_enclosure_um(family, params),
         "sd_implant_min_space_um": sd_implant_space,
     }
@@ -1911,7 +1896,10 @@ def _resistor_layer_params(
     *widest* flavour in the table needs, with the tail slots of a narrower
     flavour left absent (:func:`~.gen_res_head._res_flavor_slot_params`).
     Absence follows the `well_present`/`bjt_mark_present` precedent (the
-    generator omits that layer entirely).
+    generator omits that layer entirely). The poly-body path also resolves
+    the ``npc`` cap of its end contacts (:func:`.gen_npc.npc_layer_params`,
+    sky130 ``licon.15``, issue #11397); a ``metal_level`` request resolves
+    none, its "contact" being a via on metal.
 
     Also resolves ``dummy_layer``/``dummy_present`` (issue #491), the same
     optional PDK dummy-device marker :func:`_device_layer_params` resolves --
@@ -2004,6 +1992,7 @@ def _resistor_layer_params(
         "res_mark_layer": mark if mark is not None else kdb.LayerInfo(0, 0),
         "res_mark_present": mark is not None,
         "res_poly_heads_only": family in _PDK_RES_POLY_HEADS_ONLY,
+        **npc_layer_params(family),
         **dummy_params,
     }
     # Issues #2449/#9799/#3000/#10214: where each mask sits on the unit.

@@ -1,5 +1,5 @@
-"""sky130 poly-resistor rules: ``rpm.3`` / ``rpm.7`` (issue #10367) and the
-marked-body and slot rules of issue #11358.
+"""sky130 poly-resistor rules: ``rpm.3`` / ``rpm.7`` (issue #10367), the
+marked-body and slot rules of issue #11358, and ``licon.15`` (issue #11397).
 
 Kept out of :mod:`.sky130` (per-file size ratchet); that module applies
 :func:`apply` to ``DECK`` with a single line. The provenance builder is
@@ -53,6 +53,13 @@ three layers, through the ``region_spec`` check kinds of
   the slot-to-non-slot pairs inside the marked poly. ``sky130A_mr.drc``'s
   ``prec_resistor`` (line 748) adds ``urpm`` and ``psdm`` to the exemption
   operand; the ``licon.2*`` lines do not, and neither does this deck.
+- ``licon.15`` measures ``npc`` 0.1um around ``licon & poly``, the legacy
+  operand, a missing ``npc`` included. The published ``poly_licon`` also
+  drops a licon on ``diff`` or ``tap``; ``licon.14``/``licon.17`` keep those
+  off ``poly`` (declared ``source_operand``). ``klt gen`` draws the ``npc``
+  itself: every generator that lands a licon on poly caps it (``mos_array``,
+  ``diff_pair``, ``res_array`` in every flavour), and a contact some other
+  party lands on a bare-poly gate port is that party's to cap (issue #11397).
 
 Not transcribed, and staying in ``UNMODELED_RULES``: the ``urpm`` forms of
 ``rpm.3`` / ``rpm.7`` (no published rule or runset id names them: the
@@ -60,14 +67,10 @@ published table scopes both to ``rpm``, and ``sky130A_mr.drc`` line 748 only
 uses ``urpm`` to exempt a licon), ``rpm.1h`` / ``rpm.1i`` (one licon per
 ``xhrpoly_0p69`` terminal, two per ``xhrpoly_1p41``: the limit needs the
 device's width class, a per-device classification no ``DrcRule`` primitive
-makes, and neither pinned runset checks it), ``licon.15`` (``npc`` 0.1um around
-``licon & poly``, line 392: transcribable as an ``operand_enclosed`` rule, but
-the poly contacts of the plain-flavour ``res_array`` and of contacts landed on
-``mos_array`` / ``diff_pair`` gate ports carry no ``npc`` yet, so the generator
-fix comes first) and ``licon.18`` (the published "Npc must enclose poly_licon"
-is the zero-margin form of ``licon.15``; the legacy line 397 instead reports
-every ``npc`` polygon that touches no ``licon & poly`` -- every transistor
-gate -- which contradicts the text).
+makes, and neither pinned runset checks it) and ``licon.18`` (the published
+"Npc must enclose poly_licon" is the zero-margin form of ``licon.15``; the
+legacy line 397 instead reports every ``npc`` polygon that touches no
+``licon & poly`` -- every transistor gate -- which contradicts the text).
 
 The following three legacy FEOL checks stay in ``UNMODELED_RULES``, each for
 a capability this engine lacks. Measured 2026-12-22 against the pinned
@@ -375,6 +378,33 @@ def slot_rules(provenance: Callable[[str, str], RuleProvenance]) -> list[DrcRule
     return [short_edges, slots, other_licon]
 
 
+def poly_licon_rule(provenance: Callable[[str, str], RuleProvenance]) -> DrcRule:
+    """``licon.15``: npc encloses a poly licon by 0.1um."""
+    return DrcRule(
+        id="licon.enclosed.npc.1",
+        description="minimum npc enclosure of poly licon (licon on poly)",
+        layer=LICON,  # licon1.drawing (reporting identity; the region is derived)
+        check=OPERAND_ENCLOSED,
+        threshold_dbu=100,  # 0.1 um
+        other_layer=NPC,  # npc.drawing
+        # sky130A.lydrc rule "licon.15": npc.enclosing(licon.and(poly), 0.1, euclidian)
+        # -> "licon.15 : min. npc enclosure of poly-licon : 0.1um"
+        region_spec=OperandSpec(clip=(LICON, POLY)),
+        approximations=[
+            {
+                "class": "source_operand",
+                "description": (
+                    "the published poly_licon also drops a licon on diff or "
+                    "tap; this deck measures the legacy licon & poly, and a "
+                    "poly licon with no npc at all is reported (strict)"
+                ),
+            }
+        ],
+        scope="licon",  # sky130.lydrc "licon.*" rule-id family (#566)
+        provenance=provenance(_LYDRC, "licon.15"),
+    )
+
+
 def apply(
     deck: list[DrcRule], provenance: Callable[[str, str], RuleProvenance]
 ) -> None:
@@ -385,4 +415,5 @@ def apply(
         rpm_enclosure_rule(provenance),
         *marked_body_rules(provenance),
         *slot_rules(provenance),
+        poly_licon_rule(provenance),
     ]
