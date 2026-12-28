@@ -69,6 +69,11 @@ from .extract_graph_mesh import (
     port_mesh_lines,
     validate_inputs,
 )
+from .extract_resistance_split import (
+    _floating_components,
+    kept_nodes,
+    pair_resistance_split,
+)
 from .ir_factor import FactoredNetwork
 from .ir_solver import solve_ir_drop
 from .resistor_mesh import decompose_manhattan_polygon
@@ -635,6 +640,8 @@ class TerminalResistanceMatrix:
     pair_resistance_ohm: tuple[tuple[float | None, ...], ...]
     diagnostics: tuple[GraphDiagnostic, ...]
     solves: int
+    #: ``(sheet, cut)`` parts of each pair (issue #11573); empty when unsolved.
+    pair_split_ohm: tuple[tuple[tuple[float, float] | None, ...], ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         """A JSON-ready rendering; ``None`` entries serialise as ``null``."""
@@ -642,6 +649,9 @@ class TerminalResistanceMatrix:
             "status": self.status,
             "terminals": list(self.terminals),
             "pair_resistance_ohm": [list(row) for row in self.pair_resistance_ohm],
+            "pair_split_ohm": [
+                [list(p) if p else None for p in row] for row in self.pair_split_ohm
+            ],
             "diagnostics": [
                 {"code": d.code, "message": d.message, "detail": d.detail}
                 for d in self.diagnostics
@@ -706,35 +716,6 @@ def _singular(terminals: tuple[str, ...], solves: int) -> TerminalResistanceMatr
     )
 
 
-def _floating_components(
-    graph: ResistanceGraph,
-    grouping: dict[str, Any],
-    bearing: set[int],
-    dbu: float | None,
-) -> GraphDiagnostic | None:
-    """``floating_component`` for the conductor components with no terminal
-    (the ones ``solve_ir_drop`` reports ``no_pad`` once every terminal-bearing
-    component is pinned). A component holding only ports is not conductor."""
-    area: dict[int, int] = {}
-    for n in graph.nodes:
-        if n.kind == "piece" and n.bbox is not None:
-            index = grouping["node_component"][n.id]
-            if index not in bearing:
-                left, bottom, right, top = n.bbox
-                area[index] = area.get(index, 0) + (right - left) * (top - bottom)
-    if not area:
-        return None
-    total = sum(area.values())
-    detail: dict[str, Any] = {"count": len(area), "area_dbu2": total}
-    if dbu is not None:
-        detail["area_um2"] = total * dbu * dbu
-    return GraphDiagnostic(
-        "floating_component",
-        f"{len(area)} conductor component(s) carry no terminal and are dropped",
-        detail,
-    )
-
-
 def terminal_resistance_matrix(
     graph: ResistanceGraph,
     *,
@@ -776,11 +757,12 @@ def terminal_resistance_matrix(
     members: dict[int, list[str]] = {}  # component index -> sorted names
     for name in names:
         members.setdefault(grouping["node_component"][node[name]], []).append(name)
+    kept = kept_nodes(node_ids, members, grouping["node_component"])
     factored = FactoredNetwork(
         node_ids,
         edges,
         grounded=[node[group[0]] for group in members.values()],
-        keep=[node[name] for name in names],
+        keep=kept,
     )
 
     position = {name: i for i, name in enumerate(names)}
@@ -815,6 +797,7 @@ def terminal_resistance_matrix(
         tuple(tuple(row) for row in matrix),
         tuple(sorted(diagnostics, key=_diagnostic_sort_key)),
         solves,
+        pair_resistance_split(graph, factored, kept, node, names, members),
     )
 
 

@@ -524,6 +524,13 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   current-carrying terminals. The echoed `terminals` and
   `pair_resistance_ohm` give the graph resistance between named terminals
   (#5894), including individual pairs on nets with three or more terminals.
+  Each echoed entry also carries `terminal_details[]` (where every terminal
+  sits: a drawn resistor's `resistor_body_edge` or `resistor_contacted_end`),
+  the `pair_sheet_resistance_ohm` / `pair_cut_resistance_ohm` parts of every
+  pair and `selected_resistance_split_ohm` (issue #11573; see
+  [`extract.md`](extract.md)'s "Drawn-resistor terminal convention"), and the
+  echo gains `resistor_terminal` `{default, card_end_term}` when some
+  resistor terminal sits at a contacted end.
   Combining the graph with `--distributed-rc` raises `PexError` because the
   ladder uses the legacy scalar. Off by default -- the netlist and JSON
   report are byte-identical

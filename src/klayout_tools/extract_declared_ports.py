@@ -306,6 +306,26 @@ def declared_port_report(
     reported = [*missed, *graph.diagnostics]
     if graph.status == "ok":  # otherwise the matrix repeats the graph's own
         reported.extend(matrix_notes)
+    # The sheet / per-cut parts of each pair (issue #11573), in declaration
+    # order like the matrix rows.
+    parts = (
+        {
+            (a, b): matrix.pair_split_ohm[i][j]
+            for i, a in enumerate(matrix.terminals)
+            for j, b in enumerate(matrix.terminals)
+        }
+        if matrix.status == "ok"
+        else {}
+    )
+
+    roles_of = {
+        port.name: sorted({role for role, _box in port.patches}) for port in attached
+    }
+
+    def part(a: str, b: str, index: int) -> float | None:
+        value = parts.get((electrode_of.get(a, ""), electrode_of.get(b, "")))
+        return 0.0 if a == b else None if value is None else value[index]
+
     return {
         "status": status,
         "terminals": names,
@@ -320,6 +340,20 @@ def declared_port_report(
         ]
         if status == "ok"
         else [],
+        "pair_sheet_resistance_ohm": [[part(a, b, 0) for b in names] for a in names]
+        if status == "ok"
+        else [],
+        "pair_cut_resistance_ohm": [[part(a, b, 1) for b in names] for a in names]
+        if status == "ok"
+        else [],
+        "terminal_details": [
+            {
+                "name": name,
+                "site": "declared_port",
+                "roles": roles_of.get(electrode_of.get(name, ""), []),
+            }
+            for name in names
+        ],
         "legacy_resistance_ohm": legacy_resistance_ohm,
         "nodes": len(graph.nodes),
         "edges": len(graph.edges),
