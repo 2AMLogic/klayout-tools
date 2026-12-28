@@ -2753,7 +2753,9 @@ heuristics:
   subtracted region is `body & marker`, narrowed by `requires` (every layer
   must also cover it) and `excludes` (each subtracted) — the *same* region
   `klt extract`'s own resistor recognition computes, not a second,
-  potentially drifting derivation.
+  potentially drifting derivation. When the entry declares
+  `terminal_enclosure_um`, the terminal-enclosure band around that body is
+  severed as well — see "Terminal-enclosure bands" below.
 - **`CapacitorDevice`** — two independent conducting-body layers, each
   checked separately:
   - `top_plate` (e.g. gf180mcu's `FuseTop`) — the recognised top-plate
@@ -2776,6 +2778,44 @@ heuristics:
 Only `ResistorDevice`/`CapacitorDevice` are matched today — `BipolarDevice`/
 `DiodeDevice`/`MomCapacitorDevice` are a candidate follow-on, not a silent
 omission.
+
+**Terminal-enclosure bands (issue #11508).** Subtracting the body alone is
+not enough for a resistor an enclosure rule makes you draw with conductor
+past its marker. gf180mcu's SB.10 (`poly2.enclosing.sab.1`) requires 220 nm
+of Poly2 beyond SAB, so every `ppolyf_u`/`ppolyf_u_1k` body is wrapped in an
+unmarked Poly2 band — and that band touches *both* leads. A connectivity
+model that cut only the body read the band as a wire from one terminal to
+the other: a gate net reaching one terminal walked through to the other
+terminal's net, the two merged into one `gates[]` entry with one summed
+Poly2 area, and a resistor spanning two supplies raised a false
+`erc.supply_short` — while `klt extract` reported the same device as a
+two-terminal resistor and `klt lvs` matched. A layout the foundry *requires*
+you to draw must not change which gates `klt erc` counts as distinct.
+
+`klt extract` already severs those band flanks (#5889), keeping the band
+only within one enclosure width of conductor leaving it — the crossing
+leads, and a genuine short drawn past the body. Under `--deck`, `klt erc`
+now applies **the same function** (`sever_terminal_enclosure_bands`) to the
+same conductor, after every body on the role has been removed, so the two
+verbs agree on what a terminal is:
+
+- the band flanks leave the role's conductor and reach both the net graph
+  and the `ties[]` graph, exactly like the bodies do;
+- the leads crossing the band stay connected to their terminal, so two
+  resistors in series on one Poly2 bar keep their shared middle node joined
+  to both and distinct from the outer nodes;
+- a real wire bypassing the resistor is still a short, and still reported.
+
+What `provenance.devices[].body_area_um2` counts is unchanged: the
+recognised **body** (`body & marker` narrowed by `requires`/`excludes`) —
+never the severed band. The band is one per-layer result shared by every
+resistor on the role (each flank is judged against the conductor all the
+bodies left behind), so it cannot be attributed to one entry; `0.0` keeps
+meaning "this deck device carved nothing". A hand-declared `devices[]` entry
+has no enclosure value and still wins for its role, so for a role it covers
+the deck's band is **not** severed — the declared carve-out behaves exactly
+as before this issue, and a layout relying on it alone still reads the band
+as wire. Without `--deck` nothing changes either.
 
 **Visibility, both ways.** A deck device whose conducting-body layer matches
 no declared role is still listed in `provenance.devices` (`"on": null`)
@@ -4570,7 +4610,7 @@ forward regardless (a `diode_insertion` remedy):
 | `ties_disclosure` | object \| null | (issues #2234, #2247, #2541) The spec's top-level `ties_disclosure`, echoed verbatim (`{"reason": <string>}`, plus `"kind": "unexpressible"\|"tool_limitation"` and `"undeclared_classes": [<string>, …]` when the spec declared them); `null` when the spec did not declare one. Prose for a human reader — the machine-readable channel is `erc_coverage`, which carries one `inapplicable` entry per disclosed class. See "A tie with no distinguishing marker layer at all", "When the obstacle is the build, not the stream", and "Disclosing one class while declaring another" above. |
 | `status`         | string          | (issue #1968; `"clean_partial"` added by #2115) `"violations"` if any connectivity/antenna finding exists; otherwise, per the [common rollup rule](../coverage-contract.md) (#2109) applied to `coverage`: `"not_checked"` if no antenna level was graded (known zero checked work), `"clean_partial"` if every graded level passed but some requested antenna work was skipped (e.g. a full sky130 stack whose met3-5 roles have no antenna-ratio limit), else `"clean"`. A roll-up of both independent violation signals this envelope carries, mirroring `klt drc`'s own `"clean"`/`"violations"` split. This is what `klt signoff` reads as this command's pass/fail verdict — `"clean_partial"` is not signoff's unconditional pass. |
 | `provenance`     | object          | (issue #1968) The shared reproducibility block — see [`docs/json-contract.md`](../json-contract.md)'s "Shared `provenance` block". `provenance.input.content_hash` is `<file>`'s own hash; `provenance.pdk` is populated (`{"name": <pdk>, "source": "built-in", "version": null}`) only when `--pdk` was given, `null` otherwise — see that section's `klt erc` exception note on why `source`/`version` differ from every other verb's PDK-resolution-backed `provenance.pdk`. `provenance.deck` (issue #2204) is populated the same `{name, content_hash, released}` way every other `--deck`-taking verb populates it, only when `--deck` was given; `null` otherwise (and always `null` before issue #2204, since `klt erc` applied no rule/model deck at all until then). `provenance.spec.content_hash` (issue #2036) is `<spec>`'s own hash, in the same `sha256:`-prefixed form — the extra key `klt erc` carries because its verdict depends on two inputs, not one, and a report pinning only the layout can't be re-verified against the declarations it was actually run with. |
-| `provenance.devices` | array\<object\> | (issue #2183) One entry per `devices[]` declaration, in spec order — `{"name", "body_layer", "on", "body_area_um2"}`, where `body_area_um2` is the area this declaration **actually** subtracted from `on`'s conductor region — `area(marker ∩ on's own drawn region)`, **not** the marker layer's own area (issue #2226), since a device-body marker is conventionally drawn with enclosure past the conductor it marks. `0.0` therefore means this declaration changed nothing at all: its marker layer carries no geometry in this layout, is drawn on a different datatype, or does not touch the role it was declared `on` (that last case also warns on stderr). `[]` when the spec declares no `devices` and no `--deck` was selected. A carve-out changes which nets exist, and therefore which `erc.supply_short`/`erc.unconnected_net` findings are possible, so it has to be readable from the report rather than only from the spec. When `--deck` selects a curated deck (issue #2204), every entry — hand-declared and deck-detected alike — additionally carries `source` (`"declared"` \| `"deck"`) and `superseded_by` (`string` \| `null`, the hand-declared device name that pre-empted a deck-detected match for the same role); the deck's own matches are appended after the spec's declared entries, and a deck match whose conducting-body layer names no declared role appears with `"on": null`. Both keys are omitted entirely when `--deck` was not given — see "Deck-driven device-marker auto-detection" above. |
+| `provenance.devices` | array\<object\> | (issue #2183) One entry per `devices[]` declaration, in spec order — `{"name", "body_layer", "on", "body_area_um2"}`, where `body_area_um2` is the area this declaration **actually** subtracted from `on`'s conductor region — `area(marker ∩ on's own drawn region)`, **not** the marker layer's own area (issue #2226), since a device-body marker is conventionally drawn with enclosure past the conductor it marks. `0.0` therefore means this declaration changed nothing at all: its marker layer carries no geometry in this layout, is drawn on a different datatype, or does not touch the role it was declared `on` (that last case also warns on stderr). `[]` when the spec declares no `devices` and no `--deck` was selected. A carve-out changes which nets exist, and therefore which `erc.supply_short`/`erc.unconnected_net` findings are possible, so it has to be readable from the report rather than only from the spec. When `--deck` selects a curated deck (issue #2204), every entry — hand-declared and deck-detected alike — additionally carries `source` (`"declared"` \| `"deck"`) and `superseded_by` (`string` \| `null`, the hand-declared device name that pre-empted a deck-detected match for the same role); the deck's own matches are appended after the spec's declared entries, and a deck match whose conducting-body layer names no declared role appears with `"on": null`. For a deck-detected entry `body_area_um2` is the recognised body's own area (`body & marker`, narrowed by `requires`/`excludes`) and never the severed terminal-enclosure band — a per-layer result shared by every resistor on the role, which changes connectivity but is not attributable to one entry (issue #11508; see "Terminal-enclosure bands" above). Both keys are omitted entirely when `--deck` was not given — see "Deck-driven device-marker auto-detection" above. |
 | `provenance.net_exclusions` | array\<object\> | (issue #2524) One entry per `nets[]` entry that declared `unlabelled_allowed_boxes`, in spec order — `{"net", "boxes", "excluded_islands", "excluded_area_um2"}`, where `boxes` echoes the declaration verbatim (micrometre `[left, bottom, right, top]`) and the two `excluded_*` values are what it **actually** removed from the unlabelled remainder `erc.unlabelled_conductor` is graded on. `[]` when no declared net asked for one. The same auditability contract `provenance.devices` establishes one level down: a declaration that *suppresses a finding* has to be readable from the report, or two runs of the same layout disagree about `erc.unlabelled_conductor` with nothing in either payload to say why. `excluded_islands: 0` with a non-zero `excluded_area_um2` is the per-island rule working as intended (a box that bit into an island without covering it); both zero means the declaration changed nothing at all — a box over empty space, a mis-transcribed coordinate — distinguishable from one that bit, exactly as `provenance.devices[].body_area_um2 == 0.0` is. |
 | `provenance.label_layers` | array\<object\> | (issue #2415) One entry per `stackup` role that declares a `label_layer`, in stackup order — `{"name", "label_layer", "label_text_count"}`, where `name` is the role name, `label_layer` the normalized `"<layer>/<datatype>"` string, and `label_text_count` a non-negative integer: the number of text objects on that layer in the analysed top-cell hierarchy, before any conductor-overlap filtering — the same collection the label is registered onto the connectivity graph from. It counts **occurrences**, not unique strings: a label drawn twice, or a labelled child cell instantiated three times, counts each copy. Roles with no `label_layer` produce no entry; `[]` when no role declares one. Two roles sharing one label layer each keep their own entry (with the same count). Measured once on the primary connectivity graph, so declaring `ties[]` never duplicates entries, and a `--findings-only` run reports the same array as a full one. `0` is exactly the condition the stderr warning names (issue #2401): no text was present — which usually means a mis-transcribed layer/datatype, but does not prove it. A positive count does **not** establish that the labels touch the intended conductor. This is evidence, not a finding: it changes no `erc_findings`, `status`, coverage or exit code. Reports predating issue #2415 lack the key; read its absence as "this evidence was not recorded", **not** as `[]`. |
 
