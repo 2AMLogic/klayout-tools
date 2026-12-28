@@ -33,6 +33,7 @@ from .extract_cut_resistance import cut_resistance_resolver
 from .extract_declared_port_geometry import FLAG, declared_electrodes
 from .extract_declared_port_terminals import (
     DeviceTerminal,
+    declared_ties,
     device_terminal_owners,
     parse_terminals,
     tied_device_ports,
@@ -309,34 +310,11 @@ def declared_port_report(
     attached, electrode_of, declared, missed = declared_electrodes(
         regions, [port for port in ports if port.terminals is None], cell_box, dbu
     )
-    entries = {entry["name"]: entry for entry in declared}
-    for port in ports:
-        if port.terminals is None:
-            continue
-        tied = device_ports.get(port.name)
-        entries[port.name] = {
-            "name": port.name,
-            "terminals": [
-                {"device": member.device, "terminal": member.terminal}
-                for member in (tied[1] if tied else ())
-            ],
-        }
-        if tied is None:
-            missed.append(
-                GraphDiagnostic(
-                    "unattached_port",
-                    f"port {port.name!r}: none of its selected device terminals "
-                    f"is on this copy of net {port.net!r}",
-                    {
-                        "port": port.name,
-                        "net": port.net,
-                        "terminals": [member.text for member in port.terminals or ()],
-                    },
-                )
-            )
-            continue
-        attached.append(tied[0])
-        electrode_of[port.name] = port.name
+    ties = declared_ties(ports, device_ports)
+    attached += ties[0]
+    electrode_of.update(ties[1])
+    missed += ties[3]
+    entries = {entry["name"]: entry for entry in [*declared, *ties[2]]}
     declared = [entries[port.name] for port in ports]
     graph = _over_terminal_cap(len(ports), caps) or build_resistance_graph(
         [

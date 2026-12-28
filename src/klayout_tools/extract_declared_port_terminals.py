@@ -24,7 +24,7 @@ from .extract_base import (
 )
 from .extract_declared_port_geometry import FLAG
 from .extract_graph_mos import mos_graph_inputs
-from .extract_resistance_graph import PortInput
+from .extract_resistance_graph import GraphDiagnostic, PortInput
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -244,3 +244,53 @@ def tied_device_ports(
         if patches:
             tied[port.name] = (PortInput(port.name, patches), members)
     return roles, tied
+
+
+def declared_ties(
+    ports: Sequence[ResistancePort],
+    device_ports: Mapping[str, tuple[PortInput, Sequence[DeviceTerminal]]],
+) -> tuple[
+    list[PortInput],
+    dict[str, str],
+    list[dict[str, Any]],
+    list[GraphDiagnostic],
+]:
+    """Report the terminal ports of ``ports`` on one net, in the four parts
+    :func:`.extract_declared_port_geometry.declared_electrodes` returns for the
+    box and edge ports. ``device_ports`` is :func:`tied_device_ports`' result;
+    each tie is an electrode of its own, and a port it leaves out is named by
+    an ``unattached_port`` diagnostic."""
+    attached: list[PortInput] = []
+    electrode_of: dict[str, str] = {}
+    declared: list[dict[str, Any]] = []
+    missed: list[GraphDiagnostic] = []
+    for port in ports:
+        if port.terminals is None:
+            continue
+        tied = device_ports.get(port.name)
+        declared.append(
+            {
+                "name": port.name,
+                "terminals": [
+                    {"device": member.device, "terminal": member.terminal}
+                    for member in (tied[1] if tied else ())
+                ],
+            }
+        )
+        if tied is None:
+            missed.append(
+                GraphDiagnostic(
+                    "unattached_port",
+                    f"port {port.name!r}: none of its selected device terminals "
+                    f"is on this copy of net {port.net!r}",
+                    {
+                        "port": port.name,
+                        "net": port.net,
+                        "terminals": [member.text for member in port.terminals],
+                    },
+                )
+            )
+            continue
+        attached.append(tied[0])
+        electrode_of[port.name] = port.name
+    return attached, electrode_of, declared, missed
