@@ -1588,9 +1588,9 @@ def _run_single_corner(
         # Additive field (issue #10203): the physical-only cells' N-well inside each
         # `macros[]` footprint, measured on `gds_path`; null unless `"route"`.
         "physical_only_well_overlap": well_overlap_info,
-        # Additive field (issue #4482): the dbu (um) of the merged `gds_path`
-        # -- the tech LEF's native dbu unless `request.output_dbu_um` refined
-        # it. `null` unless `stage_reached` is `"route"`, mirroring `gds_path`.
+        # The dbu (um) of the merged `gds_path` (issue #4482): the family's
+        # required stream dbu (#11211) or the tech LEF's own, unless
+        # `request.output_dbu_um` overrides it; null before the `route` stage.
         "gds_dbu_um": gds_dbu_um,
         # The as-built LVS reference includes CTS and route-stage repairs (#996).
         "verilog_path": verilog_path,

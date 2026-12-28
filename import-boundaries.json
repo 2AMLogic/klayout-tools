@@ -2701,6 +2701,11 @@
     },
     {
       "consumer": "place_and_route",
+      "exporter": "gen_compose",
+      "reason": "Issue #11211: the DEF->GDS merge rescales its finished gf180mcu stream onto the family's required stream dbu with the same exact refuse-don't-round measurement `klt gen-compose` applies per block and `klt rescale` to a whole stream (`gen_compose_dbu.rescale_stream`), rather than a second check that could round where those refuse."
+    },
+    {
+      "consumer": "place_and_route",
       "exporter": "synthesize",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
     },
