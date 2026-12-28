@@ -28,6 +28,7 @@ from typing import Any
 
 from . import (
     sim_cause,
+    sim_convergence_retry,
     sim_homotopy,
     sim_noise_spectrum,
     sim_stepping_narration,
@@ -355,7 +356,17 @@ def _settle(
     if recovered:
         sim._downgrade_stepping_diagnostics(window, bool(specs), analysis_kind)
     corner["status"] = sim._grade_corner(window, results, disqualifying)
-    corner["diagnostics"] = [*window, *post]
+    corner["diagnostics"] = window
+    for diagnostic in post:
+        if (
+            diagnostic["code"] == sim.CONVERGENCE_RETRY_DIAGNOSTIC_CODE
+            and diagnostic["severity"] == "info"
+        ):
+            # A skipped retry explains the error grade. Actual retries remain
+            # part of the history of how the archived observations were made.
+            sim_convergence_retry.note_not_retried(corner)
+        else:
+            window.append(diagnostic)
 
 
 def legacy_diagnostic_policy(

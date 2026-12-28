@@ -33,7 +33,10 @@ from klayout_tools.sim_corners import expand_corners
 from klayout_tools.sim_errors import SimError
 from klayout_tools.sim_netlist_identity import request_identity
 from klayout_tools.sim_reassess import reassess_report
-from klayout_tools.sim_reassess_identity import _same_closure, check_echoed_settings
+from klayout_tools.sim_reassess_identity import (
+    _check_netlist_file,
+    check_echoed_settings,
+)
 from test_sim_reassess_ngspice import _MISSED, _REACHED
 
 pytestmark = pytest.mark.usefixtures(
@@ -396,11 +399,20 @@ def test_merged_remote_metadata_is_read_per_shard(tmp_path, monkeypatch, timed_o
         (["x", "y"], False),
     ],
 )
-def test_legacy_netlist_closure_is_compared_per_shard(monkeypatch, archived, same):
+def test_legacy_netlist_closure_is_compared_per_shard(
+    tmp_path, monkeypatch, archived, same
+):
+    (tmp_path / "body.spice").write_text(_RAMP)
     monkeypatch.setattr(sim_staging, "netlist_closure", lambda *_: [{"sha256": "x"}])
     shards = [None if d is None else [{"sha256": d}] for d in archived]
+    request = {"netlist": "body.spice"}
+    environment = {"netlist_closure": shards}
 
-    assert _same_closure({}, "body.spice", {"netlist_closure": shards}) is same
+    if same:
+        _check_netlist_file(request, str(tmp_path / "request.json"), environment)
+    else:
+        with pytest.raises(SimError, match="request netlist does not match"):
+            _check_netlist_file(request, str(tmp_path / "request.json"), environment)
 
 
 def _publish(directory: Path, target: Path) -> int:

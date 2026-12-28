@@ -11,6 +11,7 @@ single spaces.
 
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 
@@ -253,7 +254,7 @@ def _cli_request(
     document = {
         "netlist": "body.spice",
         "analysis": {"kind": "tran", "args": analysis_args},
-        "measurements": measurements,
+        "measurements": copy.deepcopy(measurements),
         "options": {"keep_artifacts": True},
     }
     (directory / "body.spice").write_text(_BODY)
@@ -314,7 +315,7 @@ def test_detectable_request_drift_is_refused(tmp_path, monkeypatch, capsys, chan
     elif change == "grid":
         request["corners"] = {"temperature_c": [27, 85]}
     else:
-        reach["expr"] = "2 * vecmax(v(out))"
+        request["measurements"][0]["expr"] = "2 * vecmax(v(out))"
     (tmp_path / "request.json").write_text(json.dumps(request))
 
     code, response = _cli_reassess(capsys, "run/report.json")

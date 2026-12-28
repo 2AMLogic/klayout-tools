@@ -63,6 +63,8 @@ def reassess_report(
     unconfirmed candidate keeps its archived grade and says why in
     ``reassess.candidates[]``. Never writes to either input.
     """
+    from . import sim
+
     request, analysis, specs, identity = _resolve_request(request_path)
     selected = _select(specs, names)
     source, content_hash = _read_report(report_path)
@@ -78,10 +80,17 @@ def reassess_report(
     cards = declared_cards(specs)
     lint = _meas_at_lint(analysis, specs)
     legacy = sim_reassess_identity.unattested_by_deck(request, environment, identity)
+    save_lines = []
     if legacy is not None:
         sim_reassess_identity.check_echoed_settings(
             request, analysis, points.values(), environment
         )
+        options = request.get("options") or {}
+        save_mode, _ = sim._validate_save_mode(options)
+        save_vectors, _ = sim._validate_save_vectors(options, save_mode)
+        # Reassessment always has at least one measurement, which alone makes
+        # the live producer emit its save command (unless the mode opts out).
+        save_lines = sim._save_control_lines(specs, None, save_mode, save_vectors)
     libs = sim_reassess_identity.section_libs(request, request_path, points.values())
     log_root = os.path.dirname(os.path.abspath(report_path))
     for corner in report["corners"]:
@@ -94,6 +103,7 @@ def reassess_report(
             log_root,
             legacy,
             libs,
+            save_lines,
         )
         rows.extend(
             regrade_corner(
@@ -208,6 +218,19 @@ def _check_corner_fields(corner: dict[str, Any], point: CornerPoint) -> None:
             raise SimError(
                 f"corner {point.corner_id!r}: request {field} differs from the archive"
             )
+    archived_waveforms = corner.get("supply_waveforms")
+    if (
+        archived_waveforms is None
+        and corner.get("runtime_s") == 0.0
+        and corner.get("engine_exit_code") is None
+    ):
+        # A corner that never ran has no effective waveforms to check.
+        return
+    if set(point.supply_waveforms) != set(archived_waveforms or {}):
+        raise SimError(
+            f"corner {point.corner_id!r}: request corners.supply_waveforms "
+            "differs from the archive"
+        )
 
 
 def _select(specs: list[dict[str, Any]], names: list[str]) -> list[str]:

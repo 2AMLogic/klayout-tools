@@ -49,7 +49,7 @@ only when **all** of the following hold:
 | The log is retained | `corners[].artifacts.log` names a readable, non-empty file | `log_not_retained` |
 | The log belongs to the archived observation | `corners[].log_sha256` matches its bytes when present, and the archived diagnostic agrees with the window miss | `archive_observation_mismatch` |
 | The failed card is identifiable | `environment.request_identity` with a matching `log_sha256`; otherwise the retained declaration identifies the card when ngspice substitutes an expression in its echo | `card_identity_unconfirmed` |
-| The reused definitions are confirmed | `environment.request_identity`; in a report without it (or a `klt sim-merge` report where **any** shard lacks it), a retained deck confirms `spice` and `expr` measurements and the model sections only, and no `netlist_overrides` | `definition_unconfirmed` |
+| The reused definitions are confirmed | `environment.request_identity`; in a report without it (or a `klt sim-merge` report where **any** shard lacks it), the retained deck confirms the saved vectors, `spice` and `expr` measurements, and the model sections. It cannot confirm `netlist_overrides`. | `definition_unconfirmed` |
 | It is a window miss | the log pairs ngspice's `out of interval` reason with that card's own `failed!` line (matched by `klt sim`'s own matcher) | `not_a_window_miss` |
 | No engine error remains effective | no error-severity engine diagnostic: a diverged solve (`timestep_too_small`), a timeout or ngspice's `simulation(s) aborted` trailer keeps the miss `error`, exactly as at run time | `blocked_by_engine_error` |
 | The grade is attributable to the miss | the corner carries that card's no-value diagnostic (`measurement` for an error or `measurement_absent` for an optional card) | `measurement_diagnostic_missing` |
@@ -82,6 +82,9 @@ A confirmed miss becomes what the live grader writes for an opted-in card:
   reports. Warnings appended after grading, including DC `AT=` lint, stay
   outside that policy. A second measurement that still errored keeps the corner
   `error` even when the selected miss qualifies.
+- An informational diagnostic that explains why a convergence retry was skipped
+  is updated for the derived grade. Diagnostics about attempts that ran record
+  the archived execution history.
 
 Every aggregate the source report carries is then recomputed over the
 re-graded corners with the helpers `klt sim` itself uses, so they agree with
@@ -122,9 +125,12 @@ approximately:
 - **The request does not correspond to the report.** A request other than the
   one that produced it (`environment.request_identity`: only
   `measurements[].on_unreached` may differ; `corners` and `exclude` are checked
-  against `corners[]`); a netlist whose `environment.netlist_identity`, or
-  `netlist_sha256` and `netlist_closure` digests, differ from the archive's, or
-  that is no longer readable; a model library, `models.param_file`, per-section
+  against `corners[]`, including the sources scaled by `corners.supply_waveforms`);
+  a netlist that is no longer readable or differs from the archive. Each shard
+  is checked against its `environment.netlist_identity` when available, and
+  against its recorded `netlist_sha256` and `netlist_closure` digests otherwise.
+  Nested merges with ambiguous netlist evidence are refused;
+  a model library, `models.param_file`, per-section
   library, `osdi_preload` file or `netlist_overrides` replacement whose
   contents differ from the digest the report records, or that cannot be read
   on the reassessing host (a file that a library or parameter file itself
@@ -140,8 +146,8 @@ approximately:
   no `spice` card. Reassessment checks every measurement's archived unit,
   limits, plausible range, spec row and case, along with the expanded corner
   grid. A report without the request identity is also checked against its
-  retained deck (the effective analysis command and each `spice` or `expr`
-  definition) and its failed card echoes, and its `environment.stimulus` and
+  retained deck (the effective analysis command, saved-vector commands, and
+  each `spice` or `expr` definition) and its failed card echoes, and its `environment.stimulus` and
   `environment.ngspice_options` echoes must match the request. When ngspice substitutes an evaluated
   value (a bare `.param` name such as `vlimit`, or a `par()` vector), the
   retained deck supplies the original declaration.

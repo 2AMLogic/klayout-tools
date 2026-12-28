@@ -51,9 +51,20 @@ def _check_netlist_file(
     """Refuse a netlist other than the one the report pins. The normalised
     identity covers the include closure; a report without one is compared by
     the digests of its file bytes."""
-    identities = _recorded(environment, "netlist_identity")
-    digests = _recorded(environment, "netlist_sha256")
-    if not identities and not digests:
+    shards = list(
+        _netlist_shards(
+            environment.get("netlist_identity"),
+            environment.get("netlist_sha256"),
+            environment.get("netlist_closure"),
+        )
+    )
+    identities = {identity for identity, _, _ in shards if identity is not None}
+    fallbacks = [
+        (digest, closure) for identity, digest, closure in shards if identity is None
+    ]
+    digests = {digest for digest, _ in fallbacks if digest is not None}
+    closures = [closure for _, closure in fallbacks if closure is not None]
+    if not (identities or digests or closures):
         return
     from . import sim
 
@@ -66,13 +77,14 @@ def _check_netlist_file(
             "so the request cannot be verified without it",
             carried=(netlist_path,),
         )
-    if identities:
-        current, _ = sim_staging.netlist_identity(request, netlist_path)
-        same = all(value == current for value in identities)
-    else:
-        same = all(value == sha256_file(netlist_path) for value in digests)
-        same = same and _same_closure(request, netlist_path, environment)
-    if not same:
+    if (
+        (
+            identities
+            and identities != {sim_staging.netlist_identity(request, netlist_path)[0]}
+        )
+        or (digests and digests != {sha256_file(netlist_path)})
+        or (closures and not _same_closure(request, netlist_path, closures))
+    ):
         raise SimError(
             "the request netlist does not match the netlist the report was "
             f"produced from: {netlist_path}",
@@ -80,15 +92,53 @@ def _check_netlist_file(
         )
 
 
+def _netlist_shards(
+    identity: Any, digest: Any, closure: Any
+) -> Iterator[tuple[str | None, str | None, list[dict[str, Any]] | None]]:
+    """Align each merge's per-shard arrays with its shared values.
+
+    A closure is itself a list of objects. Only an outer list of closures
+    (or nulls) has one slot per shard.
+    """
+    values = (identity, digest, closure)
+    arrays = (
+        isinstance(identity, list),
+        isinstance(digest, list),
+        isinstance(closure, list)
+        and any(not isinstance(entry, dict) for entry in closure),
+    )
+    if not any(arrays):
+        yield identity, digest, closure
+        return
+    if (
+        (arrays[0] or (identity is None and arrays[2]))
+        and arrays[1]
+        and digest
+        and all(isinstance(entry, list) for entry in digest)
+    ):
+        # Merging merges can collapse identical inner arrays to one shared
+        # value. Without that boundary, the outer slots cannot distinguish a
+        # shared inner array from separate evidence for each input report.
+        raise SimError(
+            "the report cannot associate netlist evidence with nested shards"
+        )
+    sizes = {len(value) for value, array in zip(values, arrays, strict=True) if array}
+    if len(sizes) != 1:
+        raise SimError(
+            "the report's per-shard netlist evidence has inconsistent lengths"
+        )
+    for index in range(sizes.pop()):
+        yield from _netlist_shards(
+            *(
+                value[index] if array else value
+                for value, array in zip(values, arrays, strict=True)
+            )
+        )
+
+
 def _same_closure(
-    request: dict[str, Any], netlist_path: str, environment: dict[str, Any]
+    request: dict[str, Any], netlist_path: str, closures: list[list[dict[str, Any]]]
 ) -> bool:
-    archived = environment.get("netlist_closure")
-    if not isinstance(archived, list):
-        return True
-    # One closure, or (merged shards that differ) one per shard.
-    merged = any(not isinstance(e, dict) for e in archived)
-    closures = [c for c in (archived if merged else [archived]) if c is not None]
     try:
         current = sim_staging.netlist_closure(request, netlist_path)
     except sim_staging.IncludeStagingError:

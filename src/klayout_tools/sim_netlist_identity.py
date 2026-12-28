@@ -6,7 +6,7 @@ the two helpers here act on its ``(identity, error)`` result: one refuses to
 simulate when the request's ``expect_netlist_identity`` does not match, the
 other records the identity (or why it is unavailable) on the report.
 :func:`request_identity` (issue #11395) is the request's counterpart, and
-:func:`corner_record` the per-corner one, both of which ``klt sim-reassess``
+:func:`section_record` the per-corner one, both of which ``klt sim-reassess``
 compares.
 """
 
@@ -16,7 +16,7 @@ import hashlib
 import json
 from typing import Any
 
-from ._provenance import sha256_file
+from .sim_corner_point import CornerPoint
 from .sim_errors import SimError
 
 
@@ -71,21 +71,21 @@ def request_identity(request: dict[str, Any]) -> str:
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def corner_record(
-    point: Any, fail_on_diagnostic: Any, models_lib: str | None
+def section_record(
+    point: CornerPoint,
+    models_lib: str | None,
+    digests: dict[str | None, str | None],
 ) -> dict[str, Any]:
-    """Additive ``corners[]`` fields a later reassessment reads: the grading
-    policy, and the model sections a ``corners.process`` bundle's name selected
-    with the digest of the library each was read from, in order (neither the
-    name nor the report-wide digests say which)."""
-    record: dict[str, Any] = {"fail_on_diagnostic": list(fail_on_diagnostic)}
-    if point.process_sections is not None:
-        record["process_sections"] = list(point.process_sections)
-        record["process_section_lib_sha256"] = [
-            sha256_file(point.section_lib(index, models_lib))
+    """Bind a corner's ordered sections to each library's pre-dispatch digest."""
+    if point.process_sections is None:
+        return {}
+    return {
+        "process_sections": list(point.process_sections),
+        "process_section_lib_sha256": [
+            digests[point.section_lib(index, models_lib)]
             for index in range(len(point.process_sections))
-        ]
-    return record
+        ],
+    }
 
 
 def stamp_netlist_identity(

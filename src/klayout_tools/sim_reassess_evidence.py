@@ -110,6 +110,7 @@ def _check_deck(
     specs: list[dict[str, Any]],
     analysis: dict[str, Any],
     point: CornerPoint,
+    save_lines: list[str],
 ) -> None:
     lines = logical_lines(deck)
     observed: dict[str, list[str]] = {}
@@ -135,6 +136,11 @@ def _check_deck(
     control = normalized[start + 1 : end]
     _check_deck_analysis(control, analysis, point, specs)
     _check_deck_expressions(control, specs, point.corner_id)
+    if [line for line in control if line.partition(" ")[0] == "save"] != save_lines:
+        raise SimError(
+            f"the request's saved vectors (options.save_mode or options.save_vectors) "
+            f"do not match the retained deck for corner {point.corner_id!r}"
+        )
 
 
 def _check_deck_expressions(
@@ -353,6 +359,7 @@ def corner_evidence(
     root: str,
     unattested: tuple[str, ...] | None,
     libs: SectionLibs,
+    save_lines: list[str],
 ) -> CornerEvidence:
     """Bind the live eligibility evidence to this corner and its declarations.
 
@@ -369,7 +376,7 @@ def corner_evidence(
     log = _read_log(artifacts.get("log"), corner.get("log_sha256"), root)
     attested = unattested is None
     if deck is not None and not attested:
-        _check_deck(deck, cards, specs, analysis, point)
+        _check_deck(deck, cards, specs, analysis, point, save_lines)
     sections = _sections_unconfirmed(corner, point, deck, attested, libs)
     if log.changed:
         return CornerEvidence(log.text, log.problem, True, set(), set(), ())
@@ -401,9 +408,13 @@ def _unconfirmed_definitions(
     verbatim: set[str],
 ) -> tuple[str, ...]:
     """What one corner cannot confirm: nothing once the request identity is
-    recorded; without a deck, everything the log does not echo as declared."""
+    recorded; without a deck, the saved vectors and everything the log does
+    not echo as declared."""
     if unattested is None:
         return ()
     if has_deck:
         return unattested
-    return tuple(str(s["name"]) for s in specs if s["name"].lower() not in verbatim)
+    return (
+        *(str(s["name"]) for s in specs if s["name"].lower() not in verbatim),
+        "options.save_mode/save_vectors",
+    )

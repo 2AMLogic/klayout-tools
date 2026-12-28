@@ -2950,6 +2950,10 @@ def _run_sim_corners(
             "transient_noise_seed": transient_noise_seed,
             "stimulus_lines": stimulus_lines,
             "convergence_retry": convergence_retry,
+            "section_lib_digests": {
+                models_lib: model_digests.models_lib_sha256,
+                **dict(model_digests.corner_section_libs),
+            },
         }
         if backend not in OFFHOST_BACKENDS
         else {"request_dir": request_dir}
@@ -4147,6 +4151,7 @@ def _run_local(
     pdk_root: str | None = None,
     parallel: bool = False,
     concurrent_shards: bool = False,
+    section_lib_digests: dict[str | None, str | None] | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """The ``local`` backend -- and, since issue #6896, the one shared local
     entry point both local backends bind their corner runner at.
@@ -4207,6 +4212,12 @@ def _run_local(
             threads_per_worker=threads_per_worker,
             pdk_root=pdk_root,
         )
+        if section_lib_digests is not None:
+            result.update(
+                sim_netlist_identity.section_record(
+                    point, models_lib, section_lib_digests
+                )
+            )
         if identity:
             corner_recovery.publish(
                 identity, point, result, version, artifacts_dir, workers
@@ -5270,7 +5281,7 @@ def _run_corner(
         **sim_memory_kill.corner_field(oom_watch.report),  # issue #8357
         "measurements": measurement_results,
         "diagnostics": diagnostics,
-        **sim_netlist_identity.corner_record(point, fail_on_diagnostic, models_lib),
+        "fail_on_diagnostic": list(fail_on_diagnostic),
         "artifacts": artifacts,
         **log_identity,
         **noise_fields,
