@@ -48,7 +48,7 @@ from ._git_tracked import tracked_files
 from ._jsonnum import is_int
 from .env_provenance import find_repo_root
 from .signoff_artifact import evidence_dir_of, input_artifact_value
-from .signoff_base import AttestationError
+from .signoff_base import AttestationError, checkout_env
 from .signoff_input_set import member_identity
 from .signoff_records import line_roles
 
@@ -195,6 +195,7 @@ def _tracked_files(root: str, field: str, pattern: str) -> list[str]:
     try:
         completed = subprocess.run(
             ["git", "-C", root, "ls-files", "-z"],
+            env=checkout_env(),
             capture_output=True,
             text=True,
             timeout=_LS_FILES_TIMEOUT_S,

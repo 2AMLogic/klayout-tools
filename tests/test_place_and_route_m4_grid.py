@@ -29,12 +29,14 @@ from klayout_tools._layout import write_layout
 from klayout_tools.decks.asap7_rules import DECK_PATH
 from klayout_tools.drc import run_drc_klayout_engine
 from klayout_tools.place_and_route_m4_grid import (
+    repair_m4_grid,
+)
+from klayout_tools.place_and_route_m4_grid_rules import (
     _ACROSS_SPACE_NM,
     _ALONG_SPACE_NM,
     _GRID_NM,
     _MAX_WIDTH_NM,
     _MIN_ALONG_WIDTH_NM,
-    repair_m4_grid,
 )
 
 #: The deck's own nominal dbu (``asap7.lyt``): 0.25 nm.

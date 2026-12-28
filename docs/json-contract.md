@@ -2935,9 +2935,12 @@ stability statement, concrete precedents, and drift-detection guidance, and
     `{path, content_hash}` with request-relative paths. Cheap `--check`
     reports drift if this binding is missing or differs, since a changed
     source path can resolve a different dependency.
-  - `elaboration_hash` (issue #10176, mapped sequential `klt equiv` only)
-    pins the exact RTLIL consumed by the proof stages. It covers Yosys's
-    resolved inputs, including Verilog includes and register initial values.
+  - `elaboration_hash` pins the exact RTLIL consumed by mapped sequential
+    proofs (issue #10176) and sequential proofs that elaborate once because
+    their run path needs quoting (issue #10258). For mapless elaboration it
+    covers both the coalesced RTLIL and the RTLIL retaining stored registers.
+    It covers Yosys's resolved inputs, including Verilog includes and
+    register initial values.
     `--resume` and `--check` re-elaborate the input to verify this digest.
     Moving input paths or changing Yosys builds can change the digest.
 
@@ -4448,6 +4451,39 @@ no `schema_version` bump, and the classic envelope is unchanged:
   `--check` requires it tracked too. The other whole-file entries keep their
   `committed` word (`missing`, `empty`, `malformed`, `non-canonical bytes`).
   A tree with no git index reports none of this.
+- `--resolve` (issue #5946, with `--records` and `--output`) adds a live-only
+  `resolve` object to the generate-mode result, never written into the
+  envelope: `merge` is `{ours, theirs, base}` -- `HEAD`, `MERGE_HEAD` and
+  their merge base as full SHAs, `base` `null` for unrelated histories --
+  or `null` outside a merge; `members` is `{changed_on_both_sides: [{path,
+  base, ours, theirs, accepted}], changed_on_one_side: [{path, side, change}],
+  same_on_both, missing: [{path, base, ours, theirs, accepted}], altered:
+  [{path, attested, resolved, accepted}]}` where each side's value is that
+  side's records line (or `null`), `side` is `ours`, `theirs` or `both`, and `change` is `added`,
+  `renewed` or `removed`; `missing` holds members the resolution dropped
+  that neither branch removed, `altered` those it attests under another role
+  or hashing rule, and a member listed in either is in no other list.
+  Where distinct members share a display label, each
+  decision entry also carries `selector`, the unambiguous `--accept-member`
+  value (`./` for the local file, `git://` for the Git source).
+  `judgments` is `{shared, from_ours, from_theirs,
+  removed, new, incompatible, missing, altered}`, lists of check ids except
+  `incompatible` and `altered`; those two and `missing` are always empty on
+  success. A restored ID is attributed to the branch that retained it.
+  `new` lists IDs absent from both parents, and `removed` lists IDs the
+  resolution omits following a branch deletion. On refusal the command exits
+  `1`, leaves both files intact and reports reconciliation findings under
+  `error.resolve` --
+  `members.changed_on_both_sides[]`, `members.missing[]` or
+  `members.altered[]` entries with `accepted: false` naming each member to
+  review, or `judgments.incompatible[]` (`{id, base, ours,
+  theirs}`), `judgments.altered[]` (`{id, attested, resolved}`: a branch's
+  entry and the one the resolution produces) and `judgments.missing[]`
+  naming the ids to settle. `judgments.duplicates` lists the repeated IDs
+  when a single parent or merge-base envelope contains duplicates.
+  `--accept-member PATH` is repeatable; nothing else on the envelope
+  changes. See
+  [`cli/signoff.md`](cli/signoff.md#resolving-a-merge-conflict---resolve-issue-5946).
 
 A `takes_candidate` command of a record-format attest is also handed
 `$KLT_ATTEST_CANDIDATE_RECORDS`, a scratch copy of the records about to be

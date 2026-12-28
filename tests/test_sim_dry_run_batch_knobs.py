@@ -106,6 +106,7 @@ KNOB_ROWS = [
     ("runner_version_check", "x"),
     ("max_job_seconds", 0),
     ("capacity_wait_s", "x"),
+    ("capacity_backoff_cap_s", 0),
     ("interrupted_grace_s", -5),
     ("job_timeout_s", -1),
     ("capacity_retries", -1),

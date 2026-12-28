@@ -37,7 +37,7 @@ import sys
 from .. import pex_async, pex_runset
 from .._broken_pipe import print_diagnostic
 from ..extract import ExtractError
-from ..extract_progress import nested_heartbeat
+from ..extract_progress_wrapper import nested_heartbeat
 from ..extract_runset import parse_device_params
 from ..output_lock import OutputLockError
 from ..output_lock_details import lock_details
@@ -89,6 +89,8 @@ _REQUEST_EXCLUDED = frozenset(
         "attach_manifest",
         "envelope_out",
         "dry_run",
+        # `--no-progress` (issue #11256): stderr presentation, like `format`.
+        "no_progress",
     }
 )
 #: Request fields holding filesystem paths, stored absolute so a bare
@@ -434,7 +436,9 @@ def run(args: argparse.Namespace) -> int:
             )
             emit_success(dry_report, args.format, _print_dry_run_text)
             return EXIT_PASS
-        with nested_heartbeat("klt pex", enabled=args.resistance_graph):
+        with nested_heartbeat(
+            "klt pex", enabled=args.resistance_graph and not args.no_progress
+        ):
             report = run_pex(
                 args.layout,
                 args.testbenches,
