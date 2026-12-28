@@ -270,3 +270,27 @@ def test_each_subckt_that_includes_a_file_gets_its_cards(tmp_path):
         str(tmp_path),
     )
     assert {"xa.middle", "xb.middle"} <= set(parsed.nodes)
+
+
+def test_whole_library_bin_walk_follows_lib_cards_once(tmp_path):
+    """Without corner decks every ``.lib <file> <section>`` card is followed,
+    and two libraries that name each other terminate."""
+    card = ".model n.0 nmos lmin=0.1u lmax=2u wmin=1u wmax=9u\n"
+    _write(
+        tmp_path,
+        {
+            "top.lib": _section("outer", ".lib inner.lib inner\n"),
+            "inner.lib": _section("inner", card + ".lib top.lib outer\n"),
+        },
+    )
+    bins = sim_model_bins.parse_bins(str(tmp_path / "top.lib"))
+    assert bins["n"] == [pytest.approx((1e-7, 2e-6, 1e-6, 9e-6))]
+
+
+def test_stimulus_sees_elements_from_the_netlists_includes(tmp_path):
+    _write(
+        tmp_path,
+        {"inc.sp": "v9 a 0 1\n", "body.cir": ".include inc.sp\nr1 a 0 1k\n"},
+    )
+    elements = sim._stimulus_existing_elements(str(tmp_path / "body.cir"))
+    assert {"v9", "r1"} <= {name.lower() for name in elements}
