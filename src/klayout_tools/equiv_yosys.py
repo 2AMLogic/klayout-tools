@@ -23,11 +23,16 @@ from typing import Any
 
 from ._engine_proc import run_in_group
 from ._paths import resolve_tool_binary
-from ._verilog_params import chparam_lines, equiv_source_lines, equiv_stub_lines
+from ._verilog_params import (
+    chparam_lines,
+    engine_liberty_target,
+    equiv_source_lines,
+    equiv_stub_lines,
+    yosys_filename,
+)
 from ._yosys_script import yosys_path_token
 from .equiv_errors import EquivError
 from .equiv_flatten import flatten_command
-from .equiv_paths import liberty_path_token
 
 #: Environment-variable overrides for this module's three wrapped engine
 #: binaries (issue #2423, the ``equiv.py``/``sim.py`` port of
@@ -168,9 +173,28 @@ def _write_yosys_log(log_path: str, run: _YosysRunResult) -> None:
         pass
 
 
-def _side_read_lines(label: str, side: dict[str, Any]) -> list[str]:
+def _engine_liberty_path(path: str) -> str:
+    """A liberty input argument for the engine (issue #10195). Paths reached
+    through links use ``os.path.realpath``, quoted as needed for ``read_liberty``,
+    whenever the target can be represented safely in a Yosys script.
+
+    A WASI-sandboxed Yosys build (e.g. ``yowasp-yosys``) preopens each
+    top-level host directory separately and does not follow a link whose
+    target is an absolute path, so it reports a linked liberty as ``File
+    `<path>' not found or is a directory`` right after request validation
+    read it. A native build follows the link, so the same request passes
+    there and fails only under the sandbox. Only this ``.ys`` line changes:
+    the resolved side keeps ``os.path.abspath`` of the path as given (the
+    link), so the report's ``gold`` / ``gate`` path fields and the stage
+    fingerprint are unchanged. Resolving a liberty cannot change what is
+    read, because Yosys does not follow a liberty ``include_file(...)`` --
+    which is exactly why Verilog inputs are not resolved too.
+    """
+    return yosys_filename(engine_liberty_target(path))
+
+
+def _side_read_lines(side: dict[str, Any]) -> list[str]:
     """Read this side's sources, declarations and parameters in proof order."""
-    prefix = f"request.{label}"
     lines: list[str] = []
     if side.get("liberty"):
         # No `-lib`: turns each cell's liberty `function` string into
@@ -180,7 +204,7 @@ def _side_read_lines(label: str, side: dict[str, Any]) -> list[str]:
         # (e.g. a pure sequential cell) rather than erroring the whole
         # liberty read; such a cell surfaces instead as a missing-submodule
         # `hierarchy` error if the netlist actually instantiates it.
-        liberty = liberty_path_token(side["liberty"], f"{prefix}.liberty")
+        liberty = _engine_liberty_path(side["liberty"])
         lines.append(f"read_liberty -ignore_miss_func {liberty}")
     lines += equiv_source_lines(side)
     # Issue #9652: modules the sources leave undefined, loaded after them and
@@ -191,14 +215,11 @@ def _side_read_lines(label: str, side: dict[str, Any]) -> list[str]:
     # `-ignore_redef` keeps a stub the RTL itself defines, which a plain read
     # would reject as a re-definition. A macro stays an opaque `-lib` module.
     if side.get("liberty_fallback"):
-        fallback = liberty_path_token(
-            side["liberty_fallback"], f"{prefix}.liberty_fallback"
-        )
+        fallback = _engine_liberty_path(side["liberty_fallback"])
         lines.append(f"read_liberty -ignore_miss_func -ignore_redef {fallback}")
     lines += equiv_stub_lines(side)
-    blackbox_field = f"{prefix}.blackbox_liberty entry"
     lines += [
-        f"read_liberty -lib {liberty_path_token(path, blackbox_field)}"
+        f"read_liberty -lib {_engine_liberty_path(path)}"
         for path in side.get("blackbox_liberty", ())
     ]
     # Issue #3466: optional top-level parameter overrides.
@@ -234,7 +255,7 @@ def _side_prep_lines(
             raise EquivError("request.opaque_cut needs a prepared sequential proof")
         lines = [f"read_rtlil {yosys_path_token(side['opaque_cut'].design)}"]
     else:
-        lines = _side_read_lines(label, side)
+        lines = _side_read_lines(side)
         # Module-qualified overrides defer elaboration until hierarchy (#9770).
         lines += [f"hierarchy -check -top {side['top']}", "proc"]
         # Sequential stages (extra_opt): `memory_map` (#5369) attempts to lower

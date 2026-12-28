@@ -314,8 +314,13 @@ def _reference_source_census(
       ``R``/``L``...), keyed by its device-class name -- for modelled cards
       that is the model string, as written, a CDL ``$[model]`` wrapper
       folded into the model (:func:`_device_class_key`). The exception is an
-      ``sg13cmos5l.lvs`` MOS card, keyed by the class the deck gives it
-      (:func:`.lvs_runset_rf_mos.rf_mos_class`, issue #11169).
+      IHP runset's MOS card of the four RF aliases or their base models,
+      keyed by the class the deck gives it
+      (:func:`.lvs_runset_rf_mos.rf_mos_class`, issues #11169 and #11213):
+      under ``sg13cmos5l.lvs`` the ``rf*`` class of an RF-mode card, under
+      ``sg13g2.lvs`` the base class of every such card, so that a card
+      written ``rfnmos`` and one written ``sg13_lv_nmos`` land in one class
+      and, at the same ``rfmode``, in one folded device.
 
     ``None`` when the reference cannot be re-read: a report without this
     evidence cannot prove the delegate kept every reference device, and the

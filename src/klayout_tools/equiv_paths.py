@@ -1,12 +1,11 @@
 """How ``klt equiv``'s file names reach Yosys scripts (issue #10258).
 
-Every path a proof writes into a script is absolute. The writers quote the
-ones that need it (:func:`klayout_tools._yosys_script.yosys_path_token`),
-and :func:`validate_engine_paths` refuses, before any engine runs, a request
-whose directory or input files Yosys could not open literally at all. The
-two ``equiv_make`` option files are the exception: that pass opens its
-argument as written. For those files, passes may start in the run directory
-after the Verilog inputs have been elaborated from their usual location.
+Writers quote paths that contain token delimiters. Frontend readers also
+escape patterns in the private copies of declared inputs.
+:func:`validate_engine_paths` refuses paths that would be unsafe in a
+script before any engine runs. Passes using ``equiv_make`` option files
+may start in the run directory to pass their bare filenames after the
+Verilog inputs have been elaborated from the invocation directory.
 """
 
 from __future__ import annotations
@@ -14,12 +13,8 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from ._yosys_script import (
-    literal_path_problem,
-    require_literal_path,
-    yosys_path_needs_quoting,
-    yosys_path_token,
-)
+from ._verilog_params import engine_liberty_target
+from ._yosys_script import require_literal_path, yosys_path_needs_quoting
 from .equiv_errors import EquivError
 
 #: The resolved-side fields whose files a ``read_*`` line names, in the
@@ -33,20 +28,6 @@ _ENGINE_FILE_FIELDS = (
     ("blackbox_liberty", "entry"),
 )
 _LIBERTY_FIELDS = {"liberty", "liberty_fallback", "blackbox_liberty"}
-
-
-def _liberty_read_path(path: str, field: str) -> str:
-    """Use a representable link target for WASI Yosys (issue #10195).
-
-    WASI preopens each top-level directory separately and cannot follow
-    absolute links or relative links that cross that boundary. When the
-    target cannot be written literally, native Yosys can still use the link.
-    Verilog keeps its supplied path so includes resolve beside the source.
-    """
-    resolved = os.path.realpath(path)
-    selected = path if "]" in resolved or literal_path_problem(resolved) else resolved
-    require_literal_path(selected, field, EquivError)
-    return selected
 
 
 def validate_engine_paths(
@@ -64,15 +45,14 @@ def validate_engine_paths(
             for path in paths if isinstance(paths, list) else [paths]:
                 if path:
                     named = f"request.{label}.{field} {entry}".rstrip()
-                    if field in _LIBERTY_FIELDS:
-                        _liberty_read_path(path, named)
-                    else:
-                        require_literal_path(path, named, EquivError)
-
-
-def liberty_path_token(path: str, field: str) -> str:
-    """Render the Liberty path after rechecking it in case a link changed."""
-    return yosys_path_token(_liberty_read_path(path, field))
+                    selected = (
+                        engine_liberty_target(path)
+                        if field in _LIBERTY_FIELDS
+                        else path
+                    )
+                    require_literal_path(
+                        selected, named, EquivError, escape_patterns=True
+                    )
 
 
 def option_file_name(path: str) -> str:

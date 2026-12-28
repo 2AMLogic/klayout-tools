@@ -28,6 +28,7 @@ import pytest
 
 from klayout_tools.cli import main
 from klayout_tools.equiv import EquivError, run_equiv
+from klayout_tools.equiv_paths import validate_engine_paths
 from klayout_tools.equiv_report import _resolve_side
 from klayout_tools.equiv_yosys import _side_prep_lines
 
@@ -321,7 +322,7 @@ def test_side_script_validates_an_unlinked_liberty(tmp_path, liberty_dir_name):
 
     if '"' in liberty_dir_name:
         with pytest.raises(EquivError, match="request.gate.liberty"):
-            _side_prep_lines("gate", side, {})
+            validate_engine_paths(str(request_dir), {}, side)
         return
 
     lines = _side_prep_lines("gate", side, {})

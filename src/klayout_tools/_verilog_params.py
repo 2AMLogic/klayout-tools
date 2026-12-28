@@ -9,11 +9,12 @@ could end a script line or break out of a quoted string is accepted.
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Callable
 from typing import Any
 
-from ._yosys_script import yosys_path_token
+from ._yosys_script import literal_path_problem, yosys_path_token
 
 _NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 #: A ``parameters`` key: ``PARAM`` (top module) or ``module.PARAM`` (issue
@@ -136,12 +137,38 @@ def uses_systemverilog(path: str) -> bool:
     return path.lower().endswith((".sv", ".svh"))
 
 
+def yosys_filename(path: object) -> str:
+    """``path`` as a Yosys script argument that opens that file and no other.
+
+    Yosys expands filename patterns and backslash escapes, even inside
+    quotes, so an unescaped ``lane[0].v`` reads ``lane0.v``; and it splits a
+    line at whitespace. Pattern characters are escaped and a path holding a
+    delimiter is quoted.
+    """
+    text = re.sub(r"([\\*?\[])", r"\\\1", str(path))
+    return yosys_path_token(text)
+
+
+def engine_liberty_target(path: str) -> str:
+    """The file a ``klt equiv`` liberty input names to the engine (issue
+    #10195): its ``os.path.realpath`` whenever the target can be represented
+    safely in a Yosys script, else ``path``."""
+    resolved = os.path.realpath(path)
+
+    # Keep the link when its target would require pattern escapes or cannot
+    # be represented in the script. The snapshot copies the file it names.
+    if "]" in resolved or literal_path_problem(resolved):
+        return path
+    return resolved
+
+
 def read_verilog_line(
     path: object,
     defines: dict[str, str | None] | None = None,
     parameters: dict[str, int | str] | None = None,
     include_dirs: tuple[str, ...] = (),
     no_whitebox: bool = False,
+    literal: bool = False,
 ) -> str:
     """The Yosys ``read_verilog`` line for RTL source ``path`` (issue #3797).
 
@@ -149,10 +176,6 @@ def read_verilog_line(
     ordinary SystemVerilog (``logic``, ``always_ff``) parses; every other
     extension keeps the plain Verilog-2005 front end, so existing ``.v``
     designs are parsed exactly as before.
-
-    The path is the last token, double quoted when it carries whitespace,
-    ``;`` or ``#`` (issue #10258); the extension is read from the
-    unquoted path.
 
     ``defines`` (issue #4196) adds ``-D NAME[=VALUE]`` preprocessor defines,
     in sorted-name order so the script is deterministic.
@@ -175,6 +198,8 @@ def read_verilog_line(
     any other module. ``klt equiv`` reads every side that way, because a
     boundary left in place is never compared, and so does ``klt synthesize``
     (issue #10949) through :func:`synthesize_source_lines`.
+
+    ``literal`` (issue #11252) names the file through :func:`yosys_filename`.
     """
     text = str(path)
     flags = "-nowb " if no_whitebox else ""
@@ -185,7 +210,7 @@ def read_verilog_line(
         value = (defines or {})[name]
         flags += f"-D {name} " if value is None else f"-D {name}={value} "
     flags += "".join(f"-I{directory} " for directory in include_dirs)
-    return f"read_verilog {flags}{yosys_path_token(text)}"
+    return f"read_verilog {flags}{yosys_filename(text) if literal else text}"
 
 
 #: Clears ``whitebox`` from every module read so far (issues #10929, #10949).
@@ -205,7 +230,7 @@ def equiv_source_lines(side: dict[str, Any]) -> list[str]:
     """
     defines, parameters = side.get("defines") or {}, side.get("parameters")
     lines = [
-        read_verilog_line(path, defines, parameters, no_whitebox=True)
+        read_verilog_line(path, defines, parameters, no_whitebox=True, literal=True)
         for path in side["sources"]
     ]
     return [*lines, UNSET_WHITEBOX_LINE]
@@ -217,7 +242,7 @@ def equiv_stub_lines(side: dict[str, Any]) -> list[str]:
     which ``-lib`` alone keeps, body and all (issue #10929).
     """
     return [
-        f"read_verilog -lib -nowb {yosys_path_token(path)}"
+        f"read_verilog -lib -nowb {yosys_filename(path)}"
         for path in side.get("blackbox_verilog", ())
     ]
 

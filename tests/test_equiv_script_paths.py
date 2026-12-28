@@ -14,6 +14,7 @@ from klayout_tools._verilog_params import (
     read_verilog_line,
 )
 from klayout_tools.equiv import EquivError
+from klayout_tools.equiv_aux import ProofInputs
 from klayout_tools.equiv_counterexample import _write_sequential_stage2_script
 from klayout_tools.equiv_fsm_design import MODULE as RESET_MODULE
 from klayout_tools.equiv_fsm_design import ProofPlan
@@ -78,13 +79,16 @@ def _lines(path) -> list[str]:
 
 
 def test_verilog_reads_quote_the_path_and_keep_the_flags():
-    assert read_verilog_line("/pdk/a b/gate.v") == 'read_verilog "/pdk/a b/gate.v"'
+    assert read_verilog_line("/pdk/a b/gate.v", literal=True) == (
+        'read_verilog "/pdk/a b/gate.v"'
+    )
     assert (
-        read_verilog_line("/pdk/a b/gate.sv") == 'read_verilog -sv "/pdk/a b/gate.sv"'
+        read_verilog_line("/pdk/a b/gate.sv", literal=True)
+        == 'read_verilog -sv "/pdk/a b/gate.sv"'
     )
-    assert read_verilog_line("/pdk/a b/gate.v", {"W": 3}, None, no_whitebox=True) == (
-        'read_verilog -nowb -D W=3 "/pdk/a b/gate.v"'
-    )
+    assert read_verilog_line(
+        "/pdk/a b/gate.v", {"W": 3}, no_whitebox=True, literal=True
+    ) == ('read_verilog -nowb -D W=3 "/pdk/a b/gate.v"')
     side = {
         "sources": ["/pdk/gate sp.v", "/pdk/gate.sv"],
         "blackbox_verilog": ["/pdk/bb ox.v", "/pdk/bb.v"],
@@ -211,13 +215,15 @@ def test_stage1_stage2_and_reset_scripts_spell_option_files_for_the_run(
         f"equiv_make -make_assert -encfile {for_engine(encfile)} gold gate equiv2"
     )
 
+    gold = _side(str(_write(tmp_path / "gold.v", _GATE_AND_CELL)))
+    gate = _side(str(_write(tmp_path / "gate.v", _GATE_AND_CELL)))
     context = _SequentialReportContext(
         engine="yosys-sequential",
         engine_version=None,
         yosys_binary="yosys",
         sim_backend="iverilog",
-        gold=_side("/pdk/gold.v"),
-        gate=_side("/pdk/gate.v"),
+        gold=gold,
+        gate=gate,
         port_map={},
         timeout_s=60.0,
         induction_depth=4,
@@ -226,6 +232,7 @@ def test_stage1_stage2_and_reset_scripts_spell_option_files_for_the_run(
         netlist_path=netlist,
         resume=None,
         pdk_liberty=None,
+        inputs=ProofInputs.capture(gold, gate, scratch_dir=str(output_dir)),
         encfile=encfile,
         output_dir=str(output_dir),
     )

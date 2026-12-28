@@ -188,8 +188,11 @@ _UNWRITABLE = {
 
 
 @needs_yosys
-@pytest.mark.parametrize("char", ['"', "\n", "\r", "\\"])
-@pytest.mark.parametrize("where", sorted(_UNWRITABLE))
+@pytest.mark.parametrize(
+    ("where", "char"),
+    [(where, char) for where in _UNWRITABLE for char in ('"', "\n", "\r")]
+    + [("request directory", "\\")],
+)
 def test_a_path_no_token_can_carry_is_refused_before_any_engine_run(
     tmp_path, monkeypatch, char, where
 ):
@@ -228,73 +231,59 @@ def test_a_path_no_token_can_carry_is_refused_before_any_engine_run(
     assert launched == []
 
 
-_PATTERNS = {
-    "request directory": ("request directory '", ""),
-    "liberty": ("request.gate.liberty '", "PDK[1]/cells.lib"),
-    "sources": ("request.gate.sources entry '", "a[1].v"),
-    "blackbox_verilog": ("request.gate.blackbox_verilog entry '", "bb[1].v"),
-    "blackbox_liberty": ("request.gate.blackbox_liberty entry '", "PDK[1]/m.lib"),
-}
-
-
 @needs_yosys
-@pytest.mark.parametrize("where", sorted(_PATTERNS))
-def test_a_pattern_with_a_matching_sibling_is_refused_before_any_engine_run(
-    tmp_path, monkeypatch, where
+@pytest.mark.parametrize("competing_directory", [False, True])
+def test_a_pattern_in_the_artifact_directory_is_refused_before_launch(
+    tmp_path, monkeypatch, competing_directory
 ):
     launched = []
-    for module in (equiv, equiv_sequential, equiv_opaque):
-        monkeypatch.setattr(
-            module, "_run_yosys_subprocess", lambda *a, **k: launched.append(a)
-        )
-    directory = (
-        tmp_path / "req[1]" if where == "request directory" else tmp_path / "plain"
+    monkeypatch.setattr(
+        equiv, "_run_yosys_subprocess", lambda *a, **k: launched.append(a)
     )
-    _write(tmp_path / "req1" / "cells.lib", _LIBERTY_AND)
-    for name, text in {
-        "gold.v": _GOLD_AND,
-        "gate.v": _GATE_AND_CELL,
-        "cells.lib": _LIBERTY_AND,
-        "PDK[1]/cells.lib": _LIBERTY_AND,
-        "PDK1/cells.lib": _LIBERTY_OR,
-        "a[1].v": _GATE_AND_CELL,
-        "a1.v": _GATE_OR,
-        "bb[1].v": _BLACKBOX,
-        "bb1.v": _BLACKBOX,
-        "PDK[1]/m.lib": _LIBERTY_MACRO,
-        "PDK1/m.lib": _LIBERTY_AND,
-    }.items():
-        _write(directory / name, text)
-    message, intended = _PATTERNS[where]
-    gate = {"sources": ["gate.v"], "top": "top", "liberty": "cells.lib"}
-    named = str(directory)
-    if where != "request directory":
-        named = str(directory / intended)
-        if where == "sources":
-            gate["sources"] = [intended]
-        else:
-            gate[where] = [intended] if where.startswith("blackbox") else intended
-    request = _request(directory, {"sources": ["gold.v"], "top": "top"}, gate)
-
-    with pytest.raises(EquivError) as refused:
+    directory = tmp_path / "req[1]"
+    if competing_directory:
+        _cell_request(tmp_path / "req1")
+    request = _cell_request(directory)
+    with pytest.raises(EquivError, match="Yosys filename pattern character") as refused:
         run_equiv(request)
 
-    text = str(refused.value)
-    assert message in text and named in text
-    assert "Yosys filename pattern character" in text
+    assert f"request directory '{directory}'" in str(refused.value)
     assert launched == []
 
 
 @needs_yosys
-def test_a_pattern_is_refused_even_without_a_matching_sibling(tmp_path):
-    _write(tmp_path / "PDK[1]" / "cells lib.lib", _LIBERTY_AND)
-    request = _cell_request(tmp_path, liberty="PDK[1]/cells lib.lib")
-    with pytest.raises(EquivError, match="Yosys filename pattern character"):
-        run_equiv(request)
+@pytest.mark.parametrize("field", ["liberty", "liberty_fallback"])
+@pytest.mark.parametrize(
+    ("named_dir", "sibling_dir"),
+    [("PDK[[:digit:]]", "PDK1"), (r"PDK\1", "PDK1")],
+)
+def test_liberty_reader_uses_the_literal_named_input(
+    tmp_path, field, named_dir, sibling_dir
+):
+    named = f"{named_dir}/cells lib.lib"
+    _write(tmp_path / named, _LIBERTY_OR)
+    _write(tmp_path / sibling_dir / "cells lib.lib", _LIBERTY_AND)
+    _write(tmp_path / "gold.v", _GOLD_AND)
+    _write(tmp_path / "gate.v", _GATE_AND_CELL)
+    request = _request(
+        tmp_path,
+        {"sources": ["gold.v"], "top": "top"},
+        {"sources": ["gate.v"], "top": "top", field: named},
+    )
+
+    report = run_equiv(request)
+
+    assert report["status"] == "counterexample", report["diagnostics"]
+    assert report["gate"][field] == str(tmp_path / named)
+    assert f"Executing Liberty frontend: {tmp_path / named}\n" in _text(
+        report, "log_path"
+    )
 
 
 @needs_yosys
-@pytest.mark.parametrize("quoted_dir", ["run dir", "pdk#1"])
+@pytest.mark.parametrize(
+    "quoted_dir", ["run dir", "run\tdir", "run;dir", "pdk#1", "run µ"]
+)
 def test_stage1_refinement_keeps_caller_include_lookup(
     tmp_path, monkeypatch, quoted_dir
 ):
@@ -463,6 +452,7 @@ def test_an_opaque_cut_in_a_quoted_directory(tmp_path):
         tmp_path / "cut dir", "", "#(.W(4), .MODE(0), .INIT(5))"
     )
 
-    report = run_equiv(request)
+    report = run_equiv(request, resume=True)
 
     assert report["status"] == "equivalent", report["diagnostics"]
+    assert run_equiv(request, resume=True)["resume"]["resumed_stage"] == 1

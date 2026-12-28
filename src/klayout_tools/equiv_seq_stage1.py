@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from ._yosys_script import yosys_path_token
+from .equiv_aux import ProofInputs
+from .equiv_coverage import committed_stage1_coverage
 from .equiv_elaboration import paired_design_lines
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import FsmEncodingInput, _equiv_make_options, yosys_signal_name
@@ -212,7 +214,9 @@ class _SequentialReportContext:
     :meth:`build`'s ``transition`` (issue #8185) is the register-transition
     stage's outcome; it supplies the additive ``transition_check`` block
     (``None`` when the stage did not run) and the three
-    ``artifacts.transition_*`` paths.
+    ``artifacts.transition_*`` paths. It reads ``coverage`` (issue #11252) off
+    the final refinement pass's log, which a resumed run has adopted; a killed
+    or failed stage 1 (``stage1_completed`` false) establishes none of it.
 
     Fresh and resumed stage-1 proofs both pass through ``build``. Mapped
     proofs establish their reset base case there. An opaque cut must prove
@@ -234,18 +238,18 @@ class _SequentialReportContext:
     netlist_path: str
     resume: dict[str, Any] | None
     pdk_liberty: _PdkLiberty | None
-    provenance: dict[str, Any] | None = None
+    inputs: ProofInputs
     fsm_encoding: FsmEncodingInput | None = None
     encfile: str | None = None
     output_dir: str | None = None
     run_yosys: Callable[..., Any] = _run_yosys_subprocess
     elaborated_path: str | None = None
-    input_hashes: dict[str, str | None] | None = None
+    stage1_completed: bool = True
 
     def check_transition(self) -> TransitionOutcome:
         return run_transition_check(
-            gold=self.gold,
-            gate=self.gate,
+            gold=self.inputs.gold,
+            gate=self.inputs.gate,
             port_map=self.port_map or {},
             output_dir=self.output_dir or ".",
             timeout_s=self.timeout_s,
@@ -296,7 +300,6 @@ class _SequentialReportContext:
         report = _build_report(
             resume=self.resume,
             pdk_liberty=self.pdk_liberty,
-            provenance=self.provenance,
             engine=self.engine,
             engine_version=self.engine_version,
             yosys_binary=self.yosys_binary,
@@ -309,7 +312,7 @@ class _SequentialReportContext:
             elapsed_s=elapsed_s,
             induction_depth=self.induction_depth,
             counterexample=counterexample,
-            diagnostics=diagnostics,
+            diagnostics=self.inputs.restore_diagnostics(diagnostics),
             script_path=self.stage1_script_path,
             netlist_path=self.netlist_path,
             log_path=self.stage1_log_path,
@@ -329,14 +332,19 @@ class _SequentialReportContext:
                 **_transition_artifacts(transition),
                 **reset_artifacts,
             },
-            fsm_encoding_digest=self.fsm_encoding.digest if self.fsm_encoding else None,
-            input_hashes=self.input_hashes,
+            stage_coverage=committed_stage1_coverage(
+                self.stage1_log_path if self.stage1_completed else None,
+                stage1_blacklist_path,
+                self.netlist_path,
+                transition,
+            ),
+            input_hashes=self.inputs.verified_hashes(),
         )
         # `transition_check` follows `diagnostics`, the verdict-shaped block
-        # it explains. `_build_report` is shared with the combinational
-        # engine, which never carries the key, so it is placed here.
+        # it explains, and precedes `coverage`, which describes stage 1's
+        # proof. The combinational engine never carries it: placed here.
         keys = list(report)
-        at = keys.index("artifacts")
+        at = keys.index("coverage")
         items: list[tuple[str, Any]] = [(key, report[key]) for key in keys[:at]]
         items.append(
             ("transition_check", transition.block if transition is not None else None)
@@ -385,11 +393,9 @@ def _finish_stage1(
             "request.port_map"
         )
 
-    # Stage 1 reached a classified outcome -- commit it (issue #2280) so a
-    # later `--resume` run of this same request can re-enter from here
-    # instead of re-running the (potentially multi-pass, minutes-long)
-    # induction proof. Atomic write; `partial` forced false; see the
-    # "Resumable runs" module-docstring section.
+    # After an interruption a retry can use this checkpoint before any
+    # report has been built. Verify the pinned inputs before publishing it.
+    report_ctx.inputs.verified_hashes()
     stage1_all_proven = bool(EQUIV_ALL_PROVEN_RE.search(stage1.stdout))
     write_stage_record(
         record_path,

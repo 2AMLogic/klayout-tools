@@ -19,7 +19,7 @@ from ._jsonnum import is_finite_number
 from ._provenance import content_hash
 from ._report_verify import get_path, hash_check
 from ._yosys_script import require_literal_path, yosys_path_needs_quoting
-from .equiv_aux import _equiv_aux_provenance, _equiv_input_hash
+from .equiv_aux import ProofInputs
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import FSM_ENCODING_FIELD
 from .equiv_opaque import stage1_failure_report
@@ -92,6 +92,7 @@ def elaborate_pair(
 def prepare_sequential_inputs(
     report_ctx: _SequentialReportContext,
     output_dir: str,
+    started: float,
 ) -> tuple[_SequentialReportContext, float, dict[str, Any] | None]:
     """Capture provenance and elaborate once, using stage 1's budget.
 
@@ -101,16 +102,11 @@ def prepare_sequential_inputs(
     prepared RTLIL.
     """
     encoding = report_ctx.fsm_encoding
-    gold, gate = report_ctx.gold, report_ctx.gate
     if encoding is None and (
-        gold.get("opaque_cut") or not yosys_path_needs_quoting(output_dir)
+        report_ctx.gold.get("opaque_cut") or not yosys_path_needs_quoting(output_dir)
     ):
         return report_ctx, 0.0, None
-    started = time.monotonic()
-    hashes = {
-        "content_hash": _equiv_input_hash(gold, gate),
-        **_equiv_aux_provenance(gold, gate, encoding.digest if encoding else None),
-    }
+    gold, gate = report_ctx.inputs.gold, report_ctx.inputs.gate
     remaining = report_ctx.timeout_s - (time.monotonic() - started)
     result, digest = None, None
     if remaining > 0:
@@ -124,7 +120,12 @@ def prepare_sequential_inputs(
             report_ctx.run_yosys,
         )
     elapsed = time.monotonic() - started
-    report_ctx = replace(report_ctx, input_hashes={**hashes, ELABORATION_HASH: digest})
+    # Later stages only read the private RTLIL. An edit after elaboration
+    # cannot affect them or change the pins for the original source files.
+    hashes = {**report_ctx.inputs.verified_hashes(), ELABORATION_HASH: digest}
+    report_ctx = replace(
+        report_ctx, inputs=replace(report_ctx.inputs, hashes=hashes, file_states={})
+    )
     if result is None or result.timed_out or elapsed >= report_ctx.timeout_s:
         report_ctx = replace(
             report_ctx,
@@ -194,9 +195,18 @@ def check_elaboration(
             yosys = _resolve_yosys_binary(request_doc, request_dir)
             with TemporaryDirectory(prefix="klt-equiv-check-") as directory:
                 require_literal_path(directory, "elaboration directory", EquivError)
-                _, actual = elaborate_pair(
-                    gold, gate, port_map, directory, timeout_s, yosys
+                inputs = ProofInputs.capture(gold, gate, scratch_dir=directory)
+                _, digest = elaborate_pair(
+                    inputs.gold,
+                    inputs.gate,
+                    port_map,
+                    directory,
+                    timeout_s,
+                    yosys,
+                    inputs.snapshot.runner(_run_yosys_subprocess),
                 )
+                inputs.verified_hashes()
+                actual = digest
         except (EquivError, OSError):
             pass
     return [hash_check(f"provenance.input.{ELABORATION_HASH}", recorded, actual)]
