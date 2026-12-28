@@ -945,6 +945,11 @@ I/O renaming for this engine too, applied before `equiv_make` runs.
     "simulation_cross_check": null
   },
   "diagnostics": [],
+  "coverage": {
+    "output_bits": {"count": 4, "ports": [{"name": "sum", "width": 4}]},
+    "equiv_cells": null,
+    "registers": null
+  },
   "artifacts": {
     "script_path": "/abs/.klt/equiv/equiv.ys",
     "netlist_path": "/abs/.klt/equiv/equiv_netlist.v",
@@ -958,6 +963,10 @@ I/O renaming for this engine too, applied before `equiv_make` runs.
     "input": {
       "content_hash": "sha256:<hex>",
       "role": "source",
+      "source_hashes": {
+        "gold": [{"path": "/abs/adder4.v", "sha256": "<hex>"}],
+        "gate": [{"path": "/abs/adder4_synth.v", "sha256": "<hex>"}]
+      },
       "aux_content_hash": "sha256:<hex>"
     }
   }
@@ -979,8 +988,9 @@ I/O renaming for this engine too, applied before `equiv_make` runs.
 | `resume` | object \| null | **Present only when `--resume` was given** (issue #2280) — the same present-only-when-requested convention `klt sim`'s `environment.resume` block uses; omitted entirely otherwise, so a run without the flag is byte-identical to pre-#2280 output. `{"resumed_stage": 0 \| 1, "record_path": string \| null}`: `resumed_stage` is `1` when a committed stage-1 record was adopted (stage 1 did not re-run) and `0` when the run started from scratch (including when a record existed but was discarded — in which case `diagnostics` carries the `resume_stage_record_discarded` warning naming why). `record_path` is the stage record's path for the sequential engine; `null` for the combinational engine (it commits no stage records). See "Resumable runs" below. |
 | `counterexample` | object \| null | Present when `status == "counterexample"`, and also (issue #1349) when a solver-reported counterexample was downgraded to `status: "inconclusive"` because `counterexample.confirmed_by_simulation` came back `false` — the object itself is unchanged either way, it is only the top-level `status` that reflects whether the divergence was actually demonstrated. `null` for every other `"inconclusive"` cause (timeout, unproven-by-induction) and for `"equivalent"`. See "Counterexample shape" below. |
 | `diagnostics` | array\<object\> | `{severity, code, message}` entries — a timeout's own explanation, a degraded (but non-fatal) counterexample-confirmation outcome (e.g. `iverilog` unavailable), or a replay-backend cross-check outcome (`sim_backend_disagreement`, severity `error`; `sim_backend_cross_check_unavailable`, `warning`; `sim_backend_output_difference`, `info`). an opaque-instance stop (`opaque_cell_unprovable`, severity `error`, issue #9652 — see "Opaque instances" below). Empty on a clean `"equivalent"`/`"counterexample"` run. |
+| `coverage` | object | **Issue #11252.** What the verdict compared — the compared top-level output bits, and for `"yosys-sequential"` the `$equiv` cells and registers of stage 1's final refinement pass. Always present, both engines; a value the run did not establish is `null`, never `0`. See "Coverage" below. Evidence, not bookkeeping: `--check --rerun` diffs it. |
 | `artifacts` | object | `{script_path, netlist_path, log_path, attempt_dir}` — the generated `.ys` script, the flattened combined `gold`/`gate` Verilog netlist, and the raw Yosys log, all absolute paths under `.klt/equiv/` next to the request file. `netlist_path`/`log_path` are `null` when the run timed out before they were written. Never deleted — kept as debuggable artifacts, the same convention `klt synthesize`'s `.klt/synthesize/` uses. The run owns that directory while it runs (see "Concurrent runs" below). A later run replaces the files at these paths; `attempt_dir` (issue #11349) is this run's own directory, which no later run rewrites. A cut also retains the validated, content-addressed RTLIL designs. |
-| `provenance` | object | The shared envelope block (`docs/json-contract.md`). `pdk`/`deck` are `null` for an explicit-only request — a liberty file named by path is a plain input file, not a "deck". **When the request's `pdk` selector supplies a side (issue #10194)** they are filled as `klt synthesize` fills them: `pdk` is the resolved install (`{name, source, version}` and whatever else `find_pdk` reports) and `deck` is the selected view — `name` `"<cell_library>__<corner>"` with the *resolved* corner, its `content_hash`, and `released: false` (a vendor Liberty is not a deck `klt` ships). A selector both sides override with their own `liberty` records neither. `input` is the content hash of every `sources` file across both sides (a combined, order-independent hash when more than one file is given), with `input.role: "source"` (issue #2027 — these are HDL sources, not a layout stream or a netlist). **Present only when a side declares a `liberty` (its own or the selector's), `liberty_fallback`, `blackbox_verilog` or `blackbox_liberty`, or the request gives `fsm_encoding` (#10176):** `input.aux_content_hash` (issue #9665) pins those files the same way — one file is its own content hash, several (gold's and gate's, every `blackbox_*` entry, and the map) a combined, order-independent one — because `content_hash` does not see them, and a verdict depends on them as much as on the sources: a liberty's `function` strings become real logic, a blackbox file decides which modules are opaque, and the encoding map decides which gate state is which RTL state. `content_hash` itself is unchanged by any of them. Additive; no `schema_version` bump. |
+| `provenance` | object | The shared envelope block (`docs/json-contract.md`). `pdk`/`deck` are `null` for an explicit-only request — a liberty file named by path is a plain input file, not a "deck". **When the request's `pdk` selector supplies a side (issue #10194)** they are filled as `klt synthesize` fills them: `pdk` is the resolved install (`{name, source, version}` and whatever else `find_pdk` reports) and `deck` is the selected view — `name` `"<cell_library>__<corner>"` with the *resolved* corner, its `content_hash`, and `released: false` (a vendor Liberty is not a deck `klt` ships). A selector both sides override with their own `liberty` records neither. `input` is the content hash of every `sources` file across both sides (a combined, order-independent hash when more than one file is given), with `input.role: "source"` (issue #2027 — these are HDL sources, not a layout stream or a netlist). **Present only when a side declares a `liberty` (its own or the selector's), `liberty_fallback`, `blackbox_verilog` or `blackbox_liberty`, or the request gives `fsm_encoding` (#10176):** `input.aux_content_hash` (issue #9665) pins those files the same way — one file is its own content hash, several (gold's and gate's, every `blackbox_*` entry, and the map) a combined, order-independent one — because `content_hash` does not see them, and a verdict depends on them as much as on the sources: a liberty's `function` strings become real logic, a blackbox file decides which modules are opaque, and the encoding map decides which gate state is which RTL state. `content_hash` itself is unchanged by any of them. Additive; no `schema_version` bump. **Always present (issue #11252):** `input.source_hashes`, the per-file breakdown of `content_hash` — `{"gold": [{path, sha256}, ...], "gate": [...]}`, one entry per `sources` file of each side in request order, `sha256` the bare hex digest — so a committed report can say *which side* changed without a caller re-hashing every input. `content_hash` keeps its frozen recipe and its value; both engines derive it from the same pre-proof digests as `source_hashes`; cheap-mode `--check` reads neither `source_hashes` nor `coverage`. Additive; no `schema_version` bump. |
 
 ### Counterexample shape
 
@@ -992,6 +1002,59 @@ I/O renaming for this engine too, applied before `equiv_make` runs.
 | `confirmed_by_simulation` | boolean \| null | `true` when `iverilog`/`vvp` independently reproduced the divergence (top-level `status` stays `"counterexample"`); `false` when the re-simulation ran but did **not** reproduce it — the top-level `status` is downgraded to `"inconclusive"` in this case (issue #1349: an unproven-`$equiv`/miter artifact is not a demonstrated functional difference), and `diagnostics` carries the `counterexample_not_reproduced` explanation; `null` when confirmation could not be attempted at all (e.g. `iverilog` not installed — see `diagnostics`), in which case `status` is left as the solver's own `"counterexample"` verdict since there is no simulation evidence either way. |
 | `simulation` | object \| null | `{engine, engine_version, four_state, gold_outputs, gate_outputs, diverging_outputs, iverilog_binary, vvp_binary}` from the independent **canonical** replay run (`iverilog`/`vvp` unless `sim_backend` says otherwise) — `gold_outputs`/`gate_outputs` here are raw `{name: bin_string}`, not the richer `{bin, width, value}` shape above. `four_state` declares whether that backend models `x`/`z` at all (`true` for Icarus, `false` for Verilator). `iverilog_binary`/`vvp_binary` (issue #2423) are the resolved absolute paths of the executables that produced this replay — see "Engine" above; both keys are absent (not `null`) when the canonical backend is `verilator`, which this issue adds no override for. `null` (the whole `simulation` object) when confirmation could not be attempted. |
 | `simulation_cross_check` | object \| null | **`sim_backend: "both"` only** (`null` otherwise, #2223). The second (Verilator) replay's own `{engine, engine_version, four_state, gold_outputs, gate_outputs, diverging_outputs, confirmed_by_simulation}`, plus `agreement` (`"agree"` / `"disagree"` / `"unavailable"`) and `output_mismatches` — one `{side, name, canonical, cross_check, explained_by}` entry per differing signal (`explained_by: "two_state_backend"` for a difference the declared 2-state/4-state gap accounts for, `null` for a real disagreement). On `"unavailable"` (no `verilator` installed) every result field is `null`; the canonical evidence above is unaffected. See "Backend agreement policy" above. |
+
+### Coverage (issue #11252)
+
+An `equivalent` report states what it compared. Before #11252 a report
+proved by stage 1 alone said nothing about the compared set —
+`transition_check` was `null` and the only record of the `$equiv`
+obligations was the stage-1 Yosys log under `.klt/equiv/`, which is scratch
+— and `provenance.input.content_hash` was one digest over every gold and
+gate source, so a committed report could not say which side changed. The
+envelope now carries both, additively (no `schema_version` bump); both
+fields are present in every report of either engine:
+
+```json
+"coverage": {
+  "output_bits": {"count": 3, "ports": [{"name": "q", "width": 2}, {"name": "y", "width": 1}]},
+  "equiv_cells": {"total": 3, "proven": 3, "unproven": 0},
+  "registers": {"gold": 1, "gate": 1, "compared": 1, "names": ["q"]}
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `output_bits` | object \| null | The pair's top-level output bits: `count`, and one `{name, width}` per port that is an `output`/`inout` of **both** flattened modules (after `port_map`), sorted by name. A name `equiv_make` pairs that is only an internal wire on one side is not listed. A port that is an output of both at different widths makes the whole value `null`. Read off the netlist both engines write *before* they compare (`artifacts.netlist_path`); when a killed stage 1 left no complete `gold` module there and the register-transition check proved, read off that check's comparison circuit instead. `null` otherwise when the netlist is missing, either module is incomplete, or its port declarations cannot be read — nothing was compared as far as the report can say. |
+| `equiv_cells` | object \| null | `"yosys-sequential"` only. The `$equiv` cells of stage 1's **final refinement pass**, as `equiv_status` counted them: `total`, and of those how many are `proven` and `unproven` — the cut-point set after every blacklisted wire was dropped, not the wider first pass. `null` when stage 1 did not complete (a process timeout, a Yosys error — whatever its partial log holds), for the combinational engine (it creates no `$equiv` cells), and when the log carries no recognizable tally: a stage that was killed establishes no count, which is `null`, never `0`. |
+| `registers` | object \| null | `"yosys-sequential"` only, counted by register **name** (a multi-bit register is one entry; `transition_check.registers` counts one-bit cells instead). `gold` / `gate`: the flip-flops `clk2fflogic` replaced on each side — the `$dff`, `$adff`, `$sdff` and `$dffsr` families; a latch is not a register and is not counted. With an `fsm_encoding` map, a recoded state register is paired through its decoder and listed under its RTL name. `compared`: how many of the gold ones have **every** flip-flop bit under an `$equiv` cell of that final pass — through the register's own name or through any paired wire that carries it (`assign y = r;` compares `r` even when the gate calls its register `s`). A register only partly reached that way (`assign y = r[1];` over a wider `r` the gate names differently), a bit `equiv_make` skipped as undriven on one side, or a register the refinement blacklisted with no other paired wire carrying it, is **not** compared. `names`: those names, sorted. `null` under the same rule as `equiv_cells`, and when a replacement line's Q is not a public wire of one side or the covered bits of a register cannot be placed. |
+
+How to read it against `status`:
+
+- **Stage 1 alone reached `"equivalent"`** (`transition_check` is `null`):
+  `equiv_cells.unproven` is `0`, and every output bit and every compared
+  register's Q was proven by `equiv_simple`/`equiv_induct`.
+- **The register-transition check proved** (`transition_check.status:
+  "proven"`): the pair is equivalent on *that* evidence, whose coverage is
+  `transition_check.compared` and `.mapping`. The `coverage` values still
+  describe what stage 1 compared and left open — after a stage-1 timeout
+  they are `null` — and `registers.names` is shorter than
+  `transition_check.mapping` exactly when stage 1's refinement dropped a
+  register as a cut point before the check mapped it. The two records never
+  disagree on the interface: `output_bits.count` equals
+  `transition_check.compared.output_bits`.
+- **The combinational engine**: `output_bits` is the whole obligation set
+  (the miter asserts every output bit equal); `equiv_cells` and
+  `registers` are `null`, not `0` — this engine compares neither.
+- **An opaque cut**: `output_bits` includes the macro input signals exposed
+  as outputs of both prepared proof designs, alongside their design outputs.
+
+The companion to the block is `provenance.input.source_hashes` (one
+`{path, sha256}` per `sources` file of each side), so an edited gate netlist
+moves exactly `source_hashes.gate[<i>].sha256` and `content_hash`, nothing
+else. Neither field takes part in cheap-mode `--check`; both are diffed by
+`--check --rerun` — see "`--check` / `--rerun`" below. A resumed run reads
+its `coverage` off the adopted stage-1 log, so it matches an uninterrupted
+run's (see "Resumable runs").
 
 ### Response additions for `"yosys-sequential"`
 
@@ -1056,6 +1119,17 @@ are now recognised, never blacklisted, and reported by their plain
 (unescaped) name everywhere in the JSON report — in
 `counterexample.diverging_outputs` and in each cycle's `inputs` /
 `gold_outputs` / `gate_outputs` keys.
+
+The confirmation testbench of **either** engine spells such a port — and a
+port whose plain name is a Verilog reserved word, such as `\reg` — back as
+an escaped identifier, so the replay compiles (issue #11562; before it, the
+combinational engine's testbench did not compile for either kind of port
+and reported `simulation_unavailable` with `confirmed_by_simulation:
+null`). The report keeps the plain name, and a design whose ports are all
+plain identifiers gets a byte-for-byte unchanged testbench. The `iverilog`
+backend compiles with `-gno-xtypes`, so that Icarus's own extension keywords
+(`bool`, `wreal`), which Yosys writes unescaped into the netlist, stay
+ordinary port names.
 
 It also includes `signed` ports, which Yosys declares as
 `output signed [7:0] o;`. Before issue #10963 the port-list parser did not
@@ -1233,7 +1307,9 @@ host, retrieving the envelope, and the checkpoint-push convention — is in
     Stage 1 also fingerprints its proof recipe version. On upgrade,
     `--resume` discards a checkpoint whose fingerprint omitted that
     version or used a different one, even with identical inputs. The next
-    run can reuse the checkpoint written by the current recipe.
+    run can reuse the checkpoint written by the current recipe. Version 2
+    checks the declared input files before committing stage 1. A record from
+    an earlier version could have fingerprinted different bytes than Yosys read.
     With a map (issue #10176), the **elaborated RTLIL digest** replaces the
     per-side fields, and the **map bytes** are included. A resume
     elaborates the current request before consulting the record, so a change
@@ -1348,7 +1424,10 @@ byte-identical to an uninterrupted run's except in:
 Nothing else may drift. `tests/test_equiv_resume.py::
 test_killed_run_resumes_from_committed_stage_artifacts` (with its
 `all_proven` and refinement-reconstruction variants) pins this against an
-uninterrupted control run.
+uninterrupted control run. That includes `coverage` (issue #11252): a
+resumed run reads its `$equiv` counts and paired registers off the adopted
+stage-1 log and blacklist rather than a Yosys run that did not happen, so
+they are the uninterrupted run's values.
 
 **The combinational engine** is a single Yosys subprocess — there is no
 earlier stage artifact to re-enter from, so `--resume` is accepted,
@@ -1425,6 +1504,11 @@ reproduce *from this request*".
     unverified — and regenerate the report to pin them. A request that
     declares none of them gets no such entry, and its payload is
     unchanged.
+  - **Cheap mode reads neither `coverage` nor
+    `provenance.input.source_hashes`** (issue #11252): a report committed
+    before that change is accepted exactly as before, and one committed
+    since is verified by `content_hash` alone — which `source_hashes` is a
+    breakdown of, so there is nothing further to compare.
   - **The opaque cut is compared as a value too** (issue #10869): after the
     aux entry come `gold.opaque_cut` and `gate.opaque_cut`, the report's echo
     of the selected instance against the request's `opaque_cut`. They appear
@@ -1469,7 +1553,20 @@ reproduce *from this request*".
   in `drift[]` once — the fresh report grew it. Regenerate the report to
   clear it. Likewise (issue #10194) a report written before the `pdk`
   selector existed, for a request that carries one, names
-  `provenance.pdk` and `provenance.deck` in `drift[]` once.
+  `provenance.pdk` and `provenance.deck` in `drift[]` once. The
+  `coverage` block and `provenance.input.source_hashes` (issue #11252) are
+  handled the other way round, as `klt lvs --check --rerun` handles a
+  request-echo field it grew: a committed report that lacks one never
+  carried it, so it cannot have drifted, and each of the two the committed
+  report lacks is left out of the diff (the key is absent; an explicit
+  `null` is a value the report states, and is diffed). A report committed before #11252
+  therefore re-runs as `match` for an unchanged request instead of reading
+  the richer fresh report as a changed verdict — `drift[]` is `[]`, and the
+  fresh report, embedded as `fresh`, carries both. Once a committed report
+  carries them they are evidence like any other: a changed source names
+  `provenance.input.source_hashes.<side>.<i>.sha256` beside
+  `provenance.input.content_hash`, and a changed `$equiv` tally names its
+  `coverage` field.
 - **Exit codes in verification mode** reuse the run mode's numeric
   vocabulary, the same deliberate reuse `klt drc --check` and
   `klt synthesize --check` make (issue #2224): `0` = `status: "match"`,
@@ -1860,6 +1957,25 @@ surviving engine still has only its own output paths.
   `error.code: "outdir_locked"` and structured owner details. A host that cannot provide locking returns
   `outdir_lock_unavailable`. The advisory lock covers cooperating writers
   on one host that share a lock registry.
+- **Input edits.** Both engines copy every declared input file into a private
+  directory under the run's attempt directory, then hash those copies. Yosys
+  reads the copies, so a digest in the report names the bytes that were
+  proved even if a directory is swapped during a read. Reports use the
+  original paths. Ordinary proofs check the originals' file identity,
+  modification time and change time before publishing the verdict or
+  committing stage 1 for reuse. A changed or removed input ends the command
+  with exit code 1. For an FSM map or opaque cut, the check takes place after
+  preparing the private RTLIL that later stages read.
+- **Relative reads and file names.** The private directory mirrors the
+  inputs' own paths. Each ancestor directory links its other entries to the
+  originals, so a source-relative `` `include `` or `$readmemh` path can
+  reach files any number of parent directories above the source. Directory
+  symlinks preserve the meaning of a following `..`. Opaque-cut reports pin
+  the dependencies Yosys opened in `provenance.input.opaque_cut_inputs`.
+  Every declared file name is passed to Yosys literally, so `lane[0].v`
+  selects that exact file. A path
+  holding a double quote, a line break or bytes that are not UTF-8 is
+  refused with exit code 1.
 - **Verification.** Input-only `--check` can run during a proof.
   `--check --rerun` launches a proof and acquires the writer lock.
   `--resume` validates the checkpoint under the same lock.

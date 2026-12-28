@@ -23,7 +23,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from .equiv_transition_miter import StateBit
+from .equiv_transition_miter import Comparison, StateBit
+from .equiv_yosys import _classify_sat_result, _parse_signal_table
 
 
 @dataclass(frozen=True)
@@ -161,4 +162,31 @@ def _fallback(
         _block(status, details or {}, reason, violations),
         _diagnostic(severity, code, message),
         paths,
+    )
+
+
+def classify(
+    stdout: str, comparisons: list[Comparison]
+) -> tuple[str, list[str] | None, str | None]:
+    """Map the solver's verdict on ``comparisons`` to ``(status,
+    violations, reason)``: ``equivalent``, ``not_proven`` -- a found model,
+    naming the differing bits, never a mismatch -- or ``inconclusive``."""
+
+    status, diagnostics = _classify_sat_result(stdout)
+    if status == "equivalent":
+        return status, None, None
+    if status == "counterexample":
+        signals = _parse_signal_table(stdout)
+        failed = [c.label for c in comparisons if signals.get(c.wire) == "0"]
+        return (
+            "not_proven",
+            failed,
+            "found a state and input where compared bits differ: "
+            + (", ".join(failed) or "the solver did not report which"),
+        )
+    return (
+        "inconclusive",
+        None,
+        "; ".join(d["message"] for d in diagnostics)
+        or "the solver reported no verdict",
     )

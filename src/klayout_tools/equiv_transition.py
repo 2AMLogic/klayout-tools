@@ -73,7 +73,7 @@ from .equiv_elaboration import paired_design_lines
 from .equiv_transition_budget import Budget
 from .equiv_transition_duplicate import prove_duplicates
 from .equiv_transition_map import duplicate_groups, plan
-from .equiv_transition_miter import MODULE, Plan, Sharing, build_miter, classify
+from .equiv_transition_miter import MODULE, Plan, Sharing, build_miter
 from .equiv_transition_outcome import (
     TransitionOutcome,
     _block,
@@ -81,6 +81,7 @@ from .equiv_transition_outcome import (
     _diagnostic,
     _fallback,
     _outcome,
+    classify,
 )
 from .equiv_transition_startup import (
     require_defined,

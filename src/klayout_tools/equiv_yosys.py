@@ -23,7 +23,13 @@ from typing import Any
 
 from ._engine_proc import run_in_group
 from ._paths import resolve_tool_binary
-from ._verilog_params import chparam_lines, equiv_source_lines, equiv_stub_lines
+from ._verilog_params import (
+    chparam_lines,
+    engine_liberty_target,
+    equiv_source_lines,
+    equiv_stub_lines,
+    yosys_filename,
+)
 from .equiv_errors import EquivError
 from .equiv_flatten import flatten_command
 
@@ -183,27 +189,7 @@ def _engine_liberty_path(path: str) -> str:
     read, because Yosys does not follow a liberty ``include_file(...)`` --
     which is exactly why Verilog inputs are not resolved too.
     """
-    resolved = os.path.realpath(path)
-    if resolved == path:
-        return path
-
-    # POSIX can return undecodable filename bytes as surrogate characters.
-    # Keep the link name when the UTF-8 script cannot represent its target.
-    try:
-        resolved.encode("utf-8")
-    except UnicodeEncodeError:
-        return path
-
-    # Preserve the supplied link if its target cannot be quoted safely.
-    # Yosys expands filename patterns and backslash escapes even in quotes,
-    # so resolving such a target could select a different library.
-    # Native Yosys can still follow the link, and sandbox failures get a hint.
-    if re.search(r'["\r\n*?\[\]\\]', resolved):
-        return path
-    # A link target may introduce Yosys token delimiters.
-    if re.search(r"[\s;#]", resolved):
-        return f'"{resolved}"'
-    return resolved
+    return yosys_filename(engine_liberty_target(path))
 
 
 def _side_read_lines(side: dict[str, Any]) -> list[str]:

@@ -95,9 +95,10 @@ def _refuse(field: str, engine: str) -> LvsError:
     pointing at the one ``hints`` shape the runset engine does take."""
     return LvsError(
         klayout_only(field, engine)
-        + "; only hints.short_nets.nets is accepted here, as a text-level join "
-        "of the reference before the runset reads it (see docs/cli/lvs.md, "
-        '"klayout-runset")'
+        + "; only hints.short_nets.nets and hints.layout_short_nets.nets are "
+        "accepted here, as a text-level join of the reference before the runset "
+        "reads it and as a tap-device tie of the extracted layout (see "
+        'docs/cli/lvs.md, "klayout-runset")'
     )
 
 
@@ -105,20 +106,27 @@ def parse_runset_short_nets(hints: Any, engine: str) -> list[list[str]]:
     """The ``hints.short_nets.nets`` groups a ``klayout-runset`` request may
     carry, or ``[]`` without a hint (issue #9731).
 
-    ``hints`` may hold only ``short_nets``, holding only ``nets``: the other
-    entries need the ``klayout`` engine's netlist objects, which the runset
-    path never builds, and stay refused with the engine's existing message.
-    ``nets`` is a list of groups, each two or more distinct non-empty net
-    names (SPICE names are case-insensitive), and no net may sit in two
-    groups -- a second group naming it would make the join depend on group
-    order. Every other shape is a request error naming the field or group.
+    ``hints`` may hold only ``short_nets`` and ``layout_short_nets`` (the
+    latter the layout-side tie of issue #11557, parsed by
+    :func:`klayout_tools.lvs_runset_layout_ties.parse_layout_ties`): the
+    other entries need the ``klayout`` engine's netlist objects, which the
+    runset path never builds, and stay refused with the engine's existing
+    message. ``short_nets.nets`` is a list of groups, each two or more
+    distinct non-empty net names (SPICE names are case-insensitive), and no
+    net may sit in two groups -- a second group naming it would make the
+    join depend on group order. Every other shape is a request error naming
+    the field or group.
     """
     if hints is None:
         return []
     if not isinstance(hints, dict):
         raise _refuse("hints", engine)
-    for key in sorted(str(key) for key in hints if key != "short_nets"):
+    for key in sorted(
+        str(key) for key in hints if key not in ("short_nets", "layout_short_nets")
+    ):
         raise _refuse(f"hints.{key}", engine)
+    if "short_nets" not in hints and "layout_short_nets" in hints:
+        return []
     spec = hints.get("short_nets")
     if not isinstance(spec, dict):
         raise LvsError(_nets_only(engine))
@@ -137,9 +145,14 @@ def refuse_unsupported_fields(request: Mapping[str, Any], engine: str) -> None:
     ``parameter_tolerance`` and every other ``hints`` entry need the netlist
     objects the runset path never builds. The net groups are joined in the
     reference text instead, so they pass here and are checked against that
-    text when the reference is staged.
+    text when the reference is staged; ``hints.layout_short_nets`` (issue
+    #11557) is checked for shape here and against the extracted layout
+    netlist after the runset ran.
     """
+    from .lvs_runset_layout_ties import parse_layout_ties
+
     parse_runset_short_nets(request.get("hints"), engine)
+    parse_layout_ties(request.get("hints"), engine)
     if request.get("parameter_tolerance") is not None:
         raise LvsError(klayout_only("parameter_tolerance", engine))
 

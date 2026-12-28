@@ -33,7 +33,7 @@ from klayout_tools.equiv_transition import (
     TransitionOutcome,
     run_transition_check,
 )
-from klayout_tools.equiv_transition_miter import classify
+from klayout_tools.equiv_transition_outcome import classify
 
 #: The fake Yosys claims each run's elapsed time; with the clock the check
 #: measures its post-processing on frozen (#10996), that is all an exact

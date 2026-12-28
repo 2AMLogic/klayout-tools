@@ -23,12 +23,11 @@ every connection.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, NamedTuple
-
-from .equiv_yosys import _classify_sat_result, _parse_signal_table
 
 #: The comparison module's name.
 MODULE = "equiv_transition"
@@ -469,28 +468,17 @@ def build_duplicate_proof(
     return {DUPLICATE_MODULE: circuit}, owners
 
 
-def classify(
-    stdout: str, comparisons: list[Comparison]
-) -> tuple[str, list[str] | None, str | None]:
-    """Map the solver's verdict on ``comparisons`` to ``(status,
-    violations, reason)``: ``equivalent``, ``not_proven`` -- a found model,
-    naming the differing bits, never a mismatch -- or ``inconclusive``."""
-
-    status, diagnostics = _classify_sat_result(stdout)
-    if status == "equivalent":
-        return status, None, None
-    if status == "counterexample":
-        signals = _parse_signal_table(stdout)
-        failed = [c.label for c in comparisons if signals.get(c.wire) == "0"]
-        return (
-            "not_proven",
-            failed,
-            "found a state and input where compared bits differ: "
-            + (", ".join(failed) or "the solver did not report which"),
-        )
-    return (
-        "inconclusive",
-        None,
-        "; ".join(d["message"] for d in diagnostics)
-        or "the solver reported no verdict",
-    )
+def compared_output_ports(miter_path: str | None) -> dict[str, int] | None:
+    """``{port: width}`` of the primary outputs the comparison circuit written
+    at ``miter_path`` asserts equal, or ``None`` when it cannot be read."""
+    try:
+        with open(miter_path or "", encoding="utf-8") as handle:
+            netnames = json.load(handle)["modules"][MODULE]["netnames"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    output = re.compile(rf"^{re.escape(_CMP_PREFIX)}out\.(.+)\[\d+\]$")
+    widths: dict[str, int] = {}
+    for match in filter(None, map(output.match, netnames)):
+        name = match.group(1).removeprefix("\\")
+        widths[name] = widths.get(name, 0) + 1
+    return widths

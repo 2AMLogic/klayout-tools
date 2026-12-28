@@ -24,6 +24,7 @@ import pytest
 
 from klayout_tools.equiv import run_equiv
 from klayout_tools.equiv_transition import run_transition_check
+from klayout_tools.equiv_transition_miter import compared_output_ports
 from test_equiv_transition import _side
 
 requires_yosys = pytest.mark.skipif(
@@ -452,6 +453,12 @@ def test_report_proves_the_rtl_against_a_netlist_with_one_flip_flop(
     assert report["counterexample"] is None
     check = report["transition_check"]
     assert check["status"] == "proven"
+    miter_path = report["artifacts"]["transition_miter_path"]
+    assert compared_output_ports(miter_path) == {"p": 1, "q": 1, "y": 1}
+    assert report["coverage"]["output_bits"] == {
+        "count": 3,
+        "ports": [{"name": name, "width": 1} for name in ("p", "q", "y")],
+    }
     netlist_count = 3 if synthesized else 4
     assert check["registers"] == {
         rtl_side: 4,
