@@ -17,7 +17,10 @@ pool no longer has to be inferred from unit durations:
   with the rest of the job's output, so a job killed before ``klt sim``
   publishes its report still says how wide its pool was, and
   :func:`read_pool_record` gives a collected-but-unreported job that block
-  back (:func:`sim_decks_collect.recover_failed`).
+  back (:func:`sim_decks_collect.recover_failed`). The same record carries
+  the launch configuration -- ``threads_per_worker`` and ``ngspice_init``
+  (:mod:`sim_decks_launch`, issue #11552) -- under :data:`LAUNCH_RECORD_KEY`,
+  and :func:`read_launch_record` gives that back the same way.
 - **Assumed.** The client cannot see the job instance's pool. Before any
   upload, :func:`deck_pool_width_warning` estimates the list's wall time on
   an assumed width and warns when the per-deck ``timeout_s`` budgets can
@@ -44,6 +47,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import _warn
 from ._jsonnum import is_finite_number, is_int
+from .sim_batch_contract_worker import bounded_ngspice_init, bounded_threads_per_worker
 
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig
@@ -52,6 +56,12 @@ if TYPE_CHECKING:
 #: first unit starts, so a job killed before ``klt sim`` publishes its report
 #: still says how wide its pool was (issue #10710).
 POOL_RECORD_FILENAME = "pool.json"
+
+#: The record's key for the launch configuration (issue #11552): the
+#: ``threads_per_worker`` / ``ngspice_init`` a report carries under
+#: ``environment``, in the same shapes, so a killed job also says how it
+#: pinned its units.
+LAUNCH_RECORD_KEY = "launch"
 
 #: The directory the record goes to, set by the batch deck job command
 #: (:func:`sim_decks_batch._deck_batch_command`) to the job's own output root.
@@ -86,13 +96,20 @@ def _unit_ids(units: Sequence[dict[str, Any]]) -> list[str]:
 
 
 def write_pool_record(
-    record_dir: str, *, units: Sequence[dict[str, Any]], fields: dict[str, Any]
+    record_dir: str,
+    *,
+    units: Sequence[dict[str, Any]],
+    fields: dict[str, Any],
+    launch: dict[str, Any] | None = None,
 ) -> bool:
     """Write ``<record_dir>/pool.json`` atomically (temp file + ``os.replace``,
     the discipline ``unit.json`` uses), so an interrupted run leaves either
     no record or a whole one. ``fields`` is the pool block the run's report
-    carries under ``environment``; ``units`` (worker form) name the units the
-    pool runs, in request order, so a record is never read as another run's.
+    carries under ``environment``; ``launch`` (issue #11552) the
+    ``threads_per_worker`` / ``ngspice_init`` it carries there
+    (:attr:`sim_decks_launch.Launch.environment`), omitted when the run has
+    none; ``units`` (worker form) name the units the pool runs, in request
+    order, so a record is never read as another run's.
     Returns whether a record is on disk. Never raises: a write failure costs
     only the width a lost report could have recovered."""
     record: dict[str, Any] = {
@@ -100,6 +117,8 @@ def write_pool_record(
         "unit_ids": _unit_ids(units),
         **fields,
     }
+    if launch is not None:
+        record[LAUNCH_RECORD_KEY] = launch
     final = os.path.join(record_dir, POOL_RECORD_FILENAME)
     temp = f"{final}.tmp-{os.getpid()}-{uuid.uuid4().hex[:8]}"
     try:
@@ -122,16 +141,20 @@ def record_pool(
     *,
     units: Sequence[dict[str, Any]],
     fields: dict[str, Any],
+    launch: dict[str, Any] | None = None,
 ) -> None:
     """Write the record of the pool about to run ``units`` into the directory
     :data:`POOL_RECORD_DIR_ENV` names, for a ``local-parallel`` run inside a
-    batch job, whose report a kill can take away. A run without the variable
-    writes none: its report reaches its caller directly, so there is no width
-    to recover; nor does a serial ``local`` run or one with nothing to run."""
+    batch job -- the worker every off-host job re-invokes -- whose report a
+    kill can take away, so the width survives a lost report (issue #10710)
+    and so does the ``launch`` configuration riding the record (issue
+    #11552). A run without the variable writes none: its report reaches its
+    caller directly, so there is nothing to recover; nor does a serial
+    ``local`` run or one with nothing to run."""
     record_dir = os.environ.get(POOL_RECORD_DIR_ENV)
     if backend != "local-parallel" or not units or not record_dir:
         return
-    write_pool_record(record_dir, units=units, fields=fields)
+    write_pool_record(record_dir, units=units, fields=fields, launch=launch)
 
 
 def _valid_pool(record: dict[str, Any]) -> bool:
@@ -156,16 +179,14 @@ def _valid_pool(record: dict[str, Any]) -> bool:
     )
 
 
-def read_pool_record(
+def _this_runs_record(
     job_output_root: str, units: Sequence[dict[str, Any]]
 ) -> dict[str, Any] | None:
-    """The pool block in ``<job_output_root>/pool.json`` when the record is
-    this run's -- it parses, is this record version, names exactly the ids
-    of ``units`` (worker form) in order, and :func:`_valid_pool` accepts its
-    block -- as the fields to spread under a report's ``environment``.
-    ``None`` otherwise: no record (a runner image predating it, an
-    uncollected job), another run's, or a malformed one. The width is then
-    unknown, never guessed from the request."""
+    """The record in ``<job_output_root>/pool.json`` when it is this run's --
+    it parses, is this record version and names exactly the ids of ``units``
+    (worker form) in order -- so that neither block it carries can be read as
+    another run's. ``None`` otherwise: no record (a runner image predating
+    it, an uncollected job), another run's, or a malformed one."""
     try:
         with open(
             os.path.join(job_output_root, POOL_RECORD_FILENAME), encoding="utf-8"
@@ -180,10 +201,46 @@ def read_pool_record(
         not is_int(version)
         or version != POOL_RECORD_VERSION
         or record.get("unit_ids") != _unit_ids(units)
-        or not _valid_pool(record)
     ):
         return None
+    return record
+
+
+def read_pool_record(
+    job_output_root: str, units: Sequence[dict[str, Any]]
+) -> dict[str, Any] | None:
+    """The pool block in ``<job_output_root>/pool.json`` when the record is
+    this run's (:func:`_this_runs_record`) and :func:`_valid_pool` accepts its
+    block, as the fields to spread under a report's ``environment``.
+    ``None`` otherwise: no record, another run's, or a malformed one. The
+    width is then unknown, never guessed from the request."""
+    record = _this_runs_record(job_output_root, units)
+    if record is None or not _valid_pool(record):
+        return None
     return {key: record[key] for key in _POOL_KEYS if key in record}
+
+
+def read_launch_record(
+    job_output_root: str, units: Sequence[dict[str, Any]]
+) -> dict[str, Any]:
+    """The launch configuration in ``<job_output_root>/pool.json`` (issue
+    #11552) as a report's ``remote.worker_environment`` carries it:
+    ``{"threads_per_worker": <int | None>, "ngspice_init": <block | None>}``,
+    the value a published report from the same run would carry -- an explicit
+    pin and the automatic multi-unit pin alike. Read only from a record that
+    is this run's (:func:`_this_runs_record`), each value through the bounded
+    reader a collected report's goes by, so a malformed one is ``None``,
+    never passed on. Both are ``None`` without a usable record or without a
+    launch block in it -- a runner image predating it, outputs not collected:
+    the pin is then unknown, never taken from the request."""
+    record = _this_runs_record(job_output_root, units)
+    launch = record.get(LAUNCH_RECORD_KEY) if record is not None else None
+    if not isinstance(launch, dict):
+        launch = {}
+    return {
+        "threads_per_worker": bounded_threads_per_worker(launch),
+        "ngspice_init": bounded_ngspice_init(launch),
+    }
 
 
 def common_pool_width(shards: Sequence[dict[str, Any]]) -> int | None:

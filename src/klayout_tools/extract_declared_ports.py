@@ -48,6 +48,7 @@ from .extract_resistance_graph import (
     build_resistance_graph,
     terminal_resistance_matrix,
 )
+from .extract_resistance_split import split_report
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -354,35 +355,48 @@ def declared_port_report(
     # port that reaches metal shares one, there is nothing else to solve.
     if graph.status == "ok" and len(attached) == 1 and len(electrode_of) > 1:
         status, matrix_notes = "ok", []
-    solved: dict[tuple[str, str], float | None] = {
-        (e, e): 0.0 for e in electrode_of.values()
-    }
-    if matrix.status == "ok":
-        solved.update(
-            {
-                (a, b): matrix.pair_resistance_ohm[i][j]
-                for i, a in enumerate(matrix.terminals)
-                for j, b in enumerate(matrix.terminals)
-            }
-        )
     names = [port.name for port in ports] if graph.status == "ok" else []
     reported = [*missed, *graph.diagnostics]
     if graph.status == "ok":  # otherwise the matrix repeats the graph's own
         reported.extend(matrix_notes)
+    # Expand every measurement by the same physical electrode identity. A
+    # missed declaration has only its own zero diagonal; two attached names
+    # sharing one electrode are also zero apart even without a matrix solve.
+    positions = {name: i for i, name in enumerate(matrix.terminals)}
+    electrodes = [electrode_of.get(name) for name in names]
+
+    def expanded(rows: Sequence[Sequence[float | None]]) -> list[list[float | None]]:
+        if status != "ok":
+            return []
+        return [
+            [
+                0.0
+                if i == j or (a is not None and a == b)
+                else rows[positions[a]][positions[b]]
+                if a is not None and b is not None
+                else None
+                for j, b in enumerate(electrodes)
+            ]
+            for i, a in enumerate(electrodes)
+        ]
+
+    roles_of = {
+        port.name: sorted({role for role, _box in port.patches}) for port in attached
+    }
+
     return {
         "status": status,
         "terminals": names,
-        "pair_resistance_ohm": [
-            [
-                0.0
-                if a == b
-                else solved.get((electrode_of.get(a, ""), electrode_of.get(b, "")))
-                for b in names
-            ]
-            for a in names
-        ]
-        if status == "ok"
-        else [],
+        "pair_resistance_ohm": expanded(matrix.pair_resistance_ohm),
+        **{key: expanded(rows) for key, rows in split_report(matrix).items()},
+        "terminal_details": [
+            {
+                "name": name,
+                "site": "declared_port",
+                "roles": roles_of.get(electrode_of.get(name, ""), []),
+            }
+            for name in names
+        ],
         "legacy_resistance_ohm": legacy_resistance_ohm,
         "nodes": len(graph.nodes),
         "edges": len(graph.edges),
@@ -396,6 +410,7 @@ def declared_port_report(
         # A port-to-port value is a measurement between two chosen places. It
         # is not the net's lumped resistance, so it is never selected as one.
         "selected_resistance_ohm": legacy_resistance_ohm,
+        "selected_resistance_split_ohm": None,
         "resistance_source": "legacy",
         "resistance_source_reason": "declared_ports",
         "declared_ports": declared,
@@ -418,6 +433,7 @@ class DeclaredPortCollector(ResistanceGraphCollector):
         extraction_deck: ExtractionDeck,
         caps: Mapping[str, int] | None = None,
         ports: Sequence[ResistancePort] = (),
+        resistor_bodies: Mapping[str, kdb.Region] | None = None,
         drawn: Mapping[str, kdb.Region] | None = None,
         pin_labels: PinLabelScope | None = None,
     ) -> None:
@@ -429,6 +445,7 @@ class DeclaredPortCollector(ResistanceGraphCollector):
             r_cut_ohm,
             deck,
             extraction_deck=extraction_deck,
+            resistor_bodies=resistor_bodies,
             caps=caps,
             pin_labels=pin_labels,
         )
@@ -471,12 +488,10 @@ class DeclaredPortCollector(ResistanceGraphCollector):
         )
         roles = diffusion + self._roles[net]
         resolver = cut_resistance_resolver(self._r_cut_ohm, self._deck)
-        landings, _ports, _cuts = _graph_landings_and_ports(
-            roles, contacts, vias, dbu, resolver, {}
-        )
+        joins = _graph_landings_and_ports(roles, contacts, vias, dbu, resolver)
         entry["resistance_graph"] = declared_port_report(
             roles,
-            landings,
+            joins.landings,
             ports,
             self._cell_box,
             dbu,

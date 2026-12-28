@@ -16,7 +16,6 @@ from collections.abc import Sequence
 from typing import Any, TypeVar
 
 from . import env_provenance
-from ._broken_pipe import print_diagnostic
 from .sim_errors import SimError
 
 # ``ExtractError``/``NetlistError`` share a ``code``/``job_id``/``details``
@@ -201,57 +200,6 @@ def resumable(
     }
 
 
-def with_unrun_signal(
-    environment: dict[str, Any] | None, unrun: int, state_path: str | None
-) -> tuple[dict[str, Any] | None, bool]:
-    """``environment`` plus the additive "incomplete, resumable" signal for
-    corners that never ran (``lost_shard``, ``batch_job_interrupted``, ...;
-    issue #5364): ``unrun_units`` (count), ``resumable: true`` and -- unless
-    :func:`resumable` already set it -- ``shard_map`` (``state_path``, the
-    retained shard map or checkpoint, repo-relative when it lies inside a
-    git repo; issue #5542). Returns ``(environment, hint_needed)``;
-    ``hint_needed`` is False when the unlaunched-shard hint already covers
-    the rerun. Unchanged for ``unrun == 0`` or no retained state."""
-    if not unrun or not state_path or environment is None:
-        return environment, False
-    out = {**environment, "unrun_units": unrun, "resumable": True}
-    out.setdefault("shard_map", repo_relative_str(state_path))
-    return out, "unlaunched_shards" not in environment
-
-
-def apply_unrun_signal(
-    environment: dict[str, Any] | None,
-    unrun: int,
-    artifacts_dir: str,
-    checkpoint_path: str | None,
-) -> dict[str, Any] | None:
-    """Issue #5364 wiring for ``run_sim``: when ``unrun`` corners never ran
-    (only a ``batch`` run synthesizes them), pick the retained resume state
-    (the shard map in ``artifacts_dir``, else ``checkpoint_path``; ``None``
-    when no checkpoint was retained), add the :func:`with_unrun_signal`
-    fields and print the ``--resume`` hint to stderr once. Returns
-    ``environment`` unchanged when nothing applies."""
-    if not unrun:
-        return environment
-    from .sim_batch import BATCH_SHARDS_FILENAME  # circular at import time
-
-    manifest = os.path.join(artifacts_dir, BATCH_SHARDS_FILENAME)
-    state = manifest if os.path.exists(manifest) else checkpoint_path
-    environment, hint = with_unrun_signal(environment, unrun, state)
-    if hint:
-        collect = (
-            f" Collect finished jobs with --attach {manifest} --collect-partial."
-            if state == manifest
-            else ""
-        )
-        print_diagnostic(
-            f"klt sim: {unrun} unit(s) never ran (lost or interrupted batch "
-            f"shard). For verifiable inputs, rerun with --resume and the same "
-            f"outdir to finish them (state: {state}).{collect}"
-        )
-    return environment
-
-
 def resolve_backend_value(
     flag: str | None,
     env_name: str,
@@ -388,8 +336,8 @@ def build_job_command(
     runner-capability gate).
 
     ``extra_setup`` lines join the prologue just before ``cd "$w"`` (the
-    place-and-route unit-request install). ``tree_root_subdir`` records the
-    runner's scratch root in :data:`BATCH_TREE_ROOT_FILENAME` for
+    place-and-route unit-request install, and its signal trap). ``tree_root_subdir``
+    records the runner's scratch root in :data:`BATCH_TREE_ROOT_FILENAME` for
     :func:`read_runner_roots` -- ``""`` for the tree root itself, a
     tree-relative path for a stage directory under it, ``None`` to record
     none. The filename comes from this module's constant, so the reader and
