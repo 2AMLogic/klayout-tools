@@ -62,7 +62,10 @@ _SUBSTITUTED_VALUE = re.compile(
 )
 #: A value ngspice echoes as written.
 _LITERAL_VALUE = re.compile(r"last|[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?[a-z]*")
-_EVALUATED_VALUE = r"(?:[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|pa_\d+)"
+# ``par(...)`` echoes as the vector ngspice made for it: ``v(pa_00)``.
+_EVALUATED_VALUE = (
+    r"(?:[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|pa_\d+|v\(pa_\d+\))"
+)
 
 
 def _solver_commands(lines: list[str]) -> list[str]:
@@ -156,6 +159,33 @@ def _check_deck_expressions(
             )
 
 
+def _sections_unconfirmed(
+    corner: dict[str, Any], point: CornerPoint, deck: str | None, attested: bool
+) -> bool:
+    """Refuse other model sections than the corner ran under the same process
+    name. ``True`` when nothing retained says which sections those were."""
+    mismatch = SimError(
+        f"corner {point.corner_id!r}: request process sections differ from the archive"
+    )
+    recorded = corner.get("process_sections")
+    if recorded is not None and recorded != point.process_sections:
+        raise mismatch
+    if point.process is None:
+        return False
+    if deck is not None:
+        selected = [
+            tokens[-1]
+            for line in logical_lines(deck)
+            if len(tokens := line.lower().split()) >= 3 and tokens[0] == ".lib"
+        ]
+        expected = point.process_sections or [point.process]
+        if selected != [section.lower() for section in expected]:
+            raise mismatch
+        return False
+    # A report with the request identity records every bundle's sections.
+    return recorded is None and not (attested and point.process_sections is None)
+
+
 def _matches_substituted_card(card: str, echo: str) -> bool:
     """Permit substitution in value positions and require the rest of the echo."""
     pieces: list[str] = []
@@ -242,7 +272,9 @@ def corner_evidence(
     """Bind the live eligibility evidence to this corner and its declarations.
 
     ``unattested`` is ``None`` when the report records the request's identity,
-    else what even a retained deck cannot confirm."""
+    else what even a retained deck cannot confirm. The identity settles the
+    declarations, so the deck is matched only without it, and the log's card
+    echoes only without it or without a verified log digest."""
     from . import sim
 
     artifacts = corner.get("artifacts")
@@ -258,15 +290,15 @@ def corner_evidence(
     log = ""
     problem = None
     log_changed = False
+    log_verified = False
     if isinstance(path, str) and path:
         try:
             with open(os.path.join(root, path), "rb") as handle:
                 raw = handle.read()
             log = raw.decode("utf-8", errors="replace")
-            archived_digest = corner.get("log_sha256")
-            log_changed = archived_digest is not None and (
-                hashlib.sha256(raw).hexdigest() != archived_digest
-            )
+            if (archived_digest := corner.get("log_sha256")) is not None:
+                log_verified = hashlib.sha256(raw).hexdigest() == archived_digest
+                log_changed = not log_verified
             if not log.strip():
                 problem = f"the retained ngspice log '{path}' is empty"
         except OSError as exc:
@@ -279,33 +311,42 @@ def corner_evidence(
             "(corners[].artifacts.log is null): a run with options.keep_artifacts "
             "keeps it, and the report's diagnostic text alone is not evidence"
         )
-    if deck is not None:
+    attested = unattested is None
+    if deck is not None and not attested:
         _check_deck(deck, cards, specs, analysis, point)
+    sections = _sections_unconfirmed(corner, point, deck, attested)
     if log_changed:
         return CornerEvidence(log, problem, True, set(), set(), ())
-    unconfirmed, verbatim = _check_failed_cards(
-        log, cards, corner["corner_id"], has_deck=deck is not None
-    )
+    unconfirmed: set[str] = set()
+    definitions: tuple[str, ...] = ()
+    if not (attested and log_verified):
+        unconfirmed, verbatim = _check_failed_cards(
+            log, cards, corner["corner_id"], has_deck=deck is not None
+        )
+        if unattested is not None:
+            definitions = _unconfirmed_definitions(
+                unattested, specs, deck is not None, verbatim
+            )
+    if sections:
+        definitions += ("corners.process sections",)
     return CornerEvidence(
         log,
         problem,
         False,
         sim._parse_meas_unreached_names(log),
         unconfirmed,
-        _unconfirmed_definitions(unattested, specs, deck is not None, verbatim),
+        definitions,
     )
 
 
 def _unconfirmed_definitions(
-    unattested: tuple[str, ...] | None,
+    unattested: tuple[str, ...],
     specs: list[dict[str, Any]],
     has_deck: bool,
     verbatim: set[str],
 ) -> tuple[str, ...]:
-    """What one corner cannot confirm: nothing once the request identity is
-    recorded; without a deck, everything the log does not echo as declared."""
-    if unattested is None:
-        return ()
+    """What one corner of a report without the request identity cannot
+    confirm: without a deck, everything the log does not echo as declared."""
     if has_deck:
         return unattested
     return tuple(str(s["name"]) for s in specs if s["name"].lower() not in verbatim)

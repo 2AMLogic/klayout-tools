@@ -5,8 +5,9 @@ identity itself is computed by :func:`klayout_tools.sim_staging.netlist_identity
 the two helpers here act on its ``(identity, error)`` result: one refuses to
 simulate when the request's ``expect_netlist_identity`` does not match, the
 other records the identity (or why it is unavailable) on the report.
-:func:`request_identity` (issue #11395) is the request's counterpart, which
-``klt sim-reassess`` compares.
+:func:`request_identity` (issue #11395) is the request's counterpart, and
+:func:`corner_record` the per-corner one, both of which ``klt sim-reassess``
+compares.
 """
 
 from __future__ import annotations
@@ -67,6 +68,16 @@ def request_identity(request: dict[str, Any]) -> str:
         ]
     text = json.dumps(normal, sort_keys=True, separators=(",", ":"))
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def corner_record(point: Any, fail_on_diagnostic: Any) -> dict[str, Any]:
+    """Additive ``corners[]`` fields a later reassessment reads: the grading
+    policy, and the model sections a ``corners.process`` bundle's name selected
+    (the name alone does not say which)."""
+    record: dict[str, Any] = {"fail_on_diagnostic": list(fail_on_diagnostic)}
+    if point.process_sections is not None:
+        record["process_sections"] = list(point.process_sections)
+    return record
 
 
 def stamp_netlist_identity(

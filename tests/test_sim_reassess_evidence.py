@@ -72,7 +72,7 @@ def test_report_out_preserves_referenced_log_bytes(
         capsys, request, report, "--on-unreached-null", "tcross", "--report-out", target
     )
     assert (code, out) == (2, "")
-    assert "artifact" in json.loads(err)["error"]["message"]
+    assert "existing path" in json.loads(err)["error"]["message"]
     assert log.read_bytes() == target.read_bytes() == before
 
 
@@ -116,7 +116,7 @@ def test_report_out_protects_other_referenced_files(
         capsys, request, report, "--on-unreached-null", "tcross", "--report-out", target
     )
     assert (code, out) == (2, "")
-    assert "artifact" in json.loads(err)["error"]["message"]
+    assert "existing path" in json.loads(err)["error"]["message"]
     assert target.read_bytes() == before
 
 

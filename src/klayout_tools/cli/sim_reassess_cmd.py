@@ -12,8 +12,7 @@ Exit codes mirror ``klt sim``'s, taken from the derived report's ``status``:
     0 - every corner passed (``pass``/``pass_partial``)
     1 - could not reassess (a request that does not correspond to the
         report, an out-of-scope request or report, an unreadable input)
-    2 - usage error, including a ``--report-out`` that names an input or an
-        existing file other than an earlier derived report
+    2 - usage error, including a ``--report-out`` that names an existing path
     3 - the derived report fails a limit
     4 - a corner errored, was graded inconclusive, or nothing was checked
 """
@@ -22,49 +21,70 @@ from __future__ import annotations
 
 import argparse
 import os
-from collections.abc import Iterable
+import shutil
+import tempfile
 
 from .. import env_provenance
 from ..sim_errors import SimError, keeping_request_strings
-from ..sim_reassess import _read_report, reassess_report
+from ..sim_reassess import reassess_report
 from ._stdout_encoding import escaped
-from .output import EXIT_USAGE_ERROR, emit_error, emit_success
+from .output import EXIT_USAGE_ERROR, emit_error, emit_success, write_json_file
 from .sim_cmd import EXIT_CORNER_ERRORED, EXIT_MEASUREMENT_FAILED, EXIT_PASS
 from .sim_error import emit_sim_error
-from .sim_report_out import _write_report_out
 
 
-def _overwrite_failure(
-    args: argparse.Namespace, paths: Iterable[tuple[str, str]]
-) -> int | None:
-    """``--report-out`` may not name an input: the source report is evidence
-    the reassessment never rewrites."""
-    target = getattr(args, "report_out", None)
+def _existing_path_failure(args: argparse.Namespace) -> int | None:
+    """``--report-out`` creates a file and never replaces one.
+
+    A report names its logs, decks and plots relative to a directory it does
+    not record, and another run may publish to the same path at any time, so
+    nothing that exists is safe to overwrite -- the inputs included."""
+    target = args.report_out
+    if not target or not os.path.lexists(target):
+        return None
+    return emit_error(
+        "sim-reassess",
+        f"--report-out names an existing path ({target}); the reassessment never "
+        "replaces a file -- choose a new path",
+        args.format,
+        exit_code=EXIT_USAGE_ERROR,
+        carried=(target,),
+    )
+
+
+def _publish(report: dict, args: argparse.Namespace) -> int | None:
+    """Write the ``--report-out`` copy, still refusing a path that was taken
+    while the reassessment ran."""
+    target = args.report_out
     if not target:
         return None
-    resolved = os.path.realpath(target)
     try:
-        target_stat = os.stat(resolved)
-    except OSError:
-        target_stat = None
-    for label, path in paths:
-        aliases = resolved == os.path.realpath(path)
-        if target_stat and not aliases:
-            try:
-                aliases = os.path.samestat(target_stat, os.stat(path))
-            except OSError:
-                pass
-        if aliases:
-            return emit_error(
-                "sim-reassess",
-                f"--report-out names the {label} file itself ({path}); the "
-                "reassessment preserves its inputs -- write the derived report "
-                "elsewhere",
-                args.format,
-                exit_code=EXIT_USAGE_ERROR,
-                carried=(path,),
-            )
+        parent = os.path.dirname(os.path.abspath(target))
+        with tempfile.TemporaryDirectory(dir=parent) as scratch:
+            staged = os.path.join(scratch, os.path.basename(target))
+            write_json_file(report, staged)
+            _create(staged, target)
+    except FileExistsError:
+        return _existing_path_failure(args)
+    except OSError as exc:
+        return emit_error(
+            "sim-reassess",
+            f"could not write report to '{target}': {exc}",
+            args.format,
+            carried=(target, str(exc)),
+        )
     return None
+
+
+def _create(staged: str, target: str) -> None:
+    """``target`` with ``staged``'s bytes, or :class:`FileExistsError`."""
+    try:
+        os.link(staged, target)  # atomic, and fails rather than replaces
+    except FileExistsError:
+        raise
+    except OSError:  # a filesystem without hard links
+        with open(staged, "rb") as source, open(target, "xb") as sink:
+            shutil.copyfileobj(source, sink)
 
 
 def _print_text(report: dict) -> None:
@@ -105,10 +125,7 @@ def _exit_code(report: dict) -> int:
 
 
 def run(args: argparse.Namespace) -> int:
-    inputs = (("source report", args.report), ("request", args.request))
-    if (failure := _overwrite_failure(args, inputs)) is not None:
-        return failure
-    if (failure := _existing_file_failure(args)) is not None:
+    if (failure := _existing_path_failure(args)) is not None:
         return failure
     with keeping_request_strings():
         try:
@@ -120,32 +137,7 @@ def run(args: argparse.Namespace) -> int:
                 requests=(args.request,),
                 command="sim-reassess",
             )
-    if (failure := _write_report_out(report, args, command="sim-reassess")) is not None:
+    if (failure := _publish(report, args)) is not None:
         return failure
     emit_success(report, args.format, _print_text)
     return _exit_code(report)
-
-
-def _existing_file_failure(args: argparse.Namespace) -> int | None:
-    """``--report-out`` replaces only an earlier reassessment's own output.
-
-    A report names its logs, decks and plots relative to the directory the run
-    was invoked from, which it does not record, so no list of them can say
-    whether an existing file is one. None of them is a derived report."""
-    target = args.report_out
-    if not target or not os.path.isfile(target):
-        return None
-    try:
-        document, _ = _read_report(target)
-    except SimError:
-        document = {}
-    if isinstance(document.get("reassess"), dict):
-        return None
-    return emit_error(
-        "sim-reassess",
-        f"--report-out names an existing file that is not a klt sim-reassess "
-        f"report ({target}); it may be a source artifact, so choose a new path",
-        args.format,
-        exit_code=EXIT_USAGE_ERROR,
-        carried=(target,),
-    )

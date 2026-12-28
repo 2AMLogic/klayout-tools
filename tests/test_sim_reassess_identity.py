@@ -77,12 +77,14 @@ def test_report_out_spares_a_plot_named_from_another_directory(
     argv += ["--on-unreached-null", "thigh", "--format", "json", "--report-out"]
 
     assert main([*argv, str(plot)]) == 2
-    assert "existing file" in capsys.readouterr().err
+    assert "existing path" in capsys.readouterr().err
     assert plot.read_bytes() == before
 
-    # An earlier derived report is the one thing that may be replaced.
+    # Not even an earlier derived report is replaced.
     assert main([*argv, "derived.json"]) == 0
-    assert main([*argv, "derived.json"]) == 0
+    first = Path("derived.json").read_bytes()
+    assert main([*argv, "derived.json"]) == 2
+    assert Path("derived.json").read_bytes() == first
 
 
 @_SKIP_NO_NGSPICE
@@ -210,6 +212,8 @@ def test_a_netlist_without_an_identity_is_compared_by_bytes(tmp_path):
 
 def test_netlist_override_is_unattested_without_a_request_identity():
     request = {"measurements": [{"name": "m", "spice": "x"}], "netlist_overrides": 1}
-    assert identity_checks.unattested_by_deck(request, {}) == ("netlist_overrides",)
-    recorded = {"request_identity": "x"}
-    assert identity_checks.unattested_by_deck(request, recorded) is None
+    legacy = identity_checks.unattested_by_deck(request, {}, attested=False)
+    assert legacy == ("netlist_overrides",)
+    assert identity_checks.unattested_by_deck(request, {}, attested=True) is None
+    # One legacy shard of a merged report leaves the whole report unattested.
+    assert not identity_checks.is_attested("x", {"request_identity": ["x", None]})

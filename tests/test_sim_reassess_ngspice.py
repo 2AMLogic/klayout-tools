@@ -166,7 +166,14 @@ def test_expanded_card_echo_needs_its_original_declaration(tmp_path):
     oracle = _run(tmp_path / "oracle", [_REACHED, {**miss, "on_unreached": "null"}])
     assert grade_view(derived) == grade_view(oracle)
 
+    # The request identity and the log digest settle the card without a deck.
     report["corners"][0]["artifacts"]["deck"] = None
+    path.write_text(json.dumps(report))
+    derived = reassess_report(request, str(path), ["thigh"])
+    assert grade_view(derived) == grade_view(oracle)
+
+    # A legacy report has only the deck to say what the number stood for.
+    del report["environment"]["request_identity"]
     path.write_text(json.dumps(report))
     derived = reassess_report(request, str(path), ["thigh"])
     assert derived["reassess"]["candidates"][0]["reason"] == "card_identity_unconfirmed"
@@ -337,7 +344,7 @@ def test_relative_plot_is_protected_and_linked_to_derived_worst_case(
     code, response = _cli_reassess(
         capsys, "run/report.json", "--report-out", str(target)
     )
-    assert code == 2 and "source artifact" in response["error"]["message"]
+    assert code == 2 and "existing path" in response["error"]["message"]
     assert target.read_bytes() == before
 
     code, derived = _cli_reassess(capsys, "run/report.json")

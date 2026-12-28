@@ -102,6 +102,7 @@ def regrade_corner(
     corner is settled, the corner's status before and after. Nothing else in
     the corner changes."""
     entries = _corner_measurements(corner, specs)
+    _check_unselected_policy(entries, specs, selected)
     names = [n for n in selected if is_candidate(entries[n])]
     if not names:
         return []
@@ -133,6 +134,32 @@ def regrade_corner(
     for row in rows:
         row["corner_status"] = {"from": before, "to": corner.get("status")}
     return rows
+
+
+def _check_unselected_policy(
+    entries: dict[str, dict[str, Any]],
+    specs: list[dict[str, Any]],
+    selected: list[str],
+) -> None:
+    """Only a selected card's policy may change. An unselected sibling's
+    archived status says which policy passed it, so the request must still
+    declare that one: its grade is reused as it stands."""
+    for spec in specs:
+        name = spec["name"]
+        if name in selected:
+            continue
+        status = entries[name].get("status")
+        if status == NOT_REACHED_STATUS and spec.get("on_unreached") != "null":
+            field = 'on_unreached: "null"'
+        elif status == _ABSENT_STATUS and not spec.get("optional"):
+            field = "optional: true"
+        else:
+            continue
+        raise SimError(
+            f"measurement {name!r} was archived as {status!r} but the request "
+            f"does not declare {field}: only the policy of a card named by "
+            "--on-unreached-null may change"
+        )
 
 
 def _split_post_grade(
