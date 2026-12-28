@@ -323,7 +323,7 @@ def test_net_tie_hints_are_refused(tmp_path, fake_klayout):
     request = _request(
         tmp_path, fake_klayout, hints={"short_nets": {"nets": [["a", "y"]]}}
     )
-    with pytest.raises(LvsError, match="request.hints is not supported"):
+    with pytest.raises(LvsError, match="request.hints.short_nets is not supported"):
         run_lvs(json.dumps(request))
     assert "cmd" not in fake_klayout
 

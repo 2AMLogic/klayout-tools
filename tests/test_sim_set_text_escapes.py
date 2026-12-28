@@ -27,7 +27,7 @@ from typing import Any
 
 import pytest
 
-from klayout_tools import sim, sim_set, sim_set_member
+from klayout_tools import sim, sim_batch_refusal, sim_set, sim_set_member
 from klayout_tools.cli import main, sim_cmd
 from klayout_tools.sim_batch_contract import BATCH_JOB_INTERRUPTED_CODE
 from klayout_tools.sim_batch_observer import current_job_observer
@@ -413,7 +413,7 @@ def test_json_keeps_the_preflight_refusal_as_composed(tmp_path, capsys):
 def test_the_recovery_argument_survives_a_shell():
     """Quotes, backslashes and control bytes reach ``klt`` unchanged (#11029)."""
     value = "a'\\'b\\x41\n\t\x1b[0m\u00e9\u202e\x7f"
-    quoted = sim_set_member._shell_arg(value)
+    quoted = sim_batch_refusal.shell_arg(value)
     assert quoted.startswith("$'") and quoted.isascii() and quoted.isprintable()
 
     run = subprocess.run(
