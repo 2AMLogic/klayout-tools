@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from klayout_tools import place_and_route_detour, place_and_route_script
+from klayout_tools import place_and_route_antenna, place_and_route_detour
 from klayout_tools.place_and_route import PlaceAndRouteError, run_place_and_route
 from klayout_tools.place_and_route_route_overflow import BLOCKED_GCELL_CODE
 from test_post_route_sta import _LIVE_ONLY
@@ -273,11 +273,13 @@ def test_live_fractional_overflow_after_antenna_repair_is_rejected(
     tmp_path, monkeypatch
 ):
     monkeypatch.setenv("PDK", "sky130A")
-    reroute = place_and_route_script.reroute_detour_lines()
+    reroute = place_and_route_antenna.reroute_detour_lines()
     # Induce the same small overflow only on the independent post-repair
     # route. The first CUGR route must be accepted before the test can reach it.
     reroute.insert(1, "  set_global_routing_layer_adjustment met1-met5 0.85")
-    monkeypatch.setattr(place_and_route_script, "reroute_detour_lines", lambda: reroute)
+    monkeypatch.setattr(
+        place_and_route_antenna, "reroute_detour_lines", lambda: reroute
+    )
     request = _live_request(
         tmp_path,
         "blocked_gcell_macro_tall.lef",

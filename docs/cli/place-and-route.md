@@ -8749,10 +8749,17 @@ The transcripts are written **live**: the directory and both log files are
 created before `openroad` launches and the engine streams into them, so
 `tail -f .klt/place-and-route/openroad-logs/<invocation_id>/stdout.log` shows
 progress during a long stage, and an interrupted run keeps whatever OpenROAD
-had flushed. OpenROAD may block-buffer stdout when it is not on a TTY, so
-lines can lag the engine; this has not been measured. At launch, `klt` writes
-`invocation.json` with `"outcome": "running"`. When the invocation finishes,
-`klt` atomically replaces that snapshot with the final record.
+had flushed. At launch, `klt` writes `invocation.json` with `"outcome":
+"running"`. When the invocation finishes, `klt` atomically replaces that
+snapshot with the final record.
+
+Engine buffering, measured on OpenROAD 26Q3-1510-g6cb3f2b704 with stdout
+redirected to a file: the engine's own `[INFO ...]` and `[ERROR ...]` lines
+are block-buffered and can reach the file late, sometimes only at exit. A
+line the script prints with Tcl's `puts` stays in the Tcl channel until a
+`flush stdout`. The route script flushes each of its progress markers (see
+"Routing progress markers"), so those land as they are emitted and the
+engine's own output around them may follow later.
 
 As a single anecdotal sizing hint (not a model): a ~44k-instance IHP SG13G2
 design took roughly 2 h+ in the `route` stage versus about 3 min for the
@@ -8820,6 +8827,60 @@ The first line of each retained `stdout.log` is the engine's `OpenROAD <version>
 that is where the report's `engine_version` is read from before the probe is tried (issue
 #10155). Every log's banner is read, and only each log's first 4096 bytes, never a large
 transcript whole; logs that name different builds leave `engine_version` `null` with a warning.
+
+#### Routing progress markers
+
+The main route script, `pnr_<top>_route.tcl`, runs `global_route`, the
+initial `detailed_route` and each `repair_antennas`/reroute pair in one
+invocation. It prints a marker when it enters each of those operations and
+when the operation returns, flushed to that invocation's `stdout.log` as it
+is emitted. A run with one repair pass writes, in order:
+
+```text
+KLT_ROUTE_OP_BEGIN global_route t=1798415476
+KLT_ROUTE_OP_END global_route t=1798415476
+KLT_ROUTE_OP_BEGIN detailed_route:0 t=1798415476
+KLT_ROUTE_OP_END detailed_route:0 t=1798415476
+KLT_ROUTE_OP_BEGIN repair_antennas:1 t=1798415476
+KLT_ROUTE_OP_END repair_antennas:1 t=1798415476
+KLT_ROUTE_OP_BEGIN detailed_route:1 t=1798415476
+KLT_ROUTE_OP_END detailed_route:1 t=1798415476
+```
+
+`t=` is the engine's wall-clock second, so the difference between an
+operation's two markers is its duration. Each further
+`max_antenna_repair_iterations` pass adds a `repair_antennas:<i>` and a
+`detailed_route:<i>` pair. A run with no repair pass
+(`max_antenna_repair_iterations: 0`, or `library.antenna_diode: null`) writes
+only `global_route` and `detailed_route:0`. The `--eco` repair script, which
+reuses the same `detailed_route` emitter, writes only the `detailed_route:0`
+pair. No other script writes markers.
+
+To follow a long route stage, find the invocation whose `invocation.json`
+names `script_name` `pnr_<top>_route.tcl`, then:
+
+```sh
+grep --line-buffered KLT_ROUTE_OP .klt/place-and-route/openroad-logs/<invocation_id>/stdout.log
+```
+
+After the caller kills `klt` before the route returned, there is no
+response file; read that invocation's directory instead:
+
+- `invocation.json` still reads `"outcome": "running"`. Its `invocation_id`
+  names the run, and `container_id`, when set, names a container to reap.
+- The last `KLT_ROUTE_OP_BEGIN` with no matching `KLT_ROUTE_OP_END` is the
+  operation the engine was inside when killed, and its `t=` is when it was
+  entered. Every operation before it has both markers and so returned. A
+  later `END` appearing in the file means the engine outlived `klt` and
+  finished that operation.
+- Every operation ending with `KLT_ROUTE_OP_END`, and nothing after it, means
+  the routing returned and the time went to a later step of the script:
+  the antenna check, the unrouted-net count, filler insertion, the timing
+  reports, `write_def` or `write_db`.
+- No marker at all means the script had not reached `global_route`: it was
+  still in `read_db`, `read_liberty` or the clock constraints.
+
+The markers are transcript text only. The response does not carry them.
 
 Keep the CLI's structured error alongside the full logs:
 
