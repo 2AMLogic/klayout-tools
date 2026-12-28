@@ -90,6 +90,7 @@ def assemble_lvs_report(
     derived_anchors: Any = None,
     device_parameter_coverage: Any,
     reference_parameter_coverage: list[dict[str, Any]] | None = None,
+    ungraded_cells: list[dict[str, Any]] | None = None,
     counts: Any,
     device_classes: Any,
     net_correspondence: Any,
@@ -344,7 +345,10 @@ def assemble_lvs_report(
         # place the final `status` and the `net_correspondence` are both in
         # scope -- so a matched compare whose requested supplies paired
         # reports the evidence the compare itself produced. Every
-        # non-deriving path returns the block unchanged (byte-identical).
+        # non-deriving path returns the block unchanged (byte-identical),
+        # except the one a device-less macro withholds (issue #11263):
+        # `ungraded_cells` names the reference cells whose pins took no part,
+        # read off the reference before any flatten removed them.
         "power_connectivity": derive_finfet_gate_level_power(
             power_connectivity,
             status,
@@ -353,6 +357,7 @@ def assemble_lvs_report(
             reference_form=reference_form,
             power_connectivity_enabled=opts.power_connectivity_enabled,
             supply_nets=opts.supply_nets,
+            ungraded_cells=ungraded_cells,
         ),
         # Issue #1983: whether this layout's MOS body terminals were resolved
         # from real drawn/labelled geometry or from a deck-synthesized net --
