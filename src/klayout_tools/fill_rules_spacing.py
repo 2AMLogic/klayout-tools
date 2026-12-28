@@ -44,29 +44,28 @@ def placement_area(
     sites pass the exact check.
     """
     extent = area.bbox()
-    blocked = kdb.Region()
-    lattice_blocked = None
+    frame = extent.dup()
+    layers = []
     groups = []
     for layer, spacing, new_boxes in _keep_outs(rule, file_rules, placed):
         margin = dbu_units(spacing, dbu)
         # Include square corners of the whole-unit offset in the search.
         search = _expanded_box(kdb, extent, 2 * ceil(margin))
         polygons = _drawn_polygons(kdb, layout, top_cell, layer, search)
-        mask, origin_mask, sloped = _layer_masks(
-            kdb, polygons, new_boxes, margin, extent, rule.grid_um is None
-        )
-        # Most rules use whole-unit distances. Keep a separate origin mask
-        # only when rounding changes a layer's keep-out.
-        if origin_mask is not mask and lattice_blocked is None:
-            lattice_blocked = blocked.dup()
-        if lattice_blocked is not None:
-            lattice_blocked += origin_mask
-        blocked += mask
+        rectilinear = kdb.Region(list(new_boxes))
+        sloped = []
+        for polygon in polygons:
+            if polygon.is_rectilinear():
+                rectilinear.insert(polygon)
+            else:
+                sloped.append(polygon)
+        slopes = kdb.Region(sloped)
+        frame += rectilinear.bbox() + slopes.bbox()
+        layers.append((rectilinear, slopes, margin))
         if sloped:
             groups.append((sloped, margin))
 
-    free = subtract_keepouts(area, blocked)
-    anchor = _lattice_origin(rule, free, area, lattice_blocked)
+    free, anchor = _candidate_area(kdb, area, frame, layers, rule.grid_um is None)
     boundary = None
     if any(not polygon.is_rectilinear() for polygon in outline):
         boundary = ExactUnion(kdb, outline)
@@ -81,17 +80,45 @@ def placement_area(
     return free, anchor, clear
 
 
-def _lattice_origin(
-    rule: FillRule, free: Any, area: Any, lattice_blocked: Any
-) -> tuple[int, int]:
-    if rule.grid_um is not None:
-        return 0, 0
+def _candidate_area(
+    kdb: Any,
+    area: Any,
+    frame: Any,
+    layers: Sequence[tuple[Any, Any, Fraction]],
+    needs_origin: bool,
+) -> tuple[Any, tuple[int, int]]:
+    """Size and subtract in the same local frame. Cutting a sloped offset
+    to the extent before subtracting it would snap its crossings twice."""
+    cx, cy = local_origin(frame)
+    local = area.moved(-cx, -cy)
+    extent = local.bbox()
+    blocked = kdb.Region()
+    lattice_blocked = None
+    for rectilinear, slopes, margin in layers:
+        mask, origin_mask = _layer_masks(
+            kdb,
+            rectilinear.moved(-cx, -cy),
+            slopes.moved(-cx, -cy),
+            margin,
+            extent,
+            needs_origin,
+        )
+        # Fork the accumulated mask only if nearest-unit spacing gives the
+        # ungridded lattice a different keep-out.
+        if origin_mask is not mask and lattice_blocked is None:
+            lattice_blocked = blocked.dup()
+        if lattice_blocked is not None:
+            lattice_blocked += origin_mask
+        blocked += mask
+    free = (local - blocked).moved(cx, cy)
+    if not needs_origin:
+        return free, (0, 0)
     box = free.bbox()
     if lattice_blocked is not None:
-        nominal = subtract_keepouts(area, lattice_blocked).bbox()
-        if not nominal.empty():
-            box = nominal
-    return box.left, box.bottom
+        origin_box = (local - lattice_blocked).bbox()
+        if not origin_box.empty():
+            box = origin_box.moved(cx, cy)
+    return free, (box.left, box.bottom)
 
 
 def subtract_keepouts(area: Any, blocked: Any) -> Any:
@@ -105,36 +132,28 @@ def subtract_keepouts(area: Any, blocked: Any) -> Any:
 
 def _layer_masks(
     kdb: Any,
-    polygons: Sequence[Any],
-    new_boxes: Sequence[Any],
+    rectilinear: Any,
+    slopes: Any,
     margin: Fraction,
     extent: Any,
     needs_origin: bool,
-) -> tuple[Any, Any, list[Any]]:
-    """The candidate and lattice-origin keep-outs, and the edges to check exactly."""
-    rectilinear = kdb.Region(list(new_boxes))
-    sloped = []
-    for polygon in polygons:
-        if polygon.is_rectilinear():
-            rectilinear.insert(polygon)
-        else:
-            sloped.append(polygon)
-
+) -> tuple[Any, Any]:
+    """Candidate and lattice-origin keep-outs in the common local frame."""
     # An axis-aligned separation is a whole number of units. A sloped
     # separation can fall between units: keep the whole-unit candidate
     # mask and let the exact predicate decide the remaining fraction.
     upper, lower = ceil(margin), floor(margin)
     rect_mask = _grown_rectilinear(kdb, rectilinear, upper, extent)
-    slope_mask = _grown_sloped(kdb, sloped, lower, extent)
+    slope_mask = _grown_sloped(slopes, lower)
     mask = rect_mask + slope_mask
     if not needs_origin or upper == lower:
-        return mask, mask, sloped
+        return mask, mask
     nearest = round(margin)
     if nearest == lower:
         rect_mask = _grown_rectilinear(kdb, rectilinear, nearest, extent)
     else:
-        slope_mask = _grown_sloped(kdb, sloped, nearest, extent)
-    return mask, rect_mask + slope_mask, sloped
+        slope_mask = _grown_sloped(slopes, nearest)
+    return mask, rect_mask + slope_mask
 
 
 def _keep_outs(
@@ -182,17 +201,11 @@ def _grown_rectilinear(kdb: Any, region: Any, reach: int, extent: Any) -> Any:
     return grown
 
 
-def _grown_sloped(kdb: Any, polygons: list[Any], reach: int, extent: Any) -> Any:
-    """Whole-unit sloped keep-outs, clipped safely where sizing could overflow."""
-    region = kdb.Region(polygons)
-    if not polygons or not reach:
+def _grown_sloped(region: Any, reach: int) -> Any:
+    """Bias the preliminary sloped mask within the local coordinate range."""
+    if not reach or region.is_empty():
         return region
-    # Bias around the geometry, so translating a layout never consumes the
-    # space needed by its offset. Only the part inside the extent moves back.
-    box = region.bbox()
-    cx, cy = local_origin(box)
-    local = region.moved(-cx, -cy)
-    frame = local.bbox()
+    frame = region.bbox()
     room = min(
         frame.left - _LOWEST,
         frame.bottom - _LOWEST,
@@ -203,8 +216,7 @@ def _grown_sloped(kdb: Any, polygons: list[Any], reach: int, extent: Any) -> Any
     # room for each offset vertex. If even a centred shape spans the domain,
     # reduce only this preliminary mask; clear_of still checks the full margin.
     bias = min(reach, max(0, (room - 1) // 2))
-    clip = _expanded_box(kdb, box, 2 * bias) & extent
-    return (local.sized(bias) & kdb.Region(clip.moved(-cx, -cy))).moved(cx, cy)
+    return region.sized(bias)
 
 
 def spacing_report(rule: FillRule) -> dict[str, dict[str, float]]:

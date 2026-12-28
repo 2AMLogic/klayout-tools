@@ -341,3 +341,13 @@ def test_sloped_keepout_and_lattice_translate_together(tmp_path):
     assert expected
     assert placed_at(-(2**31)) == expected
     assert placed_at(2**31 - 13) == expected
+
+
+def test_sized_slope_is_subtracted_before_clipping_to_the_extent(tmp_path):
+    """The only tile lies exactly two units to the right of the triangle's tip.
+    Clipping the sized blocker first rounds part of it into the tile."""
+    src = _whole_um(tmp_path, [(FIN, [(0, 0), (3, 9), (12, 10)])])
+    out = tmp_path / "out.gds"
+    path = rules(tmp_path, entry(fill_size_um=[3, 2], spacing_um=2))
+    run(src, path, out, extent_um=(14, 8, 17, 10))
+    assert _boxes(out, FIN_FILL) == [(14, 8, 17, 10)]
