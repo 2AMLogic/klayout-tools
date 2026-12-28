@@ -1,10 +1,6 @@
-"""Leaf helpers for stage 1 of the ``"yosys-sequential"`` engine: the stage-1
-script writer, ``equiv_status`` unproven-signal parsing, the ``-blacklist``
-writer, the shared report context, the drivers of the register-transition
-stage and of the reset base case, and stage-1 resume reconstruction
-(#8734). Split out of ``equiv_sequential.py``; every name is re-exported
-from :mod:`klayout_tools.equiv_sequential`.
-"""
+"""Stage-1 script and blacklist writers, unproven-signal parsing, report
+context, transition and reset drivers, and resume reconstruction (#8734).
+Names are re-exported from :mod:`klayout_tools.equiv_sequential`."""
 
 from __future__ import annotations
 
@@ -14,6 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from ._yosys_script import yosys_path_token
 from .equiv_aux import ProofInputs
 from .equiv_coverage import committed_stage1_coverage
 from .equiv_elaboration import paired_design_lines
@@ -86,7 +83,7 @@ def _write_sequential_stage1_script(
     :func:`_write_script` already uses for the combinational engine.
     """
     lines = paired_design_lines(gold, gate, port_map, elaborated_path)
-    lines.append(f"write_verilog -noattr {netlist_path}")
+    lines.append(f"write_verilog -noattr {yosys_path_token(netlist_path)}")
     options = _equiv_make_options(blacklist_path, encfile)
     lines.append(f"equiv_make{options} gold gate equiv")
     lines.append("hierarchy -top equiv")
@@ -244,6 +241,7 @@ class _SequentialReportContext:
     output_dir: str | None = None
     run_yosys: Callable[..., Any] = _run_yosys_subprocess
     elaborated_path: str | None = None
+    stored_path: str | None = None
     stage1_completed: bool = True
     reset: dict[str, Any] | None = None
 
@@ -257,6 +255,7 @@ class _SequentialReportContext:
             yosys_binary=self.yosys_binary or "yosys",
             run_yosys=self.run_yosys,
             elaborated_path=self.elaborated_path,
+            stored_path=self.stored_path,
         )
 
     def build(

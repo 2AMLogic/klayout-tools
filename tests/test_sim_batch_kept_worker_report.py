@@ -15,14 +15,17 @@ from __future__ import annotations
 
 import json
 import threading
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 import pytest
 
 from helpers.subprocess_fakes import fake_completed, job_id_of, uploaded_request_of
 from klayout_tools import sim_batch as sb
-from klayout_tools import sim_set
+from klayout_tools import sim_set, sim_set_runtime
 from klayout_tools.cli import main
+from klayout_tools.sim_set_runtime import _ShardTracker
 from test_sim_batch import (
     _batch_request,
     _FakeRunner,
@@ -42,6 +45,7 @@ from test_sim_batch_kept_artifacts import (
 
 RUNNER_VERSION = "0.10.0"
 SLUG = "tt_1.800_0"
+CAPACITY_WAIT_S = 0.2
 
 _MEASUREMENT = {
     "name": "vout",
@@ -261,6 +265,23 @@ class _FirstShardRunner(_FakeRunner):
         return directory / self.done_job / corner_id / "ngspice.log"
 
 
+def _launch_gated_clock(runner: _FirstShardRunner) -> Callable[[], float]:
+    """The set scheduler's clock for a member it must abandon (issue #11666).
+
+    A shard's pending clock starts when its upload succeeds, before its launch
+    command runs, so on the wall clock the scheduler could abandon the member
+    while the fake fleet was still launching the very shards the assertions
+    depend on. This clock holds still until both shards have launched, then
+    reads past the launch budget: the abandonment is ordered after those
+    launches rather than given a wider margin before them.
+    """
+
+    def now() -> float:
+        return 2 * CAPACITY_WAIT_S if len(runner.launched) >= 2 else 0.0
+
+    return now
+
+
 def _two_shard_member(tmp_path, monkeypatch, runner: _FakeRunner, **poll) -> str:
     """A two-shard request (one unit each) that keeps artifacts, on ``runner``."""
     _install_fake_batch_transport(monkeypatch, runner=runner)
@@ -350,7 +371,13 @@ def test_a_member_whose_other_shard_never_launches_leaves_no_worker_report(
 
     monkeypatch.setattr(sb, "_install_batch_artifacts", install)
     monkeypatch.setattr(sim_set, "_run_one", run_one)
-    budget = {"capacity_wait_s": 0.2} if scheduler_abandons else {}
+    budget = {"capacity_wait_s": CAPACITY_WAIT_S} if scheduler_abandons else {}
+    if scheduler_abandons:
+        monkeypatch.setattr(
+            sim_set_runtime,
+            "_ShardTracker",
+            partial(_ShardTracker, clock=_launch_gated_clock(runner)),
+        )
     envelope = sim_set.run_sim_set(
         [path], outdir=str(out), max_units_per_job=1, **budget
     )

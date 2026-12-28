@@ -21,7 +21,8 @@ split one card into several of at most that many nodes.
 Lexical, not a SPICE parser. A two-pass scan over the logical circuit lines of
 the netlist/deck and its locally readable include closure first collects every
 ``.model <name> dac_bridge|adc_bridge``, then reads every A-card whose last
-token names one, so declaration order never matters. An unreadable or
+token names one, so declaration order never matters. Each card is followed
+to the file ngspice loads for it (issue #10657); an unreadable or
 host-resolved (``$VAR``/PDK-root) include target is skipped rather than
 guessed at: an inconclusive scan never raises, the same rule the other lexical
 validators in ``sim.py`` follow. ``engine: "xyce"`` skips the check -- the
@@ -32,11 +33,12 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Any, NamedTuple
 
-from ._spice_text import circuit_lines, logical_lines, strip_spice_inline_comment
+from ._spice_text import circuit_lines, logical_lines
 from .sim_errors import SimError
+from .sim_include_reader import closure_files
 
 #: Widest node vector an XSPICE bridge card may carry. Established against
 #: ngspice-47, where the first observed failure was a 150-node vector; the
@@ -148,39 +150,31 @@ def _card_violation(
     return None
 
 
-def netlist_closure(netlist_path: str) -> list[tuple[str, str]]:
-    """``(path, text)`` of a corner request's netlist and every locally
-    readable file its ``.include``/``.inc``/``.lib <file> <section>``
-    directives reach, recursively, each file once (by real path), in include
-    order, at most :data:`_MAX_CLOSURE_FILES` in total. A target that does not
-    resolve to a readable file here -- ``$VAR``, a PDK root, a missing file --
-    is skipped without being read."""
-    texts: list[tuple[str, str]] = []
-    seen: set[str] = set()
-    queue = [netlist_path]
-    index = 0
-    while index < len(queue) and len(seen) < _MAX_CLOSURE_FILES:
-        path = queue[index]
-        index += 1
-        real = os.path.realpath(path)
-        if real in seen:
-            continue
-        seen.add(real)
-        try:
-            with open(path, encoding="utf-8", errors="replace") as handle:
-                text = handle.read()
-        except OSError:
-            continue
-        texts.append((path, text))
-        base_dir = os.path.dirname(os.path.abspath(path))
-        queue.extend(
-            target
-            for target in (
-                _resolve_include(ref, base_dir) for ref in _include_references(text)
-            )
-            if target is not None
+def netlist_closure(
+    netlist_path: str,
+    param_file: str | None = None,
+    decks: Sequence[Sequence[tuple[str, str]]] = (),
+) -> list[tuple[str, str]]:
+    """``(path, text)`` of a corner request's netlist and every file its
+    ``.include``/``.inc``/``.lib <file> <section>`` directives reach,
+    recursively, each file once (by real path), in the order ngspice reads
+    them (issue #10657), at most :data:`_MAX_CLOSURE_FILES` in total. A
+    target that does not resolve to a readable file here -- ``$VAR``, a PDK
+    root, a missing file -- is skipped without being read.
+
+    ``param_file`` and each corner deck's library sections (``decks``) are
+    read ahead of the netlist, as the deck reads them."""
+    found: dict[str, str] = {}
+    for sections in decks or [()]:
+        closure = closure_files(
+            netlist_path,
+            leading=[param_file] if param_file else [],
+            sections=sections,
+            max_files=_MAX_CLOSURE_FILES,
         )
-    return texts
+        for file in closure.files:
+            found.setdefault(file.path, file.text)
+    return list(found.items())
 
 
 def deck_unit_closure(unit: dict[str, Any]) -> list[tuple[str, str]]:
@@ -211,12 +205,18 @@ def deck_unit_closure(unit: dict[str, Any]) -> list[tuple[str, str]]:
     return texts
 
 
-def validate_netlist(netlist_path: str, *, engine: str) -> None:
+def validate_netlist(
+    netlist_path: str,
+    *,
+    engine: str,
+    param_file: str | None = None,
+    decks: Sequence[Sequence[tuple[str, str]]] = (),
+) -> None:
     """Refuse an over-wide XSPICE bridge card anywhere in a corner request's
     netlist closure; a no-op for every engine but ngspice."""
     if engine != "ngspice":
         return
-    _refuse(scan_texts(netlist_closure(netlist_path)))
+    _refuse(scan_texts(netlist_closure(netlist_path, param_file, decks)))
 
 
 def validate_deck_units(units: Iterable[dict[str, Any]]) -> None:
@@ -266,35 +266,3 @@ def _message(violations: list[BridgeViolation]) -> str:
 def _mentions_bridge(text: str) -> bool:
     lowered = text.lower()
     return any(kind in lowered for kind in BRIDGE_MODEL_KINDS)
-
-
-def _include_references(text: str) -> list[str]:
-    """Raw file references of the ``.include``/``.inc``/``.lib <file> <sect>``
-    cards of one text, in order. A one-token ``.lib <section>`` definition
-    names no file; an inline comment is dropped by the shared rule first."""
-    lowered = text.lower()
-    if ".inc" not in lowered and ".lib" not in lowered:
-        return []
-    references: list[str] = []
-    for raw in text.splitlines():
-        stripped = raw.lstrip()
-        if not stripped.startswith("."):
-            continue
-        line = strip_spice_inline_comment(stripped).strip()
-        parts = line.split()
-        word = parts[0].lower()
-        if word in (".include", ".inc") and len(parts) >= 2:
-            references.append(line.split(None, 1)[1])
-        elif word == ".lib" and len(parts) >= 3:
-            references.append(" ".join(parts[1:-1]))
-    return references
-
-
-def _resolve_include(reference: str, base_dir: str) -> str | None:
-    """The local path an include reference names, or ``None`` when it names
-    nothing readable here (a ``$VAR``/PDK-root target is the executing
-    host's to resolve, never expanded on this one)."""
-    path = os.path.expanduser(reference.strip().strip("\"'"))
-    if not os.path.isabs(path):
-        path = os.path.join(base_dir, path)
-    return path if os.path.isfile(path) else None
