@@ -11,9 +11,11 @@
   request's jobs, and the record it wrote named the edited one, so the next
   `--resume` of the request that actually ran the corners was refused with
   `resume_fingerprint_mismatch` (`request_sha256`). The digest is now left
-  out whenever a retained map names no request, whether its shards were
-  harvested or polled, before or after a resume that gave up polling; such a
-  record replays on the fingerprint, `units_sha256` and `netlist_sha256`
-  alone, for either request. A `--submit-only` map's polled jobs still
-  record their digest, and a run with no retained map still names its own
-  request.
+  out once a result is taken from an earlier job of a retained map that names
+  no request, whether harvested or polled, including after a resume that gave
+  up polling; such a record replays on the fingerprint, `units_sha256` and
+  `netlist_sha256` alone, for either request. A resume that takes no result
+  from those jobs (the map lists no shards, or its jobs are gone or failed)
+  runs every corner itself and still records its digest, so a later edit is
+  refused as before. A `--submit-only` map's jobs and a run with no retained
+  map also keep it.

@@ -33,6 +33,7 @@ from .sim_batch_resume_map import (
     _mark_map_collected,
     held_corners,
     observe_resume_state,
+    reused_unnamed_job,
 )
 from .sim_batch_resume_map import (
     merge_resume_environment as merge_resume_environment,
@@ -42,7 +43,7 @@ from .sim_batch_resume_status import (
     expired_interruption,
     terminal_resume_status,
 )
-from .sim_batch_shards import load_resume_shard_map, retained_map_names_no_request
+from .sim_batch_shards import load_resume_shard_map
 
 #: Diagnostic codes of a ``batch`` corner that never ran: a lost Spot shard,
 #: a job that failed or was stopped by the harness, or a poll that gave up
@@ -115,9 +116,8 @@ def _record_batch_checkpoint(
 ) -> None:
     """Record a ``batch`` run's returned corner reports into the checkpoint.
 
-    Issue #3367: `_run_batch` collects a shard's reports in one
-    ``report.json``, so there is nothing to record incrementally; record the
-    returned set after dispatch. A corner with a diagnostic in
+    Issue #3367: `_run_batch` collects a shard's reports in one ``report.json``,
+    so record the returned set after dispatch. A corner with a diagnostic in
     ``NEVER_RAN_CODES`` stays out of the checkpoint. A corner that ran and
     errored is recorded as locally. A no-op without a checkpoint or off ``batch``.
 
@@ -132,6 +132,8 @@ def _record_batch_checkpoint(
     paired with the last receipt: all of this is noted in memory only."""
     if checkpoint is None or backend != "batch":
         return
+    if reused_unnamed_job(checkpoint.directory, remote_environment):
+        checkpoint.request_sha256 = None  # their request is unknown (#11034)
     checkpoint.record_many(
         [
             (corner["corner_id"], corner)
@@ -420,8 +422,6 @@ def harvest_resume_shard_map(
         held=held,
     )
     pre_completed.update(held)
-    if retained_map_names_no_request(artifacts_dir):  # even with no harvest (#11034)
-        checkpoint.request_sha256 = None
     if not corners:
         return None, environment
     _record_batch_checkpoint(checkpoint, "batch", corners, engine_version, environment)

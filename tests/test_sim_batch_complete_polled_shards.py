@@ -1,5 +1,5 @@
 """Issue #11034: the completion record of a ``--resume`` that polled still-running
-shards names no request.
+shards names no request -- and one that ran every corner itself names its own.
 
 The harvest collects what is terminal and leaves a running shard outstanding
 (issue #10613); dispatch then re-attaches to its recorded job. A blocking
@@ -20,8 +20,10 @@ import pytest
 
 from klayout_tools import sim
 from klayout_tools import sim_batch_complete as sbc
+from klayout_tools import sim_batch_resume_map as resume_map
 from klayout_tools import sim_batch_shards as shards
 from klayout_tools.cli.sim_cmd import _exit_code_for
+from klayout_tools.sim_errors import SimError
 from test_sim_batch import _launches
 from test_sim_batch_resume_running_shard import (
     _abandoned,
@@ -53,7 +55,7 @@ def _request(fleet):
     return sim.load_request(str(fleet.path))
 
 
-def _replayed(fleet, report):
+def _replayed(fleet, report, *, submitted=2):
     """A further ``--resume`` reads the record and nothing else: every corner
     is re-reported with no status read, upload or launch."""
     fleet.reads = {}
@@ -65,7 +67,7 @@ def _replayed(fleet, report):
         c["corner_id"] for c in report["corners"]
     ]
     assert all(c["status"] == "pass" for c in again["corners"])
-    assert (fleet.reads, len(fleet.submitted)) == ({}, 2)
+    assert (fleet.reads, len(fleet.submitted)) == ({}, submitted)
     assert len(_launches(fleet.runner)) == launches
 
 
@@ -171,3 +173,78 @@ def test_a_named_map_still_names_the_request_after_polling_its_shards(
         _request(fleet)
     )
     _replayed(fleet, second)
+
+
+@pytest.mark.parametrize("lost", ["map-lists-none", "jobs-gone", "jobs-failed"])
+def test_a_resume_that_runs_every_corner_afresh_names_its_own_request(
+    tmp_path, monkeypatch, lost
+):
+    """The unnamed map is retained, but none of its jobs yields a result: it
+    lists no shards, its jobs are gone, or they failed. Every corner comes
+    from a job this resume launched, so the record names this request and
+    refuses a later edit the fingerprint would admit."""
+    fleet = _Fleet(tmp_path, monkeypatch, units=4, hosts=2)
+    _abandoned(fleet)
+    jobs = [entry["job_id"] for entry in fleet.read_map()["shards"]]
+    if lost == "map-lists-none":
+        fleet.map_path.write_text(json.dumps({**fleet.read_map(), "shards": []}))
+    elif lost == "jobs-gone":
+        fleet.absent.update(jobs)
+    else:
+        fleet.scripts.update({job: ["failed"] for job in jobs})
+
+    second = fleet.run(resume=True)
+
+    assert all(c["status"] == "pass" for c in second["corners"])
+    assert len(fleet.submitted) == 4
+    assert not set(jobs) & {fleet.job(_unit(0)), fleet.job(_unit(2))}
+    assert _record(fleet)["request_sha256"] == shards.resume_request_sha256(
+        _request(fleet)
+    )
+    _replayed(fleet, second, submitted=4)
+    _edit_options(fleet.path, **_UNFINGERPRINTED_OPTION)
+    with pytest.raises(SimError) as refused:
+        fleet.run(resume=True)
+    assert refused.value.code == "resume_fingerprint_mismatch"
+    assert len(fleet.submitted) == 4
+
+
+@pytest.mark.parametrize("earlier", [["done"], ["running", "running", "done"]])
+def test_one_reused_job_beside_a_fresh_one_names_no_request(
+    tmp_path, monkeypatch, earlier
+):
+    """One job is gone and replaced; the other is the earlier run's, taken by
+    the harvest or by polling. The sweep is not all this request's."""
+    fleet = _Fleet(tmp_path, monkeypatch, units=4, hosts=2)
+    _abandoned(fleet)
+    fleet.absent.add(fleet.job(_unit(0)))
+    fleet.scripts[fleet.job(_unit(2))] = earlier
+
+    second = fleet.run(resume=True)
+
+    assert all(c["status"] == "pass" for c in second["corners"])
+    assert len(fleet.submitted) == 3
+    assert "request_sha256" not in _record(fleet)
+
+
+@pytest.mark.parametrize(
+    ("entry", "reused"),
+    [
+        ({"resumed": True, "state": "done"}, True),
+        # A failed job can still hand back the corners it finished.
+        ({"resumed": True, "state": "failed"}, True),
+        ({"resumed": True, "state": "running"}, False),  # the poll gave up
+        ({"resumed": False, "state": "done"}, False),
+        (None, False),  # a lost shard's slot
+    ],
+)
+def test_which_jobs_leave_the_request_unknown(tmp_path, entry, reused):
+    """Only an earlier job that reached a terminal state, under a retained map
+    that names no request."""
+    environment = {"fleet": [entry]}
+    path = tmp_path / "batch-shards.json"
+    assert not resume_map.reused_unnamed_job(str(tmp_path), environment)
+    path.write_text(json.dumps({}))
+    assert resume_map.reused_unnamed_job(str(tmp_path), environment) is reused
+    path.write_text(json.dumps({"request_sha256": "0" * 64}))
+    assert not resume_map.reused_unnamed_job(str(tmp_path), environment)

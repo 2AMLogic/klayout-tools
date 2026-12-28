@@ -109,19 +109,6 @@ def map_records_request(artifacts_dir: str) -> bool:
         return False
 
 
-def retained_map_names_no_request(artifacts_dir: str) -> bool:
-    """Whether ``artifacts_dir`` retains a shard map that names no request.
-    Only ``--submit-only`` records one; corners collected from any other map
-    -- by the harvest, or by a dispatch that re-attaches to its still-running
-    jobs (issue #11034) -- cannot be tied to a request. No map at all is not
-    such a map: a run that re-attaches to nothing produces every corner under
-    the resuming request, which the completion record then names."""
-    path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
-    if not os.path.isfile(path):
-        return False
-    return not map_records_request(artifacts_dir)
-
-
 #: Codes of a corner stopped by its time limit, a kill (often for memory) or the
 #: fail-fast probe. ``resume_request_sha256`` ignores the options that set those
 #: limits.
