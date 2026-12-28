@@ -3,6 +3,10 @@
 KLayout reads each GDS view at a consistent DBU. The single-pin net pass
 runs on the merged hierarchy before the cell and DIEAREA checks. Metal and
 via repairs then operate on the validated geometry before writing the GDS.
+
+The merge and every repair run at the tech LEF's DBU, where those rules are
+measured; only the finished stream is rescaled onto the DBU it is written
+at (issue #11211).
 """
 
 from __future__ import annotations
@@ -14,6 +18,15 @@ from typing import Any
 
 from ._c_stdout import native_stdout_to_stderr, read_layout
 from ._layout import write_layout
+from .gen_compose_dbu import (
+    MAX_DBU_FACTOR,
+    DbuReconcileError,
+    assert_scale_fits,
+    dbu_matches,
+    exact_dbu_factor,
+    rescale_stream,
+)
+from .pdk_output_dbu import required_stream_dbu
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_def_syntax import _reject_def_empty_statements
 from .place_and_route_gds_cells import resolve_shared_cells
@@ -139,32 +152,55 @@ def _merge_library_views(
         merge_view(gds, "macro", provides=provides, sources=sources)
 
 
-def _output_dbu_factor(current_dbu_um: float, output_dbu_um: float | None) -> int:
-    """Integer factor by which to refine the merged GDS's dbu (issue #4482).
+def _output_dbu_step(current_dbu_um: float, output_dbu_um: float | None) -> int:
+    """Signed integer step from the merged GDS's native dbu to the dbu it is
+    written at (issues #4482, #11211).
 
-    ``1`` when ``output_dbu_um`` is unset or equals the current dbu. Raises
-    :class:`PlaceAndRouteError` for a coarsening or non-integer ratio rather
-    than snapping geometry."""
-    if output_dbu_um is None:
-        return 1
-    ratio = current_dbu_um / output_dbu_um
-    factor = round(ratio)
-    if factor < 1 or abs(ratio - factor) > 1e-6 * factor:
+    ``0`` keeps the native dbu, ``n > 0`` refines by ``n``, and ``-n``
+    coarsens by ``n``. Either conversion then checks the finished geometry."""
+    if output_dbu_um is None or dbu_matches(current_dbu_um, output_dbu_um):
+        return 0
+    try:
+        step = exact_dbu_factor(current_dbu_um, output_dbu_um)
+        if step is None:
+            raise DbuReconcileError("the dbus must be related by a whole number")
+        if step > MAX_DBU_FACTOR:
+            raise DbuReconcileError(
+                f"factor {step} exceeds KLayout's database-unit range"
+            )
+    except DbuReconcileError as exc:
         raise PlaceAndRouteError(
-            f"request.output_dbu_um {output_dbu_um} um must divide the merged "
-            f"GDS's native dbu {current_dbu_um} um by a whole number (a "
-            "lossless refinement); coarsening or a non-integer ratio would "
-            "snap geometry"
-        )
-    return factor
+            f"cannot convert the merged GDS from native dbu {current_dbu_um} um "
+            f"to output dbu {output_dbu_um} um: {exc}"
+        ) from exc
+    return -step if output_dbu_um > current_dbu_um else step
 
 
 def _refine_dbu(layout: Any, top: Any, factor: int, base_dbu: float) -> None:
     """Lossless integer dbu refinement: every coordinate scales by ``factor``
-    and the dbu shrinks by the same factor, so micron geometry is unchanged."""
+    and the dbu shrinks by the same factor, so micron geometry is unchanged.
+    Refused, before anything is scaled, when a result would not fit."""
     if factor > 1:
+        try:
+            assert_scale_fits(layout, top, factor)
+        except DbuReconcileError as exc:
+            raise PlaceAndRouteError(f"the merged GDS {exc}") from exc
         layout.scale_and_snap(top, 1, factor, 1)
         layout.dbu = base_dbu / factor
+
+
+def _coarsen_dbu(layout: Any, target_dbu: float) -> None:
+    """Exact dbu coarsening of the finished merge (issue #11211) through
+    ``klt rescale``'s check (:func:`rescale_stream`), which names an
+    off-grid value and refuses before touching the layout."""
+    native_dbu = layout.dbu
+    try:
+        rescale_stream(layout, target_dbu)
+    except DbuReconcileError as exc:
+        raise PlaceAndRouteError(
+            f"the merged GDS {exc} (its native dbu is {native_dbu} um; "
+            f"request.output_dbu_um {native_dbu} writes it at that dbu instead)"
+        ) from exc
 
 
 def read_routed_def(
@@ -293,6 +329,12 @@ def _merge_def_to_gds(
     (issue #7817), surfaced as the sibling ``m4_grid_repair`` response field.
     ``pin_conductor`` reports derived-map staging (issue #5700).
 
+    ``output_dbu_um`` names the dbu the GDS is written at: the request's own
+    value when given, else the family's declared stream dbu
+    (:func:`~klayout_tools.pdk_output_dbu.required_stream_dbu`, ``0.001`` on
+    gf180mcu, whose native deck's ``DBU`` rule rejects the tech LEF's own
+    ``0.0005``), else the tech LEF's (issue #11211).
+
     Every pass -- the reads and checks around the repair ones included --
     announces itself on stderr and in the record file beside ``out_path``
     (:mod:`~klayout_tools.place_and_route_post_route`, issue #10927).
@@ -343,10 +385,17 @@ def _merge_def_to_gds(
     with post_route_pass("library_merge", note=_SILENT_UNTIL_IT_RETURNS):
         _merge_library_views(kdb, main_layout, cell_gds, macros)
 
-        # Issue #4482: resolve the opt-in output dbu before any further work
-        # so a non-integer / coarsening request fails fast with no output
-        # written.
-        dbu_factor = _output_dbu_factor(main_layout.dbu, output_dbu_um)
+        # Issues #4482/#11211: resolve the output dbu before any further work
+        # so a non-integer request fails fast with no output written. An
+        # explicit `output_dbu_um` wins; without one, a family declaring a
+        # required stream dbu (gf180mcu: 0.001, which its native deck's `DBU`
+        # rule demands) gets it, as `klt gen` and `klt gen-compose` write it.
+        target_dbu = (
+            output_dbu_um
+            if output_dbu_um is not None
+            else required_stream_dbu(pdk_info)
+        ) or main_layout.dbu
+        dbu_step = _output_dbu_step(main_layout.dbu, target_dbu)
 
         top_only = kdb.Layout()
         top_only.dbu = main_layout.dbu
@@ -373,6 +422,7 @@ def _merge_def_to_gds(
             def_path=def_path,
             lef_paths=[cell_lef, *(macro["lef"] for macro in macros)],
             net_layers=net_layers,
+            coarsen_grid=-dbu_step if dbu_step < 0 else None,
         )
 
     with post_route_pass("merge_checks"):
@@ -449,8 +499,13 @@ def _merge_def_to_gds(
     # wall-clock GDS2 BGNLIB/BGNSTR timestamps, so re-running an identical
     # place-and-route request twice produces a byte-identical merged GDS --
     # not just a byte-identical DEF (#1367).
+    # The repairs above measure their rules at the tech LEF's dbu, so the
+    # stream is converted only here (issue #11211): exactly, or refused.
     with post_route_pass("dbu_refine", note=_SILENT_UNTIL_IT_RETURNS):
-        _refine_dbu(top_only, top, dbu_factor, main_layout.dbu)
+        if dbu_step < 0:
+            _coarsen_dbu(top_only, target_dbu)
+        else:
+            _refine_dbu(top_only, top, dbu_step, main_layout.dbu)
     with post_route_pass("gds_write", note=_SILENT_UNTIL_IT_RETURNS):
         write_layout(top_only, out_path, PlaceAndRouteError)
         require_artifact("GDS", out_path)
