@@ -1,0 +1,96 @@
+"""Refining the merged GDS to a finer dbu multiplies every stored value, and
+KLayout wraps a result past its signed 32-bit range without an error. The
+merge refuses instead, before anything is scaled (issue #11211)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import klayout.db as kdb
+import pytest
+
+from klayout_tools.place_and_route_gds_merge import _refine_dbu
+from test_place_and_route_output_dbu import (
+    _METAL1,
+    PlaceAndRouteError,
+    _build_gf180mcu_from_def_env,
+    _from_def_report,
+    _invoke_from_def,
+    _read,
+)
+
+
+def _move_route_to(def_path: Path, x: int) -> None:
+    """Drop the via at ``x`` DEF units, inside a die widened to hold it."""
+    text = def_path.read_text(encoding="utf-8")
+    text = text.replace("( 0 0 ) ( 9200 5440 )", "( -6100000 0 ) ( 6100000 5440 )")
+    text = text.replace("( 1000 1000 ) Via1_HH", f"( {x} 1000 ) Via1_HH")
+    def_path.write_text(text, encoding="utf-8")
+
+
+def _via_x_um(gds_path: str) -> float:
+    layout = _read(gds_path)
+    (via,) = [
+        inst
+        for inst in layout.cell("top").each_inst()
+        if inst.cell.name.startswith("VIA_")
+    ]
+    return via.trans.disp.x * layout.dbu
+
+
+@pytest.mark.parametrize("x", [6000000, -6000000])
+def test_from_def_refuses_a_refinement_that_overflows_a_coordinate(
+    tmp_path, monkeypatch, capsys, x
+):
+    def_path = _build_gf180mcu_from_def_env(tmp_path, monkeypatch)
+    _move_route_to(def_path, x)
+
+    assert _invoke_from_def(tmp_path, def_path, "wrap", output_dbu_um=0.000001) == 1
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    error = json.loads(captured.err[captured.err.rindex("\n{") + 1 :])["error"]
+    assert error["command"] == "place-and-route"
+    assert "instance of cell 'VIA_Via1_HH' in cell 'top'" in error["message"]
+    assert f"coordinate ({x}, 1000) dbu" in error["message"]
+    assert "signed 32-bit limit" in error["message"]
+    assert not (tmp_path / "wrap" / "top_from_def.gds").exists()
+
+
+def test_from_def_keeps_a_far_via_in_place_when_the_refinement_fits(
+    tmp_path, monkeypatch, capsys
+):
+    """The control: a factor of 500 puts this via at 2e9, still in range."""
+    def_path = _build_gf180mcu_from_def_env(tmp_path, monkeypatch)
+    _move_route_to(def_path, 4000000)
+
+    report = _from_def_report(
+        capsys, tmp_path, def_path, "fits", output_dbu_um=0.000001
+    )
+
+    assert report["gds_dbu_um"] == pytest.approx(0.000001)
+    assert _via_x_um(report["gds_path"]) == pytest.approx(2000.0)
+
+
+def test_refinement_measures_each_cells_own_coordinates():
+    """The child's far-off box sits under an opposite displacement: the top
+    cell's extent and the displacement both fit, but scaling the child would
+    still wrap it."""
+    layout = kdb.Layout()
+    layout.dbu = 0.0005
+    top = layout.create_cell("top")
+    child = layout.create_cell("child")
+    box = kdb.Box(1_500_000_000, 0, 1_500_000_010, 10)
+    child.shapes(layout.layer(*_METAL1)).insert(box)
+    offset = kdb.Trans(kdb.Vector(-1_000_000_000, 0))
+    top.insert(kdb.CellInstArray(child.cell_index(), offset))
+
+    with pytest.raises(
+        PlaceAndRouteError,
+        match=r"layer 34/0 in cell 'child' carries coordinate \(1500000000, 0\)",
+    ):
+        _refine_dbu(layout, top, 2, 0.0005)
+
+    assert layout.dbu == pytest.approx(0.0005)
+    assert child.bbox() == box
