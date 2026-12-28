@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from .extract_core_connectivity import connect_metal_stack, connect_tap_ties
+from .extract_hierarchical_preflight import _refuse_cross_type_shared_sd
 from .extract_label_scope import LABEL_SCOPE_TOP
 
 if TYPE_CHECKING:
@@ -101,6 +102,7 @@ def prepare_hierarchical_layers(
     pfet_active = active & nwell
     nfet_gate, pfet_gate = nfet_active & poly, pfet_active & poly
     nfet_sd, pfet_sd = nfet_active - poly, pfet_active - poly
+    _refuse_cross_type_shared_sd(nfet_gate, nfet_sd, pfet_gate, pfet_sd)
     for name, region in (
         ("nfet_sd", nfet_sd),
         ("nfet_gate", nfet_gate),

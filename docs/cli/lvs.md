@@ -6168,10 +6168,16 @@ and interconnect layers (`diff`, `poly`, `nwell`, `tap`, `licon1`, the
 `layout.deck_options`, `layout.label_layers` and the name-based pin options
 (`declared_pins`, `label_scope`, `rename_declared_pins`).
 Everything else is refused with an error naming the field or the layer, before
-any extraction runs:
+any device extraction runs:
 
 - another deck, or a FinFET deck;
-- an instance with a magnification other than 1 anywhere under the selected top;
+- an instance with a magnification other than 1, or a rotation that is not a
+  multiple of 90 degrees, anywhere under the selected top (90, 180 and 270
+  degrees and mirroring are fine);
+- a source/drain diffusion shared between an NFET and a PFET gate, that is one
+  diffusion crossing the nwell edge between them, including across instance
+  boundaries (flat extraction apportions its area and perimeter between the
+  two);
 - `layout.def_net_names`, `layout.def_pins`, `layout.pin_source_cells`,
   `layout.top_cell_pins`, `layout.abstract_cells`/`abstract_cell_lef`/
   `abstract_cell_pins`, `layout.ignore_devices_in_cells`,

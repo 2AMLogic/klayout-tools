@@ -13,7 +13,7 @@ from pathlib import Path
 import klayout.db as kdb
 import pytest
 
-from klayout_tools.extract import extract_netlist_from_layout
+from klayout_tools.extract import ExtractError, extract_netlist_from_layout
 from klayout_tools.extract_progress import StageTimer, active_timer
 from klayout_tools.lvs import LvsError, rerun_lvs_report, run_lvs
 from klayout_tools.lvs_batch_echo import echo_problems, expected_echo
@@ -335,3 +335,104 @@ def test_label_override_on_dummy_marker(tmp_path: Path):
     assert _chain_verdict(gds, reference, TOP, **options) == "mismatch"
     with pytest.raises(LvsError, match="83/20"):
         _chain_verdict(gds, reference, TOP, hierarchical=True, **options)
+
+
+@pytest.mark.parametrize(
+    "angle, mirror",
+    [(90, False), (180, False), (270, True), (45, False), (22.5, False)],
+)
+def test_rotated_placement(tmp_path: Path, angle: float, mirror: bool):
+    """Off the 90 degree grid flat extraction measures rounded dimensions
+    that the leaf cell's own coordinates do not show: refused by name."""
+    gds = tmp_path / "rotated.gds"
+    write_chain(gds, broken=False)
+    layout = kdb.Layout()
+    layout.read(str(gds))
+    wrapper = layout.create_cell("wrapper")
+    wrapper.insert(
+        kdb.CellInstArray(
+            layout.cell(TOP).cell_index(), kdb.ICplxTrans(1, angle, mirror, 20, 50)
+        )
+    )
+    layout.write(str(gds))
+    reference = tmp_path / "wrapper.spice"
+    reference.write_text(REFERENCE.replace(TOP, "wrapper"))
+
+    if angle % 90 == 0:
+        for hierarchical in (False, True):
+            status = _chain_verdict(
+                gds, reference, "wrapper", hierarchical=hierarchical
+            )
+            assert status == "match", hierarchical
+        return
+    assert _chain_verdict(gds, reference, "wrapper") == "mismatch"
+    with pytest.raises(LvsError, match=r"layout\.hierarchical.*rotation of"):
+        _chain_verdict(gds, reference, "wrapper", hierarchical=True)
+
+
+SHARED_REFERENCE = """.subckt pair GP GN WELL vsubs
+MP pd GP ps WELL pfet L=0.2U W=0.5U AS=0.2P AD={ad}P PS=1.8U PD={pd}U
+MN nd GN ns vsubs nfet L=0.2U W=0.5U AS=0.15P AD=0.2P PS=1.6U PD=1.8U
+.ends
+"""
+
+
+def _write_abutting_pair(path: Path, *, well_right: int) -> None:
+    """Two instances of one MOS cell whose diffusions abut; the top cell's
+    nwell ends at ``well_right``."""
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    leaf = layout.create_cell("mos")
+    leaf.shapes(layout.layer(*ACTIVE)).insert(kdb.Box(0, 0, 1000, 500))
+    leaf.shapes(layout.layer(*POLY)).insert(kdb.Box(400, -100, 600, 600))
+    top = layout.create_cell("pair")
+    for x in (0, 1000):
+        top.insert(kdb.CellInstArray(leaf.cell_index(), kdb.Trans(kdb.Vector(x, 0))))
+    top.shapes(layout.layer(*NWELL)).insert(kdb.Box(-200, -200, well_right, 700))
+    poly_label = layout.layer(66, 5)
+    top.shapes(poly_label).insert(kdb.Text("GP", 500, 550))
+    top.shapes(poly_label).insert(kdb.Text("GN", 1500, 550))
+    top.shapes(layout.layer(64, 5)).insert(kdb.Text("WELL", 0, -150))
+    layout.write(str(path))
+
+
+def _mos_parameters(netlist: kdb.Netlist, top: str) -> list[tuple]:
+    return sorted(
+        (device.device_class().name,)
+        + tuple(round(device.parameter(n), 6) for n in ("AS", "AD", "PS", "PD"))
+        for device in netlist.circuit_by_name(top).each_device()
+    )
+
+
+def test_shared_diffusion_across_types_refused(tmp_path: Path):
+    """Flat extraction apportions a diffusion shared by an NFET and a PFET;
+    the opt-in refuses it rather than report other areas."""
+    gds = tmp_path / "pair.gds"
+    _write_abutting_pair(gds, well_right=1100)
+    assert ("pfet", 0.2, 0.125, 1.8, 1.0) in _mos_parameters(
+        _extract(gds, False)[0], "pair"
+    )
+    with pytest.raises(ExtractError, match="shared between an NFET and a PFET"):
+        _extract(gds, True)
+
+    reference = tmp_path / "pair.spice"
+    compare = {"pfet": ["W", "L", "AS", "AD", "PS", "PD"]}
+    for ad, pd, expected in (("0.125", "1", "match"), ("0.25", "2", "mismatch")):
+        reference.write_text(SHARED_REFERENCE.format(ad=ad, pd=pd))
+        request = {
+            "layout": {"file": str(gds), "deck": "sky130", "top": "pair"},
+            "reference": {"netlist": str(reference), "top": "pair"},
+            "options": {"compare_parameters": compare},
+        }
+        assert run_lvs(json.dumps(request))["status"] == expected
+        request["layout"]["hierarchical"] = True
+        with pytest.raises(LvsError, match=r"layout\.hierarchical.*shared between"):
+            run_lvs(json.dumps(request))
+
+
+def test_shared_diffusion_of_one_type_matches_flat(tmp_path: Path):
+    """Abutting PFETs share a diffusion inside one extraction pass."""
+    gds = tmp_path / "pair.gds"
+    _write_abutting_pair(gds, well_right=2200)
+    flat, deep = (_extract(gds, mode)[0] for mode in (False, True))
+    assert _mos_parameters(flat, "pair") == _mos_parameters(deep, "pair")

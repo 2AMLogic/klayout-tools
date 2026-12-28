@@ -1,6 +1,6 @@
 """What the hierarchical sky130 opt-in accepts (issue #11418).
 
-Run before any extraction work: an input the deep path does not model is
+Run before any device extraction: an input the deep path does not model is
 refused by name, never extracted as a silently smaller netlist.
 """
 
@@ -72,19 +72,52 @@ def _unsupported_layers(
     return sorted(hit)
 
 
-def _validate_instance_scales(layout: kdb.Layout, top_cell: kdb.Cell) -> None:
-    """Deep extraction measures devices in their defining cell's coordinates."""
+def _validate_instance_transforms(layout: kdb.Layout, top_cell: kdb.Cell) -> None:
+    """Deep extraction measures devices in their defining cell's coordinates.
+
+    Only a placement that maps the database grid onto itself keeps those
+    dimensions: a magnified one rescales them, and one rotated off the 90
+    degree grid rounds the flat geometry to different widths and lengths.
+    """
     from .extract import ExtractError
 
     for cell in cells_in_hierarchy(layout, top_cell):
         for instance in cell.each_inst():
-            scale = instance.cplx_trans.mag
-            if scale != 1.0:
-                raise ExtractError(
-                    f"layout.hierarchical does not support instance magnification "
-                    f"{scale:g} on '{instance.cell.name}' in '{cell.name}'; "
-                    "omit layout.hierarchical to extract flat"
-                )
+            trans = instance.cplx_trans
+            if trans.mag != 1.0:
+                what = f"magnification {trans.mag:g}"
+            elif trans.is_complex():
+                what = f"rotation of {trans.angle:g} degrees (not a multiple of 90)"
+            else:
+                continue
+            raise ExtractError(
+                f"layout.hierarchical does not support instance {what} on "
+                f"'{instance.cell.name}' in '{cell.name}'; "
+                "omit layout.hierarchical to extract flat"
+            )
+
+
+def _refuse_cross_type_shared_sd(
+    nfet_gate: kdb.Region,
+    nfet_sd: kdb.Region,
+    pfet_gate: kdb.Region,
+    pfet_sd: kdb.Region,
+) -> None:
+    """Refuse one diffusion shared between an NFET and a PFET gate.
+
+    The flat path re-divides its AS/AD/PS/PD between the two extraction
+    passes (``apportion_shared_sd``), which needs the flat geometry. Takes the
+    deep regions, so it sees abutment across cell boundaries.
+    """
+    from .extract import ExtractError
+
+    diffusion = (nfet_sd + pfet_sd).merged()
+    if not diffusion.interacting(nfet_gate).interacting(pfet_gate).is_empty():
+        raise ExtractError(
+            "layout.hierarchical does not support a source/drain diffusion "
+            "shared between an NFET and a PFET gate (it crosses the nwell "
+            "edge); omit layout.hierarchical to extract flat"
+        )
 
 
 def _validate_hierarchical_request(
@@ -119,7 +152,7 @@ def _validate_hierarchical_request(
                 f"layout.hierarchical does not support {field}; omit it, or "
                 "omit layout.hierarchical to extract flat"
             )
-    _validate_instance_scales(layout, top_cell)
+    _validate_instance_transforms(layout, top_cell)
     hit = _unsupported_layers(layout, top_cell, deck)
     if hit:
         joined = ", ".join(f"{layer}/{datatype}" for layer, datatype in hit)
