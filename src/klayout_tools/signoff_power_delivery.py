@@ -13,7 +13,8 @@ rendering the item's final report entry (:func:`_build_power_delivery_item`,
 via :func:`_grade_power_delivery`). The supply-pairing test itself lives in
 :mod:`.signoff_power_delivery_supply_pairing` (issue #9563), the LEF-port
 location test in :mod:`.signoff_power_delivery_port_location` (issue
-#10897), as the substrate and tie-coverage readers live in theirs.
+#10897), as the substrate, tie-coverage and routed-DEF readers live in theirs
+(issues #5346, #6987, #11569).
 
 Every name here is private (`_`-prefixed) implementation detail -- none
 appears in ``signoff.py``'s ``__all__``. The single outward call site is
@@ -43,6 +44,7 @@ import json
 from pathlib import Path
 from typing import Any, cast
 
+from . import signoff_power_delivery_routed_def as _routed_def
 from ._jsonnum import is_finite_number, is_int
 from ._provenance import content_hash
 from .signoff_artifact import ArtifactUnavailable, report_artifact_unavailable
@@ -74,6 +76,7 @@ from .signoff_unmet_reasons import (
     _REASON_CHECK_FAILED,
     _REASON_INVALID_EVIDENCE,
     _REASON_NO_EVIDENCE,
+    _REASON_NO_PDN,
     _REASON_STALE_EVIDENCE,
     _REASON_UNGRADEABLE_BY_BUILD,
     _REASON_UNVERIFIABLE_PROVENANCE,
@@ -189,7 +192,6 @@ from .signoff_unmet_reasons import (
 #:   :func:`_failed_lvs_verdict` for the full distinction). Fix: the LVS
 #:   defect (item 4 is blocked on it too) -- never the ERC spec, which
 #:   already asked and answered.
-_REASON_NO_PDN = "no_pdn"
 _REASON_NO_TAPCELL_MASTER = "no_tapcell_master"
 _REASON_SUPPLY_SPEC_INCOMPLETE = "supply_spec_incomplete"
 _REASON_SUPPLY_SPEC_DISCLOSED_UNEXPRESSIBLE = "supply_spec_disclosed_unexpressible"
@@ -692,42 +694,51 @@ def _pdn_branch_reason(
     par: dict[str, Any],
     lvs: dict[str, Any],
     supply_spec: dict[str, Any],
-) -> str | None:
+    erc: dict[str, Any],
+) -> tuple[str | None, dict[str, Any]]:
     """T1 item 11's **PDN branch** (issue #2025) -- the extra conditions a
-    cited `klt place-and-route` response brings with it. ``None`` when they
-    all hold; otherwise the ``reason`` that does not.
+    cited `klt place-and-route` response brings with it. ``(None, {})`` when
+    they all hold; otherwise the ``reason`` that does not and the ``detail``
+    naming it.
 
-    Three conditions, in the order a reader would debug them: the response
+    Four conditions, in the order a reader would debug them: the response
     itself must pass (a P&R run that errored proves nothing); it must report
     ``power.pdn: true`` (:data:`_REASON_NO_PDN`) with a
     ``power.tapcell_master`` named, or ``power.tapless: true`` for a library
-    documented tapless (:data:`_REASON_NO_TAPCELL_MASTER`); and every
+    documented tapless (:data:`_REASON_NO_TAPCELL_MASTER`); every
     ``power.straps[].layer`` it reports must be covered by the ERC spec's own
-    stackup (:data:`_REASON_SUPPLY_SPEC_INCOMPLETE` -- an ERC run that never
+    stackup, a ``--from-def`` part's by drawn GDS layer too
+    (:data:`_REASON_SUPPLY_SPEC_INCOMPLETE` -- an ERC run that never
     looked at the layers the supply is routed on says nothing about the grid
-    this response built). Finally the LVS half tightens: with a PDN in play
-    the same report's ``power_connectivity.status`` must be ``"match"``, and
+    this response built); and the LVS half tightens: with a PDN in play the
+    same report's ``power_connectivity.status`` must be ``"match"``, and
     ``"unchecked"`` does **not** satisfy item 11 even though it satisfies
     item 4.
+
+    A ``--from-def`` response (issue #11569) is first tied to the layout the
+    cited ``erc``/``lvs`` parts hashed, and last re-hashed, by
+    :mod:`.signoff_power_delivery_routed_def`.
     """
     from .signoff import _check_passed
 
     if not _check_passed("place-and-route", par["envelope"]):
-        return _REASON_CHECK_FAILED
+        return _REASON_CHECK_FAILED, {}
+    refusal = _routed_def.routed_def_correspondence_refusal(par, erc, lvs, supply_spec)
+    if refusal is not None:
+        return refusal
     power = par["envelope"].get("power") or {}
     if power.get("pdn") is not True:
-        return _REASON_NO_PDN
+        return _REASON_NO_PDN, {}
     if not power.get("tapcell_master") and power.get("tapless") is not True:
-        return _REASON_NO_TAPCELL_MASTER
-    strap_layers = _strap_layers(par["envelope"])
-    if not strap_layers or any(
-        layer not in supply_spec["stackup"] for layer in strap_layers
-    ):
-        return _REASON_SUPPLY_SPEC_INCOMPLETE
+        return _REASON_NO_TAPCELL_MASTER, {}
+    layers, stackup = _strap_layers(par["envelope"]), supply_spec["stackup"]
+    outside = _routed_def.stackup_refusal(par, layers, stackup)
+    if outside is not None:
+        return _REASON_SUPPLY_SPEC_INCOMPLETE, outside
     power_connectivity = lvs["envelope"].get("power_connectivity") or {}
     if power_connectivity.get("status") != "match":
-        return _REASON_LVS_SUPPLY_UNPROVEN
-    return None
+        return _REASON_LVS_SUPPLY_UNPROVEN, {}
+    return _routed_def.late_refusal(par, erc, supply_spec)
 
 
 #: The item-11 reason each of `klt erc`'s *disclosed* ``erc.missing_tie``
@@ -1516,17 +1527,6 @@ def _port_accessibility_verdict(
     )
 
 
-def _par_tapless_field(par: dict[str, Any] | None) -> dict[str, Any]:
-    """``{"tapless": True}`` when the cited ``place-and-route`` part states
-    ``power.tapless`` is ``true`` (issue #4199), else ``{}``; split out of
-    :func:`_grade_power_delivery` to keep its own complexity under the repo's
-    ratchet (issue #2094)."""
-    if par is None:
-        return {}
-    tapless = (par["envelope"].get("power") or {}).get("tapless") is True
-    return {"tapless": True} if tapless else {}
-
-
 @report_artifact_unavailable
 def _grade_power_delivery(
     specs: list[dict[str, Any]],
@@ -1685,8 +1685,9 @@ def _grade_power_delivery(
         return "unmet", reason, parts_citation, detail
 
     par = by_kind.get("place-and-route")
+    pdn_detail: dict[str, Any] = {}
     if par is not None:
-        reason = _pdn_branch_reason(par, lvs, supply_spec)
+        reason, pdn_detail = _pdn_branch_reason(par, lvs, supply_spec, erc)
     elif _lvs_reference_carries_supplies(
         lvs["envelope"], supply_spec["supply_nets"], supply_spec["same_net_as"]
     ):
@@ -1694,7 +1695,7 @@ def _grade_power_delivery(
     else:
         reason = _REASON_LVS_SUPPLY_UNPROVEN
     if reason is not None:
-        return "unmet", reason, parts_citation, {}
+        return "unmet", reason, parts_citation, pdn_detail
 
     # Issue #2839: the port-accessibility half, graded only once everything
     # above is proven and only when the requirement is in force for this
@@ -1775,9 +1776,8 @@ def _grade_power_delivery(
         if disclosed_undeclared_tie_classes
         else {}
     )
-    # Issue #4199: present only when the cited P&R response states the
-    # library is tapless, so a `null` tapcell_master reads as by-design.
-    citation["power_delivery"].update(_par_tapless_field(par))
+    # Issues #4199/#11569: `tapless` and, for a `--from-def` part, its DEF/GDS.
+    citation["power_delivery"].update(_routed_def.pdn_part_citation_fields(par))
     # Issue #2839: present only when the port-accessibility half was graded,
     # so a block that does not opt in renders this citation exactly as before.
     citation["power_delivery"].update(
