@@ -4330,6 +4330,21 @@ attested input is refused (exit `1`).
 envelope is checked byte for byte as before. See
 [`cli/signoff.md`](cli/signoff.md#record-format-evidence-that-git-can-merge---records-issue-5945).
 
+Issue #5947 adds `klt signoff --migrate-records --manifest FILE`, which
+converts a manifest's classic attestation envelopes to record format in
+place (the `<envelope>.records` file, the judgment envelope, and each
+citation's `content_hash` moved to the inventory hash) without re-attesting:
+every judgment is carried verbatim. Its `schema_version: 1` payload carries
+`status` (`"migrated"` / `"unchanged"`), `manifest`, `block`, the three
+counts, and `migrated[]` (`item`, `index`, `file`, `records`, `members`,
+`judgments`, `old_content_hash`, `new_content_hash`), `skipped[]` (`reason`:
+`already_records`, `not_an_attestation`, `stream_attestation`, `unreadable`)
+and `refused[]` (`reason`, `detail` naming the artifact), through the shared
+envelope; exit `3` when any citation was refused, the others still
+converted. A refused citation's files and pin are byte-identical. Field
+table, reasons and prerequisites:
+[`cli/signoff.md`](cli/signoff.md#migrating-classic-evidence-to-the-record-format---migrate-records-issue-5947).
+
 Field-level schema, path rules, examples and exit codes:
 [`cli/signoff.md`](cli/signoff.md#attesting-items-1-8-9-and-10---attest-issues-2844-4311).
 

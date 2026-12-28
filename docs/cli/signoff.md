@@ -92,6 +92,7 @@ klt signoff --attest 2 --input <stream> [--inventory <file>] [--generator CMD --
 klt signoff --attest 2 --input <stream> --check <committed-envelope> [--format text|json]
 klt signoff --diff-reports <old-report> <new-report> [--format text|json] [--color auto|always|never] [--no-color]
 klt signoff --bound-by <path>... [--format text|json]
+klt signoff --migrate-records --manifest <manifest-file> [--repo-root <dir>] [--format text|json]
 ```
 
 - `<file>...` — one or more paths to `klt drc`/`klt lvs`/`klt extract`/`klt
@@ -3383,6 +3384,154 @@ lines; `--check` excludes them, so re-attest on the merged tree to settle
 it. And the informational "raw bytes differ; canonical yaml hash unchanged"
 note is not produced for a records-format check, because the raw hash is
 not committed.
+
+#### Migrating classic evidence to the record format: `--migrate-records` (issue #5947)
+
+`--records` only applies to an attestation minted from now on. For evidence
+that already exists in the classic shape, `--migrate-records` converts a
+block manifest's classic `klt signoff --attest` envelopes in place, so a
+repository lands the conversion as one reviewable PR:
+
+```bash
+klt signoff --migrate-records --manifest signoff/manifest.json
+git add signoff/attest/*.records          # the git index is the grading basis
+klt signoff --manifest signoff/manifest.json
+```
+
+For every citation whose file is a **classic** attestation envelope
+(`kind: "generic"` with an `attestation` block from `klt signoff --attest`,
+items 1, 8, 9 and 10) it writes three things together:
+
+- `<envelope>.records` beside the envelope (`evidence/item9.json` ->
+  `evidence/item9.records`) — one line per covered member, exactly as a
+  fresh `--records` run would write it;
+- the envelope, rewritten as the judgment envelope: `kind:
+  "generic-records"`, `record_format: 2`, the counts and the per-file
+  `present` checks gone, every remaining check under its `id`, and
+  `provenance.input` binding the inventory plus the records file;
+- the citation's `content_hash`, moved to the inventory's own hash — which
+  is the only change for items 8, 9 and 10, whose classic pin already was
+  that hash. Item 1's pin moves from the combined input-set digest to the
+  inventory hash. An entry that pins nothing (the bare-string form) is left
+  unpinned, as `--repin` leaves it.
+
+Citations already in record format (`already_records`), item 2's stream
+envelopes (`stream_attestation`), and everything that is not a klt
+attestation — `drc`/`lvs`/`sim` envelopes, command citations, hand-written
+`generic` envelopes (`not_an_attestation`) — are skipped, so a
+mixed-format checkout converts item by item and running the command again
+writes nothing (`status: "unchanged"`).
+
+**Conversion, not re-attestation.** No declared command runs. Every
+judgment — a command's recorded `exit_status` (a `local_only` one
+included), a tool or PDK pin, an item-8 citation or metric check — is
+carried over verbatim from the committed envelope, and the producer in
+`provenance.klt_version` stays the classic mint's. Only shape moves, so the
+converted pair is byte-identical to what `--attest ... --records` would
+have committed from the same checks. The gate is unchanged as well: for
+the same tree, `--attest N --check` (exit code, `status`, `fresh_status`)
+and `--manifest` (every item's verdict and reason) say the same before and
+after, an unrenewed edit to a pinned member still fails both (`records.<path>.sha256`
+in `drift[]`; `unmet` / `stale_evidence`), a YAML `select` still passes
+edits outside the selected subtree and fails one inside it, and a classic
+envelope beside a converted one still checks exactly as before. Checking
+either format writes nothing.
+
+**Prerequisites — kept outside the conversion on purpose.**
+
+- *A grader that reads record format.* `generic-records` is `unmet` /
+  `unrecognized_envelope` to a `klt` that predates it (see above), so
+  upgrade every pin that grades the block first.
+- *Fresh evidence.* Each classic envelope is converted only when its
+  inventory still re-hashes to the envelope's pin and every covered member
+  re-hashes through the grader's own verification (working-tree bytes, the
+  pinned Git blob or the canonical YAML parse; the git index is the basis,
+  so `git add` a member the index does not track). Stale evidence is the
+  signal to re-attest first: `klt signoff --attest N --inventory ... -o
+  ...`, `--repin`, then migrate.
+- *A current producer where the item pins one.* Item 9's `tools.klt` pin
+  is checked against the running build, so an envelope minted by an older
+  `klt` drifts under `--check` on the records-capable build for reasons
+  the conversion neither causes nor fixes (the pin, and any check kind the
+  newer build adds). Bump the inventory's pin to the build that will grade
+  the block, re-mint the classic envelope with it (`--skip-local-only` on a
+  host without the toolchain), `--repin`, and only then migrate — so the
+  before/after comparison is between two classic baselines the same build
+  produced.
+- *An item-1 `derived[]` with `recorded` freshness.* `--records` refuses it
+  (above); so does the migration, naming the artifact: declare a `check`
+  command that fails while the artifact is stale, re-attest classically,
+  then migrate.
+
+**Refusal is per citation and writes nothing for that citation.** A
+refused citation's envelope, its would-be records file and its manifest
+pin stay byte-identical, every other eligible citation is still converted,
+and the exit code is `3` (`0` when nothing was refused). A manifest pin
+that is not the classic envelope's own `provenance.input.content_hash`
+(`stale_manifest_pin`) is refused rather than silently moved: the pin is
+the author's claim about which revision was checked, so re-pin it
+explicitly (`--repin`) first. The records destination is refused when an
+existing file that is not this audit's records file sits there, when the
+path matches an inventory glob, or when it is an attested input
+(`destination_refused`). Every file of the migration is published together
+or not at all, so a failed write leaves all of them as they were.
+
+**What to review.** `git diff` should show each envelope shrinking to its
+judgments and `covered` list, one new `.records` per envelope, and — only
+where item 1 (or an unpinned entry) was converted — a moved
+`content_hash` line in the manifest. A manifest is re-rendered as
+2-space-indented JSON with a trailing newline, as `--repin` renders it.
+
+`--migrate-records` requires `--manifest FILE` (not `-`) and `--repo-root`
+applies as it does to `--manifest`. It is mutually exclusive with the
+envelope `<file>` arguments and with every other mode or grading flag
+(`--fleet`, `--attest`, `--records`, `--check`, `--describe-grader`,
+`--reproducible`, `--repin`, `--diff-reports`, `--record-run`,
+`--bound-by`, `--retry-failed`, `-o`/`--output`,
+`--require-grading-ruleset`, `--tiers-doc`, `--allow-generator-exec`,
+`--generator-approvals`, `--artifact-manifest`): each is a usage error
+(exit `2`). The payload goes to stdout; redirect it if you want it in a
+file.
+
+##### `--migrate-records` JSON
+
+```bash
+$ klt signoff --migrate-records --manifest signoff/manifest.json --format json
+{
+  "schema_version": 1,
+  "status": "migrated",
+  "manifest": "signoff/manifest.json",
+  "block": "sg13g2-lna",
+  "migrated_count": 3,
+  "skipped_count": 10,
+  "refused_count": 0,
+  "migrated": [
+    {
+      "item": "1",
+      "index": null,
+      "file": "signoff/attest/item1.envelope.json",
+      "records": "signoff/attest/item1.envelope.records",
+      "members": 4,
+      "judgments": 1,
+      "old_content_hash": "sha256:5696a470…",
+      "new_content_hash": "sha256:035c1655…"
+    }
+  ],
+  "skipped": [
+    { "item": "10", "index": null, "file": "signoff/attest/item10.envelope.json", "reason": "already_records" }
+  ],
+  "refused": []
+}
+```
+
+| Field | Meaning |
+| ----- | ------- |
+| `status` | `"migrated"` if any citation was converted, `"unchanged"` otherwise (no file was then touched) |
+| `manifest`, `block` | The manifest path as given, and its `block` echoed (or `null`) |
+| `migrated[]` | One record per converted citation: `item` (the evidence key verbatim), `index` (position in a multi-citation list, else `null`; `group_index` for grouped item-11 citations), `file`, `records` (the records path, repository-relative), `members` (records lines written), `judgments` (checks carried), `old_content_hash` / `new_content_hash` (the manifest pin; both `null` for an entry that pinned nothing) |
+| `skipped[]` | Citations with nothing to convert, with `reason`: `already_records`, `not_an_attestation`, `stream_attestation`, or `unreadable` (the cited file could not be read) |
+| `refused[]` | Citations left byte-identical, with `reason` and a `detail` naming the artifact: `stale_evidence`, `stale_inventory`, `stale_manifest_pin`, `recorded_freshness`, `failing_attestation`, `unsupported`, `malformed_evidence`, `destination_refused` |
+| Exit code | `0` when nothing was refused; `3` when at least one citation was (the rest were still converted); `1` for an unreadable manifest; `2` for a flag conflict |
 
 #### Item 1: bind a consumed value by its `derived` file, not by the helper that reads it (issue #10831)
 
