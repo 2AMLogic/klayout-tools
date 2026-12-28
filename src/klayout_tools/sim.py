@@ -5382,7 +5382,7 @@ def _run_corner(
         **sim_memory_kill.corner_field(oom_watch.report),  # issue #8357
         "measurements": measurement_results,
         "diagnostics": diagnostics,
-        **sim_netlist_identity.corner_record(point, fail_on_diagnostic),
+        **sim_netlist_identity.corner_record(point, fail_on_diagnostic, models_lib),
         "artifacts": artifacts,
         **log_identity,
         **noise_fields,

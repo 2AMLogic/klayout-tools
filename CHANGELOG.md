@@ -33,7 +33,8 @@ not `klt --version`, if you need to detect this kind of drift. See
   file and never replaces one. `klt sim` reports gain an additive
   `environment.request_identity`, which `sim-reassess` compares with the
   request it is given, and, for a `corners.process` bundle, an additive
-  `corners[].process_sections`. The netlist, model library, parameter file,
+  `corners[].process_sections` and
+  `corners[].process_section_lib_sha256`. The netlist, model library, parameter file,
   section library and subckt replacement contents must match too. See
   [`docs/cli/sim-reassess.md`](docs/cli/sim-reassess.md).
 

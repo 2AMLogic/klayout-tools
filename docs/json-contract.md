@@ -386,7 +386,9 @@ Corner reports also gain an additive `environment.request_identity` (issue
 `measurements[].on_unreached`. [`klt sim-reassess`](cli/sim-reassess.md)
 refuses a request with another identity. A corner of a `corners.process`
 bundle also gains an additive `corners[].process_sections`, the model sections
-its `process` name selected. No `schema_version` bump.
+its `process` name selected, and `corners[].process_section_lib_sha256`, the
+SHA-256 of the library each of those sections was read from, in the same order.
+No `schema_version` bump.
 
 `klt sim` corner reports also gain an additive `environment.max_workers`
 (issue #8348): the `local-parallel` pool width after every clamp (`1` on

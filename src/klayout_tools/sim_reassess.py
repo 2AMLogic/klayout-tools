@@ -30,7 +30,13 @@ from .sim_corner_rules import _apply_nodeset_rules
 from .sim_corners import expand_corners, validate_nodeset_rules
 from .sim_errors import SimError
 from .sim_meas_lint import _meas_at_lint
-from .sim_reassess_corner import REGRADED, RETAINED, regrade_corner
+from .sim_reassess_corner import (
+    REGRADED,
+    RETAINED,
+    corner_diagnostic_policy,
+    legacy_diagnostic_policy,
+    regrade_corner,
+)
 from .sim_reassess_evidence import attach_plots, corner_evidence, declared_cards
 
 #: ``schema_version`` of the additive ``reassess`` block.
@@ -65,13 +71,18 @@ def reassess_report(
     environment = source["environment"]
     sim_reassess_identity.check_netlist(request, request_path, environment)
     points = _corner_grid(request, analysis, source["corners"])
-    legacy_policy = _legacy_diagnostic_policy(source, request)
+    legacy_policy = legacy_diagnostic_policy(source, request)
 
     report = copy.deepcopy(source)
     rows = []
     cards = declared_cards(specs)
     lint = _meas_at_lint(analysis, specs)
     legacy = sim_reassess_identity.unattested_by_deck(request, environment, identity)
+    if legacy is not None:
+        sim_reassess_identity.check_echoed_settings(
+            request, analysis, points.values(), environment
+        )
+    libs = sim_reassess_identity.section_libs(request, request_path, points.values())
     log_root = os.path.dirname(os.path.abspath(report_path))
     for corner in report["corners"]:
         evidence = corner_evidence(
@@ -82,6 +93,7 @@ def reassess_report(
             points[corner["corner_id"]],
             log_root,
             legacy,
+            libs,
         )
         rows.extend(
             regrade_corner(
@@ -91,7 +103,7 @@ def reassess_report(
                 analysis_kind=analysis["kind"],
                 lint=lint,
                 evidence=evidence,
-                fail_on_diagnostic=_corner_diagnostic_policy(corner, legacy_policy),
+                fail_on_diagnostic=corner_diagnostic_policy(corner, legacy_policy),
             )
         )
     sim_reassess_identity.check_request(identity, environment)  # after named checks
@@ -196,41 +208,6 @@ def _check_corner_fields(corner: dict[str, Any], point: CornerPoint) -> None:
             raise SimError(
                 f"corner {point.corner_id!r}: request {field} differs from the archive"
             )
-
-
-def _legacy_diagnostic_policy(
-    report: dict[str, Any], request: dict[str, Any]
-) -> tuple[str, ...]:
-    from . import sim
-
-    codes = set(
-        sim._validate_fail_on_diagnostic(
-            (request.get("options") or {}).get("fail_on_diagnostic")
-        )
-    )
-    # Old reports only attest the effective codes that actually disqualified
-    # a corner. Carry them forward even when they came from a CLI override.
-    prefix = sim.INCONCLUSIVE_DIAGNOSTIC_PREFIX
-    for corner in report["corners"]:
-        if "fail_on_diagnostic" in corner:
-            continue
-        for diagnostic in corner.get("diagnostics") or []:
-            message = diagnostic.get("message", "")
-            if diagnostic.get("code") == sim.INCONCLUSIVE_DIAGNOSTIC_CODE and (
-                message.startswith(prefix)
-            ):
-                codes.update(message.removeprefix(prefix).split(", "))
-    return tuple(sorted(codes))
-
-
-def _corner_diagnostic_policy(
-    corner: dict[str, Any], legacy_policy: tuple[str, ...]
-) -> tuple[str, ...]:
-    from . import sim
-
-    if "fail_on_diagnostic" in corner:
-        return sim._validate_fail_on_diagnostic(corner["fail_on_diagnostic"])
-    return legacy_policy
 
 
 def _select(specs: list[dict[str, Any]], names: list[str]) -> list[str]:
@@ -402,13 +379,13 @@ def _rollup(
     )
     graded = sim_report_rollup.grade_corners(corners, measurements, coverage)
     remote = (report.get("environment") or {}).get("remote")
+    timed_out = any(
+        sim_batch_corner_recovery.recovered_timeout(shard)
+        for shard in sim_reassess_identity.per_shard(remote)
+    )
     report.update(
         {
-            "status": (
-                "error"
-                if sim_batch_corner_recovery.recovered_timeout(remote)
-                else graded["status"]
-            ),
+            "status": "error" if timed_out else graded["status"],
             "corner_count": len(corners),
             "passed": graded["passed"],
             "failed": graded["failed"],

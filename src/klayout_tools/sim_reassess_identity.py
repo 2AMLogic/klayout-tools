@@ -11,12 +11,20 @@ request identity leaves only the retained deck, which spells out ``spice`` and
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from typing import Any
 
-from . import sim_osdi_pin, sim_param_file, sim_staging, sim_subckt_override
+from . import (
+    sim_osdi_pin,
+    sim_param_file,
+    sim_staging,
+    sim_stimulus,
+    sim_subckt_override,
+)
 from ._provenance import sha256_file
+from .sim_corner_point import CornerPoint
 from .sim_errors import SimError
+from .sim_reassess_evidence import SectionLibs
 
 #: Measurement fields a legacy archive can confirm: ``spice``/``expr`` from the
 #: retained deck, the grading fields from the report's ``measurements[]``.
@@ -26,11 +34,15 @@ _DECK_ATTESTED_FIELDS = frozenset(
 )
 
 
+def per_shard(value: Any) -> list[Any]:
+    """An ``environment`` value per shard: ``klt sim-merge`` keeps an array
+    where shards differ."""
+    return value if isinstance(value, list) else [value]
+
+
 def _recorded(environment: dict[str, Any], key: str) -> list[Any]:
-    """The archived values of ``key``: ``klt sim-merge`` keeps one per shard."""
-    value = environment.get(key)
-    values = value if isinstance(value, list) else [value]
-    return [v for v in values if v is not None]
+    """The archived values of ``key``, from the shards that record it."""
+    return [v for v in per_shard(environment.get(key)) if v is not None]
 
 
 def _check_netlist_file(
@@ -74,11 +86,15 @@ def _same_closure(
     archived = environment.get("netlist_closure")
     if not isinstance(archived, list):
         return True
+    # One closure, or (merged shards that differ) one per shard.
+    merged = any(not isinstance(e, dict) for e in archived)
+    closures = [c for c in (archived if merged else [archived]) if c is not None]
     try:
         current = sim_staging.netlist_closure(request, netlist_path)
     except sim_staging.IncludeStagingError:
         return False
-    return [e.get("sha256") for e in archived] == [e.get("sha256") for e in current]
+    digests = [e.get("sha256") for e in current]
+    return all([e.get("sha256") for e in closure] == digests for closure in closures)
 
 
 def check_netlist(
@@ -88,6 +104,80 @@ def check_netlist(
     the report records."""
     _check_netlist_file(request, request_path, environment)
     _check_model_inputs(request, request_path, environment)
+
+
+def check_echoed_settings(
+    request: dict[str, Any],
+    analysis: dict[str, Any],
+    points: Iterable[CornerPoint],
+    environment: dict[str, Any],
+) -> None:
+    """For a report without a request identity: refuse a stimulus or solver
+    options other than the ones it echoes. A retained deck is not compared for
+    either."""
+    from . import sim
+
+    options = sim._validate_ngspice_options(
+        (request.get("options") or {}).get("ngspice_options")
+    )
+    recorded = per_shard(environment.get("ngspice_options"))
+    if any((value or None) != (options or None) for value in recorded):
+        raise SimError(
+            "the request's options.ngspice_options does not match what the "
+            "report records it was produced with"
+        )
+
+    try:
+        current = {
+            point.corner_id: sim_stimulus.deck_lines(
+                sim_stimulus.resolve_stimulus(request, analysis, point.supply_v)
+            )
+            for point in points
+        }
+    except sim_stimulus.StimulusError as exc:
+        raise SimError(str(exc), code=exc.code) from exc
+    for echo in per_shard(environment.get("stimulus")):
+        for corner_id, signals in _echoed_signals(echo, current):
+            if current.get(corner_id) != sim_stimulus.deck_lines(signals):
+                raise SimError(
+                    f"corner {corner_id!r}: the request's stimulus does not match "
+                    "what the report records it was produced with"
+                )
+
+
+def _echoed_signals(
+    echo: dict[str, Any] | None, corner_ids: Iterable[str]
+) -> list[tuple[str, list[dict[str, Any]]]]:
+    """``(corner_id, signals)`` of one ``environment.stimulus`` echo: one
+    schedule for every corner, or (supply-relative) one per corner."""
+    if echo and echo.get("supply_relative"):
+        return [(c["corner_id"], c["signals"]) for c in echo["corners"]]
+    return [(corner_id, echo["signals"] if echo else []) for corner_id in corner_ids]
+
+
+def section_libs(
+    request: dict[str, Any], request_path: str, points: Iterable[CornerPoint]
+) -> SectionLibs:
+    """The model library each corner's sections read, resolved as sim does."""
+    from . import sim
+
+    points = list(points)
+    request_dir = os.path.dirname(os.path.abspath(request_path))
+    models = sim._model_resolution_models(request, request.get("models") or {})
+    sim.resolve_corner_section_libs(points, models, request_dir)
+    models_lib = None
+    if any(sim.needs_models_lib(point) for point in points):
+        models_lib = sim.resolve_models_lib(models, request_dir)
+    by_corner = {
+        point.corner_id: [
+            point.section_lib(index, models_lib)
+            for index in range(len(point.process_sections or [point.process]))
+        ]
+        for point in points
+        if point.process is not None
+    }
+    paths = {path for libs in by_corner.values() for path in libs}
+    return SectionLibs(by_corner, {path: sha256_file(path) for path in paths})
 
 
 def _dicts(value: Any) -> Iterator[dict[str, Any]]:

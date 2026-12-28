@@ -20,6 +20,7 @@ Exit codes mirror ``klt sim``'s, taken from the derived report's ``status``:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import shutil
 import tempfile
@@ -81,8 +82,24 @@ def _create(staged: str, target: str) -> None:
     except FileExistsError:
         raise
     except OSError:  # a filesystem without hard links
-        with open(staged, "rb") as source, open(target, "xb") as sink:
-            shutil.copyfileobj(source, sink)
+        _copy_new(staged, target)
+
+
+def _copy_new(staged: str, target: str) -> None:
+    """Exclusive create and copy. A failed copy removes the file it created, so
+    the same destination can be retried."""
+    with open(staged, "rb") as source:
+        sink = open(target, "xb")
+        created = os.fstat(sink.fileno())
+        try:
+            with sink:
+                shutil.copyfileobj(source, sink)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                # Unless another writer has since put its own file there.
+                if os.path.samestat(created, os.lstat(target)):
+                    os.unlink(target)
+            raise
 
 
 def _print_text(report: dict) -> None:

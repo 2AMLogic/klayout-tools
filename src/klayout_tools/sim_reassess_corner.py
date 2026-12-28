@@ -356,3 +356,40 @@ def _settle(
         sim._downgrade_stepping_diagnostics(window, bool(specs), analysis_kind)
     corner["status"] = sim._grade_corner(window, results, disqualifying)
     corner["diagnostics"] = [*window, *post]
+
+
+def legacy_diagnostic_policy(
+    report: dict[str, Any], request: dict[str, Any]
+) -> tuple[str, ...]:
+    """The codes a report without ``corners[].fail_on_diagnostic`` was graded
+    under, as far as the request and its diagnostics attest them."""
+    from . import sim
+
+    codes = set(
+        sim._validate_fail_on_diagnostic(
+            (request.get("options") or {}).get("fail_on_diagnostic")
+        )
+    )
+    # Old reports only attest the effective codes that actually disqualified
+    # a corner. Carry them forward even when they came from a CLI override.
+    prefix = sim.INCONCLUSIVE_DIAGNOSTIC_PREFIX
+    for corner in report["corners"]:
+        if "fail_on_diagnostic" in corner:
+            continue
+        for diagnostic in corner.get("diagnostics") or []:
+            message = diagnostic.get("message", "")
+            if diagnostic.get("code") == sim.INCONCLUSIVE_DIAGNOSTIC_CODE and (
+                message.startswith(prefix)
+            ):
+                codes.update(message.removeprefix(prefix).split(", "))
+    return tuple(sorted(codes))
+
+
+def corner_diagnostic_policy(
+    corner: dict[str, Any], legacy_policy: tuple[str, ...]
+) -> tuple[str, ...]:
+    from . import sim
+
+    if "fail_on_diagnostic" in corner:
+        return sim._validate_fail_on_diagnostic(corner["fail_on_diagnostic"])
+    return legacy_policy

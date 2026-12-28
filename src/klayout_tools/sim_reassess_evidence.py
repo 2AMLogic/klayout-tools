@@ -157,11 +157,49 @@ def _check_deck_expressions(
             )
 
 
-def _sections_unconfirmed(
-    corner: dict[str, Any], point: CornerPoint, deck: str | None, attested: bool
+@dataclass(frozen=True)
+class SectionLibs:
+    """The request's model libraries on this host: the one each corner's model
+    sections read, in order, and the digest of every distinct path."""
+
+    by_corner: dict[str, list[str | None]]
+    digests: dict[str | None, str | None]
+
+
+def _deck_libs(deck: str) -> list[tuple[str, str]]:
+    """``(library path, section)`` of each ``.lib`` card, in deck order."""
+    return [
+        (" ".join(tokens[1:-1]).strip("'\""), tokens[-1].lower())
+        for line in logical_lines(deck)
+        if len(tokens := line.split()) >= 3 and tokens[0].lower() == ".lib"
+    ]
+
+
+def _pairing_unconfirmed(
+    used: list[Any],
+    expected: list[Any],
+    known: set[Any],
+    mismatch: SimError,
 ) -> bool:
-    """Refuse other model sections than the corner ran under the same process
-    name. ``True`` when nothing retained says which sections those were."""
+    """``used`` and ``expected`` name the library of each section, by digest or
+    path. Refuse a section paired with another of the request's libraries;
+    ``True`` when an unfamiliar name (a runner's or a moved copy) leaves the
+    pairing open because the request has several to choose from."""
+    if any(u != e and u in known for u, e in zip(used, expected, strict=False)):
+        raise mismatch
+    return used != expected and len(known) > 1
+
+
+def _sections_unconfirmed(
+    corner: dict[str, Any],
+    point: CornerPoint,
+    deck: str | None,
+    attested: bool,
+    libs: SectionLibs,
+) -> bool:
+    """Refuse other model sections, or other section/library pairs, than the
+    corner ran under the same process name. ``True`` when nothing retained says
+    which those were."""
     mismatch = SimError(
         f"corner {point.corner_id!r}: request process sections differ from the archive"
     )
@@ -170,18 +208,24 @@ def _sections_unconfirmed(
         raise mismatch
     if point.process is None:
         return False
+    paths = libs.by_corner[point.corner_id]
+    known = set(libs.digests.values())
+    used = corner.get("process_section_lib_sha256")
+    if isinstance(used, list):
+        expected = [libs.digests[path] for path in paths]
+        return _pairing_unconfirmed(used, expected, known, mismatch)
     if deck is not None:
-        selected = [
-            tokens[-1]
-            for line in logical_lines(deck)
-            if len(tokens := line.lower().split()) >= 3 and tokens[0] == ".lib"
-        ]
-        expected = point.process_sections or [point.process]
-        if selected != [section.lower() for section in expected]:
+        cards = _deck_libs(deck)
+        sections = point.process_sections or [point.process]
+        if [section for _, section in cards] != [s.lower() for s in sections]:
             raise mismatch
-        return False
+        return _pairing_unconfirmed(
+            [path for path, _ in cards], paths, set(libs.digests), mismatch
+        )
     # A report with the request identity records every bundle's sections.
-    return recorded is None and not (attested and point.process_sections is None)
+    if recorded is None:
+        return not (attested and point.process_sections is None)
+    return len(known) > 1
 
 
 def _matches_substituted_card(card: str, echo: str) -> bool:
@@ -308,6 +352,7 @@ def corner_evidence(
     point: CornerPoint,
     root: str,
     unattested: tuple[str, ...] | None,
+    libs: SectionLibs,
 ) -> CornerEvidence:
     """Bind the live eligibility evidence to this corner and its declarations.
 
@@ -325,7 +370,7 @@ def corner_evidence(
     attested = unattested is None
     if deck is not None and not attested:
         _check_deck(deck, cards, specs, analysis, point)
-    sections = _sections_unconfirmed(corner, point, deck, attested)
+    sections = _sections_unconfirmed(corner, point, deck, attested, libs)
     if log.changed:
         return CornerEvidence(log.text, log.problem, True, set(), set(), ())
     unconfirmed: set[str] = set()

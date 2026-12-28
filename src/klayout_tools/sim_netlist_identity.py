@@ -16,6 +16,7 @@ import hashlib
 import json
 from typing import Any
 
+from ._provenance import sha256_file
 from .sim_errors import SimError
 
 
@@ -70,13 +71,20 @@ def request_identity(request: dict[str, Any]) -> str:
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def corner_record(point: Any, fail_on_diagnostic: Any) -> dict[str, Any]:
+def corner_record(
+    point: Any, fail_on_diagnostic: Any, models_lib: str | None
+) -> dict[str, Any]:
     """Additive ``corners[]`` fields a later reassessment reads: the grading
     policy, and the model sections a ``corners.process`` bundle's name selected
-    (the name alone does not say which)."""
+    with the digest of the library each was read from, in order (neither the
+    name nor the report-wide digests say which)."""
     record: dict[str, Any] = {"fail_on_diagnostic": list(fail_on_diagnostic)}
     if point.process_sections is not None:
         record["process_sections"] = list(point.process_sections)
+        record["process_section_lib_sha256"] = [
+            sha256_file(point.section_lib(index, models_lib))
+            for index in range(len(point.process_sections))
+        ]
     return record
 
 

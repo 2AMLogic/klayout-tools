@@ -100,6 +100,8 @@ replaces anything: an existing file or link (an input, an artifact, an earlier
 derived report) is a usage error (exit `2`), including one that appears while
 the reassessment runs. A report does not record the directory its artifact
 paths are relative to, so no existing file is known to be safe to overwrite.
+A write that fails leaves no partial file behind, so the same `PATH` can be
+retried.
 
 ## Identifying the derived output
 
@@ -127,8 +129,10 @@ approximately:
   contents differ from the digest the report records, or that cannot be read
   on the reassessing host (a file that a library or parameter file itself
   includes is not digested by the report, so a change inside one is not
-  detectable); other model sections under the same process name
-  (`corners[].process_sections`, or the retained deck's `.lib` cards); an
+  detectable); other model sections under the same process name, or a section
+  paired with another of the request's libraries
+  (`corners[].process_sections` and `corners[].process_section_lib_sha256`, or
+  the retained deck's `.lib` cards); an
   unselected measurement archived `not_reached` or `absent` whose request no
   longer declares `on_unreached: "null"` or `optional: true`; another engine on
   either side; a request whose measurement list differs from the report's
@@ -137,9 +141,15 @@ approximately:
   limits, plausible range, spec row and case, along with the expanded corner
   grid. A report without the request identity is also checked against its
   retained deck (the effective analysis command and each `spice` or `expr`
-  definition) and its failed card echoes. When ngspice substitutes an evaluated
+  definition) and its failed card echoes, and its `environment.stimulus` and
+  `environment.ngspice_options` echoes must match the request. When ngspice substitutes an evaluated
   value (a bare `.param` name such as `vlimit`, or a `par()` vector), the
   retained deck supplies the original declaration.
+  A report without the per-section digests names libraries only by the paths
+  in its retained deck: where the request has more than one library and those
+  paths do not resolve to them (a moved copy, a worker's staged file), the
+  candidate is retained as `definition_unconfirmed`. The same applies to
+  digests that match none of the request's libraries.
 - **Ambiguous measurement identity.** A name the report rolls up more than
   once, or that a corner reports more than once.
 - **Out of scope.** A `monte_carlo` request or report, an `analysis_steps[]`
