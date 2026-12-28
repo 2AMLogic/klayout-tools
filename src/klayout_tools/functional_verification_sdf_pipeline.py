@@ -233,13 +233,8 @@ def _sdf_extend_sources(
 
 @dataclass(frozen=True)
 class _PreparedSdf:
-    """What :func:`prepare_sdf_annotation` hands its caller: the build
-    sources with the SDF scaffolding appended, the Verilog toplevel the build
-    must elaborate, the ``iverilog`` flags the annotation needs
-    (:data:`SDF_BUILD_ARGS` plus ``-T <corner>``, the compile-time corner
-    selection), the ``vvp`` arguments for after the compiled design (issue
-    #9917; ``[]`` when none), the files ``$sdf_annotate`` reads in call order,
-    and the two ``environment.sdf`` report lists."""
+    """Build inputs, runtime arguments, annotation files in call order and
+    the rename and output-concat records for the report."""
 
     sources: list[str]
     build_hdl_toplevel: str
@@ -346,22 +341,15 @@ def prepare_sdf_annotation(
     pre_dropped_counts: dict[str, int],
     pre_dropped_arcs: dict[str, list[dict[str, str]]],
 ) -> _PreparedSdf:
-    """Prepare an ``options.sdf`` run's annotation; the caller then builds
-    with what comes back.
+    """Prepare the SDF and build sources for both runners.
 
-    ``engine_version`` is the probed Icarus version, resolved by the caller
-    (``None`` when the probe found none -- the capability check of issue
-    #1004 is a courtesy, not a gate). ``sdf`` is the resolved option dict,
-    updated with the original digest, annotation details and wrapper records.
-    ``sources`` are the request's build sources; the #2897 escaped-divider
-    rename, the #7534 concat rewrite and the #11246
-    conditional-path wrapper may replace some with build-dir copies (the
-    caller's files are untouched), and on the cocotb path the transparent
-    pass-through wrapper (issue #1056) and ``$sdf_annotate`` shim are appended.
-    Every drop is recorded in place into ``pre_dropped_counts`` / ``pre_dropped_arcs``.
+    Each step reads the snapshot or the preceding step's output. Renames,
+    output concats and conditional wrappers can substitute build-dir copies
+    for the caller's sources. Both paths append the annotation shim and
+    cocotb also gets the pass-through wrapper (#1056).
 
-    Each step reads the snapshot or the preceding step's output and returns
-    its input path when no rewrite was needed.
+    Update ``sdf`` with the captured digest, annotation details and wrapper
+    records. Record drops in ``pre_dropped_counts`` and ``pre_dropped_arcs``.
     """
     _check_sdf_engine_capability(engine_version)
     snapshot = _capture_sdf(sdf, output_dir)
