@@ -2369,6 +2369,7 @@ def _run_batch_job(
     on_state: Callable[[str], None] | None = None,
     admit_dispatch: Callable[..., None] | None = None,
     recorded_submission: object = None,
+    attach_target: str | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """Submit and collect one corner job, either standalone or part of a fleet run.
 
@@ -2384,16 +2385,15 @@ def _run_batch_job(
     a fleet run stamps ``interrupted_at`` into its shard map). On a submit,
     ``captured_netlist`` is the closure its fleet staged once (#8947).
 
-    The environment records client-observed phase times via ``now``.
-    A phase that was not reached is ``None``, never fabricated.
-    A job this client launched also reports its ``capacity_wait`` (#9729).
+    The environment records client-observed phase times via ``now``; a phase
+    not reached is ``None``. A launched job also reports ``capacity_wait`` (#9729).
     """
     notify = on_phase if on_phase is not None else sim_batch_observer.ignore_phase
     receipt_path = os.path.join(
         artifacts_dir, BATCH_RECEIPT_FILENAME if receipt_name is None else receipt_name
     )
     sim_batch_receipt.bind_allocation_record(config, job_id, receipt_path, shard_record)
-    attach_target = shard_record[0].path if shard_record is not None else job_id
+    attach_target = shard_record[0].path if shard_record else attach_target or job_id
     if attach:
         snapshot = batch_netlist or BatchNetlist.capture(request, netlist_path)
         require_recorded_job(config, job_id, runner)

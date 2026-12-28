@@ -1980,7 +1980,8 @@ download holds back
 by dispatch observations. A job seen in both appears once. A finished shard
 whose outputs cannot be downloaded — throttled, denied, timed out or
 unspawnable — is held the same way rather than replaced: its units read
-`lost_shard` with a message naming the job and its `--attach` command, the
+`lost_shard` with a message naming the job and an `--attach <batch-shards.json>`
+command (a bare job ID is refused when the request declares several hosts), the
 map keeps the job ID, and a later `--resume` collects it without a new launch.
 Only a shard whose outputs are confirmed absent (`batch_outputs_missing`) or
 whose report is unreadable (`batch_report_invalid`) is replaced, once: its

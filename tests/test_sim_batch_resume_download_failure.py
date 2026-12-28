@@ -12,6 +12,8 @@ S3 transport: nothing calls the cloud.
 
 from __future__ import annotations
 
+import json
+import shlex
 import subprocess
 
 import pytest
@@ -118,6 +120,35 @@ def test_resume_launches_nothing_when_every_download_fails(tmp_path, monkeypatch
     assert _shards(path) == before
 
     report = run(resume=True)
+
+    assert [c["status"] for c in report["corners"]] == ["pass"] * 4
+    assert len(_launches(runner)) == 2
+
+
+def test_download_failure_recovery_command_attaches_a_multi_host_run(
+    tmp_path, monkeypatch
+):
+    """``--attach`` refuses a bare job id when the request declares two hosts,
+    so the held units' diagnostic names the retained shard map. Running the
+    emitted target collects both shards without a launch."""
+    runner, run, path = _launched_run(tmp_path, monkeypatch, hosts=2, units=4)
+    request = tmp_path / "request.json"
+    document = json.loads(request.read_text())
+    document["remote"] = {"hosts": 2}
+    request.write_text(json.dumps(document))
+    job_id = _shards(path)[1]["job_id"]
+    runner.queue(
+        f"{job_id}/outputs/", fake_completed(returncode=255, stderr=_THROTTLED)
+    )
+
+    held = run(resume=True, hosts=None)["corners"][2]
+
+    (diagnostic,) = held["diagnostics"]
+    assert job_id in diagnostic["message"]
+    command = shlex.split(diagnostic["message"].split("`")[-2])
+    assert command[-2:] == ["--attach", str(path)]
+
+    report = run(attach_job_id=command[-1], hosts=None)
 
     assert [c["status"] for c in report["corners"]] == ["pass"] * 4
     assert len(_launches(runner)) == 2
