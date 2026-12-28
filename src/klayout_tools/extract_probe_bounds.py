@@ -15,6 +15,7 @@ from itertools import combinations
 from math import inf
 from typing import TYPE_CHECKING, Any, Literal
 
+from ._time_budget import checked
 from .extract_resistance_graph import (
     MAX_GRAPH_EDGES,
     MAX_GRAPH_NODES,
@@ -48,7 +49,7 @@ def _voltage_mesh(
     nodes = {node.id: node for node in graph.nodes if node.kind == "port"}
     corners: dict[str, tuple[str, ...]] = {}
     conductance: dict[tuple[str, str], float] = defaultdict(float)
-    for piece in graph.nodes:
+    for piece in checked(graph.nodes):
         if piece.bbox is None:
             continue
         x, y, right, top = piece.bbox
@@ -80,7 +81,7 @@ def _voltage_mesh(
     # each contacted cell's four corners. For an edge electrode this enlarges
     # the electrode, which can only lower the resistance further.
     ties: set[tuple[str, str]] = set()
-    for edge in graph.edges:
+    for edge in checked(graph.edges):
         if edge.kind == "via":
             edges.append(edge)
         elif edge.b not in corners:
@@ -119,14 +120,14 @@ def _current_mesh(graph: ResistanceGraph) -> ResistanceGraph:
     """
     ports = {node.id for node in graph.nodes if node.kind == "port"}
     contacts: dict[str, list[str]] = defaultdict(list)
-    for edge in graph.edges:
+    for edge in checked(graph.edges):
         if edge.b in ports and edge.kind == "in_plane" and edge.resistance_ohm > 0:
             contacts[edge.a].append(edge.b)
     if not contacts:
         return graph
 
     edges = []
-    for edge in graph.edges:
+    for edge in checked(graph.edges):
         attached = contacts.get(edge.a, ())
         if edge.b in attached:
             edges.append(
@@ -158,7 +159,7 @@ def probe_pair_reason(graph: Mapping[str, Any], probe: Mapping[str, Any]) -> str
     terminals = graph["terminals"]
     if terminals != probe["terminals"]:
         return "terminal_mismatch"
-    for i, j in combinations(range(len(terminals)), 2):
+    for i, j in checked(combinations(range(len(terminals)), 2)):
         point = graph["pair_resistance_ohm"][i][j]
         reference = probe["pair_resistance_ohm"][i][j]
         if point is None and reference is None:

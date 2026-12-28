@@ -37,6 +37,7 @@ import sys
 from .. import pex_async, pex_runset
 from .._broken_pipe import print_diagnostic
 from ..extract import ExtractError
+from ..extract_progress import nested_heartbeat
 from ..extract_runset import parse_device_params
 from ..output_lock import OutputLockError
 from ..output_lock_details import lock_details
@@ -112,8 +113,9 @@ def _submit_request(args: argparse.Namespace) -> dict:
     request = {k: v for k, v in vars(args).items() if k not in _REQUEST_EXCLUDED}
     if isinstance(request.get("top"), list) and len(request["top"]) == 1:
         request["top"] = request["top"][0]
-    if request.get("timeout_s") is None:
-        request.pop("timeout_s", None)
+    for key in ("timeout_s", "resistance_graph_max_net_seconds"):
+        if request.get(key) is None:
+            request.pop(key, None)
     for key in _REQUEST_PATH_FIELDS:
         if request.get(key):
             request[key] = os.path.abspath(request[key])
@@ -414,18 +416,18 @@ def run(args: argparse.Namespace) -> int:
             )
             emit_success(dry_report, args.format, _print_dry_run_text)
             return EXIT_PASS
-        report = run_pex(
-            args.layout,
-            args.testbenches,
-            args.deck,
-            output=args.output,
-            artifacts_dir=args.outdir,
-            submit_request=_submit_request(args) if args.submit_only else None,
-            # `--engine klayout-runset` (issue #6559): `None` for the curated
-            # engine, which leaves this call exactly as it was.
-            runset=runset,
-            **shared_kwargs,
-        )
+        with nested_heartbeat("klt pex", enabled=args.resistance_graph):
+            report = run_pex(
+                args.layout,
+                args.testbenches,
+                args.deck,
+                output=args.output,
+                artifacts_dir=args.outdir,
+                submit_request=_submit_request(args) if args.submit_only else None,
+                # `None` unless `--engine klayout-runset` (issue #6559).
+                runset=runset,
+                **shared_kwargs,
+            )
     except PexError as exc:
         return _fail(args, str(exc), code=exc.code, exc=exc)
     except OutputLockError as exc:

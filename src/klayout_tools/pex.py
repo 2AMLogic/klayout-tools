@@ -42,6 +42,7 @@ from .coverage import (
     work_id,
 )
 from .extract import ExtractError, run_extract
+from .extract_resistance_graph_caps import ResistanceGraphCaps
 from .parasitics_file import one_snapshot
 from .pex_artifact_root import _netlist_output, _own_pex_root
 from .pex_asap7 import (
@@ -1622,6 +1623,7 @@ def _require_single_dut(dut_paths: Sequence[str]) -> None:
 
 
 @output_lock.owns_run
+@pex_async.keeps_submitted_netlist
 @one_snapshot()
 def run_pex(
     layout_path: str,
@@ -1658,7 +1660,7 @@ def run_pex(
     resistance_graph: bool = False,
     resistance_graph_r_cut_ohm: float | None = None,
     resistance_network: bool = False,
-    resistance_graph_caps: Mapping[str, int] | None = None,
+    resistance_graph_caps: ResistanceGraphCaps | None = None,
     parasitic_variants: Sequence[str] | None = None,
     substrate_tie_ohms: float | None = None,
     mom_rlc_net: str | None = None,
@@ -1685,9 +1687,8 @@ def run_pex(
 ) -> dict[str, Any]:
     """Extract ``layout_path`` with lumped-RC parasitics, measure schematic
     against extracted, and return a per-corner, per-spec-row delta report as
-    a JSON-serializable dict. The full contract -- every option and report field
-    -- is ``docs/cli/pex.md``; where this docstring and that guide disagree, the
-    guide (and the code) win.
+    a JSON-serializable dict. See ``docs/cli/pex.md`` for the full contract,
+    including integer graph size caps and the fractional per-net time budget.
 
     **Exactly one of three input modes** (``measurement.mode`` names which):
 
@@ -1902,7 +1903,17 @@ def run_pex(
         mom_rlc_inductance_nh=mom_rlc_inductance_nh,
         parasitics_file=parasitics_file,
     )
-    extract_report, per_top_reports = extract_every_top(
+    work_dir = _pex_work_dir(artifacts_dir, layout_path)
+    # Issue #4619: routes each `run_sim` leg (blocking / submit / attach).
+    legs = pex_async.AsyncLegs(
+        submit_only=submit_only,
+        attach=attach,
+        work_dir=work_dir,
+        request=submit_request,
+        device_only_leg=device_only_leg,
+    )
+    extract_report, per_top_reports = legs.extract(
+        extract_every_top,
         layout_path,
         deck_name,
         tops,
@@ -1942,29 +1953,18 @@ def run_pex(
         else extract_report["netlist_sha256"]
     )
 
-    work_dir = _pex_work_dir(artifacts_dir, layout_path)
     os.makedirs(work_dir, exist_ok=True)
     leg_extracted, leg_device_only = adapt_leg_netlists(
         deck_name, ext_path, dev_path, work_dir, skip=extract_only or command_mode
     )
     net_maps = pex_net_map.plan_legs(net_maps, leg_extracted, leg_device_only)
-    # Issue #4619: routes each `run_sim` leg (blocking / submit / attach).
-    legs = pex_async.AsyncLegs(
-        submit_only=submit_only,
-        attach=attach,
-        work_dir=work_dir,
-        request=submit_request,
-        device_only_leg=device_only_leg,
-    )
 
     # Every testbench's schematic- and extracted-side `klt sim` call gets its
-    # own `keep_artifacts` output directory, explicitly namespaced under
-    # `work_dir` -- `run_sim`'s own default (next to its request file) would
-    # otherwise collide: every extracted-side request this module writes
-    # lives directly in `work_dir` (see `_prepare_extracted_request`), so two
-    # testbenches' extracted-side runs would share one default artifacts
-    # directory, and corner-slug subdirectories would overwrite each other's
-    # logs/rawfiles whenever a testbench sets `options.keep_artifacts`.
+    # own `keep_artifacts` output directory under `work_dir`: `run_sim`'s own
+    # default (next to its request file) would collide, because every
+    # extracted-side request lives directly in `work_dir` (see
+    # `_prepare_extracted_request`) and corner-slug subdirectories would then
+    # overwrite each other's logs/rawfiles under `options.keep_artifacts`.
 
     single_testbench = len(testbench_paths) == 1
     labels: list[str] = []
