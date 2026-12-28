@@ -274,6 +274,13 @@ committed before this spelling, from a report with such handles in
 `layout_structural_id`, differs from today's output although the report did
 not change: regenerate it once when upgrading.
 
+For `lvs` and `extract`, the issue #11715 `warnings[]` entry for a
+`label_layers` override whose conductor the layout never draws is removed
+from both views: it postdates every report that carries such an override,
+and whether it fires is fixed by the layout digest, the `label_layers` echo
+and the deck, which stay in the comparison. Every other `warnings[]` entry
+is compared as before.
+
 Guarantees:
 
 - **Relationship with `--rerun` (one-directional).** If two canonical
