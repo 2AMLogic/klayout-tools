@@ -4453,11 +4453,24 @@ each such net to a *point* and drawing the missing name carrier there:
 4. A marker box carries the DEF net name under the same shape property.
    For a coarser stream, the pass tries each one-output-dbu square on the
    **chosen stream grid** that contains or touches the pin centre. It
-   draws a marker only when the conductor covers the entire square. For a
-   native or finer stream, it first tries the 2 dbu square with even
-   source-dbu edges (issue #9197), then the box centred on the pin. Coverage
-   keeps the drawn metal unchanged and lets `LayoutToNetlist.probe_net`
-   resolve the marker to the real net.
+   draws a marker when KLayout's integer-region subtraction finds the
+   entire square covered. For a native or finer stream, it first tries the
+   2 dbu square with even source-dbu edges (issue #9197), then the box
+   centred on the pin.
+   `LayoutToNetlist.probe_net` can resolve the marker to the real net.
+
+**Scale** (issue #11673). The pass checks pins in DEF order. Each coverage
+test includes earlier accepted markers that touch the candidate on the same
+layer. This matters at diagonal conductor edges, where integer rounding can
+make even an edge-touching marker affect the next pin. The pass writes all
+markers after the last query, so KLayout can reuse the top cell's shape
+index throughout.
+
+On a synthetic layer read from GDS with KLayout 0.30.14, finding and
+writing 200 markers took 0.071, 0.082 and 0.087 ms per marker at 100,000,
+400,000 and 1,600,000 shapes, respectively. Inserting each marker immediately
+took 5.3, 19.4 and 87.7 ms per marker on the same inputs. These medians
+from three runs exclude the initial index build and the scan for routed names.
 
 The additive `def_net_names` response field reports what the pass did.
 Anything it could not resolve — no layer-map file to translate the `PORT`
