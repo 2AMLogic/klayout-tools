@@ -164,6 +164,7 @@ def _checked_segment(segment: object, pol: str, devices: dict) -> None:
         if device is None or device["polarity"] != pol:
             raise RowError("invalid_geometry", f"{where}: no {pol} device {placed!r}")
         _check_device(device, placed)
+        name = device["id"]
         nets[name] = device["terminals"]
         expected[i].add(name)
         expected[i + 1].add(name)

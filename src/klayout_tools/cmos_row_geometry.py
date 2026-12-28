@@ -131,7 +131,7 @@ class _Plan:
                     if placed["l_dbu"] < stack.poly_width:
                         raise RowError(
                             "invalid_geometry",
-                            f"{placed['id']}: L below minimum {stack.poly_width} DBU",
+                            f"{placed['id']}: L below poly min {stack.poly_width} DBU",
                         )
         frame = _frame(strips, rules, stack, schedule["bounds_dbu"])
         return cls(
