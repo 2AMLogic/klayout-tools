@@ -420,26 +420,21 @@ def audit_power_delivery(
     means "this library has no known master of that kind", and the matching
     check is skipped rather than failed.
 
-    ``power_net``/``ground_net`` name the nets whose ``SPECIALNETS`` entries
-    are expected (``request.power``'s own, or the row-rail fallback's).
-    ``None``/``None`` (neither known -- ``request.power`` omitted on a
-    library with no row-rail fallback) degrades to the weaker "is there any
-    special net at all" check, never to inventing a net name.
+    ``power_net``/``ground_net`` name the nets whose ``SPECIALNETS`` entries are
+    expected (``request.power``'s own, or the row-rail fallback's). ``None``/``None``
+    (neither known -- ``request.power`` omitted on a library with no row-rail
+    fallback) degrades to the weaker "is there any special net at all" check, never
+    to inventing a net name.
 
-    ``expect_fillers`` is ``True`` only once the run reached the stage that
-    places them (``"route"``); a ``"place"``-stage DEF legitimately has
-    none, and reporting that as a hole would be a false alarm.
-
-    ``blockages`` (issue #10925) are the ``macros[].halo``/``keepout``
-    rectangles in microns and ``cell_lef`` the LEF that sizes the tap/endcap
-    masters; they yield ``tapcells_in_blockage``/``endcaps_in_blockage``
-    (:mod:`klayout_tools.place_and_route_blockage_audit`).
-
-    ``placed_masters`` (issue #11569) replaces the ``COMPONENTS`` record
-    counts with instances read from a layout of the same DEF.
-
-    Returns the ``power.placed`` response block -- see
-    ``docs/cli/place-and-route.md`` for the field contract.
+    ``expect_fillers`` is ``True`` only once the run reached the stage that places
+    them (``"route"``); an earlier DEF legitimately has none. ``blockages`` (issue
+    #10925) are the ``macros[].halo``/``keepout`` rectangles in microns and
+    ``cell_lef`` the LEF that sizes the tap/endcap masters; they yield
+    ``tapcells_in_blockage``/``endcaps_in_blockage``
+    (:mod:`klayout_tools.place_and_route_blockage_audit`). ``placed_masters`` (issue
+    #11569) replaces the ``COMPONENTS`` record counts with instances read from a
+    layout of the same DEF.
+    Returns the ``power.placed`` response block (``docs/cli/place-and-route.md``).
     """
     text, masters, reason = _read_placed_masters(def_path, unavailable_reason)
     if text is None or masters is None:
@@ -456,8 +451,7 @@ def audit_power_delivery(
             f"DEF '{os.path.basename(def_path or '')}' has a truncated or "
             "miscounted SPECIALNETS section (its power grid cannot be measured)",
         )
-    if placed_masters is not None:
-        masters = placed_masters
+    masters = masters if placed_masters is None else placed_masters
     tapcells = masters.get(tapcell_master, 0) if tapcell_master else 0
     endcaps = masters.get(endcap_master, 0) if endcap_master else 0
     fillers = sum(masters.get(master, 0) for master in filler_masters)

@@ -57,8 +57,10 @@ def _grid_error(gds: dict[str, Any]) -> str | None:
     ):
         return "from_def.gds.shared_grid_nets"
     drawn = gds.get("strap_gds_layers")
-    if not _valid_straps(drawn) or not all(
-        _layer_pair(entry.get("gds_layer")) for entry in drawn
+    if (
+        not isinstance(drawn, list)
+        or not _valid_straps(drawn)
+        or not all(_layer_pair(entry.get("gds_layer")) for entry in drawn)
     ):
         return "from_def.gds.strap_gds_layers"
     return None

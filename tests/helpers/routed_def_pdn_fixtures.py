@@ -316,11 +316,6 @@ def _report(capsys, request_path: str, def_path: str, *extra: str) -> dict:
     return json.loads(out)
 
 
-#: The supply spec this block's `klt erc` ran with: the sky130 fixture spec
-#: widened to the DEF's own strap and rail layers, so its stackup covers the
-#: layers the supply is routed on (item 11's own rule).
-
-
 # --------------------------------------------------------------------------- #
 # The electrically real variant: a block `klt erc` and `klt lvs` both pass
 # --------------------------------------------------------------------------- #
