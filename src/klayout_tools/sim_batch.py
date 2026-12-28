@@ -105,6 +105,7 @@ from . import (
     _provenance,
     _warn,
     remote_transport,
+    sim_batch_capacity,
     sim_batch_image,
     sim_batch_observer,
     sim_batch_pdk,
@@ -441,6 +442,9 @@ class BatchConfig:
     max_launch_attempts: int | None = None
     capacity: str | None = None  #: Resolved ``request.batch.capacity`` (#10198).
     staged_capacity: str | None = None  #: As the request named it, for job.json.
+    #: Lower backoff ceiling (#11352). Keep new fields after existing positional
+    #: arguments so a positional capacity_retries still sets the retry count.
+    capacity_backoff_cap_s: float | None = None
 
     def job_document(self, spec: BatchJobSpec) -> dict[str, Any]:
         """``job.json`` as this configuration uploads ``spec``."""
@@ -484,16 +488,6 @@ class BatchConfig:
         if self.runner_images is None:
             return self.read_runner_pointer(pdk).images
         return self.runner_images
-
-
-def _with_runner_read(config: BatchConfig, pdk: str | None) -> BatchConfig:
-    """``config`` with the pointer snapshot read into it once -- its runner
-    identities and, when there are none, why -- so every gate and shard of
-    the request reuses it instead of reading again (issue #11336)."""
-    if config.runner_images is not None:
-        return config
-    read = config.read_runner_pointer(pdk)
-    return replace(config, runner_images=read.images, runner_read_reason=read.reason)
 
 
 def _resolve_provision_script(batch_spec: dict[str, Any]) -> str:
@@ -655,6 +649,7 @@ def resolve_batch_config(
     wait = CapacityWait.resolve(
         batch_spec, budget_s, capacity_wait_flag, env=for_launch and sim_set
     )
+    backoff_cap_s = sim_batch_capacity.resolve_capacity_backoff_cap_s(batch_spec)
     runner_version_check = _resolve_runner_version_check(batch_spec)
     image_profile = _resolve_image_profile(batch_spec, image_profiles)
     max_job_seconds, max_job_seconds_source = _resolve_max_job_seconds(
@@ -693,6 +688,7 @@ def resolve_batch_config(
         poll_timeout_s=resolve_poll_timeout_s(batch_spec, default_poll_timeout_s),
         capacity_wait_s=wait.requested_s,
         capacity_wait=wait,
+        capacity_backoff_cap_s=backoff_cap_s,
         max_launch_attempts=max_launch_attempts,
         capacity=capacity,
         staged_capacity=batch_spec.get("capacity") if sim_set else None,
@@ -809,7 +805,7 @@ def _assess_published_runner(
     }
     pdk = (request.get("models") or {}).get("pdk")
     pdk = str(pdk) if pdk else None
-    config = _with_runner_read(config, pdk)
+    config = sim_batch_image._with_runner_read(config, pdk)
     images = config.runner_identities(pdk)
     assessment["images"] = images
     assessment["reason"] = config.runner_read_reason
@@ -1212,6 +1208,8 @@ def launch_job(
     A shared vCPU budget refusal serializes paid launches until one succeeds
     (#11274); backoff ends early once a fleet status fits the named hold
     (#11399). ``abort`` raises before a retry or while queued, once interrupted.
+    ``capacity_backoff_cap_s`` caps each retry delay (#11352).
+    ``capacity_wait_s`` sets the total wait budget.
     """
     run = runner if runner is not None else _run_subprocess
     sleep = sleep if sleep is not None else time.sleep
@@ -1244,7 +1242,8 @@ def launch_job(
             remaining = wait.remaining_s(exc, attempts)  # raises to end the launch
             if on_refusal is not None:
                 on_refusal(exc, attempts)
-            delay = min(_capacity_backoff_s(attempts - 1, jitter), remaining)
+            cap = config.capacity_backoff_cap_s
+            delay = min(_capacity_backoff_s(attempts - 1, jitter, cap), remaining)
             tally.slept(wait.backoff(exc, delay))
 
 
