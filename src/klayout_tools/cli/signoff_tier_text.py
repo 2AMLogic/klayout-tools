@@ -304,10 +304,16 @@ def _print_sta_timing_failed(item: dict) -> None:
 
 
 def print_unmet_listings(item: dict) -> None:
-    """The per-offender lines under an unmet item's ``reason:`` line."""
+    """The per-offender lines under an unmet item's ``reason:`` line, then
+    the remedy its ``detail.hint`` names, when it names one (issue #11578:
+    the JSON carried it and the terminal did not). The hint is klt's own
+    text, fitted like every other line a report renders."""
     _print_sta_timing_failed(item)
     print_layout_stream_mismatch(item)
     print_routed_def(item)
+    hint = (item.get("detail") or {}).get("hint")
+    if isinstance(hint, str) and hint:
+        print_report_line(f"        hint: {escaped(hint)}")
 
 
 def print_binding_members(members: list[dict] | None) -> None:

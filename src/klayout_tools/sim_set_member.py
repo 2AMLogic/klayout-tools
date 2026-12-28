@@ -25,8 +25,7 @@ the unfinished units again, up to N more times with doubling backoff.
 from __future__ import annotations
 
 import os
-import shlex
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from ._broken_pipe import print_diagnostic
@@ -40,7 +39,7 @@ from .sim_batch_contract import (
 )
 from .sim_batch_observer import retained_retry_units
 from .sim_batch_receipt import COLLECTED_NETLIST_MISMATCH
-from .sim_batch_refusal import refusal_fields
+from .sim_batch_refusal import shell_arg, sim_launch_error
 from .sim_errors import SimError
 from .sim_set_runtime import NOT_LAUNCHED_CODE, REPORT_FILENAME, not_launched_message
 from .sim_set_tracker import RetrySignal, _ShardTracker
@@ -144,18 +143,26 @@ def _with_member_capacity_retries(
 
 
 def raised_fields(
-    exc: BaseException, outstanding: list[str], directory: str
+    exc: BaseException,
+    outstanding: list[str],
+    directory: str,
+    request_path: str,
+    run_kwargs: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Record an attempt failure, including any jobs still needing recovery."""
     if isinstance(exc, (SimError, OutputLockError)):
-        code, message = getattr(exc, "code", None), str(exc)
+        code = exc.code
+        recovery, details = sim_launch_error(
+            exc, request_path, {**(run_kwargs or {}), "artifacts_dir": directory}
+        )
+        message = f"{exc}{recovery}"
     else:
-        code, message = None, f"{type(exc).__name__}: {exc}"
+        code, message, details = None, f"{type(exc).__name__}: {exc}", {}
     fields: dict[str, Any] = {
         "exit_code": 4
         if code in (COLLECTED_NETLIST_MISMATCH, NOT_LAUNCHED_CODE)
         else 1,
-        "error": {"message": message, "code": code, **refusal_fields(exc)},
+        "error": {"message": message, "code": code, **details},
     }
     if outstanding:
         fields.update(
@@ -203,15 +210,6 @@ def _escaped(value: object) -> str:
     from .cli._stdout_encoding import escaped
 
     return escaped(value)
-
-
-def _shell_arg(value: str) -> str:
-    """Quote a recovery command's argument on one physical terminal line."""
-    if _escaped(value) == value:
-        return shlex.quote(value)
-    # $'...' restores control bytes in the shell without printing them literally.
-    text = os.fsencode(value).decode("latin-1").encode("unicode_escape").decode()
-    return "$'" + text.replace("'", "\\'") + "'"
 
 
 def _ids(job_ids: list[str]) -> str:
@@ -428,7 +426,7 @@ def _without_withdrawal(
         print_diagnostic(
             f"klt sim: notice: {_escaped(path)}: batch job {_escaped(job_id)} is still "
             "queued (pending) and may still hold a launch reservation -- clear "
-            f"it with klt sim {_shell_arg(path)} --cancel {_shell_arg(job_id)}"
+            f"it with klt sim {shell_arg(path)} --cancel {shell_arg(job_id)}"
         )
     if not refused:
         tracker.hold_pending(left)

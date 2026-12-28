@@ -152,15 +152,16 @@ def test_omitted_rfmode_is_on_for_rf_model_names(
     tmp_path, deck_name, model, base, second, expected
 ):
     """``rfnmos rfmode=0`` is an ordinary MOS to the deck: folding it into an
-    RF card that states no mode would hide a dropped device. CMOS5L also names
-    it by its base class (issue #11169)."""
+    RF card that states no mode would hide a dropped device. CMOS5L names
+    that card by its base class (issue #11169); SG13G2 names every such card
+    by it (issue #11213)."""
     cards = (
         f"M1 d g s b {model} w=1u l=0.13u\nM2 s g d b {model} w=2u l=0.13u {second}\n"
     )
-    name = model.strip("$[]").upper()
-    counts = {name: expected}
-    if deck_name == "sg13cmos5l.lvs" and expected == 2:
-        counts = {name: 1, base: 1}
+    rf_cls = model.strip("$[]").upper()
+    counts = {base: expected}
+    if deck_name == "sg13cmos5l.lvs":
+        counts = {rf_cls: 1, base: 1} if expected == 2 else {rf_cls: expected}
 
     assert _census_of(tmp_path, cards, deck_name) == counts
 

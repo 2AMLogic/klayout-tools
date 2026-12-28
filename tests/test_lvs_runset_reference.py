@@ -250,24 +250,24 @@ def _schem(call: str) -> str:
     ("call", "card"),
     [
         (
-            "XQ2 net4 net5 net6 sub npn13G2v Nx=1 El=1.15",
-            "QXQ2 net4 net5 net6 sub npn13G2v le=1.15u we=120n m=1",
+            "XQ2 net4 net5 net6 sub npn13G2v EL=1.15",
+            "QXQ2 net4 net5 net6 sub npn13G2v le=1.15u we=120n nx=1 m=1",
         ),
-        ("Xq3 c b e s npn13G2v nx=2 EL=1", "QXq3 c b e s npn13G2v le=1u we=120n m=2"),
+        ("Xq3 c b e s npn13G2 nx=2", "QXq3 c b e s npn13G2 le=900n we=70n nx=2 m=1"),
         (
             "XQ4 c b e s npn13G2l Nx=3 El=2.5",
-            "QXQ4 c b e s npn13G2l le=2.5u we=70n m=3",
+            "QXQ4 c b e s npn13G2l le=2.5u we=70n nx=3 m=1",
         ),
-        ("XQ5 c b e s npn13G2 Nx=4", "QXQ5 c b e s npn13G2 le=900n we=70n m=4"),
+        ("XQ5 c b e s npn13G2 Nx=4", "QXQ5 c b e s npn13G2 le=900n we=70n nx=4 m=1"),
         (
             "XQ6 c b e s npn13G2v\n+ PARAMS: El=1.0",
-            "QXQ6 c b e s npn13G2v le=1.0u we=120n m=1",
+            "QXQ6 c b e s npn13G2v le=1.0u we=120n nx=1 m=1",
         ),
     ],
 )
 def test_sg13g2_bipolar_call_becomes_the_native_q_card(tmp_path, call, card, deck):
-    # The pinned xschem symbols' ``lvs_format``: C/B/E/S pins, ``m=Nx`` and
-    # ``le=El*1e-6`` (written as the ``u`` suffix), a fixed per-model ``we``.
+    # C/B/E/S pins, ``le=El*1e-6`` (the ``u`` suffix), a fixed per-model ``we``,
+    # and ``nx``/``m`` as the call states them (``1`` by default, #11558).
     # ``reference.deck`` set or not makes no difference (issue #8981).
     converted = _sg13g2_text(tmp_path, _schem(call), deck=deck)
     assert card in converted.splitlines()
@@ -400,7 +400,7 @@ def test_sg13g2_lost_call_stays_visible_beside_a_converted_one(tmp_path, fake_kl
         ".subckt CHILD p q r s\n.ends CHILD\n",
     )
     report, seen = _capture_reference(request)
-    assert "QXgood c b a d npn13G2v le=1.15u we=120n m=1" in seen["text"]
+    assert "QXgood c b a d npn13G2v le=1.15u we=120n nx=1 m=1" in seen["text"]
     found = _unresolved(report)
     assert [m["instance"]["reference"].upper() for m in found] == ["LOST"]
     assert found[0]["circuit"]["reference"].upper() == "TOP"
