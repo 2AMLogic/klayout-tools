@@ -317,15 +317,21 @@ def _endpoint_resolution(side: str, qualified: bool, tcl: str) -> list[str]:
     ]
 
 
-def selection_words(entry: dict[str, Any], tcl: str) -> str:
+def selection_words(
+    entry: dict[str, Any], tcl: str, *, to_objects: str | None = None
+) -> str:
     """The Tcl words selecting one entry's paths in every session command:
     ``<from option> $<tcl>_from(<i>) [-through $<tcl>_thr(<i>)] <to option>
-    $<tcl>_to(<i>)``, over the objects :func:`resolution_lines` stored."""
+    $<tcl>_to(<i>)``, over the objects :func:`resolution_lines` stored.
+    Pass ``to_objects`` to restrict the capture end to data pins or a single
+    ranked endpoint."""
     index = entry["index"]
     through = f" -through ${tcl}_thr({index})" if entry["through"] is not None else ""
+    if to_objects is None:
+        to_objects = f"${tcl}_to({index})"
     return (
         f"{endpoint_flag(entry, 'from')} ${tcl}_from({index}){through} "
-        f"{endpoint_flag(entry, 'to')} ${tcl}_to({index})"
+        f"{endpoint_flag(entry, 'to')} {to_objects}"
     )
 
 

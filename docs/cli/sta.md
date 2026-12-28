@@ -3237,11 +3237,13 @@ unbuffered net shows as `fanout: 5` on the launch stage.
 - **Stage tables.** Every row carries the `stages` block of
   ["Per-stage delay breakdown"](#per-stage-delay-breakdown-constraintsreport_path_stages-issue-5783)
   -- the same two consistency gates, `unavailable` with a `reason` when one
-  fails or the engine printed no table for that path. The table is pinned to
-  the row's own startpoint and endpoint and the entry's `through` / edge
-  options, so it cannot drift to another path. No `report_path_stages` is
-  needed for these tables; that field still governs the two global
-  `worst_*_path` records.
+  fails or the engine printed no table for that path. The stage query keeps
+  the selection's launch objects, edge qualifiers and `through` constraint,
+  and narrows the capture end to the ranked row's endpoint. On a launch
+  register, `from_edge` selects the clock edge, which can launch either data
+  transition at Q. The table must contain the row's startpoint and endpoint
+  and reproduce its slack. These tables are included with `max_paths`;
+  `report_path_stages` controls the two global `worst_*_path` records.
 - **Status.** `worst_paths.status` is `"ok"` when the entry's query ran, or
   `"unavailable"` with both lists empty and a `reason` when the engine query
   failed or its rows were missing or malformed; rows are never partially

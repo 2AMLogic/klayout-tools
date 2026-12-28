@@ -238,7 +238,7 @@ def test_without_the_opt_in_nothing_new_is_emitted():
 def test_bounded_query_shape():
     entries = _entries(
         {**_LOOP, "through": "u_mux/X", "max_paths": 4},
-        {**_REGS, "from_edge": "rise", "max_paths": 2},
+        {**_REGS, "from_edge": "fall", "to_edge": "rise", "max_paths": 2},
         {"from_port": "d_in", "to_registers": True},
     )
     text = "\n".join(worst_path_lines(entries))
@@ -246,11 +246,13 @@ def test_bounded_query_shape():
         f'puts "{WORST_PATHS_END}"'
     )
     assert (
-        "find_timing_paths -from $klt_wn_from -through $klt_spath_thr(0) "
+        "find_timing_paths -from $klt_spath_from(0) -through $klt_spath_thr(0) "
         "-to $klt_wn_to -path_delay $klt_stage_side -group_path_count 4 "
         "-endpoint_path_count 1"
     ) in text
-    assert "-rise_from $klt_wn_from -to $klt_wn_to " in text
+    qualified = "-fall_from $klt_spath_from(1) -rise_to"
+    assert f"find_timing_paths {qualified} $klt_wn_to " in text
+    assert f"report_checks {qualified} $klt_wn_end " in text
     assert "-group_path_count 2 -endpoint_path_count 1" in text
     # a pattern's register cells are re-resolved to data pins; a *_registers
     # end is the resolution block's own list; ports stay as stored
@@ -262,7 +264,7 @@ def test_bounded_query_shape():
     assert "set klt_wn_to [klt_wn_data_pins $klt_spath_to(1)]" in text
     assert "set klt_wn_to [klt_wn_data_pins $klt_spath_to(2)]" in text
     # per entry every row is printed before its first report_checks, and the
-    # table is pinned to the row's own ends with the same through/edge options
+    # stage query keeps the launch and through selectors for the row's endpoint
     per_entry = re.split(r"\nif \{\[catch \{\n", text)[1:]
     assert len(per_entry) == 3
     for block in per_entry:
@@ -270,8 +272,9 @@ def test_bounded_query_shape():
         checks = [i for i, ln in enumerate(block.splitlines()) if "report_checks" in ln]
         assert prints and checks and max(prints) < min(checks)
     assert (
-        "report_checks -from $klt_wn_start -through $klt_spath_thr(0) -to $klt_wn_end "
-        "-path_delay $klt_stage_side -group_path_count 1 -endpoint_path_count 1 "
+        "report_checks -from $klt_spath_from(0) -through $klt_spath_thr(0) "
+        "-to $klt_wn_end -path_delay $klt_stage_side -group_path_count 1 "
+        "-endpoint_path_count 1 "
         "-sort_by_slack -format full -digits 6 "
         "-fields {fanout capacitance slew} } klt_wn_msg" in text
     )

@@ -40,7 +40,7 @@ from __future__ import annotations
 from typing import Any
 
 from ._jsonnum import is_int
-from ._sta_path_selectors import SelectionField, endpoint_flag
+from ._sta_path_selectors import SelectionField, selection_words
 from ._sta_register_ends import has_register_endpoint
 from ._sta_request_diag import extract_block as _extract_block
 from ._tcl import tcl_literal as _tcl_literal
@@ -176,21 +176,19 @@ def worst_path_lines(entries: list[dict[str, Any]] | None) -> list[str]:
     for entry in handled:
         index, n = entry["index"], entry.get(MAX_PATHS_KEY, 1)
         from_objs = f"${tcl}_from({index})"
-        through = (
-            f" -through ${tcl}_thr({index})" if entry["through"] is not None else ""
-        )
+        # On a register, -rise_from selects a clock edge. On its Q pin, the
+        # same flag would select a data transition of possibly opposite polarity.
+        rank_selection = selection_words(entry, tcl, to_objects="$klt_wn_to")
+        stage_selection = selection_words(entry, tcl, to_objects="$klt_wn_end")
         lines += [
             "if {[catch {",
-            f"    set klt_wn_from {from_objs}",
             *_to_lines(entry, tcl),
             "    foreach klt_stage_side {max min} {",
             "        set klt_wn_rows($klt_stage_side) {}",
             "        set klt_wn_candidates {}",
             "        set klt_wn_seq 0",
-            "        if {[llength $klt_wn_from] > 0 && [llength $klt_wn_to] > 0} {",
-            "            foreach klt_pe [find_timing_paths "
-            f"{endpoint_flag(entry, 'from')} $klt_wn_from{through} "
-            f"{endpoint_flag(entry, 'to')} $klt_wn_to "
+            f"        if {{[llength {from_objs}] > 0 && [llength $klt_wn_to] > 0}} {{",
+            f"            foreach klt_pe [find_timing_paths {rank_selection} "
             f"-path_delay $klt_stage_side -group_path_count {n} "
             "-endpoint_path_count 1] {",
             "                lappend klt_wn_candidates [list [$klt_pe slack] "
@@ -225,14 +223,11 @@ def worst_path_lines(entries: list[dict[str, Any]] | None) -> list[str]:
             "    foreach klt_stage_side {max min} {",
             "        set klt_wn_k 0",
             "        foreach klt_wn_row $klt_wn_rows($klt_stage_side) {",
-            "            set klt_wn_start [lindex $klt_wn_row 3]",
             "            set klt_wn_end [lindex $klt_wn_row 4]",
             f'            puts "WSTAGE\\t{index}\\t$klt_wn_k\\t$klt_stage_side'
             '\\tBEGIN"',
-            "            if {[catch {report_checks "
-            f"{endpoint_flag(entry, 'from')} $klt_wn_start{through} "
-            f"{endpoint_flag(entry, 'to')} $klt_wn_end {STAGE_REPORT_CHECKS} "
-            "} klt_wn_msg]} {",
+            f"            if {{[catch {{report_checks {stage_selection} "
+            f"{STAGE_REPORT_CHECKS} }} klt_wn_msg]}} {{",
             f'                puts "WSTAGE\\t{index}\\t$klt_wn_k\\t$klt_stage_side'
             '\\tERROR\\t[string map [list \\n { } \\t { }] $klt_wn_msg]"',
             "            } else {",

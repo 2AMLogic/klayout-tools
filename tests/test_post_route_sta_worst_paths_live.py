@@ -176,6 +176,44 @@ def _identity(record: dict) -> tuple:
 
 
 @_LIVE_ONLY
+@pytest.mark.parametrize(
+    "launch",
+    [
+        {"from": "ff0"},
+        {"from_registers": True, "through": "u_inv/Y"},
+        {"from": "ff0", "through": "ff0/CLK"},
+    ],
+    ids=["register", "all-registers-through-inverter", "through-launch-clock-pin"],
+)
+def test_live_engine_ranked_stages_preserve_register_launch_edge(tmp_path, launch):
+    # A rising clock edge launches falling data at Q to reach ff3/D rising.
+    report = _wn_report(
+        tmp_path,
+        "launch_edge",
+        report_paths=[
+            {
+                **launch,
+                "from_edge": "rise",
+                "to": "ff3",
+                "to_edge": "rise",
+                "max_paths": 1,
+            }
+        ],
+    )
+    (selection,) = report["selected_paths"]
+    for side in ("setup", "hold"):
+        (row,) = selection["worst_paths"][side]
+        assert _identity(row) == (side, "ff0/Q", "ff3/D")
+        stages = row["stages"]
+        assert stages["status"] == "ok", stages["reason"]
+        assert [stage["pin"] for stage in stages["stages"]] == [
+            "ff0/Q",
+            "u_inv/Y",
+            "ff3/D",
+        ]
+
+
+@_LIVE_ONLY
 def test_live_engine_register_ends_leave_hard_macros_out(tmp_path):
     """`*_registers` is the engine's register list without the hard macros:
     `u_mac`, a `request.macros` cell with a clocked output arc, is not an
