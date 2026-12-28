@@ -202,7 +202,9 @@ def compose_compacted(
             )
             _, min_spacing, foreign = _parse_drc_hints(report.get("drc_hints"))
             clearance_um[block["id"]] = min_spacing if foreign is None else foreign
-        abuts = block.get("abuts") if isinstance(block.get("abuts"), list) else []
+        abuts = block.get("abuts")
+        if not isinstance(abuts, list):
+            abuts = []
         rigid.extend((block["id"], other) for other in abuts if isinstance(other, str))
     inputs = CompactionInputs(clearance_um=clearance_um, rigid_pairs=tuple(rigid))
     return compact_composition(
