@@ -57,7 +57,7 @@ if TYPE_CHECKING:
     from .decks.extraction_resistor_well import ResistorWell
 
 
-def _sever_terminal_enclosure_bands(
+def sever_terminal_enclosure_bands(
     layout: kdb.Layout,
     recognised: list[tuple[ResistorDevice, kdb.Region, tuple[int, int]]],
     bases: dict[tuple[int, int], kdb.Region],
@@ -72,6 +72,11 @@ def _sever_terminal_enclosure_bands(
     uses the same pre-cut conductor (nearby bodies can share the poly as
     a series lead) and, at local cost (#6493), only the whole conductor
     polygons interacting with ``ring.sized(2 * enc_dbu)`` (#6688, no clipping).
+
+    Public because ``klt erc``'s deck-driven carve-out applies this same
+    function to the conductor it walks (#11508,
+    :mod:`klayout_tools.erc_deck_devices`), so the two verbs sever the
+    identical band rather than two derivations that could drift.
     """
     import klayout.db as kdb
 
@@ -235,7 +240,7 @@ def _resolve_resistors(
         bases[spec.body] = bases[spec.body] - (body if split is None else split[0])
 
     # A split-terminal body has no enclosure band: its scope is already cut.
-    _sever_terminal_enclosure_bands(
+    sever_terminal_enclosure_bands(
         layout,
         [
             (spec, body, layer)
