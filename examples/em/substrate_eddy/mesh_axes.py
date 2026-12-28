@@ -11,7 +11,7 @@ stages it):
         <checkout>/target/release/substrate_eddy
 
 The mesh statistics of each preset must equal the ones `results.json`
-records for its solve (`tests/test_substrate_eddy_compare.py`).
+records for its solve (`tests/test_substrate_eddy_mesh_axes.py`).
 """
 
 from __future__ import annotations

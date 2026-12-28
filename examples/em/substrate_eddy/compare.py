@@ -227,8 +227,9 @@ def cross_check(results: dict[str, Any]) -> dict[str, Any]:
     whose steps shrink by at least half. `fem_tolerance_ohm` leaves out the
     `klt mom` term.
     """
-    mom_ref = mom_delta(results["mom"], results["mom"]["segment_size_um"])
-    mom_previous = mom_delta(results["mom"], MOM_SEGMENT_UM[-2])
+    mom_previous, mom_ref = (
+        mom_delta(results["mom"], segment_um) for segment_um in MOM_SEGMENT_UM[-2:]
+    )
     box, larger, fine, finer = (
         fem_delta(results["fem"][name])
         for name in (BOX_LARGE, BOX_LARGER, MESH_FINE, MESH_FINER)
@@ -340,6 +341,8 @@ def parse_args(parser: argparse.ArgumentParser) -> argparse.Namespace:
     args = parser.parse_args()
     if args.only and not args.fem:
         parser.error("--only needs --fem")
+    if args.adopt and args.fem and not args.only:
+        parser.error("--adopt with --fem needs --only: a full replay solves every run")
     if args.fem and args.geode_fem_dir is None:
         parser.error("--fem needs --geode-fem-dir")
     if args.fem and not (args.geode_fem_dir / "Cargo.toml").is_file():

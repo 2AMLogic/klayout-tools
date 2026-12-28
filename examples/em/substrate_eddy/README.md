@@ -65,7 +65,8 @@ without `--only`. Replays that write the same output wait their turn, so each
 reads the runs saved by the previous writer. Leave the hidden sibling lock
 file (for example, `.replay.json.lock`) in place while replays are running.
 Different outputs can run concurrently; `--adopt <output>` then takes the
-FEM runs such replays recorded into the output being written. The error
+FEM runs such replays recorded into the output being written (with `--fem` it
+needs `--only`, since a full replay solves every run). The error
 estimate uses the last step of the box sweep, of the mesh sweep at the
 larger box and of the `klt mom` segment sweep.
 

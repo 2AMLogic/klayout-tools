@@ -5,19 +5,16 @@ import multiprocessing
 import runpy
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
+from _substrate_eddy_support import EXAMPLE, load_compare
 from klayout_tools._file_lock import lock_writer
-
-_EXAMPLE = Path(__file__).resolve().parents[1] / "examples/em/substrate_eddy"
 
 
 @pytest.fixture
 def compare(monkeypatch):
-    monkeypatch.setattr(sys, "path", sys.path.copy())
-    return runpy.run_path(str(_EXAMPLE / "compare.py"))["main"].__globals__
+    return load_compare(monkeypatch)
 
 
 @pytest.mark.parametrize(
@@ -35,7 +32,7 @@ def compare(monkeypatch):
 def test_fem_replay_passes_the_recorded_mesh_and_solver(
     compare, tmp_path, monkeypatch, name
 ):
-    recorded = json.loads((_EXAMPLE / "results.json").read_text())["fem"][name]
+    recorded = json.loads((EXAMPLE / "results.json").read_text())["fem"][name]
     out = tmp_path / "result.json"
 
     def capture(command, *, cwd, check):
@@ -51,7 +48,7 @@ def test_fem_replay_passes_the_recorded_mesh_and_solver(
 
 
 def test_recorded_comparison_uses_matched_boxes_and_observable_error_estimates(compare):
-    results = json.loads((_EXAMPLE / "results.json").read_text())
+    results = json.loads((EXAMPLE / "results.json").read_text())
     check = results["cross_check"]
     runs = {name: results["fem"][name] for name in compare["FEM_RUNS"]}
     small, near, large, fine, larger, finer, vacuum = (
@@ -274,7 +271,7 @@ def test_partial_replay_refuses_to_relabel_retained_runs(
 def test_partial_replay_retains_other_runs_at_the_same_revision(
     compare, tmp_path, monkeypatch
 ):
-    results = json.loads((_EXAMPLE / "results.json").read_text())
+    results = json.loads((EXAMPLE / "results.json").read_text())
     selected, untouched, *_ = compare["FEM_RUNS"]
     retained = results["fem"][untouched]
     commit = retained["geode_fem"]["commit"]
@@ -314,9 +311,9 @@ def test_partial_replay_retains_other_runs_at_the_same_revision(
 
 
 def _partial_replay_worker(directory, preset, first_solving, second_writing):
-    main = runpy.run_path(str(_EXAMPLE / "compare.py"))["main"]
+    main = runpy.run_path(str(EXAMPLE / "compare.py"))["main"]
     compare = main.__globals__
-    fixture = json.loads((_EXAMPLE / "results.json").read_text())
+    fixture = json.loads((EXAMPLE / "results.json").read_text())
     run = fixture["fem"][preset]
     first = preset == "box_368_coarse"
 
@@ -362,7 +359,7 @@ def _partial_replay_worker(directory, preset, first_solving, second_writing):
 
 
 def test_concurrent_partial_replays_preserve_both_solves_and_cross_check(tmp_path):
-    fixture = json.loads((_EXAMPLE / "results.json").read_text())
+    fixture = json.loads((EXAMPLE / "results.json").read_text())
     output = tmp_path / "results.json"
     # Together the concurrent updates supply the two missing runs.
     selected = ["box_368_coarse", "box_496_fine"]
@@ -394,7 +391,7 @@ def test_concurrent_partial_replays_preserve_both_solves_and_cross_check(tmp_pat
 
 
 def test_mom_current_path_closes_through_the_fem_corner_centres(compare):
-    side = runpy.run_path(str(_EXAMPLE / "_mom_loop.py"))
+    side = runpy.run_path(str(EXAMPLE / "_mom_loop.py"))
     half, width = (compare["FEM_PHYSICS"][k] for k in ("half_um", "bar_width_um"))
     corners = {width / 2, 2 * half - width / 2}
     path = side["current_path"]()
@@ -425,73 +422,6 @@ def test_driver_digest_follows_sources_and_manifest(compare, tmp_path):
     assert compare["driver_sha256"](tmp_path) != first
 
 
-def _cells(axis, low, high):
-    """The steps of `axis` between `low` and `high`."""
-    return [
-        b - a
-        for a, b in zip(axis, axis[1:], strict=False)
-        if a >= low - 1e-9 and b <= high + 1e-9
-    ]
-
-
-def test_recorded_axes_match_the_solved_meshes_and_their_refinements(compare):
-    """`mesh_axes.json` is the driver's own `--mesh-only` report.
-
-    Its meshes are the solved ones; the larger box keeps every cell of the
-    smaller one; the finer mesh leaves the loop interior, the bar and the
-    gap above the epi as they were and refines the rest near the loop.
-    """
-    results = json.loads((_EXAMPLE / "results.json").read_text())
-    recorded = json.loads((_EXAMPLE / "mesh_axes.json").read_text())
-    assert list(recorded) == list(compare["FEM_RUNS"])
-    for name, record in recorded.items():
-        mesh = results["fem"][name]["mesh"]
-        assert record["mesh"] == {k: mesh[k] for k in record["mesh"]}
-    physics = compare["FEM_PHYSICS"]
-    half, width, epi = (physics[k] for k in ("half_um", "bar_width_um", "epi_um"))
-    inner, top = half - width, physics["bar_height_um"] + physics["bar_thickness_um"]
-    for record in recorded.values():
-        x = record["axes"]["x"]
-        inside = [v for v in x if inner - 1e-6 < abs(v) <= half + 1e-6]
-        assert sorted(round(v, 6) for v in inside) == [
-            -half,
-            -inner,
-            inner,
-            half,
-        ]  # a one-cell bar width
-    coarse, larger, fine, finer = (
-        recorded[name]["axes"]
-        for name in (
-            compare["BOX_LARGE"],
-            compare["BOX_LARGER"],
-            compare["MESH_FINE"],
-            compare["MESH_FINER"],
-        )
-    )
-    box = results["fem"][compare["BOX_LARGE"]]["params"]
-    assert [x for x in larger["x"] if abs(x) <= box["box_half_um"]] == coarse["x"]
-    assert [z for z in larger["z"] if z <= box["box_top_um"]] == coarse["z"]
-    assert [x for x in finer["x"] if abs(x) <= inner] == [
-        x for x in fine["x"] if abs(x) <= inner
-    ]
-    assert [z for z in finer["z"] if epi <= z <= top] == [
-        z for z in fine["z"] if epi <= z <= top
-    ]
-    assert (
-        _cells(finer["x"], half, box["box_half_um"])[0]
-        < _cells(fine["x"], half, box["box_half_um"])[0]
-    )
-    assert (
-        _cells(finer["z"], top, box["box_top_um"])[0]
-        < _cells(fine["z"], top, box["box_top_um"])[0]
-    )
-    assert (
-        _cells(finer["z"], -box["wafer_um"], 0.0)[-1]
-        < _cells(fine["z"], -box["wafer_um"], 0.0)[-1]
-    )
-    assert len(_cells(finer["z"], 0.0, epi)) > len(_cells(fine["z"], 0.0, epi))
-
-
 @pytest.mark.parametrize(
     "change, message",
     [
@@ -504,7 +434,7 @@ def test_recorded_axes_match_the_solved_meshes_and_their_refinements(compare):
 def test_incompatible_partial_replay_preserves_the_previous_output(
     compare, tmp_path, monkeypatch, capsys, change, message
 ):
-    results = json.loads((_EXAMPLE / "results.json").read_text())
+    results = json.loads((EXAMPLE / "results.json").read_text())
     selected = compare["MESH_FINE"]
     new = results["fem"].pop(selected)
     recorded = new["driver_sha256"]
@@ -527,105 +457,5 @@ def test_incompatible_partial_replay_preserves_the_previous_output(
     monkeypatch.setitem(compare, "mom_results", lambda work: results["mom"])
     with pytest.raises(SystemExit, match="2"):
         compare["main"]()
-    assert message in capsys.readouterr().err
-    assert path.read_text() == contents
-
-
-def _ordinary_replay(compare, tmp_path, monkeypatch, results):
-    path = tmp_path / "results.json"
-    path.write_text(json.dumps(results))
-    argv = ["compare.py", "--out", str(path), "--work", str(tmp_path / "work")]
-    monkeypatch.setattr(sys, "argv", argv)
-    monkeypatch.setitem(compare, "mom_results", lambda work: results["mom"])
-    return path
-
-
-def test_ordinary_replay_accepts_the_recorded_presets(compare, tmp_path, monkeypatch):
-    results = json.loads((_EXAMPLE / "results.json").read_text())
-    path = _ordinary_replay(compare, tmp_path, monkeypatch, results)
-    assert compare["main"]() == 0
-    assert json.loads(path.read_text()) == results
-
-
-def test_adopted_runs_join_the_recorded_ones(compare, tmp_path, monkeypatch):
-    """Runs solved by concurrent replays are reused from their outputs."""
-    recorded = json.loads((_EXAMPLE / "results.json").read_text())
-    solved = [compare["BOX_LARGER"], compare["MESH_FINER"]]
-    argv = ["compare.py"]
-    for name in solved:
-        output = tmp_path / f"replay_{name}.json"
-        output.write_text(json.dumps({"fem": {name: recorded["fem"][name]}, "mom": {}}))
-        argv += ["--adopt", str(output)]
-    results = {
-        **recorded,
-        "fem": {k: v for k, v in recorded["fem"].items() if k not in solved},
-    }
-    path = tmp_path / "results.json"
-    path.write_text(json.dumps(results))
-    argv += ["--out", str(path), "--work", str(tmp_path / "work")]
-    monkeypatch.setattr(sys, "argv", argv)
-    monkeypatch.setitem(compare, "mom_results", lambda work: recorded["mom"])
-
-    assert compare["main"]() == 0
-    assert json.loads(path.read_text()) == recorded
-
-
-@pytest.mark.parametrize(
-    "change, message",
-    [
-        ({"residual_rel": 1.0}, "differs from the one in hand"),
-        ({"unknown": True}, "is not a preset"),
-    ],
-)
-def test_adopting_a_conflicting_or_unknown_run_refuses(
-    compare, tmp_path, monkeypatch, capsys, change, message
-):
-    recorded = json.loads((_EXAMPLE / "results.json").read_text())
-    name = compare["BOX_LARGER"]
-    adopted = {name: json.loads(json.dumps(recorded["fem"][name]))}
-    if "residual_rel" in change:
-        adopted[name]["solves"][0]["points"][0]["residual_rel"] = change["residual_rel"]
-    else:
-        adopted["typo"] = adopted.pop(name)
-    output = tmp_path / "replay.json"
-    output.write_text(json.dumps({"fem": adopted}))
-    path = _ordinary_replay(compare, tmp_path, monkeypatch, recorded)
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["compare.py", "--adopt", str(output), "--out", str(path)],
-    )
-    contents = path.read_text()
-
-    with pytest.raises(SystemExit, match="2"):
-        compare["main"]()
-    assert message in capsys.readouterr().err
-    assert path.read_text() == contents
-
-
-@pytest.mark.parametrize(
-    "source, changes, differing",
-    [
-        ("box_304_coarse", {}, "args, step_um, depth_step_um, box_half_um, box_top_um"),
-        ("box_496_coarse", {}, "args, step_um, depth_step_um"),
-        ("box_496_fine", {"args": "--iterative"}, "args"),
-        ("box_496_fine", {"params": {"box_top_um": 325.0}}, "box_top_um"),
-        ("box_496_fine", {"params": {"depth_step_um": 2.0}}, "depth_step_um"),
-    ],
-)
-def test_ordinary_replay_refuses_a_record_that_does_not_match_its_slot(
-    compare, tmp_path, monkeypatch, capsys, source, changes, differing
-):
-    results = json.loads((_EXAMPLE / "results.json").read_text())
-    slot = compare["MESH_FINE"]
-    record = json.loads(json.dumps(results["fem"][source]))
-    record["args"] = changes.get("args", record["args"])
-    record["params"].update(changes.get("params", {}))
-    results["fem"][slot] = record
-    path = _ordinary_replay(compare, tmp_path, monkeypatch, results)
-    contents = path.read_text()
-    with pytest.raises(SystemExit, match="2"):
-        compare["main"]()
-    message = f"FEM run {slot!r} does not match its preset in {differing}\n"
     assert message in capsys.readouterr().err
     assert path.read_text() == contents
