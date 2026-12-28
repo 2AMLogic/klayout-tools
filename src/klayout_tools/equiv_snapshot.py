@@ -5,10 +5,10 @@ that were hashed. Reading the request's own paths cannot promise that: a
 directory can be swapped and swapped back around a read without touching
 the file itself. So each declared file is read once into a private mirror
 of the filesystem, at ``<root><its absolute path>``; the digests are taken
-there and Yosys is given those paths. Every other entry beside a declared
-file, and in the two directories above it, is a link to the original, so a
-relative ```include`` or ``$readmemh`` resolves as it did before. Removing
-the ``<root>`` prefix turns any mirror path back into the original.
+there and Yosys is given those paths. Each ancestor directory links its
+remaining entries to the originals, so a source-relative include or memory
+file can be found at any depth. Removing the ``<root>`` prefix turns any
+mirror path back into the original.
 
 Leaf module of the ``equiv`` group: it imports only ``_verilog_params`` and
 ``equiv_errors``.
@@ -28,9 +28,6 @@ from typing import Any
 from ._verilog_params import yosys_filename
 from .equiv_errors import EquivError
 
-#: Directory levels linked into the mirror: a file's own and two above it.
-_LINKED_LEVELS = 3
-
 
 def _check_representable(path: str) -> None:
     """Refuse a path a Yosys script line cannot name literally."""
@@ -47,16 +44,6 @@ def _check_representable(path: str) -> None:
         )
 
 
-def _linked_directories(files: list[str]) -> list[str]:
-    found: dict[str, None] = {}
-    for path in files:
-        directory = path
-        for _ in range(_LINKED_LEVELS):
-            directory = os.path.dirname(directory)
-            found[directory] = None
-    return list(found)
-
-
 class InputSnapshot:
     """A mirror of ``paths`` under ``parent`` (default: the system temporary
     directory), removed when this object is collected. A run puts it in its
@@ -71,8 +58,10 @@ class InputSnapshot:
             created = tempfile.mkdtemp(prefix="klt-equiv-inputs-", dir=parent)
             self.root = os.path.realpath(created)
             weakref.finalize(self, shutil.rmtree, self.root, True)
-            for directory in _linked_directories(self._copy_files(files)):
-                self._link_entries(directory)
+            copies = self._copy_files(files)
+            directories = {parent for path in copies for parent in Path(path).parents}
+            for directory in directories:
+                self._link_entries(str(directory))
         except OSError as exc:
             raise EquivError(f"could not copy equivalence inputs: {exc}") from exc
 

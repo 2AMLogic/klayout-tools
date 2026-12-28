@@ -1883,11 +1883,10 @@ surviving engine still has only its own output paths.
   with exit code 1. For an FSM map or opaque cut, the check takes place after
   preparing the private RTLIL that later stages read.
 - **Relative reads and file names.** The private directory mirrors the
-  inputs' own paths, with links to everything else beside each input and in
-  the two directories above it, so a relative `` `include `` or `$readmemh`
-  path resolves against the same parent directories, including when a
-  directory symlink precedes `..`. A source-relative path that climbs higher
-  than the mirrored directories can fail to resolve. Opaque-cut reports pin
+  inputs' own paths. Each ancestor directory links its other entries to the
+  originals, so a source-relative `` `include `` or `$readmemh` path can
+  reach files any number of parent directories above the source. Directory
+  symlinks preserve the meaning of a following `..`. Opaque-cut reports pin
   the dependencies Yosys opened in `provenance.input.opaque_cut_inputs`.
   Every declared file name is passed to Yosys literally, so `lane[0].v`
   selects that exact file. A path

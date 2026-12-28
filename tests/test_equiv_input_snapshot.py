@@ -152,6 +152,34 @@ def test_mirror_links_to_undeclared_neighbours_are_relative(tmp_path):
     assert not Path(snapshot.path(str(source))).is_symlink()
 
 
+@needs_yosys
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("dependency", ["header", "memory"])
+def test_sources_can_read_dependencies_above_several_parents(
+    tmp_path, engine, dependency
+):
+    rtl = Path("ip/block/rtl")
+    if dependency == "header":
+        data = _write(tmp_path / "cfg.vh", "`define VALUE a\n")
+        gate = '`include "../../../cfg.vh"\n' + BUFFER.replace("= a", "= `VALUE")
+        changed = "`define VALUE ~a\n"
+    else:
+        data = _write(tmp_path / "data.hex", "0\n1\n")
+        gate = BUFFER.replace(
+            "assign y = a;",
+            'reg rom [0:1]; initial $readmemh("../../../data.hex", rom); '
+            "assign y = rom[a];",
+        )
+        changed = "1\n0\n"
+    _write(tmp_path / rtl / "gold.v", BUFFER)
+    _write(tmp_path / rtl / "gate.v", gate)
+    request = _request(tmp_path, engine, str(rtl / "gold.v"), str(rtl / "gate.v"))
+
+    assert run_equiv(request)["status"] == "equivalent"
+    _write(data, changed)
+    assert run_equiv(request)["status"] == "counterexample"
+
+
 def test_unnameable_source_is_refused_before_a_verdict(tmp_path):
     _write(tmp_path / "gold.v", BUFFER)
     _write(tmp_path / 'say"cheese.v', BUFFER)
