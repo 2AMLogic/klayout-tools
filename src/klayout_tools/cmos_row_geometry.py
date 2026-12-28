@@ -29,7 +29,7 @@ Model
 * **Grid.** Every vertex lies on the manufacturing grid. A device whose L is
   not a multiple of two grids, or whose W is not a multiple of one, cannot be
   drawn on it and is ``offgrid_dimension``.
-* **Rejected.** Two gates closer than their pads need are a ``gate_conflict``
+* **Rejected.** Two gates closer than their poly shapes need are a ``gate_conflict``
   unless they share a column and a net: the scheduler constrains columns
   through shared strips only, so unpaired gates of the two strips can land on
   one column.
@@ -56,6 +56,7 @@ from .cmos_row_frame import (
     TerminalAccess,
     box,
     centre,
+    check_models,
     checked,
     document,
     drawing_layers,
@@ -120,19 +121,25 @@ class _Plan:
     @classmethod
     def resolve(cls, row: RowInput, schedule: Mapping) -> _Plan:
         rules, stack = stack_rules(row)
+        check_models(row)
         strips = schedule["strips"]
         nets = {device["id"]: device["terminals"] for device in row["devices"]}
         for pol in POLARITIES:
             for segment in strips[pol]["segments"]:
                 for placed in segment["devices"]:
                     on_grid(placed, stack.grid)
+                    if placed["l_dbu"] < stack.poly_width:
+                        raise RowError(
+                            "invalid_geometry",
+                            f"{placed['id']}: L below minimum {stack.poly_width} DBU",
+                        )
         frame = _frame(strips, rules, stack, schedule["bounds_dbu"])
         return cls(
             row=row,
             strips=strips,
             rules=rules,
             stack=stack,
-            gates=gates(strips, nets, rules.contact_region + stack.poly_space),
+            gates=gates(strips, nets, rules.contact_region, stack.poly_space),
             **frame,
         )
 
@@ -313,6 +320,10 @@ def _frame(strips: Mapping, rules: Rules, s: StackRules, bounds: list[int]) -> _
             f"the n-well would sit {well[1] - n_top} DBU above the n strip; "
             f"difftap.9 asks {s.ndiff_well_space} DBU",
         )
+    # The taps span the active width, so the opposite strip edge is farthest.
+    for pol, distance in (("n", n_top - tie_n[3]), ("p", tie_p[1] - p_low)):
+        if distance * rules.dbu >= 6:
+            raise RowError("no_room", f"{pol} diffusion must be within 6 um of its tap")
     return _Frame(
         dx=dx,
         dy=dy,
@@ -342,8 +353,8 @@ def complete_row_geometry(row: RowInput, geometry: Mapping) -> RowGeometry:
     """Complete ``geometry``, the schedule of ``row``, as physical sky130 geometry.
 
     Raise :class:`RowError` with ``invalid_geometry``, ``unsupported_pdk``,
-    ``unsupported_scale``, ``offgrid_dimension``, ``gate_conflict`` or
-    ``no_room``; no partial document is returned.
+    ``unsupported_model``, ``unsupported_scale``, ``offgrid_dimension``,
+    ``gate_conflict`` or ``no_room``; no partial document is returned.
     """
     schedule = checked(row, geometry)
     plan = _Plan.resolve(row, schedule)

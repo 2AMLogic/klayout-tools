@@ -298,9 +298,13 @@ Errors, all `RowError`: `unsupported_pdk` for a family other than sky130 until
 #11298; `unsupported_scale` when `dbu_um` does not divide the grid;
 `offgrid_dimension` when an `l_dbu` is not a multiple of two grids or a
 `w_dbu` of one; `invalid_geometry` for a document that is not the schedule of
-this input; `no_room` when a schedule leaves no endcap or well clearance; and
+this input or a channel shorter than the minimum poly width;
+`unsupported_model` for devices outside the standard sky130 1.8 V pair
+(including variants requiring marker layers). Generic MOS names select the
+standard pair. Geometry reports `no_room` for insufficient endcap or well
+clearance or diffusion beyond the 6 µm tap reach, and
 `gate_conflict` when two gates share a column without sharing a net or sit
-closer than their landing pads. The scheduler constrains columns through shared
+closer than their poly stems and landing pads. The scheduler constrains columns through shared
 strips only, so unpaired gates of the two strips can land on one column; that
 is the scheduler's to resolve.
 
@@ -417,14 +421,15 @@ as ordinary Python exceptions.
 | `invalid_plan` | Scheduler: not a `klt.cmos_row.plan/1` consistent with the input. Rows must list each device once with opposite S and D labels, breaks must name later devices once, neighbors that share diffusion must present one net, and each pair must name one n and one p device of its net that no other pair uses. |
 | `alignment_conflict` | Scheduler: two gate pairs cross, so the n order of their devices opposes the p order and no schedule aligns both. The message names both pairs. No geometry is returned. |
 | `unsupported_variant` | A PDK variant outside the family's supported list. |
-| `invalid_geometry` | Grid: a box that is not four integer DBU with positive area inside the cell box, or an access or obstacle entry that is not an object. Geometry: a document that is not a `klt.cmos_row.geometry/1` schedule of this input, or a device it sizes differently from the input. |
+| `unsupported_model` | Geometry: the selected model needs a different stack or marker. |
+| `invalid_geometry` | Grid: a box that is not four integer DBU with positive area inside the cell box, or an access or obstacle entry that is not an object. Geometry: a document that is not a `klt.cmos_row.geometry/1` schedule of this input, a mismatch in device membership, size or terminal connectivity, or a channel below the poly width minimum. |
 | `offgrid_dimension` | Geometry: an `l_dbu` that is not a multiple of two manufacturing grids or a `w_dbu` that is not a multiple of one, so the channel cannot be centred on the grid. |
-| `gate_conflict` | Geometry: two gates share a column without a net, or sit closer than their landing pads need. The message names both devices, their nets and columns. |
+| `gate_conflict` | Geometry: two gates share a column without a net, or sit closer than their poly stems and landing pads need. The message names both devices, their nets and columns. |
 | `invalid_net` | An empty net name where one is required. |
 | `invalid_width` | A requested wire width is below minimum, non-integer, or incompatible with the cut centre and manufacturing grid. |
 | `unsupported_layer` | An access entry, obstacle or width on a layer other than the two metals and the cut. |
 | `unsupported_scale` | Grid: a DBU scale that cannot express the fixed via size exactly. Geometry: a DBU scale that does not divide the manufacturing grid. |
-| `no_room` | Grid: a cell axis has no aligned track where the wire widths fit. Geometry: a schedule that leaves a gate no endcap under the p strip, the n strip less than the well clearance, or a tie band too narrow for a contact. |
+| `no_room` | Grid: a cell axis has no aligned track where the wire widths fit. Geometry: a schedule that leaves a gate no endcap under the p strip, the n strip less than the well clearance, a tie band too narrow for a contact, or diffusion outside tap reach. |
 | `deck_rule_mismatch` | A curated deck rule the grid reads is missing from the deck. |
 
 The reusable [sky130 fixture](../../tests/data/cmos_row/sky130.spice) and

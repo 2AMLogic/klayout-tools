@@ -17,6 +17,7 @@ from .cmos_row import RowError, RowInput
 from .cmos_row_stack_rules import StackRules
 from .decks import get_extraction_deck, get_layer_names
 from .gen_layer_tables import PDK_ROLE_LAYERS
+from .pdk_models import resolve_mos_model_table_for_deck
 
 GEOMETRY = "klt.cmos_row.geometry/1"
 POLARITIES = ("n", "p")
@@ -139,6 +140,8 @@ def checked(row: RowInput, geometry: object) -> Mapping:
             raise RowError("invalid_geometry", f"strips.{pol} must hold segments")
         for segment in strip["segments"]:
             _checked_segment(segment, pol, devices)
+    if devices:
+        raise RowError("invalid_geometry", f"Missing devices: {sorted(devices)}")
     return geometry
 
 
@@ -146,14 +149,70 @@ def _checked_segment(segment: object, pol: str, devices: dict) -> None:
     where = f"strips.{pol} segment"
     if not isinstance(segment, Mapping) or not isinstance(segment.get("devices"), list):
         raise RowError("invalid_geometry", f"{where} must hold devices and regions")
-    for placed in segment["devices"]:
-        device = devices.get(placed.get("id")) if isinstance(placed, Mapping) else None
+    regions = segment.get("regions")
+    if (
+        not segment["devices"]
+        or not isinstance(regions, list)
+        or len(regions) != len(segment["devices"]) + 1
+    ):
+        raise RowError("invalid_geometry", f"{where}: wrong region count")
+    expected: list[set[str]] = [set() for _ in regions]
+    nets = {}
+    for i, placed in enumerate(segment["devices"]):
+        name = placed.get("id") if isinstance(placed, Mapping) else None
+        device = devices.pop(name, None) if isinstance(name, str) else None
         if device is None or device["polarity"] != pol:
             raise RowError("invalid_geometry", f"{where}: no {pol} device {placed!r}")
-        if device["w_dbu"] != placed["w_dbu"] or device["l_dbu"] != placed["l_dbu"]:
+        _check_device(device, placed)
+        nets[name] = device["terminals"]
+        expected[i].add(name)
+        expected[i + 1].add(name)
+    seen: set[tuple[str, str]] = set()
+    for region, adjacent in zip(regions, expected, strict=True):
+        _check_region(region, adjacent, nets, seen)
+
+
+def _check_device(device: Mapping, placed: Mapping) -> None:
+    if placed.get("net") != device["terminals"]["G"]:
+        raise RowError("invalid_geometry", f"{device['id']}: wrong gate net")
+    if device["w_dbu"] != placed.get("w_dbu") or device["l_dbu"] != placed.get("l_dbu"):
+        raise RowError(
+            "invalid_geometry",
+            f"{device['id']}: the schedule sizes it differently from the input",
+        )
+
+
+def _check_region(region: object, adjacent: set, nets: dict, seen: set) -> None:
+    if not isinstance(region, Mapping) or not isinstance(region.get("terminals"), list):
+        raise RowError("invalid_geometry", "Expected a region with terminals")
+    for ref in region["terminals"]:
+        if not isinstance(ref, Mapping):
+            raise RowError("invalid_geometry", "Expected a terminal reference")
+        name, pin = ref.get("device_id"), ref.get("terminal")
+        if (
+            not isinstance(name, str)
+            or name not in adjacent
+            or pin not in ("S", "D")
+            or (name, pin) in seen
+        ):
+            raise RowError("invalid_geometry", f"Unexpected region terminal {ref!r}")
+        if region.get("net") != nets[name][pin]:
+            raise RowError("invalid_geometry", f"{name}.{pin}: wrong diffusion net")
+        adjacent.remove(name)
+        seen.add((name, pin))
+    if adjacent:
+        raise RowError(
+            "invalid_geometry", f"Missing region terminals for {sorted(adjacent)}"
+        )
+
+
+def check_models(row: RowInput) -> None:
+    models = resolve_mos_model_table_for_deck(row["pdk"])
+    for device in row["devices"]:
+        pol = device["polarity"]
+        if device["model"] not in (models[pol + "fet"], pol + "fet", pol + "mos"):
             raise RowError(
-                "invalid_geometry",
-                f"{device['id']}: the schedule sizes it differently from the input",
+                "unsupported_model", f"{device['id']}: no stack for {device['model']}"
             )
 
 
@@ -217,10 +276,10 @@ class Gate:
     devices: tuple[tuple[str, Mapping], ...]
 
 
-def gates(strips: Mapping, nets: Mapping, needed: int) -> list[Gate]:
+def gates(strips: Mapping, nets: Mapping, pad: int, space: int) -> list[Gate]:
     """The gates by column.
 
-    Two whose pads cannot keep apart are a ``gate_conflict``.
+    Two whose poly shapes cannot keep apart are a ``gate_conflict``.
     """
     columns: dict[int, list[tuple[str, Mapping]]] = {}
     for pol in POLARITIES:
@@ -232,7 +291,7 @@ def gates(strips: Mapping, nets: Mapping, needed: int) -> list[Gate]:
         for column, devices in sorted(columns.items())
     ]
     for before, after in zip(found, found[1:], strict=False):
-        _apart(before, after, needed)
+        _apart(before, after, pad, space)
     return found
 
 
@@ -249,14 +308,17 @@ def _shared(column: int, devices: list, nets: Mapping) -> str:
     return gates.pop()
 
 
-def _apart(before: Gate, after: Gate, needed: int) -> None:
+def _apart(before: Gate, after: Gate, pad: int, space: int) -> None:
     apart = after.column - before.column
-    if apart < needed and (apart or before.net != after.net):
+    # Both stems end at the landing band. Each must clear the opposite pad.
+    widest = max(d["l_dbu"] for gate in (before, after) for _, d in gate.devices)
+    needed = (max(widest, pad) + pad) // 2 + space
+    if apart < needed:
         raise RowError(
             "gate_conflict",
             f"gates {before.devices[0][1]['id']} ({before.net}) and "
             f"{after.devices[0][1]['id']} ({after.net}) sit {apart} DBU apart on "
-            f"columns {before.column} and {after.column}; the pads need {needed} DBU",
+            f"columns {before.column} and {after.column}; the gates need {needed} DBU",
         )
 
 

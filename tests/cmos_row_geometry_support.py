@@ -51,6 +51,7 @@ LOWER = ("diff.drawing", "tap.drawing", "poly.drawing")
 def sized(row):
     """Mixed sizes by ID; every device keeps its size in DBU and micrometres."""
     for device in row["devices"]:
+        device["model"] = device["polarity"] + "fet"
         device["w_dbu"], device["l_dbu"] = SIZES.get(device["id"], (1000, 150))
         device["w_um"], device["l_um"] = device["w_dbu"] * 1e-3, device["l_dbu"] * 1e-3
     return row
