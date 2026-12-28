@@ -2556,11 +2556,16 @@ install and library instead, and the paths never enter the request:
 `klt` resolves `<install>/libs.ref/<cell_library>/verilog/` on the same
 install `klt synthesize`/`klt place-and-route` resolve (`find_pdk`'s search
 order, or the pinned `root`/`--pdk-root`), prepends the models in dependency
-order (`primitives.v` before `<cell_library>.v`, when the library ships a
-`primitives.v` — gf180mcu's `gf180mcu_osu_sc_gp9t3v3` does not, and that is
-fine), and derives the `FUNCTIONAL` define policy described under
-"Compile-time defines, build args, and includes". Effective compile order is
-**`[verified netlist,] [primitives.v,] <cell_library>.v, ...request.sources`**
+order (UDP files, then `<cell_library>.v`, which is required), and derives the
+`FUNCTIONAL` define policy described under "Compile-time defines, build args,
+and includes". Two UDP files are picked up when the view ships them:
+`primitives.v` (the sky130 name) and `<stem>_udp.v`, where `<stem>` is
+`cell_library` without a trailing `_stdcell` (the IHP name:
+`sg13g2_stdcell` → `sg13g2_udp.v`, `sg13cmos5l_stdcell` →
+`sg13cmos5l_udp.v`). A library with neither is fine — gf180mcu's
+`gf180mcu_osu_sc_gp9t3v3` ships `<cell_library>.v` alone. Effective compile
+order is
+**`[verified netlist,] [primitives.v,] [<stem>_udp.v,] <cell_library>.v, ...request.sources`**
 — models always precede the testbench's own sources, and a model you already
 listed in `sources` compiles once, in its dependency-order position.
 `__blackbox*.v` siblings (sky130 ships two) are never selected: a blackbox
@@ -2606,7 +2611,7 @@ may name the models itself with `views.<cell_library>.verilog`, an ordered
 list of files (see `docs/cli/pdk.md`). When the descriptor maps that key for
 the requested `cell_library`, the list is used **instead of** the
 `libs.ref/<cell_library>/verilog/` convention above: the files are prepended
-verbatim in their declared order, with no `primitives.v` probing, and
+verbatim in their declared order, with no UDP-file probing, and
 `pdk_no_verilog_view` therefore no longer fires for that library. A library
 the descriptor does not give a `verilog` list falls back to the convention
 unchanged. A descriptor that cannot be loaded is a refusal, not a fallback.

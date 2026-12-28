@@ -24,21 +24,25 @@ Deliberately **not** shared with the liberty resolver:
 Selection rule (open_pdks-wide by construction, not a sky130-specific list --
 the same convention posture ``pdk.py``'s ``_MACRO_VIEW_DIRS`` and
 ``pdk_cells._STD_CELL_LIB_MARKERS`` already take): probe
-``<libs_ref>/<cell_library>/verilog/``; ``primitives.v`` **first when
-present**, then ``<cell_library>.v`` (required). Order matters:
-``primitives.v`` defines the UDPs ``<cell_library>.v`` instantiates (23 UDPs,
-referenced 40+152 times in sky130_fd_sc_hd alone), so dropping it breaks
-elaboration. ``primitives.v`` is optional because not every library ships it
-(gf180mcu's ``gf180mcu_osu_sc_gp9t3v3`` ships ``<lib>.v`` alone); a library
-with no ``verilog/`` view at all (its sibling ``gp12t3v3``) is a named
-refusal. ``__blackbox*.v`` siblings (sky130 ships two) can never be selected:
+``<libs_ref>/<cell_library>/verilog/``; the UDP files **first when
+present** -- ``primitives.v``, then ``<stem>_udp.v`` -- then
+``<cell_library>.v`` (required). ``<stem>`` is ``<cell_library>`` without a
+trailing ``_stdcell``: IHP ships no ``primitives.v`` and names
+``sg13g2_stdcell``'s UDP file ``sg13g2_udp.v`` (``sg13cmos5l_stdcell``:
+``sg13cmos5l_udp.v``). Order matters: these files define the UDPs
+``<cell_library>.v`` instantiates (23 UDPs, referenced 40+152 times in
+sky130_fd_sc_hd alone), so dropping one breaks elaboration. Both are optional
+because not every library ships one (gf180mcu's ``gf180mcu_osu_sc_gp9t3v3``
+ships ``<lib>.v`` alone); a library with no ``verilog/`` view at all (its
+sibling ``gp12t3v3``) is a named refusal. ``__blackbox*.v`` siblings (sky130
+ships two) can never be selected:
 the resolver picks files by name, never by directory scan, and a blackbox has
 no behaviour -- including one would elaborate but simulate nothing.
 
 A descriptor-declared root (``klt-pdk.json``, issue #3782) can name the models
 itself: ``views.<cell_library>.verilog`` is an ordered file list (issue
 #7695), consulted **before** the ``libs.ref`` convention and returned verbatim
--- no ``primitives.v`` probing, no reordering. ASAP7 needs it: its public
+-- no UDP-file probing, no reordering. ASAP7 needs it: its public
 release groups models by family and threshold voltage
 (``asap7sc7p5t_{AO,INVBUF,OA,SEQ,SIMPLE}_RVT_TT_<date>.v``), so no
 ``<lib>/verilog/<lib>.v`` exists for the convention to find. A library the
@@ -66,7 +70,7 @@ def resolve_cell_models_for_cell_library(
     """Resolve ordered behavioural-model sources for ``cell_library``.
 
     Returns ``(model_paths, pdk_info)``: the Verilog files to compile, in
-    dependency order (``primitives.v`` before ``<cell_library>.v``, or the
+    dependency order (UDP files before ``<cell_library>.v``, or the
     descriptor's ``views.<cell_library>.verilog`` list as declared), plus
     :func:`find_pdk`'s own resolution dict unchanged for the caller.
     ``error_cls`` is the caller's error class (the same injection
@@ -154,10 +158,9 @@ def resolve_cell_models_for_cell_library(
             code="pdk_no_verilog_view",
         )
 
-    models: list[str] = []
-    primitives = os.path.join(view_dir, "primitives.v")
-    if os.path.isfile(primitives):
-        models.append(primitives)
+    udp_names = ("primitives.v", f"{cell_library.removesuffix('_stdcell')}_udp.v")
+    udp_paths = (os.path.join(view_dir, name) for name in udp_names)
+    models = [path for path in udp_paths if os.path.isfile(path)]
     library_model = os.path.join(view_dir, f"{cell_library}.v")
     if not os.path.isfile(library_model):
         raise error_cls(

@@ -201,7 +201,7 @@ def resolve_sources_with_synthesize(
     Composition order (issue #5782): ``[verified netlist, *resolved PDK cell
     models, *caller sources]`` -- netlist and models both precede the
     testbench's own sources, and the models' own order is the resolver's
-    dependency order (``primitives.v`` before ``<lib>.v``). A model the
+    dependency order (UDP files before ``<lib>.v``). A model the
     caller lists in ``sources`` through a symlink also compiles once.
 
     ``pdk_input`` is the merged :class:`~.functional_verification_pdk.PdkInput`
@@ -240,7 +240,7 @@ def resolve_sources_with_synthesize(
     # A model the caller already listed in ``sources`` compiles once, in the
     # resolver's dependency order -- the caller's copy moves to the model
     # block rather than staying put (which would leave ``<lib>.v`` compiling
-    # before the ``primitives.v`` UDPs it instantiates).
+    # before the UDPs it instantiates).
     model_paths = {os.path.realpath(model) for model in models}
     sources = [
         source for source in sources if os.path.realpath(source) not in model_paths
