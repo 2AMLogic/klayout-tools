@@ -149,25 +149,19 @@ def start_staged_update(land: Path, runtime: str, scratch: Path) -> Path:
     return Path(result.stdout.strip())
 
 
-@pytest.mark.parametrize("runtime", [".claude", ".agents"])
-@pytest.mark.parametrize("failure", ["rejected-commit", "dirty-overlap"])
-def test_staged_update_preserves_complete_update(
-    repo: Path, runtime: str, failure: str
-) -> None:
+@pytest.fixture
+def staged_update(repo: Path, runtime: str) -> tuple[Path, Path]:
     (repo / "payload").write_text("v1\n")
     git(repo, "add", "payload")
     git(repo, "commit", "-m", "install v1")
-    old_head = git(repo, "rev-parse", "HEAD")
     land = repo.parent / "tooling"
     git(repo, "worktree", "add", "-b", TOOLING_BRANCH, str(land))
-    stage = start_staged_update(land, runtime, repo.parent)
-    if failure == "dirty-overlap":
-        (land / "payload").write_text("local edit\n")
-    else:
-        hook = repo / ".git/hooks/pre-commit"
-        hook.write_text("#!/bin/sh\nexit 1\n")
-        hook.chmod(0o755)
+    return land, start_staged_update(land, runtime, repo.parent)
 
+
+def land_update(
+    land: Path, stage: Path, runtime: str
+) -> subprocess.CompletedProcess[str]:
     script = "\n".join(
         (
             f'LAND="$PWD"\nLAND_SHAPE=tooling\nBRANCH={TOOLING_BRANCH}',
@@ -180,22 +174,86 @@ def test_staged_update_preserves_complete_update(
             recipe(runtime, "update-tools-landing", 'if [ "$LAND_SHAPE" = "tooling" ]'),
         )
     )
-    result = run_recipe(land, script, repo.parent)
+    return run_recipe(land, script, land.parent)
+
+
+@pytest.mark.parametrize("runtime", [".claude", ".agents"])
+def test_staged_update_preserves_rejected_commit(
+    repo: Path, runtime: str, staged_update: tuple[Path, Path]
+) -> None:
+    land, stage = staged_update
+    old_head = git(land, "rev-parse", "HEAD")
+    hook = repo / ".git/hooks/pre-commit"
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+
+    result = land_update(land, stage, runtime)
     assert result.returncode != 0, result.stdout + result.stderr
     assert str(stage) in result.stderr
     assert "Landed on" not in result.stdout
     assert git(land, "rev-parse", "HEAD") == old_head
-    if failure == "dirty-overlap":
-        assert (land / "payload").read_text() == "local edit\n"
-        assert git(stage, "rev-parse", "HEAD^") == old_head
-        assert git(stage, "show", "HEAD:payload") == "v2"
-        assert git(stage, "show", "HEAD:new-file") == "added"
+    # A new invocation can allocate its own checkout while recovery is pending.
+    assert start_staged_update(land, runtime, repo.parent) != stage
+    assert git(stage, "rev-parse", "HEAD") == old_head
+    assert git(stage, "show", ":payload") == "v2"
+    assert git(stage, "show", ":new-file") == "added"
+
+
+@pytest.mark.parametrize("runtime", [".claude", ".agents"])
+@pytest.mark.parametrize("overlap", ["tracked", "autostash", "ignored"])
+def test_staged_update_refuses_local_overlap(
+    runtime: str, staged_update: tuple[Path, Path], overlap: str
+) -> None:
+    land, stage = staged_update
+    old_head = git(land, "rev-parse", "HEAD")
+    local_file = land / "payload"
+    if overlap == "ignored":
+        local_file = land / "new-file"
+        (land / ".gitignore").write_text("/new-file\n")
+        assert git(land, "check-ignore", "new-file") == "new-file"
+    if overlap == "autostash":
+        git(land, "config", "merge.autoStash", "true")
+    local_file.write_text("local edit\n")
+
+    result = land_update(land, stage, runtime)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "Landed on" not in result.stdout
+    assert str(stage) in result.stderr
+    assert git(land, "rev-parse", "HEAD") == old_head
+    assert local_file.read_text() == "local edit\n"
+    assert git(land, "ls-files", "--unmerged") == ""
+    assert git(land, "stash", "list") == ""
+    assert git(stage, "rev-parse", "HEAD^") == old_head
+    assert git(stage, "show", "HEAD:payload") == "v2"
+    assert git(stage, "show", "HEAD:new-file") == "added"
+
+
+@pytest.mark.parametrize("runtime", [".claude", ".agents"])
+@pytest.mark.parametrize("hook_artifact", [False, True], ids=["clean", "dirty-cleanup"])
+def test_staged_update_with_hidden_untracked_files(
+    repo: Path, runtime: str, staged_update: tuple[Path, Path], hook_artifact: bool
+) -> None:
+    land, stage = staged_update
+    old_head = git(land, "rev-parse", "HEAD")
+    git(land, "config", "status.showUntrackedFiles", "no")
+    if hook_artifact:
+        hook = repo / ".git/hooks/post-commit"
+        hook.write_text("#!/bin/sh\necho retained > hook-output\n")
+        hook.chmod(0o755)
+
+    result = land_update(land, stage, runtime)
+    assert git(land, "rev-parse", "HEAD^") == old_head
+    assert git(land, "show", "HEAD:payload") == "v2"
+    if hook_artifact:
+        assert result.returncode != 0, result.stdout + result.stderr
+        assert "Landed on" not in result.stdout
+        assert str(stage) in result.stderr
+        assert (stage / "hook-output").read_text() == "retained\n"
     else:
-        # A new invocation can allocate its own checkout while recovery is pending.
-        assert start_staged_update(land, runtime, repo.parent) != stage
-        assert git(stage, "rev-parse", "HEAD") == old_head
-        assert git(stage, "show", ":payload") == "v2"
-        assert git(stage, "show", ":new-file") == "added"
+        assert result.returncode == 0, result.stderr
+        assert "Landed on" in result.stdout
+        assert not stage.exists()
+    assert git(land, "show", "HEAD:new-file") == "added"
 
 
 @pytest.mark.parametrize("runtime", [".claude", ".agents"])

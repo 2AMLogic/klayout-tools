@@ -19,7 +19,7 @@ Companion to `commands/repo/update-tools.md` (steps 4–5). Read item 1 in step 
 
    ```bash
    if [ "$APPLY" = "$LAND" ]; then
-     git -C "$LAND" status --porcelain | sed 's/^...//' | sort > /tmp/update-tools-pre.txt
+     git -C "$LAND" status --porcelain --untracked-files=all | sed 's/^...//' | sort > /tmp/update-tools-pre.txt
    fi
    ```
 
@@ -39,12 +39,17 @@ Companion to `commands/repo/update-tools.md` (steps 4–5). Read item 1 in step 
      local edit stays in `$LAND`, untouched, and it is the fast-forward below
      that refuses the overlap.
 
+   Each snapshot spells out `--untracked-files=all`: a bare `status
+   --porcelain` obeys the operator's `status.showUntrackedFiles`, and set to
+   `no` it hides every file the installer just created — the commit landed
+   without it and the run reported success (repo#1616).
+
    ```bash
    if [ "$APPLY" != "$LAND" ]; then
      # Staged Loom: a fresh checkout, so its own status is the whole footprint.
-     git -C "$APPLY" status --porcelain | sed 's/^...//' | sort > /tmp/update-tools-changed.txt
+     git -C "$APPLY" status --porcelain --untracked-files=all | sed 's/^...//' | sort > /tmp/update-tools-changed.txt
    else
-     git -C "$APPLY" status --porcelain | sed 's/^...//' | sort > /tmp/update-tools-post.txt
+     git -C "$APPLY" status --porcelain --untracked-files=all | sed 's/^...//' | sort > /tmp/update-tools-post.txt
      # Paths the installer actually changed = post minus pre:
      comm -13 /tmp/update-tools-pre.txt /tmp/update-tools-post.txt > /tmp/update-tools-changed.txt
    fi
@@ -186,10 +191,13 @@ Companion to `commands/repo/update-tools.md` (steps 4–5). Read item 1 in step 
      # An empty changed list = the updater was a no-op (repo#1614): land nothing,
      # and on Loom's staged path drop the idle staging worktree — a PLAIN remove,
      # which refuses one that still holds changes instead of discarding them.
+     # `-c status.showUntrackedFiles=normal` keeps that refusal honest: the
+     # remove's own clean check honours the operator's `no` setting, and would
+     # delete an untracked file it no longer lists (repo#1616).
      if [ ! -s /tmp/update-tools-changed.txt ]; then
        if [ "$APPLY" != "$LAND" ]; then
-         git -C "$LAND" worktree remove "$APPLY" \
-           || { echo "ERROR: nothing to commit, but the staging worktree at $APPLY is not clean and was kept — inspect it before removing it." >&2; exit 1; }
+         git -C "$LAND" -c status.showUntrackedFiles=normal worktree remove "$APPLY" \
+           || { echo "ERROR: nothing to commit, but the staging worktree at $APPLY is not clean and was kept — inspect it (git -C $APPLY status --untracked-files=all) before removing it." >&2; exit 1; }
          rmdir "$(dirname "$APPLY")" 2>/dev/null || true
        fi
        echo "already current — the updater changed nothing in $APPLY; nothing to commit."
@@ -203,13 +211,19 @@ Companion to `commands/repo/update-tools.md` (steps 4–5). Read item 1 in step 
        # A staged Loom run committed in $APPLY — a detached worktree based on
        # $LAND's HEAD — so bring that commit onto the tooling branch by a
        # fast-forward, then drop the staging worktree.
+       # --no-autostash: under merge.autoStash git would stash $LAND's edit,
+       # land the commit and exit 0 with the re-application left as an index
+       # conflict. --no-overwrite-ignore: by default git silently replaces an
+       # ignored local file with the update's (repo#1616).
        if [ "$APPLY" != "$LAND" ]; then
-         git -C "$LAND" merge --ff-only "$(git -C "$APPLY" rev-parse HEAD)" \
-           || { echo "ERROR: '$BRANCH' refused the fast-forward. Nothing was lost: $LAND keeps its own uncommitted changes and the complete update commit is in $APPLY. Resolve $LAND's edits (commit or stash them), then retry the merge or cherry-pick that commit by sha. Do not remove $APPLY until the update has landed." >&2; exit 1; }
+         git -C "$LAND" merge --ff-only --no-autostash --no-overwrite-ignore "$(git -C "$APPLY" rev-parse HEAD)" \
+           || { echo "ERROR: '$BRANCH' refused the fast-forward. Nothing was lost: $LAND keeps its own uncommitted changes — an ignored file too — and the complete update commit is in $APPLY (git -C $APPLY show --stat HEAD). Inspect it (git -C $APPLY status --untracked-files=all), resolve $LAND's edits (commit or stash them, or move an ignored file aside), then retry the merge (keep --no-autostash --no-overwrite-ignore) or cherry-pick that commit by sha. Do not remove $APPLY until the update has landed." >&2; exit 1; }
          # A PLAIN remove: the worktree is clean once its commit is on the branch.
          # Never --force here — that is what discarded a refused commit.
-         git -C "$LAND" worktree remove "$APPLY" \
-           || { echo "ERROR: the update landed on '$BRANCH', but the staging worktree at $APPLY could not be removed — it holds uncommitted changes. Look at what it holds (git -C $APPLY status) before removing it by hand: a plain worktree remove succeeds once it is clean, and --force would discard whatever is there." >&2; exit 1; }
+         # -c status.showUntrackedFiles=normal: the remove's clean check must
+         # see a hook's untracked leftover that an operator's `no` setting hides.
+         git -C "$LAND" -c status.showUntrackedFiles=normal worktree remove "$APPLY" \
+           || { echo "ERROR: the update landed on '$BRANCH', but the staging worktree at $APPLY could not be removed — it holds uncommitted changes. Look at what it holds (git -C $APPLY status --untracked-files=all) before removing it by hand: a plain worktree remove succeeds once it is clean, and --force would discard whatever is there." >&2; exit 1; }
          rmdir "$(dirname "$APPLY")" 2>/dev/null || true
        fi
        echo "Landed on '$BRANCH' in $LAND instead of '$CUR' ($PROTECTION_SOURCE)."
@@ -219,12 +233,19 @@ Companion to `commands/repo/update-tools.md` (steps 4–5). Read item 1 in step 
 
    The fast-forward is refused when `$LAND` moved after the resync was staged
    against its HEAD, or when `$LAND` carries an uncommitted edit — or an
-   untracked file — on a path the update also changes (repo#1614). Nothing is
+   untracked file, an *ignored* one included — on a path the update also
+   changes (repo#1614, repo#1616). The two flags are what make that hold
+   under an operator's git config: under `merge.autoStash` git would stash the
+   edit, land the commit and exit 0 with the re-application left as an index
+   conflict, and by default it silently replaces an ignored file. Nothing is
    lost either way: `$LAND` keeps its own changes, and the complete update
-   commit exists in the staging worktree, which is kept. Commit or stash
-   `$LAND`'s edits and retry the `merge --ff-only`, or cherry-pick that commit
-   onto `$BRANCH` by sha; remove `$APPLY` — with a plain `worktree remove`,
-   never `--force` — only after the update has landed.
+   commit exists in the staging worktree, which is kept. Inspect it first
+   (`git -C "$APPLY" status --untracked-files=all` to see what it holds,
+   `git -C "$APPLY" show --stat HEAD` for the update), then commit or stash
+   `$LAND`'s edits — or move the ignored file aside — and retry the
+   `merge --ff-only --no-autostash --no-overwrite-ignore`, or cherry-pick that
+   commit onto `$BRANCH` by sha; remove `$APPLY` — with a plain
+   `worktree remove`, never `--force` — only after the update has landed.
 
    Fast-forward-merging into local `$DEFAULT` here would be worse than useless
    — the commit would exist only where the operator cannot push it, and
