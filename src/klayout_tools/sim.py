@@ -2714,7 +2714,7 @@ def _run_sim_corners(
     sim_report_destination.protect_corner_recovery(
         artifacts_dir, checkpoint_path, backend, resume, dry_run, attach_job_id
     )
-    corner_points, require_attach_status = shard_attach_scope(resolved, attach_job_id)
+    corner_points, attach_evidence = shard_attach_scope(resolved, attach_job_id)
     fingerprint_inputs: dict[str, Any] = {
         "pdk_requirement": sim_batch_pdk.checkpoint_requirement(request),
         "netlist_path": dispatch_netlist_path,
@@ -3067,7 +3067,7 @@ def _run_sim_corners(
                     "shard_fingerprint": shard_fingerprint,
                     "batch_netlist": netlist_digests,
                     "capacity_wait_flag": capacity_wait_s,
-                    "require_attach_status": require_attach_status,
+                    "attach_evidence": attach_evidence,
                     "explicit_points": dispatch_points if resume_subset else None,
                 }
                 if backend == "batch"

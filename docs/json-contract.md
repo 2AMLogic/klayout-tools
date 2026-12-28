@@ -1649,7 +1649,11 @@ It rides unchanged in `checkpoint.json`, `batch-complete.json` and a
 `--resume` / `--attach` report, so a corner reused from an earlier run keeps
 the job that ran it even when that job is absent from the final `fleet[]`
 and `job_ids`. A completion record written before the field is reused with
-it absent. Additive field only; no `schema_version` bump. Field-level
+it absent. The rows the client writes itself for a failed or timed-out job
+name it only when the client can show the job was sent that unit and
+launched: a bare `--attach <job_id>` with no shard-map row reads this from
+the job's submit receipt, and without one those rows have no `job_id`.
+Additive field only; no `schema_version` bump. Field-level
 record: [`docs/cli/sim.md`](cli/sim.md) "Fleet sharding" and the `corners[]`
 table under "JSON schema (the contract)".
 

@@ -17,6 +17,7 @@ from . import (
     sim_batch_shard_nonce,
 )
 from ._broken_pipe import print_diagnostic
+from .sim_batch_corner_jobs import AttachEvidence, receipt_scope
 from .sim_batch_launch_seen import observed_state, record_observed_launch
 from .sim_batch_request_identity import (  # noqa: F401 - partly re-exported
     _canonical_sha256,
@@ -130,11 +131,12 @@ def shard_map_mismatch(
 
 def shard_attach_scope(
     resolved: Any, attach_job_id: str | None
-) -> tuple[list[Any], bool]:
-    """Points for a bare attach and whether attribution needs a remote status.
+) -> tuple[list[Any], AttachEvidence]:
+    """Points for a bare attach and what can be shown about its job.
 
     A resumed map may list uneven shards. Use the matched job's validated
     units, reconstructing from the old partition only for a legacy entry.
+    Without a map row the job's receipt answers (:func:`receipt_scope`).
     """
     points = resolved.corner_points
     if (
@@ -143,7 +145,7 @@ def shard_attach_scope(
         or attach_job_id.endswith(".json")
         or resolved.artifacts_dir is None
     ):
-        return points, False
+        return points, AttachEvidence()
     path = os.path.join(resolved.artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
     try:
         with open(path, encoding="utf-8") as handle:
@@ -154,7 +156,7 @@ def shard_attach_scope(
             if isinstance(row, dict) and row.get("job_id") == attach_job_id
         )
     except (OSError, ValueError, KeyError, TypeError, StopIteration):
-        return points, False
+        return receipt_scope(resolved.artifacts_dir, points, attach_job_id)
     if "units" not in entry:
         try:
             hosts = min(int(document["hosts"]), len(points))
@@ -172,7 +174,7 @@ def shard_attach_scope(
     launched = entry.get("state") in ("launched", "collected") or (
         entry.get("allocation_confirmed") is True
     )
-    return scoped, not launched
+    return scoped, AttachEvidence(launched=launched)
 
 
 def unlisted_shard_hint(artifacts_dir: str, job_id: str) -> str | None:

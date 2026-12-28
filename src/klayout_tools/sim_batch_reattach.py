@@ -26,6 +26,7 @@ from .sim_batch_contract import (
     BatchError,
     BatchJobInterrupted,
 )
+from .sim_batch_corner_jobs import AttachEvidence
 from .sim_batch_failure import BATCH_REPORT_INVALID_CODE
 from .sim_batch_launch_seen import JobStillAtWork, record_observed_launch
 from .sim_batch_runner_version import newly_launched_version_refusal
@@ -436,7 +437,7 @@ def attach_recorded_job(
     *,
     config: _ConfigT,
     job_id: str,
-    require_attach_status: bool,
+    attach_evidence: AttachEvidence,
     corner_points: list[Any],
     netlist_path: str,
     batch_netlist: BatchNetlist,
@@ -481,7 +482,7 @@ def attach_recorded_job(
             measurements_spec=measurements_spec,
             request_dir=request_dir,
             attach=True,
-            require_attach_status=require_attach_status,
+            attach_evidence=attach_evidence,
             batch_netlist=batch_netlist,
             recorded_submission=mapped_submission(artifacts_dir, job_id),
         )

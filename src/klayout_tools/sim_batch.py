@@ -347,6 +347,8 @@ from .sim_batch_contract_worker import (  # noqa: F401
     runner_threads_per_worker,
 )
 from .sim_batch_corner_jobs import (
+    DISPATCHED,
+    AttachEvidence,
     _require_shard_environment,
     _ShardResult,
     attribute_to_job,
@@ -2363,7 +2365,7 @@ def _run_batch_job(
     sleep: Any = time.sleep,
     request_dir: str | None = None,
     attach: bool = False,
-    require_attach_status: bool = False,
+    attach_evidence: AttachEvidence = DISPATCHED,
     now: Callable[[], str] = _utc_now,
     receipt_name: str | None = None,
     shard_record: tuple[_ShardManifest, int] | None = None,
@@ -2379,9 +2381,8 @@ def _run_batch_job(
     """Submit and collect one corner job, either standalone or part of a fleet run.
 
     Each shard supplies ``explicit_points`` (including derived Monte Carlo
-    seeds). A single job forwards the original corner matrix. Fleet failures
-    and poll timeouts yield unrun corner reports; transport errors raise
-    :class:`BatchError`.
+    seeds). A single job forwards the original corner matrix. Fleet failures and
+    poll timeouts yield unrun corner reports; transport errors raise BatchError.
 
     Attach verifies job.json before tracking stalls and polling (#2978). It
     launches only a recorded unlaunched job with no status.json (#3896).
@@ -2389,7 +2390,6 @@ def _run_batch_job(
     ``on_state`` is the poller's per-observed-state-change hook (issue #8518:
     a fleet run stamps ``interrupted_at`` into its shard map). On a submit,
     ``captured_netlist`` is the closure its fleet staged once (#8947).
-
     Client-observed phase times come from ``now``, or are ``None`` if unreached.
     A job this client launched also reports its ``capacity_wait`` (#9729).
     """
@@ -2457,7 +2457,7 @@ def _run_batch_job(
             capacity_wait=observed,
             recorded_submission=recorded_submission,
         )
-        return attribute_to_job(collected, job_id, require_status=require_attach_status)
+        return attribute_to_job(collected, job_id, attach_evidence)
     spec = _prepare_batch_job_spec(
         request,
         netlist_path,
@@ -2755,7 +2755,7 @@ def _run_batch(
     probe_abort: dict[str, Any] | None = None,
     request_dir: str | None = None,
     attach_job_id: str | None = None,
-    require_attach_status: bool = False,
+    attach_evidence: AttachEvidence = DISPATCHED,
     collect_partial: bool = False,
     shard_fingerprint: str | Callable[[], str] | None = None,
     netlist_sha256: str | None = None,
@@ -2818,7 +2818,7 @@ def _run_batch(
         return attach_recorded_job(
             config=config,
             job_id=attach_job_id,
-            require_attach_status=require_attach_status,
+            attach_evidence=attach_evidence,
             corner_points=corner_points,
             netlist_path=netlist_path,
             batch_netlist=job_netlist(

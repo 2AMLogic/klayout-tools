@@ -145,14 +145,14 @@ def test_bare_attach_scopes_to_that_shards_points(tmp_path, monkeypatch, legacy)
         document = json.loads(path.read_text())
         document["shards"][1].pop("units")
         path.write_text(json.dumps(document))
-    scoped, require_status = sbs.shard_attach_scope(resolved, second["job_id"])
+    scoped, evidence = sbs.shard_attach_scope(resolved, second["job_id"])
 
     expected = points[
         second["unit_start"] : second["unit_start"] + second["unit_count"]
     ]
     assert [p.corner_id for p in scoped] == [p.corner_id for p in expected]
-    assert not require_status
-    assert sbs.shard_attach_scope(resolved, "klt-sim-unknown") == (points, False)
+    assert evidence.launched
+    assert sbs.shard_attach_scope(resolved, "klt-sim-x") == (points, (False, False))
 
 
 def test_submit_only_into_a_dir_holding_another_requests_map_is_refused(

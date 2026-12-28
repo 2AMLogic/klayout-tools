@@ -10,6 +10,7 @@ named the job)."""
 from __future__ import annotations
 
 import json
+from functools import partial
 
 import pytest
 
@@ -396,6 +397,83 @@ def test_attach_timeout_uses_the_shards_launch_evidence(
     )
     expected = {} if evidence == "none" else dict.fromkeys(_UNITS[2:4], job_id)
     assert _named(report) == expected
+
+
+@pytest.mark.parametrize("receipt", ["kept", "gone", "unmatched"])
+def test_attach_after_the_map_is_gone_covers_only_what_the_job_was_sent(
+    tmp_path, monkeypatch, receipt
+):
+    """A completed run drops the map; only the shard's own receipt still says
+    which units a failed job was sent."""
+    fleet = _Fleet(monkeypatch)
+    fleet.fail = lambda units: _UNITS[2] in units
+    path, artifacts = _request(tmp_path, max_units_per_job=3)
+    run = partial(sim.run_sim, str(path), artifacts_dir=str(artifacts))
+    run(hosts=2)
+    (job_id,) = fleet.failed
+    fleet.fail = None
+    assert _statuses(run(hosts=2, resume=True)) == ["pass"] * 6
+    assert not (artifacts / sb.BATCH_SHARDS_FILENAME).exists()
+    record = artifacts / f"batch-receipt-{job_id}.json"
+    if receipt == "gone":
+        record.unlink()
+    elif receipt == "unmatched":
+        document = {**json.loads(record.read_text()), "units_sha256": "0" * 64}
+        record.write_text(json.dumps(document))
+        with pytest.raises(sim.SimError) as refused:
+            run(attach_job_id=job_id)
+        assert refused.value.code == sb.BATCH_SHARD_MANIFEST_CODE
+        return
+
+    report = run(attach_job_id=job_id)
+
+    codes = {c["diagnostics"][0]["code"] for c in report["corners"]}
+    assert codes == {"batch_job_failed"}
+    if receipt == "kept":
+        assert _all_named(report) == dict.fromkeys(_UNITS[:3], job_id)
+        # The shard that passed is narrowed the same way.
+        sibling = fleet.owner()[_UNITS[5]]
+        assert _all_named(run(attach_job_id=sibling)) == dict.fromkeys(
+            _UNITS[3:], sibling
+        )
+    else:  # nothing says what the job was sent, so no row claims it
+        assert len(report["corners"]) == 6 and _named(report) == {}
+
+
+@pytest.mark.parametrize("launched", [False, True])
+def test_attach_timeout_without_a_map_needs_evidence_the_job_launched(
+    tmp_path, monkeypatch, launched
+):
+    runner = _FakeRunner()
+    for _ in range(4):
+        runner.queue("status.json -", fake_completed(returncode=1, stderr="NoSuchKey"))
+    if not launched:
+        runner.queue(
+            "launch --job", fake_completed(returncode=1, stderr=_CAPACITY_REFUSAL)
+        )
+    _install_fake_batch_transport(monkeypatch, runner=runner)
+    _write_body(tmp_path)
+    request = _batch_request(tmp_path, corners={"temperature_c": [27, 28]})
+    request["batch"].update({"capacity_retries": 0, "poll_timeout_s": 0})
+    path = str(_write_request(tmp_path, request))
+    run = partial(sim.run_sim, path, artifacts_dir=str(tmp_path / "out"))
+    if launched:
+        run()
+    else:
+        with pytest.raises(sim.SimError):
+            run()
+    (launch,) = _launches(runner)
+    job_id = launch[3]
+    assert job_id.startswith("klt-sim-")
+
+    report = run(attach_job_id=job_id)
+
+    codes = [c["diagnostics"][0]["code"] for c in report["corners"]]
+    assert codes == ["batch_poll_timeout"] * 2
+    assert report["environment"]["remote"]["state"] is None
+    assert _named(report) == (
+        {c["corner_id"]: job_id for c in report["corners"]} if launched else {}
+    )
 
 
 def test_a_single_job_names_itself_on_every_corner(tmp_path, monkeypatch):

@@ -10,7 +10,10 @@
   timeout or interruption it reports. A corner no job returned a report for
   (a lost shard, one never launched, one held back for capacity or refused
   for credentials) has no `job_id` at all, so it can never read as a
-  sibling's. The field rides unchanged in `checkpoint.json`,
+  sibling's. A bare `--attach <job_id>` whose shard map is gone reads the
+  job's submit receipt for the units it was sent and whether it launched:
+  without one, its failed or timed-out rows name no job, and a receipt
+  recording units the request cannot reproduce is refused. The field rides unchanged in `checkpoint.json`,
   `batch-complete.json` and a `--resume` / `--attach` report, so a corner
   reused from an earlier run keeps the job that ran it even when that job is
   absent from the final `fleet[]`; a completion record written before the
