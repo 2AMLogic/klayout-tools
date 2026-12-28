@@ -9,7 +9,7 @@
   and writes nothing, and `error.short_drawing_records` names the file, the
   record and the pin. A finding in a symbol file carries `symbol` in place of
   `schematic`. xschem reports the resolved files it loaded, including symbols
-  used by primitives in subsheets. `L 4 0 0 10 {}` and
-  `T {note} 0 0 0 0 0.4 {}` before the pin still generate both. The `symbol`
-  field is additive. See `docs/cli/netlist.md`, "A drawing or text record
-  short of its numbers takes the next line with it".
+  used by primitives in subsheets and for the top-level port list.
+  `L 4 0 0 10 {}` and `T {note} 0 0 0 0 0.4 {}` before the pin still
+  generate both. The `symbol` field is additive. See `docs/cli/netlist.md`,
+  "A drawing or text record short of its numbers takes the next line with it".

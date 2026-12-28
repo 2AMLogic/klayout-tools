@@ -81,12 +81,15 @@ def _cards_starting(deck: Path, *starts: str) -> list[str]:
 
 
 @pytest.mark.parametrize("record", _SYMBOL_SHORT)
+@pytest.mark.parametrize("direct", [False, True], ids=["instantiated", "top-level"])
 def test_generate_and_check_reject_the_symbol_missing_pin_z(
-    tmp_path, rcfile, capsys, monkeypatch, record
+    tmp_path, rcfile, capsys, monkeypatch, record, direct
 ):
-    """The issue's table: each short record takes pin ``Z`` with it, and the
-    run used to report ``generated``."""
+    """A short record drops pin ``Z`` when xschem reads the symbol for an
+    instance or for the top-level interface."""
     schematic = _symbol_fixture(tmp_path, record)
+    if direct:
+        schematic = str(tmp_path / "foo.sch")
     output = tmp_path / "block.spice"
     line = _CHILD_SYMBOL.count("\n") + 1
     finding = {
@@ -101,10 +104,8 @@ def test_generate_and_check_reject_the_symbol_missing_pin_z(
     with monkeypatch.context() as patch:
         _without_the_gate(patch)
         assert main(_argv(schematic, output, rcfile)) == 0
-        assert _cards_starting(output, "x1", ".subckt foo") == [
-            "x1 net1 foo",
-            ".subckt foo A",
-        ]
+        expected = [".subckt foo A"] if direct else ["x1 net1 foo", ".subckt foo A"]
+        assert _cards_starting(output, "x1", ".subckt foo") == expected
         capsys.readouterr()
         assert main(_argv(schematic, output, rcfile, "--check")) == 0
         assert json.loads(capsys.readouterr().out)["status"] == "match"
@@ -125,11 +126,14 @@ def test_generate_and_check_reject_the_symbol_missing_pin_z(
 
 
 @pytest.mark.parametrize(("record", "warns"), _SYMBOL_CONTROLS)
+@pytest.mark.parametrize("direct", [False, True], ids=["instantiated", "top-level"])
 def test_the_symbol_controls_still_generate_both_pins(
-    tmp_path, rcfile, capsys, record, warns
+    tmp_path, rcfile, capsys, record, warns, direct
 ):
     """The issue's regression controls: the same warning, and both pins."""
     schematic = _symbol_fixture(tmp_path, record)
+    if direct:
+        schematic = str(tmp_path / "foo.sch")
     output = tmp_path / "block.spice"
 
     assert main(_argv(schematic, output, rcfile)) == 0
@@ -137,7 +141,8 @@ def test_the_symbol_controls_still_generate_both_pins(
     document = json.loads(capsys.readouterr().out)
     assert document["status"] == "generated"
     assert ("missing fields for" in document["diagnostics"]["stderr"]) is warns
-    assert _cards_starting(output, "x1", ".subckt foo") == _BOTH_PINS
+    expected = [".subckt foo A Z"] if direct else _BOTH_PINS
+    assert _cards_starting(output, "x1", ".subckt foo") == expected
     assert main(_argv(schematic, output, rcfile, "--check")) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "match"
 
@@ -240,6 +245,30 @@ def test_a_bare_symbol_uses_the_first_library_copy(
     assert main(_argv(schematic, output, rcfile)) == 1
     _assert_missing_pin(capsys, tmp_path / "library" / "foo.sym")
     assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    "malformed_library", [True, False], ids=["malformed-selected", "malformed-unused"]
+)
+def test_direct_export_checks_the_top_symbol_selected_by_xschem(
+    tmp_path, rcfile, capsys, monkeypatch, malformed_library
+):
+    short, braced = "L 4 0 0 10", "L 4 0 0 10 {}"
+    local, library = (braced, short) if malformed_library else (short, braced)
+    _symbol_fixture(tmp_path, local)
+    _shadow_symbol(tmp_path, rcfile, monkeypatch, library)
+    schematic = str(tmp_path / "foo.sch")
+    output = tmp_path / "foo.spice"
+
+    if malformed_library:
+        assert main(_argv(schematic, output, rcfile)) == 1
+        _assert_missing_pin(capsys, tmp_path / "library" / "foo.sym")
+        assert not output.exists()
+    else:
+        assert main(_argv(schematic, output, rcfile)) == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert "missing fields for LINE" in payload["diagnostics"]["stderr"]
+        assert _cards_starting(output, ".subckt foo") == [".subckt foo A Z"]
 
 
 def test_tcl_can_select_a_symbol_outside_the_startup_search_path(

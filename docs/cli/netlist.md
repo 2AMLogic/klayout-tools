@@ -958,7 +958,8 @@ A symbol file (`.sym`) is read by the same loader as an embedded definition
 the pin with it, so the port is missing from the `.subckt` line and from every
 instance of the symbol together, and the deck is consistent with one
 connection missing. A probe in the exporting xschem process records the
-resolved symbol files loaded with each sheet, including primitives in subsheets.
+resolved symbol files loaded with each sheet, including primitives in
+subsheets and the symbol xschem loads for the top-level port list.
 This follows explicit paths, Tcl-evaluated references and legacy schematic
 references through xschem's resolver. The finding's `symbol` is that file,
 and `discarded` is the pin. Embedded definitions are checked as part of the
@@ -1045,8 +1046,9 @@ a short record in a generator's output is therefore not detected.
 - A short record in a primitive's symbol (`type=resistor`) fails the run the
   same way, although the deck has no `** sym_path:` comment for it. So does
   one in a symbol that only a subcircuit's sheet places, which the deck does
-  not name either. A malformed symbol beside the sheet that no instance
-  names leaves a valid export successful.
+  not name either. An export of `foo.sch` itself also fails if the `foo.sym`
+  xschem uses for its top-level port list drops a pin. Unused symbol files
+  beside the sheet do not affect a valid export.
 - A layer the symbol loader rejects (`L 9999 0 0 10`) stops the record on its
   own line, as in a schematic: the pin after it survives and the run passes.
 

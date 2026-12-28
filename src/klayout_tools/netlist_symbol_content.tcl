@@ -7,6 +7,8 @@ namespace eval klt_symbol_sources {
     variable next_slot 0
     variable pending {}
     variable paths {}
+    variable top_reference {}
+    variable top_candidate {}
 }
 
 proc klt_symbol_sources::start_sheet {args} {
@@ -53,6 +55,51 @@ proc klt_symbol_sources::resolved {command code path op} {
     }
 }
 
+proc klt_symbol_sources::remember_top_reference {command code name op} {
+    variable top_reference
+    catch {
+        if {$code == 0 && ![dict exists [info frame -1] proc] &&
+                [lindex $command 1] eq [xschem get schname]} {
+            # load_schematic stores this relative name for the SPICE header.
+            set top_reference [file rootname $name].sym
+        }
+    }
+}
+
+proc klt_symbol_sources::resolved_top {report command code path op} {
+    variable top_reference
+    variable top_candidate
+    catch {
+        if {[dict exists [info frame -1] proc] || $top_reference eq {}} {return}
+        set reference [lindex $command 1]
+        set previous $top_candidate
+        set top_candidate {}
+        if {$code != 0 || ![file isfile $path]} {return}
+        # SPICE resolves the top reference, then load_sym_def resolves that
+        # selected filename again before opening it. The temporary symbol is
+        # removed after the header, so a later symbol-table check can miss it.
+        if {$previous ne {} && $reference eq $previous} {
+            set top_reference {}
+            write_paths $report [list [file join [pwd] $path]]
+        } elseif {$reference eq $top_reference} {
+            set top_candidate $path
+        }
+    }
+}
+
+proc klt_symbol_sources::write_paths {report paths} {
+    if {[llength $paths] == 0} {return}
+    file mkdir [file dirname $report]
+    set channel [open $report ab]
+    try {
+        foreach path $paths {
+            chan puts $channel [binary encode hex [encoding convertto utf-8 $path]]
+        }
+    } finally {
+        close $channel
+    }
+}
+
 proc klt_symbol_sources::before_spice {report args} {
     variable active
     variable paths
@@ -62,23 +109,30 @@ proc klt_symbol_sources::before_spice {report args} {
         # A Tcl expression on the sheet can also read it via uplevel #0.
         if {[dict exists [info frame -1] proc] || [info commands ::is_xschem_file] eq {}} {return}
         set start ::klt_symbol_sources::start_sheet
+        set remember ::klt_symbol_sources::remember_top_reference
+        set top [list ::klt_symbol_sources::resolved_top $report]
+        set has_relative_resolver [expr {[info commands ::rel_sym_path] ne {}}]
         if {[list enter $start] ni [trace info execution ::is_xschem_file]} {
             trace add execution ::is_xschem_file enter $start
+            if {$has_relative_resolver} {
+                trace add execution ::rel_sym_path leave $remember
+            }
+            return
+        }
+        # The first SPICE read precedes the top symbol lookup. The next read
+        # comes after the header, before exporting the top sheet's instances.
+        if {$has_relative_resolver &&
+                [list leave $remember] in [trace info execution ::rel_sym_path]} {
+            trace remove execution ::rel_sym_path leave $remember
+            trace add execution ::abs_sym_path leave $top
+        } else {
+            trace remove execution ::abs_sym_path leave $top
         }
         if {!$active} {return}
         trace remove execution ::abs_sym_path leave ::klt_symbol_sources::resolved
         set active 0
         confirm_loads [xschem get symbols]
-        if {[dict size $paths] == 0} {return}
-        file mkdir [file dirname $report]
-        set channel [open $report ab]
-        try {
-            foreach path [dict keys $paths] {
-                chan puts $channel [binary encode hex [encoding convertto utf-8 $path]]
-            }
-        } finally {
-            close $channel
-        }
+        write_paths $report [dict keys $paths]
     }
 }
 
