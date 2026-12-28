@@ -20,8 +20,35 @@ import pytest
 from helpers.pdk_install_fixtures import make_install
 from klayout_tools import gen
 from klayout_tools.gen_compose import GenComposeError, compose
+from klayout_tools.gen_compose_dbu import DbuReconcileError, reconcile_block_dbu
 
 _make_install = partial(make_install, assets=())
+
+
+@pytest.mark.parametrize(
+    ("source_dbu", "target_dbu", "message"),
+    [
+        (0.0005, 0.0005 * 2**31, "factor 2147483648 exceeds the maximum grid spacing"),
+        (0.0005 * 2**31, 0.0005, "factor 2147483648 exceeds the signed 32-bit limit"),
+        (0.0005, 0.0005 * (2**31 + 0.25), "does not evenly divide"),
+    ],
+)
+def test_reconcile_dbu_distinguishes_oversized_and_fractional_factors(
+    source_dbu, target_dbu, message
+):
+    import klayout.db as kdb
+
+    layout = kdb.Layout()
+    layout.dbu = source_dbu
+    top = layout.create_cell("TOP")
+    box = kdb.Box(0, 0, 100, 100)
+    top.shapes(layout.layer(1, 0)).insert(box)
+
+    with pytest.raises(DbuReconcileError, match=message):
+        reconcile_block_dbu(layout, top, target_dbu)
+
+    assert layout.dbu == source_dbu
+    assert top.bbox() == box
 
 
 @pytest.fixture()
