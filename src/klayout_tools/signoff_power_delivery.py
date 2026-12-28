@@ -74,6 +74,7 @@ from .signoff_unmet_reasons import (
     _REASON_CHECK_FAILED,
     _REASON_INVALID_EVIDENCE,
     _REASON_NO_EVIDENCE,
+    _REASON_NO_PDN,
     _REASON_STALE_EVIDENCE,
     _REASON_UNGRADEABLE_BY_BUILD,
     _REASON_UNVERIFIABLE_PROVENANCE,
@@ -189,7 +190,6 @@ from .signoff_unmet_reasons import (
 #:   :func:`_failed_lvs_verdict` for the full distinction). Fix: the LVS
 #:   defect (item 4 is blocked on it too) -- never the ERC spec, which
 #:   already asked and answered.
-_REASON_NO_PDN = "no_pdn"
 _REASON_NO_TAPCELL_MASTER = "no_tapcell_master"
 _REASON_SUPPLY_SPEC_INCOMPLETE = "supply_spec_incomplete"
 _REASON_SUPPLY_SPEC_DISCLOSED_UNEXPRESSIBLE = "supply_spec_disclosed_unexpressible"
@@ -720,9 +720,9 @@ def _pdn_branch_reason(
 
     if not _check_passed("place-and-route", par["envelope"]):
         return _REASON_CHECK_FAILED, {}
-    correspondence = _routed_def.routed_def_correspondence_refusal(par, erc, lvs)
-    if correspondence is not None:
-        return correspondence
+    refusal = _routed_def.routed_def_correspondence_refusal(par, erc, lvs, supply_spec)
+    if refusal is not None:
+        return refusal
     power = par["envelope"].get("power") or {}
     if power.get("pdn") is not True:
         return _REASON_NO_PDN, {}

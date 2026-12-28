@@ -88,6 +88,7 @@ def _print_correspondence(gds: dict) -> None:
     print("committed gds:")
     print(f"  path: {gds['path']}")
     print(f"  content_hash: {gds['content_hash']}")
+    print(f"  top_cell: {gds['top_cell']}")
     print(
         f"  matches_def: {'yes' if gds['matches_def'] else 'NO'} "
         f"({gds['def_instances']} DEF components, "
@@ -96,3 +97,5 @@ def _print_correspondence(gds: dict) -> None:
     for side in ("def_only", "gds_only"):
         for example in gds[side]:
             print(f"  {side}: {example}")
+    for layer in gds["pdn_missing_layers"]:
+        print(f"  pdn_missing_layer: {layer}")

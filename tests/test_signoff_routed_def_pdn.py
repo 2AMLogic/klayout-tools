@@ -55,7 +55,15 @@ FROM_DEF_ENVELOPE = {
         "tapless": False,
         "endcap_master": None,
         "straps": [{"layer": "met1"}, {"layer": "met4"}],
-        "placed": {"status": "complete", "evidence": "def", "tapcells": 18},
+        "placed": {
+            "status": "complete",
+            "evidence": "def",
+            "tapcells": 18,
+            "special_nets": [
+                {"name": "VPWR", "stripe_segments": 2, "vias": 4},
+                {"name": "VGND", "stripe_segments": 2, "vias": 4},
+            ],
+        },
     },
     "from_def": {
         "def_path": "/abs/path/gcd.def",
@@ -63,6 +71,7 @@ FROM_DEF_ENVELOPE = {
         "gds": {
             "path": "/abs/path/gcd.gds",
             "content_hash": LAYOUT_HASH,
+            "top_cell": "gcd",
             "matches_def": True,
             "def_instances": 42,
             "gds_instances": 42,
@@ -94,7 +103,12 @@ def _lvs_part(
     return _write(
         tmp_path,
         f"{prefix}-lvs.json",
-        {**LVS_MATCH_POWER_MATCH_ENVELOPE, **overrides, "provenance": provenance},
+        {
+            **LVS_MATCH_POWER_MATCH_ENVELOPE,
+            "top": "gcd",
+            **overrides,
+            "provenance": provenance,
+        },
     )
 
 
@@ -104,6 +118,7 @@ def _erc_part(
     spec=ERC_SUPPLY_SPEC,
     *,
     prefix: str = "pd",
+    top: str = "gcd",
 ):
     provenance = {**ERC_CLEAN_ENVELOPE["provenance"]}
     if layout_hash is None:
@@ -112,7 +127,7 @@ def _erc_part(
         provenance["input"] = {"content_hash": layout_hash}
     return _erc_evidence(
         tmp_path,
-        {**ERC_CLEAN_ENVELOPE, "provenance": provenance},
+        {**ERC_CLEAN_ENVELOPE, "top": top, "provenance": provenance},
         spec,
         prefix=f"{prefix}-erc",
     )
@@ -283,6 +298,9 @@ def test_item_11_stale_when_the_routed_def_changed(tmp_path):
     assert item["detail"]["routed_def"] == {
         "def_path": str(def_path),
         "def_content_hash": routed,
+        "gds_path": "/abs/path/gcd.gds",
+        "gds_content_hash": LAYOUT_HASH,
+        "problem": "def_changed",
     }
     assert "re-run `klt place-and-route --from-def" in item["detail"]["hint"]
 

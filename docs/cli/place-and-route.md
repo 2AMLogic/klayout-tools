@@ -1102,8 +1102,26 @@ klt place-and-route request.json --from-def artifacts/gcd.def --gds artifacts/gc
     --format json > artifacts/gcd_pdn.json
 # the two reports item 11 cites beside it, on that same GDS
 klt erc artifacts/gcd.gds erc_supply_spec.json --format json > artifacts/gcd_erc.json
-klt lvs artifacts/gcd.gds golden.v --reference gate-level-verilog --format json > artifacts/gcd_lvs.json
+klt lvs artifacts/gcd_lvs_request.json --format json > artifacts/gcd_lvs.json
 ```
+
+`klt lvs` takes a request document. A gate-level one names the GDS as
+`layout.file` and the routed Verilog as a `gate-level-verilog` reference
+(its paths resolve against the request's directory; `pin_order_files` and
+`abstract_cells` are described in [`lvs.md`](lvs.md)):
+
+```json
+{
+  "layout": {"file": "gcd.gds", "deck": "sky130", "top": "gcd",
+             "abstract_cells": ["sky130_fd_sc_hd__*"]},
+  "reference": {"netlist": "golden.v", "top": "gcd", "form": "gate-level-verilog",
+                "pin_order_files": ["sky130_fd_sc_hd.cdl"]},
+  "options": {"supply_nets": ["VPWR", "VGND"]}
+}
+```
+
+`klt erc` exits `4` where the PDK has no antenna-ratio table for the run; its
+report still carries the connectivity verdict item 11 reads.
 
 and the signoff manifest cites the response as item 11's `place-and-route`
 part beside those two reports:
@@ -1157,31 +1175,41 @@ same vocabulary as `power.placed.evidence`):
 KLayout's LEF/DEF reader, so its top cell's instances are the DEF's
 `COMPONENTS` as that reader placed them — orientation and LEF origin
 included. `--gds` reduces that and the committed GDS's top cell (the cell
-named `hdl_toplevel`, else the file's one top-level cell) to multisets of
-`(master cell, orientation, position)`, positions quantised to the coarser
-of the two files' dbu and via/DEF-fill cells skipped as routing.
-`matches_def` is `true` when the two multisets agree and neither is empty;
+named `hdl_toplevel`, else the file's one top-level cell; reported as
+`top_cell`) to multisets of `(master cell, orientation, position)`,
+positions quantised to the coarser of the two files' dbu, each element of an
+array reference counted, and via/DEF-fill cells skipped as routing.
 `def_instances`/`gds_instances` are the counts, and up to five `def_only` /
-`gds_only` placements name what each side alone holds when they do not.
-Routing geometry is deliberately **not** compared: the merge's repair passes
-change it, and the ERC and LVS reports cited beside the response are what
-verified it. The limits follow — a committed GDS that was flattened, that
-renamed its cells, or that was merged from a different placement does not
-correspond, and the response says which placements each side alone holds.
-The committed GDS's `content_hash` is the byte hash of the file.
+`gds_only` placements name what each side alone holds when they differ.
+
+Equal placements can be routed differently, so the measured grid is compared
+too. On every layer the DEF's `SPECIALNETS` draws (straps, rails, via pads
+and cuts), the committed GDS must cover that geometry as far as the merge
+kept it, within one unit of the coarsest dbu; `pdn_missing_layers` lists the
+layers where it does not (`"<layer>/<datatype>"`), and any measured strap
+layer that could not be compared, by name. `matches_def` is `true` only when
+the placement multisets agree, neither is empty, and `pdn_missing_layers` is
+empty. Signal routing is **not** compared. The limits follow — a committed
+GDS that was flattened, that renamed its cells, or that was merged from a
+different placement or grid does not correspond. The committed GDS's
+`content_hash` is the byte hash of the file.
 
 **What `klt signoff` then checks**
 ([`signoff.md`](signoff.md), "Item 11 is compound"): the response must carry
-`from_def.gds` with `matches_def: true`, and that GDS's `content_hash` must
-be the layout hash (`provenance.input.content_hash`) of **both** the cited
-`erc` and `lvs` parts — so an ERC or LVS citation for another stream, a DEF
-paired with an unrelated GDS, or a `--from-def` run without `--gds` each
-refuse the item (`def_gds_mismatch` / `def_gds_unverified`), naming the DEF,
-the GDS and the offending hashes under `detail.routed_def`. The DEF is
-re-read at grading time and one that no longer hashes to
-`from_def.def_content_hash` is `stale_evidence`; one that cannot be read
-keeps the grade, as an unreadable layout does for a `drc` citation. With the
-tie proven, the branch's native rules apply unchanged to the measured facts.
+`from_def.gds` with `matches_def: true`, its `top_cell` must be the `top`
+**both** the cited `erc` and `lvs` parts checked, and that GDS's
+`content_hash` must be their layout hash (`provenance.input.content_hash`) —
+so an ERC or LVS citation for another stream or cell, a DEF paired with an
+unrelated GDS, or a `--from-def` run without `--gds` each refuse the item
+(`def_gds_mismatch` / `def_gds_unverified`), with the cause under
+`detail.routed_def`. Every supply the ERC spec declares must also have a
+stripe and a via in the measured special nets, under its own name or a
+`same_net_as` alias (`no_pdn`). The DEF and the committed GDS are re-read at
+grading time, and one that no longer hashes to its recorded value is
+`stale_evidence`; one that cannot be read keeps the grade, as an unreadable
+layout does for a `drc` citation. `portable_paths` responses are resolved
+against the checkout root. With the tie proven, the branch's native rules
+apply unchanged to the measured facts.
 
 ### Bisecting a slow pass from a committed routed DEF (issue #10927)
 

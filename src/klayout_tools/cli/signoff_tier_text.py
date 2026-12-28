@@ -239,32 +239,45 @@ def print_layout_stream_mismatch(item: dict) -> None:
         )
 
 
+def _routed_path(value: object) -> str:
+    """A recorded artifact path; ``portable_paths`` writes ``{path, scope}``."""
+    if isinstance(value, dict):
+        value = value.get("path") or f"<{value.get('scope')}>"
+    return escaped(str(value))
+
+
 def print_routed_def(item: dict) -> None:
-    """Issue #11569: under an item 11 refused with ``def_gds_mismatch`` /
-    ``def_gds_unverified`` / a stale routed DEF, the DEF the PDN facts were
-    measured from and the GDS (or the missing tie) the refusal is about, so
-    the pairing reads without the JSON. Prints nothing for every other
-    item."""
-    block = (item.get("detail") or {}).get("routed_def")
+    """Issue #11569: what a routed-DEF refusal of item 11 is about (the DEF,
+    the GDS, the missing tie), so it reads without the JSON."""
+    detail = item.get("detail") or {}
+    for supply in detail.get("supplies_without_grid") or []:
+        print_report_line(
+            f"        supply without a measured grid: {escaped(str(supply))}"
+        )
+    block = detail.get("routed_def")
     if not block:
         return
     print_report_line(
-        f"        routed DEF: {escaped(str(block.get('def_path')))} "
+        f"        routed DEF: {_routed_path(block.get('def_path'))} "
         f"({block.get('def_content_hash')})"
     )
     gds_hash = block.get("gds_content_hash")
     if gds_hash is not None:
         print_report_line(
-            f"        describes GDS: {escaped(str(block.get('gds_path')))} ({gds_hash})"
+            f"        describes GDS: {_routed_path(block.get('gds_path'))} ({gds_hash})"
         )
     problem = block.get("problem")
     if problem:
         print_report_line(f"        problem: {problem}")
     for kind, value in (block.get("cited_layout_hashes") or {}).items():
         print_report_line(f"        cited {kind} layout hash: {value}")
-    for side in ("def_only", "gds_only"):
+    for side in ("def_only", "gds_only", "pdn_missing_layers"):
         for example in block.get(side) or []:
             print_report_line(f"        {side}: {escaped(str(example))}")
+    if block.get("gds_top_cell") is not None:
+        print_report_line(f"        GDS cell: {escaped(str(block['gds_top_cell']))}")
+    for kind, value in (block.get("cited_tops") or {}).items():
+        print_report_line(f"        cited {kind} top: {escaped(str(value))}")
 
 
 def _sta_corner_label(entry: dict) -> str:

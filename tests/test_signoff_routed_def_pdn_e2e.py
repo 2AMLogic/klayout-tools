@@ -10,6 +10,7 @@ hand-built responses, is ``tests/test_signoff_routed_def_pdn.py``.
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 
 import pytest
@@ -20,10 +21,12 @@ from helpers.routed_def_pdn_fixtures import (
     _PLACEMENTS,
     _TAP,
     _build_env,
+    _build_routed_env,
     _committed_gds,
     _def_text,
     _report,
 )
+from klayout_tools.cli import main
 from klayout_tools.signoff import build_tier_report
 from test_signoff import (
     ERC_CLEAN_ENVELOPE,
@@ -62,6 +65,7 @@ def _grade(
         tmp_path,
         {
             **ERC_CLEAN_ENVELOPE,
+            "top": "top",
             "provenance": {
                 **ERC_CLEAN_ENVELOPE["provenance"],
                 "input": {"content_hash": gds_hash},
@@ -75,6 +79,7 @@ def _grade(
         "e-lvs.json",
         {
             **LVS_MATCH_POWER_MATCH_ENVELOPE,
+            "top": "top",
             **lvs_overrides,
             "provenance": {
                 **LVS_MATCH_POWER_MATCH_ENVELOPE["provenance"],
@@ -88,30 +93,45 @@ def _grade(
     )
 
 
-def _sha256(path: str) -> str:
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-
-
 # --------------------------------------------------------------------------- #
 # The consumer: `klt signoff` grading the documented workflow
 # --------------------------------------------------------------------------- #
 
 
+def _cli(capsys, *args: str) -> tuple[int, dict]:
+    code = main([*args, "--format", "json"])
+    captured = capsys.readouterr()
+    return code, json.loads(captured.out or captured.err)
+
+
 def test_item_11_met_for_an_existing_gds_through_the_documented_workflow(
     tmp_path, monkeypatch, capsys
 ):
-    """The acceptance case: an existing GDS that supply ERC and gate-level
-    LVS both ran on, its PDN facts collected from the routed DEF by the
-    documented entry point, grades item 11 `met` -- with no OpenROAD process
-    and the original DEF and GDS bytes untouched."""
-    request_path, def_path, gds_path = _build_env(tmp_path, monkeypatch)
+    """The acceptance case, every report produced by the published command on
+    one routed block: supply ERC, gate-level LVS and the PDN facts collected
+    from the routed DEF grade item 11 `met` -- with no OpenROAD process and
+    the original DEF and GDS bytes untouched."""
+    request_path, def_path, gds_path, spec, lvs_request = _build_routed_env(
+        tmp_path, monkeypatch
+    )
     before = (_sha256(def_path), _sha256(gds_path))
 
     report = _report(capsys, request_path, def_path, "--gds", gds_path)
-    result = _grade(tmp_path, report, report["from_def"]["gds"]["content_hash"])
+    assert report["from_def"]["gds"]["matches_def"] is True, report["from_def"]
+    # Exit 4: no antenna table applies; the connectivity verdict is clean.
+    code, erc = _cli(capsys, "erc", gds_path, spec)
+    assert code == 4 and erc["erc_findings"] == [], erc
+    code, lvs = _cli(capsys, "lvs", lvs_request)
+    assert code == 0 and lvs["power_connectivity"]["status"] == "match", lvs
+
+    evidence = [
+        _write(tmp_path, f"gcd_{name}.json", envelope)
+        for name, envelope in (("erc", erc), ("lvs", lvs), ("pdn", report))
+    ]
+    result = build_tier_report(_manifest(kind="digital", evidence={"11": evidence}))
 
     item = _item_11(result)
-    assert item["status"] == "met"
+    assert item["status"] == "met", (item["reason"], item.get("detail"))
     assert item["reason"] is None
     power_delivery = item["citation"]["power_delivery"]
     assert power_delivery["pdn"] is True
@@ -242,3 +262,45 @@ def test_item_11_unproven_when_the_lvs_power_connectivity_is_unchecked(
 
     assert item["status"] == "unmet"
     assert item["reason"] == "lvs_supply_unproven"
+
+
+def test_item_11_unmet_for_the_same_placement_with_another_routing(
+    tmp_path, monkeypatch, capsys
+):
+    """A strapped DEF paired with a rail-only stream of the same placement:
+    supply continuity can hold there, but the measured grid is not in it."""
+    request_path, def_path, _ = _build_env(tmp_path, monkeypatch)
+    rails = tmp_path / "artifacts" / "rails.gds"
+    _committed_gds(rails, straps=False)
+
+    report = _report(capsys, request_path, def_path, "--gds", str(rails))
+    item = _item_11(_grade(tmp_path, report, report["from_def"]["gds"]["content_hash"]))
+
+    assert item["reason"] == "def_gds_mismatch"
+    assert item["detail"]["routed_def"]["pdn_missing_layers"] == ["20/0"]
+
+
+def test_item_11_accepts_the_portable_paths_the_producer_writes(
+    tmp_path, monkeypatch, capsys
+):
+    """``request.portable_paths`` records ``{path, scope: "repo"}``; the grader
+    resolves both artifacts through it, drift checks included."""
+    (tmp_path / ".git").mkdir()
+    request_path, def_path, gds_path = _build_env(
+        tmp_path, monkeypatch, portable_paths=True
+    )
+
+    report = _report(capsys, request_path, def_path, "--gds", gds_path)
+    assert report["from_def"]["def_path"] == {
+        "path": "evidence/top.def",
+        "scope": "repo",
+    }
+    gds_hash = report["from_def"]["gds"]["content_hash"]
+    assert _item_11(_grade(tmp_path, report, gds_hash))["status"] == "met"
+
+    with Path(gds_path).open("ab") as stream:
+        stream.write(b"\0\0")
+    item = _item_11(_grade(tmp_path, report, gds_hash))
+
+    assert item["reason"] == "stale_evidence"
+    assert item["detail"]["routed_def"]["problem"] == "gds_changed"

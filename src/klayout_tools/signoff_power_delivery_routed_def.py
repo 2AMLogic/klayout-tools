@@ -16,18 +16,23 @@ A recorded DEF hash alone would not tie those PDN facts to the GDS the cited
 ERC and LVS reports ran on, so this module is the item's strictness kept for
 that evidence form, in two steps applied inside the item's PDN branch:
 
-- :func:`routed_def_correspondence_refusal`, read before any PDN fact. The
-  part must name a GDS it was compared against, the comparison must have
-  matched, and that GDS's content hash must be the layout hash **both** the
+- :func:`routed_def_correspondence_refusal`, read before any PDN fact. A
+  ``stage_reached: "merge"`` part must carry its ``from_def`` block, name a
+  GDS it was compared against, and the comparison must have matched; the cell
+  compared must be the ``top`` both the cited ``erc`` and ``lvs`` parts
+  checked, every ERC-declared supply must have a measured grid, and that
+  GDS's content hash must be the layout hash **both** the
   cited ``erc`` and ``lvs`` parts pin (``provenance.input.content_hash``) --
   the same digests item 2's stream check reads. An ERC or LVS citation for a
   different stream, a DEF paired with an unrelated GDS, or a ``--from-def``
   run without ``--gds`` each refuse here, naming which.
 - :func:`routed_def_drift_refusal`, read after the branch's own electrical
   reasons like every other late part-refusal. The DEF at ``from_def.
-  def_path`` is re-hashed (resolved the way the `klt erc` spec document is:
-  beside the evidence file first) and a DEF that *was* read and no longer
-  matches its recorded hash is ``stale_evidence``. One that cannot be read
+  def_path`` and the GDS at ``from_def.gds.path`` are re-hashed (resolved the
+  way the `klt erc` spec document is: beside the evidence file first; a
+  ``portable_paths`` ``{path, scope: "repo"}`` value against the checkout
+  root) and a file that *was* read and no longer matches its recorded hash is
+  ``stale_evidence``. One that cannot be read
   from this grading context keeps the grade, exactly as an unverifiable
   layout does for a ``drc``/``lvs``/``erc`` citation (issues #9705, #10181).
 
@@ -37,12 +42,14 @@ both. Stdlib plus the leaf resolvers only; nothing here imports the producer.
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from ._digest import sha256_file
 from ._report_verify import LIST_ITEM
-from .signoff_store_pin import _companion_candidates
-from .signoff_unmet_reasons import _REASON_STALE_EVIDENCE
+from .signoff_power_delivery_supply_pairing import _closed_over_tie_groups
+from .signoff_store_pin import _checkout_root, _companion_candidates
+from .signoff_unmet_reasons import _REASON_NO_PDN, _REASON_STALE_EVIDENCE
 
 #: Issue #11569, item 11 only: the PDN evidence was measured from a routed
 #: DEF that does **not** describe the GDS the cited ERC and LVS reports ran
@@ -71,6 +78,9 @@ _PROBLEM_NO_GDS = "no_gds_compared"
 _PROBLEM_NOT_DESCRIBED = "def_does_not_describe_gds"
 _PROBLEM_NO_LAYOUT_HASH = "no_layout_hash"
 _PROBLEM_OTHER_LAYOUT = "gds_is_not_the_cited_layout"
+_PROBLEM_NO_BLOCK = "no_from_def_block"
+_PROBLEM_NO_TOP = "no_layout_top"
+_PROBLEM_OTHER_TOP = "gds_cell_is_not_the_checked_top"
 
 _MISMATCH_HINT = (
     "the PDN facts were measured from a routed DEF that does not describe the "
@@ -84,9 +94,9 @@ _UNVERIFIED_HINT = (
     "reports that record `provenance.input.content_hash`"
 )
 _STALE_HINT = (
-    "the routed DEF no longer hashes to what the cited `--from-def` response "
-    "measured: re-run `klt place-and-route --from-def <def> --gds <gds>` and "
-    "cite the new response"
+    "the routed DEF or committed GDS no longer hashes to what the cited "
+    "`--from-def` response recorded: re-run `klt place-and-route --from-def "
+    "<def> --gds <gds>` and cite the new response"
 )
 
 #: The tier-report paths ``klt signoff --check`` drops from both diffs (the
@@ -132,8 +142,65 @@ def _hash(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def _is_recorded_path(value: Any) -> bool:
+    """A path as a response records it: a string, or the ``{path, scope}``
+    object ``request.portable_paths`` writes."""
+    return isinstance(value, str) or (isinstance(value, dict) and "scope" in value)
+
+
+def _supplies_without_grid(
+    par: dict[str, Any], supply_spec: dict[str, Any]
+) -> tuple[list[str], list[str]]:
+    """``(uncovered, gridded)``: the ERC-declared supplies for which no
+    special net of the measured DEF -- under the supply's own name or one it
+    declares ``same_net_as`` -- carries both a stripe and a via, and the
+    special nets that do."""
+    placed = (par["envelope"].get("power") or {}).get("placed") or {}
+    gridded = {
+        net.get("name")
+        for net in placed.get("special_nets") or []
+        if (net.get("stripe_segments") or 0) > 0 and (net.get("vias") or 0) > 0
+    }
+    uncovered = [
+        name
+        for name in supply_spec["supply_nets"]
+        if not _closed_over_tie_groups({name}, supply_spec["same_net_as"]) & gridded
+    ]
+    return uncovered, sorted(str(name) for name in gridded)
+
+
+def _checked_cell_refusal(
+    facts: dict[str, Any],
+    cell: str | None,
+    erc: dict[str, Any],
+    lvs: dict[str, Any],
+) -> tuple[str, dict[str, Any]] | None:
+    """Refuse unless the GDS cell the grid was compared in is the ``top`` both
+    the cited ``erc`` and ``lvs`` reports checked: one file, and so one
+    digest, can hold several."""
+    tops = {
+        "erc": _hash(erc["envelope"].get("top")),
+        "lvs": _hash(lvs["envelope"].get("top")),
+    }
+    seen = {"gds_top_cell": cell, "cited_tops": tops}
+    if cell is None or any(value is None for value in tops.values()):
+        return REASON_DEF_GDS_UNVERIFIED, {
+            "routed_def": {**facts, "problem": _PROBLEM_NO_TOP, **seen},
+            "hint": _UNVERIFIED_HINT,
+        }
+    if any(value != cell for value in tops.values()):
+        return REASON_DEF_GDS_MISMATCH, {
+            "routed_def": {**facts, "problem": _PROBLEM_OTHER_TOP, **seen},
+            "hint": _MISMATCH_HINT,
+        }
+    return None
+
+
 def routed_def_correspondence_refusal(
-    par: dict[str, Any], erc: dict[str, Any], lvs: dict[str, Any]
+    par: dict[str, Any],
+    erc: dict[str, Any],
+    lvs: dict[str, Any],
+    supply_spec: dict[str, Any],
 ) -> tuple[str, dict[str, Any]] | None:
     """``(reason, detail)`` when a ``--from-def`` PDN part cannot be tied to
     the layout the cited ``erc`` and ``lvs`` parts ran on, else ``None``
@@ -146,7 +213,12 @@ def routed_def_correspondence_refusal(
 
     from_def = _from_def_block(par["envelope"])
     if from_def is None:
-        return None
+        if par["envelope"].get("stage_reached") != "merge":
+            return None
+        return REASON_DEF_GDS_UNVERIFIED, {
+            "routed_def": {"problem": _PROBLEM_NO_BLOCK},
+            "hint": _UNVERIFIED_HINT,
+        }
     gds: dict[str, Any] = (
         from_def["gds"] if isinstance(from_def.get("gds"), dict) else {}
     )
@@ -159,7 +231,7 @@ def routed_def_correspondence_refusal(
     }
     if (
         gds_hash is None
-        or not isinstance(facts["def_path"], str)
+        or not _is_recorded_path(facts["def_path"])
         or _hash(facts["def_content_hash"]) is None
     ):
         return REASON_DEF_GDS_UNVERIFIED, {
@@ -173,9 +245,13 @@ def routed_def_correspondence_refusal(
                 "problem": _PROBLEM_NOT_DESCRIBED,
                 "def_only": list(gds.get("def_only") or []),
                 "gds_only": list(gds.get("gds_only") or []),
+                "pdn_missing_layers": list(gds.get("pdn_missing_layers") or []),
             },
             "hint": _MISMATCH_HINT,
         }
+    refusal = _checked_cell_refusal(facts, _hash(gds.get("top_cell")), erc, lvs)
+    if refusal is not None:
+        return refusal
     hashes = {
         "erc": layout_input_digest("erc", erc["envelope"]),
         "lvs": layout_input_digest("lvs", lvs["envelope"]),
@@ -200,18 +276,57 @@ def routed_def_correspondence_refusal(
             },
             "hint": _MISMATCH_HINT,
         }
+    if (par["envelope"].get("power") or {}).get("pdn") is True:
+        uncovered, gridded = _supplies_without_grid(par, supply_spec)
+        if uncovered:
+            return _REASON_NO_PDN, {
+                "supplies_without_grid": uncovered,
+                "gridded_special_nets": gridded,
+            }
     return None
+
+
+def _artifact_candidates(value: Any, spec: dict[str, Any]) -> list[str]:
+    """Where a recorded artifact path could be from this grading context;
+    ``scope: "external"`` carries no path, so nothing."""
+    if isinstance(value, str):
+        return _companion_candidates(value, spec)
+    if not isinstance(value, dict) or value.get("scope") != "repo":
+        return []
+    path, root = value.get("path"), _checkout_root(spec)
+    if not isinstance(path, str) or root is None:
+        return []
+    return [os.path.join(root, path)]
+
+
+def _drifted(value: Any, recorded: Any, spec: dict[str, Any]) -> bool:
+    """Whether the artifact was read and no candidate matches ``recorded``."""
+    if _hash(recorded) is None:
+        return False
+    read_any = False
+    for candidate in _artifact_candidates(value, spec):
+        try:
+            digest = sha256_file(candidate)
+        except OSError:
+            continue
+        if digest is None:
+            continue
+        if f"sha256:{digest}" == recorded:
+            return False
+        read_any = True
+    return read_any
 
 
 def routed_def_drift_refusal(
     par: dict[str, Any],
 ) -> tuple[str, dict[str, Any]] | None:
-    """``(stale_evidence, detail)`` when the DEF a ``--from-def`` response
-    measured was re-read from this grading context and no longer hashes to
-    its recorded ``def_content_hash``; ``None`` when it matches, when nothing
-    could be read (unverifiable keeps the grade), and for every native part.
+    """``(stale_evidence, detail)`` when the DEF or the committed GDS a
+    ``--from-def`` response recorded was re-read from this grading context and
+    no longer hashes to its recorded value; ``None`` when both match, when
+    nothing could be read (unverifiable keeps the grade), and for every native
+    part. ``detail.routed_def.problem`` names which changed.
 
-    The path is resolved exactly like the `klt erc` spec document
+    A string path is resolved exactly like the `klt erc` spec document
     (:func:`~klayout_tools.signoff_store_pin._companion_candidates`: beside
     the evidence file first, then its checkout root, then the producing
     run's own directory), and a candidate that matches wins over one that
@@ -220,27 +335,24 @@ def routed_def_drift_refusal(
     from_def = _from_def_block(par["envelope"])
     if from_def is None:
         return None
-    recorded = _hash(from_def.get("def_content_hash"))
-    path = from_def.get("def_path")
-    if recorded is None or not isinstance(path, str):
-        return None
-    read_any = False
-    for candidate in _companion_candidates(path, par["spec"]):
-        try:
-            digest = sha256_file(candidate)
-        except OSError:
-            continue
-        if digest is None:
-            continue
-        if f"sha256:{digest}" == recorded:
-            return None
-        read_any = True
-    if not read_any:
-        return None
-    return _REASON_STALE_EVIDENCE, {
-        "routed_def": {"def_path": path, "def_content_hash": recorded},
-        "hint": _STALE_HINT,
+    gds: dict[str, Any] = (
+        from_def["gds"] if isinstance(from_def.get("gds"), dict) else {}
+    )
+    facts = {
+        "def_path": from_def.get("def_path"),
+        "def_content_hash": from_def.get("def_content_hash"),
+        "gds_path": gds.get("path"),
+        "gds_content_hash": gds.get("content_hash"),
     }
+    for artifact in ("def", "gds"):
+        if _drifted(
+            facts[f"{artifact}_path"], facts[f"{artifact}_content_hash"], par["spec"]
+        ):
+            return _REASON_STALE_EVIDENCE, {
+                "routed_def": {**facts, "problem": f"{artifact}_changed"},
+                "hint": _STALE_HINT,
+            }
+    return None
 
 
 def pdn_part_citation_fields(par: dict[str, Any] | None) -> dict[str, Any]:

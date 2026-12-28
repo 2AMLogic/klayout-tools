@@ -10,6 +10,7 @@ invoked. The manifest grading of these responses is
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 from pathlib import Path
 
@@ -26,6 +27,7 @@ from helpers.routed_def_pdn_fixtures import (
     _run,
     kdb,
 )
+from klayout_tools import output_lock, place_and_route_merge_only
 from klayout_tools.cli import main
 
 
@@ -271,3 +273,70 @@ def test_cli_names_an_unreadable_or_ambiguous_committed_gds(
     )
     assert code == 1
     assert "has no cell named 'top' and 2 top-level cells" in err
+
+
+def test_cli_a_gds_with_the_placement_but_not_the_grid_is_a_mismatch(
+    tmp_path, monkeypatch, capsys
+):
+    """Same components, different routing: a rail-only stream must not borrow
+    the grid of a strapped DEF."""
+    request_path, def_path, _ = _build_env(tmp_path, monkeypatch)
+    rails = tmp_path / "artifacts" / "rails.gds"
+    _committed_gds(rails, straps=False)
+
+    gds = _report(capsys, request_path, def_path, "--gds", str(rails))["from_def"][
+        "gds"
+    ]
+
+    assert gds["matches_def"] is False
+    assert gds["pdn_missing_layers"] == ["20/0"]
+    assert gds["def_only"] == gds["gds_only"] == []
+
+
+def test_cli_counts_every_element_of_an_array_reference(tmp_path, monkeypatch, capsys):
+    """A one-reference, two-element array is two placements, not one."""
+    request_path, def_path, gds_path = _build_env(tmp_path, monkeypatch)
+    layout = kdb.Layout()
+    layout.read(gds_path)
+    top = layout.cell("top")
+    tap = layout.cell(_TAP).cell_index()
+    next(i for i in top.each_inst() if i.cell_index == tap).delete()
+    step, none = kdb.Vector(100000, 0), kdb.Vector(0, 100000)
+    top.insert(kdb.CellInstArray(tap, kdb.Trans(), step, none, 2, 1))
+    layout.write(gds_path)
+
+    gds = _report(capsys, request_path, def_path, "--gds", gds_path)["from_def"]["gds"]
+
+    assert gds["matches_def"] is False
+    assert (gds["def_instances"], gds["gds_instances"]) == (4, 5)
+    assert gds["gds_only"] == [f"{_TAP} r0 (100000, 0)"]
+
+
+def test_cli_compares_its_own_merge_while_it_holds_the_output_lock(
+    tmp_path, monkeypatch, capsys
+):
+    """A concurrent same-top run must not replace the merge mid-comparison."""
+    request_path, def_path, gds_path = _build_env(tmp_path, monkeypatch)
+    held: list[bool] = []
+    seen: list[bool] = []
+    real_hold = output_lock.hold_output_dir
+    real_compare = place_and_route_merge_only.def_gds_correspondence
+
+    @contextlib.contextmanager
+    def _hold(path):
+        with real_hold(path):
+            held.append(True)
+            try:
+                yield
+            finally:
+                held.pop()
+
+    def _compare(*args, **kwargs):
+        seen.append(bool(held))
+        return real_compare(*args, **kwargs)
+
+    monkeypatch.setattr(output_lock, "hold_output_dir", _hold)
+    monkeypatch.setattr(place_and_route_merge_only, "def_gds_correspondence", _compare)
+    _report(capsys, request_path, def_path, "--gds", gds_path)
+
+    assert seen == [True]

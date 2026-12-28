@@ -74,6 +74,7 @@ from .place_and_route import (
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_def_evidence import (
     def_gds_correspondence,
+    read_special_routing,
     routed_def_power_block,
 )
 from .place_and_route_gds_merge import _merge_def_to_gds
@@ -327,6 +328,24 @@ def run_merge_from_def(
             out_path=out_path,
             output_dbu_um=output_dbu_um,
         )
+        # Issue #11569: collected before the output-dir lock is released, so
+        # `out_path` is still this run's own merge and not a concurrent one's.
+        power = routed_def_power_block(request, from_def, cell_library)
+        def_content_hash = content_hash(from_def)
+        correspondence: dict[str, Any] = {}
+        if gds is not None:
+            correspondence["gds"] = def_gds_correspondence(
+                out_path,
+                gds,
+                hdl_toplevel,
+                special=read_special_routing(
+                    from_def,
+                    tech_lef,
+                    [cell_lef, *(macro["lef"] for macro in macros)],
+                    pdk_info,
+                ),
+                strap_layers=[strap["layer"] for strap in power["straps"]],
+            )
 
     response: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -337,25 +356,19 @@ def run_merge_from_def(
         # item 11 -- `"merge"` because no flow stage ran, and a `power` block
         # *measured* from the DEF rather than echoed from a `request.power`.
         "stage_reached": "merge",
-        "power": routed_def_power_block(request, from_def, cell_library),
+        "power": power,
         # The actual merge inputs (issue #7721: "report the actual merge
         # inputs and results"), with the supplied DEF's content hash so a
         # consumer can pin which committed routing the report graded.
         "from_def": {
             "def_path": from_def,
-            "def_content_hash": content_hash(from_def),
+            "def_content_hash": def_content_hash,
             "tech_lef": tech_lef,
             "cell_lef": cell_lef,
             "cell_gds": cell_gds,
             "macro_lefs": [macro["lef"] for macro in macros],
             "macro_gds": [macro["gds"] for macro in macros if macro["gds"] is not None],
-            **(
-                {
-                    "gds": def_gds_correspondence(out_path, gds, hdl_toplevel),
-                }
-                if gds is not None
-                else {}
-            ),
+            **correspondence,
         },
         "def_path": from_def,
         "gds_path": out_path,

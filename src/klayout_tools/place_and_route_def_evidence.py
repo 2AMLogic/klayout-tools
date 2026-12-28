@@ -36,6 +36,9 @@ reported; the merge's own output keeps its ``_from_def`` name.
 
 from __future__ import annotations
 
+import os
+import re
+import tempfile
 from collections import Counter
 from typing import Any
 
@@ -59,6 +62,11 @@ _EXAMPLE_LIMIT = 5
 _ORIENTATIONS = ("r0", "r90", "r180", "r270", "m0", "m45", "m90", "m135")
 
 _Placement = tuple[str, str, int, int]
+
+#: The DEF's regular-routing section (``SPECIALNETS`` does not match).
+_REGULAR_NETS = re.compile(
+    r"^[ \t]*NETS[ \t]+\d+[ \t]*;.*?^[ \t]*END[ \t]+NETS\b", re.M | re.S
+)
 
 
 def _is_component_cell(name: str) -> bool:
@@ -147,8 +155,41 @@ def _tapless_library(cell_library: str, library: dict[str, Any] | None) -> bool:
     return cell_library in _NO_TAPCELL_LIBRARIES
 
 
+def read_special_routing(
+    def_path: str, tech_lef: str, lefs: list[str], pdk_info: dict[str, Any]
+) -> Any:
+    """The DEF's ``SPECIALNETS`` geometry and via masters alone, read with
+    the layer map and database unit the merge itself uses.
+
+    ``NETS`` is cut from a scratch copy: with a layer map, KLayout's reader
+    draws regular routing whatever ``produce_routing`` says."""
+    from .pdk import resolve_klayout_layer_map
+    from .place_and_route import read_lef_header
+    from .place_and_route_gds_merge import read_routed_def
+
+    with open(def_path, encoding="utf-8", errors="surrogateescape") as handle:
+        text = _REGULAR_NETS.sub("", handle.read())
+    with tempfile.TemporaryDirectory(prefix="klt-specialnets-") as scratch:
+        staged = os.path.join(scratch, "special.def")
+        with open(staged, "w", encoding="utf-8", errors="surrogateescape") as handle:
+            handle.write(text)
+        layout, _ = read_routed_def(
+            staged,
+            [tech_lef, *lefs],
+            resolve_klayout_layer_map(pdk_info)[0],
+            read_lef_header(tech_lef)["database_microns"],
+            routes_only=True,
+        )
+    return layout
+
+
 def def_gds_correspondence(
-    merged_gds: str, committed_gds: str, hdl_toplevel: str
+    merged_gds: str,
+    committed_gds: str,
+    hdl_toplevel: str,
+    *,
+    special: Any,
+    strap_layers: list[str],
 ) -> dict[str, Any]:
     """Whether the committed GDS at ``committed_gds`` is the layout the
     routed DEF describes -- the ``from_def.gds`` block of a ``--from-def
@@ -158,7 +199,13 @@ def def_gds_correspondence(
     cell's instances are the DEF's ``COMPONENTS`` as KLayout's LEF/DEF reader
     placed them. Each side is reduced to a multiset of ``(master cell,
     orientation, position)`` with positions quantised to the coarser of the
-    two files' dbu, so a stream written at a different dbu still compares.
+    two files' dbu, so a stream written at a different dbu still compares;
+    an array reference counts once per element.
+
+    Equal placements do not show equal routing, so the measured grid is also
+    compared (:func:`_missing_pdn_layers`): ``matches_def`` needs both.
+    ``top_cell`` is the GDS cell compared, which ``klt signoff`` requires to
+    be the one the cited ERC and LVS reports checked.
     """
     merged = _read_layout(merged_gds, "the merged")
     committed = _read_layout(committed_gds, "the --gds")
@@ -166,15 +213,83 @@ def def_gds_correspondence(
     tolerance = max(merged.dbu, committed.dbu)
     def_instances = _placement_multiset(merged, merged.cell(hdl_toplevel), tolerance)
     gds_instances = _placement_multiset(committed, committed_top, tolerance)
+    missing = _missing_pdn_layers(
+        special,
+        special.cell(hdl_toplevel),
+        merged,
+        merged.cell(hdl_toplevel),
+        committed,
+        committed_top,
+        strap_layers,
+    )
     return {
         "path": committed_gds,
         "content_hash": content_hash(committed_gds),
-        "matches_def": bool(def_instances) and def_instances == gds_instances,
+        "top_cell": committed_top.name,
+        "matches_def": bool(def_instances)
+        and def_instances == gds_instances
+        and not missing,
+        "pdn_missing_layers": missing,
         "def_instances": sum(def_instances.values()),
         "gds_instances": sum(gds_instances.values()),
         "def_only": _examples(def_instances - gds_instances),
         "gds_only": _examples(gds_instances - def_instances),
     }
+
+
+def _missing_pdn_layers(
+    special: Any,
+    special_top: Any,
+    merged: Any,
+    merged_top: Any,
+    committed: Any,
+    committed_top: Any,
+    strap_layers: list[str],
+) -> list[str]:
+    """The layers on which the committed GDS does not draw the DEF's
+    ``SPECIALNETS`` geometry (straps, rails, via pads and cuts), plus any
+    measured strap layer that could not be compared at all.
+
+    What must be present is the DEF's special routing as far as the merge
+    kept it (``special & merged``, so a shape a merge repair trimmed is not
+    demanded of a stream merged without that repair); a layer the merge did
+    not draw at all is reported missing, never passed. Tolerance is one unit
+    of the coarsest dbu involved.
+    """
+    import klayout.db as kdb
+
+    dbus = (special.dbu, merged.dbu, committed.dbu)
+    dbu = min(dbus)
+    tolerance = max(1, round(max(dbus) / dbu))
+
+    def scaled(region: Any, layout: Any) -> Any:
+        return region.transformed(kdb.ICplxTrans(layout.dbu / dbu))
+
+    def flat(layout: Any, top: Any, info: Any) -> Any:
+        index = layout.find_layer(info.layer, info.datatype)
+        if index is None:
+            return kdb.Region()
+        return scaled(kdb.Region(top.begin_shapes_rec(index)), layout)
+
+    missing: list[str] = []
+    compared: set[str] = set()
+    for index in special.layer_indexes():
+        info = special.get_info(index)
+        drawn = kdb.Region(special_top.shapes(index))
+        for instance in special_top.each_inst():
+            if instance.cell.name.startswith("VIA_"):
+                master = kdb.Region(instance.cell.begin_shapes_rec(index))
+                for transform in instance.cell_inst.each_cplx_trans():
+                    drawn.insert(master.transformed(transform))
+        if not drawn.area():  # nothing, or a zero-width rail
+            continue
+        compared.add(info.name.split(".")[0])
+        required = scaled(drawn, special) & flat(merged, merged_top, info)
+        present = flat(committed, committed_top, info).sized(tolerance)
+        if required.is_empty() or not (required - present).is_empty():
+            missing.append(f"{info.layer}/{info.datatype}")
+    missing += [name for name in strap_layers if name not in compared]
+    return sorted(missing)
 
 
 def _top_cell(layout: Any, path: str, hdl_toplevel: str) -> Any:
@@ -208,8 +323,9 @@ def _placement_multiset(layout: Any, top: Any, tolerance: float) -> Counter[_Pla
     placements: Counter[_Placement] = Counter()
     for instance in top.each_inst():
         name = instance.cell.name
-        if _is_component_cell(name):
-            transform = instance.cplx_trans
+        if not _is_component_cell(name):
+            continue
+        for transform in instance.cell_inst.each_cplx_trans():
             placements[
                 (
                     name,

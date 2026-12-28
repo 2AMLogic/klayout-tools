@@ -701,8 +701,10 @@ written to every block.
       response satisfies the Digital column only when `klt signoff` can tie
       it to the layout the other citations checked — the GDS it was compared
       against must be the stream the ERC and LVS reports hashed — so a DEF
-      paired with an unrelated GDS, or an ERC/LVS citation for another
-      stream, leaves the item unmet (`def_gds_mismatch`; see
+      paired with an unrelated or differently routed GDS, or an ERC/LVS
+      citation for another stream or top cell, leaves the item unmet
+      (`def_gds_mismatch`), as does a declared supply with no measured grid
+      (`no_pdn`; see
       `docs/cli/place-and-route.md` → "T1 item-11 evidence from a committed
       routed DEF").
     - Both columns rest on the same `klt erc` **supply spec** run
