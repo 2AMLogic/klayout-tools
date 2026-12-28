@@ -154,7 +154,7 @@ def run_list_rule_categories(
         listing = native_deck.attach_native_deck(
             list_klayout_deck_rule_categories(
                 deck_file,
-                timeout_s=args.timeout_s,
+                timeout_s=native_deck.deck_timeout_s(args),
                 deck_vars=deck_vars,
                 native_deck=native,
                 pdk_variant=args.pdk,
