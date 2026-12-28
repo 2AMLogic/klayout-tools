@@ -29,6 +29,7 @@ from typing import Any
 from ._broken_pipe import print_diagnostic
 from .sim_batch_reattach import followed_job
 from .sim_corner_point import CornerPoint
+from .sim_corner_report import UNIT_FIELDS, monte_carlo_report, unit_report_fields
 
 #: Whether a direct attach is tied to the requested units. ``None`` selects
 #: the fresh-submit/resume rules. Any thread-pool handoff must propagate this
@@ -75,12 +76,9 @@ def _sample_values_match(corner: dict[str, Any], point: CornerPoint) -> bool:
     if point.mc_seed is None:
         return True
     sample = corner["monte_carlo"]
-    injections = [
-        {key: value for key, value in draw.items() if key not in ("param", "scale")}
-        for draw in point.mc_injected or ()
-    ]
+    expected = monte_carlo_report(point) or {}
     return (
-        sample.get("injected", []) == injections
+        sample.get("injected", []) == expected.get("injected", [])
         and sample.get("mismatch_scale") == point.mc_seed.get("mismatch_scale")
         and sample.get("seed_mode", "derived")
         == point.mc_seed.get("seed_mode", "derived")
@@ -89,15 +87,26 @@ def _sample_values_match(corner: dict[str, Any], point: CornerPoint) -> bool:
     )
 
 
+def _waveform_rails_match(corner: dict[str, Any], point: CornerPoint) -> bool:
+    """Whether the row scaled the supply sources ``point`` asks to have scaled
+    (``supply_waveforms``, keyed by rail). The levels are computed as the
+    corner runs, so an errored row, which may never have run, can omit them."""
+    rails = set(corner.get("supply_waveforms") or ())
+    if not rails and corner.get("status") == "error":
+        return True
+    return rails == set(point.supply_waveforms)
+
+
 def same_unit(corner: dict[str, Any], point: CornerPoint) -> bool:
     """Check the reported unit coordinates independently of its ID spelling."""
     try:
+        reported = {name: corner[name] for name in UNIT_FIELDS if corner.get(name)}
         return (
             corner["process"] == point.process
             and corner["supply_v"] == point.supply_v
             and corner["temperature_c"] == point.temperature_c
-            and corner.get("params", {}) == point.params
-            and corner.get("options", {}) == point.options
+            and reported == unit_report_fields(point)
+            and _waveform_rails_match(corner, point)
             and corner.get("variant") == point.variant
             and _sample_values_match(corner, point)
         )
@@ -243,6 +252,8 @@ def note_shard_scope(
     ``request_points`` to the job's own ``corner_points``, saying so on
     stderr; nothing to record when no job is attached or the job is held to
     the whole request."""
+    # No reset token, unlike `direct_attach_scope`: the record is read after
+    # this call's caller returns, so each attach clears the last one here.
     _SHARD_SCOPE.set(None)
     if attach_job_id is None:
         return

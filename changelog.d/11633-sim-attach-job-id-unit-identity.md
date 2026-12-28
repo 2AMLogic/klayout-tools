@@ -7,8 +7,11 @@
   the requested `corner_id`s, so a caller reading the result in request order
   assigned the wrong units. Direct job-ID attach now requires one row with
   a distinct ID per requested unit. Reported coordinates, including supply
-  rail names, parameters, solver options, variants and Monte Carlo samples,
-  must agree even when the ID matches. A worker's own spelling can still
+  rail names, parameters, solver options, node hints, initial conditions,
+  per-corner analysis arguments, scaled supply waveforms, variants and Monte
+  Carlo samples, must agree even when the ID matches. The row of a unit that
+  never ran now reports its `initial_conditions`, `mismatch_scale` and
+  injected draws, as the row of one that ran does. A worker's own spelling can still
   collect by coordinates, or throughout a complete report when a receipt
   or shard map ties the job to those units by request fingerprint. When a
   reduced request has a different fingerprint, the reported coordinates

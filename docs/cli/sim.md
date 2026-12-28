@@ -3117,7 +3117,10 @@ nonempty `corner_id` on every row
 ([#11633](https://github.com/2AMLogic/klayout-tools/issues/11633)). A row with
 an exact ID must also match the unit's process, named supply rails and
 voltages, temperature, parameters, solver options, variant and Monte Carlo
-sample, including its applied injections. A submit receipt in `-o` with
+sample, including its applied injections. It must match the unit's `nodeset`,
+`initial_conditions`, `analysis_overrides` window (`analysis_args`) and
+`supply_waveforms` rails too, none of which shows in the ID; an errored row may
+omit the waveform levels, which are computed as the corner runs. A submit receipt in `-o` with
 the job ID and matching `request_sha256`, or a shard map with a matching
 original request fingerprint and an entry for the job's units, allows a
 complete report that uses worker-specific IDs throughout. When a reduced

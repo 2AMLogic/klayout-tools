@@ -265,9 +265,8 @@ from .sim_corner_point import (
     _ic_report_field,
     _nodeset_report_field,
     _options_deck_cards,
-    _options_report_field,
-    _params_report_field,
 )
+from .sim_corner_report import monte_carlo_report, unit_report_fields
 from .sim_corner_rules import (  # noqa: F401 -- retain the runner's selector imports
     _apply_nodeset_rules,
     _nodeset_match_number,
@@ -4887,17 +4886,6 @@ def _effective_threads_per_worker(
     return None
 
 
-def _mc_seed_optional_echo(mc_seed: dict[str, Any]) -> dict[str, Any]:
-    """The per-sample ``monte_carlo`` fields that are echoed only when the
-    request declared them: ``seed_scope`` (issue #2899), ``seed_mode``
-    (issue #4173) and ``mismatch_scale`` (issue #3942)."""
-    return {
-        key: mc_seed[key]
-        for key in ("seed_scope", "seed_mode", "mismatch_scale")
-        if key in mc_seed
-    }
-
-
 def _run_corner(
     *,
     extra_options_card: str | None = None,
@@ -5360,32 +5348,12 @@ def _run_corner(
                 )
             )
 
-    monte_carlo: dict[str, Any] | None = None
-    if point.sample_index is not None:
-        assert point.mc_seed is not None  # every sampled point carries one
-        monte_carlo = {
-            "sample_index": point.sample_index,
-            "seed": point.mc_seed["rndseed"],
-            "process_seed": point.mc_seed["process_seed"],
-            "mismatch_seed": point.mc_seed["mismatch_seed"],
-        }
-        monte_carlo.update(_mc_seed_optional_echo(point.mc_seed))
-        if point.mc_injected is not None:
-            monte_carlo["injected"] = [
-                {k: v for k, v in item.items() if k not in ("param", "scale")}
-                for item in point.mc_injected
-            ]
-
     corner = {
         "corner_id": point.corner_id,
         "process": point.process,
         "supply_v": point.supply_v,
         "temperature_c": point.temperature_c,
-        **_params_report_field(point),
-        **_nodeset_report_field(point),
-        **_ic_report_field(point),
-        **_ao_report_field(point),
-        **_options_report_field(point),
+        **unit_report_fields(point),
         **op_check_field,
         "status": status,
         "runtime_s": runtime_s,
@@ -5403,7 +5371,7 @@ def _run_corner(
         **sim_waveform_opts.report_field(
             waveform_decimate, artifacts, waveform_vectors
         ),
-        "monte_carlo": monte_carlo,
+        "monte_carlo": monte_carlo_report(point),
         # Additive/optional (issue #3252): the `corners.variants[]` name,
         # present only for a variant-axis request.
         **({"variant": point.variant} if point.variant is not None else {}),

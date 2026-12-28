@@ -3,6 +3,7 @@
 import json
 
 from klayout_tools.sim_corner_point import CornerPoint
+from klayout_tools.sim_corner_report import monte_carlo_report, unit_report_fields
 
 
 def _result_row(corner_id):
@@ -28,19 +29,12 @@ def _point_result(point: CornerPoint) -> dict:
         supply_v=point.supply_v,
         temperature_c=point.temperature_c,
     )
-    if point.params:
-        row["params"] = point.params
-    if point.options:
-        row["options"] = point.options
+    row.update(unit_report_fields(point))
+    row["monte_carlo"] = monte_carlo_report(point)
     if point.variant is not None:
         row["variant"] = point.variant
-    if point.mc_seed is not None:
-        row["monte_carlo"] = {
-            "sample_index": point.sample_index,
-            "seed": point.mc_seed["rndseed"],
-            "process_seed": point.mc_seed["process_seed"],
-            "mismatch_seed": point.mc_seed["mismatch_seed"],
-        }
+    if point.supply_waveforms:
+        row["supply_waveforms"] = {rail: {} for rail in point.supply_waveforms}
     return row
 
 
