@@ -1048,6 +1048,34 @@ so it does not prove the pinned reader accepts every name that contains a
 token: it only decides what the census can read. A reference that cannot be
 read even so is still `null` / unscanned, and every other deck reads as before.
 
+**Metal resistor cards (issue #11513).** The same reader reads the supported
+IHP `R` card forms for `res_metal*` and `res_topmetal*` as a two-terminal
+resistor between the original nets. The PDK's own
+`res_devices/res_metal1` and `res_topmetal1` controls spell one model three
+ways, and all three count under the model:
+
+```spice
+Rm1 net1 net2 $[res_metal1] 22m l=1u w=5u
+Rm2 net3 net4 res_metal1 \ l=1.5u w=5u
+Rm3 net5 net6 res_metal1 / length=1u width=6u
+```
+
+A `$[model]` wrapper or a bare `$` prefix comes off, and a standalone
+backslash or slash is a separator. A numeric value may stand before or
+after the model, and `R=` supplies the resistance when present. The reader
+carries the model through parsing in an explicit `MODEL=` field, as in
+`rewrite_res_from_model_position` of `rule_decks/custom_reader.lvs`. This
+keeps the same model and nets when parameters precede the model or the
+runset accepts a trailing expression such as `{rv}` with a stand-in value
+of `0`. Previously, the first card read as a three-terminal `RES3` (the
+wrapped model as a third net) and the second as a class named `\`.
+`reference_source` exceeded `reference`, so `klt signoff` refused the `match` as
+`runset_unrecognised_device`. The first field that names a resistor model
+decides: a poly model (`rsil`, `rppd`, `rhigh`) still takes the three-terminal
+reading above. Regression tests:
+`tests/test_lvs_runset_sg13g2_resistors.py` (deck-free) and
+`tests/test_lvs_runset_parallel_unit_cards.py` (both pinned runsets).
+
 **RF/bipolar subcircuits and differently named tops (issue #5402).** Under
 `reference.form: "subckt-call"`, an `X` card whose subcircuit is in the
 runset's own `DEVICE_LIST` and is
@@ -1476,7 +1504,10 @@ a compared circuit, say) still yields `mismatch`, and a run with a
   reference and the source count says so too. Metal resistors (`res_metal*`,
   `res_topmetal*`) keep KLayout's own resistor class, which still combines
   them, so their identical parallel cards count once whatever the option
-  says.
+  says. Each metal resistor card counts under its model however it is
+  spelled: the `$[model]` wrapper, a standalone backslash or slash before the
+  parameters, and a value before or after the model all read as the
+  two-terminal card the runset reads (issue #11513).
 
   Set `deck_vars.no_simplify` to `true` and leave `deck_vars.combine_devices`
   disabled to count each card separately. Series chains, other cards that
