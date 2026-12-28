@@ -50,8 +50,7 @@ from collections.abc import Iterable
 from fractions import Fraction
 from typing import Any
 
-from ._artifact_envelope import RepoRoot
-from ._artifact_envelope import hashed_path_envelope as _hashed_path_envelope
+from ._artifact_envelope import RepoRoot, path_envelope
 from ._text import read_text
 from .functional_verification_base import (
     SDF_ANNOTATE_MODULE,
@@ -354,11 +353,15 @@ def _sdf_annotation_report(
     SDF's, that unit stands in. Both are ``None`` when the preflight could
     not read the SDF, which cannot produce this report.
 
-    ``interconnect_delays`` and ``model_path_delays_in_force`` (issue #11383)
-    are both settled before the run; neither is re-read from disk here.
+    The file envelope names the caller's input and hashes the captured bytes.
+    The pipeline also settles ``interconnect_delays`` and
+    ``model_path_delays_in_force`` before simulation (issue #11383).
     """
     return {
-        "file": _hashed_path_envelope(sdf["file"], repo_root=repo_root),
+        "file": {
+            **path_envelope(sdf["file"], repo_root=repo_root),
+            "sha256": f"sha256:{sdf['file_sha256']}",
+        },
         "corner": sdf["corner"],
         "entries": sdf["entries"],
         **({"scope": sdf["scope"]} if "scope" in sdf else {}),

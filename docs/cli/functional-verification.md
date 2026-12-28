@@ -1039,14 +1039,15 @@ always **absolute**: `vvp` runs with its own working directory, and a relative
 path there is one `SDF WARNING` away from a silent zero-delay run. The build
 gains `-gspecify -ginterconnect -s klt_sdf_annotate -T <corner>` plus a second
 `-s klt_sdf_dut_wrapper` root (from `hdl_toplevel` itself becoming the
-wrapper) — `-gspecify`/`-ginterconnect` are both mandatory (without
-`-gspecify`, Icarus discards the annotation call itself and runs at zero
-delay; without `-ginterconnect`, every `INTERCONNECT` entry — which is exactly
-what a post-route SDF carries — fails at run time). `$sdf_annotate` always
-reads a file under `.klt/functional-verification/`: a rewritten SDF, or, when
-no step rewrote yours, a byte-identical copy named `klt_sdf_snapshot.sdf`, so
-that replacing the original during a long run changes neither the annotation
-nor what the report says about it. Simulator diagnostics name that file.
+wrapper). `-ginterconnect` keeps the annotation call and net delays active.
+`-gspecify` enables module paths for `IOPATH` annotation. A caller can override
+it with `-gno-specify` when only net delays are needed.
+
+Before validation and filtering, klt copies the input to
+`.klt/functional-verification/klt_sdf_snapshot.sdf`. Both
+`provenance.sdf_sha256` and `environment.sdf.file.sha256` identify those bytes.
+`$sdf_annotate` reads that copy or the files derived from it. Simulator
+diagnostics name the files it reads.
 
 **A change-driven bench reads a vector output mid-transition (issue
 #11484).** Under `options.sdf` each bit of a vector output arrives at its
@@ -2041,8 +2042,9 @@ ask for it:
 
 Then no `specify` path adds a delay anywhere in the compile, and the
 `INTERCONNECT` entries are the whole of the SDF timing. Under `entries: "all"`
-the flag makes the run fail: an `IOPATH` has no path to annotate, and a
-`COND`-only arc is refused rather than wrapped. `-ginterconnect` keeps
+an SDF containing only net delays still applies them. A retained `IOPATH`
+that needs a `specify` path fails to match, and a `COND`-only arc that needs
+a wrapper is refused. `-ginterconnect` keeps
 `$sdf_annotate` and those net delays in force, and Icarus still copies the
 delayed timing-check signals that flip-flop models read (the `$setuphold`
 `D_delayed`/`CLK_delayed` arguments), so those models keep capturing (measured

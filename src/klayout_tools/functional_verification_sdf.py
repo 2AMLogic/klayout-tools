@@ -255,8 +255,8 @@ def _write_sdf_annotate_shim(path: str, *, sdf_paths: list[str], scope: str) -> 
     hierarchy (the thing the Python testbench addresses as ``dut.<port>``,
     now via the wrapper's identically-named ports) is untouched either way.
 
-    ``sdf_paths`` normally has exactly one entry (the caller's own SDF file,
-    unmodified). It carries a *second* entry only when
+    ``sdf_paths`` normally has one entry (the SDF snapshot or a rewrite).
+    It carries a *second* entry only when
     :func:`_split_sdf_bus_port_interconnects` found a bit-selected
     top-level-port ``INTERCONNECT`` entry to defer to its own, later call
     (issue #1619) -- in which case both ``$sdf_annotate`` calls run

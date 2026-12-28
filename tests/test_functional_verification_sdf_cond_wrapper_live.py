@@ -382,14 +382,17 @@ def test_integration_the_netlist_copy_keeps_its_scoped_defines(tmp_path):
 
 
 @SKIP_NO_ICARUS
-def test_integration_cond_delays_are_refused_when_specify_is_compiled_out(tmp_path):
+@pytest.mark.parametrize("args", [["-gno-specify"], ["-Ipdk-g", "-gno-specify"]])
+def test_integration_cond_delays_are_refused_when_specify_is_compiled_out(
+    tmp_path, args
+):
     """``-gno-specify`` would leave the wrapper's paths out of the compile: the
     run is refused rather than reported as annotated at zero delay."""
     request = _request(
         tmp_path,
         _sdf(_four()),
         bench=_bench(_EDGES["typ"]),
-        build_args=["-gno-specify"],
+        build_args=args,
     )
 
     with pytest.raises(FunctionalVerificationError, match="-gno-specify"):

@@ -64,8 +64,8 @@ implemented deliberately rather than rediscovered:
    the ``$sdf_annotate`` call rides in a *generated second elaboration root*
    (:func:`_write_sdf_annotate_shim`) because a cocotb regression's
    ``hdl_toplevel`` is the DUT itself and has nowhere to put an ``initial``
-   block; ``-gspecify`` and ``-ginterconnect`` are both mandatory and their
-   absence is a **silent** zero-delay run; min/typ/max corner selection is
+   block; ``-ginterconnect`` enables net delays and ``-gspecify`` enables module
+   paths unless the caller overrides it; min/typ/max corner selection is
    the compile-time ``iverilog -T`` flag, not an ``$sdf_annotate`` argument;
    and the SDF path must be **absolute**, since a relative one resolves
    against ``vvp``'s own working directory. Above all, ``vvp`` exits ``0``
@@ -1690,7 +1690,6 @@ def run_functional_verification(
         sdf,
         trace_requested,
     ) = _resolve_options(options, engine, request_dir)
-    run_inputs.pin_sdf(sdf)
     # Caller defines override PDK defaults (#5782). _resolve_options checked
     # only caller-supplied defines for a conflict with SDF. A derived
     # FUNCTIONAL exists only when sdf is None, so merging unconditionally
@@ -1740,6 +1739,7 @@ def run_functional_verification(
         )
         sources = prepared.sources
         build_hdl_toplevel = prepared.build_hdl_toplevel
+        run_inputs.pin_sdf(sdf)
         build_args += prepared.build_args
         sdf_paths = prepared.sdf_paths
         sdf_vvp_args = prepared.vvp_args

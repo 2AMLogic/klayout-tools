@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import os
 import re
-import shutil
 import sys
 from collections.abc import Iterator
 from decimal import Decimal, InvalidOperation
@@ -47,6 +45,11 @@ VALUE_BODY_RE = re.compile(
 _CELL_RE = re.compile(r"\(\s*CELL\b", re.IGNORECASE)
 _DELAY_RE = re.compile(r"\(\s*DELAY\b", re.IGNORECASE)
 _INTERCONNECT_RE = re.compile(r"\(\s*INTERCONNECT\b", re.IGNORECASE)
+# mask_syntax replaces escaped characters with identifier characters and
+# comments with spaces. A divider can have whitespace on either side.
+_PORT_COMPONENT = r"[A-Za-z0-9_$]+(?:\s*\[\s*[0-9]+\s*\])*"
+_PORT_PATH = rf"{_PORT_COMPONENT}(?:\s*[./]\s*{_PORT_COMPONENT})*"
+_INTERCONNECT_PORTS = re.compile(rf"\s+{_PORT_PATH}\s+{_PORT_PATH}\s*")
 
 
 def is_value_list(syntax: str, start: int, end: int) -> bool:
@@ -79,19 +82,18 @@ def delay_is_zero(delay_text: str) -> bool:
     return all(Decimal(value) == 0 for value in _MAGNITUDE_RE.findall(delay_text))
 
 
-def _entry_is_delayed(syntax: str, entry: int, entry_end: int) -> bool | None:
-    """Whether the ``INTERCONNECT`` entry at ``syntax[entry:entry_end]``
-    carries a non-zero delay, or ``None`` when it is not the two port names
-    followed by value lists and nothing else: an entry this module cannot
-    read is never taken for a zero one."""
-    values = list(child_clauses(syntax, entry + 1))
+def _entry_is_delayed(syntax: str, head_start: int, entry_end: int) -> bool | None:
+    """Classify the operands after the INTERCONNECT keyword. Return None
+    unless two port names are followed by readable value lists alone."""
+    values = list(child_clauses(syntax, head_start))
     if not values or not all(is_value_list(syntax, *value) for value in values):
         return None
-    head = syntax[entry + 1 : values[0][0]].split()
+    if not _INTERCONNECT_PORTS.fullmatch(syntax, head_start, values[0][0]):
+        return None
     ends = [end for _, end in values]
     starts = [start for start, _ in values[1:]] + [entry_end - 1]
     stray = any(syntax[lo:hi].strip() for lo, hi in zip(ends, starts, strict=True))
-    if len(head) != 3 or stray:
+    if stray:
         return None
     return not delay_is_zero(syntax[values[0][0] : entry_end - 1])
 
@@ -124,9 +126,9 @@ def interconnect_delay_counts(text: str) -> tuple[int, int, int]:
     for delay in delays:
         for group, _ in child_clauses(syntax, delay + 1):
             found.extend(
-                _entry_is_delayed(syntax, entry, entry_end)
+                _entry_is_delayed(syntax, match.end(), entry_end)
                 for entry, entry_end in child_clauses(syntax, group + 1)
-                if _INTERCONNECT_RE.match(syntax, entry)
+                if (match := _INTERCONNECT_RE.match(syntax, entry))
             )
     return len(found), found.count(True), found.count(None)
 
@@ -147,23 +149,6 @@ def interconnect_delays(paths: list[str]) -> dict[str, int] | None:
             a + b for a, b in zip(counts, interconnect_delay_counts(text), strict=True)
         ]
     return dict(zip(("total", "non_zero", "unclassified"), counts, strict=True))
-
-
-def freeze_annotation_files(
-    paths: list[str], request_path: str, output_dir: str
-) -> tuple[list[str], dict[str, int] | None]:
-    """The files ``$sdf_annotate`` is to read, and their
-    :func:`interconnect_delays` taken before the run. An SDF no pipeline step
-    rewrote is the request's own, which an upstream run or the bench may
-    replace during a long simulation, so it is annotated from a copy in
-    ``output_dir``. Counts are ``None`` when that copy cannot be made."""
-    if paths == [request_path]:
-        frozen = os.path.join(output_dir, "klt_sdf_snapshot.sdf")
-        try:
-            paths = [shutil.copyfile(request_path, frozen)]
-        except OSError:
-            return paths, None
-    return paths, interconnect_delays(paths)
 
 
 def mask_comments(text: str) -> str:

@@ -12,6 +12,7 @@ which needs no cocotb.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -93,6 +94,14 @@ def _stage(tmp_path: Path, model: str | None = None) -> None:
     )
 
 
+def _net_only_sdf(path: Path) -> str:
+    """Keep the top cell and its interconnect, omitting both buffer cells."""
+    text = path.read_text(encoding="utf-8")
+    start = text.index('  (CELL (CELLTYPE "gf_buf")')
+    end = text.index('  (CELL (CELLTYPE "two_buf")')
+    return text[:start] + text[end:]
+
+
 def _write_request(
     tmp_path: Path, entries: str | None, name: str = "request.json", **options
 ) -> str:
@@ -130,11 +139,36 @@ def _transcript(report) -> str:
         ("interconnect", ["-gno-specify"], False),
         ("interconnect", ["-g", "no-specify"], False),
         ("interconnect", ["-gno-specify", "-gspecify"], True),
+        ("interconnect", ["-Ipdk-g", "-gno-specify"], False),
+        ("interconnect", ["-I", "-gno-specify"], True),
+        ("interconnect", ["-I", "-g", "no-specify"], True),
+        ("interconnect", ["-gno-specify", "-I", "-gspecify"], False),
     ],
 )
 def test_the_last_specify_flag_decides_the_disclosure(entries, build_args, expected):
     args = [*SDF_BUILD_ARGS, *build_args]
     assert model_path_delays_in_force({"entries": entries}, args) is expected
+
+
+@needs_icarus
+@pytest.mark.parametrize(
+    ("args", "enabled"),
+    [
+        (["-Ipdk-g", "-gno-specify"], False),
+        (["-I", "-gno-specify"], True),
+    ],
+)
+def test_integration_include_operands_preserve_specify_selection(
+    tmp_path, args, enabled
+):
+    _stage(tmp_path)
+    report = fv.run_functional_verification(
+        _write_request(tmp_path, "interconnect", build_args=args)
+    )
+    assert report["environment"]["sdf"]["model_path_delays_in_force"] is enabled
+    assert report["status"] == ("fail" if enabled else "pass"), _transcript(report)
+    if enabled:
+        assert "y moved at 7.000, the input at 5.000" in _transcript(report)
 
 
 @needs_icarus
@@ -210,6 +244,60 @@ def test_integration_timing_outside_the_annotation_scope_is_kept(tmp_path, entri
 
 
 @needs_icarus
+def test_integration_replacement_after_filtering_cannot_insert_cell_delays(
+    tmp_path, monkeypatch
+):
+    _stage(tmp_path)
+    sdf = tmp_path / "route.sdf"
+    replacement = tmp_path / "full.sdf"
+    sdf.rename(replacement)
+    net_only = _net_only_sdf(replacement)
+    _write(sdf, net_only)
+    write_shim = pipeline._write_annotation_shim
+
+    def replace_before_shim(*args, **kwargs):
+        replacement.replace(sdf)
+        return write_shim(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline, "_write_annotation_shim", replace_before_shim)
+    report = fv.run_functional_verification(_write_request(tmp_path, "interconnect"))
+
+    assert "IOPATH" in sdf.read_text()
+    assert (
+        tmp_path / ".klt/functional-verification/klt_sdf_snapshot.sdf"
+    ).read_text() == net_only
+    assert "y moved at 7.000, the input at 5.000" in _transcript(report)
+    receipt = report["environment"]["sdf"]
+    assert receipt["dropped"] == {}
+    assert receipt["partial"] is False
+    digest = hashlib.sha256(net_only.encode()).hexdigest()
+    assert report["provenance"]["sdf_sha256"] == digest
+    assert receipt["file"]["sha256"] == f"sha256:{digest}"
+
+
+@needs_icarus
+@pytest.mark.parametrize("endpoints", ["b0 . Z b1 . A", "b0 /* pin */ . Z b1.A"])
+def test_integration_all_mode_with_only_net_delays(tmp_path, endpoints):
+    _stage(tmp_path)
+    sdf = tmp_path / "route.sdf"
+    net_only = _net_only_sdf(sdf)
+    _write(
+        sdf, net_only.replace("b0.Z b1.A (0.000:0.000:0.000)", f"{endpoints} (4:4:4)")
+    )
+    report = fv.run_functional_verification(
+        _write_request(tmp_path, "all", build_args=["-gno-specify"])
+    )
+    assert "y moved at 9.000, the input at 5.000" in _transcript(report)
+    receipt = report["environment"]["sdf"]
+    assert receipt["model_path_delays_in_force"] is None
+    assert receipt["interconnect_delays"] == {
+        "total": 1,
+        "non_zero": 1,
+        "unclassified": 0,
+    }
+
+
+@needs_icarus
 def test_integration_the_count_is_of_the_bytes_that_were_annotated(tmp_path):
     """A 4 ns net written with separated signs. The bench empties the
     request's SDF once the output has moved; the receipt still describes what
@@ -235,11 +323,27 @@ def test_integration_the_count_is_of_the_bytes_that_were_annotated(tmp_path):
 
     assert report["status"] == "pass", _transcript(report)
     assert sdf.read_text(encoding="utf-8") == ""
+    digest = hashlib.sha256(original.encode()).hexdigest()
+    assert report["provenance"]["sdf_sha256"] == digest
+    assert report["environment"]["sdf"]["file"]["sha256"] == f"sha256:{digest}"
     assert report["environment"]["sdf"]["interconnect_delays"] == {
         "total": 1,
         "non_zero": 1,
         "unclassified": 0,
     }
+
+
+def test_missing_input_at_capture_refuses_annotation(tmp_path, monkeypatch):
+    _stage(tmp_path)
+    capture = pipeline._capture_sdf
+
+    def remove_before_capture(sdf, output_dir):
+        Path(sdf["file"]).unlink()
+        return capture(sdf, output_dir)
+
+    monkeypatch.setattr(pipeline, "_capture_sdf", remove_before_capture)
+    with pytest.raises(fv.FunctionalVerificationError, match="Cannot capture SDF"):
+        fv.run_functional_verification(_write_request(tmp_path, "interconnect"))
 
 
 @needs_icarus

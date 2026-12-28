@@ -265,6 +265,7 @@ def test_nothing_is_read_or_written_when_no_cell_needs_a_wrapper(tmp_path, sdf):
         (["-g", "no-specify"], False),
         (["-gspecify", "-gno-specify"], False),
         (["-gno-specify", "-gspecify"], True),
+        (["-I", "-gno-specify"], True),
     ],
 )
 def test_no_wrapper_is_written_when_specify_paths_are_compiled_out(
@@ -379,6 +380,7 @@ def test_the_report_lists_the_wrappers_only_when_there_are_any(tmp_path):
 def test_the_annotation_report_carries_the_wrappers_and_their_unit(tmp_path):
     sdf = {
         "file": "x",
+        "file_sha256": "0" * 64,
         "corner": "typ",
         "entries": "all",
         "timescale": "1ns",
@@ -411,6 +413,7 @@ def test_annotation_report_locates_generated_files_under_an_ignored_anchor(tmp_p
     out.mkdir(parents=True)
     sdf = {
         "file": _write(anchor / "route.sdf", _sdf(_four())),
+        "file_sha256": hashlib.sha256((anchor / "route.sdf").read_bytes()).hexdigest(),
         "corner": "typ",
         "entries": "all",
         "interconnect_delays": {"total": 1, "non_zero": 1, "unclassified": 0},

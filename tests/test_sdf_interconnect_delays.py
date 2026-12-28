@@ -26,7 +26,6 @@ from klayout_tools.functional_verification_sdf import (
 from klayout_tools.place_and_route import run_place_and_route
 from klayout_tools.sdf_syntax import (
     delay_is_zero,
-    freeze_annotation_files,
     interconnect_delay_counts,
     interconnect_delays,
     mask_comments,
@@ -73,6 +72,23 @@ def test_real_opensta_output_with_an_all_zero_population():
     """The committed ASAP7 ``write_sdf`` fixture: 23 net entries, every
     triplet zero -- the shape the issue reports, ``0 of 23``."""
     assert interconnect_delay_counts(_FIXTURE.read_text(encoding="utf-8")) == (23, 0, 0)
+
+
+@pytest.mark.parametrize(
+    ("endpoints", "unclassified"),
+    [
+        ("b0 . Z b1 . A", 0),
+        ("u / b0 / Z b1 / A[1]", 0),
+        ("b0 /* pin */ . Z b1.A", 0),
+        (r"u\.0.Z b1.A", 0),
+        ("b0.Z", 1),
+        ("b0.Z b1.A extra", 1),
+        ("b0 . . Z b1.A", 1),
+    ],
+)
+def test_interconnect_endpoints_follow_hierarchy_syntax(endpoints, unclassified):
+    sdf = f"(DELAYFILE (DELAY (ABSOLUTE (INTERCONNECT {endpoints} (4:4:4)))))"
+    assert interconnect_delay_counts(sdf) == (1, 1 - unclassified, unclassified)
 
 
 def test_root_level_delay_and_empty_text():
@@ -185,23 +201,6 @@ def test_interconnect_delays_sums_every_file_or_none(tmp_path):
     assert interconnect_delays([str(sdf), str(tmp_path / "nope.sdf")]) is None
 
 
-def test_the_requests_own_sdf_is_frozen_before_it_is_counted(tmp_path):
-    sdf = tmp_path / "x.sdf"
-    sdf.write_text(_SDF, encoding="utf-8")
-
-    paths, counts = freeze_annotation_files([str(sdf)], str(sdf), str(tmp_path))
-    sdf.unlink()
-
-    assert paths == [str(tmp_path / "klt_sdf_snapshot.sdf")]
-    assert Path(paths[0]).read_text(encoding="utf-8") == _SDF
-    assert counts == {"total": 8, "non_zero": 3, "unclassified": 0}
-    # Nothing to copy: no count rather than a count of some other bytes.
-    assert freeze_annotation_files([str(sdf)], str(sdf), str(tmp_path)) == (
-        [str(sdf)],
-        None,
-    )
-
-
 # -- `klt place-and-route`: spef_sta.sdf_interconnect_delays ------------------
 
 
@@ -228,7 +227,7 @@ def test_par_sdf_interconnect_delays_follow_a_rewrite(tmp_path, monkeypatch):
     )
     rewritten = _OPENSTA_SDF.replace(
         "(INTERCONNECT clk f1.CLK (0.000:0.000:0.000))",
-        "(INTERCONNECT clk f1.CLK (4.000:4.000:4.000))",
+        "(INTERCONNECT clk f1 /* pin */ . CLK (4.000:4.000:4.000))",
     )
     inner = place_and_route_sta.run_openroad
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from typing import Any
 
 #: Only Icarus has an SDF back-annotation path through this flow: Verilator
@@ -30,22 +31,43 @@ SDF_WRAPPER_MODULE = "klt_sdf_dut_wrapper"
 SDF_WRAPPER_DUT_INSTANCE = "klt_sdf_dut"
 
 #: ``iverilog`` flags an SDF-annotated build requires, all three verified
-#: live (spike §3.1/§3.2/§2.1): without ``-gspecify`` Icarus omits every
-#: specify block *and* the ``$sdf_annotate`` call itself, then runs at zero
-#: delay and exits ``0``; without ``-ginterconnect`` every ``INTERCONNECT``
+#: live (spike §3.1/§3.2/§2.1): ``-gspecify`` enables paths for ``IOPATH``
+#: annotation. ``-ginterconnect`` keeps ``$sdf_annotate`` active even when the
+#: caller disables specify paths. Without it every ``INTERCONNECT``
 #: entry -- which is exactly what a post-route SDF carries -- fails at run
 #: time; and ``-s <module>`` is what makes the generated shim a second
 #: elaboration root rather than dead code.
 SDF_BUILD_ARGS = ("-gspecify", "-ginterconnect", "-s", SDF_ANNOTATE_MODULE)
 
 
+# Icarus 13.0 getopt: "B:c:D:d:Ef:g:hl:I:iL:M:m:N:o:P:p:RSs:T:t:uvVW:y:Y:".
+_OPERAND_OPTIONS = frozenset("BcDdfgIlLMmNoPpsTtWyY")
+
+
+def _icarus_options(args: list[str]) -> Iterator[tuple[str, str, str]]:
+    """Yield the original entry, option letter and operand for each option
+    that takes an argument. Flags can be clustered, but an operand consumes
+    the rest of its entry or the next entry even if it starts with a dash."""
+    entries = iter(args)
+    for entry in entries:
+        if entry == "--":
+            break
+        if not entry.startswith("-"):
+            continue  # GNU getopt keeps scanning past source files.
+        for end, letter in enumerate(entry[1:], 2):
+            if letter in _OPERAND_OPTIONS:
+                yield entry, letter, entry[end:] or next(entries, "")
+                break
+
+
 def _specify_paths_disabled(build_args: list[str]) -> bool:
     """Whether ``build_args`` leave ``iverilog`` compiling ``specify`` path
     delays out: the last ``-g[no-]specify`` wins."""
-    # `-g specify` is accepted as two arguments too.
-    joined = "\0".join(build_args).replace("-g\0", "-g").split("\0")
-    flags = [arg for arg in joined if arg in ("-gspecify", "-gno-specify")]
-    return flags[-1:] == ["-gno-specify"]
+    disabled = False
+    for _, letter, operand in _icarus_options(build_args):
+        if letter == "g" and operand in ("specify", "no-specify"):
+            disabled = operand == "no-specify"
+    return disabled
 
 
 def model_path_delays_in_force(
