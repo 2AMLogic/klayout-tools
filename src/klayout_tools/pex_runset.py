@@ -45,6 +45,7 @@ from typing import Any
 
 from .extract import run_extract
 from .extract_netselect import SelectorWarning
+from .extract_resistance_graph_caps import ResistanceGraphCaps
 from .extract_runset_flags import (
     RUNSET_ENGINE,
     parse_deck_vars,
@@ -73,17 +74,11 @@ class PexRunset:
 
 @dataclass(frozen=True)
 class PexExtractOptions:
-    """The 27 ``klt pex`` extraction options every internal helper threads
-    toward ``run_extract`` (issue #7818).
+    """Extraction options shared by PEX dry runs and measured runs (issue #7818).
 
-    Before this bundle each of the internal signatures between
-    :func:`klayout_tools.pex.run_pex` /
-    :func:`klayout_tools.pex_dry_run.run_pex_dry_run` and ``run_extract``
-    re-declared all of them verbatim, so one new ``klt pex`` extraction flag
-    meant five identical signature edits. The public entry points keep their
-    flat keyword signatures and construct this bundle once; every field
-    default is the ``None``/``False`` a caller passed before the flag
-    existed, so the ``run_extract`` calls these feed are unchanged."""
+    The public entry points collect their keyword arguments here so each leg
+    can forward the applicable options to ``run_extract``.
+    """
 
     top: str | None = None
     pdk_variant: str | None = None
@@ -105,7 +100,7 @@ class PexExtractOptions:
     resistance_graph: bool = False
     resistance_graph_r_cut_ohm: float | None = None
     resistance_network: bool = False
-    resistance_graph_caps: Mapping[str, int] | None = None
+    resistance_graph_caps: ResistanceGraphCaps | None = None
     parasitic_variants: Sequence[str] | None = None
     substrate_tie_ohms: float | None = None
     mom_rlc_net: str | None = None
@@ -117,7 +112,7 @@ class PexExtractOptions:
 
     def run_extract_kwargs(self) -> dict[str, Any]:
         """The keyword arguments of the parasitics-path ``run_extract`` call
-        ``klt pex`` always makes: the 27 fields plus the two derived emission
+        ``klt pex`` always makes: the options plus the two derived emission
         switches, exactly as the pre-bundle call passed them -- ``None``/
         ``False`` whenever the flags were never given (issues #1558, #2854,
         #2686, #4037, #9556), ``emit_selected_resistance`` tracking

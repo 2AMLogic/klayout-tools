@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import json
 import re
+from functools import partial
 
 import klayout.db as kdb
 import pytest
 
 from helpers.gf180mcu_ldmos import make_ldmos_layout
 from helpers.parasitics_file_fixtures import curated_document, write_file
+from klayout_tools import extract_declared_ports
 from klayout_tools.cli import main
 from klayout_tools.extract import ExtractError, run_extract
 from klayout_tools.parasitics_file import resolve_parasitics_file
 from test_extract import _draw_gf180mcu_nmos
+from test_extract_resistance_graph_budget import _assert_skipped
+from test_extract_resistance_graph_budget import clock as clock
 from test_parasitics_file_sub_metals import DIFF_CONTACT, RC, _document
 
 
@@ -100,8 +104,8 @@ def test_abstraction_keeps_sub_metal_routing(tmp_path, bridge_in_leaf):
     assert "XLEAF_0 PAD LEAF" in spice.read_text().splitlines()
 
 
-@pytest.mark.parametrize("cut_override", [None, 0.0, 2.0])
-def test_declared_port_resistance_traverses_sub_metal_bridge(tmp_path, cut_override):
+@pytest.fixture
+def extract_declared_bridge(tmp_path):
     layout = kdb.Layout()
     layout.dbu = 0.001
     top = layout.create_cell("TOP")
@@ -125,15 +129,22 @@ def test_declared_port_resistance_traverses_sub_metal_bridge(tmp_path, cut_overr
         {"name": "left", "net": "BUS", "layer": "metal0", "box": (0, 0, 1, 1)},
         {"name": "right", "net": "BUS", "layer": "metal0", "box": (10, 0, 11, 1)},
     )
-    report = run_extract(
+    return partial(
+        run_extract,
         str(gds),
         None,
         parasitics_file=str(coeff),
         parasitics=True,
         resistance_graph=True,
-        resistance_graph_r_cut_ohm=cut_override,
         resistance_ports=ports,
     )
+
+
+@pytest.mark.parametrize("cut_override", [None, 0.0, 2.0])
+def test_declared_port_resistance_traverses_sub_metal_bridge(
+    extract_declared_bridge, cut_override
+):
+    report = extract_declared_bridge(resistance_graph_r_cut_ohm=cut_override)
     (bus,) = report["parasitics"]["nets"]
     assert bus["net"] == "BUS"
     graph = bus["resistance_graph"]
@@ -141,6 +152,25 @@ def test_declared_port_resistance_traverses_sub_metal_bridge(tmp_path, cut_overr
     assert graph["pair_cut_resistance_ohm"][0][1] == pytest.approx(
         2 * (cut_override or 0)
     )
+
+
+def test_declared_bridge_stops_between_sub_metal_cuts(
+    extract_declared_bridge, monkeypatch, clock
+):
+    priced = []
+
+    def slow_price(lower, upper):
+        priced.append((lower, upper))
+        clock.now += 11.0
+        return 2.0
+
+    monkeypatch.setattr(
+        extract_declared_ports, "cut_resistance_resolver", lambda *_: slow_price
+    )
+    report = extract_declared_bridge(resistance_graph_caps={"max_net_seconds": 10})
+    (bus,) = report["parasitics"]["nets"]
+    assert priced == [("bridge", "metal0")]
+    _assert_skipped(bus, 10)
 
 
 @pytest.mark.parametrize("where", ["layer", "cuts[0].layer"])

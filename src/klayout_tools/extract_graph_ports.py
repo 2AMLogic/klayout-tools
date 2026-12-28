@@ -16,6 +16,8 @@ from __future__ import annotations
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
+from . import extract_graph_budget as budget
+from ._time_budget import checked
 from .extract_cut_resistance import CutResistanceResolver, cut_resistance_resolver
 from .extract_graph_admission import build_admitted_graph
 from .extract_graph_mesh import boundary_sides
@@ -66,6 +68,7 @@ if TYPE_CHECKING:
     from .extract_network_mapping import PortOwner
     from .extract_pin_split import PinLabelScope
     from .extract_resistance_graph import LandingInput, PortInput, RoleInput
+    from .extract_resistance_graph_caps import ResistanceGraphCaps
     from .extract_sub_metals import SubMetalLanding
 
 
@@ -114,7 +117,7 @@ def _graph_landings_and_ports(
     terminals: dict[str, PortInput] = {}
     metal_only_contacts = kdb.Region()
     for cut_region, lower_names, upper_name, ideal_if_unpriced in joins:
-        for polygon in cut_region.merged().each():
+        for polygon in checked(cut_region.merged().each()):
             probe = kdb.Region(polygon)
             lower = next(
                 (
@@ -185,7 +188,7 @@ class ResistanceGraphCollector:
         *,
         extraction_deck: ExtractionDeck,
         resistor_bodies: Mapping[str, kdb.Region] | None = None,
-        caps: Mapping[str, int] | None = None,
+        caps: ResistanceGraphCaps | None = None,
         pin_labels: PinLabelScope | None = None,
     ) -> None:
         self._l2n = l2n
@@ -239,9 +242,15 @@ class ResistanceGraphCollector:
         if self._enabled:
             self._roles[net].append((name, sheet_res, region, drawn))
 
+    @budget.bounded_net_graph
     def attach(self, entry: dict[str, Any], net: Any, dbu: float) -> None:
         """Add the additive ``resistance_graph`` key to a finished ground entry."""
         if self._enabled:
+            # Even preparing device ports can exhaust the budget. Capture the
+            # admitted labels first so a legacy fallback can explain the join.
+            labels = (self._l2n, net, self._label_layers)
+            scope = self._pin_labels
+            plan = scope.record_labels(entry, *labels) if scope is not None else None
             contacts, vias, sub_metals = self._landings[net]
             # Only cuts that actually join diffusion can locate a MOS terminal.
             sd_contacts = (
@@ -280,14 +289,13 @@ class ResistanceGraphCollector:
                     self._l2n, net, dbu, self._resistor_bodies, self._end_classes
                 ),
             )
-            labels = (self._l2n, net, self._label_layers)
             graph, port_owners = build(pin_site=promoted_pin_site(*labels))
             entry["resistance_graph"] = graph
             entry["_network_external_pins"] = external_pins
             if port_owners:
                 entry["_device_port_owners"] = port_owners
-            if self._pin_labels is not None:
-                self._pin_labels.attach(entry, *labels, dbu, build)
+            if scope is not None and plan is not None:
+                scope.solve(*plan, net, dbu, build)
 
 
 def copy_resistance_graph(entry: dict[str, Any], report_net: dict[str, Any]) -> None:
@@ -296,6 +304,7 @@ def copy_resistance_graph(entry: dict[str, Any], report_net: dict[str, Any]) -> 
         report_net["resistance_graph"] = entry["resistance_graph"]
 
 
+@budget.bounded_graph_report
 def resistance_graph_report(
     roles: list[GraphRole],
     contacts: kdb.Region | None,
@@ -308,14 +317,13 @@ def resistance_graph_report(
     *,
     gates: Sequence[kdb.Region] = (),
     mos_ports: Sequence[PortInput] = (),
-    caps: Mapping[str, int] | None = None,
+    caps: ResistanceGraphCaps | None = None,
 ) -> dict[str, Any]:
     """Build a per-net resistance graph and render its terminal-pair matrix.
 
-    The legacy scalar stays in the report for comparison and fallback.
-    An explicit per-cut resistance overrides the deck's nominal value for
-    each landing. A landing without either value is unsupported. Explicit
-    caps override the corresponding builder defaults (issue #6964)."""
+    The legacy scalar stays for comparison and fallback. An explicit per-cut
+    resistance overrides the deck's nominal value; a landing with neither is
+    unsupported. Explicit caps override the builder defaults (issue #6964)."""
     return _resistance_graph_and_owners(
         roles,
         contacts,
@@ -374,7 +382,7 @@ def _resistance_graph_and_owners(
     device_count: int = 1,
     external_pins: int = 0,
     contact_owners: Callable[[kdb.Region], list[PortOwner]] | None = None,
-    caps: Mapping[str, int] | None = None,
+    caps: ResistanceGraphCaps | None = None,
     add_pins: Callable[[list[PortInput], list[RoleInput]], None] | None = None,
     unattached_plates: int = 0,
     probe_bound: Literal["upper", "lower"] | None = None,
@@ -414,8 +422,10 @@ def _resistance_graph_and_owners(
     )
     if probe_bound is not None:
         from .extract_probe_bounds import probe_mesh
+        from .extract_resistance_graph_caps import size_caps
 
-        graph = probe_mesh(graph, role_inputs, caps, probe_bound)
+        graph = probe_mesh(graph, role_inputs, size_caps(caps), probe_bound)
+        budget.note_graph_size(len(graph.terminals), len(graph.nodes))
     matrix = terminal_resistance_matrix(graph, dbu=dbu)
     grouped_mismatch = False
     if grouping is not None and grouping.owners is not None:

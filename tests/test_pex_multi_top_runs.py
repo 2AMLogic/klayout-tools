@@ -39,10 +39,12 @@ from test_pex_multi_top import (
 
 #: Each `(run_pex kwarg, flag spelling, takes_testbenches)` refused with two
 #: or more `--top` values (issue #5494). Every one is single-top by
-#: construction -- it takes one cell name, names one net of one extraction, or
-#: records one request a list-valued top would not round-trip -- so the first
-#: version refuses it by name rather than inventing a per-top syntax for each.
-#: Support for any individual flag is additive later; see `docs/cli/pex.md`.
+#: construction -- it takes one cell name, or names one net of one extraction
+#: -- so the first version refuses it by name rather than inventing a per-top
+#: syntax for each. Support for any individual flag is additive later (the
+#: batch-recovery flags `--resume` / `--submit-only` / `--attach` were let
+#: through by issue #11583, which found their stated reason stale); see
+#: `docs/cli/pex.md`.
 #:
 #: `takes_testbenches` is `False` for the two modes that *replace* the
 #: testbench set (`--measure-command`, `--extract-only`): passing one anyway
@@ -63,9 +65,6 @@ _MULTI_TOP_REFUSED_FLAGS = (
         False,
     ),
     ({"extract_only": True}, "--extract-only", False),
-    ({"submit_only": True, "backend": "batch"}, "--submit-only", True),
-    ({"attach": "pex-submit.json", "backend": "batch"}, "--attach", True),
-    ({"resume": True}, "--resume", True),
 )
 
 

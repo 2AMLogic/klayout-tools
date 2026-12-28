@@ -109,7 +109,9 @@ def read_job_contract(argv, specs):
         return fake_completed(content)
     assert uri.endswith("/job.json") and destination == "-"
     spec = specs.get(uri.split("/")[-2])
-    return fake_completed(json.dumps(spec.to_job_json() if spec else {"cmd": "true"}))
+    # A submitted job always states its bound; the smallest fits any assessment.
+    stored = spec.to_job_json() if spec else {"cmd": "true", "timeout_seconds": 1}
+    return fake_completed(json.dumps(stored))
 
 
 class FakePopen:
