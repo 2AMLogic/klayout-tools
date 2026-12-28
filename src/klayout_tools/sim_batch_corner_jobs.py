@@ -31,11 +31,17 @@ _ShardResult = tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]
 JOB_ID_FIELD = "job_id"
 
 
-def attribute_to_job(result: _ShardResult, job_id: str) -> _ShardResult:
+def attribute_to_job(
+    result: _ShardResult, job_id: str, *, require_status: bool = False
+) -> _ShardResult:
     """``result`` with ``job_id`` on each of its corner reports, as copies
     (the worker's own reports are left as collected). The engine version and
-    environment pass through untouched."""
+    environment pass through untouched. A bare attach whose shard map lacks
+    launch evidence needs an observed remote status before naming the job.
+    """
     corners, engine_version, environment = result
+    if require_status and not (environment and environment.get("state")):
+        return result
     return (
         [{**corner, JOB_ID_FIELD: job_id} for corner in corners],
         engine_version,

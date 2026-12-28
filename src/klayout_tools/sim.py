@@ -216,7 +216,7 @@ from .sim_batch import (
     attach_engine_build_comparison,
     attach_staged_model_comparison,
 )
-from .sim_batch_async import refuse_hosts_over_units, shard_scoped_points
+from .sim_batch_async import refuse_hosts_over_units, shard_attach_scope
 from .sim_batch_async import submit_only as _submit_batch_only
 from .sim_batch_features import (
     apply_worker_engine_build,
@@ -2607,7 +2607,6 @@ def _run_sim_corners(
     budget_s = resolved.budget_s
     capture_only = resolved.capture_only
     convergence_retry = resolved.convergence_retry
-    corner_points = shard_scoped_points(resolved, attach_job_id)
     corner_section_libs = resolved.corner_section_libs
     deadline = resolved.deadline
     dispatch_netlist_path = resolved.dispatch_netlist_path
@@ -2666,9 +2665,8 @@ def _run_sim_corners(
     # ngspice, #10329; no `.lib` only a batch worker reads, #10632), which are
     # never re-dispatched. The backend persists each newly-completed corner to
     # `checkpoint`, so an interrupted run loses only the corners completed here.
-    # Issue #2770: own every persistent artifact root before the first write
-    # to it. Temporary-only runs (no keep_artifacts/resume/plots, local
-    # backends) never touch `artifacts_dir`, so they take no lock.
+    # Own persistent artifact roots before reading the shard map or writing
+    # results (#2770). Temporary local runs never touch `artifacts_dir`.
     sim_outdir.own_persistent_roots(
         _ownership,
         artifacts_dir,
@@ -2677,6 +2675,7 @@ def _run_sim_corners(
         dry_run=dry_run,
         hint=lock_hint,
     )
+    corner_points, require_attach_status = shard_attach_scope(resolved, attach_job_id)
     checkpoint_path = _checkpoint_path(artifacts_dir)
     fingerprint_inputs: dict[str, Any] = {
         "pdk_requirement": sim_batch_pdk.checkpoint_requirement(request),
@@ -3035,6 +3034,7 @@ def _run_sim_corners(
                     "shard_fingerprint": shard_fingerprint,
                     "batch_netlist": netlist_digests,
                     "capacity_wait_flag": capacity_wait_s,
+                    "require_attach_status": require_attach_status,
                     "explicit_points": dispatch_points if resume_subset else None,
                 }
                 if backend == "batch"

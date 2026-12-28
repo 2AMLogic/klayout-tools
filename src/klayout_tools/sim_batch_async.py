@@ -58,8 +58,8 @@ from .sim_batch_plan import plan_batch_job, prelaunch_diagnostics_field
 from .sim_batch_shards import (  # noqa: F401
     ShardFingerprint,
     request_sha256,
+    shard_attach_scope,
     shard_map_request_fields,
-    shard_scoped_points,
 )
 from .sim_batch_stale import stale_fields
 from .sim_batch_transport import CREDENTIAL_RETRY_DELAYS, run_aws

@@ -2648,7 +2648,11 @@ digest ([#10900](https://github.com/2AMLogic/klayout-tools/issues/10900)).
 
 *Attaching one shard.* `--attach <shard job_id>` with the same request and
 `-o` dir collects only that shard (found via the `batch-shards.json` there)
-and reports just its corners. It leaves that map in place and writes no
+and reports just its corners, even when `--resume` regrouped the grid. If
+the map names the job but its units cannot be verified against the request,
+the attach reports a shard mapping error. A poll timeout includes each
+corner's `job_id` when the map records a launch or the poll reads a remote
+status. The attach leaves the map in place and writes no
 completion record, so the other shards stay collectible
 ([#10913](https://github.com/2AMLogic/klayout-tools/issues/10913)); use the
 shard-map attach for the merged report.

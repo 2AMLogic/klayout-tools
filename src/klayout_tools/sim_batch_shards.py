@@ -226,32 +226,14 @@ def shard_map_mismatch(document: dict[str, Any], request: dict[str, Any]) -> str
     return f"request_sha256: map {str(recorded)[:12]}, request {current[:12]}; {detail}"
 
 
-def shard_points_for_job(
-    artifacts_dir: str, job_id: str, corner_points: list[Any]
-) -> list[Any] | None:
-    """The slice of ``corner_points`` one shard job of a sharded submit ran,
-    read from the shard map in ``artifacts_dir`` (issue #4878); ``None`` when
-    no map there lists ``job_id`` (a plain single-job attach)."""
-    try:
-        path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
-        with open(path, encoding="utf-8") as handle:
-            document = json.load(handle)
-        hosts = int(document["hosts"])
-        entry = next(e for e in document["shards"] if e.get("job_id") == job_id)
-        wanted = entry["units_sha256"]
-    except (OSError, ValueError, KeyError, TypeError, StopIteration):
-        return None
-    for points in sim_batch._shard_corner_points(corner_points, hosts):
-        if points and sim_batch._units_digest(points) == wanted:
-            return points
-    return None
+def shard_attach_scope(
+    resolved: Any, attach_job_id: str | None
+) -> tuple[list[Any], bool]:
+    """Points for a bare attach and whether attribution needs a remote status.
 
-
-def shard_scoped_points(resolved: Any, attach_job_id: str | None) -> list[Any]:
-    """``resolved.corner_points`` narrowed to one shard's slice when
-    ``--attach`` names a shard job of a sharded submit: a bare shard job
-    returns only its own corners, so the echo is compared against that slice
-    (issue #4878). Otherwise unchanged."""
+    A resumed map may list uneven shards. Use the matched job's validated
+    units, reconstructing from the old partition only for a legacy entry.
+    """
     points = resolved.corner_points
     if (
         resolved.backend != "batch"
@@ -259,9 +241,36 @@ def shard_scoped_points(resolved: Any, attach_job_id: str | None) -> list[Any]:
         or attach_job_id.endswith(".json")
         or resolved.artifacts_dir is None
     ):
-        return points
-    shard = shard_points_for_job(resolved.artifacts_dir, attach_job_id, points)
-    return points if shard is None else shard
+        return points, False
+    path = os.path.join(resolved.artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            document = json.load(handle)
+        entry = next(
+            row
+            for row in document["shards"]
+            if isinstance(row, dict) and row.get("job_id") == attach_job_id
+        )
+    except (OSError, ValueError, KeyError, TypeError, StopIteration):
+        return points, False
+    if "units" not in entry:
+        try:
+            hosts = min(int(document["hosts"]), len(points))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            hosts = 0
+        if hosts > 0:
+            sim_batch_shard_map.recover_legacy_units([entry], points, hosts)
+    by_id = {point.corner_id: point for point in points}
+    scoped = sim_batch_shard_map._entry_points(entry, by_id, set())
+    if scoped is None:
+        raise SimError(
+            f"--attach {attach_job_id}: cannot recover the shard's units from {path}",
+            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+        )
+    launched = entry.get("state") in ("launched", "collected") or (
+        entry.get("allocation_confirmed") is True
+    )
+    return scoped, not launched
 
 
 def check_shard_map_filename(manifest_path: str) -> None:

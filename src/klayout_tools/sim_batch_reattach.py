@@ -436,6 +436,7 @@ def attach_recorded_job(
     *,
     config: _ConfigT,
     job_id: str,
+    require_attach_status: bool,
     corner_points: list[Any],
     netlist_path: str,
     batch_netlist: BatchNetlist,
@@ -447,7 +448,7 @@ def attach_recorded_job(
     measurements_spec: list[dict[str, Any]],
     request_dir: str | None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
-    """``--attach <job_id>`` on an unsharded request (issue #2978): verify the
+    """``--attach <job_id>`` on a job or shard (issue #2978): verify the
     request against the local submit receipt -- its request digest, top-deck
     digest and, since issue #8400, include-closure key, each before any poll,
     collection or launch -- then collect the job without submitting it.
@@ -479,6 +480,7 @@ def attach_recorded_job(
             measurements_spec=measurements_spec,
             request_dir=request_dir,
             attach=True,
+            require_attach_status=require_attach_status,
             batch_netlist=batch_netlist,
         )
     except BatchError as exc:

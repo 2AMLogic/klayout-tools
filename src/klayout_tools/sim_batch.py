@@ -2420,6 +2420,7 @@ def _run_batch_job(
     sleep: Any = time.sleep,
     request_dir: str | None = None,
     attach: bool = False,
+    require_attach_status: bool = False,
     now: Callable[[], str] = _utc_now,
     receipt_name: str | None = None,
     shard_record: tuple[_ShardManifest, int] | None = None,
@@ -2445,8 +2446,7 @@ def _run_batch_job(
     a fleet run stamps ``interrupted_at`` into its shard map). On a submit,
     ``captured_netlist`` is the closure its fleet staged once (#8947).
 
-    The environment records client-observed phase times via ``now``.
-    A phase that was not reached is ``None``, never fabricated.
+    Client-observed phase times come from ``now``, or are ``None`` if unreached.
     A job this client launched also reports its ``capacity_wait`` (#9729).
     """
     notify = on_phase if on_phase is not None else sim_batch_observer.ignore_phase
@@ -2511,7 +2511,7 @@ def _run_batch_job(
             on_state=on_state,
             capacity_wait=observed,
         )
-        return attribute_to_job(collected, job_id)
+        return attribute_to_job(collected, job_id, require_status=require_attach_status)
     spec = _prepare_batch_job_spec(
         request,
         netlist_path,
@@ -2784,6 +2784,7 @@ def _run_batch(
     probe_abort: dict[str, Any] | None = None,
     request_dir: str | None = None,
     attach_job_id: str | None = None,
+    require_attach_status: bool = False,
     collect_partial: bool = False,
     shard_fingerprint: str | Callable[[], str] | None = None,
     netlist_sha256: str | None = None,
@@ -2845,6 +2846,7 @@ def _run_batch(
         return attach_recorded_job(
             config=config,
             job_id=attach_job_id,
+            require_attach_status=require_attach_status,
             corner_points=corner_points,
             netlist_path=netlist_path,
             batch_netlist=job_netlist(

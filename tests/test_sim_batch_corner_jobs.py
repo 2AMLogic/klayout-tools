@@ -347,6 +347,57 @@ def test_an_unlaunched_shard_names_its_job_once_that_job_runs_it(tmp_path, monke
     assert _all_named(second) == owner
 
 
+def test_attach_by_id_scopes_a_failed_job_to_its_resumed_shard(tmp_path, monkeypatch):
+    fleet = _Fleet(monkeypatch)
+    fleet.fail = lambda units: _UNITS[2] in units
+    path, artifacts = _request(tmp_path, max_units_per_job=3)
+    sim.run_sim(str(path), artifacts_dir=str(artifacts), hosts=2)
+    fleet.ran.clear()
+    sim.run_sim(str(path), artifacts_dir=str(artifacts), hosts=2, resume=True)
+    job_id = fleet.owner()[_UNITS[2]]
+    assert fleet.ran[job_id] == [_UNITS[2]]
+
+    report = sim.run_sim(str(path), artifacts_dir=str(artifacts), attach_job_id=job_id)
+
+    assert _all_named(report) == {_UNITS[2]: job_id}
+    assert report["corners"][0]["diagnostics"][0]["code"] == "batch_job_failed"
+
+
+@pytest.mark.parametrize("evidence", ["none", "map", "status"])
+def test_attach_timeout_uses_the_shards_launch_evidence(
+    tmp_path, monkeypatch, evidence
+):
+    fleet = _Fleet(monkeypatch)
+    if evidence == "map":
+        fleet.stall = lambda units: _UNITS[2] in units
+    else:
+        fleet.no_capacity = lambda units: _UNITS[2] in units
+    path, artifacts = _request(tmp_path, capacity_retries=0, poll_timeout_s=0)
+    sim.run_sim(str(path), artifacts_dir=str(artifacts))
+    job_id = fleet.owner()[_UNITS[2]]
+    fleet.stalled.clear()
+    response = (
+        fake_completed(_status("running"))
+        if evidence == "status"
+        else fake_completed(returncode=1, stderr="NoSuchKey")
+    )
+    fleet.runner.queue(f"{job_id}/status.json -", response)
+    launches = len(_launches(fleet.runner))
+
+    report = sim.run_sim(str(path), artifacts_dir=str(artifacts), attach_job_id=job_id)
+
+    assert len(_launches(fleet.runner)) == launches
+    assert [corner["corner_id"] for corner in report["corners"]] == _UNITS[2:4]
+    assert {c["diagnostics"][0]["code"] for c in report["corners"]} == {
+        "batch_poll_timeout"
+    }
+    assert report["environment"]["remote"]["state"] == (
+        "running" if evidence == "status" else None
+    )
+    expected = {} if evidence == "none" else dict.fromkeys(_UNITS[2:4], job_id)
+    assert _named(report) == expected
+
+
 def test_a_single_job_names_itself_on_every_corner(tmp_path, monkeypatch):
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
