@@ -292,7 +292,7 @@ def test_no_absolute_path_survives_a_full_options_report(tmp_path, monkeypatch):
 # --------------------------------------------------------------------------- #
 
 
-def test_generated_shim_still_names_the_absolute_sdf(tmp_path, monkeypatch):
+def test_generated_shim_names_the_frozen_sdf_absolutely(tmp_path, monkeypatch):
     _fake_repo(tmp_path, monkeypatch)
     _stage(tmp_path)
     _write(tmp_path / "route.sdf", MINIMAL_SDF)
@@ -304,7 +304,8 @@ def test_generated_shim_still_names_the_absolute_sdf(tmp_path, monkeypatch):
     )
 
     shim = tmp_path / "out" / "klt_sdf_annotate.v"
-    assert f'$sdf_annotate("{tmp_path}/route.sdf"' in shim.read_text(encoding="utf-8")
+    frozen = f'$sdf_annotate("{tmp_path}/out/klt_sdf_snapshot.sdf"'
+    assert frozen in shim.read_text(encoding="utf-8")
     shim_source = runner.build_kwargs["sources"][-1]
     assert Path(shim_source).name == "klt_sdf_annotate.v"
 

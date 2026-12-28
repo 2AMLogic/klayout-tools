@@ -1422,7 +1422,9 @@ oracles), for the exact geometry and measured accuracy.
   the substrate (so it loses validity once the wafer's `sqrt(omega mu0 sigma)`
   or the layer thicknesses approach the wavelength scale), and the
   frequency dependence of the capacitance. The correction has closed-form
-  checks only; no independent-solver comparison is recorded yet. The text
+  checks and an independent edge-element FEM comparison for one square
+  loop over a 1e4 S/m wafer. The validation guide gives the per-component
+  mesh and box estimates and flags discrepancies. The text
   report does not print it; read the JSON. See [substrate eddy currents](../design/mom-validation.md#substrate-eddy-currents).
 - **Constant-panel collocation BEM fill with a near-field/far-field split.**
   Off-diagonal potential-coefficient entries integrate the source panel
