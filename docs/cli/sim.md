@@ -16682,10 +16682,13 @@ both statically — parsed or matched, never imported, executed or evaluated:
    (`switches["poly_res"] = "1k"` under `if arguments["--variant"] == "D":`;
    a variant is matched by its name or its trailing suite letter, and
    `.lower()`, `.upper()` and `.strip()` on the selector keep their meaning).
-   The runner is parsed as a Python syntax tree. A literal binding counts when
-   every condition around it is decided by the variant; a write under any
-   other condition, or of a computed value, leaves that option unread until a
-   later unconditional literal replaces it.
+   The runner is parsed as a Python syntax tree. Each path uses one spelling
+   throughout, and a path that raises or exits before returning contributes
+   no mapping. A literal binding counts when every condition around it is
+   decided by the variant. A write under another condition or of a computed
+   value leaves the option unread until a later unconditional literal
+   replaces it. Every possible return of the mapping builder must supply
+   the same value for a binding to be known.
 
    A mapping is read only when the runner is shown to pass it to KLayout. The
    one shape followed is a single `f"-rd {k}={v}" for k, v in NAME.items()`
@@ -16697,10 +16700,12 @@ both statically — parsed or matched, never imported, executed or evaluated:
    after the path has read it (a key written after the flags string was built,
    or a `dict(NAME, key=...)` override) leaves every option the runner names
    unknown. On the way into the
-   command the text may pass through names assigned once, f-strings without a
-   format spec, `+`, list and tuple literals, `str`, `list`, `tuple`,
-   `shlex.split`, a literal's `join`, a bare `split`/`strip`, both arms of a
-   conditional expression, and a function all of whose returns carry it.
+   command the flags may pass through names assigned once, plain f-string
+   interpolation, `+`, list and tuple literals, `str`, `list`, `tuple`,
+   `shlex.split`, `" ".join`, a bare `split`/`strip`, both arms of a
+   conditional expression, and a function all of whose returns carry them.
+   The launcher must receive them in its command argument, as text for
+   `shell=True` or split arguments for a direct subprocess launch.
    Anything else (a mapping that is only logged, hand-written flags, a second
    launch, a builder called as a method, flags added only under a condition or
    sliced, popped or otherwise droppable) leaves every option the runner names
@@ -16710,11 +16715,12 @@ both statically — parsed or matched, never imported, executed or evaluated:
    (`.update()`, `|=`) for the keys it writes, or for every key when it does
    not write them all out.
 
-   The deck's own default (`POLY_RES = $poly_res || '1k'`) is the selection,
-   reported through the deck file instead, only when the variant ships no
-   runner, or a runner whose flags are traced never names the option outside a
-   comment (a runner link whose target is missing is a shipped, unreadable
-   runner, not an absent one). Otherwise an
+   The deck's default can supply the selection when each case reads a
+   constant that supplies that fallback. `POLY_RES = $poly_res || '1k'`
+   gives `case POLY_RES` a fallback, while `case $poly_res` still needs the
+   global to be set. The default is used when the variant ships no runner
+   or its traced runner never names the option outside a comment. A dangling
+   runner link counts as a shipped, unreadable runner. Otherwise an
    option with no literal binding read is `unknown`
    (`runner_binding_unreadable`): the runner overrides the deck's defaults, so
    a default is no evidence. The option's `runner_cause` then says what was

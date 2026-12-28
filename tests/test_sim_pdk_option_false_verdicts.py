@@ -207,10 +207,14 @@ def test_a_conditional_or_computed_write_leaves_the_option_unknown(tmp_path, ext
 @pytest.mark.parametrize(
     "condition, expected",
     [
-        ('arguments["--variant"] == "D"', "2k"),
+        ('arguments["--variant"] == "D"', None),
         ('arguments["--variant"] == "A"', "1k"),
-        ('not arguments["--variant"] == "D"', "1k"),
-        ('arguments["--variant"] == "A" or arguments["--variant"] == "D"', "2k"),
+        ('not arguments["--variant"] == "D"', None),
+        ('arguments["--variant"] == "A" or arguments["--variant"] == "D"', None),
+        (
+            'arguments["--variant"] == "gf180mcuD" or arguments["--variant"] == "D"',
+            "2k",
+        ),
         ('arguments["--variant"] == "A" and arguments["--x"]', "1k"),
         ('arguments["--variant"] == "D" and arguments["--x"]', None),
     ],

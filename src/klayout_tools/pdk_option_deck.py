@@ -109,7 +109,9 @@ class Family:
     """One deck option: the device classes its ``case`` branches build."""
 
     constant: str | None = None
-    #: ``{literal default: the files of the closure that declare it}``.
+    #: The exact Ruby expressions each device-declaring case reads.
+    subjects: set[str] = field(default_factory=set)
+    #: Literal defaults for those subjects, with the files declaring them.
     defaults: dict[str, list[str]] = field(default_factory=dict)
     #: ``when`` value -> {model -> {rule deck: its declarations there}}.
     values: dict[str, dict[str, Counter[str]]] = field(default_factory=dict)
@@ -162,8 +164,15 @@ def deck_families(decks: list[tuple[str, str]]) -> dict[str, Family]:
     # A constant is bound where the driver declares it and switched on in a
     # `%include`d rule deck, so the bindings are closure-wide.
     constants: dict[str, str] = {}
+    defaults: dict[str, list[tuple[str | None, str]]] = {}
     for text, deck_file in decks:
-        constants.update(_bind_constants(text, deck_file, families))
+        for line in text.splitlines():
+            if (binding := _DECK_OPTION_RE.match(line)) is not None:
+                constant = binding["constant"]
+                constants[constant] = binding["key"]
+                defaults.setdefault(constant, []).append(
+                    (binding["default"], deck_file)
+                )
     plain: set[str] = set()
     for text, deck_file in decks:
         plain |= _plain_declarations(text)
@@ -173,6 +182,10 @@ def deck_families(decks: list[tuple[str, str]]) -> dict[str, Family]:
     for key, family in families.items():
         family.anywhere = plain
         family.rewritten = _rewritten(texts, masked, key)
+        family.constant = next(
+            (s for s in sorted(family.subjects) if s in constants), None
+        )
+        family.defaults = _case_defaults(family.subjects, defaults)
     families = {
         key: family
         for key, family in families.items()
@@ -199,22 +212,23 @@ def _mark_shared_models(families: dict[str, Family], texts: list[str]) -> None:
         family.elsewhere = set(declared - attributed)
 
 
-def _bind_constants(
-    text: str, deck_file: str, families: dict[str, Family]
-) -> dict[str, str]:
-    """Record every ``CONST = $key [|| 'default']`` of ``text`` into
-    ``families``; returns its ``{constant: option key}`` bindings."""
-    constants: dict[str, str] = {}
-    for line in text.splitlines():
-        option = _DECK_OPTION_RE.match(line)
-        if option is None:
-            continue
-        constants[option["constant"]] = option["key"]
-        family = families.setdefault(option["key"], Family())
-        family.constant = option["constant"]
-        if option["default"] is not None:
-            family.defaults.setdefault(option["default"], []).append(deck_file)
-    return constants
+def _case_defaults(
+    subjects: set[str], defaults: dict[str, list[tuple[str | None, str]]]
+) -> dict[str, list[str]]:
+    """A fallback applies only to the constant its assignment gives a value.
+
+    A bare global or a constant without a fallback leaves the selection
+    unknown when the runner does not supply the switch.
+    """
+    candidates: dict[str, list[str]] = {}
+    for subject in sorted(subjects):
+        if subject not in defaults:
+            return {}
+        for value, deck_file in defaults[subject]:
+            if value is None:
+                return {}
+            candidates.setdefault(value, []).append(deck_file)
+    return candidates
 
 
 def _plain_declarations(text: str) -> set[str]:
@@ -246,7 +260,7 @@ def _scan_cases(
         if header is not None:
             key = _case_option(header["subject"], constants)
             if key is not None:
-                case = _Case(key, families.setdefault(key, Family()))
+                case = _Case(header["subject"], families.setdefault(key, Family()))
                 case.family.cases.append(case.arms)
             # A `case` on something else inside a branch is that branch's code.
             elif case is not None and not case.encloses(line):
@@ -282,7 +296,7 @@ def _case_option(subject: str, constants: dict[str, str]) -> str | None:
 class _Case:
     """One ``case <option>`` block being read."""
 
-    key: str
+    subject: str
     family: Family
     when_indent: int | None = None
     #: The arm being read, ``None`` while no ``when`` was met or when a
@@ -329,6 +343,7 @@ class _Case:
         self.arms.append(self.arm)
 
     def record(self, model: str, deck_file: str, plain: bool) -> None:
+        self.family.subjects.add(self.subject)
         self.family.files.add(deck_file)
         if self.arm is None:
             self.family.unlisted[model] += 1

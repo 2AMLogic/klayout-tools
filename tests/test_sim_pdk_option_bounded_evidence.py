@@ -21,6 +21,7 @@ from helpers.pdk_option_sim_fixtures import request, store, write_body
 from klayout_tools import sim
 from klayout_tools.pdk_option_devices import option_device_families
 from klayout_tools.pdk_option_runner import read_runner
+from klayout_tools.sim_errors import SimError
 from klayout_tools.sim_pdk_option_check import (
     MODEL_OPTION_EXCLUDED_CODE,
     check_netlist,
@@ -50,9 +51,9 @@ def _gate(tmp_path, model):
         request(
             tmp_path,
             f"V1 in 0 1\nX1 in 0 0 {model} {_TAIL}\n",
-            fail_on_diagnostic=[MODEL_OPTION_EXCLUDED_CODE],
         ),
         dry_run=True,
+        fail_on_diagnostic=[MODEL_OPTION_EXCLUDED_CODE],
     )
 
 
@@ -138,8 +139,8 @@ def test_the_linked_runner_is_read():
         ('arguments["--variant"].lower() == "d"', "2k"),
         ('arguments["--variant"].upper() == "D"', "2k"),
         ('arguments["--variant"].upper() == "d"', "1k"),
-        ('arguments["--variant"] == "gf180mcuD"', "2k"),
-        ('arguments["--variant"] == "d"', None),
+        ('arguments["--variant"] == "gf180mcuD"', "1k"),
+        ('arguments["--variant"] == "d"', "1k"),
     ],
 )
 def test_a_selector_comparison_keeps_its_meaning(condition, expected):
@@ -151,6 +152,129 @@ def test_a_selector_comparison_keeps_its_meaning(condition, expected):
     text = text.replace(end, extra + end)
 
     assert read_runner(text, VARIANT).bindings.get("poly_res") == expected
+
+
+_RETURN_SWITCHES = "    return switches\n"
+_FALLBACK = (
+    '    if arguments["--defaults"]:\n        defaults = {}\n        return defaults\n'
+)
+_SHELL_CALL = (
+    '    check_call(f"klayout -b -r {lvs_file} {build_switches_string(sws)}", '
+    "shell=True)"
+)
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        _FALLBACK,
+        '    if arguments["--defaults"]:\n        return switches\n'
+        '    switches["poly_res"] = "1k"\n',
+    ],
+    ids=["missing-key", "changed-after-return"],
+)
+def test_all_switch_mappings_returned_must_agree(tmp_path, monkeypatch, shape):
+    runner = runner_with(poly_res="2k").replace(
+        _RETURN_SWITCHES, shape + _RETURN_SWITCHES
+    )
+    info = store(tmp_path, monkeypatch, runner=runner)
+
+    _assert_resistors_unchecked(tmp_path, info)
+
+
+def test_each_selector_spelling_has_its_own_path(tmp_path, monkeypatch):
+    runner = runner_with().replace(
+        "        exit(1)", '        raise ValueError("variant")'
+    )
+    runner = runner.replace(
+        _RETURN_SWITCHES,
+        '    if arguments["--variant"] == "gf180mcuD":\n'
+        '        switches["poly_res"] = "2k"\n' + _RETURN_SWITCHES,
+    )
+    info = store(tmp_path, monkeypatch, runner=runner)
+
+    assert check_netlist(_netlist(tmp_path, _1K), pdk=info)["status"] == "clean"
+    assert _gate(tmp_path, _1K)["status"] == "valid"
+    with pytest.raises(SimError) as error:
+        _gate(tmp_path, _2K)
+    assert error.value.code == MODEL_OPTION_EXCLUDED_CODE
+
+
+def test_successful_spellings_can_disagree_on_one_switch(tmp_path, monkeypatch):
+    runner = runner_with().replace(
+        "    else:\n        logging.error",
+        '    elif arguments["--variant"] == "gf180mcuD":\n'
+        '        switches["poly_res"] = "2k"\n'
+        '        switches["mim_cap"] = "2"\n'
+        "    else:\n        logging.error",
+    )
+    info = store(tmp_path, monkeypatch, runner=runner)
+
+    _assert_resistors_unchecked(tmp_path, info)
+    assert _option(info, "mim_cap")["selected"] == "2"
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        '    check_call([f"klayout -b -r {lvs_file}", build_switches_string(sws)], '
+        "shell=True)",
+        '    argv = (f"klayout -b -r {lvs_file}", build_switches_string(sws))\n'
+        "    check_call(argv, shell=True)",
+        '    check_call(f"klayout -b -r {lvs_file}", build_switches_string(sws), '
+        "shell=True)",
+        _SHELL_CALL.replace("shell=True", "shell=USE_SHELL"),
+        '    check_call(["klayout", "-b", "-r", lvs_file, build_switches_string(sws)])',
+    ],
+    ids=[
+        "shell-list",
+        "shell-tuple-alias",
+        "other-parameter",
+        "unknown-shell",
+        "unsplit",
+    ],
+)
+def test_only_the_executed_command_can_supply_flags(tmp_path, monkeypatch, call):
+    runner = runner_with(poly_res="2k")
+    assert _SHELL_CALL in runner
+    info = store(tmp_path, monkeypatch, runner=runner.replace(_SHELL_CALL, call))
+
+    _assert_resistors_unchecked(tmp_path, info)
+
+
+@pytest.mark.parametrize("subject", ["$poly_res", "ALIAS"])
+def test_a_constant_fallback_applies_only_to_the_case_subject(
+    tmp_path, monkeypatch, subject
+):
+    deck = RES_EXTRACTION.replace("case POLY_RES", f"case {subject}")
+    deck = deck.replace(
+        "end\n\n# ===",
+        f"else\n  extract_devices(resistor('{_2K}', 2000), layers)\nend\n\n# ===",
+        1,
+    )
+    info = store(
+        tmp_path,
+        monkeypatch,
+        runner=None,
+        deck="ALIAS = $poly_res\n" + deck_with(),
+        rule_decks={"res_extraction.lvs": deck},
+    )
+
+    _assert_resistors_unchecked(tmp_path, info)
+
+
+def _assert_resistors_unchecked(tmp_path, info):
+    for model in (_1K, _2K):
+        report = check_netlist(
+            _netlist(tmp_path, model),
+            pdk=info,
+            fail_on_diagnostic=[MODEL_OPTION_EXCLUDED_CODE],
+        )
+        assert report["status"] == "not_checked"
+        assert report["diagnostics"] == []
+        gated = _gate(tmp_path, model)
+        assert gated["status"] == "valid"
+        assert gated.get("diagnostics", []) == []
 
 
 # --------------------------------------------------------------------------- #

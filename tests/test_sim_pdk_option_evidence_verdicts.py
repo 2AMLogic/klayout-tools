@@ -290,7 +290,9 @@ def test_the_mapping_the_chosen_branch_returns_is_read():
             _D,
             '    switches["poly_res"] = "2k"',
             "    return switches",
-            "return other",
+            'if arguments["--variant"] == "A":',
+            "    return other",
+            'raise ValueError("variant")',
         ),
         VARIANT,
     )

@@ -110,17 +110,18 @@ def _selector(node: ast.expr, bare_name: bool) -> list[str] | None:
     return [] if found else None
 
 
-def _compare(keys: set[str], methods: list[str], literal: str) -> bool | None:
-    """``selector.<methods>() == literal`` for the variant's spellings;
-    ``None`` when only the case of an untransformed selector would decide."""
-    values = set(keys)
-    for method in methods:
-        values = {getattr(value, method)() for value in values}
-    if literal in values:
+def _aborts(node: ast.stmt) -> bool:
+    """A direct raise or the usual Python process exit in a branch."""
+    if isinstance(node, ast.Raise):
         return True
-    if {"upper", "lower"}.intersection(methods):
+    if not isinstance(node, ast.Expr) or not isinstance(node.value, ast.Call):
         return False
-    return None if literal.lower() in {value.lower() for value in values} else False
+    func = node.value.func
+    return _is_call_of(node.value, {"exit", "quit"}) or (
+        isinstance(func, ast.Attribute)
+        and isinstance(func.value, ast.Name)
+        and (func.value.id, func.attr) == ("sys", "exit")
+    )
 
 
 def _own_nodes(statements: list[ast.stmt]) -> Iterator[ast.AST]:
@@ -158,17 +159,15 @@ def _written(nodes: list[ast.AST]) -> set[str]:
 
 @dataclass
 class Reading:
-    """What the runner's scopes show, combined."""
+    """What the runner's scopes show for the variant's possible spellings."""
 
-    keys: set[str]
     parents: dict[ast.AST, ast.AST]
     #: Whether a bare ``variant`` name only ever holds the selector.
     bare_name: bool
-    #: Each supplied mapping's ``{key: literal, or None when unread}``.
-    mappings: list[dict[str, str | None]] = field(default_factory=list)
-    #: Each scope that writes such a mapping, with those it hands back, by name.
-    suppliers: list[tuple[ast.AST, dict[str, dict[str, str | None]]]] = field(
-        default_factory=list
+    #: Alternatives for each supplier. A function supplies its return
+    #: values under ``None``, the module supplies mappings by name.
+    suppliers: dict[tuple[ast.AST, str | None], list[dict[str, str | None]]] = field(
+        default_factory=dict
     )
     #: Keys written to a mapping the writing scope did not build.
     foreign: set[str] = field(default_factory=set)
@@ -195,16 +194,17 @@ class Reading:
                 for target in node.targets
             )
         )
-        reading = cls(keys, parents, bare_name)
+        reading = cls(parents, bare_name)
         scopes = [tree, *(node for node in nodes if isinstance(node, _SCOPES))]
         supplied: set[str] = set()
         for node in scopes:
-            scope = _Scope(reading, node.body, module=node is tree)
-            scope.block(node.body, holds=True, selected=False)
-            found = scope.evidence(module=node is tree)
-            if scope.lost or any(found.values()):
-                reading.suppliers.append((node, found))
-            supplied.update(scope.supplied)
+            for spelling in keys:
+                scope = _Scope(
+                    reading, node.body, module=node is tree, spelling=spelling
+                )
+                scope.block(node.body, holds=True, selected=False)
+                reading.add_suppliers(node, scope)
+                supplied.update(scope.supplied)
         # A mapping declared `global`/`nonlocal` can be rebound from there.
         if any(
             supplied.intersection(node.names)
@@ -214,22 +214,38 @@ class Reading:
             reading.foreign_unlisted = True
         return reading
 
-    def bindings(self) -> dict[str, str]:
-        """The keys every supplied mapping that writes them agrees on."""
+    def add_suppliers(self, node: ast.AST, scope: _Scope) -> None:
+        if isinstance(node, ast.Module):
+            for name, mapping in scope.supplied.items():
+                self.suppliers.setdefault((node, name), []).append(mapping)
+        elif scope.returns:
+            self.suppliers.setdefault((node, None), []).extend(scope.returns)
+
+    def bindings(
+        self, names: frozenset[tuple[ast.AST, str]], function: ast.AST | None
+    ) -> dict[str, str]:
+        """Read a binding only when every alternative at its source agrees.
+
+        Distinct names on the flag path are successive sources (for example
+        a returned mapping and a copy of it), with their writes combined.
+        """
         if self.foreign_unlisted:
             return {}
         found: dict[str, set[str | None]] = {}
-        for mapping in self.mappings:
-            for key, value in mapping.items():
-                found.setdefault(key, set()).add(value)
-        agreed: dict[str, str] = {}
-        for key, values in found.items():
-            value = next(iter(values))
-            if len(values) == 1 and value is not None and key not in self.foreign:
-                agreed[key] = value
-        return agreed
+        for (scope, name), alternatives in self.suppliers.items():
+            if not (name is None and scope is function or (scope, name) in names):
+                continue
+            for key in set().union(*alternatives):
+                found.setdefault(key, set()).update(m.get(key) for m in alternatives)
+        return {
+            key: value
+            for key, values in found.items()
+            if len(values) == 1
+            and key not in self.foreign
+            and (value := next(iter(values))) is not None
+        }
 
-    def condition(self, test: ast.expr) -> bool | None:
+    def condition(self, test: ast.expr, spelling: str) -> bool | None:
         """Whether ``test`` holds for the variant: decided for the variant
         selector compared with ``==`` against a literal (and
         ``and``/``or``/``not`` over those), else ``None``."""
@@ -237,15 +253,17 @@ class Reading:
             literal = _text(test.comparators[0])
             methods = _selector(test.left, self.bare_name)
             if len(test.ops) == 1 and literal is not None and methods is not None:
-                return _compare(self.keys, methods, literal)
+                for method in methods:
+                    spelling = getattr(spelling, method)()
+                return spelling == literal
         elif isinstance(test, ast.BoolOp):
-            parts = [self.condition(value) for value in test.values]
+            parts = [self.condition(value, spelling) for value in test.values]
             settles = isinstance(test.op, ast.Or)
             if settles in parts:
                 return settles
             return None if None in parts else not settles
         elif isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
-            part = self.condition(test.operand)
+            part = self.condition(test.operand, spelling)
             return None if part is None else not part
         return None
 
@@ -277,8 +295,10 @@ class Reading:
 class _Scope:
     """One function body (or the module), walked in source order."""
 
-    def __init__(self, reading: Reading, body: list[ast.stmt], *, module: bool) -> None:
-        self.reading = reading
+    def __init__(
+        self, reading: Reading, body: list[ast.stmt], *, module: bool, spelling: str
+    ) -> None:
+        self.reading, self.spelling = reading, spelling
         nodes = list(_own_nodes(body))
         dicts: set[str] = set()
         others: set[str] = set()
@@ -315,74 +335,59 @@ class _Scope:
         self.supplied: dict[str, dict[str, str | None]] = {
             name: {} for name in supplied
         }
-        #: Whether the statements still to come are reached.
-        self.reach: bool | None = True
-        #: The supplied mappings a reached ``return`` hands back.
-        self.returned: set[str] = set()
-        #: Such a ``return`` may hand back something else.
-        self.unsupported = False
-        #: A supplied mapping's bindings were dropped as unread.
-        self.lost = False
+        self.returns: list[dict[str, str | None]] = []
 
     def block(
         self, statements: list[ast.stmt], *, holds: bool | None, selected: bool
-    ) -> None:
+    ) -> bool:
+        """Walk a block and report whether it may proceed to the next statement."""
+        if holds is False:
+            return False
         for node in statements:
-            now = _both(holds, self.reach)
             if isinstance(node, _SCOPES):
                 continue
             if isinstance(node, ast.If):
-                self.apply(node.test, holds=now, selected=selected)
-                self.branch(node, holds=now, selected=selected)
+                self.apply(node.test, holds=holds, selected=selected)
+                if not self.branch(node, holds=holds, selected=selected):
+                    return False
             elif isinstance(node, _WITH):
                 for item in node.items:
-                    self.apply(item, holds=now, selected=selected)
-                self.block(node.body, holds=now, selected=selected)
+                    self.apply(item, holds=holds, selected=selected)
+                self.block(node.body, holds=holds, selected=selected)
             else:
                 # A loop, `try`, `match`: whether its writes run is not known.
                 compound = hasattr(node, "body") or hasattr(node, "cases")
-                self.apply(
-                    node,
-                    holds=_both(now, None) if compound else now,
-                    selected=selected,
-                )
-                self.leave(node, holds=now)
+                self.apply(node, holds=None if compound else holds, selected=selected)
+                self.record_returns(node)
+                if isinstance(node, ast.Return) or _aborts(node):
+                    return False
+        return True
 
-    def branch(self, node: ast.If, *, holds: bool | None, selected: bool) -> None:
-        test = self.reading.condition(node.test)
-        matched = test is True and holds is not False
+    def branch(self, node: ast.If, *, holds: bool | None, selected: bool) -> bool:
+        test = self.reading.condition(node.test, self.spelling)
+        matched = test is True
         self.reading.selects_variant = self.reading.selects_variant or matched
-        self.block(node.body, holds=_both(holds, test), selected=selected or matched)
+        then = self.block(
+            node.body, holds=_both(holds, test), selected=selected or matched
+        )
         other = _both(holds, None if test is None else not test)
-        self.block(node.orelse, holds=other, selected=selected)
+        otherwise = self.block(node.orelse, holds=other, selected=selected)
+        return then or otherwise
 
-    def leave(self, node: ast.stmt, *, holds: bool | None) -> None:
-        """Note the returns a reached statement may make: which supplied
-        mappings are handed back, or that something else is."""
-        if holds is False or not self.supplied:
+    def record_returns(self, node: ast.stmt) -> None:
+        """Record each reachable return's mapping as it stands at that point."""
+        if not self.supplied:
             return
-        returns = [n for n in _own_nodes([node]) if isinstance(n, ast.Return)]
-        if not returns:
-            return
-        for child in returns:
+        for child in _own_nodes([node]):
+            if not isinstance(child, ast.Return):
+                continue
             value = child.value
-            if isinstance(value, ast.Name) and value.id in self.supplied:
-                self.returned.add(value.id)
-            else:
-                # What this path hands back is not a mapping read here.
-                self.unsupported = self.reading.opaque = True
-        self.reach = False if holds and isinstance(node, ast.Return) else None
-
-    def evidence(self, *, module: bool) -> dict[str, dict[str, str | None]]:
-        """The mappings the chosen path supplies: those a reached ``return``
-        hands back (a module returns nothing), with every value unread when
-        that path may hand back something else instead."""
-        if self.unsupported:
-            return {
-                name: dict.fromkeys(mapping) for name, mapping in self.supplied.items()
-            }
-        names = self.supplied if module else self.returned
-        return {name: self.supplied[name] for name in names}
+            mapping = (
+                self.supplied.get(value.id) if isinstance(value, ast.Name) else None
+            )
+            if mapping is None:
+                self.reading.opaque = True
+            self.returns.append(dict(mapping or {}))
 
     def apply(self, node: ast.AST, *, holds: bool | None, selected: bool) -> None:
         """Apply what one statement or expression does to any mapping."""
@@ -426,7 +431,7 @@ class _Scope:
 
     def lose(self, name: str) -> None:
         self.supplied[name].clear()
-        self.reading.opaque = self.lost = True
+        self.reading.opaque = True
 
     def subscript(
         self, node: ast.Subscript, *, holds: bool | None, selected: bool

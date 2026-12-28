@@ -16,7 +16,7 @@ import ast
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _LAUNCHERS = frozenset({"check_call", "check_output", "run", "call", "Popen", "system"})
@@ -27,6 +27,10 @@ _DROPPING = frozenset({"clear", "pop", "remove"})
 _MUTATORS = frozenset(
     {"update", "pop", "popitem", "clear", "setdefault", "__setitem__"}
 )
+# A shell command is text. A direct launch needs separately tokenized
+# arguments. Fragments such as `["-rd key=value"]` need joining and splitting.
+_Form = Literal["text", "argv", "fragments"]
+_TEXT_METHODS: dict[str, _Form] = {"split": "argv", "strip": "text"}
 
 
 class Supplier(NamedTuple):
@@ -63,6 +67,11 @@ def _flag_source(node: ast.AST) -> ast.Name | None:
         and source.func.attr == "items"
         and isinstance(source.func.value, ast.Name)
         and isinstance(text, ast.JoinedStr)
+        and all(
+            part.conversion == -1 and part.format_spec is None
+            for part in text.values
+            if isinstance(part, ast.FormattedValue)
+        )
     ):
         return None
     # Names are compared as strings: before Python 3.13 a constructed node has
@@ -77,62 +86,88 @@ def _flag_source(node: ast.AST) -> ast.Name | None:
     return source.func.value
 
 
-def _kept(node: ast.Call) -> ast.expr | None:
-    """The operand whose text ``node`` returns whole: ``str``/``list``/
-    ``tuple``/``shlex.split`` of it, a literal's ``join`` of it, or its own
-    bare ``split``/``strip``."""
-    func, args = node.func, node.args
-    if isinstance(func, ast.Name):
-        keeps = func.id in ("str", "list", "tuple")
-    elif not isinstance(func, ast.Attribute):
-        return None
-    elif func.attr in ("split", "strip") and not args:
-        return func.value
-    else:
-        keeps = (func.attr == "join" and isinstance(func.value, ast.Constant)) or (
-            func.attr == "split" and _name(func.value) == "shlex"
-        )
-    return args[0] if keeps and len(args) == 1 else None
-
-
-def _contained(node: ast.expr) -> list[ast.expr]:
-    """The operands whose whole text ``node`` holds."""
-    if isinstance(node, ast.JoinedStr):
-        return [
-            part.value
-            for part in node.values
-            if isinstance(part, ast.FormattedValue) and part.format_spec is None
-        ]
-    if isinstance(node, ast.BinOp):
-        return [node.left, node.right] if isinstance(node.op, ast.Add) else []
-    if isinstance(node, (ast.List, ast.Tuple)):
-        return node.elts
-    if isinstance(node, ast.Starred):
-        return [node.value]
-    kept = _kept(node) if isinstance(node, ast.Call) else None
-    return [] if kept is None else [kept]
-
-
 @dataclass
 class _Carriers:
     """What is known to carry the flags."""
 
     builder: ast.AST
     scope: dict[ast.AST, ast.AST]
-    names: set[tuple[ast.AST, str]] = field(default_factory=set)
-    functions: set[str] = field(default_factory=set)
+    names: dict[tuple[ast.AST, str], _Form] = field(default_factory=dict)
+    functions: dict[str, _Form] = field(default_factory=dict)
 
-    def carries(self, value: ast.expr) -> bool:
-        """Whether every way of building ``value`` puts the flags in it."""
+    def form(self, value: ast.expr) -> _Form | None:
+        """How ``value`` carries the flags, if every way of building it does."""
         if value is self.builder:
-            return True
+            return "fragments"
         if isinstance(value, ast.Name):
-            return (self.scope[value], value.id) in self.names
+            return self.names.get((self.scope[value], value.id))
         if isinstance(value, ast.IfExp):
-            return self.carries(value.body) and self.carries(value.orelse)
-        if isinstance(value, ast.Call) and _called(value) in self.functions:
-            return True
-        return any(map(self.carries, _contained(value)))
+            then = self.form(value.body)
+            return then if then == self.form(value.orelse) else None
+        if isinstance(value, ast.Call):
+            return self.call_form(value)
+        return self.expression_form(value)
+
+    def expression_form(self, value: ast.expr) -> _Form | None:
+        if isinstance(value, ast.JoinedStr):
+            return (
+                "text"
+                if any(
+                    self.form(part.value) == "text"
+                    for part in value.values
+                    if isinstance(part, ast.FormattedValue)
+                    and part.format_spec is None
+                    and part.conversion == -1
+                )
+                else None
+            )
+        if isinstance(value, ast.BinOp) and isinstance(value.op, ast.Add):
+            left, right = self.form(value.left), self.form(value.right)
+            return "argv" if "argv" in (left, right) else left or right
+        if isinstance(value, (ast.List, ast.Tuple)):
+            if any(
+                isinstance(item, ast.Starred) and self.form(item.value) == "argv"
+                for item in value.elts
+            ):
+                return "argv"
+            if any(self.form(item) == "text" for item in value.elts):
+                return "fragments"
+        return None
+
+    def call_form(self, node: ast.Call) -> _Form | None:
+        func, args = node.func, node.args
+        if isinstance(func, ast.Name) and func.id in self.functions:
+            return self.functions[func.id]
+        if node.keywords:
+            return None
+        if isinstance(func, ast.Name) and len(args) == 1:
+            form = self.form(args[0])
+            if (
+                func.id == "str"
+                and form == "text"
+                or func.id in ("list", "tuple")
+                and form != "text"
+            ):
+                return form
+        if isinstance(func, ast.Attribute):
+            return self.method_form(func, args)
+        return None
+
+    def method_form(self, func: ast.Attribute, args: list[ast.expr]) -> _Form | None:
+        if not args and self.form(func.value) == "text":
+            return _TEXT_METHODS.get(func.attr)
+        if len(args) == 1:
+            form = self.form(args[0])
+            if func.attr == "split" and _name(func.value) == "shlex" and form == "text":
+                return "argv"
+            if (
+                func.attr == "join"
+                and isinstance(func.value, ast.Constant)
+                and func.value.value == " "
+                and form in ("argv", "fragments")
+            ):
+                return "text"
+        return None
 
 
 def _name(node: ast.AST) -> str | None:
@@ -158,6 +193,27 @@ def _called(node: ast.Call) -> str | None:
     if isinstance(func, ast.Attribute):
         return func.attr
     return func.id if isinstance(func, ast.Name) else None
+
+
+def _delivers(node: ast.Call, flags: _Carriers) -> bool:
+    """Check the executed command, accounting for subprocess's shell mode."""
+    kwargs = {kw.arg: kw.value for kw in node.keywords}
+    if len(node.args) > 1 or None in kwargs:
+        return False
+    if _called(node) == "system":
+        command = node.args[0] if node.args else kwargs.get("command")
+        return command is not None and flags.form(command) == "text"
+    command = node.args[0] if node.args else kwargs.get("args")
+    shell = kwargs.get("shell", ast.Constant(False))
+    # With shell=True, extra items in a sequence are parameters to the shell,
+    # so only a command string is accepted as evidence.
+    if (
+        command is None
+        or not isinstance(shell, ast.Constant)
+        or type(shell.value) is not bool
+    ):
+        return False
+    return flags.form(command) == ("text" if shell.value else "argv")
 
 
 class _Trace:
@@ -238,9 +294,7 @@ class _Trace:
             for node in self.nodes
             if isinstance(node, ast.Call) and _called(node) in _LAUNCHERS
         ]
-        return bool(launches) and all(
-            any(map(flags.carries, node.args)) for node in launches
-        )
+        return bool(launches) and all(_delivers(node, flags) for node in launches)
 
     def _spread(self, flags: _Carriers) -> None:
         """Follow the flags into names and function results."""
@@ -248,31 +302,35 @@ class _Trace:
         definitions = [node for node in self.nodes if isinstance(node, _FUNCTIONS)]
         for _ in range(_MAX_HOPS):
             for node in self.nodes:
-                if isinstance(node, ast.Assign) and flags.carries(node.value):
+                if isinstance(node, ast.Assign) and (form := flags.form(node.value)):
                     scope = self.scope[node]
                     flags.names.update(
-                        (scope, t.id)
-                        for t in node.targets
-                        if isinstance(t, ast.Name) and stored[scope, t.id] == 1
+                        {
+                            (scope, t.id): form
+                            for t in node.targets
+                            if isinstance(t, ast.Name) and stored[scope, t.id] == 1
+                        }
                     )
-            flags.functions.update(
-                name
-                for name in {d.name for d in definitions}
-                if all(self._gives(d, flags) for d in definitions if d.name == name)
-            )
+            for name in {d.name for d in definitions}:
+                forms = {self._gives(d, flags) for d in definitions if d.name == name}
+                if len(forms) == 1 and (form := next(iter(forms))) is not None:
+                    flags.functions[name] = form
 
-    def _gives(self, function: ast.AST, flags: _Carriers) -> bool:
-        """Whether every call of ``function`` returns the flags."""
-        return (
+    def _gives(self, function: ast.AST, flags: _Carriers) -> _Form | None:
+        """The form in which every call of ``function`` returns the flags."""
+        if (
             isinstance(function, ast.FunctionDef)
             and not function.decorator_list
             and isinstance(function.body[-1], ast.Return)
-            and all(
-                node.value is not None and flags.carries(node.value)
+        ):
+            forms = {
+                flags.form(node.value) if node.value is not None else None
                 for node in self.nodes
                 if isinstance(node, ast.Return) and self.scope[node] is function
-            )
-        )
+            }
+            if len(forms) == 1:
+                return next(iter(forms))
+        return None
 
     def _stores(self) -> Counter[tuple[ast.AST, str]]:
         """How often each scope's name may be given or lose a value: one that

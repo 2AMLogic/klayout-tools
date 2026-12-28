@@ -88,33 +88,17 @@ def read_runner(text: str | None, variant: str) -> Runner:
             # The PDK's own lint (invalid escapes) must not reach our stderr.
             warnings.simplefilter("ignore")
             tree = ast.parse(text)
-        reading = Reading.of(tree, _variant_keys(variant))
-        traced = _choose_supplier(tree, reading)
+        reading = Reading.of(tree, _variant_keys(variant, tree))
+        source = flag_supplier(tree, reading.escapes)
     except (SyntaxError, ValueError, RecursionError) as exc:
         return Runner(cause=f"parse_failed ({type(exc).__name__})")
     lines = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
     return Runner(
-        reading.bindings(),
+        reading.bindings(source.names, source.function) if source is not None else {},
         "\n".join(lines),
-        _cause(reading, traced),
+        _cause(reading, source is not None),
         launched_runsets(tree),
     )
-
-
-def _choose_supplier(tree: ast.Module, reading: Reading) -> bool:
-    """Take the mappings shown to supply the ``-rd`` flags; ``False`` when
-    none is."""
-    source = flag_supplier(tree, reading.escapes)
-    if source is None:
-        reading.mappings = []
-        return False
-    reading.mappings = [
-        mapping
-        for node, mappings in reading.suppliers
-        for name, mapping in mappings.items()
-        if node is source.function or (node, name) in source.names
-    ]
-    return True
 
 
 def _cause(reading: Reading, traced: bool) -> str | None:
@@ -130,11 +114,18 @@ def _cause(reading: Reading, traced: bool) -> str | None:
     return None
 
 
-def _variant_keys(variant: str) -> set[str]:
+def _variant_keys(variant: str, tree: ast.Module) -> set[str]:
     """The spellings a runner's ``--variant`` selector may be given for
-    ``variant``: the name itself, and a trailing suite letter
-    (``gf180mcuD`` -> ``D``)."""
+    ``variant``: its name, its trailing suite letter (``gf180mcuD`` ->
+    ``D``), and any case variants written in the runner."""
     keys = {variant}
     if variant[-1].isalnum():
         keys.add(variant[-1])
-    return keys
+    lower = {key.lower() for key in keys}
+    return keys | {
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and node.value.lower() in lower
+    }
