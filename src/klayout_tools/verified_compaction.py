@@ -37,13 +37,14 @@ from __future__ import annotations
 import copy
 import json
 import os
-import shutil
 import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
+from ._c_stdout import replaced_path, require_distinct_output
+from ._layout import load_layout, resolve_top_cell
 from ._paths import resolve_relative
 from .drc import DrcError, run_drc
 from .drc_unmodeled_families import only_unmodeled_families_skipped
@@ -247,8 +248,10 @@ def _block_streams(request: dict[str, Any], request_dir: str | None) -> dict[str
 
 
 def _area(report: dict[str, Any]) -> float:
-    bbox = report["bbox_um"]
-    return (bbox["x1"] - bbox["x0"]) * (bbox["y1"] - bbox["y0"])
+    """Measure the routed stream, including geometry outside placed blocks."""
+    layout = load_layout(report["gds_path"], GenComposeError)
+    top = resolve_top_cell(layout, report["cell_name"], GenComposeError)
+    return top.bbox().area() * layout.dbu**2
 
 
 def _report_verdict(
@@ -330,7 +333,6 @@ class _Search:
         )
         self.deck, self.reference, self.error = deck, reference, error
         self.order = [block["id"] for block in baseline["blocks"]]
-        self.extension = os.path.splitext(staged["options"]["output"])[1]
         strategy = (request.get("placement") or {}).get("strategy")
         # An array's one block is its own pitch: nothing smaller is proposed.
         self.problem = (
@@ -339,7 +341,8 @@ class _Search:
             else None
         )
         self.grid_um = family_mfg_grid_um(deck)
-        self.best, self.best_area = baseline, _area(baseline)
+        self.before_area = _area(baseline)
+        self.best, self.best_area = baseline, self.before_area
         self.considered = self.rejected = self.steps = 0
         self.rejections: list[str] = []
         self.status, self.reason, self.detail = NO_CANDIDATE, ALREADY_TIGHT, ""
@@ -385,16 +388,23 @@ class _Search:
                 "order": self.order,
                 "origins_um": candidate.origins,
             }
-            trial["options"]["output"] = os.path.join(
-                os.path.dirname(self.staged["options"]["output"]),
-                f"candidate_{self.considered}{self.extension}",
-            )
-            report: dict[str, Any] | None
+            parent, filename = os.path.split(self.staged["options"]["output"])
+            try:
+                trial_dir = tempfile.mkdtemp(dir=parent)
+            except OSError as exc:
+                raise self.error(f"cannot stage candidate: {exc}") from exc
+            trial["options"]["output"] = os.path.join(trial_dir, filename)
             try:
                 report = self.compose_trial(trial, self.request_dir)
                 verdict = _report_verdict(report, self.deck, self.reference)
+                if verdict.ok:
+                    area = _area(report)
+                    if area >= self.before_area:
+                        verdict = Verdict(False, ("routed area did not decrease",))
+                    elif area < self.best_area:
+                        self.best, self.best_area = report, area
             except GenComposeError as exc:
-                report, verdict = None, Verdict(False, (f"composition failed: {exc}",))
+                verdict = Verdict(False, (f"composition failed: {exc}",))
             if not verdict.ok:
                 self.rejected += 1
                 self.rejections.append(
@@ -402,8 +412,6 @@ class _Search:
                     + "; ".join(verdict.reasons)
                 )
                 continue
-            if report is not None and _area(report) < self.best_area:
-                self.best, self.best_area = report, _area(report)
             verified = True
         return verified
 
@@ -417,20 +425,27 @@ def compact_composition(
     reference: dict[str, Any],
     error: type[Exception],
 ) -> dict[str, Any]:
-    """Compose ``request`` (``options.compact`` already removed), search for a
-    strictly smaller verified placement, and publish the winner.
-
-    ``compose_trial`` is the entry point's own composition path: it takes a
-    request and a request directory, returns a compose report and raises
-    :class:`GenComposeError` for a request it cannot compose. The baseline and
-    every candidate go through it, each at a staged output; the winner's
-    verified stream is copied to ``options.output`` once, and the returned
-    report names it. What the caller must see is raised as ``error``.
+    """Recompose each placement through the caller's ordinary composition path.
+    Publish the smallest verified stream atomically, keeping the baseline on ties.
     """
     options = request.get("options") or {}
     output = _output_path(options)
     check_output_path(output, _block_streams(request, request_dir))
-    with tempfile.TemporaryDirectory(prefix="klt-gen-compose-compact-") as scratch:
+    if "netlist" in reference:
+        require_distinct_output(
+            reference["netlist"],
+            output,
+            error,
+            "options.output must differ from the reference netlist",
+        )
+    target = replaced_path(output)
+    try:
+        staging = tempfile.TemporaryDirectory(
+            dir=os.path.dirname(target), prefix="klt-compact-"
+        )
+    except OSError as exc:
+        raise error(f"options.compact: cannot stage {output}: {exc}") from exc
+    with staging as scratch:
         staged = copy.deepcopy(request)
         staged["options"] = {
             **options,
@@ -456,7 +471,10 @@ def compact_composition(
         if search.best is not baseline:
             search.status, search.reason, search.detail = COMPACTED, "", ""
         paths = _critical_paths(search.best, error) or {}
-        shutil.copyfile(search.best["gds_path"], output)
+        try:
+            os.replace(search.best["gds_path"], target)
+        except OSError as exc:
+            raise error(f"options.compact: cannot publish {output}: {exc}") from exc
         return {
             **search.best,
             "gds_path": output,
@@ -464,9 +482,11 @@ def compact_composition(
                 "status": search.status,
                 "reason": search.reason,
                 "detail": search.detail,
-                "area_before_um2": _area(baseline),
-                "area_after_um2": _area(search.best),
-                "area_reduction_fraction": 1.0 - _area(search.best) / _area(baseline),
+                "area_before_um2": search.before_area,
+                "area_after_um2": search.best_area,
+                "area_reduction_fraction": 1.0 - search.best_area / search.before_area
+                if search.before_area
+                else 0.0,
                 "critical_path_x": paths.get("critical_path_x"),
                 "critical_path_y": paths.get("critical_path_y"),
                 "candidates_considered": search.considered,

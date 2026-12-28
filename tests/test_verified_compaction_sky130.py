@@ -55,8 +55,10 @@ def _padded_request(tmp_path, pdk_root):
 
 
 def _area(response):
-    bbox = response["bbox_um"]
-    return (bbox["x1"] - bbox["x0"]) * (bbox["y1"] - bbox["y0"])
+    layout = kdb.Layout()
+    layout.read(response["gds_path"])
+    box = layout.top_cell().bbox()
+    return box.width() * box.height() * layout.dbu**2
 
 
 def _width(response):
@@ -184,13 +186,16 @@ def test_opt_in_compaction_shrinks_the_padded_block_and_verifies(tmp_path, pdk_r
     smaller placement that every net still routes on, LVS matches as a
     four-terminal compare and the curated deck passes."""
     request = _padded_request(tmp_path, pdk_root)
+    baseline = execute_layout_plan_document(request, request_dir=str(tmp_path))
+    baseline_area = _area(baseline)
+    assert baseline_area > 55.5 * 13.66  # Routing extends past the placed blocks.
     request["options"]["compact"] = True
     response = execute_layout_plan_document(request, request_dir=str(tmp_path))
     assert exit_code_for(response) == 0
     assert response["unrouted_nets"] == []
     block = response["compaction"]
     assert (block["status"], block["reason"]) == ("compacted", "")
-    assert block["area_before_um2"] == pytest.approx(758.13)
+    assert block["area_before_um2"] == pytest.approx(baseline_area)
     assert block["area_after_um2"] == pytest.approx(_area(response))
     assert block["area_reduction_fraction"] == pytest.approx(
         1.0 - block["area_after_um2"] / block["area_before_um2"]
@@ -220,7 +225,10 @@ def test_rejected_candidates_roll_back_to_the_verified_baseline(
     expected = execute_layout_plan_document(
         _padded_request(tmp_path, pdk_root), request_dir=str(tmp_path)
     )
+    baseline_bytes = Path(expected["gds_path"]).read_bytes()
+    baseline_area = _area(expected)
     request = _padded_request(tmp_path, pdk_root)
+    request["options"]["output"] = str(tmp_path / "candidate_1.gds")
     request["options"]["compact"] = True
     response = execute_layout_plan_document(request, request_dir=str(tmp_path))
     assert exit_code_for(response) == 0
@@ -230,7 +238,7 @@ def test_rejected_candidates_roll_back_to_the_verified_baseline(
     assert (
         block["area_after_um2"]
         == block["area_before_um2"]
-        == pytest.approx(_area(expected))
+        == pytest.approx(baseline_area)
     )
     assert block["candidates_considered"] == block["candidates_rejected"] > 0
     assert block["search_steps"] == verified_compaction.MAX_SEARCH_STEPS
@@ -238,10 +246,7 @@ def test_rejected_candidates_roll_back_to_the_verified_baseline(
         r.endswith("LVS status is mismatch, not match") for r in block["rejections"]
     )
     assert response["bbox_um"] == expected["bbox_um"]
-    assert (
-        Path(request["options"]["output"]).read_bytes()
-        == Path(expected["gds_path"]).read_bytes()
-    )
+    assert Path(request["options"]["output"]).read_bytes() == baseline_bytes
     assert _published_verdict(response["gds_path"]) == ("match", "verified", 0)
 
 

@@ -150,8 +150,7 @@ class SolverInputs:
         self.containments = (*inputs.containments, *containments)
         held = (
             set(fixed)
-            | declared
-            | {(c.outer, c.inner) for c in self.containments}
+            | {key(c.outer, c.inner) for c in self.containments}
             | {key(a.a, a.b) for a in inputs.abutments}
         )
         floors = channel_demand(request)
@@ -160,6 +159,7 @@ class SolverInputs:
         for a, b in combinations(sorted(self.footprints), 2):
             pair = key(a, b)
             if pair in held:
+                floors.pop(pair, None)
                 continue
             gaps = [gap(placed[a], placed[b], axis) for axis in ("x", "y")]
             open_axes = [i for i, width in enumerate(gaps) if width > _TOUCH_UM]

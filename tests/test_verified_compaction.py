@@ -8,15 +8,17 @@ real-deck acceptance (a padded SKY130 block, both entry points) lives in
 ``tests/test_layout_plan_mixed_sky130_block.py``.
 """
 
+import gzip
 import json
 from importlib.util import find_spec
 from pathlib import Path
 
+import klayout.db as kdb
 import pytest
 
 from klayout_tools import verified_compaction as vc
 from klayout_tools.gen_compose import GenComposeError
-from klayout_tools.placement_compaction import Containment
+from klayout_tools.placement_compaction import Abutment, Containment
 from klayout_tools.verified_compaction import (
     MAX_SEARCH_STEPS,
     REJECTED,
@@ -24,6 +26,7 @@ from klayout_tools.verified_compaction import (
 )
 from klayout_tools.verified_compaction_problem import (
     CompactionInputs,
+    SolverInputs,
 )
 
 requires_optimizer = pytest.mark.skipif(
@@ -37,12 +40,14 @@ _CLEAN = {"status": "clean", "violation_count": 0, "coverage": {"skipped": []}}
 
 class Composer:
     """A compose-report stand-in: three 2um x 2um blocks ``a``, ``b``, ``c``
-    placed at the request's explicit origins, each trial's origins written to
+    placed at the request's explicit origins, each trial's geometry written to
     its own output. ``lvs`` accepts a stream only when it is at least
     ``width_floor_um`` wide."""
 
     def __init__(self, width_floor_um: float = 0.0) -> None:
         self.width_floor_um = width_floor_um
+        self.streams: list[bytes] = []
+        self.route_width = 0.0
         self.trials: list[dict[str, dict[str, float]]] = []
 
     def __call__(self, request: dict, request_dir=None) -> dict:
@@ -50,7 +55,18 @@ class Composer:
             block["id"]: {"x": 0.0, "y": 0.0} for block in request["blocks"]
         }
         output = request["options"]["output"]
-        Path(output).write_text(json.dumps(origins, sort_keys=True))
+        layout = kdb.Layout()
+        layout.dbu = _DBU
+        cell = layout.create_cell(request["options"]["cell_name"])
+        for origin in origins.values():
+            x, y = origin["x"], origin["y"]
+            cell.shapes(layout.layer(1, 0)).insert(kdb.DBox(x, y, x + 2, y + 2))
+        if self.trials and self.route_width:
+            cell.shapes(layout.layer(2, 0)).insert(
+                kdb.DBox(0, 0, self.route_width, 0.2)
+            )
+        layout.write(output)
+        self.streams.append(Path(output).read_bytes())
         self.trials.append(origins)
         blocks = [
             {
@@ -83,8 +99,9 @@ class Composer:
 
     @staticmethod
     def width(gds_path: str) -> float:
-        xs = [origin["x"] for origin in json.loads(Path(gds_path).read_text()).values()]
-        return max(xs) + 2.0 - min(xs)
+        layout = kdb.Layout()
+        layout.read(gds_path)
+        return layout.top_cell().bbox().width() * layout.dbu
 
     def lvs(self, payload: str) -> dict:
         layout = json.loads(payload)["layout"]["file"]
@@ -148,8 +165,10 @@ def engines(monkeypatch):
     return decks
 
 
-def _compact(tmp_path, monkeypatch, composer, **request_options):
-    request = _request(str(tmp_path / "block_0.gds"), **request_options)
+def _compact(
+    tmp_path, monkeypatch, composer, filename="block_0.gds", **request_options
+):
+    request = _request(str(tmp_path / filename), **request_options)
     monkeypatch.setattr(vc, "run_lvs", composer.lvs)
     report = compact_composition(
         request,
@@ -176,8 +195,7 @@ def test_smallest_verified_candidate_is_published(tmp_path, engines, monkeypatch
     assert block["area_reduction_fraction"] == pytest.approx(1.0 - 6.8 / 12.0)
     assert report["bbox_um"]["x1"] - report["bbox_um"]["x0"] == pytest.approx(6.8)
     assert report["gds_path"] == request["options"]["output"]
-    published = json.loads(Path(report["gds_path"]).read_text())
-    assert published["b"]["x"] - published["a"]["x"] == pytest.approx(2.4)
+    assert Composer.width(report["gds_path"]) == pytest.approx(6.8)
     assert block["critical_path_x"] == {"span_um": 1.0}
     assert block["critical_path_y"] is None
     # the baseline and the candidate are each verified against the curated deck
@@ -215,7 +233,7 @@ def test_every_candidate_rejected_publishes_the_verified_baseline(
     tmp_path, engines, monkeypatch
 ):
     composer = Composer(width_floor_um=12.0)
-    request, report = _compact(tmp_path, monkeypatch, composer)
+    request, report = _compact(tmp_path, monkeypatch, composer, "candidate_1.gds")
     block = report["compaction"]
     assert (block["status"], block["reason"]) == ("no_candidate", REJECTED)
     assert block["area_reduction_fraction"] == 0.0
@@ -224,9 +242,7 @@ def test_every_candidate_rejected_publishes_the_verified_baseline(
     assert block["search_steps"] == MAX_SEARCH_STEPS
     assert len(block["rejections"]) == 4
     # The baseline's own stream, byte for byte, is what got published.
-    assert (
-        json.loads(Path(request["options"]["output"]).read_text()) == composer.trials[0]
-    )
+    assert Path(request["options"]["output"]).read_bytes() == composer.streams[0]
     assert report["bbox_um"]["x1"] == pytest.approx(12.0)
 
 
@@ -239,9 +255,7 @@ def test_already_tight_baseline_is_published_unchanged(tmp_path, engines, monkey
     assert block["area_reduction_fraction"] == 0.0
     assert (block["candidates_considered"], block["search_steps"]) == (0, 1)
     assert len(composer.trials) == 1
-    assert (
-        json.loads(Path(request["options"]["output"]).read_text()) == composer.trials[0]
-    )
+    assert Path(request["options"]["output"]).read_bytes() == composer.streams[0]
 
 
 @requires_optimizer
@@ -377,3 +391,87 @@ def test_output_naming_a_block_stream_is_refused_before_any_trial(tmp_path, engi
             error=GenComposeError,
         )
     assert not Path(request["options"]["output"]).exists()
+
+
+@requires_optimizer
+@pytest.mark.parametrize("width", [12.0, 13.0])
+def test_route_overhang_keeps_baseline_on_tie_or_growth(
+    tmp_path, engines, monkeypatch, width
+):
+    composer = Composer()
+    composer.route_width = width
+    _, report = _compact(tmp_path, monkeypatch, composer)
+    assert len(composer.trials) > 1
+    assert report["compaction"]["area_after_um2"] == pytest.approx(24.0)
+    assert report["compaction"]["reason"] == REJECTED
+    assert "routed area did not decrease" in report["compaction"]["rejections"][0]
+    assert Path(report["gds_path"]).read_bytes() == composer.streams[0]
+
+
+@requires_optimizer
+def test_winner_preserves_compound_extension(tmp_path, engines, monkeypatch):
+    composer = Composer()
+    _, report = _compact(tmp_path, monkeypatch, composer, "out.oas.gz")
+    assert report["compaction"]["status"] == "compacted"
+
+    with gzip.open(report["gds_path"]) as stream:
+        assert stream.read(13) == b"%SEMI-OASIS\r\n"
+
+
+def test_reference_alias_refused_before_composition(tmp_path):
+    ref = tmp_path / "ref.spice"
+    ref.write_text("reference")
+    output = tmp_path / "alias.gds"
+    output.hardlink_to(ref)
+    composer = Composer()
+    with pytest.raises(GenComposeError, match="reference netlist"):
+        compact_composition(
+            _request(str(output)),
+            str(tmp_path),
+            composer,
+            inputs=_inputs(),
+            reference={"netlist": str(ref)},
+            error=GenComposeError,
+        )
+    assert not composer.trials
+    assert ref.read_text() == "reference"
+
+
+@requires_optimizer
+def test_publish_error_preserves_existing_stream(tmp_path, engines, monkeypatch):
+    output = tmp_path / "block_0.gds"
+    output.write_bytes(b"old")
+
+    def fail(source, target):
+        raise OSError("rename failed")
+
+    monkeypatch.setattr(vc.os, "replace", fail)
+    with pytest.raises(GenComposeError, match="cannot publish.*rename failed"):
+        _compact(tmp_path, monkeypatch, Composer())
+    assert output.read_bytes() == b"old"
+    assert list(tmp_path.iterdir()) == [output]
+
+
+@pytest.mark.parametrize("constraint", ["nested", "declared", "abutment", "rigid"])
+def test_connected_held_pair_has_no_floor(tmp_path, constraint):
+    request = _request(str(tmp_path / "test.gds"))
+    baseline = Composer()(request)
+    inputs = CompactionInputs(clearance_um={})
+    if constraint in ("nested", "declared"):
+        baseline["blocks"][1]["bbox_um"] = {
+            "x0": -1.0,
+            "y0": -1.0,
+            "x1": 8.0,
+            "y1": 3.0,
+        }
+        if constraint == "declared":
+            inputs = CompactionInputs({}, containments=(Containment("b", "a"),))
+    elif constraint == "abutment":
+        inputs = CompactionInputs({}, abutments=(Abutment("b", "a", "left", 0),))
+    else:
+        inputs = CompactionInputs({}, rigid_pairs=(("b", "a"),))
+    problem = SolverInputs(request, baseline, inputs)
+    assert ("a", "b") not in {(floor.a, floor.b) for floor in problem.channel_floors}
+    assert ("b", "c") in problem.ranges
+    if find_spec("z3") is not None:
+        assert problem.solve(0).status == "compacted"
