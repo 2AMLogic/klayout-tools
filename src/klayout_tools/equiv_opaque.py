@@ -376,10 +376,12 @@ def _probe_interfaces(
 ) -> float:
     """Derive every probed instance's module from its cell's overrides and
     replace its interface with the elaborated one (issue #11639: one probe
-    run per side, holding each probed cell). Returns the time spent."""
-    probed = [
-        label for label in sides if any(interfaces[label][n].probe for n in names)
-    ]
+    run per side, holding each probed cell). A parameterless instance has no
+    probe and keeps its declared interface. Returns the time spent."""
+    probed: dict[str, list[str]] = {}
+    for label in sides:
+        if selected := [n for n in names if interfaces[label][n].probe]:
+            probed[label] = selected
     if not probed:
         return 0.0
     elapsed = _run_probe(
@@ -387,15 +389,18 @@ def _probe_interfaces(
             label: probe_reads(_side_read_lines(sides[label]), logs[label])
             for label in probed
         },
-        {label: [interfaces[label][n] for n in names] for label in probed},
+        {
+            label: [interfaces[label][n] for n in selected]
+            for label, selected in probed.items()
+        },
         work_dir,
         timeout_s,
         yosys_binary,
     )
     revision.verify(_PROBE_NAME)
-    for label in probed:
+    for label, selected in probed.items():
         dumps = _dump_paths(work_dir, _PROBE_NAME, label)
-        for name in names:
+        for name in selected:
             interfaces[label][name] = read_elaboration(
                 interfaces[label][name], *dumps, name, label
             )

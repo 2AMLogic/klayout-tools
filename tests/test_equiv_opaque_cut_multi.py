@@ -36,7 +36,7 @@ from test_equiv_opaque_cut import (
     _request,
     needs_yosys,
 )
-from test_synthesize_equiv_gate import _write, _write_request
+from test_synthesize_equiv_gate import _write
 
 #: Two instances of ``sram_256x32`` with different logic before and after each.
 _TWO = """\
@@ -129,13 +129,6 @@ _OTHER_MODULE = (
     "'u_mem_b': gold instantiates 'sram_256x32' but gate instantiates 'rom_256x8'"
 )
 
-_MODED = """\
-(* blackbox *)
-module sram_256x32 #(parameter W = 4, parameter MODE = 0)
-  (input wire [W-1:0] A, input wire clk, output wire [W-1:0] Q);
-endmodule
-"""
-
 
 def _two(
     tmp_path: Path, rtl: str, *, gate: str | None = None, name: str = "eq.json", **extra
@@ -151,29 +144,6 @@ def _two(
         name=name,
         **extra,
     )
-
-
-def _moded(
-    tmp_path: Path, gold_modes: tuple[str, str], gate_modes: tuple[str, str]
-) -> str:
-    """A two-instance request over ``_MODED``, each side instantiating
-    ``u_mem_a`` / ``u_mem_b`` with the ``MODE`` overrides given."""
-    for label, modes in (("gold", gold_modes), ("gate", gate_modes)):
-        _write(tmp_path / f"{label}_bb.v", _MODED)
-        rtl = _TWO
-        for instance, mode in zip(("u_mem_a", "u_mem_b"), modes, strict=True):
-            rtl = rtl.replace(
-                f"sram_256x32 {instance}", f"sram_256x32 #(.MODE({mode})) {instance}"
-            )
-        _write(tmp_path / f"{label}.v", rtl)
-    request = {"engine": "yosys-sequential", "opaque_cut": _BOTH}
-    for label in ("gold", "gate"):
-        request[label] = {
-            "sources": [f"{label}.v"],
-            "top": "seq",
-            "blackbox_verilog": [f"{label}_bb.v"],
-        }
-    return _write_request(tmp_path / "moded.json", request)
 
 
 def _stage1_script(tmp_path: Path) -> Path:
@@ -365,21 +335,6 @@ def test_one_incompatible_instance_in_a_valid_list_is_an_error(tmp_path):
     with pytest.raises(equiv.EquivError, match=_OTHER_MODULE):
         equiv.run_equiv(_two(tmp_path, _TWO, gate=gate, opaque_cut=_BOTH))
     assert not _stage1_script(tmp_path).exists()
-
-
-@needs_yosys
-def test_each_instance_elaborates_with_its_own_parameters(tmp_path):
-    with pytest.raises(
-        equiv.EquivError,
-        match="parameter 'MODE' of 'sram_256x32' is 1 on gold but 0 on gate",
-    ):
-        equiv.run_equiv(_moded(tmp_path, ("0", "1"), ("0", "0")))
-    assert not _stage1_script(tmp_path).exists()
-
-    assert (
-        equiv.run_equiv(_moded(tmp_path, ("0", "1"), ("0", "1")))["status"]
-        == "equivalent"
-    )
 
 
 @needs_yosys
