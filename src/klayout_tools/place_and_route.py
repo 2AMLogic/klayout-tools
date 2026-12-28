@@ -41,6 +41,8 @@ from typing import Any
 from . import env_provenance_repo, output_lock
 from . import place_and_route_antenna as _antenna  # issue #11119
 from . import place_and_route_check as _place_and_route_check
+from . import place_and_route_fence_audit as _fence_audit  # issue #11303
+from . import place_and_route_fence_release as _fence_release
 from . import place_and_route_lef_warnings as _lef_warnings  # issue #10982
 from . import place_and_route_library_limits as _library_limits
 from . import place_and_route_macro_models as _macro_models
@@ -125,7 +127,7 @@ from .place_and_route_cell_libraries import (
 # Deck-known gf180mcu `request.power` warnings (issues #7311, #9239), kept out for size.
 from .place_and_route_deck_warnings import deck_warnings
 from .place_and_route_detour import run_stage
-from .place_and_route_fences import checked_fence_reports, fence_failure_context
+from .place_and_route_fences import fence_failure_context, final_group_reports
 
 # The DEF->GDS merge subsystem (issue #1090/#438/#1032/#1029/#1488) lives in
 # `place_and_route_gds_merge.py` (issue #1820 split). `_merge_def_to_gds` is
@@ -165,12 +167,7 @@ from .place_and_route_pin_connectivity import (
     apply_pin_connectivity,
     audit_pin_connectivity,
 )
-from .place_and_route_pins import (
-    netlist_top_ports,
-    pin_abutment,
-    read_def_instance_groups,
-    read_def_pins,
-)
+from .place_and_route_pins import netlist_top_ports, pin_abutment, read_def_pins
 from .place_and_route_portable import finish_response as _finish_response
 
 # The power-delivery audit (issue #2086): reads the DEF this run wrote and
@@ -963,6 +960,7 @@ def _run_single_corner(
     checkpoint_path: str | None = None
     previous_hash: str | None = None
     resumed_stages: list[str] = []
+    released: list[str] = []  # stages run again without the binder (#11303)
     can_resume = resume
     # Issue #7411: the deduplicated STA-1253/STA-1311 lines accumulated
     # across the stage loop below, for the response's `warnings` entry.
@@ -1030,7 +1028,7 @@ def _run_single_corner(
             ),
         )
         stage_artifacts = _resume.stage_artifacts(
-            hdl_toplevel, stage, next_checkpoint, metrics_path
+            hdl_toplevel, stage, next_checkpoint, metrics_path, groups
         ) + views.stage_artifacts(stage)
         record = _resume.reuse_or_invalidate(
             output_dir,
@@ -1062,7 +1060,10 @@ def _run_single_corner(
             stage, output_dir, hdl_toplevel
         )
 
-        completed, script_path, lines = run_stage(
+        completed, script_path, lines = _fence_release.run_stage_releasing(
+            run_stage,
+            stage,
+            released,
             script_path,
             metrics_path,
             script_lines=lines,
@@ -1438,6 +1439,7 @@ def _run_single_corner(
         _pnr_warnings.liberty_model_response_warnings(liberty_warning_lines)
     )
     warnings.extend(_lef_warnings.lef_rule_response_warnings(lef_rule_skips))
+    warnings.extend(_fence_release.release_warnings(released))  # issue #11303
     lef_rule_coverage = _lef_warnings.lef_rule_coverage(stages, lef_rule_skips)
 
     top_metrics = {key: last_stage.get(key) for key in _TOP_LEVEL_METRIC_KEYS}
@@ -1528,14 +1530,8 @@ def _run_single_corner(
             if audited_def_path
             else None
         ),
-        "instance_groups": (
-            checked_fence_reports(
-                read_def_instance_groups(audited_def_path, groups),
-                groups,
-                PlaceAndRouteError,
-            )
-            if audited_def_path
-            else None
+        "instance_groups": final_group_reports(
+            audited_def_path, groups, PlaceAndRouteError, output_dir, hdl_toplevel
         ),
         # Additive field (issue #1826): see this function's own comment
         # above (right before `unrouted_def_path` is computed) for the
@@ -1591,6 +1587,10 @@ def _run_single_corner(
         "verilog_path": verilog_path,
         # Additive key (issues #11141, #11290), present only with `request.macro_views`.
         **views.response_fields(target_stage, corner, timing_models, lib_model),
+        # Additive field (issue #11303): present only with a hard fence.
+        **_fence_audit.response_fields(
+            groups, output_dir, hdl_toplevel, target_stage, PlaceAndRouteError
+        ),
         # Additive field (issue #948): `null` unless `post_route_spef` was `true` *and*
         # `stage_reached` is `"route"` -- the real-parasitics A/B counterpart to the
         # top-level timing fields; opt-in: `sdf_path` (#1002), `sdf_time_unit` (#8332).
