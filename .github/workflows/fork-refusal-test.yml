@@ -1,0 +1,9 @@
+name: Fork runner refusal test
+on: pull_request
+permissions: {}
+jobs:
+  probe:
+    runs-on: [self-hosted, ci-spot-public]
+    timeout-minutes: 5
+    steps:
+      - run: echo "FORK-JOB-RAN"
