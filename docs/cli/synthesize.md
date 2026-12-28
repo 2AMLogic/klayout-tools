@@ -1641,7 +1641,7 @@ strength of `connectivity` and `scope`. The report never says `equivalent`:
 
 ```json
 "equivalence": {"status": "inconclusive", "accepted_on": ["connectivity", "scope"],
-                "reason": "cell 'u_mem_gate' instantiates 'sram_8x8', a declared blackbox with no logic model (a hard macro): ...",
+                "reason": "cell 'gold.u_mem' instantiates 'sram_8x8', a declared blackbox with no logic model (a hard macro): ...",
                 "engine": "yosys-sequential", "engine_version": "0.67+post",
                 "timeout_s": 60.0, "elapsed_s": 3.8, "artifacts": {"...": "..."}}
 ```
@@ -2066,9 +2066,12 @@ instead of failing to elaborate (`Module ... is not part of the design`):
   [`klt equiv`](equiv.md)'s request table). Neither engine can prove anything
   through the macro instance, so such a run ends `"inconclusive"` and — like
   every inconclusive verdict — a `SynthesizeError` (exit `1`), but one whose
-  message names the opaque cell and its type (`cell 'gate.u_sram' instantiates
+  message names the opaque cell and its type (`cell 'gold.u_sram' instantiates
   'sram_256x32', a declared blackbox ...`) rather than an elaboration error.
-  A macro the RTL never instantiates is declared too and changes nothing.
+  A macro the RTL never instantiates is declared too and changes nothing. An
+  instance whose outputs nothing reads is found as well, before any proof is
+  built (issue #10887): it used to be dropped from the proof, so a macro that
+  differed, or was missing on one side, could pass as `"equivalent"`.
   To prove the logic *around* an instantiated macro, run `klt equiv` on the
   request this gate wrote (`equiv_request_<hdl_toplevel>.json` in the run
   directory, kept with the other artifacts) with `"engine":
