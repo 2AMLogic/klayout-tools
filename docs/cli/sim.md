@@ -3112,22 +3112,24 @@ exactly as the original invocation would have. Pass the **same request** the
 job was submitted from — the request supplies the unit list and the
 measurement limits; it is not re-uploaded.
 
-The collected report is then held to those units
-([#11633](https://github.com/2AMLogic/klayout-tools/issues/11633)). A report
-naming every requested `corner_id` collects. Something on record may tie the
-job to exactly these units: the submit receipt in `-o`, when it is this job's
-and its `request_sha256` matches the request, or a `batch-shards.json` there
-listing the job with them. A tied job may spell the ids its own way, so a
-report naming none of the requested `corner_id`s collects, while one naming
-only some of them is refused with `error.code: "batch_report_invalid"` naming
-the first missing corner. With neither record, a report that lacks any
-requested `corner_id` collects only when its rows are the requested units one
-for one, each by process, supplies and temperature (and Monte Carlo sample);
-an equal row count alone never establishes that, and anything else is refused
-the same way. So from a directory holding neither record,
-`--attach <shard job id>` with the whole request therefore fails with `no
-result for 2 of 4 requested corner(s)` rather than returning two rows as a
-four-unit report, and a request for other corners is refused outright.
+The collected report must contain one row per requested unit, with a distinct
+nonempty `corner_id` on every row
+([#11633](https://github.com/2AMLogic/klayout-tools/issues/11633)). A row with
+an exact ID must also match the unit's process, named supply rails and
+voltages, temperature, parameters, solver options, variant and Monte Carlo
+sample. A submit receipt in `-o` with the job ID and matching `request_sha256`,
+or a `batch-shards.json` entry listing the job with exactly those units,
+allows a complete report that uses worker-specific IDs throughout. With
+neither record, a worker-specific ID is accepted only if its row can be
+matched to a requested unit by those same coordinates. In that case the
+report may mix exact and worker-specific IDs, and rows retain the worker's
+order. Runner echo checks for features such as `corners.params` and
+`corners.options` still require the dispatched IDs and order.
+
+Missing units, duplicate IDs and surplus rows raise
+`error.code: "batch_report_invalid"` before the rows are graded. For example,
+with neither local record, `--attach <shard job id>` with the whole request
+can fail with `no result for 2 of 4 requested corner(s)`.
 
 A job id with no `job.json` in the
 bucket fails with exit `1` and `error.code: "batch_unknown_job"`. That code is

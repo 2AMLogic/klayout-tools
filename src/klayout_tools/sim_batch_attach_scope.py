@@ -1,14 +1,10 @@
 """The units a ``--attach <job id>`` holds a batch job to (issue #11633).
 
-A job attached by id is tied to the request only by what this client has on
-record for it: a submit receipt whose digest matched, or a shard map listing
-the job with these units. With a tie, the worker's own spelling of every id
-is read as the complete report, as for a job this run submitted. Without
-one, the report must cover the requested units by identity -- each requested
-``corner_id`` in it, or each row the very unit a requested point names --
-since an equal row count never establishes that. A shard map that narrows the
-request to the job's own units is reported, so the change of scope is never
-silent.
+A direct attach needs exactly one distinct row per requested unit. A row
+using the requested ID must agree with its coordinates. Without a matching
+receipt or shard map, a row with a worker-specific ID also needs matching
+coordinates. With either record, a complete report can use worker-specific
+IDs throughout. The report records any narrowing by the shard map.
 
 Covering by unit says which units the rows are, not what order they came in:
 rows are passed on in the worker's report order.
@@ -34,11 +30,11 @@ from ._broken_pipe import print_diagnostic
 from .sim_batch_reattach import followed_job
 from .sim_corner_point import CornerPoint
 
-#: Whether the job being collected is tied to the units it is held to. The
-#: default is "tied", so it fails open: a future thread-pool handoff of
-#: collection must propagate its context.
-_UNITS_TIED: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "klt_batch_units_tied", default=True
+#: Whether a direct attach is tied to the requested units. ``None`` selects
+#: the fresh-submit/resume rules. Any thread-pool handoff must propagate this
+#: context, or it would skip direct attach validation.
+_ATTACH_TIE: contextvars.ContextVar[bool | None] = contextvars.ContextVar(
+    "klt_batch_attach_tie", default=None
 )
 
 #: ``(job id, environment.remote.shard block)`` of the attach being collected.
@@ -48,13 +44,13 @@ _SHARD_SCOPE: contextvars.ContextVar[tuple[str, dict[str, Any]] | None] = (
 
 
 @contextlib.contextmanager
-def units_tied(tied: bool) -> Iterator[None]:
-    """Collect a job whose tie to the requested units is ``tied``."""
-    token = _UNITS_TIED.set(tied)
+def direct_attach_scope(tied: bool) -> Iterator[None]:
+    """Validate a direct attach, with or without proof of its submitted units."""
+    token = _ATTACH_TIE.set(tied)
     try:
         yield
     finally:
-        _UNITS_TIED.reset(token)
+        _ATTACH_TIE.reset(token)
 
 
 def matches_sample(corner: dict[str, Any], point: CornerPoint) -> bool:
@@ -72,68 +68,97 @@ def matches_sample(corner: dict[str, Any], point: CornerPoint) -> bool:
 
 
 def same_unit(corner: dict[str, Any], point: CornerPoint) -> bool:
-    """Whether a report row ran ``point``, judged by the axes every
-    ``corner_id`` spelling agrees on: process, supplies, temperature and the
-    Monte Carlo sample. A row without them identifies no unit."""
+    """Check the reported unit coordinates independently of its ID spelling."""
     try:
         return (
             corner["process"] == point.process
             and corner["supply_v"] == point.supply_v
             and corner["temperature_c"] == point.temperature_c
+            and corner.get("params", {}) == point.params
+            and corner.get("options", {}) == point.options
+            and corner.get("variant") == point.variant
             and matches_sample(corner, point)
         )
     except (KeyError, TypeError):
         return False
 
 
-def covers_by_unit(corners: list[dict[str, Any]], points: list[CornerPoint]) -> bool:
-    """Whether ``corners`` are ``points`` one for one. Two points that share
-    those axes (a variant or a parameter apart) want the same row, so their
-    ids are required."""
-    rows = list(corners)
-    for point in points:
-        found = [row for row in rows if same_unit(row, point)]
-        if len(found) != 1:
-            return False
-        rows.remove(found[0])
-    return not rows
+def _consume_unit(rows: list[dict[str, Any]], point: CornerPoint) -> bool:
+    matching = [index for index, row in enumerate(rows) if same_unit(row, point)]
+    if len(matching) != 1:
+        return False
+    del rows[matching[0]]
+    return True
 
 
-def _reported_ids(corners: list[dict[str, Any]]) -> set[str]:
-    return {
-        cid for row in corners if isinstance(cid := row.get("corner_id"), str) and cid
-    }
+def _missing_problem(missing: list[str], expected: int) -> str:
+    return (
+        f"has no result for {len(missing)} of {expected} requested "
+        f"corner(s), first {missing[0]!r}"
+    )
 
 
-def _unreported(points: list[CornerPoint], reported: set[str]) -> list[str]:
-    return [p.corner_id for p in points if p.corner_id not in reported]
+def _row_count_problem(returned: int, expected: int) -> str | None:
+    if returned == expected:
+        return None
+    return f"has {returned} corner rows for {expected} requested corner(s)"
 
 
-def missing_corner_ids(
+def _direct_attach_problem(
+    rows: dict[str, dict[str, Any]],
+    row_count: int,
+    points: list[CornerPoint],
+    *,
+    tied: bool,
+) -> str | None:
+    if len(rows) != row_count:
+        return "has missing or duplicate corner_id values"
+    requested = {point.corner_id: point for point in points}
+    if tied and requested.keys().isdisjoint(rows):
+        return _row_count_problem(row_count, len(points))
+
+    # Reserve exact IDs for their corresponding points. Another row cannot
+    # make up for a contradiction between a row's ID and its coordinates.
+    respelled = (
+        [] if tied else [row for cid, row in rows.items() if cid not in requested]
+    )
+    missing = []
+    for cid, point in requested.items():
+        row = rows.get(cid)
+        covered = (
+            same_unit(row, point)
+            if row is not None
+            else _consume_unit(respelled, point)
+        )
+        if not covered:
+            missing.append(cid)
+    if missing:
+        return _missing_problem(missing, len(points))
+    return _row_count_problem(row_count, len(points))
+
+
+def report_scope_problem(
     job_id: str, corners: list[dict[str, Any]], points: list[CornerPoint]
-) -> list[str]:
-    """The requested corner ids a collected report does not cover.
+) -> str | None:
+    """Describe unusable unit coverage before the report is graded."""
+    rows = {
+        cid: row
+        for row in corners
+        if isinstance(cid := row.get("corner_id"), str) and cid
+    }
+    tied = _ATTACH_TIE.get()
+    if tied is not None:
+        return _direct_attach_problem(rows, len(corners), points, tied=tied)
 
-    An attached job no receipt or shard map ties to the request must cover it
-    by unit, so a report for other corners is refused rather than graded as
-    the request's own (issue #11633). Any other job may return its worker's
-    own spelling of the ids only when it spells *every* one its own way: a
-    report naming some requested ids and not others is refused. A followed
-    job must also return one distinct id per unit, and one joined to its
-    shard siblings or to checkpointed rows needs each requested id itself."""
-    reported = _reported_ids(corners)
-    missing = _unreported(points, reported)
+    missing = [point.corner_id for point in points if point.corner_id not in rows]
     if not missing:
-        return []
-    followed = followed_job(job_id)
-    if followed is None and not _UNITS_TIED.get():
-        return [] if covers_by_unit(corners, points) else missing
-    if len(missing) != len(points):
-        return missing
-    if followed is None:
-        return []
-    complete = len(reported) == len(corners) == len(points)
-    return [] if complete and not followed.require_corner_ids else missing
+        return None
+    if len(missing) == len(points):
+        followed = followed_job(job_id)
+        complete = len(rows) == len(corners) == len(points)
+        if followed is None or (complete and not followed.require_corner_ids):
+            return None
+    return _missing_problem(missing, len(points))
 
 
 def map_entry_for(

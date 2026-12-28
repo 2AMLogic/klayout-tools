@@ -14,7 +14,7 @@ from . import _warn, sim_batch_observer
 from ._broken_pipe import print_diagnostic
 from ._digest import sha256_file_required
 from ._jsonnum import is_finite_number, is_int
-from .sim_batch_attach_scope import matches_sample, missing_corner_ids
+from .sim_batch_attach_scope import matches_sample, report_scope_problem
 from .sim_batch_contract import (
     BATCH_ARTIFACTS_DIRNAME,
     BATCH_REPORT_FILENAME,
@@ -356,10 +356,8 @@ def collected_failure(
     """Judge a downloaded report against the units it has to cover.
 
     ``None`` when it can be used. A worker's klt error envelope becomes the
-    requested corners' failed rows, keeping its diagnosis. A report that does
-    not cover every requested unit -- by corner id or, for a job no receipt
-    or shard map ties to the request, by unit -- raises ``batch_report_invalid``,
-    as does an unrecognized report shape."""
+    requested corners' failed rows, keeping its diagnosis. Unusable unit
+    coverage or an unrecognized shape raises ``batch_report_invalid``."""
     if not points:
         return None
     kind, error = classify_collected_report(report)
@@ -374,13 +372,10 @@ def collected_failure(
         )
     problem = "has an unrecognized shape"
     if kind == "report":
-        missing = missing_corner_ids(job_id, report["corners"], points)
-        if not missing:
+        scope_problem = report_scope_problem(job_id, report["corners"], points)
+        if scope_problem is None:
             return None
-        problem = (
-            f"has no result for {len(missing)} of {len(points)} requested "
-            f"corner(s), first {missing[0]!r}"
-        )
+        problem = scope_problem
     raise BatchError(
         f"collected {BATCH_REPORT_FILENAME} {problem}", code=BATCH_REPORT_INVALID_CODE
     )

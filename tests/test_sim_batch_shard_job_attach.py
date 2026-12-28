@@ -36,21 +36,6 @@ _CORNER_IDS = [f"tt_1.800_{temp}" for temp in range(4)]
 _UNIT_IDS = [f"default/novdd/{temp}C" for temp in range(4)]
 
 
-def _unit_report(document):
-    """A report naming the units a shard was sent as the request spells them:
-    their corner ids, each with its own process, supplies and temperature
-    (``_split_runner``'s rows all say ``tt``, 1.8 V, 27 C)."""
-    points = sim._corner_points_from_wire(document["_explicit_points"])
-    report = json.loads(_sim_report(corner_ids=tuple(p.corner_id for p in points)))
-    for row, point in zip(report["corners"], points, strict=True):
-        row.update(
-            process=point.process,
-            supply_v=point.supply_v,
-            temperature_c=point.temperature_c,
-        )
-    return report
-
-
 def _fleet(monkeypatch, *, shard_stamps=None, echo=False):
     """``_split_runner``'s fake fleet, answering each shard's first unit
     (its temperature) with the worker PDK stamp ``shard_stamps`` maps it to.
@@ -68,9 +53,8 @@ def _fleet(monkeypatch, *, shard_stamps=None, echo=False):
             return result
         document, job_id = captured
         if echo:
-            runner.outputs_by_job[job_id] = {
-                "report.json": json.dumps(_unit_report(document))
-            }
+            points = sim._corner_points_from_wire(document["_explicit_points"])
+            runner.outputs_by_job[job_id] = {"report.json": _sim_report(points=points)}
         if shard_stamps is not None:
             first = int(document["_explicit_points"][0]["temperature_c"])
             runner.outputs_by_job[job_id]["worker_environment.json"] = _capture(
@@ -386,15 +370,6 @@ def test_a_row_without_the_axes_identifies_no_unit():
     assert scope.same_unit({"corner_id": "default/novdd/0C"}, _unit(0)) is False
 
 
-def test_points_sharing_the_axes_need_their_ids():
-    """A variant apart, two points share process, supplies and temperature:
-    one row matches both, so it is neither's identity."""
-    twins = [_unit(0, variant="a"), _unit(0, variant="b")]
-    assert scope.covers_by_unit([_row(point) for point in twins], twins) is False
-    distinct = [_unit(0), _unit(1)]
-    assert scope.covers_by_unit([_row(point) for point in distinct], distinct) is True
-
-
 @pytest.mark.parametrize("require_ids", [False, True], ids=["standalone", "joined"])
 def test_a_followed_job_naming_only_some_requested_ids_is_refused(require_ids):
     """A ``--resume`` may read a standalone job's own spelling of every id,
@@ -405,18 +380,20 @@ def test_a_followed_job_naming_only_some_requested_ids_is_refused(require_ids):
     named = dict(_row(points[0]), corner_id=points[0].corner_id)
 
     with following("job", {}, require_corner_ids=require_ids):
-        missing = scope.missing_corner_ids("job", [named, _row(_unit(9))], points)
+        problem = scope.report_scope_problem("job", [named, _row(_unit(9))], points)
 
-    assert missing == [points[1].corner_id]
+    first_missing = points[1].corner_id
+    expected = f"has no result for 1 of 2 requested corner(s), first {first_missing!r}"
+    assert problem == expected
 
 
 def test_a_followed_standalone_job_may_respell_every_id():
     points = [_unit(0), _unit(1)]
 
     with following("job", {}, require_corner_ids=False):
-        missing = scope.missing_corner_ids("job", [_row(p) for p in points], points)
+        problem = scope.report_scope_problem("job", [_row(p) for p in points], points)
 
-    assert missing == []
+    assert problem is None
 
 
 def test_units_out_of_request_order_are_no_shards_scope(tmp_path, capsys):

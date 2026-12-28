@@ -18,8 +18,8 @@ from pathlib import Path
 import pytest
 
 from helpers.subprocess_fakes import fake_completed, uploaded_request_of
+from klayout_tools import sim, sim_batch_worker_library, sim_set
 from klayout_tools import sim_batch as sb
-from klayout_tools import sim_batch_worker_library, sim_set
 from klayout_tools.sim import SimError
 from klayout_tools.sim_batch_complete import COMPLETE_FILENAME
 from klayout_tools.sim_batch_netlist import BatchNetlist
@@ -113,8 +113,11 @@ def _fleet(tmp_path, monkeypatch, form, *, cut_off=False, hosts=2):
     )
     if hosts == 1:
         # One job carries the request as written, without explicit points.
-        units = [f"default/{vdd:.3f}V/27C" for vdd in (1.6, 1.8, 2.0, 2.2)]
-        runner.outputs = {"report.json": _sim_report(corner_ids=units)}
+        points = [
+            sim.CornerPoint(None, {"vdd": vdd}, 27) for vdd in (1.6, 1.8, 2.0, 2.2)
+        ]
+        units = [point.corner_id for point in points]
+        runner.outputs = {"report.json": _sim_report(points=points)}
 
         def whole_request(argv, timeout_s):
             if uploaded_request_of(argv) is not None:

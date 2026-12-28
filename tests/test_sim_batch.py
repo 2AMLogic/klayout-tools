@@ -26,6 +26,7 @@ from typing import Any
 import jsonschema
 import pytest
 
+from helpers.sim_reports import sim_report as _sim_report
 from helpers.subprocess_fakes import (
     INPUTS_UPLOAD_ARGV,
     fail_shard_uploads,
@@ -141,45 +142,6 @@ def _status(state: str, **overrides) -> str:
     }
     document.update(overrides)
     return json.dumps(document)
-
-
-def _sim_report(corner_ids=("tt_1.800_27",), **environment) -> str:
-    """A minimal `klt sim --format json` report, as the job instance's own
-    run would have redirected into `$EDA_OUTPUT_DIR/report.json`."""
-    env = {"engine": "ngspice", "engine_version": "46"}
-    env.update(environment)
-    return json.dumps(
-        {
-            "schema_version": 2,
-            "status": "pass",
-            "corner_count": len(corner_ids),
-            "passed": len(corner_ids),
-            "failed": 0,
-            "errored": 0,
-            "environment": env,
-            "measurements": [],
-            "corners": [
-                {
-                    "corner_id": corner_id,
-                    "process": "tt",
-                    "supply_v": {"vdd": 1.8},
-                    "temperature_c": 27,
-                    "status": "pass",
-                    "runtime_s": 1.0,
-                    "measurements": [],
-                    "diagnostics": [],
-                    "artifacts": {
-                        "log": None,
-                        "raw": None,
-                        "waveform": None,
-                        "deck": None,
-                    },
-                    "monte_carlo": None,
-                }
-                for corner_id in corner_ids
-            ],
-        }
-    )
 
 
 def _provision_script(tmp_path: Path, *, fleet_env: str | None = None) -> Path:

@@ -221,9 +221,8 @@ def test_attach_reports_an_incomplete_report_by_its_code(tmp_path, monkeypatch):
     fixture = _receipt_fleet_fixture(tmp_path, monkeypatch)
     job = _abandoned_first_run(fixture)
     fixture.states[job] = "done"
-    fixture.runner.outputs_by_job[job] = {
-        "report.json": _sim_report(corner_ids=tuple(fixture.ids[:2]))
-    }
+    points = sim.expand_corners(fixture.request["corners"], [])
+    fixture.runner.outputs_by_job[job] = {"report.json": _sim_report(points=points[:2])}
 
     with pytest.raises(sim.SimError, match="no result for 2 of 4") as error:
         fixture.run(attach_job_id=job)

@@ -457,8 +457,8 @@ def attach_recorded_job(
     the job to these units, the report must cover them by identity (#11633).
     ``BatchError`` becomes the ``SimError`` every backend entry point raises.
     """
+    from . import sim_batch_attach_scope
     from .sim_batch import _run_batch_job
-    from .sim_batch_attach_scope import map_ties_units, shard_environment, units_tied
 
     checked = sim_batch_receipt.check_attach_receipt(
         artifacts_dir,
@@ -467,11 +467,11 @@ def attach_recorded_job(
         batch_netlist.sha256,
         batch_netlist.closure_key(),
     )
-    tied = checked.receipt_matched or map_ties_units(
+    tied = checked.receipt_matched or sim_batch_attach_scope.map_ties_units(
         artifacts_dir, job_id, corner_points
     )
     try:
-        with units_tied(tied):
+        with sim_batch_attach_scope.direct_attach_scope(tied):
             corners, engine_version, environment = _run_batch_job(
                 config=config,
                 job_id=job_id,
@@ -489,7 +489,7 @@ def attach_recorded_job(
             )
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-    environment = shard_environment(job_id, environment)
+    environment = sim_batch_attach_scope.shard_environment(job_id, environment)
     if checked.closure_verified:
         sim_batch_receipt.note_closure_verification(environment, "receipt")
     elif checked.unverified and environment is not None:

@@ -5,12 +5,12 @@
   collected whatever the report said: a two-row report for units the request
   never asked for was graded as the request's own as soon as it named none of
   the requested `corner_id`s, so a caller reading the result in request order
-  assigned the wrong units. Such a report now fails with `error.code:
-  "batch_report_invalid"` naming the first missing requested corner unless
-  every row is a requested unit by process, supplies and temperature (and
-  Monte Carlo sample) — a standalone worker's own spelling of an id still
-  collects — or a receipt with a matching `request_sha256` or a
-  `batch-shards.json` entry ties the job to exactly these units. When the
-  shard map narrows a whole request to one job's units, the report now says
-  so: `environment.remote.shard` is `{unit_start, unit_count,
-  request_unit_count}`, and stderr names the map.
+  assigned the wrong units. Direct job-ID attach now requires one row with
+  a distinct ID per requested unit. Reported coordinates, including supply
+  rail names, parameters, solver options, variants and Monte Carlo samples,
+  must agree even when the ID matches. A worker's own spelling can still
+  collect by coordinates, or throughout a complete report when a receipt
+  or shard map ties the job to those units. Missing, duplicate or surplus
+  rows raise `error.code: "batch_report_invalid"`. When the shard map narrows
+  the request, `environment.remote.shard` gives `unit_start`, `unit_count`
+  and `request_unit_count`, and stderr names the map.
