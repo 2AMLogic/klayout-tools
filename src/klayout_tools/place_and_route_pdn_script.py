@@ -2,7 +2,22 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
+
+
+def _pdn_instances_arg(instance: str) -> str:
+    """Convert an OpenROAD db instance name to a `define_pdn_grid -instances`
+    argument (issue #4715; live-verified, see docs/cli/place-and-route.md).
+
+    `-instances` is a list of glob patterns, unlike `place_macro -macro_name`
+    (a literal db name). So the name is glob-escaped (a backslash before each
+    of `\\ [ ] * ?`), then every backslash is doubled for the list parse. A
+    db name `g\\[0\\]` therefore becomes six backslashes before each bracket.
+    Names without those characters are returned unchanged.
+    """
+    glob_escaped = re.sub(r"([\\\[\]*?])", r"\\\1", instance)
+    return glob_escaped.replace("\\", "\\\\")
 
 
 def _pdn_connect_spec(
