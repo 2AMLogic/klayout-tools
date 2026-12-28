@@ -48,7 +48,7 @@ def _prepare(
         backend=backend,
         explicit_points=explicit_points,
         measurements_spec=document["measurements"],
-        library_context=(points, str(library), lambda ref: ref),
+        library_context=(points, str(library), lambda ref: ref, None),
         repo_root=None,
     )
 

@@ -330,6 +330,19 @@ def _area2(region):
     return sum(polygon.area2() for polygon in region.each_merged())
 
 
+#: Units per database unit fine enough that a merge in them snaps nothing that
+#: shows in a density: an "as drawn" oracle that shares no code with ``klt``.
+_FINE = 10_000_000
+
+
+def _fine(region):
+    """``region``'s polygons as they are, in the finer units."""
+    out = kdb.Region()
+    for polygon in region.each():
+        out.insert(polygon.transformed(kdb.ICplxTrans(float(_FINE))))
+    return out
+
+
 def _written_densities(path, size, step):
     """By ``(left, bottom)``, the coverage of drawing plus fill in every
     window of a 30 x 30 dbu output, one intersection per window."""
@@ -339,20 +352,22 @@ def _written_densities(path, size, step):
     for lay in (FIN, FIN_FILL):
         if (index := layout.find_layer(*lay)) is not None:
             level.insert(layout.top_cell().begin_shapes_rec(index))
+    level = _fine(level)
     level.merge()
     out = {}
     for y in range(0, 30, step):
         for x in range(0, 30, step):
             square = kdb.Box(x, y, min(x + size, 30), min(y + size, 30))
-            out[x, y] = _area2(level & kdb.Region(square)) / (2 * square.area())
+            covered = _area2(level & _fine(kdb.Region(square)))
+            out[x, y] = round(covered / (2 * square.area() * _FINE**2), 6)
     return out
 
 
-@pytest.mark.parametrize(("cap", "tiles"), [(0.65, 0), (0.66, 1)])
+@pytest.mark.parametrize(("cap", "tiles"), [(0.66, 0), (0.67, 1)])
 def test_a_maximum_over_a_sloped_edge_holds_in_the_written_output(tmp_path, cap, tiles):
-    """The window at (0, 10) holds 60 of 100 dbu^2 of the triangle, so the one
-    3 x 2 dbu tile that fits takes it to 66 %. Cutting the triangle to a row
-    of windows first would round the slope twice and count 58."""
+    """The window at (0, 10) holds 60.37 of 100 dbu^2 of the triangle as
+    drawn, so the one 3 x 2 dbu tile that fits takes it to 66.37 %. Cutting
+    the triangle to the window in whole units would count 60."""
     src = _triangles(tmp_path / "in.gds", (FIN, [(0, 0), (11, 17), (0, 17)]))
     path = rules(
         tmp_path,
@@ -372,7 +387,7 @@ def test_a_maximum_over_a_sloped_edge_holds_in_the_written_output(tmp_path, cap,
 
     written = _written_densities(out, 10, 5)
     assert e["fill_shape_count"] == tiles
-    assert written[0, 10] == (0.60 if tiles == 0 else 0.66)
+    assert written[0, 10] == (0.603743 if tiles == 0 else 0.663743)
     assert max(written.values()) <= cap
     assert (e["misses"], e["target_reached"]) == ([], True)
 
@@ -396,7 +411,7 @@ def test_a_maximum_over_a_sloped_edge_holds_in_the_written_output(tmp_path, cap,
 )
 def test_adding_tiles_at_a_slope_respects_the_cap_on_disk(tmp_path, shapes, step, cap):
     """Check every window on disk, including ones already too dense on input.
-    Pre-merging intersecting input slopes can also change the final area."""
+    Intersecting input slopes cross between database units."""
     src = _triangles(tmp_path / "in.gds", *shapes)
     path = rules(
         tmp_path,
@@ -444,9 +459,9 @@ def test_the_inclusive_cap_never_gains_area_from_a_density_epsilon(
 
 
 @pytest.mark.parametrize(("window_dbu", "step_dbu"), [(10, 10), (10, 5), (7, 3)])
-def test_a_sloped_shapes_area_is_one_intersection_per_window(window_dbu, step_dbu):
-    """A rectilinear shape beside sloped ones: every window's area is the one
-    a single boolean gives."""
+def test_each_window_cuts_a_sloped_shape_as_drawn(window_dbu, step_dbu):
+    """A rectilinear shape beside sloped ones: every window's area is that of
+    the shapes as drawn, not as cut in whole database units."""
     bounds = kdb.Region(kdb.Box(0, 0, 30, 30))
     tiling = fill_windows.Tiling(kdb, bounds, window_dbu, step_dbu)
     shapes = kdb.Region(kdb.Box(20, 1, 28, 23))
@@ -454,9 +469,10 @@ def test_a_sloped_shapes_area_is_one_intersection_per_window(window_dbu, step_db
         shapes.insert(kdb.Polygon([kdb.Point(*point) for point in points]))
     shapes.merge()
 
-    assert tiling.covered(shapes) == [
-        _area2(shapes & window_) for window_ in tiling.regions
+    exact = [
+        _area2(_fine(shapes) & _fine(window_)) / _FINE**2 for window_ in tiling.regions
     ]
+    assert [float(a) for a in tiling.covered(shapes)] == pytest.approx(exact, abs=1e-4)
 
 
 def test_an_exemption_is_read_from_the_input(tmp_path):

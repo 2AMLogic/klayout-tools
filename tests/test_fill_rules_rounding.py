@@ -1,5 +1,5 @@
 """Areas and windows of ``klt fill --rules`` at the database unit: half dbu^2
-along sloped edges, merges that lose area, and windows the dbu rounds."""
+along sloped edges, tiles beside a slope, and windows the dbu rounds."""
 
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ def _area2(path, layers, window):
     return sum(p.area2() for p in (level & kdb.Region(window)).each_merged())
 
 
-def test_a_cap_rechecks_the_only_site_that_can_meet_a_minimum(tmp_path):
+def test_a_cap_admits_the_only_site_that_can_meet_a_minimum(tmp_path):
     src = _shapes(tmp_path / "in.gds", (FIN, [(19, 15), (21, 27), (19, 27)]))
     path = rules(
         tmp_path,
@@ -71,37 +71,6 @@ def test_a_cap_rechecks_the_only_site_that_can_meet_a_minimum(tmp_path):
         for y in range(15, 35, 5):
             win = kdb.Box(x, y, min(x + 10, 39), min(y + 10, 35))
             assert 100 * _area2(out, [FIN, FIN_FILL], win) <= 22 * win.area()
-
-
-@pytest.mark.parametrize(
-    ("offset", "max_measurements"), [(-10_000, 3), (0, 8)], ids=["outside", "inside"]
-)
-def test_a_diagonal_does_not_trigger_retries_in_distant_windows(
-    tmp_path, monkeypatch, offset, max_measurements
-):
-    src = _shapes(
-        tmp_path / "in.gds",
-        (FIN, [(offset, offset), (offset + 500, offset + 250), (offset, offset + 500)]),
-    )
-    path = rules(tmp_path, entry(grid_um=1.0, min_density=0.46, max_density=0.55))
-    measurements = 0
-    covered = Tiling.covered
-
-    def count_coverage(self, region):
-        nonlocal measurements
-        measurements += 1
-        return covered(self, region)
-
-    monkeypatch.setattr(Tiling, "covered", count_coverage)
-    [report] = run(
-        src, path, tmp_path / "out.gds", extent_um=(0, 0, 24, 24), window_um=3
-    )["layers"]
-
-    # Each window takes four tiles. The fifth would exceed its cap. Only the
-    # window containing the triangle can need an exact retry of the estimate.
-    assert report["fill_shape_count"] == 4 * 64
-    assert [miss["missed"] for miss in report["misses"]] == ["min"] * 64
-    assert measurements <= max_measurements
 
 
 @pytest.mark.parametrize("extra", [0, 1], ids=["at_cap", "above_cap"])
@@ -172,9 +141,9 @@ def test_a_maximum_counts_the_half_dbu2_of_a_sloped_shape(tmp_path, cap, tiles):
 
 
 @pytest.mark.parametrize("summed", [True, False], ids=["sum_min", "min"])
-def test_a_minimum_a_merge_leaves_short_takes_further_sites(tmp_path, summed):
-    """Merging the tiles with the slope loses area, so the tiles' own areas
-    reach the minimum before the written geometry does."""
+def test_a_minimum_beside_a_slope_holds_in_the_merged_output(tmp_path, summed):
+    """One-unit tiles along a slope: each stepped window of the written
+    geometry reaches the minimum even after KLayout merges it."""
     shapes = [(FIN, [(0, 0), (13, 12), (0, 12)])]
     if summed:
         shapes.append((GATE, [(15, 15), (17, 15), (17, 17), (15, 17)]))

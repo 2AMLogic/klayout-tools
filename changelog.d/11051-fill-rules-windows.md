@@ -6,10 +6,9 @@
   `max_window_um` / `max_step_um` give each limit its own window and how far
   it moves between checks: squares that start at the boundary's lower-left
   corner, clipped where they overhang it, so a rule such as 20 % in any
-  50 um window stepped by 10 um can be stated. The cap is checked on the merged
-  drawing and fill in each held window, including at sloped edges, and a
-  minimum still short there takes further eligible sites. Areas are exact to
-  half a square database unit.
+  50 um window stepped by 10 um can be stated. Every limit, the summed one
+  included, is judged on exact areas of the shapes as drawn, also at sloped
+  edges, and applies across all sizes a `fill_size_um` list tries.
   `exempt_layers` names marker layers whose shapes excuse every window that
   touches them at an area, edge or corner. An exempt window has no miss, and
   fill may still go there. `sum_min_density` is
@@ -19,8 +18,7 @@
   union. The extra fill goes to the stating entry's own fill destinations.
   Entries with a sum run after the others, in file order, and patterns ahead
   of the first of them, so a sum counts pattern fill too. Reported misses
-  account for fill placed by every entry and pattern and are measured on the
-  written geometry. A named layer left out by `--layers` counts its drawing
+  account for fill placed by every entry and pattern. A named layer left out by `--layers` counts its drawing
   and the fill already in the input. The new keys are for `layers` entries;
   pattern levels take `min_density` / `max_density` only. Each layer's report
   adds
@@ -34,5 +32,5 @@
   entry's fill layer exit `1`. `density_before` / `density_after` stay over
   `--window`. A file without the new keys behaves as before, and the
   built-in `sky130` / `gf180mcu` path is untouched. The window arithmetic
-  moved to the new `fill_windows.py` to keep `fill_rules.py` under the
-  file-size limit. No process data was added.
+  and the pattern placement moved to the new `fill_windows.py` and
+  `fill_rules_pattern_fill.py` to keep the modules under the file-size limit. No process data was added.

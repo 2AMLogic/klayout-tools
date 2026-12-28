@@ -1,4 +1,4 @@
-"""Fixtures for the ``klt fill --rules`` tests (issue #10983).
+"""Fixtures for the ``klt fill --rules`` tests (issues #10983 and #11049).
 
 The process here is invented: its layers, sizes and limits are made up for
 the tests, and no real process's data is in the repo. Layouts are built with
@@ -122,6 +122,20 @@ def density(fill, x0, y0, x1, y1):
     """``fill``'s coverage of the ``x0, y0, x1, y1`` um window."""
     inside = region(x0, y0, x1, y1)
     return (fill & inside).area() / inside.area()
+
+
+def gap_holds(tiles, gap_x, gap_y):
+    """Whether every pair of ``tiles`` (``corners`` output) keeps the fill
+    gap: on at least one axis they are the gap apart or further, so none
+    overlaps another. Fill in one lattice keeps this by its pitch; fill of a
+    second listed size has to keep it from the first."""
+    for i, a in enumerate(tiles):
+        for b in tiles[i + 1 :]:
+            apart_x = max(b[0] - a[2], a[0] - b[2])
+            apart_y = max(b[1] - a[3], a[1] - b[3])
+            if apart_x < gap_x - 1e-9 and apart_y < gap_y - 1e-9:
+                return False
+    return True
 
 
 def entry(**overrides):

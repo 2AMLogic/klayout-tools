@@ -103,7 +103,7 @@ applies them as given. A small file:
 |---|---|---|
 | `layer`, `fill_layer` | yes | `[layer, datatype]` of the drawing layer and of the layer its fill goes on; `fill_layer` may instead be a list of two pairs ([below](#two-fill-layers)) |
 | `spacing_um` | yes | fill-to-drawing spacing, as `--spacing` |
-| `fill_size_um` | yes | a number (both edges), or `[width, length]` |
+| `fill_size_um` | yes | a number (both edges), `[width, length]`, or an ordered array of those, `[[w, l], ...]` (below) |
 | `fill_gap_um` | no | a number, or `[gap_x, gap_y]`; default `spacing_um` |
 | `grid_um` | no | `[x, y]` alignment pitch (below) |
 | `exclude_layers` | no | keep-out marker layers, `[[layer, datatype], ...]`; fill never enters their shapes. An item may be `{"layer": [l, d], "spacing_um": f}` to keep fill `f` away as well |
@@ -117,16 +117,34 @@ applies them as given. A small file:
 
 - A size or a gap may be `[x, y]`, so the fill is a rectangle: a process with
   long, thin fill uses `[0.05, 0.30]` where a square would do.
+- `fill_size_um` may list several rectangles instead, as
+  `[[0.20, 2.0], [0.10, 0.5]]`. They are tried in the order written, so list
+  the largest first: where a rectangle does not fit, the next one is used, so
+  fill near dense design can be thinner or shorter than fill in open areas.
+  A later rectangle keeps `fill_gap_um` from the fill already chosen on each
+  axis and never overlaps it, shares the lattice origin, and counts toward the
+  same `min_density` / `max_density` totals, and toward `sum_min_density`. Every
+  listed rectangle must fit
+  `grid_um` with its gap. One rectangle, however written, behaves as a single
+  size does.
+- Beside a sloped edge, a rectangle's clearance is decided exactly from the
+  shapes as drawn: it does not cross the edge, and it keeps `spacing_um`, a
+  marker's distance and a `spacing_to` distance by Euclidean measure. A
+  sloped `prBoundary` holds every rectangle inside its drawn edges, with or
+  without `--exclude` boxes. These checks apply to every listed size and
+  to pattern members.
 - `grid_um` puts the rectangles on a lattice counted from the layout origin:
   each sits at `i*x, j*y`, so it lines up with a regular gate or fin pattern.
-  Each pitch must be at least the rectangle plus its gap on that axis. The
+  Each pitch must fit every listed rectangle plus its gap on that axis. The
   layout's database unit is applied to the pitch, the edge and the gap each on
   its own, and the rounded pitch must still be at least the rounded edge plus
   the rounded gap: a grid that loses the gap that way exits `1` and nothing is
   written. Without a grid the lattice starts at the lower-left corner of the
   free area (the bounding box of what the blockers, `--exclude` boxes,
   keep-out layers and `spacing_to` neighbours leave of the boundary), as
-  the built-in fill's does.
+  the built-in fill's does. The spacing used to locate this origin is rounded
+  to the nearest database unit. The full requested clearance applies at each
+  site.
 - Each fill destination belongs to a single `layers` entry or pattern level.
   Other entries and levels cannot name that destination as their
   `fill_layer`, `layer` or in `exclude_layers`, `exempt_layers` or
@@ -152,9 +170,12 @@ applies them as given. A small file:
 
 ### Keep-out distances and neighbour spacing
 
-Each distance is measured from the edges of the shapes it names, with square
-corners, and a fill rectangle may sit exactly at the distance. What counts
-for each:
+Each distance is measured from the edges of the shapes it names. A fill
+rectangle may sit exactly at the requested distance. Rectilinear shapes
+have square-cornered keep-outs. A fractional spacing beside a horizontal
+or vertical side requires the next whole database unit. Beside a sloped
+edge the Euclidean clearance can fall between units. For example, a site
+1.28 units from that edge can satisfy a spacing of 1.1 units.
 
 - `spacing_um`: the entry's own drawing layer, and the fill already on its
   fill layer (on both, when it names [two](#two-fill-layers)).
@@ -202,9 +223,10 @@ list of two pairs in place of the one:
 }
 ```
 
-The entry is one rule with one lattice, one spacing, one rectangle and one
-gap, and its sites are selected once, as for any other entry. Each selected
-site then produces one shape on one of the two destinations:
+The entry uses one spacing and one gap. Each selected site produces one
+shape on one of the two destinations. With a list of sizes, each size uses
+its own column pitch (width plus gap, or the shared `grid_um` pitch) and
+all sizes use the same origin:
 
 - **Assignment.** The lattice columns alternate: an even column's rectangles
   go to the first destination, an odd column's to the second, counted from
@@ -224,9 +246,8 @@ site then produces one shape on one of the two destinations:
 - **Spacing.** Blockers are the drawing layer and the fill already on
   **either** destination, each at `spacing_um`. `fill_gap_um` holds between
   every pair of new rectangles on the level, whichever destination each goes
-  to, exactly as on one destination: the gap is built into the one lattice
-  every rectangle sits on. The rectangles on the two destinations never
-  overlap, with a zero gap too.
+  to, including pairs of different sizes. The rectangles on the two
+  destinations never overlap, even with a zero gap.
 - **Density.** Each window measures the union of the drawing layer and the
   fill of both destinations, before and after. A minimum stops filling, a
   maximum caps it and a miss is reported on that combined coverage, so fill
@@ -275,6 +296,10 @@ must sit under fill on the metal levels above and below it is written as:
   rectangle exactly at the margin is kept. If no rectangle can keep the
   margin, the dependent places no fill.
 - Enclosure filters the sites of the entry's own lattice; it moves nothing.
+  With a [list of sizes](#rules-file) it
+  filters each size's sites in turn: the next size is used where the larger
+  one is not enclosed, and only a rectangle that is kept reserves its gap. A
+  group counts the fill of every size its producer placed.
   Spacing, `fill_gap_um`, `grid_um`, keep-outs, `--exclude` and the density
   limits all still apply. A rectangle refused by enclosure adds no density,
   so a window left below `min_density` is reported in `misses` as before.
@@ -297,16 +322,17 @@ must sit under fill on the metal levels above and below it is written as:
 
 With `min_density`, fill stops when the minimum is reached. With
 `max_density`, each tile must fit under the cap in every held window it
-overlaps. A window already above the cap gets no additional fill. With no
-limits, every free tile is used.
+overlaps. A tile that crosses a window edge counts its clipped area in
+**every** window it overlaps, so a maximum is never exceeded by added fill,
+whatever the tile size. A window already above the cap from its drawn shapes
+gets no additional fill and is reported. With no limits, every free tile is
+used.
 
-A `layers` entry's limits apply to the merged drawing and fill, including along
-sloped edges
-where rounding to the database unit can change the covered area: a window
-still short of a minimum on the merged geometry takes further sites while any
-are eligible. Areas are exact to half a square database unit. After
-placement, `misses` lists each window still below its minimum or above its
-maximum, with the limit it missed and its density on the final geometry.
+Drawn areas are taken from the shapes as drawn, without rounding to database
+units: half a square unit of a sloped shape counts, and overlapping shapes,
+window sides and a sloped boundary cut it exactly where they cross. After
+filling, `misses` lists each window still below its minimum or above its
+maximum, with the limit it missed and its density.
 
 A pattern's levels take `min_density` / `max_density` only, and are always
 checked over the `--window` tiling ([below](#patterns)).
@@ -353,12 +379,7 @@ moved in steps. `min_window_um` / `max_window_um` set each limit's window and
 - A tile counts its clipped area in every window of every limit it lies in,
   the minimum's as much as the maximum's. It goes in only if no maximum
   window would be passed. With a minimum, the tile must also serve a
-  window still below its target. The same cap applies in each held stepped
-  window. Checks preserve half a
-  database unit squared. Along sloped edges, adding a tile can change the
-  rounded polygon union. The maximum is checked against that union, and if
-  a minimum remains short, sites refused by the additive estimate can be
-  checked against it as well.
+  window still below its target.
 - `misses` is additive, one entry per window and limit it fails. Where the
   limits share their windows it follows the windows, a window's minimum
   before its maximum; a maximum with windows of its own follows, over those.
@@ -532,16 +553,19 @@ on success, `1` on a failure to run.
 With `--rules` the report is the same envelope with `pdk`, `spacing_um`,
 `fill_size_um`, `fill_gap_um` and `target_density` `null` (each layer carries
 its own) and `rules` naming the file. Each layer adds `fill_counts` (its new
-shapes per fill layer, keyed by `"l/d"`), `spacing_um`,
-`fill_size_um` `[w, l]`, `fill_gap_um` `[gx, gy]`, `grid_um` (`[x, y]` or
-`null`), `exclude_layers`, `exclude_spacing_um` (per keep-out marker),
-`spacing_to` (per neighbouring layer), `min_density` and `max_density`
-(`null` when unset), the window and step of each limit (`min_window_um`,
-`min_step_um`, `max_window_um`, `max_step_um`: the entry's own, else
-`--window` stepping by its own size), `exempt_layers`, `sum_min_density`
-(`null` when unset), `enclosed_by` (one `{fill_layer, drawn_layers, margin_um}`
-object per group, `[]` without one), and `misses`. The window and step keys
-hold the requested values. Each miss reports the values applied to that check.
+shapes per fill layer, keyed by `"l/d"`), `spacing_um`, `fill_size_um` `[w, l]`
+(the first listed rectangle), `fill_sizes_used` (each rectangle that added
+fill, in the order listed, with its `fill_shape_count`), `fill_gap_um`
+`[gx, gy]`, `grid_um` (`[x, y]` or `null`), `exclude_layers`,
+`exclude_spacing_um` (per keep-out marker), `spacing_to` (per neighbouring
+layer), `min_density` and `max_density` (`null` when unset), the window and
+step of each limit (`min_window_um`, `min_step_um`, `max_window_um`,
+`max_step_um`: the entry's own, else `--window` stepping by its own size),
+`exempt_layers`, `sum_min_density` (`null` when unset), `enclosed_by` (one
+`{fill_layer, drawn_layers, margin_um}` object per group, `[]` without one)
+and `misses`. The window and step keys hold the requested values. Each miss
+reports the values applied to that check. Both `fill_counts` and
+`fill_sizes_used` counts sum to the layer's `fill_shape_count`:
 
 ```json
 {
@@ -554,6 +578,7 @@ hold the requested values. Each miss reports the values applied to that check.
   "target_reached": false,
   "spacing_um": 0.0,
   "fill_size_um": [1.0, 1.0],
+  "fill_sizes_used": [{"fill_size_um": [1.0, 1.0], "fill_shape_count": 10}],
   "fill_gap_um": [0.0, 0.0],
   "grid_um": null,
   "exclude_layers": ["90/5"],
@@ -649,12 +674,13 @@ extent of 5 um windows, with 10/4 already drawn at `8,3,10,5`:
 `placement_count` is the number of sites that took the tile;
 `fill_shape_count` of a level is the rectangles written on it, so the
 members of one level per placement. A `levels` entry is a `layers` entry
-without `fill_counts`, `fill_size_um`, `fill_gap_um`, `grid_um`, `spacing_to`,
-`enclosed_by`, the window and step keys, `exempt_layers` and
-`sum_min_density`. Its misses carry no `applied_window_um` /
-`applied_step_um`, and their text `miss:` lines end without `window` and
-`step`: a level is always judged over `--window`. The pattern's `members`
-carry the geometry. The report lists only patterns that run.
+without `fill_counts`, `fill_size_um`, `fill_sizes_used`, `fill_gap_um`,
+`grid_um`, `spacing_to`, `enclosed_by`, the window and step keys,
+`exempt_layers` and `sum_min_density`. Its misses carry no
+`applied_window_um` / `applied_step_um`, and their text `miss:` lines end
+without `window` and `step`: a level is always judged over `--window`. The
+pattern's `members` carry the geometry. The report lists only patterns that
+run.
 
 ## Errors
 
@@ -662,10 +688,10 @@ Exit `1` with the shared error envelope on stderr, nothing written:
 
 - a malformed or incomplete rules file: missing or unreadable, not JSON, not
   an object, an unknown key, neither a `layers` nor a `patterns` array, a
-  missing `spacing_um` or `fill_size_um`, a pair of the wrong shape, a
-  `fill_layer` that is neither a pair nor a list of two pairs or that names
-  one pair twice, a pitch too small for its rectangle, a density outside
-  `(0, 1]`, a minimum above the maximum, a keep-out item that is neither a
+  missing `spacing_um` or `fill_size_um`, a pair or size list of the wrong
+  shape, a `fill_layer` that is neither a pair nor a list of two pairs or that
+  names one pair twice, a pitch too small for a listed rectangle, a density
+  outside `(0, 1]`, a minimum above the maximum, a keep-out item that is neither a
   pair nor a `layer` / `spacing_um` object or whose distance is negative, a
   `spacing_to` that is not an object, whose key is not `"layer/datatype"`,
   whose distance is negative, or that names the entry's own `layer`, a drawing

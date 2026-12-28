@@ -10,18 +10,18 @@ from typing import Any
 from ._layout import bbox_um_dict
 from .fill import _density_stats_of
 from .fill_rules_file import FillRule
-from .fill_rules_layer import _Placement, _summed_areas, _Tiling
+from .fill_rules_layer import _Placement, _summed_areas
 from .fill_rules_pattern import PatternLevel
 from .fill_rules_spacing import spacing_report
-from .fill_windows import Tiling, Tilings
+from .fill_windows import Area, Tiling, Tilings
 
 
 def _layer_name(layer: tuple[int, int]) -> str:
     return f"{layer[0]}/{layer[1]}"
 
 
-def _densities(covered: Sequence[float], areas: Sequence[float]) -> list[float]:
-    return [c / area for c, area in zip(covered, areas, strict=True) if area > 0]
+def _densities(covered: Sequence[Area], areas: Sequence[Area]) -> list[float]:
+    return [float(c / area) for c, area in zip(covered, areas, strict=True) if area > 0]
 
 
 def _entry(
@@ -57,9 +57,9 @@ def _entry(
 def _level_entry(
     level: PatternLevel,
     count: int,
-    before: list[float],
-    after: list[float],
-    tiling: _Tiling,
+    before: list[Area],
+    after: list[Area],
+    tiling: Tiling,
     floors: list[float] | None,
     caps: list[float] | None,
     dbu: float,
@@ -79,7 +79,7 @@ def _level_entry(
             {
                 "window_um": bbox_um_dict(tiling.windows[index], dbu),
                 "missed": missed,
-                "density_after": round(area / window_area, 6),
+                "density_after": round(float(area / window_area), 6),
             }
         )
     return _entry(
@@ -97,14 +97,14 @@ def _rule_entry(
     rule: FillRule,
     placed: _Placement,
     tilings: Tilings,
-    coverage: Callable[[tuple[int, int]], Any],
+    coverage: Callable[[tuple[int, int]], list[Any]],
 ) -> dict[str, Any]:
     """A ``layers`` entry's report entry, from the final layout: fill placed
     by later entries and by patterns counts in its sum."""
     measuring = tilings.measuring
-    after = measuring.covered(placed.after)
+    after = measuring.added(placed.before, (b for boxes in placed.split for b in boxes))
     sum_min = rule.sum_min
-    misses = _misses(rule, placed, tilings.dbu, {measuring: after}, coverage)
+    misses = _misses(rule, placed, tilings.dbu, coverage)
     names = rule.fill_names
     counts = {name: len(boxes) for name, boxes in zip(names, placed.split, strict=True)}
     report = _entry(
@@ -115,6 +115,10 @@ def _rule_entry(
         bool(placed.limits),
         {
             "fill_size_um": list(rule.fill_size_um),
+            "fill_sizes_used": [
+                {"fill_size_um": list(size), "fill_shape_count": count}
+                for size, count in placed.used
+            ],
             "fill_gap_um": list(rule.fill_gap_um),
             "grid_um": list(rule.grid_um) if rule.grid_um is not None else None,
         },
@@ -152,27 +156,23 @@ def _misses(
     rule: FillRule,
     placed: _Placement,
     dbu: float,
-    measured: dict[Tiling, list[int]],
-    coverage: Callable[[tuple[int, int]], Any],
+    coverage: Callable[[tuple[int, int]], list[Any]],
 ) -> list[dict[str, Any]]:
     """The misses of the rule's limits, one entry per window and limit it
     fails, tiling by tiling: the minimum's windows first, the maximum's after
     when it has others. Within a tiling they follow the windows, a window's
     minimums (``min``, then ``sum_min``) before its maximum.
 
-    Each limit is judged on the final geometry, measured once per tiling
-    (``measured`` holds those already known), not on the running total that
-    selected the tiles: merging tiles with sloped edges rounds to the database
-    unit, so the two can differ."""
+    A summed minimum's other layers are measured again here: entries and
+    patterns placed after this one add to them."""
     by_tiling: dict[Tiling, list[tuple[int, dict[str, Any]]]] = {}
     for limit in placed.limits:
         tiling = limit.tiling
-        if tiling not in measured:
-            measured[tiling] = tiling.covered(placed.after)
-        covered = measured[tiling]
+        covered = limit.have
         if limit.missed == "sum_min":
             assert rule.sum_min is not None
-            covered = _summed_areas(tiling, covered, rule.sum_min.layers, coverage)
+            own = [a - other for a, other in zip(covered, limit.others, strict=True)]
+            covered = _summed_areas(tiling, own, rule.sum_min.layers, coverage)
         by_tiling.setdefault(tiling, []).extend(limit.misses(dbu, covered))
     return [
         miss

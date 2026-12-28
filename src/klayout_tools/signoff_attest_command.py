@@ -42,7 +42,7 @@ from . import signoff_attest_retry as retry
 from ._engine_proc import run_with_group_stop
 from .signoff_attest_env import command_env, scratch_argv
 from .signoff_attest_warnings import printed_warnings
-from .signoff_base import _COMMAND_EVIDENCE_TIMEOUT_S
+from .signoff_base import _COMMAND_EVIDENCE_TIMEOUT_S, using_checkout_index
 
 
 @dataclass(frozen=True)
@@ -341,8 +341,10 @@ def _run_command(
     for channel in (_failed_output, _durations, _reused, _recorded, _warnings):
         channel.pop(key, None)
     _last_evidence = CommandEvidence()
-    if spec.get("takes_candidate"):
-        # The staged envelope is an input outside the ledger's tree fingerprint.
+    if spec.get("takes_candidate") or using_checkout_index():
+        # Neither the staged candidate nor the Git index is in the ledger's
+        # fingerprint. A resolution must neither reuse nor seed a result for
+        # an ordinary run that may use a different index.
         return _launch(root, spec, key)
     if not reuse:
         return _launch_and_record(root, spec, key)

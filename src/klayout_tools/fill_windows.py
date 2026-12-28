@@ -6,39 +6,43 @@ start at its lower-left corner, move by a step and are clipped where they
 overhang it. :class:`Tilings` builds them once per (window, step) of a run,
 the ``--window`` one that measures the densities included. :class:`Limit` is
 one density limit over one tiling: the area each window must reach or may
-not pass, the windows an entry exempts, and the coverage before adding fill.
-:func:`choose_fill` checks the merged geometry before committing a batch of tiles
-and before leaving a minimum unmet. :mod:`fill_rules` reports the final misses.
-Areas and thresholds are integers in units of half a DBU².
+not pass, the windows an entry exempts, and the coverage so far.
+:func:`select` takes the tiles the limits allow. :mod:`fill_rules` reports the
+final misses.
+
+Areas are exact, of the shapes as drawn (:mod:`fill_rules_exact`), in units of
+half a DBU²: ``int``, or ``Fraction`` where a sloped edge is cut between whole
+units. Tiles are clear of the drawing and of each other, so a window's
+coverage is what it held before plus each tile's clipped area.
 
 Headless invariant: only ``klayout.db`` (``Region`` booleans) is used.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from decimal import Decimal
+from collections.abc import Iterable, Sequence
+from fractions import Fraction
+from functools import cached_property
+from math import ceil, floor
 from typing import Any
 
 from ._layout import bbox_um_dict
 from .fill import FillError
+from .fill_rules_exact import covered_areas
 from .fill_rules_file import FillRule
+from .fill_rules_union import areas_in
 
 #: Tolerance for a minimum expressed as a fraction of the window area.
-DENSITY_EPS = Decimal("1e-9")
+DENSITY_EPS = Fraction(1, 10**9)
+
+#: An exact area in units of half a DBU².
+Area = int | Fraction
 
 
-def _area2(region: Any) -> int:
-    """Twice the merged area of ``region`` in DBU²."""
-    box = region.bbox()
-    if 2 * (box.right - box.left) * (box.top - box.bottom) < 2**63:
-        return sum(polygon.area2() for polygon in region.each_merged())
-    # KLayout's area2 uses 64-bit arithmetic. Use Python integers for an
-    # unusually wide region. Polygon edges wind oppositely around holes.
-    return sum(
-        abs(sum(e.p1.x * e.p2.y - e.p1.y * e.p2.x for e in polygon.each_edge()))
-        for polygon in region.each_merged()
-    )
+def _twice(area: Fraction) -> Area:
+    """``area`` in half DBU², as an ``int`` when it is whole."""
+    value = 2 * area
+    return value.numerator if value.denominator == 1 else value
 
 
 class Tiling:
@@ -47,12 +51,23 @@ class Tiling:
     size itself: they do not overlap), each clipped to the boundary, row by
     row from the lower left. With ``step_dbu`` below ``window_dbu`` the
     windows overlap and the last row and column of them overhang the
-    boundary, clipped like every other.
+    boundary, clipped like every other. ``outline`` is the boundary's
+    polygons as drawn (``None``: those of ``bounds``).
     """
 
-    def __init__(self, kdb: Any, bounds: Any, window_dbu: int, step_dbu: int) -> None:
+    def __init__(
+        self,
+        kdb: Any,
+        bounds: Any,
+        window_dbu: int,
+        step_dbu: int,
+        outline: list[Any] | None = None,
+    ) -> None:
         self.kdb = kdb
         self.bounds = bounds
+        self.outline = (
+            [polygon.dup() for polygon in bounds.each()] if outline is None else outline
+        )
         self.window_dbu = window_dbu
         self.step_dbu = step_dbu
         box = bounds.bbox()
@@ -66,41 +81,50 @@ class Tiling:
             for y in (box.bottom + row * step_dbu for row in range(self.rows))
             for x in (box.left + col * step_dbu for col in range(self.columns))
         ]
-        self.regions = [
+        self.areas = [_twice(a) for a in areas_in(kdb, self.outline, self.windows)]
+
+    @cached_property
+    def regions(self) -> list[Any]:
+        """Each window cut to the boundary, as a region."""
+        kdb, bounds = self.kdb, self.bounds
+        return [
             kdb.Region(win) & bounds if not bounds.is_box() else kdb.Region(win)
             for win in self.windows
         ]
-        self.areas = [_area2(region) for region in self.regions]
 
-    def covered(self, region: Any) -> list[int]:
-        """``region``'s area inside each window, doubled in DBU².
+    def covered(self, polygons: Iterable[Any]) -> list[Area]:
+        """The area of the union of ``polygons``, as drawn, inside each window
+        and the boundary.
 
-        A row of windows is served from the part of ``region`` in the row's
-        band, so a large region costs one operation against the whole of it
-        per row, and only small ones per window. A cut through a sloped edge
-        rounds to the database unit, so only rectilinear geometry is cut to
-        the band: with sloped edges the row keeps whole polygons, and each
-        window is one intersection with them."""
-        out: list[int] = [0] * len(self.regions)
-        box = region.bbox()
-        if box.empty():
-            return out
-        origin_x, origin_y = self.origin
-        exact_cut = region.non_rectilinear().is_empty()
+        A row of windows is served from the polygons that touch the row's
+        band, whole, so a large level is not evaluated once per window."""
+        out: list[Area] = [0] * len(self.windows)
+        index = self.kdb.Shapes()
+        for polygon in polygons:
+            index.insert(polygon)
         for row in range(self.rows):
-            bottom = origin_y + row * self.step_dbu
-            top = min(bottom + self.window_dbu, self.top)
-            if bottom >= box.top or top <= box.bottom:
-                continue
-            band = self.kdb.Region(self.kdb.Box(origin_x, bottom, self.right, top))
-            strip = region & band if exact_cut else region.interacting(band)
-            if strip.is_empty():
-                continue
-            for col in range(self.columns):
-                index = row * self.columns + col
-                if self.areas[index] > 0 and self.windows[index].touches(box):
-                    out[index] = _area2(strip & self.regions[index])
+            first, end = row * self.columns, (row + 1) * self.columns
+            band = self.windows[first:end]
+            frame = self.kdb.Box(
+                band[0].left, band[0].bottom, band[-1].right, band[0].top
+            )
+            near = [
+                shape.polygon
+                for shape in index.each_touching(self.kdb.Shapes.SAll, frame)
+            ]
+            if near:
+                areas = covered_areas(self.kdb, near, self.outline, band)
+                out[first:end] = [_twice(a) for a in areas]
         return out
+
+    def added(self, before: Sequence[Area], boxes: Iterable[Any]) -> list[Area]:
+        """``before`` plus the clipped area of each tile of ``boxes``, none of
+        which overlaps what ``before`` holds or another of them."""
+        have = list(before)
+        for box in boxes:
+            for index, area in self.overlapped(box):
+                have[index] += area
+        return have
 
     def overlapped(self, tile: Any) -> list[tuple[int, int]]:
         """(window index, the tile's doubled area inside it) for every window the tile
@@ -139,39 +163,6 @@ class Tiling:
             for window, region in zip(self.windows, self.regions, strict=True)
         ]
 
-    def rounding_windows(self, source: Any) -> set[int]:
-        """Find windows where merging or clipping a slope can change coverage."""
-        # Use the original edges, since snapping can occur while merging them.
-        slopes = self.kdb.Edges(
-            [
-                edge
-                for region in (source, self.bounds)
-                for polygon in region.each()
-                if not polygon.is_rectilinear()
-                for edge in polygon.each_edge()
-                if edge.dx() and edge.dy()
-            ]
-        )
-        if slopes.is_empty():
-            return set()
-        # Probe a DBU beyond the window for rounding at a clip edge. Clamp
-        # to the existing coordinate range to avoid overflow at its ends.
-        extent = self.bounds.bbox() + slopes.bbox()
-        probes = [
-            self.kdb.Box(
-                max(w.left - 1, extent.left),
-                max(w.bottom - 1, extent.bottom),
-                min(w.right + 1, extent.right),
-                min(w.top + 1, extent.top),
-            )
-            for w in self.windows
-        ]
-        windows = self.kdb.Region(probes)
-        # Keep overlapping stepped windows as separate probes.
-        windows.merged_semantics = slopes.merged_semantics = False
-        near_slopes = {p.bbox() for p in windows.interacting(slopes).each()}
-        return {i for i, probe in enumerate(probes) if probe in near_slopes}
-
 
 class Tilings:
     """The window tilings of a run, built once per (window, step) in database
@@ -182,12 +173,14 @@ class Tilings:
         self,
         kdb: Any,
         bounds: Any,
+        outline: list[Any],
         window_um: float,
         dbu: float,
         rules: Sequence[FillRule],
     ) -> None:
         self.kdb = kdb
         self.bounds = bounds
+        self.outline = outline
         self.window_um = window_um
         self.dbu = dbu
         self.window_dbu = round(window_um / dbu)
@@ -240,94 +233,77 @@ class Tilings:
     def _build(self, window_dbu: int, step_dbu: int) -> Tiling:
         key = (window_dbu, step_dbu)
         if key not in self._built:
-            self._built[key] = Tiling(self.kdb, self.bounds, window_dbu, step_dbu)
+            self._built[key] = Tiling(
+                self.kdb, self.bounds, window_dbu, step_dbu, self.outline
+            )
         return self._built[key]
 
 
 class Limit:
     """One density limit over one tiling. ``level`` is the covered area each
     window must reach (``missed`` ``min`` or ``sum_min``) or may not pass
-    (``max``), ``None`` where the window is exempt. ``before`` is the coverage
-    before adding any tiles, ``others`` the part of it on other layers (a
-    summed minimum's), which the entry's tiles do not change."""
+    (``max``), ``None`` where the window is exempt. ``have`` is the coverage
+    so far, ``before`` adding any tile to start with. ``others`` is the part of
+    it on other layers (a summed minimum's), which the entry's tiles do not
+    change."""
 
     def __init__(
         self,
         tiling: Tiling,
-        before: Sequence[int],
+        before: Sequence[Area],
         density: float,
         exempt: Sequence[bool],
         missed: str,
-        others: Sequence[int] | None = None,
+        others: Sequence[Area] | None = None,
     ) -> None:
         self.tiling = tiling
         self.missed = missed
         self.is_max = missed == "max"
-        self.before = before
+        self.have = list(before)
         self.others = [0] * len(before) if others is None else others
-        # A cap rounds down to the last permitted half DBU². A floor rounds up
-        # to the first one that meets its target, with the existing tolerance.
-        target = Decimal(str(density))
+        target = Fraction(str(density))
         if not self.is_max:
             target -= DENSITY_EPS
-        numerator, denominator = target.as_integer_ratio()
-        rounding = 0 if self.is_max else denominator - 1
-        budgets = [
-            (area * numerator + rounding) // denominator for area in tiling.areas
-        ]
-        self.level = [
-            None if skip else budget
-            for skip, budget in zip(exempt, budgets, strict=True)
+        # Tiles add whole units, so a window that starts whole stays whole and
+        # its level rounds to the last permitted (first sufficient) unit.
+        rounded = floor if self.is_max else ceil
+        self.level: list[Area | None] = [
+            None
+            if skip
+            else rounded(area * target)
+            if isinstance(covered, int)
+            else area * target
+            for skip, area, covered in zip(exempt, tiling.areas, before, strict=True)
         ]
 
-    def _held(self, overlaps: list[tuple[int, int]]) -> list[tuple[int, int, int]]:
+    def _held(self, overlaps: list[tuple[int, int]]) -> list[tuple[int, int, Area]]:
         """(window index, tile area, level) for the windows this limit holds."""
         return [
             (i, a, level) for i, a in overlaps if (level := self.level[i]) is not None
         ]
 
-    def blocks(self, have: Sequence[int], overlaps: list[tuple[int, int]]) -> bool:
+    def blocks(self, overlaps: list[tuple[int, int]]) -> bool:
         """A maximum: a held window the tile would push past its level."""
-        return any(
-            self.before[i] > level or have[i] + a > level
-            for i, a, level in self._held(overlaps)
-        )
+        return any(self.have[i] + a > level for i, a, level in self._held(overlaps))
 
-    def can_retry(
-        self, have: Sequence[int], overlaps: list[tuple[int, int]], rounding: set[int]
-    ) -> bool:
-        """A rejected tile can pass only if rounding can affect every blocking cap."""
-        held = self._held(overlaps)
-        if any(self.before[i] > level for i, _, level in held):
-            return False
-        blocked = [i for i, area, level in held if have[i] + area > level]
-        return bool(blocked) and rounding.issuperset(blocked)
-
-    def needs(self, have: Sequence[int], overlaps: list[tuple[int, int]]) -> bool:
+    def needs(self, overlaps: list[tuple[int, int]]) -> bool:
         """A minimum: a held window the tile lies in that still lacks it."""
-        return any(have[i] < level for i, _, level in self._held(overlaps))
+        return any(self.have[i] < level for i, _, level in self._held(overlaps))
 
-    def measure(self, covered: Sequence[int]) -> list[int]:
-        """The limit's coverage, given ``covered``: that of the entry's merged
-        geometry over this tiling."""
-        return [a + other for a, other in zip(covered, self.others, strict=True)]
+    def add(self, overlaps: list[tuple[int, int]]) -> None:
+        """Count a tile taken."""
+        for index, area in overlaps:
+            self.have[index] += area
 
-    def unmet(self, have: Sequence[int]) -> bool:
+    def unmet(self) -> bool:
         """A minimum: a held window that still lacks it."""
         return any(
             level is not None and area < level
-            for area, level in zip(have, self.level, strict=True)
-        )
-
-    def exceeds_maximum(self, covered: Sequence[int]) -> bool:
-        """Does the merged geometry exceed a held cap or worsen an input excess?"""
-        return any(
-            level is not None and area > max(level, old)
-            for area, level, old in zip(covered, self.level, self.before, strict=True)
+            for area, level in zip(self.have, self.level, strict=True)
         )
 
     def misses(
-        self, dbu: float, covered: Sequence[int]
+        self, dbu: float, covered: Sequence[Area]
     ) -> list[tuple[int, dict[str, Any]]]:
         """The held windows still past the limit, as ``(window index, report
         ``misses`` entry)`` in tiling order."""
@@ -350,149 +326,31 @@ class Limit:
                             "applied_window_um": window_um,
                             "applied_step_um": step_um,
                             "missed": self.missed,
-                            "density_after": round(area / window_area, 6),
+                            "density_after": round(float(area / window_area), 6),
                         },
                     )
                 )
         return out
 
 
-def _select(cands: list[Any], areas: dict[Limit, list[int]]) -> list[Any]:
+def select(cands: list[Any], limits: Sequence[Limit]) -> list[Any]:
     """Candidates to add, in order. A tile goes in only if no held window it
     lies in would pass a maximum, and at least one held window it lies in
-    still lacks one of the minimums; without any limit, every tile goes in."""
-    if not areas:
+    still lacks one of the minimums; without any limit, every tile goes in.
+    The tiles taken are counted in each limit's ``have``."""
+    if not limits:
         return cands
-    caps = [limit for limit in areas if limit.is_max]
-    floors = [limit for limit in areas if not limit.is_max]
+    caps = [limit for limit in limits if limit.is_max]
+    floors = [limit for limit in limits if not limit.is_max]
+    tilings = dict.fromkeys(limit.tiling for limit in limits)
     chosen: list[Any] = []
     for tile in cands:
-        cap_overlaps = [(cap, cap.tiling.overlapped(tile)) for cap in caps]
-        if any(cap.blocks(areas[cap], overlaps) for cap, overlaps in cap_overlaps):
+        over = {tiling: tiling.overlapped(tile) for tiling in tilings}
+        if any(cap.blocks(over[cap.tiling]) for cap in caps):
             continue
-        floor_overlaps = [(floor, floor.tiling.overlapped(tile)) for floor in floors]
-        if floors and not any(
-            floor.needs(areas[floor], overlaps) for floor, overlaps in floor_overlaps
-        ):
+        if floors and not any(floor.needs(over[floor.tiling]) for floor in floors):
             continue
         chosen.append(tile)
-        for limit, overlaps in cap_overlaps + floor_overlaps:
-            for index, area in overlaps:
-                areas[limit][index] += area
+        for limit in limits:
+            limit.add(over[limit.tiling])
     return chosen
-
-
-def choose_fill(
-    source: Any, drawn: Any, candidates: list[Any], limits: list[Limit]
-) -> tuple[list[Any], Any]:
-    """Select in lattice order and verify the limits on the union to be written.
-
-    Try additive selection in batches and measure the union after placement.
-    When a minimum remains short, retry the remaining sites using the updated
-    coverage. If a pass stalls at a cap on sloped geometry, try measuring a
-    single useful site's union directly: the estimate can overstate that area.
-    """
-    cap = next((limit for limit in limits if limit.is_max), None)
-    floors = [limit for limit in limits if not limit.is_max]
-    have: dict[Limit, Sequence[int]] = {limit: limit.before for limit in limits}
-    original = source
-    rounding_windows = None
-    selected: list[Any] = []
-    while candidates:
-        added, source, drawn = _take(source, drawn, candidates, cap, have)
-        if not added and cap is not None and floors:
-            if rounding_windows is None:
-                rounding_windows = cap.tiling.rounding_windows(original)
-            added, source, drawn = _retry_site(
-                source, drawn, candidates, cap, floors, have, rounding_windows
-            )
-        selected.extend(added)
-        if not added or not floors or not _measure_floors(drawn, cap, floors, have):
-            break
-        taken = {(box.left, box.bottom) for box in added}
-        candidates = [b for b in candidates if (b.left, b.bottom) not in taken]
-    return selected, drawn
-
-
-def _measure_floors(
-    drawn: Any, cap: Limit | None, floors: list[Limit], have: dict[Limit, Sequence[int]]
-) -> bool:
-    """Refresh merged coverage and return whether any minimum remains short."""
-    measured = {} if cap is None else {cap.tiling: have[cap]}
-    for floor in floors:
-        if floor.tiling not in measured:
-            measured[floor.tiling] = floor.tiling.covered(drawn)
-        have[floor] = floor.measure(measured[floor.tiling])
-    return any(floor.unmet(have[floor]) for floor in floors)
-
-
-def _retry_site(
-    source: Any,
-    drawn: Any,
-    candidates: list[Any],
-    cap: Limit,
-    floors: list[Limit],
-    have: dict[Limit, Sequence[int]],
-    rounding_windows: set[int],
-) -> tuple[list[Any], Any, Any]:
-    """Retry an estimate-rejected site whose merged geometry can obey the cap."""
-    if not rounding_windows:
-        return [], source, drawn
-    for tile in candidates:
-        if not cap.can_retry(have[cap], cap.tiling.overlapped(tile), rounding_windows):
-            continue
-        if not any(
-            floor.needs(have[floor], floor.tiling.overlapped(tile)) for floor in floors
-        ):
-            continue
-        trial, merged = _with_tiles(source, [tile])
-        covered = cap.tiling.covered(merged)
-        if not cap.exceeds_maximum(covered):
-            have[cap] = covered
-            return [tile], trial, merged
-    return [], source, drawn
-
-
-def _with_tiles(source: Any, boxes: list[Any]) -> tuple[Any, Any]:
-    trial = source.dup()
-    for box in boxes:
-        trial.insert(box)
-    return trial, trial.merged()
-
-
-def _take(
-    source: Any,
-    drawn: Any,
-    candidates: list[Any],
-    cap: Limit | None,
-    have: dict[Limit, Sequence[int]],
-) -> tuple[list[Any], Any, Any]:
-    """One pass over ``candidates``: the tiles added, and the level geometry
-    with them, unmerged and merged. ``have`` is brought up to date.
-
-    Usually the additive estimate admits a whole batch. At a rounded slope the
-    union can cover more than estimated, even in an adjacent window. Retry a
-    rejected batch in halves against the last accepted geometry. A single
-    unsafe site is skipped and the remaining candidates can still serve a
-    minimum. Always merge the original shapes and accepted boxes in one pass.
-    """
-    selected: list[Any] = []
-    pending = [candidates]
-    while pending:
-        batch = pending.pop()
-        projected = {limit: list(areas) for limit, areas in have.items()}
-        boxes = _select(batch, projected)
-        if not boxes:
-            continue
-        trial, merged = _with_tiles(source, boxes)
-        if cap is not None:
-            projected[cap] = cap.tiling.covered(merged)
-            if cap.exceeds_maximum(projected[cap]):
-                if len(batch) > 1:
-                    mid = len(batch) // 2
-                    pending.extend((batch[mid:], batch[:mid]))
-                continue
-        selected.extend(boxes)
-        source, drawn = trial, merged
-        have.update(projected)
-    return selected, source, drawn
