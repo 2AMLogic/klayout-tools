@@ -2456,10 +2456,14 @@ A recorded job that was uploaded but never launched keeps the
 it exceeds the retry's `job_ceiling.job_bound_s`, the retry is refused with
 `error.code: "batch_job_ceiling_exceeded"` before anything is uploaded or
 launched; restore the timeout and ceiling settings it was submitted with, or
-use a distinct `-o` directory. A `job.json` whose bound cannot be read is
-refused with `error.code: "resume_fingerprint_mismatch"`. A failed read keeps
-the transport's own error: transient credential failures get the usual bounded
-retries, and persistent ones report `batch_launch_credentials`.
+use a distinct `-o` directory. A failed read of `job.json` keeps the
+transport's own error: transient credential failures get the usual bounded
+retries, and persistent ones report `batch_launch_credentials`. If the read
+succeeds but the object is not a JSON object (empty or truncated, say), reading
+it again cannot help: a never-launched job is uploaded again under the same job
+ID, from this request, and a launched one that the retry has to verify (see
+below) is refused. A JSON object without a positive integer `timeout_seconds`
+is refused. Both refusals use `error.code: "resume_fingerprint_mismatch"`.
 When the request differs from the map's in `batch` settings, every recorded
 job, launched or not, must have the `job.json` this request would upload, apart
 from the command's identity line. So a retry cannot change `capacity`,

@@ -296,6 +296,7 @@ def test_a_retry_never_launches_an_uploaded_job_over_its_assessed_bound(
     error = refused()
     assert error["code"] == sb.BATCH_SHARD_MANIFEST_CODE
     assert "cannot verify the uploaded job bound" in error["message"]
+    assert "states no positive timeout_seconds" in error["message"]
 
     uploaded[job_id] = contract
     assert main(submit) == 0

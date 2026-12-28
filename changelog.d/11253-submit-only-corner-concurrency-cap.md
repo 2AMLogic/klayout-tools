@@ -32,7 +32,8 @@
   uploaded job's `job.json` (capacity, image profile, runner version check,
   launch limit or job bound) differs from what it would upload. A failed
   `job.json` read is retried for transient credential failures and keeps its
-  own error code. Each shard map row keeps the identity its worker was given,
+  own error code. A never-launched job whose `job.json` is not a JSON object is
+  uploaded again under its recorded job ID. Each shard map row keeps the identity its worker was given,
   so attach (by shard map or job ID) and resume recover completed corners after
   a job timeout even when a retry changed how the request is dispatched. A
   submit-only split whose shard map cannot be written launches nothing and

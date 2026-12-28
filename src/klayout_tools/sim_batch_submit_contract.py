@@ -12,6 +12,7 @@ from collections.abc import Callable
 from typing import Any
 
 from . import remote_transport, sim_batch, sim_batch_receipt
+from ._broken_pipe import print_diagnostic
 from ._digest import canonical_json_sha256, normalize_sha256
 from .sim_batch_contract_spec import BatchJobSpec
 from .sim_batch_corner_recovery import IDENTITY_ENV, SUBMISSION_FIELD
@@ -26,7 +27,8 @@ def _read_contract(
     job_id: str,
     runner: remote_transport.CommandRunner | None,
 ) -> dict[str, Any] | None:
-    """The uploaded ``job.json``, or ``None`` when it is not a JSON object. A
+    """The uploaded ``job.json``, or ``None`` when the object was read but is not
+    a JSON object (empty or truncated, say), which reading again cannot change. A
     failed read raises with the transport's own code after the usual credential
     retries, so it is never reported as a mismatch."""
     uri = f"{sim_batch.job_uri(config, job_id)}/job.json"
@@ -130,11 +132,14 @@ def verify_uploaded_contracts(
     """Refuse to reuse a job whose ``job.json`` this retry does not cover.
 
     Every job in ``uploaded`` (shard key to job ID, not yet launched) must be
-    bounded within this retry's assessment. When ``request_changed`` (it differs
-    from the map's), the launched jobs in ``reusable`` are checked too, and each
-    job's execution and purchase settings must equal those ``prepare`` builds
-    for this request. A launched job of an older map, whose row lacks the
-    worker's identity, has it read back from its ``job.json``."""
+    bounded within this retry's assessment. One whose ``job.json`` is not a JSON
+    object cannot run as it is, so it leaves ``uploaded`` and its row returns to
+    ``pending``, for the caller to upload again under the same job ID. When
+    ``request_changed`` (it differs from the map's), the launched jobs in
+    ``reusable`` are checked too, and each job's execution and purchase settings
+    must equal those ``prepare`` builds for this request. A launched job of an
+    older map, whose row lacks the worker's identity, has it read back from its
+    ``job.json``."""
     allowed = math.ceil(job_bound_s)
     launched = {
         key: str(entry["job_id"])
@@ -154,13 +159,29 @@ def verify_uploaded_contracts(
                 spec = prepare(int(key), job_id)
                 retain_submission(reusable[key], contract.get("cmd"), spec, request)
             continue
-        bound = _submitted_timeout_s(contract)
         shard = f"--submit-only: shard map {path}: shard {key} (job {job_id})"
-        if contract is None or bound is None:
+        if contract is None:
+            if key in uploaded:
+                print_diagnostic(
+                    f"klt sim: notice: shard {key} (job {job_id}) was never "
+                    "launched and its job.json is not a JSON object; uploading "
+                    "it again"
+                )
+                del uploaded[key]
+                reusable[key]["state"] = "pending"
+                continue
             raise SimError(
-                f"{shard}: cannot verify the uploaded job bound from its "
-                "job.json; retry once it can be read, or use a distinct -o "
-                "directory",
+                f"{shard}: its job.json is not a JSON object, so the settings of "
+                "this launched job cannot be verified; restore the batch "
+                "settings the map records, or use a distinct -o directory",
+                code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+            )
+        bound = _submitted_timeout_s(contract)
+        if bound is None:
+            raise SimError(
+                f"{shard}: cannot verify the uploaded job bound, because its "
+                "job.json states no positive timeout_seconds; use a distinct "
+                "-o directory",
                 code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
             )
         if bound > allowed:

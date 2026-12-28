@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.batch_aws_shim import SCRIPT as _AWS
 from klayout_tools import sim_batch_launch_process as launch_process
 from klayout_tools import sim_batch_launch_supervisor as supervisor
 from klayout_tools.sim_batch_observer import launch_phase
@@ -54,13 +55,6 @@ esac
 ( sleep 300 ) &
 echo $$ $! > "$FAKE_DIR/tmp.$$" && mv "$FAKE_DIR/tmp.$$" "$FAKE_DIR/pids.$job"
 wait
-"""
-
-_AWS = """#!/usr/bin/env bash
-case "$*" in
-    *status.json*) echo "NoSuchKey" >&2; exit 1 ;;
-esac
-exit 0
 """
 
 _CLIENT = """

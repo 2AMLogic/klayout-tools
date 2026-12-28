@@ -100,6 +100,71 @@ def test_a_retry_cannot_revise_the_settings_of_uploaded_jobs(
     assert _launched_jobs(runner) == jobs
 
 
+@pytest.mark.parametrize("state", ["submitted", "pending"])
+@pytest.mark.parametrize("body", ["", '{"cmd": "tr'], ids=["empty", "truncated"])
+def test_a_retry_uploads_again_a_never_launched_job_with_no_usable_document(
+    tmp_path, capsys, monkeypatch, state, body
+):
+    runner, _ = _split_runner(monkeypatch)
+    uploaded = _serve_uploaded_contracts(monkeypatch)
+    monkeypatch.setattr(sb, "job_exists", lambda config, job, **kwargs: job in uploaded)
+    monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
+    _, cli = _cli_request(tmp_path)
+    submit = [*cli, "--submit-only", "--hosts", "2", "--max-concurrent-jobs", "2"]
+    with monkeypatch.context() as interrupted:
+        _launch_dies_on(interrupted, nth=2)
+        assert main(submit) == 1
+    capsys.readouterr()
+    path = tmp_path / "out" / sb.BATCH_SHARDS_FILENAME
+    document = json.loads(path.read_text())
+    assert [s["state"] for s in document["shards"]] == ["launched", "submitted"]
+    document["shards"][1]["state"] = state
+    path.write_text(json.dumps(document))
+    jobs = [entry["job_id"] for entry in document["shards"]]
+    original, uploaded[jobs[1]] = uploaded[jobs[1]], body
+    calls = len(runner.calls)
+
+    assert main(submit) == 0
+
+    captured = capsys.readouterr()
+    assert [s["job_id"] for s in json.loads(captured.out)["shards"]] == jobs
+    assert "uploading it again" in captured.err
+    assert json.loads(uploaded[jobs[1]]) == json.loads(original)
+    republished = [
+        job_id_of(argv[-2])
+        for argv in _dispatched(runner, calls)
+        if argv[-2].endswith("/job.json")
+    ]
+    assert republished == [jobs[1]]
+    assert _launched_jobs(runner)[-1] == jobs[1]
+
+
+def test_a_revised_retry_refuses_a_launched_job_with_no_usable_document(
+    tmp_path, capsys, monkeypatch
+):
+    runner, _ = _split_runner(monkeypatch)
+    uploaded = _serve_uploaded_contracts(monkeypatch)
+    monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
+    request, cli = _cli_request(tmp_path)
+    submit = [*cli, "--submit-only", "--hosts", "2", "--max-concurrent-jobs", "2"]
+    assert main(submit) == 0
+    capsys.readouterr()
+    path = tmp_path / "out" / sb.BATCH_SHARDS_FILENAME
+    before, calls = path.read_bytes(), len(runner.calls)
+    uploaded[json.loads(before)["shards"][0]["job_id"]] = ""
+    request["batch"]["capacity"] = "on-demand"
+    Path(cli[1]).write_text(json.dumps(request))
+
+    assert main(submit) == 1
+
+    error = _cli_error(capsys)
+    assert error["code"] == sb.BATCH_SHARD_MANIFEST_CODE
+    assert "its job.json is not a JSON object" in error["message"]
+    assert "retry once" not in error["message"]
+    assert path.read_bytes() == before
+    assert _dispatched(runner, calls) == []
+
+
 @pytest.mark.parametrize("persistent", [False, True], ids=["transient", "persistent"])
 def test_a_retry_reads_uploaded_contracts_with_credential_retries(
     tmp_path, capsys, monkeypatch, persistent

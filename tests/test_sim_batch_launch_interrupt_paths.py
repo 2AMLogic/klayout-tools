@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 import test_sim_batch_launch_process as fake_fleet
+from helpers.batch_aws_shim import uploaded_jobs
 from klayout_tools import sim_batch_launch_process as launch_process
 from klayout_tools import sim_batch_launch_supervisor as supervisor
 from test_sim_batch_launch_process import (
@@ -148,6 +149,8 @@ def test_a_launch_withdrawn_before_admission_is_retried_by_a_repeat_submit(
     assert status == 0, err
     assert fleet.launches() == job_ids
     assert shards() == [(job_id, "launched") for job_id in job_ids]
+    # The first shard's upload was read back and launched, not replaced.
+    assert sorted(uploaded_jobs(fleet.root)) == sorted(job_ids)
 
 
 @pytest.mark.parametrize("mode, code", [("holder", 0), ("holder-failed", 3)])
