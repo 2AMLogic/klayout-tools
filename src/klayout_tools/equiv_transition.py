@@ -49,6 +49,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ._yosys_error_messages import yosys_error_message
+from ._yosys_script import yosys_path_token
 from .equiv_elaboration import paired_design_lines
 from .equiv_transition_budget import Budget
 from .equiv_transition_map import plan
@@ -123,7 +124,7 @@ def _write_analysis_script(
     computed from. Every path is absolute, like stage 1's own scripts."""
 
     lines = paired_design_lines(gold, gate, port_map, elaborated_path)
-    lines += ["simplemap", "check -assert", f"write_json {json_path}"]
+    lines += ["simplemap", "check -assert", f"write_json {yosys_path_token(json_path)}"]
     _write_lines(path, lines)
 
 
@@ -136,7 +137,7 @@ def _write_proof_script(path: str, *, miter_path: str, sat_timeout_s: int) -> No
     _write_lines(
         path,
         [
-            f"read_json {miter_path}",
+            f"read_json {yosys_path_token(miter_path)}",
             "sat -set-def-inputs -prove-asserts -show-public "
             f"-timeout {sat_timeout_s} {MODULE}",
         ],

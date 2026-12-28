@@ -43,10 +43,12 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from ._yosys_error_messages import yosys_error_message
+from ._yosys_script import yosys_path_token
 from .equiv_elaboration import paired_design_lines
 from .equiv_errors import EquivError
 from .equiv_fsm_design import MAP_MODULE, MODULE, ProofPlan, plan_proof
 from .equiv_fsm_encoding import _equiv_make_options
+from .equiv_paths import engine_run_kwargs
 from .equiv_transition_budget import Budget
 from .equiv_yosys import (
     _classify_sat_result,
@@ -144,7 +146,7 @@ def _analysis_lines(
     )
     options = _equiv_make_options(blacklist_path, report_ctx.encfile)
     lines.append(f"equiv_make -make_assert{options} gold gate {MODULE}")
-    lines += [f"hierarchy -top {MODULE}", f"write_json {json_path}"]
+    lines += [f"hierarchy -top {MODULE}", f"write_json {yosys_path_token(json_path)}"]
     return lines
 
 
@@ -186,7 +188,7 @@ def _proof_lines(
     )
     implication = [f"{start} -prove-skip 1{active} {timeout} {MODULE}"]
     return [
-        f"read_json {json_path}",
+        f"read_json {yosys_path_token(json_path)}",
         f"sat -enable_undef -set-def-inputs {faithful} {timeout} {MAP_MODULE}",
         "clk2fflogic",
         *(implication if active else []),
@@ -249,11 +251,17 @@ def _outcome(
 def _run(
     report_ctx: _SequentialReportContext, script: str, budget: Budget, log: str
 ) -> tuple[str, str | None]:
-    """One Yosys run of this check: ``(stdout, failure)``."""
+    """One Yosys run of this check: ``(stdout, failure)``. Both runs start
+    where the analysis script's option files are named (``engine_run_kwargs``)."""
 
     remaining = budget.remaining
     try:
-        result = report_ctx.run_yosys(script, remaining, report_ctx.yosys_binary)
+        result = report_ctx.run_yosys(
+            script,
+            remaining,
+            report_ctx.yosys_binary,
+            **engine_run_kwargs(report_ctx.output_dir or "."),
+        )
     except EquivError as exc:
         budget.spent("launching Yosys")
         return "", str(exc)

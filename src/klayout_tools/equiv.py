@@ -72,6 +72,7 @@ from .equiv_elaboration import _validate_port_map
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import resolve_fsm_encoding
 from .equiv_opaque import opaque_cell_diagnostic, plan_opaque_cut
+from .equiv_paths import validate_engine_paths
 from .equiv_pdk import _PdkLiberty, _resolve_request_sides
 from .equiv_replay import (  # noqa: F401 -- sim-backend constants stay public here
     CANONICAL_SIM_BACKEND,
@@ -256,13 +257,18 @@ def run_equiv(
     # The checks above run in this fixed order on purpose (engine, then the
     # yosys binary, then sim backend, then timeout, then the sides -- with
     # the top-level `pdk` selector resolved first, issue #10194 -- then
-    # `port_map`): it decides which error a request with several problems
-    # reports, so it must not be reshuffled by a tidy-up.
+    # `port_map`, the FSM encoding map and the engine paths): it decides
+    # which error a request with several problems reports, so it must not be
+    # reshuffled by a tidy-up.
     gold, gate, pdk_liberty = _resolve_request_sides(
         request_doc, request_dir, _resolve_side
     )
     port_map = _validate_port_map(request_doc)
     fsm_encoding = resolve_fsm_encoding(request_doc, request_dir, engine)
+    # Issue #10258: last of the request checks, before any engine script is
+    # written -- a path Yosys could not open literally is a request error,
+    # never a misread file or an injected script command.
+    validate_engine_paths(request_dir, gold, gate)
 
     with artifact_workspace(request_dir, engine) as workspace:
         plan_elapsed, revision = plan_opaque_cut(

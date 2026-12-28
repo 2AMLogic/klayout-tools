@@ -13,6 +13,8 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from ._yosys_script import yosys_path_token
+
 _NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 #: A ``parameters`` key: ``PARAM`` (top module) or ``module.PARAM`` (issue
 #: #4698: a parameter of another module).
@@ -148,6 +150,10 @@ def read_verilog_line(
     extension keeps the plain Verilog-2005 front end, so existing ``.v``
     designs are parsed exactly as before.
 
+    The path is the last token, double quoted when it carries whitespace,
+    ``;`` or ``#`` (issue #10258); the extension is read from the
+    unquoted path.
+
     ``defines`` (issue #4196) adds ``-D NAME[=VALUE]`` preprocessor defines,
     in sorted-name order so the script is deterministic.
 
@@ -179,7 +185,7 @@ def read_verilog_line(
         value = (defines or {})[name]
         flags += f"-D {name} " if value is None else f"-D {name}={value} "
     flags += "".join(f"-I{directory} " for directory in include_dirs)
-    return f"read_verilog {flags}{text}"
+    return f"read_verilog {flags}{yosys_path_token(text)}"
 
 
 #: Clears ``whitebox`` from every module read so far (issues #10929, #10949).
@@ -211,7 +217,8 @@ def equiv_stub_lines(side: dict[str, Any]) -> list[str]:
     which ``-lib`` alone keeps, body and all (issue #10929).
     """
     return [
-        f"read_verilog -lib -nowb {path}" for path in side.get("blackbox_verilog", ())
+        f"read_verilog -lib -nowb {yosys_path_token(path)}"
+        for path in side.get("blackbox_verilog", ())
     ]
 
 

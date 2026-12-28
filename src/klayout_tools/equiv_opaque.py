@@ -18,6 +18,7 @@ from typing import Any
 
 from ._report_verify import get_path
 from ._yosys_error_messages import yosys_error_message
+from ._yosys_script import yosys_path_token
 from .equiv_errors import EquivError
 from .equiv_flatten import flatten_command
 from .equiv_fsm_encoding import FSM_ENCODING_FIELD
@@ -269,7 +270,7 @@ def _plan_in(
             "opt_expr -keepdc t:$meminit*",  # Resolve constant memory init enables.
             "memory_collect",
             "insbuf",  # Include assignments introduced by lowering and flattening.
-            *([f"write_json {originals[label]}"] if port_map else []),
+            *([f"write_json {yosys_path_token(originals[label])}"] if port_map else []),
             *_port_rename_lines(label, side["top"], port_map),
             *_dump_lines(paths[label]),
             "design -reset",
@@ -316,7 +317,7 @@ def _plan_in(
     lines = []
     for label, side in sides.items():
         lines += [
-            f"read_rtlil {paths[label][1]}",
+            f"read_rtlil {yosys_path_token(paths[label][1])}",
             f"select -module {side['top']}",
             f"select -assert-count 1 c:{instance}",
             f"expose -evert c:{instance}",
@@ -405,7 +406,10 @@ def _check_port_map(
 
 def _dump_lines(paths: tuple[str, str]) -> list[str]:
     json_path, rtlil_path = paths
-    return [f"write_json {json_path}", f"write_rtlil {rtlil_path}"]
+    return [
+        f"write_json {yosys_path_token(json_path)}",
+        f"write_rtlil {yosys_path_token(rtlil_path)}",
+    ]
 
 
 def _dump_paths(output_dir: str, name: str, label: str) -> tuple[str, str]:
@@ -448,7 +452,7 @@ def _run_probe(
         _write_script(source, probe_source(interface.probe))
         lines += [
             *reads[label],
-            f"read_rtlil {source}",
+            f"read_rtlil {yosys_path_token(source)}",
             f"hierarchy -top {PROBE_MODULE}",
             *_dump_lines(_dump_paths(output_dir, _PROBE_NAME, label)),
             "design -reset",

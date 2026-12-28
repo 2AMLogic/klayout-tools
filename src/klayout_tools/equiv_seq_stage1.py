@@ -14,6 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from ._yosys_script import yosys_path_token
 from .equiv_elaboration import paired_design_lines
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import FsmEncodingInput, _equiv_make_options, yosys_signal_name
@@ -83,7 +84,7 @@ def _write_sequential_stage1_script(
     :func:`_write_script` already uses for the combinational engine.
     """
     lines = paired_design_lines(gold, gate, port_map, elaborated_path)
-    lines.append(f"write_verilog -noattr {netlist_path}")
+    lines.append(f"write_verilog -noattr {yosys_path_token(netlist_path)}")
     options = _equiv_make_options(blacklist_path, encfile)
     lines.append(f"equiv_make{options} gold gate equiv")
     lines.append("hierarchy -top equiv")

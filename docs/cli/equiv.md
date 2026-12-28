@@ -179,6 +179,27 @@ followed only while its target stays inside the same top-level directory.
 If the sandbox mounts its own private `/tmp` directory, place any copy
 outside `/tmp` so the engine can read it.
 
+**File names in the engine script (issue #10258).** Every path `klt equiv`
+writes into a Yosys script is absolute, and one containing whitespace, `;`
+or `#` is double-quoted -- Yosys strips the quotes before opening the file
+-- so a request directory, source, stub or liberty whose path carries those
+characters reads exactly like any other, and `; log …` inside a path runs
+nothing. What quoting cannot make Yosys do is refused before any engine
+runs (exit `1`, naming the field and the path): a path containing a double
+quote or a line break, which no script token can carry; a backslash, which
+Yosys reads as a pattern escape; and a path containing `*`, `?` or `[`
+while that pattern also matches another file, since Yosys expands every
+`read_*` file name as a pattern, quotes or not, and would open the other
+file. A pattern that matches only its own file is read as written. The
+request directory is held to the same rule, as the run directory under it
+carries every artifact a script names. One engine option takes no quotes:
+`equiv_make` opens its `-blacklist` and `-encfile` file as written, so under
+a request directory whose path must be quoted the two files are named by
+bare file name and stage 1, stage 2 and the reset analysis start Yosys in
+the run directory. Yosys looks a relative `` `include `` or `$readmem` file
+up in its working directory before the source's own, so such a request finds
+one only beside its source, never in the invocation directory.
+
 ### `"yosys"` (default) — combinational
 
 Orchestrates Yosys's own built-in equivalence-checking primitives directly

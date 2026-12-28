@@ -24,6 +24,7 @@ from typing import Any
 from ._engine_proc import run_in_group
 from ._paths import resolve_tool_binary
 from ._verilog_params import chparam_lines, equiv_source_lines, equiv_stub_lines
+from ._yosys_script import yosys_path_token
 from .equiv_errors import EquivError
 from .equiv_flatten import flatten_command
 
@@ -167,9 +168,10 @@ def _write_yosys_log(log_path: str, run: _YosysRunResult) -> None:
 
 
 def _engine_liberty_path(path: str) -> str:
-    """A liberty input argument for the engine (issue #10195). Paths reached
-    through links use ``os.path.realpath``, quoted as needed for ``read_liberty``,
-    whenever the target can be represented safely in a Yosys script.
+    """A liberty input argument for the engine (issue #10195): ``path``
+    quoted as a Yosys script token needs it (issue #10258), or -- when
+    ``path`` reaches the file through a link and the target can be
+    represented safely -- ``os.path.realpath`` of it, quoted the same way.
 
     A WASI-sandboxed Yosys build (e.g. ``yowasp-yosys``) preopens each
     top-level host directory separately and does not follow a link whose
@@ -184,26 +186,23 @@ def _engine_liberty_path(path: str) -> str:
     which is exactly why Verilog inputs are not resolved too.
     """
     resolved = os.path.realpath(path)
-    if resolved == path:
-        return path
+    if resolved != path and _link_target_representable(resolved):
+        path = resolved
+    return yosys_path_token(path)
 
-    # POSIX can return undecodable filename bytes as surrogate characters.
-    # Keep the link name when the UTF-8 script cannot represent its target.
+
+def _link_target_representable(resolved: str) -> bool:
+    """Whether a link's target can replace the link in a script: POSIX can
+    return undecodable filename bytes as surrogate characters, which the
+    UTF-8 script cannot carry, and Yosys expands filename patterns and
+    backslash escapes even in quotes, so such a target could select a
+    different library. Native Yosys can still follow the link, and sandbox
+    failures get a hint."""
     try:
         resolved.encode("utf-8")
     except UnicodeEncodeError:
-        return path
-
-    # Preserve the supplied link if its target cannot be quoted safely.
-    # Yosys expands filename patterns and backslash escapes even in quotes,
-    # so resolving such a target could select a different library.
-    # Native Yosys can still follow the link, and sandbox failures get a hint.
-    if re.search(r'["\r\n*?\[\]\\]', resolved):
-        return path
-    # A link target may introduce Yosys token delimiters.
-    if re.search(r"[\s;#]", resolved):
-        return f'"{resolved}"'
-    return resolved
+        return False
+    return not re.search(r'["\r\n*?\[\]\\]', resolved)
 
 
 def _side_read_lines(side: dict[str, Any]) -> list[str]:
@@ -266,7 +265,7 @@ def _side_prep_lines(
     if side.get("opaque_cut"):
         if not extra_opt:
             raise EquivError("request.opaque_cut needs a prepared sequential proof")
-        lines = [f"read_rtlil {side['opaque_cut'].design}"]
+        lines = [f"read_rtlil {yosys_path_token(side['opaque_cut'].design)}"]
     else:
         lines = _side_read_lines(side)
         # Module-qualified overrides defer elaboration until hierarchy (#9770).
@@ -328,7 +327,7 @@ def _write_script(
         "select -assert-none "
         + " ".join(f"gold/t:{glob} gate/t:{glob}" for glob in _SEQUENTIAL_CELL_GLOBS)
     )
-    lines.append(f"write_verilog -noattr {netlist_path}")
+    lines.append(f"write_verilog -noattr {yosys_path_token(netlist_path)}")
     lines.append("miter -equiv -make_assert -make_outputs -flatten gold gate miter")
     lines.append("flatten miter")
     lines.append("hierarchy -top miter")

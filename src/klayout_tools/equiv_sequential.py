@@ -26,6 +26,7 @@ from .equiv_elaboration import ELABORATION_HASH, prepare_mapped_inputs
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import FsmEncodingInput
 from .equiv_opaque_sources import PlanningInputs
+from .equiv_paths import engine_run_kwargs
 from .equiv_pdk import _PdkLiberty
 from .equiv_replay import DEFAULT_SIM_BACKEND
 from .equiv_replay import diverging_names as diverging_names
@@ -156,9 +157,13 @@ def _run_stage1_refinement(
         # Every refinement pass shares the single `timeout_s` budget (the
         # first pass gets all of it, since `total_elapsed_s` is still 0), so
         # the loop can never push stage 1 past the one-stage budget the JSON
-        # contract documents.
+        # contract documents. Every pass also starts in the same directory
+        # (`engine_run_kwargs`), so each reads the same files.
         stage1 = _run_yosys_subprocess(
-            script1_path, effective_timeout_s - total_elapsed_s, yosys_binary
+            script1_path,
+            effective_timeout_s - total_elapsed_s,
+            yosys_binary,
+            **engine_run_kwargs(os.path.dirname(script1_path)),
         )
         total_elapsed_s = round(total_elapsed_s + stage1.elapsed_s, 3)
         _write_yosys_log(log1_path, stage1)
