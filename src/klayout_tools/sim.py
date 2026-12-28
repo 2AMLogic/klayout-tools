@@ -518,6 +518,7 @@ from .sim_slug import _slugify_corner_id as _slugify_corner_id
 from .sim_slug import _slugify_signal as _slugify_signal
 from .sim_slug import refuse_shared_corner_dirs
 from .sim_slug import write_corner_manifest as _write_corner_manifest
+from .sim_staging_data import link_data_files
 from .sim_supply_targets import (
     SUPPLY_V_NEAR_MISS_CODE,
     _validate_supply_override_targets,
@@ -4930,12 +4931,10 @@ def _run_corner(
     pdk_root: str | None = None,
     memory_kill_context: sim_memory_kill.Context | None = None,
 ) -> tuple[dict[str, Any], str | None]:
-    """Run one corner point through the selected engine's batch binary and
-    classify the result.
-
-    Returns ``(corner_report, engine_version_or_none)``. A missing executable,
-    timeout or unsuccessful engine exit is recorded in the corner report.
-    Unexpected exceptions propagate after the scratch directory is released.
+    """Run one corner point through the selected engine's batch binary, classify
+    the result, and return ``(corner_report, engine_version_or_none)``. A missing
+    executable, timeout or unsuccessful engine exit is recorded in the corner
+    report. Unexpected exceptions propagate after the scratch directory is released.
 
     ``ngspice -b`` reads a deck with a control block from ``_write_corner_deck``.
     Xyce accepts ``-b`` for compatibility and reads ``_write_xyce_deck``'s
@@ -4946,21 +4945,20 @@ def _run_corner(
     ``fail_on_diagnostic`` (issue #2492, the already-validated
     ``options.fail_on_diagnostic`` codes -- see
     :func:`_validate_fail_on_diagnostic`) grades this corner
-    ``status: "inconclusive"`` when it emitted any listed code. The match is
-    taken on the diagnostic's ``code`` **before** the recovered-stepping
-    severity downgrade below, so a ``singular_matrix`` that ngspice's own
-    gmin/source stepping recovered from -- and which is therefore about to
-    be demoted to ``severity: "warning"`` and would otherwise grade
-    ``pass`` -- still counts. That is the whole point of the option: it is
-    how a caller says "I do not trust a solve that needed stepping to
-    converge". Empty (the default) leaves grading byte-identical to before.
+    ``status: "inconclusive"`` when it emitted any listed code. The match is taken
+    on the diagnostic's ``code`` **before** the recovered-stepping severity
+    downgrade below, so a ``singular_matrix`` that ngspice's own gmin/source
+    stepping recovered from -- about to be demoted to ``severity: "warning"``
+    and otherwise grading ``pass`` -- still counts. That is the whole point of
+    the option: it is how a caller says "I do not trust a solve that needed
+    stepping to converge". Empty (the default) leaves grading byte-identical.
 
     ``_prepare_corner_run`` writes the validated ``ngspice_init`` lines to
-    the ngspice corner's ``.spiceinit`` (#2520). The simulator runs with
-    that directory as its cwd, so init and relative include paths resolve
-    there for both retained artifacts and temporary runs.
-
-    ``memory_kill_context`` (issue #8357): see :mod:`sim_memory_kill`.
+    the ngspice corner's ``.spiceinit`` (#2520) and links the ``filesource``
+    data files beside it (#11656). The simulator runs with that directory as
+    its cwd, so init, relative includes and data files resolve there, for
+    retained artifacts and temporary runs alike. ``memory_kill_context``
+    (issue #8357): see :mod:`sim_memory_kill`.
     """
     measurements_spec, limit_echoes = sim_supply_relative.resolve_limits(
         measurements_spec, point.supply_v
@@ -4977,6 +4975,7 @@ def _run_corner(
         run_netlist_path, supply_waveform_report = scale_supply_waveforms(
             run_netlist_path, netlist_path, corner_dir, point, pdk_root
         )
+        link_data_files(netlist_path, corner_dir)
         command, log_path, raw_path, deck_path = _prepare_corner_run(
             corner_dir=corner_dir,
             netlist_path=run_netlist_path,
