@@ -66,7 +66,10 @@ def test_a_levels_keep_out_distance_holds_the_tile_off_the_marker(tmp_path):
     assert "spacing_to" not in level
 
 
-def test_an_entrys_spacing_to_holds_between_its_fill_and_a_patterns(tmp_path):
+@pytest.mark.parametrize("fill_size", [1.0, [[2.0, 2.0], [1.0, 1.0]]])
+def test_an_entrys_spacing_to_holds_between_its_fill_and_a_patterns(
+    tmp_path, fill_size
+):
     report, out = _fill(
         tmp_path,
         [
@@ -74,11 +77,20 @@ def test_an_entrys_spacing_to_holds_between_its_fill_and_a_patterns(tmp_path):
             (DRAWN, (0.0, 8.0, 1.0, 9.0)),
             (FILL, (6.0, 0.0, 7.0, 1.0)),
         ],
-        _entry(spacing_to={"10/0": 0.5}, fill_gap_um=5.0),
+        _entry(
+            spacing_to={"10/0": 0.5},
+            fill_size_um=fill_size,
+            fill_gap_um=1.0,
+            grid_um=[3.0, 3.0],
+            max_density=0.06,  # Room for one 2 x 2 tile and one 1 x 1 fallback.
+        ),
         patterns=[_pattern()],
     )
 
     entry_fill, tile_fill = _shapes(out, NEIGHBOUR_FILL), _shapes(out, FILL)
+    used = report["layers"][0]["fill_sizes_used"]
+    expected_sizes = fill_size if isinstance(fill_size, list) else [[1.0, 1.0]]
+    assert [size["fill_size_um"] for size in used] == expected_sizes
     assert not entry_fill.is_empty()
     assert report["patterns"][0]["placement_count"] > 0
     grown = entry_fill.sized(499)

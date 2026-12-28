@@ -111,6 +111,10 @@ class _Checkpoint:
         #: ``{corner_id: ngspice_init}``, the same for the worker's observed
         #: init file (issue #11663).
         self.worker_ngspice_init: dict[str, dict[str, Any]] = {}
+        #: The fingerprint object that keyed this run, when its opener holds
+        #: one besides the digest (a ``RunFingerprint``, issue #11581): the
+        #: resume readers word their refusals with its worker-resolved entries.
+        self.keyed_by: Any = None
 
     def record(
         self, corner_id: str, report: dict[str, Any], engine_version: str | None
@@ -120,6 +124,11 @@ class _Checkpoint:
             if engine_version is not None:
                 self.engine_version = engine_version
             self._flush_locked()
+
+    @property
+    def directory(self) -> str:
+        """The artifacts directory this checkpoint is kept in."""
+        return os.path.dirname(self._path)
 
     def record_many(
         self,
