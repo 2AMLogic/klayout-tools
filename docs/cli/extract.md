@@ -1677,8 +1677,9 @@ the timer also forks a small child process that writes the same
 `<stage> still running (…s in stage, …s total)` line once nothing has been
 reported for the open stage for 90 s (three intervals), and then once per
 interval until something is, so the stage is named throughout. A stage the
-thread reports stays the thread's alone, and a `finished` line is written
-only once the child has taken the stage's close, so no line lands after it.
+thread reports stays the thread's alone. Stage changes proceed while the
+child is idle. If a heartbeat write is already in flight when a stage
+closes, that write ends before the stage's `finished` line.
 An in-memory stream (a library caller's own object) has no descriptor and
 keeps the thread alone.
 

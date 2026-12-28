@@ -2483,37 +2483,36 @@ def _resolve_layout(
                 lvs_artifacts_dir(request_dir), f"{top_cell_name}.spice"
             )
             os.makedirs(os.path.dirname(extracted_netlist_path), exist_ok=True)
+            from ._digest import sha256_file_required
+            from .decks import deck_content_hash
+            from .lvs_checkpoint import checkpoint_destination, write_checkpoint
+
             writer = kdb.NetlistSpiceWriter()
             writer.use_net_names = True
             description = f"extracted by klt lvs (deck {deck_name})"
-            try:
-                write_spice_netlist(
-                    netlist, extracted_netlist_path, writer, description
-                )
-            except Exception as exc:
-                raise LvsError(
-                    f"could not write extracted netlist "
-                    f"'{extracted_netlist_path}': {exc}"
-                ) from exc
-            # Issue #11647: what `options.resume_extract` reads back.
-            from ._digest import sha256_file_required
-            from .decks import deck_content_hash
-            from .lvs_checkpoint import write_checkpoint
 
-            write_checkpoint(
-                extracted_netlist_path,
-                top=top_cell_name,
-                layout_path=layout_file,
-                layout_sha256=sha256_file_required(layout_file),
-                deck=deck_name,
-                deck_hash=deck_content_hash(deck_name),
-                extraction=identity,
-                state={
-                    "abstracted_cells": list(_abstracted_cells),
-                    "pin_renames": _pin_renames,
-                    "coverage": dict(coverage or {}),
-                },
-            )
+            with checkpoint_destination(extracted_netlist_path) as staged:
+                try:
+                    write_spice_netlist(netlist, staged, writer, description)
+                except Exception as exc:
+                    raise LvsError(
+                        f"could not write extracted netlist "
+                        f"'{extracted_netlist_path}': {exc}"
+                    ) from exc
+                write_checkpoint(
+                    staged,
+                    top=top_cell_name,
+                    layout_path=layout_file,
+                    layout_sha256=sha256_file_required(layout_file),
+                    deck=deck_name,
+                    deck_hash=deck_content_hash(deck_name),
+                    extraction=identity,
+                    state={
+                        "abstracted_cells": list(_abstracted_cells),
+                        "pin_renames": _pin_renames,
+                        "coverage": dict(coverage or {}),
+                    },
+                )
 
         return (
             netlist,

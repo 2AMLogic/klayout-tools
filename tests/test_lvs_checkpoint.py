@@ -10,6 +10,7 @@ outlived its job cap. The fixture is the three-pad gate-level checkout of
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -54,6 +55,10 @@ def test_keep_extracted_writes_the_checkpoint_beside_the_netlist(pads):
     assert record["kind"] == "klt.lvs.layout-checkpoint/1"
     assert record["top"] == "top"
     assert record["netlist"] == "top.spice"
+    assert (
+        record["netlist_sha256"]
+        == hashlib.sha256(_netlist(pads).read_bytes()).hexdigest()
+    )
     assert record["layout"]["path"] == str(pads / "layout" / "pads.gds")
     assert record["layout"]["sha256"] == report["environment"]["layout_sha256"]
     assert record["deck"] == {
@@ -158,6 +163,64 @@ def test_a_changed_layout_is_extracted_again_and_says_so(pads, capsys):
     )
 
 
+@pytest.mark.parametrize("change", ["truncated", "edited", "legacy"])
+def test_resume_requires_the_retained_netlists_exact_bytes(pads, change):
+    _run(keep_extracted=True)
+    path = _netlist(pads)
+    if change == "legacy":
+        record = json.loads(_sidecar(pads).read_text())
+        del record["netlist_sha256"]
+        _sidecar(pads).write_text(json.dumps(record))
+    elif change == "truncated":
+        path.write_bytes(b"")
+    else:
+        path.write_bytes(path.read_bytes() + b"* still valid SPICE, different bytes\n")
+
+    report = _run(resume_extract=True, keep_extracted=True)
+    assert report["status"] == "match"
+    assert report["layout_checkpoint"]["resumed"] is False
+    assert "netlist digest" in report["layout_checkpoint"]["reason"]
+    assert _run(resume_extract=True)["layout_checkpoint"]["resumed"] is True
+
+
+def test_resume_parses_the_verified_bytes_if_the_retained_file_is_replaced(
+    pads, monkeypatch
+):
+    from klayout_tools import _c_stdout
+
+    _run(keep_extracted=True)
+    public_path = _netlist(pads)
+    original = public_path.read_bytes()
+    real_read = _c_stdout.read_netlist
+
+    def replace_at_parse(netlist, path, reader):
+        public_path.write_bytes(b"truncated")
+        assert Path(path).read_bytes() == original
+        return real_read(netlist, path, reader)
+
+    from klayout_tools.lvs_checkpoint import read_checkpoint_netlist
+
+    monkeypatch.setattr(_c_stdout, "read_netlist", replace_at_parse)
+    netlist, error = read_checkpoint_netlist(
+        str(public_path), "sky130", None, hashlib.sha256(original).hexdigest()
+    )
+    assert error is None
+    assert netlist.top_circuit().name == "TOP"
+
+
+def test_failed_rewrite_preserves_the_previous_checkpoint(pads, monkeypatch):
+    _run(keep_extracted=True)
+
+    def fail(netlist, path, writer, description):
+        Path(path).write_bytes(b"partial")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(lvs, "write_spice_netlist", fail)
+    with pytest.raises(LvsError, match="could not write extracted netlist"):
+        _run(keep_extracted=True)
+    assert _run(resume_extract=True)["layout_checkpoint"]["resumed"] is True
+
+
 def test_a_checkpoint_of_other_extraction_inputs_is_not_used(pads, capsys):
     _run(keep_extracted=True)
     capsys.readouterr()
@@ -249,12 +312,14 @@ def test_an_unreadable_retained_netlist_is_an_error_not_a_verdict(tmp_path):
     from klayout_tools.lvs_checkpoint import read_checkpoint_netlist
 
     netlist, error = read_checkpoint_netlist(
-        str(tmp_path / "gone.spice"), "sky130", None
+        str(tmp_path / "gone.spice"), "sky130", None, "0" * 64
     )
     assert netlist is None and "could not read" in error
     broken = tmp_path / "broken.spice"
     broken.write_text(".subckt top a b\nR1 a\n.ends\n")
-    netlist, error = read_checkpoint_netlist(str(broken), "sky130", None)
+    netlist, error = read_checkpoint_netlist(
+        str(broken), "sky130", None, hashlib.sha256(broken.read_bytes()).hexdigest()
+    )
     assert netlist is None and error is not None
 
 

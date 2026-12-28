@@ -93,6 +93,7 @@ class StageTimer:
         self._closed = False
         # Issue #11647: the forked heartbeat for a stage whose native call
         # holds the interpreter lock, `None` without a descriptor stream.
+        self._stall_lock = threading.Lock()
         self._stall: Stall | None = None
         self._count_published = 0.0
 
@@ -151,7 +152,7 @@ class StageTimer:
                 # cannot ask) stalls only this thread and never a stage
                 # transition in the extraction thread.
                 self._emit(line)
-            self._reported()
+            self.note_reported()
 
     @contextlib.contextmanager
     def heartbeat_paused(self) -> Iterator[None]:
@@ -180,7 +181,6 @@ class StageTimer:
     def start(self) -> None:
         self._closed = False
         if self._progress and self._stall is None:
-            # Before the thread: forked with the one thread there is.
             self._stall = fork_stall(self, self._heartbeat_s)
         if self._progress and self._thread is None:
             # A fresh event per thread, so one that `_halt` could not join in
@@ -209,43 +209,35 @@ class StageTimer:
         if self._cursor is not None:
             self._close(self._cursor)
             self._cursor = None
-        if self._stall is not None:
-            self._stall.stop()
-            self._stall = None
+        with self._stall_lock:
+            if self._stall is not None:
+                self._stall.stop()
+                self._stall = None
 
-    def _publish(self, message: dict[str, Any], *, ack: bool = False) -> bool:
-        """Send ``message`` to the forked heartbeat; whether it acknowledged
-        (always, without one)."""
-        if self._stall is None:
-            return True
-        seq = self._stall.send(message | {"ack": ack})
-        if not ack or self._stall.acknowledged(seq):
-            return True
-        # Silent past the deadline: gone, so no later close waits for it.
-        self._stall.stop()
-        self._stall = None
-        return False
+    def _publish(self, message: dict[str, Any], *, closing: bool = False) -> None:
+        # The compare reporter may be on a different thread. Serialize pipe
+        # writes with retirement without taking the stage/output lock.
+        with self._stall_lock:
+            if self._stall is not None and not self._stall.send(
+                message, closing=closing
+            ):
+                self._stall.stop()
+                self._stall = None
 
     def note_reported(self) -> None:
-        """A line was written for the open stage by someone other than the
-        heartbeat thread (:mod:`klayout_tools.lvs_timeout`'s compare
-        heartbeat): the forked one restarts its silence count."""
+        """Restart the fallback heartbeat's silence interval."""
         if self._stall is not None:
-            self._stall.send({"reported": True})
-
-    def _reported(self) -> None:
-        if self._stall is not None:
-            self._stall.send({"reported": True})
+            self._publish({"reported": True})
 
     def _open(self, name: str, note: str | None, count: _Count | None) -> _Saved:
         with self._lock:
             saved = (self._current, self._child_seconds)
             self._current = (name, time.monotonic(), count)
             self._child_seconds = 0.0
-            self._publish({"current": self._current})
             if self._narrate_stages:
                 suffix = f" -- {note}" if note else ""
                 self._emit(f"{name} started ({self._elapsed():.0f}s total){suffix}")
+            self._publish({"current": self._current})
         return saved
 
     def _close(self, saved: _Saved) -> None:
@@ -260,9 +252,7 @@ class StageTimer:
             self._stages[name] = self._stages.get(name, 0.0) + exclusive
             self._current = previous
             self._child_seconds = previous_child + took
-            # The forked heartbeat is quiet for this stage once it has
-            # taken the close, so its last line precedes `finished`.
-            self._publish({"current": self._current}, ack=self._narrate_stages)
+            self._publish({"current": self._current}, closing=self._narrate_stages)
             if self._narrate_stages:
                 self._emit(
                     f"{name} finished in {took:.1f}s ({self._elapsed():.0f}s total)"
@@ -312,8 +302,10 @@ class StageTimer:
             self._current = (name, started, (done, total, unit))
             # The forked heartbeat reads the count at its next line, so a
             # loop's per-item calls reach it a few times a second at most.
+            if self._stall is None:
+                return
             now = time.monotonic()
-            if self._stall is not None and now - self._count_published >= 0.25:
+            if now - self._count_published >= 0.25:
                 self._count_published = now
                 self._publish({"count": self._current[2]})
 
@@ -332,7 +324,7 @@ class StageTimer:
             self._child_seconds += seconds
             self.credited[name] = report
 
-    def report(self) -> dict[str, Any]:
+    def report(self, *, stages_only: bool = False) -> dict[str, Any]:
         """The envelope's ``timing`` object.
 
         ``stages`` is per-stage wall seconds -- *exclusive* of any stage nested
@@ -341,13 +333,15 @@ class StageTimer:
         ``unattributed_seconds`` the remainder no named stage covers (report
         assembly and the like) so the three always reconcile.
         """
-        total = self._elapsed()
+        # An inline extraction is enclosed by a single root stage. Its
+        # exclusive seconds and those of its descendants partition exactly
+        # the interval narrated for that stage, excluding timer setup/cleanup.
+        staged = sum(self._stages.values())
+        total = staged if stages_only else self._elapsed()
         return {
             "stages": {name: round(sec, 3) for name, sec in self._stages.items()},
             "total_seconds": round(total, 3),
-            "unattributed_seconds": round(
-                max(total - sum(self._stages.values()), 0.0), 3
-            ),
+            "unattributed_seconds": round(max(total - staged, 0.0), 3),
         }
 
 

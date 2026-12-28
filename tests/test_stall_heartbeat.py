@@ -12,8 +12,9 @@ from __future__ import annotations
 
 import ctypes
 import io
-import json
 import os
+import select
+import signal
 import subprocess
 import sys
 import textwrap
@@ -24,7 +25,7 @@ import pytest
 
 from klayout_tools import _stall_heartbeat as stall_heartbeat
 from klayout_tools import lvs_timeout
-from klayout_tools._stall_heartbeat import ACK_TIMEOUT_S, Stall
+from klayout_tools._stall_heartbeat import Stall
 from klayout_tools.extract_progress import (
     StageTimer,
     active_timer,
@@ -39,8 +40,6 @@ posix_only = pytest.mark.skipif(sys.platform == "win32", reason="needs fork")
 _HOLD_S = 2
 _INTERVAL_S = 0.2
 _STALL_S = 1.0  # `_stall_heartbeat.MIN_STALL_S`: longer than 3 intervals here
-#: A pid no process has: above the default pid maximum.
-_NO_SUCH_PID = 2**22 + 7
 
 
 def _hold_gil(seconds: int) -> None:
@@ -124,15 +123,21 @@ def test_a_stage_the_thread_reports_stays_the_thread_s_alone(capfd):
 
 
 @posix_only
+@pytest.mark.parametrize("deadline", [True, False])
 def test_a_block_that_reports_itself_keeps_the_forked_heartbeat_quiet(
-    capfd, monkeypatch
+    capfd, monkeypatch, deadline
 ):
-    """`options.compare_timeout_s` writes its own line from the waiting
-    parent; that line reports for the stage, so no second one comes."""
+    """Both the deadline wait and the ordinary compare worker report for the stage."""
     monkeypatch.setattr(lvs_timeout, "HEARTBEAT_INTERVAL_S", _INTERVAL_S)
     timer = Counting(progress=True, heartbeat_s=_INTERVAL_S, label="klt lvs")
     with active_timer(timer), stage("compare"):
-        lvs_timeout.run_with_deadline(lambda: not time.sleep(1.5), 10, {"cell": "TOP"})
+        if deadline:
+            lvs_timeout.run_with_deadline(
+                lambda: not time.sleep(1.5), 10, {"cell": "TOP"}
+            )
+        else:
+            with lvs_timeout.heartbeat({"cell": "TOP"}):
+                time.sleep(1.5)
     lines = capfd.readouterr().err.splitlines()
 
     own = [line for line in lines if line.startswith("klt lvs: comparing netlists")]
@@ -155,104 +160,147 @@ def test_the_child_is_reaped_when_the_timer_closes():
 
 
 @posix_only
-def test_a_child_that_vanishes_is_not_waited_for_again():
-    """A close acknowledges with the child before `finished`; a child that
-    cannot answer costs one bounded wait and is dropped, not asked again."""
-    timer = StageTimer(progress=True, heartbeat_s=_INTERVAL_S)
-    timer.start()
-    os.kill(timer._stall._pid, 9)
-    os.waitpid(timer._stall._pid, 0)
-    started = time.monotonic()
-
-    with active_timer(timer), stage("compare"):
-        pass
-    first = time.monotonic() - started
-
-    assert timer._stall is None
-    timer.close()
-    assert first < 2 * ACK_TIMEOUT_S + _INTERVAL_S
+def test_narrated_stages_finish_while_the_heartbeat_child_is_stopped(capfd):
+    timer = StageTimer(progress=True)
+    with active_timer(timer):
+        stall = timer._stall
+        os.kill(stall._pid, signal.SIGSTOP)
+        _, status = os.waitpid(stall._pid, os.WUNTRACED)
+        assert os.WIFSTOPPED(status)
+        try:
+            for _ in range(15):
+                with stage("fast"):
+                    pass
+            # The child could not run once. No close needed its reply or
+            # retired it for missing one. All lines are already visible.
+            assert timer._stall is stall
+            assert capfd.readouterr().err.count("fast finished in ") == 15
+        finally:
+            os.kill(stall._pid, signal.SIGCONT)
 
 
 @posix_only
-def test_the_child_stops_once_its_parent_is_gone():
-    """A parent killed without closing its timer leaves no heartbeat behind."""
+def test_a_stuck_in_flight_heartbeat_is_retired_before_finished(monkeypatch, capfd):
+    monkeypatch.setattr(stall_heartbeat, "MIN_STALL_S", 0.05)
+    parent = os.getpid()
+    reader, writer = os.pipe()
+
+    class StuckWriter(StageTimer):
+        def _emit(self, message):
+            if os.getpid() != parent:
+                os.write(writer, b"w")
+                signal.pause()
+            super()._emit(message)
+
+    timer = StuckWriter(progress=True, heartbeat_s=0.02)
+    try:
+        with active_timer(timer):
+            pid = timer._stall._pid
+            with heartbeat_paused(), stage("slow"):
+                assert select.select([reader], [], [], 5)[0]
+                assert os.read(reader, 1) == b"w"
+            with pytest.raises(ChildProcessError):
+                os.waitpid(pid, os.WNOHANG)
+    finally:
+        os.close(reader)
+        os.close(writer)
+    lines = capfd.readouterr().err.splitlines()
+    assert lines[-1].startswith("klt extract: slow finished in ")
+    assert not any("still running" in line for line in lines)
+
+
+@posix_only
+def test_idle_children_exit_when_a_sibling_keeps_the_parent_pipes_open():
     script = textwrap.dedent(
         """
-        import os
-        from klayout_tools.extract_progress import StageTimer, active_timer, stage
+        import os, signal, time
+        from klayout_tools.extract_progress import StageTimer
 
-        timer = StageTimer(progress="heartbeat", heartbeat_s=0.05)
-        timer.start()
-        with active_timer(timer), stage("compare"):
-            print(timer._stall._pid, flush=True)
-            os._exit(3)  # no close: the child is on its own
+        outer, inner = (StageTimer(progress="heartbeat") for _ in range(2))
+        outer.start()
+        inner.start()
+        if os.fork() == 0:
+            # Hold both control writers after the parent dies. Only the
+            # timers and their parent keep the capture pipes open.
+            os.close(1)
+            os.close(2)
+            time.sleep(60)
+            os._exit(0)
+        print("ready", flush=True)
+        signal.pause()
         """
     )
-    run = subprocess.run(
-        [sys.executable, "-c", script], capture_output=True, text=True, timeout=60
+    caller = subprocess.Popen(
+        [sys.executable, "-c", script],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
     )
-    pid = int(run.stdout)
-
-    assert run.returncode == 3
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return
-        time.sleep(0.05)
-    os.kill(pid, 9)
-    pytest.fail("the heartbeat child outlived its parent")
+    try:
+        assert select.select([caller.stdout], [], [], 15)[0]
+        assert caller.stdout.readline() == b"ready\n"
+        caller.kill()
+        caller.communicate(timeout=6)
+        assert caller.returncode == -signal.SIGKILL
+    finally:
+        os.killpg(caller.pid, signal.SIGKILL)
+        caller.wait()
 
 
 @posix_only
-def test_the_child_loop_reads_its_pipe_and_beats_in_place(monkeypatch):
-    """The loop the forked child runs, driven on the pipes a fork gives it:
-    a stage opened for it is acknowledged, a count reaches its line, a beat
-    comes once nothing reports, and the parent's end closing ends it."""
+def test_the_child_loop_applies_updates_before_emitting(monkeypatch):
     monkeypatch.setattr(stall_heartbeat, "MIN_STALL_S", 0.05)
     stream = io.StringIO()
     timer = StageTimer(progress="heartbeat", heartbeat_s=0.02, stream=stream)
-    from_parent, to_child = os.pipe()
-    from_child, to_parent = os.pipe()
+    reader, writer = os.pipe()
+    writing = threading.Lock()
+    stall = Stall(os.getpid(), writer, writing)
     child = threading.Thread(
         target=stall_heartbeat._run,
-        args=(timer, from_parent, to_parent, 0.02),
+        args=(timer, reader, writing, 0.02, os.getppid()),
         daemon=True,
     )
     child.start()
-
-    def send(message: dict) -> None:
-        os.write(to_child, json.dumps(message).encode() + b"\n")
-
-    send({"seq": 7, "current": ["compare", time.monotonic(), None], "ack": True})
-    assert os.read(from_child, 16) == b"7\n"
-    send({"seq": 8, "count": [3, 9, "instances"]})
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline and not stream.getvalue():
-        time.sleep(0.01)
-    os.close(to_child)
-    child.join(10)
-
+    try:
+        assert stall.send({"current": ["compare", time.monotonic(), None]})
+        assert stall.send({"count": [3, 9, "instances"]})
+        deadline = time.monotonic() + 5
+        while not stream.getvalue() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert stall.send({"current": None}, closing=True)
+        stream.write("finished\n")
+    finally:
+        os.close(writer)
+        child.join(5)
+        os.close(reader)
     assert not child.is_alive()
-    lines = stream.getvalue().splitlines()
-    assert lines
-    assert all(
-        line.startswith("klt extract: compare still running (")
-        and line.endswith(" -- 3/9 instances")
-        for line in lines
-    )
+    *beats, finished = stream.getvalue().splitlines()
+    assert finished == "finished"
+    assert beats and all(line.endswith(" -- 3/9 instances") for line in beats)
 
 
 @posix_only
-def test_an_acknowledgement_nobody_writes_is_not_waited_for():
-    parent_read, child_write = os.pipe()
-    stall = Stall(_NO_SUCH_PID, parent_read, child_write)
-    os.close(child_write)  # the child's end is gone: nothing will answer
+def test_a_failed_fork_leaves_the_thread_reporting(monkeypatch, capfd):
+    def unavailable():
+        raise OSError("process limit")
 
-    assert stall.acknowledged(1) is False
-    stall.stop()  # nothing to kill or reap under that pid: no error
-    stall.stop()  # a second close finds nothing left and raises nothing
+    monkeypatch.setattr(os, "fork", unavailable)
+    timer = StageTimer(progress=True)
+    with active_timer(timer), stage("small"):
+        assert timer._stall is None
+    assert "small finished in" in capfd.readouterr().err
+
+
+@posix_only
+def test_lost_control_message_retires_the_child_before_finish(capfd):
+    timer = StageTimer(progress=True)
+    with active_timer(timer):
+        pid = timer._stall._pid
+        with stage("x" * (select.PIPE_BUF + 1)):
+            assert timer._stall is None
+        with pytest.raises(ChildProcessError):
+            os.waitpid(pid, os.WNOHANG)
+    assert "finished in" in capfd.readouterr().err
 
 
 @posix_only

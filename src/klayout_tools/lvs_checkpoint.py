@@ -25,10 +25,14 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Mapping
+import shutil
+import tempfile
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, NamedTuple
 
-from ._digest import sha256_file
+from ._digest import sha256_file, sha256_file_required
 from .lvs_base import LvsError
 from .lvs_portable import lvs_artifacts_dir
 
@@ -48,6 +52,23 @@ class Checkpoint(NamedTuple):
 
 def sidecar_path(netlist_path: str) -> str:
     return netlist_path + SIDECAR_SUFFIX
+
+
+@contextmanager
+def checkpoint_destination(path: str) -> Iterator[str]:
+    """Stage a matching netlist and sidecar before publishing either one."""
+    try:
+        with tempfile.TemporaryDirectory(dir=os.path.dirname(path)) as directory:
+            staged = os.path.join(directory, os.path.basename(path))
+            yield staged
+            # Concurrent writers or an interrupted pair of renames can leave
+            # a mismatched pair. The reader checks the digest before use.
+            os.replace(staged, path)
+            os.replace(sidecar_path(staged), sidecar_path(path))
+    except OSError as exc:
+        raise LvsError(
+            f"could not publish extraction checkpoint '{path}': {exc}"
+        ) from exc
 
 
 def extraction_identity(
@@ -134,6 +155,7 @@ def write_checkpoint(
         "state": state,
     }
     try:
+        record["netlist_sha256"] = sha256_file_required(netlist_path)
         with open(sidecar_path(netlist_path), "w", encoding="utf-8") as handle:
             json.dump(record, handle, indent=1, sort_keys=True)
             handle.write("\n")
@@ -212,26 +234,32 @@ def refusal(
 
 
 def read_checkpoint_netlist(
-    path: str, deck: str, deck_options: Any
+    path: str, deck: str, deck_options: Any, expected_digest: str | None
 ) -> tuple[Any, str | None]:
     """The retained netlist read back as the pre-extracted shape reads one:
     through the deck's reader, so device classes recover as extraction named
     them. Returns ``(netlist, error)`` with exactly one of them set."""
+    import klayout.db as kdb
+
     from ._c_stdout import read_netlist
     from .lvs_spice_reader import deck_spice_reader
 
+    if not expected_digest:
+        return None, "the checkpoint has no retained netlist digest"
     try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            text = handle.read()
+        # KLayout reopens a pathname. Give it exactly the verified bytes even
+        # if another extraction replaces the public file during the read.
+        with tempfile.TemporaryDirectory() as directory:
+            snapshot = Path(directory) / os.path.basename(path)
+            shutil.copyfile(path, snapshot)
+            if sha256_file_required(str(snapshot)) != expected_digest:
+                return None, "the retained netlist digest has changed"
+            text = snapshot.read_text(encoding="utf-8", errors="replace")
+            netlist = kdb.Netlist()
+            reader = deck_spice_reader(text, path, deck, deck_options, [])
+            read_netlist(netlist, str(snapshot), reader)
     except OSError as exc:
         return None, f"could not read '{path}': {exc}"
-    import klayout.db as kdb
-
-    netlist = kdb.Netlist()
-    try:
-        read_netlist(
-            netlist, path, deck_spice_reader(text, path, deck, deck_options, [])
-        )
     except Exception as exc:  # KLayout raises plain RuntimeError
         return None, f"could not parse '{path}': {exc}"
     return netlist, None
@@ -267,7 +295,6 @@ def resume_layout_checkpoint(
     """Issue #11647: the retained netlist of an earlier run of this request,
     read back in place of the extraction: ``(resumed, None)``, or ``(None,
     why)`` when there is none this run can use. Narrates either outcome."""
-    from ._digest import sha256_file_required
     from ._provenance import klayout_version
     from .decks import deck_content_hash
     from .extract_progress import announce
@@ -290,7 +317,7 @@ def resume_layout_checkpoint(
         )
         if reason is None:
             netlist, error = read_checkpoint_netlist(
-                found.path, deck_name, deck_options
+                found.path, deck_name, deck_options, found.record.get("netlist_sha256")
             )
             reason = error
             if error is None:

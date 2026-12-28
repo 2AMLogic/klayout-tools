@@ -32,6 +32,7 @@ For a CLI request that process is the supervised worker.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import multiprocessing
 import os
 import signal
@@ -189,7 +190,10 @@ class heartbeat:
     def __init__(self, context: Mapping[str, Any]) -> None:
         self._context = context
         self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._run, daemon=True)
+        # The worker reports for the timer installed in the caller's context.
+        self._thread = threading.Thread(
+            target=contextvars.copy_context().run, args=(self._run,), daemon=True
+        )
         self._started = time.monotonic()
         # Issue #10074: the open stage's heartbeat, paused for the block.
         self._stage_heartbeat = contextlib.ExitStack()
