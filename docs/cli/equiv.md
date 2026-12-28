@@ -179,6 +179,24 @@ followed only while its target stays inside the same top-level directory.
 If the sandbox mounts its own private `/tmp` directory, place any copy
 outside `/tmp` so the engine can read it.
 
+**File names in the engine script (issue #10258).** `klt equiv` quotes
+paths containing whitespace, `;` or `#` so Yosys reads each as one filename.
+Yosys expands filename patterns inside quotes. For declared inputs, klt
+escapes `*`, `?`, `[` and backslashes so Yosys opens the literal filename.
+The request directory must omit those characters because generated files
+in it are passed to both readers and writers. A double quote, line break or
+undecodable byte in a script path produces a request error naming the
+field and path (exit `1`).
+Liberty inputs can reach Yosys through a representable link target while
+reports retain the supplied path.
+
+In a quoted run directory, sequential proofs elaborate the Verilog in
+the invocation directory before using the resulting RTLIL in later passes.
+This preserves the usual lookup order for relative includes and memory
+images. A pass using an `equiv_make` option file starts in the run directory
+so that it can use the bare filename for `-blacklist` or `-encfile`.
+Opaque-cut proofs already prepare their own RTLIL.
+
 ### `"yosys"` (default) — combinational
 
 Orchestrates Yosys's own built-in equivalence-checking primitives directly
@@ -626,11 +644,14 @@ stage uses that snapshot, and its bytes determine the stage fingerprint and
 the report's auxiliary-input digest. The report echoes the original path,
 which `--check` reads to detect edits made after the snapshot was taken.
 
-For a mapped proof, Yosys also elaborates both sides once into
-`.klt/equiv/equiv_seq_inputs.il`. The induction, reset, register-transition,
-and bounded SAT stages all read that file. It carries resolved includes,
-library logic, parameter values, and register initialization. Its digest is
+For a mapped proof or a sequential proof with a quoted run directory,
+Yosys elaborates both sides once into `.klt/equiv/equiv_seq_inputs.il`.
+The RTLIL carries resolved includes, library logic, parameter values and
+register initialization. A mapless proof also prepares
+`.klt/equiv/equiv_seq_inputs_stored.il` for duplicate-register checks before
+register coalescing. The digest of the prepared input or input pair is
 recorded as `provenance.input.elaboration_hash` and used to validate resumes.
+Opaque cuts use their own prepared inputs.
 
 Sequential runs acquire the output-directory lock for their shared scripts
 and resume records. A competing run using the same directory exits with an
@@ -1389,8 +1410,8 @@ host, retrieving the envelope, and the checkpoint-push convention — is in
   run commits `.klt/equiv/stage1.commit.json` **atomically** (temp file +
   `os.replace`, the same never-partially-written discipline `klt sim`'s
   checkpoint uses). The record carries:
-  - `fingerprint` — SHA-256 over the inputs to stage 1. Without an FSM
-    map, for each side it
+  - `fingerprint` — SHA-256 over the inputs to stage 1. For a proof
+    without an elaboration pin, the fingerprint uses per-side fields. It
     includes the **content hash and Verilog frontend mode** of each source
     in request order, the top, the effective liberty file (issue #10194),
     and any `parameters`, `defines`, or `flatten_separator`
@@ -1406,23 +1427,23 @@ host, retrieving the envelope, and the checkpoint-push convention — is in
     Source order matters because a later file sees an earlier file's
     `` `define ``. The mode distinguishes SystemVerilog (`.sv` and `.svh`,
     case-insensitive) from plain Verilog even when two files have identical
-    bytes. Moving a checkout preserves the fingerprint. A change in the
-    reported Yosys version token also invalidates the record. Builds with
-    different Git revisions can report the same token, and two unavailable
-    versions both hash as `null`.
+    bytes. These per-side fields are independent of the checkout path.
+    A change in the reported Yosys version token also invalidates the record.
+    Builds with different Git revisions can report the same token, and two
+    unavailable versions both hash as `null`.
     Stage 1 also fingerprints its proof recipe version. On upgrade,
     `--resume` discards a checkpoint whose fingerprint omitted that
     version or used a different one, even with identical inputs. The next
     run can reuse the checkpoint written by the current recipe. Version 2
     checks the declared input files before committing stage 1. A record from
     an earlier version could have fingerprinted different bytes than Yosys read.
-    With a map (issue #10176), the **elaborated RTLIL digest** replaces the
-    per-side fields, and the **map bytes** are included. A resume
-    elaborates the current request before consulting the record, so a change
-    to an included file that affects the elaboration, or any change to the
-    map, invalidates it. Yosys embeds source paths and its version in RTLIL,
-    so moving the inputs or changing Yosys builds can also invalidate a
-    mapped checkpoint.
+    The **elaborated RTLIL digest** replaces the per-side fields when a proof
+    has an FSM map (issue #10176) or when its run directory needs quoting
+    and it has no opaque cut. A mapped proof also fingerprints the **map bytes**.
+    On resume, klt rebuilds the elaboration before consulting the record.
+    An edit to an include or memory image that changes the RTLIL invalidates
+    the checkpoint. Yosys embeds source paths and its version in RTLIL, so
+    moving the inputs or changing Yosys builds can also invalidate it.
   - `classification` — `"all_proven"` or `"unproven_cells"`.
   - `blacklist` / `refinements` — the cut-point refinement loop's exact
     outcome (issue #1353), so a resumed run reconstructs the
@@ -1448,14 +1469,16 @@ host, retrieving the envelope, and the checkpoint-push convention — is in
   `resume_stage_record_discarded` entry naming the reason, and `resume.
   resumed_stage` stays `0`.
 
-**Verilog file dependencies** (issue #10903). Without an FSM map, the
-fingerprint covers the files the request names. An edit to an included header or a memory file can
-change the verdict while leaving that fingerprint unchanged. A request with
-`opaque_cut` is the exception: its proof reads only the prepared design, whose
-digest covers those files, so it can resume and the rest of this note does not
-apply. Otherwise, on `--resume`, `klt` scans both sides' `sources` and
-`blackbox_verilog` files, decompressing gzip input first and ignoring carriage
-returns as Yosys does. A literal `` `include ``, `$readmemb`, or `$readmemh`
+**Verilog file dependencies** (issue #10903). When the checkpoint pins
+the elaborated RTLIL or an opaque cut's prepared designs, `--resume` can
+reuse stage 1 across an unchanged include or memory image.
+
+For the remaining proofs, the fingerprint covers the files the request
+names. An edit to a header or memory image can change the verdict while
+leaving that fingerprint unchanged. On `--resume`, `klt` scans both sides'
+`sources` and `blackbox_verilog` files, decompressing gzip input first and
+ignoring carriage returns as Yosys does. A literal `` `include ``,
+`$readmemb`, or `$readmemh`
 discards the record, even when mentioned in a comment.
 
 Conditional compilation and standalone uses of simple object-like defines
@@ -1464,8 +1487,6 @@ the scan encounters preprocessing it cannot interpret, including function-like
 macros, token pasting, or line continuations. An unreadable source also
 requires a fresh proof. In each case `resume.resumed_stage` stays `0`, and
 the `resume_stage_record_discarded` warning names the side, file, and reason.
-A mapped run skips this scan: its fingerprint carries the elaborated design,
-which already contains what those files contributed.
 
 **Partial artifacts can never satisfy a verdict check** (issue #2280's
 negative-control criterion, enforced structurally in `equiv.py` and pinned
@@ -1579,7 +1600,7 @@ reproduce *from this request*".
   a request with no override. A side whose report or request gives a
   `flatten_separator` adds a `<side>.flatten_separator` entry after the
   file checks, comparing the effective values (the default is `.`).
-  For a proof without an FSM map, the content-derived hashes support
+  For a report without an elaboration pin, the content-derived hashes support
   verification of a **retrieved remote-run envelope**. The report may carry the
   remote host's absolute paths and `--check` still verifies it against
   local copies of the same sources (see
@@ -1636,12 +1657,15 @@ reproduce *from this request*".
     one reports `status: "drifted"` against such a report, with `expected:
     null` on the `provenance.input.aux_content_hash` entry and no `skipped`
     list.
-  - **Mapped proofs also verify the elaboration.** After the file and
-    request-value checks pass, Yosys elaborates the current request in a
-    temporary directory. It runs no proof. A missing or different
-    `provenance.input.elaboration_hash` reports `drifted`, including when
-    an included file changed the elaboration or Yosys could not produce it.
-    Check mapped evidence with the same source paths and Yosys build.
+  - **Proofs that used the elaborated inputs require their digest.**
+    Mapped sequential proofs require `provenance.input.elaboration_hash`.
+    A mapless sequential proof also requires it when the original run
+    directory needed quoting and the proof had no opaque cut. A missing
+    digest reports `drifted`. After the file and request-value checks pass,
+    `--check` recomputes a recorded digest by asking Yosys to elaborate the
+    current request in a temporary directory. A different digest or a
+    failed elaboration reports `drifted`. Use the original source paths
+    and Yosys build to verify elaborated evidence.
 - **Full mode** (`--rerun`) re-runs the proof the request declares and
   diffs verdict-bearing fields against the committed report, excluding
   the shared volatile identity set (`provenance.klt_version`,
@@ -1657,8 +1681,8 @@ reproduce *from this request*".
   limitation is the mirror
   image of cheap mode's strength: the echoed `gold`/`gate` paths are
   absolute, so a full-mode re-run on a different host legitimately drifts
-  on those paths even when the verdict is identical. For mapless proofs,
-  cheap mode supports cross-host checks. Pass
+  on those paths even when the verdict is identical. Cheap mode supports
+  relocation for reports without an elaboration pin. Pass
   the same `--timeout-s`/`--sim-backend` the original run used (the
   response does not echo them). A report written before #9665 lacks
   `provenance.input.aux_content_hash`, so for a request that declares a
@@ -1709,13 +1733,12 @@ caller should rely on.
 
 Under `"yosys-sequential"` the budget is per stage — stage 1, the
 register-transition check (issue #8185), stage 2, and the reset base case
-for a map-based run (issue #10176). The mapped run charges elaboration to
-stage 1. Both the reset and register-transition checks cover their Yosys runs
-(for the latter: the analysis, any duplicate proofs (issue #11227) and the
-proof) and the Python work for loading design JSON, planning the proof (the
-register map included), and writing proof inputs. Each check includes this
-time in its `elapsed_s`. The budget
-is checked as each of those phases ends — a running `json.load` cannot be
+for a map-based run (issue #10176). Runs that pin the elaborated RTLIL
+charge elaboration to stage 1. Both the reset and register-transition checks
+cover their Yosys runs (for the latter: the analysis, any duplicate proofs
+(issue #11227) and the proof) and the Python work for loading design JSON,
+planning the proof (the register map included), and writing proof inputs.
+Each check includes this time in its `elapsed_s`. The budget is checked as each of those phases ends — a running `json.load` cannot be
 interrupted, so one phase can overshoot it by its own length — and once it
 is spent the check stops `"inconclusive"`, naming the phase that spent it,
 without starting the proof run. An `opaque_cut` planning pass (issue
@@ -2077,8 +2100,9 @@ surviving engine still has only its own output paths.
   original paths. Ordinary proofs check the originals' file identity,
   modification time and change time before publishing the verdict or
   committing stage 1 for reuse. A changed or removed input ends the command
-  with exit code 1. For an FSM map or opaque cut, the check takes place after
-  preparing the private RTLIL that later stages read.
+  with exit code 1. For an FSM map, a quoted sequential run directory or an
+  opaque cut, the check takes place after preparing the private RTLIL that
+  later stages read.
 - **Relative reads and file names.** The private directory mirrors the
   inputs' own paths. Each ancestor directory links its other entries to the
   originals, so a source-relative `` `include `` or `$readmemh` path can

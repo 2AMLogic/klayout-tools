@@ -95,6 +95,9 @@ class _LayoutStage(NamedTuple):
     #: would recover (`[]` for every other request).
     deck_missing_warnings: list[dict[str, Any]]
     extraction_deck: ExtractionDeck | None
+    #: Issue #11647: what ``options.resume_extract`` did -- ``{}`` when it
+    ## was not asked for.
+    checkpoint: dict[str, Any]
 
 
 @crash_stage("layout resolution")
@@ -123,6 +126,7 @@ def _resolve_layout_stage(
     net_locations = None if "netlist" in layout_spec else LayoutNetLocations()
     ignored_device_cells: list[dict[str, Any]] = []
     deck_missing_warnings: list[dict[str, Any]] = []
+    checkpoint: dict[str, Any] = {}
     (
         layout_netlist,
         # Issue #2659: the request's own verbatim `layout.file`/
@@ -161,7 +165,13 @@ def _resolve_layout_stage(
         apply_resistor_fixed_offset=opts.apply_resistor_fixed_offset,
         deck_missing_findings_out=deck_missing_warnings,
         hierarchical=opts.hierarchical,
+        resume_extract=opts.resume_extract,
+        checkpoint_out=checkpoint,
     )
+    if checkpoint.get("resumed"):
+        # A retained netlist carries no drawn label and no extractor: as
+        # `layout.netlist`, the compare reads no locations back.
+        net_locations = None
     if net_locations is not None:
         net_locations.label_positions = layout_net_label_positions
     extraction_deck = read_extraction_deck(opts.extract_report, layout_hash_source)
@@ -376,6 +386,7 @@ def _resolve_layout_stage(
         ignored_warnings,
         deck_missing_warnings,
         extraction_deck,
+        checkpoint,
     )
 
 

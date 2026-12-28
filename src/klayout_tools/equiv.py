@@ -79,6 +79,7 @@ from .equiv_elaboration import _validate_port_map
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import resolve_fsm_encoding
 from .equiv_opaque import opaque_cell_diagnostic, plan_opaque_cut
+from .equiv_paths import validate_engine_paths
 from .equiv_pdk import _PdkLiberty, _resolve_request_sides
 from .equiv_replay import (  # noqa: F401 -- sim-backend constants stay public here
     CANONICAL_SIM_BACKEND,
@@ -263,23 +264,26 @@ def run_equiv(
 
     effective_sim_backend = resolve_sim_backend(sim_backend, request_doc)
     effective_timeout_s = _effective_timeout_s(timeout_s, request_doc)
-    # #11624: a malformed replay compile budget is refused before any proof
-    # runs, as `timeout_s` just above is, rather than only when a
-    # counterexample happens to reach the replay compile that reads it.
+    # #11624: refuse a malformed replay compile budget before any proof runs,
+    # not only once a counterexample reaches the replay compile that reads it.
     check_replay_compile_timeout_s(request_doc)
 
     # The checks above run in this fixed order on purpose (engine, then the
     # yosys binary, then sim backend, then timeout, then the replay compile
     # budget, then the sides -- with the top-level `pdk` selector resolved
-    # first, issue #10194 -- then `port_map`, `fsm_encoding` and `reset`): it
-    # decides which error a request with several problems reports, so it must
-    # not be reshuffled by a tidy-up.
+    # first, issue #10194 -- then `port_map`, `fsm_encoding`, `reset` and the
+    # engine paths): it decides which error a request with several problems
+    # reports, so it must not be reshuffled by a tidy-up.
     gold, gate, pdk_liberty = _resolve_request_sides(
         request_doc, request_dir, _resolve_side
     )
     port_map = _validate_port_map(request_doc)
     fsm_encoding = resolve_fsm_encoding(request_doc, request_dir, engine)
     reset = resolve_reset(request_doc, engine)
+    # Issue #10258: last of the request checks, before any engine script is
+    # written -- a path Yosys could not open literally is a request error,
+    # never a misread file or an injected script command.
+    validate_engine_paths(request_dir, gold, gate)
 
     with artifact_workspace(request_dir, engine) as workspace:
         plan_elapsed, revision = plan_opaque_cut(

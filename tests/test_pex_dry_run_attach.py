@@ -97,6 +97,26 @@ def test_submit_request_does_not_record_dry_run(bench, tmp_path):
     assert "dry_run" not in _submit_manifest(bench, tmp_path / "pex-submit.json")
 
 
+def test_submit_request_does_not_record_no_progress(bench):
+    """``--no-progress`` (issue #11256) is stderr presentation too, so a
+    bare ``--attach`` takes it from the command line, not the manifest."""
+    args = create_parser().parse_args(
+        [
+            "pex",
+            bench["layout"],
+            bench["request"],
+            "--deck",
+            "sky130",
+            "--resistance-graph",
+            "--no-progress",
+            "--submit-only",
+            "--backend",
+            "batch",
+        ]
+    )
+    assert "no_progress" not in pex_cmd._submit_request(args)
+
+
 @pytest.mark.parametrize(
     ("request_extra", "label"),
     [
