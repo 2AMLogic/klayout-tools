@@ -309,9 +309,9 @@ def run_power(
 
     ``max_iterations`` (``--max-ir-iterations``) overrides the spec's
     ``max_ir_iterations``. ``progress`` is a text stream (``klt power``
-    passes stderr) that a solve
-    running longer than a few seconds reports its iteration count and
-    residual to, once per interval; ``None`` keeps the library silent.
+    passes stderr) that a solve running longer than a few seconds reports
+    its iteration count and residual to, once per interval; ``None`` keeps
+    the library silent.
 
     Returns a dict matching the documented ``klt power`` JSON schema (see
     ``docs/cli/power.md``), including ``schema_version``.
