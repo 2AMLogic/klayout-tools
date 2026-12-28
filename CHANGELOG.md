@@ -15,6 +15,8 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+## 0.10.15 (2026-12-28)
+
 - **`klt pex` multi-top mode accepts `--resume`, `--submit-only` and
   `--attach`** (#11583, additive — `schema_version` unchanged). Two or more
   `--top` values no longer refuse the batch-recovery family with
