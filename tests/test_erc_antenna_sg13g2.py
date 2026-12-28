@@ -20,6 +20,8 @@ CONT = (6, 0)
 NSD_BLOCK = (7, 21)
 METAL1 = (8, 0)
 METAL1_TEXT = (8, 25)
+METAL2 = (10, 0)
+VIA1 = (19, 0)
 PSD = (14, 0)
 NWELL = (31, 0)
 RECOG_DIODE = (99, 31)
@@ -47,6 +49,8 @@ def _layout(
     size: tuple[float, float] = (1.0, 1.0),
     markers: tuple[tuple[int, int], ...] = (RECOG_DIODE,),
     strap_source: bool = False,
+    metal2_um2: float = 0.0,
+    bridged_gate: bool = False,
 ) -> None:
     """A 1 um^2 transistor gate (3.2 um^2 of poly) on a ``metal_um2`` Metal1
     bar, beside its own contacted -- but unrelated -- source diffusion.
@@ -55,7 +59,9 @@ def _layout(
     ``markers``): ``"connected"`` under the bar, so it adds no metal area;
     ``"isolated"`` 0.2 um above it, carrying the bar's own label; ``"pair"``
     two connected instances; ``None`` not at all. ``strap_source`` wires the
-    source diffusion to the gate."""
+    source diffusion to the gate. ``metal2_um2`` adds a Metal2 bar via'd onto
+    the Metal1 one. ``bridged_gate`` adds a second 1 um^2 gate on its own
+    1 um^2 Metal1 pad, joined to the first only through Metal2."""
     layout = kdb.Layout()
     layout.dbu = DBU
     top = layout.create_cell("TOP")
@@ -70,6 +76,17 @@ def _layout(
         # Inside the bar's y-range it adds nothing; the riser adds 0.6 * 1.2.
         _box(layout, top, METAL1, -0.8, 0.8, -0.2, 2)
         _box(layout, top, METAL1, -0.8, 2, 0, 3)
+    if metal2_um2:
+        _box(layout, top, VIA1, 0.4, 2.4, 0.56, 2.56)
+        _box(layout, top, METAL2, 0, 2, metal2_um2, 3)
+    if bridged_gate:
+        _box(layout, top, ACTIV, -1, 10, 2, 11)
+        _box(layout, top, GATPOLY, 0, 9.8, 1, 13)
+        _box(layout, top, CONT, 0.4, 12.4, 0.56, 12.56)
+        _box(layout, top, METAL1, 0, 12, 1, 13)
+        for y in (2.4, 12.4):
+            _box(layout, top, VIA1, 0.4, y, 0.56, y + 0.16)
+        _box(layout, top, METAL2, 0.2, 2.2, 0.8, 12.8)
     if diode is not None:
         child = layout.create_cell("DIODE")
         w, h = size
@@ -130,6 +147,7 @@ def test_connected_diode_is_reported_and_graded_against_ant_e(tmp_path):
         "connected_diffusion_area_um2": 1.0,
         "connected_marked_diode_area_um2": 1.0,
         "credit_eligible": True,
+        "credit_withheld_levels": [],
     }
     for name in ("Metal1", "Metal2"):
         level = _level(report, name)
@@ -153,6 +171,7 @@ def test_isolated_or_absent_diode_still_violates_at_ant_b(tmp_path, diode):
         "connected_diffusion_area_um2": 0.0,
         "connected_marked_diode_area_um2": 0.0,
         "credit_eligible": False,
+        "credit_withheld_levels": [],
     }
     level = _level(report)
     assert level["antenna_ratio"] == pytest.approx(253.2)
@@ -202,6 +221,65 @@ def test_protected_gate_above_ant_e_still_violates(tmp_path):
     assert report["status"] == "violations"
 
 
+def test_gates_joined_above_a_level_do_not_dilute_it_into_a_pass(tmp_path):
+    """The runset measures Metal1 before the Metal2 bridge exists, so the
+    first gate's own 1 um^2 is the denominator there, not the net's 2 um^2."""
+    report = _case(tmp_path, metal_um2=20500, bridged_gate=True)
+
+    gate = _gate(report)
+    assert gate["antenna_diode"]["credit_eligible"] is True
+    assert gate["antenna_diode"]["credit_withheld_levels"] == ["Metal1", "Metal2"]
+    for name in ("Metal1", "Metal2"):
+        level = _level(report, name)
+        assert level["antenna_ratio"] < 20000.0
+        assert level["antenna_ratio_max"] == 200.0
+        assert "'Ant_b'" in level["antenna_ratio_source"]
+        assert level["verdict"] == "violate"
+        assert level["remedy"]["type"] == "area_reduction"
+    assert _level(report)["antenna_ratio"] == pytest.approx(10253.7)
+    assert report["status"] == "violations"
+
+
+def test_bridged_gates_keep_the_credit_when_the_smallest_gate_bounds_it(tmp_path):
+    report = _case(tmp_path, bridged_gate=True)
+
+    assert _gate(report)["antenna_diode"]["credit_withheld_levels"] == []
+    assert _level(report)["antenna_ratio_max"] == 20000.0
+    assert report["status"] == "clean"
+
+
+def test_credit_withheld_above_metal1_does_not_jump_down(tmp_path):
+    report = _case(tmp_path, metal2_um2=20500, bridged_gate=True)
+
+    assert _gate(report)["antenna_diode"]["credit_withheld_levels"] == ["Metal2"]
+    assert _level(report)["verdict"] == "pass"
+    remedy = _level(report, "Metal2")["remedy"]
+    assert remedy["type"] == "area_reduction"
+    assert remedy["target_layer"] is None
+
+
+def test_first_excess_over_ant_e_above_metal1_does_not_jump_down(tmp_path):
+    """Metal1 is already in Metal2's cumulative sum."""
+    report = _case(tmp_path, metal2_um2=20100)
+
+    assert _level(report)["verdict"] == "pass"
+    level = _level(report, "Metal2")
+    assert level["antenna_ratio_max"] == 20000.0
+    assert level["verdict"] == "violate"
+    assert level["remedy"]["type"] == "area_reduction"
+    assert level["remedy"]["target_layer"] is None
+
+
+def test_jump_up_to_a_looser_spec_level_is_still_offered(tmp_path):
+    limits = [{"layer": "Metal2", "max_ratio": 1e6, "source": "test"}]
+    spec = _spec_dict(antenna_limits=limits)
+    report = _case(tmp_path, spec=spec, metal_um2=20100)
+
+    remedy = _level(report)["remedy"]
+    assert remedy["type"] == "layer_jumping"
+    assert remedy["target_layer"] == "Metal2"
+
+
 def test_unmarked_driver_diffusion_earns_credit_but_is_not_a_marked_diode(tmp_path):
     report = _case(tmp_path, diode=None, strap_source=True)
 
@@ -211,6 +289,7 @@ def test_unmarked_driver_diffusion_earns_credit_but_is_not_a_marked_diode(tmp_pa
         "connected_diffusion_area_um2": 1.0,
         "connected_marked_diode_area_um2": 0.0,
         "credit_eligible": True,
+        "credit_withheld_levels": [],
     }
     assert _level(report)["verdict"] == "pass"
 
@@ -241,6 +320,15 @@ def test_spec_antenna_limit_keeps_precedence_over_ant_e(tmp_path):
     assert level["antenna_ratio_source"].startswith("spec antenna_limits[0]")
     assert level["verdict"] == "violate"
     assert _level(report, "Metal2")["antenna_ratio_max"] == 20000.0
+
+
+def test_text_output_names_withheld_levels(tmp_path, capsys):
+    gds, spec = tmp_path / "case.gds", tmp_path / "case.json"
+    _layout(gds, metal_um2=20500, bridged_gate=True)
+    spec.write_text(json.dumps(_spec_dict()))
+
+    assert main(["erc", str(gds), str(spec), "--pdk", "ihp-sg13g2"]) == 3
+    assert "diode_credit_withheld=Metal1,Metal2" in capsys.readouterr().out
 
 
 def _drop_active(spec):
@@ -277,6 +365,7 @@ def test_unassessable_stackup_reports_unavailable_and_no_credit(
             "connected_diffusion_area_um2": None,
             "connected_marked_diode_area_um2": None,
             "credit_eligible": False,
+            "credit_withheld_levels": [],
         }
         assert all(level["antenna_ratio_max"] != 20000.0 for level in gate["levels"])
     assert report["gates"]

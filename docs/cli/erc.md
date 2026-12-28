@@ -3845,7 +3845,8 @@ and reports two different quantities:
   "unavailable_reason": null,
   "connected_diffusion_area_um2": 1.0,
   "connected_marked_diode_area_um2": 1.0,
-  "credit_eligible": true
+  "credit_eligible": true,
+  "credit_withheld_levels": []
 }
 ```
 
@@ -3863,8 +3864,24 @@ and reports two different quantities:
 - **`credit_eligible`** — `connected_diffusion_area_um2 > 0.16`, strictly, as
   the runset's `has_diode` flag. When `true`, the gate's levels graded from the
   built-in table report `antenna_ratio_max: 20000.0` and an
-  `antenna_ratio_source` citing `'Ant_e'`; a ratio above 20000 still violates.
-  When `false` they keep 200 and `'Ant_b'`.
+  `antenna_ratio_source` citing `'Ant_e'` (except the withheld levels below); a
+  ratio above 20000 still violates. When `false` they keep 200 and `'Ant_b'`.
+- **`credit_withheld_levels`** — levels of an eligible gate that keep 200 and
+  `'Ant_b'` because `klt erc` cannot establish their ratio (see "Stage
+  connectivity" below). Usually empty.
+
+**Stage connectivity.** The runset measures each metal level before connecting
+the levels above it, so at `Metal1` two gates joined only on `Metal2` are two
+nets, each divided by its own gate area. `klt erc` sums and divides over the
+completed net at every level, which can understate a lower level's ratio. An
+`Ant_e` credit is therefore applied to a level only when its
+`cumulative_area_um2` divided by the gate area of the net's **smallest
+gate-bearing `GatPoly` polygon** is at most 20000. That polygon is connected at
+every level, so the quotient is an upper bound on the runset's ratio. A level
+whose `antenna_ratio` is within 20000 but whose quotient is not is listed here.
+This is conservative: the runset may pass such a level, for example one where
+the gates are already joined. On a net with a single gate polygon the quotient
+equals `antenna_ratio`, and nothing is withheld.
 
 Only connected geometry counts. A diode that is merely nearby, or that shares a
 label with the gate net without a conductor path, gives no credit. A level
@@ -3891,6 +3908,9 @@ result:
   runset sums metal only. This makes `klt erc` stricter.
 - A level violates when its ratio is strictly above the limit; the runset also
   flags a ratio equal to it.
+- The ratio is taken over the completed net, not stage by stage (see "Stage
+  connectivity" above). The `Ant_e` credit allows for this; a `pass` at `Ant_b`
+  on a net whose gates are joined only on an upper level does not.
 - The runset lets contacted diffusion conduct, so two metal nets that meet only
   in diffusion are one net there and two here.
 - Via area (`Ant.d`/`Ant.f`) is not graded, and the minimum-diode-size,
@@ -4100,7 +4120,10 @@ net's routing:
 - **`"area_reduction"`** (issue #11761) — replaces `"diode_insertion"` on an
   SG13G2 level graded against `Ant_e`: the net's connected diffusion is already
   credited, so another diode does not raise the limit. Reduce the metal area
-  connected to the gate. `target_layer` is `null`.
+  connected to the gate. It also replaces `"diode_insertion"` on a level in
+  `credit_withheld_levels`, and on either kind of level replaces a
+  `"layer_jumping"` to the level below, whose area the cumulative sum already
+  includes. `target_layer` is `null`.
 
 See `klayout_tools.erc._antenna_remedy`'s own docstring for the exact
 per-level logic, and `tests/test_erc.py`'s `# --- run_erc: antenna-
@@ -4608,12 +4631,13 @@ forward regardless (a `diode_insertion` remedy):
 | `gates[].antenna_exemption` | object | (issue #9453) Present **only** on a gate net that is a declared supply — a `nets[]` entry with `kind: "supply"`, or a name tied to one by `same_net_as` — in a run that accumulates (absent under `--findings-only`): `{"reason", "nets"}`. Such a gate is exempt from antenna grading: `antenna_verdict` is `"unchecked"`, every `levels[]` quantity is `null` (the `--findings-only` shape), and its levels are one `coverage.inapplicable` record (`antenna:["<gate_id>"]`, reason `supply_net`), never skipped. See "Declared-supply gate nets are exempt" above. |
 | `gates[].antenna_exemption.reason` | string | Always `"supply_net"` — the same token as the gate's coverage record carries. |
 | `gates[].antenna_exemption.nets` | array\<string\> | The `kind: "supply"` `nets[].name` values the exemption rests on, sorted — the supply declarations, not an alias label the net happened to carry. |
-| `gates[].antenna_diode` | object | (issue #11761) Present **only** on graded (non-exempt) gates of a `--pdk ihp-sg13g2` run: `{"status", "unavailable_reason", "connected_diffusion_area_um2", "connected_marked_diode_area_um2", "credit_eligible"}`. See "Protection-diode evidence and credit" above. |
+| `gates[].antenna_diode` | object | (issue #11761) Present **only** on graded (non-exempt) gates of a `--pdk ihp-sg13g2` run: `{"status", "unavailable_reason", "connected_diffusion_area_um2", "connected_marked_diode_area_um2", "credit_eligible", "credit_withheld_levels"}`. See "Protection-diode evidence and credit" above. |
 | `gates[].antenna_diode.status` | string | `"assessed"` or `"unavailable"`. |
 | `gates[].antenna_diode.unavailable_reason` | string \| null | `null` when assessed; else `"gate_layer_not_gatpoly"`, `"active_layer_not_activ"` or `"no_metal1_contact"`. |
 | `gates[].antenna_diode.connected_diffusion_area_um2` | number \| null | Contacted non-gate diffusion connected to the net, µm² — the quantity the credit is decided on. `null` when unavailable. |
 | `gates[].antenna_diode.connected_marked_diode_area_um2` | number \| null | The part of that area that is a marked `dantenna`/`dpantenna`, µm². `null` when unavailable. |
 | `gates[].antenna_diode.credit_eligible` | boolean | `connected_diffusion_area_um2 > 0.16`; `false` when unavailable. |
+| `gates[].antenna_diode.credit_withheld_levels` | array\<string\> | `levels[].layer` names of an eligible gate that keep `Ant_b` because the ratio cannot be established over the completed net; else empty. |
 | `gates[].levels` | array\<object\> | One entry per `stackup` role, in fabrication order — see below.                                  |
 | `levels[].layer` | string          | The contributing `stackup` role's own `name`.                                                     |
 | `levels[].step_area_um2` | number \| null | This net's own merged area on this role's layer, in µm². `null` on a `--findings-only` run (issue #2219) — the accumulation was not performed — and on an exempt declared-supply gate (issue #9453). |

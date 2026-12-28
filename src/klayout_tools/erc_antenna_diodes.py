@@ -26,6 +26,13 @@ The marked antenna diodes are the subset of it under ``Recog.diode``::
 that is also under ``Metal1`` on the gate's own net. Unlike the runset,
 diffusion does not itself conduct in ``klt erc``'s graph, so two metal nets
 that meet only in diffusion stay two nets.
+
+The runset also measures each metal level *before* connecting the levels above
+it, while ``levels[]`` sums and divides over the completed net. Gates joined
+only higher up therefore dilute a lower level's ratio. A built-in level is
+credited only if its ratio stays within ``Ant_e`` even over the gate area of
+the net's smallest gate-bearing poly polygon (connected at every level, so a
+lower bound on the runset's denominator); otherwise it keeps ``Ant_b``.
 """
 
 from __future__ import annotations
@@ -86,10 +93,12 @@ def diode_note(gate: dict[str, Any]) -> str:
         return ""
     if diode["status"] == "unavailable":
         return f" antenna_diode=unavailable ({diode['unavailable_reason']})"
+    withheld = ",".join(diode["credit_withheld_levels"])
     return (
         f" connected_diffusion={diode['connected_diffusion_area_um2']} um^2 "
         f"(marked_diode={diode['connected_marked_diode_area_um2']} um^2) "
         f"diode_credit_eligible={'yes' if diode['credit_eligible'] else 'no'}"
+        + (f" diode_credit_withheld={withheld}" if withheld else "")
     )
 
 
@@ -131,7 +140,22 @@ def _evidence(
         "connected_marked_diode_area_um2": marked_um2,
         "credit_eligible": area_um2 is not None
         and area_um2 > SG13G2_CREDIT_MIN_DIFFUSION_UM2,
+        "credit_withheld_levels": [],
     }
+
+
+def _smallest_gate_area_um2(
+    poly_region: Any, active_index: ActiveIndex, dbu2_um2: float
+) -> float:
+    """The gate area of the smallest gate-bearing polygon in ``poly_region``,
+    one net's merged gate-role shapes."""
+    import klayout.db as kdb
+
+    areas = (
+        active_index.intersect(kdb.Region(polygon)).area()
+        for polygon in poly_region.each()
+    )
+    return min(area for area in areas if area > 0) * dbu2_um2
 
 
 def _annotate_sg13g2(
@@ -170,6 +194,8 @@ def _annotate_sg13g2(
     diffusion_index = _DiffusionIndex(diffusion)
     marked_index = ActiveIndex(marked.merged())
     layer_pairs = [(l2n.layer_index(m), l2n.layer_index(c)) for m, c in pairs]
+    poly_index = l2n.layer_index(poly["name"])
+    active_index = ActiveIndex(active)
     dbu2_um2 = layout.dbu * layout.dbu
 
     for gate, net in graded:
@@ -183,53 +209,76 @@ def _annotate_sg13g2(
             round(marked_index.intersect(connected).area() * dbu2_um2, 9),
         )
         if gate["antenna_diode"]["credit_eligible"]:
-            _apply_sg13g2_credit(gate, net.name or None)
+            smallest_um2 = _smallest_gate_area_um2(
+                l2n.polygons_of_net(net, poly_index).merged(), active_index, dbu2_um2
+            )
+            _apply_sg13g2_credit(gate, net.name or None, smallest_um2)
 
 
-def _apply_sg13g2_credit(gate: dict[str, Any], net: str | None) -> None:
+def _apply_sg13g2_credit(
+    gate: dict[str, Any], net: str | None, smallest_gate_um2: float
+) -> None:
     """Regrade one eligible gate's built-in-limit levels against ``Ant_e``.
 
-    A level graded from the spec's ``antenna_limits`` keeps that limit."""
+    A level graded from the spec's ``antenna_limits`` keeps that limit. So
+    does a level within ``Ant_e`` on the completed net but not over
+    ``smallest_gate_um2``: it keeps ``Ant_b`` and is listed as withheld."""
     levels = gate["levels"]
+    withheld = gate["antenna_diode"]["credit_withheld_levels"]
     for level in levels:
         source = level["antenna_ratio_source"]
         if source is None or not source.startswith(_SG13G2_ANTENNA_SOURCE_URL):
             continue
+        over = level["antenna_ratio"] > SG13G2_ANT_E_MAX_RATIO
+        bound = round(level["cumulative_area_um2"] / smallest_gate_um2, 6)
+        if not over and bound > SG13G2_ANT_E_MAX_RATIO:
+            withheld.append(level["layer"])
+            continue
         level["antenna_ratio_max"] = SG13G2_ANT_E_MAX_RATIO
         level["antenna_ratio_source"] = _SG13G2_ANT_E_SOURCE
-        over = level["antenna_ratio"] > SG13G2_ANT_E_MAX_RATIO
         level["verdict"] = "violate" if over else "pass"
     # Remedies read neighbouring verdicts, so recompute all of them.
     for index, level in enumerate(levels):
         level["remedy"] = (
-            _credited_remedy(levels, index, net)
+            _diode_aware_remedy(levels, index, net, withheld)
             if level["verdict"] == "violate"
             else None
         )
     gate["antenna_verdict"] = _antenna_verdict(levels)
 
 
-def _credited_remedy(
-    levels: list[dict[str, Any]], index: int, net: str | None
+def _diode_aware_remedy(
+    levels: list[dict[str, Any]], index: int, net: str | None, withheld: list[str]
 ) -> dict[str, Any]:
-    """:func:`_antenna_remedy`, except that a level over ``Ant_e`` is never
-    told to insert a diode: one is already credited."""
+    """:func:`_antenna_remedy`, adjusted for a credited or withheld level.
+
+    Neither is told to insert a diode, since one is already connected, nor to
+    jump to the level below, whose area the failing sum already includes."""
     remedy = _antenna_remedy(levels, index, net)
     level = levels[index]
-    if (
-        remedy["type"] != "diode_insertion"
-        or level["antenna_ratio_source"] != _SG13G2_ANT_E_SOURCE
-    ):
+    credited = level["antenna_ratio_source"] == _SG13G2_ANT_E_SOURCE
+    if not credited and level["layer"] not in withheld:
+        return remedy
+    lower = levels[index - 1]["layer"]
+    if remedy["type"] == "layer_jumping" and remedy["target_layer"] != lower:
         return remedy
     net_desc = f"net {net!r}" if net is not None else "this unlabelled net"
+    why = (
+        "connected diffusion is already credited, so another diode does not "
+        "raise the limit"
+        if credited
+        else "connected diffusion qualifies, but the gate area connected at this "
+        "level cannot be established, so the no-diode limit is kept and another "
+        "diode does not change it (confirm with the IHP antenna runset)"
+    )
     return {
         **remedy,
         "type": "area_reduction",
+        "target_layer": None,
         "justification": (
-            f"{net_desc} exceeds the with-diode antenna-ratio limit at "
-            f"{level['layer']!r} (ratio {level['antenna_ratio']:.3g} > "
-            f"{SG13G2_ANT_E_MAX_RATIO:.6g}); connected diffusion is already "
-            "credited, so another diode does not raise the limit -- reduce the "
-            "metal area connected to this gate"
+            f"{net_desc} exceeds the antenna-ratio limit at {level['layer']!r} "
+            f"(ratio {level['antenna_ratio']:.3g} > "
+            f"{level['antenna_ratio_max']:.6g}); {why} -- reduce the metal area "
+            "connected to this gate"
         ),
     }
