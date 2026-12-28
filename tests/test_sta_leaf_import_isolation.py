@@ -29,6 +29,7 @@ CASES = {
         [{"clock_uncertainty_ns": -1}],
     ),
     "_sta_driver_evidence": None,
+    "_sta_exceptions": ("validate_path_delays", [{"path_delays": False}]),
     "_sta_false_paths": (
         "_validate_false_path_edges",
         [{"false_path_edges": [{"port": "clk", "edge": "invalid"}]}],
@@ -52,6 +53,7 @@ CASES = {
         [{"d0": {"min_ns": 0.5, "reference_pin": "ff1/CLK"}}, None, "clk", False, None],
     ),
     "_sta_sdc_multicycle": None,
+    "_sta_spef_net_names": ("_spef_net_names", ["/dev/null/x.spef"]),
     "_sta_sdc_reader": None,
     "_sta_sdf_request": None,
     "_sta_sdc_check": ("resolve_sdc_check", [False, "."]),

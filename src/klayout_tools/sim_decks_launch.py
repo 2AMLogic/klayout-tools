@@ -23,8 +23,11 @@ last. Two caller-supplied inits are the one combination refused
 
 The launch record (:attr:`Launch.environment`) has a corner report's
 shapes: ``threads_per_worker`` and ``ngspice_init`` describe the launch
-configuration, never what a later command left in effect. A generated init
-replaces the executing host's ``~/.spiceinit`` as a corner's does. The
+configuration, never what a later command left in effect. A batch job's
+worker also writes it into its pool record before its first unit
+(:func:`sim_decks_pool_width.record_pool`, issue #11552), so a job killed
+before it publishes a report still says how it pinned its units. A generated
+init replaces the executing host's ``~/.spiceinit`` as a corner's does. The
 same stderr warning (:func:`sim_spiceinit.warn`) is emitted when there
 are pending decks and an ambient file to displace (issue #9950).
 ``ngspice_init`` is ``None`` when there are no generated init lines.

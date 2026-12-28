@@ -148,10 +148,19 @@ def test_the_record_is_on_disk_before_the_first_unit_starts(
     request["options"]["max_workers"] = width
     report = run_local(tmp_path, request)
     assert len(seen) == 2
-    assert set(seen[0]) == {"record_version", "unit_ids", "max_workers"}
+    assert set(seen[0]) == {"record_version", "unit_ids", "max_workers", "launch"}
     assert seen[0]["unit_ids"] == ["tt_27c", "ss_125c"]
     assert {record["max_workers"] for record in seen} == {width}
     assert report["environment"]["max_workers"] == width
+    # The launch block is what the report carries (issue #11552): the
+    # implicit pin on a two-wide pool, nothing on a serial loop.
+    launch = {
+        key: report["environment"][key]
+        for key in ("threads_per_worker", "ngspice_init")
+        if key in report["environment"]
+    }
+    assert all(record["launch"] == launch for record in seen)
+    assert launch.get("threads_per_worker") == (1 if width > 1 else None)
 
 
 def test_the_memory_cap_rides_the_record(tmp_path, monkeypatch):
