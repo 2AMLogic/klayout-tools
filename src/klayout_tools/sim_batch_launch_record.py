@@ -117,11 +117,17 @@ class LaunchRecord:
         elif phase == "launched" and self.unlaunched:
             self.launched()
 
-    def launched(self) -> dict[str, Any]:
-        """Record that the launch succeeded; return the receipt written."""
+    def launched(self, allocated: bool = False) -> dict[str, Any]:
+        """Record that the launch succeeded; return the receipt written.
+        ``allocated`` is the provisioner's confirmation of an instance as the
+        caller observed it, for a launch whose phases no record followed."""
         # An inventory read may have confirmed the instance in the meantime.
-        allocated = self._allocated or sim_batch_receipt.receipt_confirms_allocation(
-            self._path, self.receipt["job_id"]
+        allocated = (
+            self._allocated
+            or allocated
+            or sim_batch_receipt.receipt_confirms_allocation(
+                self._path, self.receipt["job_id"]
+            )
         )
         self.receipt = {
             **self.receipt,
@@ -178,6 +184,18 @@ class LaunchRecord:
         # The warning can fail too, when stderr is a log on the same full disk.
         with contextlib.suppress(OSError):
             sim_batch._write_batch_receipt(self._path, document)
+
+
+def record_launch(
+    path: str, receipt: dict[str, Any], allocated: bool
+) -> dict[str, Any]:
+    """Put on disk the receipt of a launch that started its job (issue
+    #11678): what :meth:`LaunchRecord.launched` writes, for a launch no
+    record followed phase by phase. ``allocated`` is the provisioner's own
+    confirmation of an instance."""
+    return LaunchRecord(
+        path, receipt, sim_batch_observer.ignore_phase, before_launch=False
+    ).launched(allocated=allocated)
 
 
 def _age_s(receipt: dict[str, Any], field: str) -> float:

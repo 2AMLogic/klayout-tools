@@ -163,7 +163,7 @@ from .sim_batch_launch_seen import (
     lost_shard_error,
 )
 from .sim_batch_log import read_collected_log
-from .sim_batch_netlist import BatchNetlist, fleet_netlist, job_netlist
+from .sim_batch_netlist import BatchNetlist, fleet_netlist, job_netlist, receipt_for
 from .sim_batch_paid_launch import run_paid_launch
 from .sim_batch_pdk import _client_pdk_stamp as _client_pdk_stamp
 from .sim_batch_pdk import _compare_pdk_stamps as _compare_pdk_stamps
@@ -2506,7 +2506,11 @@ def _run_batch_job(
             "client_collected_at": None,
         }
         observed: CapacityWaitObserved | None = None
+        receipt: dict[str, Any] | None = None
         if launch_if_unlaunched:
+            # A first launch's receipt (#11678): a shard's is written by the launch
+            # itself, an unsharded job's by its caller's own LaunchRecord (#10567).
+            receipt = receipt_for(config, job_id, request, corner_points, batch_netlist)
             # Enforce the requested ceiling even when the prior upload was uncapped.
             launched = _launch_attached_if_unlaunched(
                 config if config.max_launch_attempts is not None else submitted,
@@ -2517,8 +2521,10 @@ def _run_batch_job(
                 admit_dispatch=admit_dispatch,
                 record=(receipt_path, shard_record),
                 launch_kwargs=launch_kwargs,
+                launch_receipt=receipt if receipt_name is not None else None,
             )
             attach_timestamps["client_launched_at"], observed = launched
+            receipt = receipt if attach_timestamps["client_launched_at"] else None
 
         @cache
         def attached_include_sources() -> dict[str, str]:
@@ -2540,6 +2546,7 @@ def _run_batch_job(
             include_sources=attached_include_sources,
             timestamps=attach_timestamps,
             receipt_path=receipt_path,
+            receipt=receipt,
             now=now,
             attach=True,
             on_state=on_state,
@@ -2590,14 +2597,7 @@ def _run_batch_job(
     sim_batch_observer.report_submitted(job_id)
     if admit_dispatch is not None:
         admit_dispatch()
-    receipt = sim_batch_receipt.new_receipt(
-        config,
-        job_id,
-        request,
-        corner_points,
-        batch_netlist.sha256 if batch_netlist else None,
-        batch_netlist.closure_key() if batch_netlist else None,
-    )
+    receipt = receipt_for(config, job_id, request, corner_points, batch_netlist)
     record = LaunchRecord(receipt_path, receipt, notify, before_launch=not receipt_name)
     observed = record.run(
         launch_single_job, config, job_id, runner=runner, **(launch_kwargs or {})
@@ -2661,8 +2661,8 @@ def _poll_and_collect(
     ``timestamps`` records the client's submit or recovery launch, if any.
     The terminal and collection times are filled in here.
 
-    ``receipt_path``/``receipt`` (issue #3065) are the submit receipt a fresh
-    submit wrote; ``--attach`` can read the path and writes no receipt.
+    ``receipt_path``/``receipt`` (issues #3065, #11678) are the submit receipt
+    a fresh submit or a recovery launch wrote; ``--attach`` writes none.
     ``on_state`` is called on each observed state change, before the progress
     line. ``capacity_wait`` (issue #9729) is what the submitting launch
     waited through; ``None`` (a job this client only collected) omits the key."""
