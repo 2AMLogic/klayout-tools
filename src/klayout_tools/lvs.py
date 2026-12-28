@@ -1394,7 +1394,6 @@ def _run_loaded_lvs(
         layout_abstracted_cells=layout_abstracted_cells,
     )
     anchor_top_level_pins = ref_stage.anchor_top_level_pins
-    power_connectivity = ref_stage.power_connectivity
     reference_netlist = ref_stage.reference_netlist
     with stage(NETLIST_PREPARATION):
         # Issue #8191: `options.normalize_stacks` reduces every circuit pair the
@@ -1419,7 +1418,7 @@ def _run_loaded_lvs(
             reference_spec,
             opts,
             flatten_warnings,
-            power_connectivity,
+            ref_stage.power_connectivity,
             ref_stage.gate_level_form,
         )
 
@@ -1591,6 +1590,7 @@ def _run_loaded_lvs(
         derived_anchors=comparison.derived_anchors,
         device_parameter_coverage=comparison.device_parameter_coverage,
         reference_parameter_coverage=ref_stage.reference_parameter_coverage,
+        ungraded_cells=ref_stage.ungraded_cells,
         counts=comparison.counts,
         device_classes=device_classes,
         net_correspondence=comparison.net_correspondence,
