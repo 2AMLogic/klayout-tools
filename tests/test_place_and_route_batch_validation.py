@@ -73,6 +73,14 @@ DEFECTS = {
         "request.route_pin_access.min_access_points must be an integer "
         "in 1..2147483647",
     ),
+    "route_detailed_iterations": (
+        {"route_detailed_iterations": 65},
+        "request.route_detailed_iterations must be between 0 and 64",
+    ),
+    "route_disable_via_gen": (
+        {"route_disable_via_gen": "yes"},
+        "request.route_disable_via_gen must be a boolean",
+    ),
 }
 
 
@@ -188,6 +196,20 @@ def test_pin_access_settings_survive_each_batch_upload(fake):
     for job_id in fake.launched:
         unit = json.loads(fake.upload(job_id, "request.json").read_text())
         assert unit["route_pin_access"] == block
+
+
+def test_detailed_iteration_settings_survive_each_batch_upload(fake):
+    """The route-stage bounds reach each worker's request document verbatim
+    (issue #11677); the worker's own `klt place-and-route` reads them the
+    way the local backend does."""
+    fields = {"route_detailed_iterations": 4, "route_disable_via_gen": True}
+    path = _rewrite(fake, **fields)
+    run_place_and_route(path, backend="batch")
+
+    assert len(fake.launched) == len(CORNERS)
+    for job_id in fake.launched:
+        unit = json.loads(fake.upload(job_id, "request.json").read_text())
+        assert {key: unit[key] for key in fields} == fields
 
 
 GF180_STACK_DEPTHS = {"gf180mcuA": 3, "gf180mcuB": 4, "gf180mcuC": 5, "gf180mcuD": 5}
