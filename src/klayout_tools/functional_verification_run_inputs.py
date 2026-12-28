@@ -91,9 +91,11 @@ class RunInputs(NamedTuple):
         }
 
     def pin_sdf(self, sdf: dict[str, str] | None) -> None:
+        """Use the captured digest for a run. The drift check hashes the live input."""
         if sdf is not None:
             try:
-                self.provenance["sdf_sha256"] = sha256_file_required(sdf["file"])
+                digest = sdf.get("file_sha256") or sha256_file_required(sdf["file"])
+                self.provenance["sdf_sha256"] = digest
             except OSError as exc:
                 raise FunctionalVerificationError(
                     f"Cannot hash original SDF {sdf['file']!r}: {exc}"

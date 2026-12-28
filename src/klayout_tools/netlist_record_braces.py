@@ -13,9 +13,10 @@ and a consumed wire leaves nothing.
 
 So :func:`check_no_record_without_braces` reads the schematics, following
 xschem's reader one record at a time, and fails the run when a record's
-string is found past text on a later line. The schematics and the walk are
-:mod:`klayout_tools.netlist_schematic_records`, shared with the other gates
-of ``klt netlist`` that read the schematics.
+string is found past text on a later line. The schematics come from
+:mod:`klayout_tools.netlist_sources` and the walk from
+:mod:`klayout_tools.netlist_schematic_records`, both shared with the other
+gates of ``klt netlist`` that read the schematics.
 """
 
 from __future__ import annotations
@@ -24,7 +25,8 @@ from collections.abc import Iterable
 from typing import Any
 
 from .netlist_export import NetlistError
-from .netlist_schematic_records import line_number, records, schematics, shown
+from .netlist_schematic_records import line_number, records, shown
+from .netlist_sources import schematics
 
 #: ``error.code`` of the gate (:func:`check_no_record_without_braces`).
 RECORD_WITHOUT_BRACES_CODE = "record_without_braces"

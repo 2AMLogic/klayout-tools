@@ -67,7 +67,7 @@ from .place_and_route_script import (
 )
 from .place_and_route_spef_macros import abstract_cell_kwargs
 from .place_and_route_stage_output import _check_request_errors, _engine_error_message
-from .sdf_time_unit import deliver_prefixed as _deliver_sdf_unit
+from .sdf_time_unit import deliver_for_spef_sta as _deliver_sdf_unit
 
 
 def _write_stage_script(script: str, lines: list[str]) -> None:

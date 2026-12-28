@@ -8,9 +8,11 @@ that rectangle is then covered on the higher layer, so no via stack can be
 dropped onto it -- and the run used to report nothing. Two changes:
 
 - **Openings** (:func:`pin_access_openings`, :func:`coarse_obstruction`). On
-  every routing layer above a pin's, each ``PORT`` rectangle grown on all
-  sides by that layer's ``WIDTH + SPACING`` is cut out of the bounding
-  rectangle -- a deliberately generous bound that reads no via rule. On the
+  every routing layer above a pin's, each ``PORT`` shape (rectangle, or the
+  drawn polygon of a pin with no exact rectangular form, issue #10897) grown
+  on all sides by that layer's ``WIDTH + SPACING`` is cut out of the bounding
+  rectangle -- a deliberately generous bound that reads no via rule, grown
+  from the drawn outline and never from its bounding box. On the
   topmost routing layer only, the window is extended as a slot of the same
   width to the nearest outline edge in the layer's preferred direction: a
   window enclosed there cannot be entered, there being no layer above it.
@@ -39,6 +41,7 @@ import math
 from fractions import Fraction
 from typing import Any
 
+from .lef_abstract_overlap import box_clip, exact_overlap, pin_region, polygon_clip
 from .lef_abstract_write import written_units
 
 #: The coordinate step of the emitted LEF (four decimals).
@@ -74,13 +77,18 @@ def pin_access_openings(
     dbu_um: float,
     width_dbu: int,
     height_dbu: int,
+    pin_polygons_by_layer: dict[str, list[Any]] | None = None,
 ) -> tuple[dict[str, Any], tuple[str, ...]]:
     """The pin-access openings ``coarse`` mode cuts (issue #10902).
 
     ``pin_boxes_by_layer`` holds the resolved ``PORT`` rectangles per LEF
     layer in macro-local dbu -- what :func:`~klayout_tools.lef_abstract_resource.
     resolve_obs_regions` receives -- and ``routing_stack`` names the routing
-    layers bottom to top.
+    layers bottom to top. ``pin_polygons_by_layer`` holds, likewise, the
+    ``PORT`` polygons (``kdb.Polygon``) of pins with no exact rectangular form
+    (issue #10897): each is grown from its own outline, so an opening does not
+    widen to the polygon's bounding box, and its slot is that grown outline
+    swept to the edge.
 
     Returns ``(openings, unopenable)``. ``openings`` maps each routing layer
     above some pin's to the ``kdb.Region`` cut out of its coarse bounding
@@ -99,8 +107,9 @@ def pin_access_openings(
     top_windows: list[Any] = []
     unopenable: set[str] = set()
     for index, pin_layer in enumerate(stack):
-        boxes = pin_boxes_by_layer.get(pin_layer)
-        if not boxes:
+        boxes = pin_boxes_by_layer.get(pin_layer) or []
+        polygons = (pin_polygons_by_layer or {}).get(pin_layer) or []
+        if not (boxes or polygons):
             continue
         for above in stack[index + 1 :]:
             margin = access_margin_dbu(routing_layers[above], dbu_um)
@@ -108,11 +117,12 @@ def pin_access_openings(
                 unopenable.add(above)
                 continue
             opening = openings.setdefault(above, kdb.Region())
-            for box in boxes:
-                window = kdb.Box(*box).enlarged(margin, margin)
-                opening.insert(window)
-                if above == top:
-                    top_windows.append(window)
+            windows = [kdb.Box(*box).enlarged(margin, margin) for box in boxes]
+            windows += [_grown(polygon, margin) for polygon in polygons]
+            for window in windows:
+                opening += kdb.Region(window) if isinstance(window, kdb.Box) else window
+            if above == top:
+                top_windows += windows
 
     if top is not None and top_windows:
         openings[top] += _escape_slots(
@@ -127,6 +137,7 @@ def guard_drawn_metal(
     *,
     outline: Any,
     dbu_um: float | None,
+    pin_polygons: list[Any] | None = None,
 ) -> tuple[Any, Any]:
     """``coarse`` mode's two views of one layer's ``drawn`` shapes: the one
     its bounding rectangle is taken over and the metal that is put back.
@@ -141,16 +152,18 @@ def guard_drawn_metal(
     cannot leave the rectangle short. On a grid the LEF's four decimals cannot
     express, both views also grow by :func:`_output_snap_dbu`, so that writing
     never pulls a metal edge inward. A polygon wholly inside one of the
-    layer's own ``pin_boxes`` is the pin's metal, subtracted again later, and
-    is not grown: that would leave a ring of ``OBS`` around the ``PORT``.
+    layer's own ``pin_boxes``, or inside its ``pin_polygons``, is the pin's
+    metal, subtracted again later, and is not grown: that would leave a ring
+    of ``OBS`` around the ``PORT``.
 
     ``drawn`` and the macro's ``outline`` box are in layout dbu;
-    ``pin_boxes`` are macro-local dbu."""
+    ``pin_boxes`` and ``pin_polygons`` are macro-local dbu."""
     import klayout.db as kdb
 
     snap = _output_snap_dbu(dbu_um)
     origin = kdb.Vector(outline.left, outline.bottom)
     ports = [kdb.Box(*box).moved(origin) for box in pin_boxes or ()]
+    outlines = pin_region(None, pin_polygons).moved(origin)
     clip = kdb.Region(outline)
     extent, metal = kdb.Region(), kdb.Region()
     for polygon in drawn.each():
@@ -160,7 +173,9 @@ def guard_drawn_metal(
             metal.insert(polygon)
             continue
         bbox = polygon.bbox()
-        own = any(bbox.inside(port) for port in ports)
+        own = any(bbox.inside(port) for port in ports) or (
+            (kdb.Region(polygon) - outlines).is_empty()
+        )
         grow = 0 if own else snap
         guard = _SLOPE_GUARD_DBU if sloped and not own else 0
         grown = _grown(polygon, grow + guard)
@@ -178,6 +193,7 @@ def coarse_obstruction(
     metal: Any,
     pin_boxes: list[tuple[int, int, int, int]] | None,
     opening: Any | None,
+    pin_polygons: list[Any] | None = None,
 ) -> Any:
     """One layer's ``coarse`` obstruction from its ``drawn`` region (already
     clipped to the outline and shifted into macro-local dbu) and the ``metal``
@@ -195,9 +211,9 @@ def coarse_obstruction(
     metal = metal & region
     if opening is not None:
         region -= opening
-    if not pin_boxes:
+    ports = pin_region(pin_boxes, pin_polygons)
+    if ports.is_empty():
         return region | metal
-    ports = _boxes_region(pin_boxes)
     return (region - ports) | (metal - ports)
 
 
@@ -225,9 +241,10 @@ def report_obs_coverage(
     stack = list(routing_stack)
     top = stack[-1] if stack else None
     top_region = obs_regions.get(top) if top is not None else None
+    shapes = {name: list(region.each()) for name, region in obs_regions.items()}
     sloped = {
-        name: [shape for shape in region.each() if not shape.is_rectilinear()]
-        for name, region in obs_regions.items()
+        name: [shape for shape in layer if not shape.is_rectilinear()]
+        for name, layer in shapes.items()
     }
     enclosed = (
         _enclosed_free_region(top_region, width_dbu, height_dbu)
@@ -235,7 +252,10 @@ def report_obs_coverage(
         else None
     )
     for pin in pins_report:
-        port = _boxes_region(pin["rects_dbu"])
+        polygons = pin.get("polygons_dbu") or []
+        port = pin_region(pin["rects_dbu"], polygons)
+        box_clips = [box_clip(box) for box in pin["rects_dbu"]]
+        polygon_clips = [polygon_clip(polygon) for polygon in polygons]
         above = _layers_above(stack, pin["lef_layer"])
         covering = [
             name
@@ -243,7 +263,9 @@ def report_obs_coverage(
             if name in obs_regions
             and (
                 not (obs_regions[name] & port).is_empty()
-                or _sloped_overlap(sloped[name], pin["rects_dbu"])
+                or exact_overlap(sloped[name], box_clips)
+                # A sloped PORT edge can cross rectilinear OBS off the grid.
+                or (polygon_clips and exact_overlap(shapes[name], polygon_clips))
             )
         ]
         pin["obs_covering_layers"] = covering
@@ -288,6 +310,9 @@ def report_written_obs_coverage(
             "rects_dbu": [
                 tuple(written_units(v) for v in rect) for rect in pin["rects_um"]
             ],
+            "polygons_dbu": [
+                _written_polygon(points) for points in pin.get("polygons_um", ())
+            ],
         }
         for pin in pins_report
     ]
@@ -313,12 +338,16 @@ def _written_region(shapes: list[dict[str, Any]]) -> Any:
         if shape["kind"] == "rect":
             region.insert(kdb.Box(*(written_units(v) for v in shape["rect_um"])))
         else:
-            points = [
-                kdb.Point(written_units(x), written_units(y))
-                for x, y in shape["points_um"]
-            ]
-            region.insert(kdb.SimplePolygon(points))
+            region.insert(_written_polygon(shape["points_um"]))
     return region
+
+
+def _written_polygon(points_um: list[list[float]]) -> Any:
+    """One ``POLYGON`` statement's points as a polygon in written units."""
+    import klayout.db as kdb
+
+    points = [kdb.Point(written_units(x), written_units(y)) for x, y in points_um]
+    return kdb.Polygon(kdb.SimplePolygon(points))
 
 
 def _enclosed_free_region(top_region: Any, width_dbu: int, height_dbu: int) -> Any:
@@ -373,73 +402,8 @@ def _grown(polygon: Any, by: int) -> Any:
     return region.minkowski_sum(kdb.Box(-by, -by, by, by)) if by else region
 
 
-def _sloped_overlap(
-    polygons: list[Any], boxes: list[tuple[int, int, int, int]]
-) -> bool:
-    """Whether a sloped polygon shares positive area with any box, computed in
-    exact arithmetic. A region boolean rounds the crossings onto the grid,
-    where a thin overlap collapses to a line and reads as empty, although a
-    reader of the LEF on a finer grid sees it."""
-    for polygon in polygons:
-        bbox = polygon.bbox()
-        for left, bottom, right, top in boxes:
-            if not (
-                bbox.left < right
-                and left < bbox.right
-                and bbox.bottom < top
-                and bottom < bbox.top
-            ):
-                continue
-            sides = (
-                (0, left, 1),
-                (0, right, -1),
-                (1, bottom, 1),
-                (1, top, -1),
-            )
-            # Hull and holes wind opposite ways, so the signed areas subtract.
-            rings = [polygon.each_point_hull()]
-            rings += [polygon.each_point_hole(i) for i in range(polygon.holes())]
-            if sum(_clipped_area(ring, sides) for ring in rings):
-                return True
-    return False
-
-
-def _clipped_area(points: Any, sides: tuple[tuple[int, int, int], ...]) -> Fraction:
-    """Twice the signed area of the ring ``points`` cut to a box, given as
-    ``(axis, limit, sign)`` half-planes (Sutherland-Hodgman)."""
-    ring: list[tuple[Fraction, ...]] = [(Fraction(p.x), Fraction(p.y)) for p in points]
-    for axis, limit, sign in sides:
-        kept: list[tuple[Fraction, ...]] = []
-        for start, end in zip(ring[-1:] + ring[:-1], ring, strict=True):
-            d0, d1 = sign * (start[axis] - limit), sign * (end[axis] - limit)
-            if (d0 < 0) != (d1 < 0):
-                t = d0 / (d0 - d1)
-                kept.append(
-                    tuple(a + t * (b - a) for a, b in zip(start, end, strict=True))
-                )
-            if d1 >= 0:
-                kept.append(end)
-        ring = kept
-    return sum(
-        (
-            a[0] * b[1] - b[0] * a[1]
-            for a, b in zip(ring, ring[1:] + ring[:1], strict=True)
-        ),
-        Fraction(0),
-    )
-
-
-def _boxes_region(boxes: list[tuple[int, int, int, int]]) -> Any:
-    import klayout.db as kdb
-
-    region = kdb.Region()
-    for box in boxes:
-        region.insert(kdb.Box(*box))
-    return region
-
-
 def _escape_slots(
-    top_boxes: list[Any], direction: str | None, width_dbu: int, height_dbu: int
+    top_windows: list[Any], direction: str | None, width_dbu: int, height_dbu: int
 ) -> Any:
     """The escape slots cut on the topmost routing layer: each window
     stretched to the nearest outline edge along the layer's preferred
@@ -450,8 +414,12 @@ def _escape_slots(
         return kdb.Region()
     horizontal = direction == "HORIZONTAL"
     slots = kdb.Region()
-    for box in top_boxes:
-        slots.insert(_escape_slot(box, horizontal, width_dbu, height_dbu))
+    for window in top_windows:
+        slot = _escape_slot(window.bbox(), horizontal, width_dbu, height_dbu)
+        if isinstance(window, kdb.Box):
+            slots.insert(slot)
+        else:
+            slots += _swept(window, slot)
     return slots
 
 
@@ -467,6 +435,20 @@ def _escape_slot(box: Any, horizontal: bool, width_dbu: int, height_dbu: int) ->
     if box.bottom <= height_dbu - box.top:
         return kdb.Box(box.left, 0, box.right, box.top)
     return kdb.Box(box.left, box.bottom, box.right, height_dbu)
+
+
+def _swept(window: Any, slot: Any) -> Any:
+    """A polygon pin's ``window`` region swept as far as ``slot``, its bounding
+    box's escape slot, reaches beyond that box -- so the slot keeps the drawn
+    outline instead of widening to the box."""
+    import klayout.db as kdb
+
+    bbox = window.bbox()
+    dx = min(slot.left - bbox.left, 0) + max(slot.right - bbox.right, 0)
+    dy = min(slot.bottom - bbox.bottom, 0) + max(slot.top - bbox.top, 0)
+    if not (dx or dy):
+        return window
+    return window.minkowski_sum(kdb.Edge(kdb.Point(0, 0), kdb.Point(dx, dy)))
 
 
 __all__ = [
