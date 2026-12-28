@@ -57,7 +57,6 @@ from .pdk_option_devices import STATUS_KNOWN, option_device_families
 from .sim_errors import SimError
 from .sim_pdk_option_netlist import Scan, scan_instances
 from .sim_pdk_option_params import composed_params
-from .sim_subckt_override import find_blocks
 
 #: The report-level warning: the netlist instantiates a model the resolved
 #: variant's LVS option selection does not build. Selectable in
@@ -68,13 +67,9 @@ MODEL_OPTION_EXCLUDED_CODE = "model_option_excluded"
 CHECK_MODELS_MODE = "check_models"
 
 
-def _load_instances(
-    netlist_path: str,
-    replaced: Sequence[str] = (),
-    outer: Container[str] = (),
-) -> Scan:
-    """The instance cards of the netlist, without the ``.subckt`` blocks named
-    in ``replaced``; raises naming a missing, unreadable or non-UTF-8 file."""
+def _load_instances(netlist_path: str, outer: Container[str] = ()) -> Scan:
+    """The instance cards of the netlist; raises naming a missing, unreadable
+    or non-UTF-8 file."""
     if not os.path.isfile(netlist_path):
         raise SimError(f"netlist not found: {netlist_path}", carried=[netlist_path])
     try:
@@ -89,25 +84,20 @@ def _load_instances(
             f"netlist cannot be read: {netlist_path}: {exc.strerror}",
             carried=[netlist_path],
         ) from exc
-    for name in replaced:
-        lines = text.splitlines()
-        for first, last in reversed(find_blocks(text, name)):
-            del lines[first : last + 1]
-        text = "\n".join(lines)
     return scan_instances(text, outer)
 
 
 def exclusion_diagnostics(
     netlist_path: str,
     pdk: dict[str, Any] | None,
-    overrides: dict[str, Any] | None = None,
     outer: Callable[[], Container[str]] = frozenset,
 ) -> list[dict[str, Any]]:
     """The ``model_option_excluded`` warnings for ``netlist_path`` against a
     resolved variant (a :func:`klayout_tools.pdk.find_pdk` payload), one per
-    excluded model the netlist instantiates, in netlist order. ``overrides``
-    is the run's ``netlist_overrides`` report, naming the ``.subckt`` blocks
-    removed before simulation; ``outer`` yields :func:`composed_params`.
+    excluded model the netlist instantiates, in netlist order. ``netlist_path``
+    is the netlist as the engine reads it: after ``netlist_overrides``, the
+    rewritten copy, with its ``.include`` of each replacement. ``outer`` yields
+    :func:`composed_params`.
     A netlist that names no model costs no read of the variant's runset, no
     variant at all costs no read of the netlist, and ``outer`` is called only
     to confirm a finding.
@@ -118,9 +108,8 @@ def exclusion_diagnostics(
     """
     if not pdk:
         return []
-    replaced = [entry["name"] for entry in (overrides or {}).get("subckt", ())]
     try:
-        scan = _load_instances(netlist_path, replaced)
+        scan = _load_instances(netlist_path)
         if not scan.active:
             return []
         families = option_device_families(pdk)
@@ -128,7 +117,7 @@ def exclusion_diagnostics(
             return []
         found = diagnostics_for(scan.active, families)
         if found and (names := outer()):
-            scan = _load_instances(netlist_path, replaced, names)
+            scan = _load_instances(netlist_path, names)
             found = diagnostics_for(scan.active, families)
     except SimError:
         return []
@@ -271,7 +260,6 @@ def preflight(
     netlist_path: str,
     pdk: dict[str, Any] | None,
     fail_on_diagnostic: Sequence[str] = (),
-    overrides: dict[str, Any] | None = None,
     points: Sequence[Any] = (),
     models_lib: str | None = None,
 ) -> list[dict[str, Any]]:
@@ -288,7 +276,6 @@ def preflight(
     diagnostics = exclusion_diagnostics(
         netlist_path,
         pdk,
-        overrides,
         lambda: composed_params(netlist_path, points, models_lib),
     )
     _promote(diagnostics, fail_on_diagnostic)

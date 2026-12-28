@@ -166,8 +166,8 @@ class Reading:
     bare_name: bool
     #: Each supplied mapping's ``{key: literal, or None when unread}``.
     mappings: list[dict[str, str | None]] = field(default_factory=list)
-    #: Each scope that writes such a mapping, with those it hands back.
-    suppliers: list[tuple[ast.AST, list[dict[str, str | None]]]] = field(
+    #: Each scope that writes such a mapping, with those it hands back, by name.
+    suppliers: list[tuple[ast.AST, dict[str, dict[str, str | None]]]] = field(
         default_factory=list
     )
     #: Keys written to a mapping the writing scope did not build.
@@ -202,7 +202,7 @@ class Reading:
             scope = _Scope(reading, node.body, module=node is tree)
             scope.block(node.body, holds=True, selected=False)
             found = scope.evidence(module=node is tree)
-            if scope.lost or any(found):
+            if scope.lost or any(found.values()):
                 reading.suppliers.append((node, found))
             supplied.update(scope.supplied)
         # A mapping declared `global`/`nonlocal` can be rebound from there.
@@ -373,15 +373,16 @@ class _Scope:
                 self.unsupported = self.reading.opaque = True
         self.reach = False if holds and isinstance(node, ast.Return) else None
 
-    def evidence(self, *, module: bool) -> list[dict[str, str | None]]:
+    def evidence(self, *, module: bool) -> dict[str, dict[str, str | None]]:
         """The mappings the chosen path supplies: those a reached ``return``
         hands back (a module returns nothing), with every value unread when
         that path may hand back something else instead."""
-        names = self.supplied if module else self.returned
-        found = [self.supplied[name] for name in names]
         if self.unsupported:
-            return [dict.fromkeys(mapping) for mapping in self.supplied.values()]
-        return found
+            return {
+                name: dict.fromkeys(mapping) for name, mapping in self.supplied.items()
+            }
+        names = self.supplied if module else self.returned
+        return {name: self.supplied[name] for name in names}
 
     def apply(self, node: ast.AST, *, holds: bool | None, selected: bool) -> None:
         """Apply what one statement or expression does to any mapping."""

@@ -27,7 +27,8 @@
   read is `unknown`, never the deck default, with `runner_cause` in the
   `capability.options[]` entry saying what was not read. A switch
   mapping not shown to become the runner's `-rd` flags, an unattributed
-  `extract_devices`, a class declared only behind a guard, a deck include
+  `extract_devices`, a mapping changed after the flags read it, a computed
+  `when` value, a class declared only behind a guard, a deck include
   behind a condition, conflicting deck defaults, a deck that overwrites its own
   option and a runset the runner is not shown to launch by path are likewise
   unknown.

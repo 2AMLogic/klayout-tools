@@ -2431,10 +2431,9 @@ def _prepare_sim_request(
     # Issue #10314: a model the resolved variant's LVS options exclude is a
     # report warning -- or, if the request selected that code, fails right here.
     report_warnings += sim_pdk_option_check.preflight(
-        netlist_path,
+        dispatch_netlist_path if netlist_overrides_report else netlist_path,
         provenance_pdk,
         fail_on_diagnostic_codes,
-        netlist_overrides_report,
         corner_points,
         models_lib,
     )

@@ -35,7 +35,10 @@ _EXTRACT_MODEL_RE = re.compile(
     r"""(?=\s*[,)])"""
 )
 _EXTRACT_WORD_RE = re.compile(r"\bextract_devices\b")
-_QUOTED_RE = re.compile(r"""(['"])([^'"]*)\1""")
+_QUOTED_RE = re.compile(r"""'[^']*'|"[^"]*\"""")
+# What makes a double-quoted literal other than its own text: interpolation
+# (`#{x}`, `#$x`, `#@x`) or an escape.
+_COMPUTED_RE = re.compile(r"""\\|#[{$@]""")
 
 # `=`, `||=`, `+=`, `[0] =` ... but no comparison, match or `=>`.
 _ASSIGNED = r"\s*(?:\[[^\]\n]*\]\s*)?(?:\|\||&&|\*\*|<<|>>|[-+*/%&|^])?=(?![=~>])"
@@ -258,6 +261,15 @@ def _scan_cases(
                 case.record(model, deck_file, plain)
 
 
+def _literal_values(listed: str) -> list[str] | None:
+    """The values of a ``when`` list, ``None`` when Ruby computes one of
+    them, so the text is not what it compares."""
+    quoted = _QUOTED_RE.findall(listed)
+    if any(one[0] == '"' and _COMPUTED_RE.search(one) for one in quoted):
+        return None
+    return [one[1:-1] for one in quoted]
+
+
 def _case_option(subject: str, constants: dict[str, str]) -> str | None:
     """The option a ``case`` subject selects: a ``$key`` global directly, or
     a constant the deck bound to one; ``None`` for any other subject."""
@@ -296,8 +308,9 @@ class _Case:
         elif indent > self.when_indent:
             return False
         listed = _WHEN_LIST_RE.match(line)
-        if listed is not None:
-            self._open([value for _, value in _QUOTED_RE.findall(listed["values"])])
+        values = None if listed is None else _literal_values(listed["values"])
+        if values is not None:
+            self._open(values)
             return True
         if _WHEN_ANY_RE.match(line):
             self.arm = None

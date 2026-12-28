@@ -9,10 +9,11 @@ A mapping is read only when :mod:`klayout_tools.pdk_option_trace` follows the
 runner's ``-rd`` flags back to the scope that builds it; otherwise every option
 is unknown.
 
-The evidence is scoped to the mapping that supplies the switches: a dict a
-function builds *and returns*; a module returns nothing, so there it is what the
-module writes and does not let out, or builds and turns into flags
-(``.items()``). A dict a scope builds and keeps to itself is unrelated. A write
+The evidence is scoped to the mapping that supplies the switches: the one the
+flags are traced back to, under each name it is held by on the way. A traced
+call supplies what that function builds *and returns*. Any other dict is
+unrelated, however it is used, and a traced one changed after the flags were
+given it is not traced at all. A write
 to a mapping a function did not build -- a caller's
 override, a helper's parameter -- may reach the supplied one, so it leaves that
 key unread, and so does anything that may change the supplied mapping unseen
@@ -101,16 +102,19 @@ def read_runner(text: str | None, variant: str) -> Runner:
 
 
 def _choose_supplier(tree: ast.Module, reading: Reading) -> bool:
-    """Take the mappings of the scope shown to supply the ``-rd`` flags;
-    ``False`` when none is."""
+    """Take the mappings shown to supply the ``-rd`` flags; ``False`` when
+    none is."""
     source = flag_supplier(tree, reading.escapes)
+    if source is None:
+        reading.mappings = []
+        return False
     reading.mappings = [
         mapping
         for node, mappings in reading.suppliers
-        if node is source
-        for mapping in mappings
+        for name, mapping in mappings.items()
+        if node is source.function or (node, name) in source.names
     ]
-    return source is not None
+    return True
 
 
 def _cause(reading: Reading, traced: bool) -> str | None:

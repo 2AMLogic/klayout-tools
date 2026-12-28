@@ -5,7 +5,9 @@ to pass it to KLayout, so the link is followed backwards over one bounded
 shape: the single ``f"-rd {k}={v}" for k, v in NAME.items()``, its text handed
 unconditionally to every process the runner launches, and ``NAME`` traced through single
 assignments, ``.copy()`` and single-caller parameters to the scope that builds
-it. Anything else traces to nothing. Nodes are read; nothing is evaluated.
+it, unchanged by a scope once that link has read it, so what is read of the
+mapping is what the flags held. Anything else traces to nothing. Nodes are
+read; nothing is evaluated.
 """
 
 from __future__ import annotations
@@ -14,20 +16,33 @@ import ast
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _LAUNCHERS = frozenset({"check_call", "check_output", "run", "call", "Popen", "system"})
 _MAX_HOPS = 8
 #: List methods that drop part of what a command already holds.
 _DROPPING = frozenset({"clear", "pop", "remove"})
+#: Mapping methods that change it.
+_MUTATORS = frozenset(
+    {"update", "pop", "popitem", "clear", "setdefault", "__setitem__"}
+)
+
+
+class Supplier(NamedTuple):
+    """Where the mapping behind the ``-rd`` flags comes from."""
+
+    #: Each ``(module or function, name)`` the mapping is held under.
+    names: frozenset[tuple[ast.AST, str]]
+    #: The function whose return value it is, if it comes from a call.
+    function: ast.AST | None
 
 
 def flag_supplier(
     tree: ast.Module, escapes: Callable[[ast.Name], bool]
-) -> ast.AST | None:
-    """The module or function that builds the mapping behind the ``-rd``
-    flags, ``None`` when that is not shown. ``escapes`` says whether a use of a
-    mapping's name may change it."""
+) -> Supplier | None:
+    """The mapping behind the ``-rd`` flags, ``None`` when it is not shown.
+    ``escapes`` says whether a use of a mapping's name may change it."""
     return _Trace(tree, escapes).supplier()
 
 
@@ -124,6 +139,20 @@ def _name(node: ast.AST) -> str | None:
     return node.id if isinstance(node, ast.Name) else None
 
 
+def _writes(node: ast.AST, name: str) -> bool:
+    """Whether ``node`` rebinds ``name`` or changes the mapping it holds."""
+    if isinstance(node, ast.Name):
+        return node.id == name and not isinstance(node.ctx, ast.Load)
+    if isinstance(node, ast.Subscript):
+        return _name(node.value) == name and not isinstance(node.ctx, ast.Load)
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in _MUTATORS
+        and _name(node.func.value) == name
+    )
+
+
 def _called(node: ast.Call) -> str | None:
     func = node.func
     if isinstance(func, ast.Attribute):
@@ -140,6 +169,10 @@ class _Trace:
         self.scope: dict[ast.AST, ast.AST] = {}
         #: The function each parameter belongs to.
         self.owner: dict[ast.AST, ast.AST] = {}
+        #: The statement each node is part of.
+        self.statement: dict[ast.AST, ast.stmt] = {}
+        #: The names the traced mapping is held under.
+        self.held: set[tuple[ast.AST, str]] = set()
         pending: list[tuple[ast.AST, ast.AST]] = [(tree, tree)]
         while pending:
             node, scope = pending.pop()
@@ -151,9 +184,14 @@ class _Trace:
                 every = [*args.posonlyargs, *args.args, *args.kwonlyargs]
                 every += [a for a in (args.vararg, args.kwarg) if a is not None]
                 self.owner.update(dict.fromkeys(every, node))
-            pending.extend((child, inner) for child in ast.iter_child_nodes(node))
+            for child in ast.iter_child_nodes(node):
+                pending.append((child, inner))
+                part_of = child if isinstance(child, ast.stmt) else None
+                part_of = part_of or self.statement.get(node)
+                if part_of is not None:
+                    self.statement[child] = part_of
 
-    def supplier(self) -> ast.AST | None:
+    def supplier(self) -> Supplier | None:
         builders = [
             (node, source)
             for node in self.nodes
@@ -165,6 +203,17 @@ class _Trace:
         if not self._delivered(builder):
             return None
         return self._origin(self.scope[builder], source, _MAX_HOPS)
+
+    def _changed_since(self, scope: ast.AST, use: ast.Name) -> bool:
+        """Whether ``scope`` may change the mapping after ``use`` has read it,
+        leaving what is read of it other than what the flags were given."""
+        read_at = (use.lineno, use.col_offset)
+        return any(
+            (end.end_lineno, end.end_col_offset) > read_at
+            for node in self.nodes
+            if self.scope[node] is scope and _writes(node, use.id)
+            for end in [self.statement[node]]
+        )
 
     def _other_flags(self) -> bool:
         """Whether a second string, not a docstring, spells a ``-rd`` flag."""
@@ -249,9 +298,10 @@ class _Trace:
                     stored.update({(s, name): 2 for s in {self.tree, scope}})
         return stored
 
-    def _origin(self, scope: ast.AST, use: ast.Name, hops: int) -> ast.AST | None:
-        """The scope that builds the mapping ``use`` names."""
+    def _origin(self, scope: ast.AST, use: ast.Name, hops: int) -> Supplier | None:
+        """Where the mapping ``use`` names is built."""
         name = use.id
+        self.held.add((scope, name))
         mine = [
             node
             for node in self.nodes
@@ -260,9 +310,15 @@ class _Trace:
             and self.scope[node] is scope
         ]
         # Any other use that may change the mapping breaks the link.
-        if hops == 0 or any(
-            node is not use and isinstance(node.ctx, ast.Load) and self.escapes(node)
-            for node in mine
+        if (
+            hops == 0
+            or any(
+                node is not use
+                and isinstance(node.ctx, ast.Load)
+                and self.escapes(node)
+                for node in mine
+            )
+            or self._changed_since(scope, use)
         ):
             return None
         stores = [node for node in mine if not isinstance(node.ctx, ast.Load)]
@@ -281,9 +337,9 @@ class _Trace:
             return None
         return self._built(scope, values[0], hops - 1)
 
-    def _built(self, scope: ast.AST, value: ast.expr, hops: int) -> ast.AST | None:
+    def _built(self, scope: ast.AST, value: ast.expr, hops: int) -> Supplier | None:
         if isinstance(value, ast.Dict):
-            return scope
+            return Supplier(frozenset(self.held), None)
         if not isinstance(value, ast.Call):
             return None
         func = value.func
@@ -295,21 +351,26 @@ class _Trace:
             return None
         if func.id == "dict":
             if len(value.args) == 1 and isinstance(value.args[0], ast.Name):
+                # A keyword overrides what the copied mapping holds.
+                if value.keywords:
+                    return None
                 return self._origin(scope, value.args[0], hops)
-            return scope
+            return Supplier(frozenset(self.held), None)
         return self._function(func.id)
 
-    def _function(self, name: str) -> ast.AST | None:
+    def _function(self, name: str) -> Supplier | None:
         found = [
             node
             for node in self.nodes
             if isinstance(node, _FUNCTIONS) and node.name == name
         ]
-        return found[0] if len(found) == 1 else None
+        if len(found) != 1:
+            return None
+        return Supplier(frozenset(self.held), found[0])
 
     def _argument(
         self, function: ast.AST, params: list[str], name: str, hops: int
-    ) -> ast.AST | None:
+    ) -> Supplier | None:
         """Follow parameter ``name`` to the function's only caller."""
         uses = [
             node

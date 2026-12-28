@@ -97,7 +97,7 @@ def instance_models(text: str) -> list[tuple[str, str]]:
     """``(instance name, model)`` for every instance card of ``text`` that
     names a model, in file order.
 
-    Lexical, through the shared SPICE handling: :func:`_element_cards` drops
+    Lexical, through the shared SPICE handling: :func:`element_lines` drops
     comments and folds ``+`` and trailing-backslash continuations,
     :func:`circuit_lines` skips ``.control`` blocks, and a card whose first
     token does not start with a letter (every dot-card: ``.subckt``,
@@ -135,7 +135,7 @@ def _scoped_cards(text: str, names: _Names) -> list[tuple[list[str], _Scope, int
     cards = []
     scope = _Scope()
     depth = 0
-    for card in circuit_lines(_element_cards(text)):
+    for card in circuit_lines([code for _, code in element_lines(text)]):
         tokens = split_spice_tokens(card)
         head = tokens[0].lower()
         directive = _CONDITIONAL_RE.match(head)
@@ -176,28 +176,38 @@ def _declare(scope: _Scope, card: str, depth: int) -> None:
 def _join_backslashes(text: str) -> str:
     """``text`` with each line ending in two backslashes joined to the next
     non-blank one, as ngspice does (measured on ngspice-47): an end-of-line
-    comment before them does not stop it, and a ``*`` line never continues."""
+    comment before them does not stop it, and a ``*`` line never continues.
+    A joined line stays where it began, with blank lines in place of those it
+    took, so every other line keeps its number."""
     lines: list[str] = []
     head: str | None = None
+    taken = 0
     for line in text.split("\n"):
         if head is not None:
             if not line.strip():
+                taken += 1
                 continue
             line, head = f"{head} {line}", None
         stripped = line.rstrip()
         if stripped.endswith("\\\\") and not stripped.lstrip().startswith("*"):
             head = split_eol_comment(stripped[:-2])[0]
+            taken += 1
         else:
-            lines.append(line)
-    return "\n".join(lines if head is None else [*lines, head])
+            lines += [line, *[""] * taken]
+            taken = 0
+    if head is not None:
+        lines.append(head)
+    return "\n".join(lines)
 
 
-def _element_cards(text: str) -> list[str]:
-    """Folded, comment-free logical lines, as ngspice reads element cards."""
+def element_lines(text: str) -> list[tuple[int, str]]:
+    """``(first physical line, card)`` for each folded, comment-free logical
+    line, as ngspice reads element and declaration cards. The design and the
+    model libraries around it are both read through this."""
     text = _join_backslashes(text)
     raw = text.split("\n")
     return [
-        code
+        (first, code)
         for first, _, code, *_ in logical_lines_with_comments(text)
         # A line that is only a `;` comment ends the element above it, and
         # ngspice discards the continuations that follow.

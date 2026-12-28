@@ -19,8 +19,8 @@ from typing import Any
 
 from ._spice_tokens import split_spice_tokens
 from .sim_include_search import IncludeSearchPath
-from .sim_mismatch_declarations import library_sections, logical_lines_with_comments
-from .sim_pdk_option_netlist import declared_names
+from .sim_mismatch_declarations import library_sections
+from .sim_pdk_option_netlist import declared_names, element_lines
 
 #: Bounds on one corner deck's walk; reaching either leaves it unread.
 _MAX_FILES = 512
@@ -188,8 +188,7 @@ class _Deck:
             with open(real, encoding="utf-8", errors="surrogateescape") as handle:
                 text = handle.read()
             self.parsed[real] = [
-                (first, joined.strip())
-                for first, _, joined, *_rest in logical_lines_with_comments(text)
+                (first, card.strip()) for first, card in element_lines(text)
             ]
         return self.parsed[real]
 

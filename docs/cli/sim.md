@@ -16456,7 +16456,11 @@ both statically — parsed or matched, never imported, executed or evaluated:
    (no other `-rd` string outside a docstring), whose text reaches every
    process the runner launches however its conditions turn out, with `NAME`
    traced through single assignments, `.copy()` and single-caller function
-   parameters to the module or function that builds it. On the way into the
+   parameters to the module or function that builds it. Only the mapping on
+   that path is evidence, under each name it is held by; a scope that changes it
+   after the path has read it (a key written after the flags string was built,
+   or a `dict(NAME, key=...)` override) leaves every option the runner names
+   unknown. On the way into the
    command the text may pass through names assigned once, f-strings without a
    format spec, `+`, list and tuple literals, `str`, `list`, `tuple`,
    `shlex.split`, a literal's `join`, a bare `split`/`strip`, both arms of a
@@ -16544,7 +16548,8 @@ holding several variants with neither `models.pdk` nor `$PDK` naming one
 without a
 readable LVS runset (sky130A declares no option-controlled families), a
 runner binding that cannot be read, a `when` clause that is not a literal
-list, a selection the deck does not list, or an active include that was not
+list (a double-quoted value with interpolation or an escape is computed, not
+literal), a selection the deck does not list, or an active include that was not
 read (missing, not UTF-8, a computed path or a guarded load:
 `incomplete_lvs_deck`, since the unread file may declare any class) leave the capability (or the one
 option concerned) *unknown*: no warning is emitted and nothing is
@@ -16554,11 +16559,10 @@ reports the distinction.
 
 **Scope of the netlist scan.** Lexical, over the request's own `netlist`
 file with the shared SPICE handling: `+` continuations folded (and, as
-ngspice does, a line ending in two backslashes joined to the next), comments
+ngspice does, a line ending in two backslashes joined to the next, in the
+netlist and in the parameter and library files read around it), comments
 dropped (a model named only in a `*` line or an inline `;`/`//`/`$` comment
-is not an instantiation), a `.subckt` block that `netlist_overrides.subckt`
-replaces left out (the replacement file is an include, so it is not
-scanned), `.control` blocks and every dot-card skipped (a
+is not an instantiation), `.control` blocks and every dot-card skipped (a
 `.subckt` or `.model` *declaration* is not an instantiation), and instance
 names matched case-insensitively. Only the token at a card's model position
 is judged: the last positional token of an `X` call (after its nodes, before
@@ -16588,6 +16592,11 @@ unjudged. A `.csparam` is a control-language constant
 that no card reads, so it never makes an identifier a value. The
 parentheses and commas around a primitive card's nodes are not part of them
 (`R1 (in 0) model`).
+With `netlist_overrides.subckt`, the file scanned is the rewritten netlist
+that is dispatched: a replaced `.subckt` block is gone, and the `.include` of
+its replacement is an include like any other (the replacement is not scanned).
+If `monte_carlo.instances` also rewrote that copy, `instances` carries its
+names (`Xr_klt` for `Xr`).
 A card inside `.if` … `.endif` is never called
 excluded: conditions are not evaluated, so it is not established as active.
 Not followed: the
