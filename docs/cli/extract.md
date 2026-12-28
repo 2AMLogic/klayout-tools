@@ -1939,7 +1939,8 @@ every occurrence of that type):
    master never vouches for another one. Neither step probes a LEF pin
    whose every `PORT` box is on a substrate layer (`pwell`/`psub`/`subs`);
    a pin that also declares a routing box is probed as usual, its substrate
-   boxes included: see "Substrate-layer LEF pins" below.
+   boxes included, though only its routing boxes decide its net: see
+   "Substrate-layer LEF pins" below.
 
    Passing `--pdk` matters for a **hard macro** here. Its ports sit on an
    upper metal, while a routed parent's power grid runs on a lower one
@@ -2016,16 +2017,32 @@ wrong operation for these pins: a probe lands on whatever conductor crosses
 the box centre inside the cell — the fill cell's own ground rail, the diode's
 own `DIODE` pad — which leaves one pin name on several nets and fails `klt
 lvs` `power_connectivity` with `power.inconsistent_pin_net` on that pin. A
-label of the cell's own that names the pin wins over the LEF as above, and a
-pin that also declares a routing box is an ordinary probed pin. No new flag or
-JSON field: `abstracted_cells[].pin_count` is unchanged, and a pin that used
-to reach a rail or a signal now reaches `vsubs`. The global-net-only warning
-above is not emitted for a cell that carries such a pin.
+label of the cell's own that names the pin wins over the LEF as above. No new
+flag or JSON field: `abstracted_cells[].pin_count` is unchanged, and a pin
+that used to reach a rail or a signal now reaches `vsubs`. The global-net-only
+warning above is not emitted for a cell that carries such a pin.
+
+**Mixed substrate pins (issue #11003).** A pin that declares a routing box
+beside its substrate box — sky130 `tap_1`'s `VNB`, on `pwell` and `li1` — is
+still probed, because the routing box is the cell's tap strap and a routed
+parent may wire it to a real net. Only the routing boxes decide the pin's
+net: the substrate box is probed too, but only as a non-landing candidate
+for the pad-join check above, never as the pin's net. When the routing
+box reaches nothing routed — no conductor at all, or a net with no name, no
+device terminal and no other pin, which is what an unwired tap's own strap
+is — the pin is bound to `vsubs` for that instance instead. Before, each such
+instance took an isolated net of its own, so a block with two or more
+unwired taps kept a `power.inconsistent_pin_net` finding on `VNB` after the
+binding above. The decision is per instance: of one cell type, an instance
+whose strap is wired keeps that net while an unwired one is bound. A bound
+instance's strap then joins no net in the emitted netlist and is reported
+in `dead_metal[]` like any other in-cell wiring that carries no pin.
 
 **Isolated substrate global (issue #5632).** If the extracted netlist connects
-the substrate global only to substrate-layer LEF pins, `warnings[]` identifies
-the net and counts the affected instances and cell types. This can happen
-when a physical tap is abstracted and its LEF has only rail pins. The same
+the substrate global only to bound substrate-role pins, `warnings[]` identifies
+the net and counts the bound pins, instances and cell types — per instance, so
+a mixed pin's wired instances are left out (#11003). This can happen when a
+physical tap is abstracted and its LEF has only rail pins. The same
 warning can arise on a layout with no tap. If you have verified the physical
 tie, disclose it for comparison with `hints.layout_short_nets`
 (`{"nets": [["vsubs", "VGND"]]}`, see `docs/cli/lvs.md`). To represent a tie
