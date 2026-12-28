@@ -384,7 +384,9 @@ Corner reports also gain an additive `environment.request_identity` (issue
 #11395): `"sha256:<hex>"` of the request as loaded, leaving out `corners`,
 `exclude`, `backend`, `remote`, `batch`, `options.require_pdk_match` and each
 `measurements[].on_unreached`. [`klt sim-reassess`](cli/sim-reassess.md)
-refuses a request with another identity. No `schema_version` bump.
+refuses a request with another identity. A corner of a `corners.process`
+bundle also gains an additive `corners[].process_sections`, the model sections
+its `process` name selected. No `schema_version` bump.
 
 `klt sim` corner reports also gain an additive `environment.max_workers`
 (issue #8348): the `local-parallel` pool width after every clamp (`1` on

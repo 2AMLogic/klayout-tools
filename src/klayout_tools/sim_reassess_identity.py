@@ -33,7 +33,7 @@ def _recorded(environment: dict[str, Any], key: str) -> list[Any]:
     return [v for v in values if v is not None]
 
 
-def check_netlist(
+def _check_netlist_file(
     request: dict[str, Any], request_path: str, environment: dict[str, Any]
 ) -> None:
     """Refuse a netlist other than the one the report pins. The normalised
@@ -81,6 +81,15 @@ def _same_closure(
     return [e.get("sha256") for e in archived] == [e.get("sha256") for e in current]
 
 
+def check_netlist(
+    request: dict[str, Any], request_path: str, environment: dict[str, Any]
+) -> None:
+    """Refuse a netlist, or a model input it is simulated with, other than what
+    the report records."""
+    _check_netlist_file(request, request_path, environment)
+    _check_model_inputs(request, request_path, environment)
+
+
 def _dicts(value: Any) -> Iterator[dict[str, Any]]:
     """Every object inside ``value``, however ``klt sim-merge`` nested it."""
     if isinstance(value, dict):
@@ -91,7 +100,7 @@ def _dicts(value: Any) -> Iterator[dict[str, Any]]:
             yield from _dicts(item)
 
 
-def check_model_inputs(
+def _check_model_inputs(
     request: dict[str, Any], request_path: str, environment: dict[str, Any]
 ) -> None:
     """Refuse a model library, parameter file, per-section library or subckt
@@ -107,7 +116,9 @@ def check_model_inputs(
     lib = set(_recorded(environment, "models_lib_sha256"))
     if lib and any(sim.needs_models_lib(point) for point in points):
         _same_inputs(
-            "models.lib", {sha256_file(sim.resolve_models_lib(models, request_dir))}, lib
+            "models.lib",
+            {sha256_file(sim.resolve_models_lib(models, request_dir))},
+            lib,
         )
 
     param = sim_param_file.resolve_param_file([], models, request_dir)
@@ -119,7 +130,10 @@ def check_model_inputs(
 
     _same_inputs(
         "corners.process section library",
-        {sha256_file(p) for p in sim.resolve_corner_section_libs(points, models, request_dir)},
+        {
+            sha256_file(p)
+            for p in sim.resolve_corner_section_libs(points, models, request_dir)
+        },
         {
             d["sha256"]
             for d in _dicts(environment.get("corner_section_libs"))
@@ -127,7 +141,7 @@ def check_model_inputs(
         },
     )
 
-    replaced: set[tuple[str, str]] = set()
+    replaced: set[tuple[str, str | None]] = set()
     if "netlist_overrides" in request:
         try:
             overrides = sim_subckt_override.parse_spec(
@@ -179,12 +193,12 @@ def check_request(identity: str, environment: dict[str, Any]) -> bool:
 
 
 def unattested_by_deck(
-    request: dict[str, Any], environment: dict[str, Any], *, attested: bool
+    request: dict[str, Any], environment: dict[str, Any], identity: str
 ) -> tuple[str, ...] | None:
     """What a retained deck cannot confirm, for a report with any shard that
     records no request identity: any other measurement form, and a netlist
     override. ``None`` for an :func:`is_attested` report."""
-    if attested:
+    if is_attested(identity, environment):
         return None
     names = [
         str(spec["name"])

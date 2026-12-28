@@ -48,8 +48,8 @@ only when **all** of the following hold:
 | --- | --- | --- |
 | The log is retained | `corners[].artifacts.log` names a readable, non-empty file | `log_not_retained` |
 | The log belongs to the archived observation | `corners[].log_sha256` matches its bytes when present, and the archived diagnostic agrees with the window miss | `archive_observation_mismatch` |
-| The failed card is identifiable | the retained declaration identifies the card when ngspice substitutes an expression in its echo | `card_identity_unconfirmed` |
-| The reused definitions are confirmed | `environment.request_identity`; in a report without it, a retained deck confirms `spice` and `expr` measurements only, and no `netlist_overrides` | `definition_unconfirmed` |
+| The failed card is identifiable | `environment.request_identity` with a matching `log_sha256`; otherwise the retained declaration identifies the card when ngspice substitutes an expression in its echo | `card_identity_unconfirmed` |
+| The reused definitions are confirmed | `environment.request_identity`; in a report without it (or a `klt sim-merge` report where **any** shard lacks it), a retained deck confirms `spice` and `expr` measurements and the model sections only, and no `netlist_overrides` | `definition_unconfirmed` |
 | It is a window miss | the log pairs ngspice's `out of interval` reason with that card's own `failed!` line (matched by `klt sim`'s own matcher) | `not_a_window_miss` |
 | No engine error remains effective | no error-severity engine diagnostic: a diverged solve (`timestep_too_small`), a timeout or ngspice's `simulation(s) aborted` trailer keeps the miss `error`, exactly as at run time | `blocked_by_engine_error` |
 | The grade is attributable to the miss | the corner carries that card's no-value diagnostic (`measurement` for an error or `measurement_absent` for an optional card) | `measurement_diagnostic_missing` |
@@ -95,11 +95,12 @@ re-graded). Everything else -- `environment`, artifacts, runtimes, waveforms
 
 The source report and its artifacts are never written. `--report-out PATH`
 adds a durable copy of the derived report, byte-identical to `--format json`
-stdout (gzip-compressed when `PATH` ends `.gz`). `PATH` must be new, or an
-earlier `klt sim-reassess` report, which is replaced. An input or any other
-existing file, including one reached through a filesystem link, is a usage
-error (exit `2`): a report does not record the directory its artifact paths
-are relative to, so an existing file may be one of them.
+stdout (gzip-compressed when `PATH` ends `.gz`). It **creates** `PATH` and never
+replaces anything: an existing file or link (an input, an artifact, an earlier
+derived report) is a usage error (exit `2`), including one that appears while
+the reassessment runs. A report does not record the directory its artifact
+paths are relative to, so no existing file is known to be safe to overwrite.
+
 ## Identifying the derived output
 
 The output is a `klt sim` report (`schema_version` `4`) with one **additive**
@@ -121,15 +122,21 @@ approximately:
   `measurements[].on_unreached` may differ; `corners` and `exclude` are checked
   against `corners[]`); a netlist whose `environment.netlist_identity`, or
   `netlist_sha256` and `netlist_closure` digests, differ from the archive's, or
-  that is no longer readable; another engine on either side; a request whose measurement list differs from the report's
+  that is no longer readable; a model library, `models.param_file`, per-section
+  library or `netlist_overrides` replacement whose contents differ from the
+  digest the report records; other model sections under the same process name
+  (`corners[].process_sections`, or the retained deck's `.lib` cards); an
+  unselected measurement archived `not_reached` or `absent` whose request no
+  longer declares `on_unreached: "null"` or `optional: true`; another engine on
+  either side; a request whose measurement list differs from the report's
   `measurements[]` rollup; a selected name missing from either input or with
   no `spice` card. Reassessment checks every measurement's archived unit,
   limits, plausible range, spec row and case, along with the expanded corner
-  grid. Where a retained deck is available, reassessment checks the effective
-  analysis command and the measurement's `spice` or `expr` definition. Failed
-  card echoes corroborate the declaration. When ngspice substitutes an evaluated
-  value, including a bare `.param` name such as `vlimit`, the retained deck
-  supplies the original declaration.
+  grid. A report without the request identity is also checked against its
+  retained deck (the effective analysis command and each `spice` or `expr`
+  definition) and its failed card echoes. When ngspice substitutes an evaluated
+  value (a bare `.param` name such as `vlimit`, or a `par()` vector), the
+  retained deck supplies the original declaration.
 - **Ambiguous measurement identity.** A name the report rolls up more than
   once, or that a corner reports more than once.
 - **Out of scope.** A `monte_carlo` request or report, an `analysis_steps[]`
@@ -156,7 +163,7 @@ nothing and changes only how an already-archived miss is graded.
 | `fail` | `3` | at least one measurement failed a limit |
 | `error`, `inconclusive`, `not_checked` | `4` | a corner errored, was graded inconclusive, or nothing was checked |
 | (none) | `1` | could not reassess: a request that does not correspond to the report, an out-of-scope input, an unreadable input |
-| (none) | `2` | usage error, including a `--report-out` that names an input or another existing file |
+| (none) | `2` | usage error, including a `--report-out` that names an existing path |
 
 A retained candidate is a verdict, not a tool failure: the derived report is
 on stdout and the exit is taken from its `status`.

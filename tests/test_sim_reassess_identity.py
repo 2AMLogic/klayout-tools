@@ -212,8 +212,11 @@ def test_a_netlist_without_an_identity_is_compared_by_bytes(tmp_path):
 
 def test_netlist_override_is_unattested_without_a_request_identity():
     request = {"measurements": [{"name": "m", "spice": "x"}], "netlist_overrides": 1}
-    legacy = identity_checks.unattested_by_deck(request, {}, attested=False)
-    assert legacy == ("netlist_overrides",)
-    assert identity_checks.unattested_by_deck(request, {}, attested=True) is None
+    assert identity_checks.unattested_by_deck(request, {}, "x") == (
+        "netlist_overrides",
+    )
+    recorded = {"request_identity": "x"}
+    assert identity_checks.unattested_by_deck(request, recorded, "x") is None
     # One legacy shard of a merged report leaves the whole report unattested.
-    assert not identity_checks.is_attested("x", {"request_identity": ["x", None]})
+    merged = {"request_identity": ["x", None]}
+    assert identity_checks.unattested_by_deck(request, merged, "x") is not None

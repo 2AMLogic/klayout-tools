@@ -63,9 +63,7 @@ _SUBSTITUTED_VALUE = re.compile(
 #: A value ngspice echoes as written.
 _LITERAL_VALUE = re.compile(r"last|[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?[a-z]*")
 # ``par(...)`` echoes as the vector ngspice made for it: ``v(pa_00)``.
-_EVALUATED_VALUE = (
-    r"(?:[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|pa_\d+|v\(pa_\d+\))"
-)
+_EVALUATED_VALUE = r"(?:[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|pa_\d+|v\(pa_\d+\))"
 
 
 def _solver_commands(lines: list[str]) -> list[str]:
@@ -260,6 +258,48 @@ class CornerEvidence:
     unattested: tuple[str, ...]
 
 
+def _read_deck(path: Any, root: str) -> str | None:
+    if isinstance(path, str):
+        try:
+            return _read_artifact(path, root)
+        except OSError:
+            pass  # A moved archive may have only its log.
+    return None
+
+
+@dataclass(frozen=True)
+class _Log:
+    text: str = ""
+    problem: str | None = None
+    changed: bool = False
+    verified: bool = False
+
+
+def _read_log(path: Any, archived_digest: str | None, root: str) -> _Log:
+    """The retained log, and how it compares with the digest recorded for it."""
+    if not isinstance(path, str) or not path:
+        return _Log(
+            problem="the archive retains no ngspice log for this corner "
+            "(corners[].artifacts.log is null): a run with options.keep_artifacts "
+            "keeps it, and the report's diagnostic text alone is not evidence"
+        )
+    try:
+        with open(os.path.join(root, path), "rb") as handle:
+            raw = handle.read()
+    except OSError as exc:
+        return _Log(
+            problem=f"the retained ngspice log '{path}' cannot be read ({exc.strerror})"
+        )
+    text = raw.decode("utf-8", errors="replace")
+    matches = hashlib.sha256(raw).hexdigest() == archived_digest
+    return _Log(
+        text,
+        None if text.strip() else f"the retained ngspice log '{path}' is empty",
+        archived_digest is not None and not matches,
+        matches,
+    )
+
+
 def corner_evidence(
     corner: dict[str, Any],
     cards: dict[str, str | None],
@@ -280,73 +320,45 @@ def corner_evidence(
     artifacts = corner.get("artifacts")
     if not isinstance(artifacts, dict):
         artifacts = {}
-    deck = None
-    if isinstance(artifacts.get("deck"), str):
-        try:
-            deck = _read_artifact(artifacts["deck"], root)
-        except OSError:
-            pass  # A moved archive may have only its log.
-    path = artifacts.get("log")
-    log = ""
-    problem = None
-    log_changed = False
-    log_verified = False
-    if isinstance(path, str) and path:
-        try:
-            with open(os.path.join(root, path), "rb") as handle:
-                raw = handle.read()
-            log = raw.decode("utf-8", errors="replace")
-            if (archived_digest := corner.get("log_sha256")) is not None:
-                log_verified = hashlib.sha256(raw).hexdigest() == archived_digest
-                log_changed = not log_verified
-            if not log.strip():
-                problem = f"the retained ngspice log '{path}' is empty"
-        except OSError as exc:
-            problem = (
-                f"the retained ngspice log '{path}' cannot be read ({exc.strerror})"
-            )
-    else:
-        problem = (
-            "the archive retains no ngspice log for this corner "
-            "(corners[].artifacts.log is null): a run with options.keep_artifacts "
-            "keeps it, and the report's diagnostic text alone is not evidence"
-        )
+    deck = _read_deck(artifacts.get("deck"), root)
+    log = _read_log(artifacts.get("log"), corner.get("log_sha256"), root)
     attested = unattested is None
     if deck is not None and not attested:
         _check_deck(deck, cards, specs, analysis, point)
     sections = _sections_unconfirmed(corner, point, deck, attested)
-    if log_changed:
-        return CornerEvidence(log, problem, True, set(), set(), ())
+    if log.changed:
+        return CornerEvidence(log.text, log.problem, True, set(), set(), ())
     unconfirmed: set[str] = set()
     definitions: tuple[str, ...] = ()
-    if not (attested and log_verified):
+    if not (attested and log.verified):
         unconfirmed, verbatim = _check_failed_cards(
-            log, cards, corner["corner_id"], has_deck=deck is not None
+            log.text, cards, corner["corner_id"], has_deck=deck is not None
         )
-        if unattested is not None:
-            definitions = _unconfirmed_definitions(
-                unattested, specs, deck is not None, verbatim
-            )
+        definitions = _unconfirmed_definitions(
+            unattested, specs, deck is not None, verbatim
+        )
     if sections:
         definitions += ("corners.process sections",)
     return CornerEvidence(
-        log,
-        problem,
+        log.text,
+        log.problem,
         False,
-        sim._parse_meas_unreached_names(log),
+        sim._parse_meas_unreached_names(log.text),
         unconfirmed,
         definitions,
     )
 
 
 def _unconfirmed_definitions(
-    unattested: tuple[str, ...],
+    unattested: tuple[str, ...] | None,
     specs: list[dict[str, Any]],
     has_deck: bool,
     verbatim: set[str],
 ) -> tuple[str, ...]:
-    """What one corner of a report without the request identity cannot
-    confirm: without a deck, everything the log does not echo as declared."""
+    """What one corner cannot confirm: nothing once the request identity is
+    recorded; without a deck, everything the log does not echo as declared."""
+    if unattested is None:
+        return ()
     if has_deck:
         return unattested
     return tuple(str(s["name"]) for s in specs if s["name"].lower() not in verbatim)

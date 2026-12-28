@@ -2149,6 +2149,8 @@ which needs `keep_artifacts`), not only `measurement ... produced no value`.
 The report records the retained ngspice log's SHA-256 as
 `corners[].log_sha256` and the diagnostic policy used to grade each corner
 as `corners[].fail_on_diagnostic`, including any CLI override applied to the run.
+A corner of a `corners.process` bundle also records the model sections its
+`process` name selected, as `corners[].process_sections`.
 A job that fails without a usable report states `engine log unavailable`
 in its `batch_job_failed` message, or carries the tail of the retrieved
 `ngspice.log`. Which PDK locations a given runner image provides, and its

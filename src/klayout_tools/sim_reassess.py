@@ -65,18 +65,13 @@ def reassess_report(
     environment = source["environment"]
     sim_reassess_identity.check_netlist(request, request_path, environment)
     points = _corner_grid(request, analysis, source["corners"])
-    sim_reassess_identity.check_model_inputs(request, request_path, environment)
     legacy_policy = _legacy_diagnostic_policy(source, request)
 
     report = copy.deepcopy(source)
     rows = []
     cards = declared_cards(specs)
     lint = _meas_at_lint(analysis, specs)
-    unattested = sim_reassess_identity.unattested_by_deck(
-        request,
-        environment,
-        attested=sim_reassess_identity.is_attested(identity, environment),
-    )
+    legacy = sim_reassess_identity.unattested_by_deck(request, environment, identity)
     log_root = os.path.dirname(os.path.abspath(report_path))
     for corner in report["corners"]:
         evidence = corner_evidence(
@@ -86,7 +81,7 @@ def reassess_report(
             analysis,
             points[corner["corner_id"]],
             log_root,
-            unattested,
+            legacy,
         )
         rows.extend(
             regrade_corner(

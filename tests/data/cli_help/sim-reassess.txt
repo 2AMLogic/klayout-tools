@@ -12,5 +12,5 @@ positional arguments:
 options:
   -h, --help show this help message and exit
   --on-unreached-null NAME top-level spice measurement to grade on_unreached "null" (repeatable); a confirmed miss becomes status not_reached
-  --report-out PATH also write the derived report to PATH, byte-identical to `--format json` stdout; gzip-compressed when PATH ends `.gz`. PATH must be new or an earlier derived report
+  --report-out PATH also write the derived report to PATH, byte-identical to `--format json` stdout; gzip-compressed when PATH ends `.gz`. PATH must not already exist
   --format {text,json} output format (default: text)
