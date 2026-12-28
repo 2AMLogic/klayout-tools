@@ -277,6 +277,9 @@ def _run_sequential(
     )
     checked_s = stop.elapsed_s if stop else 0.0
     if stop and stop.diagnostics:
+        if fsm_encoding is not None:  # What `--check` compares for a mapped proof.
+            hashes = {**inputs.hashes, ELABORATION_HASH: stop.design_hash()}
+            report_ctx = replace(report_ctx, inputs=replace(inputs, hashes=hashes))
         return replace(
             report_ctx,
             stage1_script_path=stop.script_path,

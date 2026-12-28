@@ -183,7 +183,9 @@ def check_elaboration(
                 stop = opaque_check(
                     gold, gate, directory, timeout_s, yosys, sequential=True
                 )
-                if not stop.diagnostics:
+                if stop.diagnostics:  # A stopped proof recorded the check's.
+                    actual = stop.design_hash()
+                else:
                     sides = stop.proof_sides(gold, gate)
                     _, actual = elaborate_pair(
                         *sides, port_map, directory, timeout_s, yosys

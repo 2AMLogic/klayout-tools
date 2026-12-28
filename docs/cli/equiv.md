@@ -1628,14 +1628,22 @@ instance on either side outside a validated `opaque_cut` ends the run
   Every module of a declared file counts as opaque, whatever its attributes:
   `-lib` reads a `(* blackbox=0 *)` stub empty too. Any other module counts
   only when Yosys reads its `blackbox` or `whitebox` attribute as set, so a
-  zero-valued attribute on real RTL leaves that logic in the proof.
-- **One read.** Without a cut, the check also writes each side's elaborated
+  zero-valued attribute on real RTL leaves that logic in the proof. A
+  declared stub named as a side's `top` counts too, although it is not an
+  instance: the diagnostic says "the top module of gold is ...".
+- **Two reads that agree.** Without a cut, the check reads both sides twice,
+  in two Yosys runs. A file the two sides share could change between the read
+  of gold and the read of gate, pairing designs that never existed together,
+  so runs that elaborate different designs end with exit `1`
+  (`changed during the opaque-instance check`).
+- **One source for the proof.** The check also writes each side's elaborated
   design as RTLIL (`equiv_opaque_{gold,gate}.il`, or `equiv_seq_opaque_*` for
   the sequential engine), and every proof stage reads those files, not the
   sources. A file a source reads without the request declaring it (an
   `` `include `` or `$readmem` file) therefore cannot resolve to other content
   between the check and the proof. `--check` elaborates a mapped proof the
-  same way.
+  same way. A mapped proof that stops at the check records the digest of the
+  check's two designs as its `elaboration_hash`, which `--check` compares.
 - **What is named.** One diagnostic per side with an unselected instance,
   gold first, naming the shallowest such instance in sorted name order
   and its module. A one-sided diagnostic says when the other side has no
@@ -1653,8 +1661,8 @@ instance on either side outside a validated `opaque_cut` ends the run
   `equiv_seq_opaque.log` for the sequential engine). The `netlist_path` and the
   `"yosys-sequential"` stage-2 and transition artifacts are `null`, since no
   stage ran. With a cut the script and log come from planning and its
-  elapsed time includes the check. Otherwise the check's Yosys run counts
-  in `elapsed_s` under its own `timeout_s` budget. A timeout gives the
+  elapsed time includes the check. Otherwise the check's two Yosys runs
+  count in `elapsed_s` and share their own `timeout_s` budget. A timeout gives the
   `process_timeout` diagnostic and a Yosys elaboration error gives exit `1`.
   `--resume` runs the check before it reads a
   stage record, so an `all_proven` record committed for such a design before

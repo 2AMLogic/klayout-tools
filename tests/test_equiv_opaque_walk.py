@@ -16,6 +16,7 @@ from klayout_tools._verilog_params import UNSET_WHITEBOX_LINE, chparam_lines
 from klayout_tools.equiv_errors import EquivError
 from klayout_tools.equiv_opaque_check import _opaque_instance, opaque_check
 from klayout_tools.equiv_yosys import (
+    UNSET_DECLARED_LINE,
     _side_prep_lines,
     _side_read_lines,
     _YosysRunResult,
@@ -200,10 +201,12 @@ def test_check_elaborates_each_side_and_dumps_before_any_opt(tmp_path):
         run_yosys=fake_run,
     )
 
-    [script] = scripts
-    assert script[:8] == [
+    first, script = scripts
+    assert first == script
+    assert script[:9] == [
         "read_verilog -nowb /gold.v",
         UNSET_WHITEBOX_LINE,
+        UNSET_DECLARED_LINE,
         "read_verilog -lib -setattr klt_declared_blackbox -nowb /bb.v",
         "hierarchy -check -top t",
         "proc",
@@ -211,15 +214,16 @@ def test_check_elaborates_each_side_and_dumps_before_any_opt(tmp_path):
         f"write_rtlil {tmp_path}/equiv_opaque_gold.il",
         "design -reset",
     ]
-    assert script[8:13] == [
+    assert script[9:15] == [
         "read_verilog -nowb /gate.v",
         UNSET_WHITEBOX_LINE,
+        UNSET_DECLARED_LINE,
         "read_verilog -lib -setattr klt_declared_blackbox -nowb /bb.v",
         "hierarchy -check -top t",
         "proc",
     ]
     assert not [line for line in script if line.startswith("opt")]
-    assert stop.elapsed_s == 0.25
+    assert stop.elapsed_s == 0.5
     gold, gate = stop.proof_sides({"top": "t"}, {"top": "t"})
     assert gold["checked_design"] == f"{tmp_path}/equiv_opaque_gold.il"
     assert gate["checked_design"] == f"{tmp_path}/equiv_opaque_gate.il"
@@ -314,3 +318,38 @@ def test_check_refuses_to_prove_without_one_identifiable_top(tmp_path, marked):
     side = _declared("t", "/a.v")
     with pytest.raises(EquivError, match="could not identify the top module of gold"):
         opaque_check(side, side, str(tmp_path), 5.0, "yosys", run_yosys=run)
+
+
+def test_walk_stops_at_a_boxed_top():
+    top = {**_module(u="mac"), "attributes": {"klt_declared_blackbox": "1"}}
+
+    assert _opaque_instance(_design(t=top), "t") == ("", "t")
+
+
+@pytest.mark.parametrize("second_times_out", [False, True], ids=["differs", "late"])
+def test_check_needs_two_reads_that_agree(tmp_path, second_times_out):
+    reads = []
+
+    def run(script_path, timeout_s, yosys_binary):
+        reads.append(timeout_s)
+        for label in ("gold", "gate"):
+            (tmp_path / f"equiv_opaque_{label}.json").write_text(
+                json.dumps(_design(t={**_module(), **_TOP})), encoding="utf-8"
+            )
+            (tmp_path / f"equiv_opaque_{label}.il").write_text(f"read {len(reads)}")
+        timed_out = second_times_out and len(reads) == 2
+        return _YosysRunResult(timed_out, 0, "", "", 2.0)
+
+    side = _declared("t", "/a.v")
+
+    def check():
+        return opaque_check(side, side, str(tmp_path), 5.0, "yosys", run_yosys=run)
+
+    if not second_times_out:
+        with pytest.raises(EquivError, match="changed during the opaque-instance"):
+            check()
+    else:
+        stop = check()
+        assert [d["code"] for d in stop.diagnostics] == ["process_timeout"]
+        assert stop.design_hash() is None
+    assert reads == [5.0, 3.0]

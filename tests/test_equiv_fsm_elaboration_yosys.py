@@ -144,6 +144,45 @@ def test_check_elaborates_a_declaring_request_as_its_proof_did(tmp_path):
     ]
 
 
+@pytest.mark.parametrize("declaring", [("gold",), ("gold", "gate")], ids=len)
+def test_a_stopped_mapped_report_verifies_until_the_design_changes(tmp_path, declaring):
+    _report(tmp_path, _COUNTER_RTL, _RING_RTL)
+    (tmp_path / "bb.v").write_text(
+        "(* blackbox *) module mac(input a); endmodule\n", encoding="utf-8"
+    )
+    request = tmp_path / "request.json"
+    doc = json.loads(request.read_text(encoding="utf-8"))
+    for side in ("gold", "gate"):
+        doc[side]["blackbox_verilog"] = ["bb.v"]
+    request.write_text(json.dumps(doc), encoding="utf-8")
+    for side in declaring:
+        source = tmp_path / f"{side}.v"
+        _replace_file(
+            source,
+            source.read_text(encoding="utf-8").replace(
+                "endmodule", "  mac u(.a(clk));\nendmodule"
+            ),
+        )
+
+    # Read through an include, which only the elaboration hash covers.
+    include, gold = tmp_path / "impl.vh", tmp_path / "gold.v"
+    include.write_text(gold.read_text(encoding="utf-8"), encoding="utf-8")
+    _replace_file(gold, '`include "impl.vh"\n')
+
+    report = run_equiv(str(request))
+
+    assert report["status"] == "inconclusive"
+    assert set(_codes(report)) == {"opaque_cell_unprovable"}
+    committed = tmp_path / "report.json"
+    committed.write_text(json.dumps(report), encoding="utf-8")
+    assert check_equiv_report(str(committed), str(request))["status"] == "match"
+    _replace_file(include, include.read_text(encoding="utf-8").replace("2'd3", "2'd2"))
+    check = check_equiv_report(str(committed), str(request))
+    assert [entry["field"] for entry in check["checks"] if not entry["match"]] == [
+        "provenance.input.elaboration_hash"
+    ]
+
+
 def test_fallback_cannot_prove_a_replacement_gate(tmp_path, monkeypatch):
     launch = equiv_sequential._run_yosys_subprocess
 
