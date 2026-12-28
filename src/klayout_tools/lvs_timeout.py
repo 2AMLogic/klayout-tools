@@ -32,6 +32,7 @@ For a CLI request that process is the supervised worker.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import multiprocessing
 import os
 import signal
@@ -46,7 +47,7 @@ from typing import Any
 
 from ._broken_pipe import accepts_line, print_best_effort
 from ._jsonnum import is_finite_number
-from .extract_progress import heartbeat_paused
+from .extract_progress import current_timer, heartbeat_paused
 from .lvs_base import LvsError
 
 #: Seconds between stderr heartbeat lines.
@@ -171,6 +172,13 @@ def _beat(started: float, context: Mapping[str, Any]) -> None:
             f"klt lvs: comparing netlists, {time.monotonic() - started:.0f}s elapsed "
             f"({_describe(context)})"
         )
+    # Issue #11647: this line reports for the open `compare` stage, so the
+    # stage's forked heartbeat keeps quiet while it comes (see `_beat`'s
+    # caller: without a deadline this thread cannot run at all, and that
+    # heartbeat writes instead).
+    timer = current_timer()
+    if timer is not None:
+        timer.note_reported()
 
 
 class heartbeat:
@@ -182,7 +190,10 @@ class heartbeat:
     def __init__(self, context: Mapping[str, Any]) -> None:
         self._context = context
         self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._run, daemon=True)
+        # The worker reports for the timer installed in the caller's context.
+        self._thread = threading.Thread(
+            target=contextvars.copy_context().run, args=(self._run,), daemon=True
+        )
         self._started = time.monotonic()
         # Issue #10074: the open stage's heartbeat, paused for the block.
         self._stage_heartbeat = contextlib.ExitStack()

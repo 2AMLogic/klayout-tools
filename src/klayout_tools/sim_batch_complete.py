@@ -332,6 +332,7 @@ def reuse_or_harvest(
                 artifacts_dir,
                 checkpoint.fingerprint,
                 harvest_kwargs["request"],
+                run=getattr(checkpoint, "keyed_by", None),
             )
         previous = sim_batch_observer.capacity_retry_report()
         if previous is not None and checkpoint is not None:

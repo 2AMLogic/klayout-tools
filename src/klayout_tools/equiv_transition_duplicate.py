@@ -38,6 +38,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ._yosys_error_messages import yosys_error_message
+from ._yosys_script import yosys_path_token
 from .equiv_transition_budget import Budget
 from .equiv_transition_miter import (
     DUPLICATE_MODULE,
@@ -88,7 +89,7 @@ def _write_circuit(
         json.dump({"creator": "klt equiv transition", "modules": design}, handle)
     with open(script_path, "w", encoding="utf-8") as handle:
         handle.write(
-            f"read_json {design_path}\n"
+            f"read_json {yosys_path_token(design_path)}\n"
             "sat -set-def-inputs -prove-asserts -show-public "
             f"-timeout {timeout_s} {DUPLICATE_MODULE}\n"
         )

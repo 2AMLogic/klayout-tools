@@ -8,7 +8,7 @@ import os
 
 import pytest
 
-from klayout_tools.cli import main, output
+from klayout_tools.cli import main, output, sim_report_out
 from klayout_tools.sim_batch import BatchJobInterrupted
 from klayout_tools.yield_analysis import _read_samples
 from test_sim_decks import (
@@ -395,3 +395,52 @@ def test_explicit_report_with_unrelated_missing_parent_is_still_an_error(
     assert "could not write report" in json.loads(out.err)["error"]["message"]
     assert not (tmp_path / report_out).parent.exists()
     assert not outdir.exists()
+
+
+# --- Issue #11288: the destination that is locked and checked is the one
+# written, and it keeps what the caller's path required of it.
+
+#: Paths ``realpath`` collapses to ``evidence.json`` that the kernel refuses.
+_NOT_A_FILE = ["evidence.json/", "evidence.json/.", "evidence.json/../evidence.json"]
+
+
+@pytest.mark.parametrize("report_out", [*_NOT_A_FILE, "absent.json/"])
+def test_a_report_path_that_cannot_name_a_file_writes_nothing(
+    tmp_path, capsys, fake_sim, report_out
+):
+    (tmp_path / "evidence.json").write_bytes(b"evidence")
+    code, out = _run(tmp_path, capsys, "--report-out", f"{tmp_path}/{report_out}")
+    assert code == 1
+    assert out.out == ""
+    assert "could not write report" in json.loads(out.err)["error"]["message"]
+    assert (tmp_path / "evidence.json").read_bytes() == b"evidence"
+    assert not (tmp_path / "absent.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("alias_name", "target_name"),
+    [("alias.json.gz", "locked.json"), ("alias.json", "locked.json.gz")],
+)
+def test_an_alias_moved_after_locking_does_not_move_publication(
+    tmp_path, capsys, monkeypatch, fake_sim, alias_name, target_name
+):
+    """Compression follows the alias's name; the file is the locked target."""
+    alias, locked = tmp_path / alias_name, tmp_path / target_name
+    other = tmp_path / "other.json"
+    other.write_bytes(b"not this run's")
+    alias.symlink_to(locked)
+    write = sim_report_out.write_json_file
+
+    def repoint_then_write(report, path, **kwargs):
+        alias.unlink()
+        alias.symlink_to(other)
+        write(report, path, **kwargs)
+
+    monkeypatch.setattr(sim_report_out, "write_json_file", repoint_then_write)
+    code, out = _run(tmp_path, capsys, "--report-out", str(alias))
+    assert code == 0
+    assert other.read_bytes() == b"not this run's"
+    saved = locked.read_bytes()
+    if alias_name.endswith(".gz"):
+        saved = gzip.decompress(saved)
+    assert saved.decode() == out.out

@@ -105,6 +105,7 @@ from . import (
     _provenance,
     _warn,
     remote_transport,
+    sim_batch_capacity,
     sim_batch_image,
     sim_batch_observer,
     sim_batch_pdk,
@@ -141,12 +142,7 @@ from .sim_batch_features import (
     warn_unverified_features,
 )
 from .sim_batch_hints import (
-    _BATCH_ENGINE_LOG_HEAD_BYTES,
-    _find_engine_logs,
-    attribute_modelname,
-    engine_log_unavailable_note,
-    hint_existing_fatal,
-    with_runner_hints,
+    _BATCH_ENGINE_LOG_HEAD_BYTES as _BATCH_ENGINE_LOG_HEAD_BYTES,
 )
 from .sim_batch_interrupt import _client_interrupted, _raise_client_interrupted
 from .sim_batch_job_lookup import require_recorded_job
@@ -162,7 +158,9 @@ from .sim_batch_launch_seen import (
     _remote_state_note,  # noqa: F401 - re-exported
     lost_shard_error,
 )
-from .sim_batch_log import read_collected_log
+from .sim_batch_log import _BATCH_ENGINE_LOG_TAIL_CHARS as _BATCH_ENGINE_LOG_TAIL_CHARS
+from .sim_batch_log import _engine_log_note, _surface_log_fatal
+from .sim_batch_log import _fatal_log_diagnostic as _fatal_log_diagnostic
 from .sim_batch_netlist import BatchNetlist, fleet_netlist, job_netlist
 from .sim_batch_paid_launch import run_paid_launch
 from .sim_batch_pdk import _client_pdk_stamp as _client_pdk_stamp
@@ -234,6 +232,7 @@ from .sim_remote import (
 from .sim_remote import (
     _shard_corner_points as _shard_corner_points,
 )
+from .sim_report_destination import enable_error_report
 
 if TYPE_CHECKING:
     from .sim_batch_capacity import CapacityWaitObserved
@@ -448,6 +447,9 @@ class BatchConfig:
     max_launch_attempts: int | None = None
     capacity: str | None = None  #: Resolved ``request.batch.capacity`` (#10198).
     staged_capacity: str | None = None  #: As the request named it, for job.json.
+    #: Lower backoff ceiling (#11352). Keep new fields after existing positional
+    #: arguments so a positional capacity_retries still sets the retry count.
+    capacity_backoff_cap_s: float | None = None
 
     def job_document(self, spec: BatchJobSpec) -> dict[str, Any]:
         """``job.json`` as this configuration uploads ``spec``."""
@@ -491,16 +493,6 @@ class BatchConfig:
         if self.runner_images is None:
             return self.read_runner_pointer(pdk).images
         return self.runner_images
-
-
-def _with_runner_read(config: BatchConfig, pdk: str | None) -> BatchConfig:
-    """``config`` with the pointer snapshot read into it once -- its runner
-    identities and, when there are none, why -- so every gate and shard of
-    the request reuses it instead of reading again (issue #11336)."""
-    if config.runner_images is not None:
-        return config
-    read = config.read_runner_pointer(pdk)
-    return replace(config, runner_images=read.images, runner_read_reason=read.reason)
 
 
 def _resolve_provision_script(batch_spec: dict[str, Any]) -> str:
@@ -662,6 +654,7 @@ def resolve_batch_config(
     wait = CapacityWait.resolve(
         batch_spec, budget_s, capacity_wait_flag, env=for_launch and sim_set
     )
+    backoff_cap_s = sim_batch_capacity.resolve_capacity_backoff_cap_s(batch_spec)
     runner_version_check = _resolve_runner_version_check(batch_spec)
     image_profile = _resolve_image_profile(batch_spec, image_profiles)
     max_job_seconds, max_job_seconds_source = _resolve_max_job_seconds(
@@ -700,6 +693,7 @@ def resolve_batch_config(
         poll_timeout_s=resolve_poll_timeout_s(batch_spec, default_poll_timeout_s),
         capacity_wait_s=wait.requested_s,
         capacity_wait=wait,
+        capacity_backoff_cap_s=backoff_cap_s,
         max_launch_attempts=max_launch_attempts,
         capacity=capacity,
         staged_capacity=batch_spec.get("capacity") if sim_set else None,
@@ -816,7 +810,7 @@ def _assess_published_runner(
     }
     pdk = (request.get("models") or {}).get("pdk")
     pdk = str(pdk) if pdk else None
-    config = _with_runner_read(config, pdk)
+    config = sim_batch_image._with_runner_read(config, pdk)
     images = config.runner_identities(pdk)
     assessment["images"] = images
     assessment["reason"] = config.runner_read_reason
@@ -1151,6 +1145,7 @@ def submit_job(
 ) -> None:
     """Upload inputs, optionally pre-staged, then publish and register job.json."""
     sim_batch_observer.admit_dispatch()
+    enable_error_report()  # a no-op in fleet shard threads
     run = runner if runner is not None else _run_subprocess
     prefix = job_uri(config, job_id)
     if progress:
@@ -1218,6 +1213,8 @@ def launch_job(
     A shared vCPU budget refusal serializes paid launches until one succeeds
     (#11274); backoff ends early once a fleet status fits the named hold
     (#11399). ``abort`` raises before a retry or while queued, once interrupted.
+    ``capacity_backoff_cap_s`` caps each retry delay (#11352).
+    ``capacity_wait_s`` sets the total wait budget.
     """
     run = runner if runner is not None else _run_subprocess
     sleep = sleep if sleep is not None else time.sleep
@@ -1250,7 +1247,8 @@ def launch_job(
             remaining = wait.remaining_s(exc, attempts)  # raises to end the launch
             if on_refusal is not None:
                 on_refusal(exc, attempts)
-            delay = min(_capacity_backoff_s(attempts - 1, jitter), remaining)
+            cap = config.capacity_backoff_cap_s
+            delay = min(_capacity_backoff_s(attempts - 1, jitter, cap), remaining)
             tally.slept(wait.backoff(exc, delay))
 
 
@@ -1797,99 +1795,6 @@ def _read_job_identity(
         # staged" and "unknown / older runner" stay distinguishable.
         "runner_model_inputs": worker_environment.get("model_inputs"),
     }
-
-
-#: Lines/chars kept in the failure tail of an engine log.
-_BATCH_ENGINE_LOG_TAIL_LINES = 12
-_BATCH_ENGINE_LOG_TAIL_CHARS = 1500
-
-
-def _fatal_log_diagnostic(
-    log_text: str, worker_environment: dict[str, Any] | None = None
-) -> dict[str, Any] | None:
-    """Classify an ngspice deck abort and record whether analysis started.
-    For a modelname abort, report the PDK stamp captured by the job's worker.
-    Return None if the log contains no classified fatal diagnostic."""
-    from .sim import (
-        _NGSPICE_FATAL_CODES,
-        _mark_analysis_not_started,
-        classify_diagnostics,
-    )
-
-    for diagnostic in classify_diagnostics(log_text):
-        if diagnostic.get("code") in _NGSPICE_FATAL_CODES:
-            _mark_analysis_not_started([diagnostic], log_text)
-            return with_runner_hints(
-                attribute_modelname(diagnostic, log_text, worker_environment)
-            )
-    return None
-
-
-def _surface_log_fatal(
-    corners: list[dict[str, Any]],
-    collected: str,
-    worker_environment: dict[str, Any] | None = None,
-) -> None:
-    """Add the ngspice deck-abort diagnostic (``missing_include``,
-    ``netlist``, ``model_bin_range``, ``ngspice_fatal``) to every errored
-    corner whose retrieved engine log shows ngspice failing while reading the
-    deck but whose report (written by the runner's own, possibly older,
-    ``klt``) carries no such code -- otherwise the caller sees only
-    ``measurement ... produced no value``. Corners are matched to logs through
-    ``artifacts.log`` (``<$EDA_OUTPUT_DIR>/artifacts/<rel>``); with exactly one
-    log in the tree it applies to every such corner. A no-op when no log was
-    collected. ``worker_environment`` (issue #5593) feeds the modelname
-    attribution of :func:`_fatal_log_diagnostic`."""
-    logs = _find_engine_logs(collected)
-    if not logs:
-        return
-    marker = f"/{BATCH_ARTIFACTS_DIRNAME}/"
-    for corner in corners:
-        if corner.get("status") != "error":
-            continue
-        diagnostics = corner.setdefault("diagnostics", [])
-        if hint_existing_fatal(diagnostics):
-            continue
-        log_path = None
-        remote = (corner.get("artifacts") or {}).get("log")
-        if isinstance(remote, str) and marker in remote:
-            candidate = os.path.join(
-                collected,
-                BATCH_ARTIFACTS_DIRNAME,
-                remote[remote.index(marker) + len(marker) :],
-            )
-            if os.path.isfile(candidate):
-                log_path = candidate
-        if log_path is None and len(logs) == 1:
-            log_path = logs[0]
-        if log_path is None:
-            continue
-        _, evidence = read_collected_log(log_path, _BATCH_ENGINE_LOG_HEAD_BYTES)
-        found = _fatal_log_diagnostic(evidence, worker_environment)
-        if found is not None:
-            diagnostics.append(found)
-
-
-def _engine_log_note(
-    collected: str,
-    worker_environment: dict[str, Any] | None = None,
-    unit_dirs: set[str] | None = None,
-) -> tuple[str, dict[str, Any] | None]:
-    """Return a readable engine-log tail and its worker-attributed fatal cause.
-    A job without a collected log gets an explanation and no diagnostic."""
-    logs = found = _find_engine_logs(collected)
-    if unit_dirs is not None:
-        logs = [
-            p for p in logs if os.path.dirname(p) in unit_dirs and not os.path.islink(p)
-        ]
-    if not logs:
-        return engine_log_unavailable_note(len(found)), None
-    text, evidence = read_collected_log(logs[0], _BATCH_ENGINE_LOG_HEAD_BYTES)
-    lines = [line.rstrip() for line in text.splitlines() if line.strip()]
-    tail = "\n".join(lines[-_BATCH_ENGINE_LOG_TAIL_LINES:])
-    tail = tail[-_BATCH_ENGINE_LOG_TAIL_CHARS:]
-    diagnostic = _fatal_log_diagnostic(evidence, worker_environment)
-    return f"{os.path.basename(logs[0])} tail: {tail}", diagnostic
 
 
 def _recover_failed_job_corners(
@@ -2498,6 +2403,7 @@ def _run_batch_job(
         snapshot = batch_netlist or BatchNetlist.capture(request, netlist_path)
         require_recorded_job(config, job_id, runner)
         submitted = _submitted_job_config(config, job_id, runner)
+        enable_error_report()
         sim_batch_observer.notify_attached(
             config,
             job_id,
@@ -2668,11 +2574,10 @@ def _poll_and_collect(
     ``timestamps`` records the client's submit or recovery launch, if any.
     The terminal and collection times are filled in here.
 
-    ``receipt_path``/``receipt`` (issue #3065) are the submit receipt a fresh
-    submit wrote; ``--attach`` can read the path and writes no receipt.
-    ``on_state`` is called on each observed state change, before the progress
-    line. ``capacity_wait`` (issue #9729) is what the submitting launch
-    waited through; ``None`` (a job this client only collected) omits the key."""
+    ``receipt_path``/``receipt`` (issue #3065) are a fresh submit's receipt;
+    ``--attach`` reads the path and writes none. ``on_state`` runs on each
+    state change, before the progress line. ``capacity_wait`` (issue #9729)
+    is what the launch waited through; ``None`` for a job only collected."""
     try:
         status = _poll_status_interruptibly(
             config,
@@ -2763,6 +2668,7 @@ def _poll_and_collect(
             corner_points,
             measurements_spec,
             status,
+            attach_dir=artifacts_dir if attach else None,
         )
         identity = _read_job_identity(collected, request, report=report)
         environment = {**environment, **identity}
@@ -2861,9 +2767,10 @@ def _run_batch(
     batch fleet as one job and collect its report back out of S3.
 
     The pinned worker runs ``klt sim ... --backend local-parallel --format json``.
-    Unlike ``remote``, this process provisions nothing, holds no SSH key, and
-    needs no ``RunInstances`` authority: it writes an S3 job contract and asks
-    2am's launch script to acquire diversified Spot capacity for it.
+    Unlike ``remote``, this process provisions nothing, holds no SSH key,
+    and needs no ``RunInstances`` authority: it writes an S3 job contract
+    and asks 2am's launch script to acquire diversified Spot capacity for
+    it.
 
     The request carries the analysis and models to the worker. On job failure,
     ``measurements_spec`` shapes the unrun corners. The client's poll bound is
@@ -3520,6 +3427,7 @@ def _run_batch_fleet(
     in_main = threading.current_thread() is threading.main_thread()
     if in_main:
         _signal_handlers_install(prev_handlers, _raise_client_interrupted)
+    enable_error_report()
     try:
         corners, engine_version, environment = _run_sharded(
             shard_runner=launch_process.scoped(fleet.run_shard_points),

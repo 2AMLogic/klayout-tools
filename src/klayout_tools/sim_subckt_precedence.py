@@ -103,10 +103,10 @@ def deck_cards(models: dict[str, Any], library_context: tuple[Any, ...]) -> list
     netlist (#10631), in ``corner_lib_lines``' order: the parameter file,
     then each distinct library section a corner selects. ``library_context``
     is :func:`~klayout_tools.sim_mismatch_declarations.gate_context`'s
-    ``(points, models.lib ref, resolve)``, so each resolves by ``sim``'s own
-    rule, as the deck resolves it; one that resolves to nothing is left to
-    the model resolution to refuse."""
-    points, models_lib_ref, resolve = library_context
+    ``(points, models.lib ref, resolve, param file ref)``, so each resolves
+    by ``sim``'s own rule, as the deck resolves it; one that resolves to
+    nothing is left to the model resolution to refuse."""
+    points, models_lib_ref, resolve, _param_file = library_context
     param_file = resolve(models.get("param_file"))
     leading: list[_Step] = [(param_file, None)] if param_file else []
     leading.extend(library_sections(points, resolve(models_lib_ref), resolve))

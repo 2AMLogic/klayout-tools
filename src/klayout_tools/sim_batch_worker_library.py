@@ -83,12 +83,15 @@ def refuse_retained_results(
     artifacts_dir: str,
     fingerprint: str,
     request: dict[str, Any],
+    *,
+    run: Any = None,
 ) -> None:
     """Refuse ``--resume`` over a finished run's completion ``record`` or a
     cut-off run's shard map, before any remote read. An automatic retry can
     use a map when its jobs belong to this member. It cannot use a completion
     record, since an attempt with outstanding units does not write one.
-    An unreadable or mismatched map keeps its own refusal."""
+    An unreadable or mismatched map keeps its own refusal (``run``, the run's
+    own ``RunFingerprint``, words it, issue #11581)."""
     from . import sim_batch, sim_batch_shards
 
     libraries = _worker_libraries(netlist)
@@ -99,7 +102,7 @@ def refuse_retained_results(
         path, collect = record, ""
     elif (
         loaded := sim_batch_shards.load_resume_shard_map(
-            shard_map, fingerprint, request
+            shard_map, fingerprint, request, run=run
         )
     ) is not None and any(
         not sim_batch_observer.owns_retry_job(row["job_id"]) for row in loaded[1]
