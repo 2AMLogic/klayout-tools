@@ -277,7 +277,7 @@ def test_skipping_external_digests_keeps_every_other_input_checked(
     """A drift in a resolvable PDK input, a repo-local input, the layout, the
     reference or the deck still exits 3 under the waiver."""
     repo = _checkout(tmp_path, monkeypatch)
-    report, _ = _mixed_report(repo, tmp_path / "pdk_unpack", monkeypatch)
+    report, external = _mixed_report(repo, tmp_path / "pdk_unpack", monkeypatch)
     flag = ("--skip-external-pin-order",)
     waived = f"{SOURCES}[2].sha256"
     for path, field in (
@@ -298,9 +298,12 @@ def test_skipping_external_digests_keeps_every_other_input_checked(
     def stale_deck(data):
         data["provenance"]["deck"]["content_hash"] = "sha256:" + "0" * 64
 
+    external.write_bytes(external.read_bytes() + b"\n* edited\n")
     _rewrite(report, stale_deck)
     code, result = _check(capsys, report, *flag)
     assert code == 3 and _failing(result) == ["provenance.deck.content_hash"]
+    assert result["deck_only_drift"] is True
+    assert [entry["field"] for entry in result["skipped"]] == [waived]
 
 
 def test_skip_external_pin_order_waives_only_the_redacted_recorded_shape(

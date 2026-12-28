@@ -116,6 +116,13 @@ def _spec(**fields) -> subprocess.CompletedProcess:
 _LONG_UNIT_JOB = _spec(timeout_seconds=3120)
 
 
+def _calls_beside_token_read(runner):
+    """Every command of a status read but its one ``job.json`` *head*, which
+    looks for a ``--submit-token`` (issue #10745) and reads no spec."""
+    assert len(runner.argvs_matching("head-object")) == 1
+    return [argv for argv in runner.calls if "head-object" not in argv]
+
+
 def _read_record_at(
     tmp_path, monkeypatch, state, age_s, job_json=_LONG_UNIT_JOB, **overrides
 ):
@@ -163,7 +170,7 @@ def test_reported_healthy_units_are_not_stale_inside_their_budget(
     assert "progress" not in status
     # The wider threshold cost exactly one bounded spec read.
     assert len(runner.argvs_matching(_SPEC_READ)) == 1
-    assert len(runner.calls) == 2
+    assert len(_calls_beside_token_read(runner)) == 2
 
 
 def test_executing_record_at_its_deadline_is_not_stale(tmp_path, monkeypatch):
@@ -267,7 +274,7 @@ def test_fresh_executing_record_reads_no_job_spec(tmp_path, monkeypatch):
 
     assert "stale" not in status
     assert runner.argvs_matching(_SPEC_READ) == []
-    assert len(runner.calls) == 1
+    assert len(_calls_beside_token_read(runner)) == 1
 
 
 @pytest.mark.parametrize(
@@ -321,7 +328,7 @@ def test_terminal_states_are_never_stale_and_read_no_job_spec(
     assert status["state"] == state
     assert status["terminal"] is True
     assert "stale" not in status
-    assert len(runner.calls) == 1
+    assert len(_calls_beside_token_read(runner)) == 1
     assert runner.argvs_matching(_SPEC_READ) == []
 
 

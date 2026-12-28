@@ -24,6 +24,7 @@ from typing import Any
 
 from ._provenance import sha256_file
 from .place_and_route_base import DETAILED_PLACEMENT_STAGES, PlaceAndRouteError
+from .place_and_route_fence_audit import evidence_complete, retained_artifacts
 from .place_and_route_lef_warnings import LefRuleSkip
 
 COMMIT_SCHEMA = "klt.place_and_route.stage_commit/2"
@@ -33,11 +34,23 @@ COMMIT_SCHEMA = "klt.place_and_route.stage_commit/2"
 #: ``fail_on_skipped_lef_rule`` (issue #10982) only decides whether a
 #: completed stage is accepted, so a strict ``--resume`` reuses what a run
 #: without the flag committed and applies the policy to its stored scan.
+#:
+#: The ``post_route_spef`` pass's keys (issue #11401) are consumed only
+#: after the stage loop. Dropping or restoring the pass preserves the stage
+#: records. With ``macro_views``, the route session always checkpoints the
+#: estimated timing model, so the stage script is also independent of the pass.
+_POST_ROUTE_PASS_KEYS = (
+    "post_route_spef",
+    "post_route_sdf",
+    "post_route_sdf_time_unit",
+)
+
 _REQUEST_HASH_EXCLUDE = (
     "target_stage",
     "threads",
     "stage_timeout_s",
     "fail_on_skipped_lef_rule",
+    *_POST_ROUTE_PASS_KEYS,
 )
 
 # Route acceptance also depends on Python checks that do not change the Tcl.
@@ -191,13 +204,19 @@ def invalidate(output_dir: str, hdl_toplevel: str, stage: str) -> None:
 
 
 def stage_artifacts(
-    hdl_toplevel: str, stage: str, checkpoint_path: str, metrics_path: str
+    hdl_toplevel: str,
+    stage: str,
+    checkpoint_path: str,
+    metrics_path: str,
+    groups: list[dict[str, Any]] | None = None,
 ) -> list[str]:
-    """File names (relative to the output dir) a committed ``stage`` must keep."""
+    """File names (relative to the output dir) a committed ``stage`` must keep.
+    A fenced ``groups`` also keeps the model its repeater audit reads (issue
+    #11303)."""
     names = [os.path.basename(checkpoint_path), os.path.basename(metrics_path)]
     if stage == "route":
         names += [f"{hdl_toplevel}.def", f"{hdl_toplevel}.v"]
-    return names
+    return names + retained_artifacts(groups, hdl_toplevel, stage)
 
 
 def reuse_or_invalidate(
@@ -215,7 +234,11 @@ def reuse_or_invalidate(
     record = (
         load_commit(output_dir, hdl_toplevel, stage, input_hash) if attempt else None
     )
-    if record is not None and set(artifacts) <= set(record["artifacts"]):
+    if (
+        record is not None
+        and set(artifacts) <= set(record["artifacts"])
+        and evidence_complete(output_dir, artifacts)
+    ):
         record["placement_routability"] = record.get("placement_routability") or {}
         # Fields a record from an older klt may lack. A missing `clock_mode`
         # (issue #10681) can only mean ideal: a constrained `cts` script now

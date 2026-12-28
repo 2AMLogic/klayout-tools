@@ -971,14 +971,9 @@ def extract_netlist_tuple(
 ) -> tuple[Any, ...]:
     """Return ``extract._extract_netlist``'s 14-tuple; planar-only slots stay empty."""
     parasitics_options = {
-        key: options[key]
-        for key in (
-            "parasitics_top_cell_only",
-            "resistance_graph",
-            "resistance_graph_r_cut_ohm",
-            "resistance_graph_caps",
-        )
-        if key in options
+        key: value
+        for key, value in options.items()
+        if key == "parasitics_top_cell_only" or key.startswith("resistance_")
     }
     netlist, warnings, parasitic_nets = _extract_with_parasitics(
         layout,

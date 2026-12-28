@@ -19,6 +19,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from itertools import accumulate
 from typing import TYPE_CHECKING, Any
 
+from . import sim_batch_launch_process as launch_process
 from .sim_batch_contract import BatchClientInterrupted, BatchError
 from .sim_batch_runner_version import held_back_corners
 from .sim_remote import _lost_shard_corner
@@ -153,7 +154,8 @@ def _run_pass(
     outcomes: dict[int, tuple[Any, str | None]] = {}
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for index in refused:
-            futures[index] = pool.submit(fleet.retry_shard_points, shards[index])
+            retry = launch_process.scoped(fleet.retry_shard_points)
+            futures[index] = pool.submit(retry, shards[index])
         try:
             for index, future in futures.items():
                 outcomes[index] = _outcome(future)

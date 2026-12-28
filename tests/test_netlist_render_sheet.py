@@ -20,7 +20,7 @@ _PLAIN = "T {ab} 100 200 0 0 1 1 {}\n"
 
 
 def _bounds(source: str) -> list[float]:
-    return [float(value) for value in _text_bounds(source).split()]
+    return [float(value) for value in _text_bounds(source.encode()).split()]
 
 
 @pytest.mark.parametrize(
@@ -56,6 +56,23 @@ def test_only_the_texts_of_the_sheet_itself_are_framed():
     )
 
     assert _bounds(source) == [100, 200, 170, 265]
+
+
+@pytest.mark.parametrize("ending", ["\r", "\r\n", "\n"], ids=["cr", "crlf", "lf"])
+def test_record_line_endings_are_read_as_xschem_reads_them(ending):
+    """A CR alone ends a record, and xschem drops one inside a string."""
+    source = f"v {{}}{ending}T {{ab\rcd}} 100 200 0 0 1 1 {{}}{ending}"
+
+    assert _bounds(source) == [100, 200, 240, 265]
+
+
+@pytest.mark.parametrize(
+    "tail",
+    ["T 900\n", "T {never closed 900 900 0 0 1 1"],
+    ids=["no-string", "open-string"],
+)
+def test_a_text_record_without_a_closed_string_is_not_framed(tail):
+    assert _bounds(_PLAIN + tail) == [100, 200, 170, 265]
 
 
 def test_a_sheet_without_texts_has_no_box():

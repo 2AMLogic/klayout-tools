@@ -1,14 +1,15 @@
 """The faked ``klayout`` runset behind the merged ``klt pex`` route tests.
 
-``tests/test_pex_net_correspondence.py`` and ``tests/test_pex_merged_terminals.py``
-stub the runset subprocess and write a *real* ``.lvsdb`` with the pip
-``klayout.db`` API over the repo's own sg13cmos5l inverter layouts, while
-the curated leg runs for real in-process -- so the join, the merged netlist
-writer and the envelope fields are exercised end to end with no PDK install.
-The knobs of :func:`write_lvsdb` deliberately disagree with the curated deck,
-which is what the disagreement reporting is asserted on (issue #6606's Test
-Plan: "a deliberately-split net"); ``join_poly`` instead makes the stand-in
-agree with a real runset about the gate (issue #11528).
+``tests/test_pex_net_correspondence.py`` and
+``tests/test_pex_merged_terminals_route.py`` stub the runset subprocess and
+write a *real* ``.lvsdb`` with the pip ``klayout.db`` API over the repo's own
+sg13cmos5l inverter layouts, while the curated leg runs for real in-process --
+so the join, the merged netlist writer and the envelope fields are exercised
+end to end with no PDK install. The knobs of :func:`write_lvsdb` deliberately
+disagree with the curated deck, which is what the disagreement reporting is
+asserted on (issue #6606's Test Plan: "a deliberately-split net");
+``join_poly`` instead makes the stand-in agree with a real runset about the
+gate (issue #11528).
 """
 
 from __future__ import annotations

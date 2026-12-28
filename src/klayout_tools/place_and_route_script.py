@@ -11,7 +11,6 @@ which re-exports the still-referenced helpers so
 from __future__ import annotations
 
 import os
-import re
 from functools import partial
 from typing import Any
 
@@ -45,6 +44,7 @@ from .place_and_route_clock import ClockConstraints
 from .place_and_route_clock import _clock_lines as _clock_lines
 from .place_and_route_clock import _io_delay_lines as _io_delay_lines
 from .place_and_route_detour import finish_detour_lines, reroute_detour_lines
+from .place_and_route_fence_audit import fence_audit_lines
 from .place_and_route_fences import placement_fence_lines
 from .place_and_route_groups import fixed_group_commands
 from .place_and_route_hints import global_route_lines as _global_route_lines
@@ -60,9 +60,13 @@ from .place_and_route_macro_halo import _filler_blockage_lines
 from .place_and_route_macro_halo import (
     _macro_blockage_lines as _macro_blockage_lines,
 )
+from .place_and_route_macro_pg_pins import stub_lines
 from .place_and_route_macro_pin_tracks import pin_track_probe_lines
 from .place_and_route_pdn_script import _pdn_connects_applied as _pdn_connects_applied
-from .place_and_route_pdn_script import _standard_cell_pdn_lines
+from .place_and_route_pdn_script import (
+    _pdn_instances_arg,
+    _standard_cell_pdn_lines,
+)
 from .place_and_route_pin_access import PinAccessSettings
 from .place_and_route_power_supplies import global_connection_lines, supply_probe_lines
 from .place_and_route_preplaced_pins import place_pins_lines
@@ -113,20 +117,6 @@ def _design_rule_constraint_lines(
     if max_fanout is not None:
         lines.append(f"set_max_fanout {max_fanout} [current_design]")
     return lines
-
-
-def _pdn_instances_arg(instance: str) -> str:
-    """Convert an OpenROAD db instance name to a `define_pdn_grid -instances`
-    argument (issue #4715; live-verified, see docs/cli/place-and-route.md).
-
-    `-instances` is a list of glob patterns, unlike `place_macro -macro_name`
-    (a literal db name). So the name is glob-escaped (a backslash before each
-    of `\\ [ ] * ?`), then every backslash is doubled for the list parse. A
-    db name `g\\[0\\]` therefore becomes six backslashes before each bracket.
-    Names without those characters are returned unchanged.
-    """
-    glob_escaped = re.sub(r"([\\\[\]*?])", r"\\\1", instance)
-    return glob_escaped.replace("\\", "\\\\")
 
 
 def _floorplan_init_lines(floorplan: dict[str, Any]) -> list[str]:
@@ -428,13 +418,11 @@ def _power_delivery_lines(
 
     lines += _standard_cell_pdn_lines(power)
     # Issue #2635: one macro PDN grid per halo'd macro, after the flat
-    # standard-cell grid is fully declared and before `pdngen` runs -- the
-    # same ordering every real ORFS `pdn.tcl` uses for its own "macro grids"
-    # section. Closes the "macro-specific PDN grids (`define_pdn_grid
-    # -macro`, with their own halo/orientation config)" exclusion this
-    # module's docstring has carried since issue #1091.
+    # standard-cell grid is fully declared and before `pdngen` runs, the
+    # ordering every real ORFS `pdn.tcl` uses for its "macro grids" section.
+    # Issue #11122's stubs start at the grid, so they follow `pdngen`.
     lines += _macro_pdn_grid_lines(macros or [], power, routing_stack)
-    lines.append("pdngen")
+    lines += ["pdngen", *stub_lines(macros or [])]
     lines += supply_probe_lines(power)
     return lines
 
@@ -446,7 +434,7 @@ def _macro_pdn_grid_lines(
 ) -> list[str]:
     """``define_pdn_grid -macro``/``add_pdn_connect`` Tcl for every macro
     that declared a ``halo`` (issue #2635) -- the *power-delivery* half of a
-    macro halo.
+    macro halo. A ``pg_pin_stubs`` macro gets none (issue #11122).
 
     What the halo does here is tell ``pdngen`` to keep the flat
     standard-cell grid off the macro and its margin, and to connect the
@@ -461,8 +449,8 @@ def _macro_pdn_grid_lines(
 
     The connection's **lower** layer is the macro's own P/G ``PORT`` layer
     (one connection per distinct layer when supplies sit on several), read
-    from its LEF (:func:`_macro_power_ground_layers`) rather than asked
-    for in the request -- the LEF is the authority on it. The **upper**
+    from its LEF (``macro_pg_record``) rather than asked for in the
+    request -- the LEF is the authority on it. The **upper**
     layer is the next strap layer above it in ``power.straps`` (which every
     real platform config lists bottom-to-top, the same assumption the core
     grid's own consecutive-pair ``add_pdn_connect`` loop above already
@@ -482,7 +470,7 @@ def _macro_pdn_grid_lines(
     lines: list[str] = []
     for macro in macros:
         halo = macro["halo"]
-        if halo is None:
+        if halo is None or macro.get("pg_pin_stubs"):
             continue
         pg_layers = macro["power_ground_layers"]
         if not pg_layers:
@@ -706,6 +694,8 @@ def _stage_script_lines(
     macro_liberty_lines = [
         f"read_liberty {_tcl_literal(path)}" for path in macro_liberty_paths or []
     ]
+    # Issue #11303: a hard fence's record, binder and audit (else empty).
+    audit = fence_audit_lines(stage, instance_groups, output_dir, hdl_toplevel)
     if stage == "floorplan":
         # ORFS's load order is Liberty, LEF, netlist, link, then clocks.
         # Several fixed instances can share one physical master.
@@ -747,7 +737,7 @@ def _stage_script_lines(
         if power is not None:
             stack = _pdn_routing_stack(tech_lef)
             lines += _power_delivery_lines(power, cell_library, library, macros, stack)
-        lines += placement_fence_lines(instance_groups)
+        lines += placement_fence_lines(instance_groups) + audit.before_def
         lines += _metrics_report_lines(include_fmax=False, include_power=False)
         lines += clocks.timing_inventory_lines()
         lines += [f"write_db {_tcl_literal(checkpoint_out)}"]
@@ -771,6 +761,7 @@ def _stage_script_lines(
     unconstrained = run_is_unconstrained(clocks.port, clocks.period_ns)
     declarations, place_fixed, check_fixed = fixed_group_commands(instance_groups or [])
     lines += declarations
+    lines += audit.declarations
     if stage == "place":
         assert io_spec is not None
         lines += place_fixed
@@ -785,6 +776,7 @@ def _stage_script_lines(
             ),
             "estimate_parasitics -placement",
             *resizer_pass_lines(unconstrained, timing_margins),
+            *audit.before_legalization,
             "detailed_placement",
         ]
     elif stage == "cts":
@@ -802,6 +794,7 @@ def _stage_script_lines(
             output_dir,
             hdl_toplevel,
             timing_margins,
+            fence=audit,
         )
     else:  # stage == "route"
         routing_range = _required_signal_layer_range(cell_library, library)
@@ -936,6 +929,7 @@ def _stage_script_lines(
     )
     lines += clocks.timing_inventory_lines()
     lines += _violation_count_lines()
+    lines += audit.before_def
     if stage == "route":
         def_path = os.path.join(output_dir, f"{hdl_toplevel}.def")
         verilog_path = os.path.join(output_dir, f"{hdl_toplevel}.v")
