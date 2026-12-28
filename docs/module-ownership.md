@@ -181,6 +181,8 @@ The `synthesize` verb maps RTL to a standard-cell netlist against a resolved lib
 - **synthesize_cmd** (`cli/synthesize_cmd.py`): CLI interface, JSON envelope output, request document handling
 - **synthesize** (`synthesize.py`): Core synthesis engine — request/PDK/liberty resolution, `.ys` script generation and Yosys invocation, `stat`/ABC/`sta` report parsing, the `klt equiv` acceptance gate, and the timing-restructuring pass
 - **synthesize_arithmetic** (`synthesize_arithmetic.py`): Arithmetic-architecture selection subsystem (`request.arithmetic`, issue #1722) — `$add` width probing, per-architecture adder generation and its `klt equiv` proof, per-candidate trial synthesis, and the winner-selection rule
+- **synthesize_genlib** (`synthesize_genlib.py`): The `synthesis.abc_genlib` path (issue #11667) — the gate library generated from a resolved liberty's `area`/`function` attributes for a library ABC's own reader refuses, its placeholder-gate check, and the path's constraint staging and capability warning
+- **synthesize_cell_exclusions** (`synthesize_cell_exclusions.py`): The `cell_exclusions` response block (issue #2382) — the `-dont_use` glob list handed to ABC, its engine probe, and the disclosure when the genlib path applies the list by omission instead
 
 ### trajectory
 
