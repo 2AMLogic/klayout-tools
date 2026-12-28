@@ -310,7 +310,12 @@ written to every block.
    the compare mismatched, the check was opted out, the allowlist is empty
    (`options.supply_nets: []` proves nothing), or no requested supply net
    pairs (a reference whose expanded rails float on internal nets under
-   other names proves nothing about the top-level grid). A derived
+   other names proves nothing about the top-level grid) — and, since
+   issue #11263, when a cell beneath the reference top holds no device,
+   its own or through its sub-calls, and declares a pin that is neither a
+   rail pin nor an entry of that allowlist: a hard macro's pins took no
+   part in the compare, so the `reason` names each such cell and all of
+   its pins instead. A derived
    `"match"` is this item's
    `"match"` for every purpose below, including item 11's requirement. And
    even where it does run it is *not* a geometric rail/grid
@@ -676,8 +681,10 @@ written to every block.
       satisfy this item, unlike item 4 itself, where it means "the question
       does not apply here". On the FinFET `gate-level-verilog` route the
       `"match"` is the verdict derived from the expanded-cell compare
-      (issue #5757; the compare matched and a requested supply net —
-      `options.supply_nets` — paired in `net_correspondence`) — it
+      (issue #5757; the compare matched, a requested supply net —
+      `options.supply_nets` — paired in `net_correspondence`, and no
+      device-less cell beneath the reference top declares a pin the
+      compare could not grade, issue #11263) — it
       satisfies this item exactly as a
       stub-form `"match"` does, and the report's own `reason` says which
       form it took. For a hand-captured full-custom digital
