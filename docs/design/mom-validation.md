@@ -737,9 +737,10 @@ reprint the numbers below.
   above, this one is **not** shape-substituted: it holds exactly for this
   fixture's vacuum background regardless of the bar cross-section or
   separation, so it is the tighter of the two checks in principle (its
-  measured error below is dominated by the solve's own MVP approximations —
-  the equivalent-thin-wire shape substitution and the point-collocation
-  axial fill — not by the oracle).
+  measured error below is the solve's own MVP approximations — the
+  equivalent-thin-wire shape substitution and the finite bar's end effects
+  on `L'` and `C'` — not the oracle; the axial fill has been exact within a
+  run since #11726).
 
 ### 1. Characteristic impedance vs the two-wire-line closed form
 
@@ -749,15 +750,25 @@ deeply quasi-TEM).
 
 | measured `Z0` | two-wire-line oracle | rel. error |
 | -------------- | --------------------- | ---------- |
-| 452.3668 ohm    | 427.7799 ohm           | 5.75%      |
+| 417.8798 ohm    | 427.7799 ohm           | 2.31% low  |
 
-**Stated tolerance**: 10% (measured: 5.75%) — looser than the static
+**Stated tolerance**: 10% (measured: 2.31%) — looser than the static
 loop-inductance check's 5% (`docs/design/mom-validation.md`'s
 "Inductance/resistance" section) because this measurement compounds three
 independent MVP approximations rather than one: the capacitance solve's own
 point-collocation discretisation error, the full-wave solve's
 equivalent-thin-wire shape substitution, and the finite-length/end-effect
 gap between a 500 µm finite bar and the oracle's infinite-line assumption.
+None of the measured 2.31% is axial mesh: at the 5 µm test mesh the loop
+inductance `L11 + L22 − 2 L12` is 0.698371 nH against the finite-wire
+Neumann formula's 0.698390 nH (3e-5; the Rust gate
+`two_wire_loop_inductance_matches_the_finite_wire_formula_at_coarse_cells`),
+which is itself 2.1% under the infinite-line value for 500 µm of line 40 µm
+apart, while the panel solve's `C'` is 2.6% over the infinite-line formula —
+`sqrt(0.979 / 1.026) = 0.977`. Before
+[#11726](https://github.com/2AMLogic/klayout-tools/issues/11726) the same
+mesh gave 452.37 ohm, 5.75% *high*: the midpoint self term's +10% on the
+self inductance happened to cancel the end effect.
 
 ### 2. Propagation constant vs the TEM identity
 
@@ -765,39 +776,79 @@ Same fixture, at 1 GHz (large enough to measure `beta` precisely).
 
 | measured `beta`  | TEM oracle `omega/c0` | rel. error | measured `alpha` |
 | ------------------ | ------------------------ | ---------- | ------------------- |
-| 22.647 rad/m         | 20.958 rad/m               | 8.06%      | 1.7e-9 Np/m (~0)     |
+| 21.001 rad/m         | 20.958 rad/m               | 0.20%      | 1.8e-9 Np/m (~0)     |
 
-**Stated tolerance**: 10% (measured: 8.06%), attenuation asserted `< 0.1%`
+**Stated tolerance**: 10% (measured: 0.20%), attenuation asserted `< 0.1%`
 of the phase constant (effectively lossless, as expected for a vacuum
 background with no loss mechanism modeled). The residual is the same MVP
 approximation budget as §1 above, since `beta` is derived from the same
-measured `Z'`/`C'` pair.
+measured `Z'`/`C'` pair — and mostly cancels there, `beta` going as
+`sqrt(L' * C')` while the two end effects pull `L'` and `C'` opposite ways
+(before #11726 this read 22.647 rad/m, 8.06%).
 
 ### Convergence under axial mesh refinement
 
-Same fixture as §1, four `segment_size_um` refinement levels:
+Same fixture as §1. The gate
+`test_characteristic_impedance_converges_under_segment_refinement` sweeps
+80 → 5 µm; the 160 µm row and the three finer rows are a manual run:
 
-| `segment_size_um` | `Z0`          |
-| -------------------- | --------------- |
-| 40.00                  | 921.567293 ohm  |
-| 20.00                  | 686.121716 ohm  |
-| 10.00                  | 531.408270 ohm  |
-| 5.00                   | 452.366829 ohm  |
+| `segment_size_um` | `Z0`          | from the 0.5 µm value |
+| -------------------- | --------------- | --------------------- |
+| 160.00                 | 380.306929 ohm  | 9.0%                  |
+| 80.00                  | 411.841432 ohm  | 1.45%                 |
+| 40.00                  | 417.438857 ohm  | 0.107%                |
+| 20.00                  | 417.792230 ohm  | 0.022%                |
+| 10.00                  | 417.862536 ohm  | 0.0055%               |
+| 5.00                   | 417.879819 ohm  | 0.0014%               |
+| 2.00                   | 417.884642 ohm  | 0.0002%               |
+| 1.00                   | 417.885330 ohm  |                        |
+| 0.50                   | 417.885502 ohm  |                        |
 
-Successive `|differences|`: `235.445577 -> 154.713446 -> 79.041441` — each
-step strictly smaller than the last (the gate
-`test_characteristic_impedance_converges_under_segment_refinement` asserts,
-mirroring the "A non-converging solver is not accepted" discipline above).
-The refinement has not yet reached the asymptotic regime at
-`segment_size_um = 5.0` (the differences are still shrinking by roughly a
-factor of 2 per halving, not yet the faster falloff a fully-resolved
-point-collocation fill would show) — consistent with §1's oracle comparison
-landing at 5.75% rather than closer to 0%. A materially finer
-`segment_size_um` is not in the test suite (cheap to run manually, but not
-worth the added CI time for a signal the four levels above already
-establish); the remaining gap to the oracle is expected to keep shrinking
-the same way `docs/design/mom-iterative-solver.md`'s own refinement
-discussion frames the tradeoff for the capacitance solve.
+Successive `|differences|` over the gate's five levels: `5.597425 ->
+0.353373 -> 0.070306 -> 0.017283` — each step strictly smaller than the
+last (mirroring the "A non-converging solver is not accepted" discipline
+above). Since #11726 the same-run kernel is the exact static double
+integral, so a wire's self term no longer depends on the cell size (up to
+the retarded phase across a cell, `k * cell`); what the mesh still moves is
+the go-return mutual, 40 µm away, on the
+midpoint rule — second order in `cell / separation`: the loop inductance is
+2.1e-3 off the finite-wire formula at 40 µm cells and 2.8e-5 at 5 µm (the
+Rust gate above). Before it the same sweep read 921.567 → 686.122 →
+531.408 → 452.367 ohm (40 → 5 µm), and this section read the 5.75% gap to
+the oracle as refinement not yet finished; the fill was in fact converging
+8% *above* this model's own limit, the self term overestimated by
+`cell / a` against `2 ln(2 cell / a) − 2`.
+
+### Same-run kernel and the benchmark spiral (#11726)
+
+The overestimate is a property of the midpoint rule alone: for two
+collinear cells of length `delta` on a wire of radius `a` it puts
+`delta^2 / sqrt(a^2 + d^2)` where the static double integral of the reduced
+kernel `1 / sqrt(a^2 + s^2)` has a closed form (`collinear_pair_integral`,
+checked against its diagonal and far-field limits and against Simpson
+quadrature). The exact form is additive over a run's cells, so a straight
+wire reproduces the whole-wire integral `2 (l asinh(l/a) − sqrt(a² + l²) +
+a)` at any cell size (4000 µm wire, 400 → 5 µm cells: 1e-6), and it carries
+the retarded phase of the pair's centre distance. Inter-leg mutuals stay on
+the midpoint rule, so a winding's pitch, not its radius, now sets the cell
+size. On the benchmark spiral of `tests/helpers/mom_winding_fixtures.py`
+(two turns, 660 µm of 2 µm path, 15 µm pitch — the fixture #10061's
+two-port winding result is built on), series `L` at 1 GHz by cell size, the gate
+`test_spiral_series_inductance_is_mesh_converged_at_the_example_meshes`:
+
+| `segment_size_um` | cells | `L`        | from converged |
+| ----------------- | ----- | ---------- | -------------- |
+| 60.0                | 12    | 0.5901 nH  | 2.8%           |
+| 30.0                | 24    | 0.6047 nH  | 0.4%           |
+| 10.0                | 68    | 0.6072 nH  |                |
+| 2.5                 | 264   | 0.6069 nH  |                |
+
+The finding of #11726 was this table reading 3.44 nH and 1.81 nH on its
+first two rows — the self term, not the spiral. The Rust gates in
+`native/mom/src/fullwave/tests/winding.rs` pin the same behaviour on a
+smaller spiral (90 µm side, 10 µm pitch: 3.56 nH at 60 µm cells against
+0.638 nH with the exact kernel) and on the validation U (32 µm cells within
+2.8e-4 of the 0.5 µm value, where 4 µm cells used to be 8.9% off).
 
 ### 3. Series-path winding (issue #2730)
 
@@ -813,9 +864,9 @@ PyPEEC is a *static* oracle and is not used for any full-wave number.
 
 | Check | Measured | Bound |
 |---|---|---|
-| `Im(Z)/ω` at 1 kHz (0.5 µm cells) vs static PEEC `L` (0.271445 nH) | 0.256567 nH, **5.48%** below | 7% |
-| …after the analytic self-term offset (+0.014894 nH) | **0.0058%** | 1% |
-| `Z` at 5 GHz, cells 4 → 2 → 1 → 0.5 µm | 8.7755 → 8.1426 → 8.0630 → 8.0603 `j` Ω | steps 0.633 → 0.0796 → 0.00265 strictly shrinking; last step < 0.5% of `|Z|` (0.033%) |
+| `Im(Z)/ω` at 1 kHz (0.5 µm cells) vs static PEEC `L` (0.271445 nH) | 0.256556 nH, **5.49%** below | 7% |
+| …after the analytic self-term offset (+0.014894 nH) | **0.0017%** | 1% |
+| `Im Z` at 5 GHz, cells 32 → 16 → 8 → 4 → 2 → 1 → 0.5 µm | 8.05767 → 8.05939 → 8.05984 → 8.05993 → 8.05995 → 8.05996 → 8.05996 Ω | 32 µm cells within 5e-4 of the 0.5 µm value (2.8e-4), 16 µm cells within 1e-4 (7e-5); before #11726, 4 µm cells were 8.9% off |
 | L-path vs sum of its two perpendicular legs (Rust) | equal to 1e-9 | exact structure |
 | U-path vs signed-leg reduction `Σ s_i s_j Z_ij` (Rust) | equal to 1e-9 | exact structure |
 | Mutual to a parallel bar vs signed-leg sum (Rust) | equal to 1e-9 | exact structure |
@@ -831,11 +882,15 @@ two solvers. The same offset is present for straight bars, so winding results sh
 be read as thin-wire-kernel numbers: for static-accurate inductance use
 `compute_inductance`.
 
-**Cell size must resolve the wire.** The point-collocation self term
-overestimates by roughly `cell / a` until cells are comparable to the
-equivalent radius (4 µm cells on `a = 1.13 µm`: 8.9% off the converged value;
-1 µm: 0.033%). The default `segment_size_um` is therefore too coarse for a
-narrow winding; choose it near the trace width.
+**Cell size resolves the pitch, not the wire (#11726).** Until #11726 the
+self term was the midpoint rule, which overestimates a cell's self integral
+by `cell / a` against `2 ln(2 cell / a) − 2` until cells are comparable to
+the equivalent radius (4 µm cells on `a = 1.13 µm`: 8.9% off; 1 µm:
+0.033%), so the default `segment_size_um` was too coarse for a narrow
+winding. Same-run pairs now carry the exact static double integral, and
+what the mesh still has to resolve is the separation between coupled runs —
+a winding's pitch — because inter-leg mutuals stay on the midpoint rule
+("Convergence under axial mesh refinement" above).
 
 ## Layered-media Green's function
 
@@ -1415,8 +1470,9 @@ file being written.
 - **Winding terminals, ports and S-parameters.** A winding combined with
   `ports` is rejected; no `Z0`/`gamma`/S-parameters are reported for
   windings. Winding accuracy is limited to series `Z` (no shunt C or
-  self-resonance), cell size about the trace width, the documented 5.5%
-  thin-wire vs PEEC kernel offset, and `k*length` well below 1.
+  self-resonance), cells that resolve the pitch between turns (the wire
+  radius no longer matters, #11726), the documented 5.5% thin-wire vs PEEC
+  kernel offset, and `k*length` well below 1.
 - **Skin effect.** Frequency-dependent resistance/capacitance behavior
   remains out of scope.
 - **Substrate eddy currents beyond one fixture.** The independent FEM
