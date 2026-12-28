@@ -262,6 +262,7 @@ def test_assemble_lvs_report_wires_the_derivation():
             normalize_stacks=False,
             finfet_layout=True,
             power_connectivity_enabled=True,
+            hierarchical=False,
         )
         return assemble_lvs_report(
             mismatches=[],

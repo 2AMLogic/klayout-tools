@@ -103,23 +103,38 @@ _MERGED_COUPLING_SCOPE = (
     "(coverage.omitted_couplings)"
 )
 
-#: The merged writer's R: node -> hub, with every device terminal left on
-#: the node -- not the curated engine's star across those terminals.
+#: The merged writer's R (issue #11528): a star over the runset device
+#: terminals the terminal join mapped -- each on its own leg node with the
+#: curated star's own per-terminal value back to the net, which is the hub
+#: -- or, for a net nothing mapped, the older node -> hub form with every
+#: terminal on the node.
 _MERGED_RESISTANCE_SCOPE = (
-    "one lumped series resistance per matched net, between the net's node and "
-    "the hub holding its capacitors -- every device terminal of the net stays "
-    "on the node, so no R separates one terminal from another; counted from "
-    "the sheet resistance of the net's conductor fragments (poly and the metal "
-    "stack) only, contact and via (cut) resistance not included; an unmatched "
-    "net carries no R"
+    "per matched net, a star over the runset device terminals the terminal "
+    "join mapped by connectivity (same terminal name, same device terminal "
+    "set, and agreement on every matched net): each mapped terminal sits on "
+    "its own leg node with one series resistor carrying the curated star's "
+    "own per-terminal value back to the net, which is the hub -- so the R "
+    "lies between the net's terminals, and between a terminal and the port "
+    "or testbench drive on the hub. A terminal that could not be mapped "
+    "unambiguously is never guessed: it stays on the hub with no leg and "
+    "its share of R is left out. A net with no mappable terminal keeps one "
+    "lumped series resistance between the net's node, where every terminal "
+    "stays, and the hub holding its capacitors, which no signal crosses; "
+    "extraction.net_correspondence.series_resistance says, per matched net, "
+    "which form was written, which terminals stayed on the hub and why, and "
+    "how much R was left out. Counted from the sheet resistance of the net's "
+    "conductor fragments (poly and the metal stack) only, contact and via "
+    "(cut) resistance not included; an unmatched net carries no R"
 )
 
 _MERGED_NO_SHARED_IMPEDANCE = (
-    " -- so no shared supply or ground path is claimed: on a supply or ground "
-    "net the two blocks' taps sit on one node, and the single R lies between "
-    "that node and its capacitor hub -- not between the taps, which the "
-    "testbench's ideal source holds directly -- so the taps share no impedance "
-    "at all, and supply noise the digital block makes does not reach the "
+    " -- so no shared supply or ground path is claimed: where the join "
+    "mapped a supply or ground net's terminals, each tap's leg R ends at the "
+    "net's own hub, which for a supply or ground pin is held by the "
+    "testbench's ideal source, so the taps share no impedance; a net whose "
+    "terminals could not be mapped keeps every tap on one node, with the "
+    "single R between that node and its capacitor hub -- not between the "
+    "taps -- so supply noise the digital block makes does not reach the "
     "analog block through this model; not a power-grid solve"
 )
 
@@ -153,9 +168,11 @@ def merged_boundary_paths(
       how many runset nets and curated islands did not, and each omitted
       coupling with its reason. A fixed ``true`` would overstate a run whose
       unmatched nets carry no parasitics at all.
-    - ``shared_supply_ground`` -- **not modelled**: the writer's one R sits
-      between a net's node and its capacitor hub, never between the blocks'
-      taps. ``distributed_rc`` is always ``false`` (``--distributed-rc`` is
+    - ``shared_supply_ground`` -- **not modelled**: a mapped terminal's leg
+      R ends at the net's hub, which a supply or ground pin's ideal source
+      holds, and an unmapped net's single R sits between its node and its
+      capacitor hub -- never between the blocks' taps (issue #11528).
+      ``distributed_rc`` is always ``false`` (``--distributed-rc`` is
       refused on this route).
     - ``substrate`` -- **not modelled**: one return node. ``dc_tie`` is the
       writer's own ``substrate_return`` (``{curated, runset, node,

@@ -70,9 +70,20 @@ def _with_selected_resistance(
     if selected is None:
         report["selected_resistance_ohm"] = report["legacy_resistance_ohm"]
         report["resistance_source"] = "legacy"
+        report["selected_resistance_split_ohm"] = None
     else:
         report["selected_resistance_ohm"] = selected
         report["resistance_source"] = "graph"
+        # The pair's sheet and per-cut parts (issue #11573); absent when the
+        # caller built its matrix without them.
+        report["selected_resistance_split_ohm"] = (
+            {
+                "sheet_ohm": report["pair_sheet_resistance_ohm"][0][1],
+                "cut_ohm": report["pair_cut_resistance_ohm"][0][1],
+            }
+            if report.get("pair_sheet_resistance_ohm")
+            else None
+        )
     report["resistance_source_reason"] = reason
     return report
 
