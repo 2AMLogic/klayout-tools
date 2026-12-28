@@ -22,13 +22,11 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from fractions import Fraction
-from functools import cached_property
-from math import ceil, floor
 from typing import Any
 
 from ._layout import bbox_um_dict
 from .fill import FillError
-from .fill_rules_exact import covered_areas
+from .fill_rules_exact import covered_areas, touching_windows
 from .fill_rules_file import FillRule
 from .fill_rules_union import areas_in
 
@@ -82,15 +80,6 @@ class Tiling:
             for x in (box.left + col * step_dbu for col in range(self.columns))
         ]
         self.areas = [_twice(a) for a in areas_in(kdb, self.outline, self.windows)]
-
-    @cached_property
-    def regions(self) -> list[Any]:
-        """Each window cut to the boundary, as a region."""
-        kdb, bounds = self.kdb, self.bounds
-        return [
-            kdb.Region(win) & bounds if not bounds.is_box() else kdb.Region(win)
-            for win in self.windows
-        ]
 
     def covered(self, polygons: Iterable[Any]) -> list[Area]:
         """The area of the union of ``polygons``, as drawn, inside each window
@@ -152,16 +141,9 @@ class Tiling:
                         out.append((index, 2 * overlap_x * overlap_y))
         return out
 
-    def exempted(self, marker: Any) -> list[bool]:
-        """Which windows touch ``marker``: share any point with it, be that
-        an area, an edge or a corner."""
-        box = marker.bbox()
-        if box.empty():
-            return [False] * len(self.windows)
-        return [
-            window.touches(box) and not marker.interacting(region).is_empty()
-            for window, region in zip(self.windows, self.regions, strict=True)
-        ]
+    def exempted(self, markers: Sequence[Any]) -> list[bool]:
+        """Whether each window shares any point of the boundary with a marker."""
+        return touching_windows(self.kdb, markers, self.outline, self.windows)
 
 
 class Tilings:
@@ -240,10 +222,9 @@ class Tilings:
 
 
 class Limit:
-    """One density limit over one tiling. ``level`` is the covered area each
-    window must reach (``missed`` ``min`` or ``sum_min``) or may not pass
-    (``max``), ``None`` where the window is exempt. ``have`` is the coverage
-    so far, ``before`` adding any tile to start with. ``others`` is the part of
+    """One density limit over the non-exempt windows of a tiling.
+
+    ``have`` starts at ``before`` and counts accepted fill. ``others`` is the part of
     it on other layers (a summed minimum's), which the entry's tiles do not
     change."""
 
@@ -264,31 +245,36 @@ class Limit:
         target = Fraction(str(density))
         if not self.is_max:
             target -= DENSITY_EPS
-        # Tiles add whole units, so a window that starts whole stays whole and
-        # its level rounds to the last permitted (first sufficient) unit.
-        rounded = floor if self.is_max else ceil
-        self.level: list[Area | None] = [
-            None
-            if skip
-            else rounded(area * target)
-            if isinstance(covered, int)
-            else area * target
-            for skip, area, covered in zip(exempt, tiling.areas, before, strict=True)
+        # Compare coverage * denominator with window area * numerator. This
+        # keeps the integer fast path and the same exact threshold when later
+        # fill changes a summed layer's coverage to a fractional area.
+        self._denominator = target.denominator
+        self._scaled_level: list[Area | None] = [
+            None if skip else area * target.numerator
+            for skip, area in zip(exempt, tiling.areas, strict=True)
         ]
 
     def _held(self, overlaps: list[tuple[int, int]]) -> list[tuple[int, int, Area]]:
-        """(window index, tile area, level) for the windows this limit holds."""
+        """(window index, tile area, scaled level) for each non-exempt overlap."""
         return [
-            (i, a, level) for i, a in overlaps if (level := self.level[i]) is not None
+            (i, a, level)
+            for i, a in overlaps
+            if (level := self._scaled_level[i]) is not None
         ]
 
     def blocks(self, overlaps: list[tuple[int, int]]) -> bool:
         """A maximum: a held window the tile would push past its level."""
-        return any(self.have[i] + a > level for i, a, level in self._held(overlaps))
+        return any(
+            (self.have[i] + a) * self._denominator > level
+            for i, a, level in self._held(overlaps)
+        )
 
     def needs(self, overlaps: list[tuple[int, int]]) -> bool:
         """A minimum: a held window the tile lies in that still lacks it."""
-        return any(self.have[i] < level for i, _, level in self._held(overlaps))
+        return any(
+            self.have[i] * self._denominator < level
+            for i, _, level in self._held(overlaps)
+        )
 
     def add(self, overlaps: list[tuple[int, int]]) -> None:
         """Count a tile taken."""
@@ -298,8 +284,8 @@ class Limit:
     def unmet(self) -> bool:
         """A minimum: a held window that still lacks it."""
         return any(
-            level is not None and area < level
-            for area, level in zip(self.have, self.level, strict=True)
+            level is not None and area * self._denominator < level
+            for area, level in zip(self.have, self._scaled_level, strict=True)
         )
 
     def misses(
@@ -314,10 +300,11 @@ class Limit:
         for index, (area, window_area) in enumerate(
             zip(covered, self.tiling.areas, strict=True)
         ):
-            level = self.level[index]
+            level = self._scaled_level[index]
             if level is None or window_area <= 0:
                 continue
-            if (area > level) if self.is_max else (area < level):
+            scaled = area * self._denominator
+            if (scaled > level) if self.is_max else (scaled < level):
                 out.append(
                     (
                         index,

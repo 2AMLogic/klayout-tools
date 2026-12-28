@@ -11,7 +11,15 @@ from helpers.fill_rules_fixture import (
     FIN,
     FIN_FILL,
     GATE,
+    GATE_FILL,
+    MARK,
+    PRB,
+    VIA,
     entry,
+    gate_entry,
+    level,
+    member,
+    pattern,
     rules,
     run,
     write,
@@ -205,3 +213,92 @@ def test_a_miss_reports_the_window_and_step_as_applied(tmp_path, capsys):
     ]
     assert len(lines) == 3
     assert all(line.endswith(" window=0.002 step=0.001") for line in lines)
+
+
+@pytest.mark.parametrize(
+    ("marker", "area2"),
+    [
+        pytest.param([(5, 3), (6, 3), (6, 4), (5, 4)], 0, id="beyond-snapped-corner"),
+        pytest.param([(3, 1), (7, 8), (10, 1)], 8, id="one-fractional-point"),
+        pytest.param([(4, 1), (8, 8), (11, 1)], 0, id="separated-slopes"),
+        pytest.param([(0, 7), (11, 0), (11, 7)], 8, id="shared-sloped-edge"),
+    ],
+)
+def test_stepped_cap_uses_marker_contact_with_the_boundary_as_drawn(
+    tmp_path, marker, area2
+):
+    """At y=4 the outline ends at x=33/7. The rectangular marker reaches the
+    window only at (5, 4), outside. The second marker meets it at (33/7, 4)
+    alone, and the third shifts that marker right by one. The fourth abuts
+    the boundary along its slope."""
+    src = _shapes(
+        tmp_path / "in.gds",
+        (PRB, [(0, 0), (11, 0), (0, 7)]),
+        (MARK, marker),
+        dbu=1,
+    )
+    path = rules(
+        tmp_path,
+        entry(
+            max_density=0.1, max_window_um=5, max_step_um=4, exempt_layers=[list(MARK)]
+        ),
+    )
+    out = tmp_path / "out.gds"
+
+    [e] = run(src, path, out, boundary="prBoundary", extent_um=None)["layers"]
+
+    # The window covers 99/14 square units and its cap fits no unit tile.
+    assert _area2(out, [FIN_FILL], kdb.Box(0, 4, 5, 7)) == area2
+    assert (e["misses"], e["target_reached"]) == ([], True)
+
+
+def test_overlapping_marker_shapes_do_not_gain_a_corner_when_read(tmp_path):
+    # The triangles cross below this window. Merging them on the integer
+    # grid would add (1, 4) to the outline and exempt the whole window.
+    src = _shapes(
+        tmp_path / "in.gds",
+        (MARK, [(-1, 0), (-1, -2), (2, 5)]),
+        (MARK, [(9, -1), (12, 9), (-2, 2)]),
+        dbu=1,
+    )
+    path = rules(tmp_path, entry(max_density=0.1, exempt_layers=[list(MARK)]))
+    out = tmp_path / "out.gds"
+
+    [e] = run(src, path, out, extent_um=(0, 4, 1, 5), window_um=1)["layers"]
+
+    assert _area2(out, [FIN_FILL], kdb.Box(0, 4, 1, 5)) == 0
+    assert (e["fill_shape_count"], e["target_reached"]) == (0, True)
+
+
+@pytest.mark.parametrize(("minimum", "reached"), [(0.1, True), (0.105, False)])
+def test_sum_uses_the_final_fractional_union_on_a_later_level(
+    tmp_path, minimum, reached
+):
+    second_fill = (20, 5)
+    src = _shapes(tmp_path / "in.gds", (second_fill, [(0, 0), (3, 0), (0, 1)]), dbu=1)
+    path = rules(
+        tmp_path,
+        entry(fill_size_um=5, sum_min_density={"layers": [list(GATE)], "min": minimum}),
+        gate_entry(sum_min_density={"layers": [list(VIA)], "min": 0.01}),
+        patterns=[
+            pattern(
+                member(second_fill, size_um=5),
+                levels=[level(GATE, second_fill)],
+                pitch_um=5,
+            )
+        ],
+    )
+    out = tmp_path / "out.gds"
+
+    report = run(src, path, out, extent_um=(0, 0, 4, 4), window_um=4)
+
+    first, later = report["layers"]
+    assert report["patterns"][0]["placement_count"] == first["fill_shape_count"] == 0
+    assert later["fill_shape_count"] == 1
+    assert _area2(out, [GATE_FILL], kdb.Box(0, 0, 1, 1)) == 2
+    # The unit square overlaps the input triangle by 5/6. Their union
+    # covers 1 + 3/2 - 5/6 = 5/3 square units, or 5/48 of the window.
+    assert first["target_reached"] is reached
+    assert [(m["missed"], m["density_after"]) for m in first["misses"]] == (
+        [] if reached else [("sum_min", round(5 / 48, 6))]
+    )

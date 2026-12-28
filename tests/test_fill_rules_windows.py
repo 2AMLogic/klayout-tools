@@ -165,8 +165,8 @@ def test_a_tiles_area_in_each_window_is_its_clipped_area(window_dbu, step_dbu):
     for x, y in ((1000, 2000), (1999, 2001), (4000, 4000), (8700, 4600), (7000, 2000)):
         tile = kdb.Box(x, y, x + 1234, y + 4321)
         exact = {
-            index: _area2(kdb.Region(tile) & window_)
-            for index, window_ in enumerate(tiling.regions)
+            index: _area2(kdb.Region(tile) & kdb.Region(window_) & bounds)
+            for index, window_ in enumerate(tiling.windows)
         }
         assert dict(tiling.overlapped(tile)) == {i: a for i, a in exact.items() if a}
         assert tiling.covered(kdb.Region(tile)) == list(exact.values())
@@ -193,7 +193,7 @@ def test_windows_in_a_hole_of_the_boundary_hold_nothing_and_empty_rows_are_skipp
         kdb.Box(18_000, 18_000, 20_000, 20_000)
     )
     apart.merge()
-    exact = [_area2(apart & window_) for window_ in tiling.regions]
+    exact = [_area2(apart & kdb.Region(w) & bounds) for w in tiling.windows]
     assert sum(exact) == 2 * 2 * 4 * 2000 * 2000 and 0 < exact.count(0) < 100
     assert tiling.covered(apart) == exact
 
@@ -470,7 +470,7 @@ def test_each_window_cuts_a_sloped_shape_as_drawn(window_dbu, step_dbu):
     shapes.merge()
 
     exact = [
-        _area2(_fine(shapes) & _fine(window_)) / _FINE**2 for window_ in tiling.regions
+        _area2(_fine(shapes) & _fine(kdb.Region(w))) / _FINE**2 for w in tiling.windows
     ]
     assert [float(a) for a in tiling.covered(shapes)] == pytest.approx(exact, abs=1e-4)
 

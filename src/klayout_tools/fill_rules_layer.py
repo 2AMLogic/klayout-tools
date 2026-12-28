@@ -9,7 +9,6 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import Any, NamedTuple
 
-from .fill import _layer_region
 from .fill_rules_enclosure import _drawn_polygons, enclosed_candidates
 from .fill_rules_file import FillRule
 from .fill_rules_pattern import PatternLevel
@@ -80,13 +79,16 @@ def _fill_rule(
     """
     measuring = tilings.measuring
     before = measuring.covered(drawn)
-    marker = kdb.Region()
-    for lay in rule.exempt_layers:
-        marker = marker + _layer_region(kdb, layout, top_cell, lay)
-    marker.merge()
+    markers = [
+        polygon
+        for lay in rule.exempt_layers
+        for polygon in _drawn_polygons(
+            kdb, layout, top_cell, lay, tilings.bounds.bbox()
+        )
+    ]
     limits: list[Limit] = []
     if rule.min_density is not None or rule.sum_min is not None:
-        limits += _minimums(rule, drawn, before, marker, tilings, coverage)
+        limits += _minimums(rule, drawn, before, markers, tilings, coverage)
     if rule.max_density is not None:
         tiling = tilings.of(rule, "max")
         limits.append(
@@ -94,7 +96,7 @@ def _fill_rule(
                 tiling,
                 before if tiling is measuring else tiling.covered(drawn),
                 rule.max_density,
-                tiling.exempted(marker),
+                tiling.exempted(markers),
                 "max",
             )
         )
@@ -119,15 +121,15 @@ def _minimums(
     rule: FillRule,
     drawn: list[Any],
     before: list[Area],
-    marker: Any,
+    markers: Sequence[Any],
     tilings: Tilings,
     coverage: Callable[[tuple[int, int]], list[Any]],
 ) -> list[Limit]:
     """The rule's minimums over the minimum's windows, none of them held
-    where a window touches ``marker``: its own, then the summed one, whose
+    where a window touches a marker: its own, then the summed one, whose
     starting coverage adds the other layers' as the output will hold them."""
     tiling = tilings.of(rule, "min")
-    exempt = tiling.exempted(marker)
+    exempt = tiling.exempted(markers)
     start = before if tiling is tilings.measuring else tiling.covered(drawn)
     minimums: list[Limit] = []
     if rule.min_density is not None:
