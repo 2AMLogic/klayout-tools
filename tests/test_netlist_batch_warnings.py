@@ -3,8 +3,8 @@
 
 The client rebuilds its payload from the runner's ``report.json``, so the
 ``warnings`` that report carries must reach the caller unchanged, in generate
-mode and in ``--check`` mode, and the CLI prints each entry's
-``klt netlist: warning:`` line as the local backend does.
+mode and in ``--check`` mode. The CLI prints a ``klt netlist: warning:``
+line for each entry it can render.
 """
 
 # ruff: noqa: F811  (fixtures imported from the sibling test module)
@@ -103,6 +103,32 @@ def test_text_format_prints_the_warning_lines_too(repo, fake, tmp_path, capsys):
     assert "status: generated" in captured.out
     assert _warning_lines(captured.err) == [
         f"klt netlist: warning: {entry['message']}" for entry in _WARNINGS
+    ]
+
+
+def test_unfamiliar_runner_warnings_preserve_payload_and_print_available_messages(
+    repo, fake, tmp_path, capsys
+):
+    warnings = [
+        {"code": "new_runner_code", "message": "Message from a newer runner"},
+        "bare entry",
+        {"code": "unevaluated_expr"},
+        {"message": "Message without a code"},
+        {"code": "include_not_opened", "message": None},
+        _WARNINGS[0],
+    ]
+    fake.statuses = [_status("done")]
+    fake.outputs = _outputs(warnings)
+
+    assert main(_argv(repo, tmp_path / "block.spice", "--backend", "batch")) == 0
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert payload["status"] == "generated"
+    assert payload["warnings"] == warnings
+    assert _warning_lines(captured.err) == [
+        "klt netlist: warning: Message from a newer runner",
+        "klt netlist: warning: Message without a code",
+        f"klt netlist: warning: {_WARNINGS[0]['message']}",
     ]
 
 

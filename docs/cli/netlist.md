@@ -796,12 +796,15 @@ directory is not on `XSCHEM_LIBRARY_PATH`: the entry names the directory
 xschem fell back to. `klt netlist` does not change how xschem resolves an
 include, and does not recover an order from the file.
 
-One case gets no entry. xschem prints `has_included_subcircuit: <symbol>: no
-matching .subckt found in spice_sym_def. Ignore` when the file opens but holds
-no `.subckt` of the symbol's name; it keeps the symbol's pin order there too,
-and that report is not read. Under `--backend batch` the runner's `klt` adds
-the entry, and the client's payload carries the runner's `warnings` unchanged
-in both modes, with the same stderr line; `file` is the name on the runner.
+If xschem opens the file and finds no `.subckt` matching the symbol's name,
+it prints `has_included_subcircuit: <symbol>: no matching .subckt found in
+spice_sym_def. Ignore` and keeps the symbol's pin order. This case produces
+no `include_not_opened` warning.
+
+Under `--backend batch`, the client forwards the runner's `warnings` unchanged
+in generate and `--check` modes. If the runner reports `include_not_opened`,
+the client prints its message on stderr. Its `file` field names the path xschem
+tried to open on the runner.
 
 ## `diagnostics` and `--erc`
 
