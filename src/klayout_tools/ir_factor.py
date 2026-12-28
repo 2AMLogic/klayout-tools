@@ -28,6 +28,7 @@ import math
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
+from ._time_budget import checkpoint
 from .ir_solver import (
     IRSolverError,
     _build_supernode_graph,
@@ -56,6 +57,7 @@ def _eliminate(
         heap = [(len(rows[u]), u) for u in group]
         heapq.heapify(heap)
         while heap:
+            checkpoint()
             degree, v = heapq.heappop(heap)
             if v not in rows or degree != len(rows[v]):
                 continue  # eliminated, or re-queued under its current degree

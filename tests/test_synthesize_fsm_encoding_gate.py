@@ -204,6 +204,35 @@ def test_sequential_gate_proves_a_recoded_design(tmp_path, _pdk_env):
     assert gate_request["fsm_encoding"] == str(encoding)
 
 
+#: The detector with its reset synchronous (issue #10270): both registers are
+#: plain flip-flops and the reset is a term of their next-state logic, so
+#: nothing in the netlist names it.
+_SYNC_SEQDET_RTL = _SEQDET_RTL.replace("posedge clk or negedge rst_n", "posedge clk")
+
+
+def test_sequential_gate_proves_a_recoded_design_with_a_synchronous_reset(
+    tmp_path, _pdk_env
+):
+    """The base case finds the reset by what it does -- held active, with the
+    clock ticking, it drives the state registers from every initial state --
+    and proves the recoded netlist from the start it gives."""
+
+    request = _seqdet_request(tmp_path)
+    _write(tmp_path / "seqdet.v", _SYNC_SEQDET_RTL)
+
+    report = run_synthesize(
+        request, verify_equivalence=True, equiv_engine="yosys-sequential"
+    )
+
+    assert report["status"] == "ok"
+    # Only a proven reset base case lets a recoded pair reach `equivalent`.
+    assert report["equivalence"]["status"] == "equivalent"
+    encoding = _fsm_encoding_path(request, report)
+    assert encoding.read_text(encoding="utf-8") == (
+        ".fsm seqdet state\n.map 00 --1\n.map 10 -1-\n.map 01 1--\n"
+    )
+
+
 #: The detector with its register named as Yosys names one inside a generate
 #: block (``g[0].state``) and as an escaped identifier (``fsm-reg``).
 _GENERATED_RTL = _SEQDET_RTL.replace(

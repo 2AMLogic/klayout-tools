@@ -37,6 +37,7 @@ import sys
 from .. import pex_async, pex_runset
 from .._broken_pipe import print_diagnostic
 from ..extract import ExtractError
+from ..extract_progress import nested_heartbeat
 from ..extract_runset import parse_device_params
 from ..output_lock import OutputLockError
 from ..output_lock_details import lock_details
@@ -112,8 +113,9 @@ def _submit_request(args: argparse.Namespace) -> dict:
     request = {k: v for k, v in vars(args).items() if k not in _REQUEST_EXCLUDED}
     if isinstance(request.get("top"), list) and len(request["top"]) == 1:
         request["top"] = request["top"][0]
-    if request.get("timeout_s") is None:
-        request.pop("timeout_s", None)
+    for key in ("timeout_s", "resistance_graph_max_net_seconds"):
+        if request.get(key) is None:
+            request.pop(key, None)
     for key in _REQUEST_PATH_FIELDS:
         if request.get(key):
             request[key] = os.path.abspath(request[key])
@@ -191,10 +193,28 @@ def _rehydrate_bare_attach(args: argparse.Namespace) -> None:
     output format, the async flags, ``--dry-run``), not the recorded run. A
     stale ``"dry_run": false`` must not overwrite the ``--dry-run`` the caller
     just typed, which would turn the refusal into a real attach.
+
+    A typed ``--top`` list is not restored over (issue #11583): it must be the
+    recorded one, in order, or the attach is refused before any leg is
+    collected. A manifest recording no ``--top`` keeps the typed one, which
+    the netlist hash then judges.
     """
     request = pex_async.load_request(args.attach_manifest)
+    recorded = request.get("top")
+    submitted = [recorded] if isinstance(recorded, str) else recorded
+    if args.top is not None and submitted is not None and args.top != submitted:
+        typed, expected = (
+            " ".join(f"--top {top}" for top in tops) for tops in (args.top, submitted)
+        )
+        raise PexError(
+            f"--attach: '{typed}' is not the submitted '{expected}' of manifest "
+            f"'{args.attach_manifest}'; drop --top to collect the submitted run, "
+            "or submit again for the other list",
+            code=pex_async.FINGERPRINT_MISMATCH_CODE,
+            carried=(args.attach_manifest, *args.top, *submitted),
+        )
     for key, value in request.items():
-        if key in _REQUEST_EXCLUDED:
+        if key in _REQUEST_EXCLUDED or (key == "top" and value is None):
             continue
         if hasattr(args, key):
             setattr(args, key, value)
@@ -414,18 +434,18 @@ def run(args: argparse.Namespace) -> int:
             )
             emit_success(dry_report, args.format, _print_dry_run_text)
             return EXIT_PASS
-        report = run_pex(
-            args.layout,
-            args.testbenches,
-            args.deck,
-            output=args.output,
-            artifacts_dir=args.outdir,
-            submit_request=_submit_request(args) if args.submit_only else None,
-            # `--engine klayout-runset` (issue #6559): `None` for the curated
-            # engine, which leaves this call exactly as it was.
-            runset=runset,
-            **shared_kwargs,
-        )
+        with nested_heartbeat("klt pex", enabled=args.resistance_graph):
+            report = run_pex(
+                args.layout,
+                args.testbenches,
+                args.deck,
+                output=args.output,
+                artifacts_dir=args.outdir,
+                submit_request=_submit_request(args) if args.submit_only else None,
+                # `None` unless `--engine klayout-runset` (issue #6559).
+                runset=runset,
+                **shared_kwargs,
+            )
     except PexError as exc:
         return _fail(args, str(exc), code=exc.code, exc=exc)
     except OutputLockError as exc:

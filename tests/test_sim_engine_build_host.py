@@ -274,14 +274,21 @@ def test_a_local_report_is_byte_identical_to_before():
     }
 
 
-def test_a_report_without_engine_build_gains_neither_key():
-    """Deck-list (`units[]`) reports carry no `engine_build` at all."""
+def test_a_report_without_a_submitter_probe_gains_the_workers_build_alone():
+    """A deck-list report probes no submitter binary, so there is nothing to
+    relocate (issue #11629): `apply_engine_host` adds the worker's build and
+    invents no `client_engine_build`."""
     environment = {
         "ngspice_binary": "/home/me/ngspice",
         "remote": _banner_block("ok", _WORKER_BANNER, "ok"),
     }
     sim.apply_engine_host(environment, backend="batch")
-    assert "engine_build" not in environment
+    assert environment["engine_build"] == {
+        "version_banner": _WORKER_BANNER,
+        "binary_sha256": None,
+        "probe": "ok",
+        "reason": None,
+    }
     assert "client_engine_build" not in environment
     assert environment["ngspice_binary"] is None  # #3110 behaviour unchanged
 
@@ -333,8 +340,10 @@ def test_sharded_worker_binary_digest_requires_agreement(digests, expected, prob
     assert build["version_banner"] == _WORKER_BANNER
 
 
-@pytest.mark.parametrize("request_payload", [{"engine": "xyce"}, {"decks": []}])
-def test_other_batch_modes_preserve_the_simulator_capture(tmp_path, request_payload):
+@pytest.mark.parametrize("request_payload", [{"engine": "xyce"}])
+def test_xyce_batch_preserves_the_simulator_capture_without_a_digest(
+    tmp_path, request_payload
+):
     executable = tmp_path / "ngspice"
     executable.write_text("#!/bin/sh\necho ngspice-46\n")
     executable.chmod(0o755)
