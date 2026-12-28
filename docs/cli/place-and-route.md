@@ -5006,7 +5006,36 @@ resolved `pdk.corner`. A `"route"`-stage run reports both axes independently
 separate OpenROAD invocations that share neither script nor `-metrics` file.
 OCV derating (survey §4.4) remains a separate follow-on this field's own SPEF
 artifact is meant to feed; SDF write-back (survey §4.3) has since shipped as
-`post_route_sdf`, immediately below.
+`post_route_sdf`, below.
+
+### Comparing the SPEF across klt pins (`*VERSION`, issue #11544)
+
+The SPEF at `spef_sta.spef_path` is written by `klt extract --spef`'s writer,
+so the header guidance in
+[`extract.md` "Comparing SPEFs across klt pins"](extract.md#comparing-spefs-across-klt-pins-version-issue-11544)
+applies to it unchanged. In short: the fixed `*DATE` and the `*SPEF` format
+declaration never differ between two runs on one routed design, but
+`*VERSION` is producer metadata — the klt version that wrote the file — and
+changes on every klt pin bump even when the extracted R/C did not. For
+identical parasitics, a bump moves that one line and nothing else.
+
+A regeneration gate that byte-compares this SPEF across a pin bump, or
+compares whole-file SHA-256 digests of it, therefore reports drift on every
+bump. To compare **parasitics**, normalize just that one header line in
+comparison copies and compare those:
+
+```sh
+sed '/^\*VERSION /d' old_route.spef | sha256sum
+sed '/^\*VERSION /d' new_route.spef | sha256sum
+```
+
+A header-only version difference then compares equal; a changed `*CAP` or
+`*RES` value still compares different. Keep the written file as it is. This
+pass reports `spef_sta.spef_path` only — no SPEF digest — while `klt
+extract`'s own `spef_content_hash`/`spef_sha256`, and the
+`spef_content_hash` a [`klt sta`](sta.md) run on this SPEF reports, are all
+digests of the original emitted bytes and so move with the header, not with
+the parasitics.
 
 ### SDF export (`post_route_sdf`, issue #1002)
 
