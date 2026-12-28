@@ -1803,7 +1803,21 @@ count, the bound and this key. No pad is trimmed or shrunk, no M1 repair runs
 `via_pad_trim.tip_check` still runs, so the residual tip violations are
 counted; it took 7 s at 200,000 placements.
 
-**Expected cost of raising the bound.** `PASS_TIMINGS`
+**Expected cost of raising the bound.** These are wall times of the whole
+pass on a synthetic layout where every repair fires (one tile of 12 via
+placements in it shrinks, drops, extends and retracts metal and leaves tip
+violations behind), so it is likely denser in work than a routed block:
+
+| Top-level via placements | `via_pad_trim` | Peak RSS of the process |
+| --- | --- | --- |
+| 16,000 | 22 s | not measured |
+| 64,000 | 108 s | 0.4 GB |
+| 200,000 | 9 min | 1.0 GB |
+| 782,000 | 53 min | 3.7 GB |
+
+The host was a shared 16-vCPU worker at load 10 to 28, and the largest run got
+about half a core, so plan for tens of minutes at that size and set any flow
+timeout to match. The pass runs on one thread.
 
 The M1 repairs read each conductor whole, because the spacing rules depend on
 edge length. A landing on a long merged M1 polygon, such as a follow-pin rail
