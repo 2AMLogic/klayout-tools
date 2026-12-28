@@ -400,3 +400,37 @@ def test_metal_resistor_parameters_do_not_displace_the_nets(
     assert report["status"] == "match"
     assert census["reference_source"] == census["reference"] == {"RES_METAL1": 3}
     assert unrecognised_device_gaps(report) == []
+
+
+@pytest.mark.parametrize("pinned", ["pdk_lvs", "cmos5l_lvs"])
+@pytest.mark.parametrize(
+    "unresolved", [False, True], ids=["control", "unresolved_call"]
+)
+def test_metal_resistor_expression_keeps_source_evidence(
+    tmp_path, request, pinned, unresolved
+):
+    deck = request.getfixturevalue(pinned)
+    layout = deck.parent / "testing/testcases/unit/res_devices/layout/res_metal1.gds"
+    if not layout.is_file():
+        pytest.skip(f"{deck.name} install lacks the res_devices/res_metal1 control")
+
+    cdl = [
+        ".SUBCKT res_metal1",
+        ".param rv=22m",
+        "Rm1 net1 net2 22m res_metal1 l=1u w=5u",
+        "Rm2 net3 net4 20m res_metal1 l=1.5u w=5u",
+        "Rm3 net5 net6 res_metal1 {rv} l=1u w=6u",
+    ]
+    if unresolved:
+        cdl.append("XQ9 net1 net2 net3 net4 npn13G2v Nx=1")
+
+    report = _lvs(
+        deck, tmp_path, str(layout), "\n".join([*cdl, ".ENDS", ""]), top="res_metal1"
+    )
+
+    assert report["status"] == ("mismatch" if unresolved else "match")
+    found = [m for m in report["mismatches"] if m["category"] == _UNRESOLVED]
+    assert [m["instance"]["reference"] for m in found] == (["Q9"] if unresolved else [])
+    census = report["device_census"]
+    assert census["reference_source"] == census["reference"] == {"RES_METAL1": 3}
+    assert unrecognised_device_gaps(report) == []

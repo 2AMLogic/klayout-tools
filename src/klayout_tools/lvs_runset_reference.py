@@ -21,7 +21,7 @@ from .lvs_runset_net_ties import refuse_unsupported_fields, request_net_ties
 from .lvs_runset_passthrough import Passthrough
 from .lvs_runset_rf_mos import with_rf_mos_classes
 from .lvs_runset_sg13g2_cards import PASSIVE_CARD_SHAPES, sg13g2_model_name
-from .lvs_runset_sg13g2_resistors import restore_poly_card, sg13g2_card_fields
+from .lvs_runset_sg13g2_resistors import restore_resistor_card, sg13g2_card_fields
 from .lvs_runset_top import (
     prepare_reference_top,
     rename_top_subckt,
@@ -394,7 +394,7 @@ def tolerant_spice_reader(
                 card = super().parse_element(*stand_in_card(s, element))
 
             if element == "R":
-                restore_poly_card(self, s, card)
+                restore_resistor_card(self, s, card)
             return card
 
         def element(

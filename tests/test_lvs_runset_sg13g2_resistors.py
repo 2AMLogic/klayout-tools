@@ -157,6 +157,29 @@ def test_model_last_and_r_parameter_cards_keep_their_nets(
     assert lvs_runset_census._reference_source_census(path, deck) == {"RES_METAL1": 3}
 
 
+@pytest.mark.parametrize("deck_name", _DECKS)
+def test_a_positional_expression_does_not_displace_the_metal_model(tmp_path, deck_name):
+    netlist, path, deck = _read(
+        tmp_path,
+        [
+            ".param rv=22m",
+            "Rm1 net1 net2 22m res_metal1 l=1u w=5u",
+            "Rm2 net3 net4 res_metal1 R={rv * 2} l=1.5u w=5u",
+            "Rm3 net5 net6 res_metal1 {rv} l=1u w=6u",
+        ],
+        deck_name,
+    )
+    assert _devices(netlist) == {
+        "RM1": ("RES_METAL1", ["NET1", "NET2"]),
+        "RM2": ("RES_METAL1", ["NET3", "NET4"]),
+        "RM3": ("RES_METAL1", ["NET5", "NET6"]),
+    }
+    circuit = netlist.circuit_by_name("TOP")
+    assert circuit.device_by_name("RM2").parameter("R") == pytest.approx(0.044)
+    assert circuit.device_by_name("RM3").parameter("R") == 0.0
+    assert lvs_runset_census._reference_source_census(path, deck) == {"RES_METAL1": 3}
+
+
 def test_a_metal_resistor_beside_valued_poly_resistors_keeps_both_readings(tmp_path):
     """The shipped ``rhigh`` form and a metal card in one file: the poly
     card keeps its substrate and resistance, the metal card its two nets."""
@@ -198,30 +221,36 @@ def test_another_decks_reader_still_refuses_the_separator(tmp_path, model):
 @pytest.mark.parametrize(
     ("card", "rewritten"),
     [
-        # The model is located by name; the nets are the two fields before it.
-        ("net1 net2 $[res_metal1] 22m l=1u w=5u", "net1 net2 22m res_metal1 l=1u w=5u"),
-        ("net3 net4 res_metal1 \\ l=1.5u w =5u", "net3 net4 0 res_metal1 l=1.5u w=5u"),
-        ("net5 net6 res_metal1 / length =1u", "net5 net6 0 res_metal1 length=1u"),
-        ("a b res_metal1 22 l=1u", "a b 22 res_metal1 l=1u"),
-        ("a b 20k res_metal1 w=1u", "a b 20k res_metal1 w=1u"),
-        ("a b $res_topmetal1 3.6m l=1u", "a b 3.6m res_topmetal1 l=1u"),
-        ("a b RES_METAL2 m=2", "a b 0 res_metal2 m=2"),
-        ("1 2 res_metal1 l=1u", "1 2 0 res_metal1 l=1u"),
+        (
+            "net1 net2 $[res_metal1] 22m l=1u w=5u",
+            "net1 net2 22m MODEL=res_metal1 l=1u w=5u",
+        ),
+        (
+            "net3 net4 res_metal1 \\ l=1.5u w =5u",
+            "net3 net4 0 MODEL=res_metal1 l=1.5u w=5u",
+        ),
+        ("net5 net6 res_metal1 / length =1u", "net5 net6 0 MODEL=res_metal1 length=1u"),
+        ("a b res_metal1 22 l=1u", "a b 22 MODEL=res_metal1 l=1u"),
+        ("a b 20k res_metal1 w=1u", "a b 20k MODEL=res_metal1 w=1u"),
+        ("a b $res_topmetal1 3.6m l=1u", "a b 3.6m MODEL=res_topmetal1 l=1u"),
+        ("a b RES_METAL2 m=2", "a b 0 MODEL=res_metal2 m=2"),
+        ("1 2 res_metal1 l=1u", "1 2 0 MODEL=res_metal1 l=1u"),
         # Every field before the model is carried on: parameters standing
         # there must not push the nets out of the card.
-        ("a b l=1u w=5u res_metal1", "a b l=1u w=5u 0 res_metal1"),
-        ("a b l = 1u 22m res_metal1", "a b l=1u 22m res_metal1"),
+        ("a b l=1u w=5u res_metal1", "a b l=1u w=5u 0 MODEL=res_metal1"),
+        ("a b l = 1u 22m res_metal1", "a b l=1u 22m MODEL=res_metal1"),
         # The value before the model wins over a numeric field after it, as
         # in the runset.
-        ("a b 22m res_metal1 7 l=1u", "a b 22m res_metal1 l=1u"),
+        ("a b 22m res_metal1 7 l=1u", "a b 22m MODEL=res_metal1 l=1u"),
         # ``R=`` is the resistance: no positional value beside it, which
         # KLayout would read as a third net.
-        ("a b res_metal1 l=1u R=20k", "a b res_metal1 l=1u R=20k"),
-        ("a b 22m res_metal1 l=1u r = 5 m=2", "a b res_metal1 l=1u r=5 m=2"),
-        ("a b R=5 $[res_metal1] 22m", "a b R=5 res_metal1"),
+        ("a b res_metal1 l=1u R=20k", "a b MODEL=res_metal1 l=1u R=20k"),
+        ("a b 22m res_metal1 l=1u r = 5 m=2", "a b MODEL=res_metal1 l=1u r=5 m=2"),
+        ("a b R=5 $[res_metal1] 22m", "a b R=5 MODEL=res_metal1"),
+        ("a b res_metal1 {rv} l=1u", "a b 0 MODEL=res_metal1 {rv} l=1u"),
     ],
 )
-def test_metal_resistor_card_writes_the_model_last(card, rewritten):
+def test_metal_resistor_card_writes_an_explicit_model(card, rewritten):
     assert metal_resistor_card(card) == rewritten
 
 

@@ -933,10 +933,9 @@ so it does not prove the pinned reader accepts every name that contains a
 token: it only decides what the census can read. A reference that cannot be
 read even so is still `null` / unscanned, and every other deck reads as before.
 
-**Metal resistor cards (issue #11513).** The same reader reads an `R` card of
-a metal resistor model (`res_metal*`, `res_topmetal*`) as the runset's reader
-does: a two-terminal resistor between its first two nets, however the model,
-the separators around it and the value are spelled. The PDK's own
+**Metal resistor cards (issue #11513).** The same reader reads the supported
+IHP `R` card forms for `res_metal*` and `res_topmetal*` as a two-terminal
+resistor between the original nets. The PDK's own
 `res_devices/res_metal1` and `res_topmetal1` controls spell one model three
 ways, and all three count under the model:
 
@@ -946,16 +945,16 @@ Rm2 net3 net4 res_metal1 \ l=1.5u w=5u
 Rm3 net5 net6 res_metal1 / length=1u width=6u
 ```
 
-A `$[model]` wrapper or a bare `$` prefix comes off, a standalone backslash or
-slash is a separator, and a value counts as the resistance whether it stands
-before the model or right after it (a card without one reads `0`; an `R=`
-parameter is the resistance when the card has one). Every other field is
-carried on, so parameters written before the model
-(`Rm1 net1 net2 l=1u w=5u res_metal1`) leave the nets in place, as in
-`rewrite_res_from_model_position` of `rule_decks/custom_reader.lvs`. Before
-this, the first card read as a three-terminal `RES3` (the wrapped model as a
-third net) and the second as a class named `\`, so `reference_source` sat
-above `reference` and `klt signoff` refused the controls' own `match` as
+A `$[model]` wrapper or a bare `$` prefix comes off, and a standalone
+backslash or slash is a separator. A numeric value may stand before or
+after the model, and `R=` supplies the resistance when present. The reader
+carries the model through parsing in an explicit `MODEL=` field, as in
+`rewrite_res_from_model_position` of `rule_decks/custom_reader.lvs`. This
+keeps the same model and nets when parameters precede the model or the
+runset accepts a trailing expression such as `{rv}` with a stand-in value
+of `0`. Previously, the first card read as a three-terminal `RES3` (the
+wrapped model as a third net) and the second as a class named `\`.
+`reference_source` exceeded `reference`, so `klt signoff` refused the `match` as
 `runset_unrecognised_device`. The first field that names a resistor model
 decides: a poly model (`rsil`, `rppd`, `rhigh`) still takes the three-terminal
 reading above. Regression tests:

@@ -9,7 +9,7 @@ come off, a standalone backslash before the parameters is a separator and
 not a field, and the model is found by name. A poly resistor (``RES_DEV``:
 ``rsil``, ``rppd``, ``rhigh``) is then a three-terminal device whose
 substrate is the node before the model or the ``$SUB=`` parameter
-(:func:`sg13g2_card_fields`, :func:`restore_poly_card`), as the readers here
+(:func:`sg13g2_card_fields`, :func:`restore_resistor_card`), as the readers here
 already read it. A metal resistor (``res_metal*``, ``res_topmetal*``) is
 two-terminal in every spelling the PDK's own ``res_devices`` controls use:
 
@@ -21,15 +21,14 @@ two-terminal in every spelling the PDK's own ``res_devices`` controls use:
 
 The runset finds the model by name, takes the value from beside it and keeps
 every other field, the nets among them
-(``rewrite_res_from_model_position``). :func:`metal_resistor_card` writes
-that reading for KLayout's stock grammar.
+(``rewrite_res_from_model_position``). :func:`metal_resistor_card` uses the
+runset's explicit ``MODEL=`` field to carry the model through KLayout's stock
+grammar, including when a trailing expression is parsed as a model token.
 Without it, the source census read the first card as a three-terminal
 ``RES3`` -- the wrapped model as a third net -- and the second as a class
 named ``\\``, so ``klt signoff`` refused the matching report as
 ``runset_unrecognised_device`` (issue #11513).
-
-The poly helpers moved verbatim out of
-:mod:`klayout_tools.lvs_runset_reference` (file-size ratchet)."""
+"""
 
 from __future__ import annotations
 
@@ -74,17 +73,25 @@ def sg13g2_card_fields(
     return s, parts
 
 
-def restore_poly_card(
+def restore_resistor_card(
     reader: kdb.NetlistSpiceReaderDelegate, s: str, card: kdb.ParseElementData
 ) -> None:
-    """Keep KLayout's parsed resistance and recover the IHP model and substrate."""
+    """Recover the explicit metal model or the poly model and substrate."""
+    params = card.parameters
+    explicit_model = sg13g2_model_name(params.get("MODEL"), "R")
+    if is_metal_resistor_model(explicit_model.lower()):
+        card.model_name = explicit_model
+        del params["MODEL"]
+        card.parameters = params
+        return
+
     model = sg13g2_model_name(card.model_name, "R")
     if PASSIVE_CARD_SHAPES.get(model) != ("R", 3):
         return
     card.model_name = model
     if (
         len(card.net_names) == 2
-        and {"$SUB", "SUB"}.intersection(card.parameters)
+        and {"$SUB", "SUB"}.intersection(params)
         and (substrate := _CDL_SUBSTRATE.search(s))
     ):
         # Read the RHS as a net token so e.g. 007 keeps its spelling.
@@ -107,10 +114,7 @@ def is_metal_resistor_model(model: str) -> bool:
 
 
 def metal_resistor_card(s: str) -> str:
-    """``s`` -- an ``R`` card's text after its element name -- rewritten into
-    the model-last form KLayout's stock grammar reads as the runset reads the
-    card, ``<prefix> <value> <model> <rest>``; ``s`` itself when the card
-    names no metal resistor model.
+    """Rewrite a metal ``R`` card body using the runset's explicit model field.
 
     The first field naming a resistor model decides
     (``resistor_model_field?``): a poly model leaves the card to the poly
@@ -118,12 +122,11 @@ def metal_resistor_card(s: str) -> str:
     there is one, else the first field after it when numeric, else ``0``, and
     every other field -- all of those before the model included, the nets
     among them wherever parameters stand -- is carried on in order
-    (``rewrite_res_from_model_position``). The value is not written on a card
-    with an ``R=`` parameter: that is the resistance the runset maps, and
-    beside it KLayout would read a positional value as a third net. A card
-    with fewer than two fields before the model is left alone: the runset
-    reads the element's own name as a net there, which is not a device to
-    count."""
+    (``rewrite_res_from_model_position``). ``MODEL=`` captures the actual
+    model when the stock parser consumes a trailing token such as ``{rv}``
+    as its optional positional model. An explicit ``R=`` supplies the value
+    by itself, since KLayout would read a second value as a third net. Cards
+    with fewer than two fields before the model are left alone."""
     fields = _SPACED_EQUALS.sub("=", _CDL_SEPARATOR.sub(" ", s)).split()
     for index, field in enumerate(fields):
         if PASSIVE_CARD_SHAPES.get(sg13g2_model_name(field, "R")) == ("R", 3):
@@ -131,15 +134,13 @@ def metal_resistor_card(s: str) -> str:
         model = canonical_res_model(field)
         if not is_metal_resistor_model(model):
             continue
+        if index < 2:
+            return s
         prefix, rest = fields[:index], fields[index + 1 :]
-        value = "0"
-        if rest and _VALUE_FIELD.fullmatch(rest[0]):
-            value = rest.pop(0)
+        value = rest.pop(0) if rest and _VALUE_FIELD.fullmatch(rest[0]) else "0"
         if index >= 3 and _VALUE_FIELD.fullmatch(prefix[-1]):
             value = prefix.pop()
-        elif index < 2:
-            return s
-        if any(f.upper().startswith("R=") for f in (*prefix, *rest)):
-            return " ".join([*prefix, model, *rest])
-        return " ".join([*prefix, value, model, *rest])
+        if not any(f.upper().startswith("R=") for f in (*prefix, *rest)):
+            prefix.append(value)
+        return " ".join([*prefix, f"MODEL={model}", *rest])
     return s
