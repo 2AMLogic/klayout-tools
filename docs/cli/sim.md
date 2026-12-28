@@ -3306,11 +3306,16 @@ their libraries. For staged libraries it also checks the worker's file
 digests. A library named relative to a PDK must have been resolved under the
 same `models.pdk` (or `models.pdk_root` when no variant is declared). The same
 `inputs/request.json` must give the requested `monte_carlo.injected_scale`,
-because a row's injected draws do not fix the scale. A request for zero units
-accepts only zero rows. Monte Carlo statistics count a row collected under a
-worker-specific ID for the unit its coordinates name; `corners[]` keeps the
-worker's ID. Runner echo checks for features such as `corners.params` and
-`corners.options` still require the dispatched IDs and order.
+because a row's injected draws do not fix the scale. For
+`monte_carlo.mismatch_scale`, the client also compares the effective parameter
+names and values from the worker's `environment.monte_carlo` when present. A
+worker sent explicit points may omit that block. Without a matching local
+record, the client then checks the resolved assignments in those submitted
+points. A request for zero units accepts only zero rows. Monte Carlo
+statistics count a row collected under a worker-specific ID for the unit its
+coordinates name; `corners[]` keeps the worker's ID. Runner echo checks for
+features such as `corners.params` and `corners.options` still require the
+dispatched IDs and order.
 
 Missing units, duplicate IDs and surplus rows raise
 `error.code: "batch_report_invalid"` before the rows are graded. For example,

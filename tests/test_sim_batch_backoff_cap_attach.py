@@ -68,16 +68,17 @@ def test_attach_after_upgrade_with_unchanged_request(tmp_path, monkeypatch, host
     """A client before #11352 accepted the cap as an unknown key and hashed it.
     Every reader of a recorded digest compares against what this client
     computes, so the two must be the same value (issue #11352)."""
+    request = _batch_request(
+        tmp_path, remote={"hosts": hosts}, corners={"temperature_c": [25, 27]}
+    )
     if hosts == 1:
         runner = _FakeRunner()
         _install_fake_batch_transport(monkeypatch, runner=runner)
         runner.default = fake_completed(_status("done"))
-        runner.outputs = {"report.json": _sim_report(["tt_1.800_25", "tt_1.800_27"])}
+        points = sim.expand_corners(request["corners"], [])
+        runner.outputs = {"report.json": _sim_report(points=points)}
     else:
         runner, _ = _split_runner(monkeypatch)
-    request = _batch_request(
-        tmp_path, remote={"hosts": hosts}, corners={"temperature_c": [25, 27]}
-    )
     request["batch"].update(capacity_wait_s=1800, capacity_backoff_cap_s=60)
     _write_body(tmp_path)
     path = _write_request(tmp_path, request)

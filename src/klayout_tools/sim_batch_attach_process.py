@@ -1,5 +1,4 @@
-"""Verify, on direct attach, what a worker's report rows do not say: the model
-sections behind a process label and the deck's injected mismatch scale."""
+"""Verify direct-attach settings absent from individual report rows."""
 
 from __future__ import annotations
 
@@ -9,7 +8,8 @@ from collections.abc import Callable
 from operator import attrgetter
 from typing import TYPE_CHECKING, Any
 
-from . import sim_injected
+from . import sim_injected, sim_mismatch_scale
+from ._jsonnum import is_finite_number
 from .sim_batch_contract import (
     BATCH_NETLIST_FILENAME,
     BATCH_REQUEST_FILENAME,
@@ -121,6 +121,42 @@ def _require_requested_scales(
         raise ValueError("the submitted decks set another injection scale")
 
 
+def _require_mismatch_cards(
+    job_id: str,
+    points: list[CornerPoint],
+    worker_monte_carlo: Any,
+    submitted: dict[str, Any] | None,
+) -> None:
+    """Compare the parameter names and values the deck writer uses."""
+    if not points or (worker_monte_carlo is None and submitted is None):
+        return
+    invalid = BatchError(
+        f"job {job_id!r} does not confirm the requested mismatch parameter assignments",
+        code=BATCH_REPORT_INVALID_CODE,
+    )
+    try:
+        if worker_monte_carlo is None:
+            # Workers given explicit points do not emit an environment.monte_carlo
+            # block. The submitted points carry the resolved cards themselves.
+            assert submitted is not None
+            ran = _corner_points_from_wire(submitted["_explicit_points"])
+            seeds = {point.corner_id: point.mc_seed for point in ran}
+            if len(seeds) != len(ran):
+                raise ValueError("duplicate submitted corner IDs")
+        else:
+            seeds = dict.fromkeys(
+                (point.corner_id for point in points), worker_monte_carlo
+            )
+        for point in points:
+            actual = sim_mismatch_scale.seed_cards(seeds[point.corner_id])
+            if actual != sim_mismatch_scale.seed_cards(point.mc_seed) or not all(
+                is_finite_number(value) for _, value in actual
+            ):
+                raise ValueError("the worker set different mismatch parameters")
+    except (AttributeError, KeyError, TypeError, ValueError, SimError) as exc:
+        raise invalid from exc
+
+
 def _read_document(config: BatchConfig, job_id: str, key: str) -> dict[str, Any]:
     from .sim_batch_read import read_job_object
 
@@ -153,7 +189,7 @@ def _staged_inputs_match(
     return comparison["status"] == "match"
 
 
-def verify_process_selections(
+def verify_unit_evidence(
     config: BatchConfig,
     job_id: str,
     request: dict[str, Any],
@@ -161,24 +197,61 @@ def verify_process_selections(
     request_dir: str | None,
     batch_netlist: BatchNetlist,
     points: list[CornerPoint],
+    environment: Any,
+    *,
+    tied: bool = False,
 ) -> None:
-    """A named process in a report can denote either a single model section or
-    a whole bundle, and injected draws do not fix the scale the deck was given.
-    Read what the submitted job says of both before grading it."""
+    """Check the worker's mismatch assignments and any settings that need the
+    submitted request as evidence before grading."""
+    scaled = [
+        point for point in points if point.mc_seed and "mismatch_scale" in point.mc_seed
+    ]
+    worker_monte_carlo = (
+        environment.get("monte_carlo") if isinstance(environment, dict) else None
+    )
+    needs_submitted = not tied and (
+        (bool(scaled) and worker_monte_carlo is None)
+        or any(p.process is not None or p.mc_injected for p in points)
+    )
+    submitted = (
+        _read_document(config, job_id, f"inputs/{BATCH_REQUEST_FILENAME}")
+        if needs_submitted
+        else None
+    )
+    _require_mismatch_cards(job_id, scaled, worker_monte_carlo, submitted)
+    if submitted is not None:
+        _verify_submitted_selections(
+            config,
+            job_id,
+            request,
+            netlist_path,
+            request_dir,
+            batch_netlist,
+            points,
+            submitted,
+        )
+
+
+def _verify_submitted_selections(
+    config: BatchConfig,
+    job_id: str,
+    request: dict[str, Any],
+    netlist_path: str,
+    request_dir: str | None,
+    batch_netlist: BatchNetlist,
+    points: list[CornerPoint],
+    submitted: dict[str, Any],
+) -> None:
     from . import sim_staging
 
-    named = any(p.process is not None for p in points)
-    if not named and not any(p.mc_injected for p in points):
-        return
     invalid = BatchError(
         f"job {job_id!r}'s submitted request does not identify the requested "
         "process sections and injection scale",
         code=BATCH_REPORT_INVALID_CODE,
     )
-    submitted = _read_document(config, job_id, f"inputs/{BATCH_REQUEST_FILENAME}")
     try:
         _require_requested_scales(submitted, points)
-        if not named:
+        if not any(p.process is not None for p in points):
             return
         actual = _selections(submitted, points)
     except (

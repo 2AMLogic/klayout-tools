@@ -17,8 +17,11 @@
   shard's. Named processes are
   checked against the submitted model sections (and the PDK a relative
   library resolves under), and the injected mismatch scale against the
-  submitted request, when no local record proves them. A request for zero
-  units accepts only zero rows, and a row collected under a worker's own ID
-  still counts for its unit in Monte Carlo statistics. Missing, duplicate or surplus rows raise
-  `error.code: "batch_report_invalid"`. When the shard map narrows the request, `environment.remote.shard` gives `unit_start`, `unit_count`
-  and `request_unit_count`, and stderr names the map.
+  submitted request, when no local record proves them. Mismatch scaling also
+  verifies the parameter names and values from the worker's report or the
+  submitted explicit points. A request for zero units accepts only zero rows,
+  and a row collected under a worker's own ID still counts for its unit in
+  Monte Carlo statistics. Missing, duplicate or surplus rows raise
+  `error.code: "batch_report_invalid"`. When the shard map narrows the request,
+  `environment.remote.shard` gives `unit_start`, `unit_count` and
+  `request_unit_count`, and stderr names the map.

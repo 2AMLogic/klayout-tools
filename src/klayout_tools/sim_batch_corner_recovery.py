@@ -396,7 +396,9 @@ def collected_failure(
         )
     problem = "has an unrecognized shape"
     if kind == "report":
-        scope_problem = report_scope_problem(job_id, report["corners"], points)
+        scope_problem = report_scope_problem(
+            job_id, report["corners"], points, environment=report.get("environment")
+        )
         if scope_problem is None:
             return None
         # Deferred: sim_batch_shards imports sim_batch, which imports this one.

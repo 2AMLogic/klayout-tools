@@ -41,7 +41,7 @@ def _point(**fields):
 
 
 def _collects(row, point):
-    with scope.direct_attach_scope(False, lambda points: None):
+    with scope.direct_attach_scope(lambda points, environment: None):
         return scope.report_scope_problem("job-1", [row], [point]) is None
 
 

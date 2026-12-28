@@ -161,7 +161,7 @@ def test_failed_download_identifies_completed_job(
             {"mode": "decks", "units": [{"id": "d0", "status": "pass"}]}
         )
     else:
-        report = _sim_report()
+        report = _sim_report(["default/novdd/27C"])
     runner.outputs = {"report.json": report}
     _fail_retrieval(runner, "/outputs/")
     collected = sim.run_sim(path, attach_job_id="job-1", artifacts_dir=outdir)

@@ -4,8 +4,8 @@ A direct attach needs exactly one distinct row per requested unit, and each
 row must agree with its unit's coordinates, under the requested ID or a
 worker's own. A matching receipt or shard map says which units the job was
 sent, not what its report measured, so it lifts only the check of the job's
-submitted request (process sections, injected mismatch scale). The report
-records any narrowing by the shard map.
+submitted request (process sections and mismatch settings absent from the
+report). The report records any narrowing by the shard map.
 
 Covering by unit says which units the rows are, not what order they came in:
 rows are passed on in the worker's report order. A row matched under a
@@ -39,11 +39,11 @@ from .sim_corner_report import (
     unit_report_fields,
 )
 
-#: Whether a direct attach is tied to the requested units. ``None`` selects
+#: The direct attach's verifier for settings the row does not report. ``None`` selects
 #: the fresh-submit/resume rules. Any thread-pool handoff must propagate this
 #: context, or it would skip direct attach validation.
 _ATTACH_SCOPE: contextvars.ContextVar[
-    tuple[bool, Callable[[list[CornerPoint]], None]] | None
+    Callable[[list[CornerPoint], Any], None] | None
 ] = contextvars.ContextVar("klt_batch_attach_scope", default=None)
 
 #: ``(job id, environment.remote.shard block)`` of the attach being collected.
@@ -54,10 +54,10 @@ _SHARD_SCOPE: contextvars.ContextVar[tuple[str, dict[str, Any]] | None] = (
 
 @contextlib.contextmanager
 def direct_attach_scope(
-    tied: bool, verify_processes: Callable[[list[CornerPoint]], None]
+    verify_evidence: Callable[[list[CornerPoint], Any], None],
 ) -> Iterator[None]:
     """Validate a direct attach, with or without proof of its submitted units."""
-    token = _ATTACH_SCOPE.set((tied, verify_processes))
+    token = _ATTACH_SCOPE.set(verify_evidence)
     try:
         yield
     finally:
@@ -181,16 +181,18 @@ def _match_units(
 
 
 def report_scope_problem(
-    job_id: str, corners: list[dict[str, Any]], points: list[CornerPoint]
+    job_id: str,
+    corners: list[dict[str, Any]],
+    points: list[CornerPoint],
+    *,
+    environment: Any = None,
 ) -> str | None:
     """Describe unusable unit coverage before the report is graded."""
-    scope = _ATTACH_SCOPE.get()
-    if scope is not None:
-        tied, verify_processes = scope
+    verify_evidence = _ATTACH_SCOPE.get()
+    if verify_evidence is not None:
         problem, pairs = _match_units(corners, points)
         if problem is None:
-            if not tied:
-                verify_processes(points)
+            verify_evidence(points, environment)
             note_row_units(pairs)
         return problem
 

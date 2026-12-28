@@ -1624,9 +1624,13 @@ ID, must agree with the requested coordinates, including any applied Monte
 Carlo injections. A shard map's request fingerprint must match before its unit
 IDs can narrow the request. Without a matching receipt or map, the job's
 submitted request must also confirm any named processes (with the PDK a
-relative library resolves under) and the injected mismatch scale. A request for zero units accepts only zero
-rows. Statistics that join rows to requested units use the matched unit, while
-`corners[]` keeps the worker's `corner_id`.
+relative library resolves under) and the injected mismatch scale. For
+`monte_carlo.mismatch_scale`, the worker's reported parameter names and values
+must agree with the request. When the worker omits the run-wide Monte Carlo
+block, a direct attach without a matching local record checks the resolved
+assignments in the job's submitted explicit points. A request for zero units
+accepts only zero rows. Statistics that join rows to requested units use the
+matched unit, while `corners[]` keeps the worker's `corner_id`.
 Violations raise `error.code: "batch_report_invalid"`. Additive field; no
 `schema_version` bump. Field-level record: [`docs/cli/sim.md`](cli/sim.md)
 "Waiting, job id, and re-attaching".

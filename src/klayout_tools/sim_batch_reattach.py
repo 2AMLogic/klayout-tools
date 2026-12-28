@@ -1,6 +1,5 @@
 """Interrupted-job and re-attach policy for ``klt sim`` (issues #2992, #3300,
-#5371, #5459, #8518); split out of :mod:`sim_batch` to keep it under its
-file-size ceiling."""
+#5371, #5459, #8518)."""
 
 from __future__ import annotations
 
@@ -447,10 +446,10 @@ def attach_recorded_job(
     measurements_spec: list[dict[str, Any]],
     request_dir: str | None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
-    """Collect the job after checking its receipt, unit scope and process selections."""
+    """Collect the job after checking its receipt and evidence for its units."""
     from . import sim_batch_attach_scope
     from .sim_batch import _run_batch_job
-    from .sim_batch_attach_process import verify_process_selections
+    from .sim_batch_attach_process import verify_unit_evidence
     from .sim_batch_submit_contract import mapped_submission
 
     checked = sim_batch_receipt.check_attach_receipt(
@@ -463,17 +462,18 @@ def attach_recorded_job(
     tied = checked.receipt_matched or sim_batch_attach_scope.map_ties_units(
         artifacts_dir, job_id, corner_points, request
     )
-    verify_processes = partial(
-        verify_process_selections,
+    verify_evidence = partial(
+        verify_unit_evidence,
         config,
         job_id,
         request,
         netlist_path,
         request_dir,
         batch_netlist,
+        tied=tied,
     )
     try:
-        with sim_batch_attach_scope.direct_attach_scope(tied, verify_processes):
+        with sim_batch_attach_scope.direct_attach_scope(verify_evidence):
             corners, engine_version, environment = _run_batch_job(
                 config=config,
                 job_id=job_id,

@@ -1,6 +1,4 @@
-"""What a direct attach needs beyond matching a row's coordinates (#11633): an
-empty request, the PDK behind a section, the deck's injection scale, and which
-unit a worker's own ID names."""
+"""What a direct attach needs beyond a row's coordinates and ID (#11633)."""
 
 import json
 import shutil
@@ -70,10 +68,10 @@ def test_an_empty_request_refuses_a_job_that_ran_a_corner(tmp_path, monkeypatch)
     assert (empty["status"], empty["corners"]) == ("not_checked", [])
 
 
-def _verify(monkeypatch, submitted, request, points):
+def _verify(monkeypatch, submitted, request, points, *, environment=None, tied=False):
     monkeypatch.setattr(process, "_read_document", lambda *args: submitted)
-    process.verify_process_selections(
-        None, "job-1", request, "body.spice", None, None, points
+    process.verify_unit_evidence(
+        None, "job-1", request, "body.spice", None, None, points, environment, tied=tied
     )
 
 
@@ -139,6 +137,57 @@ def test_the_injection_scale_is_read_from_the_submitted_job(monkeypatch, wire):
         _verify(monkeypatch, submitted, {}, [requested])
 
 
+@pytest.mark.parametrize("source", ["report-with-receipt", "explicit-points"])
+def test_attach_compares_scanned_parameter_values(monkeypatch, source):
+    def point(value):
+        return CornerPoint(
+            None,
+            {},
+            27,
+            sample_index=0,
+            mc_seed={
+                "rndseed": 1,
+                "process_seed": 2,
+                "mismatch_seed": 3,
+                "mismatch_scale": 2,
+                "mismatch_params": {"sg13g2_lv_nmos_delvto_mm": value},
+            },
+        )
+
+    requested = point(0.0078)
+
+    def verify(ran):
+        if source == "report-with-receipt":
+            return _verify(
+                monkeypatch,
+                None,
+                {},
+                [requested],
+                environment={"monte_carlo": ran.mc_seed},
+                tied=True,
+            )
+        submitted = {"_explicit_points": _corner_points_to_wire([ran])}
+        return _verify(monkeypatch, submitted, {}, [requested])
+
+    with pytest.raises(BatchError, match="mismatch parameter assignments") as error:
+        verify(point(0.008))
+    assert error.value.code == "batch_report_invalid"
+    verify(requested)
+
+
+def test_attach_requires_mismatch_evidence_without_a_receipt_or_map(monkeypatch):
+    point = CornerPoint(
+        None,
+        {},
+        27,
+        sample_index=0,
+        mc_seed={"mismatch_scale": 0, "mismatch_param": "mc_mm_switch"},
+    )
+    with pytest.raises(BatchError, match="mismatch parameter assignments") as error:
+        _verify(monkeypatch, {}, {}, [point])
+    assert error.value.code == "batch_report_invalid"
+
+
 @_needs_ngspice
 def test_attach_refuses_equal_draws_from_another_injection_scale(tmp_path, monkeypatch):
     (tmp_path / "body.spice").write_text(
@@ -179,6 +228,41 @@ def test_attach_refuses_equal_draws_from_another_injection_scale(tmp_path, monke
         tmp_path, monkeypatch, requested, reports[1], submitted=requested
     )
     assert matching["status"] == "fail"
+
+
+@_needs_ngspice
+def test_attach_refuses_other_pdk_mismatch_cards_with_the_same_scale(
+    tmp_path, monkeypatch
+):
+    (tmp_path / "body.spice").write_text(
+        ".param mc_mm_switch=0\nVbias out 0 {mc_mm_switch}\nRload out 0 1k\n"
+    )
+    request = _batch_request(
+        tmp_path,
+        models={"pdk": "sky130A"},
+        analysis={"kind": "op", "args": ""},
+        measurements=[{"name": "out", "expr": "v(out)", "limits": {"max": 1}}],
+        monte_carlo={"n": 1, "seed": 11, "vary": "mismatch", "mismatch_scale": 2},
+    )
+    other_pdk = {**request, "models": {"pdk": "gf180mcuD"}}
+    other, expected = [
+        sim.run_sim(
+            str(_write_request(tmp_path, doc)),
+            backend="local",
+            artifacts_dir=str(tmp_path / doc["models"]["pdk"]),
+        )
+        for doc in (other_pdk, request)
+    ]
+    assert (other["status"], expected["status"]) == ("pass", "fail")
+    assert other["corners"][0]["monte_carlo"] == expected["corners"][0]["monte_carlo"]
+
+    with pytest.raises(sim.SimError, match="mismatch parameter assignments") as error:
+        _attach(tmp_path, monkeypatch, request, other)
+
+    assert error.value.code == "batch_report_invalid"
+    collected = _attach(tmp_path, monkeypatch, request, expected)
+    assert collected["status"] == "fail"
+    assert collected["corners"][0]["measurements"][0]["value"] == 2
 
 
 @_needs_ngspice

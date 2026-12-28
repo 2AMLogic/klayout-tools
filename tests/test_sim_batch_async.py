@@ -230,7 +230,7 @@ def test_submit_status_attach_round_trip(tmp_path, monkeypatch):
     # Once the fleet finishes, status says done and --attach collects.
     runner.default = fake_completed(_status("done", job_id=job_id))
     assert sba.read_job_status(_batch_request(tmp_path), job_id)["state"] == "done"
-    runner.outputs = {"report.json": _sim_report()}
+    runner.outputs = {"report.json": _sim_report(["default/novdd/27C"])}
     report = sim.run_sim(str(path), attach_job_id=job_id)
 
     assert report["environment"]["remote"]["job_id"] == job_id
@@ -514,7 +514,7 @@ def test_attach_pending_job_emits_the_note_end_to_end(tmp_path, monkeypatch, cap
     monkeypatch.setattr(sb, "_ATTACH_UNSTARTED_GRACE_S", 0.0)
     runner.queue("status.json", fake_completed("", returncode=1))
     runner.default = fake_completed(_status("done", job_id=job_id))
-    runner.outputs = {"report.json": _sim_report()}
+    runner.outputs = {"report.json": _sim_report(["default/novdd/27C"])}
 
     sim.run_sim(str(path), attach_job_id=job_id)
 

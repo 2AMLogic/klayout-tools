@@ -76,7 +76,7 @@ def _done(runner: _FakeRunner, refusals: int = 0) -> _FakeRunner:
     """``runner`` answers a successful job, its first ``refusals`` launches
     refused for capacity."""
     runner.default = fake_completed(_status("done"))
-    runner.outputs = {"report.json": _sim_report()}
+    runner.outputs = {"report.json": _sim_report(["default/novdd/27C"])}
     _queue_refusals(runner, refusals)
     return runner
 
