@@ -10,6 +10,9 @@ since an equal row count never establishes that. A shard map that narrows the
 request to the job's own units is reported, so the change of scope is never
 silent.
 
+Covering by unit says which units the rows are, not what order they came in:
+rows are passed on in the worker's report order.
+
 Both facts travel by context, like a followed receipt
 (:mod:`sim_batch_reattach`): collection runs synchronously in the thread
 that decided them.
@@ -31,7 +34,9 @@ from ._broken_pipe import print_diagnostic
 from .sim_batch_reattach import followed_job
 from .sim_corner_point import CornerPoint
 
-#: Whether the job being collected is tied to the units it is held to.
+#: Whether the job being collected is tied to the units it is held to. The
+#: default is "tied", so it fails open: a future thread-pool handoff of
+#: collection must propagate its context.
 _UNITS_TIED: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "klt_batch_units_tied", default=True
 )
@@ -109,23 +114,26 @@ def missing_corner_ids(
 ) -> list[str]:
     """The requested corner ids a collected report does not cover.
 
-    A job joined to its shard siblings or to checkpointed rows needs each id
-    itself. Otherwise a tied job returns its worker's own spelling of every
-    id. An attached job no receipt or shard map ties to the request must
-    cover it by unit, so a report for other corners is refused rather than
-    graded as the request's own (issue #11633)."""
+    An attached job no receipt or shard map ties to the request must cover it
+    by unit, so a report for other corners is refused rather than graded as
+    the request's own (issue #11633). Any other job may return its worker's
+    own spelling of the ids only when it spells *every* one its own way: a
+    report naming some requested ids and not others is refused. A followed
+    job must also return one distinct id per unit, and one joined to its
+    shard siblings or to checkpointed rows needs each requested id itself."""
     reported = _reported_ids(corners)
     missing = _unreported(points, reported)
     if not missing:
         return []
     followed = followed_job(job_id)
-    if followed is None:
-        if not _UNITS_TIED.get():
-            return [] if covers_by_unit(corners, points) else missing
-        return [] if len(missing) == len(points) else missing
-    if followed.require_corner_ids:
+    if followed is None and not _UNITS_TIED.get():
+        return [] if covers_by_unit(corners, points) else missing
+    if len(missing) != len(points):
         return missing
-    return [] if len(reported) == len(corners) == len(points) else missing
+    if followed is None:
+        return []
+    complete = len(reported) == len(corners) == len(points)
+    return [] if complete and not followed.require_corner_ids else missing
 
 
 def map_entry_for(

@@ -3114,15 +3114,17 @@ measurement limits; it is not re-uploaded.
 
 The collected report is then held to those units
 ([#11633](https://github.com/2AMLogic/klayout-tools/issues/11633)). A report
-naming only some of the requested `corner_id`s is refused with `error.code:
-"batch_report_invalid"` naming the first missing corner. One naming none of
-them is refused the same way unless something on record ties the job to
-exactly these units: the submit receipt in `-o`, when it is this job's and
-its `request_sha256` matches the request, or a `batch-shards.json` there
-listing the job with them. A standalone job may spell a unit's id its own
-way, so its rows also collect when each names a requested unit by process,
-supplies and temperature (and Monte Carlo sample); an equal row count alone
-never establishes that. From a directory holding neither record,
+naming every requested `corner_id` collects. Something on record may tie the
+job to exactly these units: the submit receipt in `-o`, when it is this job's
+and its `request_sha256` matches the request, or a `batch-shards.json` there
+listing the job with them. A tied job may spell the ids its own way, so a
+report naming none of the requested `corner_id`s collects, while one naming
+only some of them is refused with `error.code: "batch_report_invalid"` naming
+the first missing corner. With neither record, a report that lacks any
+requested `corner_id` collects only when its rows are the requested units one
+for one, each by process, supplies and temperature (and Monte Carlo sample);
+an equal row count alone never establishes that, and anything else is refused
+the same way. So from a directory holding neither record,
 `--attach <shard job id>` with the whole request therefore fails with `no
 result for 2 of 4 requested corner(s)` rather than returning two rows as a
 four-unit report, and a request for other corners is refused outright.

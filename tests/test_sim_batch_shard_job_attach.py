@@ -16,6 +16,7 @@ from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_attach_scope as scope
 from klayout_tools import sim_batch_complete as sbc
+from klayout_tools.sim_batch_reattach import following
 from test_sim_batch import (
     _batch_request,
     _capture,
@@ -392,6 +393,30 @@ def test_points_sharing_the_axes_need_their_ids():
     assert scope.covers_by_unit([_row(point) for point in twins], twins) is False
     distinct = [_unit(0), _unit(1)]
     assert scope.covers_by_unit([_row(point) for point in distinct], distinct) is True
+
+
+@pytest.mark.parametrize("require_ids", [False, True], ids=["standalone", "joined"])
+def test_a_followed_job_naming_only_some_requested_ids_is_refused(require_ids):
+    """A ``--resume`` may read a standalone job's own spelling of every id,
+    but a report naming one requested id and not another is no such report:
+    an equal row count must not pass another corner's row for the missing
+    unit."""
+    points = [_unit(0), _unit(1)]
+    named = dict(_row(points[0]), corner_id=points[0].corner_id)
+
+    with following("job", {}, require_corner_ids=require_ids):
+        missing = scope.missing_corner_ids("job", [named, _row(_unit(9))], points)
+
+    assert missing == [points[1].corner_id]
+
+
+def test_a_followed_standalone_job_may_respell_every_id():
+    points = [_unit(0), _unit(1)]
+
+    with following("job", {}, require_corner_ids=False):
+        missing = scope.missing_corner_ids("job", [_row(p) for p in points], points)
+
+    assert missing == []
 
 
 def test_units_out_of_request_order_are_no_shards_scope(tmp_path, capsys):
