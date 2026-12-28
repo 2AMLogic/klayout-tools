@@ -34,6 +34,10 @@ from .lvs_device_class_pairs import parse_device_class_pairs
 from .lvs_extraction_deck import parse_extract_report
 from .lvs_finfet import prepare_finfet_request
 from .lvs_ignore_devices import parse_ignore_devices_in_cells
+from .lvs_layout_connectivity import (
+    parse_join_same_named_nets,
+    parse_layout_hierarchical,
+)
 from .lvs_layout_short_nets import parse_layout_short_nets
 from .lvs_mismatch import _parse_parameter_tolerance
 from .lvs_mos_options import parse_ignore_mos_bulk
@@ -76,6 +80,7 @@ _REQUEST_SECTION_FIELDS = {
         "extract_report",
         "file",
         "form",
+        "hierarchical",
         "ignore_devices_in_cells",
         "join_same_named_nets",
         "label_layers",
@@ -167,6 +172,7 @@ class _LvsRunOptions:
     def_net_names: Any
     def_pins: Any
     def_pins_echo: Any
+    hierarchical: bool
     options: Any
     finfet_layout: Any
     finfet_bulk: Any
@@ -219,18 +225,6 @@ def _parse_flatten_reference(
             )
         return list(value) if value else False
     return bool(value)
-
-
-def _parse_join_same_named_nets(layout_spec: dict[str, Any]) -> bool:
-    value = layout_spec.get("join_same_named_nets", False)
-    if not isinstance(value, bool):
-        raise LvsError("request.layout.join_same_named_nets must be a boolean")
-    if value and not (layout_spec.get("file") and layout_spec.get("deck")):
-        raise LvsError(
-            "request.layout.join_same_named_nets requires inline extraction "
-            "with request.layout.file and request.layout.deck"
-        )
-    return value
 
 
 def _refuse_runset_only_options(options: Any, engine: str) -> None:
@@ -304,6 +298,9 @@ def _parse_lvs_run_options(
     # --def-net-names`/`--def-pins` for inline extraction only.
     def_net_names = _parse_layout_def_net_names(layout_spec)
     def_pins, def_pins_echo = _parse_layout_def_pins(layout_spec, request_dir)
+    # Issue #11418: `layout.hierarchical` keeps the hierarchy through inline
+    # extraction; inline-extraction only, like `def_net_names` above.
+    hierarchical = parse_layout_hierarchical(layout_spec)
 
     options = request.get("options") or {}
     # Issue #2813: a FinFET extraction deck's devices are only correct with
@@ -441,12 +438,13 @@ def _parse_lvs_run_options(
     return _LvsRunOptions(
         deck_options=deck_options,
         label_layers=label_layers,
-        join_same_named_nets=_parse_join_same_named_nets(layout_spec),
+        join_same_named_nets=parse_join_same_named_nets(layout_spec),
         layout_abstraction=layout_abstraction,
         ignore_devices_in_cells=ignore_devices_in_cells,
         def_net_names=def_net_names,
         def_pins=def_pins,
         def_pins_echo=def_pins_echo,
+        hierarchical=hierarchical,
         options=options,
         finfet_layout=finfet_layout,
         finfet_bulk=finfet_bulk,

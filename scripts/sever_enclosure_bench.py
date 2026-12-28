@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Time ``_sever_terminal_enclosure_bands`` on synthetic SB.10 arrays (issue #6493).
+"""Time ``sever_terminal_enclosure_bands`` on synthetic SB.10 arrays (issue #6493).
 
 Builds N separated halo-plus-lead resistor structures (the gf180mcu SB.10
 convention from ``tests/test_extract_gf180mcu_sab_resistor.py``: a
@@ -31,7 +31,7 @@ from dataclasses import dataclass
 
 import klayout.db as kdb
 
-from klayout_tools.extract_passive_regions import _sever_terminal_enclosure_bands
+from klayout_tools.extract_passive_regions import sever_terminal_enclosure_bands
 
 _DBU_UM = 0.001
 _HALO_UM = 0.22  # SB.10 / poly2.enclosing.sab.1, 220 nm
@@ -138,9 +138,7 @@ def main() -> int:
     for n in a.counts:
         conductor, body = build_fixture(n)
         ref_s = time_variant(reference_sever, conductor, body, a.repeats)
-        new_s = time_variant(
-            _sever_terminal_enclosure_bands, conductor, body, a.repeats
-        )
+        new_s = time_variant(sever_terminal_enclosure_bands, conductor, body, a.repeats)
         rows.append(
             {
                 "n_bodies": n,

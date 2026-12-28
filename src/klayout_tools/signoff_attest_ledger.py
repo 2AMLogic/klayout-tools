@@ -30,9 +30,10 @@ The trust model (trusted-storage contract, issue #8481):
   means ``None``: the caller re-runs the command. Reuse is never reachable
   through an error path.
 - **A recorded failure stays a failure.** The outcome is served exactly as
-  the launch reported it -- ``exit_status``, ``error``, and a failing
-  command's bounded ``output_tail`` -- so a recorded non-zero, timed-out or
-  unlaunchable result fails every check that reuses it. The one opt-out is
+  the launch reported it -- ``exit_status``, ``error``, a failing
+  command's bounded ``output_tail`` and the ``warnings`` it printed (issue
+  #10799) -- so a recorded non-zero, timed-out or unlaunchable result fails
+  every check that reuses it. The one opt-out is
   ``--attest --retry-failed`` (:mod:`.signoff_attest_retry`, issue #11132),
   which launches such a command again, and additionally carries a pass only
   when the entry's recorded klt build is the running one.
@@ -67,13 +68,14 @@ import os
 import re
 import subprocess
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
 from ._jsonnum import is_finite_number, is_int
 from .build_identity import build_version
+from .signoff_attest_warnings import recorded as recorded_warnings
 from .signoff_base import _COMMAND_EVIDENCE_TIMEOUT_S
 
 #: Names the job-scoped ledger directory. Unset or blank: the ledger is inert.
@@ -143,6 +145,8 @@ class Recorded:
     evidence: dict[str, Any]
     #: The klt build that recorded it; ``None`` when the entry names none.
     klt_version: str | None = None
+    #: The ``{"code", "file"}`` warnings its launch printed (issue #10799).
+    warnings: tuple[dict[str, str], ...] = ()
 
 
 def ledger_directory() -> str | None:
@@ -299,6 +303,7 @@ def _consult(root: str, spec: Mapping[str, Any]) -> Recorded | None:
         entry["output_tail"],
         _evidence(identity, entry),
         build if isinstance(build, str) and build else None,
+        recorded_warnings(entry.get("warnings")) or (),
     )
 
 
@@ -338,17 +343,18 @@ def record(
     spec: Mapping[str, Any],
     outcome: CommandOutcome,
     output_tail: str,
+    warnings: Sequence[Mapping[str, str]] = (),
 ) -> dict[str, Any]:
     """Write the entry for a launch of ``spec`` in ``root`` that just
-    finished with ``outcome`` and a failing command's bounded
-    ``output_tail``; return the evidence :func:`_evidence` describes, or
-    ``{RECORD_ERROR: <reason>}`` when nothing could be written. Never
-    raises: a ledger that cannot be written only costs a re-run later. The
-    fingerprint is taken now, after the launch, so the entry describes the
-    tree the command left behind and a later use on an unchanged tree
-    matches it."""
+    finished with ``outcome``, a failing command's bounded ``output_tail``
+    and the ``warnings`` it printed; return the evidence
+    :func:`_evidence` describes, or ``{RECORD_ERROR: <reason>}`` when
+    nothing could be written. Never raises: a ledger that cannot be written
+    only costs a re-run later. The fingerprint is taken now, after the
+    launch, so the entry describes the tree the command left behind and a
+    later use on an unchanged tree matches it."""
     try:
-        return _record(root, spec, outcome, output_tail)
+        return _record(root, spec, outcome, output_tail, warnings)
     except (LedgerUnavailable, OSError, ValueError) as exc:
         return {RECORD_ERROR: str(exc)}
 
@@ -358,6 +364,7 @@ def _record(
     spec: Mapping[str, Any],
     outcome: CommandOutcome,
     output_tail: str,
+    warnings: Sequence[Mapping[str, str]],
 ) -> dict[str, Any]:
     root = os.path.realpath(root)
     directory = _directory_for(root)
@@ -373,6 +380,7 @@ def _record(
         "exit_status": outcome[0],
         "error": outcome[1],
         "output_tail": output_tail,
+        "warnings": [dict(warning) for warning in warnings],
         "recorded_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "klt_version": build_version(),
     }
@@ -463,12 +471,14 @@ def _same_identity(entry: Mapping[str, Any], identity: Identity) -> bool:
 
 def _well_formed(entry: Mapping[str, Any]) -> bool:
     """``True`` when the entry's non-identity fields have the types a record
-    written by :func:`record` has (the outcome is checked separately)."""
+    written by :func:`record` has (the outcome is checked separately); an
+    entry from before issue #10799 names no ``warnings`` and reports none."""
     return (
         isinstance(entry["tree"], str)
         and bool(entry["tree"])
         and isinstance(entry["recorded_at"], str)
         and isinstance(entry["output_tail"], str)
+        and recorded_warnings(entry.get("warnings")) is not None
     )
 
 

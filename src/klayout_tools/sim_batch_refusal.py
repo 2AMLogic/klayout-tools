@@ -1,9 +1,13 @@
-"""Capacity limits and per-pool evidence from a refused provisioner launch."""
+"""Fleet launch errors and their evidence for simulation callers."""
 
 from __future__ import annotations
 
+import contextlib
+import os
 import re
+import shlex
 from collections import Counter
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
 from .sim_batch_contract import (
@@ -14,6 +18,7 @@ from .sim_batch_contract import (
 from .sim_errors import SimError
 
 RETRYABLE_LAUNCH_CODES = frozenset({BATCH_NO_CAPACITY_CODE, BATCH_CONCURRENCY_CAP_CODE})
+LAUNCH_UNKNOWN = "batch_launch_unknown"
 _DESCRIPTIONS = {
     "spot_pools": "no instance from the Spot pools",
     "instance_cap": "fleet instance cap reached",
@@ -90,6 +95,109 @@ def capacity_error(message: str, profile: str, limit: str, stdout: str) -> Batch
     )
 
 
+class BatchLaunchUnknown(BatchError):
+    """The paid launch may still allocate an instance for this job."""
+
+    def __init__(self, job_id: str, detail: str) -> None:
+        super().__init__(
+            f"{detail}. Job {job_id} may still start.", code=LAUNCH_UNKNOWN
+        )
+        self.job_id = job_id
+        self.attach_target = job_id
+        self.deck_ids: tuple[str, ...] = ()
+
+    def sim_recovery(self, request: str, options: Mapping[str, Any]) -> str:
+        command = shell_join(["klt", "sim", request])
+        job = shell_arg(self.job_id)
+        attach = batch_attach_command(
+            request,
+            self.attach_target,
+            {**options, "backend": "batch"},
+            deck_ids=self.deck_ids,
+        )
+        return (
+            f"Check `{command} --job-status {job}`, collect with `{attach}`, "
+            f"or cancel with `{command} --cancel {job}`. "
+            "Without a matching receipt or shard map, `--resume` can submit a new job."
+        )
+
+
+# Request overrides that an attach may need to match the submitted job.
+_ATTACH_FLAGS = (
+    ("backend", "--backend"),
+    ("hosts", "--hosts"),
+    ("max_units_per_job", "--max-units-per-job"),
+    ("capacity_retries", "--capacity-retries"),
+    ("max_workers", "--max-workers"),
+    ("budget_s", "--budget-s"),
+    ("pdk_root", "--pdk-root"),
+    ("timeout_s", "--timeout-s"),
+    ("require_pdk_match", "--require-pdk-match"),
+    ("artifacts_dir", "-o"),
+)
+
+
+def batch_attach_command(
+    request: str,
+    target: str,
+    options: Mapping[str, Any],
+    *,
+    deck_ids: Sequence[str] = (),
+) -> str:
+    """Repeat submit-time overrides that attach needs to find the same work."""
+    argv = ["klt", "sim", request, "--attach", target]
+    if not target.endswith(".json"):
+        # The request can declare more hosts even if the run followed one job.
+        options = {**options, "hosts": 1}
+    for field, flag in _ATTACH_FLAGS:
+        value = options.get(field)
+        if value is True:
+            argv.append(flag)
+        elif value is not None and value is not False:
+            argv.extend((flag, str(value)))
+    argv.extend(f"--attach-deck={deck_id}" for deck_id in deck_ids)
+    return shell_join(argv)
+
+
+def shell_arg(value: str) -> str:
+    """Quote a recovery command's argument on one physical terminal line."""
+    from .cli._stdout_encoding import escaped  # ``cli`` imports this module
+
+    if escaped(value) == value:
+        return shlex.quote(value)
+    # $'...' restores control bytes in the shell without printing them literally.
+    text = os.fsencode(value).decode("latin-1").encode("unicode_escape").decode()
+    return "$'" + text.replace("'", "\\'") + "'"
+
+
+def shell_join(argv: Sequence[str]) -> str:
+    """``shlex.join`` whose arguments survive the text line's escaping."""
+    return " ".join(map(shell_arg, argv))
+
+
+def unfinished_shard_cause(
+    error: BatchError | SimError | None, state: str, job_id: str, manifest_path: str
+) -> BatchError | SimError | None:
+    """Why a shard is unfinished. A launch an earlier run left unconfirmed is
+    unknown too, and every unknown launch attaches through the shard map."""
+    if state == "launching" and error is None:
+        error = BatchLaunchUnknown(job_id, "An earlier launch is unconfirmed")
+    if isinstance(error, BatchLaunchUnknown):
+        error.attach_target = manifest_path
+    return error
+
+
+@contextlib.contextmanager
+def attach_through(manifest_path: str) -> Iterator[None]:
+    """Have an unknown shard launch attach through the shard map: ``--attach``
+    refuses a bare job ID with ``--hosts`` above 1."""
+    try:
+        yield
+    except BatchLaunchUnknown as exc:
+        exc.attach_target = manifest_path
+        raise
+
+
 def refusal_fields(exc: BaseException) -> dict[str, Any]:
     """The structured ``error`` fields of a sim refusal: whatever the refusal
     itself carries (``SimError.details``, issue #10833), with the launch
@@ -104,6 +212,19 @@ def refusal_fields(exc: BaseException) -> dict[str, Any]:
                 return {**fields, **cause.refusal}
             cause = cause.__cause__
     return fields
+
+
+def sim_launch_error(
+    exc: BaseException, request: str, options: Mapping[str, Any]
+) -> tuple[str, dict[str, Any]]:
+    """Return the recovery suffix and additional ``error`` fields for sim."""
+    cause: BaseException | None = exc
+    while isinstance(cause, (SimError, BatchError)) and cause.code == LAUNCH_UNKNOWN:
+        if isinstance(cause, BatchLaunchUnknown):
+            recovery = cause.sim_recovery(request, options)
+            return f" {recovery}", {**refusal_fields(exc), "job_id": cause.job_id}
+        cause = cause.__cause__
+    return "", refusal_fields(exc)
 
 
 #: Longest provisioner reason one refusal line carries, in characters: room for

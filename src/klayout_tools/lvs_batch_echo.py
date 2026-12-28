@@ -126,6 +126,7 @@ def expected_echo(runner_request: dict[str, Any], root: str) -> dict[str, Any]:
         "label_layers": _label_layers_echo(opts.label_layers).get("label_layers"),
         "join_same_named_nets": True if opts.join_same_named_nets else None,
         "def_net_names": True if opts.def_net_names else None,
+        "hierarchical": True if opts.hierarchical else None,
         "ignore_devices_in_cells": ignore_devices_echo(
             opts.ignore_devices_in_cells, []
         ).get("ignore_devices_in_cells"),
