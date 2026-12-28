@@ -1,13 +1,9 @@
-"""``--resume``'s harvest of a retained batch shard map (issue #5775), plus
-the batch-checkpoint recording helpers it shares with the dispatch path.
+"""Harvest retained batch shards before computing the ``--resume`` dispatch.
 
-A sharded batch run keeps ``<artifacts_dir>/batch-shards.json`` even without
-``--resume`` (issue #3896). On ``--resume`` this module harvests that map
-*before* the dispatch set is computed: every shard whose remote job is
-already terminal is collected through the plain attach machinery, the
-harvested corners are recorded into the live checkpoint, and the dispatch
-that follows covers only the genuinely outstanding units -- never a re-bill
-of work the map already accounted for.
+Even a run without ``--resume`` keeps ``<artifacts_dir>/batch-shards.json``
+(#3896). The harvest collects terminal jobs through the attach path and
+records their corners in the checkpoint (#5775). Dispatch then covers only
+the outstanding units.
 """
 
 from __future__ import annotations
@@ -20,6 +16,7 @@ from typing import Any
 
 from . import sim_batch, sim_batch_resume_status, sim_batch_reuse, sim_batch_shard_map
 from ._broken_pipe import print_diagnostic
+from .sim_batch_corner_recovery import SUBMISSION_FIELD
 from .sim_batch_job_lookup import JOB_UNKNOWN_CODES
 from .sim_batch_launch_fields import set_shared_selection
 from .sim_batch_launch_seen import (
@@ -43,6 +40,7 @@ from .sim_batch_resume_status import (
     terminal_resume_status,
 )
 from .sim_batch_shards import load_resume_shard_map, map_records_request
+from .sim_batch_submit_plan import verify_corner_location
 
 #: Diagnostic codes of a ``batch`` corner that never ran: a lost Spot shard,
 #: a job that failed or was stopped by the harness, or a poll that gave up
@@ -226,6 +224,7 @@ def _collect_resume_entry(
             request_dir=request_dir,
             attach=True,
             runner=sim_batch_resume_status.reusing_status(status, job_id),
+            recorded_submission=entry.get(SUBMISSION_FIELD),
         )
         corners, engine_version, environment = sim_batch._require_shard_environment(
             result
@@ -312,6 +311,7 @@ def harvest_resume_shards(
         timeout_s=timeout_s,
         check_budget_ceiling=False,
     )
+    verify_corner_location(path, document, request, config, "--resume")
     by_id = {point.corner_id: point for point in corner_points}
     probed: dict[str, str | None] = {}
     replacement_jobs: set[str] = set()

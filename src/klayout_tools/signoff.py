@@ -67,7 +67,6 @@ from .design_evidence_tiers import (
 )
 from .env_provenance import find_repo_root
 from .metrics import get_metric, is_registered
-from .pex_report_check import pex_schematic_inputs as _pex_schematic_inputs
 from .signoff_artifact import _INPUT_ARTIFACT_FIELDS as _INPUT_ARTIFACT_FIELDS
 from .signoff_artifact import artifact_resolution as artifact_resolution
 from .signoff_artifact import (
@@ -295,6 +294,7 @@ from .signoff_pex_disclosure import (
     digital_in_place_refusal,
     pex_leg_refusal,
 )
+from .signoff_pex_inputs import PEX_LAYOUT_VERIFIED, fold_pex_schematic_inputs
 
 # Item 7's declared row set -- a gap beside its `pex` citations (issue
 # #9559) -- and the report-list route it leaves.
@@ -3922,51 +3922,6 @@ def _verify_input_artifact(
     return False if read_any else None
 
 
-def _verify_pex_schematic_inputs(
-    envelope: Mapping[str, Any],
-    spec: Mapping[str, Any],
-    evidence_file: str | None,
-    repo_root: str | Path | None = None,
-) -> list[dict[str, Any]]:
-    """Re-hash each schematic-side input of a ``klt pex`` envelope (issue
-    #2875). One ``{role, path, sha256, status}`` per recorded digest, where
-    ``status`` is ``"verified"`` (a resolvable candidate re-hashed to the
-    recorded digest), ``"stale"`` (candidates were read and none matched) or
-    ``"unverifiable"`` (external/redacted path, or nothing readable from the
-    grading context). These roles are distinct from the layout's
-    ``content_hash`` and never feed layout-consistency comparisons."""
-    evidence_dir = (
-        os.path.dirname(os.path.abspath(evidence_file)) if evidence_file else None
-    )
-    results: list[dict[str, Any]] = []
-    for role, path_value, recorded in _pex_schematic_inputs(envelope):
-        read_any = False
-        matched = False
-        for candidate in _resolve_input_artifact_value(
-            path_value, spec, evidence_dir, repo_root
-        ):
-            digest = sha256_file(candidate)
-            if digest is None:
-                continue
-            read_any = True
-            if f"sha256:{digest}" == recorded:
-                matched = True
-                break
-        results.append(
-            {
-                "role": role,
-                "path": path_value.get("path")
-                if isinstance(path_value, Mapping)
-                else path_value,
-                "sha256": recorded,
-                "status": "verified"
-                if matched
-                else ("stale" if read_any else "unverifiable"),
-            }
-        )
-    return results
-
-
 def _unresolved_evidence_detail(
     spec: dict[str, Any], reason: str | None
 ) -> dict[str, Any]:
@@ -4736,42 +4691,10 @@ def _binding_check(
     return generic_binding_check(item_id, envelope, spec, anchored, present)
 
 
-def _fold_pex_schematic_inputs(
-    envelope: dict[str, Any],
-    spec: dict[str, Any],
-    evidence_file: str | None,
-    input_verified: bool | None,
-    repo_root: str | Path | None = None,
-) -> tuple[list[dict[str, Any]] | None, bool | None]:
-    """Verify a ``pex`` envelope's schematic-side inputs (issue #2875) and
-    fold the per-role statuses into ``input_verified``.
-
-    Returns ``(pex_inputs, input_verified)``; ``pex_inputs`` is ``None`` when
-    there is nothing to report and ``input_verified`` is then unchanged.
-    """
-    checked = _verify_pex_schematic_inputs(envelope, spec, evidence_file, repo_root)
-    if not checked:
-        return None, input_verified
-    statuses = {item["status"] for item in checked}
-    if input_verified is False or "stale" in statuses:
-        return checked, False
-    if input_verified is True and statuses == {"verified"}:
-        return checked, True
-    return checked, None
-
-
 def _fold_kind_inputs(resolution: dict[str, Any], repo_root: str | Path | None) -> None:
     """Fold a PEX schematic or generic member binding into the input verdict."""
     if resolution["kind"] == "pex":
-        resolution["pex_inputs"], resolution["input_verified"] = (
-            _fold_pex_schematic_inputs(
-                resolution["envelope"],
-                resolution["spec"],
-                evidence_file_of(resolution),
-                resolution["input_verified"],
-                repo_root,
-            )
-        )
+        fold_pex_schematic_inputs(resolution, repo_root)
     elif resolution["kind"] == "generic":
         resolution["input_members"], resolution["input_verified"] = fold_input_set(
             resolution, repo_root
@@ -4950,6 +4873,7 @@ def _resolve_evidence(
         "content_hash_basis": samples_basis or file_hash_basis,
         "input_verified": input_verified,
         "pex_inputs": None,
+        PEX_LAYOUT_VERIFIED: None,
         "input_members": None,
     }
     _fold_kind_inputs(resolution, repo_root)
@@ -4992,8 +4916,11 @@ def _citation(
         citation["executed_by_klt"] = False
     # Issue #2875: per-role verification of a `pex` envelope's schematic-side
     # inputs (request, body, DUT, reference netlist); legacy envelopes omit it.
+    # Issue #11577: beside them, the layout's own verdict before the fold --
+    # `input_verified` alone cannot say whether the layout re-hashed.
     if resolution.get("pex_inputs"):
         citation["pex_inputs"] = resolution["pex_inputs"]
+        citation[PEX_LAYOUT_VERIFIED] = resolution[PEX_LAYOUT_VERIFIED]
     # Issue #2870: a PDK-runset LVS citation says which engine produced it.
     if resolution["kind"] == "lvs":
         citation.update(
@@ -5447,7 +5374,10 @@ def _grade_multi_citation(
     if members is None:
         return invalid(problem or "malformed evidence entry")
 
-    graded = [(spec, rows, grade_spec(spec)) for spec, rows in members]
+    graded = [
+        (spec, rows, grade_spec(spec))
+        for spec, rows in check_members.each_member(members)
+    ]
     failed = failed_members(graded)
     # Rows each member is credited with, whether that was machine-derived,
     # and the issue-#5490 `reported` case (needs kind + the unratified set).

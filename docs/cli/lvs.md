@@ -2116,6 +2116,25 @@ not the tooling's. So a routed ASAP7 block that mismatches should be bisected
 the same way (cells only, then +M1/V0, then +V1/M2, then labels) before
 suspecting extraction.
 
+- **Known native-crash report at scale (#5630, unresolved).** At v0.9.1 /
+  KLayout 0.30.12 the full three-option recipe was reported to SIGSEGV
+  (exit 139, empty stdout and stderr, no report file) on a routed
+  ~1070-instance, 44-cell-type DEF-merged block, while each half of the
+  recipe completed to a verdict on the same input (`finfet_bulk` only:
+  mismatch; flatten only: mismatch). It has not been reproduced on any
+  shape available to this repo: routed 44-type synthetic chains up to 1056
+  instances reach `match` (`tests/test_lvs_crash_diagnostics.py`), and the
+  in-repo routed canary `blocks/asap7-ucie-phy` slice (2427 logic
+  instances, 43 types, tapcells, fillers, router vias, reference CDL
+  derived from its own extracted netlist) reaches `mismatch`. The
+  v0.9.0 -> v0.9.1 delta on this path is the post-flatten
+  `combine_devices()` (#4954), which stays the prime suspect together with
+  the per-circuit bulk join (#4514). If the supervised KLayout worker exits
+  unexpectedly, `klt lvs` reports the stage it was in (layout resolution,
+  FinFET bulk join, layout flatten and FinFET combine, or reference read)
+  and says no LVS verdict was reached. The CLI exits 1 with empty stdout.
+  With `--format json`, the diagnostic is in `error.message` on stderr.
+
 - **Cell rails must abut.** The fixture's cells share the 648-dbu (0.162 um)
   pitch of the cell's `100/0` boundary so the M1 rails touch; with a gap the
   supplies are separate nets.

@@ -33,6 +33,20 @@ The `characterize` verb turns one standard cell's SPICE netlist — or a batch o
 - **liberty_writer** (`liberty_writer.py`) renders Liberty text and re-exports the NLDM data model from `liberty_writer_model.py`, including `Library`, `Cell`, `Pin`, `TimingArc`, `ConstraintArc`, `InternalPower`, `LeakagePower`, and `Table2D`. The writer's docstring explains how it complements the reader in `native/statime/src/liberty.rs`.
 - **liberty_compare** (`liberty_compare.py`): arc-by-arc comparison of two Liberty files (delay, transition, internal power, leakage) under per-field `max(rel * |ref|, abs)` tolerances — the `--compare-to` accuracy harness. Pure: two paths in, a JSON-serialisable report out
 
+### chip
+
+The `chip` verb assembles a chip in stages from three JSON documents (a die file, an I/O library description and a request); `check` is the first stage shipped, and today it validates a [`klt.io_library/1`](schemas/io-library.schema.json) I/O library description against the LEF, Liberty and GDS of its source (issue #11567; contract: [design/chip-assembly.md](design/chip-assembly.md) sections 3.2, 5 and 6.1).
+
+- **chip_cmd** (`cli/chip_cmd.py`): CLI adapter — exit codes, the shared envelope, `-o`, the shipped-name shortcut
+- **chip_check** (`chip_check.py`): the stage — resolves the document (a path or a shipped library name), runs the loader, wraps the result in the design note's stage envelope with the shared `provenance` block
+- **io_library** (`io_library.py`): the loader's orchestration — resolve the source, read every LEF, the Liberty corner and the GDS, run the per-cell checks, the library policy, assemble the `io_library` report block
+- **io_library_description** (`io_library_description.py`): the `klt.io_library/1` vocabulary — format id, roles, io_types, limit kinds, `IoLibraryError`, the `chip.*` finding shape and their `checks[]` rows
+- **io_library_description_rules** (`io_library_description_rules.py`): the hand validation of a description against `docs/schemas/io-library.schema.json`, including the cross-references the schema cannot express
+- **io_library_views** (`io_library_views.py`): where the views come from (`libs.ref/<library>` of the resolved PDK, or a project's stream files) and the Liberty corner — `current_unit`, `drive_current`
+- **io_library_stream** (`io_library_stream.py`): the metal-and-vias-only `LayoutToNetlist` extraction behind `feeds`/`joins`, on the PDK's curated stackup and layer map
+- **io_library_cells** (`io_library_cells.py`): the LEF-side checks per cell — macro, rail pin `USE`, bond landing, core terminals and their core-edge access, modes, feed rail, breaker rails
+- **io_library_cell_facts** (`io_library_cell_facts.py`): the stream-, Liberty- and GDS-side checks per cell (`feeds`/`joins`, `pad_current`, ESD sub-cells), `load_cell`, and the library-level policy
+
 ### deck
 
 The `deck` verb identifies a built-in DRC/LVS rule deck and resolves it back to the release that shipped it.
@@ -135,6 +149,7 @@ The `place_and_route` verb runs placement, global/detail routing, and post-PnR o
 The `signoff` verb grades digital RTL-flow blocks and coordinates multi-stage verification.
 
 - **signoff_cmd** (`cli/signoff_cmd.py`): CLI interface, job orchestration, JSON output
+- **signoff_routed_def_text** (`cli/signoff_routed_def_text.py`): `--format text` rendering of what a routed-DEF refusal of T1 item 11 is about (the DEF, the GDS, the missing tie) (issue #11569)
 - **signoff** (`signoff.py`): Core digital RTL-flow grading, multi-stage verification coordination (STA/functional verification per kind)
 - **signoff_envelopes** (`signoff_envelopes.py`): Typed evidence-envelope shapes the ingestion boundary validates against — one `TypedDict` per `_classify` kind, the `_EvidenceEnvelope` union they narrow to, and the `_ENVELOPE_SHAPES`/`_SCALAR_CHECKS`/`_UNION_ORIGINS` lookup tables `signoff_classify`'s validator walks them with (issue #2313). Pure declarations, no runtime logic
 - **signoff_classify** (`signoff_classify.py`): Envelope classification and typed validation — `_classify` detects an ingested envelope's kind through the ordered `_STRUCTURAL_KINDS` predicate table (one `_is_*_shape` per kind) and `_validate_envelope` checks it against that kind's declared shape; imported by `signoff.py`'s `--manifest` grading and by `signoff_attest_item8` so both recognise the same envelopes (issues #2033, #2198; moved out of `signoff.py` in #8165)

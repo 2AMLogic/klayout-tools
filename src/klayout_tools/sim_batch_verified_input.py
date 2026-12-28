@@ -1,15 +1,14 @@
 """A batch job input whose staged copy must match a digest taken earlier.
 
-A capacity retry reuses the results of an earlier attempt, so the replacement
-job must run the bytes that attempt did. Digesting a source path and copying it
-later leaves a window in which the file can change. :class:`VerifiedBatchInput`
-closes it where the upload tree is built: the copy in the private staging
-directory is what ``aws s3 cp`` sends, so hashing that copy verifies the bytes
-that actually ship, and nothing has been uploaded when a mismatch is raised.
+A retry that reuses earlier jobs or results needs to run on the same inputs.
+Digesting a source path and copying it later leaves a window in which the file
+can change. :class:`VerifiedBatchInput` checks the copy in the private staging
+directory that ``aws s3 cp`` will send, before the job uploads any bytes.
 """
 
 from __future__ import annotations
 
+import contextlib
 import os
 from dataclasses import dataclass
 
@@ -36,8 +35,22 @@ class VerifiedBatchInput(BatchJobInput):
         if sha256_file_required(os.path.join(inputs_root, self.name)) != self.sha256:
             raise BatchError(
                 f"the {self.label} input changed after it was checked and before "
-                "it was staged for upload, so results gathered across capacity "
-                "retries would not all come from the same bytes. Submit a fresh "
-                "run in a new output directory.",
+                "it was staged for upload. Restore the original input or submit "
+                "a fresh run in a new output directory.",
                 code=INPUT_CHANGED_CODE,
             )
+
+
+def share_identical_files(root: str, seen: dict[str, str]) -> None:
+    """Replace each staged file under ``root`` whose bytes an earlier tree in
+    ``seen`` (digest to path) already holds with a hard link to that copy, so
+    eight shards of one deck do not keep eight of it. Where the link cannot be
+    made the second copy stays."""
+    for directory, _, names in os.walk(root):
+        for name in names:
+            path = os.path.join(directory, name)
+            first = seen.setdefault(sha256_file_required(path), path)
+            if first != path:
+                with contextlib.suppress(OSError):
+                    os.link(first, f"{path}.shared")
+                    os.replace(f"{path}.shared", path)

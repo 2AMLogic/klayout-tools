@@ -20,6 +20,8 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Iterator, Sequence
 from typing import TYPE_CHECKING
 
+from ._time_budget import checked
+
 if TYPE_CHECKING:
     import klayout.db as kdb
 
@@ -42,7 +44,7 @@ def _inward_corners(polygon: kdb.Polygon) -> Iterator[tuple[kdb.Point, int, int]
             - coords[(i + 1) % count][0] * coords[i][1]
             for i in range(count)
         )
-        for i in range(count):
+        for i in checked(range(count)):
             (ax, ay), (px, py), (bx, by) = (
                 coords[i - 1],
                 coords[i],
@@ -132,7 +134,7 @@ def junction_sizes(
     rows = _spans(metal, y_lines, False)
     if not columns or not rows:
         return
-    for point, sx, sy in corners:
+    for point, sx, sy in checked(corners):
         column = _beyond(x_lines, point.x, sx)
         row = _beyond(y_lines, point.y, sy)
         under = _across(columns[column], point.y - sy)

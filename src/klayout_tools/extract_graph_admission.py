@@ -25,9 +25,11 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from ._unionfind import UnionFind
+from .extract_graph_budget import note_graph_size
+from .extract_resistance_graph_caps import ResistanceGraphCaps, size_caps
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Sequence
 
     from .extract_network_mapping import PortOwner
     from .extract_resistance_graph import (
@@ -218,7 +220,7 @@ def build_admitted_graph(
     landings: Sequence[LandingInput],
     dbu: float,
     owners: Sequence[PortOwner],
-    caps: Mapping[str, int] | None,
+    caps: ResistanceGraphCaps | None,
 ) -> tuple[ResistanceGraph, PortGrouping | None]:
     """One net's graph, built from the ownership-grouped ports when the raw
     port count is over the terminal cap and a card owns a contact or face.
@@ -228,9 +230,12 @@ def build_admitted_graph(
     from .extract_resistance_graph import MAX_GRAPH_TERMINALS, build_resistance_graph
 
     def build(candidates: Sequence[PortInput]) -> ResistanceGraph:
-        return build_resistance_graph(
-            list(roles), list(candidates), list(landings), dbu, **(caps or {})
+        note_graph_size(sum(port.terminal for port in candidates))
+        graph = build_resistance_graph(
+            list(roles), list(candidates), list(landings), dbu, **size_caps(caps)
         )
+        note_graph_size(len(graph.terminals), len(graph.nodes))
+        return graph
 
     max_terminals = (caps or {}).get("max_terminals", MAX_GRAPH_TERMINALS)
     if not owners or len(ports) <= max_terminals:

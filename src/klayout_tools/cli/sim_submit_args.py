@@ -20,6 +20,7 @@ _NO_SUBMIT_MODES = (
     ("--cancel", "cancel"),
     ("--attach", "attach_job_id"),
     ("--dry-run", "dry_run"),
+    ("--check-models", "check_models"),
 )
 
 

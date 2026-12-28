@@ -48,14 +48,13 @@ from ._sta_multicycle import _MCP_GROUP_PATH_COUNT, MCP_BEGIN, connected_check
 from ._sta_path_selectors import (
     SelectionField,
     is_qualified,
-    no_timed_path_error,
     resolution_lines,
-    selection_request_error,
     selection_words,
     selector_fields,
     validate_selections,
 )
 from ._sta_request_diag import extract_block as _extract_block
+from ._sta_selection_errors import no_timed_path_error, selection_request_error
 from .post_route_sta_errors import PostRouteStaError
 from .post_route_sta_multicycle import _measure_row_problem
 
