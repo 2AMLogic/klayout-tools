@@ -133,10 +133,10 @@ def require_defined(circuit: dict[str, Any], comparisons: list[Comparison]) -> N
 
 def undefined_reason(violations: list[str] | None) -> str | None:
     """Why a found model that loads ``x`` into a register proves nothing."""
-    loads = [v.removeprefix(_DEFINED) for v in violations or [] if v[:8] == _DEFINED]
-    if not loads:
+    bad = [v.removeprefix(_DEFINED) for v in violations or [] if v.startswith(_DEFINED)]
+    if not bad:
         return None
     return (
-        f"flip-flop inputs can be undefined ({', '.join(loads)}), so the "
+        f"flip-flop inputs can be undefined ({', '.join(bad)}), so the "
         "register join's defined-state assumption does not hold"
     )
