@@ -12,6 +12,7 @@ from helpers.fill_rules_fixture import (
     FIN,
     FIN_FILL,
     GATE,
+    GATE_FILL,
     NO_FILL,
     PRB,
     entry,
@@ -72,6 +73,38 @@ def test_the_density_cap_counts_half_square_units(tmp_path):
     assert e["density_before"]["max"] == 0.005
     assert e["density_after"]["max"] == 0.485
     assert e["target_reached"] is True
+
+
+def test_pattern_density_cap_counts_half_square_units_on_each_level(tmp_path):
+    src = _whole_um(tmp_path, [(FIN, [(9, 9), (10, 9), (10, 10)])])
+    pattern = {
+        "pitch_um": [5, 5],
+        "levels": [
+            {
+                "layer": list(FIN),
+                "fill_layer": list(FIN_FILL),
+                "spacing_um": 0,
+                "max_density": 0.08,
+            },
+            {"layer": list(GATE), "fill_layer": list(GATE_FILL), "spacing_um": 0},
+        ],
+        "members": [
+            {"fill_layer": list(FIN_FILL), "size_um": [2, 2]},
+            {"fill_layer": list(GATE_FILL), "size_um": [2, 2]},
+        ],
+    }
+    path = rules(tmp_path, patterns=[pattern])
+    out = tmp_path / "out.gds"
+
+    report = run(src, path, out, extent_um=(0, 0, 10, 10), window_um=10)
+
+    # A second pattern tile would cover 8.5 square units on FIN, above the cap of 8.
+    assert _boxes(out, FIN_FILL) == _boxes(out, GATE_FILL) == [(0, 0, 2, 2)]
+    (placed,) = report["patterns"]
+    assert placed["placement_count"] == 1
+    fin, gate = placed["levels"]
+    assert fin["density_after"]["max"] == 0.045
+    assert gate["density_after"]["max"] == 0.04
 
 
 def test_a_window_side_cuts_a_sloped_shape_exactly(tmp_path):

@@ -315,14 +315,14 @@ def test_a_listed_size_too_small_for_the_dbu_is_refused_and_named(tmp_path):
 def test_a_list_of_sizes_is_read_in_order_and_a_flat_pair_is_one_size(tmp_path):
     [rule] = load_fill_rules(
         rules(tmp_path, entry(fill_size_um=[[2, 0.5], [1, 0.25], [0.5, 0.25]]))
-    )
+    ).layers
     assert rule.fill_sizes_um == ((2.0, 0.5), (1.0, 0.25), (0.5, 0.25))
     assert rule.fill_size_um == (2.0, 0.5)
 
-    [rule] = load_fill_rules(rules(tmp_path, entry(fill_size_um=[2, 0.5])))
+    [rule] = load_fill_rules(rules(tmp_path, entry(fill_size_um=[2, 0.5]))).layers
     assert rule.fill_sizes_um == ((2.0, 0.5),)
 
-    [rule] = load_fill_rules(rules(tmp_path, entry(fill_size_um=2)))
+    [rule] = load_fill_rules(rules(tmp_path, entry(fill_size_um=2))).layers
     assert rule.fill_sizes_um == ((2.0, 2.0),)
 
 

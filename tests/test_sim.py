@@ -10065,21 +10065,19 @@ def test_integration_supply_and_temperature_sweep(tmp_path):
 @_SKIP_NO_NGSPICE
 def test_integration_timeout_is_killed_and_classified(tmp_path):
     _write_body(tmp_path)
+    # Ten million internal steps (1 ns over 10 ms) take seconds, far past the
+    # budget on any machine. A short run with a tiny budget is not enough:
+    # ngspice can finish before the timeout is first checked. The 1 us output
+    # step keeps the saved data small, because newer ngspice versions refuse to
+    # start when the output would not fit in free memory.
     request = _write_request(
         tmp_path,
         {
             "netlist": "body.spice",
-            "analysis": {"kind": "tran", "args": "1n 1u"},
-            "options": {"timeout_s": 60},
+            "analysis": {"kind": "tran", "args": "1u 10m 0 1n"},
+            "options": {"timeout_s": 0.1},
         },
     )
-    # Force a real timeout deterministically -- ngspice's own process-startup
-    # overhead (tens of milliseconds, per the stubbed tests' runtime_s
-    # values) reliably exceeds an absurdly small budget, without needing to
-    # construct an actual nonconvergent hang.
-    request_data = json.loads(request.read_text())
-    request_data["options"]["timeout_s"] = 0.001
-    request.write_text(json.dumps(request_data))
 
     report = sim.run_sim(str(request))
 

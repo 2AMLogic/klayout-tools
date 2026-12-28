@@ -10,6 +10,9 @@ shapes, the fill on its fill layers when the file has an entry for it, and
 the fill an earlier entry of the same run added. That distance holds both
 ways between two entries, taking the larger when both name each other.
 Neighbour geometry does not contribute to the entry's density.
+
+A pattern level names no neighbours of its own, but an entry's
+``spacing_to`` naming its drawing layer holds both ways.
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ from typing import Any
 from .fill_rules_enclosure import _HIGHEST, _LOWEST, _drawn_polygons, _within, dbu_units
 from .fill_rules_exact import clear_of
 from .fill_rules_file import FillRule
+from .fill_rules_pattern import PatternLevel
 from .fill_rules_union import ExactUnion, local_origin
 
 
@@ -29,10 +33,10 @@ def placement_area(
     kdb: Any,
     layout: Any,
     top_cell: Any,
-    rule: FillRule,
+    rule: FillRule | PatternLevel,
     area: Any,
     outline: Sequence[Any],
-    file_rules: Sequence[FillRule],
+    file_rules: Sequence[FillRule | PatternLevel],
     placed: dict[tuple[int, int], list[Any]],
     dbu: float,
 ) -> tuple[Any, tuple[int, int], Callable[[list[Any]], list[Any]]]:
@@ -65,7 +69,8 @@ def placement_area(
         if sloped:
             groups.append((sloped, margin))
 
-    free, anchor = _candidate_area(kdb, area, frame, layers, rule.grid_um is None)
+    needs_origin = isinstance(rule, FillRule) and rule.grid_um is None
+    free, anchor = _candidate_area(kdb, area, frame, layers, needs_origin)
     boundary = None
     if any(not polygon.is_rectilinear() for polygon in outline):
         boundary = ExactUnion(kdb, outline)
@@ -157,8 +162,8 @@ def _layer_masks(
 
 
 def _keep_outs(
-    rule: FillRule,
-    file_rules: Sequence[FillRule],
+    rule: FillRule | PatternLevel,
+    file_rules: Sequence[FillRule | PatternLevel],
     placed: dict[tuple[int, int], list[Any]],
 ) -> Iterator[tuple[tuple[int, int], float, Sequence[Any]]]:
     """Each input layer, its clearance and any same-run neighbour fill."""
@@ -166,7 +171,9 @@ def _keep_outs(
         yield lay, rule.spacing_um, ()
     for lay, spacing in zip(rule.exclude_layers, rule.exclude_spacing_um, strict=True):
         yield lay, spacing, ()
-    fill_layers = {other.layer: other.fill_layers for other in file_rules}
+    fill_layers: dict[tuple[int, int], list[tuple[int, int]]] = {}
+    for other in file_rules:
+        fill_layers.setdefault(other.layer, []).extend(other.fill_layers)
     for neighbour, spacing in _neighbours(rule, file_rules).items():
         yield neighbour, spacing, ()
         for lay in fill_layers.get(neighbour, ()):
@@ -219,24 +226,27 @@ def _grown_sloped(region: Any, reach: int) -> Any:
     return region.sized(bias)
 
 
-def spacing_report(rule: FillRule) -> dict[str, dict[str, float]]:
-    """The rule's marker and neighbour distances keyed by layer name."""
-    return {
+def spacing_report(rule: FillRule | PatternLevel) -> dict[str, dict[str, float]]:
+    """The marker distances keyed by layer name and, for a ``layers`` entry,
+    the neighbour distances."""
+    report = {
         "exclude_spacing_um": {
             f"{layer}/{datatype}": spacing
             for (layer, datatype), spacing in zip(
                 rule.exclude_layers, rule.exclude_spacing_um, strict=True
             )
         },
-        "spacing_to": {
+    }
+    if isinstance(rule, FillRule):
+        report["spacing_to"] = {
             f"{layer}/{datatype}": spacing
             for (layer, datatype), spacing in rule.spacing_to.items()
-        },
-    }
+        }
+    return report
 
 
 def _neighbours(
-    rule: FillRule, rules: Sequence[FillRule]
+    rule: FillRule | PatternLevel, rules: Sequence[FillRule | PatternLevel]
 ) -> dict[tuple[int, int], float]:
     """Per neighbouring drawing layer, how far ``rule``'s fill keeps from
     its shapes: the rule's own ``spacing_to``, and what another entry that
