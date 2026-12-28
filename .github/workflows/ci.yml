@@ -1949,7 +1949,7 @@ jobs:
     # `if: always()` with no `covered` test, unlike every other job that
     # `needs:` the probe: this check must REPORT on every event, including a
     # covered push, because GitHub holds a merge group for a required check
-    # that never reports. scripts/ci-test-gate.sh is the verdict, fail-closed:
+    # that never reports. The step's `run:` script is the verdict, fail-closed:
     # it passes only when every test leg and the coverage job succeeded (a PR
     # has no coverage job), or when a successful push probe reported
     # covered=true and both were skipped. Anything failed, cancelled or skipped
