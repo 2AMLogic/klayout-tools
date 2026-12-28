@@ -1967,7 +1967,7 @@ def test_run_sim_batch_accepts_an_analysis_steps_request(tmp_path, monkeypatch):
 
 def test_run_sim_batch_and_remote_report_structure(tmp_path, monkeypatch):
     """Batch and SSH share corner results and report keys except for the closure
-    scope. Only the fresh single batch job uploads the captured inputs.
+    scope and each batch corner's own ``job_id`` (#11576); only the batch job uploads.
     """
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
@@ -1994,9 +1994,9 @@ def test_run_sim_batch_and_remote_report_structure(tmp_path, monkeypatch):
     remote_result = sim.run_sim(str(_write_request(tmp_path, remote_request)))
 
     assert set(batch_report) == set(remote_result)
-    assert batch_report["corners"] == remote_result["corners"]
-    batch_env = batch_report["environment"]
-    ssh_env = remote_result["environment"]
+    batch_env, ssh_env = batch_report["environment"], remote_result["environment"]
+    corners, job = remote_result["corners"], batch_env["remote"]["job_id"]
+    assert batch_report["corners"] == [c | {"job_id": job} for c in corners]
     assert batch_env["netlist_closure_scope"] == "staged"
     assert "netlist_closure_scope" not in ssh_env
     assert batch_env.keys() - {"netlist_closure_scope"} == ssh_env.keys()

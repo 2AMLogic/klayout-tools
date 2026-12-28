@@ -65,7 +65,9 @@ this document (and the code) win.
   `state`, `runner_klt_version`, ...) must be read from `fleet[]`; the
   `job_ids` and `runner_compatibility` roll-ups are sibling keys on that
   same `environment.remote` object, beside `fleet` (see "Fleet sharding"
-  below). For a corner request an
+  below), and each `corners[]` entry names the job that ran it (`job_id`,
+  [#11576](https://github.com/2AMLogic/klayout-tools/issues/11576)). For a
+  corner request an
   explicit cap is honored even when a shard's serial upper bound exceeds the
   ceiling (a stderr warning says so). For a `decks` request the cap produces
   `ceil(len(decks)/N)` balanced contiguous slices, one batch job each, merged
@@ -4765,7 +4767,13 @@ map for the harvest. An unsharded resume keeps its previous checkpoint and
 the last job's receipt so it can retry collection. A record written before
 #9356 (no `remote` / `history`) is
 reused as it was, with no provenance to carry: its rebuilt report has no
-`environment.remote` jobs, as before. Nothing else in the JSON report
+`environment.remote` jobs, as before. Since
+[#11576](https://github.com/2AMLogic/klayout-tools/issues/11576) each
+`corners[]` entry of the record names the job its report came from
+(`job_id`, see "Fleet sharding"), and the rebuilt report keeps it, so a
+finished split run's corners stay attributable to their jobs after the map is
+gone; a record written before that is reused with the field absent, and
+nothing is inferred from `job_ids`. Nothing else in the JSON report
 changes.
 
 The dispatch-time fail-fast probe is skipped for `batch` —
@@ -7761,6 +7769,23 @@ not just equivalent.
   The `fleet[]` entries themselves are unchanged, an unsplit single-job block
   gains neither field, and the SSH `remote` backend — whose `fleet[]` entries
   carry no runner identity at all — gets neither roll-up.
+- **Which job ran a corner
+  ([#11576](https://github.com/2AMLogic/klayout-tools/issues/11576)).** The
+  roll-ups name jobs, not units, and the shard map that recorded which job
+  ran which units (`batch-shards.json`) is dropped once the run completes.
+  So every `corners[]` entry of a `batch` run carries `job_id`, the job its
+  report came from — the one that ran it, or the one whose failure, timeout
+  or interruption it reports (see the `corners[]` table under "JSON schema
+  (the contract)"). A corner no job returned a report for has no `job_id` at
+  all: a lost shard's `lost_shard` corners, a shard never launched, one held
+  back for capacity or refused for credentials. Read a corner's job from that
+  field, never from its position: `fleet[]` is positional in the *final*
+  run's shard order (after `--resume`, harvested shards come first), and a
+  corner reused from an earlier run can name a job that is absent from the
+  final `fleet[]` and `job_ids`. The field rides unchanged in
+  `checkpoint.json`, `batch-complete.json` and a `--resume` / `--attach`
+  report; a completion record written before it is reused with the field
+  absent, never inferred.
 - **`local`/`local-parallel`: in-process sharding.** `local` and
   `local-parallel` consume the expanded unit list directly (no separate
   "request document" to slice), so `hosts > 1` fans it across a thread pool
@@ -17355,6 +17380,7 @@ corner-sweep rollup fields above are declared.
 | `diagnostics`    | array\<object\>  | `{ "severity": "error"\|"warning"\|"info", "code": "...", "message": "..." }` — see the classification table above. `"warning"` occurs for a recovered `singular_matrix`/`nonconvergence` (does not affect `status`) and for the two grading markers, `inconclusive` and `implausible_solution` (issues #2492/#2493) — neither marker *causes* the status by itself; each records which of the two reasons graded this corner `inconclusive`. `waveform_too_large` (issue #3211) and `noise_mechanism_incomplete` (issue #5553) are also always warnings. `dc_homotopy_recovery` records a completed DC stepping method at `"info"` severity. A few codes carry additional code-specific fields beside these three (additive, no `schema_version` bump): `timeout_budget_unreachable`'s `reached_s`/`fraction`, `timestep_too_small`'s `time_s`/`timestep_s`/`node` (issue #2918). Empty for a clean run. |
 | `artifacts`      | object           | `{"log": ..., "raw": ..., "waveform": ..., "deck": ...}`, each an absolute path or `null`. All `null` unless `options.keep_artifacts` is true; `raw`/`waveform` additionally require `options.waveforms`. `deck` is the exact per-corner ngspice deck synthesized for this corner (`.lib`/`.temp`/`alter` lines included) -- the file ngspice actually consumed, not a hash of the unexpanded source netlist (see `environment.netlist_sha256` for that). Raw log text is **never** inlined into the JSON. Additive/optional (issue #5622): `raw_bytes` (integer, the rawfile's size in bytes) is present only when a rawfile was kept. Additive/optional (issue #1723): also carries `plots` (array of `{signal, path}`) when `--plot` was used and this corner's waveform rendered at least one signal. Additive/optional (issue #7866): `waveform_spectrum` (path to `waveform_spectrum.raw.json`, the per-frequency `Noise Spectral Density Curves` plot) on a `noise` corner whose rawfile was kept (`options.waveforms` + `options.keep_artifacts`); `null` when it was not produced, absent for every other corner -- see "Noise spectrum: `artifacts.waveform_spectrum`". |
 | `monte_carlo`    | object \| null   | `null` unless this corner is a Monte Carlo sample, else `{sample_index, seed, process_seed, mismatch_seed}` (plus `seed_scope`/`seed_mode`/`mismatch_scale` when the request declared them) — this sample's index and its derived seed components (`seed` is the combined value written as `.options seed=` in the generated deck). See "Monte Carlo sampling" above for the seed contract and the scope of the negative control (it does not cover decks that draw mismatch from ngspice's own RNG). |
+| `job_id`         | string           | Additive ([#11576](https://github.com/2AMLogic/klayout-tools/issues/11576)), `backend: "batch"` only: the fleet job this corner's report came from -- the one that ran it, or the one whose failure (`batch_job_failed`), timeout (`batch_job_timeout`, `batch_poll_timeout`, `batch_job_interrupted`) or harness stop it reports. On a split run it is the per-corner attribution: once the run completes `batch-shards.json` is gone and `environment.remote` names jobs at run level alone (`fleet[]`, `job_ids`), and `fleet[]` position is not a corner's shard (a `--resume` lists harvested shards first). Absent -- never `null`, never a sibling's job -- on a corner no job returned a report for: a lost shard (`lost_shard`), one never launched, one held back for capacity or refused for credentials; and on every other backend. An unsplit batch job's corners all carry that job's `environment.remote.job_id`. Rides unchanged in `checkpoint.json`, `batch-complete.json` and a `--resume` / `--attach` report, so a corner reused from an earlier run keeps the job that ran it even when that job is absent from the final `fleet[]`; a completion record written before the field is reused with it absent. No `schema_version` bump. |
 
 ### `coverage`
 
