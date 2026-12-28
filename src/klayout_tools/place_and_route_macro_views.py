@@ -256,6 +256,15 @@ class MacroViews(NamedTuple):
     #: The sweep, each entry ``{"name", "path"}`` (:func:`list_sweep_corners`):
     #: the corners a timing model is written for, in this order.
     corners: list[dict[str, str]]
+    #: The request's boundary data constraints (issue #11785), ``None`` without.
+    boundary: Mapping[str, Any] | None = None
+
+    @property
+    def clean_run_corner(self) -> bool:
+        """Whether the ``pdk.corner`` model needs a session of its own: the
+        stage and ``read_spef`` sessions apply the boundary data constraints,
+        which ``write_timing_model`` would bake into the arcs."""
+        return bool(self.boundary)
 
     def _write_timing_model(self, library_name: str, path: str) -> str:
         cell = tcl_literal(self.hdl_toplevel)
@@ -286,6 +295,16 @@ class MacroViews(NamedTuple):
             corner_lib_path(self.output_dir, self.hdl_toplevel, corner),
         )
 
+    def run_corner_model_line(self) -> str:
+        """``write_timing_model`` for the clean ``pdk.corner`` session: the
+        reported file after ``read_spef``, else the estimate it is published
+        from."""
+        if self.post_route_spef:
+            return self._timing_model_line(
+                view_paths(self.output_dir, self.hdl_toplevel)["lib"]
+            )
+        return self._timing_model_line(self._estimate_path())
+
     def stage_lines(self, stage: str) -> list[str]:
         """Tcl appended to ``stage``'s script, after its ``write_db``:
         ``write_timing_model`` rearranges the session's clock constraints
@@ -293,10 +312,10 @@ class MacroViews(NamedTuple):
         if not self.requested or stage != "route":
             return []
         path = view_paths(self.output_dir, self.hdl_toplevel)["lef"]
-        return [
-            f"write_abstract_lef {tcl_literal(path)}",
-            self._timing_model_line(self._estimate_path()),
-        ]
+        lines = [f"write_abstract_lef {tcl_literal(path)}"]
+        if not self.clean_run_corner:
+            lines.append(self._timing_model_line(self._estimate_path()))
+        return lines
 
     def spef_lines(self) -> list[str]:
         """Tcl appended to the ``read_spef`` session. Removes any earlier
@@ -305,20 +324,20 @@ class MacroViews(NamedTuple):
             return []
         path = view_paths(self.output_dir, self.hdl_toplevel)["lib"]
         _discard(path)
-        return [self._timing_model_line(path)]
+        return [] if self.clean_run_corner else [self._timing_model_line(path)]
 
     def stage_artifacts(self, stage: str) -> list[str]:
         """File names ``--resume`` needs on disk to reuse ``stage``: the views
-        a stage session writes. The per-corner models are written after the
-        stages, like the ``read_spef`` session's model, so ``--resume``
-        regenerates them rather than requiring them."""
+        a stage session writes. The per-corner models (and a
+        :attr:`clean_run_corner` one) are written after the stages, like the
+        ``read_spef`` session's model, so ``--resume`` regenerates them rather
+        than requiring them."""
         if not self.requested or stage != "route":
             return []
-        paths = view_paths(self.output_dir, self.hdl_toplevel)
-        return [
-            os.path.basename(paths["lef"]),
-            os.path.basename(self._estimate_path()),
-        ]
+        lef = os.path.basename(view_paths(self.output_dir, self.hdl_toplevel)["lef"])
+        if self.clean_run_corner:
+            return [lef]
+        return [lef, os.path.basename(self._estimate_path())]
 
     def discard_stale(self, stage: str) -> None:
         """Before ``route`` runs, drop an earlier run's views, requested or
