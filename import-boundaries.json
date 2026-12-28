@@ -1091,6 +1091,7 @@
         "klayout_tools.netlist_schematic_records",
         "klayout_tools.netlist_search_path",
         "klayout_tools.netlist_short_records",
+        "klayout_tools.netlist_sources",
         "klayout_tools.netlist_subckt",
         "klayout_tools.netlist_symbol_content",
         "klayout_tools.netlist_unopened_include",
