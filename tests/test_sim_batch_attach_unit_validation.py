@@ -260,6 +260,8 @@ def test_attach_compares_applied_monte_carlo_injections(tmp_path, monkeypatch):
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
     runner.outputs = {"report.json": json.dumps(other)}
+    with open(path, encoding="utf-8") as handle:
+        runner.queue("job/inputs/request.json -", fake_completed(handle.read()))
     _install_fake_batch_transport(monkeypatch, runner=runner)
     attach = {"attach_job_id": "job", "artifacts_dir": str(tmp_path / "fresh")}
     with pytest.raises(sim.SimError) as error:

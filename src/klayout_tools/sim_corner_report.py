@@ -8,6 +8,7 @@ written without also being compared.
 
 from __future__ import annotations
 
+import contextvars
 import copy
 from typing import TYPE_CHECKING, Any
 
@@ -25,6 +26,27 @@ UNIT_FIELDS = (
     "analysis_args",
     "options",
 )
+
+
+#: ``id(row) -> (row, requested corner_id)`` for the rows the latest direct
+#: ``--attach`` matched to a unit under a worker's own ID.
+_ROW_UNITS: contextvars.ContextVar[dict[int, tuple[dict[str, Any], str]] | None] = (
+    contextvars.ContextVar("klt_report_row_units", default=None)
+)
+
+
+def note_row_units(pairs: list[tuple[dict[str, Any], str]]) -> None:
+    """Replace the recorded row-to-unit associations with ``pairs``."""
+    _ROW_UNITS.set({id(row): (row, corner_id) for row, corner_id in pairs})
+
+
+def requested_corner_id(corner: dict[str, Any]) -> Any:
+    """The requested unit ``corner`` measured, to join it to the request on.
+    The row keeps its own ``corner_id`` in the report."""
+    held = (_ROW_UNITS.get() or {}).get(id(corner))
+    if held is not None and held[0] is corner:
+        return held[1]
+    return corner.get("corner_id")
 
 
 def unit_report_fields(point: CornerPoint) -> dict[str, Any]:

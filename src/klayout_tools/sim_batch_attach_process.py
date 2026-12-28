@@ -1,12 +1,15 @@
-"""Verify the model sections behind a worker's process label on direct attach."""
+"""Verify, on direct attach, what a worker's report rows do not say: the model
+sections behind a process label and the deck's injected mismatch scale."""
 
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable
 from operator import attrgetter
 from typing import TYPE_CHECKING, Any
 
+from . import sim_injected
 from .sim_batch_contract import (
     BATCH_NETLIST_FILENAME,
     BATCH_REQUEST_FILENAME,
@@ -33,16 +36,31 @@ if TYPE_CHECKING:
     from .sim_staging import StagedSimJob
 
 
-def _selection(
-    point: CornerPoint, default_lib: str | None
-) -> list[tuple[str | None, str]]:
+#: One model section: the PDK it resolves under, its library and its name.
+_Section = tuple[tuple[str | None, str | None] | None, str | None, str]
+
+
+def _pdk_context(
+    lib: str | None, models: dict[str, Any]
+) -> tuple[str | None, str | None] | None:
+    """What a PDK-relative ``lib`` resolves under (see
+    :func:`sim_model_paths.resolve_lib_ref`): the declared variant, else the
+    declared root. ``None`` when the reference does not depend on a PDK."""
+    variant, root = models.get("pdk"), models.get("pdk_root")
+    if lib is None or os.path.isabs(lib) or (variant is None and root is None):
+        return None
+    return (variant, root if variant is None else None)
+
+
+def _selection(point: CornerPoint, models: dict[str, Any]) -> list[_Section]:
     if point.process is None:
         return []
     sections = point.process_sections or [point.process]
     libs = point.process_section_libs or [None] * len(sections)
     return [
-        (lib or default_lib, section)
+        (_pdk_context(ref, models), ref, section)
         for lib, section in zip(libs, sections, strict=True)
+        for ref in [lib or models.get("lib")]
     ]
 
 
@@ -57,7 +75,7 @@ def _unit_id(point: CornerPoint) -> str:
 
 def _selections(
     submitted: dict[str, Any], points: list[CornerPoint]
-) -> list[list[tuple[str | None, str]]]:
+) -> list[list[_Section]]:
     """Index per-unit selections where the wire allows them. A crossed process
     axis selects the same sections at every voltage, temperature and sample."""
     corners = submitted.get("corners", {})
@@ -71,11 +89,36 @@ def _selections(
     else:
         ran = expand_corners({"process": corners.get("process")}, [])
         key = attrgetter("process")
-    worker_lib = (submitted.get("models") or {}).get("lib")
-    selections = {key(p): _selection(p, worker_lib) for p in ran}
+    worker_models = submitted.get("models") or {}
+    selections = {key(p): _selection(p, worker_models) for p in ran}
     if len(selections) != len(ran):
         raise ValueError("ambiguous submitted process selections")
     return [selections[key(p)] for p in points]
+
+
+def _applied_scale(point: CornerPoint) -> float | None:
+    """The ``mc_inj_scale`` the point's deck sets; ``None`` with no injection."""
+    return point.mc_injected[0]["scale"] if point.mc_injected else None
+
+
+def _require_requested_scales(
+    submitted: dict[str, Any], points: list[CornerPoint]
+) -> None:
+    """Raise unless the job's decks set the requested injection scale. A row
+    records only ``scale * sigma * z``, which different scales can share."""
+    injected = [p for p in points if p.mc_injected]
+    if not injected:
+        return
+    if "_explicit_points" in submitted:
+        ran = {
+            p.corner_id: _applied_scale(p)
+            for p in _corner_points_from_wire(submitted["_explicit_points"])
+        }
+    else:
+        _, scale = sim_injected.validate(submitted["monte_carlo"])
+        ran = {p.corner_id: scale for p in injected}
+    if any(ran[p.corner_id] != _applied_scale(p) for p in injected):
+        raise ValueError("the submitted decks set another injection scale")
 
 
 def _read_document(config: BatchConfig, job_id: str, key: str) -> dict[str, Any]:
@@ -120,18 +163,23 @@ def verify_process_selections(
     points: list[CornerPoint],
 ) -> None:
     """A named process in a report can denote either a single model section or
-    a whole bundle. Read the submitted job's selections before grading it."""
+    a whole bundle, and injected draws do not fix the scale the deck was given.
+    Read what the submitted job says of both before grading it."""
     from . import sim_staging
 
-    if not any(p.process is not None for p in points):
+    named = any(p.process is not None for p in points)
+    if not named and not any(p.mc_injected for p in points):
         return
     invalid = BatchError(
         f"job {job_id!r}'s submitted request does not identify the requested "
-        "process sections",
+        "process sections and injection scale",
         code=BATCH_REPORT_INVALID_CODE,
     )
     submitted = _read_document(config, job_id, f"inputs/{BATCH_REQUEST_FILENAME}")
     try:
+        _require_requested_scales(submitted, points)
+        if not named:
+            return
         actual = _selections(submitted, points)
     except (
         AttributeError,
@@ -170,6 +218,6 @@ def verify_process_selections(
                 code=BATCH_REPORT_INVALID_CODE,
             )
     else:
-        default_lib = (request.get("models") or {}).get("lib")
-        if actual != [_selection(point, default_lib) for point in points]:
+        models = request.get("models") or {}
+        if actual != [_selection(point, models) for point in points]:
             raise invalid

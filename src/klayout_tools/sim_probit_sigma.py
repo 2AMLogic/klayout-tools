@@ -9,6 +9,7 @@ from typing import Any
 
 from .coverage import work_id
 from .sim_corner_point import CornerPoint
+from .sim_corner_report import requested_corner_id
 from .sim_errors import SimError
 
 _FIELD = "request.monte_carlo.probit_sigma"
@@ -148,7 +149,7 @@ def rollup(
         return []
     observed: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for corner in corners:
-        observed[corner["corner_id"]].append(corner)
+        observed[requested_corner_id(corner)].append(corner)
     expected: dict[str, list[str]] = defaultdict(list)
     for point in points:
         base = point.corner_id.removesuffix(f"/mc{point.sample_index}")

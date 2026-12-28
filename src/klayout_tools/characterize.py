@@ -64,7 +64,7 @@ import re
 from functools import partial
 from typing import Any
 
-from . import liberty_writer
+from . import characterize_leg, liberty_writer
 from ._jsonnum import is_finite_number
 from ._paths import load_request_json, resolve_relative
 from ._provenance import INPUT_ROLE_NETLIST, build_provenance, sha256_file
@@ -93,7 +93,6 @@ from .characterize_instances import (
     _leakage_states,
     _rail_nodes,
 )
-from .characterize_leg import best_effort_pdk, make_deck_runner, resolve_resume
 from .characterize_osdi import resolve_osdi_preload
 from .characterize_pool import run_cells_partitioned
 from .characterize_probe import probe_netlist_cells as _probe_netlist_cells
@@ -231,7 +230,7 @@ def run_characterize(
     options = _resolve_options(
         request, grid, thresholds, request_dir, backend, timeout_s, split_grid
     )
-    resume = resolve_resume(request, resume)
+    resume = characterize_leg.resolve_resume(request, resume)
 
     # Resolve *every* cell before simulating *any*: a typo in the fifth
     # cell's pin list must not cost the first four cells' simulation time.
@@ -406,7 +405,7 @@ def _characterize_cell(
     leakage = _build_leakage(plan, legs.values, corner)
     pin_capacitance = _build_pin_capacitance(plan, legs.values, corner)
 
-    run_deck = make_deck_runner(
+    run_deck = characterize_leg.make_deck_runner(
         work_dir=work_dir,
         window=plan["window"],
         build_request=build_request,
@@ -1420,15 +1419,16 @@ def _extract_measurements(
     entry = corners[0]
     # A constraint probe that fails to capture leaves its `.meas` without a
     # crossing; `klt sim` grades that corner `error` with only `measurement`
-    # diagnostics. That is the probe's answer, not a simulation failure.
-    only_missing_meas = allow_missing and all(
-        d.get("code") == "measurement" for d in entry.get("diagnostics") or []
-    )
-    if entry.get("status") != "pass" and not only_missing_meas:
+    # errors beside whatever non-error notes it carries. That is the probe's
+    # answer, not a simulation failure.
+    if entry.get("status") != "pass" and not (
+        allow_missing and characterize_leg.corner_collected(entry)
+    ):
         diagnostics = entry.get("diagnostics") or []
-        detail = "; ".join(
-            f"{item.get('code')}: {item.get('message')}" for item in diagnostics[:3]
-        )
+        # Name what blocked the corner: a probe deck stacks dozens of
+        # `measurement` errors ahead of the diagnostic that matters.
+        quoted = characterize_leg.blocking_diagnostics(entry) or diagnostics
+        detail = "; ".join(f"{d.get('code')}: {d.get('message')}" for d in quoted[:3])
         raise CharacterizeError(
             f"characterization sweep corner '{entry.get('corner_id')}' reported "
             f"status '{entry.get('status')}'"
@@ -2219,7 +2219,7 @@ def _build_response(
         "comparison": comparison,
         "failed_cells": failed_cells,
         "provenance": build_provenance(
-            pdk=best_effort_pdk(request),
+            pdk=characterize_leg.best_effort_pdk(request),
             # Batch mode pins the first cell's netlist -- the whole batch in
             # the common case of one library-wide SPICE file; every
             # `cells[].cell.netlist` names its own file regardless.

@@ -396,15 +396,19 @@ def test_a_followed_standalone_job_may_respell_every_id():
     assert problem is None
 
 
-def test_units_out_of_request_order_are_no_shards_scope(tmp_path, capsys):
-    """Only a contiguous slice of the request is a shard's units: anything
-    else is neither recorded nor announced."""
+def test_units_that_are_no_contiguous_run_are_still_said_aloud(tmp_path, capsys):
+    """A resumed shard map's job can be sent units that are no slice of the
+    request; the narrowing is recorded without an offset."""
     points = [_unit(temp) for temp in range(4)]
 
     scope.note_shard_scope("job", points, [points[2], points[0]], str(tmp_path))
 
-    assert capsys.readouterr().err == ""
-    assert scope.shard_environment("job", {"job_id": "job"}) == {"job_id": "job"}
+    assert "not one contiguous run of the request" in capsys.readouterr().err
+    assert scope.shard_environment("job", {})["shard"] == {
+        "unit_start": None,
+        "unit_count": 2,
+        "request_unit_count": 4,
+    }
 
 
 def test_a_shards_scope_is_found_by_unit_id_not_object(tmp_path, capsys):

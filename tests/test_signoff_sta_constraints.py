@@ -22,11 +22,12 @@ def _check(count):
     return {"status": "ok", "count": count, "sample": [], "truncated": False}
 
 
-def _completeness(status, endpoints=0, registers=0):
+def _completeness(status, endpoints=0, registers=0, inputs=0):
     return {
         "status": status,
         "unconstrained_endpoints": _check(endpoints),
         "unclocked_registers": _check(registers),
+        "unconstrained_inputs": _check(inputs),
         "sample_limit": 20,
     }
 
@@ -62,18 +63,60 @@ def test_require_complete_constraints_fails_one_incomplete_among_complete(tmp_pa
             "status": "incomplete",
             "unconstrained_endpoints": 3,
             "unclocked_registers": 2,
+            "unconstrained_inputs": 0,
         }
     ]
 
 
 def test_require_complete_constraints_unavailable_check_counts_are_null(tmp_path):
-    block = _completeness("unknown", endpoints=None, registers=None)
+    block = _completeness("unknown", endpoints=None, registers=None, inputs=None)
     envelope = _sta_with_constraints([_CC_COMPLETE, block])
     item = _grade_sta_item_5(tmp_path, envelope, require_complete_constraints=True)
     (shortfall,) = item["detail"]["sta_constraints_incomplete"]
     assert shortfall["status"] == "unknown"
     assert shortfall["unconstrained_endpoints"] is None
     assert shortfall["unclocked_registers"] is None
+    assert shortfall["unconstrained_inputs"] is None
+
+
+def test_require_complete_constraints_names_the_undelayed_inputs(tmp_path):
+    """Issue #11277: a corner whose only gap is inputs without an arrival --
+    finite slack, every endpoint constrained, every register clocked -- is
+    `unmet`, and the shortfall says which count, so the grade reads why."""
+    block = _completeness("incomplete", inputs=2)
+    envelope = _sta_with_constraints([_CC_COMPLETE, block])
+    item = _grade_sta_item_5(tmp_path, envelope, require_complete_constraints=True)
+    assert item["status"] == "unmet"
+    assert item["reason"] == "check_failed"
+    assert item["detail"]["sta_constraints_incomplete"] == [
+        {
+            "corner": STA_MULTI_CORNER_CLEAN_ENVELOPE["corners"][1]["corner"],
+            "status": "incomplete",
+            "unconstrained_endpoints": 0,
+            "unclocked_registers": 0,
+            "unconstrained_inputs": 2,
+        }
+    ]
+
+
+def test_require_complete_constraints_pre_11277_envelope_reads_null(tmp_path):
+    """An envelope written before the input record existed keeps its grade
+    and reports that count as `null`, never `0`."""
+    legacy = _CC_INCOMPLETE.copy()
+    del legacy["unconstrained_inputs"]
+    envelope = _sta_with_constraints([legacy, _CC_COMPLETE])
+    item = _grade_sta_item_5(tmp_path, envelope, require_complete_constraints=True)
+    (shortfall,) = item["detail"]["sta_constraints_incomplete"]
+    assert shortfall["status"] == "incomplete"
+    assert shortfall["unconstrained_inputs"] is None
+    legacy_complete = _CC_COMPLETE.copy()
+    del legacy_complete["unconstrained_inputs"]
+    ok = _grade_sta_item_5(
+        tmp_path,
+        _sta_with_constraints([legacy_complete, legacy_complete]),
+        require_complete_constraints=True,
+    )
+    assert ok["status"] == "met"
 
 
 @pytest.mark.parametrize("block", [None, "absent", "junk", {}, {"status": "ok"}])

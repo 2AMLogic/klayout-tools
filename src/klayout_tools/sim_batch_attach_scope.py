@@ -7,7 +7,9 @@ coordinates. With either record, a complete report can use worker-specific
 IDs throughout. The report records any narrowing by the shard map.
 
 Covering by unit says which units the rows are, not what order they came in:
-rows are passed on in the worker's report order.
+rows are passed on in the worker's report order. A row matched under a
+worker's own ID is noted (:func:`sim_corner_report.note_row_units`) so the
+statistics that join on requested IDs still find it.
 
 Both facts travel by context, like a followed receipt
 (:mod:`sim_batch_reattach`): collection runs synchronously in the thread
@@ -29,7 +31,12 @@ from typing import Any
 from ._broken_pipe import print_diagnostic
 from .sim_batch_reattach import followed_job
 from .sim_corner_point import CornerPoint
-from .sim_corner_report import UNIT_FIELDS, monte_carlo_report, unit_report_fields
+from .sim_corner_report import (
+    UNIT_FIELDS,
+    monte_carlo_report,
+    note_row_units,
+    unit_report_fields,
+)
 
 #: Whether a direct attach is tied to the requested units. ``None`` selects
 #: the fresh-submit/resume rules. Any thread-pool handoff must propagate this
@@ -54,6 +61,12 @@ def direct_attach_scope(
         yield
     finally:
         _ATTACH_SCOPE.reset(token)
+
+
+def direct_attach() -> bool:
+    """Whether a direct attach is being collected, which holds its report to
+    the requested units even when there are none."""
+    return _ATTACH_SCOPE.get() is not None
 
 
 def matches_sample(corner: dict[str, Any], point: CornerPoint) -> bool:
@@ -168,6 +181,25 @@ def _direct_attach_problem(
     return _row_count_problem(row_count, len(points))
 
 
+def _respelled_units(
+    corners: list[dict[str, Any]], points: list[CornerPoint]
+) -> list[tuple[dict[str, Any], str]]:
+    """``(row, requested corner_id)`` for each row under a worker's own ID
+    whose coordinates name one requested unit."""
+    requested = {point.corner_id for point in points}
+    present = {row.get("corner_id") for row in corners}
+    respelled = [row for row in corners if row.get("corner_id") not in requested]
+    pairs = []
+    for point in points:
+        if point.corner_id in present:
+            continue
+        matching = [row for row in respelled if same_unit(row, point)]
+        if len(matching) == 1:
+            respelled.remove(matching[0])
+            pairs.append((matching[0], point.corner_id))
+    return pairs
+
+
 def report_scope_problem(
     job_id: str, corners: list[dict[str, Any]], points: list[CornerPoint]
 ) -> str | None:
@@ -181,8 +213,10 @@ def report_scope_problem(
     if scope is not None:
         tied, verify_processes = scope
         problem = _direct_attach_problem(rows, len(corners), points, tied=tied)
-        if not tied and problem is None:
-            verify_processes(points)
+        if problem is None:
+            if not tied:
+                verify_processes(points)
+            note_row_units(_respelled_units(corners, points))
         return problem
 
     missing = [point.corner_id for point in points if point.corner_id not in rows]
@@ -206,9 +240,10 @@ def map_entry_for(
         path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
         with open(path, encoding="utf-8") as handle:
             document = json.load(handle)
-        if not isinstance(document, dict) or document.get("request_sha256") not in (
-            sim_batch_shards.request_sha256(request),
-            sim_batch_shards.legacy_request_sha256(request),
+        if (
+            not isinstance(document, dict)
+            or document.get("request_sha256") is None
+            or sim_batch_shards.shard_map_mismatch(document, request) is not None
         ):
             return None
         return document, next(
@@ -255,6 +290,7 @@ def note_shard_scope(
     # No reset token, unlike `direct_attach_scope`: the record is read after
     # this call's caller returns, so each attach clears the last one here.
     _SHARD_SCOPE.set(None)
+    note_row_units([])
     if attach_job_id is None:
         return
     scope = _shard_scope(request_points, corner_points)
@@ -263,12 +299,16 @@ def note_shard_scope(
     from . import sim_batch
 
     first = scope["unit_start"]
-    last = first + scope["unit_count"] - 1
+    where = (
+        "not one contiguous run of the request"
+        if first is None
+        else f"units {first}-{first + scope['unit_count'] - 1} of the request"
+    )
     print_diagnostic(
         f"klt sim: notice: --attach {attach_job_id}: the shard map in "
         f"{artifacts_dir} narrows this request's {scope['request_unit_count']} "
-        f"units to the {scope['unit_count']} that job was sent (units "
-        f"{first}-{last} of the request); --attach a "
+        f"units to the {scope['unit_count']} that job was sent ({where}); "
+        "--attach a "
         f"{sim_batch.BATCH_SHARDS_FILENAME} there collects the whole request"
     )
     _SHARD_SCOPE.set((attach_job_id, scope))
@@ -277,8 +317,9 @@ def note_shard_scope(
 def _shard_scope(
     request_points: list[CornerPoint], corner_points: list[CornerPoint]
 ) -> dict[str, Any] | None:
-    """Where ``corner_points`` sit in ``request_points``, when a strict
-    contiguous slice of it; ``None`` otherwise."""
+    """How ``corner_points`` narrow ``request_points``; ``None`` when they do
+    not. ``unit_start`` is ``None`` for units that are not one contiguous run
+    of the request, as a resumed shard map's job can be sent."""
     count = len(corner_points)
     if not count or count >= len(request_points):
         return None
@@ -286,8 +327,6 @@ def _shard_scope(
     wanted = [point.corner_id for point in corner_points]
     starts = range(len(ids) - count + 1)
     start = next((i for i in starts if ids[i : i + count] == wanted), None)
-    if start is None:
-        return None
     return {
         "unit_start": start,
         "unit_count": count,

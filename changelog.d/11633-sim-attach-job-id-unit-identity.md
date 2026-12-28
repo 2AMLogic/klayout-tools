@@ -16,7 +16,10 @@
   or shard map ties the job to those units by request fingerprint. When a
   reduced request has a different fingerprint, the reported coordinates
   must match, including any applied sample injections. Named processes are
-  checked against the submitted model sections when no local record proves
-  the selection. Missing, duplicate or surplus rows raise
+  checked against the submitted model sections (and the PDK a relative
+  library resolves under), and the injected mismatch scale against the
+  submitted request, when no local record proves them. A request for zero
+  units accepts only zero rows, and a row collected under a worker's own ID
+  still counts for its unit in Monte Carlo statistics. Missing, duplicate or surplus rows raise
   `error.code: "batch_report_invalid"`. When the shard map narrows the request, `environment.remote.shard` gives `unit_start`, `unit_count`
   and `request_unit_count`, and stderr names the map.
