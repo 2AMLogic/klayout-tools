@@ -1,9 +1,9 @@
 """What ties a staged single-job ``--submit-only`` job to the submission that
 staged it (issue #10745).
 
-The client mints a random job id before the first upload. A corner submit
-writes ``batch-receipt.json`` after launch, and a deck submit writes it before
-launch but after upload. A client stopped earlier needs another way to find
+The client mints a random job id before the first upload. Both a corner
+submit and a deck submit write ``batch-receipt.json`` after upload and before
+launch (#10591, #10669). A client stopped earlier needs another way to find
 the job:
 
 * the **submit record**, ``batch-submit-<job-id>.json`` in the artifacts

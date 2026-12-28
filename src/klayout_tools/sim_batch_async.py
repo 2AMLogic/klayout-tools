@@ -43,7 +43,6 @@ from .sim_batch import (
     _prepare_batch_job_spec,
     _read_status,
     _submit_batch_shards,
-    _write_batch_receipt,
     job_uri,
     new_job_id,
     resolve_batch_config,
@@ -53,6 +52,7 @@ from .sim_batch import (
     refuse_hosts_over_units as refuse_hosts_over_units,
 )
 from .sim_batch_capacity_watch import launch_single_job
+from .sim_batch_launch_record import LaunchRecord
 from .sim_batch_netlist import BatchNetlist, job_netlist
 from .sim_batch_plan import plan_batch_job, prelaunch_diagnostics_field
 from .sim_batch_shards import (  # noqa: F401
@@ -150,12 +150,13 @@ def submit_only(
     whole-job ceiling), all before the first S3 write.
 
     When ``artifacts_dir`` is given, the same ``batch-receipt.json`` the
-    blocking path writes (issue #3065) is written after ``launch`` with
-    ``state: null``, so the job id survives the caller; like the blocking
-    path's, it records the include-closure key (issue #8400). The receipt is
-    best-effort: a write failure is a stderr warning, never a failed submit.
-    Until then :mod:`sim_batch_submit_record` keeps the id, and it stores
-    ``submit_token`` with the job (issue #10745).
+    blocking path writes (issue #3065) is kept, with the include-closure key
+    (issue #8400). A corner request is on record there before its paid
+    ``launch``, and refuses a launch it cannot record (issue #10591);
+    completing the receipt afterwards is best-effort: a write failure is a
+    stderr warning, never a failed submit. Until then
+    :mod:`sim_batch_submit_record` keeps the id, and it stores ``submit_token``
+    with the job (issue #10745).
 
     A request the batch config splits (``max_units_per_job`` / ``split``
     ceiling check) submits **every shard** instead (issue #4620): the payload
@@ -314,7 +315,9 @@ def launch_prepared_job(
 ) -> dict[str, Any]:
     """Submit a prepared corner or deck job (#3958). The record and payload
     use the receipt's digest. Keep the record until launch succeeds and the
-    receipt names this job (#10745)."""
+    receipt names this job (#10745). The receipt is kept through the launch
+    by :meth:`LaunchRecord.for_submit <.sim_batch_launch_record.LaunchRecord.
+    for_submit>`: a corner job is on record before it is paid for (#10591)."""
     sim_batch_submit_record.check_submit_token(
         submit_token, submit_only=True, dry_run=False
     )
@@ -325,6 +328,18 @@ def launch_prepared_job(
         artifacts_dir, config, job_id, digest, submit_token
     )
     stored = sim_batch_submit_record.token_upload_args(submit_token)
+    launch = dict(launch_extra or {})
+    recorded = None
+    if artifacts_dir is not None:
+        # A corner job is on record before its paid launch (#10591); a deck
+        # list's own hook records it (#10669) and is told every phase here.
+        recorded = LaunchRecord.for_submit(
+            os.path.join(artifacts_dir, BATCH_RECEIPT_FILENAME),
+            config,
+            job_id,
+            receipt_identity,
+            launch.pop("on_phase", None),
+        )
     try:
         submit_job(
             config,
@@ -334,30 +349,15 @@ def launch_prepared_job(
             job_json_args=stored,
             **(submit_extra or {}),
         )
-        observed = launch_single_job(
-            config, job_id, runner=runner, **(launch_extra or {})
-        )
+        if recorded is None:
+            launch_single_job(config, job_id, runner=runner, **launch)
+        else:
+            recorded.run(launch_single_job, config, job_id, runner=runner, **launch)
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
     launched_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    if artifacts_dir is not None:
-        _write_batch_receipt(
-            os.path.join(artifacts_dir, BATCH_RECEIPT_FILENAME),
-            {
-                "job_id": job_id,
-                "jobs_prefix": config.jobs_prefix,
-                "region": config.region,
-                "profile": getattr(config, "profile", None),
-                "launched_at": launched_at,
-                **receipt_identity,
-                **(
-                    {"allocation_confirmed": True}
-                    if observed is not None and observed.allocated
-                    else {}
-                ),
-                "state": None,
-            },
-        )
+    if recorded is not None:
+        recorded.launched()  # never raises: the job is paid for, its id returned
     sim_batch_submit_record.drop_submit_record(record, job_id)
     return {
         "schema_version": ASYNC_SCHEMA_VERSION,

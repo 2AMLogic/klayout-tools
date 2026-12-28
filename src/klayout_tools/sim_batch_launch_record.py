@@ -81,6 +81,37 @@ class LaunchRecord:
         self._recorded = False
         self._allocated = False
 
+    @classmethod
+    def for_submit(
+        cls,
+        path: str,
+        config: BatchConfig,
+        job_id: str,
+        identity: dict[str, Any],
+        on_phase: Callable[[str], None] | None = None,
+    ) -> LaunchRecord:
+        """The receipt of a single-job ``--submit-only`` through its launch:
+        the job's location and ``identity``, the fields the payload reports.
+
+        Without a caller's ``on_phase`` hook (a corner request) the record
+        names the job before the paid command itself and refuses a launch it
+        cannot record (issue #10591), as the blocking path does. A deck
+        list's hook keeps its own receipt and is told every phase (issue
+        #10669); the record then only completes the receipt after the launch."""
+        return cls(
+            path,
+            {
+                "job_id": job_id,
+                "jobs_prefix": config.jobs_prefix,
+                "region": config.region,
+                "profile": getattr(config, "profile", None),
+                **identity,
+                "state": None,
+            },
+            on_phase or sim_batch_observer.ignore_phase,
+            before_launch=on_phase is None,
+        )
+
     def run(self, launch: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
         """``launch(*args, on_phase=..., **kwargs)``, with its phases recorded."""
         try:
