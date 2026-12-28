@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 from helpers.subprocess_fakes import fake_completed, uploaded_request_of
@@ -116,6 +117,23 @@ def as_before_8390(monkeypatch):
         yield
 
 
+@contextlib.contextmanager
+def _uncapped(path):
+    """Lift ``batch.max_concurrent_jobs`` for the old client's submit: a
+    ``--submit-only`` client now refuses a cap below its shard count (#11253).
+    The cap is a submission-only field, so restoring it keeps the request's
+    digest and the later runs collect one job at a time."""
+    request = Path(path)
+    capped = request.read_text()
+    document = json.loads(capped)
+    del document["batch"]["max_concurrent_jobs"]
+    request.write_text(json.dumps(document))
+    try:
+        yield
+    finally:
+        request.write_text(capped)
+
+
 def units(campaign, shards) -> list[str]:
     return [unit for shard in shards for unit in campaign.units[shard]]
 
@@ -142,7 +160,7 @@ def legacy_campaign(
     if prepare is not None:
         prepare(tmp_path)
     artifacts = artifacts or tmp_path / "artifacts"
-    with as_before_8390(monkeypatch):
+    with as_before_8390(monkeypatch), _uncapped(path):
         sim.run_sim(path, artifacts_dir=str(artifacts), submit_only=True)
     map_path = artifacts / sb.BATCH_SHARDS_FILENAME
     document = json.loads(map_path.read_text())
@@ -196,7 +214,8 @@ def current_fingerprint(campaign) -> str:
     """What this client fingerprints the request as: a fresh submit-only
     map's, written into another directory."""
     other = campaign.artifacts.parent / "current"
-    sim.run_sim(campaign.path, artifacts_dir=str(other), submit_only=True)
+    with _uncapped(campaign.path):
+        sim.run_sim(campaign.path, artifacts_dir=str(other), submit_only=True)
     campaign.fleet.uploads.clear()
     campaign.fleet.runner.calls.clear()
     return json.loads((other / sb.BATCH_SHARDS_FILENAME).read_text())["fingerprint"]

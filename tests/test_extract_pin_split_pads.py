@@ -11,8 +11,14 @@ from dataclasses import replace
 import klayout.db as kdb
 import pytest
 
+from klayout_tools import (
+    _time_budget,
+    extract_graph_mesh,
+    extract_pin_split,
+    extract_progress,
+    extract_resistance_graph,
+)
 from klayout_tools import extract as extract_module
-from klayout_tools import extract_graph_mesh, extract_pin_split
 from klayout_tools.extract_graph_ports import PinSite
 from klayout_tools.extract_network_mapping import TerminalMapping
 from klayout_tools.extract_pin_split import (
@@ -147,6 +153,39 @@ def test_probe_lower_bound_must_fit_the_graph_cap(tmp_path, cross_check):
     assert candidate["status"] == upper["status"] == "ok"
     (diagnostic,) = lower["diagnostics"]
     assert diagnostic["detail"]["nodes"] > diagnostic["detail"]["max_nodes"] == 2250
+
+
+def test_lower_probe_reports_its_own_size_and_uses_the_net_budget(
+    tmp_path, monkeypatch
+):
+    now = 0.0
+    monkeypatch.setattr(_time_budget, "clock", lambda: now)
+    solve = extract_resistance_graph.terminal_resistance_matrix
+
+    def slow_voltage_mesh(graph, **kwargs):
+        nonlocal now
+        if any(node.kind == "vertex" for node in graph.nodes):
+            counts = f"{len(graph.terminals)} terminals, {len(graph.nodes)} nodes"
+            assert extract_progress._active.get()._heartbeat_line().endswith(counts)
+            now += 2.0
+        return solve(graph, **kwargs)
+
+    monkeypatch.setattr(
+        extract_resistance_graph, "terminal_resistance_matrix", slow_voltage_mesh
+    )
+    run = _Run(
+        tmp_path, _pad_and_wire(60000), resistance_graph_caps={"max_net_seconds": 1}
+    )
+    net = run.net("AIN|PAD")
+    assert net["fallback_reason"] == "graph_time_budget_exceeded"
+    assert net["selected_resistance_ohm"] == net["legacy_resistance_ohm"]
+    assert run.ports == ["AIN|PAD"]
+    assert run.labels("AIN|PAD") == {
+        "labels": ["AIN", "PAD"],
+        "separate_pins": False,
+        "reason": "graph_time_budget_exceeded",
+        "pins": [],
+    }
 
 
 def test_square_pad_stays_joined_when_probe_is_smaller_than_the_grid(tmp_path):

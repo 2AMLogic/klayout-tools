@@ -127,6 +127,7 @@ from . import (
     sim_op_args,
     sim_outdir,
     sim_passes,
+    sim_pdk_option_check,
     sim_plot,
     sim_portable,
     sim_probit_sigma,
@@ -433,6 +434,9 @@ from .sim_measurement_grading import (
     SAVE_MODE_NETLIST_NO_VALUE_HINT as SAVE_MODE_NETLIST_NO_VALUE_HINT,
 )
 from .sim_measurement_grading import (
+    _attach_not_reached_count,
+)
+from .sim_measurement_grading import (
     _cycle_mean_measurement_result as _cycle_mean_measurement_result,
 )
 from .sim_measurement_grading import (
@@ -524,11 +528,15 @@ from .sim_supply_targets import (
     _validate_supply_override_targets,
 )
 from .sim_supply_waveform import scale_supply_waveforms
-from .sim_timeout_report import (  # noqa: F401 -- ``sim`` re-exports these
-    ALL_UNITS_AT_TIMEOUT_CODE,
-    _job_timeout_diagnostic,
-    _timeout_budget_hint,
+
+# Issue #10314: the report-level timeout hints moved to their own module
+# (sim.py's size-ratchet pay-down); re-exported so `sim.<name>` keeps working.
+from .sim_timeout_report import (
+    ALL_UNITS_AT_TIMEOUT_CODE as ALL_UNITS_AT_TIMEOUT_CODE,
 )
+from .sim_timeout_report import _attach_timeout_budget_hint
+from .sim_timeout_report import _job_timeout_diagnostic as _job_timeout_diagnostic
+from .sim_timeout_report import _timeout_budget_hint as _timeout_budget_hint
 from .sim_validate import ON_UNREACHED_VALUES as ON_UNREACHED_VALUES
 from .sim_validate import _expr_measurements as _expr_measurements
 from .sim_validate import _validate_fail_on_diagnostic as _validate_fail_on_diagnostic
@@ -653,6 +661,8 @@ DIAGNOSTIC_CODES: frozenset[str] = frozenset(
         # Report-level (`diagnostics[]`, #9463): near-miss supply_v key over
         # unresolved include closure; a warning, emitted in `--dry-run` too.
         SUPPLY_V_NEAR_MISS_CODE,
+        # Pre-flight (issue #10314): selecting it fails the request outright.
+        sim_pdk_option_check.MODEL_OPTION_EXCLUDED_CODE,
     }
 )
 
@@ -1804,7 +1814,7 @@ class _ResolvedSimRequest:
     stimulus_signals: Any
     stimulus_by_corner: Any
     sweep_started: Any
-    supply_warnings: Any
+    report_warnings: Any
     threads_per_worker: Any
     timeout_s: Any
     want_waveforms: Any
@@ -2345,9 +2355,9 @@ def _prepare_sim_request(
     # supply override targets a source with an explicit transient waveform.
     # Issue #9463: a near-miss key over an unresolved include closure is
     # accepted and reported at the report level instead.
-    supply_warnings = _validate_supply_override_targets(netlist_path, corner_points)
+    report_warnings = _validate_supply_override_targets(netlist_path, corner_points)
     # Issue #9655: the static `gauss`/`agauss` check rides the same report-level list.
-    supply_warnings += sim_mc_frozen_stat.warnings_for(
+    report_warnings += sim_mc_frozen_stat.warnings_for(
         request, request_dir, corner_points, provenance_pdk, repo_root
     )
     # Issue #3035: the same for a `corners.params` name no `.param` declares.
@@ -2428,6 +2438,16 @@ def _prepare_sim_request(
         # are plain netlist/control-block mutations (see this module's
         # docstring and the spike's "Native PVT sweeping" survey row).
         models_lib = resolve_models_lib(resolution_models, request_dir)
+
+    # Issue #10314: a model the resolved variant's LVS options exclude is a
+    # report warning -- or, if the request selected that code, fails right here.
+    report_warnings += sim_pdk_option_check.preflight(
+        dispatch_netlist_path if netlist_overrides_report else netlist_path,
+        provenance_pdk,
+        fail_on_diagnostic_codes,
+        corner_points,
+        models_lib,
+    )
 
     # Resumability (issue #473): only active when the caller opts in. The
     # `local`/`local-parallel` backends (including any `hosts > 1` shard
@@ -2535,7 +2555,7 @@ def _prepare_sim_request(
         stimulus_signals=stimulus_signals,
         stimulus_by_corner=stimulus_by_corner,
         sweep_started=sweep_started,
-        supply_warnings=supply_warnings,
+        report_warnings=report_warnings,
         threads_per_worker=threads_per_worker,
         timeout_s=timeout_s,
         want_waveforms=want_waveforms,
@@ -2658,7 +2678,7 @@ def _run_sim_corners(
     stimulus_signals = resolved.stimulus_signals
     stimulus_by_corner = resolved.stimulus_by_corner
     sweep_started = resolved.sweep_started
-    supply_warnings = resolved.supply_warnings
+    report_warnings = resolved.report_warnings
     threads_per_worker = resolved.threads_per_worker
     timeout_s = resolved.timeout_s
     want_waveforms = resolved.want_waveforms
@@ -2979,7 +2999,7 @@ def _run_sim_corners(
             bin_range_diagnostic=bin_diagnostic,
             save_diagnostic=save_diagnostic,
             published_runner=published_runner or None,
-            supply_warnings=supply_warnings,
+            report_warnings=report_warnings,
             engine=engine,
             backend=backend,
             hosts=hosts,
@@ -3470,7 +3490,7 @@ def _run_sim_corners(
         bin_diagnostic,
         save_diagnostic,
         gate_level_caveat(request, netlist_path, engine, repo_root),
-        *supply_warnings,
+        *report_warnings,
         sim_batch_reuse.diagnostic(reuse),
     )
     if top_diags := [d for d in diag_candidates if d]:
@@ -3508,21 +3528,6 @@ def _run_sim_corners(
 # --------------------------------------------------------------------------- #
 
 
-def _attach_timeout_budget_hint(
-    environment: dict[str, Any], corners: list[dict[str, Any]], timeout_s: float
-) -> None:
-    """Add ``environment["timeout_budget_hint"]`` when
-    :func:`_timeout_budget_hint` reports one (issue #2894). Additive/optional:
-    absent unless a unit timed out or came within 80% of ``options.timeout_s``.
-    Kept out of ``_run_sim_corners`` to hold its C901 complexity ratchet."""
-    hint = _timeout_budget_hint(corners, timeout_s)
-    if hint is not None:
-        environment["timeout_budget_hint"] = hint
-    job_diagnostic = _job_timeout_diagnostic(corners, timeout_s)
-    if job_diagnostic is not None:
-        environment["job_diagnostic"] = job_diagnostic
-
-
 #: Top-level request keys ``klt sim`` reads (or documents). A dry run
 #: reports anything else as a warning (issue #3064) -- never an error, so no
 #: existing request starts failing.
@@ -3555,7 +3560,7 @@ def _build_dry_run_report(
     bin_range_diagnostic: dict[str, Any] | None = None,
     save_diagnostic: dict[str, Any] | None = None,
     published_runner: dict[str, Any] | None = None,
-    supply_warnings: Sequence[dict[str, Any]] = (),
+    report_warnings: Sequence[dict[str, Any]] = (),
     instance_refusal: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The ``klt sim --dry-run`` response (issue #3064): the request as
@@ -3565,11 +3570,12 @@ def _build_dry_run_report(
     dispatches, so the per-sample seeds are exactly the ones a real run uses.
     ``job_ceiling`` (issue #5674) is the submit path's own whole-job-ceiling
     assessment, emitted additively under the ``environment.remote.job_ceiling``
-    name and shape; ``None`` leaves the field out. ``supply_warnings`` are the
-    report-level ``supply_v_near_miss`` advisories (issue #9463), emitted
-    here exactly as the real run emits them. ``instance_refusal`` (issue
-    #11404) is the ``monte_carlo_instances_offhost`` entry: the dry run gated
-    a request a real run on the resolved backend refuses.
+    name and shape; ``None`` leaves the field out. ``report_warnings`` are the
+    report-level advisories the real report also carries (the #9463
+    ``supply_v_near_miss`` and #10314 ``model_option_excluded`` records).
+    ``instance_refusal`` (issue #11404) is the
+    ``monte_carlo_instances_offhost`` entry: the dry run gated a request a
+    real run on the resolved backend refuses.
     """
     batch_fields: dict[str, Any] = {}
     if backend == "batch":
@@ -3620,7 +3626,7 @@ def _build_dry_run_report(
         save_diagnostic,
         gate_diag,
         instance_refusal,
-        *supply_warnings,
+        *report_warnings,
     )
     if dry_diags := [d for d in diags if d]:
         report["diagnostics"] = dry_diags
@@ -7061,25 +7067,6 @@ def _capture_only_requested(
             "none to capture waveforms only"
         )
     return True
-
-
-def _attach_not_reached_count(
-    report: dict[str, Any],
-    measurements_spec: list[dict[str, Any]],
-    corners: list[dict[str, Any]],
-) -> None:
-    """Additive/optional (issue #3108): the top-level ``not_reached`` count,
-    present only when some measurement declared ``on_unreached`` so a request
-    that never opts in keeps its exact report shape. Counts corner x
-    measurement results, kept apart from ``errored`` (which counts corners)."""
-    if not any("on_unreached" in spec for spec in measurements_spec):
-        return
-    report["not_reached"] = sum(
-        1
-        for corner in corners
-        for m in corner["measurements"]
-        if m["status"] == NOT_REACHED_STATUS
-    )
 
 
 # --------------------------------------------------------------------------- #

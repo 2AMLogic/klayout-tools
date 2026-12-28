@@ -29,6 +29,13 @@ from ._openroad_engine import OpenRoadResult, openroad_version
 _STDERR_HEAD_LINES = 5
 _STDERR_TAIL_LINES = 3
 
+#: One frame of the stack trace OpenROAD's crash handler prints for a run
+#: that dies on a signal -- ``<n># <symbol or 0x<address>> in <object>``,
+#: numbered from the innermost frame -- and the least number of them in a
+#: row that is read as the trace (issue #11572).
+_STACK_FRAME_RE = re.compile(r"^\s*\d+#\s")
+_CRASH_TRACE_MIN_FRAMES = 2
+
 #: The engine's splash line, ``OpenROAD <version>``, as every script
 #: invocation opens its stdout with (issue #10155). ``<version>`` is the
 #: build string ``openroad -version`` reports, and the whole line must be
@@ -80,6 +87,12 @@ def format_engine_error(
     ``Error:`` line win, on either stream; with neither, the last three
     lines of stderr (or stdout) stand in for the diagnosis.
 
+    A run that died on a signal (a negative ``returncode``) is read first:
+    when either stream holds a stack trace, all of it is carried -- the last
+    three lines alone name no function of the crash (issue #11572) -- and
+    the stderr head is left out, as the trace already shows stderr. With no
+    trace to find, a signal death reads like any other undiagnosed exit.
+
     ``context`` is the caller's own noun for the run -- ``klt
     place-and-route`` passes ``'<stage>' stage``, ``klt sta`` passes ``"sta
     run"`` -- so the two verbs keep their exact pre-sharing wording.
@@ -94,15 +107,22 @@ def format_engine_error(
             elif stripped.startswith("Error:"):
                 bare_error_lines.append(stripped)
 
-    if bracket_lines:
+    tail_lines = (completed.stderr or completed.stdout or "").strip().splitlines()
+    trace = _crash_trace(completed) if completed.returncode < 0 else None
+    if trace is not None:
+        message = (
+            f"openroad {context} exited with code {completed.returncode}: "
+            + " ".join(trace)
+        )
+        message += _rejected_invocation_clauses(completed, quote_head=False)
+    elif bracket_lines:
         message = f"openroad {context} failed: {bracket_lines[0]}"
     elif bare_error_lines:
         message = f"openroad {context} failed: {bare_error_lines[-1]}"
     else:
-        tail_source = (completed.stderr or completed.stdout or "").strip().splitlines()
         tail = (
-            " ".join(tail_source[-_STDERR_TAIL_LINES:])
-            if tail_source
+            " ".join(tail_lines[-_STDERR_TAIL_LINES:])
+            if tail_lines
             else "no output captured"
         )
         message = f"openroad {context} exited with code {completed.returncode}: {tail}"
@@ -111,11 +131,35 @@ def format_engine_error(
     return message + "".join(f" -- {hint}" for hint in hints if hint is not None)
 
 
-def _rejected_invocation_clauses(completed: OpenRoadResult) -> str:
-    """The extra ``--`` clauses for a non-zero exit with no diagnostic."""
+def _crash_trace(completed: OpenRoadResult) -> list[str] | None:
+    """The stack trace in ``completed``'s output: every line from the first
+    run of at least :data:`_CRASH_TRACE_MIN_FRAMES` frame lines to the end
+    of stderr, else of stdout -- or ``None`` when neither holds one. A line
+    between frames is kept too: another thread may print through a trace,
+    and the frames after it are still the crash's."""
+    for stream in (completed.stderr or "", completed.stdout or ""):
+        lines = stream.strip().splitlines()
+        start: int | None = None
+        for index, line in enumerate([*lines, ""]):
+            if _STACK_FRAME_RE.match(line):
+                if start is None:
+                    start = index
+            elif start is not None:
+                if index - start >= _CRASH_TRACE_MIN_FRAMES:
+                    return lines[start:]
+                start = None
+    return None
+
+
+def _rejected_invocation_clauses(
+    completed: OpenRoadResult, *, quote_head: bool = True
+) -> str:
+    """The extra ``--`` clauses for a non-zero exit with no diagnostic: the
+    stderr head (unless ``quote_head`` is false, for a message that already
+    carries the whole of stderr's crash trace) and the engine version."""
     stderr_lines = (completed.stderr or "").strip().splitlines()
     clauses = ""
-    if len(stderr_lines) > _STDERR_TAIL_LINES:
+    if quote_head and len(stderr_lines) > _STDERR_TAIL_LINES:
         head = " | ".join(line.strip() for line in stderr_lines[:_STDERR_HEAD_LINES])
         clauses += f" -- first stderr lines: {head}"
     version = openroad_version()

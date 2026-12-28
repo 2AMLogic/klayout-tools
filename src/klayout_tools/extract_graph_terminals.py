@@ -23,6 +23,8 @@ import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from ._time_budget import checked
+
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
@@ -130,7 +132,7 @@ def resistor_heads(
     if not bodies:
         return []
     heads = []
-    for ref in net.each_terminal():
+    for ref in checked(net.each_terminal()):
         dev = ref.device()
         name = dev.device_class().name
         center = dev.trans.disp
@@ -250,12 +252,12 @@ def resistor_ends(
     ends = ResistorEnds()
     by_head: dict[int, list[_Candidate]] = {}
     if any(head.has_end_term for head in heads):
-        for cut in cuts:
+        for cut in checked(cuts):
             owner = _nearest_head(cut, heads)
             if owner is not None:
                 i, candidate = owner
                 by_head.setdefault(i, []).append(candidate)
-    for i, head in enumerate(heads):
+    for i, head in enumerate(checked(heads)):
         names = [graph_port_name("device", face, dbu) for face in head.faces]
         ends.sites.update(dict.fromkeys(names, BODY_EDGE))
         owned = (

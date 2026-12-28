@@ -277,7 +277,11 @@ def finish(
     return True
 
 
-def _discard(path: str) -> None:
+def discard_record(artifacts_dir: str | None) -> None:
+    """Drop the record a dispatch is about to supersede, if there is one."""
+    if artifacts_dir is None:
+        return
+    path = record_path(artifacts_dir)
     try:
         os.remove(path)
     except FileNotFoundError:
@@ -306,8 +310,8 @@ def reuse_or_harvest(
     A completion record supplies all three offline. Otherwise a retained
     shard map can supply the first two. A record or shard map of a deck whose
     ``batch_netlist`` loads a library only the worker reads is refused first
-    (#10632). A fresh batch run must discard the old record before dispatch.
-    Attach and dry-run leave it alone."""
+    (#10632). A fresh batch run discards the old record before dispatch
+    (submit-only once admitted), not attach or dry-run."""
     if resume and backend == "batch":
         batch = harvest_kwargs["request"].get("batch") or {}
         sim_batch._validate_batch_request_knobs(batch)
@@ -378,8 +382,8 @@ def reuse_or_harvest(
                 sim_batch_shards.prepare_unsharded_checkpoint(
                     pre_completed, checkpoint, corner_points
                 )
-        elif not resume:
-            _discard(path)
+        elif not resume and not submit_only:
+            discard_record(artifacts_dir)
     version, environment = sim_batch_resume.maybe_harvest_resume_shards(
         resume=resume,
         backend=backend,

@@ -1,8 +1,6 @@
-"""Harvest terminal shards before dispatch and record batch checkpoints (#5775).
+"""Harvest retained batch shards before computing the ``--resume`` dispatch.
 
-Resume reads the retained batch-shards.json (#3896) through the attach machinery
-so dispatch can skip completed units and avoid billing for them twice.
-"""
+Terminal jobs are collected through attach and checkpointed (#3896, #5775)."""
 
 from __future__ import annotations
 
@@ -15,6 +13,7 @@ from typing import Any
 from . import sim_batch, sim_batch_resume_status, sim_batch_reuse, sim_batch_shard_map
 from . import sim_batch_legacy_fingerprint as legacy
 from ._broken_pipe import print_diagnostic
+from .sim_batch_corner_recovery import SUBMISSION_FIELD
 from .sim_batch_job_lookup import JOB_UNKNOWN_CODES
 from .sim_batch_launch_fields import set_shared_selection
 from .sim_batch_launch_seen import (
@@ -38,6 +37,7 @@ from .sim_batch_resume_status import (
     terminal_resume_status,
 )
 from .sim_batch_shards import load_resume_shard_map, map_records_request
+from .sim_batch_submit_plan import verify_corner_location
 
 #: Diagnostic codes of a ``batch`` corner that never ran: a lost Spot shard,
 #: a job that failed or was stopped by the harness, or a poll that gave up
@@ -217,6 +217,7 @@ def _collect_resume_entry(
             request_dir=request_dir,
             attach=True,
             runner=sim_batch_resume_status.reusing_status(status, job_id),
+            recorded_submission=entry.get(SUBMISSION_FIELD),
         )
         corners, engine_version, environment = sim_batch._require_shard_environment(
             result
@@ -304,6 +305,7 @@ def harvest_resume_shards(
         timeout_s=timeout_s,
         check_budget_ceiling=False,
     )
+    verify_corner_location(path, document, request, config, "--resume")
     by_id = {point.corner_id: point for point in corner_points}
     probed: dict[str, str | None] = {}
     replacement_jobs: set[str] = set()

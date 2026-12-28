@@ -1,6 +1,13 @@
-"""Report-level time-budget diagnostics: the near-miss budget hint (issue
-#2894) and the one-cause read of a job whose every unit timed out (issue
-#2970). Split out of :mod:`klayout_tools.sim` (size ratchet).
+"""The report-level timeout hints of ``klt sim``: ``environment.
+timeout_budget_hint`` (issue #2894) and ``environment.job_diagnostic``'s
+``all_units_at_timeout`` (issue #2970).
+
+Moved verbatim out of :mod:`klayout_tools.sim` (issue #10314, as that file's
+size-ratchet pay-down): both are pure functions of the finished ``corners[]``
+list and ``options.timeout_s`` that :func:`klayout_tools.sim._run_sim_corners`
+attaches to its ``environment`` after the rollup. ``sim`` re-exports the two
+hint builders and the diagnostic code self-aliased, so every
+``klayout_tools.sim.<name>`` caller keeps working.
 """
 
 from __future__ import annotations
@@ -51,8 +58,8 @@ def _timeout_budget_hint(
 
 
 #: Code of the report-level diagnostic :func:`_job_timeout_diagnostic` emits
-#: (issue #2970); listed in the vocabulary above, but it never appears on a
-#: corner, so selecting it in ``options.fail_on_diagnostic`` has no effect.
+#: (issue #2970); listed in ``sim.DIAGNOSTIC_CODES``, but it never appears on
+#: a corner, so selecting it in ``options.fail_on_diagnostic`` has no effect.
 ALL_UNITS_AT_TIMEOUT_CODE = "all_units_at_timeout"
 
 #: Relative tolerance for "this unit's ``runtime_s`` equals the timeout".
@@ -97,3 +104,18 @@ def _job_timeout_diagnostic(
             "options.threads_per_worker=1 and split the request."
         ),
     }
+
+
+def _attach_timeout_budget_hint(
+    environment: dict[str, Any], corners: list[dict[str, Any]], timeout_s: float
+) -> None:
+    """Add ``environment["timeout_budget_hint"]`` when
+    :func:`_timeout_budget_hint` reports one (issue #2894). Additive/optional:
+    absent unless a unit timed out or came within 80% of ``options.timeout_s``.
+    Kept out of ``_run_sim_corners`` to hold its C901 complexity ratchet."""
+    hint = _timeout_budget_hint(corners, timeout_s)
+    if hint is not None:
+        environment["timeout_budget_hint"] = hint
+    job_diagnostic = _job_timeout_diagnostic(corners, timeout_s)
+    if job_diagnostic is not None:
+        environment["job_diagnostic"] = job_diagnostic
