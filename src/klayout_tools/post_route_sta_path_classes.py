@@ -1,31 +1,23 @@
 """Per-path-class coverage for ``klt sta``: the
 ``constraints.report_path_classes`` request field, the ``path_classes``
-response block it adds (issue #11747), the Tcl that queries the engine and
-the parser for the rows.
-
-Own module for the same reason :mod:`klayout_tools.post_route_sta_reg_to_reg`
-was: ``post_route_sta.py`` sits at its file-size ceiling. Of the STA record
-modules it imports only :mod:`klayout_tools.post_route_sta_path_groups`,
-whose row builder and check-type spelling it reuses, and
-:mod:`klayout_tools.post_route_sta_register_nets`; nothing here imports
-``post_route_sta``, so there is no import cycle.
+response block it adds (issue #11747), the engine Tcl and the row parser.
+Nothing here imports ``post_route_sta``, so there is no import cycle.
 
 ``setup_violation_count``, ``hold_violation_count`` and the two
 ``worst_*_path`` records reduce over every constrained path, so a failing
 input path hides whether the paths between registers passed. This block
 splits that population by **launch kind x capture kind** -- ``reg_to_reg``
-(the population of ``reg_to_reg``, #10955), ``input_to_reg``,
-``input_to_async`` and ``reg_to_output``, plus the complement
-``outside_classes`` -- and, per side, counts the endpoints structurally
-reachable, the endpoints timed and the violating ones, with the worst path
-of each. ``docs/cli/sta.md`` "Path classes" has the membership rules.
+(#10955's population), ``input_to_reg``, ``input_to_async``,
+``reg_to_output`` and the complement ``outside_classes`` -- and, per side,
+counts the endpoints structurally reachable, timed and violating, with the
+worst path of each. ``docs/cli/sta.md`` "Path classes" has the membership
+rules.
 
 Engine facts, measured on OpenROAD 26Q3-1510 (sky130A):
 
 - ``all_registers -data`` lists the data pins **and** the async pins; a
-  latch is a register. ``all_inputs`` includes the clock port
-  (``-no_clocks`` removes it); an ``inout`` port is in ``all_inputs`` and
-  ``all_outputs``.
+  latch is a register. ``all_inputs -no_clocks`` drops the clock ports; an
+  ``inout`` port is in ``all_inputs`` and ``all_outputs``.
 - ``get_fanout -from <pins> -endpoints_only`` is a structural walk that
   stops at every timing endpoint and never crosses a register, has no
   ``-to``, and does *not* stop at a pin with an inferred clock-gating check
@@ -33,17 +25,20 @@ Engine facts, measured on OpenROAD 26Q3-1510 (sky130A):
   crashes the engine (Signal 11, not a Tcl error)**, so nothing is asked
   for an empty start set.
 - ``find_timing_paths -endpoint_path_count 1 -group_path_count
-  1000000000`` returns one path end per timed endpoint; the default of
-  one per path group returns a handful. An empty ``-from``/``-to`` is
-  refused (``STA-0511``). A path that ``set_false_path`` cuts is absent
+  1000000000`` returns one path end per timed endpoint per path group; the
+  default of one per path group returns a handful. An empty ``-from``/``-to``
+  is refused (``STA-0511``). A path that ``set_false_path`` cuts is absent
   from the path ends and still present in the fanout, which is what makes
-  ``timed < reachable`` the signal of a cut.
-- A path end's launch kind is ``[$startpoint is_top_level_port]`` for a
-  port, else a startpoint whose cell is in ``all_registers -cells``.
+  ``timed < reachable`` the signal of a cut. A path end does not outlive the
+  next query, so a row is formatted as its path end is read.
+- A request creates clocks and arrivals on ports only, so a path launches
+  from an input port or a register. ``-from`` a clock port returns only the
+  paths that use it as data, not those of the registers it clocks.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from ._sta_request_diag import extract_block as _extract_block
@@ -54,7 +49,7 @@ from .post_route_sta_register_nets import note_path_pins
 #: Issue #11747: brackets the rows :func:`_path_class_lines` emits -- one
 #: ``COUNT\t<class>\t<max|min>\t<reachable>\t<timed>\t<violating>`` row per
 #: class per side, ``OUTSIDE\t<side>\t<timed>\t<violating>`` and
-#: ``TOTAL\t<side>\t<all>\t<classified>\t<union>`` per side, one
+#: ``TOTAL\t<side>\t<timed>\t<covered>\t<missed>`` per side, one
 #: ``PATH\t<class>\t<max|min>\t<check_role>\t<slack_s>\t<startpoint>\t
 #: <endpoint>`` row per bucket per side that timed anything (the worst-path
 #: row's own columns), or a single ``ERROR\t<message>`` row when a query
@@ -68,13 +63,22 @@ CLASSES = ("reg_to_reg", "input_to_reg", "input_to_async", "reg_to_output")
 #: The complement: timed path ends in none of the four classes.
 OUTSIDE = "outside_classes"
 
+#: Every bucket in response order.
+_BUCKETS = (*CLASSES, OUTSIDE)
+
 #: Row side (the engine's ``-path_delay`` value) -> response key.
 _SIDE_KEYS = {"max": "setup", "min": "hold"}
 
-#: ``-group_path_count`` that returns every endpoint's path end: a per-group
-#: cap the engine requires to be at least 1, so a count no design reaches
-#: enumerates everything.
+#: ``-group_path_count`` no design reaches: every endpoint's path end.
 _ALL_PATHS = 1000000000
+
+#: Launch kind -> the classes its paths can be captured in; a path at any
+#: other endpoint is outside, as is every path of a clock port used as data.
+_CAPTURES = {
+    "port": ("input_to_reg", "input_to_async"),
+    "reg": ("reg_to_reg", "reg_to_output"),
+    "clock": (),
+}
 
 
 def _validate_path_classes(constraints: dict[str, Any]) -> bool:
@@ -91,41 +95,32 @@ def _validate_path_classes(constraints: dict[str, Any]) -> bool:
 
 
 #: One ``PATH`` row: the shared timing-path payload after the bucket and
-#: side columns, with the pins noted for the register-net fields.
+#: side columns.
 _PATH_ROW = (
-    'puts "PATH\\t$klt_pc_bucket\\t$klt_pc_side\\t[$klt_pe check_role]\\t'
+    '"PATH\\t$klt_pc_bucket\\t$klt_pc_side\\t[$klt_pe check_role]\\t'
     "$klt_pc_slack\\t[get_full_name [get_property $klt_pe startpoint]]\\t"
     '[get_full_name [get_property $klt_pe endpoint]]"'
 )
 
 
-def _path_class_lines(report_path_classes: bool) -> list[str]:
-    """Per-class coverage rows, marker-delimited (issue #11747); no lines
-    at all without ``report_path_classes``, so an unrequested session is
-    byte-identical.
-
-    Reachability is structural and the same on both sides: per class, the
-    endpoints of ``get_fanout`` from its start set that are in its endpoint
-    set. Per side, each class's ``find_timing_paths -from <starts> -to
-    <ends>`` path ends are reduced to distinct endpoints, then one
-    unqualified query enumerates every timed path end of the session: those
-    whose launch kind and endpoint no class describes are
-    ``outside_classes``, and ``TOTAL`` carries the figures the parser
-    cross-checks the classes against. Nothing is queried for an empty start
-    or endpoint set (the engine refuses an empty ``-from``/``-to`` and
-    crashes on an empty ``get_fanout``): an empty result, not a failed
-    query. The block is ``catch``-wrapped, so a failure yields an ``ERROR``
-    row (``status: "unavailable"``), never a fabricated count."""
-    if not report_path_classes:
-        return []
-    classes = " ".join(CLASSES)
+def _launch_set_lines() -> list[str]:
+    """Each launch kind's start set, each class's endpoints and reach."""
+    captures = " ".join(
+        f"{launch} {{{' '.join(classes)}}}" for launch, classes in _CAPTURES.items()
+    )
     return [
-        f'puts "{_PATH_CLASSES_BEGIN}"',
-        "if {[catch {",
-        "    set klt_pc_starts(input_to_reg) [all_inputs -no_clocks]",
-        "    set klt_pc_starts(input_to_async) $klt_pc_starts(input_to_reg)",
-        "    set klt_pc_starts(reg_to_reg) [all_registers -output]",
-        "    set klt_pc_starts(reg_to_output) $klt_pc_starts(reg_to_reg)",
+        "    set klt_pc_starts(port) [all_inputs -no_clocks]",
+        "    set klt_pc_starts(reg) [all_registers -output]",
+        "    set klt_pc_data_ports [dict create]",
+        "    foreach klt_pc_pin $klt_pc_starts(port) {",
+        "        dict set klt_pc_data_ports [get_full_name $klt_pc_pin] 1",
+        "    }",
+        "    set klt_pc_starts(clock) {}",
+        "    foreach klt_pc_pin [all_inputs] {",
+        "        if {![dict exists $klt_pc_data_ports [get_full_name $klt_pc_pin]]} {",
+        "            lappend klt_pc_starts(clock) $klt_pc_pin",
+        "        }",
+        "    }",
         "    set klt_pc_async [dict create]",
         "    foreach klt_pc_pin [all_registers -async] {",
         "        dict set klt_pc_async [get_full_name $klt_pc_pin] $klt_pc_pin",
@@ -139,129 +134,128 @@ def _path_class_lines(report_path_classes: bool) -> list[str]:
         "            lappend klt_pc_ends(input_to_reg) $klt_pc_pin",
         "        }",
         "    }",
-        f"    foreach klt_pc_class {{{classes}}} {{",
-        "        set klt_pc_reach($klt_pc_class) 0",
-        "        if {[llength $klt_pc_starts($klt_pc_class)] == 0",
-        "            || [llength $klt_pc_ends($klt_pc_class)] == 0} {",
-        "            continue",
-        "        }",
-        "        set klt_pc_end_names [dict create]",
-        "        foreach klt_pc_pin $klt_pc_ends($klt_pc_class) {",
-        "            dict set klt_pc_end_names [get_full_name $klt_pc_pin] 1",
-        "        }",
-        "        set klt_pc_seen [dict create]",
-        "        foreach klt_pc_pin [get_fanout -from $klt_pc_starts($klt_pc_class) "
-        "-endpoints_only] {",
-        "            set klt_pc_name [get_full_name $klt_pc_pin]",
-        "            if {[dict exists $klt_pc_end_names $klt_pc_name]} {",
-        "                dict set klt_pc_seen $klt_pc_name 1",
+        f"    foreach {{klt_pc_launch klt_pc_classes}} {{{captures}}} {{",
+        "        set klt_pc_captures($klt_pc_launch) $klt_pc_classes",
+        "        set klt_pc_fanout [dict create]",
+        "        if {[llength $klt_pc_classes] > 0",
+        "            && [llength $klt_pc_starts($klt_pc_launch)] > 0} {",
+        "            foreach klt_pc_pin [get_fanout -from "
+        "$klt_pc_starts($klt_pc_launch) -endpoints_only] {",
+        "                dict set klt_pc_fanout [get_full_name $klt_pc_pin] 1",
         "            }",
         "        }",
-        "        set klt_pc_reach($klt_pc_class) [dict size $klt_pc_seen]",
+        "        foreach klt_pc_class $klt_pc_classes {",
+        "            set klt_pc_in($klt_pc_class) [dict create]",
+        "            set klt_pc_seen [dict create]",
+        "            foreach klt_pc_pin $klt_pc_ends($klt_pc_class) {",
+        "                set klt_pc_name [get_full_name $klt_pc_pin]",
+        "                dict set klt_pc_in($klt_pc_class) $klt_pc_name 1",
+        "                if {[dict exists $klt_pc_fanout $klt_pc_name]} {",
+        "                    dict set klt_pc_seen $klt_pc_name 1",
+        "                }",
+        "            }",
+        "            set klt_pc_reach($klt_pc_class) [dict size $klt_pc_seen]",
+        "        }",
         "    }",
-        "    set klt_pc_regcells [dict create]",
-        "    foreach klt_pc_cell [all_registers -cells] {",
-        "        dict set klt_pc_regcells [get_full_name $klt_pc_cell] 1",
-        "    }",
-        "    set klt_pc_data_names [dict create]",
-        "    foreach klt_pc_pin $klt_pc_ends(reg_to_reg) {",
-        "        dict set klt_pc_data_names [get_full_name $klt_pc_pin] 1",
-        "    }",
-        "    set klt_pc_out_names [dict create]",
-        "    foreach klt_pc_pin $klt_pc_ends(reg_to_output) {",
-        "        dict set klt_pc_out_names [get_full_name $klt_pc_pin] 1",
-        "    }",
-        "    foreach klt_pc_side {max min} {",
-        "        set klt_pc_union [dict create]",
-        f"        foreach klt_pc_class {{{classes}}} {{",
-        "            set klt_pc_timed [dict create]",
-        "            set klt_pc_viol [dict create]",
-        '            set klt_pc_worst ""',
-        "            if {[llength $klt_pc_starts($klt_pc_class)] > 0",
-        "                && [llength $klt_pc_ends($klt_pc_class)] > 0} {",
-        "                foreach klt_pe [find_timing_paths "
-        "-from $klt_pc_starts($klt_pc_class) -to $klt_pc_ends($klt_pc_class) "
+    ]
+
+
+def _side_query_lines() -> list[str]:
+    """One side's rows: a query per launch kind, each path end put in the
+    bucket of its launch and endpoint, then the unqualified query the launch
+    queries are cross-checked against."""
+    classes, buckets = " ".join(CLASSES), " ".join(_BUCKETS)
+    query = (
         f"-path_delay $klt_pc_side -group_path_count {_ALL_PATHS} "
-        "-endpoint_path_count 1] {",
-        "                    set klt_pc_name [get_full_name "
-        "[get_property $klt_pe endpoint]]",
-        "                    dict set klt_pc_timed $klt_pc_name 1",
-        "                    dict set klt_pc_union $klt_pc_name 1",
-        "                    set klt_pc_slack [$klt_pe slack]",
-        "                    if {$klt_pc_slack < 0} {",
-        "                        dict set klt_pc_viol $klt_pc_name 1",
-        "                    }",
-        '                    if {$klt_pc_worst eq ""',
-        "                        || $klt_pc_slack < [lindex $klt_pc_worst 0]} {",
-        "                        set klt_pc_worst [list $klt_pc_slack $klt_pe]",
+        "-endpoint_path_count 1]"
+    )
+    endpoint = "set klt_pc_name [get_full_name [get_property $klt_pe endpoint]]"
+    return [
+        "        unset -nocomplain klt_pc_least klt_pc_row",
+        f"        foreach klt_pc_bucket {{{buckets}}} {{",
+        "            set klt_pc_timed($klt_pc_bucket) [dict create]",
+        "            set klt_pc_viol($klt_pc_bucket) [dict create]",
+        "        }",
+        "        set klt_pc_covered [dict create]",
+        f"        foreach klt_pc_launch {{{' '.join(_CAPTURES)}}} {{",
+        "            if {[llength $klt_pc_starts($klt_pc_launch)] == 0} {",
+        "                continue",
+        "            }",
+        "            foreach klt_pe [find_timing_paths "
+        f"-from $klt_pc_starts($klt_pc_launch) {query} {{",
+        f"                {endpoint}",
+        f'                set klt_pc_bucket "{OUTSIDE}"',
+        "                foreach klt_pc_class $klt_pc_captures($klt_pc_launch) {",
+        "                    if {[dict exists $klt_pc_in($klt_pc_class) "
+        "$klt_pc_name]} {",
+        "                        set klt_pc_bucket $klt_pc_class",
         "                    }",
         "                }",
+        "                dict set klt_pc_timed($klt_pc_bucket) $klt_pc_name 1",
+        "                dict set klt_pc_covered $klt_pc_name 1",
+        "                set klt_pc_slack [$klt_pe slack]",
+        "                if {$klt_pc_slack < 0} {",
+        "                    dict set klt_pc_viol($klt_pc_bucket) $klt_pc_name 1",
+        "                }",
+        "                if {![info exists klt_pc_least($klt_pc_bucket)]",
+        "                    || $klt_pc_slack < $klt_pc_least($klt_pc_bucket)} {",
+        "                    set klt_pc_least($klt_pc_bucket) $klt_pc_slack",
+        f"                    set klt_pc_row($klt_pc_bucket) {_PATH_ROW}",
+        f"                    {note_path_pins('klt_pe')}",
+        "                }",
         "            }",
+        "        }",
+        f"        foreach klt_pc_class {{{classes}}} {{",
         '            puts "COUNT\\t$klt_pc_class\\t$klt_pc_side\\t'
-        "$klt_pc_reach($klt_pc_class)\\t[dict size $klt_pc_timed]\\t"
-        '[dict size $klt_pc_viol]"',
-        '            if {$klt_pc_worst ne ""} {',
-        "                set klt_pc_bucket $klt_pc_class",
-        "                set klt_pc_slack [lindex $klt_pc_worst 0]",
-        "                set klt_pe [lindex $klt_pc_worst 1]",
-        f"                {_PATH_ROW}",
-        f"                {note_path_pins('klt_pe')}",
+        "$klt_pc_reach($klt_pc_class)\\t[dict size $klt_pc_timed($klt_pc_class)]\\t"
+        '[dict size $klt_pc_viol($klt_pc_class)]"',
+        "        }",
+        f'        puts "OUTSIDE\\t$klt_pc_side\\t[dict size $klt_pc_timed({OUTSIDE})]'
+        f'\\t[dict size $klt_pc_viol({OUTSIDE})]"',
+        f"        foreach klt_pc_bucket {{{buckets}}} {{",
+        "            if {[info exists klt_pc_row($klt_pc_bucket)]} {",
+        "                puts $klt_pc_row($klt_pc_bucket)",
         "            }",
         "        }",
-        "        set klt_pc_out_seen [dict create]",
-        "        set klt_pc_out_viol [dict create]",
-        '        set klt_pc_out_worst ""',
-        "        set klt_pc_all 0",
-        "        set klt_pc_classified 0",
-        "        foreach klt_pe [find_timing_paths -path_delay $klt_pc_side "
-        f"-group_path_count {_ALL_PATHS} -endpoint_path_count 1] {{",
-        "            incr klt_pc_all",
-        "            set klt_pc_ep_name [get_full_name "
-        "[get_property $klt_pe endpoint]]",
-        "            set klt_pc_start [get_property $klt_pe startpoint]",
-        "            if {[catch {",
-        "                if {[$klt_pc_start is_top_level_port]} {",
-        "                    set klt_pc_launch port",
-        "                } elseif {[dict exists $klt_pc_regcells [get_full_name "
-        "[get_cells -of_objects $klt_pc_start]]]} {",
-        "                    set klt_pc_launch reg",
-        "                } else {",
-        "                    set klt_pc_launch other",
-        "                }",
-        "            }]} {",
-        "                set klt_pc_launch other",
-        "            }",
-        '            if {($klt_pc_launch eq "reg" || $klt_pc_launch eq "port")',
-        "                && [dict exists $klt_pc_data_names $klt_pc_ep_name]} {",
-        "                incr klt_pc_classified",
-        "                continue",
-        "            }",
-        '            if {$klt_pc_launch eq "reg"',
-        "                && [dict exists $klt_pc_out_names $klt_pc_ep_name]} {",
-        "                incr klt_pc_classified",
-        "                continue",
-        "            }",
-        "            dict set klt_pc_out_seen $klt_pc_ep_name 1",
-        "            set klt_pc_slack [$klt_pe slack]",
-        "            if {$klt_pc_slack < 0} {",
-        "                dict set klt_pc_out_viol $klt_pc_ep_name 1",
-        "            }",
-        '            if {$klt_pc_out_worst eq ""',
-        "                || $klt_pc_slack < [lindex $klt_pc_out_worst 0]} {",
-        "                set klt_pc_out_worst [list $klt_pc_slack $klt_pe]",
+        "        set klt_pc_all [dict create]",
+        "        set klt_pc_missed [dict create]",
+        f"        foreach klt_pe [find_timing_paths {query} {{",
+        f"            {endpoint}",
+        "            dict set klt_pc_all $klt_pc_name 1",
+        "            if {![dict exists $klt_pc_covered $klt_pc_name]} {",
+        "                dict set klt_pc_missed $klt_pc_name 1",
         "            }",
         "        }",
-        '        puts "OUTSIDE\\t$klt_pc_side\\t[dict size $klt_pc_out_seen]\\t'
-        '[dict size $klt_pc_out_viol]"',
-        '        if {$klt_pc_out_worst ne ""} {',
-        f'            set klt_pc_bucket "{OUTSIDE}"',
-        "            set klt_pc_slack [lindex $klt_pc_out_worst 0]",
-        "            set klt_pe [lindex $klt_pc_out_worst 1]",
-        f"            {_PATH_ROW}",
-        f"            {note_path_pins('klt_pe')}",
-        "        }",
-        '        puts "TOTAL\\t$klt_pc_side\\t$klt_pc_all\\t$klt_pc_classified\\t'
-        '[dict size $klt_pc_union]"',
+        '        puts "TOTAL\\t$klt_pc_side\\t[dict size $klt_pc_all]\\t'
+        '[dict size $klt_pc_covered]\\t[dict size $klt_pc_missed]"',
+    ]
+
+
+def _path_class_lines(report_path_classes: bool) -> list[str]:
+    """Per-class coverage rows, marker-delimited (issue #11747); no lines
+    at all without ``report_path_classes``, so an unrequested session is
+    byte-identical.
+
+    Reachability is structural and the same on both sides: per class, the
+    endpoints of ``get_fanout`` from its start set that are in its endpoint
+    set. Per side, ``find_timing_paths -from`` each launch kind's start set
+    gives that kind's worst path per endpoint, *before* the engine would
+    prefer another kind's worse path to the same endpoint; each goes to the
+    class of its launch and endpoint, else to ``outside_classes``, and is
+    counted as distinct endpoints. ``TOTAL`` compares those endpoints with the
+    unqualified query's. Nothing is queried for an empty start set (the
+    engine refuses an empty ``-from`` and crashes on an empty
+    ``get_fanout``): an empty result, not a failed query. The one ``catch``
+    covers every command, so a failure yields an ``ERROR`` row
+    (``status: "unavailable"``), never a fabricated count."""
+    if not report_path_classes:
+        return []
+    return [
+        f'puts "{_PATH_CLASSES_BEGIN}"',
+        "if {[catch {",
+        *_launch_set_lines(),
+        "    foreach klt_pc_side {max min} {",
+        *_side_query_lines(),
         "    }",
         "} klt_pc_error]} {",
         '    puts "ERROR\\t[string map [list \\n { } \\t { }] $klt_pc_error]"',
@@ -269,9 +263,6 @@ def _path_class_lines(report_path_classes: bool) -> list[str]:
         f'puts "{_PATH_CLASSES_END}"',
     ]
 
-
-#: Every bucket in response order.
-_BUCKETS = (*CLASSES, OUTSIDE)
 
 #: The parser's three maps: counts by (bucket, side), totals by side, and
 #: the worst path row by (bucket, side).
@@ -286,11 +277,11 @@ _COUNT_ROWS = {
     **dict.fromkeys(CLASSES, _CLASS_COLUMNS),
     OUTSIDE: ("timed", "violating"),
 }
-_TOTAL_COLUMNS = ("all", "classified", "union")
+_TOTAL_COLUMNS = ("timed", "covered", "missed")
 
 
 def _side_record(
-    counts: list[int | None], worst: dict[str, Any] | None
+    counts: Sequence[int | None], worst: dict[str, Any] | None
 ) -> dict[str, Any]:
     """One bucket's side from its count columns, ``(reachable, timed,
     violating)`` for a class and ``(timed, violating)`` for the complement
@@ -338,9 +329,8 @@ def _apply_path_row(fields: list[str], line: str, worst: _Worst) -> str | None:
 
 
 def _split_count_row(kind: str, fields: list[str]) -> tuple[str | None, str, list[str]]:
-    """``(bucket, side, values)`` of one well-shaped count row: a ``COUNT``
-    row names its class before the side, ``OUTSIDE`` is the complement's,
-    and ``TOTAL`` has no bucket (``None``)."""
+    """``(bucket, side, values)`` of one well-shaped count row: only
+    ``COUNT`` names its class; ``TOTAL`` has no bucket (``None``)."""
     if kind == "TOTAL":
         return None, fields[0], fields[1:]
     if kind == "COUNT":
@@ -357,27 +347,45 @@ _COUNT_SHAPES = {
 }
 
 
+def _count_values(values: list[str]) -> list[int] | None:
+    """A count row's columns as non-negative integers, or ``None`` when one
+    is not: ASCII digits only (``str.isdigit`` also accepts superscripts),
+    within the interpreter's integer digit limit."""
+    if not all(part.isascii() and part.isdigit() for part in values):
+        return None
+    try:
+        return [int(part) for part in values]
+    except ValueError:
+        return None
+
+
 def _apply_count_row(
     kind: str, fields: list[str], line: str, counts: _Counts, totals: _Totals
 ) -> str | None:
     """Fold one ``COUNT`` / ``OUTSIDE`` / ``TOTAL`` row into ``counts`` (by
     bucket and side) or ``totals`` (by side). A row of the wrong width, or
     one naming an unknown bucket or side, is a malformed record; a repeated
-    key a duplicate; a non-integer value a malformed count. Each is a
-    ``reason`` string, else ``None``."""
+    key a duplicate; a non-integer value a malformed count; more violating
+    than timed endpoints an impossible one. Each is a ``reason`` string, else
+    ``None``."""
     width, buckets = _COUNT_SHAPES[kind]
     if len(fields) != width:
         return f"malformed path-class record: {line!r}"
     bucket, side, values = _split_count_row(kind, fields)
     if side not in _SIDE_KEYS or bucket not in buckets:
         return f"malformed path-class record: {line!r}"
-    into, key = (totals, side) if bucket is None else (counts, (bucket, side))
-    columns = _TOTAL_COLUMNS if bucket is None else _COUNT_ROWS[bucket]
-    if key in into:
+    if (side in totals) if bucket is None else ((bucket, side) in counts):
         return f"duplicate path-class record: {line!r}"
-    if not all(part.isdigit() for part in values):
+    numbers = _count_values(values)
+    if numbers is None:
+        columns = _TOTAL_COLUMNS if bucket is None else _COUNT_ROWS[bucket]
         return f"malformed path-class {'/'.join(columns)} count: {line!r}"
-    into[key] = [int(part) for part in values]
+    if bucket is None:
+        totals[side] = numbers
+    elif numbers[-1] > numbers[-2]:
+        return f"impossible path-class violating count: {line!r}"
+    else:
+        counts[(bucket, side)] = numbers
     return None
 
 
@@ -418,13 +426,10 @@ def _incomplete(counts: _Counts, totals: _Totals, worst: _Worst) -> str | None:
 
 def _inconsistencies(counts: _Counts, totals: _Totals) -> list[str]:
     """Where the engine's own figures disagree: a class timing more
-    endpoints than the structural walk finds reachable, the classified and
-    outside endpoints not adding up to the session's timed endpoints, or
-    the class queries finding fewer endpoints than the unqualified query
-    classifies into them."""
+    endpoints than the structural walk finds reachable, or the launch queries
+    and the unqualified query not timing the same endpoints."""
     reasons: list[str] = []
     for side, key in _SIDE_KEYS.items():
-        all_count, classified, union = totals[side]
         for name in CLASSES:
             reachable, timed, _violating = counts[(name, side)]
             if timed > reachable:
@@ -432,16 +437,11 @@ def _inconsistencies(counts: _Counts, totals: _Totals) -> list[str]:
                     f"{name}.{key}: {timed} endpoints timed exceed "
                     f"{reachable} reachable"
                 )
-        outside = counts[(OUTSIDE, side)][0]
-        if classified + outside != all_count:
+        timed, covered, missed = totals[side]
+        if missed or covered != timed:
             reasons.append(
-                f"{key}: {classified} classified plus {outside} outside "
-                f"endpoints do not add up to {all_count} timed"
-            )
-        if union < classified:
-            reasons.append(
-                f"{key}: {classified} endpoints classified but only {union} "
-                "found by the class queries"
+                f"{key}: the launch queries timed {covered} endpoints and missed "
+                f"{missed} of the {timed} the session timed"
             )
     return reasons
 

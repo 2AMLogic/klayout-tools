@@ -274,7 +274,8 @@ failed or its rows are missing or malformed), and an unavailable block has
 the explicit `false` (issue #11143); an older `klt` silently ignores the
 key. The classes can overlap (an endpoint launched from both a port and a
 register), so their counts do not sum to `setup_violation_count` /
-`hold_violation_count`; `outside_classes` is the complement by worst path.
+`hold_violation_count`; `outside_classes` is the complement, measured per
+launch kind, so it can share an endpoint with a class.
 See
 [`docs/cli/sta.md`](cli/sta.md#path-classes-constraintsreport_path_classes-issue-11747)'s
 "Path classes".

@@ -42,7 +42,7 @@ _ROWS = (
     "COUNT\treg_to_output\tmax\t1\t1\t0",
     "PATH\treg_to_output\tmax\toutput setup\t1.5878934833679637e-9\tff_b/Q\tq",
     "OUTSIDE\tmax\t0\t0",
-    "TOTAL\tmax\t4\t4\t4",
+    "TOTAL\tmax\t4\t4\t0",
     "COUNT\treg_to_reg\tmin\t1\t1\t0",
     "PATH\treg_to_reg\tmin\thold\t3.8926584178256007e-10\tff_a/Q\tff_b/D",
     "COUNT\tinput_to_reg\tmin\t1\t1\t0",
@@ -52,7 +52,7 @@ _ROWS = (
     "COUNT\treg_to_output\tmin\t1\t1\t0",
     "PATH\treg_to_output\tmin\toutput hold\t3.7212755099602646e-10\tff_b/Q\tq",
     "OUTSIDE\tmin\t0\t0",
-    "TOTAL\tmin\t4\t4\t4",
+    "TOTAL\tmin\t4\t4\t0",
 )
 
 
@@ -164,8 +164,8 @@ def test_path_class_lines_emit_nothing_unless_requested():
 
 
 def test_path_class_lines_guard_every_empty_engine_query():
-    """The engine refuses an empty `-from`/`-to` and crashes outright on an
-    empty `get_fanout`, so each query sits behind a non-empty test, and a
+    """The engine refuses an empty `-from` and crashes outright on an empty
+    `get_fanout`, so each query sits behind a non-empty test, and a
     register-free or port-free design asks nothing rather than failing."""
     lines = post_route_sta._path_class_lines(True)
     script = "\n".join(lines)
@@ -178,56 +178,57 @@ def test_path_class_lines_guard_every_empty_engine_query():
         "}",
         _END,
     ]
+    # One handler for the whole block: a failed lookup is never swallowed.
+    assert script.count("catch") == 1
     fanout = next(i for i, line in enumerate(lines) if "get_fanout -from" in line)
-    guard = lines.index("        if {[llength $klt_pc_starts($klt_pc_class)] == 0")
-    assert lines[guard + 1 : guard + 3] == [
-        "            || [llength $klt_pc_ends($klt_pc_class)] == 0} {",
-        "            continue",
+    assert lines[fanout - 2 : fanout] == [
+        "        if {[llength $klt_pc_classes] > 0",
+        "            && [llength $klt_pc_starts($klt_pc_launch)] > 0} {",
     ]
-    assert guard < fanout  # the only get_fanout sits inside the guarded loop
     assert script.count("get_fanout") == 1
-    assert "get_fanout -from $klt_pc_starts($klt_pc_class) -endpoints_only" in script
     query = next(
-        i for i, line in enumerate(lines) if "foreach klt_pe [find_timing_paths" in line
+        i
+        for i, line in enumerate(lines)
+        if "foreach klt_pe [find_timing_paths -from" in line
     )
-    assert lines[query - 2 : query] == [
-        "            if {[llength $klt_pc_starts($klt_pc_class)] > 0",
-        "                && [llength $klt_pc_ends($klt_pc_class)] > 0} {",
+    assert lines[query - 3 : query] == [
+        "            if {[llength $klt_pc_starts($klt_pc_launch)] == 0} {",
+        "                continue",
+        "            }",
     ]
-    assert (
-        script.count("find_timing_paths") == 2
-    )  # the class query and the unqualified one
+    # One query per launch kind (the loop) and the unqualified one.
+    assert script.count("find_timing_paths") == 2
     assert script.count("-group_path_count 1000000000 -endpoint_path_count 1") == 2
     assert "-group_path_count 1 " not in script
 
 
-def test_path_class_lines_ask_each_class_by_its_launch_and_capture_set():
+def test_path_class_lines_query_each_launch_kind_by_its_start_set():
     script = "\n".join(post_route_sta._path_class_lines(True))
 
-    assert "set klt_pc_starts(input_to_reg) [all_inputs -no_clocks]" in script
-    assert "set klt_pc_starts(reg_to_reg) [all_registers -output]" in script
+    assert "set klt_pc_starts(port) [all_inputs -no_clocks]" in script
+    assert "set klt_pc_starts(reg) [all_registers -output]" in script
+    # The clock ports are the inputs `-no_clocks` leaves out.
+    assert "foreach klt_pc_pin [all_inputs] {" in script
+    assert "lappend klt_pc_starts(clock) $klt_pc_pin" in script
+    assert (
+        "{port {input_to_reg input_to_async} reg {reg_to_reg reg_to_output} clock {}}"
+    ) in script
+    assert "foreach klt_pc_launch {port reg clock} {" in script
     assert "set klt_pc_ends(reg_to_reg) [all_registers -data]" in script
     assert "set klt_pc_ends(input_to_async) [all_registers -async]" in script
     assert "set klt_pc_ends(reg_to_output) [all_outputs]" in script
     # The data pins minus the asynchronous ones: the engine lists both under
     # `-data`, and a reset pin must not count as a data capture.
     assert "if {![dict exists $klt_pc_async [get_full_name $klt_pc_pin]]} {" in script
+    # A path's launch kind is the query that returned it, not a later lookup.
+    assert "get_cells" not in script and "is_top_level_port" not in script
+    # A row is formatted while its path end is alive, in the worst-path row's
+    # own columns, with the pins noted so the register-net fields resolve.
     assert (
-        script.count(
-            "foreach klt_pc_class {reg_to_reg input_to_reg "
-            "input_to_async reg_to_output} {"
-        )
-        == 2
+        script.count('"PATH\\t$klt_pc_bucket\\t$klt_pc_side\\t[$klt_pe check_role]\\t')
+        == 1
     )
-    # One row per bucket per side, in the worst-path row's own columns, and
-    # the path's pins noted so the two register-net fields resolve.
-    assert (
-        script.count(
-            'puts "PATH\\t$klt_pc_bucket\\t$klt_pc_side\\t[$klt_pe check_role]\\t'
-        )
-        == 2
-    )
-    assert script.count("klt_note_path_pins $klt_pe") == 2
+    assert script.count("klt_note_path_pins $klt_pe") == 1
     assert "get_ports" not in script and "report_checks" not in script
 
 
@@ -269,7 +270,7 @@ def test_path_class_block_keeps_a_violating_complement_and_its_worst_path():
         "PATH\treg_to_output\tmax\toutput setup\t1.6384850143325025e-9\tff2/Q\tq",
         "OUTSIDE\tmax\t2\t0",
         "PATH\toutside_classes\tmax\tsetup\t1.5883434567598442e-9\tff1/Q\tu_icg/GATE",
-        "TOTAL\tmax\t6\t4\t4",
+        "TOTAL\tmax\t6\t6\t0",
         "COUNT\treg_to_reg\tmin\t0\t0\t0",
         "COUNT\tinput_to_reg\tmin\t3\t3\t0",
         "PATH\tinput_to_reg\tmin\thold\t1.2771735058425548e-10\td_in\tff1/D",
@@ -278,7 +279,7 @@ def test_path_class_block_keeps_a_violating_complement_and_its_worst_path():
         "PATH\treg_to_output\tmin\toutput hold\t3.5845887369490015e-10\tff2/Q\tq",
         "OUTSIDE\tmin\t2\t1",
         "PATH\toutside_classes\tmin\tclock gating hold\t-7.2305e-10\tff1/Q\tu_and/B",
-        "TOTAL\tmin\t6\t4\t4",
+        "TOTAL\tmin\t6\t6\t0",
     )
 
     block = post_route_sta_path_classes._path_class_block(_block(*rows))
@@ -304,8 +305,8 @@ def test_path_class_block_reads_a_cut_path_as_reachable_but_untimed():
         .replace(
             "COUNT\tinput_to_reg\tmin\t1\t1\t0", "COUNT\tinput_to_reg\tmin\t1\t0\t0"
         )
-        .replace("TOTAL\tmax\t4\t4\t4", "TOTAL\tmax\t3\t3\t3")
-        .replace("TOTAL\tmin\t4\t4\t4", "TOTAL\tmin\t3\t3\t3")
+        .replace("TOTAL\tmax\t4\t4\t0", "TOTAL\tmax\t3\t3\t0")
+        .replace("TOTAL\tmin\t4\t4\t0", "TOTAL\tmin\t3\t3\t0")
         for row in _ROWS
         if not row.startswith("PATH\tinput_to_reg")
     )
@@ -338,7 +339,7 @@ def test_path_class_block_reads_a_cut_path_as_reachable_but_untimed():
         ),
         (
             _block(_ROWS[0], "TOTAL\tmax\tfour\t4\t4"),
-            "malformed path-class all/classified/union count: ",
+            "malformed path-class timed/covered/missed count: ",
         ),
         (
             _block(*_with_count("COUNT\treg_to_reg")),
@@ -402,8 +403,24 @@ def test_path_class_block_reads_a_cut_path_as_reachable_but_untimed():
             "path but no timed endpoint",
         ),
         (_block(*_ROWS, _ROWS[0]), "duplicate path-class record: "),
-        (_block(*_ROWS, "TOTAL\tmax\t4\t4\t4"), "duplicate path-class record: "),
+        (_block(*_ROWS, "TOTAL\tmax\t4\t4\t0"), "duplicate path-class record: "),
         (_block(*_ROWS, _ROWS[1]), "duplicate path-class record: "),
+        (
+            _block(*_with_count("COUNT\treg_to_reg\tmax\t1\t\u00b2\t0")),
+            "malformed path-class reachable/timed/violating count: ",
+        ),
+        (
+            _block(*_with_count("COUNT\treg_to_reg\tmax\t1\t" + "9" * 5000 + "\t0")),
+            "malformed path-class reachable/timed/violating count: ",
+        ),
+        (
+            _block(*_with_count("COUNT\treg_to_reg\tmax\t0\t0\t1")),
+            "impossible path-class violating count: ",
+        ),
+        (
+            _block(_ROWS[0], "OUTSIDE\tmax\t1\t2"),
+            "impossible path-class violating count: ",
+        ),
     ],
 )
 def test_path_class_block_is_unavailable_and_never_partial(stdout, reason):
@@ -432,12 +449,12 @@ def _retotal(**sides: str) -> tuple[str, ...]:
     ("stdout", "reason"),
     [
         (
-            _block(*_retotal(max="TOTAL\tmax\t3\t4\t4")),
-            "setup: 4 classified plus 0 outside endpoints do not add up to 3 timed",
+            _block(*_retotal(max="TOTAL\tmax\t3\t4\t0")),
+            "setup: the launch queries timed 4 endpoints and missed 0 of the 3",
         ),
         (
-            _block(*_retotal(min="TOTAL\tmin\t4\t4\t3")),
-            "hold: 4 endpoints classified but only 3 found by the class queries",
+            _block(*_retotal(min="TOTAL\tmin\t4\t4\t1")),
+            "hold: the launch queries timed 4 endpoints and missed 1 of the 4",
         ),
         (
             _block(

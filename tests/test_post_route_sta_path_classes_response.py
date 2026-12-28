@@ -324,13 +324,13 @@ def test_print_text_renders_the_reason_when_no_count_was_read(capsys):
 
 
 def test_print_text_keeps_the_counts_of_an_inconsistent_block(capsys):
-    stdout = _block(*_retotal(max="TOTAL\tmax\t3\t4\t4"))
+    stdout = _block(*_retotal(max="TOTAL\tmax\t3\t4\t0"))
     sta_cmd._print_path_classes(
         post_route_sta_path_classes._path_class_block(stdout), indent=""
     )
 
     out = capsys.readouterr().out
-    assert out.startswith("path_classes: inconsistent (setup: 4 classified plus 0")
+    assert out.startswith("path_classes: inconsistent (setup: the launch queries")
     assert "path_classes.reg_to_reg.setup: reachable=1 timed=1 violating=0" in out
 
 
