@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -86,6 +87,75 @@ def test_every_reserved_word_is_escaped_and_the_set_is_well_formed():
     assert all(
         equiv_replay_testbench._verilog_ident(word) == f"\\{word} " for word in words
     )
+
+
+#: IEEE 1800-2017 Annex B, "Keywords", transcribed independently of the table
+#: under test, so that an omission there cannot validate itself: the table's
+#: first cut lacked 17 of these (``until``, ``weak``, ``restrict``, ...).
+_IEEE_1800_2017_KEYWORDS = """
+accept_on alias always always_comb always_ff always_latch and assert assign assume
+automatic before begin bind bins binsof bit break buf bufif0 bufif1 byte case casex
+casez cell chandle checker class clocking cmos config const constraint context
+continue cover covergroup coverpoint cross deassign default defparam design disable
+dist do edge else end endcase endchecker endclass endclocking endconfig endfunction
+endgenerate endgroup endinterface endmodule endpackage endprimitive endprogram
+endproperty endsequence endspecify endtable endtask enum event eventually expect
+export extends extern final first_match for force foreach forever fork forkjoin
+function generate genvar global highz0 highz1 if iff ifnone ignore_bins illegal_bins
+implements implies import incdir include initial inout input inside instance int
+integer interconnect interface intersect join join_any join_none large let liblist
+library local localparam logic longint macromodule matches medium modport module
+nand negedge nettype new nexttime nmos nor noshowcancelled not notif0 notif1 null or
+output package packed parameter pmos posedge primitive priority program property
+protected pull0 pull1 pulldown pullup pulsestyle_ondetect pulsestyle_onevent pure
+rand randc randcase randsequence rcmos real realtime ref reg reject_on release
+repeat restrict return rnmos rpmos rtran rtranif0 rtranif1 s_always s_eventually
+s_nexttime s_until s_until_with scalared sequence shortint shortreal showcancelled
+signed small soft solve specify specparam static string strong strong0 strong1
+struct super supply0 supply1 sync_accept_on sync_reject_on table tagged task this
+throughout time timeprecision timeunit tran tranif0 tranif1 tri tri0 tri1 triand
+trior trireg type typedef union unique unique0 unsigned until until_with untyped use
+uwire var vectored virtual void wait wait_order wand weak weak0 weak1 while wildcard
+wire with within wor xnor xor
+""".split()
+
+
+def test_reserved_word_table_is_the_ieee_1800_keyword_list():
+    """Completeness, not just shape: a keyword missing from the table leaves
+    a port of that name exactly as broken as before issue #11562."""
+    assert len(set(_IEEE_1800_2017_KEYWORDS)) == 248
+    assert equiv_replay_testbench._VERILOG_RESERVED_WORDS == frozenset(
+        _IEEE_1800_2017_KEYWORDS
+    )
+
+
+@pytest.mark.parametrize(
+    "compiler",
+    [
+        pytest.param(
+            ["iverilog", "-g2012", "-o", "kw.vvp"],
+            id="iverilog",
+            marks=pytest.mark.skipif(not HAVE_IVERILOG, reason="no iverilog"),
+        ),
+        pytest.param(
+            ["verilator", "--lint-only", "-Wno-fatal"],
+            id="verilator",
+            marks=pytest.mark.skipif(not HAVE_VERILATOR, reason="no verilator"),
+        ),
+    ],
+)
+def test_front_ends_accept_every_keyword_as_the_helper_spells_it(tmp_path, compiler):
+    nets = "".join(
+        f"  wire {equiv_replay_testbench._verilog_ident(word)};\n"
+        for word in _IEEE_1800_2017_KEYWORDS
+    )
+    (tmp_path / "kw.v").write_text(f"module kw;\n{nets}endmodule\n", encoding="utf-8")
+
+    result = subprocess.run(
+        [*compiler, "kw.v"], cwd=tmp_path, capture_output=True, text=True, timeout=60
+    )
+
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.parametrize(
@@ -296,9 +366,15 @@ _CASES = [
     pytest.param("a.b", "y", False, id="comb-escaped-input"),
     pytest.param("a", "y.z", False, id="comb-escaped-output"),
     pytest.param("reg", "y", False, id="comb-reserved-input"),
+    pytest.param("until", "y", False, id="comb-sv2009-keyword-input"),
+    pytest.param("a", "weak", False, id="comb-sv2009-keyword-output"),
+    pytest.param("bool", "y", False, id="comb-icarus-keyword-input"),
+    pytest.param("a", "wreal", False, id="comb-icarus-keyword-output"),
     pytest.param("a.b", "y", True, id="seq-escaped-input"),
     pytest.param("a", "q.x", True, id="seq-escaped-output"),
     pytest.param("reg", "y", True, id="seq-reserved-input"),
+    pytest.param("restrict", "y", True, id="seq-sv2009-keyword-input"),
+    pytest.param("bool", "y", True, id="seq-icarus-keyword-input"),
 ]
 
 

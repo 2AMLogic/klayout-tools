@@ -998,9 +998,11 @@ port whose plain name is a Verilog reserved word, such as `\reg` — back as
 an escaped identifier, so the replay compiles (issue #11562; before it, the
 combinational engine's testbench did not compile for either kind of port
 and reported `simulation_unavailable` with `confirmed_by_simulation:
-null`). Only the generated Verilog changes: the report keeps the plain
-name, and a design whose ports are all plain identifiers gets a
-byte-for-byte unchanged testbench.
+null`). The report keeps the plain name, and a design whose ports are all
+plain identifiers gets a byte-for-byte unchanged testbench. The `iverilog`
+backend compiles with `-gno-xtypes`, so that Icarus's own extension keywords
+(`bool`, `wreal`), which Yosys writes unescaped into the netlist, stay
+ordinary port names.
 
 It also includes `signed` ports, which Yosys declares as
 `output signed [7:0] o;`. Before issue #10963 the port-list parser did not
