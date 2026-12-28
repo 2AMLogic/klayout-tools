@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers import pdk_option_sim_fixtures
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim, sim_remote
 from klayout_tools import sim_batch as sb
@@ -173,6 +174,24 @@ def test_the_warning_sits_beside_the_feature_diagnostic(tmp_path, monkeypatch, c
     err = capsys.readouterr().err
     assert err.count("klt sim: warning:") == 2
     assert "which the fleet runner image (klt 0.7.0) predates" in err
+
+
+def test_grid_dry_run_reports_minimum_and_model_option_warnings(tmp_path, monkeypatch):
+    pdk_option_sim_fixtures.store(tmp_path, monkeypatch)
+    calls = _older_pointer(monkeypatch)
+    path = pdk_option_sim_fixtures.batch_request(
+        tmp_path,
+        engine_version=">=47",
+        batch=_batch_request(tmp_path)["batch"],
+    )
+
+    report = sim.run_sim(path, dry_run=True)
+
+    minimum, excluded = _entries(report, LACKS, "model_option_excluded")
+    assert minimum["code"] == LACKS and minimum["engine_version"] == ">=47"
+    assert excluded["code"] == "model_option_excluded"
+    assert excluded["instances"] == ["Xr"]
+    assert len(calls) == 1 and other_calls(calls) == []
 
 
 @pytest.mark.parametrize("check", ["enforce", "warn"])
