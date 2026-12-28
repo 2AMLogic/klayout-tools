@@ -1841,6 +1841,7 @@
         "klayout_tools.sim_merge",
         "klayout_tools.sim_reassess",
         "klayout_tools.sim_reassess_corner",
+        "klayout_tools.sim_reassess_evidence",
         "klayout_tools.sim_replay",
         "klayout_tools.sim_mismatch_activity",
         "klayout_tools.sim_mismatch_closure",

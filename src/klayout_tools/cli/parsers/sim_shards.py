@@ -188,7 +188,7 @@ def add_sim_reassess_parser(
         help=(
             "also write the derived report to PATH, byte-identical to "
             "`--format json` stdout; gzip-compressed when PATH ends `.gz`. "
-            "May not name the request or the source report"
+            "Use a path distinct from the request, source report and archived artifacts"
         ),
     )
     _add_format_arg(reassess_parser)

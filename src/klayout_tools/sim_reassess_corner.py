@@ -24,22 +24,23 @@ candidate that cannot be confirmed keeps its archived grade with a reason.
 
 from __future__ import annotations
 
-import os
 from typing import Any
 
 from . import (
     sim_homotopy,
+    sim_noise_spectrum,
     sim_stepping_narration,
     sim_values_artifact,
     sim_waveform_artifact,
 )
 from .sim_errors import SimError
-from .sim_measurement_grading import NOT_REACHED_STATUS
+from .sim_measurement_grading import _ABSENT_STATUS, NOT_REACHED_STATUS
 from .sim_measurement_results import not_reached_diagnostic
+from .sim_reassess_evidence import CornerEvidence, corner_evidence
 from .sim_stepping_narration import blocks_not_reached
 
 #: Outcome tokens of a candidate (``corners[].measurements[]`` entry the
-#: request selected and the archive graded ``error`` with no value).
+#: request selected and the archive graded ``error`` or ``absent`` with no value).
 REGRADED = "regraded"
 RETAINED = "retained"
 
@@ -53,41 +54,34 @@ MEASUREMENT_CODE = "measurement"
 _FALLBACK_PREFIX = "ngspice reported .meas errors not matched to a missing measurement"
 
 
-def _post_grade_codes() -> frozenset[str]:
-    """The diagnostic codes ``_run_corner`` appends after the corner was
-    graded, so they trail the grading window in an archived corner. Split off
-    before the re-grade so an ``inconclusive`` marker lands where the live run
-    would have put it. Read at call time: this module imports
-    :mod:`sim_errors`, so it must not load the ``sim`` orchestrator at import
-    time."""
-    from . import sim
-
-    return frozenset(
-        {
-            sim_homotopy.DC_HOMOTOPY_RECOVERY_CODE,
-            sim_waveform_artifact.VECTORS_MISSING_CODE,
-            sim_values_artifact.WRITE_FAILED_CODE,
-            sim.CONVERGENCE_RETRY_DIAGNOSTIC_CODE,
-            "engine_log_not_retained",
-        }
-    )
-
-
-def entry_of(corner: dict[str, Any], name: str) -> dict[str, Any]:
-    """The corner's one ``measurements[]`` entry named ``name``."""
-    entries = [m for m in corner.get("measurements") or [] if m.get("name") == name]
-    if len(entries) != 1:
+def _corner_measurements(
+    corner: dict[str, Any], specs: list[dict[str, Any]]
+) -> dict[str, dict[str, Any]]:
+    """Require one archived result per request measurement before reusing its grade."""
+    entries: dict[str, dict[str, Any]] = {}
+    for entry in corner.get("measurements") or []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+            raise SimError(f"corner {corner['corner_id']!r} has an unnamed measurement")
+        name = entry["name"]
+        if name in entries:
+            raise SimError(
+                f"corner {corner['corner_id']!r} repeats {name!r}: "
+                "ambiguous measurement identity"
+            )
+        entries[name] = entry
+    if entries.keys() != {spec["name"] for spec in specs}:
         raise SimError(
-            f"corner '{corner.get('corner_id')}' reports measurement {name!r} "
-            f"{len(entries)} time(s): ambiguous measurement identity"
+            f"corner {corner['corner_id']!r}: archived measurement names "
+            "differ from the request"
         )
-    return entries[0]
+    return entries
 
 
 def is_candidate(entry: dict[str, Any]) -> bool:
-    """A value-less ``error`` entry: the only grade ``on_unreached: "null"``
-    can change (a reached target or an archived ``not_reached`` stands)."""
-    return entry.get("status") == "error" and entry.get("value") is None
+    """The null policy precedes both the error and optional-absent fallbacks."""
+    return (
+        entry.get("status") in {"error", _ABSENT_STATUS} and entry.get("value") is None
+    )
 
 
 def regrade_corner(
@@ -96,6 +90,8 @@ def regrade_corner(
     selected: list[str],
     *,
     analysis_kind: str,
+    lint: list[dict[str, str]],
+    cards: dict[str, str | None],
     fail_on_diagnostic: tuple[str, ...],
     log_root: str,
 ) -> list[dict[str, Any]]:
@@ -104,24 +100,35 @@ def regrade_corner(
     Each row carries the candidate's outcome and, once every candidate of the
     corner is settled, the corner's status before and after. Nothing else in
     the corner changes."""
-    names = [n for n in selected if is_candidate(entry_of(corner, n))]
+    entries = _corner_measurements(corner, specs)
+    evidence = corner_evidence(corner, cards, log_root)
+    names = [n for n in selected if is_candidate(entries[n])]
     if not names:
         return []
     before = corner.get("status")
-    window, post = _split_post_grade(corner.get("diagnostics") or [])
-    log_text, log_problem = _read_log(corner, log_root)
+    window, post = _split_post_grade(corner.get("diagnostics") or [], lint)
     engine = [d for d in window if d.get("code") != MEASUREMENT_CODE]
     rows = []
     for name in names:
         spec = next(s for s in specs if s["name"] == name)
-        row = _decide(name, spec, window, log_text, log_problem, engine)
-        if row["outcome"] == REGRADED:
-            _apply(corner, spec, window, row.pop("_index"))
-        rows.append({"corner_id": corner.get("corner_id"), "measurement": name, **row})
+        entry = entries[name]
+        original = entry["status"]
+        if original == _ABSENT_STATUS and not spec.get("optional"):
+            raise SimError(
+                f"measurement {name!r} was archived as optional but the request is not"
+            )
+        row = _regrade_measurement(entry, spec, window, evidence, engine)
+        rows.append(
+            {
+                "corner_id": corner.get("corner_id"),
+                "measurement": name,
+                "measurement_status": {"from": original, "to": entry["status"]},
+                **row,
+            }
+        )
     if any(row["outcome"] == REGRADED for row in rows):
-        assert log_text is not None
         _settle(
-            corner, window, post, specs, log_text, analysis_kind, fail_on_diagnostic
+            corner, window, post, specs, evidence.log, analysis_kind, fail_on_diagnostic
         )
     for row in rows:
         row["corner_status"] = {"from": before, "to": corner.get("status")}
@@ -130,79 +137,89 @@ def regrade_corner(
 
 def _split_post_grade(
     diagnostics: list[dict[str, Any]],
+    lint: list[dict[str, str]],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    cut = len(diagnostics)
-    post_grade = _post_grade_codes()
-    while cut and str(diagnostics[cut - 1].get("code")) in post_grade:
-        cut -= 1
-    return [dict(d) for d in diagnostics[:cut]], [dict(d) for d in diagnostics[cut:]]
+    """Recover the inputs to _grade_corner before inserting a new verdict.
+
+    DC lint is computed from the request by the live producer. Its code
+    overlaps genuine measurement failures, so match its entire diagnostic.
+    The old inconclusive marker is itself an output of grading.
+    """
+    from . import sim
+
+    post_codes = {
+        sim_homotopy.DC_HOMOTOPY_RECOVERY_CODE,
+        *sim_waveform_artifact.POST_GRADING_CODES,
+        sim_waveform_artifact.TOO_LARGE_CODE,
+        sim_values_artifact.WRITE_FAILED_CODE,
+        sim.CONVERGENCE_RETRY_DIAGNOSTIC_CODE,
+        "engine_log_not_retained",
+    }
+    for index, diag in enumerate(diagnostics):
+        code = diag.get("code")
+        if code == sim.INCONCLUSIVE_DIAGNOSTIC_CODE:
+            return diagnostics[:index], diagnostics[index + 1 :]
+        if code in post_codes or diag in lint or _artifact_warning(diag):
+            return diagnostics[:index], diagnostics[index:]
+    return diagnostics[:], []
 
 
-def _read_log(corner: dict[str, Any], log_root: str) -> tuple[str | None, str | None]:
-    """``(text, problem)`` of the corner's retained ngspice log: exactly one
-    of the two is set. A relative path resolves against the report's own
-    directory."""
-    artifacts = corner.get("artifacts")
-    path = artifacts.get("log") if isinstance(artifacts, dict) else None
-    if not isinstance(path, str) or not path:
-        return None, (
-            "the archive retains no ngspice log for this corner "
-            "(corners[].artifacts.log is null): a run with options.keep_artifacts "
-            "keeps it, and the report's diagnostic text alone is not evidence"
+def _artifact_warning(diag: dict[str, Any]) -> bool:
+    # These artifact writers share the selectable "unknown" code with
+    # engine diagnostics, but run only after the corner has been graded.
+    return (
+        diag.get("code") == "unknown"
+        and diag.get("severity") == "warning"
+        and str(diag.get("message", "")).startswith(
+            (
+                "could not parse waveform rawfile:",
+                "options.portable_artifacts: could not rewrite the persisted deck/log",
+                f"{sim_noise_spectrum.RAW_NAME} was not written,",
+                f"could not parse {sim_noise_spectrum.RAW_NAME}:",
+            )
         )
-    if not os.path.isabs(path):
-        path = os.path.join(log_root, path)
-    try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            text = handle.read()
-    except OSError as exc:
-        return (
-            None,
-            f"the retained ngspice log '{path}' cannot be read ({exc.strerror})",
-        )
-    if not text.strip():
-        return None, f"the retained ngspice log '{path}' is empty"
-    return text, None
+    )
 
 
-def _decide(
-    name: str,
+def _regrade_measurement(
+    entry: dict[str, Any],
     spec: dict[str, Any],
     window: list[dict[str, Any]],
-    log_text: str | None,
-    log_problem: str | None,
+    evidence: CornerEvidence,
     engine: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """One candidate's verdict, in the runtime's own order: the engine, then
     the evidence, then the diagnostic the re-grade replaces."""
-    from . import sim
 
     codes = sorted({str(d.get("code")) for d in engine if d.get("severity") == "error"})
     if any(code not in sim_stepping_narration.STEPPING_CODES for code in codes):
         return _retained(BLOCKED_BY_ENGINE_ERROR, _blocking(codes))
-    if log_problem is not None:
-        return _retained(LOG_NOT_RETAINED, log_problem)
-    assert log_text is not None
-    if str(name).lower() not in sim._parse_meas_unreached_names(log_text):
+    if evidence.log_problem is not None:
+        return _retained(LOG_NOT_RETAINED, evidence.log_problem)
+    name = spec["name"].lower()
+    if name not in evidence.unreached_names:
         return _retained(
             NOT_A_WINDOW_MISS,
             "the retained log does not pair ngspice's `out of interval` reason "
             "with a `failed!` line for this card, so the miss is not confirmed",
         )
-    if blocks_not_reached(engine, log_text):
+    if name in evidence.unconfirmed_cards:
+        return _retained(
+            "card_identity_unconfirmed",
+            "the failed card echo contains a substituted expression and the "
+            "original deck is unavailable to verify its definition",
+        )
+    if blocks_not_reached(engine, evidence.log):
         return _retained(BLOCKED_BY_ENGINE_ERROR, _blocking(codes))
-    index = _no_value_index(window, name)
+    index = _no_value_index(window, spec, entry["status"])
     if index is None:
         return _retained(
             DIAGNOSTIC_MISSING,
-            "the archived corner carries no 'measurement' error diagnostic for "
-            "this card, so its original grade cannot be attributed to the miss",
+            "the archived corner has no unique no-value diagnostic for this "
+            "card, so its original grade cannot be attributed to the miss",
         )
-    return {
-        "outcome": REGRADED,
-        "measurement_status": {"from": "error", "to": NOT_REACHED_STATUS},
-        "_index": index,
-    }
+    _apply(entry, spec, window, index)
+    return {"outcome": REGRADED}
 
 
 def _blocking(codes: list[str]) -> str:
@@ -214,26 +231,32 @@ def _retained(reason: str, detail: str) -> dict[str, Any]:
         "outcome": RETAINED,
         "reason": reason,
         "detail": detail,
-        "measurement_status": {"from": "error", "to": "error"},
     }
 
 
-def _no_value_index(window: list[dict[str, Any]], name: str) -> int | None:
-    """Where the grading window holds this card's ``produced no value`` error
-    (the message ``sim._no_value_message`` writes), or ``None``."""
-    prefix = f"measurement '{name}' produced no value"
-    hits = [
-        i
-        for i, d in enumerate(window)
-        if d.get("code") == MEASUREMENT_CODE
-        and d.get("severity") == "error"
-        and str(d.get("message", "")).startswith(prefix)
-    ]
+def _no_value_index(
+    window: list[dict[str, Any]], spec: dict[str, Any], original: str
+) -> int | None:
+    """Locate the live grader's diagnostic for this particular missing value."""
+    from . import sim
+
+    if original == _ABSENT_STATUS:
+        _, absent = sim._absent_measurement(spec)
+        hits = [i for i, d in enumerate(window) if d == absent]
+    else:
+        prefix = f"measurement '{spec['name']}' produced no value"
+        hits = [
+            i
+            for i, d in enumerate(window)
+            if d.get("code") == MEASUREMENT_CODE
+            and d.get("severity") == "error"
+            and str(d.get("message", "")).startswith(prefix)
+        ]
     return hits[0] if len(hits) == 1 else None
 
 
 def _apply(
-    corner: dict[str, Any],
+    entry: dict[str, Any],
     spec: dict[str, Any],
     window: list[dict[str, Any]],
     index: int,
@@ -242,7 +265,6 @@ def _apply(
     writes, in place: the result, its diagnostic (replaced where the error
     stood) and the corner-level unattributed-errors warning that the live run
     only emits while some measurement error remains."""
-    entry = entry_of(corner, spec["name"])
     entry.update({"status": NOT_REACHED_STATUS, "value": None, "margin": None})
     window[index] = not_reached_diagnostic(spec)
     if not any(

@@ -4751,9 +4751,8 @@ top-level `reassess` block (`schema_version` `1`) naming the source by
 `content_hash`, the applied policy, and each candidate's outcome; a report
 without `reassess` was not produced by this verb. It exits with `klt sim`'s
 own verdicts, taken from the derived report's `status` -- `0`, `3` (`fail`),
-`4` (`error`/`inconclusive`/`not_checked`, including every candidate retained
-with its archived grade) -- or `1` (could not reassess: a request that does
-not correspond to the report, an out-of-scope input; error envelope on stderr
+`4` (`error`/`inconclusive`/`not_checked`) -- or `1` (could not reassess: a
+request that does not correspond to the report, an out-of-scope input; error envelope on stderr
 with `error.command: "sim-reassess"`) or `2` (usage). See
 [`docs/cli/sim-reassess.md`](cli/sim-reassess.md).
 

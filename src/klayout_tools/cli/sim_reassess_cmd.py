@@ -21,10 +21,12 @@ from __future__ import annotations
 
 import argparse
 import os
+from collections.abc import Iterable
 
 from .. import env_provenance
 from ..sim_errors import SimError, keeping_request_strings
 from ..sim_reassess import reassess_report
+from ..sim_reassess_evidence import artifact_paths
 from ._stdout_encoding import escaped
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 from .sim_cmd import EXIT_CORNER_ERRORED, EXIT_MEASUREMENT_FAILED, EXIT_PASS
@@ -32,14 +34,27 @@ from .sim_error import emit_sim_error
 from .sim_report_out import _write_report_out
 
 
-def _overwrite_failure(args: argparse.Namespace) -> int | None:
+def _overwrite_failure(
+    args: argparse.Namespace, paths: Iterable[tuple[str, str]]
+) -> int | None:
     """``--report-out`` may not name an input: the source report and its
     artifacts are evidence the reassessment never rewrites."""
     target = getattr(args, "report_out", None)
     if not target:
         return None
-    for label, path in (("source report", args.report), ("request", args.request)):
-        if os.path.realpath(target) == os.path.realpath(path):
+    resolved = os.path.realpath(target)
+    try:
+        target_stat = os.stat(resolved)
+    except OSError:
+        target_stat = None
+    for label, path in paths:
+        aliases = resolved == os.path.realpath(path)
+        if target_stat and not aliases:
+            try:
+                aliases = os.path.samestat(target_stat, os.stat(path))
+            except OSError:
+                pass
+        if aliases:
             return emit_error(
                 "sim-reassess",
                 f"--report-out names the {label} file itself ({path}); the "
@@ -47,6 +62,7 @@ def _overwrite_failure(args: argparse.Namespace) -> int | None:
                 "elsewhere",
                 args.format,
                 exit_code=EXIT_USAGE_ERROR,
+                carried=(path,),
             )
     return None
 
@@ -89,7 +105,8 @@ def _exit_code(report: dict) -> int:
 
 
 def run(args: argparse.Namespace) -> int:
-    if (failure := _overwrite_failure(args)) is not None:
+    inputs = (("source report", args.report), ("request", args.request))
+    if (failure := _overwrite_failure(args, inputs)) is not None:
         return failure
     with keeping_request_strings():
         try:
@@ -104,7 +121,13 @@ def run(args: argparse.Namespace) -> int:
     # An explicit --report-out adds a durable copy of the derived report;
     # there is no implicit write, so the source report's directory is never
     # touched.
-    if (failure := _write_report_out(report, args, implicit_outdir=False)) is not None:
+    root = os.path.dirname(os.path.abspath(args.report))
+    artifacts = (
+        ("source artifact", os.path.join(root, p)) for p in artifact_paths(report) if p
+    )
+    if (failure := _overwrite_failure(args, artifacts)) is not None:
+        return failure
+    if (failure := _write_report_out(report, args, command="sim-reassess")) is not None:
         return failure
     emit_success(report, args.format, _print_text)
     return _exit_code(report)

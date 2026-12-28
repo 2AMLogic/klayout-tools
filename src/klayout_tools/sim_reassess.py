@@ -37,7 +37,9 @@ from typing import Any
 from . import env_provenance, env_provenance_repo, sim_derive, sim_report_rollup
 from ._jsongz import GZIP_MAGIC, READ_ERRORS
 from .sim_errors import SimError
+from .sim_meas_lint import _meas_at_lint
 from .sim_reassess_corner import REGRADED, RETAINED, regrade_corner
+from .sim_reassess_evidence import declared_cards
 
 #: ``schema_version`` of the additive ``reassess`` block.
 SCHEMA_VERSION = 1
@@ -73,6 +75,8 @@ def reassess_report(
 
     report = copy.deepcopy(source)
     rows = []
+    cards = declared_cards(specs)
+    lint = _meas_at_lint(analysis, specs)
     for corner in report["corners"]:
         rows.extend(
             regrade_corner(
@@ -80,6 +84,8 @@ def reassess_report(
                 specs,
                 selected,
                 analysis_kind=str(analysis["kind"]),
+                lint=lint,
+                cards=cards,
                 fail_on_diagnostic=fail_on_diagnostic,
                 log_root=os.path.dirname(os.path.abspath(report_path)),
             )
@@ -272,6 +278,15 @@ def _check_identity(
             f"measurements [{', '.join(request_names)}] but the report rolled up "
             f"[{', '.join(report_names)}]"
         )
+
+    for spec, entry in zip(specs, rollup, strict=True):
+        for field in ("unit", "limits", "plausible_range", "spec_row", "case"):
+            if spec.get(field) != entry.get(field):
+                raise SimError(
+                    f"measurement {spec['name']!r}: request {field} "
+                    f"{spec.get(field)!r} differs from the archived value "
+                    f"{entry.get(field)!r}"
+                )
 
 
 # --------------------------------------------------------------------------- #

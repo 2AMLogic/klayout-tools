@@ -431,3 +431,34 @@ def test_run_sim_is_never_called(tmp_path, monkeypatch):
     monkeypatch.setattr(sim, "run_sim", forbidden)
     monkeypatch.setattr(sim.subprocess, "run", forbidden)
     assert _reassess(tmp_path, request, report, "tcross")["status"] == "pass"
+
+
+@pytest.mark.parametrize(
+    "policy, expected",
+    [
+        ("measurement_not_reached", "inconclusive"),
+        ("measurement_absent", "pass"),
+        ("singular_matrix", "inconclusive"),
+    ],
+)
+def test_optional_window_miss_matches_live_policy_precedence(
+    tmp_path, monkeypatch, policy, expected
+):
+    stub_engine(monkeypatch, STEPPING_LOG)
+    optional = {**TCROSS, "optional": True}
+    options = {"fail_on_diagnostic": [policy]}
+    request = write_request(tmp_path, [optional, OTHER], options=options)
+    report = archive(tmp_path, request)
+    assert (
+        json.loads(report.read_text())["corners"][0]["measurements"][0]["status"]
+        == "absent"
+    )
+
+    derived = _reassess(tmp_path, request, report, "tcross")
+
+    assert grade_view(derived) == grade_view(
+        oracle(tmp_path, only(optional, OTHER), options=options)
+    )
+    assert derived["corners"][0]["status"] == expected
+    (row,) = derived["reassess"]["candidates"]
+    assert row["measurement_status"] == {"from": "absent", "to": "not_reached"}

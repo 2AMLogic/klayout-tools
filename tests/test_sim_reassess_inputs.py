@@ -409,3 +409,18 @@ def test_cli_requires_a_selection(tmp_path, monkeypatch, capsys):
         main(["sim-reassess", str(request), str(report)])
     assert excinfo.value.code == 2
     assert "--on-unreached-null" in capsys.readouterr().err
+
+
+def test_cli_report_out_write_error_names_reassessment(tmp_path, monkeypatch, capsys):
+    request, report = _archive(tmp_path, monkeypatch)
+    code, out, err = _cli(
+        capsys,
+        request,
+        report,
+        "--on-unreached-null",
+        "tcross",
+        "--report-out",
+        tmp_path / "missing" / "report",
+    )
+    assert (code, out) == (1, "")
+    assert json.loads(err)["error"]["command"] == "sim-reassess"

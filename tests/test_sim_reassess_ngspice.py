@@ -115,3 +115,57 @@ def test_real_ngspice_retained_log_is_the_evidence_and_stays_untouched(tmp_path)
 
     assert log.read_bytes() == before and report.read_bytes() == report_before
     assert "reassess" not in json.loads(report.read_text())
+
+
+@_SKIP_NO_NGSPICE
+def test_dc_lint_remains_outside_fail_on_diagnostic(tmp_path):
+    (tmp_path / "body.spice").write_text("V1 out 0 0\nR1 out 0 1k\n")
+    request = tmp_path / "dc.json"
+    document = {
+        "netlist": "body.spice",
+        "analysis": {"kind": "dc", "args": "V1 0 1 0.1"},
+        "measurements": [
+            {
+                "name": "mid",
+                "spice": ".meas dc mid find v(out) at=0.5",
+                "limits": {"max": 1},
+            },
+            {
+                "name": "high",
+                "spice": ".meas dc high find v(out) at=2",
+                "limits": {"max": 1},
+            },
+        ],
+        "options": {"keep_artifacts": True, "fail_on_diagnostic": ["measurement"]},
+    }
+    request.write_text(json.dumps(document))
+    report = tmp_path / "dc-report.json"
+    report.write_text(json.dumps(sim.run_sim(str(request), backend="local")))
+
+    derived = reassess_report(str(request), str(report), ["high"])
+
+    document["measurements"][1]["on_unreached"] = "null"
+    request.write_text(json.dumps(document))
+    oracle = sim.run_sim(str(request), backend="local")
+    assert oracle["status"] == "pass_partial"
+    assert oracle["corners"][0]["diagnostics"][-1]["code"] == "measurement"
+    assert grade_view(derived) == grade_view(oracle)
+
+
+@_SKIP_NO_NGSPICE
+def test_expanded_card_echo_needs_its_original_declaration(tmp_path):
+    # ngspice echoes the evaluated number, not the expression written here.
+    miss = {**_MISSED, "spice": ".meas tran thigh when v(out)={1+1} rise=1"}
+    report = _run(tmp_path, [_REACHED, miss])
+    request = str(tmp_path / "request.json")
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(report))
+    derived = reassess_report(request, str(path), ["thigh"])
+    oracle = _run(tmp_path / "oracle", [_REACHED, {**miss, "on_unreached": "null"}])
+    assert grade_view(derived) == grade_view(oracle)
+
+    report["corners"][0]["artifacts"]["deck"] = None
+    path.write_text(json.dumps(report))
+    derived = reassess_report(request, str(path), ["thigh"])
+    assert derived["reassess"]["candidates"][0]["reason"] == "card_identity_unconfirmed"
+    assert derived["corners"][0]["status"] == "error"

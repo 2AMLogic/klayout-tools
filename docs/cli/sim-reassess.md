@@ -36,9 +36,9 @@ report's own `measurement` diagnostic carries only ngspice's reason and a hint,
 which never establish eligibility on their own.
 
 A **candidate** is a `corners[].measurements[]` entry of a selected name that
-the archive graded `status: "error"` with `value: null`. A measurement that
-was reached, or one an archive already graded `not_reached`, is not a
-candidate and is left alone.
+has `value: null` and an archived status of `error` or `absent`. An optional
+card can be `absent` under the original policy. The live grader checks
+`on_unreached` before applying that optional fallback.
 
 The re-grade applies the runtime's own check (see "Unreached `.meas` targets"
 in [`sim.md`](sim.md)) to the retained evidence, and a candidate is re-graded
@@ -47,9 +47,10 @@ only when **all** of the following hold:
 | Check | Evidence read | When it fails: `reason` |
 | --- | --- | --- |
 | The log is retained | `corners[].artifacts.log` names a readable, non-empty file | `log_not_retained` |
+| The failed card is identifiable | the retained declaration identifies the card when ngspice substitutes an expression in its echo | `card_identity_unconfirmed` |
 | It is a window miss | the log pairs ngspice's `out of interval` reason with that card's own `failed!` line (matched by `klt sim`'s own matcher) | `not_a_window_miss` |
 | No engine error remains effective | no error-severity engine diagnostic: a diverged solve (`timestep_too_small`), a timeout or ngspice's `simulation(s) aborted` trailer keeps the miss `error`, exactly as at run time | `blocked_by_engine_error` |
-| The grade is attributable to the miss | the corner carries that card's `measurement` error diagnostic (`produced no value`) | `measurement_diagnostic_missing` |
+| The grade is attributable to the miss | the corner carries that card's no-value diagnostic (`measurement` for an error or `measurement_absent` for an optional card) | `measurement_diagnostic_missing` |
 
 The one exception is the one the live run makes (#7906): gmin/source-stepping
 narration (`singular_matrix` / `nonconvergence`) in a log *without* the abort
@@ -66,13 +67,14 @@ the table and a `detail` sentence. The other candidates are unaffected.
 A confirmed miss becomes what the live grader writes for an opted-in card:
 
 - the entry reads `status: "not_reached"`, `value: null`, `margin: null`, and
-  its `error` `measurement` diagnostic is replaced, in place, by the `info`
+  its original no-value diagnostic is replaced, in place, by the `info`
   `measurement_not_reached` one;
 - its `limits` are not evaluated: a declared bound lands in
   `coverage.skipped` with `reason: "not_reached"`;
 - the corner is re-graded from its *other* measurements (`pass`/`fail`), after
   the recovered-stepping downgrade and `options.fail_on_diagnostic` are applied
-  as at run time. A second measurement that still errored keeps the corner
+  as at run time. Warnings appended after grading, including DC `AT=` lint,
+  stay outside that policy. A second measurement that still errored keeps the corner
   `error` even when the selected miss qualifies.
 
 Every aggregate the source report carries is then recomputed over the
@@ -86,8 +88,9 @@ re-graded). Everything else -- `environment`, artifacts, runtimes, waveforms
 
 The source report and its artifacts are never written. `--report-out PATH`
 adds a durable copy of the derived report, byte-identical to `--format json`
-stdout (gzip-compressed when `PATH` ends `.gz`); it may not name the request
-or the source report (exit `2`).
+stdout (gzip-compressed when `PATH` ends `.gz`). An output path that names
+the request, source report or a referenced artifact, including through a
+filesystem link, is a usage error (exit `2`).
 
 ## Identifying the derived output
 
@@ -107,8 +110,12 @@ approximately:
 
 - **The request does not correspond to the report.** Another engine on either
   side; a request whose measurement list differs from the report's
-  `measurements[]` rollup; a selected name missing from the report, missing
-  from the request, or not a `spice` card.
+  `measurements[]` rollup; a selected name missing from either input or with
+  no `spice` card. Reassessment checks every measurement's archived unit,
+  limits, plausible range, spec row and case. It checks card definitions
+  against each available retained deck and the failed card echoes in its log.
+  When ngspice echoes an evaluated expression, the retained deck supplies
+  the original declaration.
 - **Ambiguous measurement identity.** A name the report rolls up more than
   once, or that a corner reports more than once.
 - **Out of scope.** A `monte_carlo` request or report, an `analysis_steps[]`
@@ -132,7 +139,7 @@ nothing and changes only how an already-archived miss is graded.
 | --- | --- | --- |
 | `pass`, `pass_partial` | `0` | every corner passed under the reassessed policy |
 | `fail` | `3` | at least one measurement failed a limit |
-| `error`, `inconclusive`, `not_checked` | `4` | a corner errored (including every candidate retained), was graded inconclusive, or nothing was checked |
+| `error`, `inconclusive`, `not_checked` | `4` | a corner errored, was graded inconclusive, or nothing was checked |
 | (none) | `1` | could not reassess: a request that does not correspond to the report, an out-of-scope input, an unreadable input |
 | (none) | `2` | usage error, including a `--report-out` that names an input |
 

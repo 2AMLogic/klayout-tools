@@ -44,7 +44,11 @@ def _explicit_report_in_outdir(report: dict, args: argparse.Namespace) -> bool:
 
 
 def _write_report_out(
-    report: dict, args: argparse.Namespace, *, implicit_outdir: bool = False
+    report: dict,
+    args: argparse.Namespace,
+    *,
+    implicit_outdir: bool = False,
+    command: str = "sim",
 ) -> int | None:
     """Write the ``--report-out`` file copy; return an exit code only on failure.
 
@@ -83,7 +87,7 @@ def _write_report_out(
         write_json_file(report, report_out)
     except OSError as exc:
         return emit_error(
-            "sim",
+            command,
             f"could not write report to '{report_out}': {exc}",
             args.format,
             carried=(report_out, str(exc)),
