@@ -45,13 +45,18 @@ def alive(pid):
     return stat.rsplit(")", 1)[1].split()[0] != "Z"
 
 
-def run(*command, **variables):
-    """Runs the real script with CI_MEMORY_* and CI_PYTEST_DEADLINE overrides."""
+def environment(**variables):
+    """A bare environment with CI_MEMORY_* and CI_PYTEST_DEADLINE overrides."""
     env = {"PATH": os.environ["PATH"], "CI_MEMORY_INTERVAL": "0.05"}
     env.update({key: str(value) for key, value in variables.items()})
+    return env
+
+
+def run(*command, **variables):
+    """Runs the real script to its end."""
     return subprocess.run(
         ["bash", str(SCRIPT), *command],
-        env=env,
+        env=environment(**variables),
         capture_output=True,
         text=True,
         timeout=90,
@@ -132,15 +137,36 @@ def test_a_command_that_ends_in_time_keeps_its_own_status():
     assert result.stdout.startswith("out\nPeak memory: ")
 
 
-def test_progress_lines_carry_the_figures_while_the_command_runs():
-    result = run("sleep", "2.5", CI_PYTEST_DEADLINE=60, CI_MEMORY_EVERY=1)
-    assert result.returncode == 0
-    lines = result.stdout.splitlines()
-    progress = [line for line in lines if line.startswith("Progress ")]
-    assert len(progress) == 2
+def test_progress_lines_carry_the_figures_while_the_command_runs(tmp_path):
+    # How many lines a sleep of fixed length gets depends on where the
+    # whole-second ticks of $SECONDS fall and on how late a loaded machine
+    # starts the monitor. So the command runs until two lines have been read.
+    seen = tmp_path / "seen"
+    until_seen = 'until [ -e "$1" ]; do sleep 0.05; done'
+    lines, progress = [], []
+    with subprocess.Popen(
+        ["bash", str(SCRIPT), "sh", "-c", until_seen, "sh", str(seen)],
+        env=environment(CI_PYTEST_DEADLINE=60, CI_MEMORY_EVERY=1),
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as wrapper:
+        # If the lines never come, the deadline ends the command and this loop.
+        for line in wrapper.stdout:
+            lines.append(line.rstrip("\n"))
+            if line.startswith("Progress "):
+                progress.append(lines[-1])
+                if len(progress) == 2:
+                    seen.touch()
+    assert wrapper.returncode == 0
+    assert len(progress) >= 2
+    seconds = []
     for line in progress:
-        assert re.fullmatch(r"Progress \d+s: .+", line)
+        match = re.fullmatch(r"Progress (\d+)s: .+", line)
+        assert match
         assert FIGURES.search(line)
+        seconds.append(int(match.group(1)))
+    # At most one line each CI_MEMORY_EVERY, however many readings were taken.
+    assert seconds == sorted(set(seconds))
     assert PEAK.fullmatch(lines[-1])
 
 
