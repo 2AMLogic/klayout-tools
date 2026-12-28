@@ -124,9 +124,10 @@ approximately:
   `netlist_sha256` and `netlist_closure` digests, differ from the archive's, or
   that is no longer readable; a model library, `models.param_file`, per-section
   library, `osdi_preload` file or `netlist_overrides` replacement whose
-  contents differ from the digest the report records (a file that a library or
-  parameter file itself includes is not digested by the report, so a change
-  inside one is not detectable); other model sections under the same process name
+  contents differ from the digest the report records, or that cannot be read
+  on the reassessing host (a file that a library or parameter file itself
+  includes is not digested by the report, so a change inside one is not
+  detectable); other model sections under the same process name
   (`corners[].process_sections`, or the retained deck's `.lib` cards); an
   unselected measurement archived `not_reached` or `absent` whose request no
   longer declares `on_unreached: "null"` or `optional: true`; another engine on
