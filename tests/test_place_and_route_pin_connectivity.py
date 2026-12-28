@@ -7,6 +7,7 @@ from pathlib import Path
 import klayout.db as kdb
 import pytest
 
+from klayout_tools import _bounded_call
 from klayout_tools import place_and_route as flow
 from klayout_tools import place_and_route_pin_connectivity as connectivity
 from klayout_tools import place_and_route_reports as reports
@@ -26,6 +27,16 @@ from test_place_and_route_congestion import _wrap_route_stdout
 from test_place_and_route_corners import CORNERS
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
+
+
+@pytest.fixture(autouse=True, params=["forked", "in_process"])
+def audit_process(request, monkeypatch):
+    """Both ways the audit runs (issue #11743): in a forked child, and in this
+    process where there is no ``os.fork``. Coverage sees only the second."""
+    if request.param == "in_process":
+        monkeypatch.setattr(_bounded_call, "CAN_LIMIT", False)
+        monkeypatch.setattr(connectivity, "CAN_LIMIT", False)
+
 
 DEFC = """VERSION 5.8 ;
 DESIGN gcd ;
