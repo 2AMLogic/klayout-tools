@@ -125,6 +125,7 @@ _ALLOWED_REQUEST_KEYS = (
     "post_route_sdf_time_unit",
     "portable_paths",
     "output_dbu_um",
+    "via_pad_max_placements",
     "backend",
     "batch",
     "outputs",
@@ -133,6 +134,22 @@ _ALLOWED_REQUEST_KEYS = (
     # Issue #11291: the opt-in density-frontier search.
     "utilization_search",
 )
+
+
+def _validate_merge_options(request: dict[str, Any]) -> dict[str, Any]:
+    """The optional request fields only the DEF->GDS merge consumes, as the
+    merge's own keyword arguments: ``output_dbu_um`` and
+    ``via_pad_max_placements`` (issue #11779), the ``via_pad_trim`` placement
+    bound, where ``None`` keeps the pass's default."""
+    cap = request.get("via_pad_max_placements")
+    if cap is not None and (type(cap) is not int or cap < 1):
+        raise PlaceAndRouteError(
+            "request.via_pad_max_placements must be a positive integer"
+        )
+    return {
+        "output_dbu_um": _validate_output_dbu_um(request.get("output_dbu_um")),
+        "via_pad_max_placements": cap,
+    }
 
 
 class _RequestLevelChecks(NamedTuple):
@@ -176,7 +193,7 @@ class _RequestLevelChecks(NamedTuple):
     fail_on_skipped_lef_rule: bool
     post_route_spef: bool
     portable_paths: bool
-    output_dbu_um: float | None
+    merge_options: dict[str, Any]
     post_route_sdf: bool
     multicycle: list[dict[str, Any]] | None
     post_route_sdf_time_unit: str | None
@@ -380,7 +397,7 @@ def _validate_request_level(
     )
     post_route_spef = _validate_post_route_spef(request.get("post_route_spef"))
     portable_paths = _validate_portable_paths(request.get("portable_paths"))
-    output_dbu_um = _validate_output_dbu_um(request.get("output_dbu_um"))
+    merge_options = _validate_merge_options(request)
     post_route_sdf = _validate_post_route_sdf(
         request.get("post_route_sdf"), post_route_spef=post_route_spef
     )
@@ -429,7 +446,7 @@ def _validate_request_level(
         fail_on_skipped_lef_rule=fail_on_skipped_lef_rule,
         post_route_spef=post_route_spef,
         portable_paths=portable_paths,
-        output_dbu_um=output_dbu_um,
+        merge_options=merge_options,
         post_route_sdf=post_route_sdf,
         multicycle=multicycle,
         post_route_sdf_time_unit=post_route_sdf_time_unit,

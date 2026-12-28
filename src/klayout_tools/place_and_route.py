@@ -880,7 +880,7 @@ def _run_single_corner(
         strict_lef,
         post_route_spef,
         portable_paths,
-        output_dbu_um,
+        merge_options,
         post_route_sdf,
         multicycle,
         post_route_sdf_time_unit,
@@ -1283,7 +1283,7 @@ def _run_single_corner(
             hdl_toplevel=hdl_toplevel,
             macros=macros,
             out_path=gds_path,
-            output_dbu_um=output_dbu_um,
+            **merge_options,
         )
         check = audit_pin_connectivity(
             def_path,

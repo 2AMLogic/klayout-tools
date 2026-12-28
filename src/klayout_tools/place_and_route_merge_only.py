@@ -67,10 +67,10 @@ from .place_and_route_request import (
     _resolve_gds_view,
     _resolve_lef,
     _validate_macros,
-    _validate_output_dbu_um,
     _validate_portable_paths,
     _validate_post_route_spef,
 )
+from .place_and_route_request_checks import _validate_merge_options
 
 #: Suffix of the GDS a merge-only run writes, next to the ``.def`` stem it is
 #: merged from -- deliberately *not* the full flow's own ``<top>.gds`` name,
@@ -111,7 +111,7 @@ def _merge_request_fields(
 ) -> dict[str, Any]:
     """Validate the request fields the merge consumes, returning them as a
     dict (``hdl_toplevel``, ``cell_library``, ``interconnect_corner``,
-    ``macros``, ``output_dbu_um``, ``portable_paths``).
+    ``macros``, ``merge_options``, ``portable_paths``).
 
     Every check is the one :func:`klayout_tools.place_and_route_request_checks.
     _validate_request_level` performs for the same field, verbatim -- this is
@@ -169,7 +169,7 @@ def _merge_request_fields(
                 cell_library, PlaceAndRouteError, variant=pdk_variant, root=pdk_root
             ),
         ),
-        "output_dbu_um": _validate_output_dbu_um(request.get("output_dbu_um")),
+        "merge_options": _validate_merge_options(request),
         "portable_paths": _validate_portable_paths(request.get("portable_paths")),
     }
 
@@ -225,7 +225,7 @@ def run_merge_from_def(
     hdl_toplevel = fields["hdl_toplevel"]
     cell_library = fields["cell_library"]
     macros = fields["macros"]
-    output_dbu_um = fields["output_dbu_um"]
+    merge_options = fields["merge_options"]
     portable_paths = fields["portable_paths"]
 
     try:
@@ -280,7 +280,7 @@ def run_merge_from_def(
             hdl_toplevel=hdl_toplevel,
             macros=macros,
             out_path=out_path,
-            output_dbu_um=output_dbu_um,
+            **merge_options,
         )
 
     response: dict[str, Any] = {
