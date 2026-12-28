@@ -217,12 +217,6 @@ klt drc --check <report.json> [<file>] [--rerun] [--format text|json]
   comma-separated. **Quote globs** so the shell does not expand them. A
   proper subset is reported as partial and never counts as full DRC
   signoff. See "Rule listing and selection" below.
-- `--hierarchical` — opt-in (`--engine curated` only, issue #11248): evaluate
-  `poly.space.1`, `li1.space.1` and `met1.space.1` hierarchically instead of
-  on the layout flattened per top cell, so a large macro's slowest spacing
-  rules finish in a fraction of the time. Verdicts match a default run; edge
-  pair counts can differ, so the report's `hierarchical` block names the mode.
-  See "Hierarchical execution" below.
 - `--format` — `text` (default, a human-readable summary) or `json`.
 
 ## Request document
@@ -288,7 +282,6 @@ A `--engine klayout` run, with the native deck's own script globals:
 | `waivers_file` | string | `--waivers` (issue #3483; a path, resolved relative to the request document's own directory like `deck_file`. The waivers are not inlined — point at the reviewed file.) Curated engine only — see "Waivers". |
 | `output` | string | `-o/--output` (issue #4393; a path, resolved relative to the request document's own directory like `deck_file`.) |
 | `tile` | string | `--tile` (issue #4226; `"<cols>x<rows>"`, odd counts, e.g. `"3x1"`). Curated engine only — see "Abutment context". |
-| `hierarchical` | boolean | `--hierarchical` (issue #11248). Curated engine only — see "Hierarchical execution". Forwarded to a `--backend batch` runner. |
 | `portable_paths` | boolean | `--portable-paths` |
 
 `portable_paths` (issue #8986) and `omit_deck_output` (issue #11117) shape the
@@ -1012,18 +1005,93 @@ um DBU, four shape definitions on GDS 67/20, with rotated, mirrored and
 arrayed instances) reports **7** spacing violations through the flat path and
 **9** through the hierarchical one; across 40 generated mixed-hierarchy
 layouts, 39 gave different spacing edge-pair counts. The curated engine
-therefore keeps the flat `merged()` + `space_check` path as its default. The
-enclosure primitive and escape-geometry union agreed across the same 40
-layouts, but full public enclosure equivalence was not established, so no
-enclosure-only change is shipped either.
-
-Since issue #11248 the spacing difference is available as an explicit
-opt-in, `--hierarchical`, after establishing what it actually is: the two
-paths agree on whether a rule reports anything, and differ in how many edge
-pairs they report. See "Hierarchical execution" below.
+therefore keeps the flat `merged()` + `space_check` path. The enclosure
+primitive and escape-geometry union agreed across the same 40 layouts, but
+full public enclosure equivalence was not established, so no enclosure-only
+change is shipped either.
 
 These measurements cover two rules in the curated SKY130 deck. See
 "Coverage" below for what that means for rule fidelity.
+
+#### Hierarchical spacing experiment (issue #11248)
+
+The curated engine flattens each top cell for `poly.space.1`, `li1.space.1`
+and `met1.space.1`. An experimental `DeepShapeStore` path sped up those
+checks on a large macro and missed real `li1.space.1` violations on
+transformed instances. The false negatives rule out shipping that mode.
+
+On KLayout 0.30.14, the following script writes two counterexamples. Both
+place two 200 × 200 DBU squares on `li1` (GDS 67/20) in a child cell, with a
+1 nm database unit. At 11× magnification, the 15 DBU gap becomes **165 nm**
+in `TOP`, below the rule's 170 nm minimum. The second case starts with a
+170 DBU gap and produces a spacing violation after a 45° placement is
+resolved on the integer grid.
+
+```python
+import klayout.db as kdb
+
+for name, gap, magnification, angle in (
+    ("scaled", 15, 11, 0),
+    ("rotated", 170, 1, 45),
+):
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    li1 = layout.layer(67, 20)
+    pair = layout.create_cell("PAIR")
+    pair.shapes(li1).insert(kdb.Box(0, 0, 200, 200))
+    pair.shapes(li1).insert(kdb.Box(200 + gap, 0, 400 + gap, 200))
+    top = layout.create_cell("TOP")
+    transform = kdb.ICplxTrans(magnification, angle, False, 0, 0)
+    top.insert(kdb.CellInstArray(pair.cell_index(), transform))
+    layout.write(f"{name}.gds")
+
+    readback = kdb.Layout()
+    readback.read(f"{name}.gds")
+    top = readback.top_cell()
+    li1 = readback.find_layer(67, 20)
+    store = kdb.DeepShapeStore()
+    store.threads = 1
+    flat = kdb.Region(top.begin_shapes_rec(li1)).merged()
+    deep = kdb.Region(top.begin_shapes_rec(li1), store).merged()
+    print(name, flat.space_check(170).size(), deep.space_check(170).size())
+    del deep
+```
+
+The script prints `scaled 1 0` and `rotated 1 0` (flat and deep edge-pair
+counts). The same loss was visible in the experimental CLI at
+`d9acddcd4090282401bb94b985104211c9a63bc1`.
+
+| Input and rule selection | Flat status / count / exit | Experimental hierarchical status / count / exit |
+| --- | --- | --- |
+| `scaled.gds`, full sky130 deck | `violations` / 1 / 3 | `clean` / 0 / 0 |
+| `scaled.gds`, `li1.space.1` only | `violations` / 1 / 3 | `clean_partial` / 0 / 0 |
+| `rotated.gds`, `li1.space.1` only | `violations` / 1 / 3 | `clean_partial` / 0 / 0 |
+
+Run `klt drc scaled.gds --deck sky130 --format json` to see the supported
+flat result. Its spacing marker spans `(2200, 0)` to `(2365, 2200)` in `TOP`
+coordinates (DBU). To isolate the rotated case, run
+`klt drc rotated.gds --deck sky130 --rules li1.space.1 --format json`.
+
+**Pinned timing (2026-12-27).** The input was
+`caravel_upw/macros/user_proj_example.gds` from `librelane-ci-designs` at
+`eef8e18b03c4d5fadbaa48a6a72c2b9aee7e5372` (SHA-256
+`0965cfe3c5e6bcfdc991b3dc6d3c6e3ffc6196a025de053de0d24f6257424008`).
+The table reports medians of three runs on KLayout 0.30.14, including region
+construction, `merged()` and `space_check`, with one low-priority thread
+pinned to one core on a shared worker. Both paths returned zero violations
+for these three rules on this macro. The pinned corpus is available via
+`scripts/fetch-librelane-corpora.sh`.
+
+| Time (seconds) | `poly.space.1` | `li1.space.1` | `met1.space.1` | Combined |
+| --- | ---: | ---: | ---: | ---: |
+| Flat | 1.00 | 29.63 | 0.44 | 31.06 |
+| Experimental hierarchical | 0.16 | 4.67 | 0.75 | 5.58 |
+
+The combined checks ran 5.56× faster in this benchmark. A separate
+three-rule CLI measurement on 2026-12-28 used the same layout and KLayout
+version, with one run per path pinned to one core. It took 97.175 s flat and
+20.673 s hierarchically (4.70×).
+[PR #11539 review](https://github.com/2AMLogic/klayout-tools/pull/11539#issuecomment-8134875647)
 
 #### Large layouts
 
@@ -1073,10 +1141,7 @@ The native row above is the PDK's own `sky130A_mr.drc`, whose default deck
 vars skip the `m*` rules ("Comparing `sky130A_mr.drc` with the curated sky130
 deck" below). `--tile` does not address size — it is the abutment-context
 feature ("Abutment context" below), not a performance tiler — and
-`--timeout-s` applies to `--engine klayout` only. `--hierarchical` ("Hierarchical
-execution" below) is the curated engine's own answer for the three rules that
-dominate that scaling, `poly.space.1`, `li1.space.1` and `met1.space.1`: on
-`user_proj_example.gds` the three took 31 s flat and 5.6 s hierarchically.
+`--timeout-s` applies to `--engine klayout` only.
 
 ### `"klayout"` (issue #565 — opt-in, run the PDK's own native deck)
 
@@ -5702,9 +5767,7 @@ Each rule is checked against the **whole layout**, flattened per top cell
 (via `Cell.begin_shapes_rec`). By default every top cell is checked
 independently and the `cell` field reports the top cell a violation was
 found under; pass `--top <cell>` (issue #554) to scope the run to a single
-named top cell instead — see "Usage" above. The one exception is opt-in:
-`--hierarchical` (issue #11248) evaluates `poly.space.1`, `li1.space.1` and
-`met1.space.1` hierarchically instead — see "Hierarchical execution".
+named top cell instead — see "Usage" above.
 
 Flattening the geometry does not, however, mean the report is blind to
 hierarchy: see "Per-instance attribution" below for how each violation is
@@ -5892,71 +5955,6 @@ vs. untagged:
 
 If a future change makes either engine property-sensitive, file a separate
 issue rather than changing `load_layout`.
-
-## Hierarchical execution (`--hierarchical`, issue #11248)
-
-The curated engine checks each rule on the layout flattened per top cell
-("Limitation: whole-layout, flattened" below), so a plain spacing rule costs
-what its layer's geometry costs, however deep the hierarchy: on the macro
-reported in #11242 `poly.space.1`, `li1.space.1` and `met1.space.1` each ran
-for minutes. `--hierarchical` (request field `hierarchical`; curated engine
-only) evaluates exactly those three rules through KLayout's hierarchical
-processor instead — a `DeepShapeStore` region built from the same recursive
-iterator, checked once per cell with the interactions between instances
-resolved, single-threaded — so their cost follows the hierarchy. Every other
-rule runs exactly as before.
-
-**What matches a default run, and what does not.** For each of the three
-rules, whether it reports anything at all is the same as on a default run,
-and every marker is in top-cell coordinates on the ground a flat marker
-covers. The *number* of edge pairs is not: one flat edge pair can come back
-as overlapping pieces from the cell contexts it spans, so a hierarchical
-report's `violation_count` is never lower and is not comparable with a
-default run's. Measured 2026-12-27 (KLayout 0.30.14, `klt` at `5d846376c2bc`):
-
-| Generated layouts (li1, 0.001 um DBU) | Top cells | Clean / violating | Verdict differs from flat | Markers outside any flat marker | Count differs |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 1,500 mixed-hierarchy seeds: plain, abutting, notched, gapped and overlapping leaves, two container levels, rotated / mirrored / arrayed instances at pitches around the rule | 3,769 | 1,306 / 2,463 | **0** | **0** (37,396 markers) | 831 |
-
-The committed regression set is a 48-layout subset of that generator
-(`tests/test_drc_hierarchical.py`); the reduced case above is rebuilt there
-too, with all three rules firing. No input was found where the flat path
-reports a violation and the hierarchical path reports clean, so the mode
-ships. The #8312 layout that gave 7 flat / 9 hierarchical was not attached;
-its description is, and the rebuilt case gives identical markers in both
-modes — the count difference shows on the generated layouts instead.
-
-**Timing** on `user_proj_example.gds` (`librelane-ci-designs` @
-`eef8e18b03c4d5fadbaa48a6a72c2b9aee7e5372`, SHA-256 starting `0965cfe3c5e6`;
-53,229 top-level placements, 0 violations in both modes; median of three
-runs, one low-priority thread pinned to one core of a shared, loaded host —
-so upper bounds):
-
-| Step (seconds) | `poly.space.1` | `li1.space.1` | `met1.space.1` | Combined |
-| --- | ---: | ---: | ---: | ---: |
-| Shapes on the layer | 78,308 | 129,784 | 122,690 | |
-| Flat: `merged()` + `space_check` | 1.00 | 29.63 | 0.44 | 31.06 |
-| `--hierarchical`: deep build + check | 0.16 | 4.67 | 0.75 | 5.58 |
-
-A 5.6x speed-up on the combined time, carried by the rule that dominates;
-`met1.space.1` is slower hierarchically on this macro and costs 0.3 s more.
-
-- The report gains `hierarchical: {"rules": [<rule ids that ran hierarchically>]}`,
-  sorted — the three rules on a full run, the selected ones under `--rules`,
-  and `[]` when no selected rule takes the path. Absent without the flag, so a
-  default run's stdout, stderr, `-o` report and exit code are unchanged.
-- `--check --rerun` replays the recorded mode, so the fresh run splits edge
-  pairs the way the committed one did; a committed hierarchical report
-  rerun flat would drift on exactly that. `--hierarchical` itself is a clean
-  exit-`1` error with `--check`, like `--rules` and `--tile`.
-- `--negative-control` runs the fixture in the same mode, so the control
-  proves the deck *as configured* executed.
-- `--rules` selects as usual; `--tile` composes (the arrayed wrapper cell is
-  what the deep region is built on); `--backend batch` forwards the request
-  field to the runner.
-- Refused (exit `1`) with `--engine klayout` and `--engine both`: a PDK-native
-  deck already runs hierarchically, and the cross-check compares each
-  engine's whole-deck report unchanged.
 
 ## Abutment context (`--tile`, issue #4226)
 
@@ -6286,7 +6284,6 @@ On a run with findings:
 | `source_cell_rollup` | array\<object\> | Issue #4520. Sorted `{source_cell, rule, count, waived_count}` rows (`source_cell: null` last = unattributed): kept markers in `count`, waived ones in `waived_count`. Curated engine only: `--engine klayout` never emits it, even when its findings carry `source_cell`/`source_path` (and `--waivers` is refused there). On the curated engine, present only when some finding has a `source_cell` or on a `--waivers` run; absent for a flat layout, so a default report is unchanged. |
 | `runset_correspondence` | array\<object\> | Issue #4520. For each rule that produced a finding and carries a note (sg13g2 `nwell.enclosing.pactiv.1`, whose NW.c runset counterpart measures against `NWell_Nsram` -- NWell outside the 25/0 SRAM marker -- while this deck measures against plain NWell; its `SVaricap` carve-out *is* modelled (issue #5442, see Coverage); sg13cmos5l `nwell.space.2`, `nwell.enclosing.pactiv*.1`, `nwell.space.nactiv.1`; the NW.c/NW.d rules `nwell.enclosing.pactiv.1` and `nwell.space.nactiv.1` note that the runset exempts NWell inside SRAM marker layer 25/0 via `NWell_Nsram`, while NW.c1 does not): `{rule, implemented_by_pdk_runset, runset_file, pdk_revision, note}`. `pdk_revision` is the PDK commit the deck was read against (the `ihp-sg13cmos5l` commit for sg13cmos5l, the ihp-sg13g2 v0.3.0 commit for sg13g2). The PDK's NWell table (`5_1_nwell.drc`) runs only NW.b, NW.b1, NW.f1, NW.f1.digibnd; NW.c/c1/d live in the optional `sg13cmos5l_maximal.drc`. Absent when no noted rule fired. |
 | `rule_selection`  | object                   | Present only on a `--rules` run (issue #2768): `{"selectors", "selected", "omitted", "deck_rule_count", "subset"}`, relative to the full registered deck — see "Rule listing and selection" above. Absent otherwise, so a default run's report is unchanged. |
-| `hierarchical`    | object                   | Present only on a `--hierarchical` run (issue #11248): `{"rules": [<rule ids that ran through the hierarchical path>]}`, sorted — `poly.space.1`, `li1.space.1` and `met1.space.1` on a full run, the selected ones under `--rules`, `[]` when none of them was selected or present. Their edge-pair counts are not comparable with a default run's — see "Hierarchical execution" below. Absent otherwise, so a default run's report is unchanged; a report without it reruns flat under `--check --rerun`. |
 | `portable_paths` | boolean | Present only on a `--portable-paths` / `request.portable_paths: true` run (issue #8986), always `true`: the report's host paths were rewritten to a committable form -- `environment.klayout_binary` is the binary's basename, `deck` a packaged-deck reference, a repo-relative path or a basename (the other string-typed path fields likewise), and every other absolute path a `{"path", "scope"}` envelope or `"$PDK_ROOT/<relative>"` token (see "Pinning the KLayout application"). It is also what tells `klt drc --check --rerun` to rewrite its own fresh report the same way before diffing. Absent otherwise, so a default run's report is byte-identical. On a `--backend batch` report (issue #9007) the rewrite is applied on the caller, so `environment.remote.batch_root` is that envelope too. |
 | `provenance`      | object                   | Shared reproducibility block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input`) defined once in [`docs/json-contract.md`](../json-contract.md). `pdk` (issue #1901) is `{"name": ..., "source": ..., "version": ...}` when `--pdk` and/or `--pdk-root` was given (resolved via the same lookup `klt pdk find`/`klt sta`/`klt extract` use — this holds for both `--engine curated` and `--engine klayout`, in addition to `--engine klayout`'s own separate use of `--pdk`/`--pdk-root` to resolve the native deck script when `--deck-file` is omitted), else `null`; an unresolvable `--pdk`/`--pdk-root` fails the run the same as any other application error (exit 1), it does not silently fall back to `null`. `deck` pins the selected rule deck by name and `sha256:` content hash, plus a `released` tri-state signal (issue #1193) for whether that exact hash ships in any released `klayout-tools` version — `false` (non-fatal) flags a report generated against an unreleased/dev-edited deck, `null` when the answer can't be determined (e.g. the generated deck history table is missing); `input` pins the input layout file (`path`) by `sha256:` content hash. A deck hash is stable only per package version; to re-run under a previously pinned deck see [`deck.md`](deck.md#reproducing-a-run-under-a-pinned-deck). A `--waivers` run additionally carries `waivers` (issue #3483): `{"file", "content_hash"}` pinning the waiver file by `sha256:` hash. When `--engine klayout` was run with one or more `--deck-var NAME=VALUE` flags (issue #1302), `deck` additionally carries an `options` key (issue #1306) recording that mapping (e.g. `{"feol": "true"}`), so a committed report records which `--deck-var` configuration produced it — omitted entirely when no `--deck-var` was given. A sky130A `--deck-var feol=true` opt-in (issue #9294) records the *effective* set the same way, the `beol`/`offgrid` values klt defaulted included (`{"beol": "true", "offgrid": "true", "feol": "true"}`), beside the sibling deck's own `name`. `klt drc` additionally carries `klayout_version_mismatch` (issue #1490, `true`\|`false`): whether the resolved `klayout_version` differs from the version this `klayout-tools` build/commit was tested against (`klt version --format json`'s `klayout_version_expected`) — see [`../json-contract.md`](../json-contract.md)'s "Pinning the KLayout engine version". `klayout_version_mismatch: true` is informational: the rule evaluation and the verdict are not changed by it, but report details that depend on the engine build (the deck content hash, `rules_skipped`, category counts) may differ from a run on the tested version. Re-run on the tested version (`klt version`) to reproduce a report exactly. `klayout_version` names the engine that actually ran (issue #5660): for `--engine klayout` it is the standalone application's own `-v` version — probed once per run even without `--min-klayout-version`, `null` when unresolvable and no floor was declared — and the pip wheel's version is recorded beside it as the additive `klayout_module_version`; for `--engine curated` it remains `klayout.__version__` (the wheel is the engine there). |
 
@@ -7216,8 +7213,7 @@ klt drc --check design.drc.json --rerun           # full mode
 `--check` takes no `--deck`/`--top`/`--engine`: the deck and engine are
 always read from `<report.json>` itself, and so is the input path unless you
 pass the positional `<file>` (below). `-o/--output`, `--portable-paths`,
-`--waivers`, `--tile`, `--hierarchical` and `--rules` are clean exit-1 errors
-(the report's own
+`--waivers`, `--tile` and `--rules` are clean exit-1 errors (the report's own
 recorded values are replayed). The honoured overrides are the positional
 `<file>` (input), `--deck-file` (deck; a `$PDK_ROOT/` token in it is placed
 first, against `--pdk-root` alone when given, else the host's own roots —
@@ -7861,8 +7857,7 @@ alone, so a replay of the control resolves the same `top` with no extra
 recorded input.
 
 The curated engine (`--deck`, issue #4320) behaves identically: the fixture
-is checked first with the same `--deck`, `--rules`, `--pdk*` and
-`--hierarchical` (issue #11248) options, and
+is checked first with the same `--deck`, `--rules` and `--pdk*` options, and
 the block has the same shape. `--waivers` is **not** applied to the fixture
 run, so a waiver cannot hide the control's violations. Without the flag the
 report carries no `negative_control` block.

@@ -2,8 +2,7 @@
 ``klt drc --check --rerun``.
 
 The ``--top`` cell (issue #7000), selectors for a ``--rules`` subset (issue
-#2768), abutment ``tile`` context (issue #4226), the opt-in ``--hierarchical``
-execution mode (issue #11248), ``--max-violations`` cap
+#2768), abutment ``tile`` context (issue #4226), ``--max-violations`` cap
 (issue #8226), negative control (issue #8217), waivers file (issue #3483)
 and PDK variant the report resolved into ``provenance.pdk`` are all choices
 the *committed report itself* carries, replayed by
@@ -80,28 +79,6 @@ def _recorded_tile(committed: dict[str, Any]) -> tuple[int, int] | None:
     if isinstance(cols, int) and isinstance(rows, int):
         return cols, rows
     return None
-
-
-def _recorded_hierarchical(committed: dict[str, Any]) -> bool:
-    """Whether a committed curated report was run with ``--hierarchical``
-    (issue #11248): its ``hierarchical`` echo is present. Absent -- every
-    report written before the flag, and every default run since -- replays
-    flat. A present but malformed block raises :class:`DrcError` rather than
-    silently replaying flat, which would drift on the edge pairs that the
-    hierarchical path splits differently (#8312)."""
-    recorded = committed.get("hierarchical")
-    if recorded is None:
-        return False
-    if (
-        not isinstance(recorded, dict)
-        or not isinstance(recorded.get("rules"), list)
-        or not all(isinstance(rule_id, str) for rule_id in recorded["rules"])
-    ):
-        raise DrcError(
-            "committed report's 'hierarchical' must be an object with a "
-            "'rules' list of rule ids to replay the recorded execution mode"
-        )
-    return True
 
 
 def _recorded_top(committed: dict[str, Any]) -> str | None:

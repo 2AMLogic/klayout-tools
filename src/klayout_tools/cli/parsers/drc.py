@@ -365,24 +365,6 @@ def add_drc_parser(
         ),
     )
     drc_parser.add_argument(
-        "--hierarchical",
-        action="store_true",
-        help=(
-            "opt-in hierarchical execution (issue #11248, --engine curated "
-            "only): evaluate poly.space.1, li1.space.1 and met1.space.1 "
-            "through KLayout's hierarchical processor instead of on the "
-            "layout flattened per top cell, so their cost follows the "
-            "hierarchy of a large macro. Whether each rule is clean or "
-            "violating matches a default run, but edge-pair counts can "
-            "differ (one flat edge pair may come back as overlapping "
-            "pieces), so violation_count is not comparable with a default "
-            "run's; the report's hierarchical block records the mode and "
-            "the rules that ran hierarchically, and --check --rerun replays "
-            "it. Every other rule is unchanged. See docs/cli/drc.md, "
-            "'Hierarchical execution'"
-        ),
-    )
-    drc_parser.add_argument(
         "--max-violations",
         dest="max_violations",
         metavar="N",

@@ -42,6 +42,7 @@ import itertools
 import json
 import math
 import os
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -100,7 +101,6 @@ from .drc_check_kinds import (
 from .drc_coverage_fields import approximated_rule_coverage, drm_rule_id_coverage
 from .drc_edge_band import edge_band_fields, run_edge_band_check, validate_edge_band
 from .drc_enclosing_reduction import two_layer_edge_pairs
-from .drc_hierarchical import hierarchical_block, is_hierarchical_rule, new_store
 from .drc_implant_extension import run_implant_extension, validate_implant_extension
 from .drc_layer_selection import (
     carve,
@@ -122,12 +122,6 @@ from .drc_report_check import report_checks, resolve_report_deck
 from .drc_rule_progress import run_rules as _run_rules
 from .drc_sg13g2_implant import implant_coverage
 from .drc_text_exempt import text_exempt
-from .drc_tile import (  # noqa: F401 -- re-exported under its old name
-    _PR_BOUNDARY_LAYER,
-    _restrict_to_tile_centre,
-    _tile_top_cells,
-    parse_tile,
-)
 from .drc_two_mask import run_mask_rule
 from .drc_unmodeled_families import _marker_interacts_in_cell, unmodeled_family_skips
 from .drc_variant_rules import bind_deck_variant, variant_rule_coverage
@@ -1241,12 +1235,6 @@ class _DrcSetup:
     tile_windows: dict[str, tuple[str, Any]] = field(default_factory=dict)
     top: str | None = None
     variant_bound_ids: frozenset[str] = frozenset()  # per-PDK-variant rebind (#10758)
-    # Issue #11248 (`--hierarchical`): the opt-in mode, and -- while one
-    # eligible rule is being evaluated on its top cells -- the
-    # `DeepShapeStore` its deep regions and edge pairs live in. It must
-    # outlive them, hence a field rather than a local of the region build.
-    hierarchical: bool = False
-    deep_store: Any = None
 
 
 @dataclass
@@ -1258,12 +1246,126 @@ class _DrcState:
     rules_skipped: list[str] = field(default_factory=list)
     rules_checked: list[str] = field(default_factory=list)
     empty_checked_region_ids: set[str] = field(default_factory=set)
-    # Issue #11248: ids of the rules that ran through the hierarchical path.
-    hierarchical_rules: set[str] = field(default_factory=set)
 
 
 def _layer_str(layer_tuple: tuple[int, int]) -> str:
     return f"{layer_tuple[0]}/{layer_tuple[1]}"
+
+
+#: Reserved annotation layer carrying a cell's abutment boundary (see
+#: "Reserved annotation layer" in docs/cli/drc.md). Preferred over the
+#: geometry bbox as the tile pitch when a cell draws one.
+_PR_BOUNDARY_LAYER = (235, 4)
+
+
+def parse_tile(raw: str | None) -> tuple[int, int] | None:
+    """Parse a ``--tile`` value (issue #4226): ``<cols>x<rows>``, each a
+    positive odd integer so one instance sits exactly at the array centre.
+    ``None`` stays ``None``; anything malformed is a :class:`DrcError`."""
+    if raw is None:
+        return None
+    match = re.fullmatch(r"(\d+)[xX](\d+)", raw.strip())
+    if match is None:
+        raise DrcError(f"--tile must look like <cols>x<rows>, e.g. 3x1 (got {raw!r})")
+    cols, rows = int(match.group(1)), int(match.group(2))
+    if cols < 1 or rows < 1 or cols % 2 == 0 or rows % 2 == 0:
+        raise DrcError(
+            f"--tile counts must be positive odd integers so the checked cell "
+            f"sits at the array centre (got {raw!r})"
+        )
+    return cols, rows
+
+
+def _tile_pitch_box(layout: Any, cell: Any) -> Any:
+    """The abutment box of ``cell``: its ``prBoundary`` shapes' bbox when it
+    draws any, else the cell's own bbox. Empty for an empty cell."""
+    index = layout.find_layer(*_PR_BOUNDARY_LAYER)
+    if index is not None:
+        box = cell.bbox_per_layer(index)
+        if not box.empty():
+            return box
+    return cell.bbox()
+
+
+def _tile_top_cells(
+    layout: Any, top_cells: list[Any], tile: tuple[int, int]
+) -> tuple[list[Any], dict[str, tuple[str, Any]]]:
+    """Swap each top cell for an in-memory wrapper holding a
+    ``cols x rows`` array of it at its abutment pitch (issue #4226). The
+    array is offset so the centre instance sits at the original coordinates;
+    the returned windows map each wrapper's name to ``(original name, that
+    instance's pitch box)``. An empty cell, or a 1x1 tile, is left as is."""
+    import klayout.db as kdb
+
+    cols, rows = tile
+    if (cols, rows) == (1, 1):
+        return top_cells, {}
+    checked: list[Any] = []
+    windows: dict[str, tuple[str, Any]] = {}
+    for cell in top_cells:
+        box = _tile_pitch_box(layout, cell)
+        if box.empty() or box.width() == 0 or box.height() == 0:
+            checked.append(cell)
+            continue
+        wrapper = layout.create_cell(f"{cell.name}__klt_tile")
+        pitch_x, pitch_y = box.width(), box.height()
+        wrapper.insert(
+            kdb.CellInstArray(
+                cell.cell_index(),
+                kdb.Trans(-(cols // 2) * pitch_x, -(rows // 2) * pitch_y),
+                kdb.Vector(pitch_x, 0),
+                kdb.Vector(0, pitch_y),
+                cols,
+                rows,
+            )
+        )
+        checked.append(wrapper)
+        windows[wrapper.name] = (cell.name, box)
+    return checked, windows
+
+
+def _overlaps_window(low: int, high: int, start: int, stop: int) -> bool:
+    """Whether the marker span ``[low, high]`` falls in the half-open window
+    ``[start, stop)``: by interior overlap, or -- for a zero-extent span -- by
+    containing point. Merely touching the window edge does not count, so a
+    marker lying wholly in a neighbour instance is excluded."""
+    if low == high:
+        return start <= low < stop
+    return low < stop and high > start
+
+
+def _restrict_to_tile_centre(state: _DrcState, setup: _DrcSetup) -> None:
+    """Keep only the markers overlapping the centre instance's window,
+    relabelled to the original cell (issue #4226): neighbour-only
+    markers are dropped so the array's edge instances raise no findings."""
+    kept: list[dict[str, Any]] = []
+    for violation in state.violations:
+        entry = setup.tile_windows.get(violation["cell"])
+        if entry is None:
+            kept.append(violation)
+            continue
+        original, window = entry
+        bbox = violation["bbox"]
+        # Overlap, not centre-in-window: a violation on a conductor merged
+        # across instances spans several of them and must still be reported.
+        if not (
+            _overlaps_window(bbox["left"], bbox["right"], window.left, window.right)
+            and _overlaps_window(bbox["bottom"], bbox["top"], window.bottom, window.top)
+        ):
+            continue
+        path = violation["source_path"]
+        # The array instance of the cell under check is not a real child of
+        # it: drop that first hop so attribution matches an untiled run.
+        path = path[1:] if path else None
+        violation["cell"] = original
+        violation["source_path"] = path or None
+        violation["source_cell"] = path[-1] if path else None
+        kept.append(violation)
+    state.violations = kept
+    counts: dict[str, int] = {}
+    for violation in kept:
+        counts[violation["rule"]] = counts.get(violation["rule"], 0) + 1
+    state.rule_counts = counts
 
 
 def _deck_layer_tuples(deck: Any) -> set[tuple[int, int]]:
@@ -1291,7 +1393,6 @@ def _prepare_drc(
     rules: list[str] | None,
     waivers_file: str | None,
     tile: tuple[int, int] | None = None,
-    hierarchical: bool = False,
 ) -> _DrcSetup:
     """The setup phase of :func:`run_drc`: PDK/path/deck resolution, rule
     selection, the layout load and the deck-static layer inventory."""
@@ -1362,7 +1463,6 @@ def _prepare_drc(
         tile_windows=tile_windows,
         top=top,
         variant_bound_ids=variant_bound_ids,
-        hierarchical=hierarchical,
     )
 
 
@@ -1431,9 +1531,7 @@ def _cell_check_regions(
             _context_region(cell, layout, rule, stage=2),
         )
     else:
-        region = cell_primary_region(
-            rule, cell, layer_index, deep_store=setup.deep_store
-        )
+        region = cell_primary_region(rule, cell, layer_index)
     if rule.derived_layer is not None:
         region = carve(region, cell, layout, rule.derived_layer.subtract)
     if rule.other_derived_layer is not None:
@@ -1711,58 +1809,25 @@ def _evaluate_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> None:
             return
 
     layer_label = setup.layer_names.get(rule.layer, f"{rule.layer[0]}/{rule.layer[1]}")
-    _record_rule_on_top_cells(
-        rule,
-        setup,
-        state,
-        layer_label,
-        layer_index,
-        base_index,
-        intersect_index,
-        other_index,
-    )
 
-
-def _record_rule_on_top_cells(
-    rule: DrcRule,
-    setup: _DrcSetup,
-    state: _DrcState,
-    layer_label: str,
-    layer_index: int | None,
-    base_index: int | None,
-    intersect_index: int | None,
-    other_index: int | None,
-) -> None:
-    """Run ``rule`` on every top cell, then record it as checked -- or, when
-    no cell had anything to measure, as skipped with an empty checked region."""
     # Preserve layer-presence grading on a layout with no tops. Otherwise a
     # selection must leave something to measure in at least one evaluated cell.
     checked = not setup.top_cells
-    # Issue #11248: an eligible rule under `--hierarchical` gets one store
-    # for all its top cells, released again before the next rule runs.
-    deep = setup.hierarchical and is_hierarchical_rule(rule)
-    if deep:
-        setup.deep_store = new_store()
-    try:
-        for cell in setup.top_cells:
-            checked |= _check_rule_on_cell(
-                rule,
-                cell,
-                setup,
-                state,
-                layer_label,
-                layer_index,
-                base_index,
-                intersect_index,
-                other_index,
-            )
-    finally:
-        setup.deep_store = None
+    for cell in setup.top_cells:
+        checked |= _check_rule_on_cell(
+            rule,
+            cell,
+            setup,
+            state,
+            layer_label,
+            layer_index,
+            base_index,
+            intersect_index,
+            other_index,
+        )
 
     if checked:
         state.rules_checked.append(rule.id)
-        if deep:
-            state.hierarchical_rules.add(rule.id)
     else:
         state.rules_skipped.append(rule.id)
         state.empty_checked_region_ids.add(rule.id)
@@ -1980,10 +2045,6 @@ def _assemble_report(
             if setup.tile is None
             else {"tile": {"columns": setup.tile[0], "rows": setup.tile[1]}}
         ),
-        # Issue #11248: present only for an opt-in `--hierarchical` run,
-        # naming the rules that took the deep path; a default run's report
-        # is byte-identical to before.
-        **hierarchical_block(setup.hierarchical, state.hierarchical_rules),
         **({} if setup.top is None else {"top": setup.top}),
     }
     report["provenance"] = build_provenance(
@@ -2013,7 +2074,6 @@ def run_drc(
     negative_control: str | None = None,
     negative_control_categories: list[str] | None = None,
     max_violations: int | None = None,
-    hierarchical: bool = False,
 ) -> dict[str, Any]:
     """Run ``deck_name``'s rules against the layout at ``path``.
 
@@ -2315,18 +2375,6 @@ def run_drc(
     the flag is byte-identical to before. See
     :mod:`klayout_tools.drc_violation_cap`.
 
-    ``hierarchical`` (issue #11248, ``--hierarchical``) evaluates the plain
-    spacing rules of :data:`~klayout_tools.drc_hierarchical.HIERARCHICAL_RULE_IDS`
-    -- ``poly.space.1``, ``li1.space.1`` and ``met1.space.1`` -- through
-    KLayout's hierarchical processor instead of the flattened per-top-cell
-    region, so their cost follows the hierarchy of a large macro. The two
-    paths agree on whether such a rule reports anything, not on how many
-    edge pairs it reports (#8312: one flat edge pair may come back as
-    overlapping pieces), so the mode is opt-in and the report's additive
-    ``hierarchical`` block (``{"rules": [<ids that ran hierarchically>]}``)
-    is absent without the flag. A negative control runs in the same mode.
-    See :mod:`klayout_tools.drc_hierarchical`.
-
     Raises :class:`DrcError` if the file is missing/unreadable, the deck
     name is unknown, ``top`` names a cell absent from the stream, a rule is
     malformed (e.g. a two-layer check missing ``other_layer``),
@@ -2353,18 +2401,9 @@ def run_drc(
             pdk_root,
             rules,
             negative_control_categories,
-            hierarchical=hierarchical,
         )
     setup = _prepare_drc(
-        path,
-        deck_name,
-        top,
-        pdk_variant,
-        pdk_root,
-        rules,
-        waivers_file,
-        tile_pair,
-        hierarchical=hierarchical,
+        path, deck_name, top, pdk_variant, pdk_root, rules, waivers_file, tile_pair
     )
     state = _DrcState()
 
@@ -2452,8 +2491,7 @@ def rerun_drc_report(
     Replays the recorded file and deck using the original engine: the recorded
     ``top`` cell for both engines (default: all tops for curated, a single top
     for KLayout), the negative control for both engines (issue #8217, its file
-    resolved as recorded), and rule selectors, tile and the hierarchical
-    execution mode (issue #11248) for curated reruns.
+    resolved as recorded), and rule selectors and tile for curated reruns.
 
     Diffs the fresh report against the committed one via
     :func:`~klayout_tools.drc_rerun_replay.rerun_result` (a portable committed
@@ -2479,7 +2517,6 @@ def rerun_drc_report(
     # Replay helpers live in `.drc_rerun_replay` (this module's size
     # ceiling), function-level like the `drc_klayout_engine` import below.
     from .drc_rerun_replay import (
-        _recorded_hierarchical,
         _recorded_rule_selectors,
         _recorded_tile,
         _rerun_pdk_selection,
@@ -2552,9 +2589,6 @@ def rerun_drc_report(
             waivers_file=recorded_waivers_file(committed, report_path),
             # Issue #4226: replay the abutment context the report was run in.
             tile=_recorded_tile(committed),
-            # Issue #11248: replay the recorded execution mode, so the fresh
-            # run's edge pairs split the same way the committed ones did.
-            hierarchical=_recorded_hierarchical(committed),
             **shared_kwargs,
         )
     return rerun_result(report_path, committed, fresh, file_path, pdk_root)

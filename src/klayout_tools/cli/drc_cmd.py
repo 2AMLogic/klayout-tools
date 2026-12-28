@@ -231,7 +231,6 @@ _REQUEST_FIELD_DESTS = {
     "max_violations": "max_violations",
     "portable_paths": "portable_paths",
     "repeat": "repeat",
-    "hierarchical": "hierarchical",
 }
 
 
@@ -317,9 +316,6 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
             ),
             "repeat": reqdoc.get_int(request, "repeat", verb="drc", error_cls=DrcError),
             "portable_paths": _drc_portable.request_field(request),
-            "hierarchical": reqdoc.get_bool(
-                request, "hierarchical", verb="drc", error_cls=DrcError
-            ),
         }
     )
 
@@ -339,12 +335,6 @@ def _run_crosscheck(args: argparse.Namespace) -> dict:
                 "compares each engine's whole-deck report unchanged (see "
                 "docs/cli/drc.md, 'Cross-check')"
             )
-    if args.hierarchical:
-        raise DrcError(
-            "--hierarchical is not supported with --engine both: the cross-check "
-            "compares each engine's whole-deck report unchanged (see "
-            "docs/cli/drc.md, 'Cross-check')"
-        )
     if not args.deck:
         raise DrcError("argument --deck is required for --engine both")
     deck_file, deck_vars, min_version, native = native_deck.resolve_native_deck(args)
@@ -381,13 +371,6 @@ def _run_klayout_engine(args: argparse.Namespace) -> dict:
             "--tile is not supported with --engine klayout: the abutment "
             "context is built by the curated engine (see docs/cli/drc.md, "
             "'Abutment context')"
-        )
-    if args.hierarchical:
-        raise DrcError(
-            "--hierarchical is not supported with --engine klayout: the "
-            "opt-in hierarchical path belongs to the curated engine, and a "
-            "PDK-native deck already runs hierarchically (see docs/cli/drc.md, "
-            "'Hierarchical execution')"
         )
     if args.waivers is not None:
         raise DrcError(
@@ -458,7 +441,6 @@ def _run(args: argparse.Namespace) -> dict:
         negative_control=args.negative_control,
         negative_control_categories=_negative_control_categories(args),
         max_violations=args.max_violations,
-        hierarchical=args.hierarchical,
     )
     assert_deck_hash(report, args.expect_deck_hash, DrcError)
     return report

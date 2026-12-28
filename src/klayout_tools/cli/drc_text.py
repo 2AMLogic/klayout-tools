@@ -136,19 +136,6 @@ def _abbreviate(items: list[str], limit: int = 8) -> str:
     return ", ".join(items[:limit]) + f", ... ({len(items) - limit} more)"
 
 
-def _print_hierarchical(block: dict | None) -> None:
-    """One line naming the rules an opt-in ``--hierarchical`` run (issue
-    #11248) evaluated hierarchically: their edge-pair counts are not
-    comparable with a default run's, so the text form says the mode ran."""
-    if not block:
-        return
-    rules = block.get("rules") or []
-    print(
-        "hierarchical execution: "
-        + (", ".join(rules) if rules else "no selected rule took the path")
-    )
-
-
 def _print_rule_list(listing: dict) -> None:
     print(f"deck: {listing['deck']}")
     print(f"engine: {listing['engine']}")
@@ -189,7 +176,6 @@ def _print_text(report: dict) -> None:
         for waiver in report["unused_waivers"]:
             print(f"  unused waiver: {waiver['cell']} / {waiver['rule']}")
     _print_rule_selection(report.get("rule_selection"))
-    _print_hierarchical(report.get("hierarchical"))
     _print_coverage_assertion(report.get("coverage_assertion"))
     _print_coverage_gaps(report["coverage"])
 
