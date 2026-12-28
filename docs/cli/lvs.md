@@ -3147,8 +3147,8 @@ parameter/unit mapping into a sign-off tool must never pass silently):
   never a silent pass-through.
 - **Custom device classes pass through** (issue #2327). An `X` card naming
   one of `reference.deck`'s own *custom*
-  (`kdb.GenericDeviceExtractor`-recognised) device classes — today exactly
-  its `mom_capacitors`, e.g. IHP's `cap_cmomi`/`cap_cmomf` — is left
+  (`kdb.GenericDeviceExtractor`-recognised) device classes, including
+  IHP MoM and CMOS5L labelled MOS capacitors, is left
   untouched, `PARAMS:` separator and all, rather than converted or
   rejected: that family has no plain-element card form to convert *to*, and
   the round-tripped `X ... PARAMS:` card is already the shape `klt lvs`'s
@@ -3769,13 +3769,14 @@ Notes on the semantics:
 
 ## Custom device classes round-tripped through an `X` card (issue #1942)
 
-Every device class `klt extract` recognises through a native
-`kdb.DeviceExtractor*` (MOS, drawn resistor, MIM capacitor, bipolar, diode)
-writes with its own SPICE element letter (`M`/`R`/`C`/`Q`/`D`). One device
-family — `sg13g2`'s `cap_cmomi`/`cap_cmomf` MoM (Metal-oxide-Metal)
-capacitors, recognised through a custom `kdb.GenericDeviceExtractor` (issue
-#1466) — has no native element letter, so `kdb.NetlistSpiceWriter` writes it
-as an ordinary subcircuit-call `X` card instead. Since issue #2355 the card
+For CMOS5L MOS capacitors, specify `sg13cmos5l` as the layout and reference
+deck. The reader recognises `X` calls to `sg13_moscap_n G SUB` and
+`sg13_moscap_p G NW` as devices with ordered terminals. Both W and L are
+compared. A reference instance can be written as
+`Xc GATE VDD sg13_moscap_p w=5u l=1u`.
+
+IHP’s `cap_cmomi` and `cap_cmomf` MoM capacitors also use subcircuit calls.
+Since issue #2355 the card
 drops the non-standard `PARAMS:` keyword and carries its `W`/`L` geometry
 with the same unit-suffix style the drawn-resistor `X` cards below already
 use (a bare-micron `PARAMS: W=4 L=10` reads as 4/10 *metres* under

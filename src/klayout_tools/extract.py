@@ -298,6 +298,10 @@ from .extract_hierarchical_account import (
 from .extract_hierarchical_preflight import _validate_hierarchical_request
 from .extract_ignore_devices import drop_ignored_cell_devices
 from .extract_inductors import connect_inductors, cut_inductor_windings
+from .extract_labelled_mos_capacitor import (
+    extract_labelled_mos_capacitors,
+    resolve_labelled_mos_capacitors,
+)
 from .extract_layer_coverage import _unread_stream_layers, capture_layout_coverage
 from .extract_mom_crosscheck import (
     _MOM_CROSSCHECK_GROUND_PAD_FACTOR as _MOM_CROSSCHECK_GROUND_PAD_FACTOR,
@@ -4566,18 +4570,6 @@ def _resolve_black_box_regions(
 # --------------------------------------------------------------------------- #
 
 
-def _mos_capacitor_gates(
-    mos_capacitors: list[tuple[MosCapacitorDevice, kdb.Region, kdb.Region]],
-) -> kdb.Region:
-    """Union of every recognised MOS-capacitor gate region."""
-    import klayout.db as kdb
-
-    gates = kdb.Region()
-    for _cap, gate, _sd in mos_capacitors:
-        gates += gate
-    return gates
-
-
 def _register_mos_capacitors(
     l2n: kdb.LayoutToNetlist,
     mos_capacitors: list[tuple[MosCapacitorDevice, kdb.Region, kdb.Region]],
@@ -5172,16 +5164,14 @@ def _extract_netlist(
     # geometry remains erased, so the black boxes still contain no devices.
     nwell = nwell_body_cover
 
-    # Dummy-device marker layer (issue #295, extended to resistors/bipolars
-    # in #462): resolved *before* `_resolve_resistors` below so a resistor
-    # recognition pass can subtract it from a candidate body the same way
-    # the MOS gate-suppression block (further down) already does for
-    # `nfet_gate`/`pfet_gate` -- see `_resolve_resistors`'s docstring for the
-    # exact contract. `dummy_devices_dropped` accumulates across all three
-    # recognition passes (resistor here, MOS and bipolar further below) into
-    # a single JSON-response counter.
+    # All device families share this dummy marker and suppression count.
+    # Reserve text-labelled cores before any resistor, tap or MOS derivation.
     dummy = _region(layout, top_cell, deck.dummy)
-    dummy_devices_dropped = 0
+    labelled_caps, labelled_gates, moscap_warnings, dummy_devices_dropped = (
+        resolve_labelled_mos_capacitors(
+            layout, top_cell, deck, active, poly, nwell, dummy
+        )
+    )
 
     # Drawn precision resistors (#222), resolved *before* the MOS split
     # below: a recognised resistor body is cut out of its own conductor
@@ -5223,11 +5213,7 @@ def _extract_netlist(
         pre_erasure_exclusions=abstract_capacitor_top_via_exclusions,
     )
 
-    # Marker-scoped MOS capacitors (issue #2919), resolved before the tap
-    # derivation and the MOS split below: a recognised capacitor island must
-    # reach neither -- an Nplus gate inside Nwell would otherwise be read as a
-    # well tie (leaving a gate "touching no diffusion"), and a plain
-    # NMOS-style capacitor would extract as a transistor.
+    # The GF180 marker claims a whole island before the tap and MOS splits.
     (
         mos_capacitors,
         active,
@@ -5300,6 +5286,11 @@ def _extract_netlist(
         # recognition runs.
         active = active - tap
         tap_declared = True
+
+    # Keep the drawn active intact while deriving taps: the well-tie
+    # complement uses gate adjacency to distinguish a tap from diffusion.
+    if not labelled_gates.is_empty():
+        active = active - labelled_gates
 
     # Per-flavour MOS marker split (issue #1111, option 2 of #552): a deck
     # may declare one or more `mos_flavours` entries (e.g. gf180mcu's
@@ -5473,19 +5464,15 @@ def _extract_netlist(
     # when the deck declares no such layer (or the stream has no shapes on
     # it), matching this function's behaviour before #1425.
     poly_interconnect_markers = _region(layout, top_cell, deck.poly_interconnect)
-    # Combine the default nfet/pfet gates with every declared flavour's own
-    # (issue #1111): a flavoured transistor's gate is a real, recognised MOS
-    # gate just like the default split's, and must not be misflagged as
-    # unmodelled poly merely because it is not part of `nfet_gate`/
-    # `pfet_gate` specifically.
-    all_nfet_gate = nfet_gate
+    # Every device gate excludes its poly from the unmodelled-body diagnostic.
+    all_nfet_gate = nfet_gate + labelled_gates
     for gate in flavour_nfet_gate:
         all_nfet_gate = all_nfet_gate + gate
     all_pfet_gate = pfet_gate
     for gate in flavour_pfet_gate:
         all_pfet_gate = all_pfet_gate + gate
-    # A recognised MOS-capacitor gate (issue #2919) is likewise a real device.
-    all_nfet_gate = all_nfet_gate + _mos_capacitor_gates(mos_capacitors)
+    for _cap, gate, _sd in mos_capacitors:
+        all_nfet_gate += gate
     unmodelled_device_warnings, unmodelled_poly = _detect_unmodelled_poly_bodies(
         poly,
         contact,
@@ -5596,8 +5583,6 @@ def _extract_netlist(
             body_region = _region(layout, top_cell, flavour.body)
             l2n.register(body_region, f"mos_body_{flavour.flavour}")
             flavour_body[flavour.flavour] = body_region
-    # MOS-capacitor gate/diffusion regions (issue #2919), one pair per entry
-    # that claimed an island, registered under the entry's own name.
     _register_mos_capacitors(l2n, mos_capacitors, layer_index)
     metal_index: list[int] = []
     for index, region in enumerate(metals):
@@ -5725,6 +5710,20 @@ def _extract_netlist(
     l2n.extract_devices(pfet_extractor, {"SD": pfet_sd, "G": pfet_gate, "W": nwell})
 
     _extract_mos_capacitors(l2n, mos_capacitors)
+    if labelled_caps:
+        extract_labelled_mos_capacitors(
+            l2n,
+            labelled_caps,
+            poly,
+            nwell,
+            nfet_body,
+            tap,
+            contact,
+            metals[0],
+            layout,
+            top_cell,
+            moscap_warnings,
+        )
 
     # One additional `nfet` extraction pass per isolated region (issue
     # #1128), mirroring the `mos_flavours` "additional pass, same device
@@ -6199,6 +6198,7 @@ def _extract_netlist(
         + diode_near_miss_warnings
         + bipolar_size_warnings
         + capacitor_variant_warnings
+        + moscap_warnings
     )
 
     # Connectivity. Deliberately no blanket `nwell`/`tap` -> `contact`

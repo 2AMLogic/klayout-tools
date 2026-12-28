@@ -628,6 +628,8 @@ field by field, which two separate passes on a real design had to do
   `mom_capacitor`, `mos_capacitor`, `resistor`, `diode`.
 - `marker` — the class's device-recognition marker layer, or `null` for a
   markerless (drawn-geometry-only) class or one whose marker is derived.
+- `marker_text` — present for CMOS5L’s text-labelled MOS capacitors. Draw this
+  string (case-insensitive) on the marker layer at the gate.
 - `marker_expression` — `null` unless the marker is a derived `LayerExpr`
   (issue #2860; today only `BipolarDevice.marker` accepts one, and no
   built-in deck uses it). Then it is `{op, name, operands}`: `op` is `"and"`

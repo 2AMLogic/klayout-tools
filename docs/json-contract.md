@@ -600,6 +600,12 @@ hierarchy" (issue #452) — is a breaking change and does earn a
 JSON type (`integer`) never changed. See `docs/cli/precheck.md` for that
 concrete precedent.
 
+On `sg13cmos5l`, the `sg13_moscap_n` and `sg13_moscap_p` device classes
+have `params` keys `w_um` and `l_um` (gate bounding-box height and width).
+Their `nets` keys are `g` and `sub` or `g` and `nw`, respectively. The PDK
+subcircuit supplies capacitance. `klt deck devices` lists both under
+`kind: "mos_capacitor"` and reports the required `marker_text`.
+
 **A new `devices[].class` bringing its own, disjoint `params`/`nets` key set
 is likewise additive, not a breaking change** — `klt extract`'s
 `devices[].params`/`.nets` shape is already documented as varying *by device

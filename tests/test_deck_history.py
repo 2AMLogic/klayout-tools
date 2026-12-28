@@ -814,8 +814,7 @@ def test_deck_devices_reports_the_deck_content_hash_and_declaration_order():
 
 
 def test_deck_devices_covers_every_declared_device_class_of_every_deck():
-    """Nothing a deck declares may be invisible here -- the whole point is
-    that a caller never has to fall back to reading the module."""
+    """List every class the deck declares, with the same names as extraction."""
     from klayout_tools.decks import get_extraction_deck, known_extraction_deck_names
 
     for name in known_extraction_deck_names():
@@ -828,6 +827,7 @@ def test_deck_devices_covers_every_declared_device_class_of_every_deck():
         declared |= {entry.name for entry in deck.capacitors}
         declared |= {entry.name for entry in deck.mom_capacitors}
         declared |= {entry.name for entry in deck.mos_capacitors}
+        declared |= {entry.name for entry in deck.labelled_mos_capacitors}
         declared |= {entry.name for entry in deck.resistors}
         declared |= {entry.name for entry in deck.diodes}
         assert reported == declared, name
