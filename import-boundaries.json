@@ -2039,7 +2039,9 @@
         "klayout_tools.post_route_sta_stages",
         "klayout_tools.post_route_sta_verify",
         "klayout_tools.post_route_sta_violating_endpoints",
-        "klayout_tools._sta_sdc_compare"
+        "klayout_tools._sta_sdc_compare",
+        "klayout_tools._sta_exceptions",
+        "klayout_tools._sta_spef_net_names"
       ]
     },
     "stats": {

@@ -240,6 +240,28 @@ See
 [`docs/cli/sta.md`](cli/sta.md#register-to-register-paths-constraintsreport_reg_to_reg-issue-10955)'s
 "Register-to-register paths".
 
+`klt sta`'s endpoint-selected timing exceptions are another such case (issue
+#11551): the additive request keys `constraints.path_delays`
+(`{from, to, max, min?, ignore_clock_latency?}`, an absolute
+`set_max_delay`/`set_min_delay` bound) and `constraints.false_paths`
+(`{from, to}`, a `set_false_path` restricted to the paths between the two
+ends), both spelled with the `multicycle_paths[]` selector keys, and the
+additive response keys `path_delays` (per corner: the selectors and bounds
+as requested, `matched_endpoints` and the selected paths' worst
+`setup_slack_ns`/`hold_slack_ns` under the bound) and `false_paths` (the
+applied cuts, hoisted to the top level of both response shapes). There is no
+`schema_version` bump: every request without the keys generates byte-identical
+Tcl and an unchanged response, and the existing false-path fields,
+`multicycle_paths` and comparison-only `sdc_check` are unchanged. An older
+`klt` silently ignores both keys, since `constraints` has no unknown-key
+check, so a missing `path_delays`/`false_paths` means the exception did not
+run; the echo is how a caller confirms it did. A rejected selector, a
+selection no timed path runs through and a malformed or non-finite bound are
+request errors (exit 1) naming the field and entry index, never a silently
+widened selection. `klt place-and-route` rejects both keys by name. See
+[`docs/cli/sta.md`](cli/sta.md#a-cut-restricted-to-endpoints-false_paths-issue-11551)'s
+"A cut restricted to endpoints" and "A bound between two named ends".
+
 `klt lvs` rejects unknown request fields at the top level and directly
 inside `layout`, `reference`, `options`, and `hints` (issue #9675). A request
 using a field introduced in a newer release receives an application error
