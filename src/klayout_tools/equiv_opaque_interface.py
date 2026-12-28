@@ -58,7 +58,8 @@ class Interface:
     ports: dict[str, tuple[str, int]]
     #: The top-level interface after applying any request port map.
     top_ports: dict[str, tuple[str, int]]
-    #: ``{parameter: RTLIL value}`` at the instance's parameter values.
+    #: ``{parameter: RTLIL value}`` for every parameter the module declares:
+    #: defaults from ``read_side``, this instance's values after the probe.
     parameters: dict[str, str]
     #: Drive states for each port bit, over the declared width.
     pins: dict[str, tuple[str, ...]]

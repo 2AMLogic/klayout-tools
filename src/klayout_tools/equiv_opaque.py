@@ -437,6 +437,8 @@ def _read_interface(
     checked: set[tuple[str, bool]],
 ) -> Interface:
     interface = read_side(dump, top, instance)
+    # The checked arguments belong to the module, not the instance: before the
+    # probe, ``parameters`` is every declared parameter, overridden or not.
     declaration = (interface.module, bool(interface.probe))
     if interface.from_verilog:
         if declaration not in checked:

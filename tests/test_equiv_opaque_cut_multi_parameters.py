@@ -108,3 +108,25 @@ def test_a_parameterized_and_a_parameterless_macro_are_cut_in_one_proof(
         match="parameter 'MODE' of 'sram_256x32' is 0 on gold but 1 on gate",
     ):
         equiv.run_equiv(_declared(cut_dir, declarations, rtl, gate, selected))
+
+
+@needs_yosys
+def test_a_parameter_only_a_later_instance_sets_is_still_type_checked(tmp_path):
+    """The declaration check runs once per module but covers every parameter
+    the module declares, so ``MODE``, set only by the second instance, is not
+    skipped."""
+    rtl = _TWO.replace("sram_256x32 u_mem_a", "sram_256x32 #(.W(4)) u_mem_a").replace(
+        "sram_256x32 u_mem_b", "sram_256x32 #(.W(4), .MODE(1)) u_mem_b"
+    )
+    control = _declared(tmp_path, _MODED, rtl, rtl, _BOTH)
+    assert equiv.run_equiv(control)["status"] == "equivalent"
+
+    refused = tmp_path / "signed"
+    refused.mkdir()
+    declarations = _MODED.replace("parameter MODE", "parameter signed MODE")
+    request = _declared(refused, declarations, rtl, rtl, _BOTH)
+    with pytest.raises(
+        equiv.EquivError, match="parameter 'MODE' of 'sram_256x32' has a type"
+    ):
+        equiv.run_equiv(request)
+    assert not _stage1_script(refused).exists()
