@@ -1,0 +1,139 @@
+"""The comparison policy a ``klt equiv`` request can select (issue #11739):
+``request.assume``, a condition on the inputs outside which the two sides are
+not compared, and ``request.three_valued``, which compares an unknown (``x``)
+output bit as a value of its own instead of solving it as ``0``.
+
+This module reads and validates both fields, echoes them into the report and
+compares that echo under ``--check``. How an assumption becomes part of the
+proof is :mod:`klayout_tools.equiv_assume`'s. Both fields belong to the
+combinational ``"yosys"`` engine; ``"yosys-sequential"`` refuses them.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Any
+
+from .equiv_errors import EquivError
+
+ASSUME_FIELD = "assume"
+THREE_VALUED_FIELD = "three_valued"
+POLICY_ENGINE = "yosys"
+
+#: The whole vocabulary of an assumption. It is request text that ends up in a
+#: generated Verilog module, so it is read as these tokens and nothing else:
+#: no ``;``, assignment, comment, attribute, string, escape, macro or ``$``
+#: call can be spelled, and every name is later checked against gold's inputs.
+#: Literals carry no ``x``/``z``/``?`` digit.
+_TOKEN_RE = re.compile(
+    r"""\s*(?:
+    (?P<number>(?:(?:[0-9]+\s*)?'[sS]?
+        (?:[bB]\s*[01][01_]*|[oO]\s*[0-7][0-7_]*
+           |[dD]\s*[0-9][0-9_]*|[hH]\s*[0-9a-fA-F][0-9a-fA-F_]*)
+      )|[0-9][0-9_]*)
+    |(?P<name>[A-Za-z_][A-Za-z0-9_$]*)
+    |(?P<op><<<|>>>|<<|>>|<=|>=|==|!=|&&|\|\||~&|~\||~\^|\^~
+        |[!~&|^<>+\-?:()\[\]{},])
+    )""",
+    re.VERBOSE,
+)
+_CLOSERS = {")": "(", "]": "[", "}": "{"}
+
+
+def tokenize_assumption(expression: str) -> list[tuple[str, str]]:
+    """``expression`` as ``(kind, text)`` tokens, ``kind`` being ``"number"``,
+    ``"name"`` or ``"op"``. Raises :class:`EquivError` for a character outside
+    the vocabulary or unbalanced brackets."""
+    where = f"request.{ASSUME_FIELD}"
+    text = expression.rstrip()
+    tokens: list[tuple[str, str]] = []
+    open_brackets: list[str] = []
+    position = 0
+    while position < len(text):
+        match = _TOKEN_RE.match(text, position)
+        if match is None:
+            rest = text[position:].lstrip()
+            raise EquivError(f"{where} is malformed: unsupported syntax at {rest!r}")
+        position = match.end()
+        kind = str(match.lastgroup)
+        token = match.group(kind)
+        tokens.append((kind, token))
+        if token in ("(", "[", "{"):
+            open_brackets.append(token)
+        elif token in _CLOSERS:
+            if not open_brackets or open_brackets.pop() != _CLOSERS[token]:
+                raise EquivError(f"{where} is malformed: unbalanced {token!r}")
+    if not tokens or open_brackets:
+        raise EquivError(f"{where} is malformed: empty or unbalanced expression")
+    return tokens
+
+
+@dataclass(frozen=True)
+class ComparisonPolicy:
+    """What the request selected; the defaults are the plain comparison."""
+
+    assume: str | None = None
+    three_valued: bool = False
+
+    @property
+    def sat_flags(self) -> str:
+        """The ``sat`` options of the three-valued mode: model unknown values,
+        and keep every input defined (``0`` or ``1``)."""
+        return "-enable_undef -set-def-inputs " if self.three_valued else ""
+
+    def echo(self) -> dict[str, Any]:
+        """The report keys: only the fields the request turned on, so any
+        other report keeps its shape."""
+        echo: dict[str, Any] = {}
+        if self.assume is not None:
+            echo[ASSUME_FIELD] = self.assume
+        if self.three_valued:
+            echo[THREE_VALUED_FIELD] = True
+        return echo
+
+
+def resolve_policy(request_doc: dict[str, Any], engine: str) -> ComparisonPolicy:
+    """Read ``request.assume`` / ``request.three_valued``. A field that cannot
+    be applied -- wrong type, explicit ``null``, unreadable syntax, or an
+    engine that does not implement it -- is an :class:`EquivError` naming it,
+    never dropped."""
+    assume = None
+    if ASSUME_FIELD in request_doc:
+        assume = request_doc[ASSUME_FIELD]
+        if not isinstance(assume, str):
+            raise EquivError(
+                f"request.{ASSUME_FIELD} must be a string holding a Verilog "
+                "expression over gold's inputs"
+            )
+        tokenize_assumption(assume)
+    three_valued = request_doc.get(THREE_VALUED_FIELD, False)
+    if not isinstance(three_valued, bool):
+        raise EquivError(f"request.{THREE_VALUED_FIELD} must be true or false")
+    policy = ComparisonPolicy(assume, three_valued)
+    if engine != POLICY_ENGINE:
+        for field in policy.echo():
+            raise EquivError(
+                f"request.{field} is only supported by the {POLICY_ENGINE!r} "
+                f"engine, not {engine!r}"
+            )
+    return policy
+
+
+def policy_checks(
+    committed: dict[str, Any], request_doc: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """The cheap-mode ``--check`` entries: the report's echo of each field
+    against what this request selects. Neither having one adds no entry."""
+    policy = resolve_policy(request_doc, request_doc.get("engine", POLICY_ENGINE))
+    current = policy.echo()
+    return [
+        {
+            "field": field,
+            "expected": committed.get(field),
+            "actual": current.get(field),
+            "match": committed.get(field) == current.get(field),
+        }
+        for field in (ASSUME_FIELD, THREE_VALUED_FIELD)
+        if field in committed or field in current
+    ]

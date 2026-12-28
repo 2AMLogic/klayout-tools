@@ -147,6 +147,7 @@ def _print_text(report: dict) -> None:
         reset = report["reset"]
         print(f"reset: input={reset['input']} active_level={reset['active_level']}")
     print(f"status: {report['status']}")
+    _print_policy(report)
     _print_opaque_cut(report["gold"].get("opaque_cut"))
     print(f"timeout_s: {report['timeout_s']}  elapsed_s: {report['elapsed_s']}")
     _print_resume_line(report.get("resume"))
@@ -157,6 +158,15 @@ def _print_text(report: dict) -> None:
 
     _print_counterexample(report["counterexample"])
     _print_artifacts(report["artifacts"])
+
+
+def _print_policy(report: dict) -> None:
+    """Issue #11739: name, next to the status, what the verdict is relative
+    to."""
+    if report.get("assume") is not None:
+        print(f"assume: {report['assume']}  (verdict covers only these inputs)")
+    if report.get("three_valued"):
+        print("three_valued: true  (x is compared as a value)")
 
 
 def _print_opaque_cut(cut: dict | None) -> None:

@@ -417,6 +417,7 @@ def confirm_counterexample(
     sim_backend: str = DEFAULT_SIM_BACKEND,
     request_doc: dict[str, Any],
     request_dir: str,
+    z_as_x: bool = False,
 ) -> None:
     """Independently confirm ``counterexample`` by actually running it
     through the flattened netlists: the combinational single-vector mode
@@ -427,12 +428,21 @@ def confirm_counterexample(
     ``x``-against-a-value difference can leave that list empty or short
     while the 4-state replay shows the port diverging. The list becomes
     the sorted union with the replay's own; ``gold_outputs`` /
-    ``gate_outputs`` stay the solver's model."""
+    ``gate_outputs`` stay the solver's model.
+
+    ``z_as_x`` (``request.three_valued``, issue #11739) counts ``z`` and
+    ``x`` as the one unknown value the solver models, so an undriven output
+    against an ``x`` is not a divergence."""
 
     def _summary(stdout):
         gold, gate = _parse_replay_outputs(stdout)
         fields = {"gold_outputs": gold, "gate_outputs": gate}
-        fields["diverging_outputs"] = diverging_names(gold, gate)
+        fields["diverging_outputs"] = diverging_names(
+            *(
+                {n: v.replace("z", "x") if z_as_x else v for n, v in side.items()}
+                for side in (gold, gate)
+            )
+        )
         return fields, {0: {"gold": gold, "gate": gate}}
 
     run_counterexample_confirmation(

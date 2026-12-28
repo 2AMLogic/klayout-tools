@@ -302,6 +302,8 @@ def _write_script(
     port_map: dict[str, str],
     netlist_path: str,
     sat_timeout_s: int,
+    sat_flags: str = "",
+    proof_lines: list[str] | None = None,
 ) -> None:
     """Generate the ``.ys`` equivalence-check script.
 
@@ -319,6 +321,9 @@ def _write_script(
 
     Every path embedded in the script is absolute, so the script runs
     correctly regardless of the invoking process's own working directory.
+
+    ``sat_flags`` adds ``sat`` options (``request.three_valued``);
+    ``proof_lines`` replaces the proof after the miter (``request.assume``).
     """
     lines: list[str] = []
 
@@ -334,8 +339,10 @@ def _write_script(
     lines.append(f"write_verilog -noattr {yosys_path_token(netlist_path)}")
     lines.append("miter -equiv -make_assert -make_outputs -flatten gold gate miter")
     lines.append("flatten miter")
-    lines.append("hierarchy -top miter")
-    lines.append(f"sat -prove-asserts -show-ports -timeout {sat_timeout_s} miter")
+    lines += proof_lines or [
+        "hierarchy -top miter",
+        f"sat -prove-asserts {sat_flags}-show-ports -timeout {sat_timeout_s} miter",
+    ]
 
     try:
         with open(script_path, "w", encoding="utf-8") as handle:

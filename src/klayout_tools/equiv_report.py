@@ -41,6 +41,7 @@ from .equiv_flatten import flatten_option, separator_checks
 from .equiv_opaque import opaque_cut_checks
 from .equiv_opaque_sources import recorded_input_checks
 from .equiv_pdk import _pdk_provenance_kwargs, _PdkLiberty, _resolve_request_sides
+from .equiv_policy import policy_checks
 from .equiv_rerun import tolerated_absent_paths
 from .equiv_reset_start import reset_checks
 from .equiv_stage import stage_record_path
@@ -353,7 +354,8 @@ def check_equiv_report_with(
     appended after the content hash, so no earlier position moves --
     ``gold.defines``, ``gate.defines``, ``gold.parameters``,
     ``gate.parameters``. A dropped, added or changed value reports ``drifted``
-    naming ``<side>.<field>``, or ``reset`` (#11563, :func:`reset_checks`).
+    naming ``<side>.<field>``, ``reset`` (#11563, :func:`reset_checks`), or
+    ``assume`` / ``three_valued`` (#11739, :func:`policy_checks`).
 
     A side's liberty, fallback and blackbox files are compared on
     ``provenance.input.aux_content_hash`` too (issue #9665), one more entry
@@ -383,6 +385,7 @@ def check_equiv_report_with(
     )
     checks.extend(opaque_cut_checks(committed, request_doc))
     checks.extend(reset_checks(committed, request_doc))
+    checks.extend(policy_checks(committed, request_doc))
     if all(check["match"] for check in checks):
         checks.extend(
             check_elaboration(committed, gold, gate, request_doc, request_dir)

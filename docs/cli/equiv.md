@@ -227,6 +227,84 @@ combinational-only scope does not need — this engine runs the same recipe
 SymbiYosys's own `mode bmc`/`mode prove` internally expand to for a
 single-cycle proof, orchestrated directly rather than through `sby`.
 
+### Assumptions and unknown values (`"yosys"` only, issue #11739)
+
+Two request fields change **what is compared**. Both are off by default, both
+are refused by `"yosys-sequential"` (exit `1`, naming the field), and the report
+echoes each one only when the request turned it on, so a verdict that is
+relative to one always says so (`--format text` prints it under `status`).
+
+**The default comparison solves an unknown (`x`) bit as `0`.** The proof runs
+`sat` without `-enable_undef`, so an output that is `x` (an out-of-range select,
+a `1'bx`, an undriven net) passes as `equivalent` against a constant `0` and is
+a `counterexample` against a constant `1`.
+
+#### `assume`: compare only the inputs that satisfy a condition
+
+`"assume": "sel != 3"` proves the two sides equal **for every input assignment
+on which the expression is `1`**, and says nothing about the others. A
+`counterexample` reports inputs that satisfy it.
+
+The value is a Verilog expression over **`gold`'s input ports** (by their
+`gold` names, when `port_map` renames any), read with those ports' declared
+widths, ranges and signedness, and it must be exactly 1 bit wide. It may use:
+
+- input port names that are simple identifiers (a name that needs Verilog's
+  `\escaped ` form cannot be referenced);
+- decimal literals, and `'b` / `'o` / `'d` / `'h` literals with or without a size
+  and `s` (no `x`, `z` or `?` digits);
+- `! ~ & | ^ ~& ~| ~^ ^~ && || == != < <= > >= << >> <<< >>> + - ?:`,
+  parentheses and concatenation / replication `{}`;
+- constant selects `a[N]` / `a[N:M]` of an input, inside its declared range and in
+  its declared direction.
+
+Anything else is an application error (exit `1`, naming `request.assume`): a
+name that is not a port of `gold`, a port that is not an input, a result that is
+not 1 bit (`"sel"` on a two-bit `sel`; write `"sel != 0"`), a variable or
+out-of-range select, unreadable syntax, or a value that is not a string
+(including `null`). An assumption is never dropped. It cannot name internal
+signals, outputs, or anything that depends on time.
+
+**An assumption no input satisfies** (`"sel != sel"`) is never `"equivalent"`:
+a proof over no inputs would succeed vacuously, so the run first asks the solver
+for one satisfying input and otherwise reports `"inconclusive"` (exit `4`) with
+the `assumption_unsatisfiable` diagnostic.
+
+With `assume`, two short Yosys runs precede the proof (one reads `gold`'s ports,
+one compiles the expression), each with the full `timeout_s`; a timeout in
+either is `"inconclusive"` with `process_timeout`, and `artifacts.script_path`
+then names that run's script. The generated module is kept as
+`.klt/equiv/equiv_assume.v`.
+
+#### `three_valued`: compare `x` as a value
+
+`"three_valued": true` compares every output bit in three-valued logic
+(`0`, `1`, `x`; `sat -enable_undef`):
+
+| `gold` | `gate` | Result |
+| --- | --- | --- |
+| `x` | `0` or `1` | not equivalent |
+| `0` or `1` | `x` | not equivalent |
+| `x` | `x` | equal |
+
+- **Inputs are constrained to `0` and `1`** (`sat -set-def-inputs`): an unknown
+  only arises inside a design.
+- The comparison is **symmetric**: an `x` in `gold` is not a don't-care.
+- `z`, including an undriven net, is the same unknown as `x`, in the proof and
+  in the replay.
+- A net with **conflicting drivers** is not modelled as `x`: Yosys merges the
+  drivers before the proof, in either mode.
+- The proof uses Yosys's model of how `x` propagates, and each counterexample is
+  still replayed. Where the two models differ, so the replay does not reproduce
+  it, the status is `"inconclusive"`. A two-state replay (`sim_backend:
+  "verilator"`) reads `x` as `0`, so it cannot confirm an `x` difference, and
+  `"both"` reports the backends' disagreement: use `"iverilog"` (the default).
+
+It combines with `assume`. For `gold` = `sel == 3 ? 1'b0 : d[sel]` and
+`gate` = `d[sel]` over a three-bit `d`, the pair is a `counterexample` at
+`sel == 3` under `three_valued`, and `equivalent` once `"assume": "sel != 3"`
+is added.
+
 ### `"yosys-sequential"` — register-correspondence sequential
 
 Orchestrates Yosys's own `equiv_make`/`equiv_simple`/`equiv_induct`/
@@ -916,6 +994,8 @@ Nothing is fabricated and nothing silently substitutes for it:
 | `port_map` | object\<string,string\> \| null | The **I/O mapping** between the two sides, `{"<gate_port_name>": "<gold_port_name>"}` — only needed when a port was renamed between the two representations (e.g. by a synthesis or netlist-rewriting step that does not preserve top-level port names). Ports not listed are assumed identically named on both sides. Omit (or `null`) when both sides already share the same port names — the common case. |
 | `engine` | string | `"yosys"` (default, combinational) or `"yosys-sequential"` (register-correspondence sequential, #1313). |
 | `sim_backend` | string | Which simulator replays a counterexample: `"iverilog"` (default, canonical), `"verilator"` (compiled fast path), or `"both"` (run both, require agreement). Overridden by `--sim-backend` when given. See "Replay backend" above. |
+| `assume` | string \| omitted | Issue #11739. **`"yosys"` only** (`"yosys-sequential"` refuses it, exit `1`). A 1-bit Verilog expression over `gold`'s inputs, e.g. `"sel != 3"`: the two sides are compared only where it is `1`. Anything that cannot be applied, an explicit `null` included, is exit `1` naming `request.assume`; an expression no input satisfies is `"inconclusive"`, never `"equivalent"`. See "Assumptions and unknown values" above. |
+| `three_valued` | boolean \| omitted | Issue #11739. **`"yosys"` only** (`"yosys-sequential"` refuses `true`, exit `1`). `true` compares an unknown (`x`) output bit as a value of its own: `x` against `0` or `1` differs, `x` against `x` is equal, and inputs are `0` or `1`. Omitted or `false`, `x` is solved as `0`. A non-boolean is exit `1`. See "Assumptions and unknown values" above. |
 | `timeout_s` | number | Overall wall-clock timeout in seconds (default `60`). Overridden by `--timeout-s` when given. Must be positive. Applied independently to *each* stage of the `"yosys-sequential"` engine's run — stage 1, the register-transition check, stage 2, and for a map-based run (issue #10176) the reset base case — so a worst-case run may take up to 3x this budget (4x with a map, or with an `opaque_cut`, whose planning pass takes the same budget first; see "Timeout and the inconclusive verdict"). |
 | `induction_depth` | integer | **`"yosys-sequential"` only.** `equiv_induct -seq`/stage-2 `sat -seq` depth (default `4`, matching `equiv_induct`'s own Yosys-internal default). Must be a positive integer. Ignored (no effect) for the `"yosys"` engine. |
 | `opaque_cut` | string \| omitted | Issue #10869. **`"yosys-sequential"` only** (the `"yosys"` engine refuses it, exit `1`). The *flattened* instance name of one instance of a declared blackbox: `u_sram`, or `u_a.u_sram` for a nested one (`u_a/u_sram` under `flatten_separator: "/"`) -- simple identifiers joined by `.` or `/`, no wildcards; an explicit `null` is refused, not read as omitted. The instance is cut out of the proof on both sides, so the logic *around* the macro is proven instead of the run stopping at it: each macro output becomes one shared, unconstrained input and each macro input is compared like a design output. Validated against both elaborated sides before any proof is built (see "Proving around one macro"). It cannot be combined with `fsm_encoding` (exit `1`). Omit it for the behavior of issue #9652 (`"inconclusive"`). |
@@ -1059,11 +1139,13 @@ I/O renaming for this engine too, applied before `equiv_make` runs.
 | `gold` / `gate` | object | Echo of the resolved request side: `{top, sources, liberty, parameters, defines}` (absolute paths; `liberty` is `null` when not given, `parameters` and `defines` are `{}` when not given), plus `liberty_fallback` / `blackbox_verilog` / `blackbox_liberty` (issue #9652) and `flatten_separator` (issue #11118) **only when the request gave them** — a request that does not use them echoes exactly as before -- and, likewise only when the request gave it, `opaque_cut` (issue #10869): `{instance, module, ports, assumes_same_macro}`, the matched instance, the module **both** sides instantiate, its `ports` at the instance's parameter values as `{name: {direction, width}}` (the macro's own directions, as declared), and `assumes_same_macro: true`, the assumption the verdict rests on (see "Proving around one macro"). A side whose `liberty` came from the request's `pdk` selector (issue #10194) echoes that resolved absolute path, indistinguishable from an explicit one. Cheap-mode `--check` compares the echoed `parameters`/`defines` against the request — see "`--check` / `--rerun`" below. |
 | `port_map` | object \| null | Echo of the request field. |
 | `fsm_encoding` | string | **Present only when the request gave `fsm_encoding`** (#10176): the resolved absolute path of the FSM encoding map the proof decoded (see "FSM encoding map" above). A request without one echoes exactly as before. |
+| `assume` | string | **Present only when the request gave `assume`** (#11739): the expression, as written. The verdict holds only for inputs on which it is `1`. |
+| `three_valued` | boolean | **Present only when the request set `three_valued: true`** (#11739), and then `true`: `x` was compared as a value. |
 | `timeout_s` | number | The effective timeout used (request field, or `--timeout-s`, or the `60` default). |
 | `elapsed_s` | number | Wall-clock time the Yosys subprocesses actually ran, in seconds: the proof's own stages, plus the `opaque_cut` planning pass (issue #10869) when the request gave one. |
 | `resume` | object \| null | **Present only when `--resume` was given** (issue #2280) — the same present-only-when-requested convention `klt sim`'s `environment.resume` block uses; omitted entirely otherwise, so a run without the flag is byte-identical to pre-#2280 output. `{"resumed_stage": 0 \| 1, "record_path": string \| null}`: `resumed_stage` is `1` when a committed stage-1 record was adopted (stage 1 did not re-run) and `0` when the run started from scratch (including when a record existed but was discarded — in which case `diagnostics` carries the `resume_stage_record_discarded` warning naming why). `record_path` is the stage record's path for the sequential engine; `null` for the combinational engine (it commits no stage records). See "Resumable runs" below. |
 | `counterexample` | object \| null | Present when `status == "counterexample"`, and also (issue #1349) when a solver-reported counterexample was downgraded to `status: "inconclusive"` because `counterexample.confirmed_by_simulation` came back `false` — the object itself is unchanged either way, it is only the top-level `status` that reflects whether the divergence was actually demonstrated. `null` for every other `"inconclusive"` cause (timeout, unproven-by-induction) and for `"equivalent"`. See "Counterexample shape" below. |
-| `diagnostics` | array\<object\> | `{severity, code, message}` entries — a timeout's own explanation, a degraded (but non-fatal) counterexample-confirmation outcome (e.g. `iverilog` unavailable), or a replay-backend cross-check outcome (`sim_backend_disagreement`, severity `error`; `sim_backend_cross_check_unavailable`, `warning`; `sim_backend_output_difference`, `info`). an opaque-instance stop (`opaque_cell_unprovable`, severity `error`, issue #9652 — see "Opaque instances" below). Empty on a clean `"equivalent"`/`"counterexample"` run. |
+| `diagnostics` | array\<object\> | `{severity, code, message}` entries — a timeout's own explanation, a degraded (but non-fatal) counterexample-confirmation outcome (e.g. `iverilog` unavailable), or a replay-backend cross-check outcome (`sim_backend_disagreement`, severity `error`; `sim_backend_cross_check_unavailable`, `warning`; `sim_backend_output_difference`, `info`). an opaque-instance stop (`opaque_cell_unprovable`, severity `error`, issue #9652 — see "Opaque instances" below), or an `assume` no input satisfies (`assumption_unsatisfiable`, severity `error`, issue #11739). Empty on a clean `"equivalent"`/`"counterexample"` run. |
 | `coverage` | object | **Issue #11252.** What the verdict compared — the compared top-level output bits, and for `"yosys-sequential"` the `$equiv` cells and registers of stage 1's final refinement pass. Always present, both engines; a value the run did not establish is `null`, never `0`. See "Coverage" below. Evidence, not bookkeeping: `--check --rerun` diffs it. |
 | `artifacts` | object | `{script_path, netlist_path, log_path, attempt_dir}` — the generated `.ys` script, the flattened combined `gold`/`gate` Verilog netlist, and the raw Yosys log, all absolute paths under `.klt/equiv/` next to the request file. `netlist_path`/`log_path` are `null` when the run timed out before they were written. Never deleted — kept as debuggable artifacts, the same convention `klt synthesize`'s `.klt/synthesize/` uses. The run owns that directory while it runs (see "Concurrent runs" below). A later run replaces the files at these paths; `attempt_dir` (issue #11349) is this run's own directory, which no later run rewrites. A cut also retains the validated, content-addressed RTLIL designs. |
 | `provenance` | object | The shared envelope block (`docs/json-contract.md`). `pdk`/`deck` are `null` for an explicit-only request — a liberty file named by path is a plain input file, not a "deck". **When the request's `pdk` selector supplies a side (issue #10194)** they are filled as `klt synthesize` fills them: `pdk` is the resolved install (`{name, source, version}` and whatever else `find_pdk` reports) and `deck` is the selected view — `name` `"<cell_library>__<corner>"` with the *resolved* corner, its `content_hash`, and `released: false` (a vendor Liberty is not a deck `klt` ships). A selector both sides override with their own `liberty` records neither. `input` is the content hash of every `sources` file across both sides (a combined, order-independent hash when more than one file is given), with `input.role: "source"` (issue #2027 — these are HDL sources, not a layout stream or a netlist). **Present only when a side declares a `liberty` (its own or the selector's), `liberty_fallback`, `blackbox_verilog` or `blackbox_liberty`, or the request gives `fsm_encoding` (#10176):** `input.aux_content_hash` (issue #9665) pins those files the same way — one file is its own content hash, several (gold's and gate's, every `blackbox_*` entry, and the map) a combined, order-independent one — because `content_hash` does not see them, and a verdict depends on them as much as on the sources: a liberty's `function` strings become real logic, a blackbox file decides which modules are opaque, and the encoding map decides which gate state is which RTL state. `content_hash` itself is unchanged by any of them. Additive; no `schema_version` bump. **Always present (issue #11252):** `input.source_hashes`, the per-file breakdown of `content_hash` — `{"gold": [{path, sha256}, ...], "gate": [...]}`, one entry per `sources` file of each side in request order, `sha256` the bare hex digest — so a committed report can say *which side* changed without a caller re-hashing every input. `content_hash` keeps its frozen recipe and its value; both engines derive it from the same pre-proof digests as `source_hashes`; cheap-mode `--check` reads neither `source_hashes` nor `coverage`. Additive; no `schema_version` bump. |
@@ -1074,7 +1156,7 @@ I/O renaming for this engine too, applied before `equiv_make` runs.
 | --- | --- | --- |
 | `inputs` | object\<string, object\> | `{name: {bin, width, value}}` for every top-level input port — the concrete vector the SAT solver found (and, on a successful confirmation, the exact vector `iverilog`/`vvp` re-ran). `bin` is the exact-width bit string; `value` is the decoded unsigned integer, or `null` if any bit is undefined. |
 | `gold_outputs` / `gate_outputs` | object\<string, object\> | Same `{bin, width, value}` shape, per output port, as reported by the SAT solver for `gold`/`gate` respectively under `inputs`. |
-| `diverging_outputs` | array\<string\> | Sorted output port names where the two sides differ under `inputs`: those whose `gold_outputs`/`gate_outputs` differ (a bus can legally share some bits and diverge on others), plus, when the replay confirmed the counterexample (`confirmed_by_simulation: true`), those whose **replayed** bits differ (issue #11255). The solver's table comes from a `sat` run without `-enable_undef`, which prints an `x` output as `0`, so an `x`-against-a-value difference reaches this list with **equal** `gold_outputs`/`gate_outputs` — both stay the solver's model; the replayed bits are in `simulation.gold_outputs`/`gate_outputs`. The list is therefore nonempty whenever `confirmed_by_simulation` is `true`. It is the solver's own list alone, and can be empty, when the replay could not run (`confirmed_by_simulation: null`, `simulation: null`, a `simulation_unavailable` diagnostic) or did not reproduce the divergence (`confirmed_by_simulation: false`, `status` downgraded to `"inconclusive"`). |
+| `diverging_outputs` | array\<string\> | Sorted output port names where the two sides differ under `inputs`: those whose `gold_outputs`/`gate_outputs` differ (a bus can legally share some bits and diverge on others), plus, when the replay confirmed the counterexample (`confirmed_by_simulation: true`), those whose **replayed** bits differ (issue #11255). By default the solver's table comes from a `sat` run without `-enable_undef`, which prints an `x` output as `0` (under `three_valued` it prints `x`, and the value's `value` is `null`), so an `x`-against-a-value difference reaches this list with **equal** `gold_outputs`/`gate_outputs` — both stay the solver's model; the replayed bits are in `simulation.gold_outputs`/`gate_outputs`. The list is therefore nonempty whenever `confirmed_by_simulation` is `true`. It is the solver's own list alone, and can be empty, when the replay could not run (`confirmed_by_simulation: null`, `simulation: null`, a `simulation_unavailable` diagnostic) or did not reproduce the divergence (`confirmed_by_simulation: false`, `status` downgraded to `"inconclusive"`). |
 | `confirmed_by_simulation` | boolean \| null | `true` when `iverilog`/`vvp` independently reproduced the divergence (top-level `status` stays `"counterexample"`); `false` when the re-simulation ran but did **not** reproduce it — the top-level `status` is downgraded to `"inconclusive"` in this case (issue #1349: an unproven-`$equiv`/miter artifact is not a demonstrated functional difference), and `diagnostics` carries the `counterexample_not_reproduced` explanation; `null` when confirmation could not be attempted at all (e.g. `iverilog` not installed — see `diagnostics`), in which case `status` is left as the solver's own `"counterexample"` verdict since there is no simulation evidence either way. |
 | `simulation` | object \| null | `{engine, engine_version, four_state, gold_outputs, gate_outputs, diverging_outputs, iverilog_binary, vvp_binary}` from the independent **canonical** replay run (`iverilog`/`vvp` unless `sim_backend` says otherwise) — `gold_outputs`/`gate_outputs` here are raw `{name: bin_string}`, not the richer `{bin, width, value}` shape above. `four_state` declares whether that backend models `x`/`z` at all (`true` for Icarus, `false` for Verilator). `iverilog_binary`/`vvp_binary` (issue #2423) are the resolved absolute paths of the executables that produced this replay — see "Engine" above; both keys are absent (not `null`) when the canonical backend is `verilator`, which this issue adds no override for. `null` (the whole `simulation` object) when confirmation could not be attempted. |
 | `simulation_cross_check` | object \| null | **`sim_backend: "both"` only** (`null` otherwise, #2223). The second (Verilator) replay's own `{engine, engine_version, four_state, gold_outputs, gate_outputs, diverging_outputs, confirmed_by_simulation}`, plus `agreement` (`"agree"` / `"disagree"` / `"unavailable"`) and `output_mismatches` — one `{side, name, canonical, cross_check, explained_by}` entry per differing signal (`explained_by: "two_state_backend"` for a difference the declared 2-state/4-state gap accounts for, `null` for a real disagreement). On `"unavailable"` (no `verilator` installed) every result field is `null`; the canonical evidence above is unaffected. See "Backend agreement policy" above. |
@@ -1583,6 +1665,11 @@ reproduce *from this request*".
     level, a dropped reset or an added one is `drifted` naming it;
     neither having one adds no entry, and the `"yosys"` engine ignores
     the field, so its reports never drift on it.
+  - **`assume` and `three_valued` are compared too** (issue #11739): when the
+    report echoes one or the request turns one on, an entry named for it follows
+    the `reset` entry. A changed expression (compared as text, so a respelling
+    counts), a dropped one or an added one is `drifted`; `--rerun` diffs the
+    same two fields.
   - **A report written before #9665** records no digest of those files.
     There is nothing to compare, which is not drift: the sources still
     verify, `status` stays `"match"` and the payload carries a `skipped`
