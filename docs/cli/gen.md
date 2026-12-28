@@ -477,8 +477,9 @@ situation `gf180mcu`'s own `Comp` reuse documents) — DRC-clean, but not
 itself recognised as a distinct tap/tie device by `klt extract --deck
 sg13g2` (no currently-supported family's `guard_ring` output is). `cap_array`'s
 default output round-trips through `klt extract --deck sg13g2` to the
-`"cap_cmim"` device class (issue #1455); `TopMetal1`'s own coarse 1.64µm
-minimum-width DRC rule widens the drawn top-plate landing pad past the
+`"cap_cmim"` device class (issue #1455); its top plate carries the PDK
+`cmim` cut array under a `TopMetal1` cover (issue #11782), and `TopMetal1`'s
+own coarse 1.64µm minimum-width DRC rule widens the escape pad past the
 generic default for this family only (see the `cap_array` section above),
 and `MIM.c`'s 0.60µm `Metal5`-enclosure-of-`MIM` minimum widens the drawn
 bottom plate past the generic 0.5µm margin the same way (issue #2576 — see
@@ -1829,9 +1830,41 @@ routing level takes no extra generator parameter and no hand-built riser: see
 any other PDK family raises a clear application error (exit code `1`) rather
 than silently drawing sky130's layer numbers onto the wrong stack. On
 sg13g2, `TopMetal1`'s own coarse minimum-width DRC rule (1.64µm, vs.
-sky130's `met4` at 0.3µm) widens the drawn top-plate landing pad (and its
-reported `C<i>_TOP` port width) past the generic default for that family
-only — sky130 geometry is byte-for-byte unchanged.
+sky130's `met4` at 0.3µm) widens the drawn escape pad (and its reported
+`C<i>_TOP` port width) past the generic default for that family only, and the
+top plate takes a grid of cuts (next section) — sky130 geometry is
+byte-for-byte unchanged.
+
+<a id="sg13g2-cmim-top-contact"></a>
+
+**sg13g2 `cmim` top contact (issue #11782).** Each unit's top plate is
+contacted the way IHP-Open-PDK v0.3.0's own `cmim` PCell
+(`sg13g2_pycell_lib/ihp/cmim_code.py`) draws it, rather than through one
+small cut. The geometry is authored in `klt`, so it needs neither the PDK's
+Python nor the `cni` shim. It is the default, with no parameter to set.
+
+- **Cuts:** 0.42µm square `Vmim` (129/0) cuts at 1.26µm pitch in both axes.
+  Along a plate side `L` there are `floor((L + 0.12) / 1.26)` of them, centred
+  with at least 0.36µm of `MIM` around the outer ones (the centring offset is
+  floored to the 0.005µm grid, as the PCell does).
+- **Cover:** one `TopMetal1` (126/0) rectangle enclosing the outer cuts by
+  0.42µm, joined to the north escape stub and pad. A 7 × 6µm plate gets
+  5 × 4 = 20 cuts under a 6.30 × 5.04µm cover.
+- **Spacing:** the cover can overhang the `MIM` plate by up to 0.06µm a side
+  (0.25µm when widened, below). Where that would put neighbouring units'
+  `TopMetal1` closer than 1.64µm (`TM1.b`), `spacing_um` is widened and a
+  `drc_hints.notes` entry says so. This does not happen for the default
+  5 × 5µm plate or for 7 × 6µm.
+
+| Unit plate side | What is drawn along that axis |
+| --------------- | ----------------------------- |
+| `>= 2.40µm` | two or more cuts; the cover is the PCell's own size |
+| `1.14µm` to `< 2.40µm` | one cut; the PCell's 1.26µm cover would break `TopMetal1`'s 1.64µm minimum width (`TM1.a`), so the cover is widened to 1.64µm about the cut |
+| `< 1.14µm` (either side) | the reference array cannot fit (1.14µm is also the PDK's `MIM.a` minimum plate width): the whole unit keeps one centred 0.22µm cut under a 1.64µm pad, and `warnings` says it is not a foundry-legal contact |
+
+The curated `sg13g2` DRC deck has no rule that reads `Vmim`, so `klt drc`
+does not check the cuts themselves; `tests/test_gen_cap_contact.py` measures
+them from the written GDS.
 
 **gf180mcu (issue #1555 — the follow-on #1117 deferred).** This family's MiM
 stack needs three things beyond the four plate/via layer roles, all of them
@@ -1884,9 +1917,9 @@ three are the identical drawn geometry, selected at extraction time with
 
 | `params` field | Type   | Default | Description |
 | -------------- | ------ | ------- | ----------- |
-| `plate_w_um`   | double | `5.0`   | Unit top-plate width (µm). Minimum 0.42 µm, or 1.06 µm for the gf180mcuD parallel bank. |
-| `plate_h_um`   | double | `5.0`   | Unit top-plate height (µm). Minimum 0.42 µm, or 1.06 µm for the gf180mcuD parallel bank. |
-| `spacing_um`   | double | `0.5`   | Spacing between unit capacitors (µm). Must be `>= 0`; below `0.4`um risks violating a target PDK's minimum same-layer spacing rule (flagged via `drc_hints.notes`, not rejected). On a family with its own MiM-capacitor spacing rule (gf180mcu's `mim.space.1`, 1.2µm) a smaller value is widened to that rule instead — see the gf180mcu note above. The gf180mcuD parallel bank needs at least 1.34 µm for its Metal5 routing. `drc_hints.min_spacing_um` always reports the spacing actually drawn. This is an **intra-array pitch**: a deliberately wide value (to open a span for other blocks to sit between the units) is not a keep-out radius around the array — `drc_hints.foreign_clearance_um` reports that separately (#2638). |
+| `plate_w_um`   | double | `5.0`   | Unit top-plate width (µm). Minimum 0.42 µm, or 1.06 µm for the gf180mcuD parallel bank. On sg13g2 the `cmim` contact array needs 1.14 µm ([above](#sg13g2-cmim-top-contact)). |
+| `plate_h_um`   | double | `5.0`   | Unit top-plate height (µm). Minimum 0.42 µm, or 1.06 µm for the gf180mcuD parallel bank. On sg13g2 the `cmim` contact array needs 1.14 µm ([above](#sg13g2-cmim-top-contact)). |
+| `spacing_um`   | double | `0.5`   | Spacing between unit capacitors (µm). Must be `>= 0`; below `0.4`um risks violating a target PDK's minimum same-layer spacing rule (flagged via `drc_hints.notes`, not rejected). On a family with its own MiM-capacitor spacing rule (gf180mcu's `mim.space.1`, 1.2µm) a smaller value is widened to that rule instead — see the gf180mcu note above. On sg13g2 it is widened when the top-contact covers would break `TM1.b` ([above](#sg13g2-cmim-top-contact)). The gf180mcuD parallel bank needs at least 1.34 µm for its Metal5 routing. `drc_hints.min_spacing_um` always reports the spacing actually drawn. This is an **intra-array pitch**: a deliberately wide value (to open a span for other blocks to sit between the units) is not a keep-out radius around the array — `drc_hints.foreign_clearance_um` reports that separately (#2638). |
 | `num`          | int    | `4`     | Number of matched unit capacitors. Must be `>= 1`. With `sites` (gf180mcuD bank below, #8882) it defaults to the number of sites, and an explicit value must equal that count. |
 | `connect`      | string | `"independent"` | `"independent"` draws `num` separate capacitors (the output described above, unchanged). `"parallel"` draws one capacitor of `num × C_unit` — see below (#3022). |
 | `stack` | int | `1` | `1` draws one MiM level (unchanged). `2` (sky130 only, requires `connect: "parallel"`) stacks the `capm2`/met4 level over the `capm`/met3 one — see below (#3332). Other values and other families are rejected with a `GenError`. |

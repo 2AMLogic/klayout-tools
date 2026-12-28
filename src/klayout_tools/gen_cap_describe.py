@@ -20,6 +20,7 @@ from .gen_base import (
     GenError,
 )
 from .gen_cap_bank import cap_bank_geometry
+from .gen_cap_unit import cap_top_contact_array, cap_top_contact_warnings
 from .gen_layer_params import (
     _PDK_CAP_STACK_GEOMETRY_UM,
     PDK_ROLE_LAYERS,
@@ -149,6 +150,22 @@ def _vacant_regions(info: dict[str, Any]) -> list[dict[str, float]]:
     ]
 
 
+def _spacing_widened_reason(is_bank: bool, unit: dict[str, Any]) -> str:
+    """Which rule raised the drawn unit spacing above the requested one."""
+    if is_bank:
+        return "to fit the Metal5 trunks and clearance on grid"
+    if unit["min_spacing_um"] > 0.0:
+        return (
+            "to keep neighbouring units' top-contact metal at the PDK's "
+            "minimum TopMetal1 space (TM1.b)"
+        )
+    return (
+        "-- this PDK family's own minimum MiM capacitor spacing rule "
+        "(gf180mcu's mim.space.1, between the oversized virtual bottom plates "
+        "of adjacent units) binds above the requested value"
+    )
+
+
 def _cap_array_describe(
     params: dict[str, Any], dbu: float, pdk_info: dict[str, Any]
 ) -> dict[str, Any]:
@@ -180,6 +197,7 @@ def _cap_array_describe(
         floors["cap_top_escape_clearance_min_um"],
         params.get("sites") or [],
         bank_geometry,
+        cap_top_contact_array(family),
     )
     unit = info["unit"]
     bottom_pair = layers["cap_bottom_plate"]
@@ -357,13 +375,7 @@ def _cap_array_describe(
     # what was asked for).
     effective_spacing_um = info["spacing_um"]
     if effective_spacing_um > params["spacing_um"]:
-        reason = (
-            "to fit the Metal5 trunks and clearance on grid"
-            if bank is not None
-            else "-- this PDK family's own minimum MiM capacitor spacing rule "
-            "(gf180mcu's mim.space.1, between the oversized virtual bottom plates "
-            "of adjacent units) binds above the requested value"
-        )
+        reason = _spacing_widened_reason(bank is not None, unit)
         notes.append(
             f"spacing_um was widened from {params['spacing_um']}um to "
             f"{effective_spacing_um}um {reason}"
@@ -403,7 +415,8 @@ def _cap_array_describe(
             ["one or more dimensions were rounded to the technology grid"]
             if snapped
             else []
-        ),
+        )
+        + cap_top_contact_warnings(family, params["plate_w_um"], params["plate_h_um"]),
     }
     if banked:
         described["expected"] = _cap_parallel_expected(family, params)

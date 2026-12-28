@@ -203,6 +203,7 @@ def _build_cap_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         cap_top_via_metal_layer: kdb.LayerInfo
         cap_top_via_metal_min_w_um: float
         cap_top_via_metal_present: bool
+        cap_top_contact_array: list
         cap_top_escape_clearance_min_um: float
         cap_top_via_min_w_um: float
         cap_top_via_present: bool
@@ -351,6 +352,13 @@ def _build_cap_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 hidden=True,
             )
             self.param(
+                "cap_top_contact_array",
+                self.TypeList,
+                "CapTopContactArray values, or [] for one top-plate cut",
+                default=[],
+                hidden=True,
+            )
+            self.param(
                 "cap_top_escape_clearance_min_um",
                 self.TypeDouble,
                 "Minimum distance (um) from the bottom plate's top edge to "
@@ -424,6 +432,7 @@ def _build_cap_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 self.cap_top_escape_clearance_min_um,
                 p.sites,
                 cap_bank_pcell_geometry(p),
+                self.cap_top_contact_array,
             )
             unit_boxes = info["unit"]["boxes_um"]
             # Every extra mask this family's own MiM device class requires
