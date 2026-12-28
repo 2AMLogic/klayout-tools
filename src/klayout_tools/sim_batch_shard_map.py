@@ -383,7 +383,7 @@ def map_document(
     marked = location.pop(sim_batch_init_lines.INIT_KEYED, True)
     return {
         "schema_version": 1,
-        "fingerprint": manifest._fingerprint,
+        "fingerprint": manifest.fingerprint,
         **(sim_batch_init_lines.MARKER if marked else {}),
         **location,
         **written_map(

@@ -36,7 +36,7 @@ from .sim_batch_request_identity import corner_request_sha256, request_sha256
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from . import remote_transport
-    from .sim_batch import BatchConfig
+    from .sim_batch import BatchConfig, _ShardManifest
 
 #: S3 stores metadata keys in lower case.
 REQUEST_KEY = "request-sha256"
@@ -80,10 +80,12 @@ def request_digest(request: dict[str, Any]) -> str:
     )
 
 
-def manifest_shard(manifest: Any, index: int, unit_count: int) -> JobIdentity:
+def manifest_shard(
+    manifest: _ShardManifest, index: int, unit_count: int
+) -> JobIdentity:
     """A shard's identity under the shard map a deck submit wrote, whose
     fingerprint is the request digest and whose ``hosts`` its shard count."""
-    return JobIdentity(manifest._fingerprint, unit_count, index, manifest.hosts)
+    return JobIdentity(manifest.fingerprint, unit_count, index, manifest.hosts)
 
 
 def metadata_args(metadata: Mapping[str, str]) -> tuple[str, ...]:

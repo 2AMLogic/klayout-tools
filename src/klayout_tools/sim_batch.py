@@ -2138,7 +2138,7 @@ class _ShardManifest:
         replacement_jobs: frozenset[str] = frozenset(),
     ) -> None:
         self.path = path
-        self._fingerprint = fingerprint
+        self.fingerprint = fingerprint
         self.hosts = hosts
         self._location = location or {}
         self._lock = threading.Lock()
