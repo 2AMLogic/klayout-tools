@@ -1780,7 +1780,10 @@ writes its scripts, logs and design dumps to a temporary directory inside
 the proof attempt and removes them afterward. What stays is the checked
 design of each side, `equiv_opaque_cut_ready_{gold,gate}_<digest>.il`, which
 stage 1, stage 2 and the transition check all read. It is named by its
-content. Proof scripts read the designs from the attempt that prepared them.
+content. Beside it, `equiv_opaque_cut_ready_{gold,gate}_stored_<digest>.il`
+holds the same side before `opt -noff`, which only a transition check that
+joins registers reads. Proof scripts read the designs from the attempt that
+prepared them.
 The run also publishes copies under `.klt/equiv/` at their content-addressed names.
 
 **Engines, and other macros.** Only `"yosys-sequential"` supports the cut. It
