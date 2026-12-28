@@ -37,7 +37,7 @@ import sys
 from .. import pex_async, pex_runset
 from .._broken_pipe import print_diagnostic
 from ..extract import ExtractError
-from ..extract_progress import nested_heartbeat
+from ..extract_progress_wrapper import nested_heartbeat
 from ..extract_runset import parse_device_params
 from ..output_lock import OutputLockError
 from ..output_lock_details import lock_details

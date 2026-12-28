@@ -33,6 +33,7 @@ import os
 from typing import Any
 
 from .env_provenance import find_absolute_path_fields
+from .lvs_base import LvsError
 from .pdk_root_token import is_pdk_root_token
 from .place_and_route_portable import portable_response
 
@@ -78,3 +79,16 @@ def explicit_pdk_root(echoed: Any) -> str | None:
     if isinstance(echoed, str) and not is_pdk_root_token(echoed):
         return echoed if os.path.isdir(echoed) else None
     return None
+
+
+def _validate_portable_paths(value: Any) -> bool:
+    """Optional ``request.portable_paths`` (issue #3798, mirroring
+    ``klt place-and-route``'s from #3820): rewrite every absolute host path in
+    the response to a committable form (see
+    :mod:`klayout_tools.place_and_route_portable`). Omitted/``None`` is
+    ``False``: the default response is unchanged."""
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        raise LvsError("request.portable_paths must be a boolean")
+    return value

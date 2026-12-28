@@ -396,7 +396,8 @@ from .extract_preflight import (
 # rows now resolve `probe:` net selectors as well as filling `probes[]`.
 from .extract_probes import _evaluate_probes, _validate_probes
 from .extract_progress import _staged as _staged
-from .extract_progress import _timed, advance, stage
+from .extract_progress import advance, stage
+from .extract_progress_wrapper import _timed
 
 # The netlist-report-description subsystem lives in its own module (issue
 # #2070, the fourth split of this one after `extract_abstract.py`,
@@ -717,10 +718,9 @@ def run_extract(
 
     The report carries an additive ``timing`` object (issue #3181):
     ``stages`` (wall seconds per named stage), ``total_seconds`` and
-    ``unattributed_seconds``. The ``progress`` keyword (added by the
-    ``_timed`` wrapper, not part of the signature below) narrates stages to
-    stderr when ``True`` and emits only the 30 s heartbeat for
-    ``"heartbeat"``; the default writes nothing.
+    ``unattributed_seconds``. The ``progress`` keyword (added by the ``_timed``
+    wrapper, not in the signature below) narrates stages to stderr when ``True``
+    and emits only the 30 s heartbeat for ``"heartbeat"``; default: silent.
 
     ``no_netlist`` (issue #2850, ``klt extract --no-netlist``) is the opt-in
     census-only mode. It writes the full deck in a private temporary directory

@@ -1670,6 +1670,22 @@ is untouched. The planar and FinFET (`asap7`) extractors share the stage, and
 so does `klt lvs`'s inline extraction (it runs `klt extract`'s extractor under
 its own `extract_layout` stage).
 
+**A held lock no longer silences the heartbeat** (issue #11647). The thread
+that writes the heartbeat needs the interpreter lock too, so for a native
+call that holds it the heartbeat used to stop with everything else — for
+50 minutes at a stretch inside `device_extraction` on the 1.6 M-instance
+block #11647 reports, where no stage note announced it. When stderr is a
+descriptor (a terminal, a file, a pipe — the case of every `klt` process),
+the timer also forks a small child process that writes the same
+`<stage> still running (…s in stage, …s total)` line once nothing has been
+reported for the open stage for 90 s (three intervals), and then once per
+interval until something is, so the stage is named throughout. A stage the
+thread reports stays the thread's alone. Stage changes proceed while the
+child is idle. If a heartbeat write is already in flight when a stage
+closes, that write ends before the stage's `finished` line.
+An in-memory stream (a library caller's own object) has no descriptor and
+keeps the thread alone.
+
 **Abstract-cell sub-stages and the wiring count** (issue #10075). A
 `--abstract-cells` run on a 470k-instance flat block spent 91 minutes inside
 `device_extraction` with only the generic heartbeat to show for it: the wiring
