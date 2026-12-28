@@ -12,6 +12,13 @@ potential. An edge port attaches along the metal that ends on the cell edge.
 Both read the selected net's own polygons, so another net bordering or
 overlapping a box is never part of the port. Declarations that reach exactly
 the same metal are one electrode, modelled once, with 0 ohm between their names.
+
+A terminal port (``terminals=``, issue #10676) names device terminals instead
+of a place: every selected terminal of the net is tied to one equipotential,
+the way the graph treats one card terminal's contacts. Each terminal keeps its
+own way in -- its contacted diffusion and its contact cut -- so a row of
+fingers reads the parallel combination of their contacts. Diffusion under the
+terminals nobody selected is left out, as before.
 """
 
 from __future__ import annotations
@@ -24,11 +31,18 @@ from ._jsonnum import is_finite_number
 from .extract_base import ExtractError, spice_safe_net_name
 from .extract_cut_resistance import cut_resistance_resolver
 from .extract_declared_port_geometry import FLAG, declared_electrodes
+from .extract_declared_port_terminals import (
+    DeviceTerminal,
+    device_terminal_owners,
+    parse_terminals,
+    tied_device_ports,
+)
 from .extract_graph_ports import ResistanceGraphCollector, _graph_landings_and_ports
 from .extract_resistance_graph import (
     MAX_GRAPH_TERMINALS,
     GraphDiagnostic,
     LandingInput,
+    PortInput,
     ResistanceGraph,
     RoleInput,
     build_resistance_graph,
@@ -43,22 +57,26 @@ if TYPE_CHECKING:
     from .extract_pin_split import PinLabelScope
 
 EDGES = ("left", "right", "bottom", "top")
-_KEYS = ("name", "net", "layer", "box", "edge")
+_KEYS = ("name", "net", "layer", "box", "edge", "terminals")
+_PLACEMENT = ("layer", "box", "edge")
 _SPEC_FORM = (
     "name=<id>,net=<net>,layer=<role>,box=<x0>:<y0>:<x1>:<y1> (micrometres), "
-    f"or edge=<{'|'.join(EDGES)}> in place of box"
+    f"edge=<{'|'.join(EDGES)}> in place of box, or "
+    "terminals=<device>.<terminal>[+...] in place of layer, box and edge"
 )
 
 
 @dataclass(frozen=True)
 class ResistancePort:
-    """One declared port. Exactly one of ``box_um`` and ``edge`` is set."""
+    """One declared port. Exactly one of ``box_um``, ``edge`` and ``terminals``
+    is set; ``layer`` belongs to the first two alone."""
 
     name: str
     net: str
-    layer: str
+    layer: str | None = None
     box_um: tuple[float, float, float, float] | None = None
     edge: str | None = None
+    terminals: tuple[DeviceTerminal, ...] | None = None
 
 
 # -- Request parsing -----------------------------------------------------------
@@ -119,16 +137,30 @@ def _parse_box(value: Any, name: str) -> tuple[float, float, float, float]:
 
 def _parse_entry(entry: Any) -> ResistancePort:
     fields = _entry_fields(entry)
-    for key in ("name", "net", "layer"):
+    for key in ("name", "net"):
         value = fields.get(key)
         if not isinstance(value, str) or not value.strip():
             raise ExtractError(
                 f"{FLAG} entry {entry!r} needs a non-empty {key!r} ({_SPEC_FORM})"
             )
-    name = fields["name"].strip()
+    name, net = fields["name"].strip(), fields["net"].strip()
+    if "terminals" in fields:
+        if any(key in fields for key in _PLACEMENT):
+            raise ExtractError(
+                f"{FLAG} {name!r}: terminals reaches the net through the devices' "
+                f"own contacts; give none of {', '.join(_PLACEMENT)}"
+            )
+        return ResistancePort(
+            name, net, terminals=parse_terminals(fields["terminals"], name)
+        )
+    layer = fields.get("layer")
+    if not isinstance(layer, str) or not layer.strip():
+        raise ExtractError(
+            f"{FLAG} entry {entry!r} needs a non-empty 'layer' ({_SPEC_FORM})"
+        )
     if ("box" in fields) == ("edge" in fields):
         raise ExtractError(f"{FLAG} {name!r} needs exactly one of box and edge")
-    port = ResistancePort(name, fields["net"].strip(), fields["layer"].strip())
+    port = ResistancePort(name, net, layer.strip())
     if "box" in fields:
         box_um = _parse_box(fields["box"], name)
         return ResistancePort(port.name, port.net, port.layer, box_um=box_um)
@@ -180,7 +212,7 @@ def resolve_resistance_ports(
     _check_names(ports)
     roles = _modelled_roles(deck) if deck is not None else []
     for port in ports:
-        if port.layer not in roles:
+        if port.layer is not None and port.layer not in roles:
             raise ExtractError(
                 f"{FLAG} {port.name!r}: this deck has no sheet resistance for "
                 f"layer {port.layer!r} (available: {', '.join(roles)})"
@@ -264,16 +296,47 @@ def declared_port_report(
     dbu: float,
     legacy_resistance_ohm: float,
     caps: Mapping[str, int] | None = None,
+    device_ports: Mapping[str, tuple[PortInput, Sequence[DeviceTerminal]]] = {},
 ) -> dict[str, Any]:
     """One net's ``resistance_graph`` report with ``ports`` as its terminals.
 
     ``terminals`` and the matrix follow the declaration order. A port that
     reaches no metal keeps its place with ``None`` pairs and is named by an
-    ``unattached_port`` diagnostic."""
+    ``unattached_port`` diagnostic. ``device_ports`` holds, per terminal
+    port, its graph port and the members tied on this net."""
     regions = {name: region.merged() for name, _rs, region, _drawn in roles}
     attached, electrode_of, declared, missed = declared_electrodes(
-        regions, ports, cell_box, dbu
+        regions, [port for port in ports if port.terminals is None], cell_box, dbu
     )
+    entries = {entry["name"]: entry for entry in declared}
+    for port in ports:
+        if port.terminals is None:
+            continue
+        tied = device_ports.get(port.name)
+        entries[port.name] = {
+            "name": port.name,
+            "terminals": [
+                {"device": member.device, "terminal": member.terminal}
+                for member in (tied[1] if tied else ())
+            ],
+        }
+        if tied is None:
+            missed.append(
+                GraphDiagnostic(
+                    "unattached_port",
+                    f"port {port.name!r}: none of its selected device terminals "
+                    f"is on this copy of net {port.net!r}",
+                    {
+                        "port": port.name,
+                        "net": port.net,
+                        "terminals": [member.text for member in port.terminals or ()],
+                    },
+                )
+            )
+            continue
+        attached.append(tied[0])
+        electrode_of[port.name] = port.name
+    declared = [entries[port.name] for port in ports]
     graph = _over_terminal_cap(len(ports), caps) or build_resistance_graph(
         [
             RoleInput(name, sheet_res, tuple(regions[name].each()))
@@ -372,6 +435,7 @@ class DeclaredPortCollector(ResistanceGraphCollector):
         self._ports: dict[str, list[ResistancePort]] = {}
         for port in ports:
             self._ports.setdefault(port.net, []).append(port)
+        self._terminal_owners: dict[DeviceTerminal, int] | None = None
         self._cell_box = kdb.Box()
         priced = set(_modelled_roles(deck))
         for role, region in (drawn or {}).items():
@@ -384,10 +448,28 @@ class DeclaredPortCollector(ResistanceGraphCollector):
             super().attach(entry, net, dbu)
             return
         contacts, vias = self._landings[net]
-        # No MOS source/drain roles here: their zero sheet resistance stands
-        # for the way to a device face, and would short the rail between its
-        # own diffusion contacts.
-        roles = self._roles[net]
+        if self._terminal_owners is None:
+            # Every selection of the request is resolved against the circuit
+            # once, before any net is tied: one nothing can attach is an
+            # error, never a silent omission from a tie.
+            self._terminal_owners = device_terminal_owners(
+                [port for named in self._ports.values() for port in named],
+                net.circuit(),
+                self._deck,
+            )
+        # Only the selected terminals keep a source/drain role: its zero sheet
+        # resistance stands for the way to a device face, and under any other
+        # contact it would short the rail between its own diffusion contacts.
+        diffusion, device_ports = tied_device_ports(
+            self._l2n,
+            net,
+            self._sd_layers,
+            contacts,
+            dbu,
+            ports,
+            self._terminal_owners,
+        )
+        roles = diffusion + self._roles[net]
         resolver = cut_resistance_resolver(self._r_cut_ohm, self._deck)
         landings, _ports, _cuts = _graph_landings_and_ports(
             roles, contacts, vias, dbu, resolver, {}
@@ -400,4 +482,5 @@ class DeclaredPortCollector(ResistanceGraphCollector):
             dbu,
             entry["resistance_ohm"],
             self._caps,
+            device_ports,
         )

@@ -2,7 +2,10 @@
 
 The geometry half of :mod:`klayout_tools.extract_declared_ports`: a selector
 (box or cell edge) becomes patches of the net's own conductor, and declarations
-with the same patches become one electrode.
+with the same patches become one electrode. A terminal selection
+(``terminals=``) is placed by
+:func:`klayout_tools.extract_declared_ports.tied_device_ports` instead,
+through its devices' contacts.
 """
 
 from __future__ import annotations
@@ -110,6 +113,7 @@ def declared_electrodes(
     declared: list[dict[str, Any]] = []
     missed: list[GraphDiagnostic] = []
     for port in ports:
+        assert port.layer is not None  # a terminal selection is placed elsewhere
         region = regions.get(port.layer, kdb.Region())
         patches, selector = _port_patches(port, region, cell_box, dbu)
         declared.append({"name": port.name, "layer": port.layer, **selector})
