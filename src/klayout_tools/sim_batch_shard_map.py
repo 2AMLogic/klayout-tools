@@ -19,7 +19,9 @@ from datetime import datetime, timezone
 from typing import Any
 
 from . import sim_batch, sim_batch_init_lines
+from .sim_batch_legacy_fingerprint import ADOPTED_KEY
 from .sim_batch_resume_plan import kept_groups, resumed_shards  # noqa: F401
+from .sim_checkpoint_file import FINGERPRINT_SCHEME, FINGERPRINT_SCHEME_KEY
 
 #: Top-level key the ``--resume`` harvest writes (issue #10613): what its
 #: probe read of each launched shard's ``status.json`` -- the state, or
@@ -91,21 +93,26 @@ def active_entries(document: dict[str, Any], hosts: int) -> list[dict[str, Any]]
     ]
 
 
-#: The submitted request identity (#4878) and, for a gated unpinned run,
-#: the host PDK requirement used to fingerprint it (#10900).
-IDENTITY_FIELDS = ("request_sha256", "request_sections", "pdk_requirement")
+#: The submitted request identity (#4878), for a gated unpinned run the host
+#: PDK requirement used to fingerprint it (#10900), and a legacy adoption (#11555).
+IDENTITY_FIELDS = ("request_sha256", "request_sections", "pdk_requirement", ADOPTED_KEY)
 
 
 def retained_identity(
     stored: dict[str, Any], location: dict[str, Any] | None
 ) -> dict[str, Any]:
-    """Keep the map's recorded identity through collection (#9983). A submit
-    may supply its own request digest, but the PDK requirement and init-line
-    marker describe the stored fingerprint alone (#10900, #11270)."""
+    """Keep the map's recorded identity through collection (#9983): the PDK
+    requirement, init-line marker and scheme describe the stored fingerprint
+    alone (#10900, #11270, #11555), whatever digest a submit supplies."""
     kept = {key: stored[key] for key in IDENTITY_FIELDS if key in stored}
     new = {k: v for k, v in (location or {}).items() if k != "pdk_requirement"}
     marked = stored.get(sim_batch_init_lines.INIT_KEYED) is True
-    return {**kept, **new, sim_batch_init_lines.INIT_KEYED: marked}
+    return {
+        **kept,
+        **new,
+        sim_batch_init_lines.INIT_KEYED: marked,
+        FINGERPRINT_SCHEME_KEY: stored.get(FINGERPRINT_SCHEME_KEY),
+    }
 
 
 def recorded_units(entry: dict[str, Any]) -> list[str] | None:
@@ -365,17 +372,20 @@ def written_map(
 def map_document(
     manifest: sim_batch._ShardManifest, entries: dict[str, dict[str, Any]] | None = None
 ) -> dict[str, Any]:
-    """The shard map a manifest writes: schema version, resume fingerprint, job
-    location, request identity and shards (:func:`written_map`, from ``entries``
-    when not yet committed). A rewrite never marks an older map (#11270)."""
+    """The shard map a manifest writes: schema version, resume fingerprint and
+    its scheme (#11555), job location, request identity and shards
+    (:func:`written_map`, from ``entries`` when not yet committed). A rewrite
+    never marks an older map (#11270) nor gives it a scheme."""
     if entries is None:
         entries = manifest._entries
     location = dict(manifest._location)
     marked = location.pop(sim_batch_init_lines.INIT_KEYED, True)
+    scheme = location.pop(FINGERPRINT_SCHEME_KEY, FINGERPRINT_SCHEME)
     return {
         "schema_version": 1,
         "fingerprint": manifest._fingerprint,
         **(sim_batch_init_lines.MARKER if marked else {}),
+        **({FINGERPRINT_SCHEME_KEY: scheme} if scheme is not None else {}),
         **location,
         **written_map(
             in_place_entries(manifest.prior, entries, manifest.hosts),

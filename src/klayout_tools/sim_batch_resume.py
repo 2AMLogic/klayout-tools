@@ -18,7 +18,13 @@ from collections.abc import Callable, Sequence
 from functools import partial
 from typing import Any
 
-from . import sim_batch, sim_batch_resume_status, sim_batch_reuse, sim_batch_shard_map
+from . import (
+    sim_batch,
+    sim_batch_legacy_fingerprint,
+    sim_batch_resume_status,
+    sim_batch_reuse,
+    sim_batch_shard_map,
+)
 from ._broken_pipe import print_diagnostic
 from .sim_batch_job_lookup import JOB_UNKNOWN_CODES
 from .sim_batch_launch_fields import set_shared_selection
@@ -284,6 +290,9 @@ def harvest_resume_shards(
     if loaded is None:
         return [], None, None
     document, entries, hosts = loaded
+    adoption = sim_batch_legacy_fingerprint.recorded_adoption(
+        document, path, fingerprint
+    )
     config = config or sim_batch.resolve_batch_config(
         request,
         corner_count=len(corner_points),
@@ -326,6 +335,9 @@ def harvest_resume_shards(
                 fleet.append(None)  # a lost shard keeps its fleet[] slot
             continue
         corners, entry_engine_version, environment, index = outcome
+        corners = sim_batch_legacy_fingerprint.verified_entry(
+            adoption, corners, entry, by_id, measurements_spec
+        )
         corners_out.extend(corners)
         if any(_corner_ran(corner) for corner in corners):
             harvested_indexes.append(index)
@@ -351,7 +363,10 @@ def harvest_resume_shards(
     _report_harvest(corners_out, harvested_indexes, path)
     if not fleet:
         return corners_out, engine_version, None
-    harvested = {"fleet": fleet}
+    harvested = {
+        "fleet": fleet,
+        **sim_batch_legacy_fingerprint.harvested_block(adoption),
+    }
     set_shared_selection(harvested, fleet)
     return corners_out, engine_version, harvested
 

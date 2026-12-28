@@ -1,10 +1,12 @@
 """``--attach`` routing for ``klt sim`` (issue #2978; ``--collect-partial``
-split out of :mod:`sim` to keep it under its size ceiling)."""
+and ``--adopt-legacy-fingerprint`` split out of :mod:`sim` to keep it under
+its size ceiling)."""
 
 from __future__ import annotations
 
 from typing import Any
 
+from . import sim_batch_legacy_fingerprint
 from .sim_errors import SimError
 
 
@@ -15,11 +17,16 @@ def apply_attach(
     hosts: int,
     submit_only: bool = False,
     collect_partial: bool = False,
+    resume: bool | None = None,
+    adopt_legacy: bool = False,
 ) -> None:
     """Issue #2978: route ``--attach <job_id>`` to the batch backend. A bare job
     id needs a single job (``hosts == 1``); a sharded run is re-attached
     through its ``batch-shards.json`` shard map, which records its own shard
-    count, so ``hosts`` is not gated there (issue #5777)."""
+    count, so ``hosts`` is not gated there (issue #5777).
+
+    ``adopt_legacy`` (``--adopt-legacy-fingerprint``, issue #11555) is refused
+    where it has nothing to recover and otherwise reaches the batch backend."""
     if collect_partial and (
         attach_job_id is None or not attach_job_id.endswith(".json")
     ):
@@ -28,6 +35,10 @@ def apply_attach(
             "map); it reads each shard once instead of waiting",
             code="collect_partial_requires_attach",
         )
+    if adopt_legacy:
+        sim_batch_legacy_fingerprint.refuse_misapplied(resume, attach_job_id)
+        if backend == "batch":
+            engine_kwargs["adopt_legacy_fingerprint"] = True
     if attach_job_id is None:
         return
     is_shard_map = attach_job_id.endswith(".json")

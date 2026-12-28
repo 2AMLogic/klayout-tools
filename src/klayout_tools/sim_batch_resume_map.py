@@ -338,5 +338,7 @@ def merge_resume_environment(
         for entry in harvested["fleet"]
         if not (isinstance(entry, dict) and entry.get("job_id") in dispatched_jobs)
     ] + dispatched_fleet
+    if isinstance(harvested.get("legacy_fingerprint"), dict):
+        result["legacy_fingerprint"] = harvested["legacy_fingerprint"]
     set_shared_selection(result, result["fleet"])
     return result

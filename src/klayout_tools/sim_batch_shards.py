@@ -345,7 +345,7 @@ def gate_partial_shard(fleet: Any, index: int, prior: dict[str, Any]) -> None:
             status = None
         seen = observed_state(status)
         state = seen or "unknown"
-        if seen:
+        if seen and not (fleet.manifest is not None and fleet.manifest.read_only):
             record_observed_launch(fleet.manifest, index, job_id, seen)
     if state in sim_batch.BATCH_TERMINAL_STATES:
         return
@@ -434,12 +434,15 @@ def attach_batch_shards(
     request_dir: str | None,
     shard_fingerprint: ShardFingerprint | None,
     collect_partial: bool = False,
+    adopt_legacy_fingerprint: bool = False,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """``--attach <shard map>`` (issue #4620): wait for every shard a
     sharded ``--submit-only`` recorded and merge them exactly as the blocking
     sharded run does. The map must belong to this request (digest and
     fingerprint; only the PDK requirement changing is tolerated, issue
-    #10900); a shard whose job is gone is reported lost, never resubmitted."""
+    #10900); a shard whose job is gone is reported lost, never resubmitted.
+    A pre-#8390 map is read without being written under ``--collect-partial
+    --adopt-legacy-fingerprint`` (issue #11555)."""
     check_shard_map_filename(manifest_path)
     try:
         with open(manifest_path, encoding="utf-8") as handle:
@@ -462,8 +465,13 @@ def attach_batch_shards(
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         )
     sim_batch_init_lines.refuse_map("--attach", manifest_path, document, request)
-    fingerprint = sim_batch_shard_fingerprint.attach_fingerprint(
-        manifest_path, document, request, shard_fingerprint
+    fingerprint, legacy = sim_batch_shard_fingerprint.attach_admitted(
+        manifest_path,
+        document,
+        request,
+        shard_fingerprint,
+        collect_partial=collect_partial,
+        requested=adopt_legacy_fingerprint,
     )
     try:
         return sim_batch._run_batch_fleet(
@@ -482,6 +490,7 @@ def attach_batch_shards(
             resume=True,
             attach_only=True,
             collect_partial=collect_partial,
+            legacy_adoption=legacy,
         )
     except sim_batch.BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc

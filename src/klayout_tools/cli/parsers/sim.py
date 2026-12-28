@@ -199,6 +199,19 @@ def add_sim_parser(
         ),
     )
     sim_parser.add_argument(
+        "--adopt-legacy-fingerprint",
+        dest="adopt_legacy",
+        action="store_true",
+        default=False,
+        help=(
+            "recover a Monte Carlo shard map written before #8390 keyed the "
+            "drawn seeds (resume_fingerprint_mismatch on an unchanged request): "
+            "with --resume, verify its request digest and adopt it under the "
+            "current fingerprint; with --attach <shard map> --collect-partial, "
+            "report its finished units without writing it. See docs/cli/sim.md."
+        ),
+    )
+    sim_parser.add_argument(
         "--command-approvals",
         dest="command_approvals",
         metavar="FILE",

@@ -16,6 +16,18 @@ from .sim_batch_reuse import recorded_libraries, recorded_payload
 #: (issue #11270). A file without it may have run under lines it does not show.
 INIT_KEYED = "fingerprint_keys_ngspice_init"
 
+#: Written into every checkpoint and shard map this client writes (issue
+#: #11555): the scheme that computed its ``fingerprint``. An artifact without
+#: it predates recorded schemes, so a hash mismatch cannot say whether the
+#: client or a fingerprinted input changed.
+FINGERPRINT_SCHEME_KEY = "fingerprint_scheme"
+#: The current scheme: keys the Monte Carlo drawn seeds (#8390), the netlist
+#: include closure (#8395) and ``options.ngspice_init`` (#11270).
+FINGERPRINT_SCHEME = 1
+#: The pre-#8390 scheme, which keyed none of those three. No artifact records
+#: it; a map of that scheme is recognised by recomputing under it.
+LEGACY_FINGERPRINT_SCHEME = 0
+
 
 def _load_checkpoint(
     path: str, fingerprint: str
@@ -161,6 +173,7 @@ class _Checkpoint:
         tmp_path = f"{self._path}.tmp"
         payload = {
             "fingerprint": self._fingerprint,
+            FINGERPRINT_SCHEME_KEY: FINGERPRINT_SCHEME,
             "engine_version": self.engine_version,
             "completed": self.completed,
             INIT_KEYED: True,

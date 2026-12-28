@@ -76,7 +76,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import math
 import os
 import re
 import signal
@@ -99,6 +98,7 @@ from . import (
     sim_batch_complete,
     sim_batch_history,
     sim_batch_launch_fields,
+    sim_batch_legacy_fingerprint,
     sim_batch_pdk,
     sim_batch_resume,
     sim_batch_reuse,
@@ -377,8 +377,9 @@ from .sim_report_rollup import build_coverage as _build_coverage
 from .sim_report_rollup import corner_metrics, grade_corners
 from .sim_report_rollup import diagnostic_counts as _diagnostic_counts
 from .sim_report_rollup import rollup_measurements as _rollup_measurements
-from .sim_resume_engine import close_resume_checkpoint, open_resume_checkpoint
+from .sim_resume_engine import close_resume_checkpoint
 from .sim_resume_engine import local_engine_identity as local_engine_identity
+from .sim_resume_engine import open_resume_checkpoint as _open_resume_checkpoint
 from .sim_spiceinit import validate_ngspice_init as _validate_ngspice_init
 from .sim_spiceinit import with_thread_pin as _with_thread_pin
 from .sim_spiceinit import write_spiceinit as _write_spiceinit
@@ -522,6 +523,11 @@ from .sim_supply_targets import (
     _validate_supply_override_targets,
 )
 from .sim_supply_waveform import scale_supply_waveforms
+from .sim_timeout_report import (  # noqa: F401 -- ``sim`` re-exports these
+    ALL_UNITS_AT_TIMEOUT_CODE,
+    _job_timeout_diagnostic,
+    _timeout_budget_hint,
+)
 from .sim_validate import ON_UNREACHED_VALUES as ON_UNREACHED_VALUES
 from .sim_validate import _expr_measurements as _expr_measurements
 from .sim_validate import _validate_fail_on_diagnostic as _validate_fail_on_diagnostic
@@ -1312,6 +1318,7 @@ def run_sim(
     timeout_s: float | None = None,
     report_out: str | None = None,
     submit_token: str | None = None,
+    adopt_legacy_fingerprint: bool = False,
     _ownership: contextlib.ExitStack | None = None,
 ) -> dict[str, Any]:
     """Run the request at ``request_path`` and return its report.
@@ -1410,6 +1417,10 @@ def run_sim(
       refused on any other form.
     - ``collect_partial`` (``--collect-partial``): with ``attach_job_id``
       naming a shard map, return the finished shards without waiting.
+    - ``adopt_legacy_fingerprint`` (``--adopt-legacy-fingerprint``): recover
+      a Monte Carlo shard map written before #8390 keyed the drawn seeds, on
+      ``--resume`` or ``--attach <shard map> --collect-partial`` (corner
+      requests only; guide: "Adopting a pre-#8390 Monte Carlo shard map").
     - ``dry_run`` (``--dry-run``): plan units without locking the output
       directory or dispatching them. Corner plans skip the fail-fast probe
       and include seeds for Monte Carlo samples. Deck plans list each unit's
@@ -1453,7 +1464,9 @@ def run_sim(
     absolute_artifacts_dir = (
         os.path.abspath(artifacts_dir) if artifacts_dir is not None else None
     )
-    refuse_corner_only_flags(request, pdk_root, timeout_s, collect_partial)
+    refuse_corner_only_flags(
+        request, pdk_root, timeout_s, collect_partial, adopt_legacy_fingerprint
+    )
     sim_errors.refuse_non_finite_remote(request)  # issue #10405, every mode
     if sim_commands.COMMANDS_FIELD in request:
         return _dispatch_command_request(
@@ -1527,6 +1540,7 @@ def run_sim(
         collect_partial=collect_partial,
         timeout_s=timeout_s,
         submit_token=submit_token,
+        adopt_legacy_fingerprint=adopt_legacy_fingerprint,
         _ownership=_ownership,
     )
 
@@ -2533,17 +2547,6 @@ def _prepare_sim_request(
     )
 
 
-def _open_resume_checkpoint(
-    checkpoint_path: str,
-    resume: bool | None,
-    fingerprint: Callable[[], str],
-    run: _ResolvedSimRequest,
-    netlist: Any,
-) -> tuple[dict[str, dict[str, Any]], str | None, _Checkpoint | None]:
-    """Hash the request inputs and open a checkpoint only when resuming."""
-    return open_resume_checkpoint(checkpoint_path, resume, fingerprint, run, netlist)
-
-
 def _run_sim_corners(
     request_path: str,
     *,
@@ -2568,6 +2571,7 @@ def _run_sim_corners(
     collect_partial: bool = False,
     timeout_s: float | None = None,
     submit_token: str | None = None,
+    adopt_legacy_fingerprint: bool = False,
     _ownership: contextlib.ExitStack,
 ) -> dict[str, Any]:
     """The corner-sweep body of :func:`run_sim` -- every parameter, the
@@ -2713,6 +2717,15 @@ def _run_sim_corners(
         local=backend not in OFFHOST_BACKENDS,
         snapshot=netlist_digests if isinstance(netlist_digests, BatchNetlist) else None,
         pdk_root=(pdk_pin := sim_provenance.deck_pdk_root(provenance_pdk, engine)),
+    )
+    harvesting = resume and backend == "batch" and attach_job_id is None
+    sim_batch_legacy_fingerprint.adopt_for_resume(
+        artifacts_dir,
+        request,
+        shard_fingerprint,
+        corner_points,
+        requested=adopt_legacy_fingerprint,
+        active=harvesting and not (dry_run or submit_only),
     )
     pre_completed, loaded_engine_version, checkpoint = _open_resume_checkpoint(
         checkpoint_path, resume, shard_fingerprint, resolved, netlist_digests
@@ -2925,6 +2938,8 @@ def _run_sim_corners(
         hosts,
         submit_only,
         collect_partial,
+        resume,
+        adopt_legacy_fingerprint,
     )
     _check_capacity_wait_applies(capacity_wait_s, backend, attach_job_id)
 
@@ -3501,97 +3516,6 @@ def _run_sim_corners(
 # --------------------------------------------------------------------------- #
 # Model/netlist path resolution
 # --------------------------------------------------------------------------- #
-
-
-#: Fraction of ``options.timeout_s`` at which a unit's runtime is reported as
-#: a near-miss budget (issue #2894).
-_TIMEOUT_HINT_FRACTION = 0.8
-
-
-def _timeout_budget_hint(
-    corners: list[dict[str, Any]], timeout_s: float
-) -> dict[str, Any] | None:
-    """Report-level hint that a failure is a per-unit time budget, not a
-    netlist problem (issue #2894): present when any unit carries a
-    ``timeout`` diagnostic or ran for >= 80% of ``options.timeout_s``."""
-    runtimes = [
-        float(c["runtime_s"])
-        for c in corners
-        if isinstance(c.get("runtime_s"), (int, float))
-    ]
-    timed_out = [
-        c.get("corner_id")
-        for c in corners
-        if any(d.get("code") == "timeout" for d in c.get("diagnostics") or [])
-    ]
-    max_runtime = max(runtimes, default=0.0)
-    if not timed_out and not (
-        timeout_s > 0 and max_runtime >= _TIMEOUT_HINT_FRACTION * timeout_s
-    ):
-        return None
-    suggested = math.ceil(max(max_runtime, timeout_s) * 2 / 60) * 60
-    return {
-        "max_unit_runtime_s": round(max_runtime, 3),
-        "timeout_s": timeout_s,
-        "suggested_timeout_s": suggested,
-        "units_timed_out": len(timed_out),
-        "message": (
-            f"The longest unit ran {max_runtime:g}s against "
-            f"options.timeout_s={timeout_s:g}s"
-            + (f"; {len(timed_out)} unit(s) timed out" if timed_out else "")
-            + ". This is a per-unit time budget, not a netlist problem: "
-            f"raise options.timeout_s (for example to {suggested}s) and re-run."
-        ),
-    }
-
-
-#: Code of the report-level diagnostic :func:`_job_timeout_diagnostic` emits
-#: (issue #2970); listed in the vocabulary above, but it never appears on a
-#: corner, so selecting it in ``options.fail_on_diagnostic`` has no effect.
-ALL_UNITS_AT_TIMEOUT_CODE = "all_units_at_timeout"
-
-#: Relative tolerance for "this unit's ``runtime_s`` equals the timeout".
-_AT_TIMEOUT_TOLERANCE = 0.02
-
-
-def _job_timeout_diagnostic(
-    corners: list[dict[str, Any]], timeout_s: float
-) -> dict[str, Any] | None:
-    """One job-level diagnostic when *every* unit hit the time budget
-    (issue #2970): each unit carries a ``timeout``/``batch_job_timeout``
-    diagnostic, or ran for exactly ``options.timeout_s``. N identical
-    per-unit timeouts plus M "produced no value" measurement errors read
-    like N independent failures; this says they are one cause. Needs >= 2
-    units (a lone timeout is already unambiguous)."""
-
-    def _at_timeout(corner: dict[str, Any]) -> bool:
-        codes = {d.get("code") for d in corner.get("diagnostics") or []}
-        if codes & {"timeout", "batch_job_timeout"}:
-            return True
-        runtime = corner.get("runtime_s")
-        return (
-            isinstance(runtime, (int, float))
-            and timeout_s > 0
-            and abs(runtime - timeout_s) <= _AT_TIMEOUT_TOLERANCE * timeout_s
-        )
-
-    if len(corners) < 2 or not all(_at_timeout(c) for c in corners):
-        return None
-    return {
-        "code": ALL_UNITS_AT_TIMEOUT_CODE,
-        "severity": "error",
-        "units": len(corners),
-        "timeout_s": timeout_s,
-        "message": (
-            f"All {len(corners)} units hit the time budget "
-            f"(options.timeout_s={timeout_s:g}s). The per-unit runtime_s is "
-            "the timeout, not a measured cost, and the job's elapsed time is "
-            "far below units x timeout. Concurrent workers oversubscribing "
-            "the host's cores is a common cause: check "
-            "environment.threads_per_worker, or set "
-            "options.threads_per_worker=1 and split the request."
-        ),
-    }
 
 
 def _attach_timeout_budget_hint(
