@@ -24,6 +24,7 @@ from typing import Any
 from . import env_provenance
 from ._provenance import content_hash
 from .extract import SPICE_GLOBAL_GROUND_NODE
+from .extract_resistance_graph_caps import ResistanceGraphCaps
 from .extract_runset_flags import RUNSET_ENGINE
 from .pex_body_bias import _COMBINED_BODY_BIAS, _body_bias_report, _combine_body_bias
 
@@ -270,7 +271,7 @@ def _extraction_block(
     netlist_sha256: str | None,
     resistance_graph: bool,
     resistance_graph_r_cut_ohm: float | None,
-    resistance_graph_caps: Mapping[str, int] | None = None,
+    resistance_graph_caps: ResistanceGraphCaps | None = None,
     pin_controls: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The report's ``extraction`` block for one ``run_extract`` report.
@@ -420,7 +421,7 @@ def _tops_block(
     deck_name: str | None,
     resistance_graph: bool,
     resistance_graph_r_cut_ohm: float | None,
-    resistance_graph_caps: Mapping[str, int] | None = None,
+    resistance_graph_caps: ResistanceGraphCaps | None = None,
     repo_root: str | None,
     pin_controls: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]] | None:

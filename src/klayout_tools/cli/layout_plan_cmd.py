@@ -114,3 +114,21 @@ def _print_text(response: dict) -> None:
             print(f"{key}:")
             for item in items:
                 print(f"  {item if isinstance(item, str) else item.get('net', item)}")
+    _print_compaction(response)
+
+
+def _print_compaction(response: dict) -> None:
+    """options.compact (#11307): what the reroute-and-verify search published.
+    Nothing prints when the plan did not opt in."""
+    block = response.get("compaction")
+    if not block:
+        return
+    print()
+    print("compaction:")
+    reason = f" ({block['reason']})" if block["reason"] else ""
+    before, after = block["area_before_um2"], block["area_after_um2"]
+    percent = block["area_reduction_fraction"] * 100.0
+    print(f"  status: {block['status']}{reason}")
+    print(f"  bbox area: {before:.6g} -> {after:.6g} um2 ({percent:.1f}% smaller)")
+    for rejection in block["rejections"]:
+        print(f"  rejected: {rejection}")

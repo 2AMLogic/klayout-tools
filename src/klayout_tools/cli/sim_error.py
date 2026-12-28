@@ -31,13 +31,14 @@ from collections.abc import Sequence
 from typing import Any
 
 from ..output_lock import OutputLockError
+from ..pdk import PdkNotFoundError
 from ..sim_errors import SimError, kept_request_strings
 from ._stdout_encoding import escaped
 from .output import emit_error
 
 
 def emit_sim_error(
-    exc: SimError | OutputLockError,
+    exc: SimError | OutputLockError | PdkNotFoundError,
     format: str,
     *,
     details: dict[str, Any] | None = None,
@@ -47,12 +48,17 @@ def emit_sim_error(
     """Emit ``exc`` as ``klt sim``'s error envelope and return the exit code.
 
     ``details`` are the further ``error`` fields of the JSON envelope, as
-    :func:`~klayout_tools.cli.output.emit_error` takes them. ``requests`` are
+    :func:`~klayout_tools.cli.output.emit_error` takes them. An error's own
+    ``details`` (issue #10314: the ``diagnostics`` a selected pre-flight code
+    emitted) are merged with them; an explicit key wins. ``requests`` are
     the request files the invocation names: under ``--format text`` each such
     path, and each string read from a request, that the message holds is
     shown with its control characters as escapes, as the strings in
     ``exc.carried`` are. The recovery suffix can quote other paths supplied
     by the caller, so it is also escaped in text."""
+    own = getattr(exc, "details", None)
+    if own:
+        details = {**own, **(details or {})}
     carried = _carried(exc, format, requests)
     if recovery:
         carried = (*carried, recovery)
@@ -60,14 +66,16 @@ def emit_sim_error(
         "sim",
         f"{exc}{recovery}",
         format,
-        code=exc.code,
+        code=getattr(exc, "code", None),
         details=details,
         carried=carried,
     )
 
 
 def _carried(
-    exc: SimError | OutputLockError, format: str, requests: Sequence[str]
+    exc: SimError | OutputLockError | PdkNotFoundError,
+    format: str,
+    requests: Sequence[str],
 ) -> tuple[str, ...]:
     """What ``exc`` carries, and under text the paths in ``requests`` and the
     strings read from a request that the text line may have to fit."""

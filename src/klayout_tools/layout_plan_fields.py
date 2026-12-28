@@ -328,7 +328,20 @@ def parse_options(raw: Any) -> dict[str, Any]:
             "request.options.output must be a non-empty string when given"
         )
 
-    return {"cell_name": cell_name, "output": output}
+    # ``compact`` (issue #11307) opts into reroute-and-verify compaction at
+    # execution; echoed only when declared, so a plan that omits it keeps its
+    # normalized form unchanged.
+    compact = raw.get("compact")
+    if compact is not None and not isinstance(compact, bool):
+        raise LayoutPlanUsageError(
+            "request.options.compact must be a boolean when given"
+        )
+
+    return {
+        "cell_name": cell_name,
+        "output": output,
+        **({"compact": compact} if compact is not None else {}),
+    }
 
 
 def ingest_netlist(netlist_spec: dict[str, Any], resolved_path: str) -> dict[str, Any]:

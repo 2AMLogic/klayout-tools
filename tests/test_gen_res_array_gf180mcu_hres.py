@@ -242,13 +242,17 @@ def test_body_length_and_extraction_class_are_preserved(
 @pytest.mark.parametrize("flavor", HIGH_SHEET)
 def test_curated_deck_stays_clean(tmp_path, gf180mcu_root, flavor):
     """The head Pplus, the wider SAB and the RESISTOR ring add no finding to
-    the curated deck, at the 1 um reproduction width and at the default one."""
-    for params in (FOLDED, {"width_um": 0.42, "length_um": 2.0}):
+    the curated deck. At the 0.42 um default width it reports `HRES.2` alone,
+    as the native deck does (issue #11185)."""
+    for params, expected in (
+        (FOLDED, set()),
+        ({"width_um": 0.42, "length_um": 2.0}, {"hres.width.poly2.1"}),
+    ):
         report = run_drc(
             str(_generate(tmp_path, gf180mcu_root, flavor, **params)), "gf180mcu"
         )
 
-        assert report["status"] == "clean", report["rule_counts"]
+        assert set(report["rule_counts"]) == expected, report["rule_counts"]
 
 
 @pytest.mark.parametrize("flavor", HIGH_SHEET)

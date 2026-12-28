@@ -106,7 +106,11 @@ _CONTINUATION_RE = re.compile(r"^\s*\+")
 
 
 def _concatenate_extractions(
-    per_top_paths: Sequence[str], tops: Sequence[str], combined_path: str
+    per_top_paths: Sequence[str],
+    tops: Sequence[str],
+    combined_path: str,
+    *,
+    private_path: str | None = None,
 ) -> None:
     """Write ``combined_path`` as the per-top extractions concatenated in
     ``--top`` order (issue #5494), with repeated ``.GLOBAL`` cards commented
@@ -135,6 +139,9 @@ def _concatenate_extractions(
     line 1 as the deck title whatever it contains, and `klt extract`'s own
     output already opens with a comment line, so this changes nothing about
     how the file parses while naming the mode that produced it.
+
+    ``private_path`` receives the same text, first, from memory rather than
+    by copying ``combined_path`` -- see :func:`extract_every_top`.
     """
     from .pex import PexError, _read_text
 
@@ -172,15 +179,17 @@ def _concatenate_extractions(
                 dropping = False
             kept.append(line)
         chunks.append("\n".join(kept))
-    try:
-        os.makedirs(os.path.dirname(os.path.abspath(combined_path)), exist_ok=True)
-        with open(combined_path, "w", encoding="utf-8") as handle:
-            handle.write("\n".join(chunks).rstrip("\n") + "\n")
-    except OSError as exc:
-        raise PexError(
-            f"cannot write the combined extracted netlist {combined_path}: {exc}",
-            carried=(combined_path,),
-        ) from exc
+    combined_text = "\n".join(chunks).rstrip("\n") + "\n"
+    for path in filter(None, (private_path, combined_path)):
+        try:
+            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(combined_text)
+        except OSError as exc:
+            raise PexError(
+                f"cannot write the combined extracted netlist {path}: {exc}",
+                carried=(path,),
+            ) from exc
 
 
 def _require_subckt_per_top(reference_netlist: str, tops: Sequence[str]) -> None:
@@ -340,13 +349,20 @@ def extract_every_top(
     order, each with the same extraction options -- so each top is extracted
     exactly as a single-top run with the same flags would extract it --
     writing into its own file under ``<outdir>/tops/``. Only once *every*
-    extraction has succeeded are those files concatenated into ``-o``
+    extraction has succeeded are those files concatenated into
+    ``<outdir>/extracted-dut.combined.spice`` and ``-o``
     (:func:`_concatenate_extractions`), which is why a failure names the top
     that failed and leaves ``-o`` untouched rather than half-written, and why
     the combined file is not streamed as the loop goes. ``report`` is then the
     synthetic combined report :func:`~klayout_tools.pex_multi_top_report.
     _combine_extract_reports` builds, so every downstream reader keeps
     reading one report whose values describe the file the extracted leg ran.
+
+    That file is ``report["netlist_path"]``, the copy under ``<outdir>``
+    (issue #11583): ``-o`` (by default ``<layout>.spice``) is shared by runs
+    holding different ``--outdir`` locks, so a concurrent one can rewrite it
+    before the extracted leg reads it. ``-o`` is only published, and named in
+    ``report["published_netlist_path"]``.
     """
     from .pex_errors import PexError
     from .pex_multi_top_report import _combine_extract_reports
@@ -396,16 +412,18 @@ def extract_every_top(
                 code=MULTI_TOP_UNSUPPORTED_CODE,
             )
         per_top_reports.append(report)
+    work_dir = os.path.dirname(staging_dir)  # the run holds its lock on this
+    private_netlist_path = os.path.join(work_dir, "extracted-dut.combined.spice")
     _concatenate_extractions(
         [report["netlist_path"] for report in per_top_reports],
         tops,
         combined_netlist_path,
+        private_path=private_netlist_path,
     )
-    return (
-        _combine_extract_reports(
-            per_top_reports,
-            netlist_path=combined_netlist_path,
-            netlist_sha256=sha256_file(combined_netlist_path),
-        ),
+    combined_report = _combine_extract_reports(
         per_top_reports,
+        netlist_path=private_netlist_path,
+        netlist_sha256=sha256_file(private_netlist_path),
     )
+    combined_report["published_netlist_path"] = combined_netlist_path
+    return combined_report, per_top_reports
