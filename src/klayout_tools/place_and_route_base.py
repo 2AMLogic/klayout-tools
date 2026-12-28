@@ -265,8 +265,11 @@ class PdnCoreFitError(PlaceAndRouteError):
 
 def reported_violation_count(stdout: str, begin: str, end: str) -> int | None:
     """``"(VIOLATED)"`` lines in a marker-delimited report, or ``None`` when
-    the marker pair is absent: a report that never ran is not a measured zero
-    (issue #11291)."""
+    the report is not delimited by ``begin`` then ``end`` in that order
+    (absent, one-sided or reversed): a report that never ran -- or that a
+    truncated capture lost -- is not a measured zero (issues #11291, #11363).
+    The nominal, ``spef_sta`` and sweep counts of ``klt place-and-route``
+    all scrape through this."""
     _head, found, tail = stdout.partition(begin)
     block, closed, _tail = tail.partition(end)
     return block.count("(VIOLATED)") if found and closed else None

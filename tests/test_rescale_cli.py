@@ -145,7 +145,10 @@ def test_cli_refuses_a_box_grid_beyond_the_grid_check_limit(tmp_path, capsys):
     assert captured.out == ""
     error = json.loads(captured.err)["error"]
     assert error["command"] == "rescale"
-    assert f"factor {factor} exceeds the maximum grid spacing" in error["message"]
+    assert error["message"] == (
+        f"'{fixture}' cannot check vertices on layer 1/0 in cell 'TOP': "
+        f"factor {factor} exceeds the maximum grid spacing of {factor - 1} dbu"
+    )
     assert out_path.read_bytes() == b"existing output"
 
 

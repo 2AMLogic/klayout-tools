@@ -410,10 +410,12 @@ def attach_split(
     outdir: str,
     collect_partial: bool,
 ) -> dict[str, Any]:
-    """``--attach <shard map>`` for a split deck list: collect every shard
-    the request's recorded jobs and merge their reports and launch facts.
-    With ``collect_partial``, read each shard's status once and report any
-    non-terminal decks as unfinished."""
+    """``--attach <shard map>`` for a split deck list: collect every mapped shard
+    and merge them like the blocking run. The map must belong to this request;
+    with ``collect_partial`` each ``status.json`` is read once and a non-terminal
+    shard's decks are reported unfinished, not waited for. A cancelled job is one
+    failed shard among the others (#9906). Reports get the submit's launch facts
+    from the map (#10200). No pre-launch runner gate runs (#11251)."""
     protect_recovery_files(manifest_path)
     document = _load_shard_map(request, manifest_path)
     manifest = DeckShardManifest.from_document(manifest_path, document)
@@ -433,6 +435,7 @@ def attach_split(
                 sub,
                 corner_count=1,
                 timeout_s=sim_batch_plan.deck_serial_worst_s(units),
+                check_runner=False,
                 check_budget_ceiling=False,
             )
             report, state = sim_decks_reattach.attach_shard(

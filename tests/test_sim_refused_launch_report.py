@@ -19,8 +19,17 @@ from test_output_lock import _assert_locked_envelope, _sim_request, _snapshot
 from test_output_lock import _lock_registry as _lock_registry
 from test_output_lock import holder_factory as holder_factory
 from test_output_lock import stub_ngspice as stub_ngspice
-from test_sim_batch import _VCPU_REFUSAL, _FakeRunner, _install_fake_batch_transport
+from test_sim_batch import (
+    _VCPU_REFUSAL,
+    _FakeRunner,
+    _image,
+    _install_fake_batch_transport,
+    _launches,
+)
+from test_sim_batch_attach_recovery_gate import _interrupted_submit, _never_launched
+from test_sim_batch_attach_runner_gate import SKEWED, _publish
 from test_sim_batch_launch_retry import _RESERVATION_REFUSAL
+from test_sim_batch_resume_attach_map import HOSTS
 from test_sim_decks import TestBatchAsync as DeckBatchFixture
 from test_sim_decks import write_request
 from test_sim_decks_batch_split import _MultiFleet, _request
@@ -388,3 +397,28 @@ def test_locked_deck_resubmit_preserves_saved_evidence(
     assert shard_map.read_bytes() == original_map
     assert report.read_bytes() == original_report
     assert len(calls) == call_count
+
+
+@pytest.mark.usefixtures("bare_name_ngspice_resolution")
+def test_refused_recovery_launch_on_map_attach_saves_error_envelope(
+    tmp_path, capsys, monkeypatch
+):
+    """The recovery runner gate (#11251) refuses after the run has followed
+    recorded jobs, so the refusal replaces the report destination."""
+    world, job_id = _interrupted_submit(tmp_path, monkeypatch)
+    _never_launched(world, job_id)
+    _publish(tmp_path, monkeypatch, _image(klt_version=SKEWED))
+    launches = _launches(world.runner)
+    saved = world.map_path.with_name("report.json")
+    saved.write_text("stale")
+    argv = ["sim", str(tmp_path / "request.json"), "--backend", "batch"]
+    argv += ["--hosts", str(HOSTS), "-o", str(saved.parent)]
+    capsys.readouterr()
+
+    assert main([*argv, "--attach", str(world.map_path), "--format", "json"]) == 1
+
+    err = capsys.readouterr().err
+    document = err[err.index("{\n") :]
+    assert json.loads(document)["error"]["code"] == "batch_runner_version_mismatch"
+    assert saved.read_bytes() == document.encode()
+    assert _launches(world.runner) == launches

@@ -59,7 +59,7 @@ from uuid import uuid4
 from .. import _warn
 from .._broken_pipe import ignore_closed_stdout
 from .._process_output import process_streams_lock
-from ._check_row_text import print_check_heading
+from ._check_row_text import print_check_heading, print_report_heading
 from ._error_envelope import write_error
 from ._stdout_encoding import encodable_on_stdout, escaped
 
@@ -322,8 +322,7 @@ def render_rerun_drift(result: dict) -> None:
     means "something that could be compared did not match". Absent key ->
     byte-identical output, as with ``doc_drift``.
     """
-    print(f"report: {escaped(result['report'])}")
-    print(f"status: {escaped(result['status'])}")
+    print_report_heading(result)
     if "doc_drift" in result:
         print(f"doc_drift: {str(result['doc_drift']).lower()}")
     _print_shape_mismatch(result.get("shape_mismatch"))
@@ -421,8 +420,7 @@ def render_check_text(result: dict) -> None:
     the ``input_not_found`` and ``advisories`` branches only fire when those
     keys are present, so verbs without them print the plain hash-check list.
     """
-    print(f"report: {escaped(result['report'])}")
-    print(f"status: {escaped(result['status'])}")
+    print_report_heading(result)
     for check in result["checks"]:
         print_check_heading(check)
         if not check["match"]:
