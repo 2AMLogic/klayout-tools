@@ -1801,7 +1801,11 @@ it did before this field existed, and `response.arithmetic` is `null`.
    script reads them (`-nowb`, issue #10949), so an adder inside a
    `(* whitebox *)` module is found and substituted too. Nothing at or above
    `min_width` is reported as `status: "no-wide-adders"` and the run continues
-   untouched.
+   untouched. The probe -- and each `auto` trial script below -- reads every
+   `request.macros` hard macro's blackbox declaration exactly as the
+   production script does (after the RTL, before `hierarchy`), so
+   `arithmetic` and `macros` combine and a macro instance survives into
+   every trial netlist (issue #11766).
 2. **Generate.** Each candidate architecture is generated at every probed
    width by [`klt arith-gen`](arith-gen.md)'s own generator, into
    `.klt/synthesize/<run_id>/arith/<architecture>/rtl/`.

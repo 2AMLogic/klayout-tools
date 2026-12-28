@@ -1166,6 +1166,7 @@ def run_synthesize(
             repo_root=out_root,
             parameters=parameters,
             defines=defines,
+            macro_inputs=tuple(macro_inputs),
         )
 
     # WASI builds lose ABC's redirected stdout. Stage the engine's own
@@ -2569,22 +2570,11 @@ def _write_script(
 
     ``macro_inputs`` (issue #2635, :func:`_macro_blackbox_inputs`' own
     return value) inserts one line per declared hard macro **between** the
-    ``read_verilog`` of the RTL sources and ``hierarchy``::
-
-        read_liberty -lib <macro liberty>     # source == "liberty"
-        read_verilog -lib <macro blackbox>    # source == "verilog_blackbox"/"lef"
-
-    Its position is load-bearing: ``hierarchy -check -top`` is exactly the
-    pass that rejects a module instantiated but never read (``Module
-    `\\<cell>' referenced in module `\\<top>' in cell `\\<inst>' is not
-    part of the design`` -- the failure this field exists to close), so the
-    macro's declaration must already be loaded when it runs. ``-lib`` on
-    either reader is what makes the module a **blackbox**: its instance
-    survives ``synth``/``abc``/``clean`` untouched into ``write_verilog``'s
-    netlist and into ``stat``'s own ``num_cells_by_type``, instead of being
-    implemented out of standard cells -- which is the entire point of a hard
-    macro, and the thing that feeding the vendor's behavioural Verilog
-    through ``sources`` gets exactly backwards. With no macros declared
+    ``read_verilog`` of the RTL sources and ``hierarchy``.
+    :func:`klayout_tools._verilog_params.macro_blackbox_lines` renders them
+    and documents why that position and the ``-lib`` flag are both
+    load-bearing; it is the same rendering the memory-evidence side script
+    and the arithmetic probe use (issue #11766). With no macros declared
     (every pre-#2635 request) not one line is emitted and the script is
     byte-identical to before.
 
