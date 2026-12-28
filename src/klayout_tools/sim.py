@@ -130,6 +130,7 @@ from . import (
     sim_plot,
     sim_portable,
     sim_probit_sigma,
+    sim_report_destination,
     sim_search,
     sim_settled,
     sim_slope_band_meas,
@@ -1631,7 +1632,7 @@ def _dispatch_deck_request(
     collect_partial: bool = False,
     report_out: str | None = None,
     submit_token: str | None = None,
-    _ownership: contextlib.ExitStack | None = None,
+    _ownership: contextlib.ExitStack,
 ) -> dict[str, Any]:
     """Route a deck-list request to :mod:`klayout_tools.sim_decks`,
     resolving the backend as for corners (flag > request > host default)
@@ -1702,9 +1703,9 @@ def _dispatch_deck_request(
             "ngspice",
             _resolve_ngspice_binary(request.get("options") or {}, request_dir),
         )
-    # Attach may update a map outside the collected trees. Own outermost first.
     outdir = sim_decks.resolve_deck_outdir(artifacts_dir, request_dir)
-    if _ownership is not None and not submit_only and not dry_run:
+    # Submits lock with their plan in hand; an attach may update an outside map.
+    if not submit_only and not dry_run:
         map_dir = None
         if attach_job_id and attach_job_id.endswith(".json"):
             map_dir = os.path.dirname(os.path.realpath(attach_job_id))
@@ -1732,6 +1733,7 @@ def _dispatch_deck_request(
         capacity_retries=capacity_retries,
         report_out=report_out,
         submit_token=submit_token,
+        _ownership=_ownership,
     )
     settle_deck_engine_version_pin(
         engine_version_pin, resolved_backend, report, dry_run, submit_only, request_dir
@@ -2687,9 +2689,8 @@ def _run_sim_corners(
     # ngspice, #10329; no `.lib` only a batch worker reads, #10632), which are
     # never re-dispatched. The backend persists each newly-completed corner to
     # `checkpoint`, so an interrupted run loses only the corners completed here.
-    # Issue #2770: own every persistent artifact root before the first write
-    # to it. Temporary-only runs (no keep_artifacts/resume/plots, local
-    # backends) never touch `artifacts_dir`, so they take no lock.
+    # Issue #2770: own every persistent artifact root before the first write to
+    # it. Temporary-only local runs never touch `artifacts_dir`, so no lock.
     sim_outdir.own_persistent_roots(
         _ownership,
         artifacts_dir,
@@ -2699,6 +2700,9 @@ def _run_sim_corners(
         hint=lock_hint,
     )
     checkpoint_path = _checkpoint_path(artifacts_dir)
+    sim_report_destination.protect_corner_recovery(
+        artifacts_dir, checkpoint_path, backend, resume, dry_run, attach_job_id
+    )
     fingerprint_inputs: dict[str, Any] = {
         "pdk_requirement": sim_batch_pdk.checkpoint_requirement(request),
         "netlist_path": dispatch_netlist_path,
@@ -2718,7 +2722,7 @@ def _run_sim_corners(
         "transient_noise_seed": transient_noise_seed,
         "stimulus_lines": stimulus_lines,
     }
-    # A batch job ships the gated closure; the report cites the request (#10175).
+    # Ship the gated closure and cite the original request (#10175).
     netlist_digests, report_netlist_digests = _capture_netlist_digests(
         request,
         netlist_path,
@@ -2805,9 +2809,7 @@ def _run_sim_corners(
         settle=yielded_on_host
         or (backend_from_host_default and backend in OFFHOST_BACKENDS),
     )
-    # Issue #2977: which backend actually ran, and where the request for it
-    # came from -- so a host-policy audit can spot a `local` run although
-    # `$KLT_SIM_BACKEND=batch` asked otherwise.
+    # Record the backend that actually ran and how it was selected (#2977).
     backend_provenance = {
         "resolved": backend,
         "source": backend_source,
@@ -2819,12 +2821,7 @@ def _run_sim_corners(
     # was its only pin -- false there -- disagreeing with the `--format text`
     # `pdk: WARNING` line. Emitted from the recorded value so they cannot drift.
     _warn_pdk_ambiguity(provenance_pdk, backend=backend_provenance["resolved"])
-    # Issue #2924: off-host workers run the whole `klt sim` request and return
-    # only the scalar results (the AC rawfile never leaves the worker), so the
-    # `transfer` form is gated by the mandatory runner-feature check in
-    # `sim_batch`/`sim_remote` rather than refused here.
-    # Issues #3159/#3161: `analysis.passes` / `measurements[].tian` are gated
-    # the same way (the `dual_injection` mandatory runner feature).
+    # Off-host runner feature gates cover transfer/dual injection (#2924, #3159).
 
     # Hoisted above the probe (issue #6047): it takes the corners' pinned init.
     effective_threads = _effective_threads_per_worker(
@@ -3014,6 +3011,8 @@ def _run_sim_corners(
             submit_token=submit_token,
         )
 
+    if backend not in OFFHOST_BACKENDS:  # off-host backends enable at launch
+        sim_report_destination.enable_error_report()
     history = sim_batch_history.begin(
         artifacts_dir,
         shard_fingerprint if backend == "batch" else None,
@@ -3115,6 +3114,7 @@ def _run_sim_corners(
             measurements_spec=per_corner_specs,
         )
 
+    sim_report_destination.enable_error_report()  # also an all-covered resume
     _require_params_echo(
         dispatch_points, corners_new, backend=backend, env=remote_environment
     )

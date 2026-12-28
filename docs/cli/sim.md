@@ -26,17 +26,18 @@ this document (and the code) win.
   to stdout. Without `--report-out`, a completed single-request run
   ([#5776](https://github.com/2AMLogic/klayout-tools/issues/5776)) also
   writes the report envelope to `<outdir>/report.json` — the directory is
-  created if missing, `--dry-run`/`--submit-only` write nothing, and a write
-  failure exits 1 with the error envelope — so a finished run's evidence is
-  on disk even when the caller forgot `--report-out`. `--report-out <path>`
-  remains the way to choose another path (`.gz` included) and wins outright
-  when both are given; a path directly inside `<outdir>` gets the directory
-  created the same way
-  ([#8908](https://github.com/2AMLogic/klayout-tools/issues/8908)). A deck
-  list's report that the `engine_version` pin refused is kept apart from both
-  as `<outdir>/report.unvouched.json`
-  ([#10833](https://github.com/2AMLogic/klayout-tools/issues/10833)); see
-  "Pinning the simulator version".
+  created if missing, and a write failure exits 1 with the error envelope.
+  An explicit `--report-out <path>` selects the destination (`.gz` included).
+  A path directly inside `<outdir>` gets the directory created the same way
+  ([#8908](https://github.com/2AMLogic/klayout-tools/issues/8908)). A run
+  that ends in a terminal error after preflight saves the error envelope to
+  the same destination
+  ([#11288](https://github.com/2AMLogic/klayout-tools/issues/11288)). Use an
+  explicit `--report-out` to save a successful dry-run plan or submission receipt.
+  If an `engine_version` pin refuses a collected deck list, the envelope
+  names the collected report at `<outdir>/report.unvouched.json`.
+  See "Pinning the simulator version"
+  ([#10833](https://github.com/2AMLogic/klayout-tools/issues/10833)).
 
   Requests in the same directory share one default `.klt/sim/`. One run owns
   it at a time, and a later batch submit can overwrite an earlier job's
@@ -277,7 +278,24 @@ this document (and the code) win.
   behind a write error. Any other parent directory must already exist. The
   report is staged as a sibling temporary file and renamed into
   place, so the path's parent directory must be writable; a failed write
-  preserves the previous file.
+  preserves the previous file. A run that ends in a terminal error after
+  preflight saves the full error envelope to the same destination
+  ([#11288](https://github.com/2AMLogic/klayout-tools/issues/11288)). In JSON
+  mode, the saved bytes match the document on stderr, including its trailing
+  newline. For example, a `batch_no_capacity` refusal records its `code`,
+  `limit` and `pool_error_counts`. A terminal error still exits 1.
+  Request validation, destination conflicts and lock refusals during setup
+  leave existing reports intact. An error is saved once the run has started
+  work: running its first unit, writing to the batch fleet, provisioning a
+  remote host, or attaching to a verified job. An `engine_version` refusal of a
+  deck report that `--resume` assembled wholly from verified records is saved
+  too. Choose a destination distinct from the run's recovery files, such as
+  its batch receipt, shard map or earlier-job record. A collision
+  with these files reports `sim_report_out_collision` (deck submit
+  uses `batch_shard_manifest_report_out` for its shard map). The CLI
+  holds the run's output locks through publication and also locks the
+  resolved report destination. If it cannot write the error envelope, the
+  original diagnostic also names the destination and the write failure.
 - `--portable-paths` — keep the submitting machine's engine path out of the
   report
   ([#10937](https://github.com/2AMLogic/klayout-tools/issues/10937)). On
@@ -640,10 +658,12 @@ carries the same key), and `error.message` ends with the path, which is where
 streams, outputs and diagnostics included, its `outdir` retyped the way a
 returned report's is -- and is not vouched for: read it as evidence of what
 the units produced, never as the pinned run's result, whatever its `status`
-says (units that passed on a mismatching engine leave it `"pass"`). It is
-never written as `<outdir>/report.json` or to `--report-out`, which stay the
-report of a run klt vouches for; without `-o` it lands in the default
-`.klt/sim/` next to the request. A report that cannot be written changes
+says (units that passed on a mismatching engine leave it `"pass"`). The usual
+report destination holds the error envelope, including `error.collected_report`
+when the collected report was saved. A pinned
+off-host deck collection reserves `report.unvouched.json` for that report.
+Without `-o` the collected report lands in the default `.klt/sim/` next
+to the request. A report that cannot be written changes
 nothing but the message, which then says it was not kept. `--submit-only` and
 `--dry-run` collect nothing and keep nothing. A job whose runner failed for
 another reason and left no usable report ("Reading `the batch runner's report
