@@ -139,27 +139,22 @@ over cell maps are explicit non-goals. See ``docs/cli/synthesize.md``'s
 
 ``structural`` (issue #1588) is an **always-present** additive verdict built
 from the same Yosys ``synth``/``stat`` run this module already performs --
-no extra Yosys invocation. ``latches``/``unexpected_latches`` come from
-counting the ``stat -json`` taken just before ``dfflibmap`` (after the
-request's own ``latch_map`` techmap), where every inferred latch is still
-a bare gate-level primitive (``$_DLATCH_P_`` and siblings) whose cell-type
-name starts with ``$`` and contains ``"dlatch"``. The final ``stat`` cannot
-be used for this (issue #10775): from Yosys 0.69 ``dfflibmap`` maps latches
-to library cells itself, so an unmapped latch may end as
-``sky130_fd_sc_hd__lpflow_inputisolatch_1`` with no ``dlatch`` in its name.
-``comb_loops``/``multi_driven`` come from
-parsing the captured Yosys run log for the ``Warning: found logic loop`` /
+no extra Yosys invocation. ``latches``/``unexpected_latches`` count the
+``stat -json`` taken just before ``dfflibmap`` (after ``latch_map``), where
+every inferred latch is still a ``$_DLATCH_*_``-style primitive: the final
+``stat`` cannot be used (issue #10775), since from Yosys 0.69 ``dfflibmap``
+maps latches onto library cells whose names carry no ``dlatch``.
+``comb_loops``/``multi_driven`` count the ``Warning: found logic loop`` /
 ``Warning: multiple conflicting drivers`` lines ``synth -top <top>``'s own
-internal ``check`` sub-stages already emit -- verified live that these must
-be read from ``synth``'s *own* internal check (which runs before ABC's
-loop-breaking heuristic silently severs a real combinational loop): an
-*additional* ``check`` step run by this module *after* ``synth`` completes
-finds zero problems on a design ``synth``'s own internal check already
-flagged. See ``synthesize_structural._compute_structural``. This reverses
-this module's own
-prior "no exit code 3" design decision (`docs/design/
-digital-flow-contracts-spike.md` section 4) -- see ``docs/cli/
-synthesize.md``'s "Exit codes" section for the current contract.
+internal ``check`` sub-stages emit, read there because that check runs
+before ABC's loop-breaking heuristic can sever a real loop.
+``open_input_pins``/``undriven_nets`` (issue #11674) come from a scan of
+the written netlist (:func:`synthesize_x_scan.open_input_scan`): an
+instance input port the RTL never connected, or a net cells read and
+nothing drives. Any of the five sets ``has_critical``, the exit-code-3
+verdict reversing this module's prior "no exit code 3" decision
+(`docs/design/digital-flow-contracts-spike.md` section 4); see
+``docs/cli/synthesize.md``'s "Exit codes".
 
 ``warnings`` (issue #1588) is a bounded, deterministic summary of every
 ``Warning: `` line in the same captured log -- grouped into a small,
@@ -408,13 +403,13 @@ from .synthesize_script import (
 from .synthesize_script import (
     run_script_path as run_script_path,
 )
-from .synthesize_structural import _compute_structural
+from .synthesize_structural import compute_structural
 from .synthesize_warnings import (
     _MAX_WARNING_REPRESENTATIVES as _MAX_WARNING_REPRESENTATIVES,
 )
 from .synthesize_warnings import _summarize_warnings as _summarize_warnings
 from .synthesize_warnings import read_z_input_mux_count, tri_state_drive_evidence
-from .synthesize_x_scan import netlist_warnings
+from .synthesize_x_scan import netlist_warnings, open_input_scan
 
 #: Bumped only on a non-additive (breaking) change to this command's own
 #: JSON shape -- see docs/json-contract.md.
@@ -1233,8 +1228,9 @@ def run_synthesize(
         stats_path=stats_capture.stats_path if stats_capture is not None else None,
     )
     engine_version = yosys_version()
-    structural = _compute_structural(
-        _read_stats(pre_map_stats_path, hdl_toplevel), yosys_log, expected_latches
+    scan = open_input_scan(netlist_path, liberty_path, macros, hdl_toplevel)
+    structural = compute_structural(
+        _read_stats(pre_map_stats_path, hdl_toplevel), yosys_log, expected_latches, scan
     )
     instance_counts_by_type = dict(
         sorted((module_stats.get("num_cells_by_type") or {}).items())

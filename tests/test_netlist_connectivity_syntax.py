@@ -1,0 +1,160 @@
+"""The less common structural syntax the open-input scan steps over or
+follows (issue #11674): ANSI headers, positional and ``.*`` connections,
+part-selects, parameter blocks, ``specify`` blocks, generate scaffolding,
+gate primitives and behavioural code -- none of which may produce a
+finding, and none of which may hide one. The scan itself is
+:mod:`klayout_tools.netlist_connectivity_scan`; the findings are
+`tests/test_netlist_connectivity_scan.py`.
+"""
+
+from __future__ import annotations
+
+from klayout_tools.netlist_connectivity_scan import CellPins, scan_open_inputs
+
+_NAND2 = CellPins(inputs={"A1", "A2"}, outputs={"ZN"})
+_DFXTP = CellPins(inputs={"CLK", "D"}, outputs={"Q", "Q_N"})
+#: The one cell with a declared pin order, as a Verilog module has: the only
+#: kind a positional connection can bind against.
+_INV = CellPins(inputs={"I"}, outputs={"O"}, order=("O", "I"))
+_PINS = {"nand2": _NAND2, "dfxtp": _DFXTP, "inv": _INV}
+
+
+def _scan(text, pins=None, top="top"):
+    return scan_open_inputs(
+        text, pin_directions=_PINS if pins is None else pins, top=top
+    )
+
+
+def _kinds(scan):
+    return (
+        [(f["module"], f["instance"], f["port"]) for f in scan["open_input_pins"]],
+        [(f["module"], f["net"], f["bits"]) for f in scan["undriven_nets"]],
+        scan["unchecked_cells"],
+    )
+
+
+def test_ansi_header_positional_and_wildcard_connections():
+    """An ANSI port list declares directions and order; a positional
+    connection binds against that order; `.*` connects the ports not
+    named, and never overrides a named one."""
+    text = """\
+module leaf(input a, b, output y);
+  nand2 n (.A1(a), .A2(b), .ZN(y));
+endmodule
+module top(input a, input [1:0] c, output y, output z, output s);
+  leaf u1 (a, c[0], y);
+  leaf u2 (.a(a), .b(c[1]), .*);
+  assign z = y & a;
+  assign s = z;
+endmodule
+"""
+    missing_bit = text.replace("leaf u1 (a, c[0], y);", "leaf u1 (a, , y);")
+
+    assert _kinds(_scan(text)) == ([], [], [])
+    assert _kinds(_scan(missing_bit)) == ([("top", "u1", "b")], [], [])
+
+
+def test_part_selects_parameters_and_bus_bit_connections():
+    """``+:``/``-:`` part-selects are expanded, an instance parameter block
+    is skipped, a parameterised range is followed as a whole net, and a
+    connection to one bit of a bus pin (``.D[0](...)``) leaves the pin
+    connected."""
+    pins = {"nand2": _NAND2, "ram": CellPins(inputs={"CLK", "D"}, outputs={"Q"})}
+    text = """\
+module top(clk, a, q, y);
+  input clk;
+  input [3:0] a;
+  output [3:0] q;
+  output y;
+  parameter W = 4;
+  wire [W-1:0] w;
+  ram #(.W(4)) u_ram (.CLK(clk), .D(a), .Q(q));
+  assign w[0+:2] = q[1-:2];
+  assign w[3:2] = a[3:2];
+  nand2 g (.A1(w[2+:2]), .A2(w[0]), .ZN(y));
+  ram v (.CLK(clk), .D[0](a[0]), .D[1](a[1]), .D[2](a[2]), .D[3](a[3]), .Q());
+endmodule
+"""
+    partial = text.replace("  assign w[3:2] = a[3:2];\n", "")
+
+    assert _kinds(scan_open_inputs(text, pin_directions=pins, top="top")) == (
+        [],
+        [],
+        [],
+    )
+    assert _kinds(scan_open_inputs(partial, pin_directions=pins, top="top")) == (
+        [],
+        [("top", "w", [2, 3])],
+        [],
+    )
+
+
+def test_specify_block_and_drive_strength_are_stepped_over():
+    text = """\
+module top(a, y);
+  input a;
+  output y;
+  specify
+    (a => y) = (1, 1);
+  endspecify
+  wire (strong0, strong1) n = a;
+  assign (strong0, strong1) y = ~n;
+endmodule
+"""
+
+    assert _kinds(_scan(text)) == ([], [], [])
+
+
+def test_generate_blocks_attributes_and_parameters_are_stepped_over():
+    text = """\
+module top(a, y);
+  input a;
+  output y;
+  parameter W = 2;
+  localparam X = 1;
+  generate if (W > 1) begin : g
+    (* keep = 1 *) inv i0 (.I(a), .O(w));
+  end else begin : h
+    inv i1 (.I(a), .O(w));
+  end endgenerate
+  for (i = 0; i < 2; i = i + 1) begin : f
+    inv i2 (.I(w), .O(y));
+  end
+endmodule
+"""
+
+    assert _kinds(_scan(text)) == ([], [], [])
+
+
+def test_behavioural_module_keeps_pin_findings_and_skips_nets():
+    """A process drives nets this scan cannot see, so a module with one
+    reports no undriven net -- while its instances' pins are still
+    checked."""
+    text = """\
+module top(a, b, y, z);
+  input a, b;
+  output reg y;
+  output z;
+  always @*
+    if (a) y = b;
+  nand2 u (.A1(y), .ZN(z));
+endmodule
+"""
+
+    assert _kinds(_scan(text)) == ([("top", "u", "A2")], [], [])
+
+
+def test_gate_primitives_are_modelled_and_switches_are_left_alone():
+    text = """\
+module top(a, b, y, z, t);
+  input a, b;
+  output y, z, t;
+  wire n;
+  and g1 (n, a, b);
+  not g2 (y, n);
+  tran tr (z, a);
+  buf bf (t, z);
+endmodule
+"""
+
+    assert _kinds(_scan(text)) == ([], [], [])

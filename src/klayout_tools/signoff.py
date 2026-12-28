@@ -369,6 +369,7 @@ from .signoff_store_pin import (
     _index_filtered_companion_candidates,
     store_pin_samples_entry,
 )
+from .signoff_synthesize_grade import synthesize_structural_clean
 
 # The timing-margin rule (issue #4314), moved verbatim for this file's
 # size-ratchet ceiling (issue #7807); the `X as X` form marks a re-export.
@@ -414,7 +415,6 @@ from .signoff_upstream_source import read_upstream_source
 # The `klt yield` campaign-disclosure rollups (issue #2467), split out of
 # this file for its size-ratchet ceiling (issue #5815).
 from .signoff_yield_disclosure import _yield_campaign_disclosure, graded_entry_campaign
-from .synthesize_abc import unmapped_comb_cells
 
 __all__ = [
     "SignoffError",
@@ -1842,22 +1842,6 @@ _PASSING_STATUS_BY_KIND: dict[str, str] = {
 }
 
 
-def _synthesize_structural_clean(envelope: Mapping[str, Any]) -> bool:
-    """Grade structural defects and residual logic in custom ABC mappings."""
-    structural = envelope.get("structural")
-    if not isinstance(structural, dict):
-        return False
-    mapping = envelope.get("synthesis")
-    if isinstance(mapping, dict) and mapping.get("abc_script") is not None:
-        counts = envelope.get("instance_counts_by_type")
-        if not isinstance(counts, dict) or unmapped_comb_cells(counts):
-            return False
-    return all(
-        type(structural.get(key)) is int and structural[key] == 0
-        for key in ("unexpected_latches", "comb_loops", "multi_driven")
-    )
-
-
 def _status_token_passed(kind: str, envelope: _EvidenceEnvelope) -> bool:
     """One-passing-token kinds (``_PASSING_STATUS_BY_KIND``).
 
@@ -2059,7 +2043,7 @@ def _check_passed(kind: str, envelope: _EvidenceEnvelope) -> bool:
         passed = _erc_passed(envelope)
     elif kind == "synthesize":
         # Grade the saved netlist counts even when synthesis reported success.
-        passed = envelope.get("status") == "ok" and _synthesize_structural_clean(
+        passed = envelope.get("status") == "ok" and synthesize_structural_clean(
             envelope
         )
     elif kind == "lef-abstract":
